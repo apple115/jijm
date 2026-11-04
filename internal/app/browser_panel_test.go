@@ -1,0 +1,343 @@
+package app
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestBrowserURL(t *testing.T) {
+	tests := []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"localhost:3000", "http://localhost:3000"},
+		{"localhost", "http://localhost"},
+		{"LOCALHOST:3000/path", "http://LOCALHOST:3000/path"},
+		{"localhost/app", "http://localhost/app"},
+		{"localhost.example.com", "https://localhost.example.com"},
+		{"example.com", "https://example.com"},
+		{"example.com/a?b=1", "https://example.com/a?b=1"},
+		{"  example.com  ", "https://example.com"},
+		{"https://example.com/x", "https://example.com/x"},
+		{"http://localhost:3000", "http://localhost:3000"},
+		{"HTTP://EXAMPLE.COM", "HTTP://EXAMPLE.COM"},
+		{"file:///tmp/page.html", "file:///tmp/page.html"},
+	}
+	for _, tc := range tests {
+		if got := browserURL(tc.in); got != tc.want {
+			t.Errorf("browserURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// fakeBrowserPane stands in for the window's WebView, so the tab's state
+// can be driven without a window, a page, or a network.
+type fakeBrowserPane struct {
+	mu       sync.Mutex
+	loaded   []string
+	reloads  int
+	backs    int
+	canBack  bool
+	url      string
+	loadErr  error
+	destroy  bool
+	navigate []func(string)
+	finish   []func()
+	fail     []func(*mygo.LoadError)
+}
+
+func (f *fakeBrowserPane) LoadURL(url string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loaded = append(f.loaded, url)
+	return f.loadErr
+}
+
+func (f *fakeBrowserPane) Reload() {
+	f.mu.Lock()
+	f.reloads++
+	f.mu.Unlock()
+}
+
+func (f *fakeBrowserPane) GoBack() {
+	f.mu.Lock()
+	f.backs++
+	f.mu.Unlock()
+}
+
+func (f *fakeBrowserPane) CanGoBack() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.canBack
+}
+
+func (f *fakeBrowserPane) URL() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.url
+}
+
+func (f *fakeBrowserPane) OnDidNavigate(fn func(string)) func() {
+	f.mu.Lock()
+	f.navigate = append(f.navigate, fn)
+	f.mu.Unlock()
+	return func() {}
+}
+
+func (f *fakeBrowserPane) OnDidFinishLoad(fn func()) func() {
+	f.mu.Lock()
+	f.finish = append(f.finish, fn)
+	f.mu.Unlock()
+	return func() {}
+}
+
+func (f *fakeBrowserPane) OnDidFailLoad(fn func(*mygo.LoadError)) func() {
+	f.mu.Lock()
+	f.fail = append(f.fail, fn)
+	f.mu.Unlock()
+	return func() {}
+}
+
+func (f *fakeBrowserPane) Destroy() {
+	f.mu.Lock()
+	f.destroy = true
+	f.mu.Unlock()
+}
+
+func (f *fakeBrowserPane) Element(c *ui.Context) ui.Element { return ui.Text(c, "fake page") }
+
+func (f *fakeBrowserPane) loadedURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.loaded...)
+}
+
+func (f *fakeBrowserPane) counts() (reloads, backs int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reloads, f.backs
+}
+
+func (f *fakeBrowserPane) didNavigate(url string) {
+	f.mu.Lock()
+	f.url = url
+	fns := append([]func(string){}, f.navigate...)
+	f.mu.Unlock()
+	for _, fn := range fns {
+		fn(url)
+	}
+}
+
+func (f *fakeBrowserPane) didFinish() {
+	f.mu.Lock()
+	fns := append([]func(){}, f.finish...)
+	f.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+func (f *fakeBrowserPane) didFail(err *mygo.LoadError) {
+	f.mu.Lock()
+	fns := append([]func(*mygo.LoadError){}, f.fail...)
+	f.mu.Unlock()
+	for _, fn := range fns {
+		fn(err)
+	}
+}
+
+type browserHarness struct {
+	t      *testing.T
+	app    *App
+	pane   *fakeBrowserPane
+	posted chan func()
+}
+
+func newBrowserHarness(t *testing.T) *browserHarness {
+	t.Helper()
+	h := &browserHarness{
+		t:      t,
+		app:    New(""),
+		pane:   &fakeBrowserPane{},
+		posted: make(chan func(), 16),
+	}
+	h.app.browser.post = func(fn func()) { h.posted <- fn }
+	h.app.setBrowserPane(h.pane)
+	t.Cleanup(h.app.stopBrowser)
+	return h
+}
+
+func (h *browserHarness) settle() {
+	h.t.Helper()
+	select {
+	case fn := <-h.posted:
+		fn()
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("no page event was posted")
+	}
+}
+
+func TestBrowserGoLoadsOnlyOnDemand(t *testing.T) {
+	settingsFile(t)
+	h := newBrowserHarness(t)
+
+	// Typing alone loads nothing.
+	h.app.browser.address = "localhost:3000"
+	if got := h.pane.loadedURLs(); len(got) != 0 {
+		t.Fatalf("typing loaded %q", got)
+	}
+
+	h.app.browserGo()
+	if got := h.pane.loadedURLs(); len(got) != 1 || got[0] != "http://localhost:3000" {
+		t.Fatalf("loaded %q", got)
+	}
+	if h.app.browser.address != "http://localhost:3000" {
+		t.Fatalf("address = %q", h.app.browser.address)
+	}
+	if !h.app.browser.loading {
+		t.Fatal("loading = false while the page loads")
+	}
+
+	h.pane.didNavigate("http://localhost:3000/")
+	h.settle()
+	if h.app.browser.url != "http://localhost:3000/" || h.app.browser.address != "http://localhost:3000/" {
+		t.Fatalf("panel = %+v", h.app.browser)
+	}
+
+	h.pane.didFinish()
+	h.settle()
+	if h.app.browser.loading || h.app.browser.err != "" {
+		t.Fatalf("panel after load = %+v", h.app.browser)
+	}
+
+	waitSettings()
+	if got := loadSettings().BrowserURL; got != "http://localhost:3000/" {
+		t.Fatalf("saved URL = %q", got)
+	}
+}
+
+func TestBrowserEmptyAddressStaysEmpty(t *testing.T) {
+	h := newBrowserHarness(t)
+	h.app.browser.address = "   "
+	h.app.browserGo()
+
+	if got := h.pane.loadedURLs(); len(got) != 0 {
+		t.Fatalf("loaded %q", got)
+	}
+	if h.app.browser.address != "   " {
+		t.Fatalf("address = %q", h.app.browser.address)
+	}
+}
+
+func TestBrowserShowsLoadErrors(t *testing.T) {
+	h := newBrowserHarness(t)
+	h.app.browser.address = "bad host"
+	h.pane.loadErr = errors.New("bad url")
+
+	h.app.browserGo()
+	if h.app.browser.err == "" || h.app.browser.loading {
+		t.Fatalf("panel = %+v", h.app.browser)
+	}
+
+	// A later page-load failure from the engine replaces the text.
+	h.app.browser.err = ""
+	h.pane.didFail(&mygo.LoadError{URL: "https://bad", Code: -105, Description: "host not found"})
+	h.settle()
+	if !strings.Contains(h.app.browser.err, "host not found") {
+		t.Fatalf("err = %q", h.app.browser.err)
+	}
+	if h.app.browser.loading {
+		t.Fatal("loading stayed true after a failure")
+	}
+}
+
+func TestBrowserReloadAndBack(t *testing.T) {
+	h := newBrowserHarness(t)
+
+	// Nothing loaded: reload and back do nothing.
+	h.app.browserReload()
+	h.app.browserBack()
+	if reloads, backs := h.pane.counts(); reloads != 0 || backs != 0 {
+		t.Fatalf("reloads=%d backs=%d with no page", reloads, backs)
+	}
+
+	h.app.browser.url = "https://example.com"
+	h.app.browserReload()
+	if reloads, _ := h.pane.counts(); reloads != 1 || !h.app.browser.loading {
+		t.Fatalf("reloads=%d loading=%v", reloads, h.app.browser.loading)
+	}
+
+	h.app.browser.loading = false
+	h.pane.canBack = true
+	h.app.browserBack()
+	if _, backs := h.pane.counts(); backs != 1 {
+		t.Fatalf("backs = %d", backs)
+	}
+}
+
+func TestBrowserRestoreFillsTheAddressWithoutLoading(t *testing.T) {
+	settingsFile(t)
+	h := newBrowserHarness(t)
+
+	h.app.restoreSettings(settingsState{BrowserURL: "https://example.com/docs"})
+	if h.app.browser.address != "https://example.com/docs" {
+		t.Fatalf("address = %q", h.app.browser.address)
+	}
+	if h.app.browser.url != "" {
+		t.Fatalf("restored page = %q, want nothing loaded", h.app.browser.url)
+	}
+	if got := h.pane.loadedURLs(); len(got) != 0 {
+		t.Fatalf("restore loaded %q", got)
+	}
+}
+
+func TestBrowserStopDestroysThePage(t *testing.T) {
+	h := newBrowserHarness(t)
+	h.app.stopBrowser()
+
+	if !h.pane.destroy {
+		t.Fatal("the page was not destroyed")
+	}
+	if h.app.browser.pane != nil {
+		t.Fatalf("panel kept a page: %+v", h.app.browser)
+	}
+}
+
+func TestBrowserHeadlessRendersAnEmptyStateAndSwitchesTabs(t *testing.T) {
+	a := New("")
+	a.git.open = true
+	a.inspector.tab = inspectorGit
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("browser tab"); err != nil {
+		t.Fatal(err)
+	}
+	if a.inspector.tab != inspectorBrowser {
+		t.Fatalf("tab = %d, want browser", a.inspector.tab)
+	}
+	tt.Frame()
+	if a.browser.pane != nil {
+		t.Fatal("headless built a WebView")
+	}
+	if _, ok := tt.Find("no browser page"); !ok {
+		t.Fatalf("empty state missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("browser url"); !ok {
+		t.Fatalf("address bar missing: %q", tt.Texts())
+	}
+
+	if err := tt.Click("files tab"); err != nil {
+		t.Fatal(err)
+	}
+	if a.inspector.tab != inspectorFiles {
+		t.Fatalf("tab = %d, want files", a.inspector.tab)
+	}
+	tt.Frame()
+}

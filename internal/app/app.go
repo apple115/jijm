@@ -142,11 +142,13 @@ type App struct {
 	git gitPanelState
 
 	// inspector is the right column's tab state, terminal is the Terminal
-	// tab's live stream, and files is the Files tab's own projection
-	// (inspector.go, terminal_panel.go, files_panel.go).
+	// tab's live stream, files is the Files tab's own projection, and
+	// browser is the window's WebView (inspector.go, terminal_panel.go,
+	// files_panel.go, browser_panel.go).
 	inspector inspectorState
 	terminal  terminalPanelState
 	files     filesPanelState
+	browser   browserPanelState
 
 	draft   string
 	sending bool
@@ -277,10 +279,13 @@ func New(hcPath string) *App {
 }
 
 // AttachWindow gives the shell the window used to submit background
-// results. Call it before Start.
+// results and to make the Browser tab's WebView. Call it before Start.
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.win = w
 	w.OnResize(a.noteWindowSize)
+	// A WebView belongs to its window, so it is made once here, not while
+	// the view builds; the Browser tab only places it.
+	a.attachBrowser(w)
 }
 
 // noteWindowSize saves the window's size after a resize, once the user
@@ -354,6 +359,7 @@ func (a *App) Start(parent context.Context) {
 func (a *App) Stop() {
 	a.stopping = true
 	a.stopTerminal()
+	a.stopBrowser()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil

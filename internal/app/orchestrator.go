@@ -702,14 +702,16 @@ func truncate(s string, limit int) string {
 
 // settingsState is the only thing jijm persists (docs/architecture.md
 // 8.3): the last Claude session id as a fallback, the run the window
-// followed, the active chat, and the window's size. An old file with just
-// session_id loads with the other fields empty.
+// followed, the active chat, the window's size, and the Browser tab's
+// last URL. An old file with just session_id loads with the other fields
+// empty.
 type settingsState struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	SelectedRun     string          `json:"selected_run,omitempty"`
 	SelectedProject string          `json:"selected_project,omitempty"`
 	ActiveChat      string          `json:"active_chat,omitempty"`
 	Window          *settingsWindow `json:"window,omitempty"`
+	BrowserURL      string          `json:"browser_url,omitempty"`
 }
 
 type settingsWindow struct {
@@ -717,10 +719,15 @@ type settingsWindow struct {
 	H int `json:"h"`
 }
 
-// restoreSettings applies the saved run, chat, project and window size.
-// Start calls it with the file it read; the run is waited for until a
-// snapshot lists it, and the chat id is resolved when jijm.chats arrives.
+// restoreSettings applies the saved run, chat, project, window size and
+// Browser URL. Start calls it with the file it read; the run is waited
+// for until a snapshot lists it, the chat id is resolved when jijm.chats
+// arrives, and the Browser address is filled without loading the page.
 func (a *App) restoreSettings(s settingsState) {
+	if url := strings.TrimSpace(s.BrowserURL); url != "" {
+		a.browser.address = url
+		a.browser.saved = url
+	}
 	if s.SelectedRun != "" {
 		a.pendingSelect = s.SelectedRun
 		a.restoringSelection = true
