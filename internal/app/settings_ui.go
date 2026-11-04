@@ -10,11 +10,25 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/claude"
 	"jijm/internal/hc"
 )
 
-// findHCPath is hc.FindPath with a test seam: autodetect and reset use it.
-var findHCPath = hc.FindPath
+// findHCPath, findNodePath and findSidecarPath are the autodetect probes
+// with test seams: detect and reset use them and never read a configured
+// path.
+var (
+	findHCPath      = hc.FindPath
+	findNodePath    = func() string { p, _ := claude.FindNode(""); return p }
+	findSidecarPath = func() string { p, _ := claude.Find(); return p }
+)
+
+// The read-only path fields and their file picker's target.
+const (
+	pathTargetHC      = "hc"
+	pathTargetNode    = "node"
+	pathTargetSidecar = "sidecar"
+)
 
 var (
 	settingsModelOptions = []string{"default", "haiku", "sonnet", "opus", "custom"}
@@ -35,6 +49,9 @@ type settingsFormState struct {
 // filePickerState is the local executable chooser. Every path is chosen
 // with the pointer; the field it writes is read-only.
 type filePickerState struct {
+	// target is the settings field the chosen file writes: hc, node or
+	// sidecar.
+	target   string
 	open     bool
 	dir      string
 	entries  []pathEntry
@@ -182,6 +199,41 @@ func (a *App) settingsView(c *ui.Context) {
 			}
 		})
 
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconTerminal).FontSize(12).TextColor(t.TextMuted).Tooltip("node path")
+			input := ui.TextInput(c, &a.cfg.NodePath).Label("node path").
+				Placeholder("自动检测").ReadOnly(true).Grow(1)
+			if path := strings.TrimSpace(a.cfg.NodePath); path != "" {
+				input.Tooltip(path)
+			}
+			iconButton(c, iconFolder, "browse node", "选择 Node 可执行文件",
+				false, func() { a.openFilePicker(pathTargetNode) })
+			iconButton(c, iconRefresh, "detect node", "自动检测", false,
+				func() { a.detectPath(pathTargetNode) })
+			iconButton(c, iconTrash, "reset node", "重置为自动检测", false,
+				func() { a.resetPath(pathTargetNode) })
+			// Node is a long-lived child process: a new path needs a restart.
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				Tooltip("重启 jijm 后生效")
+		})
+
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted).Tooltip("sidecar path")
+			input := ui.TextInput(c, &a.cfg.SidecarPath).Label("sidecar path").
+				Placeholder("自动检测").ReadOnly(true).Grow(1)
+			if path := strings.TrimSpace(a.cfg.SidecarPath); path != "" {
+				input.Tooltip(path)
+			}
+			iconButton(c, iconFolder, "browse sidecar", "选择 sidecar/main.mjs",
+				false, func() { a.openFilePicker(pathTargetSidecar) })
+			iconButton(c, iconRefresh, "detect sidecar", "自动检测", false,
+				func() { a.detectPath(pathTargetSidecar) })
+			iconButton(c, iconTrash, "reset sidecar", "重置为自动检测", false,
+				func() { a.resetPath(pathTargetSidecar) })
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				Tooltip("重启 jijm 后生效")
+		})
+
 		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
 			iconButton(c, iconEsc, "close settings", "关闭", false,
 				func() { a.settingsOpen = false })
@@ -190,11 +242,16 @@ func (a *App) settingsView(c *ui.Context) {
 	a.filePickerView(c)
 }
 
-// openHCFilePicker starts in the current executable's directory, or the
-// home directory when there is no usable value.
+// openHCFilePicker opens the local chooser for the hc executable.
 func (a *App) openHCFilePicker() {
+	a.openFilePicker(pathTargetHC)
+}
+
+// openFilePicker starts in the current value's directory, or the home
+// directory when there is no usable value.
+func (a *App) openFilePicker(target string) {
 	start := ""
-	if path := strings.TrimSpace(a.cfg.HCPath); path != "" && filepath.IsAbs(path) {
+	if path := strings.TrimSpace(a.pathValue(target)); path != "" && filepath.IsAbs(path) {
 		start = filepath.Dir(path)
 	}
 	if start == "" {
@@ -206,17 +263,18 @@ func (a *App) openHCFilePicker() {
 		start = string(filepath.Separator)
 	}
 	p := &a.settingsForm.picker
+	p.target = target
 	p.open = true
 	p.dir = start
 	p.entries = nil
 	p.selected = ""
 	p.err = ""
-	a.loadHCFilePicker()
+	a.loadFilePicker()
 }
 
-// loadHCFilePicker lists the current directory through this process's
-// filesystem: the hc executable is always local.
-func (a *App) loadHCFilePicker() {
+// loadFilePicker lists the current directory through this process's
+// filesystem: hc, Node and the sidecar are always local.
+func (a *App) loadFilePicker() {
 	p := &a.settingsForm.picker
 	entries, err := readLocalDir(p.dir)
 	if err != nil {
@@ -227,6 +285,9 @@ func (a *App) loadHCFilePicker() {
 	p.err = ""
 	p.entries = entries
 }
+
+// loadHCFilePicker is the hc-named alias older tests use.
+func (a *App) loadHCFilePicker() { a.loadFilePicker() }
 
 // readLocalDir reads one directory: directories can be entered, files are
 // offered for selection. Directories sort first, then by name.
@@ -259,7 +320,7 @@ func (a *App) filePickerEnter(name string) {
 	p := &a.settingsForm.picker
 	p.dir = filepath.Join(p.dir, name)
 	p.selected = ""
-	a.loadHCFilePicker()
+	a.loadFilePicker()
 }
 
 func (a *App) filePickerUp() {
@@ -270,7 +331,7 @@ func (a *App) filePickerUp() {
 	}
 	p.dir = parent
 	p.selected = ""
-	a.loadHCFilePicker()
+	a.loadFilePicker()
 }
 
 func (a *App) filePickerSelect(name string) {
@@ -278,66 +339,182 @@ func (a *App) filePickerSelect(name string) {
 	p.selected = filepath.Join(p.dir, name)
 }
 
-// confirmHCFilePicker applies the chosen executable and closes only on
-// success; an unusable choice keeps the chooser open for another try.
-func (a *App) confirmHCFilePicker() {
+// confirmFilePicker applies the chosen file to the picker's target and
+// closes only on success; an unusable choice keeps the chooser open for
+// another try.
+func (a *App) confirmFilePicker() {
 	p := &a.settingsForm.picker
 	if !p.open || p.selected == "" {
 		return
 	}
-	if !a.applyHCPath(p.selected) {
+	if !a.applyPath(p.target, p.selected) {
 		return
 	}
 	p.open = false
 }
 
-// validateHCPath requires a regular executable file. A directory or a
-// non-executable file cannot be run as hc.
-func validateHCPath(path string) error {
+// confirmHCFilePicker is the hc-named alias older tests use.
+func (a *App) confirmHCFilePicker() { a.confirmFilePicker() }
+
+// pathValue is the configured value of one target, or "" for autodetect.
+func (a *App) pathValue(target string) string {
+	switch target {
+	case pathTargetNode:
+		return a.cfg.NodePath
+	case pathTargetSidecar:
+		return a.cfg.SidecarPath
+	default:
+		return a.cfg.HCPath
+	}
+}
+
+// setPathValue writes one target's configured value.
+func (a *App) setPathValue(target, path string) {
+	switch target {
+	case pathTargetNode:
+		a.cfg.NodePath = path
+	case pathTargetSidecar:
+		a.cfg.SidecarPath = path
+	default:
+		a.cfg.HCPath = path
+	}
+}
+
+// pathName is the target's name in messages.
+func pathName(target string) string {
+	switch target {
+	case pathTargetNode:
+		return "Node"
+	case pathTargetSidecar:
+		return "sidecar"
+	default:
+		return "hc"
+	}
+}
+
+// autodetectPath probes for one target without reading a configured path.
+func autodetectPath(target string) string {
+	switch target {
+	case pathTargetNode:
+		return findNodePath()
+	case pathTargetSidecar:
+		return findSidecarPath()
+	default:
+		return findHCPath()
+	}
+}
+
+// validateExecutablePath requires a regular executable file. A directory or
+// a non-executable file cannot be run.
+func validateExecutablePath(name, path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("hc 路径不可用：%v", err)
+		return fmt.Errorf("%s 路径不可用：%v", name, err)
 	}
 	if info.IsDir() {
-		return errors.New("hc 路径是目录，需要可执行文件")
+		return fmt.Errorf("%s 路径是目录，需要可执行文件", name)
 	}
 	if info.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("hc 路径不可执行：%s", path)
+		return fmt.Errorf("%s 路径不可执行：%s", name, path)
 	}
 	return nil
 }
 
-// applyHCPath saves a chosen executable and reconnects at once. It
-// reports whether the path was accepted.
-func (a *App) applyHCPath(path string) bool {
-	path = filepath.Clean(path)
-	if err := validateHCPath(path); err != nil {
-		a.notify(err.Error(), true)
-		return false
+// validateSidecarPath requires a regular file: main.mjs is run by Node, so
+// it does not need an executable bit.
+func validateSidecarPath(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("sidecar 路径不可用：%v", err)
 	}
-	a.cfg.HCPath = path
-	a.hcPath = path
-	queueSettings(func(s *settingsState) { s.HCPath = path })
-	a.reconnectHC()
-	return true
+	if info.IsDir() {
+		return errors.New("sidecar 路径是目录，需要 main.mjs 文件")
+	}
+	return nil
 }
 
-// detectHCPath fills the field with the hc found in PATH.
-func (a *App) detectHCPath() {
-	path := findHCPath()
+// validateHCPath requires a regular executable file. A directory or a
+// non-executable file cannot be run as hc.
+func validateHCPath(path string) error {
+	return validateExecutablePath("hc", path)
+}
+
+// applyHCPath saves a chosen hc executable and reconnects at once. It
+// reports whether the path was accepted.
+func (a *App) applyHCPath(path string) bool {
+	return a.applyPath(pathTargetHC, path)
+}
+
+// applyPath saves one chosen path. hc reconnects at once; Node and the
+// sidecar already have running child processes, so those say a restart is
+// needed instead of pretending they can be swapped live.
+func (a *App) applyPath(target, path string) bool {
+	path = filepath.Clean(path)
+	switch target {
+	case pathTargetSidecar:
+		if err := validateSidecarPath(path); err != nil {
+			a.notify(err.Error(), true)
+			return false
+		}
+		a.cfg.SidecarPath = path
+		queueSettings(func(s *settingsState) { s.SidecarPath = path })
+		a.notify("sidecar 路径已保存，重启 jijm 后生效", false)
+		return true
+	case pathTargetNode:
+		if err := validateExecutablePath("Node", path); err != nil {
+			a.notify(err.Error(), true)
+			return false
+		}
+		a.cfg.NodePath = path
+		queueSettings(func(s *settingsState) { s.NodePath = path })
+		a.notify("Node 路径已保存，重启 jijm 后生效", false)
+		return true
+	default:
+		if err := validateHCPath(path); err != nil {
+			a.notify(err.Error(), true)
+			return false
+		}
+		a.cfg.HCPath = path
+		a.hcPath = path
+		queueSettings(func(s *settingsState) { s.HCPath = path })
+		a.reconnectHC()
+		return true
+	}
+}
+
+// detectHCPath fills the field with the hc found by autodetect.
+func (a *App) detectHCPath() { a.detectPath(pathTargetHC) }
+
+// detectPath fills one field with the path autodetect finds. It never reads
+// the configured path, so it can recover from a wrong value.
+func (a *App) detectPath(target string) {
+	path := autodetectPath(target)
 	if path == "" {
-		a.notify("PATH 中未找到 hc", true)
+		a.notify(fmt.Sprintf("未找到 %s：已搜索 JIJM_%s、PATH 与常见安装目录；请在设置里指定 %s 路径",
+			pathName(target), strings.ToUpper(pathName(target)), pathName(target)), true)
 		return
 	}
-	a.applyHCPath(path)
+	a.applyPath(target, path)
 }
 
 // resetHCPath goes back to autodetect, both on disk and now.
-func (a *App) resetHCPath() {
-	a.cfg.HCPath = ""
-	a.hcPath = findHCPath()
-	queueSettings(func(s *settingsState) { s.HCPath = "" })
-	a.reconnectHC()
+func (a *App) resetHCPath() { a.resetPath(pathTargetHC) }
+
+// resetPath clears one configured path, including what is on disk.
+func (a *App) resetPath(target string) {
+	a.setPathValue(target, "")
+	switch target {
+	case pathTargetNode:
+		queueSettings(func(s *settingsState) { s.NodePath = "" })
+		a.notify("Node 路径已重置为自动检测，重启 jijm 后生效", false)
+	case pathTargetSidecar:
+		queueSettings(func(s *settingsState) { s.SidecarPath = "" })
+		a.notify("sidecar 路径已重置为自动检测，重启 jijm 后生效", false)
+	default:
+		a.hcPath = findHCPath()
+		queueSettings(func(s *settingsState) { s.HCPath = "" })
+		a.reconnectHC()
+	}
 }
 
 // reconnectHC rebuilds the hc client after a path change. Without a
@@ -359,15 +536,28 @@ func (a *App) reconnectHC() {
 	a.notify("hc 路径已更新，正在重连", false)
 }
 
-// filePickerView is the local executable chooser: directories open, a
-// file is selected with one click, and the check writes it to hc_path.
+// pickerName labels the chooser's target: hc, node or sidecar.
+func (a *App) pickerName() string {
+	switch a.settingsForm.picker.target {
+	case pathTargetNode:
+		return "node"
+	case pathTargetSidecar:
+		return "sidecar"
+	default:
+		return "hc"
+	}
+}
+
+// filePickerView is the local file chooser: directories open, a file is
+// selected with one click, and the check writes it to the target's path.
 func (a *App) filePickerView(c *ui.Context) {
 	p := &a.settingsForm.picker
+	name := a.pickerName()
 	ui.Modal(c, &p.open, func() {
 		t := c.Theme()
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label("hc file picker")
+			ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
 			ui.Text(c, p.dir).FontSize(12).Font("monospace").SingleLine().Grow(1)
 		})
 		if p.selected != "" {
@@ -380,8 +570,8 @@ func (a *App) filePickerView(c *ui.Context) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
 				ui.Text(c, p.err).FontSize(11).TextColor(t.Danger).SingleLine().Grow(1)
-				iconButton(c, iconRefresh, "retry hc listing", "重试", false,
-					a.loadHCFilePicker)
+				iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
+					a.loadFilePicker)
 			})
 		default:
 			ui.Scroll(c).MaxHeight(260).FillWidth().Children(func() {
@@ -404,13 +594,13 @@ func (a *App) filePickerView(c *ui.Context) {
 		}
 
 		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-			iconButton(c, iconUp, "up hc directory", "上一级",
+			iconButton(c, iconUp, "up "+name+" directory", "上一级",
 				filepath.Dir(p.dir) == p.dir, a.filePickerUp)
-			iconButton(c, iconRefresh, "refresh hc directory", "刷新", false,
-				a.loadHCFilePicker)
-			iconButton(c, iconCheck, "choose hc executable", "选择",
-				p.selected == "" || p.err != "", a.confirmHCFilePicker)
-			iconButton(c, iconEsc, "close hc file picker", "关闭", false,
+			iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新", false,
+				a.loadFilePicker)
+			iconButton(c, iconCheck, "choose "+name+" file", "选择",
+				p.selected == "" || p.err != "", a.confirmFilePicker)
+			iconButton(c, iconEsc, "close "+name+" file picker", "关闭", false,
 				func() { p.open = false })
 		})
 	})
@@ -428,7 +618,7 @@ func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled b
 	}
 	b := ui.ButtonBase(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).
 		Padding(3, 6).Radius(6).Gap(8).
-		Label("hc entry " + name).Disabled(!enabled).Children(func() {
+		Label(a.pickerName() + " entry " + name).Disabled(!enabled).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
 		text := ui.Text(c, name).FontSize(12).SingleLine()
 		if selected {

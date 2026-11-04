@@ -357,7 +357,7 @@ Shell 是检查器第五页，也是 composer 行里的终端图标入口；它�
 
 ### 5.1 启动
 
-1. 解析 `hc` 路径：settings 里的显式路径优先，否则 `hc.FindPath()` 从 PATH 自动检测。
+1. 解析 `hc` 路径：`JIJM_HC` → settings 里的显式路径 → `PATH` → 固定安装目录（`hc.Find`）；找不到时把搜索过的位置写进侧栏提示。
 2. 起 conn A（RPC）、conn B（events）。
 3. conn B `events.subscribe` → `{seq, terminals}`，立即渲染。
 4. 从 terminal labels 里收集 `jijm.run`，按需 `doc.get("jijm.r."+id)`（doc 名上限 32 字符，所以 run-id 用 16 位 hex）。
@@ -576,15 +576,17 @@ type Run struct {
   "model": "sonnet",
   "theme": "dark",
   "hc_path": "/opt/homebrew/bin/hc",
+  "node_path": "/opt/homebrew/bin/node",
+  "sidecar_path": "/Applications/jijm.app/Contents/Resources/sidecar/main.mjs",
   "notifications": false
 }
 ```
 
 - **位置**：`os.UserConfigDir()/jijm/settings.json`（macOS 即 `~/Library/Application Support/jijm/settings.json`）；`JIJM_SETTINGS` 可覆盖路径（开发/测试）。
 - **原子写**：同目录临时文件 → 写 JSON → `chmod 0600` → `rename`。一个后台 goroutine 按队列顺序读-改-写，避免后到的补丁被先到的覆盖。不做数据库。文件缺失视为默认；解析失败回退默认并提示一次。
-- **默认值**：`model` 空 = 用 CLI 自己配置的模型；`theme` 空 = system；`hc_path` 空 = PATH 自动检测；`notifications` 缺省 = 开（字段用指针，区分「关」和「没写过」）。
-- **弹窗**：模型下拉 `default / haiku / sonnet / opus / custom`（custom 另给 model id 输入框）；主题 `system / light / dark`；通知开关；hc 路径输入框只读，旁边是文件选择器、自动检测和重置。hc 可执行文件只能是本机的，选择器直接读本进程文件系统。
-- **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关保存后，后续编排器 turn 结束通知按新值，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效。
+- **默认值**：`model` 空 = 用 CLI 自己配置的模型；`theme` 空 = system；`hc_path` / `node_path` / `sidecar_path` 空 = 自动检测；`notifications` 缺省 = 开（字段用指针，区分「关」和「没写过」）。
+- **弹窗**：模型下拉 `default / haiku / sonnet / opus / custom`（custom 另给 model id 输入框）；主题 `system / light / dark`；通知开关；hc / Node / sidecar 路径输入框只读，旁边是文件选择器、自动检测和重置。三者都只能是本机的，选择器直接读本进程文件系统；hc 与 Node 要求可执行文件，sidecar 要求普通文件（`main.mjs`）。
+- **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关保存后，后续编排器 turn 结束通知按新值，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。
 - `active_chat` 是最近活动的 chat；`browser_url` 只用来在下次启动时填好 Browser 地址栏，不自动加载。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
@@ -927,8 +929,8 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 - **Files**：只读；文本预览上限 512 KB，超出标记截断；含 NUL 视为二进制，只显示大小。
 - **Shell**：每个 App 一个，启动时固定 machine + cwd；切换项目/Run 不会改目标，必须重启。它不是 worker，不经过编排器。
 - **设置**
-  - 只写本地 `settings.json`；hc 路径必须是本机可执行文件，只能通过选择器或自动检测写入，不能手填。
-  - 启动前或停止中改 hc 路径要重启；运行中改路径立即重连。
+  - 只写本地 `settings.json`；hc / Node 路径必须是本机可执行文件，sidecar 路径必须是本机文件，只能通过选择器或自动检测写入，不能手填。
+  - 启动前或停止中改 hc 路径要重启；运行中改路径立即重连。Node/sidecar 路径始终要重启后生效。
   - 模型变化只替换空闲 sidecar；正在跑的 turn 到 `turn_end` 才换，sidecar 队列非空时延后。
   - 通知开关当前只约束编排器 turn 结束通知；worker `blocked/error/done` 的 mygo 通知没有读取该开关。
 - **Browser**：永远是本机 WebView，不跟随远端；页面只在真实窗口渲染。
@@ -1003,7 +1005,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 ### M5.1 — 图片、设置与 chat 工作流（已实现）
 
 - composer 图片附件（本机选择器、剪贴板粘贴、无焦点 Cmd+V 后备链）；消息气泡、assistant Markdown 图片与工具产物缩略图；历史回放用户图片占位。
-- 设置弹窗：模型、主题、通知开关、hc 路径（只读 + 选择器 + 自动检测）；原子写本地 `settings.json`。
+- 设置弹窗：模型、主题、通知开关、hc / Node / sidecar 路径（只读 + 选择器 + 自动检测）；原子写本地 `settings.json`。
 - chat 重命名、删除确认与影响说明、侧栏过滤；Git 的 per-file / commit / 全部改动 / worktree 选择。
 - 验收：图片不落盘；设置在下次启动保留；删除 chat 不杀 worker；远端项目不尝试加载本机图片。
 

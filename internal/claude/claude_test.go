@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -308,5 +310,171 @@ done
 	zero := waitMessage(t, session.Events())
 	if zero.Type != "queued" || zero.Queued == nil || *zero.Queued != 0 {
 		t.Fatalf("drained queued frame %+v", zero)
+	}
+}
+
+// stubNodeLookup replaces the filesystem and PATH seams for one test.
+func stubNodeLookup(t *testing.T, exists func(string) bool, lookup func(string) (string, error), home string) {
+	t.Helper()
+	oldExists, oldLookup, oldHome := fileExists, lookupPath, userHomeDir
+	t.Cleanup(func() { fileExists, lookupPath, userHomeDir = oldExists, oldLookup, oldHome })
+	fileExists = exists
+	lookupPath = lookup
+	userHomeDir = func() (string, error) { return home, nil }
+}
+
+func TestFindNodePriority(t *testing.T) {
+	home := "/home/tester"
+	present := map[string]bool{
+		"/env/node":                    true,
+		"/settings/node":               true,
+		"/path/node":                   true,
+		"/opt/homebrew/bin/node":       true,
+		"/usr/local/bin/node":          true,
+		"/home/tester/.local/bin/node": true,
+	}
+	stubNodeLookup(t,
+		func(p string) bool { return present[filepath.Clean(p)] },
+		func(string) (string, error) { return "/path/node", nil },
+		home,
+	)
+	t.Setenv("JIJM_NODE", "/env/node")
+	t.Setenv("JIJM_SIDECAR", "")
+	t.Setenv("JIJM_HC", "")
+
+	// JIJM_NODE beats settings and PATH.
+	if got, err := FindNode("/settings/node"); err != nil || got != "/env/node" {
+		t.Fatalf("env: %q, %v", got, err)
+	}
+
+	// Settings beat PATH.
+	t.Setenv("JIJM_NODE", "")
+	if got, err := FindNode("/settings/node"); err != nil || got != "/settings/node" {
+		t.Fatalf("settings: %q, %v", got, err)
+	}
+
+	// PATH beats the fixed directories.
+	if got, err := FindNode(""); err != nil || got != "/path/node" {
+		t.Fatalf("PATH: %q, %v", got, err)
+	}
+
+	// Without PATH, the Homebrew location is tried first.
+	stubNodeLookup(t,
+		func(p string) bool { return present[filepath.Clean(p)] },
+		func(string) (string, error) { return "", exec.ErrNotFound },
+		home,
+	)
+	if got, err := FindNode(""); err != nil || got != "/opt/homebrew/bin/node" {
+		t.Fatalf("fixed: %q, %v", got, err)
+	}
+}
+
+func TestFindNodeFindsNvmNewestFirst(t *testing.T) {
+	home := t.TempDir()
+	for _, version := range []string{"v9.0.0", "v20.1.0"} {
+		path := filepath.Join(home, ".nvm", "versions", "node", version, "bin", "node")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Only the temporary home exists; the real /opt/homebrew must not win.
+	stubNodeLookup(t,
+		func(p string) bool {
+			_, err := os.Stat(p)
+			return err == nil && strings.HasPrefix(p, home)
+		},
+		func(string) (string, error) { return "", exec.ErrNotFound },
+		home,
+	)
+	t.Setenv("JIJM_NODE", "")
+
+	want := filepath.Join(home, ".nvm", "versions", "node", "v20.1.0", "bin", "node")
+	if got, err := FindNode(""); err != nil || got != want {
+		t.Fatalf("nvm: %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestFindNodeMissingErrorIsActionable(t *testing.T) {
+	stubNodeLookup(t,
+		func(string) bool { return false },
+		func(string) (string, error) { return "", exec.ErrNotFound },
+		"/home/tester",
+	)
+	t.Setenv("JIJM_NODE", "")
+
+	_, err := FindNode("")
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("error %v is not ErrUnavailable", err)
+	}
+	for _, want := range []string{"在设置里指定 Node 路径", "已搜索", "/opt/homebrew/bin/node", ".nvm", "/usr/bin/node"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err, want)
+		}
+	}
+}
+
+func TestFindSidecarPrefersBundleThenDevTree(t *testing.T) {
+	oldExists, oldExe, oldWD := fileExists, executablePath, workingDir
+	t.Cleanup(func() { fileExists, executablePath, workingDir = oldExists, oldExe, oldWD })
+	fileExists = oldExists
+	t.Setenv("JIJM_SIDECAR", "")
+
+	root := t.TempDir()
+	exe := filepath.Join(root, "MyApp.app", "Contents", "MacOS", "jijm")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("go binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(root, "MyApp.app", "Contents", "Resources", "sidecar", "main.mjs")
+	if err := os.MkdirAll(filepath.Dir(bundle), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundle, []byte("// sidecar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	executablePath = func() (string, error) { return exe, nil }
+	workingDir = func() (string, error) { return t.TempDir(), nil }
+
+	if got, err := FindSidecar(""); err != nil || got != bundle {
+		t.Fatalf("bundle: %q, %v; want %q", got, err, bundle)
+	}
+
+	// Without a bundle file the development tree is the fallback.
+	if err := os.Remove(bundle); err != nil {
+		t.Fatal(err)
+	}
+	dev := t.TempDir()
+	devSidecar := filepath.Join(dev, "sidecar", "main.mjs")
+	if err := os.MkdirAll(filepath.Dir(devSidecar), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(devSidecar, []byte("// sidecar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workingDir = func() (string, error) { return dev, nil }
+	if got, err := FindSidecar(""); err != nil || got != devSidecar {
+		t.Fatalf("dev: %q, %v; want %q", got, err, devSidecar)
+	}
+
+	// Settings win over both, and JIJM_SIDECAR wins over settings.
+	configured := filepath.Join(t.TempDir(), "main.mjs")
+	if err := os.WriteFile(configured, []byte("// configured"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FindSidecar(configured); err != nil || got != configured {
+		t.Fatalf("settings: %q, %v", got, err)
+	}
+	fromEnv := filepath.Join(t.TempDir(), "main.mjs")
+	if err := os.WriteFile(fromEnv, []byte("// env"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JIJM_SIDECAR", fromEnv)
+	if got, err := FindSidecar(configured); err != nil || got != fromEnv {
+		t.Fatalf("env: %q, %v", got, err)
 	}
 }

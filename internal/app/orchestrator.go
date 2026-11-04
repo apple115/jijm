@@ -77,6 +77,8 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	gen := c.generation
 	resume := c.meta.SessionID
 	model := a.cfg.Model
+	nodePath := a.cfg.NodePath
+	sidecarPath := a.cfg.SidecarPath
 	a.mirrorActive(c)
 
 	go func() {
@@ -85,6 +87,8 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			Resume:       resume,
 			SystemPrompt: prompt,
 			Model:        model,
+			NodePath:     nodePath,
+			SidecarPath:  sidecarPath,
 		})
 		if err != nil {
 			a.submit(func() { a.failChatStart(c, gen, err) })
@@ -754,8 +758,9 @@ func truncate(s string, limit int) string {
 // settingsState is the only thing jijm persists (docs/architecture.md
 // 8.3): the last Claude session id as a fallback, the run the window
 // followed, the active chat, the window's size, the Browser tab's last
-// URL, and the preferences from the settings modal. An old file with
-// just session_id loads with the other fields at their defaults.
+// URL, and the preferences from the settings modal (model, theme,
+// notifications and the hc, Node and sidecar paths). An old file with just
+// session_id loads with the other fields at their defaults.
 type settingsState struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	SelectedRun     string          `json:"selected_run,omitempty"`
@@ -771,6 +776,12 @@ type settingsState struct {
 	Theme string `json:"theme,omitempty"`
 	// HCPath is an explicit hc executable; empty means autodetect.
 	HCPath string `json:"hc_path,omitempty"`
+	// NodePath is an explicit Node executable for the Claude sidecar;
+	// empty means autodetect. A change takes effect after a restart.
+	NodePath string `json:"node_path,omitempty"`
+	// SidecarPath is an explicit sidecar/main.mjs; empty means autodetect.
+	// A change takes effect after a restart.
+	SidecarPath string `json:"sidecar_path,omitempty"`
 	// Notifications is nil when the setting was never written, which
 	// means on.
 	Notifications *bool `json:"notifications,omitempty"`

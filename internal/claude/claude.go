@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -73,9 +74,12 @@ type Options struct {
 	SystemPrompt string
 	// Model overrides the CLI's configured model when set.
 	Model string
-	// NodePath is the Node executable; empty means find "node" in PATH.
+	// NodePath is the Node executable from settings; empty means autodetect
+	// (JIJM_NODE, PATH and the usual install directories, see FindNode).
 	NodePath string
-	// SidecarPath is sidecar/main.mjs; empty means Find.
+	// SidecarPath is sidecar/main.mjs from settings; empty means autodetect
+	// (JIJM_SIDECAR, the app bundle and the development tree, see
+	// FindSidecar).
 	SidecarPath string
 	// Stderr receives the sidecar's logs; nil means os.Stderr.
 	Stderr io.Writer
@@ -94,37 +98,191 @@ type Session struct {
 	closeOnce sync.Once
 }
 
-// Find locates sidecar/main.mjs. JIJM_SIDECAR wins; then the executable's
-// bundle layout; then the current directory (go run / dev builds).
+// Lookup seams. Tests replace them to describe a machine without touching
+// the real filesystem, PATH or HOME.
+var (
+	fileExists = func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	}
+	lookupPath     = exec.LookPath
+	userHomeDir    = os.UserHomeDir
+	executablePath = os.Executable
+	workingDir     = os.Getwd
+)
+
+// Find locates sidecar/main.mjs with no configured path. It is FindSidecar
+// without settings, kept for callers that only probe the development tree.
 func Find() (string, error) {
-	if p := os.Getenv("JIJM_SIDECAR"); p != "" {
+	return FindSidecar("")
+}
+
+// FindSidecar locates sidecar/main.mjs. JIJM_SIDECAR wins, then the path
+// saved in settings, then the app bundle layout derived from
+// os.Executable(), then the development tree (the working directory and its
+// parents). The error lists every location it searched, so a launch from
+// Finder, where cwd is "/" and PATH is minimal, says what to fix.
+func FindSidecar(configured string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv("JIJM_SIDECAR")); p != "" {
 		if fileExists(p) {
-			return p, nil
+			return filepath.Clean(p), nil
 		}
-		return "", fmt.Errorf("%w: JIJM_SIDECAR=%s", ErrUnavailable, p)
+		return "", fmt.Errorf("%w: JIJM_SIDECAR=%s 不存在；请在设置里指定 sidecar 路径（%s）",
+			ErrUnavailable, p, sidecarSearched())
 	}
-	var candidates []string
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(dir, "sidecar", "main.mjs"),
-			filepath.Join(dir, "..", "Resources", "sidecar", "main.mjs"),
-		)
+	if p := strings.TrimSpace(configured); p != "" {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+		return "", fmt.Errorf("%w: 设置里的 sidecar 路径 %s 不存在；请在设置里指定 sidecar 路径（%s）",
+			ErrUnavailable, p, sidecarSearched())
 	}
-	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, walkUp(wd, "sidecar/main.mjs")...)
-	}
-	for _, p := range candidates {
+	for _, p := range sidecarCandidates() {
 		if fileExists(p) {
 			return filepath.Clean(p), nil
 		}
 	}
-	return "", fmt.Errorf("%w: sidecar/main.mjs not found", ErrUnavailable)
+	return "", fmt.Errorf("%w: 未找到 sidecar/main.mjs（%s）；请在设置里指定 sidecar 路径，或设置 JIJM_SIDECAR",
+		ErrUnavailable, sidecarSearched())
 }
 
-func fileExists(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && !info.IsDir()
+// sidecarSearched names every location FindSidecar tries, for error
+// messages.
+func sidecarSearched() string {
+	return "已搜索：JIJM_SIDECAR、设置中的 sidecar 路径、" + strings.Join(sidecarCandidates(), "、")
+}
+
+// sidecarCandidates is the packaged layout first, then the development
+// tree. A macOS .app keeps resources in Contents/Resources, next to
+// Contents/MacOS; elsewhere mygo puts them beside the executable.
+func sidecarCandidates() []string {
+	var out []string
+	if exe, err := executablePath(); err == nil {
+		dir := filepath.Dir(exe)
+		out = append(out,
+			filepath.Join(dir, "..", "Resources", "sidecar", "main.mjs"),
+			filepath.Join(dir, "Resources", "sidecar", "main.mjs"),
+			filepath.Join(dir, "sidecar", "main.mjs"),
+		)
+	}
+	if wd, err := workingDir(); err == nil {
+		out = append(out, walkUp(wd, "sidecar/main.mjs")...)
+	}
+	return out
+}
+
+// FindNode resolves the Node executable. JIJM_NODE wins, then the path saved
+// in settings, then PATH, then the directories a Finder-launched app does
+// not inherit (/opt/homebrew/bin and friends), then nvm and fnm versions
+// newest first. An explicit path that does not exist is an error rather than
+// a silent fallback; the not-found error lists every location searched and
+// how to set one in settings.
+func FindNode(configured string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv("JIJM_NODE")); p != "" {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+		return "", fmt.Errorf("%w: JIJM_NODE=%s 不存在；请在设置里指定 Node 路径（%s）",
+			ErrUnavailable, p, nodeSearched())
+	}
+	if p := strings.TrimSpace(configured); p != "" {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+		return "", fmt.Errorf("%w: 设置里的 Node 路径 %s 不存在；请在设置里指定 Node 路径（%s）",
+			ErrUnavailable, p, nodeSearched())
+	}
+	if p, err := lookupPath("node"); err == nil && p != "" {
+		return p, nil
+	}
+	for _, p := range nodeCandidates() {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+	}
+	return "", fmt.Errorf("%w: 未找到 node（%s）；请在设置里指定 Node 路径，或设置 JIJM_NODE",
+		ErrUnavailable, nodeSearched())
+}
+
+// nodeSearched names every location FindNode tries, for error messages.
+func nodeSearched() string {
+	return "已搜索：JIJM_NODE、设置中的 Node 路径、PATH、" + strings.Join(nodeCandidates(), "、")
+}
+
+// nodeCandidates is the fixed install directories, then the Node versions
+// installed by nvm and fnm, newest first.
+func nodeCandidates() []string {
+	var out []string
+	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+		out = append(out, filepath.Join(dir, "node"))
+	}
+	home, _ := userHomeDir()
+	if home != "" {
+		out = append(out,
+			filepath.Join(home, ".local", "bin", "node"),
+			filepath.Join(home, "bin", "node"),
+		)
+	}
+	out = append(out, "/usr/bin/node")
+	if home != "" {
+		out = append(out, versionManagerNodes(home)...)
+	}
+	return out
+}
+
+// versionManagerNodes lists node under the usual nvm and fnm layouts,
+// newest version first so the most recently installed runtime wins.
+func versionManagerNodes(home string) []string {
+	var out []string
+	for _, pattern := range []string{
+		filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"),
+		filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "node"),
+	} {
+		matches, _ := filepath.Glob(pattern)
+		if len(matches) == 0 {
+			// Keep the pattern in the list so the not-found error says
+			// where nvm and fnm would live.
+			out = append(out, pattern)
+			continue
+		}
+		sort.SliceStable(matches, func(i, j int) bool {
+			return versionGreater(versionInPath(matches[i]), versionInPath(matches[j]))
+		})
+		out = append(out, matches...)
+	}
+	return out
+}
+
+// versionInPath finds the "v1.2.3" segment of an nvm/fnm path.
+func versionInPath(p string) string {
+	for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
+		if len(seg) > 1 && seg[0] == 'v' && seg[1] >= '0' && seg[1] <= '9' {
+			return seg
+		}
+	}
+	return ""
+}
+
+// versionGreater compares dotted version strings numerically, so v20 beats
+// v9.
+func versionGreater(a, b string) bool {
+	as := strings.Split(strings.TrimPrefix(a, "v"), ".")
+	bs := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		ai, aerr := strconv.Atoi(as[i])
+		bi, berr := strconv.Atoi(bs[i])
+		switch {
+		case aerr == nil && berr == nil:
+			if ai != bi {
+				return ai > bi
+			}
+		default:
+			if as[i] != bs[i] {
+				return as[i] > bs[i]
+			}
+		}
+	}
+	return len(as) > len(bs)
 }
 
 // walkUp looks for rel in dir and its parents, so a dev build finds the
@@ -145,21 +303,13 @@ func walkUp(dir, rel string) []string {
 // Start spawns the sidecar and sends start. The session stays alive until
 // Close or until the SDK process ends; Events closes when it does.
 func Start(ctx context.Context, opts Options) (*Session, error) {
-	sidecar := opts.SidecarPath
-	if sidecar == "" {
-		var err error
-		sidecar, err = Find()
-		if err != nil {
-			return nil, err
-		}
+	sidecar, err := FindSidecar(opts.SidecarPath)
+	if err != nil {
+		return nil, err
 	}
-	node := opts.NodePath
-	if node == "" {
-		var err error
-		node, err = exec.LookPath("node")
-		if err != nil {
-			return nil, fmt.Errorf("%w: node not found in PATH", ErrUnavailable)
-		}
+	node, err := FindNode(opts.NodePath)
+	if err != nil {
+		return nil, err
 	}
 	// The SDK is a Node package beside the script; a missing node_modules
 	// gives a clear "npm install" error from Node itself.
@@ -183,7 +333,8 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("%w: start sidecar: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: 启动 sidecar 失败（node=%s，sidecar=%s）：%v；请在设置里指定 Node/sidecar 路径",
+			ErrUnavailable, node, sidecar, err)
 	}
 
 	s := &Session{

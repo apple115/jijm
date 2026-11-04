@@ -68,6 +68,31 @@ func TestSidecarUsesTheConfiguredModel(t *testing.T) {
 	}
 }
 
+func TestSidecarUsesConfiguredNodeAndSidecarPaths(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cfg.NodePath = "/chosen/node"
+	a.cfg.SidecarPath = "/chosen/main.mjs"
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+	if opts.NodePath != "/chosen/node" || opts.SidecarPath != "/chosen/main.mjs" {
+		t.Fatalf("node=%q sidecar=%q", opts.NodePath, opts.SidecarPath)
+	}
+}
+
 func TestModelChangeRestartsAnIdleSidecar(t *testing.T) {
 	settingsFile(t)
 	old := startSidecar
@@ -390,5 +415,159 @@ func TestSettingsViewRendersTheFilePicker(t *testing.T) {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("%q missing from the chooser: %q", want, tt.Texts())
 		}
+	}
+}
+
+func TestNodeAndSidecarPathsSaveAndRenderReadOnly(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := filepath.Join(dir, "main.mjs")
+	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	if !a.applyPath(pathTargetNode, node) {
+		t.Fatal("a valid Node path was rejected")
+	}
+	if !a.applyPath(pathTargetSidecar, sidecar) {
+		t.Fatal("a valid sidecar path was rejected")
+	}
+	if a.cfg.NodePath != node || a.cfg.SidecarPath != sidecar {
+		t.Fatalf("cfg node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
+	}
+	if len(a.notices) != 2 {
+		t.Fatalf("notices %+v", a.notices)
+	}
+	for _, n := range a.notices {
+		if n.isErr || !strings.Contains(n.text, "重启 jijm 后生效") {
+			t.Errorf("notice %+v must ask for a restart", n)
+		}
+	}
+
+	waitSettings()
+	got := loadSettings()
+	if got.NodePath != node || got.SidecarPath != sidecar {
+		t.Fatalf("saved node=%q sidecar=%q", got.NodePath, got.SidecarPath)
+	}
+
+	a.openSettings()
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	for _, want := range []string{"node path", "sidecar path"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
+		}
+	}
+
+	if err := tt.Click("node path"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("typed-by-hand")
+	tt.Frame()
+	if a.cfg.NodePath != node {
+		t.Fatalf("a read-only Node field accepted typing: %q", a.cfg.NodePath)
+	}
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), "typed-by-hand") {
+		t.Fatal("the typed text reached the Node field")
+	}
+}
+
+func TestNodeFilePickerSavesAnExecutable(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.cfg.NodePath = node
+	a.openFilePicker(pathTargetNode)
+
+	p := &a.settingsForm.picker
+	if p.target != pathTargetNode || p.dir != dir {
+		t.Fatalf("picker target=%q dir=%q", p.target, p.dir)
+	}
+	a.filePickerSelect("node")
+	a.confirmFilePicker()
+
+	if p.open {
+		t.Fatal("the picker must close after a valid choice")
+	}
+	if a.cfg.NodePath != node {
+		t.Fatalf("applied node %q", a.cfg.NodePath)
+	}
+	waitSettings()
+	if got := loadSettings().NodePath; got != node {
+		t.Fatalf("saved node %q", got)
+	}
+}
+
+func TestSidecarFilePickerAcceptsAFileAndRejectsADirectory(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	sidecar := filepath.Join(dir, "main.mjs")
+	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.cfg.SidecarPath = sidecar
+	a.openFilePicker(pathTargetSidecar)
+	a.filePickerSelect("main.mjs")
+	a.confirmFilePicker()
+	if a.cfg.SidecarPath != sidecar {
+		t.Fatalf("applied sidecar %q", a.cfg.SidecarPath)
+	}
+
+	// A directory is not main.mjs; the field keeps its old value.
+	a.applyPath(pathTargetSidecar, dir)
+	if a.cfg.SidecarPath != sidecar {
+		t.Fatalf("a directory changed the sidecar path to %q", a.cfg.SidecarPath)
+	}
+	if last := a.notices[len(a.notices)-1]; !last.isErr {
+		t.Fatalf("notice %+v", last)
+	}
+}
+
+func TestDetectAndResetPathUseAutodetect(t *testing.T) {
+	settingsFile(t)
+	oldNode, oldSidecar := findNodePath, findSidecarPath
+	t.Cleanup(func() { findNodePath, findSidecarPath = oldNode, oldSidecar })
+	dir := t.TempDir()
+	node := filepath.Join(dir, "node")
+	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sidecar := filepath.Join(dir, "main.mjs")
+	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	findNodePath = func() string { return node }
+	findSidecarPath = func() string { return sidecar }
+
+	a := New("")
+	a.cfg.NodePath = "/wrong/node"
+	a.cfg.SidecarPath = "/wrong/main.mjs"
+	a.detectPath(pathTargetNode)
+	a.detectPath(pathTargetSidecar)
+	if a.cfg.NodePath != node || a.cfg.SidecarPath != sidecar {
+		t.Fatalf("detect node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
+	}
+
+	a.resetPath(pathTargetNode)
+	a.resetPath(pathTargetSidecar)
+	if a.cfg.NodePath != "" || a.cfg.SidecarPath != "" {
+		t.Fatalf("reset node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
+	}
+	waitSettings()
+	got := loadSettings()
+	if got.NodePath != "" || got.SidecarPath != "" {
+		t.Fatalf("saved reset node=%q sidecar=%q", got.NodePath, got.SidecarPath)
 	}
 }
