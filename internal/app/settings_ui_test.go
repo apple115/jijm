@@ -1,0 +1,394 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/claude"
+)
+
+func TestModelSelectionMapsKnownAndCustomIds(t *testing.T) {
+	tests := []struct {
+		model  string
+		choice string
+		custom string
+	}{
+		{"", "default", ""},
+		{"haiku", "haiku", ""},
+		{"sonnet", "sonnet", ""},
+		{"opus", "opus", ""},
+		{"claude-3-7-sonnet-20250219", "custom", "claude-3-7-sonnet-20250219"},
+	}
+	for _, tt := range tests {
+		choice, custom := modelSelection(tt.model)
+		if choice != tt.choice || custom != tt.custom {
+			t.Errorf("modelSelection(%q) = %q, %q", tt.model, choice, custom)
+		}
+	}
+
+	if got := modelFromForm("default", "ignored"); got != "" {
+		t.Errorf("default = %q", got)
+	}
+	if got := modelFromForm("sonnet", "ignored"); got != "sonnet" {
+		t.Errorf("sonnet = %q", got)
+	}
+	if got := modelFromForm("custom", "  my-model  "); got != "my-model" {
+		t.Errorf("custom = %q", got)
+	}
+}
+
+func TestSidecarUsesTheConfiguredModel(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cfg.Model = "haiku"
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+	if opts.Model != "haiku" {
+		t.Fatalf("model %q", opts.Model)
+	}
+}
+
+func TestModelChangeRestartsAnIdleSidecar(t *testing.T) {
+	settingsFile(t)
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cfg.Model = "haiku"
+	c := newChatState("chat 1", "")
+	c.orch = &fakeOrch{}
+	c.orchModel = "haiku"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.settingsForm.modelChoice = "sonnet"
+	a.applySettingsModel()
+
+	opts := waitOptions(t, started)
+	if opts.Model != "sonnet" {
+		t.Fatalf("restarted with %q", opts.Model)
+	}
+	if a.cfg.Model != "sonnet" {
+		t.Fatalf("cfg model %q", a.cfg.Model)
+	}
+	waitSettings()
+	if got := loadSettings().Model; got != "sonnet" {
+		t.Fatalf("saved model %q", got)
+	}
+}
+
+func TestModelChangeWaitsForTurnEnd(t *testing.T) {
+	settingsFile(t)
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cfg.Model = "haiku"
+	c := newChatState("chat 1", "")
+	c.orch = &fakeOrch{}
+	c.orchModel = "haiku"
+	c.orchWorking = true
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.settingsForm.modelChoice = "opus"
+	a.applySettingsModel()
+
+	// A running turn is never cut.
+	select {
+	case opts := <-started:
+		t.Fatalf("restarted mid-turn with %q", opts.Model)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	opts := waitOptions(t, started)
+	if opts.Model != "opus" {
+		t.Fatalf("turn_end restarted with %q", opts.Model)
+	}
+}
+
+func TestApplyThemeInstallsTheSavedLook(t *testing.T) {
+	for _, tc := range []struct {
+		theme string
+		dark  bool
+	}{
+		{"dark", true},
+		{"light", false},
+		{"", false},
+	} {
+		a := New("")
+		a.cfg.Theme = tc.theme
+		var dark bool
+		tt := ui.NewTester(func(c *ui.Context) {
+			a.applyTheme(c)
+			dark = c.Theme().Dark
+			ui.Column(c)
+		}, 200, 100)
+		tt.Frame()
+		if dark != tc.dark {
+			t.Errorf("theme %q rendered dark=%v", tc.theme, dark)
+		}
+	}
+}
+
+func TestApplySettingsThemeSaves(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.settingsForm.theme = "dark"
+	a.applySettingsTheme()
+
+	if a.cfg.Theme != "dark" {
+		t.Fatalf("cfg theme %q", a.cfg.Theme)
+	}
+	waitSettings()
+	if got := loadSettings().Theme; got != "dark" {
+		t.Fatalf("saved theme %q", got)
+	}
+
+	// "system" is stored by omitting the field.
+	a.settingsForm.theme = "system"
+	a.applySettingsTheme()
+	waitSettings()
+	if got := loadSettings().Theme; got != "" {
+		t.Fatalf("system saved as %q", got)
+	}
+}
+
+func TestApplySettingsNotificationsSavesOffAndOn(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+
+	a.settingsForm.notifications = false
+	a.applySettingsNotifications()
+	waitSettings()
+	if a.cfg.notificationsEnabled() {
+		t.Fatal("cfg still notifies")
+	}
+	if got := loadSettings(); got.notificationsEnabled() {
+		t.Fatal("saved file still notifies")
+	}
+
+	a.settingsForm.notifications = true
+	a.applySettingsNotifications()
+	waitSettings()
+	if !loadSettings().notificationsEnabled() {
+		t.Fatal("saved file must notify again")
+	}
+}
+
+func TestReadLocalDirListsDirectoriesFirst(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a-file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "b-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := readLocalDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries %+v", entries)
+	}
+	if entries[0].Name != "b-dir" || !entries[0].Dir {
+		t.Fatalf("first entry %+v", entries[0])
+	}
+	if entries[1].Name != "a-file" || entries[1].Dir {
+		t.Fatalf("second entry %+v", entries[1])
+	}
+}
+
+func TestHCPathPickerWritesAnExecutable(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "hc")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.cfg.HCPath = exe
+	a.openHCFilePicker()
+
+	p := &a.settingsForm.picker
+	if p.dir != dir {
+		t.Fatalf("picker started in %q, want %q", p.dir, dir)
+	}
+	a.filePickerSelect("hc")
+	if p.selected != exe {
+		t.Fatalf("selected %q", p.selected)
+	}
+
+	a.confirmHCFilePicker()
+
+	if a.cfg.HCPath != exe || a.hcPath != exe {
+		t.Fatalf("applied cfg=%q hcPath=%q", a.cfg.HCPath, a.hcPath)
+	}
+	if p.open {
+		t.Fatal("the picker must close after a valid choice")
+	}
+	if len(a.notices) != 1 || a.notices[0].isErr {
+		t.Fatalf("restart notice %+v", a.notices)
+	}
+
+	waitSettings()
+	if got := loadSettings().HCPath; got != exe {
+		t.Fatalf("saved hc path %q", got)
+	}
+}
+
+func TestHCPathPickerRejectsANonExecutable(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "hc.txt")
+	if err := os.WriteFile(file, []byte("not a program"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.cfg.HCPath = file
+	a.openHCFilePicker()
+	a.filePickerSelect("hc.txt")
+	a.confirmHCFilePicker()
+
+	if a.cfg.HCPath != file {
+		t.Fatalf("a bad choice changed the path to %q", a.cfg.HCPath)
+	}
+	if !a.settingsForm.picker.open {
+		t.Fatal("the picker must stay open after a bad choice")
+	}
+	if len(a.notices) != 1 || !a.notices[0].isErr {
+		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+func TestResetHCPathGoesBackToAutodetect(t *testing.T) {
+	settingsFile(t)
+	old := findHCPath
+	t.Cleanup(func() { findHCPath = old })
+	findHCPath = func() string { return "/detected/hc" }
+
+	a := New("")
+	a.cfg.HCPath = "/chosen/hc"
+	a.resetHCPath()
+
+	if a.cfg.HCPath != "" || a.hcPath != "/detected/hc" {
+		t.Fatalf("reset cfg=%q hcPath=%q", a.cfg.HCPath, a.hcPath)
+	}
+	waitSettings()
+	if got := loadSettings().HCPath; got != "" {
+		t.Fatalf("saved hc path %q", got)
+	}
+}
+
+func TestDetectHCPathReportsWhenMissing(t *testing.T) {
+	settingsFile(t)
+	old := findHCPath
+	t.Cleanup(func() { findHCPath = old })
+	findHCPath = func() string { return "" }
+
+	a := New("")
+	a.detectHCPath()
+
+	if len(a.notices) != 1 || !a.notices[0].isErr {
+		t.Fatalf("notices %+v", a.notices)
+	}
+	if a.cfg.HCPath != "" {
+		t.Fatalf("path %q", a.cfg.HCPath)
+	}
+}
+
+func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.cfg.HCPath = "/usr/local/bin/hc"
+	a.openSettings()
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+
+	for _, want := range []string{"settings", "model", "theme", "notifications", "hc path"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
+		}
+	}
+	if !tt.HasText("default") || !tt.HasText("system") {
+		t.Errorf("choices missing: %q", tt.Texts())
+	}
+
+	if err := tt.Click("hc path"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("hc path") {
+		t.Fatal("the path field did not take the keyboard focus")
+	}
+	tt.Type("typed-by-hand")
+	tt.Frame()
+	if a.cfg.HCPath != "/usr/local/bin/hc" {
+		t.Fatalf("a read-only field accepted typing: %q", a.cfg.HCPath)
+	}
+	if strings.Contains(strings.Join(tt.Texts(), "\n"), "typed-by-hand") {
+		t.Fatal("the typed text reached the field")
+	}
+}
+
+func TestSettingsViewRendersTheFilePicker(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "hc"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.cfg.HCPath = filepath.Join(dir, "hc")
+	a.openSettings()
+	a.openHCFilePicker()
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	for _, want := range []string{"hc file picker", "hc entry hc", "hc entry elsewhere"} {
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("%q missing from the chooser: %q", want, tt.Texts())
+		}
+	}
+}

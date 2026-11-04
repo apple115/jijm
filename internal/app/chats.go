@@ -58,6 +58,9 @@ type chatState struct {
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string
+	// orchModel is the model id the live sidecar was started with. A
+	// settings change replaces an idle sidecar whose model differs.
+	orchModel string
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn

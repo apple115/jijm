@@ -16,6 +16,7 @@ import (
 // data (a run's name, an address, a path, terminal output), never prose.
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
+	a.applyTheme(c)
 	a.drainNotices(c)
 	// Cmd+V normally reaches the focused composer's OnPaste. With the focus
 	// elsewhere the Edit menu's Paste is disabled, so a copied picture went
@@ -27,6 +28,7 @@ func (a *App) View(c *ui.Context) {
 	a.templatesView(c)
 	a.projectsView(c)
 	a.pathPickerView(c)
+	a.settingsView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -246,6 +248,7 @@ func (a *App) chatHeader(c *ui.Context) {
 			iconButton(c, iconRefresh, "restart orchestrator", "重启编排器",
 				false, a.restartOrchestrator)
 		}
+		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
 	})
 }

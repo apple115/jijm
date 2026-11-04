@@ -76,6 +76,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.generation++
 	gen := c.generation
 	resume := c.meta.SessionID
+	model := a.cfg.Model
 	a.mirrorActive(c)
 
 	go func() {
@@ -83,6 +84,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			Cwd:          cwd,
 			Resume:       resume,
 			SystemPrompt: prompt,
+			Model:        model,
 		})
 		if err != nil {
 			a.submit(func() { a.failChatStart(c, gen, err) })
@@ -96,8 +98,16 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			c.orch = session
 			c.orchStarting = false
 			c.orchErr = ""
+			c.orchModel = model
 			a.mirrorActive(c)
+			hadPending := len(c.pending) > 0
 			a.flushChatPending(c, session, gen)
+			// The model changed while this sidecar was starting. With no
+			// queued turn it was never used, so replace it now; queued
+			// turns keep this one until the turn_end check.
+			if !hadPending {
+				a.syncChatModel(c)
+			}
 			a.syncChatOrchestratorProject(c)
 		})
 		a.readChatOrchestrator(c, session, gen)
@@ -312,6 +322,33 @@ func (a *App) alignChatProject(c *chatState) {
 	a.restartChatOrchestrator(c)
 }
 
+// syncChatModel replaces an idle sidecar started with a different model.
+// The SDK fixes its model at start, so a change made during a turn waits
+// for turn_end, and a queued turn defers it like a project change.
+func (a *App) syncChatModel(c *chatState) {
+	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
+		return
+	}
+	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
+		return
+	}
+	if c.orchQueued > 0 {
+		return
+	}
+	if c.orchModel == a.cfg.Model {
+		return
+	}
+	a.restartChatOrchestrator(c)
+}
+
+// syncAllChatModels applies a model change to every chat that can take
+// it now; a working chat is picked up when its turn ends.
+func (a *App) syncAllChatModels() {
+	for _, c := range a.chats {
+		a.syncChatModel(c)
+	}
+}
+
 // readChatOrchestrator turns one sidecar stream into UI-thread callbacks.
 // gen drops frames queued by a sidecar the chat already replaced.
 func (a *App) readChatOrchestrator(c *chatState, session claudeSession, gen int) {
@@ -362,6 +399,10 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// do not restart it. The queued frame that empties the queue comes
 		// before that turn's end, which aligns then.
 		a.alignChatProject(c)
+		// A model changed during the turn was deferred; this is the first
+		// safe moment to replace the idle sidecar.
+		a.syncChatModel(c)
+		a.notifyTurnEnd(c)
 	case "error":
 		c.orchWorking = false
 		c.orchErr = m.Error
@@ -712,9 +753,9 @@ func truncate(s string, limit int) string {
 
 // settingsState is the only thing jijm persists (docs/architecture.md
 // 8.3): the last Claude session id as a fallback, the run the window
-// followed, the active chat, the window's size, and the Browser tab's
-// last URL. An old file with just session_id loads with the other fields
-// empty.
+// followed, the active chat, the window's size, the Browser tab's last
+// URL, and the preferences from the settings modal. An old file with
+// just session_id loads with the other fields at their defaults.
 type settingsState struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	SelectedRun     string          `json:"selected_run,omitempty"`
@@ -722,6 +763,31 @@ type settingsState struct {
 	ActiveChat      string          `json:"active_chat,omitempty"`
 	Window          *settingsWindow `json:"window,omitempty"`
 	BrowserURL      string          `json:"browser_url,omitempty"`
+
+	// Model is the SDK model id sent to a new sidecar; empty means the
+	// CLI's configured model.
+	Model string `json:"model,omitempty"`
+	// Theme is "light" or "dark"; empty follows the system.
+	Theme string `json:"theme,omitempty"`
+	// HCPath is an explicit hc executable; empty means autodetect.
+	HCPath string `json:"hc_path,omitempty"`
+	// Notifications is nil when the setting was never written, which
+	// means on.
+	Notifications *bool `json:"notifications,omitempty"`
+}
+
+// notificationsEnabled is the default for a file that predates the
+// switch: a missing field is on.
+func (s settingsState) notificationsEnabled() bool {
+	return s.Notifications == nil || *s.Notifications
+}
+
+// themePreference is the settings modal's choice, "system" when unset.
+func (s settingsState) themePreference() string {
+	if s.Theme == "" {
+		return "system"
+	}
+	return s.Theme
 }
 
 type settingsWindow struct {
@@ -772,17 +838,30 @@ func settingsPath() string {
 	return filepath.Join(dir, "jijm", "settings.json")
 }
 
-func loadSettings() settingsState {
+// readSettings reads the file and reports a parse failure, so the caller
+// can fall back to defaults and tell the person. A missing file is not an
+// error: a first run has no settings yet.
+func readSettings() (settingsState, error) {
 	var s settingsState
 	path := settingsPath()
 	if path == "" {
-		return s
+		return s, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return s
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return s, err
 	}
-	_ = json.Unmarshal(raw, &s)
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return settingsState{}, err
+	}
+	return s, nil
+}
+
+func loadSettings() settingsState {
+	s, _ := readSettings()
 	return s
 }
 

@@ -1,6 +1,127 @@
 package app
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"jijm/internal/claude"
+)
+
+func TestTurnEndNotifiesWhenTheWindowIsNotActive(t *testing.T) {
+	a := New("")
+	got := make(chan string, 1)
+	a.notifier = func(title, body string) error {
+		got <- title + "|" + body
+		return nil
+	}
+	a.windowActive = func() bool { return false }
+	c := newChatState("fix auth", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case call := <-got:
+		if call != "jijm|fix auth" {
+			t.Fatalf("notification %q", call)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a finished turn did not notify")
+	}
+}
+
+func TestTurnEndIsSilentWhenTheWindowIsActive(t *testing.T) {
+	a := New("")
+	got := make(chan struct{}, 1)
+	a.notifier = func(string, string) error {
+		got <- struct{}{}
+		return nil
+	}
+	a.windowActive = func() bool { return true }
+	c := newChatState("fix auth", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-got:
+		t.Fatal("the app in front must not notify")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestTurnEndNotificationCanBeTurnedOff(t *testing.T) {
+	a := New("")
+	off := false
+	a.cfg.Notifications = &off
+	got := make(chan struct{}, 1)
+	a.notifier = func(string, string) error {
+		got <- struct{}{}
+		return nil
+	}
+	a.windowActive = func() bool { return false }
+	c := newChatState("fix auth", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-got:
+		t.Fatal("the switch is off")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestNotificationFailureIsSilent(t *testing.T) {
+	a := New("")
+	ran := make(chan struct{}, 1)
+	a.notifier = func(string, string) error {
+		ran <- struct{}{}
+		return errors.New("osascript failed")
+	}
+	a.windowActive = func() bool { return false }
+	c := newChatState("fix auth", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.chat = c.items
+	a.orchWorking = true
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-ran:
+	case <-time.After(time.Second):
+		t.Fatal("the notifier was never called")
+	}
+	if len(a.notices) != 0 || len(a.chat) != 0 {
+		t.Fatalf("a failed notification leaked into the UI: notices=%+v chat=%+v", a.notices, a.chat)
+	}
+	if a.orchWorking {
+		t.Fatal("the turn must still end")
+	}
+}
+
+func TestAppleScriptLiteralEscapesQuotesAndBackslashes(t *testing.T) {
+	tests := map[string]string{
+		`plain`:         `"plain"`,
+		`fix "auth"`:    `"fix \"auth\""`,
+		`C:\work`:       `"C:\\work"`,
+		`a "b" \ c "d"`: `"a \"b\" \\ c \"d\""`,
+	}
+	for in, want := range tests {
+		if got := appleScriptLiteral(in); got != want {
+			t.Errorf("appleScriptLiteral(%q) = %s, want %s", in, got, want)
+		}
+	}
+	if !strings.Contains(appleScriptLiteral("x"), `"x"`) {
+		t.Fatal("a literal must be quoted")
+	}
+}
 
 func TestRevealRunSwitchesToItsChatAndOpensTheCard(t *testing.T) {
 	a := New("")
