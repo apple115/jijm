@@ -17,6 +17,12 @@ import (
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
 	a.drainNotices(c)
+	// Cmd+V normally reaches the focused composer's OnPaste. With the focus
+	// elsewhere the Edit menu's Paste is disabled, so a copied picture went
+	// nowhere. A window shortcut keeps the command enabled and lands it on
+	// the composer; a focused input still takes the command first, so text
+	// paste is untouched.
+	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
 	a.templatesView(c)
 	a.projectsView(c)
@@ -487,10 +493,9 @@ func (a *App) composer(c *ui.Context) {
 			// A paste carrying a picture attaches it instead of typing it.
 			// OnPaste is the hook Cmd+V reaches on every platform: macOS's
 			// Edit menu takes Cmd+V as an edit command before OnTextKey or
-			// the window sees it.
-			in.OnPaste(func(string) bool {
-				return a.pasteDraftImage()
-			})
+			// the window sees it. Text that comes with no picture goes on
+			// to the normal paste path.
+			in.OnPaste(a.pasteDraftImage)
 			in.OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					a.send(k.Text())
@@ -500,6 +505,16 @@ func (a *App) composer(c *ui.Context) {
 			})
 			iconButton(c, iconImage, "attach image", "添加图片",
 				a.orch == nil || a.sending, a.pickImages)
+			// A pasteboard picture can also be attached with a click, for
+			// when the composer does not hold the keyboard.
+			iconButton(c, iconClipboard, "paste image", "粘贴剪贴板图片",
+				a.orch == nil || a.sending, a.pasteClipboardImage)
+			shellTip := "打开 Shell（自己的终端）"
+			if a.shellClient() == nil {
+				shellTip = "hc 不可用，无法打开 Shell"
+			}
+			iconButton(c, iconPrompt, "open shell", shellTip,
+				a.shellClient() == nil, a.openShellPanel)
 			if a.orchWorking {
 				iconButton(c, iconStop, "stop", "中断编排器 turn", a.orchActing, a.stopOrchestrator)
 			}

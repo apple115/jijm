@@ -3,7 +3,6 @@ package app
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,67 +194,6 @@ func (a *App) addDraftImages(images []ChatImage) {
 	if c != nil {
 		c.images = a.draftImages
 	}
-}
-
-// readClipboardImage reads one picture from the system clipboard. It is a
-// variable so a test can answer without a window. Production goes through
-// mygo, whose macOS reader also converts a TIFF paste to PNG; a missing app
-// or a pasteboard failure comes back as an error rather than a panic.
-var readClipboardImage = func() (data []byte, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			data, err = nil, fmt.Errorf("clipboard: %v", r)
-		}
-	}()
-	return mygo.Clipboard.ReadImage(), nil
-}
-
-// clipboardImageMime sniffs the picture's format from its bytes, as the
-// Messages API's closed set of media types, rather than trusting a name or
-// the clipboard's advertised types.
-func clipboardImageMime(data []byte) (string, bool) {
-	switch mime := http.DetectContentType(data); mime {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-		return mime, true
-	}
-	return "", false
-}
-
-// pasteDraftImage attaches a clipboard picture to the composer and reports
-// whether it took the paste. No picture, or a clipboard read that failed,
-// leaves the paste to the normal text path, so a denied pasteboard never
-// blocks typing. A picture is consumed even when it is rejected, so binary
-// bytes never fall back into the draft as text.
-func (a *App) pasteDraftImage() bool {
-	data, err := readClipboardImage()
-	if err != nil || len(data) == 0 {
-		return false
-	}
-	mime, ok := clipboardImageMime(data)
-	if !ok {
-		return false
-	}
-	const name = "剪贴板图片"
-	if len(data) > maxImageBytes {
-		a.notify(name+"："+errImageLarge.Error(), true)
-		return true
-	}
-	if totalImageBytes(a.draftImages)+len(data) > maxImagesBytes {
-		a.notify(errImagesFull.Error(), true)
-		return true
-	}
-	src, err := ui.DecodeImage(data)
-	if err != nil {
-		a.notify(name+"：无法读取图片", true)
-		return true
-	}
-	a.addDraftImages([]ChatImage{{
-		Name:      name,
-		MediaType: mime,
-		Data:      data,
-		Source:    src,
-	}})
-	return true
 }
 
 // removeDraftImage drops one chip.
