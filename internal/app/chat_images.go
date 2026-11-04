@@ -105,10 +105,12 @@ func imageDest(dest string) bool {
 }
 
 // chatImageDirs returns the directories a relative image path resolves
-// against, and whether the chat belongs to a remote project. The selected
-// run's cwd comes first because that is where its worker writes; the
-// project and the shell cwd follow. A remote project never loads: its
-// files are not on this machine.
+// against, and whether the chat belongs to a remote project. Only the
+// active chat's own runs contribute a cwd: a run the sidebar happens to
+// have selected can belong to another chat, and its directory must not
+// decide what this conversation's picture names. The project and the shell
+// cwd follow. A remote project never loads: its files are not on this
+// machine.
 func (a *App) chatImageDirs() (dirs []string, remote bool) {
 	seen := make(map[string]bool, 3)
 	add := func(dir string) {
@@ -119,19 +121,49 @@ func (a *App) chatImageDirs() (dirs []string, remote bool) {
 		seen[dir] = true
 		dirs = append(dirs, dir)
 	}
-	if p, ok := a.chatProject(); ok && strings.TrimSpace(p.Machine) != "" {
+	project, hasProject := a.chatProject()
+	if hasProject && strings.TrimSpace(project.Machine) != "" {
 		return nil, true
 	}
-	if r, ok := a.selected(); ok && strings.TrimSpace(r.Host) == "" {
+	c := a.active()
+	chatID := ""
+	if c != nil {
+		chatID = c.meta.ID
+	}
+	includeUnlabelled := a.includeUnlabelledRuns(c)
+	// The selected run's cwd is the most likely workspace when it serves
+	// this chat; every other run routed here follows in list order.
+	if r, ok := a.selected(); ok && runServesChat(r, chatID, project, hasProject, includeUnlabelled) {
 		add(r.Cwd)
 	}
-	if p, ok := a.chatProject(); ok {
-		add(p.Path)
+	for _, r := range a.runs {
+		if !runServesChat(r, chatID, project, hasProject, includeUnlabelled) {
+			continue
+		}
+		add(r.Cwd)
+	}
+	if hasProject {
+		add(project.Path)
 	}
 	if len(dirs) == 0 {
 		add(a.cwd)
 	}
 	return dirs, false
+}
+
+// runServesChat reports whether a run's files are this chat's files. A
+// labelled run must name the chat. An unlabelled one is this chat's only
+// before the chat document loads, or when its project label names the
+// chat's project. Remote runs never contribute: their paths are not on
+// this machine.
+func runServesChat(r Run, chatID string, project Project, hasProject, includeUnlabelled bool) bool {
+	if strings.TrimSpace(r.Host) != "" {
+		return false
+	}
+	if r.ChatID != "" {
+		return r.ChatID == chatID
+	}
+	return includeUnlabelled || (hasProject && r.Project == project.ID)
 }
 
 // resolveChatImagePath resolves a Markdown destination against dirs and

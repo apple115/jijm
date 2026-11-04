@@ -196,6 +196,16 @@ func (a *App) pickImages() {
 	if win == nil {
 		return
 	}
+	// The dialog belongs to the chat that opened it: the answer is
+	// installed into that chat, never into whichever one is active when
+	// the person has finished choosing.
+	a.pickImagesFor(a.activeChatID, win)
+}
+
+// pickImagesFor runs the picker off the UI thread for one chat. chatID is
+// captured when the click happens; the result is dropped if the person
+// moved to another chat while the dialog was open.
+func (a *App) pickImagesFor(chatID string, win *mygo.Window) {
 	go func() {
 		paths, err := pickImagePaths(win)
 		if err != nil {
@@ -209,8 +219,19 @@ func (a *App) pickImages() {
 		for _, path := range paths {
 			loads = append(loads, readImagePath(path))
 		}
-		a.submit(func() { a.installImageLoads(loads) })
+		a.submit(func() { a.installPickedImages(chatID, loads) })
 	}()
+}
+
+// installPickedImages puts a dialog's answer into the chat that opened it.
+// A chat switch while the dialog was open discards the answer instead of
+// attaching it to a conversation the person did not choose it for.
+func (a *App) installPickedImages(chatID string, loads []imageLoad) {
+	if a.activeChatID != chatID {
+		a.notify("已切换会话，所选图片未添加", false)
+		return
+	}
+	a.installImageLoads(loads)
 }
 
 // addImagePaths reads local image files into the active chat's composer.

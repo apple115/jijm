@@ -22,6 +22,83 @@ func testProjects() []Project {
 	}
 }
 
+// gatedExec holds one machine.exec call until the test releases it, so a
+// slow directory check can overlap another change to the project list.
+type gatedExec struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedExec) Exec(ctx context.Context, _ hc.ExecSpec) (hc.ExecResult, error) {
+	close(g.started)
+	select {
+	case <-g.release:
+		code := int32(0)
+		return hc.ExecResult{Code: &code}, nil
+	case <-ctx.Done():
+		return hc.ExecResult{}, ctx.Err()
+	}
+}
+
+// TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns is the audit case:
+// the list used to be copied before the directory check, so a project a
+// reconcile installed while the check ran was silently overwritten.
+func TestCreateProjectKeepsProjectsAddedWhileTheCheckRuns(t *testing.T) {
+	store := &fakeDocStore{version: 2, value: json.RawMessage(`{"projects":[
+		{"id":"aaaaaaaa","name":"one","path":"/srv/one"}]}`)}
+	exec := &gatedExec{started: make(chan struct{}), release: make(chan struct{})}
+	a := New("")
+	a.docsOverride = store
+	a.execOverride = exec
+	a.projects = []Project{{ID: "aaaaaaaa", Name: "one", Path: "/srv/one"}}
+	a.projectsVersion = 2
+	a.projectsBaseline = cloneProjects(a.projects)
+	a.projectsLoaded = true
+	a.projectForm = projectForm{Machine: "local", Name: "new", Path: "/srv/new"}
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.createProject()
+	select {
+	case <-exec.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the path check never ran")
+	}
+
+	// Another instance adds a project; the reconcile installs it while the
+	// check is still running.
+	remote := append(cloneProjects(a.projects),
+		Project{ID: "bbbbbbbb", Name: "two", Path: "/srv/two"})
+	a.applyReloadedProjects(remote, 3)
+	if len(store.sets) != 0 {
+		t.Fatalf("the reconcile itself wrote the list: %+v", store.sets)
+	}
+
+	close(exec.release)
+	waitPosted(t, posted, func() bool { return !a.projectSaving })
+
+	ids := make(map[string]bool, len(a.projects))
+	for _, p := range a.projects {
+		ids[p.ID] = true
+	}
+	if !ids["aaaaaaaa"] || !ids["bbbbbbbb"] {
+		t.Fatalf("saving the new project dropped an entry the other instance added: %+v",
+			a.projects)
+	}
+	created := false
+	for _, p := range a.projects {
+		if p.Name == "new" && p.Path == "/srv/new" {
+			created = true
+		}
+	}
+	if !created || len(a.projects) != 3 {
+		t.Fatalf("projects = %+v", a.projects)
+	}
+	if len(store.sets) != 1 || store.sets[0].version != 3 {
+		t.Fatalf("the write must carry the reconciled version: %+v", store.sets)
+	}
+}
+
 func TestSelectProjectSavesImmediatelyAndClosesTheModal(t *testing.T) {
 	settingsFile(t)
 	a := New("")

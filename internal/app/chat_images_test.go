@@ -108,6 +108,74 @@ func TestChatImageDirs(t *testing.T) {
 	}
 }
 
+// TestChatImageDirsFollowTheChatNotTheSelectedRun is the audit case: two
+// chats each have a run and a shot.png. With chat B active, the sidebar's
+// selected run may still belong to chat A, but B's picture must resolve in
+// B's directory.
+func TestChatImageDirsFollowTheChatNotTheSelectedRun(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	writeTestPNG(t, dirA, "shot.png", 6, 4)
+	wantB := writeTestPNG(t, dirB, "shot.png", 6, 4)
+
+	a := New("")
+	chatA := newChatState("A", "")
+	chatB := newChatState("B", "")
+	a.chats = []*chatState{chatA, chatB}
+	a.chatsLoaded = true
+	a.loadActiveMirror(chatB)
+	a.runs = []Run{
+		{ID: "run-a", ChatID: chatA.meta.ID, Cwd: dirA},
+		{ID: "run-b", ChatID: chatB.meta.ID, Cwd: dirB},
+	}
+	// The run list still follows a run of the other chat.
+	a.selectedRun = "run-a"
+
+	dirs, remote := a.chatImageDirs()
+	if remote {
+		t.Fatal("a local chat was reported remote")
+	}
+	if !slices.Equal(dirs, []string{dirB}) {
+		t.Fatalf("dirs = %v, want only chat B's run directory", dirs)
+	}
+	got, ok := resolveChatImagePath("shot.png", dirs)
+	if !ok || got != wantB {
+		t.Fatalf("shot.png resolved to %q, want %q", got, wantB)
+	}
+
+	// Switching chats moves the resolution to A without touching the
+	// sidebar selection.
+	a.loadActiveMirror(chatA)
+	dirs, _ = a.chatImageDirs()
+	if !slices.Equal(dirs, []string{dirA}) {
+		t.Fatalf("dirs after switching = %v, want only chat A's", dirs)
+	}
+}
+
+// TestChatImageDirsTakeUnlabelledRunsOfTheSameProject covers the fallback
+// rule: before every run carries a chat label, one labelled with the
+// chat's project still contributes its cwd.
+func TestChatImageDirsTakeUnlabelledRunsOfTheSameProject(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "proj1", Name: "app", Path: "/srv/app"}}
+	c := newChatState("B", "proj1")
+	a.chats = []*chatState{c}
+	a.chatsLoaded = true
+	a.loadActiveMirror(c)
+	a.runs = []Run{
+		{ID: "mine", Project: "proj1", Cwd: "/srv/app/mine"},
+		{ID: "other", Project: "proj2", Cwd: "/srv/other"},
+	}
+
+	dirs, remote := a.chatImageDirs()
+	if remote {
+		t.Fatal("a local project was reported remote")
+	}
+	want := []string{"/srv/app/mine", "/srv/app"}
+	if !slices.Equal(dirs, want) {
+		t.Fatalf("dirs = %v, want %v", dirs, want)
+	}
+}
+
 func TestFirstToolImagePath(t *testing.T) {
 	item := ChatItem{
 		ToolDetail:  "node render.js --out /tmp/out.png --fmt png",
