@@ -17,8 +17,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -484,6 +486,141 @@ func TestChatImageCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
 	}
 	if _, ok := b.chatImageCache["b.png"]; !ok || b.chatImageBytes != half {
 		t.Fatalf("cache = %+v bytes = %d", b.chatImageCache, b.chatImageBytes)
+	}
+}
+
+func TestChatImageBudgetCountsDecodedPixels(t *testing.T) {
+	dir := t.TempDir()
+	// A solid picture compresses to a small file but decodes to many
+	// pixels; the cache must charge both, or one file passes for megabytes
+	// less than it costs.
+	bigPath := writeTestPNG(t, dir, "big.png", 600, 600)
+	bigData, err := os.ReadFile(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := decodeChatImage(bigPath, int64(len(bigData)), time.Now())
+	if big.err != nil {
+		t.Fatal(big.err)
+	}
+	const pixels = 600 * 600 * 4
+	if big.bytes != len(bigData)+pixels {
+		t.Fatalf("large entry bytes = %d, want %d", big.bytes, len(bigData)+pixels)
+	}
+	if len(bigData) >= pixels/4 {
+		t.Fatalf("the large picture should be highly compressible: %d file bytes for %d pixel bytes", len(bigData), pixels)
+	}
+
+	smallPath := writeTestPNG(t, dir, "small.png", 16, 16)
+	smallData, err := os.ReadFile(smallPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := decodeChatImage(smallPath, int64(len(smallData)), time.Now())
+	if small.err != nil {
+		t.Fatal(small.err)
+	}
+
+	// Room for the large picture and two small ones. Adding the third
+	// small picture overflows the budget, and the large one goes first
+	// although three small ones would fit in its place.
+	a := New("")
+	a.chatImageBudget = big.bytes + 3*small.bytes - 1
+	a.putChatImageCache(bigPath, big)
+	for i, path := range []string{smallPath, smallPath + "2", smallPath + "3"} {
+		e := small
+		e.at = time.Now().Add(time.Duration(i) * time.Millisecond)
+		a.putChatImageCache(path, e)
+	}
+	if _, ok := a.chatImageCache[bigPath]; ok {
+		t.Fatal("the pixel-hungry picture survived the byte budget")
+	}
+	for i, path := range []string{smallPath, smallPath + "2", smallPath + "3"} {
+		if _, ok := a.chatImageCache[path]; !ok {
+			t.Fatalf("small picture %d was evicted before the large one", i)
+		}
+	}
+	if a.chatImageBytes != 3*small.bytes {
+		t.Fatalf("bytes = %d, want %d", a.chatImageBytes, 3*small.bytes)
+	}
+}
+
+func TestChatImageDecodesAreBounded(t *testing.T) {
+	dir := t.TempDir()
+	const total = chatImageDecodeWorkers * 3
+	paths := make([]string, total)
+	for i := range paths {
+		paths[i] = writeTestPNG(t, dir, fmt.Sprintf("%d.png", i), 4, 4)
+	}
+
+	old := decodePicture
+	var inFlight, peak int32
+	started := make(chan struct{}, total)
+	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	decodePicture = func(data []byte) (ui.ImageSource, error) {
+		n := atomic.AddInt32(&inFlight, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		started <- struct{}{}
+		<-release
+		atomic.AddInt32(&inFlight, -1)
+		return old(data)
+	}
+	t.Cleanup(func() { decodePicture = old })
+
+	a := New("")
+	posted := make(chan func(), total)
+	a.post = func(fn func()) { posted <- fn }
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.startChatImageLoad(path, info.Size(), info.ModTime())
+	}
+	// Every path waits for a slot, so drawing it again must not queue it
+	// a second time.
+	if len(a.chatImageLoading) != total {
+		t.Fatalf("loading = %d, want %d", len(a.chatImageLoading), total)
+	}
+
+	for i := 0; i < chatImageDecodeWorkers; i++ {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d decodes started", i, chatImageDecodeWorkers)
+		}
+	}
+	select {
+	case <-started:
+		t.Fatalf("more than %d decodes ran at once", chatImageDecodeWorkers)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	unblock()
+	for i := 0; i < total; i++ {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatalf("only %d of %d decodes finished", i, total)
+		}
+	}
+	if peak != chatImageDecodeWorkers {
+		t.Fatalf("peak decodes = %d, want %d", peak, chatImageDecodeWorkers)
+	}
+	if len(a.chatImageLoading) != 0 {
+		t.Fatalf("loading left = %d", len(a.chatImageLoading))
+	}
+	if len(a.chatImageCache) != total {
+		t.Fatalf("cache entries = %d, want %d", len(a.chatImageCache), total)
 	}
 }
 

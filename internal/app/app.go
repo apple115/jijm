@@ -167,12 +167,16 @@ type App struct {
 	// chatImageCache holds decoded pictures named by a reply or a tool
 	// row, keyed by resolved path (chat_images.go). chatImageOrder is the
 	// LRU list (oldest first), chatImageBytes the bytes they account for,
-	// and chatImageLoading the paths a background decode is reading. UI
-	// thread only.
+	// and chatImageLoading the paths a background decode is reading.
+	// chatImageSem bounds how many of those decodes run at once.
+	// chatImageBudget overrides the byte budget in tests; zero uses the
+	// default. UI thread only.
 	chatImageCache   map[string]chatImageEntry
 	chatImageOrder   []string
 	chatImageBytes   int
 	chatImageLoading map[string]bool
+	chatImageSem     chan struct{}
+	chatImageBudget  int
 
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.

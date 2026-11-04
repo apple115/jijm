@@ -33,9 +33,15 @@ const (
 
 	// chatImageCacheMaxEntries and chatImageCacheMaxBytes bound the
 	// decoded pictures kept for chat views. A long conversation can name
-	// many files; without eviction the cache only ever grows.
+	// many files; without eviction the cache only ever grows. The byte
+	// budget counts decoded pixels too, not only the files.
 	chatImageCacheMaxEntries = 64
 	chatImageCacheMaxBytes   = 256 << 20
+
+	// chatImageDecodeWorkers bounds decodes that run at once. Scrolling a
+	// conversation can name dozens of pictures in one frame; decoding all
+	// of them together would spike both CPU and memory.
+	chatImageDecodeWorkers = 3
 )
 
 // markdownImageRE matches ![alt](destination). The destination is parsed
@@ -237,6 +243,8 @@ func (a *App) loadChatImage(path string) ui.ImageSource {
 // startChatImageLoad reads and decodes one file off the UI thread. One
 // load per path is enough while it is in flight; the cache write happens
 // on the UI thread, where ChatImage.Source may be handed to the view.
+// The path stays in chatImageLoading while it waits for a decode slot, so
+// a frame that draws the same picture again does not queue it twice.
 func (a *App) startChatImageLoad(path string, size int64, mod time.Time) {
 	if a.chatImageLoading[path] {
 		return
@@ -244,9 +252,15 @@ func (a *App) startChatImageLoad(path string, size int64, mod time.Time) {
 	if a.chatImageLoading == nil {
 		a.chatImageLoading = make(map[string]bool)
 	}
+	if a.chatImageSem == nil {
+		a.chatImageSem = make(chan struct{}, chatImageDecodeWorkers)
+	}
+	sem := a.chatImageSem
 	a.chatImageLoading[path] = true
 	go func() {
+		sem <- struct{}{}
 		entry := decodeChatImage(path, size, mod)
+		<-sem
 		a.submit(func() {
 			delete(a.chatImageLoading, path)
 			a.putChatImageCache(path, entry)
@@ -270,12 +284,27 @@ func decodeChatImage(path string, size int64, mod time.Time) chatImageEntry {
 		entry.err = err
 		return entry
 	}
-	entry.src, entry.bytes = src, len(data)
+	entry.src = src
+	entry.bytes = chatImageEntryBytes(data, src)
 	return entry
 }
 
+// chatImageEntryBytes is what an entry costs the cache: the compressed
+// file the bitmap keeps to decode again, plus the RGBA pixels it decoded
+// to, four bytes each. Charging only the file would let a 5 MB picture
+// that expands to 160 MB of pixels count as 5 MB.
+func chatImageEntryBytes(data []byte, src ui.ImageSource) int {
+	w, h := ui.ImageSize(src)
+	if w <= 0 || h <= 0 {
+		return len(data)
+	}
+	return len(data) + int(w)*int(h)*4
+}
+
 // putChatImageCache installs one entry and evicts the least recently used
-// ones until both the entry count and the byte budget fit.
+// ones until both the entry count and the byte budget fit. Eviction only
+// drops the cache's reference: a picture a frame still draws keeps its
+// bitmap alive, and nothing here frees pixels under it.
 func (a *App) putChatImageCache(path string, entry chatImageEntry) {
 	if a.chatImageCache == nil {
 		a.chatImageCache = make(map[string]chatImageEntry)
@@ -288,7 +317,7 @@ func (a *App) putChatImageCache(path string, entry chatImageEntry) {
 	a.chatImageBytes += entry.bytes
 	a.chatImageOrder = append(a.chatImageOrder, path)
 	for len(a.chatImageOrder) > chatImageCacheMaxEntries ||
-		(a.chatImageBytes > chatImageCacheMaxBytes && len(a.chatImageOrder) > 1) {
+		(a.chatImageBytes > a.chatImageByteBudget() && len(a.chatImageOrder) > 1) {
 		oldest := a.chatImageOrder[0]
 		a.chatImageOrder = a.chatImageOrder[1:]
 		if old, ok := a.chatImageCache[oldest]; ok {
@@ -296,6 +325,15 @@ func (a *App) putChatImageCache(path string, entry chatImageEntry) {
 			delete(a.chatImageCache, oldest)
 		}
 	}
+}
+
+// chatImageByteBudget is chatImageCacheMaxBytes, unless a test lowered it
+// to exercise eviction without allocating huge pictures.
+func (a *App) chatImageByteBudget() int {
+	if a.chatImageBudget > 0 {
+		return a.chatImageBudget
+	}
+	return chatImageCacheMaxBytes
 }
 
 // touchChatImageCache marks path as the most recently used picture.
