@@ -163,7 +163,7 @@ func TestReplaySkipsWhenATurnStartedMeanwhile(t *testing.T) {
 	if req == nil {
 		t.Fatal("an empty chat with a session must replay")
 	}
-	a.appendUserFor(c, "typed while loading")
+	a.appendUserFor(c, "typed while loading", nil)
 
 	a.applyChatHistory(req, []ChatItem{{ID: "hist:as:1", Kind: ChatAssistant, Text: "old"}}, nil)
 

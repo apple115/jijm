@@ -20,7 +20,7 @@ const turnTimeout = 10 * time.Second
 // interface exists so the chat mapping can be tested without a Node
 // process or an API call.
 type claudeSession interface {
-	Turn(ctx context.Context, text string) error
+	Turn(ctx context.Context, text string, images ...claude.Image) error
 	Interrupt(ctx context.Context) error
 	Close() error
 	Events() <-chan claude.Message
@@ -127,13 +127,16 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	if len(c.pending) == 0 {
 		return
 	}
-	texts := append([]string(nil), c.pending...)
+	// Copy the queue: turns typed while this flush runs append to
+	// c.pending, and a failure must restore the failed one plus the rest
+	// of the snapshot before them.
+	turns := append([]pendingTurn(nil), c.pending...)
 	c.pending = nil
 
 	go func() {
-		for i, text := range texts {
+		for i, turn := range turns {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
-			err := session.Turn(ctx, text)
+			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
 			cancel()
 			if err != nil {
 				failedAt := i
@@ -143,7 +146,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					}
 					// Keep the failed turn and the ones behind it, plus
 					// anything typed while this flush ran.
-					rest := append([]string(nil), texts[failedAt:]...)
+					rest := append([]pendingTurn(nil), turns[failedAt:]...)
 					c.pending = append(rest, c.pending...)
 					c.sending = false
 					c.orchWorking = false

@@ -82,6 +82,27 @@ func TestParseEmpty(t *testing.T) {
 	}
 }
 
+// TestParseImageBlock keeps only the fact of the picture: its base64 payload
+// is megabytes and the chat renders a placeholder.
+func TestParseImageBlock(t *testing.T) {
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":[` +
+		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},` +
+		`{"type":"text","text":"what is this?"}]}}`
+	items, err := Parse(strings.NewReader(line))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("got %d items: %+v", len(items), items)
+	}
+	if items[0].Role != "user" || items[0].Images != 1 || items[0].Text != "" {
+		t.Errorf("image item = %+v", items[0])
+	}
+	if items[1].Text != "what is this?" || items[1].Images != 0 {
+		t.Errorf("text item = %+v", items[1])
+	}
+}
+
 func TestParseOnlyBadLines(t *testing.T) {
 	items, err := Parse(strings.NewReader("not json\n{\"broken\":\n"))
 	if err != nil {

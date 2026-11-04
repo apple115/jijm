@@ -193,7 +193,7 @@ func (a *App) chatArea(c *ui.Context) {
 				item := row.item
 				switch item.Kind {
 				case ChatUser:
-					a.userMessage(c, item.Text)
+					a.userMessage(c, item)
 				case ChatAssistant:
 					a.assistantMessage(c, item.Text)
 				case ChatTool:
@@ -333,14 +333,26 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 	})
 }
 
-// userMessage is the person's side of the chat: their words, right
-// aligned. It is data, not chrome, so it stays text.
-func (a *App) userMessage(c *ui.Context, text string) {
+// userMessage is the person's side of the chat: their pictures and words,
+// right aligned. It is data, not chrome, so the text stays text.
+func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	ui.Row(c).Children(func() {
 		ui.Spacer(c)
-		ui.Text(c, text).FontSize(13).Selectable().Padding(8, 12).Radius(12).
-			Background(t.Accent).TextColor(t.AccentText).MaxWidth(560)
+		ui.Column(c).Gap(6).AlignItems(ui.End).Padding(8, 12).Radius(12).
+			Background(t.Accent).MaxWidth(560).Children(func() {
+			if len(item.Images) > 0 {
+				ui.ScrollHorizontal(c).Gap(6).Children(func() {
+					for i := range item.Images {
+						img := &item.Images[i]
+						a.imageThumb(c, img, 96).Tooltip(img.Name)
+					}
+				})
+			}
+			if item.Text != "" {
+				ui.Text(c, item.Text).FontSize(13).Selectable().TextColor(t.AccentText)
+			}
+		})
 	})
 }
 
@@ -464,24 +476,30 @@ func (a *App) runActions(c *ui.Context, r Run) {
 // the chat can take a message and whether a turn is running.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		a.orchIcon(c)
-		ui.Text(c, "claude").FontSize(9).Font("monospace").
-			TextColor(t.TextMuted).SingleLine()
-		in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
-		in.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key == ui.KeyEnter && k.Mods == 0 {
-				a.send(k.Text())
-				return true
+	ui.Column(c).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		// Selected pictures sit above the input as removable thumbnails.
+		a.draftImageView(c)
+		ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).Children(func() {
+			a.orchIcon(c)
+			ui.Text(c, "claude").FontSize(9).Font("monospace").
+				TextColor(t.TextMuted).SingleLine()
+			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
+			in.OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEnter && k.Mods == 0 {
+					a.send(k.Text())
+					return true
+				}
+				return false
+			})
+			iconButton(c, iconImage, "attach image", "添加图片",
+				a.orch == nil || a.sending, a.pickImages)
+			if a.orchWorking {
+				iconButton(c, iconStop, "stop", "中断编排器 turn", a.orchActing, a.stopOrchestrator)
 			}
-			return false
+			iconButton(c, iconSend, "send", "发送", a.orch == nil || a.sending ||
+				(strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
+				func() { a.send(a.draft) })
 		})
-		if a.orchWorking {
-			iconButton(c, iconStop, "stop", "中断编排器 turn", a.orchActing, a.stopOrchestrator)
-		}
-		iconButton(c, iconSend, "send", "发送", a.orch == nil || a.sending ||
-			strings.TrimSpace(a.draft) == "", func() { a.send(a.draft) })
 	})
 }
 

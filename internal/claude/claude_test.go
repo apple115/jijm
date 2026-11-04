@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -94,6 +95,60 @@ func TestSessionStartTurnAndClose(t *testing.T) {
 	}
 	if err := session.Turn(ctx, "after close"); err != ErrClosed {
 		t.Fatalf("turn after close: %v", err)
+	}
+}
+
+// TestTurnEncodesImages checks the wire contract with the sidecar: text may
+// be empty, each image carries its media type, and its bytes are base64.
+func TestTurnEncodesImages(t *testing.T) {
+	path := writeFakeSidecar(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Start(ctx, Options{NodePath: "/bin/sh", SidecarPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	waitMessage(t, session.Events()) // ready
+	waitMessage(t, session.Events()) // ready with session id
+
+	raw := []byte{0x89, 'P', 'N', 'G', 0x00, 0xff}
+	if err := session.Turn(ctx, "", Image{MediaType: "image/png", Data: raw}); err != nil {
+		t.Fatal(err)
+	}
+	echo := waitMessage(t, session.Events())
+	var event struct {
+		Type   string `json:"type"`
+		Text   string `json:"text"`
+		Images []struct {
+			MediaType string `json:"media_type"`
+			Data      string `json:"data"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal(echo.Event, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "turn" || event.Text != "" {
+		t.Fatalf("event %+v", event)
+	}
+	if len(event.Images) != 1 || event.Images[0].MediaType != "image/png" {
+		t.Fatalf("images %+v", event.Images)
+	}
+	if want := base64.StdEncoding.EncodeToString(raw); event.Images[0].Data != want {
+		t.Fatalf("data %q, want %q", event.Images[0].Data, want)
+	}
+
+	// Text beside an image keeps both.
+	if err := session.Turn(ctx, "what is this?", Image{MediaType: "image/jpeg", Data: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	echo = waitMessage(t, session.Events())
+	if err := json.Unmarshal(echo.Event, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Text != "what is this?" || len(event.Images) != 1 ||
+		event.Images[0].MediaType != "image/jpeg" {
+		t.Fatalf("event %+v", event)
 	}
 }
 

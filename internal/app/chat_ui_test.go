@@ -18,7 +18,7 @@ type closeRecorder struct {
 	closed chan struct{}
 }
 
-func (c *closeRecorder) Turn(_ context.Context, text string) error {
+func (c *closeRecorder) Turn(_ context.Context, text string, _ ...claude.Image) error {
 	c.turns <- text
 	return nil
 }
@@ -239,7 +239,7 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
 	a.loadActiveMirror(c)
-	c.pending = []string{"one", "two"}
+	c.pending = []pendingTurn{{text: "one"}, {text: "two"}}
 	c.orchStarting = true
 	c.orchWorking = true
 	c.sending = true
@@ -247,7 +247,7 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 
 	a.failChatStart(c, c.generation, errors.New("boom"))
 
-	if len(c.pending) != 2 || c.pending[0] != "one" || c.pending[1] != "two" {
+	if len(c.pending) != 2 || c.pending[0].text != "one" || c.pending[1].text != "two" {
 		t.Fatalf("pending lost: %v", c.pending)
 	}
 	if c.sending || c.orchWorking || c.orchStarting || c.orchErr != "boom" {
@@ -330,7 +330,7 @@ type failingSession struct {
 	failAt int
 }
 
-func (f *failingSession) Turn(_ context.Context, text string) error {
+func (f *failingSession) Turn(_ context.Context, text string, _ ...claude.Image) error {
 	f.mu.Lock()
 	f.turns = append(f.turns, text)
 	n := len(f.turns)
@@ -356,7 +356,7 @@ func TestFlushChatPendingKeepsTheFailedTurnAndThoseAfterIt(t *testing.T) {
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
 	c := newChatState("chat 1", "")
-	c.pending = []string{"one", "two", "three"}
+	c.pending = []pendingTurn{{text: "one"}, {text: "two"}, {text: "three"}}
 	c.sending = true
 	c.orchWorking = true
 	a.chats = []*chatState{c}
@@ -372,7 +372,7 @@ func TestFlushChatPendingKeepsTheFailedTurnAndThoseAfterIt(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the flush never reported its failure")
 	}
-	if got := c.pending; !slices.Equal(got, []string{"two", "three"}) {
+	if got := c.pending; len(got) != 2 || got[0].text != "two" || got[1].text != "three" {
 		t.Fatalf("pending %v, want [two three]", got)
 	}
 	if got := orch.sent(); !slices.Equal(got, []string{"one", "two"}) {

@@ -1,0 +1,260 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/claude"
+	"jijm/internal/transcript"
+)
+
+// pngBytes returns a small valid PNG so selection, decoding and rendering
+// exercise the real path.
+func pngBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
+	img.Set(1, 1, color.RGBA{R: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func writeImage(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func activeChat(t *testing.T, a *App) *chatState {
+	t.Helper()
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	return c
+}
+
+func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	path := writeImage(t, "shot.png", pngBytes(t))
+
+	a.addImagePaths([]string{path})
+
+	if len(a.draftImages) != 1 {
+		t.Fatalf("draft images %+v", a.draftImages)
+	}
+	img := a.draftImages[0]
+	if img.Name != "shot.png" || img.MediaType != "image/png" || img.Source == nil {
+		t.Fatalf("loaded %+v", img)
+	}
+	if len(c.images) != 1 {
+		t.Fatalf("chat mirror %+v", c.images)
+	}
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("attach image") {
+		t.Fatalf("attach button missing: %q", tt.Texts())
+	}
+	if !tt.HasText("remove image attachment 1 shot.png") {
+		t.Fatalf("chip delete button missing: %q", tt.Texts())
+	}
+	if err := tt.Click("remove image attachment 1 shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.draftImages) != 0 || len(c.images) != 0 {
+		t.Fatalf("chip not removed: %+v %+v", a.draftImages, c.images)
+	}
+}
+
+func TestAddImagePathsRejectsUnsupportedAndOversize(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+
+	text := writeImage(t, "notes.txt", []byte("hello"))
+	a.addImagePaths([]string{text})
+	if len(a.draftImages) != 0 {
+		t.Fatalf("accepted a text file: %+v", a.draftImages)
+	}
+	if len(a.notices) != 1 || !a.notices[0].isErr || !strings.Contains(a.notices[0].text, "只支持") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+	a.notices = nil
+
+	big := writeImage(t, "big.png", make([]byte, maxImageBytes+1))
+	a.addImagePaths([]string{big})
+	if len(a.draftImages) != 0 {
+		t.Fatalf("accepted an oversize image: %+v", a.draftImages)
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "5 MB") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+func TestAddDraftImagesEnforcesTotalLimit(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+
+	// 4 MB + 4 MB fit; the third 4 MB would exceed 10 MB.
+	a.addDraftImages([]ChatImage{
+		{Name: "a.png", MediaType: "image/png", Data: make([]byte, 4<<20)},
+		{Name: "b.png", MediaType: "image/png", Data: make([]byte, 4<<20)},
+		{Name: "c.png", MediaType: "image/png", Data: make([]byte, 4<<20)},
+	})
+	if len(a.draftImages) != 2 {
+		t.Fatalf("draft images %d", len(a.draftImages))
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "10 MB") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+
+	a.notices = nil
+	a.addDraftImages([]ChatImage{
+		{Name: "huge.png", MediaType: "image/png", Data: make([]byte, maxImageBytes+1)},
+	})
+	if len(a.draftImages) != 2 || len(a.notices) != 1 ||
+		!strings.Contains(a.notices[0].text, "5 MB") {
+		t.Fatalf("draft %d notices %+v", len(a.draftImages), a.notices)
+	}
+}
+
+func TestSendImageOnly(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	orch := &fakeOrch{images: make(chan []claude.Image, 1)}
+	c.orch = orch
+	a.orch = orch
+
+	a.draftImages = []ChatImage{{
+		Name:      "shot.png",
+		MediaType: "image/png",
+		Data:      pngBytes(t),
+	}}
+
+	a.send("")
+
+	if len(a.chat) != 1 {
+		t.Fatalf("chat %+v", a.chat)
+	}
+	item := a.chat[0]
+	if item.Kind != ChatUser || item.Text != "" || len(item.Images) != 1 {
+		t.Fatalf("item %+v", item)
+	}
+	if len(a.draftImages) != 0 || len(c.images) != 0 {
+		t.Fatalf("composer not cleared: %+v %+v", a.draftImages, c.images)
+	}
+	select {
+	case got := <-orch.images:
+		if len(got) != 1 || got[0].MediaType != "image/png" || len(got[0].Data) == 0 {
+			t.Fatalf("turn images %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("an image-only turn was never sent")
+	}
+}
+
+func TestSendTextWithImageKeepsBoth(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	orch := &fakeOrch{turns: make(chan string, 1), images: make(chan []claude.Image, 1)}
+	c.orch = orch
+	a.orch = orch
+	a.draftImages = []ChatImage{{Name: "shot.png", MediaType: "image/png", Data: []byte("png")}}
+
+	a.send("  what is this?  ")
+
+	if len(a.chat) != 1 || a.chat[0].Text != "what is this?" || len(a.chat[0].Images) != 1 {
+		t.Fatalf("chat %+v", a.chat)
+	}
+	select {
+	case got := <-orch.turns:
+		if got != "what is this?" {
+			t.Fatalf("turn %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("text was never sent")
+	}
+	select {
+	case got := <-orch.images:
+		if len(got) != 1 {
+			t.Fatalf("turn images %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("image was never sent")
+	}
+}
+
+func TestImageOnlyTurnQueuesWhileSidecarStarts(t *testing.T) {
+	a := New("")
+	a.runCtx = context.Background()
+	c := activeChat(t, a)
+	// The sidecar is already starting; startChatOrchestrator leaves this
+	// send in pending instead of spawning a second one.
+	c.orchStarting = true
+	a.draftImages = []ChatImage{{Name: "shot.png", MediaType: "image/png", Data: []byte("png")}}
+
+	a.send("")
+
+	if len(c.pending) != 1 || c.pending[0].text != "" || len(c.pending[0].images) != 1 {
+		t.Fatalf("pending %+v", c.pending)
+	}
+	if len(c.items) != 1 || len(c.items[0].Images) != 1 {
+		t.Fatalf("items %+v", c.items)
+	}
+}
+
+func TestHistoryImagesBecomePlaceholders(t *testing.T) {
+	items := historyItems([]transcript.Item{
+		{UUID: "u1", Role: "user", Images: 1},
+		{UUID: "u1", Role: "user", Text: "look"},
+	})
+	if len(items) != 2 {
+		t.Fatalf("items %+v", items)
+	}
+	if items[0].Kind != ChatUser || items[0].Text != "" || len(items[0].Images) != 1 {
+		t.Fatalf("image item %+v", items[0])
+	}
+	img := items[0].Images[0]
+	if !img.Placeholder || len(img.Data) != 0 {
+		t.Fatalf("replayed image kept data: %+v", img)
+	}
+	if items[1].Kind != ChatUser || items[1].Text != "look" {
+		t.Fatalf("text item %+v", items[1])
+	}
+}
+
+// TestRenderUserMessageWithImages draws a sent message's thumbnails headless.
+func TestRenderUserMessageWithImages(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+	data := pngBytes(t)
+	a.appendUserFor(a.active(), "what is this?", []ChatImage{{
+		Name:      "shot.png",
+		MediaType: "image/png",
+		Data:      data,
+	}})
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("what is this?") {
+		t.Fatalf("text missing: %q", tt.Texts())
+	}
+	// The thumbnail has no decoded Source; the view decodes it once.
+	if a.chat[0].Images[0].Source == nil {
+		t.Fatal("the view did not decode the thumbnail")
+	}
+}

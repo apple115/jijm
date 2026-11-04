@@ -95,6 +95,11 @@ type ChatItem struct {
 	Text  string
 	RunID string // only for ChatRun
 
+	// Images are the pictures attached to a person's message. They live in
+	// memory only: never in settings, the chats document or the transcript.
+	// A replayed transcript item carries placeholders with no Data.
+	Images []ChatImage
+
 	ToolName    string // Bash
 	ToolDetail  string // the command
 	ToolSummary string // shortened tool result
@@ -157,9 +162,10 @@ type App struct {
 	files     filesPanelState
 	browser   browserPanelState
 
-	draft   string
-	sending bool
-	acting  bool
+	draft       string
+	draftImages []ChatImage // attached to the active chat's composer
+	sending     bool
+	acting      bool
 
 	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
 	// A nil orch means the chat cannot send yet: it is starting, failed,
@@ -766,7 +772,8 @@ func (a *App) finishRead(address string, result hc.ReadResult, err error) {
 // runs becomes the next turn (docs/architecture.md 9.2).
 func (a *App) send(text string) {
 	text = strings.TrimSpace(text)
-	if text == "" {
+	images := a.draftImages
+	if text == "" && len(images) == 0 {
 		return
 	}
 	c := a.active()
@@ -790,11 +797,12 @@ func (a *App) send(text string) {
 			a.notify("Claude 编排器未就绪", true)
 			return
 		}
-		a.draft = ""
-		c.draft = ""
-		a.deriveChatTitle(c, text)
-		a.appendUserFor(c, text)
-		c.pending = append(c.pending, text)
+		a.clearDraft(c)
+		if text != "" {
+			a.deriveChatTitle(c, text)
+		}
+		a.appendUserFor(c, text, images)
+		c.pending = append(c.pending, pendingTurn{text: text, images: images})
 		c.orchWorking = true
 		c.orchErr = ""
 		c.sending = true
@@ -803,10 +811,11 @@ func (a *App) send(text string) {
 		return
 	}
 
-	a.draft = ""
-	c.draft = ""
-	a.deriveChatTitle(c, text)
-	a.appendUserFor(c, text)
+	a.clearDraft(c)
+	if text != "" {
+		a.deriveChatTitle(c, text)
+	}
+	a.appendUserFor(c, text, images)
 	c.orchWorking = true
 	c.orchErr = ""
 	c.sending = true
@@ -817,7 +826,7 @@ func (a *App) send(text string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		err := session.Turn(ctx, text)
+		err := session.Turn(ctx, text, claudeImages(images)...)
 		a.submit(func() {
 			// The chat may have been restarted or closed meanwhile; its
 			// old sidecar no longer owns these flags.

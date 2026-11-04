@@ -193,7 +193,7 @@ type gatedOrch struct {
 	release chan struct{}
 }
 
-func (g *gatedOrch) Turn(context.Context, string) error { return nil }
+func (g *gatedOrch) Turn(context.Context, string, ...claude.Image) error { return nil }
 func (g *gatedOrch) Interrupt(ctx context.Context) error {
 	g.started <- struct{}{}
 	select {
@@ -211,7 +211,7 @@ type countingOrch struct {
 	turns      chan string
 }
 
-func (c *countingOrch) Turn(_ context.Context, text string) error {
+func (c *countingOrch) Turn(_ context.Context, text string, _ ...claude.Image) error {
 	c.turns <- text
 	return nil
 }

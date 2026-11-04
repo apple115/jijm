@@ -39,6 +39,7 @@ func (a *App) stashActiveMirror() {
 		return
 	}
 	c.draft = a.draft
+	c.images = a.draftImages
 	c.list = a.chatList
 }
 
@@ -69,6 +70,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.orchActing = c.orchActing
 	a.sending = c.sending
 	a.draft = c.draft
+	a.draftImages = c.images
 	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatList = c.list
@@ -443,15 +445,16 @@ func (a *App) appendUser(text string) {
 	if c == nil {
 		return
 	}
-	a.appendUserFor(c, text)
+	a.appendUserFor(c, text, nil)
 }
 
-func (a *App) appendUserFor(c *chatState, text string) {
+func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) {
 	c.seq++
 	a.appendChatItem(c, ChatItem{
-		ID:   fmt.Sprintf("msg:%d", c.seq),
-		Kind: ChatUser,
-		Text: text,
+		ID:     fmt.Sprintf("msg:%d", c.seq),
+		Kind:   ChatUser,
+		Text:   text,
+		Images: images,
 	})
 }
 

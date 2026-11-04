@@ -44,13 +44,22 @@ type Message struct {
 	Queued *int `json:"count,omitempty"`
 }
 
+// Image is one image attached to a user turn. Data is the file's bytes;
+// encoding/json writes them as base64, which is what the Messages API's
+// image block wants in source.data.
+type Image struct {
+	MediaType string `json:"media_type"`
+	Data      []byte `json:"data"`
+}
+
 type command struct {
-	Type         string `json:"type"`
-	Cwd          string `json:"cwd,omitempty"`
-	Resume       string `json:"resume,omitempty"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
-	Model        string `json:"model,omitempty"`
-	Text         string `json:"text,omitempty"`
+	Type         string  `json:"type"`
+	Cwd          string  `json:"cwd,omitempty"`
+	Resume       string  `json:"resume,omitempty"`
+	SystemPrompt string  `json:"system_prompt,omitempty"`
+	Model        string  `json:"model,omitempty"`
+	Text         string  `json:"text,omitempty"`
+	Images       []Image `json:"images,omitempty"`
 }
 
 // Options configures a session.
@@ -340,12 +349,13 @@ func (s *Session) emit(m Message) {
 	s.events <- m
 }
 
-// Turn queues one user message for the orchestrator.
-func (s *Session) Turn(ctx context.Context, text string) error {
+// Turn queues one user message for the orchestrator. Text may be empty
+// when images are attached: the sidecar builds an image-only message.
+func (s *Session) Turn(ctx context.Context, text string, images ...Image) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.write(command{Type: "turn", Text: text})
+	return s.write(command{Type: "turn", Text: text, Images: images})
 }
 
 // Interrupt stops the current turn. The session and live workers remain.
