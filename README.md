@@ -29,6 +29,6 @@ go run .
 - 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；新建时在目标机器上 `test -d` 校验路径。
 - 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
 - 切换项目在编排器空闲时用同一 session id resume 重启 sidecar；有 turn 在跑时拒绝。
-- 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从本机 Claude transcript 回放；远端项目暂不回放。
+- 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从项目所在机器的 Claude transcript 回放（远端经 hc 只读尾部 8 MiB）。
 - 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
