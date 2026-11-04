@@ -226,6 +226,11 @@ func (a *App) startTerminal(r Run) {
 // startTerminalAttempt attaches r, stopping the previous stream first so two
 // attaches never overlap. An automatic reconnect keeps its budget.
 func (a *App) startTerminalAttempt(r Run) {
+	// The client is being swapped; an attach started now would race the
+	// close. reconnectHC already stopped the old stream.
+	if a.hcReconnecting {
+		return
+	}
 	a.stopTerminal()
 
 	t := &a.terminal

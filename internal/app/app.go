@@ -130,8 +130,16 @@ type App struct {
 	// post is a test seam. Production leaves it nil and uses win.Update.
 	post func(func())
 
-	hc       *hc.Client
-	cancel   context.CancelFunc
+	hc     *hc.Client
+	cancel context.CancelFunc
+	// hcReconnecting is set while reconnectHC swaps the hc client. The
+	// streams are already ended, so a shell or terminal must not attach to
+	// the client being closed. UI thread only.
+	hcReconnecting bool
+	// newHC is a test seam for the client startHCClient installs.
+	// Production leaves it nil and uses hc.New with a.hcPath.
+	newHC func(path string) *hc.Client
+
 	conn     hc.ConnStatus
 	state    hc.State
 	runs     []Run
@@ -481,7 +489,12 @@ func (a *App) loadConfig() {
 // check that they still belong to the current client, so a callback from
 // a client replaced by a new hc path cannot overwrite the new state.
 func (a *App) startHCClient(ctx context.Context) {
-	client := hc.New(hc.Options{Path: a.hcPath})
+	var client *hc.Client
+	if a.newHC != nil {
+		client = a.newHC(a.hcPath)
+	} else {
+		client = hc.New(hc.Options{Path: a.hcPath})
+	}
 	client.SetHandlers(hc.Handlers{
 		// These run on hc connection goroutines: plain data in, and the
 		// state is changed on the UI thread by Window.Update.
