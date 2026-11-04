@@ -156,6 +156,9 @@ type App struct {
 	toolGroups       map[string]bool
 	sidebarWidth     float32
 
+	// chatSearch is the conversation's find bar (chat_search.go).
+	chatSearch chatSearchState
+
 	// sidebarFilter narrows the chat list, the runs and the project list.
 	sidebarFilter string
 	renameDialog  renameDialogState

@@ -25,6 +25,8 @@ func (a *App) View(c *ui.Context) {
 	// the composer; a focused input still takes the command first, so text
 	// paste is untouched.
 	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
+	// Cmd+F opens the conversation's find bar, wherever the focus is.
+	c.OnShortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
 	a.templatesView(c)
 	a.projectsView(c)
@@ -220,6 +222,9 @@ func (a *App) chatArea(c *ui.Context) {
 			// the rows drawn here, not a later chat event's.
 			rows, keys := chatRowsAndKeys(a.chat)
 			a.chatList.Key = func(i int) any { return keys[i] }
+			if a.chatSearch.open {
+				a.chatSearchBar(c, rows)
+			}
 			ui.List(c, &a.chatList, len(rows), func(i int) {
 				row := rows[i]
 				if len(row.tools) > 0 {
@@ -586,6 +591,12 @@ func (a *App) composer(c *ui.Context) {
 			ui.Text(c, "claude").FontSize(9).Font("monospace").
 				TextColor(t.TextMuted).SingleLine()
 			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
+			// Closing the find bar returns the keyboard here, where a
+			// person goes back to typing their turn.
+			if a.chatSearch.restoreComposer {
+				in.Focus()
+				a.chatSearch.restoreComposer = false
+			}
 			// A paste carrying a picture attaches it instead of typing it.
 			// OnPaste is the hook Cmd+V reaches on every platform: macOS's
 			// Edit menu takes Cmd+V as an edit command before OnTextKey or
