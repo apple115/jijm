@@ -42,8 +42,13 @@ type chatsDoc struct {
 // chatState is one chat's runtime. All fields are plain data owned by the
 // UI thread; only orch is a live sidecar handle.
 type chatState struct {
-	meta         Chat
-	items        []ChatItem
+	meta  Chat
+	items []ChatItem
+	// itemsRev moves whenever items or anything a list row renders from
+	// them changes. rowsMemo rebuilds only when it differs, so a frame that
+	// changes nothing reuses the previous rows (chat_rows.go).
+	itemsRev     int
+	rowsMemo     chatRowsMemo
 	orch         claudeSession
 	orchErr      string
 	orchStarting bool
@@ -458,8 +463,10 @@ func runBelongsToChat(r Run, chatID string, includeUnlabelled bool) bool {
 
 // syncChatItems keeps one run card per run routed to chatID and leaves
 // messages in place. A run that stops matching, or a duplicate card, is
-// dropped.
-func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelled bool) []ChatItem {
+// dropped. changed reports whether the slice's contents differ, so a
+// reconcile that only saw new run data does not invalidate the chat's row
+// memo: run cards render from the live run list, not from their item.
+func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelled bool) (out []ChatItem, changed bool) {
 	live := make(map[string]Run)
 	for _, r := range runs {
 		if runBelongsToChat(r, chatID, includeUnlabelled) {
@@ -475,6 +482,7 @@ func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelle
 			continue
 		}
 		if _, ok := live[item.RunID]; !ok || seen[item.RunID] {
+			changed = true
 			continue
 		}
 		seen[item.RunID] = true
@@ -485,9 +493,10 @@ func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelle
 			continue
 		}
 		seen[r.ID] = true
+		changed = true
 		kept = append(kept, ChatItem{ID: "run:" + r.ID, Kind: ChatRun, RunID: r.ID})
 	}
-	return kept
+	return kept, changed
 }
 
 // chatByID finds a chat by id.

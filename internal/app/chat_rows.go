@@ -40,12 +40,12 @@ func noteRowItem(index int) {
 }
 
 // chatRowsAndKeys maps the conversation onto list rows and their list keys
-// in one pass. The view rebuilds both every frame because a folded group's
-// header changes with its tools. A List asks for a row's key again as it
-// lays out, and searches for its anchor by key after rows change, up to a
-// thousand probes; answering from a slice built once per frame keeps each
-// of those lookups O(1) instead of recounting rows from the start. A row's
-// key is its item's ID, or a group's first call, as chatRow.key reports.
+// in one pass. A List asks for a row's key again as it lays out, and
+// searches for its anchor by key after rows change, up to a thousand
+// probes; answering from a slice built once comes from the per-chat memo
+// (rowsAndKeys) and keeps each of those lookups O(1) instead of recounting
+// rows from the start. A row's key is its item's ID, or a group's first
+// call, as chatRow.key reports.
 func chatRowsAndKeys(items []ChatItem) (rows []chatRow, keys []string) {
 	rows = make([]chatRow, 0, len(items))
 	keys = make([]string, 0, len(items))
@@ -78,6 +78,58 @@ func chatRowsAndKeys(items []ChatItem) (rows []chatRow, keys []string) {
 		keys = append(keys, items[start].ID)
 	}
 	return rows, keys
+}
+
+// chatRowsMemo caches one chat's list rows and keys until itemsRev moves.
+// Long conversations would otherwise rebuild and reallocate both on every
+// frame while the List draws only the visible rows.
+type chatRowsMemo struct {
+	rev   int
+	valid bool
+	rows  []chatRow
+	keys  []string
+}
+
+// touchItems marks this chat's rows stale. Every place that appends an
+// item or changes a field a row renders (text, tool state, undelivered
+// mark) calls it; a mutation missed here would leave a frame drawing the
+// old row.
+func (c *chatState) touchItems() {
+	c.itemsRev++
+}
+
+// rowsAndKeys returns this chat's rows and list keys, rebuilding them only
+// when items changed since the last call. The slices are read-only for
+// callers: the view draws from them, and later frames keep using them.
+func (c *chatState) rowsAndKeys() ([]chatRow, []string) {
+	if !c.rowsMemo.valid || c.rowsMemo.rev != c.itemsRev {
+		c.rowsMemo.rows, c.rowsMemo.keys = chatRowsAndKeys(c.items)
+		c.rowsMemo.rev = c.itemsRev
+		c.rowsMemo.valid = true
+	}
+	return c.rowsMemo.rows, c.rowsMemo.keys
+}
+
+// activeChatRowsAndKeys returns the rows and keys for the conversation the
+// frame draws. a.chat is normally the active chat's item slice, so the
+// memo applies; a view assembled directly (a test setting a.chat, or a
+// chat that has not mirrored yet) falls back to a fresh pass.
+func (a *App) activeChatRowsAndKeys() ([]chatRow, []string) {
+	if c := a.active(); c != nil && sameChatItems(a.chat, c.items) {
+		return c.rowsAndKeys()
+	}
+	return chatRowsAndKeys(a.chat)
+}
+
+// sameChatItems reports whether two slices are the same conversation
+// storage: the same length and backing array. Content equality is not
+// needed; a chat's items are only ever replaced or appended through
+// mirrorActive, and in-place edits bump itemsRev.
+func sameChatItems(a, b []ChatItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return len(a) == 0 || &a[0] == &b[0]
 }
 
 // chatRowKey returns the key of the row at index without building the

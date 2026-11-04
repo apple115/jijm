@@ -101,7 +101,11 @@ func (a *App) includeUnlabelledRuns(c *chatState) bool {
 // never removes messages.
 func (a *App) syncChats() {
 	for _, c := range a.chats {
-		c.items = syncChatItems(c.items, a.runs, c.meta.ID, a.includeUnlabelledRuns(c))
+		items, changed := syncChatItems(c.items, a.runs, c.meta.ID, a.includeUnlabelledRuns(c))
+		if changed {
+			c.items = items
+			c.touchItems()
+		}
 	}
 	if c := a.active(); c != nil {
 		a.chat = c.items
@@ -657,6 +661,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		return
 	}
 	c.items = append(c.items, item)
+	c.touchItems()
 	a.mirrorActive(c)
 }
 
