@@ -146,6 +146,7 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	c.orchStarting = false
 	c.orchWorking = false
 	c.sending = false
+	c.sendingGen = 0
 	action := chatActionOpenLog
 	switch {
 	case resumeFailure(resume, err.Error()):
@@ -260,6 +261,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 
 	go func() {
 		var delivered []string
+		sent := 0
 		for i, turn := range turns {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
@@ -267,17 +269,22 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 			if err != nil {
 				failedAt := i
 				a.submit(func() {
+					// Keep the failed turn and the ones behind it in every
+					// case: they were already taken out of pending, and a
+					// restart's generation change must not drop messages
+					// the person can still see.
+					rest := append([]pendingTurn(nil), turns[failedAt:]...)
 					if c.generation != gen {
+						a.restorePendingFor(c, gen, rest)
 						return
 					}
-					// Keep the failed turn and the ones behind it, plus
-					// anything typed while this flush ran.
-					rest := append([]pendingTurn(nil), turns[failedAt:]...)
+					// Anything typed while the flush ran stays after the
+					// restored turns.
 					c.pending = append(rest, c.pending...)
 					for _, kept := range rest {
 						a.markUndeliveredFor(c, kept.id)
 					}
-					c.sending = false
+					a.clearSendingFor(c, gen)
 					c.orchWorking = false
 					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 					a.mirrorActive(c)
@@ -285,21 +292,69 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 				})
 				return
 			}
+			sent++
 			if turn.id != "" {
 				delivered = append(delivered, turn.id)
 			}
 		}
 		a.submit(func() {
 			if c.generation != gen {
+				// The sidecar was replaced while this flush ran. Put back
+				// any turn it did not take, so a restart never loses them.
+				a.restorePendingFor(c, gen, turns[sent:])
 				return
 			}
 			for _, id := range delivered {
 				a.markDeliveredFor(c, id)
 			}
-			c.sending = false
+			a.clearSendingFor(c, gen)
 			a.mirrorActive(c)
 		})
 	}()
+}
+
+// restorePendingFor puts turns removed from pending by an interrupted
+// flush back in front of the queue, marks their rows and releases the
+// sending flag. It only acts on the generation that owned the send, so a
+// callback from a replaced sidecar cannot clobber a newer turn.
+func (a *App) restorePendingFor(c *chatState, gen int, turns []pendingTurn) {
+	if c == nil {
+		return
+	}
+	if len(turns) == 0 {
+		if c.sendingGen == gen {
+			a.clearSendingFor(c, gen)
+			c.orchWorking = false
+		}
+		return
+	}
+	c.pending = append(append([]pendingTurn(nil), turns...), c.pending...)
+	for _, kept := range turns {
+		a.markUndeliveredFor(c, kept.id)
+	}
+	owned := c.sendingGen == gen
+	a.clearSendingFor(c, gen)
+	if owned {
+		// The turn never reached the replacement sidecar, so it must not
+		// keep this chat looking busy.
+		c.orchWorking = false
+	}
+	a.mirrorActive(c)
+	// A replacement sidecar may already have flushed an empty queue
+	// before these turns came back; hand them to it now.
+	if c.orch != nil && c.generation != gen {
+		a.flushChatPending(c, c.orch, c.generation)
+	}
+}
+
+// clearSendingFor releases the sending flag only for the turn that owns
+// it. A late callback from an old sidecar must not unlock a newer turn.
+func (a *App) clearSendingFor(c *chatState, gen int) {
+	if c == nil || c.sendingGen != gen {
+		return
+	}
+	c.sending = false
+	c.sendingGen = 0
 }
 
 // restartOrchestrator retries a chat's sidecar that exited or never
@@ -334,6 +389,11 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	c.orchActing = false
 	c.orchQueued = 0
 	c.resultErrorShown = false
+	// An in-flight turn belongs to the sidecar being replaced. Release
+	// sending now; its late callback re-queues the undelivered turn for
+	// the new sidecar instead of leaving this chat locked forever.
+	c.sending = false
+	c.sendingGen = 0
 	a.mirrorActive(c)
 	a.startChatOrchestrator(c)
 	if old != nil {
@@ -605,6 +665,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.orchStarting = false
 	c.orchActing = false
 	c.sending = false
+	c.sendingGen = 0
 	c.orchQueued = 0
 	// pending is kept: a sidecar that exited before the flush still owes
 	// those turns, and the next start delivers them.

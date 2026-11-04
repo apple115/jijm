@@ -411,3 +411,32 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 	tip("send worker message", "发送消息")
 	tip("kill worker", "结束 worker")
 }
+
+// TestWorkerReconcileIsNotAReconnect covers the run-list refresh after a
+// control: it replaces the terminal projection only. Treating it as a
+// reconnect would re-read both documents and reset the notification seed.
+func TestWorkerReconcileIsNotAReconnect(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, _, posted := workerTestApp(t, term)
+	docs := &gatedDocStore{DocStore: newMemDocStore()}
+	a.docsOverride = docs
+	a.notifySeeded = true
+	a.notified["t7|1|done"] = true
+
+	r := a.runs[0]
+	a.openWorkerSend(r)
+	a.worker.send.text = "fix the login"
+	a.sendWorkerMessage()
+	runWorkerPost(t, posted) // the control's outcome
+	runWorkerPost(t, posted) // the reconcile snapshot
+
+	if _, ok := a.notified["t7|1|done"]; !ok {
+		t.Fatal("the reconcile reset the notification seed like a reconnect")
+	}
+	// A reconnect would have started project and chat reads; give their
+	// goroutines a chance to reach the store before checking.
+	time.Sleep(50 * time.Millisecond)
+	if gets := docs.getCount(); gets != 0 {
+		t.Fatalf("the reconcile re-read %d documents like a reconnect", gets)
+	}
+}

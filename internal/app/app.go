@@ -276,6 +276,12 @@ type App struct {
 	chatsSaveRetried  bool        // the delayed save retry already ran
 	chatsSaveTimer    *time.Timer // pending delayed save retry; stopped on exit
 	chatsLoadErrShown bool        // one notice per failure streak
+	// chatsLoadSeq and chatsSaveSeq are epochs for the in-flight document
+	// read and write. An hc path change bumps both, so an old server's
+	// callback can neither clear the new client's busy flags nor install
+	// its version and baseline.
+	chatsLoadSeq int
+	chatsSaveSeq int
 
 	// docsOverride is the document store a test injects instead of hc.
 	docsOverride DocStore
@@ -954,6 +960,9 @@ func (a *App) send(text string) {
 		c.sending = true
 		a.mirrorActive(c)
 		a.startChatOrchestrator(c)
+		// startChatOrchestrator bumps the generation; the flush that
+		// delivers this turn runs under the new one.
+		c.sendingGen = c.generation
 		return
 	}
 
@@ -966,6 +975,7 @@ func (a *App) send(text string) {
 	c.orchWorking = true
 	c.orchErr = ""
 	c.sending = true
+	c.sendingGen = c.generation
 
 	session := c.orch
 	gen := c.generation
@@ -976,11 +986,17 @@ func (a *App) send(text string) {
 		err := session.Turn(ctx, text, claudeImages(images)...)
 		a.submit(func() {
 			// The chat may have been restarted or closed meanwhile; its
-			// old sidecar no longer owns these flags.
+			// old sidecar no longer owns these flags. The turn's outcome
+			// is unknown, so keep the message for the new sidecar instead
+			// of dropping it silently.
 			if c.generation != gen {
+				a.restorePendingFor(c, gen, []pendingTurn{{
+					text: text, images: images, id: id,
+				}})
 				return
 			}
 			c.sending = false
+			c.sendingGen = 0
 			if err != nil {
 				// The write failed, so the sidecar never accepted this
 				// turn. Keep it in pending and mark the row, so the next

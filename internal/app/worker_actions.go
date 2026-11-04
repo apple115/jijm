@@ -417,10 +417,12 @@ func (a *App) reconcileRuns() {
 				a.notify("刷新 run 列表失败："+err.Error(), true)
 				return
 			}
+			// This is a run-list refresh after a control, not a
+			// reconnection: the documents and the notification seed stay
+			// as they are.
 			a.applySnapshot(hc.Snapshot{
-				Seq:         result.Seq,
-				Terminals:   result.Terminals,
-				Reconnected: true,
+				Seq:       result.Seq,
+				Terminals: result.Terminals,
 			})
 		})
 	}()
