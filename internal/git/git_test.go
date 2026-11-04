@@ -542,3 +542,175 @@ func TestLogNonZeroExit(t *testing.T) {
 		t.Errorf("error = %q, want %q", got, want)
 	}
 }
+
+const (
+	stagedPatch = `diff --git a/a.go b/a.go
+index 111..222 100644
+--- a/a.go
++++ b/a.go
+@@ -1 +1 @@
+-old
++new
+`
+	workPatch = `diff --git a/a.go b/a.go
+index 222..333 100644
+--- a/a.go
++++ b/a.go
+@@ -1 +1 @@
++more
+ `
+	untrackedPatch = `diff --git a/notes.txt b/notes.txt
+new file mode 100644
+index 0000000..07f33c4
+--- /dev/null
++++ b/notes.txt
+@@ -0,0 +1,2 @@
++one
++two
+`
+)
+
+func TestFileDiffReadsStagedAndWork(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " diff --cached "):
+			return Result{Stdout: stagedPatch}, nil
+		case strings.Contains(line, " diff "):
+			return Result{Stdout: workPatch}, nil
+		default:
+			return Result{Stderr: "unexpected " + line, Code: 1}, nil
+		}
+	}}
+
+	fd, err := New(fake, "box:1", "/work").FileDiff(context.Background(),
+		Entry{X: "M", Y: "M", Path: "a.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.Path != "a.go" || fd.Untracked {
+		t.Errorf("file diff = %+v", fd)
+	}
+	if fd.Staged.Text != stagedPatch || fd.Work.Text != workPatch {
+		t.Errorf("staged = %q work = %q", fd.Staged.Text, fd.Work.Text)
+	}
+	if len(fake.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:1" || fake.calls[0].cwd != "/work" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--cached", "--no-color", "--no-ext-diff", "--", "a.go",
+	})
+	assertArgv(t, fake.calls[1].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color", "--no-ext-diff", "--", "a.go",
+	})
+}
+
+func TestFileDiffReadsOnlyTheChangedSide(t *testing.T) {
+	cases := []struct {
+		name  string
+		entry Entry
+		flag  string
+	}{
+		{name: "staged", entry: Entry{X: "A", Y: " ", Path: "a.go"}, flag: "--cached"},
+		{name: "work", entry: Entry{X: " ", Y: "M", Path: "a.go"}, flag: "--no-ext-diff"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRunner{result: Result{Stdout: workPatch}}
+			fd, err := New(fake, "", "/w").FileDiff(context.Background(), tc.entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.calls) != 1 {
+				t.Fatalf("calls = %d, want 1", len(fake.calls))
+			}
+			if !slices.Contains(fake.calls[0].argv, tc.flag) {
+				t.Errorf("argv = %q, want %q", fake.calls[0].argv, tc.flag)
+			}
+			if tc.name == "staged" {
+				if fd.Staged.Text == "" || fd.Work.Text != "" {
+					t.Errorf("file diff = %+v", fd)
+				}
+			} else if fd.Work.Text == "" || fd.Staged.Text != "" {
+				t.Errorf("file diff = %+v", fd)
+			}
+		})
+	}
+}
+
+func TestFileDiffUntrackedIsAnAddition(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: untrackedPatch, Code: 1}}
+
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "?", Y: "?", Path: "notes.txt"})
+	if err != nil {
+		t.Fatalf("exit 1 means the files differ, not an error: %v", err)
+	}
+	if !fd.Untracked || fd.Staged.Text != untrackedPatch || fd.Work.Text != "" {
+		t.Errorf("file diff = %+v", fd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", "notes.txt",
+	})
+}
+
+func TestFileDiffUntrackedFailureKeepsStderr(t *testing.T) {
+	const stderr = "fatal: Could not access 'dir/'\n"
+	fake := &fakeRunner{result: Result{Stdout: untrackedPatch, Stderr: stderr, Code: 128}}
+
+	_, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "?", Y: "?", Path: "dir/"})
+	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
+
+func TestFileDiffKeepsStagedWhenWorkFails(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		if slices.Contains(argv, "--cached") {
+			return Result{Stdout: stagedPatch}, nil
+		}
+		return Result{Stderr: "fatal: work failed\n", Code: 128}, nil
+	}}
+
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "M", Y: "M", Path: "a.go"})
+	if err == nil || !strings.Contains(err.Error(), "fatal: work failed") {
+		t.Fatalf("err = %v, want the work error", err)
+	}
+	if fd.Staged.Text != stagedPatch {
+		t.Errorf("staged = %q, want what loaded", fd.Staged.Text)
+	}
+}
+
+func TestFileDiffClampsAndReportsTruncation(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: stagedPatch, Truncated: true}}
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "M", Y: " ", Path: "a.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fd.Staged.Truncated {
+		t.Error("Staged.Truncated = false, want true")
+	}
+}
+
+func TestFileDiffNoRunner(t *testing.T) {
+	_, err := New(nil, "", "/w").FileDiff(context.Background(),
+		Entry{X: "M", Y: "M", Path: "a.go"})
+	if !errors.Is(err, ErrNoRunner) {
+		t.Errorf("err = %v, want ErrNoRunner", err)
+	}
+}
