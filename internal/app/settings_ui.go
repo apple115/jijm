@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/egoist/mygo/ui"
 
@@ -46,7 +47,10 @@ type settingsFormState struct {
 	modelCustom string
 	// modelFocused is whether the custom field held the focus on the last
 	// frame; the first frame without it is the blur that commits.
-	modelFocused  bool
+	modelFocused bool
+	// modelErr is why the last custom id was refused. The modal stays open
+	// and the applied model is untouched while it shows.
+	modelErr      string
 	theme         string
 	notifications bool
 	picker        filePickerState
@@ -63,6 +67,18 @@ type filePickerState struct {
 	entries  []pathEntry
 	selected string
 	err      string
+	// loading is a listing on its way; seq drops one that finishes after
+	// the person moved elsewhere or closed the chooser.
+	loading bool
+	seq     uint64
+	// list is the entries' place and choice, so a huge directory builds
+	// only the rows in view.
+	list        ui.ListState
+	selectedRow int
+	scrollTop   bool
+	// builtRows counts the rows the List built in the last frame, so a
+	// test can prove a huge directory is not built whole.
+	builtRows int
 }
 
 // applyTheme installs the saved light or dark theme. With no choice the
@@ -82,6 +98,7 @@ func (a *App) openSettings() {
 	f := &a.settingsForm
 	f.modelChoice, f.modelCustom = modelSelection(a.cfg.Model)
 	f.modelFocused = false
+	f.modelErr = ""
 	f.theme = a.cfg.themePreference()
 	f.notifications = a.cfg.notificationsEnabled()
 	f.picker = filePickerState{}
@@ -113,16 +130,72 @@ func modelFromForm(choice, custom string) string {
 	return ""
 }
 
+// validateModelID rejects a custom id the CLI cannot use: none at all, one
+// with whitespace in it, or one carrying a control character.
+func validateModelID(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("模型 id 不能为空")
+	}
+	for _, r := range id {
+		switch {
+		case unicode.IsControl(r):
+			return errors.New("模型 id 不能包含控制字符")
+		case unicode.IsSpace(r):
+			return errors.New("模型 id 不能包含空格")
+		}
+	}
+	return nil
+}
+
 // applySettingsModel saves a model choice and replaces idle sidecars so
-// the next turn uses it. A running turn keeps its model until turn_end.
-func (a *App) applySettingsModel() {
-	model := modelFromForm(a.settingsForm.modelChoice, a.settingsForm.modelCustom)
+// the next turn uses it. A running turn keeps its model until turn_end. A
+// custom id is validated first: an unusable one is refused with the reason
+// left for the view to show, and neither the applied model nor any sidecar
+// changes.
+func (a *App) applySettingsModel() bool {
+	f := &a.settingsForm
+	if f.modelChoice == "custom" {
+		id := strings.TrimSpace(f.modelCustom)
+		if err := validateModelID(id); err != nil {
+			f.modelErr = err.Error()
+			return false
+		}
+		f.modelCustom = id
+	}
+	f.modelErr = ""
+	model := modelFromForm(f.modelChoice, f.modelCustom)
 	if model == a.cfg.Model {
-		return
+		return true
 	}
 	a.cfg.Model = model
 	queueSettings(func(s *settingsState) { s.Model = model })
 	a.syncAllChatModels()
+	return true
+}
+
+// onModelChoiceChanged handles the model Select. A concrete option is an
+// explicit commit. "custom" only reveals the id field: a custom id is
+// committed by that field (Enter, blur or the check glyph), never by the
+// mere choice, whose draft is empty and would otherwise clear the model
+// and restart every idle sidecar with the CLI default.
+func (a *App) onModelChoiceChanged() {
+	f := &a.settingsForm
+	f.modelFocused = false
+	f.modelErr = ""
+	if f.modelChoice != "custom" {
+		a.applySettingsModel()
+	}
+}
+
+// modelChoiceApplied reports whether the form holds the model that is in
+// force, so the apply glyph can say so. An invalid custom draft is never
+// "applied", even when it trims to the current id.
+func (a *App) modelChoiceApplied() bool {
+	f := &a.settingsForm
+	if f.modelChoice == "custom" && validateModelID(f.modelCustom) != nil {
+		return false
+	}
+	return modelFromForm(f.modelChoice, f.modelCustom) == a.cfg.Model
 }
 
 // applySettingsTheme saves the theme choice; the next frame paints it.
@@ -162,11 +235,7 @@ func (a *App) settingsView(c *ui.Context) {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("model")
 			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Changed() {
-				// The chosen option is an explicit commit; a later custom
-				// draft starts unfocused so it is not applied by a stale
-				// blur from before the switch.
-				f.modelFocused = false
-				a.applySettingsModel()
+				a.onModelChoiceChanged()
 			}
 		})
 		if f.modelChoice == "custom" {
@@ -177,6 +246,9 @@ func (a *App) settingsView(c *ui.Context) {
 				// Typing only edits the draft. Enter, leaving the field, and
 				// the check glyph commit it; nothing restarts a sidecar per
 				// keystroke.
+				if in.Changed() {
+					f.modelErr = ""
+				}
 				switch {
 				case in.Submitted():
 					a.applySettingsModel()
@@ -185,9 +257,16 @@ func (a *App) settingsView(c *ui.Context) {
 				}
 				f.modelFocused = in.Focused()
 				iconButton(c, iconCheck, "apply model", "应用模型",
-					modelFromForm(f.modelChoice, f.modelCustom) == a.cfg.Model,
-					a.applySettingsModel)
+					a.modelChoiceApplied(),
+					func() { a.applySettingsModel() })
 			})
+			if f.modelErr != "" {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(f.modelErr)
+					ui.Text(c, f.modelErr).FontSize(11).TextColor(t.Danger).
+						SingleLine().Grow(1)
+				})
+			}
 		}
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -291,21 +370,55 @@ func (a *App) openFilePicker(target string) {
 	p.entries = nil
 	p.selected = ""
 	p.err = ""
-	a.loadFilePicker()
+	p.selectedRow = -1
+	p.scrollTop = true
+	if p.list.Selected == nil {
+		p.list.Selected = &p.selectedRow
+	}
+	a.requestFilePickerListing()
 }
 
-// loadFilePicker lists the current directory through this process's
-// filesystem: hc, Node and the sidecar are always local.
-func (a *App) loadFilePicker() {
+// requestFilePickerListing lists the current directory off the UI thread:
+// a large or slow directory must not freeze the frame. The result lands on
+// the UI thread, unless the person moved elsewhere first.
+func (a *App) requestFilePickerListing() {
 	p := &a.settingsForm.picker
-	entries, err := readLocalDir(p.dir)
+	p.seq++
+	seq, dir := p.seq, p.dir
+	p.loading = true
+	p.err = ""
+	go func() {
+		entries, err := readLocalDir(dir)
+		a.submit(func() { a.applyFilePickerListing(seq, entries, err) })
+	}()
+}
+
+// applyFilePickerListing installs one listing unless the chooser closed or
+// moved on since it was asked for.
+func (a *App) applyFilePickerListing(seq uint64, entries []pathEntry, err error) {
+	p := &a.settingsForm.picker
+	if !p.open || p.seq != seq {
+		return
+	}
+	p.loading = false
 	if err != nil {
-		p.err = fmt.Sprintf("读取目录失败：%v", err)
 		p.entries = nil
+		p.err = fmt.Sprintf("读取目录失败：%v", err)
 		return
 	}
 	p.err = ""
 	p.entries = entries
+}
+
+// loadFilePicker lists the current directory on this thread and installs
+// it at once. The views never call it: they go through
+// requestFilePickerListing. It stays the seam tests use to fill the
+// chooser without a frame.
+func (a *App) loadFilePicker() {
+	p := &a.settingsForm.picker
+	p.seq++
+	entries, err := readLocalDir(p.dir)
+	a.applyFilePickerListing(p.seq, entries, err)
 }
 
 // loadHCFilePicker is the hc-named alias older tests use.
@@ -342,7 +455,9 @@ func (a *App) filePickerEnter(name string) {
 	p := &a.settingsForm.picker
 	p.dir = filepath.Join(p.dir, name)
 	p.selected = ""
-	a.loadFilePicker()
+	p.selectedRow = -1
+	p.scrollTop = true
+	a.requestFilePickerListing()
 }
 
 func (a *App) filePickerUp() {
@@ -353,7 +468,9 @@ func (a *App) filePickerUp() {
 	}
 	p.dir = parent
 	p.selected = ""
-	a.loadFilePicker()
+	p.selectedRow = -1
+	p.scrollTop = true
+	a.requestFilePickerListing()
 }
 
 func (a *App) filePickerSelect(name string) {
@@ -592,49 +709,74 @@ func (a *App) filePickerView(c *ui.Context) {
 		}
 
 		switch {
+		case p.loading:
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				a.spinner(c, "file-picker", t.TextMuted)
+			})
 		case p.err != "":
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
 				ui.Text(c, p.err).FontSize(11).TextColor(t.Danger).SingleLine().Grow(1)
 				iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
-					a.loadFilePicker)
+					a.requestFilePickerListing)
 			})
 		default:
-			ui.Scroll(c).MaxHeight(260).FillWidth().Children(func() {
-				ui.Column(c).Gap(1).FillWidth().AlignItems(ui.Start).Children(func() {
-					a.filePickerRow(c, "..", true, false,
-						filepath.Dir(p.dir) != p.dir, a.filePickerUp)
-					for _, entry := range p.entries {
-						entry := entry
-						selected := !entry.Dir && p.selected == filepath.Join(p.dir, entry.Name)
-						a.filePickerRow(c, entry.Name, entry.Dir, selected, true, func() {
-							if entry.Dir {
-								a.filePickerEnter(entry.Name)
-								return
-							}
-							a.filePickerSelect(entry.Name)
-						})
+			rows := a.filePickerRows()
+			p.list.Key = func(i int) any { return rows[i].path }
+			if p.list.Selected == nil {
+				p.selectedRow = -1
+				p.list.Selected = &p.selectedRow
+			}
+			if p.scrollTop {
+				p.list.ScrollTo(0, ui.Start)
+				p.scrollTop = false
+			}
+			p.builtRows = 0
+			list := ui.List(c, &p.list, len(rows), func(i int) {
+				p.builtRows++
+				row := rows[i]
+				a.filePickerRow(c, row.name, row.dir,
+					!row.up && !row.dir && p.selected == row.path, row.enabled)
+			}).MaxHeight(260).FillWidth()
+			// A click chooses a row; only a file is the check button's
+			// target. Directories are entered by Enter or a double click.
+			if i := p.selectedRow; i >= 0 && i < len(rows) {
+				if row := rows[i]; row.dir {
+					p.selected = ""
+				} else {
+					p.selected = row.path
+				}
+			}
+			if list.Submitted() {
+				if i := p.selectedRow; i >= 0 && i < len(rows) {
+					switch row := rows[i]; {
+					case row.up:
+						a.filePickerUp()
+					case row.dir:
+						a.filePickerEnter(row.name)
+					default:
+						a.filePickerSelect(row.name)
 					}
-				})
-			})
+				}
+			}
 		}
 
 		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
 			iconButton(c, iconUp, "up "+name+" directory", "上一级",
-				filepath.Dir(p.dir) == p.dir, a.filePickerUp)
-			iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新", false,
-				a.loadFilePicker)
+				filepath.Dir(p.dir) == p.dir || p.loading, a.filePickerUp)
+			iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新",
+				p.loading, a.requestFilePickerListing)
 			iconButton(c, iconCheck, "choose "+name+" file", "选择",
-				p.selected == "" || p.err != "", a.confirmFilePicker)
+				p.loading || p.selected == "" || p.err != "", a.confirmFilePicker)
 			iconButton(c, iconEsc, "close "+name+" file picker", "关闭", false,
 				func() { p.open = false })
 		})
 	})
 }
 
-// filePickerRow is one entry. A selected file is painted with the accent
-// so the check button's target is visible.
-func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled bool, fn func()) {
+// filePickerRow is one entry of the chooser's List. The List chooses the
+// row and reports the submit; the row only shows the entry.
+func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled bool) {
 	t := c.Theme()
 	ic := iconFile
 	color := t.TextMuted
@@ -642,24 +784,53 @@ func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled b
 		ic = iconFolder
 		color = t.Accent
 	}
-	b := ui.ButtonBase(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).
-		Padding(3, 6).Radius(6).Gap(8).
-		Label(a.pickerName() + " entry " + name).Disabled(!enabled).Children(func() {
+	b := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).
+		Padding(3, 6).Gap(8).
+		Label(a.pickerName() + " entry " + name).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
 		text := ui.Text(c, name).FontSize(12).SingleLine()
 		if selected {
 			text.TextColor(t.Accent)
 		}
 	})
-	switch {
-	case !enabled:
+	if !enabled {
 		b.Opacity(0.45)
-	case selected:
-		b.Background(t.SurfaceHover)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
 	}
-	if enabled && b.Clicked() {
-		fn()
+}
+
+// filePickerEntry is one row of the chooser. path is what the row stands
+// for, the child's absolute path or the parent's for "..", which the List
+// keys its rows by.
+type filePickerEntry struct {
+	name    string
+	dir     bool
+	up      bool
+	enabled bool
+	path    string
+}
+
+// filePickerRows is ".." followed by the listing. The root keeps its ".."
+// row, muted, as it always showed it. The rows are plain data; the List
+// builds only those in view.
+func (a *App) filePickerRows() []filePickerEntry {
+	p := &a.settingsForm.picker
+	parent := filepath.Dir(p.dir)
+	up := parent != p.dir
+	rows := make([]filePickerEntry, 0, len(p.entries)+1)
+	rows = append(rows, filePickerEntry{
+		name:    "..",
+		dir:     true,
+		up:      true,
+		enabled: up,
+		path:    parent,
+	})
+	for _, entry := range p.entries {
+		rows = append(rows, filePickerEntry{
+			name:    entry.Name,
+			dir:     entry.Dir,
+			enabled: true,
+			path:    filepath.Join(p.dir, entry.Name),
+		})
 	}
+	return rows
 }
