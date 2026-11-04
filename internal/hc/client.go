@@ -189,6 +189,16 @@ func (c *Client) List(ctx context.Context) (ListResult, error) {
 	return ListResult{Seq: seq, Terminals: terminals}, nil
 }
 
+// Get returns one terminal's facts, live or finished.
+func (c *Client) Get(ctx context.Context, address string) (Terminal, error) {
+	var out Terminal
+	params := struct {
+		Terminal string `json:"terminal"`
+	}{Terminal: address}
+	err := c.call(ctx, MethodTerminalGet, params, &out)
+	return out, err
+}
+
 // Read returns a terminal's screen plus lines of history above it.
 func (c *Client) Read(ctx context.Context, address string, lines int) (ReadResult, error) {
 	var out ReadResult

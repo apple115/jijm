@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -66,6 +67,15 @@ type notice struct {
 	isErr bool
 }
 
+// ChatItem is one row of the conversation: the person's message, or the
+// single card that stands for a run (docs/architecture.md 10.1).
+type ChatItem struct {
+	ID    string
+	RunID string // empty for a person's message
+	Text  string
+	User  bool
+}
+
 // App is the window's state. All fields except win and hc are read and
 // written on the UI thread only.
 type App struct {
@@ -77,16 +87,18 @@ type App struct {
 	conn     hc.ConnStatus
 	state    hc.State
 	runs     []Run
-	chat     []Run
+	chat     []ChatItem
 	machines []Machine
+	cwd      string
 
-	selectedRun  string
-	selectedIdx  int
-	runsList     ui.ListState
-	machinesList ui.ListState
-	chatList     ui.ListState
-	openCards    map[string]*bool
-	sidebarWidth float32
+	selectedRun   string
+	pendingSelect string
+	selectedIdx   int
+	runsList      ui.ListState
+	machinesList  ui.ListState
+	chatList      ui.ListState
+	openCards     map[string]*bool
+	sidebarWidth  float32
 
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
@@ -101,6 +113,8 @@ type App struct {
 	newWorker     newWorkerForm
 	newWorkerOpen bool
 
+	chatSeq int
+
 	machineInfo     []hc.MachineView
 	machinesLoaded  bool
 	loadingMachines bool
@@ -110,6 +124,7 @@ type App struct {
 
 // New creates the shell. hcPath may be empty when hc is not installed.
 func New(hcPath string) *App {
+	cwd, _ := os.Getwd()
 	a := &App{
 		hcPath:       hcPath,
 		state:        hc.EmptyState(),
@@ -120,6 +135,7 @@ func New(hcPath string) *App {
 		reading:      make(map[string]bool),
 		readKeys:     make(map[string]string),
 		newWorker:    newWorkerForm{Kind: "claude"},
+		cwd:          cwd,
 	}
 
 	a.runsList.Selected = &a.selectedIdx
@@ -129,7 +145,9 @@ func New(hcPath string) *App {
 	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
 	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
 
-	a.chatList.Key = func(i int) any { return "run:" + a.chat[i].ID }
+	a.chatList.Key = func(i int) any { return a.chat[i].ID }
+	a.chatList.FollowEnd = true
+	a.chatList.FollowAnimation = &ui.Smooth
 
 	return a
 }
@@ -269,7 +287,7 @@ func (a *App) applyEvent(ev hc.Event) {
 // the UI thread.
 func (a *App) refresh() {
 	a.runs = runsFrom(a.state)
-	a.chat = append(a.chat[:0], a.runs...)
+	a.syncChat()
 	a.refreshMachines()
 
 	// Keep a card's open state with its run id, and drop runs that left.
@@ -286,6 +304,57 @@ func (a *App) refresh() {
 
 	a.syncSelection()
 	a.syncOutput()
+}
+
+// syncChat keeps one card per run in the conversation and leaves the
+// person's messages in order. A new run's card lands after the message
+// that started it.
+func (a *App) syncChat() {
+	live := make(map[string]Run, len(a.runs))
+	for _, r := range a.runs {
+		live[r.ID] = r
+	}
+	kept := a.chat[:0]
+	seen := make(map[string]bool, len(a.runs))
+	for _, item := range a.chat {
+		if item.RunID == "" {
+			kept = append(kept, item)
+			continue
+		}
+		if _, ok := live[item.RunID]; !ok || seen[item.RunID] {
+			continue
+		}
+		seen[item.RunID] = true
+		kept = append(kept, item)
+	}
+	for _, r := range a.runs {
+		if seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		kept = append(kept, ChatItem{ID: "run:" + r.ID, RunID: r.ID})
+	}
+	a.chat = kept
+}
+
+func (a *App) runByID(id string) (Run, bool) {
+	for _, r := range a.runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Run{}, false
+}
+
+// appendUser adds the person's message to the conversation before the
+// worker is asked anything.
+func (a *App) appendUser(text string) {
+	a.chatSeq++
+	a.chat = append(a.chat, ChatItem{
+		ID:   fmt.Sprintf("msg:%d", a.chatSeq),
+		Text: text,
+		User: true,
+	})
 }
 
 // refreshMachines merges machine.list with the hosts seen in run
@@ -335,8 +404,22 @@ func (a *App) refreshMachines() {
 }
 
 // syncSelection keeps the chosen run by ID, not by row index, so a run
-// added above does not move the choice.
+// added above does not move the choice. A just-started run is remembered
+// until its terminal shows up in the snapshot.
 func (a *App) syncSelection() {
+	if a.pendingSelect != "" {
+		for i, r := range a.runs {
+			if r.ID == a.pendingSelect {
+				a.pendingSelect = ""
+				a.selectedRun = r.ID
+				a.selectedIdx = i
+				return
+			}
+		}
+		// The start call returned before the created event did.
+		a.selectedIdx = -1
+		return
+	}
 	index := -1
 	for i, r := range a.runs {
 		if r.ID == a.selectedRun {
@@ -364,6 +447,7 @@ func (a *App) chooseSelectedRun() {
 // selectRun points the chat and the composer at one run and reads its
 // screen if its card is open.
 func (a *App) selectRun(id string) {
+	a.pendingSelect = ""
 	a.selectedRun = id
 	a.syncSelection()
 	delete(a.readKeys, id)
@@ -455,20 +539,37 @@ func (a *App) readLater(address string, lines int) {
 	}()
 }
 
-// sendSelected sends the composer text to the selected run. hc refuses a
-// blocked program; the GUI never forces one (docs/architecture.md 5.3).
-func (a *App) sendSelected(text string) {
+// send adds the message to the conversation and delivers it to the
+// selected live run. With no live run it starts one, so the chat works
+// from an empty window: the first message is the worker's task.
+func (a *App) send(text string) {
 	text = strings.TrimSpace(text)
-	r, ok := a.selected()
-	if !ok || text == "" || a.sending || a.hc == nil {
+	if text == "" || a.sending || a.hc == nil {
 		return
 	}
-	if r.State != "live" {
-		a.notify("run 已结束", true)
+	a.draft = ""
+	a.appendUser(text)
+
+	if r, ok := a.selected(); ok && r.State == "live" {
+		a.deliver(r.Terminal, text)
 		return
 	}
 
-	client, address := a.hc, r.Terminal
+	id := newRunID()
+	a.launch(launchSpec{
+		kind:     "claude",
+		name:     "chat-" + id[:6],
+		cwd:      a.cwd,
+		task:     text,
+		runID:    id,
+		selectIt: true,
+	})
+}
+
+// deliver sends text to one live terminal. hc refuses a blocked program;
+// the GUI never forces one (docs/architecture.md 5.3).
+func (a *App) deliver(address, text string) {
+	client := a.hc
 	a.sending = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
@@ -478,15 +579,120 @@ func (a *App) sendSelected(text string) {
 			a.sending = false
 			if err != nil {
 				a.notify(sendError(err), true)
-				a.readLater(address, 0)
-				return
-			}
-			if strings.TrimSpace(a.draft) == text {
-				a.draft = ""
 			}
 			a.readLater(address, 0)
 		})
 	}()
+}
+
+// launchSpec is one worker startup, from the composer or the form.
+type launchSpec struct {
+	kind      string
+	name      string
+	cwd       string
+	on        string
+	task      string
+	runID     string
+	selectIt  bool
+	fromModal bool
+}
+
+// launch tries the jijm template first, because only a template delivers
+// the task as the agent's first message (docs/architecture.md ADR 12).
+// Without a template it starts the agent directly, waits for it to be
+// ready, then sends the task (the fallback the architecture allows).
+func (a *App) launch(spec launchSpec) {
+	if a.hc == nil || a.sending || strings.TrimSpace(spec.task) == "" {
+		return
+	}
+	client := a.hc
+	a.sending = true
+	labels := map[string]string{"jijm.run": spec.runID, "jijm.kind": spec.kind}
+	base := hc.RunSpec{
+		Name:     spec.name,
+		Cwd:      spec.cwd,
+		On:       spec.on,
+		Labels:   labels,
+		NoParent: true,
+	}
+	templateSpec := base
+	templateSpec.Argv = []string{"jijm-" + spec.kind, spec.task}
+	directSpec := base
+	directSpec.Argv = []string{spec.kind}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		_, err := client.Run(ctx, templateSpec)
+		if err != nil {
+			if !isNotFound(err) {
+				a.finishLaunch(spec, err)
+				return
+			}
+			result, runErr := client.Run(ctx, directSpec)
+			if runErr != nil {
+				a.finishLaunch(spec, runErr)
+				return
+			}
+			if waitErr := waitReady(ctx, client, result.Address); waitErr != nil {
+				a.finishLaunch(spec, waitErr)
+				return
+			}
+			if _, sendErr := client.Send(ctx, result.Address, spec.task, false); sendErr != nil {
+				a.finishLaunch(spec, sendErr)
+				return
+			}
+		}
+
+		a.submit(func() {
+			a.sending = false
+			if spec.selectIt {
+				a.pendingSelect = spec.runID
+				a.syncSelection()
+			}
+			if spec.fromModal {
+				a.newWorkerOpen = false
+				a.newWorker.Task = ""
+				a.newWorker.Name = ""
+			}
+		})
+	}()
+}
+
+func (a *App) finishLaunch(spec launchSpec, err error) {
+	a.submit(func() {
+		a.sending = false
+		a.notify(runError(spec.kind, err), true)
+	})
+}
+
+// waitReady waits until a directly started agent can take a message:
+// reported status must have left working, or a program that never reports
+// gets a few seconds to draw its first screen.
+func waitReady(ctx context.Context, client *hc.Client, address string) error {
+	started := time.Now()
+	for {
+		if term, err := client.Get(ctx, address); err == nil {
+			if term.Reported {
+				if term.Status == nil || term.Status.State != "working" {
+					return nil
+				}
+			} else if time.Since(started) > 6*time.Second {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func isNotFound(err error) bool {
+	var rpc *hc.RPCError
+	return errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found")
 }
 
 // sendError turns hc's refusal into the one thing the person needs to know:
@@ -555,55 +761,36 @@ func (a *App) openNewWorker() {
 		a.newWorker.Name = "run-" + newRunID()[:8]
 	}
 	if a.newWorker.Cwd == "" {
-		if r, ok := a.selected(); ok {
+		if r, ok := a.selected(); ok && r.Cwd != "" {
 			a.newWorker.Cwd = r.Cwd
+		} else {
+			a.newWorker.Cwd = a.cwd
 		}
 	}
 }
 
-// startWorker starts a worker through its template: only a template sends
-// the task as the agent's first message (docs/architecture.md ADR 12).
+// startWorker starts a worker from the form.
 func (a *App) startWorker() {
 	f := &a.newWorker
 	name := strings.TrimSpace(f.Name)
 	task := strings.TrimSpace(f.Task)
-	if name == "" || task == "" || a.hc == nil || a.sending {
+	if name == "" || task == "" {
 		return
 	}
 	kind := strings.TrimSpace(f.Kind)
 	if kind == "" {
 		kind = "claude"
 	}
-
-	id := newRunID()
-	spec := hc.RunSpec{
-		Argv:     []string{"jijm-" + kind, task},
-		Name:     name,
-		Cwd:      strings.TrimSpace(f.Cwd),
-		On:       strings.TrimSpace(f.On),
-		Labels:   map[string]string{"jijm.run": id, "jijm.kind": kind},
-		NoParent: true,
-	}
-
-	client := a.hc
-	a.sending = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, err := client.Run(ctx, spec)
-		a.submit(func() {
-			a.sending = false
-			if err != nil {
-				a.notify(runError(kind, err), true)
-				return
-			}
-			a.newWorkerOpen = false
-			a.newWorker.Task = ""
-			a.newWorker.Name = ""
-			a.selectedRun = id
-			a.syncSelection()
-		})
-	}()
+	a.launch(launchSpec{
+		kind:      kind,
+		name:      name,
+		cwd:       strings.TrimSpace(f.Cwd),
+		on:        strings.TrimSpace(f.On),
+		task:      task,
+		runID:     newRunID(),
+		selectIt:  true,
+		fromModal: true,
+	})
 }
 
 // loadMachines asks the core for its remotes. A failure keeps the sidebar

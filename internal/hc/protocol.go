@@ -9,6 +9,7 @@ import (
 // The hc methods this milestone calls (docs/architecture.md 7.1).
 const (
 	MethodTerminalList      = "terminal.list"
+	MethodTerminalGet       = "terminal.get"
 	MethodTerminalRead      = "terminal.read"
 	MethodTerminalSend      = "terminal.send"
 	MethodTerminalKeys      = "terminal.keys"

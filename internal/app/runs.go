@@ -35,27 +35,6 @@ func (r Run) Title() string {
 	return r.ID
 }
 
-// Meta is the sidebar's second line.
-func (r Run) Meta() string {
-	return r.Terminal + " · " + r.Status
-}
-
-// HostLabel names the machine a run lives on.
-func (r Run) HostLabel() string {
-	if r.Host == "" {
-		return "local"
-	}
-	return r.Host
-}
-
-// StatusLabel is the state shown on the card.
-func (r Run) StatusLabel() string {
-	if r.Status == "" {
-		return "unknown"
-	}
-	return r.Status
-}
-
 // runsFrom projects the terminal state into runs: only terminals with a
 // jijm.run label belong to the Runs list (docs/architecture.md 5.1).
 func runsFrom(s hc.State) []Run {

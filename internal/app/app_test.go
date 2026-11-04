@@ -90,16 +90,63 @@ func TestRunCardOpens(t *testing.T) {
 		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
 	}})
 	tt := ui.NewTester(a.View, 1100, 720)
-	if tt.HasText("claude") || tt.HasText("/srv/app") {
+	if tt.HasText("/srv/app") {
 		t.Fatalf("card should start collapsed: %q", tt.Texts())
 	}
 	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"claude", "/srv/app", "2"} {
-		if !tt.HasText(want) {
-			t.Errorf("missing %q in %q", want, tt.Texts())
-		}
+	if !tt.HasText("/srv/app") {
+		t.Errorf("missing cwd in %q", tt.Texts())
+	}
+}
+
+func TestChatKeepsMessagesAndOneCardPerRun(t *testing.T) {
+	a := New("")
+	first := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	second := workingTerminal("t8", "review", "codex", "fedcba9876543210")
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{first, second}})
+	a.appendUser("hello")
+
+	if len(a.chat) != 3 {
+		t.Fatalf("chat %+v", a.chat)
+	}
+	if !a.chat[2].User || a.chat[2].Text != "hello" {
+		t.Fatalf("message %+v", a.chat[2])
+	}
+
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{first}})
+	if len(a.chat) != 2 {
+		t.Fatalf("chat after removal %+v", a.chat)
+	}
+	if a.chat[0].RunID != "0123456789abcdef" || !a.chat[1].User {
+		t.Fatalf("chat %+v", a.chat)
+	}
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("hello") {
+		t.Fatalf("message not shown: %q", tt.Texts())
+	}
+}
+
+func TestPendingSelectionWaitsForCreatedRun(t *testing.T) {
+	a := New("")
+	other := workingTerminal("t7", "other", "claude", "0123456789abcdef")
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{other}})
+
+	a.pendingSelect = "fedcba9876543210"
+	a.syncSelection()
+	if a.selectedRun == "fedcba9876543210" {
+		t.Fatal("selected a run that does not exist")
+	}
+	if a.selectedRun != "0123456789abcdef" {
+		t.Fatalf("selection moved to %q", a.selectedRun)
+	}
+
+	created := workingTerminal("t8", "new", "claude", "fedcba9876543210")
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{other, created}})
+	if a.selectedRun != "fedcba9876543210" {
+		t.Fatalf("pending selection ignored: %q", a.selectedRun)
 	}
 }
 

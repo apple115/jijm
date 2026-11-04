@@ -29,6 +29,10 @@ func main() {
 			MinHeight: 520,
 			Content:   ui.View(shell.View),
 		})
+		// A binary started from a shell is not frontmost on macOS until it
+		// says so; without this the window paints but keys go elsewhere.
+		mygo.App.Focus()
+		win.Focus()
 		shell.AttachWindow(win)
 		shell.Start(ctx)
 	})

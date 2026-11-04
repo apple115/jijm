@@ -33,6 +33,7 @@ func TestRenderPreview(t *testing.T) {
 	done.Cwd = "/Users/apple115/Develop/jijm"
 
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{working, blocked, done}})
+	a.appendUser("看看 auth 测试为什么挂了")
 	a.outputs["box/t8"] = &TerminalOutput{
 		Text:     "$ npm test\n\n> app@1.0.0 test\n> vitest run\n\n ✓ src/auth.test.ts (12)\n\nTest Files  1 passed (1)\n     Tests  12 passed (12)\n",
 		Complete: true,

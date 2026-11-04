@@ -2,11 +2,9 @@ package app
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
@@ -76,15 +74,10 @@ func (a *App) runRow(c *ui.Context, r Run) {
 		ui.Column(c).Gap(1).Grow(1).Children(func() {
 			ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine()
 			ui.Row(c).Gap(4).Children(func() {
-				ui.Icon(c, iconTerminal).FontSize(9).TextColor(metaColor)
 				ui.Text(c, r.Terminal).FontSize(9).TextColor(metaColor).
 					Font("monospace").SingleLine()
-				if r.Host != "" {
-					ui.Icon(c, iconGlobe).FontSize(9).TextColor(metaColor).Tooltip(r.Host)
-				}
 			})
 		})
-		ui.Icon(c, iconBot).FontSize(11).TextColor(metaColor).Tooltip(kindLabel(r))
 	})
 }
 
@@ -171,7 +164,14 @@ func (a *App) chatArea(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		a.chatHeader(c)
 		ui.List(c, &a.chatList, len(a.chat), func(i int) {
-			a.runCard(c, a.chat[i])
+			item := a.chat[i]
+			if item.User {
+				a.userMessage(c, item.Text)
+				return
+			}
+			if r, ok := a.runByID(item.RunID); ok {
+				a.runCard(c, r)
+			}
 		}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
 			// A list builds this while it has no rows: the empty chat.
 			ui.Column(c).Fill().Center().Children(func() {
@@ -192,16 +192,20 @@ func (a *App) chatHeader(c *ui.Context) {
 		if ok {
 			ui.Text(c, r.Title()).FontSize(14).Bold().SingleLine()
 			a.statusIcon(c, r, "head:"+r.ID)
-			if r.Cwd != "" {
-				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Tooltip(r.Cwd)
-			}
 		}
 		ui.Spacer(c)
-		iconButton(c, iconRefresh, "refresh", "读取屏幕", !ok || a.hc == nil, func() {
-			delete(a.readKeys, r.ID)
-			a.readLater(r.Terminal, readLines(r))
-		})
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
+	})
+}
+
+// userMessage is the person's side of the chat: their words, right
+// aligned. It is data, not chrome, so it stays text.
+func (a *App) userMessage(c *ui.Context, text string) {
+	t := c.Theme()
+	ui.Row(c).Children(func() {
+		ui.Spacer(c)
+		ui.Text(c, text).FontSize(13).Selectable().Padding(8, 12).Radius(12).
+			Background(t.Accent).TextColor(t.AccentText).MaxWidth(560)
 	})
 }
 
@@ -224,7 +228,6 @@ func (a *App) runCard(c *ui.Context, r Run) {
 			a.statusIcon(c, r, "card:"+r.ID)
 			ui.Text(c, r.Title()).FontSize(13).Bold().SingleLine()
 			ui.Spacer(c)
-			ui.Icon(c, iconBot).FontSize(10).TextColor(t.TextMuted).Tooltip(kindLabel(r))
 			ui.Text(c, r.Terminal).FontSize(9).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		})
@@ -248,15 +251,6 @@ func (a *App) runCard(c *ui.Context, r Run) {
 // runFacts is the card's metadata as glyph + value rows, never a sentence.
 func (a *App) runFacts(c *ui.Context, r Run) {
 	t := c.Theme()
-	hostIcon := iconMonitor
-	if r.Host != "" {
-		hostIcon = iconGlobe
-	}
-	ui.Row(c).Gap(12).Children(func() {
-		fact(c, hostIcon, r.HostLabel(), "host")
-		fact(c, iconHash, strconv.FormatUint(r.Turn, 10), "turn")
-		fact(c, iconBot, kindLabel(r), "kind")
-	})
 	if r.Cwd != "" {
 		ui.Row(c).Gap(6).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
@@ -274,44 +268,36 @@ func (a *App) runFacts(c *ui.Context, r Run) {
 	}
 }
 
-func fact(c *ui.Context, ic *ui.SVG, value, tip string) {
-	t := c.Theme()
-	ui.Row(c).Gap(4).Children(func() {
-		ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted).Tooltip(tip)
-		ui.Text(c, value).FontSize(10).TextColor(t.TextMuted).SingleLine()
-	})
-}
-
 // outputPane is the terminal.read projection: the only large text in the
 // UI, because it is the worker's actual output.
 func (a *App) outputPane(c *ui.Context, r Run) {
 	t := c.Theme()
 	out := a.outputs[r.Terminal]
+	if out == nil {
+		return
+	}
 	ui.Column(c).FillWidth().Padding(8).Gap(4).Radius(6).
 		Background(t.Background).BorderWidth(1).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			if out != nil && out.Why != "" {
-				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-					Tooltip("仅当前屏幕：" + out.Why)
-			}
-			if out != nil && !out.Complete && out.Why == "" {
-				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
-			}
-			ui.Spacer(c)
-			if out != nil && out.Loading {
-				a.spinner(c, "read:"+r.ID, t.TextMuted)
-			}
-		})
-		switch {
-		case out == nil || (out.Text == "" && out.Err == "" && !out.Loading):
-			ui.Icon(c, iconDot).FontSize(8).TextColor(t.TextMuted)
-		case out.Err != "":
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-				ui.Text(c, out.Err).FontSize(10).TextColor(t.Danger)
+		warn := out.Why != "" || !out.Complete
+		if out.Loading || warn || out.Err != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				if out.Loading {
+					a.spinner(c, "read:"+r.ID, t.TextMuted)
+				}
+				if out.Why != "" {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+						Tooltip("仅当前屏幕：" + out.Why)
+				} else if !out.Complete {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
+				}
+				if out.Err != "" {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
+					ui.Text(c, out.Err).FontSize(10).TextColor(t.Danger)
+				}
+				ui.Spacer(c)
 			})
-		default:
+		}
+		if out.Text != "" && out.Err == "" {
 			// A read-only text area lays out only the paragraphs in view,
 			// so a long screen does not cost a full layout each frame.
 			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(3, 12).
@@ -331,11 +317,6 @@ func (a *App) runActions(c *ui.Context, r Run) {
 		ui.Spacer(c)
 		iconButton(c, iconEnter, "enter", "Enter", !live || a.acting, func() { a.pressKeys("enter") })
 		iconButton(c, iconEsc, "escape", "Esc", !live || a.acting, func() { a.pressKeys("esc") })
-		iconButton(c, iconUp, "up", "↑", !live || a.acting, func() { a.pressKeys("up") })
-		iconButton(c, iconDown, "down", "↓", !live || a.acting, func() { a.pressKeys("down") })
-		iconButton(c, iconCopy, "attach command", "复制 hc attach 命令", !live, func() {
-			mygo.Clipboard.WriteText("hc attach " + r.Terminal)
-		})
 	})
 }
 
@@ -351,18 +332,16 @@ func (a *App) composer(c *ui.Context) {
 			ui.Text(c, r.Terminal).FontSize(9).Font("monospace").
 				TextColor(t.TextMuted).SingleLine()
 		}
-		in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message")
+		in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEnter && k.Mods == 0 {
-				a.sendSelected(k.Text())
+				a.send(k.Text())
 				return true
 			}
 			return false
 		})
-		iconButton(c, iconSend, "send", "发送", !ok || a.hc == nil || a.sending ||
-			strings.TrimSpace(a.draft) == "", func() { a.sendSelected(a.draft) })
-		iconButton(c, iconStop, "interrupt", "中断当前 turn",
-			!ok || a.hc == nil || a.acting || r.Status != "working", a.interrupt)
+		iconButton(c, iconSend, "send", "发送", a.hc == nil || a.sending ||
+			strings.TrimSpace(a.draft) == "", func() { a.send(a.draft) })
 	})
 }
 
@@ -485,13 +464,6 @@ func runDetail(r Run) string {
 		return r.StatusMsg
 	}
 	return r.StatusTitle
-}
-
-func kindLabel(r Run) string {
-	if r.Kind == "" {
-		return "unknown"
-	}
-	return r.Kind
 }
 
 // statusColor only expresses the state's meaning: working, blocked, done,
