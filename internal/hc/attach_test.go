@@ -420,6 +420,52 @@ func TestAttachErrorReply(t *testing.T) {
 	}
 }
 
+// TestAttachHandshakeTimeoutAndRetry: a core that accepts the connection but
+// never answers the handshake must not block Attach forever, and the same
+// client must be able to attach once the core answers.
+func TestAttachHandshakeTimeoutAndRetry(t *testing.T) {
+	transport := newFakeTransport(func(n int, c *fakeConn) {
+		if n == 1 {
+			// Read the hello, then never answer it.
+			drain(c)
+			return
+		}
+		if _, ok := serveAttachHandshake(t, c); !ok {
+			return
+		}
+		if !replyAttach(t, c, map[string]any{
+			"channel": 1, "terminal": map[string]any{"cols": 80, "rows": 24},
+		}) {
+			return
+		}
+		drain(c)
+	})
+
+	client := New(Options{
+		Path:                   "fake-hc",
+		Transport:              transport,
+		AttachHandshakeTimeout: 100 * time.Millisecond,
+	})
+	ctx := context.Background()
+
+	start := time.Now()
+	if _, err := client.Attach(ctx, "t7", AttachOptions{Cols: 80, Rows: 24}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Attach with a half-open core = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Attach took %s, want the handshake bound", elapsed)
+	}
+
+	st, err := client.Attach(ctx, "t7", AttachOptions{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("Attach after the timeout: %v", err)
+	}
+	defer st.Close()
+	if st.Channel() != 1 {
+		t.Fatalf("channel = %d, want 1", st.Channel())
+	}
+}
+
 func TestAttachCloseIsIdempotent(t *testing.T) {
 	base := runtime.NumGoroutine()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

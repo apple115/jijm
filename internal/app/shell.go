@@ -22,7 +22,6 @@ import (
 // it, and App.Stop ends it with the window so no shell is left behind.
 const (
 	shellStartTimeout = 60 * time.Second
-	shellStopTimeout  = 3 * time.Second
 	// Kill and Rm get their own deadlines: one slow call must not starve the
 	// other. Rm can lose a race with the program's exit, so it is retried
 	// once after a short wait.
@@ -31,6 +30,11 @@ const (
 	shellRmRetryWait = 200 * time.Millisecond
 	shellLabel       = "jijm.shell"
 )
+
+// shellStopTimeout is a variable so a test can shorten Stop's waits. Stop
+// waits for in-flight starts for shellStartTimeout plus this, because a Run
+// may answer only after its own deadline.
+var shellStopTimeout = 3 * time.Second
 
 type shellPhase uint8
 
@@ -201,11 +205,18 @@ func (a *App) shellPost(fn func()) {
 }
 
 // shellArgv is the person's login shell, as $SHELL names it.
-func shellArgv() string {
+func shellArgv() []string {
 	if s := strings.TrimSpace(os.Getenv("SHELL")); s != "" {
-		return s
+		return []string{s}
 	}
-	return "/bin/zsh"
+	return []string{"/bin/zsh"}
+}
+
+// remoteShellArgv lets a remote target resolve its own login shell. The
+// local $SHELL is a path on this machine, so sending it would fail there or
+// start the wrong program.
+func remoteShellArgv() []string {
+	return []string{"sh", "-lc", `exec "${SHELL:-/bin/sh}" -l`}
 }
 
 // shellTarget binds the shell to the active project first, because a
@@ -283,8 +294,12 @@ func (a *App) startShell() {
 	s.cancel = cancel
 	start := a.registerShellStart()
 
+	argv := shellArgv()
+	if on != "" {
+		argv = remoteShellArgv()
+	}
 	spec := hc.RunSpec{
-		Argv:     []string{shellArgv()},
+		Argv:     argv,
 		Cwd:      cwd,
 		On:       on,
 		Name:     s.name,
@@ -575,7 +590,10 @@ func (a *App) stopShell() {
 		addresses = append(addresses, address)
 	}
 
-	a.waitShellStarts(starts, shellStopTimeout)
+	// A Run gets shellStartTimeout; wait for it plus the cleanup budget. An
+	// address that arrives after Stop cancelled the panel can then still be
+	// killed through hc before it closes.
+	a.waitShellStarts(starts, shellStartTimeout+shellStopTimeout)
 	// A start that answered while we waited either ended itself or left an
 	// address for us; collect the latter.
 	addresses = append(addresses, a.takeShellStarts()...)

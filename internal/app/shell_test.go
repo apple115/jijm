@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,16 @@ type fakeShellRPC struct {
 	// just as the panel moves on.
 	runGate    chan struct{}
 	runEntered chan struct{}
+	// closed models the hc connection going away: Kill and Rm fail, as they
+	// would after App.Stop called hc.Close.
+	closed bool
+}
+
+// closeConnection makes later Kill and Rm calls fail with ErrNotConnected.
+func (f *fakeShellRPC) closeConnection() {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
 }
 
 func (f *fakeShellRPC) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, error) {
@@ -65,6 +76,9 @@ func (f *fakeShellRPC) Kill(_ context.Context, address string) (hc.Terminal, err
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "kill")
+	if f.closed {
+		return hc.Terminal{}, hc.ErrNotConnected
+	}
 	f.kills = append(f.kills, address)
 	if f.killErr != nil {
 		return hc.Terminal{}, f.killErr
@@ -76,6 +90,9 @@ func (f *fakeShellRPC) Rm(_ context.Context, address string) (hc.RemoveResult, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "rm")
+	if f.closed {
+		return hc.RemoveResult{}, hc.ErrNotConnected
+	}
 	f.rms = append(f.rms, address)
 	if f.rmFailures > 0 {
 		f.rmFailures--
@@ -221,8 +238,15 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 		t.Fatalf("run calls %v specs %d", calls, len(specs))
 	}
 	spec := specs[0]
-	if len(spec.Argv) != 1 || spec.Argv[0] != "/bin/fish" {
-		t.Fatalf("argv %q, want the $SHELL", spec.Argv)
+	// A remote target resolves its own login shell; the local $SHELL path
+	// does not exist there.
+	if !slices.Equal(spec.Argv, remoteShellArgv()) {
+		t.Fatalf("argv %q, want the remote login shell %q", spec.Argv, remoteShellArgv())
+	}
+	for _, arg := range spec.Argv {
+		if arg == "/bin/fish" {
+			t.Fatalf("argv %q embeds the local $SHELL", spec.Argv)
+		}
 	}
 	if spec.Cwd != "/srv/app" || spec.On != "box" {
 		t.Fatalf("target on=%q cwd=%q, want the project", spec.On, spec.Cwd)
@@ -487,6 +511,56 @@ func TestShellStopWhileStartingWaitsForCleanup(t *testing.T) {
 	_, kills, rms, _ := h.runner.snapshot()
 	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
 		t.Fatalf("Stop left a live shell: kills %v rms %v", kills, rms)
+	}
+}
+
+// TestShellStopDuringSlowStartWaitsForCleanup: a Run may answer after its
+// request was cancelled. Stop must keep waiting for that address, because
+// hc closes when Stop returns; a Kill/Rm sent later cannot reach it.
+func TestShellStopDuringSlowStartWaitsForCleanup(t *testing.T) {
+	h := newShellHarness(t)
+	release := h.blockRuns()
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitRunEntered()
+
+	old := shellStopTimeout
+	shellStopTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { shellStopTimeout = old })
+
+	// hc answers well after the old short budget, while Stop is still
+	// waiting under the fixed one.
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		release()
+		close(released)
+	}()
+	a.Stop()
+	// Stop is the point at which hc would close: a late cleanup now cannot
+	// reach it.
+	h.runner.closeConnection()
+	<-released
+
+	_, kills, rms, _ := h.runner.snapshot()
+	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
+		t.Fatalf("Stop closed hc before the slow start was cleaned up: kills %v rms %v", kills, rms)
+	}
+}
+
+// TestShellLocalUsesLocalShell: without a remote target, the local $SHELL is
+// still the right program.
+func TestShellLocalUsesLocalShell(t *testing.T) {
+	h := newShellHarness(t)
+	t.Setenv("SHELL", "/bin/fish")
+	a := h.app
+	a.cwd = "/local/work"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 1 || !slices.Equal(specs[0].Argv, []string{"/bin/fish"}) {
+		t.Fatalf("argv %q, want the local $SHELL", specs[0].Argv)
 	}
 }
 

@@ -548,6 +548,11 @@ func (a *App) reconnectHC() {
 		return
 	}
 	if a.hc != nil {
+		// The Terminal and Shell streams are attached to the old daemon.
+		// End them through the old client before Close: the new server never
+		// created their addresses, so its Kill/Rm would leak them.
+		a.stopTerminal()
+		a.stopShell()
 		a.hc.Close()
 	}
 	a.hc = nil
