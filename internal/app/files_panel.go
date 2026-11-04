@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -217,9 +219,10 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 }
 
 // previewImageFile decodes a picture for the panel. A local file is read
-// from disk because file.read carries text over JSON and would corrupt
-// binary bytes; a remote file still goes through hc. A picture that is too
-// large or does not decode keeps the binary placeholder and says why.
+// from disk; a remote file comes back as base64 from machine.exec, because
+// file.read carries text over JSON and would corrupt binary bytes before
+// this side ever sees them. A picture that is too large or does not decode
+// keeps the binary placeholder and says why.
 func previewImageFile(ctx context.Context, client filesRPC, req filesRequest) filesData {
 	var data []byte
 	if req.target.on == "" {
@@ -238,23 +241,60 @@ func previewImageFile(ctx context.Context, client filesRPC, req filesRequest) fi
 			return filesData{file: req.file, err: err.Error()}
 		}
 	} else {
-		text, err := client.FileRead(ctx, req.target.on, req.file)
-		if err != nil {
-			return filesData{file: req.file, err: err.Error()}
+		var failure string
+		data, failure = readRemoteImage(ctx, client, req.target.on, req.file)
+		if failure != "" {
+			return filesData{file: req.file, binary: true, imageErr: failure}
 		}
-		if len(text) > maxImageBytes {
-			return filesData{file: req.file, binary: true, size: len(text), imageErr: errImageLarge.Error()}
-		}
-		data = []byte(text)
 	}
 	if len(data) > maxImageBytes {
 		return filesData{file: req.file, binary: true, size: len(data), imageErr: errImageLarge.Error()}
 	}
-	src, err := ui.DecodeImage(data)
+	src, err := decodePicture(data)
 	if err != nil {
-		return filesData{file: req.file, binary: true, size: len(data), imageErr: "无法解码图片"}
+		imageErr := "无法解码图片"
+		if errors.Is(err, errImagePixels) {
+			imageErr = errImagePixels.Error()
+		}
+		return filesData{file: req.file, binary: true, size: len(data), imageErr: imageErr}
 	}
 	return filesData{file: req.file, size: len(data), image: src}
+}
+
+// readRemoteImage runs base64 on the target machine and decodes its answer.
+// Argv keeps the path out of a shell, so spaces and metacharacters stay
+// literal. A non-empty reason means no bytes could be recovered.
+func readRemoteImage(ctx context.Context, client filesRPC, on, path string) ([]byte, string) {
+	result, err := client.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"base64", path}})
+	if err != nil {
+		return nil, "远程图片读取失败：" + err.Error()
+	}
+	switch {
+	case result.TimedOut:
+		return nil, "远程图片读取超时"
+	case result.Truncated:
+		return nil, errImageLarge.Error()
+	case result.Code == nil:
+		return nil, "远程图片读取失败：base64 未返回退出码"
+	case *result.Code != 0:
+		if msg := strings.TrimSpace(result.Stderr); msg != "" {
+			return nil, fmt.Sprintf("远程图片读取失败：base64 退出 %d：%s", *result.Code, msg)
+		}
+		return nil, fmt.Sprintf("远程图片读取失败：base64 退出 %d", *result.Code)
+	}
+
+	encoded := strings.Join(strings.Fields(result.Stdout), "")
+	if base64.StdEncoding.DecodedLen(len(encoded)) > maxImageBytes {
+		return nil, errImageLarge.Error()
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, "远程图片读取失败：base64 输出无法解码"
+	}
+	if len(data) == 0 {
+		return nil, "远程图片读取失败：base64 输出为空"
+	}
+	return data, ""
 }
 
 // previewFile turns file.read's text into what the panel draws. A NUL

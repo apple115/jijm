@@ -1,13 +1,23 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -129,7 +139,11 @@ func TestAssistantMessageRendersALocalThumbnail(t *testing.T) {
 		Text: "见 ![shot](shot.png)",
 	}}
 
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
 	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	nextPost(t, posted)
 	tt.Frame()
 	if _, ok := tt.Find("image " + path); !ok {
 		t.Fatalf("thumbnail missing; labels: %q", tt.Texts())
@@ -160,7 +174,11 @@ func TestToolRowRendersAnImageThumbnail(t *testing.T) {
 	a := New("")
 	a.chat = []ChatItem{toolItem("tool:1", "open "+path+" now", true, true)}
 
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
 	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	nextPost(t, posted)
 	tt.Frame()
 	if _, ok := tt.Find("tool image " + path); !ok {
 		t.Fatalf("tool thumbnail missing; labels: %q", tt.Texts())
@@ -225,13 +243,179 @@ func TestFilesPanelPreviewsARemoteImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fake := &fakeFilesRPC{execRes: okExec(base64.StdEncoding.EncodeToString(raw))}
 	req := filesRequest{
 		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
 		file:   "/srv/app/shot.png",
 	}
-	data := fetchFiles(context.Background(), &fakeFilesRPC{readText: string(raw)}, req)
+	data := fetchFiles(context.Background(), fake, req)
 	if data.err != "" || data.image == nil {
 		t.Fatalf("data = %+v", data)
+	}
+	// file.read would corrupt the bytes on the wire, so the picture must
+	// come back through base64 on machine.exec with an argv, not a shell.
+	if fake.reads != 0 {
+		t.Fatalf("image went through file.read %d times", fake.reads)
+	}
+	if len(fake.execSpecs) != 1 {
+		t.Fatalf("exec calls = %d", len(fake.execSpecs))
+	}
+	spec := fake.execSpecs[0]
+	if spec.On != "box" || !slices.Equal(spec.Argv, []string{"base64", "/srv/app/shot.png"}) || spec.Line != "" {
+		t.Fatalf("spec = %+v", spec)
+	}
+}
+
+func TestFilesPanelReportsARemoteImageFailure(t *testing.T) {
+	fake := &fakeFilesRPC{execErr: context.DeadlineExceeded}
+	req := filesRequest{
+		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
+		file:   "/srv/app/shot.png",
+	}
+	data := fetchFiles(context.Background(), fake, req)
+	if data.image != nil || !data.binary || !strings.Contains(data.imageErr, "远程图片读取失败") {
+		t.Fatalf("data = %+v", data)
+	}
+}
+
+// hugePNGHeader builds a valid PNG header for a picture too large to
+// decode. Only IHDR is written, so the check never allocates the bitmap.
+func hugePNGHeader(t *testing.T, w, h uint32) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	buf.WriteString("\x89PNG\r\n\x1a\n")
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], w)
+	binary.BigEndian.PutUint32(ihdr[4:], h)
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 6 // color type: RGBA
+	var chunk bytes.Buffer
+	binary.Write(&chunk, binary.BigEndian, uint32(len(ihdr)))
+	chunk.WriteString("IHDR")
+	chunk.Write(ihdr)
+	binary.Write(&chunk, binary.BigEndian, crc32.ChecksumIEEE(chunk.Bytes()[4:]))
+	buf.Write(chunk.Bytes())
+	return buf.Bytes()
+}
+
+func TestDecodeImageRejectsAnOversizeHeader(t *testing.T) {
+	data := hugePNGHeader(t, 20000, 20000)
+	if len(data) > 1024 {
+		t.Fatalf("the test header is %d bytes; it should be tiny", len(data))
+	}
+	if _, err := decodeImageBounded(data); !errors.Is(err, errImagePixels) {
+		t.Fatalf("err = %v, want %v", err, errImagePixels)
+	}
+}
+
+func TestFilesPanelRejectsAnOversizeImageHeader(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "huge.png")
+	if err := os.WriteFile(path, hugePNGHeader(t, 20000, 20000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := fetchFiles(context.Background(), &fakeFilesRPC{}, filesRequest{
+		target: filesTarget{root: dir},
+		file:   path,
+	})
+	if data.image != nil || !data.binary || data.imageErr != errImagePixels.Error() {
+		t.Fatalf("data = %+v", data)
+	}
+}
+
+// currentGoroutineID identifies the goroutine running the test, which
+// stands in for the UI thread in a headless tester.
+func currentGoroutineID() uint64 {
+	buf := make([]byte, 64)
+	n := runtime.Stack(buf, false)
+	rest, ok := strings.CutPrefix(string(buf[:n]), "goroutine ")
+	if !ok {
+		return 0
+	}
+	id, _ := strconv.ParseUint(rest[:strings.IndexByte(rest, ' ')], 10, 64)
+	return id
+}
+
+func TestChatImageDecodesOffTheUIThread(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTestPNG(t, dir, "shot.png", 64, 48)
+	a := New("")
+	a.projects = []Project{{ID: "p1", Path: dir}}
+	a.chats[0].meta.ProjectID = "p1"
+	a.chat = []ChatItem{{ID: "as:1", Kind: ChatAssistant, Text: "见 ![shot](shot.png)"}}
+
+	uiGoroutine := currentGoroutineID()
+	var called, onUI atomic.Bool
+	old := decodePicture
+	decodePicture = func(data []byte) (ui.ImageSource, error) {
+		called.Store(true)
+		if currentGoroutineID() == uiGoroutine {
+			onUI.Store(true)
+		}
+		return old(data)
+	}
+	t.Cleanup(func() { decodePicture = old })
+
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	if onUI.Load() {
+		t.Fatal("the view decoded the picture on the UI thread")
+	}
+	nextPost(t, posted)
+	tt.Frame()
+	if onUI.Load() {
+		t.Fatal("a background load decoded on the UI thread")
+	}
+	if !called.Load() || onUI.Load() {
+		t.Fatalf("called=%v onUI=%v", called.Load(), onUI.Load())
+	}
+	tt.Frame()
+	if _, ok := tt.Find("image " + path); !ok {
+		t.Fatalf("thumbnail missing; labels: %q", tt.Texts())
+	}
+}
+
+func TestChatImageCacheEvictsTheLeastRecentlyUsed(t *testing.T) {
+	src, err := decodeImageBounded(pngBytes(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := func(i int) string { return fmt.Sprintf("/shots/%03d.png", i) }
+
+	a := New("")
+	for i := 0; i < chatImageCacheMaxEntries; i++ {
+		a.putChatImageCache(path(i), chatImageEntry{src: src, bytes: 1})
+	}
+	if len(a.chatImageCache) != chatImageCacheMaxEntries {
+		t.Fatalf("entries = %d, want %d", len(a.chatImageCache), chatImageCacheMaxEntries)
+	}
+
+	// A picture the current reply just drew moves to the newest end, so
+	// the next insert costs the second-oldest entry instead.
+	a.touchChatImageCache(path(0))
+	a.putChatImageCache("/shots/new.png", chatImageEntry{src: src, bytes: 1})
+	if _, ok := a.chatImageCache[path(0)]; !ok {
+		t.Fatal("a touched picture was evicted")
+	}
+	if _, ok := a.chatImageCache[path(1)]; ok {
+		t.Fatal("the least recently used picture survived")
+	}
+	if len(a.chatImageCache) != chatImageCacheMaxEntries || len(a.chatImageOrder) != chatImageCacheMaxEntries {
+		t.Fatalf("entries = %d order = %d", len(a.chatImageCache), len(a.chatImageOrder))
+	}
+
+	// The byte budget evicts too, even when the count would fit.
+	b := New("")
+	half := chatImageCacheMaxBytes/2 + 1
+	b.putChatImageCache("a.png", chatImageEntry{src: src, bytes: half})
+	b.putChatImageCache("b.png", chatImageEntry{src: src, bytes: half})
+	if _, ok := b.chatImageCache["a.png"]; ok {
+		t.Fatal("the byte budget did not evict the oldest picture")
+	}
+	if _, ok := b.chatImageCache["b.png"]; !ok || b.chatImageBytes != half {
+		t.Fatalf("cache = %+v bytes = %d", b.chatImageCache, b.chatImageBytes)
 	}
 }
 

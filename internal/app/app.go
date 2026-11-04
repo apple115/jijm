@@ -159,8 +159,14 @@ type App struct {
 	confirmDialog confirmDialogState
 
 	// chatImageCache holds decoded pictures named by a reply or a tool
-	// row, keyed by resolved path (chat_images.go). UI thread only.
-	chatImageCache map[string]chatImageEntry
+	// row, keyed by resolved path (chat_images.go). chatImageOrder is the
+	// LRU list (oldest first), chatImageBytes the bytes they account for,
+	// and chatImageLoading the paths a background decode is reading. UI
+	// thread only.
+	chatImageCache   map[string]chatImageEntry
+	chatImageOrder   []string
+	chatImageBytes   int
+	chatImageLoading map[string]bool
 
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
@@ -315,6 +321,7 @@ func New(hcPath string) *App {
 		projectForm:      projectForm{Machine: "local"},
 		chatImageCache:   make(map[string]chatImageEntry),
 		orchLog:          &sidecarLog{},
+		chatImageLoading: make(map[string]bool),
 		cwd:              cwd,
 	}
 

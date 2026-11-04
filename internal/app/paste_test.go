@@ -55,6 +55,7 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	c := activeChat(t, a)
 	data := pngBytes(t)
 	stubClipboardImage(t, data, nil)
+	posted := pastePost(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	if !tt.Focused("message") {
@@ -63,6 +64,8 @@ func TestPasteImageAddsChipAndTakesPaste(t *testing.T) {
 	// Text on the clipboard must not also land in the draft.
 	tt.SetClipboard("not text")
 	tt.Command("paste")
+	nextPost(t, posted)
+	tt.Frame()
 
 	if len(a.draftImages) != 1 || len(c.images) != 1 {
 		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
@@ -102,10 +105,13 @@ func TestPasteRejectsOversizeImage(t *testing.T) {
 	activeChat(t, a)
 	data := append(pngBytes(t), make([]byte, maxImageBytes)...)
 	stubClipboardImage(t, data, nil)
+	posted := pastePost(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.SetClipboard("not text")
 	tt.Command("paste")
+	nextPost(t, posted)
+	tt.Frame()
 
 	if len(a.draftImages) != 0 {
 		t.Fatalf("accepted an oversize image: %+v", a.draftImages)
@@ -127,9 +133,12 @@ func TestPasteRejectsOverTotalLimit(t *testing.T) {
 	}}
 	data := append(pngBytes(t), make([]byte, 2<<20)...)
 	stubClipboardImage(t, data, nil)
+	posted := pastePost(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Command("paste")
+	nextPost(t, posted)
+	tt.Frame()
 
 	if len(a.draftImages) != 1 {
 		t.Fatalf("added past the total limit: %d", len(a.draftImages))
@@ -320,11 +329,14 @@ func TestPasteImageButtonAttaches(t *testing.T) {
 	a.orch = &fakeOrch{}
 	data := pngBytes(t)
 	stubClipboardImage(t, data, nil)
+	posted := pastePost(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	if err := tt.Click("paste image"); err != nil {
 		t.Fatalf("paste image button: %v", err)
 	}
+	nextPost(t, posted)
+	tt.Frame()
 
 	if len(a.draftImages) != 1 || len(c.images) != 1 {
 		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
@@ -397,8 +409,10 @@ func TestClipboardShortcutAttachesImage(t *testing.T) {
 	a := New("")
 	c := activeChat(t, a)
 	stubClipboardImage(t, pngBytes(t), nil)
+	posted := pastePost(a)
 
 	a.pasteClipboardImageKey()
+	nextPost(t, posted)
 
 	if len(a.draftImages) != 1 || len(c.images) != 1 {
 		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
