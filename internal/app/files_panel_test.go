@@ -54,12 +54,19 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	if !slices.Equal(data.entries, want) {
 		t.Fatalf("entries = %+v, want %+v", data.entries, want)
 	}
-	if len(fake.execSpecs) != 1 {
-		t.Fatalf("exec calls = %d", len(fake.execSpecs))
+	// A plain listing finds the entries; a followed one classifies
+	// symlinks to directories, which ls -p leaves unmarked.
+	if len(fake.execSpecs) != 2 {
+		t.Fatalf("exec calls = %d, want two listings", len(fake.execSpecs))
 	}
-	spec := fake.execSpecs[0]
-	if spec.On != "box" || !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) {
-		t.Fatalf("spec = %+v", spec)
+	for _, spec := range fake.execSpecs {
+		if spec.On != "box" {
+			t.Fatalf("spec = %+v", spec)
+		}
+		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) &&
+			!slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}) {
+			t.Fatalf("argv = %q", spec.Argv)
+		}
 	}
 }
 
@@ -445,6 +452,30 @@ func TestFilesPanelKeepsKeysAndChoiceWhileScrolling(t *testing.T) {
 	}
 	if a.files.selected != 5000 {
 		t.Fatalf("choice moved to %d while scrolling", a.files.selected)
+	}
+}
+
+// The rows are joined once per listing, not on every frame, and a new
+// listing replaces them.
+func TestFilesRowsAreCachedUntilTheListingChanges(t *testing.T) {
+	a := filesPanelApp([]pathEntry{{Name: "a"}, {Name: "b", Dir: true}})
+	first := a.filesRows()
+	if len(first) != 2 || first[1].name != "b" {
+		t.Fatalf("rows = %+v", first)
+	}
+	first[1].name = "mutated"
+	again := a.filesRows()
+	if len(again) != 2 || again[1].name != "mutated" {
+		t.Fatalf("rows rebuilt: %+v", again)
+	}
+
+	a.files.seq++
+	a.applyFilesResult(a.files.seq, filesData{
+		dir:     "/srv/app",
+		entries: []pathEntry{{Name: "c"}},
+	})
+	if got := a.filesRows(); len(got) != 1 || got[0].name != "c" {
+		t.Fatalf("stale rows: %+v", got)
 	}
 }
 

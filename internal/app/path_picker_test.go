@@ -88,7 +88,8 @@ func TestListPathDirRunsLsOnTheTargetMachine(t *testing.T) {
 		if spec.On != "box" {
 			t.Errorf("on = %q, want box", spec.On)
 		}
-		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) {
+		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) &&
+			!slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}) {
 			t.Errorf("argv = %q", spec.Argv)
 		}
 		return okExec("web/\nREADME.md\n"), nil
@@ -102,8 +103,105 @@ func TestListPathDirRunsLsOnTheTargetMachine(t *testing.T) {
 	if !slices.Equal(entries, want) {
 		t.Fatalf("entries = %+v, want %+v", entries, want)
 	}
+	// The plain listing finds every entry; the followed one classifies
+	// symlinks to directories.
+	if len(exec.calls) != 2 {
+		t.Fatalf("calls = %d, want plain and followed listings", len(exec.calls))
+	}
+}
+
+// A symlink to a directory is a directory: ls -p leaves it unmarked, so
+// the followed listing decides. A broken symlink the followed listing
+// hides stays visible as an unmarked entry.
+func TestListPathDirFollowsSymlinksToClassifyDirectories(t *testing.T) {
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		switch {
+		case slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}):
+			return okExec("broken\nlink\nREADME.md\nrealdir/\n"), nil
+		case slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}):
+			// BSD ls with -L drops a link that points nowhere.
+			return okExec("link/\nREADME.md\nrealdir/\n"), nil
+		}
+		t.Fatalf("unexpected exec %+v", spec)
+		return hc.ExecResult{}, nil
+	}}
+
+	entries, err := listPathDir(context.Background(), exec, "box", "/srv/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pathEntry{
+		{Name: "README.md"},
+		{Name: "broken"},
+		{Name: "link", Dir: true},
+		{Name: "realdir", Dir: true},
+	}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("entries = %+v, want %+v", entries, want)
+	}
+}
+
+// A listing of nothing but directories cannot hold a symlink to one, so
+// the second listing is skipped.
+func TestListPathDirSkipsFollowingWhenEveryEntryIsADirectory(t *testing.T) {
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		return okExec("docs/\ninternal/\n"), nil
+	}}
+
+	entries, err := listPathDir(context.Background(), exec, "box", "/srv/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pathEntry{{Name: "docs", Dir: true}, {Name: "internal", Dir: true}}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("entries = %+v, want %+v", entries, want)
+	}
 	if len(exec.calls) != 1 {
-		t.Fatalf("calls = %d", len(exec.calls))
+		t.Fatalf("calls = %d, want only the plain listing", len(exec.calls))
+	}
+}
+
+// A followed listing that fails leaves the plain listing intact.
+func TestListPathDirKeepsThePlainListingWhenFollowingFails(t *testing.T) {
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) {
+			return okExec("link\nREADME.md\n"), nil
+		}
+		return hc.ExecResult{}, errors.New("dial box")
+	}}
+
+	entries, err := listPathDir(context.Background(), exec, "box", "/srv/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pathEntry{{Name: "README.md"}, {Name: "link"}}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("entries = %+v, want %+v", entries, want)
+	}
+}
+
+// A directory reached through a symlink is entered like any other; the
+// listing classifies it as a directory before the picker sees it.
+func TestPathPickerEntersASymlinkedDirectory(t *testing.T) {
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}) {
+			return okExec("link/\nREADME.md\n"), nil
+		}
+		return okExec("link\nREADME.md\n"), nil
+	}}
+	entries, err := listPathDir(context.Background(), exec, "box", "/srv/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := pathPickerApp(entries)
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	if err := tt.Click("path entry link"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	if a.pathPicker.path != "/srv/app/link" {
+		t.Fatalf("entered %q, want /srv/app/link", a.pathPicker.path)
 	}
 }
 
@@ -490,6 +588,29 @@ func TestPathPickerKeepsKeysWhileScrolling(t *testing.T) {
 	first, last := a.pathPicker.list.Visible()
 	if first > 5001 || last < 5001 {
 		t.Fatalf("visible %d to %d does not hold row 5001", first, last)
+	}
+}
+
+// The rows are joined once per listing, not on every frame, and a new
+// listing for the same request replaces them.
+func TestPathPickerRowsAreCachedUntilTheListingChanges(t *testing.T) {
+	a := pathPickerApp([]pathEntry{{Name: "a"}, {Name: "b", Dir: true}})
+	first := a.pathPickerRows()
+	if len(first) != 3 || first[2].name != "b" {
+		t.Fatalf("rows = %+v", first)
+	}
+	first[2].name = "mutated"
+	again := a.pathPickerRows()
+	if len(again) != 3 || again[2].name != "mutated" {
+		t.Fatalf("rows rebuilt: %+v", again)
+	}
+
+	// applyPathListing keeps the request's seq, so it must drop the cache
+	// itself.
+	a.applyPathListing(a.pathPicker.seq, "/srv/app", []pathEntry{{Name: "c", Dir: true}}, nil)
+	rebuilt := a.pathPickerRows()
+	if len(rebuilt) != 2 || rebuilt[1].name != "c" || !rebuilt[1].dir {
+		t.Fatalf("stale rows: %+v", rebuilt)
 	}
 }
 

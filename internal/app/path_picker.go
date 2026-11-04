@@ -40,6 +40,11 @@ type pathPickerState struct {
 	err     string
 	seq     uint64
 
+	// rows caches the List's rows for this listing, and rowsSeq is the
+	// listing's seq, so a frame does not join every child path again.
+	rows    []pathPickerRow
+	rowsSeq uint64
+
 	// list is the rows' place and choice. selected is the row it chose,
 	// -1 for none, kept as a field so the List can hold it across the
 	// layout passes of a frame.
@@ -82,8 +87,8 @@ func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (st
 	return remoteHome(ctx, exec, on)
 }
 
-// parseDirEntries reads ls -1Ap's answer. Names ending in "/" are
-// directories; the slash is dropped for display. Every entry shows,
+// parseDirEntries reads ls -1Ap's or -1ApL's answer. Names ending in "/"
+// are directories; the slash is dropped for display. Every entry shows,
 // hidden ones included, sorted by name.
 func parseDirEntries(result hc.ExecResult, err error) ([]pathEntry, error) {
 	if err != nil {
@@ -121,12 +126,56 @@ func parseDirEntries(result hc.ExecResult, err error) ([]pathEntry, error) {
 
 // listPathDir lists one absolute directory on the target machine through
 // hc, never through this process's filesystem.
+//
+// ls -p marks a real directory with a trailing slash but leaves a symlink
+// to one unmarked, so a second listing follows links to tell the two
+// apart. Following links also hides a symlink that points nowhere (BSD ls),
+// so the plain listing is the one returned and the followed listing only
+// upgrades entries it still shows; if following fails, the plain answer
+// stands on its own.
 func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathEntry, error) {
 	result, err := exec.Exec(ctx, hc.ExecSpec{
 		On:   on,
 		Argv: []string{"ls", "-1Ap", "--", path},
 	})
-	return parseDirEntries(result, err)
+	entries, err := parseDirEntries(result, err)
+	if err != nil {
+		return nil, err
+	}
+
+	// Only an entry ls left unmarked can be a symlink to a directory, so
+	// an empty or all-directory listing needs no second run.
+	unmarked := false
+	for _, entry := range entries {
+		if !entry.Dir {
+			unmarked = true
+			break
+		}
+	}
+	if !unmarked {
+		return entries, nil
+	}
+
+	result, err = exec.Exec(ctx, hc.ExecSpec{
+		On:   on,
+		Argv: []string{"ls", "-1ApL", "--", path},
+	})
+	followed, ferr := parseDirEntries(result, err)
+	if ferr != nil {
+		return entries, nil
+	}
+	dirs := make(map[string]struct{}, len(followed))
+	for _, entry := range followed {
+		if entry.Dir {
+			dirs[entry.Name] = struct{}{}
+		}
+	}
+	for i := range entries {
+		if _, ok := dirs[entries[i].Name]; ok {
+			entries[i].Dir = true
+		}
+	}
+	return entries, nil
 }
 
 // pickerMachineLabel names the picker's target the way the forms do:
@@ -338,6 +387,9 @@ func (a *App) applyPathListing(seq uint64, path string, entries []pathEntry, err
 	if !p.open || p.seq != seq {
 		return
 	}
+	// The listing changed even though its request's seq did not, so the
+	// rows cached from the previous one must not outlive it.
+	p.rows = nil
 	p.path = path
 	p.loading = false
 	if err != nil {
@@ -459,10 +511,13 @@ type pathPickerRow struct {
 }
 
 // pathPickerRows is ".." followed by the listing. The root keeps its ".."
-// row, muted, as it always showed it. The rows are plain data; the List
-// builds only those in view.
+// row, muted, as it always showed it. The rows are plain data, built once
+// per listing; the List builds only those in view.
 func (a *App) pathPickerRows() []pathPickerRow {
 	p := &a.pathPicker
+	if p.rows != nil && p.rowsSeq == p.seq {
+		return p.rows
+	}
 	up := pickerCanGoUp(p.path)
 	parent := p.path
 	if up {
@@ -484,6 +539,7 @@ func (a *App) pathPickerRows() []pathPickerRow {
 			path:    pickerChildPath(p.path, entry.Name),
 		})
 	}
+	p.rows, p.rowsSeq = rows, p.seq
 	return rows
 }
 
