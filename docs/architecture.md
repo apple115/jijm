@@ -193,7 +193,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 
 **打包与运行时解析**
 
-- 打包由 `mygo.config.ts` 声明：`resources: ["sidecar"]`，整个 `sidecar/` 目录（`main.mjs` + `node_modules`）进入 `.app/Contents/Resources/sidecar/`。构建前先 `npm --prefix sidecar install` 安装 SDK，资源缺失时 `mygo build` 直接失败。不捆 Node runtime，运行时用解析到的系统 Node。
+- 打包由 `mygo.config.ts` 声明：`resources: ["sidecar"]`，整个 `sidecar/` 目录（`main.mjs` + `node_modules`）进入 `.app/Contents/Resources/sidecar/`。构建前先 `npm --prefix sidecar install` 安装 SDK。配置导出一个函数，`command === "build"` 时检查 `sidecar/node_modules/@anthropic-ai/claude-agent-sdk` 是否存在；缺失就在配置求值阶段抛错，`mygo build` 停止且不产出包，避免发出一个 import 不了 SDK 的 sidecar。产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
 - Node 查找顺序：`JIJM_NODE` → 设置里的 `node_path` → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ nvm/fnm 的版本目录（新的优先）。显式路径不存在是错误，不静默回退。
 - sidecar 查找顺序：`JIJM_SIDECAR` → 设置里的 `sidecar_path` → 由 `os.Executable()` 推导的 .app 布局（`../Resources/sidecar/main.mjs`、`Resources/sidecar/main.mjs`、`sidecar/main.mjs`）→ 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，固定目录和开发树就是兜底。
 - 找不到时错误列出所有搜索过的位置；设置里的路径可以用文件选择器指定。
@@ -299,7 +299,8 @@ type Project struct {
   - GUI 不另存项目列表；本地 settings 只记选中 ID（8.3）。
 - **选路径**：路径一律用目录选择器，不手填。选择器按表单选中的机器浏览（本机用 `os.UserHomeDir`，远端用 `machine.exec` 问 `$HOME`），每一级都用 `machine.exec ls -1Ap` 列出；确认时只写回绝对路径。
 - **校验**：新建前在项目自己的机器上执行 `machine.exec test -d <path>`（10s 超时），失败保留表单。路径必须绝对：hc 不展开 `~`。校验通过才写 doc。
-- **匹配**：run 的 `jijm.project` 等于项目 ID 即属于该项目；否则要求同一台机器，且 run 的 cwd 在项目 path 之下。路径按分隔符边界比较，`/a/b` 不会认领 `/a/bc`。不匹配只显示警告图标，不停止、不通知。
+- **匹配**：run 的 `jijm.project` 等于项目 ID 即属于该项目；否则要求同一台机器，且 run 的 cwd 在项目 path 之下。路径按分隔符边界比较，`/a/b` 不会认领 `/a/bc`。不匹配只显示警告图标，不停止、不通知。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目。
+- **编辑路径**：项目弹窗每行的文件夹图标或右键打开编辑器。machine 固定（路径只在被校验的机器上有意义），路径是只读输入框 + 目录选择器，按该机器浏览，不手填。保存前在同一台机器上执行 `machine.exec test -d`（10s 超时），空路径、相对路径、项目已不存在或 hc 未连接都拒绝，编辑器保持打开并显示错误；通过后经 `saveProjectsList` 的 baseline/CAS 合并写回，失败不写。已运行的 worker 不动，只提示仍使用旧目录。绑定该项目的 chat，空闲 sidecar 立即以新 cwd resume 重启；正在跑的 turn 不打断，其 sidecar 标记 stale，由 `alignChatProject` 在 turn 结束后替换。
 - **改名 / 删除**：项目弹窗每行有铅笔与垃圾桶图标。改名折叠空白、最多 64 字符、空名拒绝，写回 `jijm.projects`（CAS），失败不改侧栏。删除先弹确认，写明仍在运行的关联 worker 数；删除当前项目时若有编排器 turn 在跑则拒绝。删除只移除项目记录，不杀 worker、不删目录。
 - **选中约束**：
   - 新建 worker 表单默认 cwd / on 取项目；launch 给 worker 加 `jijm.project=<id>` 标签（4.4）。
@@ -756,7 +757,7 @@ plan
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
 - Sidebar 只做导航和状态；没有独立的“仪表盘”页面。
-- Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目。
+- Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；sidecar 的 cwd 对齐见 4.6。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
 - 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方）；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 在首次打开时定目标，之后不跟随（4.8）。
@@ -901,6 +902,17 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 - 每个会改变终端的操作（发送、中断、按键、结束、移除）完成后立即 `terminal.list` 对账，和 30s 兜底走同一条快照路径；卡片不会停在 hc 已经离开的状态。读取屏幕和打开终端不改变终端状态，只重读或挂接。
 - 同一个 run 同时只允许一个操作在跑，期间它的按钮禁用；失败原文留在卡片上，直到下一次操作替换。
 
+### 10.10 聊天内搜索
+
+实现在 `internal/app/chat_search.go`。搜索的是当前 chat 的对话内容，和侧栏过滤框（10.1）是两套东西。
+
+- **打开**：Cmd+F 在窗口层注册，焦点在输入框、按钮或终端时都能打开；查找栏在 chat 头部下方，输入框自动取得焦点。查找栏已打开时再按 Cmd+F 只把焦点拉回输入框，查询不变。
+- **匹配范围**：只匹配活动 chat 当前渲染的行——用户 / assistant / notice 的文本，工具行的命令或结果 detail；折叠组只要任一调用命中就算命中（10.8）。查询去首尾空白后做大小写不敏感的纯子串匹配；没有正则，不搜图片，不跨 chat。
+- **计数与导航**：右侧显示 n/m；查询为空时不显示计数，无匹配显示 0/0。Enter 或 ↓ 下一个、↑ 上一个，两端循环，并把列表滚到匹配行中间。
+- **重算**：行每帧重建（流式回复、折叠组展开），匹配在画查找栏时按当帧的行重算。行位置变化时按行 key 跟随已选匹配；该行消失则把 cursor 夹进新列表范围。
+- **跨 chat**：查找栏保持打开时切换 chat，查询保留，匹配重算成该 chat 的行并滚到它记住的那一行；每个 chat 的选择按行 key 记，不退回第一个。输入新查询会清掉所有 chat 的记住项，从当前 chat 的第一个匹配开始。
+- **关闭**：Esc 在输入框和窗口 overlay 都接，焦点停在哪都能关。关闭后匹配与计数清空，查询保留供下次 Cmd+F；关闭后再打开从第一个匹配开始。关闭时把焦点交回 composer。
+
 ---
 
 ## 11. 远程与 Tailscale
@@ -971,6 +983,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - 项目目录名按 Claude Code 的 UTF-16 code unit 规则编码；本机先解析符号链接，远端不解析，远端项目路径本身是符号链接时可能找不到 transcript。
   - 有 turn 在跑时发送会被拒绝（一次 toast），不会排队成下一 turn。
   - chat/项目名称最多 64 字符；空名拒绝。
+  - 聊天内搜索只搜活动 chat 已渲染的行，纯子串、大小写不敏感，不搜图片、不跨 chat；查询不写 settings，关闭后只保留查询、不保留匹配。
 - **Git**
   - 只读。每次 diff/stat/commit/全部改动最多 1 MiB 与 2000 行；hc 自身的 stdout 截断也会标记。
   - status/log 不套这两个限制，但受 hc 截断标记；log 最多 200 条。
