@@ -105,13 +105,14 @@ jijm (mygo Go GUI + Claude SDK sidecar)
   - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
   - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
   - **右侧检查器（可收起）**：Git / Terminal / Files / Browser / Shell 五个图标页；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 跟随选中的 Run，Browser 独立，Shell 启动时按项目（优先）或选中 Run 定目标后不再跟随（4.8）。
-- Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，直接发消息、按审批键、中断。
+- Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，刷新屏幕、发消息、中断、结束、移除、打开终端、按 Enter/Esc（10.9）。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。
 - 所有 I/O 在 goroutine；结果通过 `Window.Update` 回到 UI 线程。
 - 不在 goroutine 里持有 `ui.Element` / `ui.Handle`；只用普通数据和 `Services`。
 - 列表项用 `ItemKey(address)`，保证重绘不丢选中/滚动。
 - 消息列表用稳定 ID（turn/序号），流式输出只更新最后一条，不重建整个列表。
+- 聊天行的 key 与折叠组状态每帧只遍历一次（`chatRowsAndKeys`），List 的 key 查询不再从行首重算（10.8）。
 
 ### 4.2 HerdrClient（`internal/hc`）
 
@@ -190,9 +191,12 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - `resume`：保存 SDK 返回的 session id；重启后 resume。
 - 版本：pin SDK 版本；启动时检查 `claude --version`。当前 pin 为 `@anthropic-ai/claude-agent-sdk` 0.3.312（sidecar/package.json）。
 
-**打包**
+**打包与运行时解析**
 
-- 优先 `bun build --compile` 把 sidecar 打成单文件，放进 .app；Bun 不兼容的 Node 原生依赖则随 .app 附一个最小 Node runtime。
+- 打包由 `mygo.config.ts` 声明：`resources: ["sidecar"]`，整个 `sidecar/` 目录（`main.mjs` + `node_modules`）进入 `.app/Contents/Resources/sidecar/`。构建前先 `npm --prefix sidecar install` 安装 SDK，资源缺失时 `mygo build` 直接失败。不捆 Node runtime，运行时用解析到的系统 Node。
+- Node 查找顺序：`JIJM_NODE` → 设置里的 `node_path` → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ nvm/fnm 的版本目录（新的优先）。显式路径不存在是错误，不静默回退。
+- sidecar 查找顺序：`JIJM_SIDECAR` → 设置里的 `sidecar_path` → 由 `os.Executable()` 推导的 .app 布局（`../Resources/sidecar/main.mjs`、`Resources/sidecar/main.mjs`、`sidecar/main.mjs`）→ 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，固定目录和开发树就是兜底。
+- 找不到时错误列出所有搜索过的位置；设置里的路径可以用文件选择器指定。
 - sidecar 是 GUI 的子进程，不是守护进程；GUI 退出就结束。worker 在 hc 里继续跑。
 - 不把 SDK 逻辑塞进 Go；Go 侧只依赖上面 4 条命令和事件流。
 
@@ -291,9 +295,7 @@ type Project struct {
 }
 ```
 
-- **存储**：hc doc `jijm.projects`，值为 `{projects: [...]}`；doc 名 13 字符，在 32 字符上限内。
-  - `doc.set` 带 `doc.get` 返回的 version（CAS）；version 冲突说明别人先写了，重读一次新 version 再写一次，避免一次点击丢失。
-  - 文档不存在视为空列表、version 0；单个文档上限 1 MiB。
+- **存储**：hc doc `jijm.projects`，值为 `{projects: [...]}`。读取时机、CAS、三方合并与重试规则见 4.9。
   - GUI 不另存项目列表；本地 settings 只记选中 ID（8.3）。
 - **选路径**：路径一律用目录选择器，不手填。选择器按表单选中的机器浏览（本机用 `os.UserHomeDir`，远端用 `machine.exec` 问 `$HOME`），每一级都用 `machine.exec ls -1Ap` 列出；确认时只写回绝对路径。
 - **校验**：新建前在项目自己的机器上执行 `machine.exec test -d <path>`（10s 超时），失败保留表单。路径必须绝对：hc 不展开 `~`。校验通过才写 doc。
@@ -326,7 +328,7 @@ type Chat struct {
 }
 ```
 
-- **存储**：hc doc `jijm.chats`，值为 `{chats: [...]}`；`doc.set` 带 version（CAS），冲突重读一次、重试一次；文档不存在视为空列表、version 0；上限 1 MiB。消息不写入 doc。
+- **存储**：hc doc `jijm.chats`，值为 `{chats: [...]}`；CAS 与三方合并规则见 4.9。消息不写入 doc。
 - **本地设置**：`active_chat` 存最近活动的 chat id；`jijm.chats` 到达前先保留，到达后据此选中，找不到则回退到第一个 chat。
 - **运行时**：每个 chat 独立持有 sidecar、消息、草稿、working / sending 状态。
   - 懒启动：载入时只启动活动 chat 的 sidecar；其它 chat 在首次被选中时启动。sidecar 就绪前输入的消息排队，就绪后按顺序发送。
@@ -336,7 +338,7 @@ type Chat struct {
 - **项目**：新建 chat 继承当前 chat 的项目；项目切换只作用于活动 chat，并写入该 chat 的 `project_id`。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
 - **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
-- **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放：本机直接读文件，远端经 `machine.exec` 只读尾部 8 MiB（`tail -c`）。回放失败只留一条提示；瞬时错误（传输、超时、截断）可在下次选中或 hc 重连时重试，transcript 缺失则不再重试。回放只对还没有对话行的 chat 生效（失败提示不算行），有内容后不再覆盖。
+- **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放；本机与远端都只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
 - **管理**：侧栏 chat 列表、Runs 和项目共用顶部过滤框；空白分词，所有词都命中才显示，Esc 清空。chat 双击或右键菜单重命名，名称折叠空白、最多 64 字符，空名拒绝。关闭图标或右键删除先弹确认，确认框写明仍在运行的 worker 数量和「消息、草稿和面板将移除」；删除只关闭该 chat 的 sidecar 并从 `jijm.chats` 移除元数据，worker 继续留在 hc。删除活动 chat 后选相邻 chat；列表为空时新建默认 chat。项目删除同理；删除当前项目时若有编排器 turn 在跑则拒绝。
 - **并行**：tab 切走只换视图，后台 chat 的 sidecar、事件流和 working 状态继续；每个 chat 的 sidecar 只关自己的会话，不触碰其它 chat 或 worker。
 
@@ -351,19 +353,48 @@ Shell 是检查器第五页，也是 composer 行里的终端图标入口；它�
 - 退出后保留屏幕与退出码/信号，可一键重启。App 退出时等正在启动的终端落定，再同步清理已启动的地址（`stopShell`）。
 - 与 Terminal 页的区别：Terminal 跟随选中 Run 的 hc attach 流，切走即断开；Shell 是自己的进程，独立于 Run。
 
+### 4.9 文档存储（docstore）
+
+只持久化两个 hc 文档，都是「整份列表 + version」的 CAS，不建别的状态：
+
+- `jijm.projects` 存 `{projects: [...]}`，`jijm.chats` 存 `{chats: [...]}`。文档不存在视为空列表、version 0；单个文档上限 1 MiB。`doc.get` 返回的 version 就是下一次 `doc.set` 必须携带的 CAS token。
+- **读取时机**：
+  - 首次连接读一次。
+  - 每 30s 的 `terminal.list` 对账顺带读一次；只有 version 变了才替换本地列表，避免每 tick 覆盖本地状态。
+  - 重连后无条件重读并合并，即使 version 恰好没变：断线期间的写入可能已经落盘，版本号不能证明本地是最新的。
+- **写入冲突**：`doc.set` 因版本已变被拒时，以 baseline（上次读到或写成功的列表）为共同祖先做三方合并，再用刚读到的新 version 写回；最多重试 3 次，仍冲突就保留本地列表并报告。
+- **合并规则**（项目与 chat 相同）：
+  - 双方新增的条目都保留；
+  - 同一 id 双方都改：以远端副本为准，累加冲突数，并在侧栏提示一次「…已与远端合并，冲突项以远端为准」；
+  - 删除只作用于另一方没改过的条目：远端删掉的条目本地编辑不能复活；本地删掉且远端没改的保持删除；本地删掉但远端改了的，远端胜出（计冲突）。
+- 合并结果与远端不同时再写回文档。保存是单飞的：同一时间只允许一个写，期间的改动由下一次写携带（聊天列表标记 dirty，本次完成后立即再写）。
+- 读取失败每个失败串只提示一次，下一次 30s 对账继续重试。
+
+### 4.10 历史回放（transcript）
+
+消息不持久化；重启或新 chat 选中后，从项目所在机器的 Claude Code transcript 回放（4.7）。
+
+- **项目目录编码**：与 Claude Code 一致。每个 UTF-16 code unit 中非 `[A-Za-z0-9]` 的字符都变成 `-`；emoji 在 JavaScript 里是代理对，因此变成两个 `-`。编码名超过 200 个 code unit 时截断为 200 个，再追加 `-` 和完整路径的 base36 hash（31 哈希、32 位回绕）。
+- **符号链接**：本机先 `filepath.EvalSymlinks` 取物理路径再编码（CLI 用物理 cwd；macOS 的 `/tmp` 指向 `/private/tmp`），无法解析时用原路径。远端不做符号链接解析，直接用存储的绝对路径编码；远端项目路径本身是符号链接时可能对不上 transcript 目录。
+- **读取窗口**：本机与远端都只读尾部 8 MiB。本机 `ReadAt` 从文件尾读取，切在行中间的第一行丢弃；远端用 `machine.exec tail -c 8388608`。hc 的 `machine.exec` stdout 上限也是 8 MB，输出被 `Truncated` 时按失败处理，因为留下的是头部、最新历史会缺。
+- **失败分类**：transcript/session 不存在、session 路径非法、远端没有 `tail` 是永久失败，标记为已尝试并只留一条提示；传输、超时、截断是瞬时失败，清除 `historyTried`，下次选中 chat 或 hc 重连时重试。
+- **live run 不阻塞回放**：run 卡片不算对话行。回放只要求该 chat 还没有用户/assistant/工具/其它 notice 行；有 live run 卡片时仍会回放，完成后由 `syncChats` 把卡片重新加回。回放结果在 chat 已切换、重启、开始 turn 或 session/project 已变时丢弃。
+- 失败提示是一条中性 notice，不算「已有对话」，重试不会叠加。
+
 ---
 
 ## 5. 控制链
 
 ### 5.1 启动
 
-1. 解析 `hc` 路径：`JIJM_HC` → settings 里的显式路径 → `PATH` → 固定安装目录（`hc.Find`）；找不到时把搜索过的位置写进侧栏提示。
-2. 起 conn A（RPC）、conn B（events）。
-3. conn B `events.subscribe` → `{seq, terminals}`，立即渲染。
-4. 从 terminal labels 里收集 `jijm.run`，按需 `doc.get("jijm.r."+id)`（doc 名上限 32 字符，所以 run-id 用 16 位 hex）。
-5. 读本地 `settings.json`：`active_chat`、上次选中的 run、窗口尺寸、Browser URL、模型/主题/通知/hc 路径；旧文件的 session_id / selected_project 作回退。
-6. 连接后读 `jijm.chats`（缺失则创建默认 chat），启动活动 chat 的 sidecar；其它 chat 懒启动。每个 sidecar 用自己 chat 的 session id resume。
-7. 之后：事件驱动更新；30s 一次 `terminal.list` 兜底对账。
+1. 解析 `hc` 路径：`JIJM_HC` → settings 里的显式路径 → `PATH` → 固定安装目录（`/opt/homebrew/bin` 等，`hc.Find`）；找不到时把搜索过的位置写进侧栏提示。
+2. 解析 Node 与 sidecar（4.3）：Node `JIJM_NODE` → `node_path` → `PATH` → 固定目录 → nvm/fnm；sidecar `JIJM_SIDECAR` → `sidecar_path` → .app Resources → 开发树。启动某个 chat 的 sidecar 时才需要它们。
+3. 起 conn A（RPC）、conn B（events）。
+4. conn B `events.subscribe` → `{seq, terminals}`，立即渲染。
+5. 从 terminal labels 里收集 `jijm.run` / `jijm.chat` / `jijm.project`；run 不写 doc，卡片内容只来自 label 和 hc 快照。
+6. 读本地 `settings.json`：`active_chat`、上次选中的 run、窗口尺寸、Browser URL、模型/主题/通知/hc/Node/sidecar 路径；旧文件的 session_id / selected_project 作回退。
+7. 连接后读 `jijm.chats`（缺失则创建默认 chat），启动活动 chat 的 sidecar；其它 chat 懒启动。每个 sidecar 用自己 chat 的 session id resume。
+8. 之后：事件驱动更新；30s 一次 `terminal.list` 兜底对账，并在 version 变化时重读项目/chat 文档（4.9）。
 
 ### 5.2 一次编排 turn
 
@@ -399,7 +430,8 @@ User            UI          Claude SDK            hc core             workers
 - **审批/对话框**：`terminal.keys <t> enter|esc|up|...`。
   - `blocked` 时 `send` 默认拒绝；**不要自动 `force`**。先读屏幕，由人决定。
 - **打断当前 turn**：`terminal.interrupt <t>`（不是杀进程）。
-- **结束**：`terminal.kill` + `terminal.rm`，只在人明确操作时。
+- **结束**：`terminal.kill` + `terminal.rm`，只在人明确操作时。GUI 把它拆成两步：结束只 `kill`，移除才 `rm`，且移除只对非 live 可用。
+- **GUI 对应**：run 卡片上的操作只作用于卡片自己的 run。发送弹窗 Enter 发送、Esc 取消；`blocked` 时 hc 的拒绝原文显示在弹窗和卡片上，GUI 不翻译、不代答、永不 `force`。发送、中断、按键、结束、移除后立即 `terminal.list` 对账（10.9）。
 
 ### 5.4 GUI / 编排器 / core 重启
 
@@ -508,11 +540,11 @@ Rules:
 - run-id：16 位小写 hex（`[a-z0-9]{16}`），短且够用。
 - 项目 / chat ID：8 位小写 hex；只做关联，不是秘密。
 - label：`jijm.run=<run-id>`, `jijm.kind`, `jijm.project=<project-id>`（有活动项目时）, `jijm.chat=<chat-id>`（有活动 chat 时）, `jijm.parent`（可选）。
-- doc：`doc.set("jijm.r.<run-id>", {goal, plan, created_at, cwd, host}, version)`；doc 名上限 32 字符，`jijm.r.` + 16 位 = 23。
-- doc：`jijm.projects` 存项目列表 `{projects: [...]}`，带 version CAS；这是项目的唯一副本（4.6）。
-- doc：`jijm.chats` 存 chat 元数据 `{chats: [{id, title, session_id, project_id, created}]}`，带 version CAS；不存消息（4.7）。
+- run 不写 doc：它的元数据全部来自 label 和 hc 的终端快照。v1 只写两个文档（4.9）。
+- doc：`jijm.projects` 存项目列表 `{projects: [...]}`；这是项目的唯一副本（4.6）。
+- doc：`jijm.chats` 存 chat 元数据 `{chats: [{id, title, session_id, project_id, created}]}`；不存消息（4.7）。
 - 运行态（状态、turn、输出）永远不写 doc；从 hc 实时读。
-- 删除 run：先 `kill`/`rm` 终端，run 从 UI 消失。hc 没有 doc.list，v1 不保证能枚举残留 doc；需要历史时再加 `jijm.runs` 索引（不在 v1）。
+- 删除 run：先 `kill`/`rm` 终端，run 从 UI 消失。hc 没有 doc.list；v1 不写 run 文档，因此也没有需要枚举的残留 doc。
 
 ---
 
@@ -586,7 +618,7 @@ type Run struct {
 - **原子写**：同目录临时文件 → 写 JSON → `chmod 0600` → `rename`。一个后台 goroutine 按队列顺序读-改-写，避免后到的补丁被先到的覆盖。不做数据库。文件缺失视为默认；解析失败回退默认并提示一次。
 - **默认值**：`model` 空 = 用 CLI 自己配置的模型；`theme` 空 = system；`hc_path` / `node_path` / `sidecar_path` 空 = 自动检测；`notifications` 缺省 = 开（字段用指针，区分「关」和「没写过」）。
 - **弹窗**：模型下拉 `default / haiku / sonnet / opus / custom`（custom 另给 model id 输入框）；主题 `system / light / dark`；通知开关；hc / Node / sidecar 路径输入框只读，旁边是文件选择器、自动检测和重置。三者都只能是本机的，选择器直接读本进程文件系统；hc 与 Node 要求可执行文件，sidecar 要求普通文件（`main.mjs`）。
-- **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关保存后，后续编排器 turn 结束通知按新值，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。
+- **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关同时约束编排器 turn 结束和 worker 状态通知，保存后立即按新值执行，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。三条路径输入框只读，写入只来自文件选择器、自动检测或重置。
 - `active_chat` 是最近活动的 chat；`browser_url` 只用来在下次启动时填好 Browser 地址栏，不自动加载。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
@@ -612,7 +644,7 @@ type ChatItem struct {
 - sidecar 原样转发 SDK 的 assistant / user / result / tool_use / tool_result 消息。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
 - **图片**：用户附件在内存里保留字节和解码结果；写进 `settings`、`jijm.chats` 或 transcript 的只有会话文本。回放时 transcript 只告诉「这里有一张图」，所以按数量生成 `Placeholder`，不重新读 base64。assistant 文本里的本地 Markdown 图片另行按路径加载（10.7）。
-- **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从项目（或默认 cwd）所在机器的 Claude transcript 回放（本机读文件，远端读尾部 8 MiB）；只回放还没有消息的 chat，失败留一条提示。
+- **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从项目（或默认 cwd）所在机器的 Claude transcript 回放（本机与远端都只读尾部 8 MiB，编码与失败规则见 4.10）；只回放还没有消息的 chat，run 卡片不阻塞回放，失败留一条提示。
 
 ---
 
@@ -660,9 +692,9 @@ plan
 
 ### 9.3 通知规则
 
-- 触发：进入 `blocked` / `error` / `done`，且 `(address, turn)` 没通知过。
+- 触发：worker 进入 `blocked` / `error` / `done` / `lost` / `removed`，且 `(address, turn, status)` 没通知过。
 - 形式：mygo 原生通知 + 列表徽标；点击聚焦到该 run。
-- 编排器 turn 结束另有 `notifyTurnEnd`；它读取设置里的通知开关（8.3），App 在前台时不弹。worker 状态通知走 `notifyRun`，当前实现没有读取该开关。
+- 编排器 turn 结束走 `notifyTurnEnd`，worker 状态走 `notifyRun`；两者读同一个通知开关（8.3），App 在前台时都不弹。
 - 不触发：`working`、`idle`、`heartbeat`、重连后的第一份快照。
 - 去重表只放内存；GUI 重启后按当前状态重建（已完成的不再弹）。
 
@@ -703,11 +735,11 @@ plan
 │ ● review     │  jijm: 好，我先起两个 worker。                 │ Shell        │
 │   box/t8     │  ┌─ run: fix-auth ─────────────────────────┐  │              │
 │   blocked    │  │ box/t7 · claude · working · turn 2      │  │ (跟随当前    │
-│ ○ docs       │  │ [查看输出] [发消息] [中断]               │  │  项目或 Run) │
+│ ○ docs       │  │ [刷新] [发送] [中断] [结束] [移除]       │  │  项目或 Run) │
 │   t9 done    │  └─────────────────────────────────────────┘  │              │
 │              │  ┌─ run: review ───────────────────────────┐  │              │
 │ Machines     │  │ box/t8 · codex · BLOCKED · 需要授权      │  │              │
-│ local ●      │  │ [查看屏幕] [允许] [拒绝]                 │  │              │
+│ local ●      │  │ [刷新] [发送] [Enter] [Esc] [打开终端]   │  │              │
 │ box ●        │  └─────────────────────────────────────────┘  │              │
 │ gpu ○        │                                              │              │
 │              │  [ 输入消息…                              ]  │              │
@@ -732,7 +764,7 @@ plan
 ### 10.2 刷新策略
 
 - 主路径：events。状态/标题/labels 事件直接更新。
-- run 卡片的输出：在 `turn` / `status` 变化时 `terminal.read` 一次；`working` 时 1s 轮询；其它状态只在选中/手动刷新时读。
+- run 卡片的输出：在 `turn` / `status` 变化时 `terminal.read` 一次；选中的 run 在 `working` 时 1s 轮询；其它状态只在选中或点刷新图标时读。每个操作结束后也重读一次。
 - Terminal 页不轮询：选中 Run 后 attach 一条 framed 流，画面和按键实时；切走或收起时断开。
 - 兜底：30s `terminal.list` 对账，防止事件漏掉。
 
@@ -751,6 +783,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 - 一条独立的 framed 连接，帧类型为 DATA / CREDIT / RESIZE / CLOSE；DATA 进终端，按键经 Write 回 worker，RESIZE 跟随面板尺寸，CREDIT 按消费量返还，CLOSE 表示流结束。
 - 本机与远端是同一路径：地址就是 `t7` 或 `box/t7`，远端由本机 core relay；GUI 不写第二套 SSH/PTY。
 - 锁图标把面板切成 observe：重新 attach 为只读流，不发送按键、不设置尺寸，只跟随 core 的 RESIZE。
+- 传输断线（hc 重启、远端断开）按 1s → 2s → 5s 自动重连，最多 3 次；预算用完停在失败态并显示手动重试。核心 CLOSE（程序退出）不重连，保留最后一屏和退出信息；手动重试立即重连并清零预算。
 - 流失败显示错误和重试；没有选中的 Run 时显示空状态。
 
 ### 10.5 检查器：Git / Terminal / Files / Browser / Shell
@@ -788,8 +821,9 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 **Files**
 
 - 只读。根是选中 Run 的 cwd（优先），没有 Run 时退回项目 path；不能向上越过这个根。
-- 目录列表：`machine.exec ls -1Ap -- <dir>`，用图标行 + `ui.Scroll` 渲染；`..` 只在根内可用。
+- 目录列表：`machine.exec ls -1Ap -- <dir>`，用 `ui.List`（stable key = path）虚拟化渲染，只构建可见行；`..` 只在根内可用。路径选择器同规则。
 - 文本文件：`file.read` 后只读显示；预览上限 512 KB，超出标记截断；含 NUL 字节视为二进制，只显示大小。
+- 图片：PNG/JPEG/GIF/WebP 直接预览。本机读文件；远端用 `machine.exec base64 <path>`（argv，不经 shell）取回字节再解码。超过 5 MB、输出被截断、解码失败或宽×高超过 40 MP 时保留二进制占位并说明原因。
 - 不写文件、不做同步或监听；需要编辑或实时看变化时用 worker 或 Terminal。
 
 **Shell**
@@ -808,14 +842,14 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 | 粘贴剪贴板图片 | `mygo.Clipboard.ReadImage` | 无图时降级到 `osascript` / `pngpaste`（macOS） |
 | run 卡片 | `ui.Collapsible` + `ui.Badge` + `ui.Spinner` / `ui.Progress` | 一个 run 一张卡片；状态只改徽标，不重建列表 |
 | Run 列表 | `ui.List` | 稳定 `Key` / `ItemKey`，不跨 build 存 Element |
-| Files / 目录选择器 | 图标行 + `ui.Scroll` | 路径和名称是数据，操作是图标 |
+| Files / 目录选择器 | `ui.List`（虚拟化） | stable key = 完整路径，只构建可见行；图标行，路径和名称是数据 |
 | 表格（Git status/log、机器列表） | `ui.Table` + `ui.ListState` | 文本来自 `machine.exec` |
 | run 卡片的输出 | `ui.Text` / `ui.Scroll` | `terminal.read` 的文本快照 |
 | Terminal 页 | `plugins/terminal`（Ghostty VT） | 接 `terminal.attach` framed 流；不自己写 VT 解析 |
 | Shell 页 | `plugins/terminal` + hc `terminal.run` | 自己的进程，独立于选中 Run；同样不写 VT 解析 |
 | 文本文件预览（Files） | `ui.TextArea`（只读）+ 等宽字体 | 只读；不写文件 |
 | 布局 | `ui.Split` / `ui.Tabs` / `ui.Scroll` | Chat 主区 + Sidebar + 右侧检查器 |
-| 确认 / 选择 | `ui.Modal` / `ui.Popover` / `ui.Combobox` | 例如“允许 / 拒绝”、选择模板 |
+| 确认 / 选择 | `ui.Modal` / `ui.Popover` / `ui.Combobox` | 例如结束 / 移除的确认、选择模板 |
 | 通知 | `ui.Context.AddToast` + 原生通知 | 去重规则见 9.3 |
 | Browser | `mygo.Window.NewWebView` + `ui.WebView` | 用 mygo 自带 WebView，不是第三方组件；见上文 Browser |
 
@@ -830,7 +864,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 **附件与粘贴**（`internal/app/images.go`、`clipboard_image.go`）
 
 - composer 右侧两个图标：添加图片（本机多选文件对话框）、粘贴剪贴板图片。两者在编排器未就绪或发送中禁用。
-- 文件选择器只收 PNG/JPEG/GIF/WebP；单张 ≤5 MB，composer 总计 ≤10 MB，超限逐张 toast 并跳过。选中后解码成缩略图 chip 排在输入框上方，可逐个移除。
+- 文件选择器只收 PNG/JPEG/GIF/WebP；单张 ≤5 MB，composer 总计 ≤10 MB，超限逐张 toast 并跳过。解码前先读图片头检查像素数，宽×高 > 40 MP 直接拒绝：压缩后很小、解码却巨大的 PNG 不会分配内存。选中后解码成缩略图 chip 排在输入框上方，可逐个移除。
 - 输入框的 `OnPaste` 先尝试 mygo 的剪贴板读图：读到图片就附加，即使剪贴板同时有文字；没有图片且带文字则走普通文本粘贴；没有文字才进入异步后备链。
 - 后备链只在 macOS 生效：mygo → `osascript`（先 PNG，再 TIFF 经 `sips` 转 PNG）→ `pngpaste`。每个后备 3 秒超时，临时目录返回前删除；同一时间只跑一次读取，结果只装回发起时的活动 chat。
 - 焦点不在输入框时，窗口级 Cmd+V 快捷键兜底附加图片；剪贴板只有文字时静默结束（没有可粘贴的目标）。显式点粘贴按钮时，若没有图片会提示一次。
@@ -839,18 +873,33 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 **聊天内显示**（`internal/app/chat_images.go`）
 
 - assistant 文本里的本地 Markdown 图片（`![…](path)`）在文字下方显示；`http(s)://`、`data:` 和其它 scheme 不读。相对路径依次相对选中 Run 的本地 cwd、活动项目 path、App 默认 cwd 解析；绝对路径按原样。
-- 每条回复最多解析 8 个图片；缩略图框 320×240，小图不放大。解码结果按路径 + 文件大小 + mtime 缓存；失败后 1 秒再试，方便 worker 正在写文件的情况。
+- 每条回复最多解析 8 个图片；缩略图框 320×240，小图不放大。解码在后台 goroutine；结果按路径 + 文件大小 + mtime 缓存，LRU 上限 64 项 / 256 MiB（按压缩文件字节计），超出逐出最久未用。失败后 1 秒再试，方便 worker 正在写文件的情况；超像素的失败永久忽略，不反复报错。
 - 活动项目在远端时，Markdown 图片只显示图标 + 路径，不在本机读文件。
 - 工具行显示它命令或结果里第一个绝对图片路径的缩略图（各只扫前 8 KiB，命令优先），框 160×120；路径不存在或解码失败时静默不显示。
 - 历史回放中的用户图片是占位图标：transcript 只记录「有图片」，不保留 base64；assistant 文本里的本地图片仍可能按上述规则显示。
 
 ### 10.8 聊天折叠与队列/错误可见性
 
+- 每帧用 `chatRowsAndKeys` 一次遍历同时生成行与 key，折叠组状态也在这遍收集；List 的 key 查询是 O(1)，行数变化后的锚点查找不再从行首重算。
 - 连续 ≥2 条工具调用折叠成一行；单条保持普通行。分组键是第一条的 ID，展开状态在切 chat 和 history replay 后保留；没有任何 chat 再引用该组时清理（`chat_rows.go`）。
 - 组标题显示状态图标、工具数和最后一条命令。状态优先级：**任一条失败 > 运行中 > 未知（回放调用没有结果） > 全部成功**（`toolGroupStatus`）。单条工具行同规则：失败、运行中、未知点、成功。
 - 展开组后每条调用仍按单条样式显示，包括工具产物图片缩略图。
 - **队列**：sidecar 未就绪时发送的内容立即作为用户气泡出现，消息进入该 chat 的 `pending`，sidecar 就绪后按序发送。有 turn 在跑时再次发送会被拒绝，并只提示一次「上一条消息还在处理，稍后再发送」；UI 不显示 sidecar 的队列深度，它只用于避免重启带队列的 sidecar。
 - **错误**：sidecar `error`、非正常 `closed`、历史回放失败都会在对话里留下 notice 行（sidecar 错误为错误样式，历史失败为中性样式）；发送失败用 toast。编排器未连接时状态图标的 tooltip 显示 `orchErr`。
+
+### 10.9 run 卡片的人工操作
+
+卡片的每个控件只作用于卡片自己的 run（不是侧栏当前选中的 run）；实现在 `internal/app/worker_actions.go`。
+
+- **刷新屏幕**：重读一次 `terminal.read` 快照。
+- **发送消息**：弹窗里 Enter 发送、Esc 取消。发送始终 `force=false`；`blocked` 时 hc 的拒绝原文显示在弹窗和卡片上，人读屏后自己按 Enter/Esc 或回复。GUI 不代答、不自动审批。
+- **中断**：`terminal.interrupt`（不是 kill）；`still_working` 如实显示。
+- **结束**：`terminal.kill`，先内联确认。
+- **移除**：`terminal.rm`，先内联确认，且只对非 live 可用；live 时按钮禁用，旁边用锁图标说明「先结束再移除」。
+- **打开终端**：选中该 run 并切到检查器 Terminal 页，由该页的 attach 流接管。
+- **Enter / Esc**：`terminal.keys`，等同人在终端里按键。
+- 每个会改变终端的操作（发送、中断、按键、结束、移除）完成后立即 `terminal.list` 对账，和 30s 兜底走同一条快照路径；卡片不会停在 hc 已经离开的状态。读取屏幕和打开终端不改变终端状态，只重读或挂接。
+- 同一个 run 同时只允许一个操作在跑，期间它的按钮禁用；失败原文留在卡片上，直到下一次操作替换。
 
 ---
 
@@ -891,7 +940,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 | 文件浏览（列目录） | v1 面板 | `machine.exec --on box ls -1Ap -- <dir>` | 只读；不能越过 Run 的 cwd / 项目根 |
 | 文本文件显示 | v1 面板 | `file.read --on box <path>` | 只读；预览 512 KB，含 NUL 视为二进制 |
 | 文本文件编辑 | 不做 | 交给 worker 或 Terminal | 面板不写文件、不同步 |
-| Claude transcript 回放 | v1 | 本机读文件；远端 `machine.exec tail -c` 只读尾部 8 MiB | 失败留一条提示；瞬时错误可重试 |
+| Claude transcript 回放 | v1 | 本机与远端都只读尾部 8 MiB（本机 `ReadAt`，远端 `machine.exec tail -c`） | 失败留一条提示；瞬时错误可重试；远端符号链接路径可能对不上 |
 | Browser（外部网站） | v1 面板 | mygo `ui.WebView`（本机内核） | 与远端无关；页面只在真实窗口渲染 |
 | Browser（远端 dev server） | 需额外通路 | Tailscale Serve / `ssh -L` 转发，或远端 headless + CDP | hc 不做端口转发；GUI 不管 Tailscale |
 | 远程投屏 / 远程桌面 | M6 | VNC / OS 屏幕共享 / CDP | 独立认证与加密，不塞进 hc |
@@ -908,7 +957,8 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 这些是当前已合并代码的真实边界，不是路线图。
 
 - **图片**
-  - 只接受 PNG/JPEG/GIF/WebP；单张 5 MB、composer 总计 10 MB。超限逐张提示并跳过。
+  - 只接受 PNG/JPEG/GIF/WebP；单张 5 MB、composer 总计 10 MB，宽×高最多 40 MP。超限逐张提示并跳过。
+  - 聊天里的图片解码结果按 LRU 缓存，最多 64 项 / 256 MiB；超像素的文件不再重试。
   - 剪贴板后备链只在 macOS 生效（`osascript`，再 `pngpaste`）；每个后备 3 秒。没装 `pngpaste` 时链路到此为止。
   - 无焦点的 Cmd+V 只附加图片；剪贴板只有文字时没有可粘贴的目标，静默结束。
   - assistant 回复最多解析 8 个本地 Markdown 图片；`http(s)` / `data:` 不读。远端项目只显示图标与路径。
@@ -917,7 +967,8 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - 图片字节只在内存和发往编排器的消息里，不写 settings、`jijm.chats` 或 transcript。
 - **Chat**
   - 消息不持久化，只有 `jijm.chats` 元数据；删除 chat 会丢掉内存消息与草稿。
-  - 历史回放只对还没有对话行的 chat 生效。本机读完整 transcript，远端只读尾部 8 MiB（`tail -c`），被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
+  - 历史回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行。本机与远端都只读尾部 8 MiB，被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
+  - 项目目录名按 Claude Code 的 UTF-16 code unit 规则编码；本机先解析符号链接，远端不解析，远端项目路径本身是符号链接时可能找不到 transcript。
   - 有 turn 在跑时发送会被拒绝（一次 toast），不会排队成下一 turn。
   - chat/项目名称最多 64 字符；空名拒绝。
 - **Git**
@@ -926,13 +977,16 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - untracked 目录无法 diff，只显示 note；二进制、纯重命名/模式变化也只显示 note。
   - commit diff 固定对第一父提交；根提交回退 `git show --root`。
   - worktree 选择器只在仓库有多个 worktree 时出现。
-- **Files**：只读；文本预览上限 512 KB，超出标记截断；含 NUL 视为二进制，只显示大小。
+- **Files**：只读；文本预览上限 512 KB，超出标记截断；含 NUL 视为二进制，只显示大小。图片预览上限 5 MB / 40 MP；远端图片经 `machine.exec base64` 读取，失败或截断保留二进制占位。目录列表与路径选择器只构建可见行。
 - **Shell**：每个 App 一个，启动时固定 machine + cwd；切换项目/Run 不会改目标，必须重启。它不是 worker，不经过编排器。
 - **设置**
   - 只写本地 `settings.json`；hc / Node 路径必须是本机可执行文件，sidecar 路径必须是本机文件，只能通过选择器或自动检测写入，不能手填。
   - 启动前或停止中改 hc 路径要重启；运行中改路径立即重连。Node/sidecar 路径始终要重启后生效。
   - 模型变化只替换空闲 sidecar；正在跑的 turn 到 `turn_end` 才换，sidecar 队列非空时延后。
-  - 通知开关当前只约束编排器 turn 结束通知；worker `blocked/error/done` 的 mygo 通知没有读取该开关。
+  - 通知开关同时约束编排器 turn 结束和 worker `blocked/error/done/lost/removed` 通知；App 在前台时都不弹。
+- **文档**：`jijm.projects` / `jijm.chats` 单个文档上限 1 MiB；CAS 冲突最多合并重试 3 次，同一 id 双方都改以远端为准，远端已删的条目不会因本地编辑复活。
+- **Terminal**：传输断线自动重连 3 次（1s/2s/5s），之后需手动重试；程序退出不自动重连。
+- **run 卡片**：操作只作用于卡片自己的 run；移除只对非 live 可用，结束与移除都要内联确认；发送永不 `force`。
 - **Browser**：永远是本机 WebView，不跟随远端；页面只在真实窗口渲染。
 - **队列**：UI 不显示 sidecar 队列深度；`pending` 只用于 sidecar 就绪前的消息。
 
