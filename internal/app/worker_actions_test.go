@@ -1,8 +1,12 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +25,10 @@ type fakeWorkerAPI struct {
 	sendTexts  []string
 	sendForces []bool
 	sendErr    error
+	// sendStarted is signalled once when Send is entered; sendBlock, when
+	// non-nil, holds Send until the test closes it.
+	sendStarted chan struct{}
+	sendBlock   chan struct{}
 
 	keysCalls []string
 	keysErr   error
@@ -40,14 +48,27 @@ type fakeWorkerAPI struct {
 	listErr  error
 	seq      uint64
 	terminal []hc.Terminal
+	// listStarted is signalled once when List is entered; listBlock, when
+	// non-nil, holds List until the test closes it.
+	listStarted chan struct{}
+	listBlock   chan struct{}
 }
 
 func (f *fakeWorkerAPI) Send(_ context.Context, _ string, text string, force bool) (hc.SendResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.sendTexts = append(f.sendTexts, text)
 	f.sendForces = append(f.sendForces, force)
-	return hc.SendResult{Turn: 1}, f.sendErr
+	err := f.sendErr
+	started, block := f.sendStarted, f.sendBlock
+	f.sendStarted = nil
+	f.mu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+	}
+	if block != nil {
+		<-block
+	}
+	return hc.SendResult{Turn: 1}, err
 }
 
 func (f *fakeWorkerAPI) Keys(_ context.Context, _ string, keys ...string) (hc.KeysResult, error) {
@@ -80,9 +101,20 @@ func (f *fakeWorkerAPI) Rm(context.Context, string) (hc.RemoveResult, error) {
 
 func (f *fakeWorkerAPI) List(context.Context) (hc.ListResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.lists++
-	return hc.ListResult{Seq: f.seq, Terminals: f.terminal}, f.listErr
+	seq := f.seq
+	terminals := append([]hc.Terminal(nil), f.terminal...)
+	err := f.listErr
+	started, block := f.listStarted, f.listBlock
+	f.listStarted = nil
+	f.mu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+	}
+	if block != nil {
+		<-block
+	}
+	return hc.ListResult{Seq: seq, Terminals: terminals}, err
 }
 
 func (f *fakeWorkerAPI) counts() (sends, interrupts, kills, rms, lists int) {
@@ -410,6 +442,329 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 	}
 	tip("send worker message", "发送消息")
 	tip("kill worker", "结束 worker")
+}
+
+// TestReconcileRunsDropsStaleSnapshot covers the control's run-list
+// refresh: a list older than the projection must not replace it, while a
+// newer one does.
+func TestReconcileRunsDropsStaleSnapshot(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, fake, posted := workerTestApp(t, term)
+
+	stale := workingTerminal("t9", "stale", "claude", "fedcba9876543210")
+	stale.State = "finished"
+	fake.mu.Lock()
+	fake.seq = 0 // older than the seq 1 the fixture applied
+	fake.terminal = []hc.Terminal{stale}
+	fake.mu.Unlock()
+
+	a.reconcileRuns()
+	runWorkerPost(t, posted)
+
+	if a.state.Seq != 1 {
+		t.Fatalf("stale snapshot replaced the state: seq %d", a.state.Seq)
+	}
+	if _, ok := a.runByID(term.Labels["jijm.run"]); !ok {
+		t.Fatalf("the current run disappeared: %+v", a.runs)
+	}
+	if _, ok := a.runByID(stale.Labels["jijm.run"]); ok {
+		t.Fatalf("the stale run was applied: %+v", a.runs)
+	}
+
+	fresh := workingTerminal("t8", "fresh", "claude", "0011223344556677")
+	fake.mu.Lock()
+	fake.seq = 2
+	fake.terminal = []hc.Terminal{fresh}
+	fake.mu.Unlock()
+
+	a.reconcileRuns()
+	runWorkerPost(t, posted)
+
+	if a.state.Seq != 2 {
+		t.Fatalf("newer snapshot dropped: seq %d", a.state.Seq)
+	}
+	if _, ok := a.runByID(fresh.Labels["jijm.run"]); !ok {
+		t.Fatalf("the newer run was not applied: %+v", a.runs)
+	}
+}
+
+// TestReconcileRunsDropsResultFromReplacedClient covers a reconnect that
+// replaces the client while a control's list is in flight.
+func TestReconcileRunsDropsResultFromReplacedClient(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, fake, posted := workerTestApp(t, term)
+
+	started := make(chan struct{}, 1)
+	block := make(chan struct{})
+	fake.mu.Lock()
+	fake.listStarted = started
+	fake.listBlock = block
+	fake.mu.Unlock()
+
+	a.reconcileRuns()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the list never started")
+	}
+
+	// The client is replaced while the old one's list is outstanding.
+	a.hcWorker = &fakeWorkerAPI{seq: 9}
+	close(block)
+	runWorkerPost(t, posted)
+
+	if a.state.Seq != 1 {
+		t.Fatalf("a replaced client's list was applied: seq %d", a.state.Seq)
+	}
+	if _, ok := a.runByID(term.Labels["jijm.run"]); !ok {
+		t.Fatalf("the current run disappeared: %+v", a.runs)
+	}
+}
+
+// listTransport answers terminal.list with a configurable snapshot so a
+// test can drive the periodic reconcile with a real hc client.
+type listTransport struct {
+	mu        sync.Mutex
+	seq       uint64
+	terminals []hc.Terminal
+}
+
+func (f *listTransport) set(seq uint64, terminals ...hc.Terminal) {
+	f.mu.Lock()
+	f.seq, f.terminals = seq, terminals
+	f.mu.Unlock()
+}
+
+func (f *listTransport) Connect(context.Context) (io.ReadWriteCloser, error) {
+	client, server := net.Pipe()
+	go f.serve(server)
+	return client, nil
+}
+
+func (f *listTransport) serve(conn net.Conn) {
+	defer conn.Close()
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		var req struct {
+			ID     uint64 `json:"id"`
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			return
+		}
+		switch req.Method {
+		case "events.subscribe":
+			f.respond(conn, req.ID, map[string]any{"seq": 0, "terminals": []any{}})
+		case "terminal.list":
+			f.mu.Lock()
+			seq := f.seq
+			terminals := append([]hc.Terminal(nil), f.terminals...)
+			f.mu.Unlock()
+			f.respond(conn, req.ID, map[string]any{"seq": seq, "terminals": terminals})
+		default:
+			f.respondError(conn, req.ID, "unexpected")
+		}
+	}
+}
+
+func (f *listTransport) respond(conn net.Conn, id uint64, result any) {
+	raw, _ := json.Marshal(result)
+	line, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": json.RawMessage(raw)})
+	_, _ = conn.Write(append(line, '\n'))
+}
+
+func (f *listTransport) respondError(conn net.Conn, id uint64, message string) {
+	line, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": id,
+		"error": map[string]any{"code": -32000, "message": message},
+	})
+	_, _ = conn.Write(append(line, '\n'))
+}
+
+// drainWorkerPosts runs every queued UI callback and waits for a quiet
+// moment, so refresh goroutines from one reconcile cannot be mistaken for
+// the next one's snapshot.
+func drainWorkerPosts(posted chan func()) {
+	for {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(100 * time.Millisecond):
+			return
+		}
+	}
+}
+
+// TestReconcileTickDropsStaleSnapshot covers the 30s loop's tick: older
+// and out-of-order lists are dropped, newer ones are applied.
+func TestReconcileTickDropsStaleSnapshot(t *testing.T) {
+	tr := &listTransport{}
+	client := startFakeHC(t, tr)
+
+	a := New("")
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	a.hc = client
+	a.machinesLoaded = true
+	a.docsOverride = newMemDocStore()
+
+	current := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a.applySnapshot(hc.Snapshot{Seq: 5, Terminals: []hc.Terminal{current}})
+
+	stale := workingTerminal("t9", "stale", "claude", "fedcba9876543210")
+	tr.set(3, stale)
+	a.reconcileTick(context.Background())
+	runWorkerPost(t, posted)
+
+	if a.state.Seq != 5 {
+		t.Fatalf("stale tick replaced the state: seq %d", a.state.Seq)
+	}
+	if _, ok := a.runByID(current.Labels["jijm.run"]); !ok {
+		t.Fatalf("the current run disappeared: %+v", a.runs)
+	}
+	if _, ok := a.runByID(stale.Labels["jijm.run"]); ok {
+		t.Fatalf("the stale tick was applied: %+v", a.runs)
+	}
+
+	fresh := workingTerminal("t8", "fresh", "claude", "0011223344556677")
+	tr.set(6, fresh)
+	drainWorkerPosts(posted)
+	a.reconcileTick(context.Background())
+	runWorkerPost(t, posted)
+
+	if a.state.Seq != 6 {
+		t.Fatalf("newer tick dropped: seq %d", a.state.Seq)
+	}
+	if _, ok := a.runByID(fresh.Labels["jijm.run"]); !ok {
+		t.Fatalf("the newer tick was not applied: %+v", a.runs)
+	}
+}
+
+// TestWorkerSendStaysBusyUntilRPCResolves covers Escape while the send RPC
+// is outstanding: the popup closes, but the run's lock stays held so no
+// other control can race the send.
+func TestWorkerSendStaysBusyUntilRPCResolves(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, fake, posted := workerTestApp(t, term)
+
+	started := make(chan struct{}, 1)
+	block := make(chan struct{})
+	fake.mu.Lock()
+	fake.sendStarted = started
+	fake.sendBlock = block
+	fake.mu.Unlock()
+
+	r := a.runs[0]
+	a.openWorkerSend(r)
+	a.worker.send.text = "hello"
+	a.sendWorkerMessage()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the send never started")
+	}
+	if !a.workerBusy(r.ID) {
+		t.Fatal("the send did not take the run's lock")
+	}
+	if !a.worker.send.busy {
+		t.Fatal("the popup should show the send in flight")
+	}
+
+	a.cancelWorkerSend()
+	if a.worker.send.open {
+		t.Fatal("Escape must close the popup")
+	}
+	if !a.workerBusy(r.ID) {
+		t.Fatal("closing the popup cleared the in-flight lock")
+	}
+
+	// A concurrent kill must be refused while the send is outstanding.
+	a.killRun(r)
+	if _, _, kills, _, _ := fake.counts(); kills != 0 {
+		t.Fatalf("kill ran during a send: %d", kills)
+	}
+
+	close(block)
+	runWorkerPost(t, posted) // the send's outcome
+
+	if a.workerBusy(r.ID) {
+		t.Fatal("the lock must clear when the RPC resolves")
+	}
+	if a.worker.send.open {
+		t.Fatal("a stale reply must not reopen the popup")
+	}
+	if len(a.notices) != 1 || a.notices[0].isErr ||
+		!strings.Contains(a.notices[0].text, "已发送") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+	runWorkerPost(t, posted) // reconcile
+}
+
+// TestKillConfirmationReportsRunNoLongerLive covers a run that leaves live
+// between the confirmation and the click: the click must not vanish.
+func TestKillConfirmationReportsRunNoLongerLive(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, fake, _ := workerTestApp(t, term)
+
+	r := a.runs[0]
+	a.requestRunKill(r)
+	if a.worker.confirm.runID != r.ID {
+		t.Fatalf("confirm %+v", a.worker.confirm)
+	}
+
+	done := term
+	done.State = "finished"
+	done.Status = nil
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{done}})
+
+	a.confirmRunAction()
+
+	if _, _, kills, _, _ := fake.counts(); kills != 0 {
+		t.Fatalf("kill ran after the run finished: %d", kills)
+	}
+	line, ok := a.workerLine(r.ID)
+	if !ok || !strings.Contains(line.text, "不在运行") {
+		t.Fatalf("kill no-op was silent: line %+v", line)
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "不在运行") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+// TestRemoveConfirmationReportsRunStillLive covers a run that comes back
+// live between the confirmation and the click.
+func TestRemoveConfirmationReportsRunStillLive(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	term.State = "finished"
+	term.Status = nil
+	a, fake, _ := workerTestApp(t, term)
+
+	r := a.runs[0]
+	if r.State != "finished" {
+		t.Fatalf("fixture run %+v", r)
+	}
+	a.requestRunRm(r)
+	if a.worker.confirm.kind != "rm" {
+		t.Fatalf("confirm %+v", a.worker.confirm)
+	}
+
+	live := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{live}})
+
+	a.confirmRunAction()
+
+	if _, _, _, rms, _ := fake.counts(); rms != 0 {
+		t.Fatalf("rm ran on a live run: %d", rms)
+	}
+	line, ok := a.workerLine(r.ID)
+	if !ok || !line.isErr || !strings.Contains(line.text, "仍在运行") {
+		t.Fatalf("rm no-op was silent: line %+v", line)
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "仍在运行") {
+		t.Fatalf("notices %+v", a.notices)
+	}
 }
 
 // TestWorkerReconcileIsNotAReconnect covers the run-list refresh after a

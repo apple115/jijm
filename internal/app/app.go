@@ -572,33 +572,45 @@ func (a *App) reconcileLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			client := a.hc
-			if client == nil {
-				continue
-			}
-			callCtx, cancel := context.WithTimeout(ctx, listTimeout)
-			result, err := client.List(callCtx)
-			cancel()
-			if err != nil {
-				continue // the events stream keeps the UI current
-			}
-			a.submit(func() {
-				// A reconcile list is not a reconnect: it keeps the
-				// notification seeds and reloads a document only when its
-				// version moved, so another instance's writes show up
-				// without re-reading on every tick.
-				a.applySnapshot(hc.Snapshot{
-					Seq:       result.Seq,
-					Terminals: result.Terminals,
-				})
-				if !a.machinesLoaded {
-					a.loadMachines()
-				}
-				a.refreshProjects()
-				a.refreshChats()
-			})
+			a.reconcileTick(ctx)
 		}
 	}
+}
+
+// reconcileTick is one periodic reconcile pass. The client that answered is
+// captured before the call and checked again on the UI thread: a reconnect
+// may have replaced it, and an event may have moved the projection past
+// this list while the call was in flight. Either result is stale and must
+// not replace the newer state.
+func (a *App) reconcileTick(ctx context.Context) {
+	client := a.hc
+	if client == nil {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, listTimeout)
+	result, err := client.List(callCtx)
+	cancel()
+	if err != nil {
+		return // the events stream keeps the UI current
+	}
+	a.submit(func() {
+		if a.hc != client || result.Seq < a.state.Seq {
+			return
+		}
+		// A reconcile list is not a reconnect: it keeps the
+		// notification seeds and reloads a document only when its
+		// version moved, so another instance's writes show up
+		// without re-reading on every tick.
+		a.applySnapshot(hc.Snapshot{
+			Seq:       result.Seq,
+			Terminals: result.Terminals,
+		})
+		if !a.machinesLoaded {
+			a.loadMachines()
+		}
+		a.refreshProjects()
+		a.refreshChats()
+	})
 }
 
 // pollLoop reads the selected worker's screen once a second while it is
