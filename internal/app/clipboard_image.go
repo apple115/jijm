@@ -198,38 +198,81 @@ func clipboardImageMime(data []byte) (string, bool) {
 	return "", false
 }
 
+// clipboardImageResult is one pasteboard picture decoded off the UI
+// thread, ready to install. supported is false when the bytes were not a
+// supported picture at all.
+type clipboardImageResult struct {
+	data []byte
+	mime string
+	src  ui.ImageSource
+	err  error
+}
+
+// decodeClipboardImage validates and decodes one clipboard picture. It
+// performs the expensive decode, so it belongs off the UI thread.
+func decodeClipboardImage(data []byte) (res clipboardImageResult, supported bool) {
+	if len(data) == 0 {
+		return res, false
+	}
+	mime, ok := clipboardImageMime(data)
+	if !ok {
+		return res, false
+	}
+	res = clipboardImageResult{data: data, mime: mime}
+	if len(data) > maxImageBytes {
+		res.err = errImageLarge
+		return res, true
+	}
+	src, err := decodePicture(data)
+	if err != nil {
+		res.err = err
+		return res, true
+	}
+	res.src = src
+	return res, true
+}
+
 // attachClipboardImageData installs a clipboard picture under the same
 // limits as a picked file. It reports whether the bytes were a supported
 // picture, even one rejected: a picture is consumed whole, so binary bytes
-// never fall into the draft as text.
+// never fall into the draft as text. The decode runs off the UI thread.
 func (a *App) attachClipboardImageData(data []byte) bool {
 	if len(data) == 0 {
 		return false
 	}
-	mime, ok := clipboardImageMime(data)
-	if !ok {
+	if _, ok := clipboardImageMime(data); !ok {
 		return false
 	}
-	if len(data) > maxImageBytes {
-		a.notify(clipboardImageName+"："+errImageLarge.Error(), true)
-		return true
+	chatID := a.activeChatID
+	go func() {
+		res, supported := decodeClipboardImage(data)
+		a.submit(func() {
+			if !supported || a.stopping || a.activeChatID != chatID {
+				return
+			}
+			a.installClipboardImage(res)
+		})
+	}()
+	return true
+}
+
+// installClipboardImage applies the composer limits to a decoded
+// pasteboard picture and turns it into a chip. It runs on the UI thread.
+func (a *App) installClipboardImage(res clipboardImageResult) {
+	if res.err != nil {
+		a.notify(clipboardImageName+"："+imageErrorText(res.err), true)
+		return
 	}
-	if totalImageBytes(a.draftImages)+len(data) > maxImagesBytes {
+	if totalImageBytes(a.draftImages)+len(res.data) > maxImagesBytes {
 		a.notify(errImagesFull.Error(), true)
-		return true
-	}
-	src, err := ui.DecodeImage(data)
-	if err != nil {
-		a.notify(clipboardImageName+"：无法读取图片", true)
-		return true
+		return
 	}
 	a.addDraftImages([]ChatImage{{
 		Name:      clipboardImageName,
-		MediaType: mime,
-		Data:      data,
-		Source:    src,
+		MediaType: res.mime,
+		Data:      res.data,
+		Source:    res.src,
 	}})
-	return true
 }
 
 // pasteFromClipboardImage attaches the picture mygo can read right now. It
@@ -288,6 +331,11 @@ func (a *App) readClipboardImageLater(onEmpty func()) {
 	chatID := a.activeChatID
 	go func() {
 		data, err := readClipboardImageFallbacks()
+		var res clipboardImageResult
+		supported := false
+		if err == nil && len(data) > 0 {
+			res, supported = decodeClipboardImage(data)
+		}
 		a.submit(func() {
 			a.clipboardBusy = false
 			if a.stopping || a.activeChatID != chatID {
@@ -299,7 +347,9 @@ func (a *App) readClipboardImageLater(onEmpty func()) {
 				}
 				return
 			}
-			a.attachClipboardImageData(data)
+			if supported {
+				a.installClipboardImage(res)
+			}
 		})
 	}()
 }

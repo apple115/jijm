@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +30,12 @@ const (
 	// writes the file before it mentions it, but a streaming reply can
 	// name a picture mid-write; the next frames retry once it settles.
 	imageRetryDelay = time.Second
+
+	// chatImageCacheMaxEntries and chatImageCacheMaxBytes bound the
+	// decoded pictures kept for chat views. A long conversation can name
+	// many files; without eviction the cache only ever grows.
+	chatImageCacheMaxEntries = 64
+	chatImageCacheMaxBytes   = 256 << 20
 )
 
 // markdownImageRE matches ![alt](destination). The destination is parsed
@@ -40,12 +47,14 @@ var markdownImageRE = regexp.MustCompile(`!\[[^\]]*\]\(([^)]+)\)`)
 var absoluteImagePathRE = regexp.MustCompile(`(?i)/[^\s"'<>|;:,()\[\]{}]+\.(?:png|jpe?g|gif|webp)`)
 
 // chatImageEntry is one decoded picture cached on the UI thread. size and
-// modTime detect a rewritten file without decoding it again.
+// modTime detect a rewritten file without decoding it again. bytes is what
+// the entry costs in the LRU budget; a failed entry holds no picture.
 type chatImageEntry struct {
 	src     ui.ImageSource
 	size    int64
 	modTime time.Time
-	failed  bool
+	err     error
+	bytes   int
 	at      time.Time
 }
 
@@ -162,9 +171,12 @@ func firstToolImagePath(item ChatItem) string {
 	return ""
 }
 
-// loadChatImage decodes a file for display, or returns nil when it is not
-// a picture, too large or unreadable. A decoded picture is cached until
-// the file changes; a failed decode is retried after imageRetryDelay.
+// loadChatImage returns a cached picture, or nil while it is missing or
+// being decoded. The view calls it on the UI thread, so it never reads or
+// decodes pixel data: a miss starts one background load and the result
+// lands in the cache through submit. A failed decode is retried after
+// imageRetryDelay; a picture over the pixel limit is not, because its
+// header will not change.
 func (a *App) loadChatImage(path string) ui.ImageSource {
 	if _, ok := imageMime(path); !ok {
 		return nil
@@ -173,34 +185,102 @@ func (a *App) loadChatImage(path string) ui.ImageSource {
 	if err != nil || info.IsDir() || info.Size() > maxImageBytes {
 		return nil
 	}
-	if a.chatImageCache == nil {
-		a.chatImageCache = make(map[string]chatImageEntry)
-	}
 	if e, ok := a.chatImageCache[path]; ok {
 		if e.size == info.Size() && e.modTime.Equal(info.ModTime()) {
-			if !e.failed || time.Since(e.at) < imageRetryDelay {
+			switch {
+			case e.err == nil:
+				a.touchChatImageCache(path)
 				return e.src
+			case errors.Is(e.err, errImagePixels):
+				return nil
+			case time.Since(e.at) < imageRetryDelay:
+				return nil
 			}
 		}
 	}
+	a.startChatImageLoad(path, info.Size(), info.ModTime())
+	return nil
+}
+
+// startChatImageLoad reads and decodes one file off the UI thread. One
+// load per path is enough while it is in flight; the cache write happens
+// on the UI thread, where ChatImage.Source may be handed to the view.
+func (a *App) startChatImageLoad(path string, size int64, mod time.Time) {
+	if a.chatImageLoading[path] {
+		return
+	}
+	if a.chatImageLoading == nil {
+		a.chatImageLoading = make(map[string]bool)
+	}
+	a.chatImageLoading[path] = true
+	go func() {
+		entry := decodeChatImage(path, size, mod)
+		a.submit(func() {
+			delete(a.chatImageLoading, path)
+			a.putChatImageCache(path, entry)
+			if errors.Is(entry.err, errImagePixels) {
+				a.notify(filepath.Base(path)+"："+errImagePixels.Error(), true)
+			}
+		})
+	}()
+}
+
+// decodeChatImage reads and decodes one file. It runs off the UI thread.
+func decodeChatImage(path string, size int64, mod time.Time) chatImageEntry {
+	entry := chatImageEntry{size: size, modTime: mod, at: time.Now()}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > maxImageBytes {
-		a.chatImageCache[path] = chatImageEntry{
-			size: info.Size(), modTime: info.ModTime(), failed: true, at: time.Now(),
-		}
-		return nil
+		entry.err = errors.New("无法读取图片")
+		return entry
 	}
-	src, err := ui.DecodeImage(data)
+	src, err := decodePicture(data)
 	if err != nil {
-		a.chatImageCache[path] = chatImageEntry{
-			size: info.Size(), modTime: info.ModTime(), failed: true, at: time.Now(),
+		entry.err = err
+		return entry
+	}
+	entry.src, entry.bytes = src, len(data)
+	return entry
+}
+
+// putChatImageCache installs one entry and evicts the least recently used
+// ones until both the entry count and the byte budget fit.
+func (a *App) putChatImageCache(path string, entry chatImageEntry) {
+	if a.chatImageCache == nil {
+		a.chatImageCache = make(map[string]chatImageEntry)
+	}
+	if old, ok := a.chatImageCache[path]; ok {
+		a.chatImageBytes -= old.bytes
+		a.removeChatImageOrder(path)
+	}
+	a.chatImageCache[path] = entry
+	a.chatImageBytes += entry.bytes
+	a.chatImageOrder = append(a.chatImageOrder, path)
+	for len(a.chatImageOrder) > chatImageCacheMaxEntries ||
+		(a.chatImageBytes > chatImageCacheMaxBytes && len(a.chatImageOrder) > 1) {
+		oldest := a.chatImageOrder[0]
+		a.chatImageOrder = a.chatImageOrder[1:]
+		if old, ok := a.chatImageCache[oldest]; ok {
+			a.chatImageBytes -= old.bytes
+			delete(a.chatImageCache, oldest)
 		}
-		return nil
 	}
-	a.chatImageCache[path] = chatImageEntry{
-		src: src, size: info.Size(), modTime: info.ModTime(),
+}
+
+// touchChatImageCache marks path as the most recently used picture.
+func (a *App) touchChatImageCache(path string) {
+	a.removeChatImageOrder(path)
+	a.chatImageOrder = append(a.chatImageOrder, path)
+}
+
+// removeChatImageOrder drops path from the LRU list, keeping the rest in
+// order.
+func (a *App) removeChatImageOrder(path string) {
+	for i, p := range a.chatImageOrder {
+		if p == path {
+			a.chatImageOrder = append(a.chatImageOrder[:i], a.chatImageOrder[i+1:]...)
+			return
+		}
 	}
-	return src
 }
 
 // fitChatImage shrinks a picture into a box without enlarging it, so the

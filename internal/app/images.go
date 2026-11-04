@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,10 @@ const (
 	// base64 payload bounded.
 	maxImageBytes  = 5 << 20
 	maxImagesBytes = 10 << 20
+	// maxImagePixels bounds the decoded size of one picture. A 20000×20000
+	// PNG compresses to about 100 KB but decodes to roughly 1.6 GB, so the
+	// byte limit alone cannot protect the process.
+	maxImagePixels = 40 << 20
 	// A sent bubble's picture fits this box; a smaller one keeps its size,
 	// so a thumbnail never takes over the conversation.
 	messageImageMaxW = 240
@@ -28,10 +34,44 @@ const (
 )
 
 var (
-	errImageType  = errors.New("只支持 PNG、JPEG、GIF 和 WebP")
-	errImageLarge = errors.New("单张图片不能超过 5 MB")
-	errImagesFull = errors.New("图片总量不能超过 10 MB")
+	errImageType   = errors.New("只支持 PNG、JPEG、GIF 和 WebP")
+	errImageLarge  = errors.New("单张图片不能超过 5 MB")
+	errImagePixels = errors.New("图片尺寸过大")
+	errImagesFull  = errors.New("图片总量不能超过 10 MB")
 )
+
+// decodePicture decodes image bytes after the pixel check. It is a
+// variable so a test can assert which goroutine runs it.
+var decodePicture = decodeImageBounded
+
+// decodeImageBounded reads the picture's header before decoding it, so a
+// compressed file that would expand to an enormous bitmap is refused
+// instead of allocated. Call it off the UI thread: the decode is the
+// expensive part.
+func decodeImageBounded(data []byte) (ui.ImageSource, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, errImagePixels
+	}
+	return ui.DecodeImage(data)
+}
+
+// imageErrorText is the person-facing reason a picture was refused.
+func imageErrorText(err error) string {
+	switch {
+	case errors.Is(err, errImageType):
+		return errImageType.Error()
+	case errors.Is(err, errImageLarge):
+		return errImageLarge.Error()
+	case errors.Is(err, errImagePixels):
+		return errImagePixels.Error()
+	}
+	return "无法读取图片"
+}
 
 // ChatImage is one picture attached to a person's message. Data is the file
 // as read; Source is the decoded picture the view draws. Placeholder marks a
@@ -100,9 +140,57 @@ var pickImagePaths = func(win *mygo.Window) ([]string, error) {
 	})
 }
 
-// pickImages opens the native image picker off the UI thread, then installs
-// the chosen files. The dialog blocks until dismissed, so it cannot run in
-// the view.
+// imageLoad is one local file read and decoded off the UI thread. err
+// carries the rejection so the UI thread can name it in a toast.
+type imageLoad struct {
+	name string
+	mime string
+	data []byte
+	src  ui.ImageSource
+	err  error
+}
+
+// readImagePath reads and decodes one local picture. It performs file I/O
+// and the expensive decode, so it belongs off the UI thread.
+func readImagePath(path string) imageLoad {
+	load := imageLoad{name: filepath.Base(path)}
+	mime, ok := imageMime(path)
+	if !ok {
+		load.err = errImageType
+		return load
+	}
+	load.mime = mime
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		load.err = errors.New("无法读取图片")
+		return load
+	}
+	if info.Size() > maxImageBytes {
+		load.err = errImageLarge
+		return load
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		load.err = errors.New("无法读取图片")
+		return load
+	}
+	if len(data) > maxImageBytes {
+		load.err = errImageLarge
+		return load
+	}
+	src, err := decodePicture(data)
+	if err != nil {
+		load.err = err
+		return load
+	}
+	load.data, load.src = data, src
+	return load
+}
+
+// pickImages opens the native image picker off the UI thread, then reads
+// and decodes the chosen files there. Only the decoded results reach the
+// UI thread. The dialog blocks until dismissed, so it cannot run in the
+// view.
 func (a *App) pickImages() {
 	win := a.win
 	if win == nil {
@@ -117,57 +205,49 @@ func (a *App) pickImages() {
 		if len(paths) == 0 {
 			return
 		}
-		a.submit(func() { a.addImagePaths(paths) })
+		loads := make([]imageLoad, 0, len(paths))
+		for _, path := range paths {
+			loads = append(loads, readImagePath(path))
+		}
+		a.submit(func() { a.installImageLoads(loads) })
 	}()
 }
 
-// addImagePaths reads and validates local image files into the active chat's
-// composer. Rejected files each leave one toast; valid ones become chips.
+// addImagePaths reads local image files into the active chat's composer.
+// It is the synchronous entry, used when the paths are already in hand;
+// the picker uses readImagePath off the UI thread instead.
 func (a *App) addImagePaths(paths []string) {
+	loads := make([]imageLoad, 0, len(paths))
+	for _, path := range paths {
+		loads = append(loads, readImagePath(path))
+	}
+	a.installImageLoads(loads)
+}
+
+// installImageLoads puts decoded files into the composer under the
+// per-image and total limits. Rejected files each leave one toast; valid
+// ones become chips. It runs on the UI thread, where ChatImage.Source is
+// written.
+func (a *App) installImageLoads(loads []imageLoad) {
 	c := a.active()
 	total := totalImageBytes(a.draftImages)
 
-	for _, path := range paths {
-		name := filepath.Base(path)
-		mime, ok := imageMime(path)
-		if !ok {
-			a.notify(name+"："+errImageType.Error(), true)
+	for _, load := range loads {
+		if load.err != nil {
+			a.notify(load.name+"："+imageErrorText(load.err), true)
 			continue
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			a.notify(name+"：无法读取图片", true)
-			continue
-		}
-		if info.Size() > maxImageBytes {
-			a.notify(name+"："+errImageLarge.Error(), true)
-			continue
-		}
-		if total+int(info.Size()) > maxImagesBytes {
+		if total+len(load.data) > maxImagesBytes {
 			a.notify(errImagesFull.Error(), true)
 			continue
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			a.notify(name+"：无法读取图片", true)
-			continue
-		}
-		if len(data) > maxImageBytes {
-			a.notify(name+"："+errImageLarge.Error(), true)
-			continue
-		}
-		src, err := ui.DecodeImage(data)
-		if err != nil {
-			a.notify(name+"：无法读取图片", true)
-			continue
-		}
 		a.draftImages = append(a.draftImages, ChatImage{
-			Name:      name,
-			MediaType: mime,
-			Data:      data,
-			Source:    src,
+			Name:      load.name,
+			MediaType: load.mime,
+			Data:      load.data,
+			Source:    load.src,
 		})
-		total += len(data)
+		total += len(load.data)
 	}
 	if c != nil {
 		c.images = a.draftImages
