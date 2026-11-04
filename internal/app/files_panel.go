@@ -88,6 +88,10 @@ type filesPanelState struct {
 	// test seam: the panel builds only the rows in view, so a huge
 	// directory must not build every entry.
 	builtRows int
+	// rows caches the List's rows for this listing, and rowsSeq is the
+	// request's seq, so a frame does not join every child path again.
+	rows    []filesListRow
+	rowsSeq int
 
 	// rpc is a test seam. Production leaves it nil and uses a.hc.
 	rpc filesRPC
@@ -348,6 +352,9 @@ func (a *App) applyFilesResult(seq int, data filesData) {
 	if seq != a.files.seq {
 		return
 	}
+	// The listing changed even though its request's seq did not, so the
+	// rows cached from the previous one must not outlive it.
+	a.files.rows = nil
 	a.files.data = data
 	a.files.loading = false
 }
@@ -584,11 +591,16 @@ type filesListRow struct {
 }
 
 // filesRows is the listing as rows: the parent when there is one, then
-// every entry. It is plain data; the List builds only the rows it shows.
+// every entry. The rows are plain data, built once per listing; the List
+// builds only the rows it shows.
 func (a *App) filesRows() []filesListRow {
-	entries := a.files.data.entries
+	f := &a.files
+	if f.rows != nil && f.rowsSeq == f.seq {
+		return f.rows
+	}
+	entries := f.data.entries
 	rows := make([]filesListRow, 0, len(entries)+1)
-	if up, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath()); ok {
+	if up, ok := filesUpPath(f.req.target.root, a.filesCurrentPath()); ok {
 		rows = append(rows, filesListRow{name: "..", dir: true, up: true, path: up})
 	}
 	dir := a.filesCurrentDir()
@@ -599,6 +611,7 @@ func (a *App) filesRows() []filesListRow {
 			path: filepath.Join(dir, entry.Name),
 		})
 	}
+	f.rows, f.rowsSeq = rows, f.seq
 	return rows
 }
 
