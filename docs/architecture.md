@@ -47,7 +47,7 @@
 - 不在远端安装 hc / agent；远端环境由用户准备。模板只在用户明确点击时写入，不算运行时安装。
 - 不做多用户、权限系统、审计。
 - 不做完整自研终端模拟器：直接复用 mygo 的 `plugins/terminal`（Ghostty VT，自绘）；v1 只读 `terminal.read` 文本，v2 接 `terminal.attach` framed 流。
-- v1 不做内嵌 Browser / Git / Files：先把 Chat 做好；后续面板只做 hc 的投影（见 10.5），全部用 mygo 原生组件渲染，不引入本地文件/Git 库；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核。
+- v1 不做内嵌 Browser / Files；Git 只读面板随 M3 提供。面板只做 hc 的投影（见 10.5），全部用 mygo 原生组件渲染，不引入本地文件/Git 库；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核。
 - 不做任务队列、cron、调度器：长任务由编排器的一个长 turn + hc 的持久终端完成。
 - 不做 Web/移动端。
 
@@ -270,6 +270,7 @@ hc run --bg --no-parent --on box --cwd /srv/app ... jijm-claude "<task>"
   - 远端有 `hc`、`claude`、`codex`、`pi`；
   - 远端有 `jijm-*.md` 模板。
 - 预检：`machine.list` + `file.read --on box ~/.config/herdr-core/templates/jijm-claude.md`。缺失时显示安装提示/按钮（`file.write`，需用户明确点击）。
+- 预检读取目标机器上的绝对路径：本机用 os.UserHomeDir()，远端用 machine.exec 执行 printf %s "$HOME" 取 home，再拼 .config/herdr-core/templates/jijm-<kind>.md。hc 不展开 ~。只在人点安装时 file.write；安装 30s 超时，部分写入会报告并重新预检。
 
 ---
 
@@ -640,6 +641,8 @@ mygo 已有 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebView）。v2 �
 v1 不做：先用文本快照 + `hc attach` 命令。这样架构不变，只是多一个视图。
 
 ### 10.5 未来面板：Browser / Git / Files
+
+Git 只读面板已在 M3 实现（status / diff --stat / log，全部经 machine.exec）；Browser 与 Files 仍为后续。
 
 这三个面板都是**当前 Run 的上下文视图**，不是新的数据源。共同规则：
 
