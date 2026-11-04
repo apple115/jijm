@@ -189,8 +189,9 @@ type App struct {
 	chatsLoaded       bool
 	chatsSaving       bool
 	chatsDirty        bool
-	chatsSaveRetried  bool // the delayed save retry already ran
-	chatsLoadErrShown bool // one notice per failure streak
+	chatsSaveRetried  bool        // the delayed save retry already ran
+	chatsSaveTimer    *time.Timer // pending delayed save retry; stopped on exit
+	chatsLoadErrShown bool        // one notice per failure streak
 
 	// historyTried marks the chats whose Claude transcript replay has
 	// already been attempted in this process. The notice for a missing
@@ -250,7 +251,7 @@ func New(hcPath string) *App {
 
 	// One in-memory chat keeps the composer usable before jijm.chats
 	// answers; applyLoadedChats replaces or keeps it.
-	a.chats = []*chatState{newChatState(defaultChatTitle(1), "")}
+	a.chats = []*chatState{a.freshChatState(defaultChatTitle(1), "")}
 	a.activeChatID = a.chats[0].meta.ID
 
 	a.git.statusList.Key = func(i int) any {
@@ -341,6 +342,10 @@ func (a *App) Start(parent context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	if a.chatsSaveTimer != nil {
+		a.chatsSaveTimer.Stop()
+		a.chatsSaveTimer = nil
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -727,6 +732,7 @@ func (a *App) send(text string) {
 	c.orchWorking = true
 	c.orchErr = ""
 	c.sending = true
+	c.turnsOutstanding++
 
 	session := c.orch
 	gen := c.generation
@@ -744,6 +750,11 @@ func (a *App) send(text string) {
 			c.sending = false
 			if err != nil {
 				c.orchWorking = false
+				// The turn never reached the sidecar, so no turn_end will
+				// arrive for it.
+				if c.turnsOutstanding > 0 {
+					c.turnsOutstanding--
+				}
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
 				return

@@ -147,7 +147,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if emptyDoc {
 		keep := a.active()
 		if keep == nil {
-			keep = newChatState(defaultChatTitle(1), a.selectedProjectID)
+			keep = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
 		}
 		loaded = []Chat{keep.meta}
 	}
@@ -273,9 +273,10 @@ func (a *App) saveChats() {
 				return
 			}
 			a.chatsSaveRetried = true
-			time.AfterFunc(2*time.Second, func() {
+			a.chatsSaveTimer = time.AfterFunc(2*time.Second, func() {
 				a.submit(func() {
-					if a.chatsDirty {
+					a.chatsSaveTimer = nil
+					if !a.stopping && a.chatsDirty {
 						a.saveChats()
 					}
 				})
@@ -309,7 +310,7 @@ func (a *App) newChat() {
 	if c := a.active(); c != nil {
 		projectID = c.meta.ProjectID
 	}
-	c := newChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
 	a.restoreChatID = ""
 	a.stashActiveMirror()
 	a.chats = append(a.chats, c)
@@ -344,7 +345,7 @@ func (a *App) deleteChat(id string) {
 
 	wasActive := a.activeChatID == id
 	if len(a.chats) == 0 {
-		a.chats = []*chatState{newChatState(defaultChatTitle(1), a.selectedProjectID)}
+		a.chats = []*chatState{a.freshChatState(defaultChatTitle(1), a.selectedProjectID)}
 		wasActive = true
 	}
 	if wasActive {
@@ -383,6 +384,7 @@ func (a *App) stopChat(c *chatState) {
 	c.orchActing = false
 	c.sending = false
 	c.pending = nil
+	c.turnsOutstanding = 0
 	c.orchProjectID = ""
 	a.mirrorActive(c)
 	if old != nil {

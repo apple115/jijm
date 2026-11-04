@@ -123,9 +123,10 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	}
 	texts := c.pending
 	c.pending = nil
+	c.turnsOutstanding += len(texts)
 
 	go func() {
-		for _, text := range texts {
+		for i, text := range texts {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, text)
 			cancel()
@@ -136,6 +137,12 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					}
 					c.sending = false
 					c.orchWorking = false
+					// This turn and the ones after it never reached the
+					// sidecar, so they no longer owe a turn_end.
+					c.turnsOutstanding -= len(texts) - i
+					if c.turnsOutstanding < 0 {
+						c.turnsOutstanding = 0
+					}
 					a.mirrorActive(c)
 					a.notify("发送失败："+err.Error(), true)
 				})
@@ -187,9 +194,21 @@ func (a *App) restartChatOrchestrator(c *chatState) {
 	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
 		return
 	}
+	// A turn already written to the sidecar's input queue has no turn_end
+	// yet. Restarting here would close that queue and silently drop the
+	// message the person already sees. Defer to a later turn_end; calling
+	// this again from alignChatProject is enough, nothing is re-queued.
+	if c.turnsOutstanding > 0 {
+		return
+	}
 	old := c.orch
 	c.orch = nil
 	c.orchErr = ""
+	// An interrupt may still be in flight. Its callback carries the old
+	// generation and will be dropped after the restart below, so clear the
+	// stale acting flag here: the old sidecar is going away and the new one
+	// must be stoppable from the first frame.
+	c.orchActing = false
 	a.mirrorActive(c)
 	a.startChatOrchestrator(c)
 	if old != nil {
@@ -270,6 +289,11 @@ func (a *App) alignChatProject(c *chatState) {
 	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
 		return
 	}
+	// A sent turn is still queued in the sidecar. The next turn_end will
+	// call align again; restarting now would discard that message.
+	if c.turnsOutstanding > 0 {
+		return
+	}
 	if c.orchProjectID == c.meta.ProjectID {
 		return
 	}
@@ -323,6 +347,11 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.applySDKFor(c, m.Event)
 	case "turn_end":
 		c.orchWorking = false
+		// This turn ended; a queued turn, if any, now owes the next
+		// turn_end. Alignment waits for that one.
+		if c.turnsOutstanding > 0 {
+			c.turnsOutstanding--
+		}
 		a.alignChatProject(c)
 	case "error":
 		c.orchWorking = false
@@ -352,6 +381,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.orchStarting = false
 	c.orchActing = false
 	c.sending = false
+	c.turnsOutstanding = 0
 	// pending is kept: a sidecar that exited before the flush still owes
 	// those turns, and the next start delivers them.
 	c.orchProjectID = ""
@@ -572,17 +602,22 @@ func (a *App) stopOrchestrator() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
 		err := session.Interrupt(ctx)
-		a.submit(func() {
-			if c.generation != gen {
-				return
-			}
-			c.orchActing = false
-			a.mirrorActive(c)
-			if err != nil {
-				a.notify("中断失败："+err.Error(), true)
-			}
-		})
+		a.submit(func() { a.finishInterrupt(c, gen, err) })
 	}()
+}
+
+// finishInterrupt clears the acting flag of the interrupt it started. A
+// generation bump means the chat was restarted meanwhile (which also
+// cleared the flag) or closed, so the late result belongs to nobody.
+func (a *App) finishInterrupt(c *chatState, gen int, err error) {
+	if c.generation != gen {
+		return
+	}
+	c.orchActing = false
+	a.mirrorActive(c)
+	if err != nil {
+		a.notify("中断失败："+err.Error(), true)
+	}
 }
 
 // sdkMessage is the subset of SDKMessage the chat maps. Unknown fields

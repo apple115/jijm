@@ -60,12 +60,17 @@ type chatState struct {
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []string
+	// turnsOutstanding counts turns written to the live sidecar whose
+	// turn_end has not arrived. The sidecar queues them, so at a turn_end
+	// a positive count means the next turn is already waiting there; the
+	// sidecar must not be restarted and drop it.
+	turnsOutstanding int
 }
 
 // newChatState makes a chat with a fresh 8-hex id.
 func newChatState(title, projectID string) *chatState {
 	c := &chatState{meta: Chat{
-		ID:        newChatID(),
+		ID:        newChatIDFunc(),
 		Title:     title,
 		ProjectID: projectID,
 		Created:   time.Now().Unix(),
@@ -74,6 +79,21 @@ func newChatState(title, projectID string) *chatState {
 	c.list.FollowAnimation = &ui.Smooth
 	return c
 }
+
+// freshChatState makes a chat whose id no chat in a.chats already uses. A
+// random id can collide with a restored one, and the document filter drops
+// duplicate ids, so retry until the label is free.
+func (a *App) freshChatState(title, projectID string) *chatState {
+	for {
+		c := newChatState(title, projectID)
+		if a.chatByID(c.meta.ID) == nil {
+			return c
+		}
+	}
+}
+
+// newChatIDFunc is newChatID. A test replaces it to force a collision.
+var newChatIDFunc = newChatID
 
 // newChatID is 8 lowercase hex, short enough for the doc and labels.
 func newChatID() string {
