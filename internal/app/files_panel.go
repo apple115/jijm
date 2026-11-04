@@ -1,0 +1,518 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/hc"
+)
+
+const (
+	// filesPreviewLimit is how much of a text file the panel renders. The
+	// rest is dropped and the header marks the preview truncated.
+	filesPreviewLimit = 512 * 1024
+	filesTimeout      = 20 * time.Second
+)
+
+// filesRPC is the part of *hc.Client the Files panel uses. It is an
+// interface only so tests can answer without a connection.
+type filesRPC interface {
+	Exec(ctx context.Context, spec hc.ExecSpec) (hc.ExecResult, error)
+	FileRead(ctx context.Context, on, path string) (string, error)
+}
+
+// filesTarget names the machine and root directory the panel browses.
+// key identifies the run or project so a selection change reloads.
+type filesTarget struct {
+	key  string
+	on   string
+	root string
+}
+
+// filesRequest is one in-flight or pending read. file == "" lists dir;
+// otherwise it reads file.
+type filesRequest struct {
+	seq    int
+	target filesTarget
+	dir    string
+	file   string
+}
+
+// filesData is one listing or preview. err keeps the failure text so the
+// panel can offer a retry.
+type filesData struct {
+	dir       string
+	entries   []pathEntry
+	file      string
+	text      string
+	binary    bool
+	truncated bool
+	size      int
+	err       string
+}
+
+// filesPanelState is the Files tab's plain data. It lives on the UI
+// thread; a background read hands its result back through submit. Only
+// one request is in flight at a time.
+type filesPanelState struct {
+	loading bool
+	busy    bool
+	pending *filesRequest
+	seq     int
+	req     filesRequest
+	data    filesData
+
+	// rpc is a test seam. Production leaves it nil and uses a.hc.
+	rpc filesRPC
+}
+
+// filesTarget binds the panel to the selected run first, because a run's
+// cwd is where its worker lives; a project is the fallback.
+func (a *App) filesTarget() (filesTarget, bool) {
+	if r, ok := a.selected(); ok {
+		if root := strings.TrimSpace(r.Cwd); root != "" {
+			return filesTarget{key: "run:" + r.ID, on: r.Host, root: filepath.Clean(root)}, true
+		}
+	}
+	if p, ok := a.selectedProject(); ok {
+		if root := strings.TrimSpace(p.Path); root != "" {
+			return filesTarget{
+				key:  "project:" + p.ID,
+				on:   p.Machine,
+				root: filepath.Clean(root),
+			}, true
+		}
+	}
+	return filesTarget{}, false
+}
+
+func (a *App) filesClient() filesRPC {
+	if a.files.rpc != nil {
+		return a.files.rpc
+	}
+	if a.hc == nil {
+		return nil
+	}
+	return a.hc
+}
+
+// syncFilesPanel reloads when the selection, machine or root changes.
+// refresh calls it after selection settles.
+func (a *App) syncFilesPanel() {
+	a.ensureFilesLoaded()
+}
+
+// ensureFilesLoaded starts a root listing unless the panel already has a
+// request for this target. A closed panel does nothing.
+func (a *App) ensureFilesLoaded() {
+	if !a.git.open {
+		return
+	}
+	target, ok := a.filesTarget()
+	if !ok {
+		if a.files.req.target.key != "" {
+			a.resetFiles()
+		}
+		return
+	}
+	if a.files.req.target != target {
+		a.loadFiles()
+	}
+}
+
+// loadFiles lists the target's root and forgets the previous run's view.
+func (a *App) loadFiles() {
+	target, ok := a.filesTarget()
+	if !ok {
+		a.resetFiles()
+		return
+	}
+	a.beginFilesRequest(target, target.root, "")
+}
+
+// beginFilesRequest invalidates older results and either starts the read
+// or queues it behind the one in flight.
+func (a *App) beginFilesRequest(target filesTarget, dir, file string) {
+	a.files.seq++
+	a.files.loading = true
+	a.files.data = filesData{}
+	a.files.req = filesRequest{seq: a.files.seq, target: target, dir: dir, file: file}
+
+	client := a.filesClient()
+	if client == nil {
+		a.files.loading = false
+		a.files.pending = nil
+		a.files.data = filesData{dir: dir, file: file, err: "hc 未连接"}
+		return
+	}
+	if a.files.busy {
+		req := a.files.req
+		a.files.pending = &req
+		return
+	}
+	a.startFilesLoad()
+}
+
+// startFilesLoad runs one listing or file read. It never holds a
+// ui.Element; the result comes back as plain data through submit.
+func (a *App) startFilesLoad() {
+	if !a.git.open || a.files.busy {
+		return
+	}
+	req := a.files.req
+	client := a.filesClient()
+	if client == nil || req.target.root == "" {
+		a.files.pending = nil
+		a.files.loading = false
+		return
+	}
+
+	a.files.busy = true
+	a.files.pending = nil
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+		defer cancel()
+		data := fetchFiles(ctx, client, req)
+		a.submit(func() {
+			a.files.busy = false
+			a.applyFilesResult(req.seq, data)
+			if next := a.files.pending; next != nil {
+				a.files.pending = nil
+				a.files.req = *next
+				a.startFilesLoad()
+			}
+		})
+	}()
+}
+
+// fetchFiles reads one directory or one file on the target machine.
+func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesData {
+	if req.file != "" {
+		text, err := client.FileRead(ctx, req.target.on, req.file)
+		if err != nil {
+			return filesData{file: req.file, err: err.Error()}
+		}
+		return previewFile(req.file, text)
+	}
+	entries, err := listPathDir(ctx, client, req.target.on, req.dir)
+	if err != nil {
+		return filesData{dir: req.dir, err: err.Error()}
+	}
+	return filesData{dir: req.dir, entries: entries}
+}
+
+// previewFile turns file.read's text into what the panel draws. A NUL
+// byte marks binary content, which is never rendered; past the limit only
+// the head is kept.
+func previewFile(path, text string) filesData {
+	data := filesData{file: path, size: len(text)}
+	if strings.IndexByte(text, 0) >= 0 {
+		data.binary = true
+		return data
+	}
+	if len(text) > filesPreviewLimit {
+		data.truncated = true
+		text = text[:filesPreviewLimit]
+		// Do not cut a UTF-8 rune in half at the boundary.
+		for len(text) > 0 {
+			r, size := utf8.DecodeLastRuneInString(text)
+			if r != utf8.RuneError || size > 1 {
+				break
+			}
+			text = text[:len(text)-1]
+		}
+	}
+	data.text = text
+	return data
+}
+
+// applyFilesResult installs a result only when it belongs to the newest
+// request, so a run switch ignores the old run's reply.
+func (a *App) applyFilesResult(seq int, data filesData) {
+	if seq != a.files.seq {
+		return
+	}
+	a.files.data = data
+	a.files.loading = false
+}
+
+// resetFiles drops the projection and invalidates an in-flight read.
+func (a *App) resetFiles() {
+	a.files.seq++
+	a.files.loading = false
+	a.files.pending = nil
+	a.files.req = filesRequest{}
+	a.files.data = filesData{}
+}
+
+// filesCurrentPath is the directory being listed or the file being read.
+func (a *App) filesCurrentPath() string {
+	if a.files.req.file != "" {
+		return a.files.req.file
+	}
+	if a.files.req.dir != "" {
+		return a.files.req.dir
+	}
+	return a.files.req.target.root
+}
+
+// filesCurrentDir is the directory a child name is resolved against.
+func (a *App) filesCurrentDir() string {
+	if a.files.req.file != "" {
+		return filepath.Dir(a.files.req.file)
+	}
+	if a.files.req.dir != "" {
+		return a.files.req.dir
+	}
+	return a.files.req.target.root
+}
+
+// enterFilesDir lists one child directory. ".." is the parent.
+func (a *App) enterFilesDir(name string) {
+	if name == "" {
+		return
+	}
+	if name == ".." {
+		a.filesUp()
+		return
+	}
+	dir := a.filesCurrentDir()
+	if dir == "" {
+		return
+	}
+	a.beginFilesRequest(a.files.req.target, filepath.Join(dir, name), "")
+}
+
+// openFilesFile reads one child file.
+func (a *App) openFilesFile(name string) {
+	if name == "" {
+		return
+	}
+	dir := a.filesCurrentDir()
+	if dir == "" {
+		return
+	}
+	a.beginFilesRequest(a.files.req.target, "", filepath.Join(dir, name))
+}
+
+// filesUp moves to the parent, never above the run's cwd. From a file it
+// returns to the file's directory.
+func (a *App) filesUp() {
+	up, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath())
+	if !ok {
+		return
+	}
+	a.beginFilesRequest(a.files.req.target, up, "")
+}
+
+func (a *App) filesCanGoUp() bool {
+	_, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath())
+	return ok
+}
+
+// retryFiles repeats the last request; with no target it reloads the
+// selection.
+func (a *App) retryFiles() {
+	if a.files.req.target.root == "" {
+		a.loadFiles()
+		return
+	}
+	req := a.files.req
+	a.beginFilesRequest(req.target, req.dir, req.file)
+}
+
+// filesInside reports whether path is root or a descendant of it.
+func filesInside(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// filesUpPath is the parent of path when it stays inside root. The root
+// itself has no parent.
+func filesUpPath(root, path string) (string, bool) {
+	if root == "" || path == "" {
+		return root, false
+	}
+	root = filepath.Clean(root)
+	path = filepath.Clean(path)
+	if path == root || !filesInside(root, path) {
+		return root, false
+	}
+	parent := filepath.Dir(path)
+	if !filesInside(root, parent) {
+		return root, false
+	}
+	return parent, true
+}
+
+// filesRelativePath is what the header shows; the absolute path stays in
+// the tooltip.
+func filesRelativePath(root, path string) string {
+	if root == "" || path == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return path
+	}
+	return rel
+}
+
+// formatBytes is the size shown for binary files.
+func formatBytes(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	value := float64(n)
+	for _, unit := range []string{"KB", "MB", "GB"} {
+		value /= 1024
+		if value < 1024 {
+			return fmt.Sprintf("%.1f %s", value, unit)
+		}
+	}
+	return fmt.Sprintf("%.1f TB", value/1024)
+}
+
+// filesPanelView is the Files tab. Every action is a glyph with a
+// tooltip; paths and names are data.
+func (a *App) filesPanelView(c *ui.Context) {
+	a.filesHeader(c)
+	if a.files.req.target.root == "" {
+		a.filesEmptyState(c)
+		return
+	}
+	switch {
+	case a.files.loading:
+		a.filesLoadingState(c)
+	case a.files.data.err != "":
+		a.filesErrorState(c)
+	case a.files.req.file != "":
+		a.filesPreviewView(c)
+	default:
+		a.filesListView(c)
+	}
+}
+
+func (a *App) filesHeader(c *ui.Context) {
+	t := c.Theme()
+	target := a.files.req.target
+	path := a.filesCurrentPath()
+	rel := filesRelativePath(target.root, path)
+
+	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ic := iconFolder
+		if a.files.req.file != "" {
+			ic = iconFile
+		}
+		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+		name := ui.Text(c, rel).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		if path != "" {
+			name.Tooltip(path)
+		}
+		if a.files.loading {
+			a.spinner(c, "files", t.TextMuted)
+		}
+		if a.files.data.truncated {
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				Tooltip("已截断，仅显示前 512 KB")
+		}
+		iconButton(c, iconUp, "files up", "上级目录",
+			target.root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
+		iconButton(c, iconRefresh, "refresh files", "刷新",
+			target.root == "" || a.files.loading, a.retryFiles)
+		iconButton(c, iconEsc, "close files", "收起检查器", false, a.toggleGitPanel)
+	})
+}
+
+func (a *App) filesEmptyState(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Center().Children(func() {
+		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
+			Label("no files target").Tooltip("没有选中的 run 或项目")
+	})
+}
+
+func (a *App) filesLoadingState(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
+		a.spinner(c, "files", t.TextMuted)
+	})
+}
+
+func (a *App) filesErrorState(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+		ui.Text(c, a.files.data.err).FontSize(11).TextColor(t.Danger).
+			SingleLine().Grow(1).Tooltip(a.files.data.err)
+		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
+	})
+}
+
+func (a *App) filesListView(c *ui.Context) {
+	t := c.Theme()
+	entries := a.files.data.entries
+	canUp := a.filesCanGoUp()
+	if len(entries) == 0 && !canUp {
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).
+				Tooltip("空目录")
+		})
+		return
+	}
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).Gap(1).Padding(4, 6).Children(func() {
+			if canUp {
+				a.pathPickerRow(c, "..", true, true, a.filesUp)
+			}
+			for _, entry := range entries {
+				entry := entry
+				a.pathPickerRow(c, entry.Name, entry.Dir, true, func() {
+					if entry.Dir {
+						a.enterFilesDir(entry.Name)
+						return
+					}
+					a.openFilesFile(entry.Name)
+				})
+			}
+		})
+	})
+}
+
+func (a *App) filesPreviewView(c *ui.Context) {
+	t := c.Theme()
+	data := a.files.data
+	if data.binary {
+		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
+				Tooltip("二进制文件（含 NUL 字节）")
+			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(10).
+				TextColor(t.TextMuted)
+		})
+		return
+	}
+	if data.text == "" {
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
+		})
+		return
+	}
+	ui.Column(c).Grow(1).Padding(6, 8).Children(func() {
+		// Read-only and monospace: the file's bytes are data, not chrome.
+		ui.TextArea(c, &a.files.data.text).ReadOnly(true).Grow(1).
+			Font("monospace").FontSize(11).TextColor(t.Text)
+	})
+}

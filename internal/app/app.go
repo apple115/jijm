@@ -141,6 +141,11 @@ type App struct {
 	// lives on the UI thread only (git_panel.go).
 	git gitPanelState
 
+	// inspector is the right column's tab state, and files is the Files
+	// tab's own projection (inspector.go, files_panel.go).
+	inspector inspectorState
+	files     filesPanelState
+
 	draft   string
 	sending bool
 	acting  bool
@@ -472,6 +477,7 @@ func (a *App) refresh() {
 	a.syncSelection()
 	a.syncOutput()
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 func (a *App) runByID(id string) (Run, bool) {
@@ -606,6 +612,7 @@ func (a *App) selectRun(id string) {
 	delete(a.readKeys, id)
 	a.syncOutput()
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 // selected returns the run the chat is following.

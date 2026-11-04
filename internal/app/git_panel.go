@@ -89,17 +89,21 @@ type gitPanelState struct {
 	logList    ui.ListState
 }
 
-// toggleGitPanel opens or closes the column. Opening always reads the
-// selected run; closing invalidates an in-flight result.
+// toggleGitPanel opens or closes the inspector. Opening returns to the
+// Git tab and reads both Git and the Files root; closing invalidates
+// in-flight results from either tab.
 func (a *App) toggleGitPanel() {
 	a.git.open = !a.git.open
 	if a.git.open {
+		a.inspector.tab = inspectorGit
 		a.loadGit()
+		a.loadFiles()
 		return
 	}
 	a.git.seq++
 	a.git.pending = false
 	a.git.loading = false
+	a.resetFiles()
 }
 
 // gitTarget binds the panel to the active project first, because a project
@@ -230,15 +234,6 @@ func (a *App) applyGitResult(seq int, data gitData) {
 	}
 	a.git.data = data
 	a.git.loading = false
-}
-
-func (a *App) gitPanelView(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Width(gitPanelWidth).FillHeight().
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
-		a.gitPanelHeader(c)
-		a.gitPanelBody(c)
-	})
 }
 
 func (a *App) gitPanelHeader(c *ui.Context) {

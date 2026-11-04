@@ -67,6 +67,7 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	}
 	a.syncOrchestratorProject()
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 // openProjectModal shows the list and form, loading the document if the
@@ -105,6 +106,7 @@ func (a *App) selectProject(id string) {
 	a.projectModalOpen = false
 	a.restartForProject()
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 // projectsWithout copies projects without id. It is pure so the delete

@@ -207,7 +207,7 @@ func (a *App) chatArea(c *ui.Context) {
 			a.composer(c)
 		})
 		if a.git.open {
-			a.gitPanelView(c)
+			a.inspectorView(c)
 		}
 	})
 	a.newWorkerView(c)
