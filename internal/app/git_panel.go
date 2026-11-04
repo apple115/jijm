@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,10 @@ const (
 	gitPanelWidth  = 380
 	gitExecTimeout = 20 * time.Second
 	gitLoadTimeout = 45 * time.Second
-	gitLogLimit    = 20
+	// gitLogLimit is the first page of history. Loading more adds one
+	// gitLogLimit at a time, up to gitLogMax.
+	gitLogLimit = 20
+	gitLogMax   = 200
 )
 
 // execCaller is the part of *hc.Client the Git adapter uses. It is an
@@ -72,7 +76,21 @@ type gitData struct {
 	Status git.Status
 	Stat   git.Diff
 	Log    git.Log
-	Err    string
+	// Worktrees is every worktree of the repository, the main one first.
+	// A failed command leaves it empty, which hides the selector without
+	// touching the other sections.
+	Worktrees []git.Worktree
+	Err       string
+}
+
+// gitLogRequest is one page of history, read independently of the panel
+// load so "load more" keeps the rows already shown.
+type gitLogRequest struct {
+	seq   int
+	runID string
+	on    string
+	cwd   string
+	limit int
 }
 
 // gitDiffRequest names the patch one load reads: a status entry, or the
@@ -86,6 +104,9 @@ type gitDiffRequest struct {
 	cwd    string
 	entry  git.Entry
 	commit string
+	// allChanges asks for every change in the working tree instead of one
+	// status entry's or one commit's patch.
+	allChanges bool
 }
 
 // gitDiffSection is one part of a selected file's patch: its staged
@@ -126,6 +147,28 @@ type gitPanelState struct {
 	selectedCommit    git.Commit
 	selectedCommitRow int
 
+	// allChanges shows the whole working tree's patch, the staged and the
+	// unstaged parts. It is the third exclusive choice beside a file and
+	// a commit.
+	allChanges bool
+
+	// worktreePath overrides the target cwd when the panel follows another
+	// worktree of the same repository. worktreeID is the base target the
+	// choice belongs to; another run or machine drops it.
+	worktreePath string
+	worktreeID   string
+
+	// logLimit is how many commits the next log read asks for. A separate
+	// request reads it so "load more" keeps the rows already shown, with
+	// the same seq rule: an older page is dropped.
+	logLimit   int
+	logSeq     int
+	logReq     gitLogRequest
+	logBusy    bool
+	logPending bool
+	logLoading bool
+	logErr     string
+
 	// diff is the selected file's load and commitDiff the selected
 	// commit's. Their seq is independent of the panel load's, so a file or
 	// commit switch replaces just the patch, and it is shared so a reply
@@ -158,14 +201,23 @@ func (a *App) toggleGitPanel() {
 	a.git.loading = false
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
+	a.git.allChanges = false
+	a.git.worktreePath = ""
+	a.git.worktreeID = ""
+	a.git.logSeq++
+	a.git.logLimit = gitLogLimit
+	a.git.logBusy = false
+	a.git.logPending = false
+	a.git.logLoading = false
+	a.git.logErr = ""
 	a.clearGitDiff()
 	a.resetFiles()
 	a.stopTerminal()
 }
 
-// gitTarget binds the panel to the active project first, because a project
-// is itself a directory; without one it follows the selected run.
-func (a *App) gitTarget() (gitRequest, bool) {
+// gitBaseTarget binds the panel to the active project first, because a
+// project is itself a directory; without one it follows the selected run.
+func (a *App) gitBaseTarget() (gitRequest, bool) {
 	if p, ok := a.selectedProject(); ok {
 		return gitRequest{runID: "project:" + p.ID, on: p.Machine, cwd: p.Path}, true
 	}
@@ -173,6 +225,23 @@ func (a *App) gitTarget() (gitRequest, bool) {
 		return gitRequest{runID: r.ID, on: r.Host, cwd: r.Cwd}, true
 	}
 	return gitRequest{}, false
+}
+
+// gitTargetID names the project or run a worktree choice belongs to, so
+// switching back does not apply it to another target.
+func gitTargetID(t gitRequest) string { return t.runID + "\x00" + t.on }
+
+// gitTarget is gitBaseTarget with the chosen worktree's path as the cwd.
+// Only git commands follow it: projects and runs still decide the machine.
+func (a *App) gitTarget() (gitRequest, bool) {
+	target, ok := a.gitBaseTarget()
+	if !ok {
+		return target, false
+	}
+	if a.git.worktreePath != "" && a.git.worktreeID == gitTargetID(target) {
+		target.cwd = a.git.worktreePath
+	}
+	return target, true
 }
 
 // syncGitPanel reloads when the panel follows a different project, run,
@@ -205,14 +274,28 @@ func (a *App) loadGit() {
 	a.git.data = gitData{}
 	a.git.loading = true
 
+	// A worktree choice belongs to the project or run it was made for.
+	if base, ok := a.gitBaseTarget(); ok &&
+		a.git.worktreeID != "" && a.git.worktreeID != gitTargetID(base) {
+		a.git.worktreePath = ""
+		a.git.worktreeID = ""
+	}
+
 	target, ok := a.gitTarget()
 	prev := a.git.req
-	if !ok || prev.runID != target.runID || prev.on != target.on || prev.cwd != target.cwd {
+	if !ok || prev.runID != target.runID || prev.on != target.on {
 		// A refresh of the same target keeps the selected file or commit;
-		// another target must not show either patch.
+		// another project or run must not show either patch, nor keep the
+		// page of history one of them chose.
 		a.git.selectedPath = ""
 		a.git.selectedCommit = git.Commit{}
+		a.git.allChanges = false
 		a.clearGitDiff()
+		a.git.logSeq++
+		a.git.logLimit = gitLogLimit
+		a.git.logPending = false
+		a.git.logLoading = false
+		a.git.logErr = ""
 	}
 	if !ok || a.hc == nil {
 		a.git.req = gitRequest{seq: a.git.seq}
@@ -253,11 +336,15 @@ func (a *App) startGitLoad() {
 	a.git.pending = false
 	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
 	repo := git.New(runner, req.on, req.cwd)
+	limit := a.git.logLimit
+	if limit <= 0 {
+		limit = gitLogLimit
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		data := fetchGit(ctx, repo)
+		data := fetchGit(ctx, repo, limit)
 		a.submit(func() {
 			a.git.busy = false
 			a.applyGitResult(req.seq, data)
@@ -265,14 +352,21 @@ func (a *App) startGitLoad() {
 				a.git.pending = false
 				a.startGitLoad()
 			}
+			// A "load more" asked while the panel read was in flight runs
+			// now, on top of the page just installed.
+			if a.git.logPending && !a.git.busy {
+				a.git.logPending = false
+				a.startGitLogLoad()
+			}
 		})
 	}()
 }
 
-// fetchGit reads the three sections in order, so one machine.exec is in
+// fetchGit reads the four sections in order, so one machine.exec is in
 // flight at a time. The first error wins and keeps git's stderr text; the
-// other sections still load.
-func fetchGit(ctx context.Context, repo *git.Repo) gitData {
+// other sections still load. Worktrees is best effort: a missing or
+// unsupported command only hides the selector.
+func fetchGit(ctx context.Context, repo *git.Repo, logLimit int) gitData {
 	var data gitData
 	if status, err := repo.Status(ctx); err != nil {
 		data.Err = err.Error()
@@ -286,12 +380,15 @@ func fetchGit(ctx context.Context, repo *git.Repo) gitData {
 	} else {
 		data.Stat = stat
 	}
-	if log, err := repo.Log(ctx, gitLogLimit); err != nil {
+	if log, err := repo.Log(ctx, logLimit); err != nil {
 		if data.Err == "" {
 			data.Err = err.Error()
 		}
 	} else {
 		data.Log = log
+	}
+	if worktrees, err := repo.Worktrees(ctx); err == nil {
+		data.Worktrees = worktrees
 	}
 	return data
 }
@@ -307,6 +404,11 @@ func (a *App) applyGitResult(seq int, data gitData) {
 	if a.git.selectedCommit.Hash != "" {
 		// A refresh reads the commit patch again, as it does a file's.
 		a.loadGitCommitDiff()
+		return
+	}
+	if a.git.allChanges {
+		// The whole working tree's patch is read again too.
+		a.loadGitDiff()
 		return
 	}
 	if a.git.selectedPath == "" {
@@ -333,25 +435,41 @@ func (a *App) selectedGitEntry() (git.Entry, bool) {
 
 // selectGitEntry shows one status entry's patch. A click on the row that
 // is already selected changes nothing. Selecting a file clears the commit
-// selection, so only one patch is ever shown.
+// and whole-tree selections, so only one patch is ever shown.
 func (a *App) selectGitEntry(path string) {
 	if path == "" || path == a.git.selectedPath {
 		return
 	}
 	a.git.selectedCommit = git.Commit{}
+	a.git.allChanges = false
 	a.git.selectedPath = path
 	a.loadGitDiff()
 }
 
+// selectGitAll shows the whole working tree's patch, staged and unstaged.
+// It is the third exclusive choice: it clears the file and commit
+// selections, which clear it in turn.
+func (a *App) selectGitAll() {
+	if a.git.allChanges {
+		return
+	}
+	a.git.selectedPath = ""
+	a.git.selectedRow = 0
+	a.git.selectedCommit = git.Commit{}
+	a.git.allChanges = true
+	a.loadGitDiff()
+}
+
 // selectGitCommit shows one log commit's patch. It clears the status file
-// selection, the mirror of selectGitEntry, and a click on the commit
-// already selected changes nothing.
+// and whole-tree selections, the mirror of selectGitEntry, and a click on
+// the commit already selected changes nothing.
 func (a *App) selectGitCommit(commit git.Commit) {
 	if commit.Hash == "" || commit.Hash == a.git.selectedCommit.Hash {
 		return
 	}
 	a.git.selectedPath = ""
 	a.git.selectedRow = -1
+	a.git.allChanges = false
 	a.git.selectedCommit = commit
 	a.loadGitCommitDiff()
 }
@@ -379,6 +497,10 @@ func (a *App) loadGitDiff() {
 	}
 	if a.git.selectedCommit.Hash != "" {
 		a.loadGitCommitDiff()
+		return
+	}
+	if a.git.allChanges {
+		a.loadGitWorktreeDiff()
 		return
 	}
 	entry, ok := a.selectedGitEntry()
@@ -443,6 +565,37 @@ func (a *App) loadGitCommitDiff() {
 	a.startGitDiffLoad()
 }
 
+// loadGitWorktreeDiff starts or queues one load of the whole working
+// tree's patch, with the same single-flight rule as a file's.
+func (a *App) loadGitWorktreeDiff() {
+	if !a.git.open || !a.git.allChanges {
+		return
+	}
+	a.git.diffSeq++
+	a.git.diff = git.FileDiff{}
+	a.git.commitDiff = git.Diff{}
+	a.git.diffErr = ""
+	a.git.sections = nil
+	a.git.diffLoading = true
+	a.git.diffReq = gitDiffRequest{
+		seq:        a.git.diffSeq,
+		runID:      a.git.req.runID,
+		on:         a.git.req.on,
+		cwd:        a.git.req.cwd,
+		allChanges: true,
+	}
+	if a.hc == nil || a.git.diffReq.runID == "" {
+		a.git.diffPending = false
+		a.git.diffLoading = false
+		return
+	}
+	if a.git.diffBusy {
+		a.git.diffPending = true
+		return
+	}
+	a.startGitDiffLoad()
+}
+
 // startGitDiffLoad reads the selected file's or commit's patch in one
 // goroutine. It never holds a ui.Element; the result comes back as plain
 // data through submit.
@@ -482,7 +635,13 @@ func (a *App) startGitDiffLoad() {
 			})
 			return
 		}
-		fd, err := repo.FileDiff(ctx, req.entry)
+		var fd git.FileDiff
+		var err error
+		if req.allChanges {
+			fd, err = repo.WorktreeDiff(ctx)
+		} else {
+			fd, err = repo.FileDiff(ctx, req.entry)
+		}
 		msg := ""
 		if err != nil {
 			msg = err.Error()
@@ -533,6 +692,118 @@ func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
 		a.git.diffErr = err.Error()
 	}
 	a.git.sections = sections
+}
+
+// currentLogLimit is the page of history the panel asked for last.
+func (a *App) currentLogLimit() int {
+	if a.git.logLimit <= 0 {
+		return gitLogLimit
+	}
+	return a.git.logLimit
+}
+
+// loadMoreGitLog asks for the next page: one gitLogLimit more, never past
+// gitLogMax. The rows already shown stay until the new page arrives.
+func (a *App) loadMoreGitLog() {
+	if !a.git.open {
+		return
+	}
+	if a.git.logErr != "" {
+		// Retry the page that failed, not a larger one.
+		a.loadGitLog()
+		return
+	}
+	limit := a.currentLogLimit()
+	if limit >= gitLogMax {
+		return
+	}
+	limit += gitLogLimit
+	if limit > gitLogMax {
+		limit = gitLogMax
+	}
+	a.git.logLimit = limit
+	a.loadGitLog()
+}
+
+// loadGitLog starts or queues one page of history on the panel's current
+// target. The page only replaces the log, so a selection and the rows
+// already shown survive the read.
+func (a *App) loadGitLog() {
+	if !a.git.open || a.git.req.runID == "" {
+		return
+	}
+	a.git.logSeq++
+	a.git.logLoading = true
+	a.git.logReq = gitLogRequest{
+		seq:   a.git.logSeq,
+		runID: a.git.req.runID,
+		on:    a.git.req.on,
+		cwd:   a.git.req.cwd,
+		limit: a.currentLogLimit(),
+	}
+	if a.hc == nil || a.git.logReq.runID == "" {
+		a.git.logPending = false
+		a.git.logLoading = false
+		return
+	}
+	if a.git.logBusy || a.git.busy {
+		a.git.logPending = true
+		return
+	}
+	a.startGitLogLoad()
+}
+
+// startGitLogLoad reads one page of history in one goroutine. It never
+// holds a ui.Element; the result comes back as plain data through submit.
+func (a *App) startGitLogLoad() {
+	if !a.git.open || a.git.logBusy {
+		return
+	}
+	req := a.git.logReq
+	client := a.hc
+	if client == nil || req.runID == "" {
+		a.git.logPending = false
+		a.git.logLoading = false
+		return
+	}
+
+	a.git.logBusy = true
+	a.git.logPending = false
+	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
+	repo := git.New(runner, req.on, req.cwd)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
+		defer cancel()
+		log, err := repo.Log(ctx, req.limit)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		a.submit(func() {
+			a.git.logBusy = false
+			a.applyGitLogResult(req.seq, log, msg)
+			if a.git.logPending {
+				a.git.logPending = false
+				a.startGitLogLoad()
+			}
+		})
+	}()
+}
+
+// applyGitLogResult installs a page only when it belongs to the newest
+// request, so a target switch or a close drops a page still in flight.
+func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
+	if seq != a.git.logSeq {
+		return
+	}
+	a.git.logLoading = false
+	if errText != "" {
+		a.git.logErr = errText
+		return
+	}
+	a.git.logErr = ""
+	a.git.data.Log = log
 }
 
 // buildGitDiffSections turns each part of a file's patch into a DiffView
@@ -619,12 +890,109 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 			branch = "git"
 		}
 		ui.Text(c, branch).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		a.gitWorktreeSelector(c)
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
 		}
 		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.loadGit)
 		iconButton(c, iconEsc, "close git", "收起 Git", false, a.toggleGitPanel)
 	})
+}
+
+// gitWorktreeSelector switches the panel to another worktree of the same
+// repository. It shows only when there is more than one, so a normal
+// checkout keeps the header unchanged, and a failed list hides it without
+// touching the other sections.
+func (a *App) gitWorktreeSelector(c *ui.Context) {
+	worktrees := a.git.data.Worktrees
+	if len(worktrees) < 2 {
+		return
+	}
+	t := c.Theme()
+	current, ok := a.currentWorktree()
+	if !ok {
+		return
+	}
+	choice := current.Path
+	sel := ui.SelectBase(c, &choice)
+	sel.Trigger.Padding(3, 6).Radius(6).Label("worktree").Tooltip(current.Path).
+		Children(func() {
+			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(10).
+				TextColor(t.Text).SingleLine()
+		})
+	if sel.Trigger.Hovered() {
+		sel.Trigger.Background(t.SurfaceHover)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(1, t.Border)
+		for _, w := range worktrees {
+			item := sel.Item(w.Path).Padding(4, 6).Radius(4).Tooltip(w.Path)
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			item.Children(func() {
+				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(10).
+					TextColor(t.Text).SingleLine().Grow(1)
+			})
+		}
+	})
+	if sel.Trigger.Changed() {
+		a.selectGitWorktree(choice)
+	}
+}
+
+// currentWorktree is the worktree whose directory holds the panel's cwd,
+// or the main one when the target is somewhere else in the repository.
+func (a *App) currentWorktree() (git.Worktree, bool) {
+	worktrees := a.git.data.Worktrees
+	if len(worktrees) == 0 {
+		return git.Worktree{}, false
+	}
+	cwd := a.git.req.cwd
+	for _, w := range worktrees {
+		if pathWithin(w.Path, cwd) {
+			return w, true
+		}
+	}
+	return worktrees[0], true
+}
+
+// worktreeName is the worktree's directory name: its data text. The path
+// stays in the tooltip.
+func worktreeName(w git.Worktree) string {
+	if w.Path == "" {
+		return ""
+	}
+	return filepath.Base(filepath.Clean(w.Path))
+}
+
+// selectGitWorktree points the panel at another worktree's directory. It
+// keeps the selected file or commit, whose patch is read again from the
+// new directory, and reloads status, stat and log.
+func (a *App) selectGitWorktree(path string) {
+	base, ok := a.gitBaseTarget()
+	if !ok || path == "" {
+		return
+	}
+	if current, ok := a.gitTarget(); ok && samePath(path, current.cwd) {
+		return
+	}
+	if samePath(path, base.cwd) {
+		a.git.worktreePath = ""
+	} else {
+		a.git.worktreePath = path
+	}
+	a.git.worktreeID = gitTargetID(base)
+	a.loadGit()
+}
+
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func (a *App) gitPanelBody(c *ui.Context) {
@@ -646,16 +1014,34 @@ func (a *App) gitPanelBody(c *ui.Context) {
 			{Title: "", ID: "xy", Width: 26, Fixed: true},
 			{Title: "", ID: "path"},
 		}
+		// Row 0 is the whole working tree; a status entry follows it, so
+		// selectedRow is one more than its index in entries.
+		rows := n + 1
 		a.git.selectedRow = -1
-		for i, e := range entries {
-			if e.Path == a.git.selectedPath {
-				a.git.selectedRow = i
-				break
+		switch {
+		case a.git.allChanges:
+			a.git.selectedRow = 0
+		default:
+			for i, e := range entries {
+				if e.Path == a.git.selectedPath {
+					a.git.selectedRow = i + 1
+					break
+				}
 			}
 		}
 		a.git.statusList.Selected = &a.git.selectedRow
-		table := ui.Table(c, &a.git.statusList, cols, n, func(row, col int) {
-			e := entries[row]
+		table := ui.Table(c, &a.git.statusList, cols, rows, func(row, col int) {
+			if row == 0 {
+				switch col {
+				case 0:
+					ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted)
+				case 1:
+					ui.Text(c, gitAllChangesText(entries)).Font("monospace").
+						FontSize(10).TextColor(t.Text).SingleLine().Tooltip("全部改动")
+				}
+				return
+			}
+			e := entries[row-1]
 			switch col {
 			case 0:
 				ui.Text(c, e.X+e.Y).Font("monospace").FontSize(10).
@@ -669,8 +1055,12 @@ func (a *App) gitPanelBody(c *ui.Context) {
 					TextColor(t.Text).SingleLine()
 			}
 		}).Grow(1)
-		if table.Changed() && a.git.selectedRow >= 0 && a.git.selectedRow < n {
-			a.selectGitEntry(entries[a.git.selectedRow].Path)
+		if table.Changed() && a.git.selectedRow >= 0 && a.git.selectedRow < rows {
+			if a.git.selectedRow == 0 {
+				a.selectGitAll()
+			} else {
+				a.selectGitEntry(entries[a.git.selectedRow-1].Path)
+			}
 		}
 	}
 
@@ -693,6 +1083,9 @@ func (a *App) gitDiffView(c *ui.Context) {
 			}
 			title += commit.Subject
 		}
+	} else if a.git.allChanges {
+		icon, tip = iconGit, "全部改动"
+		title = gitAllChangesText(a.git.data.Status.Entries)
 	} else if title == "" {
 		return
 	}
@@ -748,10 +1141,11 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 }
 
 // clearGitSelection closes the patch and returns the panel to status,
-// stat and log. It clears both selections, which are exclusive.
+// stat and log. It clears all three selections, which are exclusive.
 func (a *App) clearGitSelection() {
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
+	a.git.allChanges = false
 	a.clearGitDiff()
 }
 
@@ -760,6 +1154,16 @@ func gitEntryColor(t *ui.Theme, e git.Entry) ui.Color {
 		return t.Warning
 	}
 	return t.Text
+}
+
+// gitAllChangesText is the data text of the whole-tree row: how many
+// entries the working tree has. The glyph and the row's place say what it
+// stands for.
+func gitAllChangesText(entries []git.Entry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	return strconv.Itoa(len(entries)) + " changed"
 }
 
 func gitTrackText(st git.Status) string {
@@ -819,14 +1223,24 @@ func (a *App) gitLogView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
+	now := time.Now()
 	cols := []ui.TableColumn{
 		{Title: "", ID: "hash", Width: 58, Fixed: true},
 		{Title: "", ID: "subject"},
+		{Title: "", ID: "time", Width: 46, Fixed: true, Align: ui.End},
 	}
 	if a.git.data.Log.Truncated {
 		ui.Row(c).Gap(6).Padding(4, 12, 0, 12).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 				Tooltip("log 输出已截断")
+		})
+	}
+	if a.git.logErr != "" {
+		ui.Column(c).Gap(2).Padding(4, 12, 0, 12).Children(func() {
+			for _, line := range strings.Split(a.git.logErr, "\n") {
+				ui.Text(c, line).Font("monospace").FontSize(10).
+					TextColor(t.Danger).Selectable().MaxWidth(gitPanelWidth - 24)
+			}
 		})
 	}
 	a.git.selectedCommitRow = -1
@@ -846,11 +1260,79 @@ func (a *App) gitLogView(c *ui.Context) {
 		case 1:
 			ui.Text(c, commit.Subject).FontSize(10).SingleLine().
 				Tooltip(commit.Hash)
+		case 2:
+			// The narrow column keeps the data that fits; the tooltip
+			// carries the author and the absolute time.
+			ui.Text(c, relativeTime(commit.Time, now)).Font("monospace").
+				FontSize(9).TextColor(t.TextMuted).SingleLine().
+				Tooltip(commitTimeTip(commit))
 		}
 	}).Grow(1)
 	if table.Changed() && a.git.selectedCommitRow >= 0 && a.git.selectedCommitRow < len(commits) {
 		a.selectGitCommit(commits[a.git.selectedCommitRow])
 	}
+	a.gitLogMore(c, len(commits))
+}
+
+// gitLogMore draws the next page's button under the log. It is there
+// while the last page filled the limit and the cap has not been reached;
+// while the read runs it turns into a spinner.
+func (a *App) gitLogMore(c *ui.Context, loaded int) {
+	limit := a.currentLogLimit()
+	if !a.git.logLoading && a.git.logErr == "" &&
+		(limit >= gitLogMax || loaded < limit) {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).Gap(6).Padding(2, 12, 4, 12).AlignItems(ui.Center).Children(func() {
+		if a.git.logLoading {
+			a.spinner(c, "git-log", t.TextMuted)
+			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(9).
+				TextColor(t.TextMuted).SingleLine().Grow(1)
+			return
+		}
+		ui.Spacer(c)
+		iconButton(c, iconDownload, "load more commits", "加载更多 log", false,
+			a.loadMoreGitLog)
+	})
+}
+
+// relativeTime is the compact age of a commit: now, 5m, 3h, 2d, 4w,
+// 6mo, 1y. It is data, not a sentence.
+func relativeTime(unix int64, now time.Time) string {
+	if unix <= 0 {
+		return ""
+	}
+	d := now.Sub(time.Unix(unix, 0))
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return strconv.Itoa(int(d/time.Minute)) + "m"
+	case d < 24*time.Hour:
+		return strconv.Itoa(int(d/time.Hour)) + "h"
+	case d < 7*24*time.Hour:
+		return strconv.Itoa(int(d/(24*time.Hour))) + "d"
+	case d < 30*24*time.Hour:
+		return strconv.Itoa(int(d/(7*24*time.Hour))) + "w"
+	case d < 365*24*time.Hour:
+		return strconv.Itoa(int(d/(30*24*time.Hour))) + "mo"
+	default:
+		return strconv.Itoa(int(d/(365*24*time.Hour))) + "y"
+	}
+}
+
+// commitTimeTip is the commit row's tooltip: the full author and the
+// absolute time the narrow column cannot hold.
+func commitTimeTip(commit git.Commit) string {
+	at := time.Unix(commit.Time, 0).Format("2006-01-02 15:04")
+	if commit.Author == "" {
+		return at
+	}
+	return commit.Author + " · " + at
 }
 
 // gitErrorText keeps stderr as it arrived; each line is its own glyph row.

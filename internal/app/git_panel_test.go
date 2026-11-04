@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +104,7 @@ func TestFetchGitMergesSectionsAndKeepsStderr(t *testing.T) {
 		}
 	}}
 
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"))
+	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
 	if data.Status.Branch != "main" || len(data.Status.Entries) != 1 ||
 		data.Status.Entries[0].Path != "a.go" {
 		t.Errorf("status = %+v", data.Status)
@@ -132,7 +133,7 @@ func TestFetchGitKeepsFirstError(t *testing.T) {
 		}
 	}}
 
-	data := fetchGit(context.Background(), git.New(runner, "", "/work"))
+	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
 	if data.Err != "fatal: not a git repository" {
 		t.Errorf("err = %q, want the first stderr", data.Err)
 	}
@@ -387,8 +388,8 @@ func TestStatusRowClickSelectsFile(t *testing.T) {
 	if a.git.selectedPath != "b.go" {
 		t.Errorf("selected = %q, want b.go after a row click", a.git.selectedPath)
 	}
-	if a.git.selectedRow != 1 {
-		t.Errorf("selectedRow = %d, want 1", a.git.selectedRow)
+	if a.git.selectedRow != 2 {
+		t.Errorf("selectedRow = %d, want 2 (the whole-tree row comes first)", a.git.selectedRow)
 	}
 }
 
@@ -586,4 +587,348 @@ func TestCloseGitPanelForgetsCommit(t *testing.T) {
 	if a.git.selectedCommit.Hash != "" || a.git.diffSeq == seq || a.git.sections != nil {
 		t.Errorf("commit survived close: %+v seq %d", a.git.selectedCommit, a.git.diffSeq)
 	}
+}
+
+func TestGitAllChangesRowSelectsWholeTree(t *testing.T) {
+	a := gitAppWithEntries(
+		git.Entry{X: " ", Y: "M", Path: "a.go"},
+		git.Entry{X: "M", Y: " ", Path: "b.go"},
+	)
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	if !tt.HasText("2 changed") {
+		t.Fatalf("missing the whole-tree row in %q", tt.Texts())
+	}
+	if err := tt.Click("2 changed"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !a.git.allChanges {
+		t.Fatal("allChanges = false after the row click")
+	}
+	if a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" {
+		t.Errorf("selection = %q / %+v, want only the whole tree",
+			a.git.selectedPath, a.git.selectedCommit)
+	}
+	if !a.git.diffReq.allChanges || a.git.diffReq.entry.Path != "" {
+		t.Errorf("diffReq = %+v", a.git.diffReq)
+	}
+
+	a.applyGitDiffResult(a.git.diffSeq, git.FileDiff{
+		Staged: git.Diff{Text: appDiffPatch},
+		Work:   git.Diff{Text: appDiffPatch},
+	}, "")
+	if len(a.git.sections) != 2 ||
+		a.git.sections[0].label != "staged" ||
+		a.git.sections[1].label != "working tree" {
+		t.Errorf("sections = %+v", a.git.sections)
+	}
+}
+
+func TestGitSelectionsAreExclusive(t *testing.T) {
+	a := gitAppWithEntries(
+		git.Entry{X: " ", Y: "M", Path: "a.go"},
+		git.Entry{X: "M", Y: " ", Path: "b.go"},
+	)
+	a.git.data.Log = git.Log{Commits: []git.Commit{{
+		Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth",
+	}}}
+
+	a.selectGitAll()
+	if !a.git.allChanges || a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" {
+		t.Fatalf("whole tree = %v path = %q commit = %+v",
+			a.git.allChanges, a.git.selectedPath, a.git.selectedCommit)
+	}
+
+	a.selectGitEntry("a.go")
+	if a.git.allChanges || a.git.selectedPath != "a.go" {
+		t.Errorf("file = %q all = %v", a.git.selectedPath, a.git.allChanges)
+	}
+
+	a.selectGitAll()
+	if a.git.selectedPath != "" || !a.git.allChanges {
+		t.Errorf("whole tree did not clear the file: %q / %v",
+			a.git.selectedPath, a.git.allChanges)
+	}
+
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	if a.git.allChanges || a.git.selectedPath != "" || a.git.selectedCommit.Hash != appCommitHash {
+		t.Errorf("commit = %+v all = %v path = %q",
+			a.git.selectedCommit, a.git.allChanges, a.git.selectedPath)
+	}
+
+	a.selectGitAll()
+	if a.git.selectedCommit.Hash != "" || !a.git.allChanges {
+		t.Errorf("whole tree did not clear the commit: %+v / %v",
+			a.git.selectedCommit, a.git.allChanges)
+	}
+
+	a.clearGitSelection()
+	if a.git.allChanges || a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" {
+		t.Errorf("cleared selection = %v / %q / %+v",
+			a.git.allChanges, a.git.selectedPath, a.git.selectedCommit)
+	}
+}
+
+func TestGitWorktreeSwitchReloads(t *testing.T) {
+	a := New("")
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
+	}})
+	a.selectRun("0123456789abcdef")
+	a.git.open = true
+	a.git.req = gitRequest{seq: 1, runID: "0123456789abcdef", cwd: "/srv/app"}
+	a.git.data.Worktrees = []git.Worktree{
+		{Path: "/srv/app", Branch: "main", Main: true},
+		{Path: "/srv/wt", Branch: "feature"},
+	}
+	a.git.selectedPath = "a.go"
+	seq := a.git.seq
+
+	a.selectGitWorktree("/srv/wt")
+	if a.git.worktreePath != "/srv/wt" || a.git.worktreeID == "" {
+		t.Fatalf("worktree = %q id = %q", a.git.worktreePath, a.git.worktreeID)
+	}
+	if a.git.seq == seq {
+		t.Error("selectGitWorktree did not start a load")
+	}
+	target, ok := a.gitTarget()
+	if !ok || target.cwd != "/srv/wt" || target.runID != "0123456789abcdef" {
+		t.Errorf("target = %+v ok = %v", target, ok)
+	}
+	if a.git.selectedPath != "a.go" {
+		t.Errorf("selectedPath = %q, want it kept across a worktree switch",
+			a.git.selectedPath)
+	}
+
+	a.selectGitWorktree("/srv/app")
+	if a.git.worktreePath != "" {
+		t.Errorf("worktreePath = %q, want the main worktree", a.git.worktreePath)
+	}
+	target, _ = a.gitTarget()
+	if target.cwd != "/srv/app" {
+		t.Errorf("target cwd = %q, want /srv/app", target.cwd)
+	}
+}
+
+func TestCurrentWorktreeFindsSubdirectory(t *testing.T) {
+	a := New("")
+	a.git.data.Worktrees = []git.Worktree{
+		{Path: "/src/main", Branch: "main", Main: true},
+		{Path: "/src/wt", Branch: "feature"},
+	}
+
+	a.git.req.cwd = "/src/wt/sub"
+	if w, ok := a.currentWorktree(); !ok || w.Path != "/src/wt" {
+		t.Errorf("current = %+v ok = %v", w, ok)
+	}
+	a.git.req.cwd = "/src/elsewhere"
+	if w, ok := a.currentWorktree(); !ok || w.Path != "/src/main" {
+		t.Errorf("fallback = %+v ok = %v", w, ok)
+	}
+}
+
+func TestGitWorktreeSelectorVisibility(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.git.req.cwd = "/src/main"
+	a.git.data.Worktrees = []git.Worktree{{Path: "/src/main", Main: true}}
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	if _, ok := tt.Find("worktree"); ok {
+		t.Error("selector shows with a single worktree")
+	}
+
+	a.git.data.Worktrees = append(a.git.data.Worktrees,
+		git.Worktree{Path: "/src/wt", Branch: "feature"})
+	tt.Frame()
+	if _, ok := tt.Find("worktree"); !ok {
+		t.Errorf("selector missing with two worktrees in %q", tt.Texts())
+	}
+	if !tt.HasText("main") {
+		t.Errorf("missing the current worktree name in %q", tt.Texts())
+	}
+}
+
+func TestGitLoadMoreGrowsAndKeepsSelection(t *testing.T) {
+	a := gitAppWithLog(makeCommits(20)...)
+	a.selectGitCommit(a.git.data.Log.Commits[3])
+	oldSeq := a.git.logSeq
+
+	a.loadMoreGitLog()
+	if a.git.logLimit != 2*gitLogLimit {
+		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, 2*gitLogLimit)
+	}
+	if a.git.logReq.limit != 2*gitLogLimit {
+		t.Errorf("logReq.limit = %d", a.git.logReq.limit)
+	}
+	if a.git.logSeq == oldSeq {
+		t.Error("load more did not start a new request")
+	}
+
+	// The old page's reply is stale.
+	a.applyGitLogResult(oldSeq, git.Log{Commits: makeCommits(5)}, "")
+	if len(a.git.data.Log.Commits) != 20 {
+		t.Errorf("stale page installed: %d commits", len(a.git.data.Log.Commits))
+	}
+
+	a.applyGitLogResult(a.git.logSeq, git.Log{Commits: makeCommits(40)}, "")
+	if len(a.git.data.Log.Commits) != 40 {
+		t.Errorf("commits = %d, want 40", len(a.git.data.Log.Commits))
+	}
+	if a.git.selectedCommit.Hash != a.git.data.Log.Commits[3].Hash {
+		t.Errorf("selectedCommit = %+v after load more", a.git.selectedCommit)
+	}
+	if a.git.logLoading || a.git.logErr != "" {
+		t.Errorf("loading = %v err = %q", a.git.logLoading, a.git.logErr)
+	}
+}
+
+func TestGitLoadMoreCapsAtMax(t *testing.T) {
+	a := gitAppWithLog(makeCommits(20)...)
+	a.git.logLimit = gitLogMax - 10
+	a.loadMoreGitLog()
+	if a.git.logLimit != gitLogMax {
+		t.Fatalf("logLimit = %d, want %d", a.git.logLimit, gitLogMax)
+	}
+	seq := a.git.logSeq
+	a.loadMoreGitLog()
+	if a.git.logLimit != gitLogMax || a.git.logSeq != seq {
+		t.Errorf("logLimit = %d seq = %d, want the cap and no new request",
+			a.git.logLimit, a.git.logSeq)
+	}
+}
+
+func TestGitTargetSwitchResetsLogPage(t *testing.T) {
+	a := gitAppWithLog(makeCommits(gitLogLimit)...)
+	a.git.logLimit = 3 * gitLogLimit
+	a.git.req = gitRequest{seq: 1, runID: "old-run", cwd: "/work"}
+
+	a.loadGit()
+	if a.git.logLimit != gitLogLimit {
+		t.Errorf("logLimit = %d, want %d on a target switch",
+			a.git.logLimit, gitLogLimit)
+	}
+}
+
+func TestCloseGitPanelResetsLogPage(t *testing.T) {
+	a := gitAppWithLog(makeCommits(gitLogLimit)...)
+	a.git.logLimit = 3 * gitLogLimit
+	a.git.logLoading = true
+
+	a.toggleGitPanel()
+	if a.git.logLimit != gitLogLimit || a.git.logLoading {
+		t.Errorf("logLimit = %d loading = %v after close",
+			a.git.logLimit, a.git.logLoading)
+	}
+}
+
+func TestGitLogRendersRelativeTimeAndMore(t *testing.T) {
+	commits := makeCommits(gitLogLimit)
+	commits[0].Time = time.Now().Add(-2 * time.Hour).Unix()
+	a := gitAppWithLog(commits...)
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	if !tt.HasText("2h") {
+		t.Errorf("missing the relative time in %q", tt.Texts())
+	}
+
+	a.git.logLoading = true
+	tt.Frame()
+	if !tt.HasText("20") {
+		t.Errorf("missing the loading row in %q", tt.Texts())
+	}
+}
+
+func TestRelativeTime(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	cases := []struct {
+		at   int64
+		want string
+	}{
+		{now.Add(-30 * time.Second).Unix(), "now"},
+		{now.Add(-5 * time.Minute).Unix(), "5m"},
+		{now.Add(-3 * time.Hour).Unix(), "3h"},
+		{now.Add(-2 * 24 * time.Hour).Unix(), "2d"},
+		{now.Add(-3 * 7 * 24 * time.Hour).Unix(), "3w"},
+		{now.Add(-4 * 30 * 24 * time.Hour).Unix(), "4mo"},
+		{now.Add(-2 * 365 * 24 * time.Hour).Unix(), "2y"},
+		{0, ""},
+	}
+	for _, tc := range cases {
+		if got := relativeTime(tc.at, now); got != tc.want {
+			t.Errorf("relativeTime(%d) = %q, want %q", tc.at, got, tc.want)
+		}
+	}
+}
+
+func TestCommitTimeTipNamesAuthorAndAbsoluteTime(t *testing.T) {
+	commit := git.Commit{Author: "Ada Lovelace", Time: 1_700_000_000}
+	tip := commitTimeTip(commit)
+	if !strings.Contains(tip, "Ada Lovelace") ||
+		!strings.Contains(tip, time.Unix(1_700_000_000, 0).Format("2006-01-02 15:04")) {
+		t.Errorf("tip = %q", tip)
+	}
+}
+
+func TestFetchGitKeepsGoingWhenWorktreesFail(t *testing.T) {
+	runner := fakeGitRunner{fn: func(argv []string) git.Result {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " status "):
+			return git.Result{Stdout: "## main\x00"}
+		case strings.Contains(line, " diff --stat "):
+			return git.Result{Stdout: " a.go | 1 +\n"}
+		case strings.Contains(line, " log "):
+			return git.Result{Stdout: "abc\x1fabc\x1fAda\x1f1700000000\x1ffix\n"}
+		default:
+			return git.Result{Stderr: "fatal: worktree unsupported\n", Code: 129}
+		}
+	}}
+	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
+	if len(data.Worktrees) != 0 {
+		t.Errorf("worktrees = %+v, want none", data.Worktrees)
+	}
+	if data.Err != "" {
+		t.Errorf("err = %q, want the worktree failure hidden", data.Err)
+	}
+	if data.Status.Branch != "main" || len(data.Log.Commits) != 1 {
+		t.Errorf("sections = %+v / %+v", data.Status, data.Log)
+	}
+}
+
+func TestFetchGitReadsWorktrees(t *testing.T) {
+	const out = "worktree /src/main\nHEAD 111\nbranch refs/heads/main\n\n" +
+		"worktree /src/wt\nHEAD 222\ndetached\n"
+	runner := fakeGitRunner{fn: func(argv []string) git.Result {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " worktree list "):
+			return git.Result{Stdout: out}
+		default:
+			return git.Result{}
+		}
+	}}
+	data := fetchGit(context.Background(), git.New(runner, "", "/work"), gitLogLimit)
+	if len(data.Worktrees) != 2 || !data.Worktrees[0].Main || !data.Worktrees[1].Detached {
+		t.Errorf("worktrees = %+v", data.Worktrees)
+	}
+}
+
+// makeCommits builds n distinct commits, newest first.
+func makeCommits(n int) []git.Commit {
+	commits := make([]git.Commit, n)
+	for i := range commits {
+		hash := "hash" + strconv.Itoa(i)
+		commits[i] = git.Commit{
+			Hash:    hash,
+			Short:   hash,
+			Author:  "Ada",
+			Time:    1_700_000_000 - int64(i),
+			Subject: "commit " + strconv.Itoa(i),
+		}
+	}
+	return commits
 }
