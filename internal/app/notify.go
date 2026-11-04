@@ -1,10 +1,70 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 )
+
+// notificationTimeout bounds osascript, so a blocked system call cannot
+// leave a stuck child behind. The UI thread never waits for it.
+const notificationTimeout = 5 * time.Second
+
+// notifyTurnEnd tells the person a chat's turn is over. It is skipped
+// when the setting is off and when jijm is already in front, and a
+// failure is silent: a notification must never affect the conversation.
+func (a *App) notifyTurnEnd(c *chatState) {
+	if c == nil || !a.cfg.notificationsEnabled() {
+		return
+	}
+	// Headless: no window and no injected notifier means there is no
+	// person to tell (tests and embedded use).
+	if a.notifier == nil && a.win == nil {
+		return
+	}
+	active := false
+	if a.windowActive != nil {
+		active = a.windowActive()
+	} else if a.win != nil {
+		active = mygo.App.IsActive()
+	}
+	if active {
+		return
+	}
+	body := c.meta.Title
+	if body == "" {
+		body = "jijm"
+	}
+	fn := a.notifier
+	if fn == nil {
+		fn = notifyMacOS
+	}
+	// Off the UI thread: showing a notification waits on the system.
+	go func() { _ = fn("jijm", body) }()
+}
+
+// notifyMacOS shows a native notification with osascript. It returns the
+// command's error to a caller that supplies its own notifier; production
+// ignores it.
+func notifyMacOS(title, body string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), notificationTimeout)
+	defer cancel()
+	script := "display notification " + appleScriptLiteral(body) +
+		" with title " + appleScriptLiteral(title)
+	return exec.CommandContext(ctx, "osascript", "-e", script).Run()
+}
+
+// appleScriptLiteral quotes s as an AppleScript string literal, escaping
+// the backslash and the quote.
+func appleScriptLiteral(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return `"` + s + `"`
+}
 
 // watchNotifications notifies once per (address, turn) when a worker
 // enters blocked, error or done (docs/architecture.md 9.3). The first

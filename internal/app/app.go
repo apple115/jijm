@@ -249,6 +249,18 @@ type App struct {
 	notified     map[string]bool
 	notifySeeded bool
 
+	// cfg is the persisted settings loaded at Start; the settings modal
+	// edits it and queues the same patch to disk. UI thread only.
+	cfg          settingsState
+	settingsOpen bool
+	settingsForm settingsFormState
+
+	// notifier and windowActive are seams for the turn-end notification.
+	// Production leaves both nil: mygo decides whether the app is front
+	// and osascript shows the notification (notify.go).
+	notifier     func(title, body string) error
+	windowActive func() bool
+
 	notices []notice
 }
 
@@ -358,23 +370,64 @@ func (a *App) Start(parent context.Context) {
 	a.cancel = cancel
 	a.runCtx = ctx
 
-	a.restoreSettings(loadSettings())
+	a.loadConfig()
+	a.startHCClient(ctx)
+	go a.reconcileLoop(ctx)
+	go a.pollLoop(ctx)
+}
 
+// loadConfig installs the saved settings. A damaged file falls back to
+// defaults and reports one notice instead of blocking the start.
+func (a *App) loadConfig() {
+	cfg, err := readSettings()
+	if err != nil {
+		cfg = settingsState{}
+		a.notify("设置文件损坏，已使用默认值", true)
+	}
+	a.cfg = cfg
+	if path := strings.TrimSpace(cfg.HCPath); path != "" {
+		a.hcPath = path
+	}
+	a.restoreSettings(cfg)
+}
+
+// startHCClient installs the hc handlers and starts one client. Handlers
+// check that they still belong to the current client, so a callback from
+// a client replaced by a new hc path cannot overwrite the new state.
+func (a *App) startHCClient(ctx context.Context) {
 	client := hc.New(hc.Options{Path: a.hcPath})
 	client.SetHandlers(hc.Handlers{
 		// These run on hc connection goroutines: plain data in, and the
 		// state is changed on the UI thread by Window.Update.
 		OnSnapshot: func(s hc.Snapshot) {
-			a.submit(func() { a.applySnapshot(s) })
+			a.submit(func() {
+				if a.hc != client {
+					return
+				}
+				a.applySnapshot(s)
+			})
 		},
 		OnEvent: func(ev hc.Event) {
-			a.submit(func() { a.applyEvent(ev) })
+			a.submit(func() {
+				if a.hc != client {
+					return
+				}
+				a.applyEvent(ev)
+			})
 		},
 		OnMissed: func(m hc.Missed) {
-			a.submit(func() { a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals}) })
+			a.submit(func() {
+				if a.hc != client {
+					return
+				}
+				a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals})
+			})
 		},
 		OnStatus: func(st hc.ConnStatus) {
 			a.submit(func() {
+				if a.hc != client {
+					return
+				}
 				a.conn = st
 				if st.Connected() {
 					if !a.machinesLoaded {
@@ -388,8 +441,6 @@ func (a *App) Start(parent context.Context) {
 	})
 	a.hc = client
 	client.Start(ctx)
-	go a.reconcileLoop(ctx)
-	go a.pollLoop(ctx)
 }
 
 // Stop closes the hc connections and every chat's sidecar. Workers keep
