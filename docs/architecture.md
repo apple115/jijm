@@ -193,7 +193,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 
 **打包与运行时解析**
 
-- 打包由 `mygo.config.ts` 声明：`resources: ["sidecar"]`，整个 `sidecar/` 目录（`main.mjs` + `node_modules`）进入 `.app/Contents/Resources/sidecar/`。构建前先 `npm --prefix sidecar install` 安装 SDK。配置导出一个函数，`command === "build"` 时检查 `sidecar/node_modules/@anthropic-ai/claude-agent-sdk` 是否存在；缺失就在配置求值阶段抛错，`mygo build` 停止且不产出包，避免发出一个 import 不了 SDK 的 sidecar。产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
+- 打包由 `mygo.config.ts` 声明：`resources: ["sidecar"]`，整个 `sidecar/` 目录（`main.mjs` + `node_modules`）进入 `.app/Contents/Resources/sidecar/`。构建前先 `npm --prefix sidecar install` 安装 SDK。配置导出一个函数，`command === "build"` 时按 `sidecar/main.mjs` 的 import 找到 SDK 包，检查包目录以及 `package.json`（`exports["."]`、`main`、`index.js`）声明的入口文件是否存在；目录或入口缺失（例如安装中断）就在配置求值阶段抛错，`mygo build` 停止且不产出包，避免发出一个 import 不了 SDK 的 sidecar。产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
 - Node 查找顺序：`JIJM_NODE` → 设置里的 `node_path` → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ nvm/fnm 的版本目录（新的优先）。显式路径不存在是错误，不静默回退。
 - sidecar 查找顺序：`JIJM_SIDECAR` → 设置里的 `sidecar_path` → 由 `os.Executable()` 推导的 .app 布局（`../Resources/sidecar/main.mjs`、`Resources/sidecar/main.mjs`、`sidecar/main.mjs`）→ 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，固定目录和开发树就是兜底。
 - 找不到时错误列出所有搜索过的位置；设置里的路径可以用文件选择器指定。

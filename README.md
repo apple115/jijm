@@ -22,7 +22,7 @@ go run .
 ```
 
 - `hc` / Node 解析：`JIJM_HC` / `JIJM_NODE` → 设置里保存的路径 → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ Node 的 nvm/fnm 版本目录（新的优先）。sidecar 解析：`JIJM_SIDECAR` → 设置里的路径 → `os.Executable()` 推导的 `.app` `Contents/Resources/sidecar/main.mjs` → 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，所以固定目录和开发树兜底；仍找不到时错误会列出所有搜索过的位置，可在设置里用文件选择器指定。
-- 打包：先 `npm --prefix sidecar install`，再 `mygo build`（配置见 `mygo.config.ts`）。`sidecar/` 整个目录作为资源随包进入 `.app` 的 `Contents/Resources/sidecar/`（`main.mjs` + `node_modules`）；没装依赖时 `mygo build` 在配置求值阶段检查 `sidecar/node_modules/@anthropic-ai/claude-agent-sdk`，缺失即报错并停止，不会产出缺 SDK 的包；产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
+- 打包：先 `npm --prefix sidecar install`，再 `mygo build`（配置见 `mygo.config.ts`）。`sidecar/` 整个目录作为资源随包进入 `.app` 的 `Contents/Resources/sidecar/`（`main.mjs` + `node_modules`）；没装依赖时 `mygo build` 在配置求值阶段按 `sidecar/main.mjs` 的 import 找到 SDK 包，检查包目录和 `package.json` 声明的入口文件，缺失（包括安装中断留下的空壳目录）即报错并停止，不会产出缺 SDK 的包；产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
 - 编排器 session id，以及模型、主题、通知开关、hc 路径、Node 路径和 sidecar 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；重启后 resume。通知开关同时约束编排器 turn 结束和 worker 状态通知。hc 路径改动在运行中立即重连（启动前或停止中提示重启）；Node/sidecar 是已启动的子进程，改动保存后提示重启 jijm 生效。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
