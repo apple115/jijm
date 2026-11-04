@@ -444,8 +444,17 @@ func TestShellRestartWhileStartingEndsOldAndStartsNew(t *testing.T) {
 	a.restartShell()
 	release()
 
-	h.waitFor("the new shell is live", func() bool {
-		return a.shell.phase == shellLive && a.shell.address == "t42"
+	// Restart cannot wait for a Run still in flight: its address is unknown
+	// until hc answers, and the UI thread must not block. That start's own
+	// goroutine ends its terminal once the answer arrives, which can happen
+	// after the new shell is already live. Wait for that cleanup rather than
+	// assuming it came first.
+	h.waitFor("the old terminal is ended and the new shell is live", func() bool {
+		if a.shell.phase != shellLive || a.shell.address != "t42" {
+			return false
+		}
+		_, kills, rms, _ := h.runner.snapshot()
+		return hasCall(kills, "t41") && hasCall(rms, "t41")
 	})
 	_, kills, rms, _ := h.runner.snapshot()
 	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
