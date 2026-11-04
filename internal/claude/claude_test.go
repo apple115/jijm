@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +172,36 @@ func TestWithSettingsEnvReplacesAndAppends(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%s appears %d times", key, n)
 		}
+	}
+}
+
+func TestCleanEnvDropsHCAndChildSession(t *testing.T) {
+	got := cleanEnv([]string{
+		"PATH=/bin",
+		"HC_ROLE=worker",
+		"HC_RUN_ID=0123456789abcdef",
+		"CLAUDE_CODE_CHILD_SESSION=parent-session",
+		"HOME=/tmp",
+	})
+	want := []string{"PATH=/bin", "HOME=/tmp"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cleanEnv() = %v, want %v", got, want)
+	}
+}
+
+func TestWithForcedPersistenceAddsDefault(t *testing.T) {
+	got := withForcedPersistence([]string{"PATH=/bin"})
+	want := []string{"PATH=/bin", "CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("withForcedPersistence() = %v, want %v", got, want)
+	}
+}
+
+func TestWithForcedPersistenceKeepsExistingValue(t *testing.T) {
+	env := []string{"PATH=/bin", "CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=0"}
+	got := withForcedPersistence(env)
+	if !slices.Equal(got, env) {
+		t.Fatalf("withForcedPersistence() = %v, want %v", got, env)
 	}
 }
 

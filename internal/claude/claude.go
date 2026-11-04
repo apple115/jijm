@@ -156,7 +156,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = withSettingsEnv(cleanEnv(os.Environ()), settingsEnv())
+	cmd.Env = withForcedPersistence(withSettingsEnv(cleanEnv(os.Environ()), settingsEnv()))
 	cmd.Stderr = opts.Stderr
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
@@ -197,17 +197,33 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 
 // cleanEnv drops hc's terminal variables so a GUI launched from an hc
 // terminal does not make the sidecar believe it is a worker
-// (docs/architecture.md 4.4).
+// (docs/architecture.md 4.4). It also drops CLAUDE_CODE_CHILD_SESSION: an
+// inherited value tells Claude it is a nested run and turns transcript
+// saving off, which leaves a resume with no history.
 func cleanEnv(env []string) []string {
 	out := env[:0]
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(key, "HC_") {
+		if strings.HasPrefix(key, "HC_") || key == "CLAUDE_CODE_CHILD_SESSION" {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return out
+}
+
+// forcedPersistenceEnv keeps the orchestrator's transcript persistable for
+// the next resume. A value the user settings already set wins.
+const forcedPersistenceEnv = "CLAUDE_CODE_FORCE_SESSION_PERSISTENCE"
+
+func withForcedPersistence(env []string) []string {
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if key == forcedPersistenceEnv {
+			return env
+		}
+	}
+	return append(env, forcedPersistenceEnv+"=1")
 }
 
 // settingsEnv reads the env block of Claude Code's user settings. Auth is
