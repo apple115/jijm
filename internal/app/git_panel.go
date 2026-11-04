@@ -96,6 +96,7 @@ func (a *App) toggleGitPanel() {
 	a.git.open = !a.git.open
 	if a.git.open {
 		a.inspector.tab = inspectorGit
+		a.stopTerminal()
 		a.loadGit()
 		a.loadFiles()
 		return
@@ -104,6 +105,7 @@ func (a *App) toggleGitPanel() {
 	a.git.pending = false
 	a.git.loading = false
 	a.resetFiles()
+	a.stopTerminal()
 }
 
 // gitTarget binds the panel to the active project first, because a project

@@ -141,9 +141,11 @@ type App struct {
 	// lives on the UI thread only (git_panel.go).
 	git gitPanelState
 
-	// inspector is the right column's tab state, and files is the Files
-	// tab's own projection (inspector.go, files_panel.go).
+	// inspector is the right column's tab state, terminal is the Terminal
+	// tab's live stream, and files is the Files tab's own projection
+	// (inspector.go, terminal_panel.go, files_panel.go).
 	inspector inspectorState
+	terminal  terminalPanelState
 	files     filesPanelState
 
 	draft   string
@@ -351,6 +353,7 @@ func (a *App) Start(parent context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	a.stopTerminal()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil
@@ -478,6 +481,7 @@ func (a *App) refresh() {
 	a.syncOutput()
 	a.syncGitPanel()
 	a.syncFilesPanel()
+	a.syncTerminalPanel()
 }
 
 func (a *App) runByID(id string) (Run, bool) {
@@ -613,6 +617,7 @@ func (a *App) selectRun(id string) {
 	a.syncOutput()
 	a.syncGitPanel()
 	a.syncFilesPanel()
+	a.syncTerminalPanel()
 }
 
 // selected returns the run the chat is following.

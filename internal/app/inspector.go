@@ -3,12 +3,14 @@ package app
 import "github.com/egoist/mygo/ui"
 
 // The right column is one inspector with icon tabs. Git keeps its own
-// state and bindings (git_panel.go); Files adds a read-only browser for
-// the selected run or project (files_panel.go).
+// state and bindings (git_panel.go); Terminal attaches the selected run's
+// live stream (terminal_panel.go); Files adds a read-only browser for the
+// selected run or project (files_panel.go).
 type inspectorTab uint8
 
 const (
 	inspectorGit inspectorTab = iota
+	inspectorTerminal
 	inspectorFiles
 )
 
@@ -24,12 +26,15 @@ func (a *App) inspectorView(c *ui.Context) {
 	ui.Column(c).Width(gitPanelWidth).FillHeight().
 		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
 		a.inspectorTabs(c)
-		if a.inspector.tab == inspectorFiles {
+		switch a.inspector.tab {
+		case inspectorTerminal:
+			a.terminalPanelView(c)
+		case inspectorFiles:
 			a.filesPanelView(c)
-			return
+		default:
+			a.gitPanelHeader(c)
+			a.gitPanelBody(c)
 		}
-		a.gitPanelHeader(c)
-		a.gitPanelBody(c)
 	})
 }
 
@@ -40,6 +45,7 @@ func (a *App) inspectorTabs(c *ui.Context) {
 	ui.Row(c).Gap(2).Padding(4, 6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		a.inspectorTabButton(c, iconGit, "git tab", "Git", inspectorGit)
+		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal)
 		a.inspectorTabButton(c, iconFile, "files tab", "文件", inspectorFiles)
 		ui.Spacer(c)
 	})
@@ -66,7 +72,8 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 }
 
 // selectInspectorTab switches the open column without reloading a tab
-// whose data already follows the current target.
+// whose data already follows the current target. The Terminal tab is the
+// only one with a live connection, so leaving it stops the stream.
 func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
 		return
@@ -75,4 +82,5 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	if tab == inspectorFiles {
 		a.ensureFilesLoaded()
 	}
+	a.syncTerminalPanel()
 }
