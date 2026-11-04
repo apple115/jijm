@@ -17,6 +17,7 @@ import (
 func (a *App) View(c *ui.Context) {
 	a.drainNotices(c)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
+	a.templatesView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -99,6 +100,10 @@ func (a *App) machinesPane(c *ui.Context) {
 			ui.Row(row.Context).Gap(8).Padding(4, 12).Label("machine " + m.Name).Children(func() {
 				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
 				ui.Text(c, m.Name).FontSize(11).SingleLine()
+				issue, color, tip := a.machineTemplateButton(t, m)
+				iconButtonTinted(c, issue, "templates "+m.Name, tip, color, false, func() {
+					a.openTemplates(machineTemplateKey(m))
+				})
 				ui.Spacer(c)
 				ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).
 					Tooltip(machineTip(m))
