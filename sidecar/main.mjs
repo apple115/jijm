@@ -60,12 +60,52 @@ class InputQueue {
   }
 }
 
-function userMessage(text) {
+// imageBlock turns the Go side's {media_type, data} pair into a Messages
+// API image block. data is already base64 on the wire.
+function imageBlock(image) {
+  return {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: image.media_type,
+      data: image.data,
+    },
+  };
+}
+
+// userMessage builds a user turn: the images first, then the text, as the
+// Messages API's content block array. Text-only turns keep the original
+// string content.
+function userMessage(text, images) {
+  if (!images || images.length === 0) {
+    return {
+      type: "user",
+      message: { role: "user", content: text },
+      parent_tool_use_id: null,
+    };
+  }
+  const content = images.map(imageBlock);
+  if (typeof text === "string" && text !== "") {
+    content.push({ type: "text", text });
+  }
   return {
     type: "user",
-    message: { role: "user", content: text },
+    message: { role: "user", content },
     parent_tool_use_id: null,
   };
+}
+
+// validImages keeps only well-formed attachments, so one bad frame cannot
+// crash the SDK's prompt iterable.
+function validImages(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (image) =>
+      image &&
+      typeof image.media_type === "string" &&
+      typeof image.data === "string" &&
+      image.data !== "",
+  );
 }
 
 const queue = new InputQueue();
@@ -164,14 +204,17 @@ rl.on("line", (line) => {
     case "start":
       void start(cmd);
       break;
-    case "turn":
+    case "turn": {
       if (!started) {
         send({ type: "error", error: "turn before start" });
         return;
       }
-      if (typeof cmd.text !== "string" || cmd.text.trim() === "") return;
-      queue.push(userMessage(cmd.text));
+      const text = typeof cmd.text === "string" ? cmd.text : "";
+      const images = validImages(cmd.images);
+      if (text.trim() === "" && images.length === 0) return;
+      queue.push(userMessage(text, images));
       break;
+    }
     case "interrupt":
       session?.interrupt().catch((err) => {
         send({ type: "error", error: String(err?.stack || err) });

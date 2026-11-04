@@ -285,7 +285,7 @@ func TestDeriveChatTitleFromTheFirstMessage(t *testing.T) {
 	}
 
 	// A second message no longer retitles the chat.
-	a.appendUserFor(c, text)
+	a.appendUserFor(c, text, nil)
 	a.deriveChatTitle(c, "another message")
 	if c.meta.Title != want {
 		t.Fatalf("title changed to %q", c.meta.Title)

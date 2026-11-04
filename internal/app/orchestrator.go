@@ -20,7 +20,7 @@ const turnTimeout = 10 * time.Second
 // interface exists so the chat mapping can be tested without a Node
 // process or an API call.
 type claudeSession interface {
-	Turn(ctx context.Context, text string) error
+	Turn(ctx context.Context, text string, images ...claude.Image) error
 	Interrupt(ctx context.Context) error
 	Close() error
 	Events() <-chan claude.Message
@@ -125,13 +125,13 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	if len(c.pending) == 0 {
 		return
 	}
-	texts := c.pending
+	turns := c.pending
 	c.pending = nil
 
 	go func() {
-		for _, text := range texts {
+		for _, turn := range turns {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
-			err := session.Turn(ctx, text)
+			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
 			cancel()
 			if err != nil {
 				a.submit(func() {

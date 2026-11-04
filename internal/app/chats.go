@@ -51,6 +51,7 @@ type chatState struct {
 	orchActing   bool
 	sending      bool
 	draft        string
+	images       []ChatImage // attached to this chat's composer
 	list         ui.ListState
 	seq          int
 	generation   int
@@ -59,11 +60,18 @@ type chatState struct {
 	orchProjectID string
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
-	pending []string
+	pending []pendingTurn
 	// orchQueued is the sidecar's own input queue depth, reported by its
 	// "queued" frames. A positive value means turns are already waiting
 	// there; the sidecar must not be restarted and lose them.
 	orchQueued int
+}
+
+// pendingTurn is one message queued before a chat's sidecar was ready. It
+// keeps the attachments so an image-only turn is not lost while starting.
+type pendingTurn struct {
+	text   string
+	images []ChatImage
 }
 
 // newChatState makes a chat with a fresh 8-hex id.

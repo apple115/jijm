@@ -94,11 +94,17 @@ func (f *fakeHC) respondError(conn net.Conn, id uint64, message string) {
 // fakeOrch records what the chat sends to the orchestrator.
 type fakeOrch struct {
 	turns      chan string
+	images     chan []claude.Image
 	interrupts int
 }
 
-func (f *fakeOrch) Turn(_ context.Context, text string) error {
-	f.turns <- text
+func (f *fakeOrch) Turn(_ context.Context, text string, images ...claude.Image) error {
+	if f.turns != nil {
+		f.turns <- text
+	}
+	if f.images != nil {
+		f.images <- images
+	}
 	return nil
 }
 

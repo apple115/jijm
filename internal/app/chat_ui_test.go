@@ -16,7 +16,7 @@ type closeRecorder struct {
 	closed chan struct{}
 }
 
-func (c *closeRecorder) Turn(_ context.Context, text string) error {
+func (c *closeRecorder) Turn(_ context.Context, text string, _ ...claude.Image) error {
 	c.turns <- text
 	return nil
 }
@@ -237,7 +237,7 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
 	a.loadActiveMirror(c)
-	c.pending = []string{"one", "two"}
+	c.pending = []pendingTurn{{text: "one"}, {text: "two"}}
 	c.orchStarting = true
 	c.orchWorking = true
 	c.sending = true
@@ -245,7 +245,7 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 
 	a.failChatStart(c, c.generation, errors.New("boom"))
 
-	if len(c.pending) != 2 || c.pending[0] != "one" || c.pending[1] != "two" {
+	if len(c.pending) != 2 || c.pending[0].text != "one" || c.pending[1].text != "two" {
 		t.Fatalf("pending lost: %v", c.pending)
 	}
 	if c.sending || c.orchWorking || c.orchStarting || c.orchErr != "boom" {

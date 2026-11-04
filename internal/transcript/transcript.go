@@ -42,7 +42,10 @@ type Item struct {
 	// for tool results: it is false when the tool reported an error.
 	ToolResult string
 	ToolOK     bool
-	Time       time.Time
+	// Images counts image blocks. The base64 data is never loaded; a replayer
+	// draws a placeholder instead.
+	Images int
+	Time   time.Time
 }
 
 // rawLine is the subset of a session line this package understands.
@@ -251,6 +254,10 @@ func (l rawLine) messageItems(role string) []Item {
 				ToolOK:     !b.IsError,
 				Time:       at,
 			})
+		case "image":
+			// Keep only the fact of the picture: its base64 payload can be
+			// megabytes and the chat shows a placeholder anyway.
+			items = append(items, Item{UUID: l.UUID, Role: role, Images: 1, Time: at})
 		}
 	}
 	return items

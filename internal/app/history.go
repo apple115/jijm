@@ -453,6 +453,20 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ToolDetail: toolCommand(it.ToolName, []byte(it.ToolInput)),
 			})
 			openTools = append(openTools, id)
+		case it.Images > 0 && it.Role == "user":
+			// The transcript keeps only that a picture existed; draw the
+			// placeholder instead of loading its base64 into memory.
+			images := make([]ChatImage, it.Images)
+			for i := range images {
+				images[i] = ChatImage{Name: "image", Placeholder: true}
+			}
+			seq := textSeq[it.UUID]
+			textSeq[it.UUID]++
+			out = append(out, ChatItem{
+				ID:     fmt.Sprintf("%s%s:%d", historyUserPrefix, it.UUID, seq),
+				Kind:   ChatUser,
+				Images: images,
+			})
 		case it.Text != "" && it.Role == "user":
 			seq := textSeq[it.UUID]
 			textSeq[it.UUID]++
@@ -469,7 +483,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Kind: ChatAssistant,
 				Text: it.Text,
 			})
-		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Role != "system"):
+		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
 			if len(openTools) == 0 {
 				continue
 			}
