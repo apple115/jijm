@@ -369,9 +369,7 @@ func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
 	old := newChatIDFunc
 	t.Cleanup(func() { newChatIDFunc = old })
 	ids := []string{"aaaaaaaa", "aaaaaaaa", "bbbbbbbb"}
-	calls := 0
 	newChatIDFunc = func() string {
-		calls++
 		if len(ids) == 0 {
 			return "cccccccc"
 		}
@@ -381,22 +379,27 @@ func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
 	}
 
 	a := New("") // the default chat takes the first aaaaaaaa
+	before := len(a.chats)
 	c := a.freshChatState("chat 2", "")
 
 	if c.meta.ID != "bbbbbbbb" {
 		t.Fatalf("duplicate id kept: %q", c.meta.ID)
 	}
-	// New used one id; the duplicate and the replacement are two more. A
-	// freshChatState that skipped the collision would stop at two calls.
-	if calls != 3 {
-		t.Fatalf("newChatID calls %d, want 3: the duplicate was not retried", calls)
+	// Building candidates must not add them to the tab list; only the
+	// caller appends the one it keeps.
+	if len(a.chats) != before {
+		t.Fatalf("freshChatState changed the chat list: %d -> %d", before, len(a.chats))
 	}
 }
 
 func TestFreshChatStateStopsRetryingABrokenIDSource(t *testing.T) {
 	old := newChatIDFunc
 	t.Cleanup(func() { newChatIDFunc = old })
-	newChatIDFunc = func() string { return "aaaaaaaa" }
+	calls := 0
+	newChatIDFunc = func() string {
+		calls++
+		return "aaaaaaaa"
+	}
 
 	a := New("") // the default chat takes aaaaaaaa
 	c := a.freshChatState("chat 2", "")
@@ -406,5 +409,10 @@ func TestFreshChatStateStopsRetryingABrokenIDSource(t *testing.T) {
 	}
 	if a.chatByID(c.meta.ID) != nil {
 		t.Fatal("the fallback id collides with an existing chat")
+	}
+	// New, the 100 bounded attempts, then the fallback candidate. A cap
+	// that is missing or different never takes this path.
+	if calls != 102 {
+		t.Fatalf("newChatID calls %d, want 102: the retry cap is wrong", calls)
 	}
 }
