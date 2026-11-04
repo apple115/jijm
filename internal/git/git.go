@@ -121,18 +121,34 @@ type Entry struct {
 type Diff struct {
 	Text      string
 	Truncated bool // cut by the runner or by this package's output limit
+	// Note explains an empty Text that still has something to say, as an
+	// untracked directory git cannot diff.
+	Note string
 }
 
 // FileDiff is one status entry's unified diff, split by where the change
 // is. Staged holds what git diff --cached prints, Work what the working
 // tree has on top of it. An untracked file has no index part: Staged
-// holds git diff --no-index /dev/null output and Untracked is true.
+// holds git diff --no-index /dev/null output and Untracked is true. An
+// untracked directory, which git cannot diff, fills Staged.Note instead.
 // Empty texts mean that part has no change.
 type FileDiff struct {
 	Path      string
 	Untracked bool
 	Staged    Diff
 	Work      Diff
+	// UntrackedEntries are the untracked paths a whole-working-tree read
+	// found, in status order. A whole-tree read has no Path of its own, so
+	// each entry's patch lives here rather than in Staged or Work.
+	UntrackedEntries []UntrackedEntry
+}
+
+// UntrackedEntry is one untracked path of a whole-working-tree read. A
+// directory has no patch: Dir is true and Diff.Note says why.
+type UntrackedEntry struct {
+	Path string
+	Dir  bool
+	Diff Diff
 }
 
 // Worktree is one entry of git worktree list --porcelain. Main marks the
@@ -232,14 +248,20 @@ func (r *Repo) DiffStat(ctx context.Context) (Diff, error) {
 }
 
 // CommitDiff reads one commit's patch, with the same output cap as Diff.
-// The hash is an argv element, never shell text.
+// The patch is the commit against its first parent, so a merge commit shows
+// the changes it brought in; git show prints nothing for a merge by default.
+// A root commit has no parent, so when the parent diff fails the patch is
+// read with git show --root. The hash is an argv element, never shell text.
 func (r *Repo) CommitDiff(ctx context.Context, hash string) (Diff, error) {
 	if hash == "" {
 		return Diff{}, ErrEmptyCommit
 	}
-	res, err := r.run(ctx, argv("show", "--no-color", "--no-ext-diff", "--format=", "--patch", hash)...)
+	res, err := r.run(ctx, argv("diff", "--no-color", "--no-ext-diff", hash+"^", hash)...)
 	if err != nil {
-		return Diff{}, err
+		res, err = r.run(ctx, argv("show", "--no-color", "--no-ext-diff", "--root", "--patch", "--format=", hash)...)
+		if err != nil {
+			return Diff{}, err
+		}
 	}
 	text, cut := clamp(res.Stdout)
 	return Diff{Text: text, Truncated: res.Truncated || cut}, nil
@@ -258,9 +280,18 @@ func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
 	}
 	if e.X == "?" && e.Y == "?" {
 		fd.Untracked = true
+		if isDirPath(e.Path) {
+			// git diff --no-index cannot read a directory against /dev/null;
+			// say so instead of showing the empty output its exit 1 allows.
+			fd.Staged = Diff{Note: "untracked directory"}
+			return fd, nil
+		}
 		text, truncated, err := r.diffOutput(ctx, true,
 			argv("diff", "--no-color", "--no-ext-diff", "--no-index", "--", devNull, e.Path)...)
 		fd.Staged = Diff{Text: text, Truncated: truncated}
+		if err != nil && text == "" {
+			fd.Staged.Note = diffFailureNote(err)
+		}
 		return fd, err
 	}
 	var first error
@@ -298,10 +329,11 @@ func (r *Repo) diffOutput(ctx context.Context, allowOne bool, args ...string) (s
 }
 
 // WorktreeDiff reads every change in the working tree: the index against
-// HEAD in Staged, then the working tree against the index in Work. It has
-// no path and is never an untracked addition, so a file changed in both
-// shows in both sections. The first command error is returned with
-// whatever part did load.
+// HEAD in Staged, then the working tree against the index in Work, then
+// each untracked path in UntrackedEntries, so the whole-tree row's count
+// and its patch agree. It has no path and is never an untracked addition,
+// so a file changed in both shows in both sections. The first command error
+// is returned with whatever part did load.
 func (r *Repo) WorktreeDiff(ctx context.Context) (FileDiff, error) {
 	var fd FileDiff
 	var first error
@@ -319,7 +351,58 @@ func (r *Repo) WorktreeDiff(ctx context.Context) (FileDiff, error) {
 	if first == nil {
 		first = err
 	}
+
+	// Status names the untracked paths; tracked changes are already in the
+	// two diffs above, so only ?? entries are read here.
+	status, err := r.Status(ctx)
+	if err != nil {
+		if first == nil {
+			first = err
+		}
+		return fd, first
+	}
+	for _, e := range status.Entries {
+		if e.X != "?" || e.Y != "?" {
+			continue
+		}
+		entry := UntrackedEntry{Path: e.Path, Dir: isDirPath(e.Path)}
+		if entry.Dir {
+			entry.Diff.Note = "untracked directory"
+			fd.UntrackedEntries = append(fd.UntrackedEntries, entry)
+			continue
+		}
+		text, truncated, err := r.diffOutput(ctx, true,
+			argv("diff", "--no-color", "--no-ext-diff", "--no-index", "--", devNull, e.Path)...)
+		entry.Diff = Diff{Text: text, Truncated: truncated}
+		if err != nil && text == "" {
+			entry.Diff.Note = diffFailureNote(err)
+		}
+		fd.UntrackedEntries = append(fd.UntrackedEntries, entry)
+		if err != nil && first == nil {
+			first = err
+		}
+	}
 	return fd, first
+}
+
+// isDirPath reports whether a status path names a directory. git status
+// marks an untracked directory with a trailing slash and lists no files
+// inside it.
+func isDirPath(path string) bool {
+	return strings.HasSuffix(path, "/")
+}
+
+// diffFailureNote is the reason a patch command produced nothing, kept as
+// a note when the result would otherwise be a blank viewer.
+func diffFailureNote(err error) string {
+	if err == nil {
+		return ""
+	}
+	var cmdErr *CommandError
+	if errors.As(err, &cmdErr) && strings.TrimSpace(cmdErr.Result.Stderr) != "" {
+		return strings.TrimRight(cmdErr.Result.Stderr, "\n")
+	}
+	return err.Error()
 }
 
 // Worktrees reads the repository's worktrees, the one the Repo points at

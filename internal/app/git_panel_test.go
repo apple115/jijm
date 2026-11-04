@@ -311,7 +311,7 @@ func TestGitDiffSectionsUntracked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sections) != 1 || sections[0].label != "new file" || sections[0].state == nil {
+	if len(sections) != 1 || sections[0].label != "new file · notes.txt" || sections[0].state == nil {
 		t.Fatalf("sections = %+v", sections)
 	}
 	if hunks := sections[0].state.Hunks(); len(hunks) != 1 || hunks[0].NewStart != 0 || hunks[0].NewEnd != 2 {
@@ -334,7 +334,7 @@ func TestGitDiffSectionsBinaryAndBothSides(t *testing.T) {
 	if sections[0].state != nil || sections[0].note != "binary" {
 		t.Errorf("binary section = %+v", sections[0])
 	}
-	if sections[1].state == nil || sections[1].label != "working tree" {
+	if sections[1].state == nil || sections[1].label != "working tree · a.go" {
 		t.Errorf("work section = %+v", sections[1])
 	}
 }
@@ -499,7 +499,7 @@ func TestGitCommitErrorThenRetry(t *testing.T) {
 	}
 }
 
-func TestGitCommitSectionsKeepEveryFile(t *testing.T) {
+func TestGitCommitSectionsSplitEveryFile(t *testing.T) {
 	other := `diff --git a/b.txt b/b.txt
 --- a/b.txt
 +++ b/b.txt
@@ -511,11 +511,20 @@ func TestGitCommitSectionsKeepEveryFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sections) != 1 || sections[0].state == nil {
-		t.Fatalf("sections = %+v", sections)
+	if len(sections) != 2 {
+		t.Fatalf("sections = %+v, want one per file", sections)
 	}
-	if hunks := sections[0].state.Hunks(); len(hunks) != 2 {
-		t.Errorf("hunks = %d, want both files' in one section", len(hunks))
+	for i, want := range []struct {
+		label string
+		hunks int
+	}{{"a.go", 1}, {"b.txt", 1}} {
+		if sections[i].label != want.label || sections[i].state == nil {
+			t.Errorf("section %d = %+v", i, sections[i])
+			continue
+		}
+		if got := len(sections[i].state.Hunks()); got != want.hunks {
+			t.Errorf("section %d hunks = %d, want %d", i, got, want.hunks)
+		}
 	}
 
 	binary, err := buildGitCommitSections(git.Diff{
@@ -524,8 +533,142 @@ func TestGitCommitSectionsKeepEveryFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(binary) != 1 || binary[0].state != nil || binary[0].note != "binary" {
+	if len(binary) != 1 || binary[0].state != nil || binary[0].note != "binary" ||
+		binary[0].label != "img.png" {
 		t.Errorf("binary sections = %+v", binary)
+	}
+}
+
+func TestGitCommitSectionsRenameAndModeNotes(t *testing.T) {
+	rename := `diff --git a/old.txt b/new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt
+`
+	mode := `diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+`
+	sections, err := buildGitCommitSections(git.Diff{Text: rename + mode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 2 {
+		t.Fatalf("sections = %+v", sections)
+	}
+	if sections[0].state != nil || sections[0].label != "old.txt → new.txt" ||
+		sections[0].note != "renamed" {
+		t.Errorf("rename section = %+v", sections[0])
+	}
+	if sections[1].state != nil || sections[1].label != "run.sh" ||
+		sections[1].note != "mode 100644 → 100755" {
+		t.Errorf("mode section = %+v", sections[1])
+	}
+}
+
+func TestGitTruncatedDiffKeepsCompleteHunks(t *testing.T) {
+	// The first file is complete; the cut reaches the second inside its
+	// first hunk, whose header counts more lines than arrived.
+	truncated := appDiffPatch + `diff --git a/b.txt b/b.txt
+--- a/b.txt
++++ b/b.txt
+@@ -1,4 +1,4 @@
+ one
+-two
++changed
+`
+	sections, err := buildGitCommitSections(git.Diff{Text: truncated, Truncated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 2 {
+		t.Fatalf("sections = %+v, want the complete file and the cut one", sections)
+	}
+	if sections[0].label != "a.go" || sections[0].state == nil || sections[0].truncated {
+		t.Errorf("complete section = %+v", sections[0])
+	}
+	if sections[1].label != "b.txt" || sections[1].raw == "" || !sections[1].truncated {
+		t.Errorf("cut section = %+v, want the raw text with a truncation mark", sections[1])
+	}
+}
+
+func TestGitTruncatedDiffWithoutParsableHunkKeepsRawText(t *testing.T) {
+	// Nothing parses: the cut left the first hunk short.
+	text := `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,5 +1,5 @@
+ one
+-two
++added
+`
+	sections, err := buildGitCommitSections(git.Diff{Text: text, Truncated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].raw != text || !sections[0].truncated {
+		t.Fatalf("sections = %+v, want the raw text", sections)
+	}
+	if sections[0].state != nil || sections[0].note != "" {
+		t.Errorf("section = %+v, want raw only", sections[0])
+	}
+}
+
+func TestGitTruncatedCommitKeepsSectionsNotAParseError(t *testing.T) {
+	a := gitAppWithLog(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "big"})
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	text := `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,5 +1,5 @@
+ one
+-two
++added
+`
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: text, Truncated: true}, "")
+	if a.git.diffErr != "" {
+		t.Errorf("diffErr = %q, want the truncated text shown instead", a.git.diffErr)
+	}
+	if len(a.git.sections) != 1 || a.git.sections[0].raw != text ||
+		!a.git.sections[0].truncated {
+		t.Fatalf("sections = %+v, want the raw text with a truncation mark", a.git.sections)
+	}
+}
+
+func TestGitUntrackedDirectoryShowsNote(t *testing.T) {
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Path: "dir/", Untracked: true,
+		Staged: git.Diff{Note: "untracked directory"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].note != "untracked directory" ||
+		sections[0].label != "new file · dir/" || sections[0].state != nil ||
+		sections[0].raw != "" {
+		t.Fatalf("sections = %+v", sections)
+	}
+}
+
+func TestGitAllChangesIncludesUntracked(t *testing.T) {
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Staged: git.Diff{Text: appDiffPatch},
+		UntrackedEntries: []git.UntrackedEntry{
+			{Path: "notes.txt", Diff: git.Diff{Text: appUntrackedPatch}},
+			{Path: "dir/", Dir: true, Diff: git.Diff{Note: "untracked directory"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 3 {
+		t.Fatalf("sections = %+v, want staged and both untracked paths", sections)
+	}
+	if sections[1].label != "untracked · notes.txt" || sections[1].state == nil {
+		t.Errorf("untracked file section = %+v", sections[1])
+	}
+	if sections[2].label != "untracked · dir/" || sections[2].note != "untracked directory" {
+		t.Errorf("untracked directory section = %+v", sections[2])
 	}
 }
 
@@ -620,8 +763,8 @@ func TestGitAllChangesRowSelectsWholeTree(t *testing.T) {
 		Work:   git.Diff{Text: appDiffPatch},
 	}, "")
 	if len(a.git.sections) != 2 ||
-		a.git.sections[0].label != "staged" ||
-		a.git.sections[1].label != "working tree" {
+		a.git.sections[0].label != "staged · a.go" ||
+		a.git.sections[1].label != "working tree · a.go" {
 		t.Errorf("sections = %+v", a.git.sections)
 	}
 }
