@@ -58,11 +58,17 @@ type chatState struct {
 	// sendingGen is the generation whose turn owns sending. A callback
 	// from a replaced sidecar must not clear a flag a newer turn set.
 	sendingGen int
-	draft      string
-	images     []ChatImage // attached to this chat's composer
-	list       ui.ListState
-	seq        int
-	generation int
+	// flushing marks a flush of pending in flight for flushingGen. It is
+	// separate from sending because a direct turn can own sending while the
+	// flush still writes turns to the same session; a second flush must
+	// wait for the first instead of calling Turn concurrently.
+	flushing    bool
+	flushingGen int
+	draft       string
+	images      []ChatImage // attached to this chat's composer
+	list        ui.ListState
+	seq         int
+	generation  int
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string

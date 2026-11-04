@@ -892,3 +892,333 @@ func TestFailedFlushAfterRestartKeepsDeliveredRowsDelivered(t *testing.T) {
 		t.Fatal("the interrupted flush left sending held")
 	}
 }
+
+// flushProbeSidecar records each Turn and holds it until the test sends a
+// token on gate, so a test can see whether a restored turn starts a second
+// concurrent call. failFrom makes that turn and every later one fail.
+type flushProbeSidecar struct {
+	mu         sync.Mutex
+	turns      []string
+	blocked    int
+	maxBlocked int
+	entered    chan string
+	gate       chan struct{}
+	failFrom   int
+}
+
+func newFlushProbe() *flushProbeSidecar {
+	return &flushProbeSidecar{
+		entered: make(chan string, 8),
+		gate:    make(chan struct{}, 8),
+	}
+}
+
+func (f *flushProbeSidecar) Turn(ctx context.Context, text string, _ ...claude.Image) error {
+	f.mu.Lock()
+	f.turns = append(f.turns, text)
+	n := len(f.turns)
+	f.blocked++
+	if f.blocked > f.maxBlocked {
+		f.maxBlocked = f.blocked
+	}
+	f.mu.Unlock()
+
+	f.entered <- text
+	select {
+	case <-f.gate:
+	case <-ctx.Done():
+	}
+
+	f.mu.Lock()
+	f.blocked--
+	f.mu.Unlock()
+	if f.failFrom > 0 && n >= f.failFrom {
+		return errors.New("boom")
+	}
+	return nil
+}
+
+func (f *flushProbeSidecar) Interrupt(context.Context) error { return nil }
+func (f *flushProbeSidecar) Close() error                    { return nil }
+func (f *flushProbeSidecar) Events() <-chan claude.Message   { return nil }
+
+// release lets one held turn finish.
+func (f *flushProbeSidecar) release() { f.gate <- struct{}{} }
+
+// waitEntered waits for the named turn to reach the sidecar.
+func (f *flushProbeSidecar) waitEntered(t *testing.T, want string) {
+	t.Helper()
+	select {
+	case got := <-f.entered:
+		if got != want {
+			t.Fatalf("turn %q entered, want %q", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("turn %q never reached the sidecar", want)
+	}
+}
+
+func (f *flushProbeSidecar) record() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.turns...)
+}
+
+func (f *flushProbeSidecar) peak() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxBlocked
+}
+
+// flushTest is one chat whose sidecar is live, with a user row for each
+// text and a UI post channel the test drives.
+type flushTest struct {
+	app    *App
+	chat   *chatState
+	posted chan func()
+	ids    map[string]string
+}
+
+func newFlushTest(t *testing.T, texts ...string) *flushTest {
+	t.Helper()
+	a := New("")
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	f := &flushTest{app: a, chat: c, posted: posted, ids: map[string]string{}}
+	for _, text := range texts {
+		f.ids[text] = a.appendUserFor(c, text, nil)
+	}
+	return f
+}
+
+// queue appends the named rows to c.pending.
+func (f *flushTest) queue(texts ...string) {
+	for _, text := range texts {
+		f.chat.pending = append(f.chat.pending, pendingTurn{text: text, id: f.ids[text]})
+	}
+}
+
+// replace swaps the chat to a new sidecar generation while the old flush is
+// still in flight.
+func (f *flushTest) replace(session claudeSession) {
+	f.chat.generation++
+	f.chat.orch = session
+}
+
+// TestRestoreDuringAFlushDoesNotStartASecondTurn covers restorePendingFor
+// handing a turn back while the replacement generation's flush is still in
+// flight: it must queue behind that flush instead of calling Turn beside it.
+func TestRestoreDuringAFlushDoesNotStartASecondTurn(t *testing.T) {
+	f := newFlushTest(t, "old", "current", "restored")
+	c := f.chat
+	oldGen := c.generation
+	first := newFlushProbe()
+	c.orch = first
+	f.queue("old")
+	f.app.flushChatPending(c, first, oldGen)
+	first.waitEntered(t, "old")
+
+	f.replace(newFlushProbe())
+	second := c.orch.(*flushProbeSidecar)
+	f.queue("current")
+	f.app.flushChatPending(c, second, c.generation)
+	second.waitEntered(t, "current")
+
+	f.app.restorePendingFor(c, oldGen, []pendingTurn{{text: "restored", id: f.ids["restored"]}})
+
+	if got := second.record(); len(got) != 1 || got[0] != "current" {
+		t.Fatalf("a second flush started beside the in-flight one: %v", got)
+	}
+	if peak := second.peak(); peak != 1 {
+		t.Fatalf("%d turns ran concurrently on one session", peak)
+	}
+	if len(c.pending) != 1 || c.pending[0].text != "restored" {
+		t.Fatalf("the restored turn did not wait in the queue: %+v", c.pending)
+	}
+
+	// The in-flight turn finishes; the same flush drains the restored turn.
+	first.release()
+	second.release()
+	drainPosts(t, f.posted)
+	second.waitEntered(t, "restored")
+	if peak := second.peak(); peak != 1 {
+		t.Fatalf("%d turns ran concurrently after the drain", peak)
+	}
+	second.release()
+	drainPosts(t, f.posted)
+
+	if got := second.record(); len(got) != 2 || got[0] != "current" || got[1] != "restored" {
+		t.Fatalf("sent %v, want [current restored]", got)
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after the drain: %+v", c.pending)
+	}
+	if c.sending || c.flushing || c.sendingGen != 0 || c.flushingGen != 0 {
+		t.Fatalf("flags left held: sending=%v/%d flushing=%v/%d",
+			c.sending, c.sendingGen, c.flushing, c.flushingGen)
+	}
+}
+
+// TestRestoredTurnsAreDeliveredInOrderAfterTheFlush covers several turns
+// handed back by a failed old flush while the replacement flush runs: they
+// wait, then go out one at a time in their queue order.
+func TestRestoredTurnsAreDeliveredInOrderAfterTheFlush(t *testing.T) {
+	f := newFlushTest(t, "old", "one", "two", "current")
+	c := f.chat
+	oldGen := c.generation
+	first := newFlushProbe()
+	first.failFrom = 1
+	c.orch = first
+	f.queue("old", "one", "two")
+	f.app.flushChatPending(c, first, oldGen)
+	first.waitEntered(t, "old")
+
+	f.replace(newFlushProbe())
+	second := c.orch.(*flushProbeSidecar)
+	f.queue("current")
+	f.app.flushChatPending(c, second, c.generation)
+	second.waitEntered(t, "current")
+
+	// The old flush fails before the replacement flush finishes; its rest
+	// goes back behind the turn already in flight, in its original order.
+	first.release()
+	runPosted(t, f.posted)
+	if got := second.record(); len(got) != 1 || got[0] != "current" {
+		t.Fatalf("the restored turns started a second flush: %v", got)
+	}
+	var pending []string
+	for _, turn := range c.pending {
+		pending = append(pending, turn.text)
+	}
+	if len(pending) != 3 || pending[0] != "old" || pending[1] != "one" || pending[2] != "two" {
+		t.Fatalf("pending order %v, want [old one two]", pending)
+	}
+
+	// The drained flush sends the whole queue as one batch and reports once
+	// when it is done; each turn enters in order.
+	second.release()
+	runPosted(t, f.posted) // finishes current, drains the queue
+	second.waitEntered(t, "old")
+	second.release()
+	second.waitEntered(t, "one")
+	second.release()
+	second.waitEntered(t, "two")
+	second.release()
+	runPosted(t, f.posted)
+
+	want := []string{"current", "old", "one", "two"}
+	if got := second.record(); len(got) != len(want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	} else {
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("sent %v, want %v", got, want)
+			}
+		}
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after the drain: %+v", c.pending)
+	}
+	for _, text := range []string{"old", "one", "two"} {
+		if row := undeliveredRow(c, f.ids[text]); row == nil || row.Undelivered {
+			t.Fatalf("row %s is still marked undelivered: %+v", text, c.items)
+		}
+	}
+}
+
+// TestFlushDrainKeepsSendingUntilTheQueueIsEmpty covers the composer lock:
+// the drained turn owns sending until the whole queued batch has gone out,
+// so nothing can slip in between the two flush batches.
+func TestFlushDrainKeepsSendingUntilTheQueueIsEmpty(t *testing.T) {
+	f := newFlushTest(t, "old", "current", "restored")
+	c := f.chat
+	oldGen := c.generation
+	first := newFlushProbe()
+	c.orch = first
+	f.queue("old")
+	f.app.flushChatPending(c, first, oldGen)
+	first.waitEntered(t, "old")
+
+	f.replace(newFlushProbe())
+	second := c.orch.(*flushProbeSidecar)
+	f.queue("current")
+	f.app.flushChatPending(c, second, c.generation)
+	second.waitEntered(t, "current")
+	f.app.restorePendingFor(c, oldGen, []pendingTurn{{text: "restored", id: f.ids["restored"]}})
+
+	first.release()
+	second.release()
+	drainPosts(t, f.posted)
+	second.waitEntered(t, "restored")
+	if !c.sending || c.sendingGen != c.generation {
+		t.Fatalf("the drained queue released sending early: %+v", c)
+	}
+	if !c.flushing || c.flushingGen != c.generation {
+		t.Fatalf("the drained queue cleared its flush marker early: %+v", c)
+	}
+
+	second.release()
+	drainPosts(t, f.posted)
+	if c.sending || c.sendingGen != 0 {
+		t.Fatalf("sending is still held after the queue emptied: %+v", c)
+	}
+	if c.flushing || c.flushingGen != 0 {
+		t.Fatalf("the flush marker is still held after the queue emptied: %+v", c)
+	}
+}
+
+// TestFailedFlushWithRestoredTurnsDoesNotDeadlock covers the failure branch:
+// a failed old flush clears its marker and hands its turns to the replacement
+// flush, which drains them; nothing is left waiting and sending is released.
+func TestFailedFlushWithRestoredTurnsDoesNotDeadlock(t *testing.T) {
+	f := newFlushTest(t, "old", "current")
+	c := f.chat
+	oldGen := c.generation
+	first := newFlushProbe()
+	first.failFrom = 1
+	c.orch = first
+	f.queue("old")
+	f.app.flushChatPending(c, first, oldGen)
+	first.waitEntered(t, "old")
+
+	f.replace(newFlushProbe())
+	second := c.orch.(*flushProbeSidecar)
+	f.queue("current")
+	f.app.flushChatPending(c, second, c.generation)
+	second.waitEntered(t, "current")
+
+	// The old flush fails while the replacement flush is in flight. Its
+	// turn comes back, and must not deadlock behind the old marker.
+	first.release()
+	runPosted(t, f.posted)
+	if c.flushing && c.flushingGen == oldGen {
+		t.Fatalf("the failed flush kept its marker: %+v", c)
+	}
+	if len(c.pending) != 1 || c.pending[0].text != "old" {
+		t.Fatalf("the failed turn was not restored: %+v", c.pending)
+	}
+
+	second.release()
+	runPosted(t, f.posted) // finishes current, drains the restored turn
+	second.waitEntered(t, "old")
+	second.release()
+	runPosted(t, f.posted)
+
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after the drain: %+v", c.pending)
+	}
+	if c.sending || c.flushing || c.sendingGen != 0 || c.flushingGen != 0 {
+		t.Fatalf("flags left held: sending=%v/%d flushing=%v/%d",
+			c.sending, c.sendingGen, c.flushing, c.flushingGen)
+	}
+	if row := undeliveredRow(c, f.ids["old"]); row == nil || row.Undelivered {
+		t.Fatalf("the restored row is still marked undelivered: %+v", c.items)
+	}
+	if peak := second.peak(); peak != 1 {
+		t.Fatalf("%d turns ran concurrently on one session", peak)
+	}
+}
