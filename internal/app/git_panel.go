@@ -109,13 +109,16 @@ type gitDiffRequest struct {
 	allChanges bool
 }
 
-// gitDiffSection is one part of a selected file's patch: its staged
-// changes, its working-tree changes, or an untracked file's addition.
-// state is nil for a binary patch or output no parser understood, whose
-// note says what happened.
+// gitDiffSection is one file of a patch: its staged changes, its
+// working-tree changes, an untracked file's addition, or one file of a
+// commit's patch. Exactly one of state, raw and note is used: a parsed
+// DiffView, the original text when no hunk could be parsed, or a short
+// explanation of a change with nothing to show, as a binary file or a
+// pure rename.
 type gitDiffSection struct {
 	label     string
 	note      string
+	raw       string
 	truncated bool
 	state     *editor.DiffState
 }
@@ -806,67 +809,172 @@ func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
 	a.git.data.Log = log
 }
 
-// buildGitDiffSections turns each part of a file's patch into a DiffView
-// state. A binary patch, or output with no hunk to show, becomes a note
-// instead of an empty viewer.
+// buildGitDiffSections turns each part of a working-tree patch into one
+// section per file, so a whole-tree read shows every file under its own
+// name. A binary file, a pure rename or mode change, or a directory git
+// cannot diff becomes a note instead of an empty viewer.
 func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
 	var sections []gitDiffSection
-	add := func(label string, d git.Diff) error {
-		section, ok, err := buildGitDiffSection(label, d)
-		if ok {
-			sections = append(sections, section)
-		}
-		return err
-	}
 	if fd.Untracked {
-		return sections, add("new file", fd.Staged)
+		return appendGitDiffSections(sections, "new file", fd.Path, fd.Staged), nil
 	}
-	if err := add("staged", fd.Staged); err != nil {
-		return sections, err
+	sections = appendGitDiffSections(sections, "staged", "", fd.Staged)
+	sections = appendGitDiffSections(sections, "working tree", "", fd.Work)
+	for _, u := range fd.UntrackedEntries {
+		sections = appendGitDiffSections(sections, "untracked", u.Path, u.Diff)
 	}
-	return sections, add("working tree", fd.Work)
+	return sections, nil
 }
 
-// buildGitCommitSections turns a commit's patch into the one section the
-// panel shows. Every hunk keeps its own @@ header; binary files, or output
-// with no hunk, become a note.
+// buildGitCommitSections turns a commit's patch into one section per file,
+// each under the file's name. Every hunk keeps its own @@ header; binary
+// files and pure renames or mode changes become a note.
 func buildGitCommitSections(d git.Diff) ([]gitDiffSection, error) {
-	section, ok, err := buildGitDiffSection("", d)
-	if !ok {
-		return nil, err
-	}
-	return []gitDiffSection{section}, err
+	return appendGitDiffSections(nil, "", "", d), nil
 }
 
-// buildGitDiffSection parses one diff text into a viewer. Every file's
-// hunks share the viewer, so a commit that changes several files still
-// shows all of them; binary files contribute a note when no text does.
-func buildGitDiffSection(label string, d git.Diff) (gitDiffSection, bool, error) {
+// appendGitDiffSections splits one diff text at its diff --git boundaries
+// and parses each file on its own. When the output was cut inside a hunk,
+// the hunks that did parse still show and the incomplete tail is dropped;
+// a file nothing could be parsed from keeps its raw text, so a truncated
+// patch never turns into nothing but an error.
+func appendGitDiffSections(sections []gitDiffSection, label, fallbackPath string, d git.Diff) []gitDiffSection {
 	if d.Text == "" {
-		return gitDiffSection{}, false, nil
+		if d.Note == "" {
+			return sections
+		}
+		return append(sections, gitDiffSection{
+			label: partLabel(label, fallbackPath), note: d.Note, truncated: d.Truncated,
+		})
 	}
-	patches, err := editor.ParsePatch(d.Text)
-	if err != nil {
-		return gitDiffSection{}, false, err
-	}
-	if len(patches) == 0 {
-		return gitDiffSection{label: label, note: d.Text, truncated: d.Truncated}, true, nil
-	}
-	merged := editor.FilePatch{}
-	hasText := false
-	for _, p := range patches {
-		if p.Binary {
+
+	segments := splitDiffSegments(d.Text)
+	for i, segment := range segments {
+		if strings.TrimSpace(segment) == "" {
 			continue
 		}
-		merged.Hunks = append(merged.Hunks, p.Hunks...)
-		hasText = true
+		// The cut, if any, falls in the last segment; a parse error marks
+		// the one segment it happened in.
+		cut := d.Truncated && i == len(segments)-1
+		patches, err := editor.ParsePatch(segment)
+		emitted := false
+		for _, p := range patches {
+			if err != nil && !patchHasDetail(p) {
+				// The cut caught this file before its first complete hunk.
+				continue
+			}
+			sections = append(sections, sectionForPatch(
+				partLabel(label, patchTitle(p)), p, cut || err != nil))
+			emitted = true
+		}
+		if !emitted {
+			// Keep the file name the headers did give, so the raw section
+			// stays identifiable.
+			name := fallbackPath
+			for _, p := range patches {
+				if title := patchTitle(p); title != "" {
+					name = title
+					break
+				}
+			}
+			sections = append(sections, gitDiffSection{
+				label: partLabel(label, name), raw: segment, truncated: d.Truncated,
+			})
+		}
 	}
-	if !hasText {
-		return gitDiffSection{label: label, note: "binary", truncated: d.Truncated}, true, nil
+	return sections
+}
+
+// splitDiffSegments cuts a unified diff at each diff --git line. Output
+// that has no such line stays one segment.
+func splitDiffSegments(text string) []string {
+	var segments []string
+	var current strings.Builder
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if strings.HasPrefix(line, "diff --git ") && current.Len() > 0 {
+			segments = append(segments, current.String())
+			current.Reset()
+		}
+		current.WriteString(line)
 	}
-	state := newGitDiffState()
-	state.SetPatch(merged)
-	return gitDiffSection{label: label, truncated: d.Truncated, state: state}, true, nil
+	if current.Len() > 0 {
+		segments = append(segments, current.String())
+	}
+	return segments
+}
+
+// sectionForPatch is one file's viewer, or a note when the file has no
+// lines to show.
+func sectionForPatch(label string, p editor.FilePatch, truncated bool) gitDiffSection {
+	section := gitDiffSection{label: label, truncated: truncated}
+	switch {
+	case p.Binary:
+		section.note = "binary"
+	case len(p.Hunks) == 0:
+		section.note = patchNoTextNote(p)
+	default:
+		section.state = newGitDiffState()
+		section.state.SetPatch(p)
+	}
+	return section
+}
+
+// patchHasDetail reports whether a parsed file says anything at all. On a
+// parse error it distinguishes a file whose hunks parsed from one the cut
+// reached before its first hunk.
+func patchHasDetail(p editor.FilePatch) bool {
+	return len(p.Hunks) > 0 || p.Binary || p.OldMode != "" || p.NewMode != "" ||
+		(p.OldName != "" && p.NewName != "" && p.OldName != p.NewName)
+}
+
+// patchTitle is the section's name: the file's path, or old → new for a
+// rename or copy.
+func patchTitle(p editor.FilePatch) string {
+	switch {
+	case p.OldName == "" && p.NewName == "":
+		return ""
+	case p.OldName == "":
+		return p.NewName
+	case p.NewName == "":
+		return p.OldName
+	case p.OldName == p.NewName:
+		return p.OldName
+	default:
+		return p.OldName + " → " + p.NewName
+	}
+}
+
+// patchNoTextNote says what changed in a file with no hunk, as a pure
+// rename or a mode change.
+func patchNoTextNote(p editor.FilePatch) string {
+	var parts []string
+	switch {
+	case p.OldName == "" && p.NewName != "":
+		parts = append(parts, "new file")
+	case p.OldName != "" && p.NewName == "":
+		parts = append(parts, "deleted")
+	case p.OldName != "" && p.NewName != "" && p.OldName != p.NewName:
+		parts = append(parts, "renamed")
+	}
+	if p.OldMode != "" && p.NewMode != "" && p.OldMode != p.NewMode {
+		parts = append(parts, "mode "+p.OldMode+" → "+p.NewMode)
+	}
+	if len(parts) == 0 {
+		return "no text changes"
+	}
+	return strings.Join(parts, " · ")
+}
+
+// partLabel joins the part of the patch, as "staged", with the file's name.
+func partLabel(label, name string) string {
+	switch {
+	case label == "":
+		return name
+	case name == "":
+		return label
+	default:
+		return label + " · " + name
+	}
 }
 
 // newGitDiffState is one unified, wrapping viewer: at the panel's 380 DIPs
@@ -1132,6 +1240,16 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 			}
 			if section.state != nil {
 				editor.DiffView(c, section.state).Grow(1).FillWidth()
+				continue
+			}
+			if section.raw != "" {
+				// Nothing in this file could be parsed, which is what a cut
+				// inside its first hunk leaves. Keep the text readable rather
+				// than dropping it.
+				ui.Column(c).Grow(1).FillWidth().Padding(0, 12).Children(func() {
+					ui.TextArea(c, &section.raw).ReadOnly(true).Grow(1).
+						Font("monospace").FontSize(10).TextColor(t.Text)
+				})
 				continue
 			}
 			ui.Text(c, section.note).Font("monospace").FontSize(10).

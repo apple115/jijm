@@ -3,6 +3,8 @@ package git
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -459,8 +461,153 @@ func TestCommitDiffArgvAndOutput(t *testing.T) {
 		"git", "--no-pager",
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
-		"show", "--no-color", "--no-ext-diff", "--format=", "--patch", "abc123",
+		"diff", "--no-color", "--no-ext-diff", "abc123^", "abc123",
 	})
+}
+
+func TestCommitDiffMergeUsesFirstParent(t *testing.T) {
+	const out = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/w").CommitDiff(context.Background(), "merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Text != out {
+		t.Errorf("diff = %+v", diff)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want the parent diff only", len(fake.calls))
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color", "--no-ext-diff", "merge^", "merge",
+	})
+}
+
+func TestCommitDiffRootFallsBackToShow(t *testing.T) {
+	const out = "diff --git a/x b/x\nnew file mode 100644\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+x\n"
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		if slices.Contains(argv, "show") {
+			return Result{Stdout: out}, nil
+		}
+		return Result{Stderr: "fatal: ambiguous argument 'root^'\n", Code: 128}, nil
+	}}
+	diff, err := New(fake, "", "/w").CommitDiff(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Text != out || diff.Truncated {
+		t.Errorf("diff = %+v", diff)
+	}
+	if len(fake.calls) != 2 {
+		t.Fatalf("calls = %d, want the parent diff then show --root", len(fake.calls))
+	}
+	assertArgv(t, fake.calls[1].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"show", "--no-color", "--no-ext-diff", "--root", "--patch", "--format=", "root",
+	})
+}
+
+// localGit runs git for a throwaway repository, isolated from the machine's
+// configuration so a signing hook or an alias cannot change the outcome.
+func localGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeFile(t *testing.T, dir, name, text string) {
+	t.Helper()
+	if err := os.WriteFile(dir+"/"+name, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// execRunner runs the argv on this machine, the way the panel's machine
+// runner would for a local target.
+type execRunner struct{}
+
+func (execRunner) Exec(ctx context.Context, on, cwd string, argv []string) (Result, error) {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+	)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	code := 0
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return Result{}, err
+		}
+		code = exitErr.ExitCode()
+	}
+	return Result{Stdout: stdout.String(), Stderr: stderr.String(), Code: code}, nil
+}
+
+func TestCommitDiffRealMergeAndRoot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	localGit(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, dir, "root.txt", "root\n")
+	localGit(t, dir, "add", "root.txt")
+	localGit(t, dir, "commit", "-qm", "root")
+	root := localGit(t, dir, "rev-parse", "HEAD")
+
+	localGit(t, dir, "checkout", "-qb", "side")
+	writeFile(t, dir, "side.txt", "side\n")
+	localGit(t, dir, "add", "side.txt")
+	localGit(t, dir, "commit", "-qm", "side")
+	localGit(t, dir, "checkout", "-q", "main")
+	writeFile(t, dir, "main.txt", "main\n")
+	localGit(t, dir, "add", "main.txt")
+	localGit(t, dir, "commit", "-qm", "main")
+	localGit(t, dir, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	merge := localGit(t, dir, "rev-parse", "HEAD")
+
+	repo := New(execRunner{}, "", dir)
+	ctx := context.Background()
+
+	rootDiff, err := repo.CommitDiff(ctx, root)
+	if err != nil {
+		t.Fatalf("root commit: %v", err)
+	}
+	if rootDiff.Text == "" || !strings.Contains(rootDiff.Text, "root.txt") {
+		t.Errorf("root commit diff = %q, want the added file", rootDiff.Text)
+	}
+
+	mergeDiff, err := repo.CommitDiff(ctx, merge)
+	if err != nil {
+		t.Fatalf("merge commit: %v", err)
+	}
+	// git show prints nothing for a merge; the first-parent diff has the
+	// side branch's addition.
+	if mergeDiff.Text == "" || !strings.Contains(mergeDiff.Text, "side.txt") {
+		t.Errorf("merge commit diff = %q, want the side branch's change", mergeDiff.Text)
+	}
 }
 
 func TestCommitDiffEmptyHash(t *testing.T) {
@@ -740,14 +887,32 @@ func TestFileDiffUntrackedIsAnAddition(t *testing.T) {
 	})
 }
 
-func TestFileDiffUntrackedFailureKeepsStderr(t *testing.T) {
-	const stderr = "fatal: Could not access 'dir/'\n"
-	fake := &fakeRunner{result: Result{Stdout: untrackedPatch, Stderr: stderr, Code: 128}}
-
-	_, err := New(fake, "", "/w").FileDiff(context.Background(),
+func TestFileDiffUntrackedDirectoryNote(t *testing.T) {
+	fake := &fakeRunner{}
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
 		Entry{X: "?", Y: "?", Path: "dir/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fd.Untracked || fd.Staged.Text != "" || fd.Staged.Note != "untracked directory" {
+		t.Errorf("file diff = %+v", fd)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("calls = %d, want none for a directory git cannot diff", len(fake.calls))
+	}
+}
+
+func TestFileDiffUntrackedFailureKeepsStderr(t *testing.T) {
+	const stderr = "fatal: Could not access 'dir'\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "?", Y: "?", Path: "dir"})
 	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
 		t.Errorf("error = %q, want %q", got, want)
+	}
+	if fd.Staged.Note != strings.TrimRight(stderr, "\n") {
+		t.Errorf("note = %q, want git's stderr instead of a blank viewer", fd.Staged.Note)
 	}
 }
 
@@ -791,10 +956,14 @@ func TestFileDiffNoRunner(t *testing.T) {
 
 func TestWorktreeDiffReadsBothSections(t *testing.T) {
 	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
-		if slices.Contains(argv, "--cached") {
+		switch {
+		case slices.Contains(argv, "--cached"):
 			return Result{Stdout: stagedPatch}, nil
+		case slices.Contains(argv, "status"):
+			return Result{Stdout: "## main\x00"}, nil
+		default:
+			return Result{Stdout: workPatch}, nil
 		}
-		return Result{Stdout: workPatch}, nil
 	}}
 
 	fd, err := New(fake, "box:1", "/work").WorktreeDiff(context.Background())
@@ -807,8 +976,8 @@ func TestWorktreeDiffReadsBothSections(t *testing.T) {
 	if fd.Staged.Text != stagedPatch || fd.Work.Text != workPatch {
 		t.Errorf("staged = %q work = %q", fd.Staged.Text, fd.Work.Text)
 	}
-	if len(fake.calls) != 2 {
-		t.Fatalf("calls = %d, want 2", len(fake.calls))
+	if len(fake.calls) != 3 {
+		t.Fatalf("calls = %d, want 3", len(fake.calls))
 	}
 	if fake.calls[0].on != "box:1" || fake.calls[0].cwd != "/work" {
 		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
@@ -825,6 +994,56 @@ func TestWorktreeDiffReadsBothSections(t *testing.T) {
 		"-c", "core.quotePath=false",
 		"diff", "--no-color", "--no-ext-diff",
 	})
+	assertArgv(t, fake.calls[2].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"status", "--porcelain=v1", "-z", "-b",
+	})
+}
+
+func TestWorktreeDiffIncludesUntracked(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		switch {
+		case slices.Contains(argv, "status"):
+			return Result{Stdout: "## main\x00?? new.txt\x00?? dir/\x00"}, nil
+		case slices.Contains(argv, "--no-index"):
+			return Result{Stdout: untrackedPatch, Code: 1}, nil
+		case slices.Contains(argv, "--cached"):
+			return Result{}, nil
+		default:
+			return Result{}, nil
+		}
+	}}
+
+	fd, err := New(fake, "", "/w").WorktreeDiff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fd.UntrackedEntries) != 2 {
+		t.Fatalf("untracked = %+v, want the file and the directory", fd.UntrackedEntries)
+	}
+	if e := fd.UntrackedEntries[0]; e.Path != "new.txt" || e.Dir || e.Diff.Text != untrackedPatch {
+		t.Errorf("untracked file = %+v", e)
+	}
+	if e := fd.UntrackedEntries[1]; e.Path != "dir/" || !e.Dir || e.Diff.Note != "untracked directory" {
+		t.Errorf("untracked directory = %+v", e)
+	}
+	var indexed int
+	for _, c := range fake.calls {
+		if slices.Contains(c.argv, "--no-index") {
+			indexed++
+			assertArgv(t, c.argv, []string{
+				"git", "--no-pager",
+				"-c", "color.ui=false",
+				"-c", "core.quotePath=false",
+				"diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", "new.txt",
+			})
+		}
+	}
+	if indexed != 1 {
+		t.Errorf("--no-index calls = %d, want one for the regular file only", indexed)
+	}
 }
 
 func TestWorktreeDiffOnlyTheChangedSection(t *testing.T) {
@@ -850,7 +1069,7 @@ func TestWorktreeDiffOnlyTheChangedSection(t *testing.T) {
 		{
 			name: "working tree",
 			out: func(argv []string) string {
-				if slices.Contains(argv, "--cached") {
+				if slices.Contains(argv, "--cached") || slices.Contains(argv, "status") {
 					return ""
 				}
 				return workPatch
@@ -877,9 +1096,11 @@ func TestWorktreeDiffOnlyTheChangedSection(t *testing.T) {
 }
 
 func TestWorktreeDiffClampsAndKeepsTruncation(t *testing.T) {
-	fake := &fakeRunner{result: Result{
-		Stdout:    strings.Repeat("+\n", maxDiffLines+1),
-		Truncated: true,
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		if slices.Contains(argv, "status") {
+			return Result{}, nil
+		}
+		return Result{Stdout: strings.Repeat("+\n", maxDiffLines+1), Truncated: true}, nil
 	}}
 	fd, err := New(fake, "", "/w").WorktreeDiff(context.Background())
 	if err != nil {
