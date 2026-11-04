@@ -114,7 +114,9 @@ type AttachStream struct {
 
 // Attach opens a framed connection of its own (the RPC and events
 // connections stay in line mode) and attaches address on it. The context
-// governs the stream's lifetime: canceling it closes the stream.
+// governs the stream's lifetime: canceling it closes the stream. Connect
+// and the handshake have a separate bounded deadline, so a half-open hc
+// reports an error instead of blocking the caller forever.
 func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions) (*AttachStream, error) {
 	if opts.Cols == 0 || opts.Rows == 0 {
 		return nil, errors.New("hc: attach needs cols and rows")
@@ -122,7 +124,17 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 	if c == nil || c.transport == nil {
 		return nil, ErrHCPath
 	}
-	rwc, err := c.transport.Connect(ctx)
+
+	// The handshake gets a deadline of its own; the stream keeps the
+	// caller's cancel-only context for its lifetime.
+	handshakeCtx := ctx
+	cancel := func() {}
+	if timeout := c.opts.AttachHandshakeTimeout; timeout > 0 {
+		handshakeCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+
+	rwc, err := c.transport.Connect(handshakeCtx)
 	if err != nil {
 		return nil, fmt.Errorf("hc: attach connect: %w", err)
 	}
@@ -136,16 +148,30 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 		resize:  make(chan [2]uint16, 1),
 	}
 	s.cond = sync.NewCond(&s.mu)
-	go s.watch(ctx)
 
 	br := bufio.NewReaderSize(rwc, 64<<10)
-	if err := s.handshake(br, address, opts); err != nil {
-		if ctx.Err() != nil {
-			err = ctx.Err()
+	// The handshake reads block on the transport, which has no deadline of
+	// its own; run it beside the deadline and close the connection to
+	// unblock it.
+	handshakeDone := make(chan error, 1)
+	go func() { handshakeDone <- s.handshake(br, address, opts) }()
+	select {
+	case err = <-handshakeDone:
+	case <-handshakeCtx.Done():
+		err = handshakeCtx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else {
+			err = fmt.Errorf("hc: attach handshake: %w", err)
 		}
+		_ = rwc.Close()
+		<-handshakeDone
+	}
+	if err != nil {
 		s.end(err)
 		return nil, err
 	}
+	go s.watch(ctx)
 	go s.readLoop(br)
 	return s, nil
 }

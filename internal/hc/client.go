@@ -72,6 +72,11 @@ type Options struct {
 	// read for this long. Zero uses the 45s default, three times hc's
 	// 15s heartbeat; a negative value disables the watchdog.
 	HeartbeatTimeout time.Duration
+	// AttachHandshakeTimeout bounds one attach stream's connect and
+	// handshake, so a half-open hc cannot block the caller forever. The
+	// stream's own context still governs its lifetime afterwards. Zero
+	// uses the 15s default; a negative value disables the bound.
+	AttachHandshakeTimeout time.Duration
 	// Logf receives protocol diagnostics, such as a malformed line.
 	Logf func(format string, args ...any)
 }
@@ -89,6 +94,7 @@ var defaultBackoff = []time.Duration{
 
 const (
 	defaultHeartbeatTimeout = 45 * time.Second
+	defaultAttachHandshake  = 15 * time.Second
 	subscribeTimeout        = 10 * time.Second
 )
 
@@ -116,6 +122,9 @@ func New(opts Options) *Client {
 	}
 	if opts.HeartbeatTimeout == 0 {
 		opts.HeartbeatTimeout = defaultHeartbeatTimeout
+	}
+	if opts.AttachHandshakeTimeout == 0 {
+		opts.AttachHandshakeTimeout = defaultAttachHandshake
 	}
 	if len(opts.Backoff) == 0 {
 		opts.Backoff = defaultBackoff
