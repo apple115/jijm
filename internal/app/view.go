@@ -21,6 +21,8 @@ func (a *App) View(c *ui.Context) {
 	a.templatesView(c)
 	a.projectsView(c)
 	a.pathPickerView(c)
+	a.renameView(c)
+	a.confirmDeleteView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -39,10 +41,12 @@ func (a *App) drainNotices(c *ui.Context) {
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Padding(12, 14, 8, 14).Children(func() {
+		ui.Row(c).Padding(12, 14, 4, 14).Children(func() {
 			ui.Icon(c, iconLogo).FontSize(20).TextColor(t.Accent).Label("jijm")
 		})
+		a.filterPane(c)
 		a.projectPane(c)
+		a.chatsPane(c)
 		a.runsPane(c)
 		a.machinesPane(c)
 		a.connPane(c)
@@ -51,15 +55,29 @@ func (a *App) sidebar(c *ui.Context) {
 
 func (a *App) runsPane(c *ui.Context) {
 	t := c.Theme()
-	if len(a.runs) == 0 {
+	runs := a.filteredRuns()
+	a.runsShown = runs
+	a.selectedShownIdx = -1
+	for i := range runs {
+		if runs[i].ID == a.selectedRun {
+			a.selectedShownIdx = i
+			break
+		}
+	}
+	if len(runs) == 0 {
 		ui.Column(c).Grow(1).Center().Children(func() {
+			if cleanName(a.sidebarFilter) != "" {
+				ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).
+					Label("no matching runs")
+				return
+			}
 			ui.Icon(c, iconTerminal).FontSize(20).TextColor(t.TextMuted).Label("no runs")
 		})
 		return
 	}
-	list := ui.List(c, &a.runsList, len(a.runs)).Grow(1)
+	list := ui.List(c, &a.runsList, len(runs)).Grow(1)
 	list.Rows(func(row ui.ListRow) {
-		a.runRow(row.Context, a.runs[row.Index])
+		a.runRow(row.Context, runs[row.Index])
 	})
 	if list.Changed() {
 		a.chooseSelectedRun()

@@ -147,7 +147,7 @@ func (a *App) deleteProject(id string) {
 		a.notify("编排器运行中，稍后再删除当前项目", true)
 		return
 	}
-	client := a.hc
+	client := a.docStore()
 	if client == nil {
 		a.notify("hc 未连接", true)
 		return
@@ -341,10 +341,17 @@ func (a *App) projectsView(c *ui.Context) {
 				a.spinner(c, "projects", t.TextMuted)
 			})
 		}
-		if len(a.projects) > 0 {
+		projects := a.filteredProjects()
+		if len(projects) == 0 && cleanName(a.sidebarFilter) != "" {
+			ui.Column(c).Padding(4, 0, 6, 0).Center().Children(func() {
+				ui.Icon(c, iconSearch).FontSize(16).TextColor(t.TextMuted).
+					Label("no matching projects")
+			})
+		}
+		if len(projects) > 0 {
 			ui.Scroll(c).MaxHeight(220).Children(func() {
 				ui.Column(c).Gap(1).Children(func() {
-					for _, p := range a.projects {
+					for _, p := range projects {
 						a.projectModalRow(c, p)
 					}
 				})
@@ -381,8 +388,10 @@ func (a *App) projectsView(c *ui.Context) {
 	})
 }
 
-// projectModalRow is one project plus its delete glyph. The row itself
-// selects the project; delete is a sibling so the two clicks never nest.
+// projectModalRow is one project plus its rename and delete glyphs. The
+// row itself selects the project; the glyphs are siblings so the clicks
+// never nest. The path is shown read-only, and a remote project names its
+// machine.
 func (a *App) projectModalRow(c *ui.Context, p Project) {
 	t := c.Theme()
 	selected := p.ID == a.selectedProjectID
@@ -402,13 +411,26 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 						ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent)
 					}
 				})
-				ui.Row(c).Gap(6).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if p.Machine != "" {
+						ui.Icon(c, iconServer).FontSize(9).TextColor(t.TextMuted).
+							Tooltip("远程机器")
+					}
 					ui.Text(c, p.Host()).FontSize(9).TextColor(t.TextMuted).
 						Font("monospace").SingleLine()
 					ui.Text(c, p.Path).FontSize(9).TextColor(t.TextMuted).
-						Font("monospace").SingleLine()
+						Font("monospace").SingleLine().Tooltip("路径只读")
 				})
 			})
+		})
+		b.ContextMenu(func(m *ui.Menu) {
+			if m.Item("重命名").Chosen() {
+				a.openRename(renameProjectKind, p.ID, p.Name)
+			}
+			m.Separator()
+			if m.Item("删除").Chosen() {
+				a.requestDeleteProject(p.ID)
+			}
 		})
 		if b.Hovered() {
 			b.Background(t.SurfaceHover)
@@ -416,7 +438,9 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 		if b.Clicked() {
 			a.selectProject(p.ID)
 		}
+		iconButton(c, iconPencil, "rename project "+p.Name, "重命名项目",
+			a.projectSaving, func() { a.openRename(renameProjectKind, p.ID, p.Name) })
 		iconButton(c, iconTrash, "delete project "+p.Name, "删除项目",
-			a.projectSaving, func() { a.deleteProject(p.ID) })
+			a.projectSaving, func() { a.requestDeleteProject(p.ID) })
 	})
 }
