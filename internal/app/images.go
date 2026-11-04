@@ -261,12 +261,10 @@ func messageImageSize(w, h float32) (float32, float32) {
 
 // messageImageThumb is one attachment inside a sent bubble. The element
 // takes the scaled size, so a small picture does not reserve a large empty
-// box. Source is decoded once and cached, as with the chip.
+// box. Source is decoded when the attachment enters the draft; the view
+// only reads it, so a sending goroutine may copy the message concurrently.
 func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	t := c.Theme()
-	if img.Source == nil && !img.Placeholder && len(img.Data) > 0 {
-		img.Source, _ = ui.DecodeImage(img.Data)
-	}
 	w, h := ui.ImageSize(img.Source)
 	w, h = messageImageSize(w, h)
 	if w == 0 || h == 0 {
@@ -275,13 +273,10 @@ func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	return ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4)
 }
 
-// imageThumb draws one image, or the placeholder icon when only its
-// existence was replayed. Source is decoded once and cached on the element.
+// imageThumb draws one image, or its placeholder icon. Replayed pictures
+// and entries without a decoded Source never decode on the UI thread.
 func (a *App) imageThumb(c *ui.Context, img *ChatImage, size float32) ui.Element {
 	t := c.Theme()
-	if img.Source == nil && !img.Placeholder && len(img.Data) > 0 {
-		img.Source, _ = ui.DecodeImage(img.Data)
-	}
 	if img.Source != nil {
 		return ui.Image(c, img.Source).Width(size).Height(size).Fit(ui.Cover).Radius(4)
 	}

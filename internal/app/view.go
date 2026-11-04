@@ -271,6 +271,10 @@ func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 	ui.Column(c).Gap(4).Children(func() {
 		ui.Row(c).Gap(6).Padding(1, 0).AlignItems(ui.Center).Children(func() {
 			switch {
+			case !item.ToolDone && item.ToolUnknown:
+				// A replayed call with no recorded result never finishes;
+				// show an unknown state instead of an endless spinner.
+				ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 			case !item.ToolDone:
 				a.spinner(c, "tool:"+item.ID, t.TextMuted)
 			case item.ToolOK:
@@ -299,16 +303,18 @@ func (a *App) toolGroup(c *ui.Context, tools []ChatItem) {
 	open := a.toolGroups[key]
 
 	last := tools[len(tools)-1]
-	running, failed := toolGroupStatus(tools)
+	running, failed, unknown := toolGroupStatus(tools)
 	parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
 	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
 		Label("tool group " + strconv.Itoa(len(tools)) + " " + last.ToolDetail).
 		Children(func() {
 			switch {
-			case running:
-				a.spinner(c, "tools:"+key, t.TextMuted)
 			case failed:
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
+			case running:
+				a.spinner(c, "tools:"+key, t.TextMuted)
+			case unknown:
+				ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 			default:
 				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
 			}

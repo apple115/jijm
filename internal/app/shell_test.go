@@ -19,24 +19,44 @@ import (
 // fakeShellRPC answers Run, Kill and Rm, recording the order so a test can
 // check that a restart ends the old shell before starting a new one.
 type fakeShellRPC struct {
-	mu     sync.Mutex
-	calls  []string
-	specs  []hc.RunSpec
-	kills  []string
-	rms    []string
-	runErr error
+	mu      sync.Mutex
+	calls   []string
+	specs   []hc.RunSpec
+	kills   []string
+	rms     []string
+	runErr  error
+	killErr error
+	// rmFailures makes the next Rm calls fail, so retry behavior is visible.
+	rmFailures int
+	// runGate, when non-nil, holds every Run until the channel is closed.
+	// It deliberately ignores cancellation, so a test can make hc answer
+	// just as the panel moves on.
+	runGate    chan struct{}
+	runEntered chan struct{}
 }
 
 func (f *fakeShellRPC) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, "run")
 	f.specs = append(f.specs, spec)
-	if f.runErr != nil {
-		return hc.RunResult{}, f.runErr
+	n := len(f.specs)
+	runErr, gate, entered := f.runErr, f.runGate, f.runEntered
+	f.mu.Unlock()
+
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
+	if runErr != nil {
+		return hc.RunResult{}, runErr
 	}
 	return hc.RunResult{Terminal: hc.Terminal{
-		Address: fmt.Sprintf("t%d", 40+len(f.specs)),
+		Address: fmt.Sprintf("t%d", 40+n),
 		State:   "live",
 	}}, nil
 }
@@ -46,6 +66,9 @@ func (f *fakeShellRPC) Kill(_ context.Context, address string) (hc.Terminal, err
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "kill")
 	f.kills = append(f.kills, address)
+	if f.killErr != nil {
+		return hc.Terminal{}, f.killErr
+	}
 	return hc.Terminal{Address: address, State: "finished"}, nil
 }
 
@@ -54,6 +77,10 @@ func (f *fakeShellRPC) Rm(_ context.Context, address string) (hc.RemoveResult, e
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "rm")
 	f.rms = append(f.rms, address)
+	if f.rmFailures > 0 {
+		f.rmFailures--
+		return hc.RemoveResult{}, errors.New("terminal is still live")
+	}
 	return hc.RemoveResult{Removed: address}, nil
 }
 
@@ -207,7 +234,7 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 		t.Fatalf("labels %v no_parent %v", spec.Labels, spec.NoParent)
 	}
 	if a.shell.address != "t41" || a.shell.on != "box" || a.shell.cwd != "/srv/app" {
-		t.Fatalf("panel %+v", a.shell)
+		t.Fatalf("panel address=%q on=%q cwd=%q", a.shell.address, a.shell.on, a.shell.cwd)
 	}
 
 	attaches := h.attachCalls()
@@ -329,7 +356,7 @@ func TestShellCloseKillsAndRemoves(t *testing.T) {
 	a.closeShell()
 	if a.shell.phase != shellIdle || a.shell.address != "" ||
 		a.shell.conn != nil || a.shell.screen != nil {
-		t.Fatalf("close left state: %+v", a.shell)
+		t.Fatalf("close left phase=%d address=%q", a.shell.phase, a.shell.address)
 	}
 	if !conn.isClosed() {
 		t.Fatal("close left the stream open")
@@ -344,6 +371,160 @@ func TestShellCloseKillsAndRemoves(t *testing.T) {
 	}
 	if len(kills) != 1 || kills[0] != address || len(rms) != 1 || rms[0] != address {
 		t.Fatalf("kills %v rms %v address %q", kills, rms, address)
+	}
+}
+
+// blockRuns makes the fake hold every Run until release is called. hc is
+// modelled as answering even though the panel already cancelled.
+func (h *shellHarness) blockRuns() (release func()) {
+	h.t.Helper()
+	gate := make(chan struct{})
+	h.runner.mu.Lock()
+	h.runner.runGate = gate
+	h.runner.runEntered = make(chan struct{}, 8)
+	h.runner.mu.Unlock()
+	return func() { close(gate) }
+}
+
+func (h *shellHarness) waitRunEntered() {
+	h.t.Helper()
+	h.runner.mu.Lock()
+	entered := h.runner.runEntered
+	h.runner.mu.Unlock()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("Run never started")
+	}
+}
+
+func hasCall(calls []string, want string) bool {
+	for _, call := range calls {
+		if call == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestShellCloseWhileStartingEndsTheTerminal(t *testing.T) {
+	h := newShellHarness(t)
+	release := h.blockRuns()
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitRunEntered()
+
+	// hc has not answered yet, so the panel has no address; closing must
+	// still end the terminal once Run returns.
+	a.closeShell()
+	release()
+
+	h.waitFor("the started terminal is ended", func() bool {
+		_, kills, rms, _ := h.runner.snapshot()
+		return hasCall(kills, "t41") && hasCall(rms, "t41")
+	})
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("close left phase=%d address=%q", a.shell.phase, a.shell.address)
+	}
+	calls, _, _, _ := h.runner.snapshot()
+	if !hasCall(calls, "run") {
+		t.Fatalf("calls %v", calls)
+	}
+}
+
+func TestShellRestartWhileStartingEndsOldAndStartsNew(t *testing.T) {
+	h := newShellHarness(t)
+	release := h.blockRuns()
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitRunEntered()
+
+	a.restartShell()
+	release()
+
+	h.waitFor("the new shell is live", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == "t42"
+	})
+	_, kills, rms, _ := h.runner.snapshot()
+	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
+		t.Fatalf("old terminal not ended: kills %v rms %v", kills, rms)
+	}
+	if a.shell.address == "t41" {
+		t.Fatal("the restarted panel kept the old address")
+	}
+}
+
+func TestShellStopWhileStartingWaitsForCleanup(t *testing.T) {
+	h := newShellHarness(t)
+	release := h.blockRuns()
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitRunEntered()
+
+	// Release hc in the background: Stop must wait for the answering start
+	// and its Kill/Rm before closing the connection.
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		release()
+		close(released)
+	}()
+	a.Stop()
+	<-released
+
+	_, kills, rms, _ := h.runner.snapshot()
+	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
+		t.Fatalf("Stop left a live shell: kills %v rms %v", kills, rms)
+	}
+}
+
+// TestShellStaleStartReplyEndsTheTerminal covers the window the old code
+// lost: Run had answered, but the panel's generation changed before the
+// posted reply was handled.
+func TestShellStaleStartReplyEndsTheTerminal(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	start := a.registerShellStart()
+	if !start.setAddress("t99") {
+		t.Fatal("a fresh start should own its address")
+	}
+	gen := a.shell.gen
+	a.clearShell()
+	a.finishShellStart(gen, start, "t99", nil, nil, nil)
+
+	h.waitFor("the stale terminal is ended", func() bool {
+		_, kills, rms, _ := h.runner.snapshot()
+		return hasCall(kills, "t99") && hasCall(rms, "t99")
+	})
+}
+
+func TestShellKillRmRetriesRemoveAndRecordsFailures(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+
+	h.runner.mu.Lock()
+	h.runner.rmFailures = 1
+	h.runner.mu.Unlock()
+	a.shellKillRm("t1")
+	calls, kills, rms, _ := h.runner.snapshot()
+	if strings.Join(calls, " ") != "kill rm rm" || len(kills) != 1 || len(rms) != 2 {
+		t.Fatalf("retry calls %v kills %v rms %v", calls, kills, rms)
+	}
+	if got := a.shellCleanupError(); got != "" {
+		t.Fatalf("a successful retry was recorded as failure: %q", got)
+	}
+
+	h.runner.mu.Lock()
+	h.runner.rmFailures = 100
+	h.runner.killErr = errors.New("kill refused")
+	h.runner.mu.Unlock()
+	a.shellKillRm("t2")
+	msg := a.shellCleanupError()
+	if !strings.Contains(msg, "kill t2") || !strings.Contains(msg, "rm t2") {
+		t.Fatalf("cleanup failures were not recorded: %q", msg)
 	}
 }
 
@@ -399,7 +580,7 @@ func TestShellStopKillsAndRemoves(t *testing.T) {
 		t.Fatalf("stop kills %v rms %v address %q", kills, rms, address)
 	}
 	if a.shell.phase != shellIdle || a.shell.address != "" {
-		t.Fatalf("stop left state: %+v", a.shell)
+		t.Fatalf("stop left phase=%d address=%q", a.shell.phase, a.shell.address)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
@@ -22,7 +23,13 @@ import (
 const (
 	shellStartTimeout = 60 * time.Second
 	shellStopTimeout  = 3 * time.Second
-	shellLabel        = "jijm.shell"
+	// Kill and Rm get their own deadlines: one slow call must not starve the
+	// other. Rm can lose a race with the program's exit, so it is retried
+	// once after a short wait.
+	shellKillTimeout = 3 * time.Second
+	shellRmTimeout   = 3 * time.Second
+	shellRmRetryWait = 200 * time.Millisecond
+	shellLabel       = "jijm.shell"
 )
 
 type shellPhase uint8
@@ -43,6 +50,71 @@ type shellRPC interface {
 	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
 }
 
+// shellStart is one Run in flight. Run's address is recorded as soon as hc
+// answers, before the panel installs it, so a close, restart or Stop can
+// end the terminal even when the panel's generation has already moved on.
+// Exactly one owner takes the address for cleanup.
+type shellStart struct {
+	mu      sync.Mutex
+	address string
+	claimed bool
+	done    chan struct{}
+}
+
+// setAddress records the terminal hc created. It reports whether this
+// start still owns cleanup; false means a clear already took that duty.
+func (st *shellStart) setAddress(address string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.address = address
+	return !st.claimed
+}
+
+// take claims cleanup and returns the address, empty when none was ever
+// recorded. Only the start's own goroutine uses it, after Run answered.
+func (st *shellStart) take() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.claimed {
+		return ""
+	}
+	st.claimed = true
+	return st.address
+}
+
+// takeIfStarted is take, but only after hc has supplied an address. It is
+// what a clear uses: it must not steal cleanup from a Run still in flight.
+func (st *shellStart) takeIfStarted() string {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.claimed || st.address == "" {
+		return ""
+	}
+	st.claimed = true
+	return st.address
+}
+
+// settle marks an installed start as done; the live shell owns cleanup now.
+func (st *shellStart) settle() {
+	st.mu.Lock()
+	st.claimed = true
+	st.mu.Unlock()
+}
+
+// settled reports whether the goroutine returned and its terminal has an
+// owner. A start that finished with an unclaimed address still needs a clear
+// to take that address, even though its goroutine is gone.
+func (st *shellStart) settled() bool {
+	select {
+	case <-st.done:
+	default:
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.claimed || st.address == ""
+}
+
 // shellPanelState is the Shell tab's plain data. It lives on the UI
 // thread; the background Run/attach hands results back through post. gen
 // invalidates results from a shell the panel has already left.
@@ -59,6 +131,18 @@ type shellPanelState struct {
 	conn   terminalConn
 	screen terminalScreen
 	cancel context.CancelFunc
+
+	// starts are the Runs that have not settled yet. They are registered on
+	// the UI thread and finish on their own goroutine; a close or Stop uses
+	// them to end a terminal the panel does not have an address for.
+	starts []*shellStart
+	// cleanupMu guards cleanup, which is written by background cleanup even
+	// after Stop has taken the UI thread away.
+	cleanupMu sync.Mutex
+	cleanup   string
+	// cleanupWG tracks off-thread Kill/Rm work so Stop can wait for it
+	// before hc.Close.
+	cleanupWG sync.WaitGroup
 
 	// cols and rows are the last size the view actually laid out at, so a
 	// restart keeps the screen the size the person sees.
@@ -191,8 +275,13 @@ func (a *App) startShell() {
 	if cols <= 0 || rows <= 0 {
 		cols, rows = terminalDefaultCols, terminalDefaultRows
 	}
+	s.cleanupMu.Lock()
+	s.cleanup = ""
+	s.cleanupMu.Unlock()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	start := a.registerShellStart()
 
 	spec := hc.RunSpec{
 		Argv:     []string{shellArgv()},
@@ -205,16 +294,25 @@ func (a *App) startShell() {
 	attach := a.shellAttachFunc()
 	newTerm := a.shellNewFunc()
 	go func() {
+		defer close(start.done)
 		runCtx, runCancel := context.WithTimeout(ctx, shellStartTimeout)
 		result, err := rpc.Run(runCtx, spec)
 		runCancel()
 		if err != nil {
-			a.shellPost(func() { a.finishShellStart(gen, "", nil, nil, err) })
+			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
+			return
+		}
+		// Record the address before any later check: a close, restart or
+		// Stop can now end this terminal even if it never reaches the panel.
+		owner := start.setAddress(result.Address)
+		if !owner {
+			// A clear already took the address and is ending it.
 			return
 		}
 		if ctx.Err() != nil {
-			// The panel already moved on; do not leave the shell behind.
-			a.shellKillRmAsync(result.Address)
+			if address := start.take(); address != "" {
+				a.shellKillRm(address)
+			}
 			return
 		}
 		conn, err := attach(ctx, result.Address, hc.AttachOptions{
@@ -222,21 +320,27 @@ func (a *App) startShell() {
 			Rows: uint16(rows),
 		})
 		if err != nil {
-			a.shellKillRmAsync(result.Address)
-			a.shellPost(func() { a.finishShellStart(gen, "", nil, nil, err) })
+			if address := start.take(); address != "" {
+				a.shellKillRm(address)
+			}
+			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
 			return
 		}
 		screen, err := newTerm(conn, false)
 		if err != nil {
 			_ = conn.Close()
-			a.shellKillRmAsync(result.Address)
-			a.shellPost(func() { a.finishShellStart(gen, "", nil, nil, err) })
+			if address := start.take(); address != "" {
+				a.shellKillRm(address)
+			}
+			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
 			_ = screen.Close()
 			_ = conn.Close()
-			a.shellKillRmAsync(result.Address)
+			if address := start.take(); address != "" {
+				a.shellKillRm(address)
+			}
 			return
 		}
 		// The first frames may have arrived before the screen existed;
@@ -244,14 +348,94 @@ func (a *App) startShell() {
 		if sizeCols, sizeRows := conn.Size(); sizeCols > 0 && sizeRows > 0 {
 			screen.Resize(int(sizeCols), int(sizeRows))
 		}
-		a.shellPost(func() { a.finishShellStart(gen, result.Address, conn, screen, nil) })
+		a.shellPost(func() { a.finishShellStart(gen, start, result.Address, conn, screen, nil) })
 	}()
+}
+
+// registerShellStart records one in-flight Run. Entries are dropped when
+// they settle or when a later start sees their goroutine finished.
+func (a *App) registerShellStart() *shellStart {
+	s := &a.shell
+	a.pruneShellStarts()
+	start := &shellStart{done: make(chan struct{})}
+	s.starts = append(s.starts, start)
+	return start
+}
+
+// forgetShellStart drops a settled start from the in-flight list.
+func (a *App) forgetShellStart(start *shellStart) {
+	s := &a.shell
+	for i, st := range s.starts {
+		if st == start {
+			s.starts = append(s.starts[:i], s.starts[i+1:]...)
+			return
+		}
+	}
+}
+
+// pruneShellStarts keeps the in-flight list bounded without losing a
+// terminal: a goroutine that returned still leaves its entry while its
+// address has no owner.
+func (a *App) pruneShellStarts() {
+	s := &a.shell
+	kept := s.starts[:0]
+	for _, st := range s.starts {
+		if !st.settled() {
+			kept = append(kept, st)
+		}
+	}
+	s.starts = kept
+}
+
+// takeShellStarts claims every in-flight terminal that already has an
+// address. A Run still in flight keeps cleanup: its goroutine ends the
+// terminal once hc answers because clearShell cancelled its context.
+func (a *App) takeShellStarts() []string {
+	a.pruneShellStarts()
+	var addresses []string
+	for _, st := range a.shell.starts {
+		if address := st.takeIfStarted(); address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return addresses
+}
+
+// waitShellStarts waits up to timeout for every start to settle. A settled
+// start has completed its own cleanup, so Stop can close hc afterwards.
+func (a *App) waitShellStarts(starts []*shellStart, timeout time.Duration) {
+	if len(starts) == 0 {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for _, st := range starts {
+		select {
+		case <-st.done:
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+// waitShellCleanup waits up to timeout for off-thread Kill/Rm work.
+func (a *App) waitShellCleanup(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		a.shell.cleanupWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 // finishShellStart installs a stream only when the panel still points at
 // the same generation; a late reply from a replaced shell is closed.
-func (a *App) finishShellStart(gen int, address string, conn terminalConn, screen terminalScreen, err error) {
+func (a *App) finishShellStart(gen int, start *shellStart, address string, conn terminalConn, screen terminalScreen, err error) {
 	s := &a.shell
+	a.forgetShellStart(start)
 	if gen != s.gen {
 		if screen != nil {
 			_ = screen.Close()
@@ -259,13 +443,20 @@ func (a *App) finishShellStart(gen int, address string, conn terminalConn, scree
 		if conn != nil {
 			_ = conn.Close()
 		}
+		// A clear normally claimed the address already; this covers a late
+		// reply that arrived before the clear looked at the start list.
+		if address := start.take(); address != "" {
+			a.shellKillRmAsync(address)
+		}
 		return
 	}
 	if err != nil {
+		start.settle()
 		s.phase = shellFailed
 		s.err = err.Error()
 		return
 	}
+	start.settle()
 	s.address, s.conn, s.screen = address, conn, screen
 	s.phase = shellLive
 	a.watchShellDone(gen)
@@ -295,8 +486,9 @@ func (a *App) finishShellExit(gen int, err error) {
 }
 
 // clearShell closes the stream and the emulator, invalidates results in
-// flight and forgets the shell, returning the address to end in hc. The
-// last layout size is kept for the next start.
+// flight and forgets the shell, returning the live address to end in hc.
+// A pending start is cancelled; its goroutine ends its own terminal when
+// hc answers. The last layout size is kept for the next start.
 func (a *App) clearShell() string {
 	s := &a.shell
 	address := s.address
@@ -317,10 +509,16 @@ func (a *App) clearShell() string {
 	return address
 }
 
-// closeShell ends and removes the shell, leaving the tab empty.
+// closeShell ends and removes the shell, leaving the tab empty. It also
+// claims the address of a start that hc has already answered but the panel
+// has not installed.
 func (a *App) closeShell() {
 	address := a.clearShell()
+	addresses := a.takeShellStarts()
 	a.shellKillRmAsync(address)
+	for _, pending := range addresses {
+		a.shellKillRmAsync(pending)
+	}
 }
 
 // restartShell ends and removes the shell, then starts a new one on the
@@ -330,6 +528,10 @@ func (a *App) restartShell() {
 		return
 	}
 	old := a.clearShell()
+	olds := a.takeShellStarts()
+	if old != "" {
+		olds = append(olds, old)
+	}
 	on, cwd := a.shellTarget()
 	s := &a.shell
 	s.gen++
@@ -339,15 +541,18 @@ func (a *App) restartShell() {
 	s.err, s.exitErr = "", nil
 
 	if a.shellClient() == nil {
+		for _, address := range olds {
+			a.shellKillRmAsync(address)
+		}
 		s.phase = shellFailed
 		s.err = errTerminalNoHC.Error()
 		return
 	}
+	s.cleanupWG.Add(1)
 	go func() {
-		if old != "" {
-			ctx, cancel := context.WithTimeout(context.Background(), shellStopTimeout)
-			a.shellKillRm(ctx, old)
-			cancel()
+		defer s.cleanupWG.Done()
+		for _, address := range olds {
+			a.shellKillRm(address)
 		}
 		a.shellPost(func() {
 			if s.gen != gen || a.stopping {
@@ -359,39 +564,97 @@ func (a *App) restartShell() {
 	}()
 }
 
-// stopShell ends and removes the shell with the window. It is synchronous
-// enough to reach hc before Stop closes the RPC connection.
+// stopShell ends and removes the shell with the window. It cancels pending
+// starts, waits for them to finish their own Kill/Rm, then ends any live
+// address synchronously before Stop closes the RPC connection.
 func (a *App) stopShell() {
 	address := a.clearShell()
-	if address == "" {
-		return
+	starts := append([]*shellStart(nil), a.shell.starts...)
+	addresses := a.takeShellStarts()
+	if address != "" {
+		addresses = append(addresses, address)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), shellStopTimeout)
-	defer cancel()
-	a.shellKillRm(ctx, address)
+
+	a.waitShellStarts(starts, shellStopTimeout)
+	// A start that answered while we waited either ended itself or left an
+	// address for us; collect the latter.
+	addresses = append(addresses, a.takeShellStarts()...)
+	for _, pending := range addresses {
+		a.shellKillRm(pending)
+	}
+	a.waitShellCleanup(shellStopTimeout)
 }
 
 // shellKillRm hangs up the shell's program, then removes the finished
-// terminal. Failure is ignored: a shell hc already forgot needs no
-// further cleanup.
-func (a *App) shellKillRm(ctx context.Context, address string) {
+// terminal. Each RPC has its own deadline; an Rm that raced the program's
+// exit is retried once. Failures are recorded on the panel rather than
+// silently dropped.
+func (a *App) shellKillRm(address string) {
 	rpc := a.shellClient()
 	if rpc == nil || address == "" {
 		return
 	}
-	_, _ = rpc.Kill(ctx, address)
-	_, _ = rpc.Rm(ctx, address)
+	killCtx, killCancel := context.WithTimeout(context.Background(), shellKillTimeout)
+	_, killErr := rpc.Kill(killCtx, address)
+	killCancel()
+	if killErr != nil {
+		a.noteShellCleanup("kill", address, killErr)
+	}
+
+	if a.shellRmOnce(rpc, address) == nil {
+		return
+	}
+	// Rm can lose a race with the program's exit; give it a moment and try
+	// once more before recording the failure.
+	time.Sleep(shellRmRetryWait)
+	if err := a.shellRmOnce(rpc, address); err != nil {
+		a.noteShellCleanup("rm", address, err)
+	}
 }
 
-// shellKillRmAsync is shellKillRm off the UI thread, for tab actions.
+func (a *App) shellRmOnce(rpc shellRPC, address string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), shellRmTimeout)
+	defer cancel()
+	_, err := rpc.Rm(ctx, address)
+	return err
+}
+
+// noteShellCleanup records the last cleanup failure for the panel's header.
+func (a *App) noteShellCleanup(step, address string, err error) {
+	if err == nil {
+		return
+	}
+	msg := step + " " + address + ": " + err.Error()
+	s := &a.shell
+	s.cleanupMu.Lock()
+	if s.cleanup == "" {
+		s.cleanup = msg
+	} else if !strings.Contains(s.cleanup, msg) {
+		// Keep the Kill failure when Rm also fails, and do not stack the
+		// same message on repeated attempts.
+		s.cleanup += "; " + msg
+	}
+	s.cleanupMu.Unlock()
+}
+
+// shellCleanupError is the last cleanup failure, if any.
+func (a *App) shellCleanupError() string {
+	s := &a.shell
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	return s.cleanup
+}
+
+// shellKillRmAsync is shellKillRm off the UI thread, for tab actions. Its
+// work is tracked so App.Stop can wait for it before closing hc.
 func (a *App) shellKillRmAsync(address string) {
 	if address == "" {
 		return
 	}
+	a.shell.cleanupWG.Add(1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), shellStopTimeout)
-		defer cancel()
-		a.shellKillRm(ctx, address)
+		defer a.shell.cleanupWG.Done()
+		a.shellKillRm(address)
 	}()
 }
 
@@ -467,8 +730,13 @@ func (a *App) shellHeader(c *ui.Context) {
 			}
 			ui.Icon(c, iconAlert).FontSize(12).TextColor(color).Tooltip(text)
 		}
-		iconButton(c, iconRefresh, "restart shell", "重启", a.stopping ||
-			s.phase == shellStarting, a.restartShell)
+		// A failure to end an old terminal is shown, not silently dropped.
+		if msg := a.shellCleanupError(); msg != "" {
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
+		}
+		// Restart may cancel a start still in flight; closeShell does the
+		// same, and both guarantee the old terminal is ended.
+		iconButton(c, iconRefresh, "restart shell", "重启", a.stopping, a.restartShell)
 		iconButton(c, iconEsc, "close shell", "关闭", a.stopping ||
 			s.phase == shellIdle, a.closeShell)
 	})

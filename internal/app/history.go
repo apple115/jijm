@@ -401,6 +401,8 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	}
 	c.items = items
 	a.syncChats()
+	// A replay replaces a chat's rows; drop group states it no longer owns.
+	a.pruneToolGroups()
 }
 
 // historyReplayable reports whether a chat still has no conversation rows.
@@ -439,18 +441,25 @@ func historyItems(items []transcript.Item) []ChatItem {
 	textSeq := make(map[string]int)
 	toolSeq := make(map[string]int)
 	var openTools []string
+	// lastUser is the bubble the current message's blocks may extend. It
+	// lets a message's images and text share one bubble instead of one
+	// bubble per content block.
+	lastUser := -1
+	lastUserUUID := ""
 
 	for _, it := range items {
 		switch {
 		case it.ToolName != "":
+			lastUser = -1
 			seq := toolSeq[it.UUID]
 			toolSeq[it.UUID]++
 			id := fmt.Sprintf("%s%s:%d", historyToolPrefix, it.UUID, seq)
 			out = append(out, ChatItem{
-				ID:         id,
-				Kind:       ChatTool,
-				ToolName:   it.ToolName,
-				ToolDetail: toolCommand(it.ToolName, []byte(it.ToolInput)),
+				ID:          id,
+				Kind:        ChatTool,
+				ToolName:    it.ToolName,
+				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
+				ToolUnknown: true, // until a result says otherwise
 			})
 			openTools = append(openTools, id)
 		case it.Images > 0 && it.Role == "user":
@@ -460,6 +469,10 @@ func historyItems(items []transcript.Item) []ChatItem {
 			for i := range images {
 				images[i] = ChatImage{Name: "image", Placeholder: true}
 			}
+			if lastUser >= 0 && lastUserUUID == it.UUID {
+				out[lastUser].Images = append(out[lastUser].Images, images...)
+				continue
+			}
 			seq := textSeq[it.UUID]
 			textSeq[it.UUID]++
 			out = append(out, ChatItem{
@@ -467,7 +480,15 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Kind:   ChatUser,
 				Images: images,
 			})
+			lastUser, lastUserUUID = len(out)-1, it.UUID
 		case it.Text != "" && it.Role == "user":
+			// Text arriving after its message's images fills the image
+			// bubble rather than opening a second one.
+			if lastUser >= 0 && lastUserUUID == it.UUID && out[lastUser].Text == "" {
+				textSeq[it.UUID]++ // keep a later block's id distinct
+				out[lastUser].Text = it.Text
+				continue
+			}
 			seq := textSeq[it.UUID]
 			textSeq[it.UUID]++
 			out = append(out, ChatItem{
@@ -475,7 +496,9 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Kind: ChatUser,
 				Text: it.Text,
 			})
+			lastUser, lastUserUUID = len(out)-1, it.UUID
 		case it.Text != "" && it.Role == "assistant":
+			lastUser = -1
 			seq := textSeq[it.UUID]
 			textSeq[it.UUID]++
 			out = append(out, ChatItem{
@@ -484,6 +507,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Text: it.Text,
 			})
 		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
+			lastUser = -1
 			if len(openTools) == 0 {
 				continue
 			}
@@ -495,6 +519,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				}
 				out[i].ToolDone = true
 				out[i].ToolOK = it.ToolOK
+				out[i].ToolUnknown = false
 				out[i].ToolSummary = truncate(stripANSI(it.ToolResult), 2000)
 				break
 			}
