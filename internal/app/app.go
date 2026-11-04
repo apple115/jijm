@@ -198,7 +198,13 @@ type App struct {
 	// a held paste key does not start a helper per repeat.
 	clipboardBusy bool
 	sending       bool
-	acting        bool
+
+	// hcWorker is the hc surface the run card's controls use. Production
+	// leaves it nil, which means a.hc; tests install a fake
+	// (worker_actions.go).
+	hcWorker workerAPI
+	// worker is the run card's control state (worker_actions.go).
+	worker workerState
 
 	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
 	// A nil orch means the chat cannot send yet: it is starting, failed,
@@ -1118,55 +1124,6 @@ func waitReady(ctx context.Context, client *hc.Client, address string) error {
 func isNotFound(err error) bool {
 	var rpc *hc.RPCError
 	return errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found")
-}
-
-// pressKeys presses named keys on the selected run.
-func (a *App) pressKeys(keys ...string) {
-	r, ok := a.selected()
-	if !ok || a.acting || a.hc == nil || r.State != "live" {
-		return
-	}
-
-	client, address := a.hc, r.Terminal
-	a.acting = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
-		defer cancel()
-		_, err := client.Keys(ctx, address, keys...)
-		a.submit(func() {
-			a.acting = false
-			if err != nil {
-				a.notify("按键失败："+err.Error(), true)
-			}
-			a.readLater(address, 0)
-		})
-	}()
-}
-
-// interrupt stops the selected run's current turn (terminal.interrupt,
-// not a kill).
-func (a *App) interrupt() {
-	r, ok := a.selected()
-	if !ok || a.acting || a.hc == nil || r.State != "live" {
-		return
-	}
-
-	client, address := a.hc, r.Terminal
-	a.acting = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
-		defer cancel()
-		result, err := client.Interrupt(ctx, address)
-		a.submit(func() {
-			a.acting = false
-			if err != nil {
-				a.notify("中断失败："+err.Error(), true)
-			} else if result.Outcome == "still_working" {
-				a.notify("仍在运行", true)
-			}
-			a.readLater(address, 0)
-		})
-	}()
 }
 
 // openNewWorker opens the create form with the current run's directory.

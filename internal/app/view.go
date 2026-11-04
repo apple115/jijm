@@ -32,6 +32,7 @@ func (a *App) View(c *ui.Context) {
 	a.settingsView(c)
 	a.renameView(c)
 	a.confirmDeleteView(c)
+	a.workerSendView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -525,18 +526,47 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 	})
 }
 
+// runActions is the card's person controls. They act on this run, not on
+// whatever the sidebar has selected, and each one reconciles after it
+// finishes (worker_actions.go).
 func (a *App) runActions(c *ui.Context, r Run) {
-	live := r.State == "live" && a.hc != nil
+	t := c.Theme()
+	ops := a.workerRPC()
+	live := r.State == "live" && ops != nil
+	busy := a.workerBusy(r.ID)
 	ui.Row(c).Gap(4).Padding(2, 0, 0, 0).Children(func() {
-		iconButton(c, iconRefresh, "refresh", "读取屏幕", !live, func() {
+		iconButton(c, iconRefresh, "refresh worker screen", "读取屏幕", ops == nil, func() {
 			delete(a.readKeys, r.ID)
 			a.readLater(r.Terminal, readLines(r))
 		})
-		iconButton(c, iconStop, "interrupt", "中断 worker turn", !live || a.acting, a.interrupt)
+		iconButton(c, iconSend, "send worker message", "发送消息", !live || busy,
+			func() { a.openWorkerSend(r) })
+		iconButton(c, iconStop, "interrupt worker", "中断 worker turn", !live || busy,
+			func() { a.interruptRun(r) })
+		iconButton(c, iconPower, "kill worker", "结束 worker（需确认）", !live || busy,
+			func() { a.requestRunKill(r) })
+		iconButton(c, iconTrash, "remove worker", "移除 worker（需确认；仅非 live）",
+			live || ops == nil || busy, func() { a.requestRunRm(r) })
+		if live {
+			// A disabled button's own tooltip stays hidden, so this glyph
+			// carries the reason rm cannot be clicked yet.
+			ui.Icon(c, iconLock).FontSize(10).TextColor(t.TextMuted).
+				Label("remove needs kill").Tooltip("worker 运行中，先结束再移除")
+		}
+		iconButton(c, iconTerminal, "open worker terminal", "打开终端", ops == nil,
+			func() { a.openRunTerminal(r) })
 		ui.Spacer(c)
-		iconButton(c, iconEnter, "enter", "Enter", !live || a.acting, func() { a.pressKeys("enter") })
-		iconButton(c, iconEsc, "escape", "Esc", !live || a.acting, func() { a.pressKeys("esc") })
+		iconButton(c, iconEnter, "enter worker", "Enter", !live || busy,
+			func() { a.pressRunKeys(r, "enter") })
+		iconButton(c, iconEsc, "escape worker", "Esc", !live || busy,
+			func() { a.pressRunKeys(r, "esc") })
 	})
+	if a.worker.confirm.runID == r.ID {
+		a.runConfirmRow(c, r)
+	}
+	if line, ok := a.workerLine(r.ID); ok {
+		a.runActionLine(c, line)
+	}
 }
 
 // composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
