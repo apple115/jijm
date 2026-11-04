@@ -675,11 +675,11 @@ func (a *App) reconnectHC() {
 	a.hc = nil
 	a.conn = hc.ConnStatus{}
 	a.machinesLoaded = false
-	a.projectsLoaded = false
-	// The new hc is a different document server: its chats document has
-	// its own version and merge base, so none of the old server's chat
-	// state may be reused for a write.
+	// The new hc is a different document server: its chats and projects
+	// documents have their own version and merge base, so none of the old
+	// server's state may be reused for a write.
 	a.resetChatDocuments()
+	a.resetProjectDocuments()
 	a.startHCClient(a.runCtx)
 	a.notify("hc 路径已更新，正在重连", false)
 }

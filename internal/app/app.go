@@ -255,6 +255,10 @@ type App struct {
 	projectsLoading   bool
 	projectsLoaded    bool
 	projectSaving     bool
+	// projectsEpoch identifies the project document server. A reconnect
+	// bumps it so reads and writes still in flight from the old hc client
+	// cannot install their state or CAS token.
+	projectsEpoch uint64
 	// projectsLoadErrShown dedupes the load-failure toast for one streak.
 	projectsLoadErrShown bool
 
