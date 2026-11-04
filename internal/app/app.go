@@ -99,8 +99,9 @@ type ChatItem struct {
 // App is the window's state. All fields except win and hc are read and
 // written on the UI thread only.
 type App struct {
-	win    *mygo.Window
-	hcPath string
+	win         *mygo.Window
+	resizeTimer *time.Timer // debounces window size saves
+	hcPath      string
 
 	hc       *hc.Client
 	cancel   context.CancelFunc
@@ -111,14 +112,16 @@ type App struct {
 	machines []Machine
 	cwd      string
 
-	selectedRun   string
-	pendingSelect string
-	selectedIdx   int
-	runsList      ui.ListState
-	machinesList  ui.ListState
-	chatList      ui.ListState
-	openCards     map[string]*bool
-	sidebarWidth  float32
+	selectedRun        string
+	pendingSelect      string
+	restoringSelection bool   // pendingSelect came from the saved settings
+	savedSelection     string // the last run id written to disk
+	selectedIdx        int
+	runsList           ui.ListState
+	machinesList       ui.ListState
+	chatList           ui.ListState
+	openCards          map[string]*bool
+	sidebarWidth       float32
 
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
@@ -213,7 +216,31 @@ func New(hcPath string) *App {
 
 // AttachWindow gives the shell the window used to submit background
 // results. Call it before Start.
-func (a *App) AttachWindow(w *mygo.Window) { a.win = w }
+func (a *App) AttachWindow(w *mygo.Window) {
+	a.win = w
+	w.OnResize(a.noteWindowSize)
+}
+
+// noteWindowSize saves the window's size after a resize, once the user
+// stops dragging. It runs on the UI thread; the write itself happens in
+// the background (docs/architecture.md 8.3).
+func (a *App) noteWindowSize() {
+	if a.win == nil || a.runCtx == nil {
+		return
+	}
+	width, height := a.win.Size()
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if a.resizeTimer != nil {
+		a.resizeTimer.Stop()
+	}
+	a.resizeTimer = time.AfterFunc(250*time.Millisecond, func() {
+		queueSettings(func(s *settingsState) {
+			s.Window = &settingsWindow{W: width, H: height}
+		})
+	})
+}
 
 // Start connects to hc and begins the 30s terminal.list reconcile. A
 // missing hc is reported in the sidebar; it is never started by the GUI
@@ -225,6 +252,8 @@ func (a *App) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
 	a.runCtx = ctx
+
+	a.restoreSettings(loadSettings())
 
 	client := hc.New(hc.Options{Path: a.hcPath})
 	client.SetHandlers(hc.Handlers{
@@ -479,20 +508,34 @@ func (a *App) refreshMachines() {
 
 // syncSelection keeps the chosen run by ID, not by row index, so a run
 // added above does not move the choice. A just-started run is remembered
-// until its terminal shows up in the snapshot.
+// until its terminal shows up in the snapshot. A run restored from the
+// saved settings is treated the same way, but if the first non-empty
+// snapshot does not list it, it is gone and the first run takes over.
 func (a *App) syncSelection() {
+	defer a.persistSelection()
+
 	if a.pendingSelect != "" {
 		for i, r := range a.runs {
 			if r.ID == a.pendingSelect {
 				a.pendingSelect = ""
+				a.restoringSelection = false
 				a.selectedRun = r.ID
 				a.selectedIdx = i
 				return
 			}
 		}
-		// The start call returned before the created event did.
-		a.selectedIdx = -1
-		return
+		if a.restoringSelection {
+			if len(a.runs) == 0 {
+				a.selectedIdx = -1
+				return
+			}
+			a.pendingSelect = ""
+			a.restoringSelection = false
+		} else {
+			// The start call returned before the created event did.
+			a.selectedIdx = -1
+			return
+		}
 	}
 	index := -1
 	for i, r := range a.runs {
@@ -511,6 +554,18 @@ func (a *App) syncSelection() {
 	a.selectedIdx = index
 }
 
+// persistSelection writes the chosen run in the background. An empty
+// selection keeps the last saved run, so an empty snapshot at startup does
+// not forget it.
+func (a *App) persistSelection() {
+	if a.selectedRun == "" || a.selectedRun == a.savedSelection {
+		return
+	}
+	id := a.selectedRun
+	a.savedSelection = id
+	queueSettings(func(s *settingsState) { s.SelectedRun = id })
+}
+
 func (a *App) chooseSelectedRun() {
 	if a.selectedIdx < 0 || a.selectedIdx >= len(a.runs) {
 		return
@@ -522,6 +577,7 @@ func (a *App) chooseSelectedRun() {
 // screen if its card is open.
 func (a *App) selectRun(id string) {
 	a.pendingSelect = ""
+	a.restoringSelection = false
 	a.selectedRun = id
 	a.syncSelection()
 	delete(a.readKeys, id)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"jijm/internal/claude"
@@ -120,7 +121,7 @@ func (a *App) noteSession(id string) {
 		return
 	}
 	a.sessionID = id
-	go saveSettings(settingsState{SessionID: id})
+	queueSettings(func(s *settingsState) { s.SessionID = id })
 }
 
 // applySDK is the ChatItem projection of one raw SDK message
@@ -352,11 +353,36 @@ func truncate(s string, limit int) string {
 	return string(r[:limit]) + "…"
 }
 
-// settingsState is the only thing jijm persists today: the Claude session
-// id, so a restart resumes the same conversation. Window state is added
-// when the window can be moved (docs/architecture.md 8.3).
+// settingsState is the only thing jijm persists (docs/architecture.md
+// 8.3): the Claude session id so a restart resumes the same conversation,
+// the run the window followed, and the window's size. An old file with
+// just session_id loads with the other fields empty.
 type settingsState struct {
-	SessionID string `json:"session_id,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	SelectedRun string          `json:"selected_run,omitempty"`
+	Window      *settingsWindow `json:"window,omitempty"`
+}
+
+type settingsWindow struct {
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// restoreSettings applies the saved run and window size. Start calls it
+// with the file it read; the run is waited for until a snapshot lists it,
+// and falls back to the first run when it is gone.
+func (a *App) restoreSettings(s settingsState) {
+	if s.SelectedRun != "" {
+		a.pendingSelect = s.SelectedRun
+		a.restoringSelection = true
+		a.savedSelection = s.SelectedRun
+	}
+	if s.Window == nil || a.win == nil {
+		return
+	}
+	if s.Window.W > 0 && s.Window.H > 0 {
+		a.win.SetSize(s.Window.W, s.Window.H)
+	}
 }
 
 func settingsPath() string {
@@ -415,4 +441,38 @@ func saveSettings(s settingsState) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+var (
+	settingsMu      sync.Mutex
+	settingsStarted sync.Once
+	settingsPending sync.WaitGroup
+	settingsUpdates = make(chan func(*settingsState), 64)
+)
+
+// queueSettings patches the settings file in the background. One writer
+// goroutine applies patches in the order they were queued, so a later
+// selection cannot be overwritten by an earlier save. Callers only hand
+// over plain data, never *ui.Context or ui.Element.
+func queueSettings(patch func(*settingsState)) {
+	settingsStarted.Do(func() { go writeSettings() })
+	settingsPending.Add(1)
+	settingsUpdates <- patch
+}
+
+func writeSettings() {
+	for patch := range settingsUpdates {
+		settingsMu.Lock()
+		s := loadSettings()
+		patch(&s)
+		_ = saveSettings(s)
+		settingsMu.Unlock()
+		settingsPending.Done()
+	}
+}
+
+// waitSettings blocks until the queued writes finish. Tests use it before
+// removing their temporary config directory; the app never waits.
+func waitSettings() {
+	settingsPending.Wait()
 }

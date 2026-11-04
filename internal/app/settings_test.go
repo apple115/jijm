@@ -1,0 +1,165 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// TestMain gives every test a temporary settings file, so a test that
+// selects a run never writes the real user config.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "jijm-settings-*")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("JIJM_SETTINGS", filepath.Join(dir, "settings.json"))
+	code := m.Run()
+	waitSettings()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func settingsFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	t.Setenv("JIJM_SETTINGS", path)
+	return path
+}
+
+func TestSettingsRoundTrip(t *testing.T) {
+	path := settingsFile(t)
+	want := settingsState{
+		SessionID:   "sess-1",
+		SelectedRun: "0123456789abcdef",
+		Window:      &settingsWindow{W: 1200, H: 800},
+	}
+	if err := saveSettings(want); err != nil {
+		t.Fatal(err)
+	}
+
+	got := loadSettings()
+	if got.SessionID != want.SessionID || got.SelectedRun != want.SelectedRun {
+		t.Fatalf("loaded %+v", got)
+	}
+	if got.Window == nil || got.Window.W != 1200 || got.Window.H != 800 {
+		t.Fatalf("window %+v", got.Window)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"session_id", "selected_run", "window"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("missing %q in %s", key, raw)
+		}
+	}
+}
+
+func TestSettingsWithoutRunOrWindowLeaveThemEmpty(t *testing.T) {
+	path := settingsFile(t)
+	if err := os.WriteFile(path, []byte(`{"session_id":"old-session"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := loadSettings()
+	if got.SessionID != "old-session" || got.SelectedRun != "" || got.Window != nil {
+		t.Fatalf("legacy settings %+v", got)
+	}
+
+	if err := saveSettings(got); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`"window"`)) || bytes.Contains(raw, []byte(`"selected_run"`)) {
+		t.Fatalf("empty fields must be omitted: %s", raw)
+	}
+}
+
+func TestRestoreSelectsSavedRunWhenItAppears(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.restoreSettings(settingsState{SelectedRun: "fedcba9876543210"})
+
+	// No snapshot yet: the chosen run is remembered, not faked.
+	a.syncSelection()
+	if a.selectedRun != "" || a.pendingSelect != "fedcba9876543210" {
+		t.Fatalf("before snapshot selected=%q pending=%q", a.selectedRun, a.pendingSelect)
+	}
+
+	a.runs = []Run{{ID: "0123456789abcdef"}, {ID: "fedcba9876543210"}}
+	a.syncSelection()
+	if a.selectedRun != "fedcba9876543210" || a.selectedIdx != 1 {
+		t.Fatalf("restored %q at %d", a.selectedRun, a.selectedIdx)
+	}
+	if a.pendingSelect != "" || a.restoringSelection {
+		t.Fatalf("still waiting: pending=%q restoring=%v", a.pendingSelect, a.restoringSelection)
+	}
+}
+
+func TestMissingSavedRunFallsBackToFirstRun(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.restoreSettings(settingsState{SelectedRun: "deadbeefdeadbeef"})
+
+	a.runs = []Run{{ID: "0123456789abcdef"}, {ID: "fedcba9876543210"}}
+	a.syncSelection()
+	if a.selectedRun != "0123456789abcdef" || a.selectedIdx != 0 {
+		t.Fatalf("fallback %q at %d", a.selectedRun, a.selectedIdx)
+	}
+	if a.pendingSelect != "" || a.restoringSelection {
+		t.Fatalf("still waiting: pending=%q restoring=%v", a.pendingSelect, a.restoringSelection)
+	}
+
+	waitSettings()
+	if got := loadSettings().SelectedRun; got != "0123456789abcdef" {
+		t.Fatalf("saved selection %q", got)
+	}
+}
+
+func TestSelectingARunIsSaved(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.runs = []Run{{ID: "fedcba9876543210"}}
+	a.syncSelection()
+
+	waitSettings()
+	if got := loadSettings().SelectedRun; got != "fedcba9876543210" {
+		t.Fatalf("saved selection %q", got)
+	}
+}
+
+func TestSessionSaveKeepsOtherSettings(t *testing.T) {
+	settingsFile(t)
+	if err := saveSettings(settingsState{
+		SelectedRun: "0123456789abcdef",
+		Window:      &settingsWindow{W: 1000, H: 700},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.noteSession("sess-2")
+	waitSettings()
+
+	got := loadSettings()
+	if got.SessionID != "sess-2" {
+		t.Fatalf("session %q", got.SessionID)
+	}
+	if got.SelectedRun != "0123456789abcdef" {
+		t.Fatalf("selection lost: %q", got.SelectedRun)
+	}
+	if got.Window == nil || got.Window.W != 1000 || got.Window.H != 700 {
+		t.Fatalf("window lost: %+v", got.Window)
+	}
+}
