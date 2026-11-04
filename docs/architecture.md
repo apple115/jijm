@@ -2,7 +2,7 @@
 
 > 一句话：**jijm 是一个 Chat 形式的 mygo 原生 GUI；你像聊天一样给编排器下任务，编排器 v1 只有 Claude Code（官方 Agent SDK），通过 `hc`（herdr-core）的 JSON-RPC 管理本机和 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI 终端。**
 
-产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。后续的 Browser / Git / Files 是**跟随当前 Run 的辅助面板**，不是另一个应用。
+产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。右侧检查器里的 Git / Terminal / Files / Browser 是**跟随当前项目或 Run 的辅助面板**，不是另一个应用。
 
 本文只描述架构，不描述实现细节。所有决策都按同一个标准检查：
 
@@ -17,7 +17,7 @@
 1. **hc 已经能做的，不重写。** 终端生命周期、状态、事件、远程机器、文件读写、模板、持久化，hc 都有。
 2. **编排器用 hc CLI 能做的，不加 GUI 代码。** 编排逻辑是 agent 的事，不是 UI 的事。
 3. **必须活过 GUI 退出的状态，放 hc，不放 GUI。** 用 terminal、label、doc，不用本地数据库。
-4. **需要真实 TUI 交互的，交给 `hc attach` / Herdr app。** v1 的 GUI 只读文本快照，不重造终端。
+4. **需要真实 TUI 交互的，接 `hc attach` 的 framed 流，用 mygo 的终端组件渲染。** 不重造终端。
 5. **新增状态存储 / 守护进程 / 网络监听 / WebView 之前，必须先证明 hc 的 label + doc 不够。**
 
 由此得到五条硬约束：
@@ -46,8 +46,8 @@
 - 不管 Tailscale：GUI 不安装、不配置、不探测 Tailscale。
 - 不在远端安装 hc / agent；远端环境由用户准备。模板只在用户明确点击时写入，不算运行时安装。
 - 不做多用户、权限系统、审计。
-- 不做完整自研终端模拟器：直接复用 mygo 的 `plugins/terminal`（Ghostty VT，自绘）；v1 只读 `terminal.read` 文本，v2 接 `terminal.attach` framed 流。
-- v1 不做内嵌 Browser / Files；Git 只读面板随 M3 提供。面板只做 hc 的投影（见 10.5），全部用 mygo 原生组件渲染，不引入本地文件/Git 库；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核。
+- 不做完整自研终端模拟器：直接复用 mygo 的 `plugins/terminal`（Ghostty VT，自绘），数据来自 `terminal.attach` framed 流。
+- 面板只做 hc 的投影（见 10.5）：Git 与 Files 只读，写操作交给 worker；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核、不引本地文件/Git 库。
 - 不做任务队列、cron、调度器：长任务由编排器的一个长 turn + hc 的持久终端完成。
 - 不做 Web/移动端。
 
@@ -75,7 +75,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 ├─ UI (Chat 优先)
 │  ├─ Chats     多会话 tab / 编排器对话 / run 卡片 / 工具活动 / 审批
 │  ├─ Sidebar   Project / Runs / Machines / 模板预检
-│  └─ Panels    (v2) Browser / Git / Files，跟随当前 Run
+│  └─ Inspector Git / Terminal / Files / Browser，跟随当前项目或 Run
 ├─ Orchestrator (v1: Claude Code only)
 │  └─ sidecar (Node/Bun) ── stdio JSON ──▶ official Agent SDK ──▶ claude
 ├─ HerdrClient ── hc connect ──▶ 本机 herdr-core
@@ -104,7 +104,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 - 一个窗口，三块区域：
   - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
   - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
-  - **右侧 Panel（v1 可折叠/不显示）**：预留给 Browser / Git / Files；跟随当前项目（优先）或选中的 Run。
+  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser 四个图标页；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 跟随选中的 Run，Browser 独立。
 - Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，直接发消息、按审批键、中断。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。
@@ -121,7 +121,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 - **两条连接**：
   - `rpc`：普通请求/响应。
   - `events`：`events.subscribe` 返回快照后，这条连接只收通知。
-- 只用 plain 模式。v1 不需要 framed mode（attach 流才需要）。
+- RPC 与 events 两条连接只用 plain 模式；`terminal.attach` 另开一条 framed 连接（DATA / CREDIT / RESIZE / CLOSE），普通请求不受影响。
 - 断线重连：指数退避；重连后重新 `events.subscribe` 拿新快照；`seq` 会重置，不跨连接比较。
 
 最小接口：
@@ -264,6 +264,8 @@ hc run --bg --no-parent --on box --cwd /srv/app ... jijm-claude "<task>"
 
 返回的 `address`（如 `t7` / `box/t7`）是后续 `send/read/wait/keys/interrupt` 的唯一句柄。
 
+新建 worker 表单的 cwd 也用目录选择器：按表单里选中的机器（本机或远端）浏览，确认后写回绝对路径，不走手填（4.6）。
+
 ### 4.5 hc core 与 machines
 
 - 本机 core 是唯一连接点。远端通过 `hc machine add <target> --name box` 加进来；之后远端终端和本机终端出现在同一个列表里。
@@ -293,6 +295,7 @@ type Project struct {
   - `doc.set` 带 `doc.get` 返回的 version（CAS）；version 冲突说明别人先写了，重读一次新 version 再写一次，避免一次点击丢失。
   - 文档不存在视为空列表、version 0；单个文档上限 1 MiB。
   - GUI 不另存项目列表；本地 settings 只记选中 ID（8.3）。
+- **选路径**：路径一律用目录选择器，不手填。选择器按表单选中的机器浏览（本机用 `os.UserHomeDir`，远端用 `machine.exec` 问 `$HOME`），每一级都用 `machine.exec ls -1Ap` 列出；确认时只写回绝对路径。
 - **校验**：新建前在项目自己的机器上执行 `machine.exec test -d <path>`（10s 超时），失败保留表单。路径必须绝对：hc 不展开 `~`。校验通过才写 doc。
 - **匹配**：run 的 `jijm.project` 等于项目 ID 即属于该项目；否则要求同一台机器，且 run 的 cwd 在项目 path 之下。路径按分隔符边界比较，`/a/b` 不会认领 `/a/bc`。不匹配只显示警告图标，不停止、不通知。
 - **选中约束**：
@@ -332,7 +335,7 @@ type Chat struct {
 - **项目**：新建 chat 继承当前 chat 的项目；项目切换只作用于活动 chat，并写入该 chat 的 `project_id`。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
 - **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
-- **消息**：只在内存，不写 doc（同 8.4）。重启后靠各 chat 的 session id resume 让 Claude 继续上下文；界面不重建历史消息。
+- **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放：本机直接读文件，远端经 `machine.exec` 只读尾部 8 MiB（`tail -c`）。回放失败只留一条提示；瞬时错误（传输、超时、截断）可在下次选中或 hc 重连时重试，transcript 缺失则不再重试。
 
 ---
 
@@ -403,17 +406,17 @@ User            UI          Claude SDK            hc core             workers
 | 1 | **用 herdr-core（hc），不用 herdr TUI** | herdr 的 pane/agent API | hc 无 UI、JSON-RPC、状态/事件/远程/持久化齐全，就是为编排设计的；herdr 是终端复用器 UI，层次不对。 |
 | 2 | **编排器在 GUI 进程内** | 把编排器也放进 hc 终端 | 需要官方 Claude Agent SDK 的结构化事件与审批；TUI 给不了。worker 才放 hc。 |
 | 3 | **`hc connect` stdio 作为唯一传输** | 直接连 Unix socket / named pipe | 一套代码跨平台；本地/Windows/远端行为一致；不用写 SSH。代价只是多一个轻量代理进程。 |
-| 4 | **两条 plain 连接（RPC + events）** | 一条 framed 连接多 channel | v1 不做 attach 流，framed 的 credit/CLOSE/RESIZE 全是额外复杂度；两条 plain 连接足够。 |
+| 4 | **RPC + events 两条 plain 连接；attach 另开 framed 连接** | 全部走一条 framed 连接 | 普通请求不需要 credit/CLOSE/RESIZE；只有 Terminal 的 attach 流需要，隔离在一条独立连接里。 |
 | 5 | **不建数据库；labels + docs 即状态** | GUI 本地 SQLite | hc 是唯一真相；label 能过滤/关联，doc 能原子持久化；GUI 重启零迁移。 |
 | 6 | **Claude 用官方 Agent SDK（随包 sidecar）** | Go 直接说 stream-json，不引 Node | 官方 SDK 在权限回调、hooks、会话、协议兼容上更完整，效果优先；多一个随包 sidecar 是接受的代价。 |
 | 7 | **v1 只支持 Claude 编排器** | 同时接 Codex App Server | 先把一条链路做透；Codex 以后再加，v1 不预抽多引擎接口。 |
 | 8 | **v1 编排器用 hc CLI** | 自建 MCP 工具层 | hc 本来就是 agent-first（`hc --skill`）；零新协议最快跑通。Claude 用 `dontAsk`+`Bash(hc:*)` 已能硬限制。 |
-| 9 | **v1 不做内嵌终端** | mygo terminal 插件 + `terminal.attach` | 文本快照已够监控和发消息；真实 TUI 交给 `hc attach`。v2 再用插件接 attach 流。 |
+| 9 | **内嵌终端用 mygo terminal + `terminal.attach`** | 只用 `terminal.read` 文本快照 | framed attach 同时给出真实画面和键盘输入；本机与远端是同一路径（`t7` / `box/t7`）。锁定后转为只读 observe 流。 |
 | 10 | **worker 一律 `--no-parent`** | 默认父子关系 | 编排器/GUI 不是 hc 终端；不要让 worker 连带退出。父子树留给 worker 自己嵌套时用。 |
 | 11 | **状态只认 OSC 7501** | 解析屏幕文字猜状态 | hc 明确不猜；当前 claude/codex/pi 都上报 7501。首次启动用 `hc get` 验证 `reported`，否则显示 unknown。 |
 | 12 | **模板交付第一条任务** | `run` 后立刻 `send` | 只有模板会把 task 合进首条消息；直启后再 send 可能丢在启动阶段。 |
 | 13 | **Chat 优先，不做仪表盘** | 表格/看板优先 | 编排本质是对话；run 卡片嵌在消息流里，人不用在多个视图间切换。 |
-| 14 | **未来面板只做 hc 投影** | GUI 内建 Git 库 / 文件树 / WebView | 当前 Run 的 host/cwd 决定 `--on`/`--cwd`；Git 用 `hc exec git`，文件用 `hc file`/`hc exec`；浏览器 v1 只系统打开。 |
+| 14 | **检查器面板只做 hc 投影** | GUI 内建 Git 库 / 文件树 / 浏览器内核 | 当前项目或 Run 的 host/cwd 决定 `--on`/`--cwd`；Git 用 `machine.exec git`，文件用 `file.read`/`machine.exec`；Browser 用 mygo WebView。 |
 | 15 | **UI 只用 mygo 原生组件** | 第三方 UI 库 / HTML+JS / 自研组件 | mygo 已有 Markdown、编辑器、DiffView、Tree、Table、终端、WebView；自己写只会更差、更慢、更难维护。Browser 也用 `ui.WebView`，且隔离在独立面板。 |
 
 ---
@@ -554,11 +557,12 @@ type Run struct {
   "selected_run": "16-hex",
   "selected_project": "8-hex",
   "active_chat": "8-hex",
+  "browser_url": "https://…",
   "window": {"w": 1200, "h": 800}
 }
 ```
 
-用原子写文件（临时文件 + rename）。不做数据库。`active_chat` 是最近活动的 chat。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
+用原子写文件（临时文件 + rename）。不做数据库。`active_chat` 是最近活动的 chat；`browser_url` 只用来在下次启动时填好 Browser 地址栏，不自动加载。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
 
@@ -577,7 +581,7 @@ type SystemNotice     struct{ ID, Text string }
 
 - sidecar 原样转发 SDK 的 assistant / user / result / tool_use / tool_result 消息。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
-- **历史归属**：聊天历史不另存。每个 chat 用自己的 session id 在重启后 resume；GUI 不重建历史气泡，不伪造。
+- **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从项目（或默认 cwd）所在机器的 Claude transcript 回放（本机读文件，远端读尾部 8 MiB）；只回放还没有消息的 chat，失败留一条提示。
 
 ---
 
@@ -647,7 +651,7 @@ plan
 
 - **文字只保留数据**：run 名称、终端地址、host、cwd、turn 数字、worker 的输出、表单里要输入的标识符。没有说明句、没有副标题、没有 “M0 只读” 之类的标签。
 - **状态用图标 + 颜色**：`working` 是旋转的 loader；`blocked` 按 kind 用锁 / 问号 / 钥匙；`done` 用对勾；`error` 用警告三角；`unknown` 用中性圆点。颜色只表达语义。
-- **操作一律图标按钮**：读取、中断、Enter、Esc、↑、↓、新建、发送、复制 attach 命令。按钮用 `Label` 给辅助技术，用 `Tooltip` 给指针；界面上不出现按钮文字。
+- **操作一律图标按钮**：读取、中断、Enter、Esc、↑、↓、新建、发送、锁定/解锁。按钮用 `Label` 给辅助技术，用 `Tooltip` 给指针；界面上不出现按钮文字。
 - **分区靠布局**：间距、分隔线、图标本身区分 Runs / Machines / 连接；不用 “RUNS / MACHINES” 标题。
 - **空状态只放一个淡色图标**，不写 “暂无数据” 一类的话。
 - **只有暂时性反馈（toast）和无法省略的错误**有文字；成功不弹提示，界面自己更新。
@@ -659,16 +663,16 @@ plan
 
 ```
 ┌──────────────┬──────────────────────────────────────────────┬──────────────┐
-│ jijm         │ [fix-auth] [review] [+]                      │ Panel (v2)   │
-│ ▣ app  local │  Chat                          Claude Code   │              │
-│              │                                              │              │
-│ ● fix-auth   │  You: 修复登录，跑测试，然后开个 PR            │ Browser      │
-│   t7 working │                                              │ Git          │
-│ ● review     │  jijm: 好，我先起两个 worker。                 │ Files        │
+│ jijm         │ [fix-auth] [review] [+]                      │ Inspector    │
+│ ▣ app  local │  Chat                          Claude Code   │ Git          │
+│              │                                              │ Terminal     │
+│ ● fix-auth   │  You: 修复登录，跑测试，然后开个 PR            │ Files        │
+│   t7 working │                                              │ Browser      │
+│ ● review     │  jijm: 好，我先起两个 worker。                 │              │
 │   box/t8     │  ┌─ run: fix-auth ─────────────────────────┐  │              │
 │   blocked    │  │ box/t7 · claude · working · turn 2      │  │ (跟随当前    │
-│ ○ docs       │  │ [查看输出] [发消息] [中断]               │  │  Run 的      │
-│   t9 done    │  └─────────────────────────────────────────┘  │  host/cwd)   │
+│ ○ docs       │  │ [查看输出] [发消息] [中断]               │  │  项目或 Run) │
+│   t9 done    │  └─────────────────────────────────────────┘  │              │
 │              │  ┌─ run: review ───────────────────────────┐  │              │
 │ Machines     │  │ box/t8 · codex · BLOCKED · 需要授权      │  │              │
 │ local ●      │  │ [查看屏幕] [允许] [拒绝]                 │  │              │
@@ -680,20 +684,20 @@ plan
 ```
 
 - **Chat 是主视图**：顶部是 chat tab 行（会话标题 + 关闭图标，右侧新建图标）；切 tab 只换视图，后台 chat 的 sidecar 继续运行。编排器的文本、工具活动、run 卡片按时间顺序流动。人发的消息显示为右侧气泡；一条消息只对应一个动作，worker 的状态更新只改它自己的卡片。
-- 空对话时，第一条消息直接启动一个 `claude` worker：有 `jijm-claude` 模板就用模板（任务作为首条消息）；没有模板就直启 agent，等它上报就绪后再 `terminal.send`（ADR 12 的兜底）。
+- **聊天只走编排器**：空对话的第一条消息发给编排器，由它用 `Bash(hc:*)` 决定是否启动 worker；消息本身不直接变成 worker 任务。新建 worker 表单是人的显式操作，和聊天分开。
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
 - Sidebar 只做导航和状态；没有独立的“仪表盘”页面。
 - Sidebar 顶部是**项目行**：文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
-- 右侧 Panel 默认收起；打开时绑定当前项目（优先）或选中的 Run（host + cwd）。
+- 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方）；Terminal 只绑定选中的 Run；Browser 不跟随 Run。
 
 ### 10.2 刷新策略
 
 - 主路径：events。状态/标题/labels 事件直接更新。
-- 选中的 run/终端的屏幕：在 `turn` / `status` 变化时读一次；`working` 时 1s 轮询；其它状态只在选中/手动刷新时读。
-- `terminal.read` 是文本；不解析 ANSI 也算最小可用。若需要颜色，v2 接 attach 流。
+- run 卡片的输出：在 `turn` / `status` 变化时 `terminal.read` 一次；`working` 时 1s 轮询；其它状态只在选中/手动刷新时读。
+- Terminal 页不轮询：选中 Run 后 attach 一条 framed 流，画面和按键实时；切走或收起时断开。
 - 兜底：30s `terminal.list` 对账，防止事件漏掉。
 
 ### 10.3 mygo 线程规则
@@ -704,49 +708,47 @@ plan
 - 视图只做绘制；副作用放在 `OnClick` / `OnSubmit` / 显式 job。
 - 用 `ui.NewTester` 测视图；用纯 reducer 测事件；`go tool mygo vet .` + `CGO_ENABLED=0 go test ./...`。
 
-### 10.4 真实 TUI（v2）
+### 10.4 真实 TUI
 
-mygo 已有 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebView）。v2 可以：
+Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebView），数据来自 `terminal.attach` 的 framed 流：
 
-- 用 framed mode 跑 `terminal.attach`（channel + DATA/CREDIT/RESIZE/FOCUS）；
-- 把字节流喂给 terminal view；
-- 键盘/鼠标/剪贴板转发到 attach 流；
-- 这样 GUI 里就是完整的 TUI。
+- 一条独立的 framed 连接，帧类型为 DATA / CREDIT / RESIZE / CLOSE；DATA 进终端，按键经 Write 回 worker，RESIZE 跟随面板尺寸，CREDIT 按消费量返还，CLOSE 表示流结束。
+- 本机与远端是同一路径：地址就是 `t7` 或 `box/t7`，远端由本机 core relay；GUI 不写第二套 SSH/PTY。
+- 锁图标把面板切成 observe：重新 attach 为只读流，不发送按键、不设置尺寸，只跟随 core 的 RESIZE。
+- 流失败显示错误和重试；没有选中的 Run 时显示空状态。
 
-v1 不做：先用文本快照 + `hc attach` 命令。这样架构不变，只是多一个视图。
+### 10.5 检查器：Git / Terminal / Files / Browser
 
-### 10.5 未来面板：Browser / Git / Files
+四个页都已实现，都是**当前项目或 Run 的上下文视图**，不是新的数据源。共同规则：
 
-Git 只读面板已在 M3 实现（status / diff --stat / log，全部经 machine.exec）；Browser 与 Files 仍为后续。
+1. 作用对象是当前项目或当前 Run 的 `host` + `cwd`，不是 GUI 所在机器：Git 优先项目，Files 优先 Run。
+2. 全部走 hc：Git 用 `machine.exec --on <host> --cwd <cwd> git ...`；Files 用 `file.read` / `machine.exec ls`；Terminal 用 `terminal.attach`。Browser 是本机 WebView，不经过 hc。
+3. 不在 GUI 里引入 Git 库、文件同步或第三方 WebView 内核；面板只是把 hc 的文本/字节投影到 mygo 原生组件上（见 10.6）。
+4. 面板失败不影响 Chat 和 worker。
 
-这三个面板都是**当前 Run 的上下文视图**，不是新的数据源。共同规则：
-
-1. 作用对象是当前项目（优先）或当前 Run 的 `host` + `cwd`，不是 GUI 所在机器。
-2. 读写都走 hc：Git 用 `hc exec --on <host> --cwd <cwd> git ...`；文件用 `hc file read/write/edit` 或 `hc exec ls`。
-3. 不在 GUI 里引入 Git 库、文件同步、WebView 内核；面板只是把 hc 的文本/字节投影到 mygo 原生组件上（见 10.6）。
-4. 面板失败不影响 Chat 和 worker；面板是可选视图。
+当前限制：**Files 只读；Git 只读，写操作交给 worker；Browser 的页面只在真实窗口里渲染**（无窗口的测试只验证状态）。
 
 **Browser**
 
-- v1 最小：Chat 里的链接/端口用系统浏览器打开（`ui.Context.OpenURL` / `ui.Link`），零新代码。
-- 内嵌时直接用 **mygo 自带 WebView**：`win.NewWebView(mygo.WebViewOptions{URL: ...})` 创建，`ui.WebView(c, v)` 放进右侧 Panel。它用系统已有内核（WKWebView / WebKitGTK / WebView2），不是第三方依赖，也不需要引入前端构建链。
-- 不把整个应用变成 WebView：只有 Browser 面板是网页，Chat / Git / Files / 终端仍是 `ui` 原生组件；WebView 只占 Panel 的矩形，菜单、弹窗、Toast 仍由 mygo 绘制在它之上。
-- 如果目标是“让 agent 打开网站”，那是 worker 的能力（它自己的 browser 工具），不是 GUI 的面板；两者不要混。
+- 单独一页，用 **mygo 自带 WebView**：窗口创建时 `win.NewWebView`，页内 `ui.WebView` 放进检查器。它用系统已有内核（WKWebView / WebKitGTK / WebView2），不引第三方依赖或前端构建链。
+- 地址栏是唯一输入；Enter 或前往按钮才加载。`localhost` 补 `http://`，其它无 scheme 的地址补 `https://`；后退 / 刷新 / 前往都是图标。
+- 它属于本机：能打开什么取决于本机网络；远端 dev server 需要 Tailscale Serve / `ssh -L`，或由 worker 处理。
+- 不把整个应用变成 WebView：Chat / Git / Files / Terminal 仍是 `ui` 原生组件；菜单、弹窗、Toast 仍由 mygo 绘制在它之上。
+- 让 agent 打开网站是 worker 的能力，不是这个面板。
 
 **Git**
 
-- 只读优先：`status`、`diff`、`log`、`branch`，用 `hc exec` 在远端执行。
-- 渲染：diff 用 mygo `ui/editor.DiffView`（原生 split/unified diff，不是自己拼文本）；status/log 用 `ui.Table` / `ui.Text`。
-- 写操作（commit/push/rebase）先跳到 worker 或 `hc attach`，不在 GUI 里做交互式 Git。
-- 不做 Git 缓存/索引；每次打开面板现查，数据量小。
+- 只读：`status`、`diff --stat`、最近 20 条 `log`，用 `machine.exec` 在目标机器执行；绑定当前项目（优先）或选中的 Run。
+- 渲染：status/log 用 `ui.Table`；`diff --stat` 用等宽 `ui.Text` 行。
+- 写操作（commit/push/rebase）交给 worker 或 Terminal，不在 GUI 里做交互式 Git。
+- 不做 Git 缓存/索引；每次打开面板现查。
 
 **Files**
 
-- 目录列表：`hc exec --on <host> --cwd <cwd> find ... -print0`，用 mygo `ui.Tree`（或 `ui.List`）渲染。
-- 文本文件：`hc file read` 打开，用 mygo `ui/editor.View`（按扩展名做语法高亮）显示/编辑；保存走 `hc file write`/`edit`，必须显式点击。
-- Markdown：预览直接用 `ui/markdown.View`；不要另找 Markdown 库。
-- 二进制/大文件：不在 GUI 里预览；给“在终端打开”的入口。
-- 不做远端文件同步/监听；需要实时看文件变化时用 `hc exec watch`/worker。
+- 只读。根是选中 Run 的 cwd（优先），没有 Run 时退回项目 path；不能向上越过这个根。
+- 目录列表：`machine.exec ls -1Ap -- <dir>`，用图标行 + `ui.Scroll` 渲染；`..` 只在根内可用。
+- 文本文件：`file.read` 后只读显示；预览上限 512 KB，超出标记截断；含 NUL 字节视为二进制，只显示大小。
+- 不写文件、不做同步或监听；需要编辑或实时看变化时用 worker 或 Terminal。
 
 ### 10.6 原生组件映射（mygo first）
 
@@ -757,17 +759,16 @@ Git 只读面板已在 M3 实现（status / diff --stat / log，全部经 machin
 | Chat 消息（含流式输出） | `ui/markdown.View` | 直接渲染 SDK 文本；代码块、表格、链接、图片都由它处理 |
 | 聊天输入 | `ui.TextArea` + `ui.Button` | Enter 提交、Shift+Enter 换行；不引富文本编辑器 |
 | run 卡片 | `ui.Collapsible` + `ui.Badge` + `ui.Spinner` / `ui.Progress` | 一个 run 一张卡片；状态只改徽标，不重建列表 |
-| Run 列表 / 文件树 | `ui.List` / `ui.Tree` | 稳定 `Key` / `ItemKey`，不跨 build 存 Element |
-| 表格（Git status/log、机器列表） | `ui.Table` + `ui.ListState` | 文本来自 `hc exec` |
-| 终端快照 | `ui.Text` / `ui.Scroll` | v1 只读文本 |
-| 真实 TUI | `plugins/terminal`（Ghostty VT） | v2 接 `terminal.attach`；不自己写 VT 解析 |
-| Git diff | `ui/editor.DiffView` + `editor.DiffState` | 原生 split/unified diff、行选择、hunk |
-| 文本文件查看 / 编辑 | `ui/editor.View` + `editor.State` | 语法高亮、选区、编辑；保存仍走 hc |
-| Markdown 预览（文件面板） | `ui/markdown.View` | 与 Chat 同一套 |
-| 布局 | `ui.Split` / `ui.Tabs` / `ui.Scroll` | Chat 主区 + Sidebar + 右侧 Panel |
+| Run 列表 | `ui.List` | 稳定 `Key` / `ItemKey`，不跨 build 存 Element |
+| Files / 目录选择器 | 图标行 + `ui.Scroll` | 路径和名称是数据，操作是图标 |
+| 表格（Git status/log、机器列表） | `ui.Table` + `ui.ListState` | 文本来自 `machine.exec` |
+| run 卡片的输出 | `ui.Text` / `ui.Scroll` | `terminal.read` 的文本快照 |
+| Terminal 页 | `plugins/terminal`（Ghostty VT） | 接 `terminal.attach` framed 流；不自己写 VT 解析 |
+| 文本文件预览（Files） | `ui.TextArea`（只读）+ 等宽字体 | 只读；不写文件 |
+| 布局 | `ui.Split` / `ui.Tabs` / `ui.Scroll` | Chat 主区 + Sidebar + 右侧检查器 |
 | 确认 / 选择 | `ui.Modal` / `ui.Popover` / `ui.Combobox` | 例如“允许 / 拒绝”、选择模板 |
 | 通知 | `ui.Context.AddToast` + 原生通知 | 去重规则见 9.3 |
-| 打开链接 / 浏览器 | `ui.Context.OpenURL`（v1）；`mygo.Window.NewWebView` + `ui.WebView`（内嵌） | 用 mygo 自带 WebView，不是第三方组件；见上文 Browser |
+| Browser | `mygo.Window.NewWebView` + `ui.WebView` | 用 mygo 自带 WebView，不是第三方组件；见上文 Browser |
 
 约束：
 
@@ -789,34 +790,34 @@ hc machine ls
 
 - 之后本机 core 把远端终端汇总为 `box/t7`；GUI 无需感知 SSH。
 - Tailscale 只提供网络；GUI 不管理、不依赖 Tailscale API、不监听端口。
-- 远端 `cwd` 用绝对路径或 `~`；远端模板在该机器的 config 目录。
+- 远端 `cwd` 用绝对路径（GUI 不展开 `~`，路径来自目录选择器）；远端模板在该机器的 config 目录。
 - 模板安装（可选，需用户点击）：GUI 用 `file.write --on box ~/.config/herdr-core/templates/jijm-claude.md` 写入内置模板；绝不静默改远端配置。
 
 ### 11.1 远程能力矩阵
 
-核心原则：**本机 core 是唯一入口，远端能力都通过 `on` / `box/t7` 复用同一套 hc API。** 面板永远绑定当前 Run 的 `host` + `cwd`。
+核心原则：**本机 core 是唯一入口，远端能力都通过 `on` / `box/t7` 复用同一套 hc API。** Git 优先绑定当前项目、Files 优先绑定选中的 Run，都用目标的 `host` + `cwd`；Terminal 绑定选中的 Run；Browser 属于本机。
 
 ```
 Git / Files 面板 ──hc connect──▶ 本机 core ──SSH/Tailscale──▶ 远端 core ──exec/file──▶ 远端仓库/文件
 终端面板       ──hc connect──▶ 本机 core ──relay──────────▶ 远端 core ──attach──────▶ 远端 TUI
-Browser(本地)  ──mygo WebView / 系统浏览器────────────────────────────────────────▶ 本地网络
+Browser(本地)  ──mygo WebView───────────────────────────────────────────────────▶ 本地网络
 Browser(远端)  ──Tailscale Serve / ssh -L─────────────────────────────────────────▶ 远端 dev server
 远程投屏       ──VNC / OS 屏幕共享 / CDP（独立传输，不经 hc）──────────────────────▶ 远端桌面
 ```
 
-| 能力 | v1/v2 | 机制 | 限制 |
+| 能力 | 状态 | 机制 | 限制 |
 |---|---|---|---|
 | 远程终端 send / read / keys / interrupt / wait | v1 | `terminal.*` + `box/t7` | 依赖本机 core 与远端 core 的连接 |
-| 内嵌真实远程 TUI | v2 | `terminal.attach` framed stream；本机 core relay | 需要 framed mode；有延迟/带宽成本 |
-| Git diff / status / log / branch | v1 面板 | `hc exec --on box --cwd <cwd> git --no-pager ...` | 输出可能很大，先 `--stat` 或分页 |
-| 文件浏览（列目录） | v1 面板 | `hc exec --on box --cwd <cwd> find ... -print0` | 不要依赖 `ls` 的平台差异；解析失败显示原文 |
-| 文本文件显示 | v1 面板 | `hc file read --on box <path>` | 文本、单次 ≤8 MB |
-| 文本文件编辑 | v1 面板 | `hc file write/edit --on box <path>` | 必须显式保存；不自动同步 |
-| 图片 / 二进制预览 | 可选 | `hc exec --on box base64`（限大小）或远端 HTTP | 不作为 v1 |
-| Browser（外部网站） | v1 | 系统浏览器打开；内嵌用 mygo `ui.WebView` | 与远端无关；不引第三方内核 |
+| 内嵌真实远程 TUI | v1 面板 | `terminal.attach` framed stream；本机 core relay | 与本地同一路径；有延迟/带宽成本 |
+| Git status / diff --stat / log | v1 面板 | `machine.exec --on box --cwd <cwd> git --no-pager ...` | 只读；写操作交给 worker |
+| 文件浏览（列目录） | v1 面板 | `machine.exec --on box ls -1Ap -- <dir>` | 只读；不能越过 Run 的 cwd / 项目根 |
+| 文本文件显示 | v1 面板 | `file.read --on box <path>` | 只读；预览 512 KB，含 NUL 视为二进制 |
+| 文本文件编辑 | 不做 | 交给 worker 或 Terminal | 面板不写文件、不同步 |
+| Claude transcript 回放 | v1 | 本机读文件；远端 `machine.exec tail -c` 只读尾部 8 MiB | 失败留一条提示；瞬时错误可重试 |
+| Browser（外部网站） | v1 面板 | mygo `ui.WebView`（本机内核） | 与远端无关；页面只在真实窗口渲染 |
 | Browser（远端 dev server） | 需额外通路 | Tailscale Serve / `ssh -L` 转发，或远端 headless + CDP | hc 不做端口转发；GUI 不管 Tailscale |
 | 远程投屏 / 远程桌面 | M6 | VNC / OS 屏幕共享 / CDP | 独立认证与加密，不塞进 hc |
-| 远程文件实时监听 | 可选 | 轮询 `hc exec` / worker | hc 没有 file watch API |
+| 远程文件实时监听 | 可选 | 轮询 `machine.exec` / worker | hc 没有 file watch API |
 
 **Browser 的边界**：Browser 面板永远是**本地**的：内核是本机系统 WebView（mygo `ui.WebView`），不是远端浏览器。它能打开什么，取决于本机网络能到达什么；远端 dev server 要么由 Tailscale Serve / SSH 转发暴露，要么用远端 headless browser 做截图流。GUI 不接管端口转发，也不把 hc 当浏览器协议。
 
@@ -864,7 +865,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 ### M1 — 手动控制
 
-- `terminal.read` / `send` / `keys` / `interrupt`；从 Chat 里用模板启动一个 worker；label 正确。
+- `terminal.read` / `send` / `keys` / `interrupt`；从新建 worker 表单用模板启动一个 worker；label 正确。
 - 验收：启动 `claude`/`codex`/`pi` 任一 worker，发任务，观察 `working → done`；`blocked` 显示且不自动处理。
 
 ### M2 — Claude 编排器（官方 SDK sidecar）
@@ -875,18 +876,17 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 ### M3 — 远程 Machine + 远程面板数据通路
 
 - `machine.list`；远端模板预检/安装；Git / Files 面板用 `--on` 指向远端。
-- 验收：在 `box` 上跑一个 worker；`hc exec --on box git diff` 和 `hc file read --on box` 在面板里正确显示；远程断网恢复后状态对账正确。
+- 验收：在 `box` 上跑一个 worker；`machine.exec --on box git diff --stat` 和 `file.read --on box` 在面板里正确显示；远程断网恢复后状态对账正确。
 
-### M4（可选，不是 v1 必须）
+### M4 — 真实 TUI（已实现）
 
-- `terminal.attach` + mygo terminal 插件，内嵌真实 TUI；远端终端同样走本机 core 的 relay。
-- `jijm mcp`：把 hc 收窄成固定工具集。
-- 编排器“自动醒来”的监督器（事件 → 注入新 turn），必须带去重和显式开关。
+- `terminal.attach` framed 流 + mygo terminal 插件，Terminal 页可输入；锁定为 observe 只读；远端同样走本机 core 的 relay。
+- 未做：`jijm mcp`（把 hc 收窄成固定工具集）；编排器“自动醒来”的监督器（事件 → 注入新 turn），必须带去重和显式开关。
 
-### M5（可选，后续面板）
+### M5 — 检查器面板（已实现）
 
-- 右侧 Panel 框架：绑定当前 Run 的 `host` + `cwd`。
-- Git 只读（`hc exec git status/diff/log`，渲染用 mygo `editor.DiffView` / `ui.Table`）；Files 文本浏览（`hc file read`，渲染用 `ui/editor.View` + `ui.Tree`）；Browser 先系统打开，再评估独立原生 webview。
+- 右侧检查器：Git / Terminal / Files / Browser 四个图标页；Git 优先项目，Files 优先选中的 Run。
+- Git 只读（status / diff --stat / log，渲染用 `ui.Table` / `ui.Text`）；Files 只读浏览（`ls -1Ap` / `file.read`）；Browser 用 mygo WebView，只在真实窗口渲染。
 - 验收：面板只读不落库；断开远端时面板失败但 Chat/worker 不受影响。
 
 ### M6（可选，独立传输）
@@ -901,9 +901,9 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 | 需求 | 极简答案 | 不做什么 |
 |---|---|---|
 | 聊天式 UI | Chat 主视图 + 内联 run 卡片；chat tab 只切换会话 | 不做仪表盘、不做多页面路由 |
-| 浏览器 | v1 系统打开 URL；内嵌另评估 | 不为浏览器把整个应用变成 WebView |
-| Git | `hc exec --on ... git ...`，只读优先；diff 用 `editor.DiffView` | 不引 Git 库、不在 GUI 做交互式 rebase |
-| 文件浏览 | `hc file read` + `hc exec find`；用 `ui.Tree` + `ui/editor.View` | 不做文件同步、本地缓存、远端监听 |
+| 浏览器 | mygo WebView 放在单独的检查器页 | 不为浏览器把整个应用变成 WebView |
+| Git | `machine.exec --on ... git ...`，只读；用 `ui.Table` / `ui.Text` | 不引 Git 库、不在 GUI 做交互式 rebase |
+| 文件浏览 | `file.read` + `machine.exec ls`；只读预览 | 不做文件同步、本地缓存、远端监听、写文件 |
 | Chat 渲染 | `ui/markdown.View` 直接渲染 | 不自己写 Markdown 解析器 |
 | UI 组件 | 先查 mygo（Markdown/编辑器/DiffView/Tree/Table/terminal/WebView） | 不引第三方 UI 库、不写 HTML/JS、不自研已有组件 |
 | 任务队列 | hc labels + docs；编排器自己维护顺序 | 不建 DB、不写调度器 |
@@ -914,7 +914,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 | 远程投屏 | 独立 VNC / CDP / OS 屏幕共享 | 不把 hc 当桌面协议 |
 | 新 agent | 加一个模板 + 验证 OSC 7501 | 不改编排器 |
 | 通知 | mygo `NewNotification` | 不做推送服务 |
-| 真实终端 | v2 接 `terminal.attach`（本机/远端同一接口） | 不在 v1 重造终端 |
+| 真实终端 | `terminal.attach` framed 流（本机/远端同一接口）+ mygo terminal | 不重造终端 |
 | 多编排器并行 | v1 不支持（只有 Claude） | 不做多引擎会话路由 |
 
 ---

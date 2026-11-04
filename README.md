@@ -3,7 +3,7 @@
 Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Claude Code 编排器（官方 Claude Agent SDK，随包 sidecar），通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理本机与 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI。
 
 - 架构与决策：[docs/architecture.md](docs/architecture.md)
-- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；Git / Terminal（可交互）/ Files / Browser（WebView）是跟随当前 Run 的辅助面板。
+- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，是辅助面板而不是另一个应用。
 - UI 语言：**布局 + 图标**。文字只保留数据（run 名、地址、cwd、worker 输出）；状态和操作全部用图标 + 颜色 + tooltip 表达。
 - UI 只用 mygo 组件（Markdown、编辑器、DiffView、Tree、Table、终端、WebView…）；Browser 也用 mygo 自带的 WebView。
 
@@ -25,10 +25,14 @@ go run .
 - 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
-- Git 面板默认收起：点聊天头部的 Git 图标，只读展示当前选中 Run 的 git status / diff --stat / 最近 20 条 log；命令经 hc machine.exec 在目标机器执行。
-- 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；新建时在目标机器上 `test -d` 校验路径。
-- 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
+- 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser 四个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log；命令经 hc machine.exec 在目标机器执行。
+- Terminal 页用 hc framed attach（DATA / CREDIT / RESIZE / CLOSE）接上选中 Run 的终端，可直接输入；锁图标切到只读 observe（不发按键、不改尺寸）。本机与远端同一路径（`t7` / `box/t7`）。
+- Files 页只读：目录与文本预览都经 hc 在目标机器读取，根是选中 Run 的 cwd（优先）或项目 path，不能越界。
+- Browser 页用 mygo 自带 WebView，地址栏回车加载；页面只在真实窗口里渲染。
+- 当前限制：Files 只读；Git 只读，写操作交给 worker；Browser 只开本机 WebView。
+- 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；路径用目录选择器按所选机器浏览（本机/远端同理），确认后在目标机器上 `test -d` 校验。
+- 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签，cwd 同样用目录选择器；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
 - 切换项目在编排器空闲时用同一 session id resume 重启 sidecar；有 turn 在跑时拒绝。
-- 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从项目所在机器的 Claude transcript 回放（远端经 hc 只读尾部 8 MiB）。
+- 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从项目所在机器的 Claude transcript 回放（本机读文件，远端经 hc 只读尾部 8 MiB）。回放失败只留一条提示；瞬时错误可在下次选中或 hc 重连时重试，transcript 缺失则不再重试。
 - 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
