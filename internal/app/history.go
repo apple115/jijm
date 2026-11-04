@@ -1,14 +1,17 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"jijm/internal/hc"
 	"jijm/internal/transcript"
@@ -70,15 +73,75 @@ func claudeConfigDir() string {
 	return filepath.Join(home, ".claude")
 }
 
-// encodeProjectDir is Claude Code's project directory name for a local
-// cwd: the path with every "/" replaced by "-", so
-// /Users/apple115/Develop/jijm becomes -Users-apple115-Develop-jijm.
+// projectDirMax is the longest sanitized name Claude Code uses as-is. Longer
+// names are cut to this many characters and get a hash suffix.
+const projectDirMax = 200
+
+// encodeProjectDir is Claude Code's project directory name for a cwd. Every
+// UTF-16 code unit outside [A-Za-z0-9] becomes "-", so
+// /Users/apple115/Develop/jijm becomes -Users-apple115-Develop-jijm,
+// "My Project.v1_中文" becomes My-Project-v1---, and an emoji (a surrogate
+// pair in JavaScript) becomes "--". Claude Code 2.1.308 caps the name at 200
+// characters and appends "-" plus a base36 hash of the full path; the same
+// suffix is needed here or a long project has no transcript directory.
 func encodeProjectDir(path string) string {
 	path = filepath.Clean(path)
 	if path == "." || path == "" {
 		return ""
 	}
-	return strings.ReplaceAll(path, "/", "-")
+	name := projectDirName(path)
+	if len(name) <= projectDirMax {
+		return name
+	}
+	return name[:projectDirMax] + "-" + strconv.FormatInt(projectDirHash(path), 36)
+}
+
+// projectDirName replaces every UTF-16 code unit outside [A-Za-z0-9] with
+// "-". It works on code units rather than runes because JavaScript does:
+// charCodeAt sees an astral character as two surrogate halves, so the 200
+// character limit counts them twice and each half becomes its own dash.
+func projectDirName(path string) string {
+	units := utf16.Encode([]rune(path))
+	name := make([]byte, len(units))
+	for i, unit := range units {
+		switch {
+		case unit >= 'a' && unit <= 'z',
+			unit >= 'A' && unit <= 'Z',
+			unit >= '0' && unit <= '9':
+			name[i] = byte(unit)
+		default:
+			name[i] = '-'
+		}
+	}
+	return string(name)
+}
+
+// projectDirHash is the 31-hash Claude Code applies to the path for the
+// suffix, over UTF-16 code units as JavaScript's charCodeAt does. Arithmetic
+// wraps at 32 bits and the absolute value is formatted, matching
+// Math.abs(hash).toString(36).
+func projectDirHash(path string) int64 {
+	var h int32
+	for _, unit := range utf16.Encode([]rune(path)) {
+		h = (h << 5) - h + int32(unit)
+	}
+	if h < 0 {
+		return -int64(h)
+	}
+	return int64(h)
+}
+
+// localProjectDir is the projects directory Claude Code made for a local cwd.
+// The CLI encodes process.cwd(), which is the physical path, so a project
+// reached through a symlink (/tmp points at /private/tmp on macOS) must be
+// resolved before encoding. A path that cannot be resolved keeps the form it
+// was given.
+func localProjectDir(config, cwd string) string {
+	physical := cwd
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		physical = resolved
+	}
+	return filepath.Join(config, "projects", encodeProjectDir(physical))
 }
 
 // historyItem is one replay request resolved on the UI thread before the
@@ -137,7 +200,7 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 		if config == "" {
 			return nil
 		}
-		req.projectDir = filepath.Join(config, "projects", encodeProjectDir(cwd))
+		req.projectDir = localProjectDir(config, cwd)
 	}
 
 	a.historyTried[c.meta.ID] = true
@@ -199,8 +262,10 @@ func withRemoteSlot(ctx context.Context, load func() ([]ChatItem, error)) ([]Cha
 }
 
 // loadChatHistory resolves and parses <projects>/<encoded>/<session>.jsonl.
-// A file that yields a partial result keeps it: history is better than
-// nothing even when a late line failed.
+// It reads only the file's newest part, the same window the remote tail read
+// uses, so a very long session costs bounded memory and time. A file that
+// yields a partial result keeps it: history is better than nothing even when
+// a late line failed.
 func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	path, err := transcript.FindSession(projectDir, sessionID)
 	if err != nil {
@@ -218,11 +283,54 @@ func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	}
 	defer f.Close()
 
-	items, parseErr := transcript.Parse(f)
+	tail, err := readLocalTail(f, remoteTailBytes)
+	if err != nil {
+		return nil, err
+	}
+	items, parseErr := transcript.Parse(bytes.NewReader(tail))
 	if parseErr != nil && len(items) == 0 {
 		return nil, parseErr
 	}
 	return historyItems(items), nil
+}
+
+// readLocalTail returns at most limit bytes from the end of f. When the file
+// is longer, the cut may run through a line; that incomplete first line is
+// dropped so the result starts on a record boundary, mirroring the remote
+// tail read, where the parser skips the fragment. A single line longer than
+// the window has no complete record and yields nothing.
+func readLocalTail(f *os.File, limit int64) ([]byte, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	start := size - limit
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, size-start)
+	n, err := f.ReadAt(buf, start)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	buf = buf[:n]
+	if start == 0 {
+		return buf, nil
+	}
+	// A cut exactly on a newline leaves the first line complete.
+	var prev [1]byte
+	n, err = f.ReadAt(prev[:], start-1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	if n == 1 && prev[0] == '\n' {
+		return buf, nil
+	}
+	if i := bytes.IndexByte(buf, '\n'); i >= 0 {
+		return buf[i+1:], nil
+	}
+	return nil, nil
 }
 
 // loadRemoteChatHistory reads a session from the machine that owns the
@@ -275,7 +383,10 @@ func remoteClaudeConfigDir(ctx context.Context, exec execCaller, machine string)
 }
 
 // remoteSessionPath mirrors transcript.FindSession without a local stat:
-// <config>/projects/<path with / replaced by ->/<session>.jsonl.
+// <config>/projects/<encoded project path>/<session>.jsonl. The path is
+// encoded exactly as the document gives it: it names the remote machine's
+// directory, and resolving symlinks here would consult this machine's
+// filesystem instead of the remote one.
 func remoteSessionPath(config, projectPath, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("transcript: empty session ID")
@@ -407,13 +518,18 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 
 // historyReplayable reports whether a chat still has no conversation rows.
 // The notice left by a failed replay does not count, so a transient failure
-// can be retried when the chat is selected again or hc reconnects. Any other
-// row means the person or a live sidecar already owns the chat.
+// can be retried when the chat is selected again or hc reconnects. Run cards
+// do not count either: syncChats adds them from the live run list, and a
+// replay replaces c.items before syncChats puts them back. Any other row
+// means the person or a live sidecar already owns the chat.
 func historyReplayable(c *chatState) bool {
 	if c == nil {
 		return false
 	}
 	for _, it := range c.items {
+		if it.Kind == ChatRun {
+			continue
+		}
 		if it.Kind != ChatNotice || it.Text != historyNotice {
 			return false
 		}
