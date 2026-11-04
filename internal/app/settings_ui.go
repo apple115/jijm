@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -659,17 +660,89 @@ func (a *App) resetPath(target string) {
 // reconnectHC rebuilds the hc client after a path change. Without a
 // running context (before Start, or while stopping) the new path is
 // saved for the next launch and the UI says so.
+//
+// Only the quick state changes run on the UI thread. A shell start in
+// flight can take its whole deadline to answer, and ending its terminal
+// can take more, so those waits run on a goroutine; the client swap is
+// then submitted back to the UI thread. hcReconnecting keeps the panels
+// from attaching a shell or terminal to the client being closed.
 func (a *App) reconnectHC() {
 	if a.runCtx == nil || a.stopping {
 		a.notify("hc 路径已保存，重启 jijm 后生效", false)
 		return
 	}
+	if a.hcReconnecting {
+		// The switch in flight starts the new client from the current
+		// a.hcPath, so it already carries this change.
+		a.notify("hc 路径已更新，正在重连", false)
+		return
+	}
+	a.hcReconnecting = true
+
+	// The Terminal and Shell streams are attached to the old daemon. End
+	// them before Close: the new server never created their addresses, so
+	// its Kill/Rm would leak them. A pending start is cancelled here and
+	// its goroutine ends its own terminal once hc answers.
+	a.stopTerminal()
+	address := a.clearShell()
+	starts := append([]*shellStart(nil), a.shell.starts...)
+	addresses := a.takeShellStarts()
+	if address != "" {
+		addresses = append(addresses, address)
+	}
+
+	old, oldRPC, ctx := a.hc, a.shellClient(), a.runCtx
+	a.notify("hc 路径已更新，正在重连", false)
+	go func() {
+		// A Run gets its full deadline; wait for it plus the cleanup
+		// budget so its terminal can still be ended through the old
+		// client.
+		a.waitShellStarts(starts, shellStartTimeout+shellStopTimeout)
+		for _, pending := range addresses {
+			a.shellKillRmThrough(oldRPC, pending)
+		}
+		a.waitShellCleanup(shellStopTimeout)
+		a.submit(func() { a.finishHCReconnect(old, oldRPC, ctx) })
+	}()
+}
+
+// finishHCReconnect claims the starts that answered while the old
+// terminals were ending; their addresses still belong to the old client.
+// The claim runs here because a start's reply lands on the UI thread.
+func (a *App) finishHCReconnect(old *hc.Client, oldRPC shellRPC, ctx context.Context) {
+	if a.stopping || a.runCtx != ctx {
+		a.hcReconnecting = false
+		return
+	}
+	pending := a.takeShellStarts()
+	if len(pending) == 0 {
+		a.installHCReconnect(old, ctx)
+		return
+	}
+	go func() {
+		for _, address := range pending {
+			a.shellKillRmThrough(oldRPC, address)
+		}
+		a.submit(func() { a.installHCReconnect(old, ctx) })
+	}()
+}
+
+// installHCReconnect closes the old client and starts the new one. It
+// runs on the UI thread: the old client is closed before the new one
+// exists, and its handlers check a.hc, so no callback from the old
+// daemon can overwrite the new state.
+func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
+	if a.stopping || a.runCtx != ctx {
+		a.hcReconnecting = false
+		return
+	}
+	if a.hc != nil && a.hc != old {
+		// Someone else installed a client; leave it and this reconnect's
+		// guard behind.
+		a.hcReconnecting = false
+		return
+	}
 	if a.hc != nil {
-		// The Terminal and Shell streams are attached to the old daemon.
-		// End them through the old client before Close: the new server never
-		// created their addresses, so its Kill/Rm would leak them.
-		a.stopTerminal()
-		a.stopShell()
 		a.hc.Close()
 	}
 	a.hc = nil
@@ -680,8 +753,8 @@ func (a *App) reconnectHC() {
 	// server's state may be reused for a write.
 	a.resetChatDocuments()
 	a.resetProjectDocuments()
-	a.startHCClient(a.runCtx)
-	a.notify("hc 路径已更新，正在重连", false)
+	a.startHCClient(ctx)
+	a.hcReconnecting = false
 }
 
 // pickerName labels the chooser's target: hc, node or sidecar.

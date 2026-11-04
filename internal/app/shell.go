@@ -251,7 +251,7 @@ func (a *App) openShellPanel() {
 // shell that is already starting, live, exited or failed is kept as it
 // is; switching runs or projects never replaces it.
 func (a *App) ensureShell() {
-	if a.stopping || !a.git.open || a.inspector.tab != inspectorShell {
+	if a.stopping || a.hcReconnecting || !a.git.open || a.inspector.tab != inspectorShell {
 		return
 	}
 	if a.shell.phase != shellIdle {
@@ -263,7 +263,7 @@ func (a *App) ensureShell() {
 // startShell runs a shell on the current target and attaches it in the
 // background. It never holds a ui.Element.
 func (a *App) startShell() {
-	if a.stopping || a.shell.phase != shellIdle {
+	if a.stopping || a.hcReconnecting || a.shell.phase != shellIdle {
 		return
 	}
 	on, cwd := a.shellTarget()
@@ -326,7 +326,7 @@ func (a *App) startShell() {
 		}
 		if ctx.Err() != nil {
 			if address := start.take(); address != "" {
-				a.shellKillRm(address)
+				a.shellKillRmThrough(rpc, address)
 			}
 			return
 		}
@@ -336,7 +336,7 @@ func (a *App) startShell() {
 		})
 		if err != nil {
 			if address := start.take(); address != "" {
-				a.shellKillRm(address)
+				a.shellKillRmThrough(rpc, address)
 			}
 			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
 			return
@@ -345,7 +345,7 @@ func (a *App) startShell() {
 		if err != nil {
 			_ = conn.Close()
 			if address := start.take(); address != "" {
-				a.shellKillRm(address)
+				a.shellKillRmThrough(rpc, address)
 			}
 			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
 			return
@@ -354,7 +354,7 @@ func (a *App) startShell() {
 			_ = screen.Close()
 			_ = conn.Close()
 			if address := start.take(); address != "" {
-				a.shellKillRm(address)
+				a.shellKillRmThrough(rpc, address)
 			}
 			return
 		}
@@ -539,7 +539,9 @@ func (a *App) closeShell() {
 // restartShell ends and removes the shell, then starts a new one on the
 // current target. The old address is gone before the new Run begins.
 func (a *App) restartShell() {
-	if a.stopping {
+	// A restart during the client swap would leave the panel starting a
+	// shell on a client that is being closed.
+	if a.stopping || a.hcReconnecting {
 		return
 	}
 	old := a.clearShell()
@@ -608,7 +610,13 @@ func (a *App) stopShell() {
 // exit is retried once. Failures are recorded on the panel rather than
 // silently dropped.
 func (a *App) shellKillRm(address string) {
-	rpc := a.shellClient()
+	a.shellKillRmThrough(a.shellClient(), address)
+}
+
+// shellKillRmThrough is shellKillRm on a client captured earlier. A
+// reconnect uses it so the old terminal is ended through the old client
+// even after a.hc has moved on.
+func (a *App) shellKillRmThrough(rpc shellRPC, address string) {
 	if rpc == nil || address == "" {
 		return
 	}
