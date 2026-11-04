@@ -1,11 +1,17 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"jijm/internal/hc"
 	"jijm/internal/transcript"
 )
 
@@ -193,7 +199,7 @@ func TestReplayMissingTranscriptAddsOneNotice(t *testing.T) {
 	}
 }
 
-func TestReplaySkipsRemoteProjects(t *testing.T) {
+func TestReplayAcceptsRemoteProjects(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	a := New("")
@@ -205,10 +211,164 @@ func TestReplaySkipsRemoteProjects(t *testing.T) {
 	a.activeChatID = c.meta.ID
 	a.loadActiveMirror(c)
 
-	if req := a.beginChatHistory(c); req != nil {
-		t.Fatalf("remote replay started: %+v", req)
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("a remote project with a session must replay")
 	}
-	if a.historyTried[c.meta.ID] {
-		t.Fatal("a remote skip must not mark the chat as attempted")
+	if req.machine != "box" || req.projectPath != "/srv/app" {
+		t.Fatalf("remote request = %+v", req)
+	}
+	if req.projectDir != "" {
+		t.Fatalf("remote request used the local config dir %q", req.projectDir)
+	}
+	if !a.historyTried[c.meta.ID] {
+		t.Fatal("the remote attempt was not marked")
+	}
+	if again := a.beginChatHistory(c); again != nil {
+		t.Fatal("remote history was started twice")
+	}
+}
+
+// historyExecStub is one fake hc client for the remote replay tests. Its
+// function sees every machine.exec spec, so the home lookup and the tail
+// read can answer differently without a connection.
+type historyExecStub struct {
+	calls []hc.ExecSpec
+	fn    func(hc.ExecSpec) (hc.ExecResult, error)
+}
+
+func (s *historyExecStub) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
+	s.calls = append(s.calls, spec)
+	return s.fn(spec)
+}
+
+func exitResult(code int32, stdout, stderr string) hc.ExecResult {
+	return hc.ExecResult{Stdout: stdout, Stderr: stderr, Code: &code}
+}
+
+func TestRemoteReplayReadsTail(t *testing.T) {
+	const (
+		machine = "box"
+		project = "/srv/app"
+		session = "sess-1"
+		config  = "/opt/claude" // CLAUDE_CONFIG_DIR on the remote
+	)
+	tail := `"role":"user","content":"cut mid-line"}}` + "\n" + // partial first line
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n"
+
+	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line != "" {
+			if spec.Line != remoteConfigLine || spec.On != machine {
+				t.Errorf("home call = %+v", spec)
+			}
+			return exitResult(0, config, ""), nil
+		}
+		return exitResult(0, tail, ""), nil
+	}}
+
+	items, err := loadRemoteChatHistory(context.Background(), stub, machine, project, session)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(items) != 2 || items[0].Text != "hello" || items[1].Text != "hi" {
+		t.Fatalf("items = %+v", items)
+	}
+	if len(stub.calls) != 2 {
+		t.Fatalf("calls = %d, want home then tail", len(stub.calls))
+	}
+
+	home, read := stub.calls[0], stub.calls[1]
+	if home.On != machine || home.Line != remoteConfigLine || home.Timeout != remoteHomeTimeout {
+		t.Errorf("home call = %+v", home)
+	}
+	wantPath := filepath.Join(config, "projects", "-srv-app", session+".jsonl")
+	wantArgv := []string{"tail", "-c", strconv.Itoa(remoteTailBytes), wantPath}
+	if read.On != machine || !slices.Equal(read.Argv, wantArgv) ||
+		read.Timeout != remoteReadTimeout || read.Line != "" {
+		t.Errorf("tail call = %+v, want argv %q", read, wantArgv)
+	}
+}
+
+func TestRemoteReplayHomeFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		res  hc.ExecResult
+		err  error
+	}{
+		{name: "transport", err: errors.New("dial")},
+		{name: "timeout", res: hc.ExecResult{TimedOut: true}},
+		{name: "nonzero exit", res: exitResult(1, "", "no home")},
+		{name: "relative path", res: exitResult(0, "home/user", "")},
+		{name: "empty", res: exitResult(0, "", "")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &historyExecStub{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+				return tc.res, tc.err
+			}}
+			_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
+			if err == nil {
+				t.Fatal("expected a home lookup failure")
+			}
+			if len(stub.calls) != 1 {
+				t.Fatalf("calls = %d, want only the home lookup", len(stub.calls))
+			}
+		})
+	}
+}
+
+func TestRemoteReplayMissingFile(t *testing.T) {
+	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line != "" {
+			return exitResult(0, "/home/box", ""), nil
+		}
+		return exitResult(1, "", "tail: No such file or directory"), nil
+	}}
+
+	_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "missing")
+	if err == nil || !strings.Contains(err.Error(), "No such file") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(stub.calls) != 2 {
+		t.Fatalf("calls = %d, want home then tail", len(stub.calls))
+	}
+}
+
+func TestRemoteReplayWithoutHC(t *testing.T) {
+	if _, err := loadRemoteChatHistory(context.Background(), nil, "box", "/srv/app", "sess-1"); err == nil {
+		t.Fatal("a nil client must fail instead of panicking")
+	}
+}
+
+func TestWithRemoteSlotSerializes(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_, _ = withRemoteSlot(context.Background(), func() ([]ChatItem, error) {
+			close(entered)
+			<-release
+			return nil, nil
+		})
+	}()
+	<-entered
+
+	second := make(chan struct{})
+	go func() {
+		_, _ = withRemoteSlot(context.Background(), func() ([]ChatItem, error) {
+			close(second)
+			return nil, nil
+		})
+	}()
+	select {
+	case <-second:
+		t.Fatal("two remote loads entered at once")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-second:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiting remote load never entered")
 	}
 }
