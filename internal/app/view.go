@@ -210,11 +210,16 @@ func (a *App) chatArea(c *ui.Context) {
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
 			a.chatsBar(c)
 			a.chatHeader(c)
-			rows := chatRows(a.chat)
+			// Rows and keys come from one pass, and the keys belong to
+			// this frame: the List asks Key again while it lays out and
+			// while it looks for its anchor, and those lookups must see
+			// the rows drawn here, not a later chat event's.
+			rows, keys := chatRowsAndKeys(a.chat)
+			a.chatList.Key = func(i int) any { return keys[i] }
 			ui.List(c, &a.chatList, len(rows), func(i int) {
 				row := rows[i]
 				if len(row.tools) > 0 {
-					a.toolGroup(c, row.tools)
+					a.toolGroup(c, row)
 					return
 				}
 				item := row.item
@@ -321,13 +326,14 @@ func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 // toolGroup folds a run of consecutive tool calls into one header row: the
 // group's state, its tool count, and the last command. Opening it shows
 // each call in the toolMessage style.
-func (a *App) toolGroup(c *ui.Context, tools []ChatItem) {
+func (a *App) toolGroup(c *ui.Context, row chatRow) {
+	tools := row.tools
 	t := c.Theme()
 	key := tools[0].ID
 	open := a.toolGroups[key]
 
 	last := tools[len(tools)-1]
-	running, failed, unknown := toolGroupStatus(tools)
+	running, failed, unknown := row.status.result()
 	parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
 	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
 		Label("tool group " + strconv.Itoa(len(tools)) + " " + last.ToolDetail).
