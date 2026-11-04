@@ -179,6 +179,7 @@ func (a *App) chatArea(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Fill().Children(func() {
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			a.chatsBar(c)
 			a.chatHeader(c)
 			ui.List(c, &a.chatList, len(a.chat), func(i int) {
 				item := a.chat[i]

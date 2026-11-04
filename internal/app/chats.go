@@ -1,0 +1,313 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	// ChatsDoc is the hc document holding the chat list. Messages are not
+	// stored there: Claude keeps the transcript and the sidecar resumes it
+	// by session id (docs/architecture.md 8.4).
+	ChatsDoc = "jijm.chats"
+	// chatsDocLimit is hc's value limit for one document.
+	chatsDocLimit = 1 << 20
+	// chatTitleRunes is how much of the first message a default title
+	// keeps.
+	chatTitleRunes = 24
+)
+
+// Chat is one conversation in the tab row. It owns a Claude session id and
+// an optional project; messages stay in the sidecar's transcript.
+type Chat struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	SessionID string `json:"session_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Created   int64  `json:"created"`
+}
+
+// chatsDoc is the value stored under ChatsDoc.
+type chatsDoc struct {
+	Chats []Chat `json:"chats"`
+}
+
+// chatState is one chat's runtime. All fields are plain data owned by the
+// UI thread; only orch is a live sidecar handle.
+type chatState struct {
+	meta         Chat
+	items        []ChatItem
+	orch         claudeSession
+	orchErr      string
+	orchStarting bool
+	orchWorking  bool
+	orchActing   bool
+	sending      bool
+	draft        string
+	list         ui.ListState
+	seq          int
+	generation   int
+
+	// orchProjectID is the project whose prompt the live sidecar carries.
+	orchProjectID string
+	// pending holds turns typed before the lazily started sidecar was
+	// ready. They are flushed in order.
+	pending []string
+}
+
+// newChatState makes a chat with a fresh 8-hex id.
+func newChatState(title, projectID string) *chatState {
+	c := &chatState{meta: Chat{
+		ID:        newChatID(),
+		Title:     title,
+		ProjectID: projectID,
+		Created:   time.Now().Unix(),
+	}}
+	c.list.FollowEnd = true
+	c.list.FollowAnimation = &ui.Smooth
+	return c
+}
+
+// newChatID is 8 lowercase hex, short enough for the doc and labels.
+func newChatID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// defaultChatTitle is the title a chat has before its first message.
+func defaultChatTitle(n int) string {
+	return fmt.Sprintf("chat %d", n)
+}
+
+// isDefaultChatTitle reports whether a title is still "chat N" or empty.
+// Either is replaced by the first message.
+func isDefaultChatTitle(title string) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(title, "chat ")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// shortChatTitle turns a message into a tab title: one line, trimmed, at
+// most chatTitleRunes runes.
+func shortChatTitle(text string) string {
+	text = strings.ReplaceAll(text, "\r", " ")
+	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.Join(strings.Fields(text), " ")
+	r := []rune(text)
+	if len(r) > chatTitleRunes {
+		return string(r[:chatTitleRunes])
+	}
+	return text
+}
+
+// ChatPrompt is appended to the supervisor prompt for one chat. It scopes
+// every worker the orchestrator starts to this chat's run cards.
+func ChatPrompt(c Chat) string {
+	if strings.TrimSpace(c.ID) == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nActive chat: ")
+	b.WriteString(c.Title)
+	b.WriteString("\nChat id: ")
+	b.WriteString(c.ID)
+	b.WriteString("\nEvery worker you start belongs to this chat:\n")
+	b.WriteString("- add --label jijm.chat=")
+	b.WriteString(c.ID)
+	b.WriteString("\n")
+	b.WriteString("- use this chat's runs for follow-up; do not move them to another chat\n")
+	return b.String()
+}
+
+// LoadChats reads the chat list and the version a later SaveChats must
+// carry. A missing document is an empty list at version 0; a chat without
+// a title keeps a stable "chat N" placeholder.
+func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
+	raw, version, err := docs.DocGet(ctx, ChatsDoc)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, version, nil
+	}
+	if len(raw) > chatsDocLimit {
+		return nil, version, fmt.Errorf("chats document is %d bytes; limit is %d",
+			len(raw), chatsDocLimit)
+	}
+
+	var doc chatsDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, version, fmt.Errorf("decode chats: %w", err)
+	}
+
+	// A chat id is the jijm.chat label: exactly 8 lowercase hex. Drop an
+	// unusable or duplicate entry rather than letting it collide with a
+	// live chat's labels.
+	seen := make(map[string]bool, len(doc.Chats))
+	chats := make([]Chat, 0, len(doc.Chats))
+	for _, c := range doc.Chats {
+		c.ID = strings.ToLower(strings.TrimSpace(c.ID))
+		if !validChatID(c.ID) || seen[c.ID] {
+			continue
+		}
+		seen[c.ID] = true
+		c.Title = strings.TrimSpace(c.Title)
+		c.SessionID = strings.TrimSpace(c.SessionID)
+		c.ProjectID = strings.TrimSpace(c.ProjectID)
+		chats = append(chats, c)
+	}
+	// An old or hand-edited document may lack titles; give each one a
+	// stable placeholder so the tab row and rename rule still work.
+	for i := range chats {
+		if chats[i].Title == "" {
+			chats[i].Title = defaultChatTitle(i + 1)
+		}
+	}
+	return chats, version, nil
+}
+
+// validChatID reports whether id is an 8-hex chat id.
+func validChatID(id string) bool {
+	if len(id) != 8 {
+		return false
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// SaveChats writes the whole list with the version LoadChats returned. A
+// version conflict is read once more and retried once, the same CAS rule
+// the projects document uses.
+func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64) (uint64, error) {
+	value := chatsDoc{Chats: chats}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) > chatsDocLimit {
+		return 0, fmt.Errorf("chats document is %d bytes; limit is %d",
+			len(raw), chatsDocLimit)
+	}
+
+	newVersion, err := docs.DocSet(ctx, ChatsDoc, value, version)
+	if err == nil {
+		return newVersion, nil
+	}
+	if !isVersionConflict(err) {
+		return 0, err
+	}
+
+	_, fresh, readErr := docs.DocGet(ctx, ChatsDoc)
+	if readErr != nil {
+		if !isNotFound(readErr) {
+			return 0, readErr
+		}
+		fresh = 0
+	}
+	return docs.DocSet(ctx, ChatsDoc, value, fresh)
+}
+
+// runBelongsToChat routes a run to a chat by its jijm.chat label. In the
+// pre-load compatibility mode an unlabelled run belongs to the single
+// active chat, which keeps the original single-conversation view working
+// until jijm.chats answers.
+func runBelongsToChat(r Run, chatID string, includeUnlabelled bool) bool {
+	if r.ChatID != "" {
+		return r.ChatID == chatID
+	}
+	return includeUnlabelled
+}
+
+// syncChatItems keeps one run card per run routed to chatID and leaves
+// messages in place. A run that stops matching, or a duplicate card, is
+// dropped.
+func syncChatItems(items []ChatItem, runs []Run, chatID string, includeUnlabelled bool) []ChatItem {
+	live := make(map[string]Run)
+	for _, r := range runs {
+		if runBelongsToChat(r, chatID, includeUnlabelled) {
+			live[r.ID] = r
+		}
+	}
+
+	kept := items[:0]
+	seen := make(map[string]bool, len(live))
+	for _, item := range items {
+		if item.Kind != ChatRun {
+			kept = append(kept, item)
+			continue
+		}
+		if _, ok := live[item.RunID]; !ok || seen[item.RunID] {
+			continue
+		}
+		seen[item.RunID] = true
+		kept = append(kept, item)
+	}
+	for _, r := range runs {
+		if !runBelongsToChat(r, chatID, includeUnlabelled) || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		kept = append(kept, ChatItem{ID: "run:" + r.ID, Kind: ChatRun, RunID: r.ID})
+	}
+	return kept
+}
+
+// chatByID finds a chat by id.
+func (a *App) chatByID(id string) *chatState {
+	for _, c := range a.chats {
+		if c.meta.ID == id {
+			return c
+		}
+	}
+	return nil
+}
+
+// active is the chat the window is showing. A saved active_chat id that
+// the document did not return falls back to the first chat.
+func (a *App) active() *chatState {
+	if c := a.chatByID(a.activeChatID); c != nil {
+		return c
+	}
+	if len(a.chats) == 0 {
+		return nil
+	}
+	a.activeChatID = a.chats[0].meta.ID
+	return a.chats[0]
+}
+
+// chatMetas copies the persisted part of every chat.
+func (a *App) chatMetas() []Chat {
+	out := make([]Chat, len(a.chats))
+	for i, c := range a.chats {
+		out[i] = c.meta
+	}
+	return out
+}

@@ -1,0 +1,481 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// mirrorActive copies one chat's runtime into the App-level fields the
+// view and old single-chat call sites read. The active chat is the only
+// one whose state is mirrored; a background chat keeps its own.
+//
+// draft is intentionally not mirrored: the composer writes into a.draft
+// between frames, and a streaming event must not overwrite what the
+// person is typing.
+func (a *App) mirrorActive(c *chatState) {
+	if c == nil || a.activeChatID != c.meta.ID {
+		return
+	}
+	a.chat = c.items
+	a.orch = c.orch
+	a.orchErr = c.orchErr
+	a.orchStarting = c.orchStarting
+	a.orchWorking = c.orchWorking
+	a.orchActing = c.orchActing
+	a.sending = c.sending
+	a.sessionID = c.meta.SessionID
+	a.selectedProjectID = c.meta.ProjectID
+}
+
+// stashActiveMirror saves the live composer draft and list position into
+// the chat currently shown. Every path that swaps the mirror calls it
+// first, so switching back finds the text the person was typing.
+func (a *App) stashActiveMirror() {
+	c := a.chatByID(a.activeChatID)
+	if c == nil {
+		return
+	}
+	c.draft = a.draft
+	c.list = a.chatList
+}
+
+// persistActiveProject mirrors the active chat's project into the legacy
+// settings field. A chat without a project writes "", so a restart cannot
+// revive the project of the chat that was active before it.
+func (a *App) persistActiveProject() {
+	c := a.active()
+	if c == nil {
+		return
+	}
+	id := c.meta.ProjectID
+	queueSettings(func(s *settingsState) { s.SelectedProject = id })
+}
+
+// loadActiveMirror installs a chat as the active one, including its draft
+// and its list position.
+func (a *App) loadActiveMirror(c *chatState) {
+	if c == nil {
+		return
+	}
+	a.activeChatID = c.meta.ID
+	a.chat = c.items
+	a.orch = c.orch
+	a.orchErr = c.orchErr
+	a.orchStarting = c.orchStarting
+	a.orchWorking = c.orchWorking
+	a.orchActing = c.orchActing
+	a.sending = c.sending
+	a.draft = c.draft
+	a.sessionID = c.meta.SessionID
+	a.selectedProjectID = c.meta.ProjectID
+	a.chatList = c.list
+	a.resetChatList()
+}
+
+// resetChatList points the conversation list at the active chat's items
+// while keeping its scroll position.
+func (a *App) resetChatList() {
+	a.chatList.Key = func(i int) any { return a.chat[i].ID }
+	a.chatList.FollowEnd = true
+	a.chatList.FollowAnimation = &ui.Smooth
+}
+
+// includeUnlabelledRuns is the pre-load compatibility rule: until
+// jijm.chats answers, the active chat also owns runs without jijm.chat,
+// matching the original single-conversation view. Once the document is
+// loaded, routing is strictly by label.
+func (a *App) includeUnlabelledRuns(c *chatState) bool {
+	return !a.chatsLoaded && c != nil && c.meta.ID == a.activeChatID
+}
+
+// syncChats rebuilds every chat's run cards from the global run list. It
+// never removes messages.
+func (a *App) syncChats() {
+	for _, c := range a.chats {
+		c.items = syncChatItems(c.items, a.runs, c.meta.ID, a.includeUnlabelledRuns(c))
+	}
+	if c := a.active(); c != nil {
+		a.chat = c.items
+	}
+}
+
+// loadChats reads jijm.chats in the background once a connection is up.
+func (a *App) loadChats() {
+	if a.hc == nil || a.chatsLoading || a.chatsLoaded {
+		return
+	}
+	client := a.hc
+	a.chatsLoading = true
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		chats, version, err := LoadChats(ctx, client)
+		a.submit(func() {
+			a.chatsLoading = false
+			if err != nil {
+				// One notice per failure streak; the next connect or
+				// reconcile calls loadChats again because chatsLoaded stays
+				// false.
+				if !a.chatsLoadErrShown {
+					a.chatsLoadErrShown = true
+					a.notify("读取聊天列表失败："+err.Error(), true)
+				}
+				return
+			}
+			a.chatsLoadErrShown = false
+			a.applyLoadedChats(chats, version)
+		})
+	}()
+}
+
+// applyLoadedChats installs the document's chats. An empty document keeps
+// the in-memory default and writes it, so the first run has something to
+// resume later.
+func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
+	a.chatsLoaded = true
+	a.chatsVersion = version
+	// selectedProjectID may hold the legacy settings value (or a project
+	// chosen before the document arrived); loadActiveMirror overwrites it
+	// with the chat's own binding.
+	legacyProject := a.selectedProjectID
+
+	emptyDoc := len(loaded) == 0
+	if emptyDoc {
+		keep := a.active()
+		if keep == nil {
+			keep = newChatState(defaultChatTitle(1), a.selectedProjectID)
+		}
+		loaded = []Chat{keep.meta}
+	}
+
+	previous := make(map[string]*chatState, len(a.chats))
+	for _, c := range a.chats {
+		previous[c.meta.ID] = c
+	}
+	keepIDs := make(map[string]bool, len(loaded))
+	for _, meta := range loaded {
+		keepIDs[meta.ID] = true
+	}
+	for id, c := range previous {
+		if !keepIDs[id] {
+			a.stopChat(c)
+		}
+	}
+
+	states := make([]*chatState, 0, len(loaded))
+	for _, meta := range loaded {
+		c := previous[meta.ID]
+		if c == nil {
+			c = &chatState{meta: meta}
+			c.list.FollowEnd = true
+			c.list.FollowAnimation = &ui.Smooth
+		} else {
+			c.meta = meta
+		}
+		states = append(states, c)
+	}
+	a.chats = states
+
+	if a.restoreChatID != "" {
+		a.activeChatID = a.restoreChatID
+		a.restoreChatID = ""
+	}
+	c := a.active()
+	if c == nil {
+		return
+	}
+	a.stashActiveMirror()
+	a.loadActiveMirror(c)
+
+	// Upgrade from the single-chat settings: only the default chat made
+	// from an empty document inherits selected_project. A chat already in
+	// the document keeps its own (possibly empty) binding.
+	if emptyDoc && c.meta.ProjectID == "" && legacyProject != "" {
+		c.meta.ProjectID = legacyProject
+		a.selectedProjectID = legacyProject
+		a.saveChats()
+	}
+	// The same rule for the session id: the legacy value seeds the first
+	// chat, then lives on that chat.
+	if emptyDoc && c.meta.SessionID == "" && a.restoreSessionID != "" {
+		c.meta.SessionID = a.restoreSessionID
+		a.sessionID = c.meta.SessionID
+		a.saveChats()
+	}
+	a.restoreSessionID = ""
+	a.persistActiveProject()
+
+	a.syncChats()
+	a.startChatOrchestrator(c)
+	// Drop a chat project the document no longer lists, then make an idle
+	// sidecar carry the project that survived.
+	a.syncOrchestratorProject()
+	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	if emptyDoc {
+		a.saveChats()
+	}
+	if a.chatsDirty {
+		a.chatsDirty = false
+		a.saveChats()
+	}
+	a.syncGitPanel()
+}
+
+// saveChats serializes the metadata to jijm.chats in the background. One
+// save runs at a time; a change made meanwhile marks the list dirty and is
+// written by the next save.
+func (a *App) saveChats() {
+	if !a.chatsLoaded || a.hc == nil || a.win == nil {
+		a.chatsDirty = true
+		return
+	}
+	if a.chatsSaving {
+		a.chatsDirty = true
+		return
+	}
+	client := a.hc
+	chats := a.chatMetas()
+	version := a.chatsVersion
+	a.chatsSaving = true
+	a.chatsDirty = false
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		newVersion, err := SaveChats(ctx, client, chats, version)
+		a.submit(func() {
+			a.chatsSaving = false
+			if err == nil {
+				a.chatsVersion = newVersion
+				a.chatsSaveRetried = false
+				if a.chatsDirty {
+					a.chatsDirty = false
+					a.saveChats()
+				}
+				return
+			}
+			// The change is still unsaved. Retry once after a short delay;
+			// a second failure stays dirty and tells the person.
+			a.chatsDirty = true
+			if a.chatsSaveRetried {
+				a.chatsSaveRetried = false
+				a.notify("保存聊天列表失败："+err.Error(), true)
+				return
+			}
+			a.chatsSaveRetried = true
+			time.AfterFunc(2*time.Second, func() {
+				a.submit(func() {
+					if a.chatsDirty {
+						a.saveChats()
+					}
+				})
+			})
+		})
+	}()
+}
+
+// selectChat makes one chat active. Other chats' sidecars keep running;
+// only the view switches. A chat whose sidecar never started gets one now.
+func (a *App) selectChat(id string) {
+	c := a.chatByID(id)
+	if c == nil || c.meta.ID == a.activeChatID {
+		return
+	}
+	a.stashActiveMirror()
+	a.restoreChatID = ""
+
+	a.loadActiveMirror(c)
+	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	a.persistActiveProject()
+	a.startChatOrchestrator(c)
+	a.syncGitPanel()
+}
+
+// newChat appends a chat that inherits the active project and activates
+// it.
+func (a *App) newChat() {
+	projectID := a.selectedProjectID
+	if c := a.active(); c != nil {
+		projectID = c.meta.ProjectID
+	}
+	c := newChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	a.restoreChatID = ""
+	a.stashActiveMirror()
+	a.chats = append(a.chats, c)
+	a.loadActiveMirror(c)
+	a.syncChats()
+	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	a.persistActiveProject()
+	a.saveChats()
+	a.startChatOrchestrator(c)
+	a.syncGitPanel()
+}
+
+// deleteChat closes one chat's sidecar and removes its metadata. Workers
+// stay alive in hc. Deleting the active chat selects a neighbour, and an
+// empty list grows a fresh default chat.
+func (a *App) deleteChat(id string) {
+	idx := -1
+	for i, c := range a.chats {
+		if c.meta.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	a.restoreChatID = ""
+	c := a.chats[idx]
+	a.stopChat(c)
+	a.chats = append(a.chats[:idx], a.chats[idx+1:]...)
+
+	wasActive := a.activeChatID == id
+	if len(a.chats) == 0 {
+		a.chats = []*chatState{newChatState(defaultChatTitle(1), a.selectedProjectID)}
+		wasActive = true
+	}
+	if wasActive {
+		next := idx
+		if next >= len(a.chats) {
+			next = len(a.chats) - 1
+		}
+		if next < 0 {
+			next = 0
+		}
+		a.activeChatID = ""
+		nextChat := a.chats[next]
+		nextID := nextChat.meta.ID
+		a.loadActiveMirror(nextChat)
+		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
+		a.persistActiveProject()
+		a.startChatOrchestrator(nextChat)
+		a.syncGitPanel()
+	} else {
+		a.mirrorActive(a.active())
+	}
+	a.saveChats()
+}
+
+// stopChat closes a chat's sidecar without touching its workers. The
+// generation bump makes the closing session's late callbacks harmless.
+func (a *App) stopChat(c *chatState) {
+	if c == nil {
+		return
+	}
+	c.generation++
+	old := c.orch
+	c.orch = nil
+	c.orchStarting = false
+	c.orchWorking = false
+	c.orchActing = false
+	c.sending = false
+	c.pending = nil
+	c.orchProjectID = ""
+	a.mirrorActive(c)
+	if old != nil {
+		go func() { _ = old.Close() }()
+	}
+}
+
+// appendChatItem appends one row and mirrors an active chat.
+func (a *App) appendChatItem(c *chatState, item ChatItem) {
+	if c == nil {
+		return
+	}
+	c.items = append(c.items, item)
+	a.mirrorActive(c)
+}
+
+// appendUser adds the person's message to the active conversation.
+func (a *App) appendUser(text string) {
+	c := a.active()
+	if c == nil {
+		return
+	}
+	a.appendUserFor(c, text)
+}
+
+func (a *App) appendUserFor(c *chatState, text string) {
+	c.seq++
+	a.appendChatItem(c, ChatItem{
+		ID:   fmt.Sprintf("msg:%d", c.seq),
+		Kind: ChatUser,
+		Text: text,
+	})
+}
+
+// deriveChatTitle replaces a default "chat N" with the first message. It
+// is called before the message is appended, and only when this is the
+// chat's first person message.
+func (a *App) deriveChatTitle(c *chatState, text string) {
+	if c == nil || !isDefaultChatTitle(c.meta.Title) {
+		return
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatUser {
+			return
+		}
+	}
+	title := shortChatTitle(text)
+	if title == "" {
+		return
+	}
+	c.meta.Title = title
+	a.saveChats()
+}
+
+// chatsBar is the tab row above the chat header. Each tab is its title
+// (data) plus a close glyph; the right side adds a chat.
+func (a *App) chatsBar(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(2).Padding(4, 8).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		for _, chat := range a.chats {
+			a.chatTab(c, chat)
+		}
+		ui.Spacer(c)
+		iconButton(c, iconPlus, "new chat", "新建聊天", false, a.newChat)
+	})
+}
+
+func (a *App) chatTab(c *ui.Context, chat *chatState) {
+	t := c.Theme()
+	active := chat.meta.ID == a.activeChatID
+	color := t.TextMuted
+	if active {
+		color = t.Accent
+	}
+
+	ui.Row(c).Gap(0).AlignItems(ui.Center).Children(func() {
+		b := ui.ButtonBase(c).Padding(4, 8).Radius(6).Gap(6).
+			Label("chat tab " + chat.meta.Title).
+			Tooltip(chat.meta.Title).Children(func() {
+			ui.Text(c, chat.meta.Title).FontSize(11).TextColor(color).SingleLine()
+		})
+		if active {
+			b.Background(t.Surface)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.selectChat(chat.meta.ID)
+		}
+		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天",
+			false, func() { a.deleteChat(chat.meta.ID) })
+	})
+}
+
+// chatProject returns the active chat's project, tolerating the legacy
+// selected_project mirror an old settings file may have restored before
+// the chat document arrives.
+func (a *App) chatProject() (Project, bool) {
+	if c := a.active(); c != nil && c.meta.ProjectID != "" {
+		return a.projectByID(c.meta.ProjectID)
+	}
+	return a.selectedProject()
+}

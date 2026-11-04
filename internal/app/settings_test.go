@@ -35,6 +35,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 		SessionID:       "sess-1",
 		SelectedRun:     "0123456789abcdef",
 		SelectedProject: "abcdef01",
+		ActiveChat:      "abcdef02",
 		Window:          &settingsWindow{W: 1200, H: 800},
 	}
 	if err := saveSettings(want); err != nil {
@@ -43,7 +44,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 
 	got := loadSettings()
 	if got.SessionID != want.SessionID || got.SelectedRun != want.SelectedRun ||
-		got.SelectedProject != want.SelectedProject {
+		got.SelectedProject != want.SelectedProject || got.ActiveChat != want.ActiveChat {
 		t.Fatalf("loaded %+v", got)
 	}
 	if got.Window == nil || got.Window.W != 1200 || got.Window.H != 800 {
@@ -58,7 +59,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"session_id", "selected_run", "selected_project", "window"} {
+	for _, key := range []string{"session_id", "selected_run", "selected_project", "active_chat", "window"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing %q in %s", key, raw)
 		}
@@ -73,7 +74,7 @@ func TestSettingsWithoutRunOrWindowLeaveThemEmpty(t *testing.T) {
 
 	got := loadSettings()
 	if got.SessionID != "old-session" || got.SelectedRun != "" ||
-		got.SelectedProject != "" || got.Window != nil {
+		got.SelectedProject != "" || got.ActiveChat != "" || got.Window != nil {
 		t.Fatalf("legacy settings %+v", got)
 	}
 
@@ -86,8 +87,28 @@ func TestSettingsWithoutRunOrWindowLeaveThemEmpty(t *testing.T) {
 	}
 	if bytes.Contains(raw, []byte(`"window"`)) ||
 		bytes.Contains(raw, []byte(`"selected_run"`)) ||
-		bytes.Contains(raw, []byte(`"selected_project"`)) {
+		bytes.Contains(raw, []byte(`"selected_project"`)) ||
+		bytes.Contains(raw, []byte(`"active_chat"`)) {
 		t.Fatalf("empty fields must be omitted: %s", raw)
+	}
+}
+
+func TestRestoreRemembersTheSavedChat(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.restoreSettings(settingsState{ActiveChat: "abcdef02"})
+
+	// The chat list arrives with doc.get; until then the id is remembered
+	// and the in-memory default stays the visible one.
+	if a.restoreChatID != "abcdef02" {
+		t.Fatalf("restored chat %q", a.restoreChatID)
+	}
+	if c := a.active(); c == nil || c.meta.ID != a.chats[0].meta.ID {
+		t.Fatalf("active fallback %+v", c)
+	}
+	// A snapshot before the document must not forget the saved choice.
+	if a.restoreChatID != "abcdef02" {
+		t.Fatalf("restored chat lost: %q", a.restoreChatID)
 	}
 }
 

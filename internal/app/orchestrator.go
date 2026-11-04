@@ -28,183 +28,373 @@ type claudeSession interface {
 
 var _ claudeSession = (*claude.Session)(nil)
 
-// startOrchestrator spawns the SDK sidecar off the UI thread and starts
-// consuming its frames. The sidecar resumes the saved session id.
-func (a *App) startOrchestrator(ctx context.Context) {
-	a.startOrchestratorFor(ctx, a.selectedProjectID)
+// startSidecar is claude.Start in production. Tests replace it to observe
+// a restart decision without spawning Node.
+var startSidecar = func(ctx context.Context, opts claude.Options) (claudeSession, error) {
+	return claude.Start(ctx, opts)
 }
 
-// startOrchestratorFor starts the sidecar with the prompt of projectID. A
-// project that is not loaded yet (a restored selection before doc.get
-// answers) starts with the plain supervisor prompt; syncOrchestratorProject
-// replaces it once the project arrives.
-func (a *App) startOrchestratorFor(ctx context.Context, projectID string) {
-	if a.orch != nil || a.orchStarting {
+// adoptLegacyOrch lets a test or an old call site assign a.orch directly.
+// The sidecar belongs to the active chat; a background chat is never
+// adopted from the App-level mirror.
+func (a *App) adoptLegacyOrch(c *chatState) {
+	if c == nil || a.activeChatID != c.meta.ID || c.orch != nil {
 		return
 	}
-	a.orchStarting = true
-	a.orchErr = ""
+	c.orch = a.orch
+}
 
-	resume := a.sessionID
-	if resume == "" {
-		resume = loadSettings().SessionID
+// startChatOrchestrator lazily spawns one chat's SDK sidecar off the UI
+// thread. Its project supplies the system prompt and working directory;
+// its session id is resumed when present.
+func (a *App) startChatOrchestrator(c *chatState) {
+	if c == nil || a.runCtx == nil || a.stopping || c.orch != nil || c.orchStarting {
+		return
 	}
+	c.orchStarting = true
+	c.orchErr = ""
+
 	prompt := claude.SupervisorPrompt
+	cwd := a.cwd
 	effective := ""
-	if p, ok := a.projectByID(projectID); ok {
+	if p, ok := a.projectByID(c.meta.ProjectID); ok {
 		effective = p.ID
 		prompt += ProjectPrompt(p)
+		if p.Path != "" {
+			cwd = p.Path
+		}
 	}
-	a.orchProjectID = effective
+	prompt += ChatPrompt(c.meta)
+	c.orchProjectID = effective
 
 	// The generation marks this sidecar so its late callbacks cannot
-	// outlive a restart (see orchGen).
-	a.orchGen++
-	gen := a.orchGen
+	// outlive a restart, a tab close or a project switch.
+	c.generation++
+	gen := c.generation
+	resume := c.meta.SessionID
+	a.mirrorActive(c)
 
 	go func() {
-		session, err := claude.Start(ctx, claude.Options{
-			Cwd:          a.cwd,
+		session, err := startSidecar(a.runCtx, claude.Options{
+			Cwd:          cwd,
 			Resume:       resume,
 			SystemPrompt: prompt,
 		})
 		if err != nil {
-			a.submit(func() {
-				if a.orchGen != gen {
-					return
-				}
-				a.orchStarting = false
-				a.orchErr = err.Error()
-				a.notify("Claude 编排器启动失败："+err.Error(), true)
-			})
+			a.submit(func() { a.failChatStart(c, gen, err) })
 			return
 		}
 		a.submit(func() {
-			if a.orchGen != gen {
+			if c.generation != gen {
 				_ = session.Close()
 				return
 			}
-			a.orch = session
-			a.orchStarting = false
-			a.orchErr = ""
-			a.syncOrchestratorProject()
+			c.orch = session
+			c.orchStarting = false
+			c.orchErr = ""
+			a.mirrorActive(c)
+			a.flushChatPending(c, session, gen)
+			a.syncChatOrchestratorProject(c)
 		})
-		a.readOrchestrator(session, gen)
+		a.readChatOrchestrator(c, session, gen)
 	}()
 }
 
-// restartOrchestrator retries a sidecar that exited or never started.
-func (a *App) restartOrchestrator() {
-	if a.orch != nil || a.orchStarting || a.runCtx == nil {
+// failChatStart records a sidecar startup failure. The typed turns stay in
+// pending: the next send or the restart button starts the sidecar again and
+// delivers them, so a message is never silently marked as sent.
+func (a *App) failChatStart(c *chatState, gen int, err error) {
+	if c == nil || c.generation != gen {
 		return
 	}
-	a.startOrchestratorFor(a.runCtx, a.selectedProjectID)
+	c.orchStarting = false
+	c.orchErr = err.Error()
+	c.orchWorking = false
+	c.sending = false
+	a.mirrorActive(c)
+	a.notify("Claude 编排器启动失败，可重试："+err.Error(), true)
 }
 
-// restartForProject replaces the sidecar so its system prompt names the
-// active project. The session id is reused, so the conversation continues.
-// Only an idle orchestrator is replaced: a running turn is never cut.
-func (a *App) restartForProject() {
-	if a.runCtx == nil || a.stopping || a.orchWorking || a.orchStarting {
+// flushChatPending sends the turns typed while a lazily started sidecar
+// was not ready yet.
+func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
+	if len(c.pending) == 0 {
 		return
 	}
-	old := a.orch
-	a.orch = nil
-	a.orchErr = ""
-	a.startOrchestratorFor(a.runCtx, a.selectedProjectID)
+	texts := c.pending
+	c.pending = nil
+
+	go func() {
+		for _, text := range texts {
+			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+			err := session.Turn(ctx, text)
+			cancel()
+			if err != nil {
+				a.submit(func() {
+					if c.generation != gen {
+						return
+					}
+					c.sending = false
+					c.orchWorking = false
+					a.mirrorActive(c)
+					a.notify("发送失败："+err.Error(), true)
+				})
+				return
+			}
+		}
+		a.submit(func() {
+			if c.generation != gen {
+				return
+			}
+			c.sending = false
+			a.mirrorActive(c)
+		})
+	}()
+}
+
+// restartOrchestrator retries a chat's sidecar that exited or never
+// started.
+func (a *App) restartOrchestrator() {
+	c := a.active()
+	if c == nil || c.orch != nil || c.orchStarting || a.runCtx == nil {
+		return
+	}
+	a.startChatOrchestrator(c)
+}
+
+// restartForProject gives the active chat the project from the App-level
+// selection and replaces its idle sidecar so the prompt names that
+// project. A running turn is never cut.
+func (a *App) restartForProject() {
+	c := a.active()
+	if c == nil {
+		return
+	}
+	if c.meta.ProjectID != a.selectedProjectID {
+		c.meta.ProjectID = a.selectedProjectID
+		a.saveChats()
+	}
+	if a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
+		return
+	}
+	a.restartChatOrchestrator(c)
+}
+
+// restartChatOrchestrator replaces one chat's idle sidecar with a fresh
+// one. The session id is reused, so the conversation continues, and the
+// generation bump suppresses the old sidecar's exit notice.
+func (a *App) restartChatOrchestrator(c *chatState) {
+	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
+		return
+	}
+	old := c.orch
+	c.orch = nil
+	c.orchErr = ""
+	a.mirrorActive(c)
+	a.startChatOrchestrator(c)
 	if old != nil {
 		go func() { _ = old.Close() }()
 	}
 }
 
-// syncOrchestratorProject restarts an idle orchestrator whose prompt does
-// not match the selected project, as when the saved selection's project
-// arrived after the sidecar started.
+// syncOrchestratorProject clears a project that the document no longer
+// has and restarts an idle sidecar whose prompt is out of date, as when
+// the saved chat's project arrives after the sidecar started.
 func (a *App) syncOrchestratorProject() {
-	if a.orch == nil || a.orchWorking || a.orchStarting || a.runCtx == nil {
+	c := a.active()
+
+	// Before jijm.projects arrives every lookup fails; a project id is
+	// not stale until a list has actually been read. applyProjects installs
+	// the list before it calls here, so a non-empty list is authoritative.
+	if !a.projectsLoaded && len(a.projects) == 0 {
+		a.syncChatOrchestratorProject(c)
 		return
 	}
-	if a.orchProjectID == a.selectedProjectID {
-		return
+
+	// A deleted project must not stay bound to any chat, not only the one
+	// on screen.
+	changed := false
+	for _, ch := range a.chats {
+		if ch.meta.ProjectID == "" {
+			continue
+		}
+		if _, ok := a.projectByID(ch.meta.ProjectID); !ok {
+			ch.meta.ProjectID = ""
+			changed = true
+		}
 	}
 	if a.selectedProjectID != "" {
 		if _, ok := a.projectByID(a.selectedProjectID); !ok {
+			a.selectedProjectID = ""
+			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
+			changed = true
+		}
+	}
+	if changed {
+		a.persistActiveProject()
+		a.saveChats()
+	}
+	a.syncChatOrchestratorProject(c)
+}
+
+// syncChatOrchestratorProject restarts an idle sidecar whose prompt does
+// not carry the chat's current project.
+func (a *App) syncChatOrchestratorProject(c *chatState) {
+	if c == nil || c.orch == nil || c.orchWorking || c.orchStarting || a.runCtx == nil {
+		return
+	}
+	if c.orchProjectID == c.meta.ProjectID {
+		return
+	}
+	if c.meta.ProjectID != "" {
+		if _, ok := a.projectByID(c.meta.ProjectID); !ok {
 			return
 		}
 	}
-	a.restartForProject()
+	a.restartChatOrchestrator(c)
 }
 
-// readOrchestrator turns the sidecar stream into UI-thread callbacks. It
-// returns when the sidecar's stdout closes. gen drops callbacks queued by
-// a sidecar that a restart already replaced.
-func (a *App) readOrchestrator(session claudeSession, gen int) {
+// alignChatProject replaces an idle sidecar whose prompt names a different
+// project. It runs when a turn ends, which is the first moment a binding
+// that changed mid-turn can be applied without cutting work.
+func (a *App) alignChatProject(c *chatState) {
+	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
+		return
+	}
+	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
+		return
+	}
+	if c.orchProjectID == c.meta.ProjectID {
+		return
+	}
+	if c.meta.ProjectID != "" {
+		if _, ok := a.projectByID(c.meta.ProjectID); !ok {
+			return
+		}
+	}
+	a.restartChatOrchestrator(c)
+}
+
+// readChatOrchestrator turns one sidecar stream into UI-thread callbacks.
+// gen drops frames queued by a sidecar the chat already replaced.
+func (a *App) readChatOrchestrator(c *chatState, session claudeSession, gen int) {
 	for m := range session.Events() {
 		m := m
 		a.submit(func() {
-			if a.orchGen != gen {
+			if c.generation != gen {
 				return
 			}
-			a.onClaude(m)
+			a.onClaudeFor(c, m)
 		})
 	}
 	a.submit(func() {
-		if a.orchGen != gen {
+		if c.generation != gen {
 			return
 		}
-		a.onOrchestratorClosed()
+		a.onChatOrchestratorClosed(c)
 	})
 }
 
-func (a *App) onOrchestratorClosed() {
-	a.orch = nil
-	a.orchWorking = false
-	a.orchStarting = false
-	a.orchProjectID = ""
-	if a.stopping {
+// onClaude is the active-chat entry point used by tests and callers that
+// still hold the App-level mirror.
+func (a *App) onClaude(m claude.Message) {
+	c := a.active()
+	if c == nil {
 		return
 	}
-	if a.orchErr == "" {
-		a.orchErr = "Claude 编排器已退出"
-	}
-	a.appendNotice(a.orchErr, true)
+	a.adoptLegacyOrch(c)
+	a.onClaudeFor(c, m)
 }
 
-// onClaude maps one sidecar frame to UI state.
-func (a *App) onClaude(m claude.Message) {
+func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 	switch m.Type {
 	case "ready":
-		a.orchStarting = false
+		c.orchStarting = false
 		if m.SessionID != "" {
-			a.noteSession(m.SessionID)
+			a.noteChatSession(c, m.SessionID)
 		}
 	case "event":
-		a.applySDK(m.Event)
+		a.applySDKFor(c, m.Event)
 	case "turn_end":
-		a.orchWorking = false
+		c.orchWorking = false
+		a.alignChatProject(c)
 	case "error":
-		a.orchWorking = false
-		a.orchErr = m.Error
+		c.orchWorking = false
+		c.orchErr = m.Error
 		if !a.stopping {
-			a.appendNotice(m.Error, true)
+			a.appendNoticeFor(c, m.Error, true)
 		}
 	case "closed":
 		// The reader loop's close callback adds the one notice.
 	}
+	a.mirrorActive(c)
 }
 
-// noteSession remembers the SDK session id for a resume after restart.
-func (a *App) noteSession(id string) {
-	if id == "" || id == a.sessionID {
+// onOrchestratorClosed is the active-chat close entry point used by tests.
+func (a *App) onOrchestratorClosed() {
+	c := a.active()
+	if c == nil {
 		return
 	}
-	a.sessionID = id
-	queueSettings(func(s *settingsState) { s.SessionID = id })
+	a.adoptLegacyOrch(c)
+	a.onChatOrchestratorClosed(c)
 }
 
-// applySDK is the ChatItem projection of one raw SDK message
-// (docs/architecture.md 8.4). The sidecar forwards these verbatim.
+func (a *App) onChatOrchestratorClosed(c *chatState) {
+	c.orch = nil
+	c.orchWorking = false
+	c.orchStarting = false
+	c.orchActing = false
+	c.sending = false
+	// pending is kept: a sidecar that exited before the flush still owes
+	// those turns, and the next start delivers them.
+	c.orchProjectID = ""
+	if a.stopping {
+		a.mirrorActive(c)
+		return
+	}
+	if c.orchErr == "" {
+		c.orchErr = "Claude 编排器已退出"
+	}
+	a.appendNoticeFor(c, c.orchErr, true)
+	a.mirrorActive(c)
+}
+
+// noteChatSession remembers one chat's SDK session id so a restart
+// resumes that conversation. The settings field stays as a fallback for
+// an old settings file.
+func (a *App) noteChatSession(c *chatState, id string) {
+	if id == "" || id == c.meta.SessionID {
+		return
+	}
+	c.meta.SessionID = id
+	a.sessionID = id
+	queueSettings(func(s *settingsState) { s.SessionID = id })
+	a.saveChats()
+}
+
+// noteSession is the active-chat form of noteChatSession.
+func (a *App) noteSession(id string) {
+	c := a.active()
+	if c == nil {
+		return
+	}
+	a.noteChatSession(c, id)
+}
+
+// applySDK is the active-chat entry point for the raw SDK projection.
 func (a *App) applySDK(raw json.RawMessage) {
+	c := a.active()
+	if c == nil {
+		return
+	}
+	a.adoptLegacyOrch(c)
+	a.applySDKFor(c, raw)
+}
+
+// applySDKFor is the ChatItem projection of one raw SDK message
+// (docs/architecture.md 8.4). The sidecar forwards these verbatim.
+func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 	if len(raw) == 0 {
 		return
 	}
@@ -216,79 +406,93 @@ func (a *App) applySDK(raw json.RawMessage) {
 	switch msg.Type {
 	case "system":
 		if msg.Subtype == "init" && msg.SessionID != "" {
-			a.noteSession(msg.SessionID)
+			a.noteChatSession(c, msg.SessionID)
 		}
 	case "assistant":
 		if msg.Message == nil {
 			return
 		}
-		a.orchWorking = true
+		c.orchWorking = true
 		for i, block := range decodeBlocks(msg.Message.Content) {
 			switch block.Type {
 			case "text":
-				a.appendAssistant(fmt.Sprintf("as:%s:%d", msg.UUID, i), block.Text)
+				a.appendAssistantFor(c, fmt.Sprintf("as:%s:%d", msg.UUID, i), block.Text)
 			case "tool_use":
-				a.appendTool(block.ID, block.Name, block.Input)
+				a.appendToolFor(c, block.ID, block.Name, block.Input)
 			}
 		}
 	case "user":
 		if msg.Message == nil {
 			return
 		}
-		a.orchWorking = true
+		c.orchWorking = true
 		for _, block := range decodeBlocks(msg.Message.Content) {
 			if block.Type == "tool_result" {
-				a.finishTool(block.ToolUseID, block.Content, block.IsError)
+				a.finishToolFor(c, block.ToolUseID, block.Content, block.IsError)
 			}
 		}
 	case "result":
-		a.orchWorking = false
+		c.orchWorking = false
 		if msg.IsError && strings.TrimSpace(msg.Result) != "" {
-			a.appendNotice(stripANSI(msg.Result), true)
+			a.appendNoticeFor(c, stripANSI(msg.Result), true)
 		}
 	case "auth_status":
 		if msg.Error != "" {
-			a.appendNotice(msg.Error, true)
+			a.appendNoticeFor(c, msg.Error, true)
 		}
 	}
+	a.mirrorActive(c)
 }
 
 // appendAssistant adds or replaces one assistant text block. The id is
 // the SDK message uuid plus the block index, so a replayed message
 // updates its row instead of duplicating it.
 func (a *App) appendAssistant(id, text string) {
+	if c := a.active(); c != nil {
+		a.appendAssistantFor(c, id, text)
+	}
+}
+
+func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
 	if id == "" {
-		a.chatSeq++
-		id = fmt.Sprintf("as:%d", a.chatSeq)
+		c.seq++
+		id = fmt.Sprintf("as:%d", c.seq)
 	}
-	for i := range a.chat {
-		if a.chat[i].ID == id && a.chat[i].Kind == ChatAssistant {
-			a.chat[i].Text = text
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
+			c.items[i].Text = text
+			a.mirrorActive(c)
 			return
 		}
 	}
-	a.chat = append(a.chat, ChatItem{ID: id, Kind: ChatAssistant, Text: text})
+	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text})
 }
 
 func (a *App) appendTool(id, name string, input json.RawMessage) {
+	if c := a.active(); c != nil {
+		a.appendToolFor(c, id, name, input)
+	}
+}
+
+func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage) {
 	if name == "" {
 		name = "tool"
 	}
 	if id == "" {
-		a.chatSeq++
-		id = fmt.Sprintf("%d", a.chatSeq)
+		c.seq++
+		id = fmt.Sprintf("%d", c.seq)
 	}
 	itemID := "tool:" + id
-	for i := range a.chat {
-		if a.chat[i].ID == itemID {
+	for i := range c.items {
+		if c.items[i].ID == itemID {
 			return
 		}
 	}
-	a.chat = append(a.chat, ChatItem{
+	a.appendChatItem(c, ChatItem{
 		ID:         itemID,
 		Kind:       ChatTool,
 		ToolName:   name,
@@ -300,49 +504,74 @@ func (a *App) appendTool(id, name string, input json.RawMessage) {
 // it. The full result stays in the SDK transcript; the row keeps a short
 // summary for its tooltip.
 func (a *App) finishTool(toolUseID string, content json.RawMessage, isErr bool) {
+	if c := a.active(); c != nil {
+		a.finishToolFor(c, toolUseID, content, isErr)
+	}
+}
+
+func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMessage, isErr bool) {
 	if toolUseID == "" {
 		return
 	}
 	itemID := "tool:" + toolUseID
-	for i := range a.chat {
-		if a.chat[i].ID != itemID {
+	for i := range c.items {
+		if c.items[i].ID != itemID {
 			continue
 		}
-		a.chat[i].ToolDone = true
-		a.chat[i].ToolOK = !isErr
-		a.chat[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		c.items[i].ToolDone = true
+		c.items[i].ToolOK = !isErr
+		c.items[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		a.mirrorActive(c)
 		return
 	}
 }
 
 func (a *App) appendNotice(text string, isErr bool) {
+	if c := a.active(); c != nil {
+		a.appendNoticeFor(c, text, isErr)
+	}
+}
+
+func (a *App) appendNoticeFor(c *chatState, text string, isErr bool) {
 	text = strings.TrimSpace(stripANSI(text))
 	if text == "" {
 		return
 	}
-	a.chatSeq++
-	a.chat = append(a.chat, ChatItem{
-		ID:    fmt.Sprintf("notice:%d", a.chatSeq),
+	c.seq++
+	a.appendChatItem(c, ChatItem{
+		ID:    fmt.Sprintf("notice:%d", c.seq),
 		Kind:  ChatNotice,
 		Text:  truncate(text, 4000),
 		IsErr: isErr,
 	})
 }
 
-// stopOrchestrator interrupts the current turn; the session, and every
-// worker it started, stays alive (docs/architecture.md 5.3).
+// stopOrchestrator interrupts the active chat's current turn; the
+// session, and every worker it started, stays alive
+// (docs/architecture.md 5.3).
 func (a *App) stopOrchestrator() {
-	if a.orch == nil || a.orchActing {
+	c := a.active()
+	if c == nil {
 		return
 	}
-	session := a.orch
-	a.orchActing = true
+	a.adoptLegacyOrch(c)
+	if c.orch == nil || c.orchActing {
+		return
+	}
+	session := c.orch
+	gen := c.generation
+	c.orchActing = true
+	a.mirrorActive(c)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
 		err := session.Interrupt(ctx)
 		a.submit(func() {
-			a.orchActing = false
+			if c.generation != gen {
+				return
+			}
+			c.orchActing = false
+			a.mirrorActive(c)
 			if err != nil {
 				a.notify("中断失败："+err.Error(), true)
 			}
@@ -432,13 +661,14 @@ func truncate(s string, limit int) string {
 }
 
 // settingsState is the only thing jijm persists (docs/architecture.md
-// 8.3): the Claude session id so a restart resumes the same conversation,
-// the run the window followed, and the window's size. An old file with
-// just session_id loads with the other fields empty.
+// 8.3): the last Claude session id as a fallback, the run the window
+// followed, the active chat, and the window's size. An old file with just
+// session_id loads with the other fields empty.
 type settingsState struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	SelectedRun     string          `json:"selected_run,omitempty"`
 	SelectedProject string          `json:"selected_project,omitempty"`
+	ActiveChat      string          `json:"active_chat,omitempty"`
 	Window          *settingsWindow `json:"window,omitempty"`
 }
 
@@ -447,9 +677,9 @@ type settingsWindow struct {
 	H int `json:"h"`
 }
 
-// restoreSettings applies the saved run and window size. Start calls it
-// with the file it read; the run is waited for until a snapshot lists it,
-// and falls back to the first run when it is gone.
+// restoreSettings applies the saved run, chat, project and window size.
+// Start calls it with the file it read; the run is waited for until a
+// snapshot lists it, and the chat id is resolved when jijm.chats arrives.
 func (a *App) restoreSettings(s settingsState) {
 	if s.SelectedRun != "" {
 		a.pendingSelect = s.SelectedRun
@@ -458,6 +688,13 @@ func (a *App) restoreSettings(s settingsState) {
 	}
 	if s.SelectedProject != "" {
 		a.selectedProjectID = s.SelectedProject
+	}
+	if s.ActiveChat != "" {
+		a.restoreChatID = s.ActiveChat
+	}
+	if s.SessionID != "" {
+		a.restoreSessionID = s.SessionID
+		a.sessionID = s.SessionID
 	}
 	if s.Window == nil || a.win == nil {
 		return

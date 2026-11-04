@@ -157,13 +157,6 @@ type App struct {
 	stopping     bool
 	runCtx       context.Context
 
-	// orchGen is a restart marker: a replaced sidecar's queued callbacks
-	// carry an older generation and are dropped, so closing it on a
-	// project switch cannot announce "the orchestrator exited". It is read
-	// and written on the UI thread only.
-	orchGen       int
-	orchProjectID string // the project whose prompt the live session carries
-
 	newWorker     newWorkerForm
 	newWorkerOpen bool
 
@@ -178,7 +171,26 @@ type App struct {
 	projectsLoaded    bool
 	projectSaving     bool
 
-	chatSeq int
+	// chats is the tab list. Only the active chat is mirrored into the
+	// legacy chat/orch fields above; a background chat keeps its runtime
+	// in its chatState. The version is the CAS token for jijm.chats.
+	chats        []*chatState
+	activeChatID string
+	// restoreChatID is the saved active_chat, held until jijm.chats
+	// arrives. It is separate from activeChatID because a snapshot can hit
+	// first and a fallback must not forget the saved choice.
+	restoreChatID string
+	// restoreSessionID is the legacy settings.session_id. It seeds the
+	// first chat when the chats document is empty, then is folded into
+	// that chat's own session_id.
+	restoreSessionID  string
+	chatsVersion      uint64
+	chatsLoading      bool
+	chatsLoaded       bool
+	chatsSaving       bool
+	chatsDirty        bool
+	chatsSaveRetried  bool // the delayed save retry already ran
+	chatsLoadErrShown bool // one notice per failure streak
 
 	machineInfo     []hc.MachineView
 	machinesLoaded  bool
@@ -229,6 +241,11 @@ func New(hcPath string) *App {
 	a.chatList.Key = func(i int) any { return a.chat[i].ID }
 	a.chatList.FollowEnd = true
 	a.chatList.FollowAnimation = &ui.Smooth
+
+	// One in-memory chat keeps the composer usable before jijm.chats
+	// answers; applyLoadedChats replaces or keeps it.
+	a.chats = []*chatState{newChatState(defaultChatTitle(1), "")}
+	a.activeChatID = a.chats[0].meta.ID
 
 	a.git.statusList.Key = func(i int) any {
 		e := a.git.data.Status.Entries[i]
@@ -303,6 +320,7 @@ func (a *App) Start(parent context.Context) {
 						a.loadMachines()
 					}
 					a.loadProjects()
+					a.loadChats()
 				}
 			})
 		},
@@ -311,20 +329,22 @@ func (a *App) Start(parent context.Context) {
 	client.Start(ctx)
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
-	a.startOrchestrator(ctx)
 }
 
-// Stop closes the hc connections and the orchestrator sidecar. Workers
-// keep running in hc.
+// Stop closes the hc connections and every chat's sidecar. Workers keep
+// running in hc.
 func (a *App) Stop() {
 	a.stopping = true
 	if a.cancel != nil {
 		a.cancel()
 	}
-	if a.orch != nil {
-		_ = a.orch.Close()
-		a.orch = nil
+	for _, c := range a.chats {
+		if c.orch != nil {
+			_ = c.orch.Close()
+			c.orch = nil
+		}
 	}
+	a.orch = nil
 	if a.hc != nil {
 		a.hc.Close()
 	}
@@ -368,6 +388,7 @@ func (a *App) reconcileLoop(ctx context.Context) {
 					a.loadMachines()
 				}
 				a.loadProjects()
+				a.loadChats()
 			})
 		}
 	}
@@ -404,6 +425,7 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	if s.Reconnected {
 		a.loadMachines()
 		a.loadProjects()
+		a.loadChats()
 	}
 }
 
@@ -417,7 +439,7 @@ func (a *App) applyEvent(ev hc.Event) {
 // the UI thread.
 func (a *App) refresh() {
 	a.runs = runsFrom(a.state)
-	a.syncChat()
+	a.syncChats()
 	a.refreshMachines()
 
 	// Keep a card's open state with its run id, and drop runs that left.
@@ -437,41 +459,6 @@ func (a *App) refresh() {
 	a.syncGitPanel()
 }
 
-// syncChat keeps one card per run in the conversation and leaves the
-// person's messages in order. A new run's card lands after the message
-// that started it.
-func (a *App) syncChat() {
-	live := make(map[string]Run, len(a.runs))
-	for _, r := range a.runs {
-		live[r.ID] = r
-	}
-	kept := a.chat[:0]
-	seen := make(map[string]bool, len(a.runs))
-	for _, item := range a.chat {
-		if item.Kind != ChatRun {
-			kept = append(kept, item)
-			continue
-		}
-		if _, ok := live[item.RunID]; !ok || seen[item.RunID] {
-			continue
-		}
-		seen[item.RunID] = true
-		kept = append(kept, item)
-	}
-	for _, r := range a.runs {
-		if seen[r.ID] {
-			continue
-		}
-		seen[r.ID] = true
-		kept = append(kept, ChatItem{
-			ID:    "run:" + r.ID,
-			Kind:  ChatRun,
-			RunID: r.ID,
-		})
-	}
-	a.chat = kept
-}
-
 func (a *App) runByID(id string) (Run, bool) {
 	for _, r := range a.runs {
 		if r.ID == id {
@@ -479,17 +466,6 @@ func (a *App) runByID(id string) (Run, bool) {
 		}
 	}
 	return Run{}, false
-}
-
-// appendUser adds the person's message to the conversation before it is
-// queued for the orchestrator.
-func (a *App) appendUser(text string) {
-	a.chatSeq++
-	a.chat = append(a.chat, ChatItem{
-		ID:   fmt.Sprintf("msg:%d", a.chatSeq),
-		Kind: ChatUser,
-		Text: text,
-	})
 }
 
 // refreshMachines merges machine.list with the hosts seen in run
@@ -702,36 +678,72 @@ func (a *App) readLater(address string, lines int) {
 	}()
 }
 
-// send adds the message to the conversation and queues it for the
-// orchestrator. A message sent while a turn runs becomes the next turn
-// (docs/architecture.md 9.2).
+// send adds the message to the active chat and queues it for that chat's
+// orchestrator. A chat whose sidecar has not started yet gets one now, and
+// the turn waits in pending until it is ready. A message sent while a turn
+// runs becomes the next turn (docs/architecture.md 9.2).
 func (a *App) send(text string) {
 	text = strings.TrimSpace(text)
-	if text == "" || a.sending {
+	if text == "" {
 		return
 	}
-	if a.orch == nil {
-		a.notify("Claude 编排器未就绪", true)
+	c := a.active()
+	if c == nil {
+		return
+	}
+	a.adoptLegacyOrch(c)
+	if c.sending {
+		return
+	}
+
+	if c.orch == nil {
+		if a.runCtx == nil {
+			a.notify("Claude 编排器未就绪", true)
+			return
+		}
+		a.draft = ""
+		c.draft = ""
+		a.deriveChatTitle(c, text)
+		a.appendUserFor(c, text)
+		c.pending = append(c.pending, text)
+		c.orchWorking = true
+		c.orchErr = ""
+		c.sending = true
+		a.mirrorActive(c)
+		a.startChatOrchestrator(c)
 		return
 	}
 
 	a.draft = ""
-	a.appendUser(text)
-	a.orchWorking = true
-	a.orchErr = ""
-	a.sending = true
+	c.draft = ""
+	a.deriveChatTitle(c, text)
+	a.appendUserFor(c, text)
+	c.orchWorking = true
+	c.orchErr = ""
+	c.sending = true
 
-	session := a.orch
+	session := c.orch
+	gen := c.generation
+	a.mirrorActive(c)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
 		err := session.Turn(ctx, text)
 		a.submit(func() {
-			a.sending = false
-			if err != nil {
-				a.orchWorking = false
-				a.notify("发送失败："+err.Error(), true)
+			// The chat may have been restarted or closed meanwhile; its
+			// old sidecar no longer owns these flags.
+			if c.generation != gen {
+				return
 			}
+			c.sending = false
+			if err != nil {
+				c.orchWorking = false
+				a.mirrorActive(c)
+				a.notify("发送失败："+err.Error(), true)
+				return
+			}
+			a.alignChatProject(c)
+			a.mirrorActive(c)
 		})
 	}()
 }
@@ -753,13 +765,28 @@ type launchSpec struct {
 // Without a template it starts the agent directly, waits for it to be
 // ready, then sends the task (the fallback the architecture allows).
 func (a *App) launch(spec launchSpec) {
-	if a.hc == nil || a.sending || strings.TrimSpace(spec.task) == "" {
+	c := a.active()
+	if a.hc == nil || strings.TrimSpace(spec.task) == "" {
+		return
+	}
+	if c != nil && c.sending {
+		return
+	}
+	if c == nil && a.sending {
 		return
 	}
 	client := a.hc
-	a.sending = true
+	if c != nil {
+		c.sending = true
+		a.mirrorActive(c)
+	} else {
+		a.sending = true
+	}
 	labels := map[string]string{"jijm.run": spec.runID, "jijm.kind": spec.kind}
-	if p, ok := a.selectedProject(); ok {
+	if c != nil {
+		labels["jijm.chat"] = c.meta.ID
+	}
+	if p, ok := a.chatProject(); ok {
 		labels["jijm.project"] = p.ID
 	}
 	base := hc.RunSpec{
@@ -781,26 +808,31 @@ func (a *App) launch(spec launchSpec) {
 		_, err := client.Run(ctx, templateSpec)
 		if err != nil {
 			if !isNotFound(err) {
-				a.finishLaunch(spec, err)
+				a.finishLaunch(spec, c, err)
 				return
 			}
 			result, runErr := client.Run(ctx, directSpec)
 			if runErr != nil {
-				a.finishLaunch(spec, runErr)
+				a.finishLaunch(spec, c, runErr)
 				return
 			}
 			if waitErr := waitReady(ctx, client, result.Address); waitErr != nil {
-				a.finishLaunch(spec, waitErr)
+				a.finishLaunch(spec, c, waitErr)
 				return
 			}
 			if _, sendErr := client.Send(ctx, result.Address, spec.task, false); sendErr != nil {
-				a.finishLaunch(spec, sendErr)
+				a.finishLaunch(spec, c, sendErr)
 				return
 			}
 		}
 
 		a.submit(func() {
-			a.sending = false
+			if c != nil {
+				c.sending = false
+				a.mirrorActive(c)
+			} else {
+				a.sending = false
+			}
 			if spec.selectIt {
 				a.pendingSelect = spec.runID
 				a.syncSelection()
@@ -814,9 +846,14 @@ func (a *App) launch(spec launchSpec) {
 	}()
 }
 
-func (a *App) finishLaunch(spec launchSpec, err error) {
+func (a *App) finishLaunch(spec launchSpec, c *chatState, err error) {
 	a.submit(func() {
-		a.sending = false
+		if c != nil {
+			c.sending = false
+			a.mirrorActive(c)
+		} else {
+			a.sending = false
+		}
 		a.notify(runError(spec.kind, err), true)
 	})
 }

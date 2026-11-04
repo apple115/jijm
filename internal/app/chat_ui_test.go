@@ -1,0 +1,416 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"jijm/internal/claude"
+)
+
+// closeRecorder reports when a chat's sidecar is closed.
+type closeRecorder struct {
+	turns  chan string
+	closed chan struct{}
+}
+
+func (c *closeRecorder) Turn(_ context.Context, text string) error {
+	c.turns <- text
+	return nil
+}
+
+func (c *closeRecorder) Interrupt(context.Context) error { return nil }
+
+func (c *closeRecorder) Close() error {
+	select {
+	case c.closed <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (c *closeRecorder) Events() <-chan claude.Message { return nil }
+
+func TestSendOnlyReachesTheActiveChat(t *testing.T) {
+	a := New("")
+	active := newChatState("chat 1", "")
+	background := newChatState("chat 2", "")
+	a.chats = []*chatState{active, background}
+	a.activeChatID = active.meta.ID
+	a.loadActiveMirror(active)
+
+	activeOrch := &fakeOrch{turns: make(chan string, 1)}
+	backgroundOrch := &fakeOrch{turns: make(chan string, 1)}
+	active.orch = activeOrch
+	background.orch = backgroundOrch
+
+	a.send("hello there")
+
+	if len(active.items) != 1 || active.items[0].Text != "hello there" {
+		t.Fatalf("active items %+v", active.items)
+	}
+	if len(background.items) != 0 {
+		t.Fatalf("background items %+v", background.items)
+	}
+	select {
+	case got := <-activeOrch.turns:
+		if got != "hello there" {
+			t.Fatalf("turn %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the active chat's orchestrator never received the turn")
+	}
+	select {
+	case got := <-backgroundOrch.turns:
+		t.Fatalf("the background chat received %q", got)
+	default:
+	}
+	if !active.orchWorking || !a.orchWorking {
+		t.Fatal("the active chat should show the working spinner")
+	}
+	if active.meta.Title != "hello there" {
+		t.Fatalf("title %q", active.meta.Title)
+	}
+}
+
+func TestSelectChatSwapsTheMirrorAndKeepsDrafts(t *testing.T) {
+	a := New("")
+	first := newChatState("chat 1", "")
+	second := newChatState("chat 2", "")
+	first.items = []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "one"}}
+	first.orchWorking = true
+	first.draft = "draft one"
+	second.items = []ChatItem{{ID: "msg:2", Kind: ChatUser, Text: "two"}}
+	second.draft = "draft two"
+	a.chats = []*chatState{first, second}
+	a.chatsLoaded = true
+
+	a.loadActiveMirror(first)
+	a.selectChat(second.meta.ID)
+
+	if a.activeChatID != second.meta.ID || a.draft != "draft two" {
+		t.Fatalf("active %q draft %q", a.activeChatID, a.draft)
+	}
+	if a.orchWorking || len(a.chat) != 1 || a.chat[0].Text != "two" {
+		t.Fatalf("mirror working=%v chat=%+v", a.orchWorking, a.chat)
+	}
+	if first.draft != "draft one" {
+		t.Fatalf("first draft lost: %q", first.draft)
+	}
+
+	a.selectChat(first.meta.ID)
+	if a.draft != "draft one" || !a.orchWorking || a.chat[0].Text != "one" {
+		t.Fatalf("back draft %q working %v chat %+v", a.draft, a.orchWorking, a.chat)
+	}
+}
+
+func TestNewChatInheritsTheProjectAndBecomesActive(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"}}
+	first := newChatState("chat 1", "p1")
+	a.chats = []*chatState{first}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.newChat()
+
+	if len(a.chats) != 2 || a.chats[0] != first {
+		t.Fatalf("chats %d", len(a.chats))
+	}
+	second := a.chats[1]
+	if a.active() != second || second.meta.ProjectID != "p1" {
+		t.Fatalf("new chat %+v active %+v", second.meta, a.active().meta)
+	}
+	if second.meta.Title != "chat 2" {
+		t.Fatalf("title %q", second.meta.Title)
+	}
+}
+
+func TestProjectSwitchIsRefusedWhileTheActiveChatRuns(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"},
+		{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.orchWorking = true
+	a.mirrorActive(c)
+
+	a.selectProject("p2")
+
+	if c.meta.ProjectID != "p1" || a.selectedProjectID != "p1" {
+		t.Fatalf("chat %q selected %q", c.meta.ProjectID, a.selectedProjectID)
+	}
+	if len(a.notices) != 1 || !a.notices[0].isErr {
+		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+func TestProjectSwitchBindsOnlyTheActiveChat(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"},
+		{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	first := newChatState("chat 1", "p1")
+	second := newChatState("chat 2", "p1")
+	a.chats = []*chatState{first, second}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.selectProject("p2")
+
+	if first.meta.ProjectID != "p2" || a.selectedProjectID != "p2" {
+		t.Fatalf("active chat %q selected %q", first.meta.ProjectID, a.selectedProjectID)
+	}
+	if second.meta.ProjectID != "p1" {
+		t.Fatalf("background chat changed to %q", second.meta.ProjectID)
+	}
+}
+
+func TestDeleteChatClosesOnlyItsSidecar(t *testing.T) {
+	a := New("")
+	first := newChatState("chat 1", "")
+	second := newChatState("chat 2", "")
+	firstOrch := &closeRecorder{turns: make(chan string, 1), closed: make(chan struct{}, 1)}
+	secondOrch := &closeRecorder{turns: make(chan string, 1), closed: make(chan struct{}, 1)}
+	first.orch = firstOrch
+	second.orch = secondOrch
+	a.chats = []*chatState{first, second}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.deleteChat(second.meta.ID)
+
+	select {
+	case <-secondOrch.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the deleted chat's sidecar was not closed")
+	}
+	select {
+	case <-firstOrch.closed:
+		t.Fatal("the surviving chat's sidecar was closed")
+	default:
+	}
+	if first.orch != firstOrch {
+		t.Fatal("the surviving chat lost its sidecar")
+	}
+}
+
+func TestRunCardsRouteToTheirChat(t *testing.T) {
+	a := New("")
+	first := newChatState("chat 1", "")
+	second := newChatState("chat 2", "")
+	a.chats = []*chatState{first, second}
+	a.activeChatID = first.meta.ID
+	a.chatsLoaded = true
+	a.runs = []Run{
+		{ID: "a", ChatID: first.meta.ID},
+		{ID: "b", ChatID: second.meta.ID},
+		{ID: "c"}, // unlabelled: sidebar only once the document loaded
+	}
+
+	a.syncChats()
+
+	if len(first.items) != 1 || first.items[0].RunID != "a" {
+		t.Fatalf("first items %+v", first.items)
+	}
+	if len(second.items) != 1 || second.items[0].RunID != "b" {
+		t.Fatalf("second items %+v", second.items)
+	}
+	if len(a.chat) != 1 || a.chat[0].RunID != "a" {
+		t.Fatalf("active mirror %+v", a.chat)
+	}
+	for _, c := range a.chats {
+		for _, item := range c.items {
+			if item.Kind == ChatRun && item.RunID == "c" {
+				t.Fatal("an unlabelled run must not appear in a chat after the document loads")
+			}
+		}
+	}
+}
+
+func TestStartFailureKeepsPendingForRetry(t *testing.T) {
+	a := New("")
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.pending = []string{"one", "two"}
+	c.orchStarting = true
+	c.orchWorking = true
+	c.sending = true
+	a.mirrorActive(c)
+
+	a.failChatStart(c, c.generation, errors.New("boom"))
+
+	if len(c.pending) != 2 || c.pending[0] != "one" || c.pending[1] != "two" {
+		t.Fatalf("pending lost: %v", c.pending)
+	}
+	if c.sending || c.orchWorking || c.orchStarting || c.orchErr != "boom" {
+		t.Fatalf("chat after failure %+v", c)
+	}
+	if len(a.notices) != 1 || !a.notices[0].isErr ||
+		!strings.Contains(a.notices[0].text, "可重试") {
+		t.Fatalf("notices %+v", a.notices)
+	}
+
+	// The retry path delivers the kept turns in order instead of dropping
+	// messages that already appeared in the conversation.
+	orch := &fakeOrch{turns: make(chan string, 2)}
+	a.flushChatPending(c, orch, c.generation)
+	for _, want := range []string{"one", "two"} {
+		select {
+		case got := <-orch.turns:
+			if got != want {
+				t.Fatalf("turn %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("pending turn %q was never sent", want)
+		}
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after flush: %v", c.pending)
+	}
+}
+
+func TestLegacyProjectDoesNotBackfillLoadedChats(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"}}
+	a.projectsLoaded = true
+	a.restoreSettings(settingsState{SelectedProject: "p1"})
+
+	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "chat 1"}}, 2)
+
+	c := a.chats[0]
+	if c.meta.ProjectID != "" {
+		t.Fatalf("loaded chat inherited %q", c.meta.ProjectID)
+	}
+	if a.selectedProjectID != "" {
+		t.Fatalf("selection %q", a.selectedProjectID)
+	}
+	waitSettings()
+	if got := loadSettings().SelectedProject; got != "" {
+		t.Fatalf("stale selected_project %q", got)
+	}
+}
+
+func TestLegacyProjectSeedsOnlyTheDefaultChat(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"}}
+	a.projectsLoaded = true
+	a.restoreSettings(settingsState{SelectedProject: "p1"})
+
+	a.applyLoadedChats(nil, 0)
+
+	if got := a.chats[0].meta.ProjectID; got != "p1" {
+		t.Fatalf("default chat project %q", got)
+	}
+	if a.selectedProjectID != "p1" {
+		t.Fatalf("selection %q", a.selectedProjectID)
+	}
+	waitSettings()
+}
+
+func TestLegacySessionSeedsTheDefaultChat(t *testing.T) {
+	a := New("")
+	a.restoreSettings(settingsState{SessionID: "sess-old"})
+
+	a.applyLoadedChats(nil, 0)
+
+	if got := a.chats[0].meta.SessionID; got != "sess-old" {
+		t.Fatalf("default chat session %q", got)
+	}
+	if a.restoreSessionID != "" {
+		t.Fatalf("legacy session not folded: %q", a.restoreSessionID)
+	}
+}
+
+func TestDeletedProjectIsClearedFromEveryChat(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	a.projectsLoaded = true
+	first := newChatState("chat 1", "p1")
+	second := newChatState("chat 2", "p1")
+	third := newChatState("chat 3", "p2")
+	a.chats = []*chatState{first, second, third}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.syncOrchestratorProject()
+
+	if first.meta.ProjectID != "" || second.meta.ProjectID != "" {
+		t.Fatalf("deleted project kept: %q %q", first.meta.ProjectID, second.meta.ProjectID)
+	}
+	if third.meta.ProjectID != "p2" {
+		t.Fatalf("live project lost: %q", third.meta.ProjectID)
+	}
+	if a.selectedProjectID != "" {
+		t.Fatalf("selection %q", a.selectedProjectID)
+	}
+	waitSettings()
+	if got := loadSettings().SelectedProject; got != "" {
+		t.Fatalf("stale selected_project %q", got)
+	}
+}
+
+func TestTurnEndAlignsAnIdleChatProject(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	c := newChatState("chat 1", "p2")
+	c.orch = &fakeOrch{turns: make(chan string, 1)}
+	c.orchProjectID = "p1"
+	c.orchWorking = true
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("turn_end did not restart the sidecar for the new project")
+	}
+}
+
+func TestTurnEndKeepsAnAlignedChat(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	c := newChatState("chat 1", "p1")
+	c.orch = &fakeOrch{turns: make(chan string, 1)}
+	c.orchProjectID = "p1"
+	c.orchWorking = true
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-started:
+		t.Fatal("an aligned sidecar must not restart")
+	case <-time.After(150 * time.Millisecond):
+	}
+}
