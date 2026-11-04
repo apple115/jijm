@@ -1,0 +1,544 @@
+package git
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+type call struct {
+	on   string
+	cwd  string
+	argv []string
+}
+
+// fakeRunner returns one canned result and records every invocation.
+type fakeRunner struct {
+	result Result
+	err    error
+	fn     func(argv []string) (Result, error)
+	calls  []call
+}
+
+func (f *fakeRunner) Exec(_ context.Context, on, cwd string, argv []string) (Result, error) {
+	f.calls = append(f.calls, call{on: on, cwd: cwd, argv: slices.Clone(argv)})
+	if f.fn != nil {
+		return f.fn(argv)
+	}
+	return f.result, f.err
+}
+
+func assertArgv(t *testing.T, got, want []string) {
+	t.Helper()
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("argv = %q, want %q", got, want)
+	}
+}
+
+// records builds status -z output: every field, including the branch
+// header and rename's old path, ends with NUL.
+func records(fields ...string) string {
+	return strings.Join(fields, "\x00") + "\x00"
+}
+
+func TestStatusParsesBranchAndEntries(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: records(
+		"## main...origin/main [ahead 2, behind 1]",
+		" M internal/app/view.go",
+		"M  internal/hc/client.go",
+		"R  internal/new.go",
+		"internal/old.go",
+		"?? notes.txt",
+	)}}
+	repo := New(fake, "box:1", "/work")
+
+	st, err := repo.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch != "main" || st.Upstream != "origin/main" {
+		t.Errorf("branch = %q upstream = %q", st.Branch, st.Upstream)
+	}
+	if st.Ahead != 2 || st.Behind != 1 {
+		t.Errorf("ahead = %d behind = %d", st.Ahead, st.Behind)
+	}
+	if st.Changed != 3 || st.Untracked != 1 {
+		t.Errorf("changed = %d untracked = %d", st.Changed, st.Untracked)
+	}
+	if len(st.Entries) != 4 {
+		t.Fatalf("entries = %d, want 4", len(st.Entries))
+	}
+	if e := st.Entries[0]; e.X != " " || e.Y != "M" || e.Path != "internal/app/view.go" || e.Orig != "" {
+		t.Errorf("entry 0 = %+v", e)
+	}
+	if e := st.Entries[1]; e.X != "M" || e.Y != " " {
+		t.Errorf("entry 1 = %+v", e)
+	}
+	if e := st.Entries[2]; e.X != "R" || e.Y != " " || e.Path != "internal/new.go" || e.Orig != "internal/old.go" {
+		t.Errorf("rename entry = %+v", e)
+	}
+	if e := st.Entries[3]; e.X != "?" || e.Y != "?" || e.Path != "notes.txt" {
+		t.Errorf("untracked entry = %+v", e)
+	}
+
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:1" || fake.calls[0].cwd != "/work" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"status", "--porcelain=v1", "-z", "-b",
+	})
+}
+
+func TestStatusWithoutUpstream(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: records("## feature/thing")}}
+	st, err := New(fake, "", "/w").Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch != "feature/thing" || st.Upstream != "" {
+		t.Errorf("branch = %q upstream = %q", st.Branch, st.Upstream)
+	}
+	if st.Ahead != 0 || st.Behind != 0 {
+		t.Errorf("ahead = %d behind = %d", st.Ahead, st.Behind)
+	}
+}
+
+func TestStatusBranchEdges(t *testing.T) {
+	cases := []struct {
+		name  string
+		line  string
+		check func(t *testing.T, st Status)
+	}{
+		{
+			name: "detached",
+			line: records("## HEAD (no branch)"),
+			check: func(t *testing.T, st Status) {
+				if !st.Detached || st.Branch != "HEAD" {
+					t.Errorf("detached = %v branch = %q", st.Detached, st.Branch)
+				}
+			},
+		},
+		{
+			name: "unborn",
+			line: records("## No commits yet on main"),
+			check: func(t *testing.T, st Status) {
+				if !st.NoCommits || st.Branch != "main" {
+					t.Errorf("no commits = %v branch = %q", st.NoCommits, st.Branch)
+				}
+			},
+		},
+		{
+			name: "upstream gone",
+			line: records("## main...origin/main [gone]"),
+			check: func(t *testing.T, st Status) {
+				if !st.UpstreamGone || st.Upstream != "origin/main" {
+					t.Errorf("gone = %v upstream = %q", st.UpstreamGone, st.Upstream)
+				}
+			},
+		},
+		{
+			name: "behind only",
+			line: records("## main...origin/main [behind 4]"),
+			check: func(t *testing.T, st Status) {
+				if st.Ahead != 0 || st.Behind != 4 {
+					t.Errorf("ahead = %d behind = %d", st.Ahead, st.Behind)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRunner{result: Result{Stdout: tc.line}}
+			st, err := New(fake, "", "/w").Status(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, st)
+		})
+	}
+}
+
+func TestStatusEmpty(t *testing.T) {
+	for _, out := range []string{"", records("## main")} {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		st, err := New(fake, "", "/w").Status(context.Background())
+		if err != nil {
+			t.Fatalf("output %q: %v", out, err)
+		}
+		if len(st.Entries) != 0 || st.Changed != 0 || st.Untracked != 0 {
+			t.Errorf("output %q: status = %+v", out, st)
+		}
+	}
+}
+
+func TestStatusKeepsRunnerTruncation(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: records("## main", " M a.go"), Truncated: true}}
+	st, err := New(fake, "", "/w").Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+	if len(st.Entries) != 1 || st.Entries[0].Path != "a.go" {
+		t.Errorf("entries = %+v", st.Entries)
+	}
+}
+
+func TestStatusRawPaths(t *testing.T) {
+	const (
+		unicodeName = "新 文件.txt"
+		arrowName   = "old -> name.txt"
+		newArrow    = "new -> name.txt"
+	)
+	fake := &fakeRunner{result: Result{Stdout: records(
+		"## main",
+		"?? "+unicodeName,
+		"R  "+newArrow,
+		arrowName,
+	)}}
+	st, err := New(fake, "", "/w").Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Entries) != 2 {
+		t.Fatalf("entries = %+v", st.Entries)
+	}
+	if e := st.Entries[0]; e.Path != unicodeName {
+		t.Errorf("unicode path = %q, want %q", e.Path, unicodeName)
+	}
+	if e := st.Entries[1]; e.Path != newArrow || e.Orig != arrowName {
+		t.Errorf("rename = %+v", e)
+	}
+	if st.Untracked != 1 || st.Changed != 1 {
+		t.Errorf("untracked = %d changed = %d", st.Untracked, st.Changed)
+	}
+}
+
+func TestStatusTruncatedKeepsCompletePrefix(t *testing.T) {
+	cases := []struct {
+		name    string
+		out     string
+		entries int
+		path    string // first entry's path, when entries > 0
+	}{
+		{
+			name:    "partial path",
+			out:     strings.Join([]string{"## main", " M done.go", " M parti"}, "\x00"),
+			entries: 1,
+			path:    "done.go",
+		},
+		{
+			name:    "rename missing old path",
+			out:     records("## main", " M done.go", "R  new.txt"),
+			entries: 1,
+			path:    "done.go",
+		},
+		{
+			name:    "only a partial record",
+			out:     " M parti",
+			entries: 0,
+		},
+		{
+			name:    "partial branch header",
+			out:     "## mai",
+			entries: 0,
+		},
+		{
+			name:    "empty",
+			out:     "",
+			entries: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRunner{result: Result{Stdout: tc.out, Truncated: true}}
+			st, err := New(fake, "", "/w").Status(context.Background())
+			if err != nil {
+				t.Fatalf("truncated output must not fail: %v", err)
+			}
+			if !st.Truncated {
+				t.Error("Truncated = false, want true")
+			}
+			if len(st.Entries) != tc.entries {
+				t.Fatalf("entries = %+v, want %d", st.Entries, tc.entries)
+			}
+			if tc.entries > 0 && st.Entries[0].Path != tc.path {
+				t.Errorf("path = %q, want %q", st.Entries[0].Path, tc.path)
+			}
+		})
+	}
+}
+
+func TestStatusMalformedLine(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: "M\x00"}}
+	_, err := New(fake, "", "/w").Status(context.Background())
+	var perr *ParseError
+	if !errors.As(err, &perr) {
+		t.Fatalf("err = %v, want *ParseError", err)
+	}
+	if perr.What != "status" {
+		t.Errorf("What = %q", perr.What)
+	}
+}
+
+func TestStatusNonZeroExitKeepsStderr(t *testing.T) {
+	const stderr = "fatal: not a git repository (or any of the parent directories): .git\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	_, err := New(fake, "", "/w").Status(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+	var cerr *CommandError
+	if !errors.As(err, &cerr) {
+		t.Fatalf("err = %v, want *CommandError", err)
+	}
+	if cerr.Result.Code != 128 || cerr.Result.Stderr != stderr {
+		t.Errorf("result = %+v", cerr.Result)
+	}
+}
+
+func TestStatusTimeout(t *testing.T) {
+	fake := &fakeRunner{result: Result{TimedOut: true}}
+	_, err := New(fake, "", "/w").Status(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if !strings.Contains(err.Error(), "timed out") {
+		t.Errorf("error = %q", err)
+	}
+	var cerr *CommandError
+	if !errors.As(err, &cerr) || !cerr.Result.TimedOut {
+		t.Fatalf("TimedOut not exposed: %v", err)
+	}
+}
+
+func TestTransportError(t *testing.T) {
+	fake := &fakeRunner{err: context.DeadlineExceeded}
+	_, err := New(fake, "", "/w").Status(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestNoRunner(t *testing.T) {
+	if _, err := (&Repo{}).Status(context.Background()); !errors.Is(err, ErrNoRunner) {
+		t.Fatalf("err = %v, want ErrNoRunner", err)
+	}
+	var nilRepo *Repo
+	if _, err := nilRepo.Diff(context.Background()); !errors.Is(err, ErrNoRunner) {
+		t.Fatalf("nil repo err = %v, want ErrNoRunner", err)
+	}
+}
+
+func TestDiff(t *testing.T) {
+	const out = "diff --git a/x b/x\n+hi\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/work").Diff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Text != out || diff.Truncated {
+		t.Errorf("diff = %+v", diff)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color",
+	})
+}
+
+func TestDiffStat(t *testing.T) {
+	const out = " internal/git/git.go | 10 ++++++++++\n 1 file changed, 10 insertions(+)\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/work").DiffStat(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Text != out || diff.Truncated {
+		t.Errorf("diff = %+v", diff)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--stat", "--no-color",
+	})
+}
+
+func TestDiffLineLimit(t *testing.T) {
+	out := strings.Repeat("+\n", maxDiffLines+1)
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/w").Diff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Truncated {
+		t.Fatal("Truncated = false, want true")
+	}
+	if got := strings.Count(diff.Text, "\n"); got != maxDiffLines {
+		t.Errorf("lines = %d, want %d", got, maxDiffLines)
+	}
+	if diff.Text != strings.Repeat("+\n", maxDiffLines) {
+		t.Error("kept text is not the first maxDiffLines lines")
+	}
+}
+
+func TestDiffByteLimit(t *testing.T) {
+	out := strings.Repeat("a", maxDiffBytes+1)
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/w").Diff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Truncated {
+		t.Fatal("Truncated = false, want true")
+	}
+	if len(diff.Text) != maxDiffBytes {
+		t.Errorf("len = %d, want %d", len(diff.Text), maxDiffBytes)
+	}
+}
+
+func TestDiffByteLimitKeepsValidUTF8(t *testing.T) {
+	// The cut lands inside the two-byte é, which must be dropped.
+	out := strings.Repeat("a", maxDiffBytes-1) + "é" + "x"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/w").Diff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(diff.Text) {
+		t.Error("truncated text is not valid UTF-8")
+	}
+	if !diff.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+}
+
+func TestDiffKeepsRunnerTruncation(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: "diff\n", Truncated: true}}
+	diff, err := New(fake, "", "/w").Diff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+}
+
+func TestLogParsesCommits(t *testing.T) {
+	out := "abc123\x1fabc\x1fAda Lovelace\x1f1700000000\x1finit commit\n" +
+		"def456\x1fdef\x1fLin\x1f1700000100\x1ffix: the thing\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	log, err := New(fake, "box:2", "/w").Log(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Commits) != 2 {
+		t.Fatalf("commits = %d, want 2", len(log.Commits))
+	}
+	want := Commit{Hash: "abc123", Short: "abc", Author: "Ada Lovelace", Time: 1700000000, Subject: "init commit"}
+	if log.Commits[0] != want {
+		t.Errorf("commit 0 = %+v, want %+v", log.Commits[0], want)
+	}
+	if log.Commits[1].Subject != "fix: the thing" || log.Commits[1].Time != 1700000100 {
+		t.Errorf("commit 1 = %+v", log.Commits[1])
+	}
+	if fake.calls[0].on != "box:2" {
+		t.Errorf("on = %q", fake.calls[0].on)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"log", "-n", "5", "--no-color",
+		"--format=%H%x1f%h%x1f%an%x1f%at%x1f%s",
+	})
+}
+
+func TestLogDefaultLimitAndEmpty(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: ""}}
+	log, err := New(fake, "", "/w").Log(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Commits) != 0 || log.Truncated {
+		t.Errorf("log = %+v", log)
+	}
+	argv := fake.calls[0].argv
+	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "20" {
+		t.Errorf("limit argv = %q", argv)
+	}
+}
+
+func TestLogTruncated(t *testing.T) {
+	const complete = "abc\x1fa\x1fAda\x1f1700000000\x1fone\n"
+	cases := []struct {
+		name    string
+		out     string
+		commits int
+	}{
+		{name: "at line boundary", out: complete, commits: 1},
+		{name: "mid line", out: complete + "def\x1fd\x1fLin\x1f170000010", commits: 1},
+		{name: "no complete line", out: "def\x1fd\x1fLin", commits: 0},
+		{name: "empty", out: "", commits: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRunner{result: Result{Stdout: tc.out, Truncated: true}}
+			log, err := New(fake, "", "/w").Log(context.Background(), 2)
+			if err != nil {
+				t.Fatalf("truncated output must not fail: %v", err)
+			}
+			if !log.Truncated {
+				t.Error("Truncated = false, want true")
+			}
+			if len(log.Commits) != tc.commits {
+				t.Errorf("commits = %d, want %d", len(log.Commits), tc.commits)
+			}
+			if tc.commits > 0 && log.Commits[0].Hash != "abc" {
+				t.Errorf("first commit = %+v", log.Commits[0])
+			}
+		})
+	}
+}
+
+func TestLogMalformed(t *testing.T) {
+	cases := []string{
+		"abc\x1fa\x1fAda\x1f1700000000\n",      // missing subject
+		"abc\x1fa\x1fAda\x1fnot-a-time\x1fx\n", // bad timestamp
+	}
+	for _, out := range cases {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		_, err := New(fake, "", "/w").Log(context.Background(), 1)
+		var perr *ParseError
+		if !errors.As(err, &perr) {
+			t.Fatalf("err = %v, want *ParseError for %q", err, out)
+		}
+		if perr.What != "log" {
+			t.Errorf("What = %q", perr.What)
+		}
+	}
+}
+
+func TestLogNonZeroExit(t *testing.T) {
+	const stderr = "fatal: your current branch 'main' does not have any commits yet\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	_, err := New(fake, "", "/w").Log(context.Background(), 10)
+	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}

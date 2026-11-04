@@ -74,6 +74,28 @@ func TestRenderPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Template modal with one installed and two missing kinds.
+	a.templates[localTemplateKey] = &templateCheckState{
+		checked: true,
+		precheck: TemplatePrecheck{On: "", Statuses: []TemplateStatus{
+			{Kind: TemplateClaude},
+			{Kind: TemplateCodex, Missing: true},
+			{Kind: TemplatePi, Missing: true},
+		}},
+	}
+	a.templateModalOn = localTemplateKey
+	a.templateModalOpen = true
+	tt.Frame()
+	ft, err := os.Create("/tmp/jijm-templates.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ft.Close()
+	if err := png.Encode(ft, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+	a.templateModalOpen = false
+
 	a.openNewWorker()
 	a.newWorker.Task = "fix the failing auth test"
 	tt.Frame()

@@ -151,6 +151,13 @@ type App struct {
 	machinesLoaded  bool
 	loadingMachines bool
 
+	// templates caches one precheck per machine, keyed by machine name
+	// with a separate key for this machine (templates_ui.go). The modal
+	// names the machine it is showing; both live on the UI thread only.
+	templates         map[string]*templateCheckState
+	templateModalOpen bool
+	templateModalOn   string
+
 	// notified dedupes worker notifications by (address, turn). It is
 	// memory only; a restart seeds it from the current state
 	// (docs/architecture.md 9.3).
@@ -173,6 +180,7 @@ func New(hcPath string) *App {
 		reading:      make(map[string]bool),
 		readKeys:     make(map[string]string),
 		notified:     make(map[string]bool),
+		templates:    make(map[string]*templateCheckState),
 		newWorker:    newWorkerForm{Kind: "claude"},
 		cwd:          cwd,
 	}
@@ -844,6 +852,7 @@ func (a *App) loadMachines() {
 			a.machineInfo = list
 			a.machinesLoaded = true
 			a.refreshMachines()
+			a.precheckAllTemplates()
 		})
 	}()
 }
