@@ -270,36 +270,176 @@ func validChatID(id string) bool {
 	return true
 }
 
-// SaveChats writes the whole list with the version LoadChats returned. A
-// version conflict is read once more and retried once, the same CAS rule
-// the projects document uses.
-func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64) (uint64, error) {
-	value := chatsDoc{Chats: chats}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return 0, err
-	}
-	if len(raw) > chatsDocLimit {
-		return 0, fmt.Errorf("chats document is %d bytes; limit is %d",
-			len(raw), chatsDocLimit)
-	}
+// docSaveRetries bounds how many version conflicts a save merges and
+// retries before it gives up and leaves the local list unsaved.
+const docSaveRetries = 3
 
-	newVersion, err := docs.DocSet(ctx, ChatsDoc, value, version)
-	if err == nil {
-		return newVersion, nil
-	}
-	if !isVersionConflict(err) {
-		return 0, err
-	}
+// docSaveResult is what a document save wrote. Items is the list that
+// reached the document (the merged list when a conflict happened).
+// Conflicts counts ids both sides changed, where the remote copy won.
+type docSaveResult[T any] struct {
+	Version   uint64
+	Items     []T
+	Conflicts int
+}
 
-	_, fresh, readErr := docs.DocGet(ctx, ChatsDoc)
-	if readErr != nil {
-		if !isNotFound(readErr) {
-			return 0, readErr
+// SaveChats writes the list with the version LoadChats returned. A
+// version conflict is merged three ways against baseline, the last list
+// read from or written to the document: additions from both instances
+// survive, a deletion applies only to an entry the other side left alone,
+// and a same-id change on both sides resolves to the remote copy. The
+// merged list is written back with the version just read, up to
+// docSaveRetries times.
+func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64, baseline []Chat) (docSaveResult[Chat], error) {
+	local := cloneChats(chats)
+	base := cloneChats(baseline)
+	conflicts := 0
+
+	for retry := 0; ; retry++ {
+		value := chatsDoc{Chats: local}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return docSaveResult[Chat]{Items: local}, err
 		}
-		fresh = 0
+		if len(raw) > chatsDocLimit {
+			return docSaveResult[Chat]{Items: local}, fmt.Errorf(
+				"chats document is %d bytes; limit is %d", len(raw), chatsDocLimit)
+		}
+
+		newVersion, err := docs.DocSet(ctx, ChatsDoc, value, version)
+		if err == nil {
+			return docSaveResult[Chat]{Version: newVersion, Items: local,
+				Conflicts: conflicts}, nil
+		}
+		if !isVersionConflict(err) {
+			return docSaveResult[Chat]{Items: local}, err
+		}
+		if retry >= docSaveRetries {
+			return docSaveResult[Chat]{Items: local, Conflicts: conflicts},
+				fmt.Errorf("chats document: %w after %d retries", err, docSaveRetries)
+		}
+
+		remote, remoteVersion, readErr := LoadChats(ctx, docs)
+		if readErr != nil {
+			return docSaveResult[Chat]{Items: local}, readErr
+		}
+		merged, mergedConflicts := mergeDocList(base, local, remote, chatID)
+		local = merged
+		conflicts += mergedConflicts
+		base = cloneChats(remote)
+		version = remoteVersion
 	}
-	return docs.DocSet(ctx, ChatsDoc, value, fresh)
+}
+
+// chatID is the identity a chats merge matches entries by.
+func chatID(c Chat) string { return c.ID }
+
+// cloneChats copies a chat list, keeping nil as nil.
+func cloneChats(chats []Chat) []Chat {
+	if chats == nil {
+		return nil
+	}
+	return append([]Chat(nil), chats...)
+}
+
+// mergeDocList merges local onto remote using base (the last list read
+// from or written to the document) as the common ancestor. Entries added
+// on either side survive. A same-id change on both sides resolves to the
+// remote copy and counts as a conflict. Deletions apply only to entries
+// the other side did not change, so a deletion never resurrects an entry
+// the other instance removed.
+func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf func(T) ID) ([]T, int) {
+	baseByID := make(map[ID]T, len(base))
+	for _, v := range base {
+		baseByID[idOf(v)] = v
+	}
+	remoteByID := make(map[ID]T, len(remote))
+	remoteOrder := make([]ID, 0, len(remote))
+	for _, v := range remote {
+		id := idOf(v)
+		if _, ok := remoteByID[id]; !ok {
+			remoteOrder = append(remoteOrder, id)
+		}
+		remoteByID[id] = v
+	}
+
+	out := make([]T, 0, len(local)+len(remote))
+	seen := make(map[ID]bool, len(local)+len(remote))
+	conflicts := 0
+
+	for _, l := range local {
+		id := idOf(l)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		b, inBase := baseByID[id]
+		r, inRemote := remoteByID[id]
+		switch {
+		case inRemote && l == r:
+			out = append(out, l)
+		case !inBase && !inRemote:
+			out = append(out, l)
+		case !inBase && inRemote:
+			// Both instances created a different entry with this id.
+			out = append(out, r)
+			conflicts++
+		case inBase && !inRemote:
+			// The remote instance deleted it. A local edit cannot revive
+			// the entry.
+			if l != b {
+				conflicts++
+			}
+		case inBase && inRemote:
+			switch {
+			case r == b:
+				out = append(out, l)
+			case l == b:
+				out = append(out, r)
+			default:
+				// Both changed it: the remote copy wins.
+				out = append(out, r)
+				conflicts++
+			}
+		}
+	}
+
+	for _, id := range remoteOrder {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		b, inBase := baseByID[id]
+		if inBase && remoteByID[id] == b {
+			// Local deleted an entry the remote did not change.
+			continue
+		}
+		if inBase {
+			// Local deleted it but the remote changed it: remote wins.
+			conflicts++
+		}
+		out = append(out, remoteByID[id])
+	}
+	return out, conflicts
+}
+
+// sameDocList reports whether two lists hold the same entries, ignoring
+// order.
+func sameDocList[T comparable, ID comparable](a, b []T, idOf func(T) ID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	byID := make(map[ID]T, len(a))
+	for _, v := range a {
+		byID[idOf(v)] = v
+	}
+	for _, v := range b {
+		got, ok := byID[idOf(v)]
+		if !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // runBelongsToChat routes a run to a chat by its jijm.chat label. In the

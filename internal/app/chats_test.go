@@ -48,12 +48,12 @@ func TestChatsDocRoundTrip(t *testing.T) {
 		{ID: "abcdef01", Title: "chat 1", SessionID: "sess-1", ProjectID: "12345678", Created: 5},
 		{ID: "abcdef02", Title: "fix login", Created: 6},
 	}
-	version, err := SaveChats(context.Background(), store, want, 4)
+	result, err := SaveChats(context.Background(), store, want, 4, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 5 {
-		t.Fatalf("version %d", version)
+	if result.Version != 5 {
+		t.Fatalf("version %d", result.Version)
 	}
 
 	got, gotVersion, err := LoadChats(context.Background(), store)
@@ -144,7 +144,7 @@ func TestSaveChatsRetriesOneVersionConflict(t *testing.T) {
 		version: 9,
 		setErrs: []error{&hc.RPCError{Message: "version_conflict"}},
 	}
-	_, err := SaveChats(context.Background(), store, []Chat{{ID: "abcdef01"}}, 3)
+	_, err := SaveChats(context.Background(), store, []Chat{{ID: "abcdef01"}}, 3, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

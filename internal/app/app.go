@@ -229,8 +229,12 @@ type App struct {
 
 	// projects is the hc document copy the sidebar row and modal show. The
 	// version is what a save compares against; both live on the UI thread.
-	projects          []Project
-	projectsVersion   uint64
+	projects        []Project
+	projectsVersion uint64
+	// projectsBaseline is the list last read from or written to the
+	// document. A CAS conflict merges remote, baseline and local so entries
+	// another instance added survive.
+	projectsBaseline  []Project
 	selectedProjectID string
 	projectModalOpen  bool
 	projectForm       projectForm
@@ -252,7 +256,11 @@ type App struct {
 	// restoreSessionID is the legacy settings.session_id. It seeds the
 	// first chat when the chats document is empty, then is folded into
 	// that chat's own session_id.
-	restoreSessionID  string
+	restoreSessionID string
+	// chatsBaseline is the list last read from or written to the
+	// document. A CAS conflict merges remote, baseline and local so a chat
+	// another instance added survives.
+	chatsBaseline     []Chat
 	chatsVersion      uint64
 	chatsLoading      bool
 	chatsLoaded       bool
@@ -556,16 +564,19 @@ func (a *App) reconcileLoop(ctx context.Context) {
 				continue // the events stream keeps the UI current
 			}
 			a.submit(func() {
+				// A reconcile list is not a reconnect: it keeps the
+				// notification seeds and reloads a document only when its
+				// version moved, so another instance's writes show up
+				// without re-reading on every tick.
 				a.applySnapshot(hc.Snapshot{
-					Seq:         result.Seq,
-					Terminals:   result.Terminals,
-					Reconnected: true,
+					Seq:       result.Seq,
+					Terminals: result.Terminals,
 				})
 				if !a.machinesLoaded {
 					a.loadMachines()
 				}
-				a.loadProjects()
-				a.loadChats()
+				a.refreshProjects()
+				a.refreshChats()
 			})
 		}
 	}
@@ -600,9 +611,12 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	a.refresh()
 	a.watchNotifications(s.Reconnected)
 	if s.Reconnected {
+		// The connection was lost and came back. Anything the document
+		// gained while jijm was disconnected must be read even when its
+		// version happens to match the cached one.
 		a.loadMachines()
-		a.loadProjects()
-		a.loadChats()
+		a.reloadProjects()
+		a.reloadChats()
 	}
 }
 

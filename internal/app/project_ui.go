@@ -28,14 +28,45 @@ func (a *App) selectedProject() (Project, bool) {
 	return a.projectByID(a.selectedProjectID)
 }
 
+// docLoadMode says when a document read should replace the loaded state.
+type docLoadMode int
+
+const (
+	// loadOnce is the first load: an already loaded list is not read
+	// again by this path.
+	loadOnce docLoadMode = iota
+	// loadOnChange is the 30s reconcile: read always, install only when
+	// the document version moved.
+	loadOnChange
+	// loadAlways is a reconnect: install even when the version is
+	// unchanged.
+	loadAlways
+)
+
 // loadProjects reads jijm.projects in the background once a connection is
 // up. The result lands on the UI thread through submit; a failure leaves
 // the flag clear so the 30s reconcile retries.
-func (a *App) loadProjects() {
-	if a.hc == nil || a.projectsLoading || a.projectsLoaded {
+func (a *App) loadProjects() { a.fetchProjects(loadOnce) }
+
+// refreshProjects is the 30s reconcile path: reload only when another
+// writer moved the document version.
+func (a *App) refreshProjects() { a.fetchProjects(loadOnChange) }
+
+// reloadProjects re-reads after a reconnect even when the version is
+// unchanged.
+func (a *App) reloadProjects() { a.fetchProjects(loadAlways) }
+
+// fetchProjects reads jijm.projects in the background. mode decides
+// whether an already loaded list is read again and whether an unchanged
+// version is installed anyway.
+func (a *App) fetchProjects(mode docLoadMode) {
+	if a.projectsLoading {
 		return
 	}
-	client := a.hc
+	client := a.docStore()
+	if client == nil || (mode == loadOnce && a.projectsLoaded) {
+		return
+	}
 	a.projectsLoading = true
 
 	go func() {
@@ -54,8 +85,69 @@ func (a *App) loadProjects() {
 				return
 			}
 			a.projectsLoadErrShown = false
-			a.projectsLoaded = true
-			a.applyProjects(projects, version)
+			switch {
+			case !a.projectsLoaded:
+				a.projectsLoaded = true
+				a.projectsBaseline = cloneProjects(projects)
+				a.applyProjects(projects, version)
+			case mode == loadAlways || version != a.projectsVersion:
+				a.applyReloadedProjects(projects, version)
+			}
+		})
+	}()
+}
+
+// applyReloadedProjects merges a document read after a reconnect or a
+// version change with the local list, preserving unsaved local changes.
+// The remote copy is the baseline for the next write.
+func (a *App) applyReloadedProjects(remote []Project, version uint64) {
+	merged, conflicts := mergeDocList(a.projectsBaseline, a.projects, remote, projectID)
+	a.projectsBaseline = cloneProjects(remote)
+	a.applyProjects(merged, version)
+	if conflicts > 0 {
+		a.notify("项目列表已与远端合并，冲突项以远端为准", false)
+	}
+	if !sameDocList(merged, remote, projectID) {
+		a.saveProjectsList(merged, nil)
+	}
+}
+
+// saveProjectsList writes next with the loaded version and baseline. A
+// CAS conflict is merged by SaveProjects so entries the other instance
+// added survive; the merged list is installed on success.
+func (a *App) saveProjectsList(next []Project, onSaved func()) {
+	if a.projectSaving {
+		// One write at a time; the caller's own next write carries this
+		// list. A reconcile must never race a user save.
+		return
+	}
+	store := a.docStore()
+	if store == nil {
+		a.notify("hc 未连接", true)
+		return
+	}
+	version := a.projectsVersion
+	baseline := cloneProjects(a.projectsBaseline)
+	a.projectSaving = true
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		result, err := SaveProjects(ctx, store, next, version, baseline)
+		a.submit(func() {
+			a.projectSaving = false
+			if err != nil {
+				a.notify("保存项目失败："+err.Error(), true)
+				return
+			}
+			a.projectsBaseline = cloneProjects(result.Items)
+			a.applyProjects(result.Items, result.Version)
+			if result.Conflicts > 0 {
+				a.notify("项目列表已与远端合并，冲突项以远端为准", false)
+			}
+			if onSaved != nil {
+				onSaved()
+			}
 		})
 	}()
 }
@@ -147,29 +239,13 @@ func (a *App) deleteProject(id string) {
 		a.notify("编排器运行中，稍后再删除当前项目", true)
 		return
 	}
-	client := a.docStore()
-	if client == nil {
+	if a.docStore() == nil {
 		a.notify("hc 未连接", true)
 		return
 	}
 
 	next := projectsWithout(a.projects, id)
-	version := a.projectsVersion
-	a.projectSaving = true
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		defer cancel()
-		newVersion, err := SaveProjects(ctx, client, next, version)
-		a.submit(func() {
-			a.projectSaving = false
-			if err != nil {
-				a.notify("保存项目失败："+err.Error(), true)
-				return
-			}
-			a.applyProjects(next, newVersion)
-		})
-	}()
+	a.saveProjectsList(next, nil)
 }
 
 // createProject validates the directory on its target machine, then adds
@@ -213,7 +289,6 @@ func (a *App) createProject() {
 	}
 
 	next := append(append([]Project{}, a.projects...), p)
-	version := a.projectsVersion
 	a.projectSaving = true
 
 	go func() {
@@ -227,15 +302,11 @@ func (a *App) createProject() {
 			})
 			return
 		}
-		newVersion, err := SaveProjects(ctx, client, next, version)
 		a.submit(func() {
 			a.projectSaving = false
-			if err != nil {
-				a.notify("保存项目失败："+err.Error(), true)
-				return
-			}
-			a.applyProjects(next, newVersion)
-			a.projectForm = projectForm{Machine: "local"}
+			a.saveProjectsList(next, func() {
+				a.projectForm = projectForm{Machine: "local"}
+			})
 		})
 	}()
 }

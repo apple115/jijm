@@ -120,12 +120,12 @@ func TestLoadProjectsRejectsMalformedAndOversized(t *testing.T) {
 func TestSaveProjectsWritesVersionAndValue(t *testing.T) {
 	store := &fakeDocStore{version: 3}
 	projects := []Project{{ID: "abcdef01", Name: "app", Path: "/srv/app"}}
-	version, err := SaveProjects(context.Background(), store, projects, 3)
+	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 {
-		t.Errorf("version = %d", version)
+	if result.Version != 4 {
+		t.Errorf("version = %d", result.Version)
 	}
 	if len(store.sets) != 1 {
 		t.Fatalf("sets = %+v", store.sets)
@@ -144,7 +144,7 @@ func TestSaveProjectsRetriesAVersionConflictOnce(t *testing.T) {
 	store := &fakeDocStore{version: 9, setErrs: []error{conflict}}
 	projects := []Project{{ID: "abcdef01", Path: "/srv/app"}}
 
-	version, err := SaveProjects(context.Background(), store, projects, 3)
+	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,21 +157,26 @@ func TestSaveProjectsRetriesAVersionConflictOnce(t *testing.T) {
 	if store.sets[1].version != 9 {
 		t.Errorf("retry must use the version read again: %d", store.sets[1].version)
 	}
-	if version != 10 {
-		t.Errorf("version = %d", version)
+	if result.Version != 10 {
+		t.Errorf("version = %d", result.Version)
 	}
 }
 
-func TestSaveProjectsSecondConflictIsAnError(t *testing.T) {
+func TestSaveProjectsGivesUpAfterThreeConflictRetries(t *testing.T) {
 	conflict := &hc.RPCError{Code: -32000, Message: "version_conflict"}
-	store := &fakeDocStore{version: 9, setErrs: []error{conflict, conflict}}
-	_, err := SaveProjects(context.Background(), store,
-		[]Project{{ID: "abcdef01", Path: "/srv/app"}}, 3)
+	// The first write plus the three bounded retries all conflict.
+	store := &fakeDocStore{version: 9, setErrs: []error{conflict, conflict, conflict, conflict}}
+	projects := []Project{{ID: "abcdef01", Path: "/srv/app"}}
+	result, err := SaveProjects(context.Background(), store, projects, 3, nil)
 	if err == nil {
-		t.Fatal("the retry's own conflict must be reported")
+		t.Fatal("a conflict past the retry limit must be reported")
 	}
-	if len(store.sets) != 2 {
-		t.Fatalf("sets = %+v", store.sets)
+	if len(store.sets) != docSaveRetries+1 {
+		t.Fatalf("sets = %d, want %d", len(store.sets), docSaveRetries+1)
+	}
+	// The local list is kept for a later save.
+	if len(result.Items) != 1 || result.Items[0].ID != "abcdef01" {
+		t.Fatalf("the unsaved local list must be kept: %+v", result.Items)
 	}
 }
 
@@ -179,7 +184,7 @@ func TestSaveProjectsKeepsANonConflictError(t *testing.T) {
 	boom := errors.New("connection lost")
 	store := &fakeDocStore{setErrs: []error{boom}}
 	_, err := SaveProjects(context.Background(), store,
-		[]Project{{ID: "abcdef01", Path: "/srv/app"}}, 1)
+		[]Project{{ID: "abcdef01", Path: "/srv/app"}}, 1, nil)
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
@@ -191,7 +196,7 @@ func TestSaveProjectsKeepsANonConflictError(t *testing.T) {
 func TestSaveProjectsEnforcesTheDocumentLimit(t *testing.T) {
 	store := &fakeDocStore{}
 	projects := []Project{{ID: "abcdef01", Name: strings.Repeat("x", projectsDocLimit)}}
-	if _, err := SaveProjects(context.Background(), store, projects, 0); err == nil ||
+	if _, err := SaveProjects(context.Background(), store, projects, 0, nil); err == nil ||
 		!strings.Contains(err.Error(), "limit") {
 		t.Fatalf("err = %v", err)
 	}

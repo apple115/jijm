@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -318,30 +317,14 @@ func (a *App) renameProject(id, name string) bool {
 		a.notify("项目名称不能为空", true)
 		return false
 	}
-	store := a.docStore()
-	if store == nil {
+	if a.docStore() == nil {
 		a.notify("hc 未连接", true)
 		return false
 	}
 
 	next := append([]Project(nil), a.projects...)
 	next[index].Name = name
-	version := a.projectsVersion
-	a.projectSaving = true
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
-		defer cancel()
-		newVersion, err := SaveProjects(ctx, store, next, version)
-		a.submit(func() {
-			a.projectSaving = false
-			if err != nil {
-				a.notify("保存项目失败："+err.Error(), true)
-				return
-			}
-			a.applyProjects(next, newVersion)
-		})
-	}()
+	a.saveProjectsList(next, nil)
 	return true
 }
 
