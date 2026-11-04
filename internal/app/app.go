@@ -126,6 +126,10 @@ type App struct {
 	reading  map[string]bool
 	readKeys map[string]string
 
+	// git is the read-only right column. It follows the selected run and
+	// lives on the UI thread only (git_panel.go).
+	git gitPanelState
+
 	draft   string
 	sending bool
 	acting  bool
@@ -195,6 +199,14 @@ func New(hcPath string) *App {
 	a.chatList.Key = func(i int) any { return a.chat[i].ID }
 	a.chatList.FollowEnd = true
 	a.chatList.FollowAnimation = &ui.Smooth
+
+	a.git.statusList.Key = func(i int) any {
+		e := a.git.data.Status.Entries[i]
+		return e.X + e.Y + "\x00" + e.Orig + "\x00" + e.Path
+	}
+	a.git.statusList.Label = func(i int) string { return a.git.data.Status.Entries[i].Path }
+	a.git.logList.Key = func(i int) any { return a.git.data.Log.Commits[i].Hash }
+	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 
 	return a
 }
@@ -361,6 +373,7 @@ func (a *App) refresh() {
 
 	a.syncSelection()
 	a.syncOutput()
+	a.syncGitPanel()
 }
 
 // syncChat keeps one card per run in the conversation and leaves the
@@ -513,6 +526,7 @@ func (a *App) selectRun(id string) {
 	a.syncSelection()
 	delete(a.readKeys, id)
 	a.syncOutput()
+	a.syncGitPanel()
 }
 
 // selected returns the run the chat is following.

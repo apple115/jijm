@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/git"
 	"jijm/internal/hc"
 )
 
@@ -105,6 +106,58 @@ func TestRenderPreview(t *testing.T) {
 	}
 	defer f2.Close()
 	if err := png.Encode(f2, tt.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRenderPreviewGitPanel renders the right-side Git column with a
+// loaded status, diff stat and log. It is skipped unless JIJM_RENDER is
+// set.
+func TestRenderPreviewGitPanel(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+
+	working := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	working.Cwd = "/Users/apple115/Develop/jijm"
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{working}})
+	a.selectRun("0123456789abcdef")
+
+	a.git.open = true
+	a.git.req = gitRequest{
+		seq:   1,
+		runID: "0123456789abcdef",
+		cwd:   working.Cwd,
+	}
+	a.git.data = gitData{
+		Status: git.Status{
+			Branch:   "main",
+			Upstream: "origin/main",
+			Ahead:    1,
+			Entries: []git.Entry{
+				{X: " ", Y: "M", Path: "internal/app/view.go"},
+				{X: "R", Y: " ", Path: "internal/app/git_panel.go", Orig: "internal/app/git_old.go"},
+			},
+		},
+		Stat: git.Diff{Text: " internal/app/git_panel.go | 120 ++++++++++++++\n" +
+			" internal/app/view.go      |  18 ++-\n" +
+			" 2 files changed, 130 insertions(+), 8 deletions(-)\n"},
+		Log: git.Log{Commits: []git.Commit{
+			{Hash: "33455a5f00", Short: "33455a5", Subject: "feat: drive the chat with the Claude Agent SDK sidecar"},
+			{Hash: "f4ac085f00", Short: "f4ac085", Subject: "fix: make the chat input usable and trim the icon set"},
+		}},
+	}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	f, err := os.Create("/tmp/jijm-git.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
 		t.Fatal(err)
 	}
 }

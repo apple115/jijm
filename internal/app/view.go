@@ -167,31 +167,36 @@ func (a *App) connHint() (label, hint string) {
 
 func (a *App) chatArea(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Fill().Children(func() {
-		a.chatHeader(c)
-		ui.List(c, &a.chatList, len(a.chat), func(i int) {
-			item := a.chat[i]
-			switch item.Kind {
-			case ChatUser:
-				a.userMessage(c, item.Text)
-			case ChatAssistant:
-				a.assistantMessage(c, item.Text)
-			case ChatTool:
-				a.toolMessage(c, item)
-			case ChatNotice:
-				a.noticeMessage(c, item)
-			case ChatRun:
-				if r, ok := a.runByID(item.RunID); ok {
-					a.runCard(c, r)
+	ui.Row(c).Fill().Children(func() {
+		ui.Column(c).Grow(1).FillHeight().Children(func() {
+			a.chatHeader(c)
+			ui.List(c, &a.chatList, len(a.chat), func(i int) {
+				item := a.chat[i]
+				switch item.Kind {
+				case ChatUser:
+					a.userMessage(c, item.Text)
+				case ChatAssistant:
+					a.assistantMessage(c, item.Text)
+				case ChatTool:
+					a.toolMessage(c, item)
+				case ChatNotice:
+					a.noticeMessage(c, item)
+				case ChatRun:
+					if r, ok := a.runByID(item.RunID); ok {
+						a.runCard(c, r)
+					}
 				}
-			}
-		}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
-			// A list builds this while it has no rows: the empty chat.
-			ui.Column(c).Fill().Center().Children(func() {
-				ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+			}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
+				// A list builds this while it has no rows: the empty chat.
+				ui.Column(c).Fill().Center().Children(func() {
+					ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+				})
 			})
+			a.composer(c)
 		})
-		a.composer(c)
+		if a.git.open {
+			a.gitPanelView(c)
+		}
 	})
 	a.newWorkerView(c)
 }
@@ -204,6 +209,12 @@ func (a *App) chatHeader(c *ui.Context) {
 		ui.Text(c, "claude").FontSize(14).Bold().SingleLine()
 		a.orchIcon(c)
 		ui.Spacer(c)
+		gitColor := t.TextMuted
+		if a.git.open {
+			gitColor = t.Accent
+		}
+		iconButtonTinted(c, iconGit, "git panel", "Git 面板", gitColor,
+			a.hc == nil, a.toggleGitPanel)
 		if a.orch == nil && !a.orchStarting {
 			iconButton(c, iconRefresh, "restart orchestrator", "重启编排器",
 				false, a.restartOrchestrator)
