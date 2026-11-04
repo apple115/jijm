@@ -118,6 +118,36 @@ func TestHistoryItemsMapTranscriptRows(t *testing.T) {
 	}
 }
 
+// TestHistoryItemsPairsToolResultsByID replays two parallel Task calls whose
+// results arrive out of order. FIFO pairing would give each row the other
+// call's output, so the summaries must follow the tool_use ids.
+func TestHistoryItemsPairsToolResultsByID(t *testing.T) {
+	body := `{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Task","input":{"description":"first"}},{"type":"tool_use","id":"tu2","name":"Task","input":{"description":"second"}}]}}
+{"type":"user","uuid":"r1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu2","content":"second done"}]}}
+{"type":"user","uuid":"r2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"first failed","is_error":true}]}}
+`
+	items, err := transcript.Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	got := historyItems(items)
+	if len(got) != 2 {
+		t.Fatalf("items %+v", got)
+	}
+	if got[0].ToolName != "Task" || got[1].ToolName != "Task" {
+		t.Fatalf("tool rows %+v", got)
+	}
+	if !got[0].ToolDone || got[0].ToolOK || got[0].ToolSummary != "first failed" {
+		t.Fatalf("first call got %+v", got[0])
+	}
+	if !got[1].ToolDone || !got[1].ToolOK || got[1].ToolSummary != "second done" {
+		t.Fatalf("second call got %+v", got[1])
+	}
+	if got[0].ToolDetail == got[1].ToolDetail {
+		t.Fatalf("calls are indistinguishable: %q", got[0].ToolDetail)
+	}
+}
+
 // historyFixture writes one session file for cwd under config and returns
 // a chat bound to a project at that path. dirName is the directory Claude
 // Code uses for cwd; tests pass it explicitly so the fixture cannot inherit

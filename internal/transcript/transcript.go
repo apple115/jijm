@@ -35,9 +35,13 @@ type Item struct {
 	// Text is plain message text.
 	Text string
 	// ToolName and ToolInput describe one tool call; ToolInput is the raw JSON
-	// object as recorded in the session file.
+	// object as recorded in the session file. ToolID is the call's tool_use id
+	// for calls and the matching tool_use_id for results, so a replayer can
+	// pair parallel calls with out-of-order results. It is empty when the
+	// session line omitted the id.
 	ToolName  string
 	ToolInput string
+	ToolID    string
 	// ToolResult is the text output of a tool call. ToolOK is meaningful only
 	// for tool results: it is false when the tool reported an error.
 	ToolResult string
@@ -55,6 +59,10 @@ type rawLine struct {
 	Timestamp string          `json:"timestamp"`
 	Message   *rawMessage     `json:"message"`
 	Content   json.RawMessage `json:"content"`
+	// IsSidechain marks messages a subagent produced. They belong to the
+	// subagent's own conversation, so replaying them would splice unrelated
+	// turns into the main chat.
+	IsSidechain bool `json:"isSidechain"`
 }
 
 type rawMessage struct {
@@ -69,6 +77,10 @@ type rawBlock struct {
 	Input   json.RawMessage `json:"input"`
 	Content json.RawMessage `json:"content"`
 	IsError bool            `json:"is_error"`
+	// ID identifies a tool_use block; ToolUseID on a tool_result block names
+	// the call it answers.
+	ID        string `json:"id"`
+	ToolUseID string `json:"tool_use_id"`
 }
 
 // Parse reads a Claude Code session in JSONL form and returns its items in
@@ -187,6 +199,10 @@ func FindSession(projectDir, sessionID string) (string, error) {
 
 // items converts one session line into zero or more replayable entries.
 func (l rawLine) items() []Item {
+	if l.IsSidechain {
+		// Subagent turns are not part of the main conversation.
+		return nil
+	}
 	switch l.Type {
 	case "user", "assistant":
 		if l.Message == nil {
@@ -244,6 +260,7 @@ func (l rawLine) messageItems(role string) []Item {
 				Role:      role,
 				ToolName:  b.Name,
 				ToolInput: jsonText(b.Input),
+				ToolID:    b.ID,
 				Time:      at,
 			})
 		case "tool_result":
@@ -252,6 +269,7 @@ func (l rawLine) messageItems(role string) []Item {
 				Role:       role,
 				ToolResult: extractText(b.Content),
 				ToolOK:     !b.IsError,
+				ToolID:     b.ToolUseID,
 				Time:       at,
 			})
 		case "image":
