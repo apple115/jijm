@@ -238,6 +238,7 @@ type App struct {
 	selectedProjectID string
 	projectModalOpen  bool
 	projectForm       projectForm
+	projectPathEdit   projectPathEditState
 	projectsLoading   bool
 	projectsLoaded    bool
 	projectSaving     bool
@@ -272,6 +273,9 @@ type App struct {
 
 	// docsOverride is the document store a test injects instead of hc.
 	docsOverride DocStore
+	// execOverride is the machine.exec caller a test injects instead of hc,
+	// as for validating an edited project path.
+	execOverride execCaller
 
 	// historyTried marks the chats whose Claude transcript replay has
 	// already been attempted in this process. The notice for a missing

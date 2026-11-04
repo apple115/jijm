@@ -172,11 +172,222 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 // openProjectModal shows the list and form, loading the document if the
 // connection did not deliver it yet.
 func (a *App) openProjectModal() {
+	a.closeProjectPathEdit()
 	if a.projectForm.Machine == "" {
 		a.projectForm.Machine = "local"
 	}
 	a.projectModalOpen = true
 	a.loadProjects()
+}
+
+// projectPathEditState is the projects modal's path editor. The path being
+// edited lives in projectForm.Path, which the project.path picker writes;
+// stash keeps the create form it replaced so closing restores it.
+type projectPathEditState struct {
+	open    bool
+	id      string
+	machine string
+	err     string
+	stash   projectForm
+}
+
+// openProjectPathEdit starts editing one project's path. The project's
+// machine is fixed: a path only means something on the machine it was
+// checked on.
+func (a *App) openProjectPathEdit(p Project) {
+	if a.projectSaving {
+		return
+	}
+	if a.projectPathEdit.open {
+		a.closeProjectPathEdit()
+	}
+	machine := formMachine(p.Machine)
+	stash := a.projectForm
+	a.projectForm = projectForm{Name: p.Name, Machine: machine, Path: p.Path}
+	a.projectPathEdit = projectPathEditState{
+		open:    true,
+		id:      p.ID,
+		machine: machine,
+		stash:   stash,
+	}
+}
+
+// closeProjectPathEdit drops the editor and gives the create form back.
+func (a *App) closeProjectPathEdit() {
+	if !a.projectPathEdit.open {
+		return
+	}
+	a.projectForm = a.projectPathEdit.stash
+	a.projectPathEdit = projectPathEditState{}
+}
+
+// openProjectPathPicker browses the edited project's machine, never this
+// machine for a remote project.
+func (a *App) openProjectPathPicker() {
+	a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectPathEdit.machine))
+}
+
+// projectExec is the machine.exec caller the path check uses: hc in
+// production, and execOverride in a test.
+func (a *App) projectExec() execCaller {
+	if a.execOverride != nil {
+		return a.execOverride
+	}
+	if a.hc == nil {
+		return nil
+	}
+	return a.hc
+}
+
+// saveProjectPath checks the edited path on the project's own machine and
+// only then saves the list. A failure keeps the editor open with the error
+// and never writes.
+func (a *App) saveProjectPath() {
+	d := &a.projectPathEdit
+	if !d.open || a.projectSaving || a.projectsLoading {
+		return
+	}
+	if !a.projectsLoaded {
+		d.err = "项目列表尚未加载"
+		return
+	}
+	path := strings.TrimSpace(a.projectForm.Path)
+	switch {
+	case path == "":
+		d.err = "项目路径不能为空"
+		return
+	case !filepath.IsAbs(path):
+		d.err = "项目路径必须是绝对路径"
+		return
+	}
+	p, ok := a.projectByID(d.id)
+	if !ok {
+		d.err = "项目已不存在"
+		return
+	}
+	client := a.projectExec()
+	if client == nil || a.docStore() == nil {
+		d.err = "hc 未连接"
+		return
+	}
+
+	id := p.ID
+	on := pathPickerOn(d.machine)
+	// Counted before the save: workers whose cwd is the old path stop
+	// matching the project once the new path is installed.
+	workers := a.liveWorkersForProject(p)
+	a.projectSaving = true
+	d.err = ""
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(),
+			projectExecTimeout+readTimeout)
+		defer cancel()
+		err := ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
+		a.submit(func() {
+			a.projectSaving = false
+			if err != nil {
+				if d := &a.projectPathEdit; d.open && d.id == id {
+					d.err = "路径验证失败：" + err.Error()
+				}
+				return
+			}
+			a.commitProjectPath(id, path, workers)
+		})
+	}()
+}
+
+// commitProjectPath installs a checked path and saves the list through
+// saveProjectsList, so the baseline and the CAS merge protect entries
+// another instance added. The project is looked up again: the list may have
+// moved while the check ran.
+func (a *App) commitProjectPath(id, path string, workers int) {
+	index := -1
+	for i := range a.projects {
+		if a.projects[i].ID == id {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		if d := &a.projectPathEdit; d.open && d.id == id {
+			d.err = "项目已不存在"
+		}
+		return
+	}
+	next := append([]Project(nil), a.projects...)
+	next[index].Path = path
+	a.saveProjectsList(next, func() {
+		a.closeProjectPathEdit()
+		a.notify("项目路径已更新", false)
+		if workers > 0 {
+			a.notify("已运行的 worker 仍使用旧目录", false)
+		}
+		a.syncProjectCwd(id)
+	})
+}
+
+// syncProjectCwd makes the chats bound to a project use its new path. An
+// idle sidecar restarts at once. A running turn is never cut: its sidecar is
+// marked stale, and alignChatProject replaces it after the turn ends.
+func (a *App) syncProjectCwd(id string) {
+	if id == "" {
+		return
+	}
+	for _, ch := range a.chats {
+		if ch.meta.ProjectID != id || ch.orch == nil {
+			continue
+		}
+		if ch.orchWorking || ch.orchStarting {
+			ch.orchProjectID = ""
+			continue
+		}
+		a.restartChatOrchestrator(ch)
+	}
+}
+
+// projectPathEditPanel is the modal's body while a path is edited: the
+// fixed machine, a read-only path with the directory chooser, and the
+// error the last save showed. The path is never typed by hand.
+func (a *App) projectPathEditPanel(c *ui.Context) {
+	t := c.Theme()
+	d := &a.projectPathEdit
+	p, _ := a.projectByID(d.id)
+
+	ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.Accent).Tooltip("编辑路径")
+			ui.Text(c, p.Name).FontSize(12).SingleLine().Grow(1)
+			ui.Icon(c, iconServer).FontSize(10).TextColor(t.TextMuted).Tooltip("host")
+			ui.Text(c, d.machine).FontSize(10).TextColor(t.TextMuted).
+				Font("monospace").SingleLine()
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			iconButton(c, iconFolder, "browse project edit path", "选择目录",
+				a.projectSaving || a.hc == nil, a.openProjectPathPicker)
+			in := ui.TextInput(c, &a.projectForm.Path).Label("project edit path").
+				ReadOnly(true).Grow(1)
+			if path := strings.TrimSpace(a.projectForm.Path); path != "" {
+				in.Tooltip(path)
+			}
+		})
+		if d.err != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+				ui.Text(c, d.err).FontSize(11).TextColor(t.Danger).
+					SingleLine().Grow(1)
+			})
+		}
+		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			iconButton(c, iconEsc, "cancel project path", "取消",
+				a.projectSaving, a.closeProjectPathEdit)
+			iconButton(c, iconCheck, "save project path", "保存",
+				a.projectSaving || a.hc == nil ||
+					strings.TrimSpace(a.projectForm.Path) == "",
+				a.saveProjectPath)
+		})
+	})
 }
 
 // selectProject makes p active. The choice is saved at once, and an idle
@@ -202,6 +413,7 @@ func (a *App) selectProject(id string) {
 
 	a.selectedProjectID = p.ID
 	queueSettings(func(s *settingsState) { s.SelectedProject = p.ID })
+	a.closeProjectPathEdit()
 	a.projectModalOpen = false
 	a.restartForProject()
 	a.syncGitPanel()
@@ -429,33 +641,37 @@ func (a *App) projectsView(c *ui.Context) {
 			})
 		}
 
-		ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
-			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-				ui.TextInput(c, &a.projectForm.Name).Label("project name").
-					Placeholder("name").Grow(1).AutoFocus()
+		if a.projectPathEdit.open {
+			a.projectPathEditPanel(c)
+		} else {
+			ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
+				BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+					ui.TextInput(c, &a.projectForm.Name).Label("project name").
+						Placeholder("name").Grow(1).AutoFocus()
+				})
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+					// A path belongs to one machine: a new choice starts the
+					// directory over instead of keeping a path from the old one.
+					if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
+						Label("machine").Changed() {
+						a.projectForm.Path = ""
+					}
+				})
+				a.pathField(c, pathPickerProjectPath, "project path",
+					a.projectForm.Machine, &a.projectForm.Path)
+				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+					iconButton(c, iconEsc, "close projects", "关闭", false,
+						func() { a.projectModalOpen = false })
+					iconButton(c, iconPlus, "create project", "新建项目",
+						a.hc == nil || a.projectSaving ||
+							strings.TrimSpace(a.projectForm.Path) == "",
+						a.createProject)
+				})
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-				// A path belongs to one machine: a new choice starts the
-				// directory over instead of keeping a path from the old one.
-				if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
-					Label("machine").Changed() {
-					a.projectForm.Path = ""
-				}
-			})
-			a.pathField(c, pathPickerProjectPath, "project path",
-				a.projectForm.Machine, &a.projectForm.Path)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-				iconButton(c, iconEsc, "close projects", "关闭", false,
-					func() { a.projectModalOpen = false })
-				iconButton(c, iconPlus, "create project", "新建项目",
-					a.hc == nil || a.projectSaving ||
-						strings.TrimSpace(a.projectForm.Path) == "",
-					a.createProject)
-			})
-		})
+		}
 	})
 }
 
@@ -495,6 +711,9 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 			})
 		})
 		b.ContextMenu(func(m *ui.Menu) {
+			if m.Item("编辑路径").Chosen() {
+				a.openProjectPathEdit(p)
+			}
 			if m.Item("重命名").Chosen() {
 				a.openRename(renameProjectKind, p.ID, p.Name)
 			}
@@ -509,6 +728,8 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 		if b.Clicked() {
 			a.selectProject(p.ID)
 		}
+		iconButton(c, iconFolder, "edit path project "+p.Name, "编辑路径",
+			a.projectSaving, func() { a.openProjectPathEdit(p) })
 		iconButton(c, iconPencil, "rename project "+p.Name, "重命名项目",
 			a.projectSaving, func() { a.openRename(renameProjectKind, p.ID, p.Name) })
 		iconButton(c, iconTrash, "delete project "+p.Name, "删除项目",
