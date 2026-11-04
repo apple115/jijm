@@ -170,8 +170,11 @@ type App struct {
 
 	draft       string
 	draftImages []ChatImage // attached to the active chat's composer
-	sending     bool
-	acting      bool
+	// clipboardBusy guards the background read of a pasteboard picture, so
+	// a held paste key does not start a helper per repeat.
+	clipboardBusy bool
+	sending       bool
+	acting        bool
 
 	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
 	// A nil orch means the chat cannot send yet: it is starting, failed,

@@ -137,6 +137,21 @@ func (a *App) shellTarget() (on, cwd string) {
 	return "", a.cwd
 }
 
+// openShellPanel opens the inspector on the Shell tab and starts the
+// person's shell on first use. It is the composer's entry to the same
+// panel the tab row shows; the shell keeps running while the tab or the
+// inspector is closed.
+func (a *App) openShellPanel() {
+	if a.shellClient() == nil {
+		return
+	}
+	a.git.open = true
+	a.selectInspectorTab(inspectorShell)
+	// The tab may already be Shell while the inspector was closed, in
+	// which case selectInspectorTab has nothing to switch.
+	a.ensureShell()
+}
+
 // ensureShell starts the shell the first time the Shell tab is opened. A
 // shell that is already starting, live, exited or failed is kept as it
 // is; switching runs or projects never replaces it.

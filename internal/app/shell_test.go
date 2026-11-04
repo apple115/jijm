@@ -469,3 +469,51 @@ func TestShellTerminalIsNotARun(t *testing.T) {
 		t.Fatalf("the shell produced notifications: %v", a.notified)
 	}
 }
+
+// TestComposerShellButtonOpensShellTab: the composer's shell icon opens the
+// inspector on the Shell tab and starts the person's shell, reusing the tab
+// row's own panel and start path.
+func TestComposerShellButtonOpensShellTab(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.inspector.tab = inspectorGit
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("open shell"); err != nil {
+		t.Fatalf("open shell button: %v", err)
+	}
+
+	if !a.git.open {
+		t.Fatal("the inspector stayed closed")
+	}
+	if a.inspector.tab != inspectorShell {
+		t.Fatalf("tab %d, want Shell", a.inspector.tab)
+	}
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 1 {
+		t.Fatalf("shell runs %d, want 1", len(specs))
+	}
+	if !tt.HasText("open shell") {
+		t.Fatalf("the button is not rendered: %q", tt.Texts())
+	}
+}
+
+// TestComposerShellButtonDisabledWithoutHC: no shell client means no button:
+// clicking it changes nothing.
+func TestComposerShellButtonDisabledWithoutHC(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	if _, ok := tt.Find("open shell"); !ok {
+		t.Fatalf("the disabled shell button is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("open shell"); err != nil {
+		t.Fatalf("open shell button: %v", err)
+	}
+	if a.git.open || a.inspector.tab != inspectorGit {
+		t.Fatal("a disabled shell button opened the inspector")
+	}
+}
