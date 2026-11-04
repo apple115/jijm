@@ -17,12 +17,12 @@ Chat  ←→  Claude Code orchestrator (官方 Agent SDK)  ←→  hc (herdr-cor
 需要 Go、Node（sidecar 运行 `@anthropic-ai/claude-agent-sdk`）和 `hc`：
 
 ```sh
-(cd sidecar && npm install)
+npm --prefix sidecar install
 go run .
 ```
 
 - `hc` / Node 解析：`JIJM_HC` / `JIJM_NODE` → 设置里保存的路径 → `PATH` → 固定目录（`/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin`、`~/bin`、`/usr/bin`）→ Node 的 nvm/fnm 版本目录（新的优先）。sidecar 解析：`JIJM_SIDECAR` → 设置里的路径 → `os.Executable()` 推导的 `.app` `Contents/Resources/sidecar/main.mjs` → 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，所以固定目录和开发树兜底；仍找不到时错误会列出所有搜索过的位置，可在设置里用文件选择器指定。
-- 打包：先 `npm --prefix sidecar install`，再 `mygo build`（配置见 `mygo.config.ts`）。`sidecar/` 整个目录作为资源随包进入 `.app` 的 `Contents/Resources/sidecar/`（`main.mjs` + `node_modules`）；没装依赖时 `mygo build` 在配置求值阶段报错并停止，不会产出缺 SDK 的包。不捆 Node runtime，运行时用解析到的系统 Node。
+- 打包：先 `npm --prefix sidecar install`，再 `mygo build`（配置见 `mygo.config.ts`）。`sidecar/` 整个目录作为资源随包进入 `.app` 的 `Contents/Resources/sidecar/`（`main.mjs` + `node_modules`）；没装依赖时 `mygo build` 在配置求值阶段检查 `sidecar/node_modules/@anthropic-ai/claude-agent-sdk`，缺失即报错并停止，不会产出缺 SDK 的包；产物目录 `build/` 已 gitignore。不捆 Node runtime，运行时用解析到的系统 Node。
 - 编排器 session id，以及模型、主题、通知开关、hc 路径、Node 路径和 sidecar 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；重启后 resume。通知开关同时约束编排器 turn 结束和 worker 状态通知。hc 路径改动在运行中立即重连（启动前或停止中提示重启）；Node/sidecar 是已启动的子进程，改动保存后提示重启 jijm 生效。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
@@ -34,11 +34,12 @@ go run .
 - 图片：composer 右侧有「添加图片」和「粘贴剪贴板图片」两个图标。文件选择器接受 PNG/JPEG/GIF/WebP，单张 ≤5 MB、总计 ≤10 MB，解码前检查宽×高 ≤40 MP；粘贴优先取图片，剪贴板只有文字时照常粘贴文字。输入框没有焦点时 Cmd+V 也能附加图片，后备链是 mygo → `osascript` → `pngpaste`（每个后备 3 秒）。assistant 回复里的本地 Markdown 图片和工具命令/结果里的绝对图片路径会显示缩略图（解码结果按路径 + 大小 + mtime 缓存，LRU 64 项 / 256 MiB）；远端项目的 Markdown 图片只显示图标与路径，远端工具图片不显示，历史回放的用户图片显示占位图标。
 - 当前限制：Files 只读；Git 只读，写操作交给 worker；Browser 只开本机 WebView；diff 每次最多 1 MiB / 2000 行；本机与远端 transcript 都只读尾部 8 MiB；远端项目路径若是符号链接，回放可能对不上 transcript 目录。完整列表见 architecture 第 12 节。
 - 设置：聊天头部的齿轮打开。可选模型（default/haiku/sonnet/opus/custom）、主题（system/light/dark）、通知开关，以及 hc / Node / sidecar 路径（都是只读输入框 + 文件选择器 + 自动检测 + 重置，不能手填）。模型替换空闲 sidecar，正在跑的 turn 到结束时才换；主题下一帧生效；hc 路径保存后立即重连；Node/sidecar 路径保存后提示重启 jijm 生效。
-- 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；路径用目录选择器按所选机器浏览（本机/远端同理），确认后在目标机器上 `test -d` 校验。
+- 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；路径用目录选择器按所选机器浏览（本机/远端同理），确认后在目标机器上 `test -d` 校验。已有项目的路径可原地编辑（每行的文件夹图标）：machine 固定，路径仍是只读输入框 + 选择器；保存前在同一台机器上重新校验，写回走 doc 的 CAS 合并。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；绑定该项目的空闲 sidecar 立即以新 cwd resume 重启，正在跑的 turn 不打断，结束后再对齐。
 - 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签，cwd 同样用目录选择器；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
 - 切换项目在编排器空闲时用同一 session id resume 重启 sidecar；有 turn 在跑时拒绝。
 - 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从项目所在机器的 Claude transcript 回放（本机与远端都只读尾部 8 MiB）。项目目录名按 CLI 规则编码：非字母数字→`-`、按 UTF-16 code unit（emoji 两个 `-`）、超过 200 截断并加 base36 hash，本机先解析符号链接。回放失败只留一条提示；瞬时错误可在下次选中或 hc 重连时重试，transcript 缺失则不再重试；已有 run 卡片不阻塞回放。
 - 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
 - chat 管理：侧栏 chat 列表与 Runs/项目共用顶部过滤框（空格分词，所有词都要命中；Esc 清空）。chat 双击或右键重命名（≤64 字符），关闭图标/右键删除先弹确认，写明仍在运行的 worker 数；删除只移除该 chat 的消息、草稿与面板并关闭它的 sidecar，worker 保留在 hc。最后一个 chat 删除后自动新建默认 chat。项目删除同理；当前项目有 turn 在跑时拒绝。
+- 聊天内搜索：Cmd+F 在任何焦点下打开聊天头部下方的查找栏。输入即匹配当前 chat 已渲染的行（用户/assistant/notice 文本、工具命令与结果，大小写不敏感、纯子串；折叠组任一调用命中即算），计数 n/m，空查询不显示、无匹配 0/0。Enter 或 ↓ 下一个、↑ 上一个，两端循环并滚到匹配行。查找栏开着时切 chat 保留查询和各 chat 已选的匹配，改查询从第一个匹配重新开始。Esc 无论焦点在哪都关闭查找栏、清掉匹配与计数并保留查询供下次打开，焦点回到 composer。
 - run 卡片的人工操作只作用于卡片自己的 run：刷新屏幕、发送消息（Enter 发送 / Esc 取消；blocked 时显示 hc 的原文，永不 `force`）、中断、结束（先确认）、移除（仅非 live；live 时禁用并说明先结束）、打开终端、Enter/Esc。会改变终端的操作完成后都用 `terminal.list` 对账。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
