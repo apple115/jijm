@@ -39,6 +39,16 @@ type pathPickerState struct {
 	loading bool
 	err     string
 	seq     uint64
+
+	// list is the rows' place and choice. selected is the row it chose,
+	// -1 for none, kept as a field so the List can hold it across the
+	// layout passes of a frame.
+	list      ui.ListState
+	selected  int
+	scrollTop bool
+	// builtRows counts the rows the List built in the last frame, so a
+	// test can prove a huge directory is not built whole.
+	builtRows int
 }
 
 // pathPickerOn turns a form's machine choice into machine.exec's on. Both
@@ -204,6 +214,8 @@ func (a *App) openPathPicker(field, on string) {
 	p.entries = nil
 	p.err = ""
 	p.loading = true
+	p.selected = -1
+	p.scrollTop = true
 
 	value := strings.TrimSpace(a.pathPickerValue(field))
 	if value != "" && !filepath.IsAbs(value) {
@@ -256,6 +268,8 @@ func (a *App) enterPathPickerDir(name string) {
 		return
 	}
 	a.pathPicker.path = pickerChildPath(a.pathPicker.path, name)
+	a.pathPicker.selected = -1
+	a.pathPicker.scrollTop = true
 	a.loadPathPicker()
 }
 
@@ -265,6 +279,8 @@ func (a *App) pathPickerUp() {
 		return
 	}
 	a.pathPicker.path = pickerParentPath(a.pathPicker.path)
+	a.pathPicker.selected = -1
+	a.pathPicker.scrollTop = true
 	a.loadPathPicker()
 }
 
@@ -391,17 +407,32 @@ func (a *App) pathPickerView(c *ui.Context) {
 				iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
 			})
 		default:
-			ui.Scroll(c).MaxHeight(260).FillWidth().Children(func() {
-				ui.Column(c).Gap(1).FillWidth().AlignItems(ui.Start).Children(func() {
-					a.pathPickerRow(c, "..", true, p.path != "" && pickerCanGoUp(p.path), a.pathPickerUp)
-					for _, entry := range p.entries {
-						entry := entry
-						a.pathPickerRow(c, entry.Name, entry.Dir, entry.Dir, func() {
-							a.enterPathPickerDir(entry.Name)
-						})
+			rows := a.pathPickerRows()
+			p.list.Key = func(i int) any { return rows[i].path }
+			if p.list.Selected == nil {
+				p.selected = -1
+				p.list.Selected = &p.selected
+			}
+			if p.scrollTop {
+				p.list.ScrollTo(0, ui.Start)
+				p.scrollTop = false
+			}
+			p.builtRows = 0
+			list := ui.List(c, &p.list, len(rows), func(i int) {
+				p.builtRows++
+				row := rows[i]
+				pathEntryRow(c, row.name, row.dir, row.enabled)
+			}).MaxHeight(260).FillWidth()
+			if list.Submitted() {
+				if i := p.selected; i >= 0 && i < len(rows) {
+					switch row := rows[i]; {
+					case row.up:
+						a.pathPickerUp()
+					case row.dir:
+						a.enterPathPickerDir(row.name)
 					}
-				})
-			})
+				}
+			}
 		}
 
 		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
@@ -416,9 +447,50 @@ func (a *App) pathPickerView(c *ui.Context) {
 	})
 }
 
-// pathPickerRow is one row; a directory can be entered, a file and the
-// root's ".." show muted and do nothing.
-func (a *App) pathPickerRow(c *ui.Context, name string, dir, enabled bool, fn func()) {
+// pathPickerRow is one row of the picker's list. path is what the row
+// stands for, the child's absolute path or the parent's for "..", which
+// the List keys its rows by.
+type pathPickerRow struct {
+	name    string
+	dir     bool
+	up      bool
+	enabled bool
+	path    string
+}
+
+// pathPickerRows is ".." followed by the listing. The root keeps its ".."
+// row, muted, as it always showed it. The rows are plain data; the List
+// builds only those in view.
+func (a *App) pathPickerRows() []pathPickerRow {
+	p := &a.pathPicker
+	up := pickerCanGoUp(p.path)
+	parent := p.path
+	if up {
+		parent = pickerParentPath(p.path)
+	}
+	rows := make([]pathPickerRow, 0, len(p.entries)+1)
+	rows = append(rows, pathPickerRow{
+		name:    "..",
+		dir:     true,
+		up:      true,
+		enabled: up,
+		path:    parent,
+	})
+	for _, entry := range p.entries {
+		rows = append(rows, pathPickerRow{
+			name:    entry.Name,
+			dir:     entry.Dir,
+			enabled: entry.Dir,
+			path:    pickerChildPath(p.path, entry.Name),
+		})
+	}
+	return rows
+}
+
+// pathEntryRow draws one entry of the Files list or the path picker. The
+// List chooses the row and reports the submit; the row only shows the
+// entry, so a click selects it and a double click or Enter acts on it.
+func pathEntryRow(c *ui.Context, name string, dir, enabled bool) {
 	t := c.Theme()
 	ic := iconFile
 	color := t.TextMuted
@@ -426,20 +498,12 @@ func (a *App) pathPickerRow(c *ui.Context, name string, dir, enabled bool, fn fu
 		ic = iconFolder
 		color = t.Accent
 	}
-	// ButtonBase centers its children; a directory row reads as a list
-	// item, so it fills the column and starts at its left padding.
-	b := ui.ButtonBase(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).
-		Padding(3, 6).Radius(6).Gap(8).
-		Label("path entry " + name).Disabled(!enabled).Children(func() {
+	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).
+		Padding(3, 6).Gap(8).Label("path entry " + name).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
 		ui.Text(c, name).FontSize(12).SingleLine()
 	})
 	if !enabled {
-		b.Opacity(0.45)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if enabled && b.Clicked() {
-		fn()
+		row.Opacity(0.45)
 	}
 }

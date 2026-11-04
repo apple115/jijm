@@ -76,6 +76,19 @@ type filesPanelState struct {
 	req     filesRequest
 	data    filesData
 
+	// list is the Files list's place and choice. selected is the row it
+	// chose, -1 for none. It is a field rather than a local so the List
+	// can keep the choice across the layout passes of a frame.
+	list     ui.ListState
+	selected int
+	// scrollTop asks the next frame to show the listing from its first
+	// row, which a new directory starts with.
+	scrollTop bool
+	// builtRows counts the rows the List built in the last frame. It is a
+	// test seam: the panel builds only the rows in view, so a huge
+	// directory must not build every entry.
+	builtRows int
+
 	// rpc is a test seam. Production leaves it nil and uses a.hc.
 	rpc filesRPC
 }
@@ -147,6 +160,13 @@ func (a *App) loadFiles() {
 // beginFilesRequest invalidates older results and either starts the read
 // or queues it behind the one in flight.
 func (a *App) beginFilesRequest(target filesTarget, dir, file string) {
+	// A new listing—another target or directory, or back from a file—
+	// starts at the top with nothing chosen. A refresh of the same
+	// listing keeps its place and its choice.
+	if a.files.req.target != target || a.files.req.dir != dir || a.files.req.file != "" {
+		a.files.selected = -1
+		a.files.scrollTop = true
+	}
 	a.files.seq++
 	a.files.loading = true
 	a.files.data = filesData{}
@@ -552,34 +572,78 @@ func (a *App) filesErrorState(c *ui.Context) {
 	})
 }
 
+// filesListRow is one row of the Files list. path is what the row stands
+// for: the child's absolute path, or the parent's for "..". The List keys
+// its rows by it, so the place and the choice follow the path rather than
+// the row's number as listings change.
+type filesListRow struct {
+	name string
+	dir  bool
+	up   bool
+	path string
+}
+
+// filesRows is the listing as rows: the parent when there is one, then
+// every entry. It is plain data; the List builds only the rows it shows.
+func (a *App) filesRows() []filesListRow {
+	entries := a.files.data.entries
+	rows := make([]filesListRow, 0, len(entries)+1)
+	if up, ok := filesUpPath(a.files.req.target.root, a.filesCurrentPath()); ok {
+		rows = append(rows, filesListRow{name: "..", dir: true, up: true, path: up})
+	}
+	dir := a.filesCurrentDir()
+	for _, entry := range entries {
+		rows = append(rows, filesListRow{
+			name: entry.Name,
+			dir:  entry.Dir,
+			path: filepath.Join(dir, entry.Name),
+		})
+	}
+	return rows
+}
+
+// activateFilesRow is what a double click or Enter on a row does: ".."
+// goes up, a directory is entered, a file is opened.
+func (a *App) activateFilesRow(row filesListRow) {
+	switch {
+	case row.up:
+		a.filesUp()
+	case row.dir:
+		a.enterFilesDir(row.name)
+	default:
+		a.openFilesFile(row.name)
+	}
+}
+
 func (a *App) filesListView(c *ui.Context) {
 	t := c.Theme()
-	entries := a.files.data.entries
-	canUp := a.filesCanGoUp()
-	if len(entries) == 0 && !canUp {
+	rows := a.filesRows()
+	if len(rows) == 0 {
 		ui.Column(c).Grow(1).Center().Children(func() {
 			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).
 				Tooltip("空目录")
 		})
 		return
 	}
-	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-		ui.Column(c).Gap(1).Padding(4, 6).FillWidth().AlignItems(ui.Start).Children(func() {
-			if canUp {
-				a.pathPickerRow(c, "..", true, true, a.filesUp)
-			}
-			for _, entry := range entries {
-				entry := entry
-				a.pathPickerRow(c, entry.Name, entry.Dir, true, func() {
-					if entry.Dir {
-						a.enterFilesDir(entry.Name)
-						return
-					}
-					a.openFilesFile(entry.Name)
-				})
-			}
-		})
-	})
+	a.files.list.Key = func(i int) any { return rows[i].path }
+	if a.files.list.Selected == nil {
+		a.files.selected = -1
+		a.files.list.Selected = &a.files.selected
+	}
+	if a.files.scrollTop {
+		a.files.list.ScrollTo(0, ui.Start)
+		a.files.scrollTop = false
+	}
+	a.files.builtRows = 0
+	list := ui.List(c, &a.files.list, len(rows), func(i int) {
+		a.files.builtRows++
+		pathEntryRow(c, rows[i].name, rows[i].dir, true)
+	}).Grow(1).FillWidth()
+	if list.Submitted() {
+		if i := a.files.selected; i >= 0 && i < len(rows) {
+			a.activateFilesRow(rows[i])
+		}
+	}
 }
 
 func (a *App) filesPreviewView(c *ui.Context) {
