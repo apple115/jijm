@@ -25,6 +25,7 @@ type fakeTermConn struct {
 	written []byte
 	resizes [][2]int
 	closed  bool
+	closes  int
 	err     error
 	done    chan struct{}
 	once    sync.Once
@@ -125,6 +126,9 @@ func (c *fakeTermConn) end(err error) {
 }
 
 func (c *fakeTermConn) Close() error {
+	c.mu.Lock()
+	c.closes++
+	c.mu.Unlock()
 	c.end(nil)
 	return nil
 }
@@ -133,6 +137,18 @@ func (c *fakeTermConn) isClosed() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
+}
+
+func (c *fakeTermConn) closeCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closes
+}
+
+func (c *fakeTermConn) resizeHook() func(cols, rows uint16) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hook
 }
 
 func (c *fakeTermConn) resized() [][2]int {
@@ -209,6 +225,10 @@ type terminalHarness struct {
 	observe []bool
 	fail    error
 	gate    chan struct{}
+
+	// overlaps counts attaches that started while an earlier conn was still
+	// open; the panel must never hold two streams at once.
+	overlaps int
 }
 
 type terminalAttachRecord struct {
@@ -247,6 +267,11 @@ func (h *terminalHarness) attach(ctx context.Context, address string, opts hc.At
 	}
 	conn := newFakeTermConn(address, opts.Cols, opts.Rows)
 	h.mu.Lock()
+	for _, prev := range h.conns {
+		if !prev.isClosed() {
+			h.overlaps++
+		}
+	}
 	h.conns = append(h.conns, conn)
 	h.mu.Unlock()
 	return conn, nil
@@ -306,6 +331,42 @@ func (h *terminalHarness) call(i int) terminalAttachRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.calls[i]
+}
+
+func (h *terminalHarness) connAt(i int) *fakeTermConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i < 0 || i >= len(h.conns) {
+		return nil
+	}
+	return h.conns[i]
+}
+
+func (h *terminalHarness) overlapCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.overlaps
+}
+
+// settle keeps running posted results for d, so a scheduled reconnect has a
+// chance to start when the test wants to prove it does not.
+func (h *terminalHarness) settle(d time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		select {
+		case fn := <-h.posted:
+			fn()
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func setTerminalRetryDelays(t *testing.T, delays ...time.Duration) {
+	t.Helper()
+	old := terminalRetryDelays
+	terminalRetryDelays = delays
+	t.Cleanup(func() { terminalRetryDelays = old })
 }
 
 func (h *terminalHarness) connFor(address string) *fakeTermConn {
@@ -616,6 +677,147 @@ func TestTerminalReportsRemoteClose(t *testing.T) {
 	var closeErr *hc.AttachCloseError
 	if !errors.As(h.app.terminal.exitErr, &closeErr) || closeErr.ExitCode == nil || *closeErr.ExitCode != 3 {
 		t.Fatalf("exit error = %v", h.app.terminal.exitErr)
+	}
+}
+
+func TestTerminalCoreCloseIsNotRetried(t *testing.T) {
+	setTerminalRetryDelays(t, 10*time.Millisecond)
+	h := newTerminalHarness(t)
+	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
+	h.app.selectInspectorTab(inspectorTerminal)
+	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
+
+	h.connAt(0).end(&hc.AttachCloseError{Reason: "exited", ExitCode: i32(0)})
+	h.waitFor("exited", func() bool { return h.app.terminal.phase == terminalExited })
+	h.settle(50 * time.Millisecond)
+
+	if n := h.attachCount(); n != 1 {
+		t.Fatalf("attach calls = %d, want no reconnect after a core close", n)
+	}
+	if h.app.terminal.phase != terminalExited {
+		t.Fatalf("phase = %d, want exited", h.app.terminal.phase)
+	}
+	if h.app.terminal.retrying || h.app.terminal.retryTimer != nil {
+		t.Fatal("a core close scheduled a reconnect")
+	}
+}
+
+func TestTerminalTransportLossReconnects(t *testing.T) {
+	setTerminalRetryDelays(t, 50*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond)
+	h := newTerminalHarness(t)
+	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
+	h.app.selectInspectorTab(inspectorTerminal)
+	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
+	first := h.connAt(0)
+	firstScreen := h.screenFor(first)
+
+	first.end(errors.New("hc: attach read: connection reset"))
+	h.waitFor("reconnecting", func() bool { return h.app.terminal.phase == terminalRetrying })
+	if !first.isClosed() || first.closeCount() == 0 {
+		t.Fatal("the lost stream was not closed")
+	}
+	if firstScreen == nil || !firstScreen.isClosed() {
+		t.Fatal("the failed screen stayed open")
+	}
+	if h.app.terminal.retryTimer == nil {
+		t.Fatal("no backoff timer was armed")
+	}
+
+	h.waitFor("live again", func() bool {
+		return h.app.terminal.phase == terminalLive && h.attachCount() == 2
+	})
+	second := h.connAt(1)
+	if second == nil || h.app.terminal.conn != second {
+		t.Fatal("the panel did not install the reconnected stream")
+	}
+	if second.isClosed() {
+		t.Fatal("the reconnected stream is already closed")
+	}
+	if h.overlapCount() != 0 {
+		t.Fatalf("%d connects started while an older stream was open", h.overlapCount())
+	}
+	if h.call(1).opts.Cols != h.call(0).opts.Cols || h.call(1).opts.Rows != h.call(0).opts.Rows {
+		t.Fatalf("retry size = %dx%d, want the original %dx%d",
+			h.call(1).opts.Cols, h.call(1).opts.Rows, h.call(0).opts.Cols, h.call(0).opts.Rows)
+	}
+	if h.app.terminal.retrying || h.app.terminal.retries != 0 {
+		t.Fatalf("retry state after success = retrying:%v retries:%d",
+			h.app.terminal.retrying, h.app.terminal.retries)
+	}
+}
+
+func TestTerminalReconnectExhaustsBudgetThenManualRetry(t *testing.T) {
+	setTerminalRetryDelays(t, 10*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond)
+	h := newTerminalHarness(t)
+	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
+	h.app.selectInspectorTab(inspectorTerminal)
+	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
+
+	h.setFail(errors.New("still down"))
+	h.connAt(0).end(errors.New("hc: attach read: EOF"))
+	h.waitFor("failed after retries", func() bool { return h.app.terminal.phase == terminalFailed })
+
+	if n := h.attachCount(); n != 1+len(terminalRetryDelays) {
+		t.Fatalf("attach calls = %d, want 1 initial + %d retries", n, len(terminalRetryDelays))
+	}
+	if !strings.Contains(h.app.terminal.err, "still down") {
+		t.Fatalf("err = %q, want the last attach error", h.app.terminal.err)
+	}
+	if h.app.terminal.retryTimer != nil {
+		t.Fatal("a timer is still armed after the budget ran out")
+	}
+
+	// A manual retry is immediate and starts a fresh budget.
+	h.setFail(nil)
+	h.app.retryTerminal()
+	h.waitFor("live after manual retry", func() bool {
+		return h.app.terminal.phase == terminalLive && h.attachCount() == 1+len(terminalRetryDelays)+1
+	})
+	if h.app.terminal.retrying || h.app.terminal.retries != 0 {
+		t.Fatalf("manual retry kept the old budget: retrying:%v retries:%d",
+			h.app.terminal.retrying, h.app.terminal.retries)
+	}
+}
+
+func TestTerminalReconnectReplacesObserveStream(t *testing.T) {
+	setTerminalRetryDelays(t, 20*time.Millisecond)
+	h := newTerminalHarness(t)
+	h.withRuns(workingTerminal("t7", "fix", "claude", "run1"))
+	h.app.selectInspectorTab(inspectorTerminal)
+	h.waitFor("live", func() bool { return h.app.terminal.phase == terminalLive })
+
+	h.app.toggleTerminalObserve()
+	h.waitFor("locked live", func() bool {
+		return h.app.terminal.phase == terminalLive && h.attachCount() == 2
+	})
+	locked := h.connAt(1)
+	if locked.resizeHook() == nil {
+		t.Fatal("the observe stream has no resize hook")
+	}
+
+	locked.end(errors.New("hc: attach read: use of closed network connection"))
+	h.waitFor("live after observe retry", func() bool {
+		return h.app.terminal.phase == terminalLive && h.attachCount() == 3
+	})
+
+	if n := locked.closeCount(); n == 0 {
+		t.Fatal("the lost observe stream was never closed")
+	}
+	if hook := locked.resizeHook(); hook != nil {
+		t.Fatal("the lost observe stream kept its resize hook")
+	}
+	reconnected := h.connAt(2)
+	if reconnected == nil || h.app.terminal.conn != reconnected {
+		t.Fatal("the panel did not install the reconnected stream")
+	}
+	if !h.call(2).opts.Observe {
+		t.Fatal("the reconnected stream lost observe mode")
+	}
+	if reconnected.resizeHook() == nil {
+		t.Fatal("the reconnected observe stream has no resize hook")
+	}
+	if h.overlapCount() != 0 {
+		t.Fatalf("%d connects overlapped an older stream", h.overlapCount())
 	}
 }
 

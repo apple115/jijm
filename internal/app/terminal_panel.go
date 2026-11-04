@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -35,7 +36,12 @@ const (
 	terminalLive
 	terminalExited
 	terminalFailed
+	terminalRetrying
 )
+
+// terminalRetryDelays is the bounded backoff after the transport drops. A
+// fresh loss starts at the first step; a manual retry clears the budget.
+var terminalRetryDelays = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second}
 
 // terminalConn is the attach stream the panel drives. *hc.AttachStream
 // satisfies it.
@@ -127,6 +133,14 @@ type terminalPanelState struct {
 	// re-attach keeps the worker's screen the size the person sees.
 	cols, rows int
 
+	// retrying and retries belong to one automatic reconnect episode:
+	// retrying marks it in flight, retries counts the attempts already
+	// made. retryTimer is the pending backoff and is stopped whenever the
+	// panel stops the stream or starts a fresh attach.
+	retrying   bool
+	retries    int
+	retryTimer *time.Timer
+
 	// attach, newTerm and post are test seams. Production leaves them nil
 	// and uses a.hc, terminal.New and a.submit.
 	attach  terminalAttachFunc
@@ -178,9 +192,10 @@ func (a *App) terminalTarget() (Run, bool) {
 }
 
 // syncTerminalPanel binds the stream to the selected run while the
-// Terminal tab is open, and stops it otherwise. A failed or exited stream
-// stays as it is until the run changes or retry is pressed, so a snapshot
-// every second does not reconnect a terminal that already closed.
+// Terminal tab is open, and stops it otherwise. A failed, exited, or
+// retrying stream stays as it is until the run changes or retry is pressed,
+// so a snapshot every second does not reconnect a terminal that already
+// closed or race the panel's own bounded reconnect.
 func (a *App) syncTerminalPanel() {
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		a.stopTerminal()
@@ -199,8 +214,18 @@ func (a *App) syncTerminalPanel() {
 }
 
 // startTerminal invalidates the previous stream and attaches the run in
-// the background. It never holds a ui.Element.
+// the background. It never holds a ui.Element. A person-initiated attach
+// always starts with a fresh reconnect budget.
 func (a *App) startTerminal(r Run) {
+	t := &a.terminal
+	t.retrying = false
+	t.retries = 0
+	a.startTerminalAttempt(r)
+}
+
+// startTerminalAttempt attaches r, stopping the previous stream first so two
+// attaches never overlap. An automatic reconnect keeps its budget.
+func (a *App) startTerminalAttempt(r Run) {
 	a.stopTerminal()
 
 	t := &a.terminal
@@ -234,7 +259,7 @@ func (a *App) startTerminal(r Run) {
 		if ctx.Err() != nil {
 			// The panel already moved on; do not build a terminal the
 			// result could never reach.
-			_ = conn.Close()
+			closeTerminalConn(conn)
 			return
 		}
 
@@ -247,13 +272,13 @@ func (a *App) startTerminal(r Run) {
 		}
 		screen, err := newTerm(conn, observe)
 		if err != nil {
-			_ = conn.Close()
+			closeTerminalConn(conn)
 			a.terminalPost(func() { a.finishTerminalAttach(gen, r.ID, r.Terminal, nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
 			_ = screen.Close()
-			_ = conn.Close()
+			closeTerminalConn(conn)
 			return
 		}
 		sizeCols, sizeRows := conn.Size()
@@ -277,18 +302,25 @@ func (a *App) finishTerminalAttach(gen int, runID, address string, conn terminal
 		if screen != nil {
 			_ = screen.Close()
 		}
-		if conn != nil {
-			_ = conn.Close()
-		}
+		closeTerminalConn(conn)
 		return
 	}
 	if err != nil {
 		t.err = err.Error()
+		// A failed automatic attempt spends the remaining budget; the first
+		// attach is person-initiated and just shows the retry button.
+		if t.retrying {
+			a.scheduleTerminalRetry()
+			return
+		}
 		t.phase = terminalFailed
 		return
 	}
 	t.conn, t.screen = conn, screen
 	t.phase = terminalLive
+	t.retrying = false
+	t.retries = 0
+	t.err = ""
 	a.watchTerminalDone(gen)
 }
 
@@ -311,15 +343,105 @@ func (a *App) finishTerminalExit(gen int, err error) {
 	if gen != t.gen || t.phase != terminalLive {
 		return
 	}
-	t.phase = terminalExited
 	t.exitErr = err
+	if !terminalTransportFailure(err) {
+		// The program ended: the last screen stays, and reconnecting would
+		// only attach to a terminal with nothing running.
+		t.phase = terminalExited
+		return
+	}
+
+	// The transport dropped (hc restarted, the remote went away). Drop the
+	// dead stream and reconnect on a bounded backoff instead of waiting for
+	// a tab switch.
+	t.err = err.Error()
+	t.retrying = true
+	t.retries = 0
+	if t.screen != nil {
+		_ = t.screen.Close()
+		t.screen = nil
+	}
+	if t.conn != nil {
+		closeTerminalConn(t.conn)
+		t.conn = nil
+	}
+	a.scheduleTerminalRetry()
+}
+
+// terminalTransportFailure reports whether err ended the stream on the wire
+// rather than through the core's own CLOSE. Only the wire case is worth
+// re-attaching.
+func terminalTransportFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var closeErr *hc.AttachCloseError
+	return !errors.As(err, &closeErr)
+}
+
+// closeTerminalConn unbinds the resize hook before closing, so a stream that
+// ends later cannot still resize a screen the panel already dropped.
+func closeTerminalConn(conn terminalConn) {
+	if conn == nil {
+		return
+	}
+	conn.SetResizeHook(nil)
+	_ = conn.Close()
+}
+
+// scheduleTerminalRetry waits one backoff step, or gives up and leaves the
+// manual retry button when the budget is spent.
+func (a *App) scheduleTerminalRetry() {
+	t := &a.terminal
+	if !t.retrying {
+		return
+	}
+	if t.retries >= len(terminalRetryDelays) {
+		t.retrying = false
+		t.phase = terminalFailed
+		return
+	}
+	delay := terminalRetryDelays[t.retries]
+	t.retries++
+	t.phase = terminalRetrying
+	gen, runID, address := t.gen, t.runID, t.address
+	t.retryTimer = time.AfterFunc(delay, func() {
+		a.terminalPost(func() { a.terminalRetryFired(gen, runID, address) })
+	})
+}
+
+// terminalRetryFired runs one scheduled reconnect on the UI thread. A result
+// for a stream the panel already left is dropped by the generation check.
+func (a *App) terminalRetryFired(gen int, runID, address string) {
+	t := &a.terminal
+	if gen != t.gen || t.runID != runID || t.address != address || t.phase != terminalRetrying {
+		return
+	}
+	t.retryTimer = nil
+	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		a.stopTerminal()
+		return
+	}
+	r, ok := a.terminalTarget()
+	if !ok || r.ID != runID || r.Terminal != address {
+		// The selection moved while the backoff ran; the next snapshot
+		// sync binds whatever is selected now.
+		a.stopTerminal()
+		return
+	}
+	a.startTerminalAttempt(r)
 }
 
 // stopTerminal closes the stream and the emulator and invalidates every
 // result still in flight. The last layout size is kept for the next
-// attach.
+// attach. An automatic reconnect calls it between attempts, so the retry
+// budget survives until startTerminal or a success clears it.
 func (a *App) stopTerminal() {
 	t := &a.terminal
+	if t.retryTimer != nil {
+		t.retryTimer.Stop()
+		t.retryTimer = nil
+	}
 	if t.phase == terminalIdle && t.conn == nil && t.screen == nil && t.cancel == nil {
 		return
 	}
@@ -329,9 +451,7 @@ func (a *App) stopTerminal() {
 	if t.screen != nil {
 		_ = t.screen.Close()
 	}
-	if t.conn != nil {
-		_ = t.conn.Close()
-	}
+	closeTerminalConn(t.conn)
 	t.gen++
 	t.runID, t.address = "", ""
 	t.conn, t.screen, t.cancel = nil, nil, nil
@@ -340,7 +460,8 @@ func (a *App) stopTerminal() {
 	t.exitErr = nil
 }
 
-// retryTerminal re-attaches after a failure.
+// retryTerminal re-attaches after a failure right away and starts a fresh
+// reconnect budget.
 func (a *App) retryTerminal() {
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		return
@@ -374,6 +495,8 @@ func (a *App) terminalPanelView(c *ui.Context) {
 	switch t.phase {
 	case terminalConnecting:
 		a.terminalLoadingState(c)
+	case terminalRetrying:
+		a.terminalRetryingState(c)
 	case terminalFailed:
 		a.terminalFailedState(c)
 	case terminalLive, terminalExited:
@@ -410,6 +533,8 @@ func (a *App) terminalHeader(c *ui.Context) {
 		switch st.phase {
 		case terminalConnecting:
 			a.spinner(c, "terminal", t.TextMuted)
+		case terminalRetrying:
+			a.spinner(c, "terminal", t.Warning)
 		case terminalLive:
 			ui.Icon(c, iconDot).FontSize(6).TextColor(t.Success).Tooltip("已连接")
 		case terminalExited:
@@ -445,6 +570,17 @@ func (a *App) terminalLoadingState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		a.spinner(c, "terminal", t.TextMuted)
+	})
+}
+
+// terminalRetryingState shows the automatic reconnect without losing the
+// reason it is needed; the tooltip carries the transport error.
+func (a *App) terminalRetryingState(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
+		a.spinner(c, "terminal", t.Warning)
+		ui.Text(c, "重连中…").FontSize(11).TextColor(t.TextMuted).
+			SingleLine().Grow(1).Tooltip(a.terminal.err)
 	})
 }
 
