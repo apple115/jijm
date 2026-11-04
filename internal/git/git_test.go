@@ -946,11 +946,127 @@ func TestFileDiffClampsAndReportsTruncation(t *testing.T) {
 	}
 }
 
+func TestFileDiffRenamePathspecUsesBothNames(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: stagedPatch}}
+
+	fd, err := New(fake, "", "/w").FileDiff(context.Background(),
+		Entry{X: "R", Y: "R", Path: "-new.go", Orig: "-old.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.Staged.Text != stagedPatch || fd.Work.Text != stagedPatch {
+		t.Errorf("file diff = %+v", fd)
+	}
+	if len(fake.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(fake.calls))
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--cached", "--no-color", "--no-ext-diff", "--", "-old.go", "-new.go",
+	})
+	assertArgv(t, fake.calls[1].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color", "--no-ext-diff", "--", "-old.go", "-new.go",
+	})
+}
+
 func TestFileDiffNoRunner(t *testing.T) {
 	_, err := New(nil, "", "/w").FileDiff(context.Background(),
 		Entry{X: "M", Y: "M", Path: "a.go"})
 	if !errors.Is(err, ErrNoRunner) {
 		t.Errorf("err = %v, want ErrNoRunner", err)
+	}
+}
+
+// TestFileDiffRealRenameShowsRename covers a rename in both places it can
+// land: the index after git mv, and the working tree once an intent-to-add
+// path is compared with the tracked one. With only the new name as the
+// pathspec, git has no old blob to compare against and prints the whole
+// file as a new addition.
+func TestFileDiffRealRenameShowsRename(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	localGit(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, dir, "old.txt", "one\ntwo\nthree\n")
+	localGit(t, dir, "add", "old.txt")
+	localGit(t, dir, "commit", "-qm", "add old")
+
+	localGit(t, dir, "mv", "old.txt", "new.txt")
+	writeFile(t, dir, "new.txt", "one\ntwo\nthree\nfour\n")
+	localGit(t, dir, "add", "new.txt")
+
+	repo := New(execRunner{}, "", dir)
+	ctx := context.Background()
+	st, err := repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := entryNamed(st.Entries, "new.txt")
+	if !ok || entry.X != "R" || entry.Orig != "old.txt" {
+		t.Fatalf("status = %+v, want a staged rename from old.txt", st.Entries)
+	}
+
+	fd, err := repo.FileDiff(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenamePatch(t, "staged", fd.Staged.Text, "old.txt", "new.txt")
+	if fd.Work.Text != "" {
+		t.Errorf("work = %q, want no change on top of the index", fd.Work.Text)
+	}
+
+	localGit(t, dir, "commit", "-qm", "rename")
+	if err := os.Rename(dir+"/new.txt", dir+"/moved.txt"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "moved.txt", "one\ntwo\nthree\nfour\nfive\n")
+	localGit(t, dir, "add", "-N", "moved.txt")
+
+	st, err = repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok = entryNamed(st.Entries, "moved.txt")
+	if !ok || entry.Y != "R" || entry.Orig != "new.txt" {
+		t.Fatalf("status = %+v, want a worktree rename from new.txt", st.Entries)
+	}
+
+	fd, err = repo.FileDiff(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenamePatch(t, "worktree", fd.Work.Text, "new.txt", "moved.txt")
+	if fd.Staged.Text != "" {
+		t.Errorf("staged = %q, want no change in the index", fd.Staged.Text)
+	}
+}
+
+func entryNamed(entries []Entry, path string) (Entry, bool) {
+	for _, e := range entries {
+		if e.Path == path {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+// assertRenamePatch checks that a patch is git's rename form, not an
+// addition of the whole new file.
+func assertRenamePatch(t *testing.T, where, text, from, to string) {
+	t.Helper()
+	for _, want := range []string{"rename from " + from, "rename to " + to} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s patch = %q, want %q", where, text, want)
+		}
+	}
+	if strings.Contains(text, "new file mode") || strings.Contains(text, "--- /dev/null") {
+		t.Errorf("%s patch renders the rename as an addition:\n%s", where, text)
 	}
 }
 
