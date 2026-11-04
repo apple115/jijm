@@ -13,6 +13,7 @@ type Run struct {
 	ID          string // 16-hex value of label jijm.run
 	Terminal    string // address, such as t7 or box/t7
 	Kind        string // claude / codex / pi
+	Project     string // 8-hex value of label jijm.project, or ""
 	Host        string // "" = this machine
 	Name        string // terminal name or title, for display
 	Cwd         string
@@ -49,6 +50,7 @@ func runsFrom(s hc.State) []Run {
 			ID:          id,
 			Terminal:    t.Address,
 			Kind:        t.Labels["jijm.kind"],
+			Project:     strings.TrimSpace(t.Labels["jijm.project"]),
 			Host:        hostOf(t.Address),
 			Name:        displayName(t),
 			Cwd:         t.Cwd,

@@ -102,20 +102,33 @@ func (a *App) toggleGitPanel() {
 	a.git.loading = false
 }
 
-// syncGitPanel reloads when the panel follows a different run, host or
-// cwd. refresh calls it after selection settles.
+// gitTarget binds the panel to the active project first, because a project
+// is itself a directory; without one it follows the selected run.
+func (a *App) gitTarget() (gitRequest, bool) {
+	if p, ok := a.selectedProject(); ok {
+		return gitRequest{runID: "project:" + p.ID, on: p.Machine, cwd: p.Path}, true
+	}
+	if r, ok := a.selected(); ok {
+		return gitRequest{runID: r.ID, on: r.Host, cwd: r.Cwd}, true
+	}
+	return gitRequest{}, false
+}
+
+// syncGitPanel reloads when the panel follows a different project, run,
+// host or cwd. refresh calls it after selection settles.
 func (a *App) syncGitPanel() {
 	if !a.git.open {
 		return
 	}
-	r, ok := a.selected()
+	target, ok := a.gitTarget()
 	if !ok {
 		if a.git.req.runID != "" {
 			a.loadGit()
 		}
 		return
 	}
-	if a.git.req.runID == r.ID && a.git.req.on == r.Host && a.git.req.cwd == r.Cwd {
+	if a.git.req.runID == target.runID && a.git.req.on == target.on &&
+		a.git.req.cwd == target.cwd {
 		return
 	}
 	a.loadGit()
@@ -131,19 +144,15 @@ func (a *App) loadGit() {
 	a.git.data = gitData{}
 	a.git.loading = true
 
-	r, ok := a.selected()
+	target, ok := a.gitTarget()
 	if !ok || a.hc == nil {
 		a.git.req = gitRequest{seq: a.git.seq}
 		a.git.pending = false
 		a.git.loading = false
 		return
 	}
-	a.git.req = gitRequest{
-		seq:   a.git.seq,
-		runID: r.ID,
-		on:    r.Host,
-		cwd:   r.Cwd,
-	}
+	target.seq = a.git.seq
+	a.git.req = target
 	if a.git.busy {
 		a.git.pending = true
 		return

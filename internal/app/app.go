@@ -62,6 +62,14 @@ type newWorkerForm struct {
 	Task string
 }
 
+// projectForm is the create form in the projects modal. Machine is the
+// Select's choice, "local" for this machine.
+type projectForm struct {
+	Name    string
+	Machine string
+	Path    string
+}
+
 type notice struct {
 	text  string
 	isErr bool
@@ -149,8 +157,26 @@ type App struct {
 	stopping     bool
 	runCtx       context.Context
 
+	// orchGen is a restart marker: a replaced sidecar's queued callbacks
+	// carry an older generation and are dropped, so closing it on a
+	// project switch cannot announce "the orchestrator exited". It is read
+	// and written on the UI thread only.
+	orchGen       int
+	orchProjectID string // the project whose prompt the live session carries
+
 	newWorker     newWorkerForm
 	newWorkerOpen bool
+
+	// projects is the hc document copy the sidebar row and modal show. The
+	// version is what a save compares against; both live on the UI thread.
+	projects          []Project
+	projectsVersion   uint64
+	selectedProjectID string
+	projectModalOpen  bool
+	projectForm       projectForm
+	projectsLoading   bool
+	projectsLoaded    bool
+	projectSaving     bool
 
 	chatSeq int
 
@@ -189,6 +215,7 @@ func New(hcPath string) *App {
 		notified:     make(map[string]bool),
 		templates:    make(map[string]*templateCheckState),
 		newWorker:    newWorkerForm{Kind: "claude"},
+		projectForm:  projectForm{Machine: "local"},
 		cwd:          cwd,
 	}
 
@@ -271,8 +298,11 @@ func (a *App) Start(parent context.Context) {
 		OnStatus: func(st hc.ConnStatus) {
 			a.submit(func() {
 				a.conn = st
-				if st.Connected() && !a.machinesLoaded {
-					a.loadMachines()
+				if st.Connected() {
+					if !a.machinesLoaded {
+						a.loadMachines()
+					}
+					a.loadProjects()
 				}
 			})
 		},
@@ -337,6 +367,7 @@ func (a *App) reconcileLoop(ctx context.Context) {
 				if !a.machinesLoaded {
 					a.loadMachines()
 				}
+				a.loadProjects()
 			})
 		}
 	}
@@ -372,6 +403,7 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	a.watchNotifications(s.Reconnected)
 	if s.Reconnected {
 		a.loadMachines()
+		a.loadProjects()
 	}
 }
 
@@ -727,6 +759,9 @@ func (a *App) launch(spec launchSpec) {
 	client := a.hc
 	a.sending = true
 	labels := map[string]string{"jijm.run": spec.runID, "jijm.kind": spec.kind}
+	if p, ok := a.selectedProject(); ok {
+		labels["jijm.project"] = p.ID
+	}
 	base := hc.RunSpec{
 		Name:     spec.name,
 		Cwd:      spec.cwd,
@@ -868,6 +903,14 @@ func (a *App) openNewWorker() {
 	a.newWorkerOpen = true
 	if a.newWorker.Name == "" {
 		a.newWorker.Name = "run-" + newRunID()[:8]
+	}
+	if p, ok := a.selectedProject(); ok {
+		if a.newWorker.Cwd == "" {
+			a.newWorker.Cwd = p.Path
+		}
+		if a.newWorker.On == "" {
+			a.newWorker.On = p.Machine
+		}
 	}
 	if a.newWorker.Cwd == "" {
 		if r, ok := a.selected(); ok && r.Cwd != "" {

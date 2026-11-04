@@ -1,0 +1,390 @@
+package app
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// projectByID finds a loaded project. Restoring selected_project from
+// settings sets only the id; the project itself arrives with doc.get.
+func (a *App) projectByID(id string) (Project, bool) {
+	if id == "" {
+		return Project{}, false
+	}
+	for _, p := range a.projects {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return Project{}, false
+}
+
+// selectedProject is the active project, if one is both chosen and loaded.
+func (a *App) selectedProject() (Project, bool) {
+	return a.projectByID(a.selectedProjectID)
+}
+
+// loadProjects reads jijm.projects in the background once a connection is
+// up. The result lands on the UI thread through submit; a failure leaves
+// the flag clear so the 30s reconcile retries.
+func (a *App) loadProjects() {
+	if a.hc == nil || a.projectsLoading || a.projectsLoaded {
+		return
+	}
+	client := a.hc
+	a.projectsLoading = true
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		projects, version, err := LoadProjects(ctx, client)
+		a.submit(func() {
+			a.projectsLoading = false
+			if err != nil {
+				return
+			}
+			a.projectsLoaded = true
+			a.applyProjects(projects, version)
+		})
+	}()
+}
+
+// applyProjects installs a fetched list. A saved selection whose project
+// disappeared is cleared and forgotten, so the sidebar does not keep
+// naming a project that is gone.
+func (a *App) applyProjects(projects []Project, version uint64) {
+	a.projects = projects
+	a.projectsVersion = version
+	if a.selectedProjectID != "" {
+		if _, ok := a.projectByID(a.selectedProjectID); !ok {
+			a.selectedProjectID = ""
+			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
+		}
+	}
+	a.syncOrchestratorProject()
+	a.syncGitPanel()
+}
+
+// openProjectModal shows the list and form, loading the document if the
+// connection did not deliver it yet.
+func (a *App) openProjectModal() {
+	if a.projectForm.Machine == "" {
+		a.projectForm.Machine = "local"
+	}
+	a.projectModalOpen = true
+	a.loadProjects()
+}
+
+// selectProject makes p active. The choice is saved at once, and an idle
+// orchestrator is replaced so its system prompt carries the project. A
+// running turn is never interrupted.
+func (a *App) selectProject(id string) {
+	if id == a.selectedProjectID {
+		a.projectModalOpen = false
+		return
+	}
+	p, ok := a.projectByID(id)
+	if !ok {
+		return
+	}
+	if a.orchWorking {
+		a.notify("编排器运行中，稍后再切换项目", true)
+		return
+	}
+	if a.orchStarting {
+		a.notify("编排器启动中，稍后再切换项目", true)
+		return
+	}
+
+	a.selectedProjectID = p.ID
+	queueSettings(func(s *settingsState) { s.SelectedProject = p.ID })
+	a.projectModalOpen = false
+	a.restartForProject()
+	a.syncGitPanel()
+}
+
+// projectsWithout copies projects without id. It is pure so the delete
+// path can be tested without a document store.
+func projectsWithout(projects []Project, id string) []Project {
+	out := make([]Project, 0, len(projects))
+	for _, p := range projects {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// deleteProject removes one entry and saves the list. Deleting the active
+// project while a turn runs is refused, like a switch: the orchestrator
+// would otherwise keep working under a project that is gone.
+func (a *App) deleteProject(id string) {
+	if a.projectSaving {
+		return
+	}
+	if !a.projectsLoaded {
+		a.loadProjects()
+		a.notify("项目列表尚未加载", true)
+		return
+	}
+	if _, ok := a.projectByID(id); !ok {
+		return
+	}
+	if id == a.selectedProjectID && (a.orchWorking || a.orchStarting) {
+		a.notify("编排器运行中，稍后再删除当前项目", true)
+		return
+	}
+	client := a.hc
+	if client == nil {
+		a.notify("hc 未连接", true)
+		return
+	}
+
+	next := projectsWithout(a.projects, id)
+	version := a.projectsVersion
+	a.projectSaving = true
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		newVersion, err := SaveProjects(ctx, client, next, version)
+		a.submit(func() {
+			a.projectSaving = false
+			if err != nil {
+				a.notify("保存项目失败："+err.Error(), true)
+				return
+			}
+			a.applyProjects(next, newVersion)
+		})
+	}()
+}
+
+// createProject validates the directory on its target machine, then adds
+// the project to the document. The form stays open on a failure so the
+// person can correct the path.
+func (a *App) createProject() {
+	if a.projectSaving || a.projectsLoading {
+		return
+	}
+	if !a.projectsLoaded {
+		a.loadProjects()
+		a.notify("项目列表尚未加载", true)
+		return
+	}
+	client := a.hc
+	if client == nil {
+		a.notify("hc 未连接", true)
+		return
+	}
+
+	f := &a.projectForm
+	path := strings.TrimSpace(f.Path)
+	if path == "" {
+		a.notify("项目路径不能为空", true)
+		return
+	}
+	name := strings.TrimSpace(f.Name)
+	if name == "" {
+		name = filepath.Base(filepath.Clean(path))
+	}
+	machine := strings.TrimSpace(f.Machine)
+	if machine == "local" {
+		machine = ""
+	}
+	p := Project{
+		ID:      newProjectID(),
+		Name:    name,
+		Machine: machine,
+		Path:    path,
+		Created: time.Now().Unix(),
+	}
+
+	next := append(append([]Project{}, a.projects...), p)
+	version := a.projectsVersion
+	a.projectSaving = true
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(),
+			projectExecTimeout+readTimeout)
+		defer cancel()
+		if err := ValidateProject(ctx, client, p); err != nil {
+			a.submit(func() {
+				a.projectSaving = false
+				a.notify("项目验证失败："+err.Error(), true)
+			})
+			return
+		}
+		newVersion, err := SaveProjects(ctx, client, next, version)
+		a.submit(func() {
+			a.projectSaving = false
+			if err != nil {
+				a.notify("保存项目失败："+err.Error(), true)
+				return
+			}
+			a.applyProjects(next, newVersion)
+			a.projectForm = projectForm{Machine: "local"}
+		})
+	}()
+}
+
+// projectMismatch reports a run that does not belong to the active
+// project. The run is only marked, never stopped or notified.
+func (a *App) projectMismatch(r Run) (Project, bool) {
+	p, ok := a.selectedProject()
+	if !ok || MatchRun(p, r) {
+		return Project{}, false
+	}
+	return p, true
+}
+
+// projectMachineOptions is the machine Select's list: this machine, the
+// machines hc knows, and any machine a project already names.
+func (a *App) projectMachineOptions() []string {
+	opts := []string{"local"}
+	seen := map[string]bool{"local": true}
+	for _, m := range a.machines {
+		if m.Name == "" || seen[m.Name] {
+			continue
+		}
+		seen[m.Name] = true
+		opts = append(opts, m.Name)
+	}
+	for _, p := range a.projects {
+		if p.Machine != "" && !seen[p.Machine] {
+			seen[p.Machine] = true
+			opts = append(opts, p.Machine)
+		}
+	}
+	if a.projectForm.Machine != "" && !seen[a.projectForm.Machine] {
+		opts = append(opts, a.projectForm.Machine)
+	}
+	return opts
+}
+
+// projectPane is the sidebar's current project, between the logo and the
+// run list. It is data: the project's name and host, not a sentence.
+func (a *App) projectPane(c *ui.Context) {
+	t := c.Theme()
+	p, ok := a.selectedProject()
+	tip := "项目"
+	if ok {
+		tip = "项目 " + p.Name
+	}
+
+	b := ui.ButtonBase(c).FillWidth().Padding(5, 12).Gap(8).
+		Label("project").Tooltip(tip).Children(func() {
+		color := t.TextMuted
+		if ok {
+			color = t.Accent
+		}
+		ui.Icon(c, iconFolder).FontSize(12).TextColor(color)
+		if ok {
+			ui.Text(c, p.Name).FontSize(12).SingleLine().Grow(1)
+			ui.Text(c, p.Host()).FontSize(9).TextColor(t.TextMuted).
+				Font("monospace").SingleLine()
+		} else {
+			ui.Spacer(c)
+		}
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.openProjectModal()
+	}
+}
+
+// projectsView is the project modal: the loaded list with select and
+// delete glyphs, then the create form. Every action is an icon with a
+// tooltip; names and paths are data.
+func (a *App) projectsView(c *ui.Context) {
+	ui.Modal(c, &a.projectModalOpen, func() {
+		t := c.Theme()
+		ui.Icon(c, iconFolder).FontSize(18).TextColor(t.Accent).Label("projects")
+
+		if a.projectsLoading && len(a.projects) == 0 {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				a.spinner(c, "projects", t.TextMuted)
+			})
+		}
+		if len(a.projects) > 0 {
+			ui.Scroll(c).MaxHeight(220).Children(func() {
+				ui.Column(c).Gap(1).Children(func() {
+					for _, p := range a.projects {
+						a.projectModalRow(c, p)
+					}
+				})
+			})
+		}
+
+		ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
+			BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+				ui.TextInput(c, &a.projectForm.Name).Label("project name").
+					Placeholder("name").Grow(1).AutoFocus()
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+				ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).Label("machine")
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("path")
+				ui.TextInput(c, &a.projectForm.Path).Label("project path").
+					Placeholder("/path").Grow(1)
+			})
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				iconButton(c, iconEsc, "close projects", "关闭", false,
+					func() { a.projectModalOpen = false })
+				iconButton(c, iconPlus, "create project", "新建项目",
+					a.hc == nil || a.projectSaving ||
+						strings.TrimSpace(a.projectForm.Path) == "",
+					a.createProject)
+			})
+		})
+	})
+}
+
+// projectModalRow is one project plus its delete glyph. The row itself
+// selects the project; delete is a sibling so the two clicks never nest.
+func (a *App) projectModalRow(c *ui.Context, p Project) {
+	t := c.Theme()
+	selected := p.ID == a.selectedProjectID
+	color := t.Text
+	if selected {
+		color = t.Accent
+	}
+
+	ui.Row(c).Gap(4).Children(func() {
+		b := ui.ButtonBase(c).Grow(1).Padding(4, 6).Radius(6).Gap(8).
+			Label("project row " + p.Name).Tooltip("切换项目").Children(func() {
+			ui.Icon(c, iconFolder).FontSize(12).TextColor(color)
+			ui.Column(c).Gap(1).Grow(1).Children(func() {
+				ui.Row(c).Gap(6).Children(func() {
+					ui.Text(c, p.Name).FontSize(12).TextColor(color).SingleLine()
+					if selected {
+						ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent)
+					}
+				})
+				ui.Row(c).Gap(6).Children(func() {
+					ui.Text(c, p.Host()).FontSize(9).TextColor(t.TextMuted).
+						Font("monospace").SingleLine()
+					ui.Text(c, p.Path).FontSize(9).TextColor(t.TextMuted).
+						Font("monospace").SingleLine()
+				})
+			})
+		})
+		if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.selectProject(p.ID)
+		}
+		iconButton(c, iconTrash, "delete project "+p.Name, "删除项目",
+			a.projectSaving, func() { a.deleteProject(p.ID) })
+	})
+}

@@ -18,6 +18,7 @@ func (a *App) View(c *ui.Context) {
 	a.drainNotices(c)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
 	a.templatesView(c)
+	a.projectsView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -39,6 +40,7 @@ func (a *App) sidebar(c *ui.Context) {
 		ui.Row(c).Padding(12, 14, 8, 14).Children(func() {
 			ui.Icon(c, iconLogo).FontSize(20).TextColor(t.Accent).Label("jijm")
 		})
+		a.projectPane(c)
 		a.runsPane(c)
 		a.machinesPane(c)
 		a.connPane(c)
@@ -80,6 +82,14 @@ func (a *App) runRow(c *ui.Context, r Run) {
 					Font("monospace").SingleLine()
 			})
 		})
+		if p, mismatch := a.projectMismatch(r); mismatch {
+			warnColor := t.Warning
+			if selected {
+				warnColor = t.AccentText
+			}
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(warnColor).
+				Tooltip("不属于项目 " + p.Name)
+		}
 	})
 }
 
@@ -302,6 +312,10 @@ func (a *App) runCard(c *ui.Context, r Run) {
 			a.statusIcon(c, r, "card:"+r.ID)
 			ui.Text(c, r.Title()).FontSize(13).Bold().SingleLine()
 			ui.Spacer(c)
+			if p, mismatch := a.projectMismatch(r); mismatch {
+				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+					Tooltip("不属于项目 " + p.Name)
+			}
 			ui.Text(c, r.Terminal).FontSize(9).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		})

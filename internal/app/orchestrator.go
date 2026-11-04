@@ -31,21 +31,48 @@ var _ claudeSession = (*claude.Session)(nil)
 // startOrchestrator spawns the SDK sidecar off the UI thread and starts
 // consuming its frames. The sidecar resumes the saved session id.
 func (a *App) startOrchestrator(ctx context.Context) {
+	a.startOrchestratorFor(ctx, a.selectedProjectID)
+}
+
+// startOrchestratorFor starts the sidecar with the prompt of projectID. A
+// project that is not loaded yet (a restored selection before doc.get
+// answers) starts with the plain supervisor prompt; syncOrchestratorProject
+// replaces it once the project arrives.
+func (a *App) startOrchestratorFor(ctx context.Context, projectID string) {
 	if a.orch != nil || a.orchStarting {
 		return
 	}
 	a.orchStarting = true
 	a.orchErr = ""
-	saved := loadSettings()
+
+	resume := a.sessionID
+	if resume == "" {
+		resume = loadSettings().SessionID
+	}
+	prompt := claude.SupervisorPrompt
+	effective := ""
+	if p, ok := a.projectByID(projectID); ok {
+		effective = p.ID
+		prompt += ProjectPrompt(p)
+	}
+	a.orchProjectID = effective
+
+	// The generation marks this sidecar so its late callbacks cannot
+	// outlive a restart (see orchGen).
+	a.orchGen++
+	gen := a.orchGen
 
 	go func() {
 		session, err := claude.Start(ctx, claude.Options{
 			Cwd:          a.cwd,
-			Resume:       saved.SessionID,
-			SystemPrompt: claude.SupervisorPrompt,
+			Resume:       resume,
+			SystemPrompt: prompt,
 		})
 		if err != nil {
 			a.submit(func() {
+				if a.orchGen != gen {
+					return
+				}
 				a.orchStarting = false
 				a.orchErr = err.Error()
 				a.notify("Claude 编排器启动失败："+err.Error(), true)
@@ -53,11 +80,16 @@ func (a *App) startOrchestrator(ctx context.Context) {
 			return
 		}
 		a.submit(func() {
+			if a.orchGen != gen {
+				_ = session.Close()
+				return
+			}
 			a.orch = session
 			a.orchStarting = false
 			a.orchErr = ""
+			a.syncOrchestratorProject()
 		})
-		a.readOrchestrator(session)
+		a.readOrchestrator(session, gen)
 	}()
 }
 
@@ -66,23 +98,69 @@ func (a *App) restartOrchestrator() {
 	if a.orch != nil || a.orchStarting || a.runCtx == nil {
 		return
 	}
-	a.startOrchestrator(a.runCtx)
+	a.startOrchestratorFor(a.runCtx, a.selectedProjectID)
+}
+
+// restartForProject replaces the sidecar so its system prompt names the
+// active project. The session id is reused, so the conversation continues.
+// Only an idle orchestrator is replaced: a running turn is never cut.
+func (a *App) restartForProject() {
+	if a.runCtx == nil || a.stopping || a.orchWorking || a.orchStarting {
+		return
+	}
+	old := a.orch
+	a.orch = nil
+	a.orchErr = ""
+	a.startOrchestratorFor(a.runCtx, a.selectedProjectID)
+	if old != nil {
+		go func() { _ = old.Close() }()
+	}
+}
+
+// syncOrchestratorProject restarts an idle orchestrator whose prompt does
+// not match the selected project, as when the saved selection's project
+// arrived after the sidecar started.
+func (a *App) syncOrchestratorProject() {
+	if a.orch == nil || a.orchWorking || a.orchStarting || a.runCtx == nil {
+		return
+	}
+	if a.orchProjectID == a.selectedProjectID {
+		return
+	}
+	if a.selectedProjectID != "" {
+		if _, ok := a.projectByID(a.selectedProjectID); !ok {
+			return
+		}
+	}
+	a.restartForProject()
 }
 
 // readOrchestrator turns the sidecar stream into UI-thread callbacks. It
-// returns when the sidecar's stdout closes.
-func (a *App) readOrchestrator(session claudeSession) {
+// returns when the sidecar's stdout closes. gen drops callbacks queued by
+// a sidecar that a restart already replaced.
+func (a *App) readOrchestrator(session claudeSession, gen int) {
 	for m := range session.Events() {
 		m := m
-		a.submit(func() { a.onClaude(m) })
+		a.submit(func() {
+			if a.orchGen != gen {
+				return
+			}
+			a.onClaude(m)
+		})
 	}
-	a.submit(func() { a.onOrchestratorClosed() })
+	a.submit(func() {
+		if a.orchGen != gen {
+			return
+		}
+		a.onOrchestratorClosed()
+	})
 }
 
 func (a *App) onOrchestratorClosed() {
 	a.orch = nil
 	a.orchWorking = false
 	a.orchStarting = false
+	a.orchProjectID = ""
 	if a.stopping {
 		return
 	}
@@ -358,9 +436,10 @@ func truncate(s string, limit int) string {
 // the run the window followed, and the window's size. An old file with
 // just session_id loads with the other fields empty.
 type settingsState struct {
-	SessionID   string          `json:"session_id,omitempty"`
-	SelectedRun string          `json:"selected_run,omitempty"`
-	Window      *settingsWindow `json:"window,omitempty"`
+	SessionID       string          `json:"session_id,omitempty"`
+	SelectedRun     string          `json:"selected_run,omitempty"`
+	SelectedProject string          `json:"selected_project,omitempty"`
+	Window          *settingsWindow `json:"window,omitempty"`
 }
 
 type settingsWindow struct {
@@ -376,6 +455,9 @@ func (a *App) restoreSettings(s settingsState) {
 		a.pendingSelect = s.SelectedRun
 		a.restoringSelection = true
 		a.savedSelection = s.SelectedRun
+	}
+	if s.SelectedProject != "" {
+		a.selectedProjectID = s.SelectedProject
 	}
 	if s.Window == nil || a.win == nil {
 		return

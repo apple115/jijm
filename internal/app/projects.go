@@ -1,0 +1,251 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"jijm/internal/hc"
+)
+
+const (
+	// ProjectsDoc is the hc document holding the project list. It is the
+	// only copy: the GUI restarting does not lose it (docs/architecture.md
+	// 8.3).
+	ProjectsDoc = "jijm.projects"
+	// projectsDocLimit is hc's value limit for one document.
+	projectsDocLimit = 1 << 20
+	// projectExecTimeout bounds the directory check.
+	projectExecTimeout = 10 * time.Second
+)
+
+// Project is one directory a person works in, here or on an hc machine.
+// Machine empty means this machine; Path is absolute on that machine
+// because hc does not expand ~.
+type Project struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Machine string `json:"machine,omitempty"`
+	Path    string `json:"path"`
+	Created int64  `json:"created"`
+}
+
+// Host is the machine a project lives on for display: "local" when it is
+// this machine.
+func (p Project) Host() string {
+	if strings.TrimSpace(p.Machine) == "" {
+		return "local"
+	}
+	return p.Machine
+}
+
+// projectsDoc is the value stored under ProjectsDoc.
+type projectsDoc struct {
+	Projects []Project `json:"projects"`
+}
+
+// DocStore is the part of *hc.Client project storage needs. It is an
+// interface so the round trip and the version conflict can be tested
+// without a connection.
+type DocStore interface {
+	DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error)
+	DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error)
+}
+
+// LoadProjects reads the project list and the version a later SaveProjects
+// must carry. A document that does not exist yet is an empty list at
+// version 0, not an error. A project without a name takes the last element
+// of its path.
+func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error) {
+	raw, version, err := docs.DocGet(ctx, ProjectsDoc)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, version, nil
+	}
+	if len(raw) > projectsDocLimit {
+		return nil, version, fmt.Errorf("projects document is %d bytes; limit is %d",
+			len(raw), projectsDocLimit)
+	}
+
+	var doc projectsDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, version, fmt.Errorf("decode projects: %w", err)
+	}
+	for i := range doc.Projects {
+		p := &doc.Projects[i]
+		p.ID = strings.TrimSpace(p.ID)
+		p.Name = strings.TrimSpace(p.Name)
+		p.Machine = strings.TrimSpace(p.Machine)
+		p.Path = strings.TrimSpace(p.Path)
+		if p.Name == "" && p.Path != "" {
+			p.Name = filepath.Base(p.Path)
+		}
+	}
+	return doc.Projects, version, nil
+}
+
+// SaveProjects writes the whole list with the version LoadProjects
+// returned. A version conflict means another writer got there first: the
+// document is read once more for its new version and the write is retried
+// once, so a stale version does not turn into a lost click.
+func SaveProjects(ctx context.Context, docs DocStore, projects []Project, version uint64) (uint64, error) {
+	value := projectsDoc{Projects: projects}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return 0, err
+	}
+	if len(raw) > projectsDocLimit {
+		return 0, fmt.Errorf("projects document is %d bytes; limit is %d",
+			len(raw), projectsDocLimit)
+	}
+
+	newVersion, err := docs.DocSet(ctx, ProjectsDoc, value, version)
+	if err == nil {
+		return newVersion, nil
+	}
+	if !isVersionConflict(err) {
+		return 0, err
+	}
+
+	_, fresh, readErr := docs.DocGet(ctx, ProjectsDoc)
+	if readErr != nil {
+		if !isNotFound(readErr) {
+			return 0, readErr
+		}
+		fresh = 0
+	}
+	return docs.DocSet(ctx, ProjectsDoc, value, fresh)
+}
+
+// isVersionConflict recognizes the hc rejection of a write to a document
+// whose version moved. The message is matched because hc's error code for
+// a stale version is not part of the schema this client relies on.
+func isVersionConflict(err error) bool {
+	var rpc *hc.RPCError
+	if !errors.As(err, &rpc) {
+		return false
+	}
+	msg := strings.ToLower(rpc.Message)
+	for _, word := range []string{"conflict", "version", "stale", "mismatch", "precondition"} {
+		if strings.Contains(msg, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateProject checks that Path is an absolute directory on the
+// project's machine. hc's machine.exec runs test -d there, so the answer
+// comes from the machine that will run the workers, not from this one.
+func ValidateProject(ctx context.Context, exec execCaller, p Project) error {
+	path := strings.TrimSpace(p.Path)
+	if path == "" {
+		return fmt.Errorf("path is empty")
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("path %q is not absolute", path)
+	}
+	result, err := exec.Exec(ctx, hc.ExecSpec{
+		On:      p.Machine,
+		Argv:    []string{"test", "-d", path},
+		Timeout: projectExecTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("check path: %w", err)
+	}
+	if result.TimedOut {
+		return fmt.Errorf("check path: timed out")
+	}
+	if result.Code == nil {
+		return fmt.Errorf("check path: ended without an exit code")
+	}
+	if *result.Code != 0 {
+		if msg := strings.TrimSpace(result.Stderr); msg != "" {
+			return fmt.Errorf("path %q is not a directory: %s", path, msg)
+		}
+		return fmt.Errorf("path %q is not a directory", path)
+	}
+	return nil
+}
+
+// MatchRun reports whether a run belongs to a project. A matching
+// jijm.project label is enough. Otherwise the run must be on the same
+// machine and its cwd must be inside the project path; the path is
+// compared on a separator boundary, so /a/b does not claim /a/bc.
+func MatchRun(p Project, r Run) bool {
+	if p.ID != "" && strings.TrimSpace(r.Project) == p.ID {
+		return true
+	}
+	if r.Host != p.Machine {
+		return false
+	}
+	return pathWithin(p.Path, r.Cwd)
+}
+
+// pathWithin reports whether child is root or below it. Both paths are
+// absolute paths on the target machine.
+func pathWithin(root, child string) bool {
+	if root == "" || child == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	child = filepath.Clean(child)
+	if root == child {
+		return true
+	}
+	if root == string(filepath.Separator) {
+		return strings.HasPrefix(child, root)
+	}
+	return strings.HasPrefix(child, root+string(filepath.Separator))
+}
+
+// ProjectPrompt is appended to the supervisor prompt while a project is
+// active. It names the project and makes its cwd, machine and label part
+// of every worker the orchestrator starts.
+func ProjectPrompt(p Project) string {
+	if strings.TrimSpace(p.ID) == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\nActive project: ")
+	b.WriteString(p.Name)
+	b.WriteString("\nMachine: ")
+	b.WriteString(p.Host())
+	b.WriteString("\nCwd: ")
+	b.WriteString(p.Path)
+	b.WriteString("\nEvery worker you start belongs to this project:\n")
+	b.WriteString("- pass --cwd ")
+	b.WriteString(p.Path)
+	b.WriteString("\n")
+	if p.Machine != "" {
+		b.WriteString("- add --on ")
+		b.WriteString(p.Machine)
+		b.WriteString("\n")
+	}
+	b.WriteString("- add --label jijm.project=")
+	b.WriteString(p.ID)
+	b.WriteString("\n")
+	b.WriteString("- keep the worker inside the cwd; never leave it\n")
+	return b.String()
+}
+
+// newProjectID is 8 lowercase hex. It is short enough for a doc name and a
+// label value, and never a secret.
+func newProjectID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%08x", uint32(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(b[:])
+}

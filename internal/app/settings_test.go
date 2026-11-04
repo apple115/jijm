@@ -32,16 +32,18 @@ func settingsFile(t *testing.T) string {
 func TestSettingsRoundTrip(t *testing.T) {
 	path := settingsFile(t)
 	want := settingsState{
-		SessionID:   "sess-1",
-		SelectedRun: "0123456789abcdef",
-		Window:      &settingsWindow{W: 1200, H: 800},
+		SessionID:       "sess-1",
+		SelectedRun:     "0123456789abcdef",
+		SelectedProject: "abcdef01",
+		Window:          &settingsWindow{W: 1200, H: 800},
 	}
 	if err := saveSettings(want); err != nil {
 		t.Fatal(err)
 	}
 
 	got := loadSettings()
-	if got.SessionID != want.SessionID || got.SelectedRun != want.SelectedRun {
+	if got.SessionID != want.SessionID || got.SelectedRun != want.SelectedRun ||
+		got.SelectedProject != want.SelectedProject {
 		t.Fatalf("loaded %+v", got)
 	}
 	if got.Window == nil || got.Window.W != 1200 || got.Window.H != 800 {
@@ -56,7 +58,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"session_id", "selected_run", "window"} {
+	for _, key := range []string{"session_id", "selected_run", "selected_project", "window"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing %q in %s", key, raw)
 		}
@@ -70,7 +72,8 @@ func TestSettingsWithoutRunOrWindowLeaveThemEmpty(t *testing.T) {
 	}
 
 	got := loadSettings()
-	if got.SessionID != "old-session" || got.SelectedRun != "" || got.Window != nil {
+	if got.SessionID != "old-session" || got.SelectedRun != "" ||
+		got.SelectedProject != "" || got.Window != nil {
 		t.Fatalf("legacy settings %+v", got)
 	}
 
@@ -81,8 +84,25 @@ func TestSettingsWithoutRunOrWindowLeaveThemEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(raw, []byte(`"window"`)) || bytes.Contains(raw, []byte(`"selected_run"`)) {
+	if bytes.Contains(raw, []byte(`"window"`)) ||
+		bytes.Contains(raw, []byte(`"selected_run"`)) ||
+		bytes.Contains(raw, []byte(`"selected_project"`)) {
 		t.Fatalf("empty fields must be omitted: %s", raw)
+	}
+}
+
+func TestRestoreSelectsTheSavedProject(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.restoreSettings(settingsState{SelectedProject: "abcdef01"})
+
+	if a.selectedProjectID != "abcdef01" {
+		t.Fatalf("selected project %q", a.selectedProjectID)
+	}
+	// The project record arrives with doc.get; until then the selection is
+	// remembered but not displayed.
+	if _, ok := a.selectedProject(); ok {
+		t.Fatal("a project must not be faked before the document loads")
 	}
 }
 
@@ -142,8 +162,9 @@ func TestSelectingARunIsSaved(t *testing.T) {
 func TestSessionSaveKeepsOtherSettings(t *testing.T) {
 	settingsFile(t)
 	if err := saveSettings(settingsState{
-		SelectedRun: "0123456789abcdef",
-		Window:      &settingsWindow{W: 1000, H: 700},
+		SelectedRun:     "0123456789abcdef",
+		SelectedProject: "abcdef01",
+		Window:          &settingsWindow{W: 1000, H: 700},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +179,9 @@ func TestSessionSaveKeepsOtherSettings(t *testing.T) {
 	}
 	if got.SelectedRun != "0123456789abcdef" {
 		t.Fatalf("selection lost: %q", got.SelectedRun)
+	}
+	if got.SelectedProject != "abcdef01" {
+		t.Fatalf("project lost: %q", got.SelectedProject)
 	}
 	if got.Window == nil || got.Window.W != 1000 || got.Window.H != 700 {
 		t.Fatalf("window lost: %+v", got.Window)
