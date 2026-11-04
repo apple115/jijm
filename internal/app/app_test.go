@@ -373,7 +373,7 @@ func TestNotificationsSeedAndDedupe(t *testing.T) {
 	// The first snapshot only seeds: an already-blocked worker is not
 	// news at startup (docs/architecture.md 9.3).
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{blocked}})
-	if !a.notifySeeded || !a.notified["t7|2"] {
+	if !a.notifySeeded || !a.notified["t7|2|blocked"] {
 		t.Fatalf("seed %+v", a.notified)
 	}
 
@@ -381,7 +381,7 @@ func TestNotificationsSeedAndDedupe(t *testing.T) {
 	done.Status = &hc.Status{State: "done"}
 	done.Turn = 1
 	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{blocked, done}})
-	if !a.notified["t8|1"] {
+	if !a.notified["t8|1|done"] {
 		t.Fatalf("new terminal state not marked: %+v", a.notified)
 	}
 

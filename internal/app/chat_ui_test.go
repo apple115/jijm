@@ -245,7 +245,7 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 	c.sending = true
 	a.mirrorActive(c)
 
-	a.failChatStart(c, c.generation, errors.New("boom"))
+	a.failChatStart(c, c.generation, "", errors.New("boom"))
 
 	if len(c.pending) != 2 || c.pending[0].text != "one" || c.pending[1].text != "two" {
 		t.Fatalf("pending lost: %v", c.pending)

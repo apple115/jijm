@@ -126,7 +126,9 @@ func TestSDKMapsAssistantToolAndNotice(t *testing.T) {
 
 	a.applySDK(json.RawMessage(`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}`))
 	last := a.chat[len(a.chat)-1]
-	if last.Kind != ChatNotice || !last.IsErr || last.Text != "boom" {
+	if last.Kind != ChatNotice || !last.IsErr ||
+		!strings.Contains(last.Text, "error_during_execution") ||
+		!strings.Contains(last.Text, "boom") {
 		t.Fatalf("notice %+v", last)
 	}
 }

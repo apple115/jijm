@@ -4,14 +4,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"jijm/internal/claude"
+)
+
+const (
+	// chatActionNewSession is the notice action offered when the saved SDK
+	// session cannot be resumed. It clears the id and starts over.
+	chatActionNewSession = "new-session"
+	// chatActionOpenLog opens the sidecar's stderr log from an error row.
+	chatActionOpenLog = "open-log"
 )
 
 const turnTimeout = 10 * time.Second
@@ -85,9 +98,12 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			Resume:       resume,
 			SystemPrompt: prompt,
 			Model:        model,
+			// The sidecar's stderr is the only place a Node/SDK crash
+			// explains itself; keep it next to the app's other logs.
+			Stderr: a.orchLog,
 		})
 		if err != nil {
-			a.submit(func() { a.failChatStart(c, gen, err) })
+			a.submit(func() { a.failChatStart(c, gen, resume, err) })
 			return
 		}
 		a.submit(func() {
@@ -116,17 +132,112 @@ func (a *App) startChatOrchestrator(c *chatState) {
 
 // failChatStart records a sidecar startup failure. The typed turns stay in
 // pending: the next send or the restart button starts the sidecar again and
-// delivers them, so a message is never silently marked as sent.
-func (a *App) failChatStart(c *chatState, gen int, err error) {
+// delivers them, so a message is never silently marked as sent. A failure
+// while resuming an old session is the one case a retry cannot fix, so the
+// error row offers a new session instead.
+func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	if c == nil || c.generation != gen {
 		return
 	}
 	c.orchStarting = false
-	c.orchErr = err.Error()
 	c.orchWorking = false
 	c.sending = false
+	action := chatActionOpenLog
+	switch {
+	case resumeFailure(resume, err.Error()):
+		c.orchErr = "会话不存在或已损坏，无法恢复：" + err.Error()
+		action = chatActionNewSession
+		a.notify("Claude 会话无法恢复，可在聊天中开始新会话", true)
+	case errors.Is(err, claude.ErrUnavailable):
+		c.orchErr = "Node/sidecar 不可用：" + err.Error()
+		a.notify("Claude 编排器启动失败："+c.orchErr, true)
+	default:
+		c.orchErr = err.Error()
+		a.notify("Claude 编排器启动失败，可重试："+err.Error(), true)
+	}
+	// A turn still waiting for a sidecar was never delivered either.
+	for _, turn := range c.pending {
+		a.markUndeliveredFor(c, turn.id)
+	}
+	a.appendOrchErrorFor(c, c.orchErr, action)
 	a.mirrorActive(c)
-	a.notify("Claude 编排器启动失败，可重试："+err.Error(), true)
+}
+
+// resumeFailure reports whether the error says the saved SDK session could
+// not be resumed, so retrying with the same id can only fail again.
+func resumeFailure(resume, text string) bool {
+	if strings.TrimSpace(resume) == "" {
+		return false
+	}
+	t := strings.ToLower(text)
+	for _, needle := range []string{
+		"resume", "no conversation", "conversation not found",
+		"session not found", "session does not exist", "invalid session",
+		"找不到会话", "会话不存在", "无法恢复",
+	} {
+		if strings.Contains(t, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// startNewSessionFor drops the chat's saved SDK session id and starts a
+// fresh sidecar. The old chat history stays on screen; only the SDK's
+// continuation is gone.
+func (a *App) startNewSessionFor(c *chatState) {
+	if c == nil {
+		return
+	}
+	c.meta.SessionID = ""
+	if c.meta.ID == a.activeChatID {
+		a.sessionID = ""
+	}
+	a.restoreSessionID = ""
+	queueSettings(func(s *settingsState) { s.SessionID = "" })
+	a.saveChats()
+	c.orchErr = ""
+	c.resultErrorShown = false
+	a.mirrorActive(c)
+	if c.orch != nil || c.orchStarting {
+		a.forceRestartChatOrchestrator(c)
+		return
+	}
+	a.startChatOrchestrator(c)
+}
+
+// startNewSession is the active-chat form of startNewSessionFor.
+func (a *App) startNewSession() {
+	a.startNewSessionFor(a.active())
+}
+
+// markUndeliveredFor marks one user row whose turn never reached the
+// sidecar. It stays in the conversation and can be sent again.
+func (a *App) markUndeliveredFor(c *chatState, id string) {
+	if c == nil || id == "" {
+		return
+	}
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
+			c.items[i].Undelivered = true
+			a.mirrorActive(c)
+			return
+		}
+	}
+}
+
+// markDeliveredFor clears the mark once the kept turn was accepted.
+func (a *App) markDeliveredFor(c *chatState, id string) {
+	if c == nil || id == "" {
+		return
+	}
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
+			c.items[i].Undelivered = false
+			a.mirrorActive(c)
+			return
+		}
+	}
 }
 
 // flushChatPending sends the turns typed while a lazily started sidecar
@@ -144,6 +255,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	c.pending = nil
 
 	go func() {
+		var delivered []string
 		for i, turn := range turns {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
@@ -158,17 +270,27 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					// anything typed while this flush ran.
 					rest := append([]pendingTurn(nil), turns[failedAt:]...)
 					c.pending = append(rest, c.pending...)
+					for _, kept := range rest {
+						a.markUndeliveredFor(c, kept.id)
+					}
 					c.sending = false
 					c.orchWorking = false
+					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 					a.mirrorActive(c)
 					a.notify("发送失败："+err.Error(), true)
 				})
 				return
 			}
+			if turn.id != "" {
+				delivered = append(delivered, turn.id)
+			}
 		}
 		a.submit(func() {
 			if c.generation != gen {
 				return
+			}
+			for _, id := range delivered {
+				a.markDeliveredFor(c, id)
 			}
 			c.sending = false
 			a.mirrorActive(c)
@@ -184,6 +306,35 @@ func (a *App) restartOrchestrator() {
 		return
 	}
 	a.startChatOrchestrator(c)
+}
+
+// forceRestartOrchestrator replaces the active chat's sidecar even when it
+// looks alive. The person asked for it, so a stuck turn or a wedged sidecar
+// must not be able to veto the restart.
+func (a *App) forceRestartOrchestrator() {
+	a.forceRestartChatOrchestrator(a.active())
+}
+
+// forceRestartChatOrchestrator drops a live sidecar and starts a fresh one.
+// Pending turns are kept: the new sidecar flushes them, and an undelivered
+// row stays visible until it does.
+func (a *App) forceRestartChatOrchestrator(c *chatState) {
+	if c == nil || a.runCtx == nil || a.stopping {
+		return
+	}
+	old := c.orch
+	c.orch = nil
+	c.orchErr = ""
+	c.orchStarting = false
+	c.orchWorking = false
+	c.orchActing = false
+	c.orchQueued = 0
+	c.resultErrorShown = false
+	a.mirrorActive(c)
+	a.startChatOrchestrator(c)
+	if old != nil {
+		go func() { _ = old.Close() }()
+	}
 }
 
 // restartForProject gives the active chat the project from the App-level
@@ -237,14 +388,14 @@ func (a *App) restartChatOrchestrator(c *chatState) {
 // has and restarts an idle sidecar whose prompt is out of date, as when
 // the saved chat's project arrives after the sidecar started.
 func (a *App) syncOrchestratorProject() {
-	c := a.active()
-
 	// Before jijm.projects arrives every lookup fails; a project id is
 	// not stale until a list has actually been read. applyProjects installs
 	// the list before it calls here, so a non-empty list is authoritative.
 	if !a.projectsLoaded && len(a.projects) == 0 {
-		a.syncChatOrchestratorProject(c)
-		a.replayChatHistory(c)
+		for _, ch := range a.chats {
+			a.replayChatHistory(ch)
+			a.syncChatOrchestratorProject(ch)
+		}
 		return
 	}
 
@@ -272,11 +423,13 @@ func (a *App) syncOrchestratorProject() {
 		a.saveChats()
 	}
 	// The project list just arrived or changed; retry the history reads
-	// that needed a project path.
+	// that needed a project path and refresh every chat's idle sidecar, not
+	// only the one on screen. A background chat must not keep using the cwd
+	// of a project that was just deleted.
 	for _, ch := range a.chats {
 		a.replayChatHistory(ch)
+		a.syncChatOrchestratorProject(ch)
 	}
-	a.syncChatOrchestratorProject(c)
 }
 
 // syncChatOrchestratorProject restarts an idle sidecar whose prompt does
@@ -395,6 +548,18 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		}
 	case "turn_end":
 		c.orchWorking = false
+		// The result frame before this one already showed its error. The
+		// turn_end frame is the fallback for a sidecar that reported the
+		// failure only there (and a test feeds it on its own).
+		if m.IsError {
+			if c.resultErrorShown {
+				c.resultErrorShown = false
+			} else {
+				a.appendOrchErrorFor(c, sdkErrorText(m.Subtype, "", m.Errors), chatActionOpenLog)
+			}
+		} else {
+			c.resultErrorShown = false
+		}
 		// A positive queue means the sidecar already holds the next turn;
 		// do not restart it. The queued frame that empties the queue comes
 		// before that turn's end, which aligns then.
@@ -407,7 +572,12 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		c.orchWorking = false
 		c.orchErr = m.Error
 		if !a.stopping {
-			a.appendNoticeFor(c, m.Error, true)
+			action := chatActionOpenLog
+			if resumeFailure(c.meta.SessionID, m.Error) {
+				c.orchErr = "会话不存在或已损坏，无法恢复：" + m.Error
+				action = chatActionNewSession
+			}
+			a.appendOrchErrorFor(c, c.orchErr, action)
 		}
 	case "closed":
 		// The reader loop's close callback adds the one notice.
@@ -442,7 +612,16 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	if c.orchErr == "" {
 		c.orchErr = "Claude 编排器已退出"
 	}
-	a.appendNoticeFor(c, c.orchErr, true)
+	action := chatActionOpenLog
+	if resumeFailure(c.meta.SessionID, c.orchErr) {
+		action = chatActionNewSession
+	}
+	a.appendOrchErrorFor(c, c.orchErr, action)
+	// A background chat's sidecar can die without the person looking at
+	// it; the tab row marks it, and this toast says which chat.
+	if c.meta.ID != a.activeChatID {
+		a.notify("后台聊天「"+c.meta.Title+"」的 Claude 编排器已退出："+c.orchErr, true)
+	}
 	a.mirrorActive(c)
 }
 
@@ -519,8 +698,11 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		}
 	case "result":
 		c.orchWorking = false
-		if msg.IsError && strings.TrimSpace(msg.Result) != "" {
-			a.appendNoticeFor(c, stripANSI(msg.Result), true)
+		if msg.IsError {
+			c.resultErrorShown = true
+			a.appendOrchErrorFor(c, sdkErrorText(msg.Subtype, msg.Result, msg.Errors), chatActionOpenLog)
+		} else {
+			c.resultErrorShown = false
 		}
 	case "auth_status":
 		if msg.Error != "" {
@@ -632,6 +814,54 @@ func (a *App) appendNoticeFor(c *chatState, text string, isErr bool) {
 	})
 }
 
+// appendOrchErrorFor adds one orchestrator error row with an action. Two
+// frames describe the same failure (the result event and the turn_end
+// summary), so an identical row right after another error is dropped.
+func (a *App) appendOrchErrorFor(c *chatState, text, action string) {
+	text = strings.TrimSpace(stripANSI(text))
+	if text == "" {
+		return
+	}
+	text = truncate(text, 4000)
+	if n := len(c.items); n > 0 {
+		last := c.items[n-1]
+		if last.Kind == ChatNotice && last.IsErr && last.Text == text {
+			return
+		}
+	}
+	c.seq++
+	a.appendChatItem(c, ChatItem{
+		ID:     fmt.Sprintf("notice:%d", c.seq),
+		Kind:   ChatNotice,
+		Text:   text,
+		IsErr:  true,
+		Action: action,
+	})
+}
+
+// sdkErrorText is the row an SDK error result shows: the subtype always
+// appears, and the result text and errors carry the SDK's own words. An
+// error with no text still leaves a visible subtype instead of nothing.
+func sdkErrorText(subtype, result string, errs []string) string {
+	var parts []string
+	for _, s := range append([]string{result}, errs...) {
+		if s = strings.TrimSpace(stripANSI(s)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	body := strings.Join(parts, "\n")
+	switch {
+	case subtype == "" && body == "":
+		return "Claude 错误"
+	case subtype == "":
+		return body
+	case body == "":
+		return "Claude 错误：" + subtype
+	default:
+		return "Claude 错误：" + subtype + "\n" + body
+	}
+}
+
 // stopOrchestrator interrupts the active chat's current turn; the
 // session, and every worker it started, stays alive
 // (docs/architecture.md 5.3).
@@ -679,6 +909,7 @@ type sdkMessage struct {
 	SessionID string          `json:"session_id"`
 	Message   *sdkMessageBody `json:"message"`
 	Result    string          `json:"result"`
+	Errors    []string        `json:"errors"`
 	IsError   bool            `json:"is_error"`
 	Error     string          `json:"error"`
 }
@@ -749,6 +980,108 @@ func truncate(s string, limit int) string {
 		return s
 	}
 	return string(r[:limit]) + "…"
+}
+
+// sidecarLog is the file the sidecars write their stderr to. Opening is
+// lazy so a test with a stubbed sidecar never touches the log directory;
+// the first real write (or "open logs") creates it.
+type sidecarLog struct {
+	mu   sync.Mutex
+	file *os.File
+	path string
+}
+
+func (l *sidecarLog) Write(p []byte) (int, error) {
+	if l == nil {
+		return len(p), nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		l.file, l.path = openSidecarLog()
+	}
+	if l.file == nil {
+		// A log failure must never break the orchestrator.
+		return len(p), nil
+	}
+	return l.file.Write(p)
+}
+
+// Ensure opens the file without writing and returns its path.
+func (l *sidecarLog) Ensure() string {
+	if l == nil {
+		return ""
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		l.file, l.path = openSidecarLog()
+	}
+	return l.path
+}
+
+func (l *sidecarLog) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	err := l.file.Close()
+	l.file = nil
+	return err
+}
+
+// openSidecarLog resolves the log directory (mygo's PathLogs, or the user
+// cache as a fallback) and appends to sidecar.log.
+func openSidecarLog() (*os.File, string) {
+	dir := strings.TrimSpace(os.Getenv("JIJM_LOG_DIR"))
+	if dir == "" {
+		var err error
+		if dir, err = mygo.App.Path(mygo.PathLogs); err != nil {
+			dir = ""
+		}
+	}
+	if dir == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, ""
+		}
+		dir = filepath.Join(cache, "jijm", "logs")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, ""
+	}
+	path := filepath.Join(dir, "sidecar.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, ""
+	}
+	return f, path
+}
+
+// openOrchestratorLog opens the sidecar log from an error row. The open
+// runs off the UI thread; a missing file is reported as a toast.
+func (a *App) openOrchestratorLog() {
+	path := ""
+	if a.orchLog != nil {
+		path = a.orchLog.Ensure()
+	}
+	if path == "" {
+		a.notify("日志文件不可用", true)
+		return
+	}
+	go func() { _ = openLocalPath(path) }()
+}
+
+// openLocalPath opens one file with the system's default application.
+var openLocalPath = func(path string) error {
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", path).Start()
+	}
+	return exec.Command("xdg-open", path).Start()
 }
 
 // settingsState is the only thing jijm persists (docs/architecture.md

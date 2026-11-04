@@ -93,8 +93,11 @@ func (a *App) watchNotifications(reset bool) {
 
 func notifyKey(r Run) string {
 	switch r.Status {
-	case "blocked", "error", "done":
-		return fmt.Sprintf("%s|%d", r.Terminal, r.Turn)
+	case "blocked", "error", "done", "lost", "removed":
+		// State is part of the key: the same terminal at the same turn
+		// going from error to lost is news again, and a lost terminal is
+		// exactly the failure a person must not miss.
+		return fmt.Sprintf("%s|%d|%s", r.Terminal, r.Turn, r.Status)
 	}
 	return ""
 }

@@ -163,6 +163,9 @@ async function start(cmd) {
           type: "turn_end",
           session_id: message.session_id,
           subtype: message.subtype,
+          // The SDK's own error list travels with the event too; keep it
+          // here so a consumer that only sees turn_end still has the text.
+          errors: Array.isArray(message.errors) ? message.errors : undefined,
           is_error: Boolean(message.is_error),
         });
       }

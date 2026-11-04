@@ -110,6 +110,12 @@ type ChatItem struct {
 	ToolUnknown bool
 
 	IsErr bool // only for ChatNotice
+	// Action is an optional control on a notice row: new-session or
+	// open-log (orchestrator.go).
+	Action string
+	// Undelivered marks a person's message the sidecar never accepted. It
+	// stays visible and can be sent again.
+	Undelivered bool
 }
 
 // App is the window's state. All fields except win and hc are read and
@@ -196,9 +202,14 @@ type App struct {
 	orchWorking  bool
 	orchStarting bool
 	orchActing   bool
+	orchQueued   int
 	sessionID    string
 	stopping     bool
 	runCtx       context.Context
+
+	// orchLog is the sidecar stderr file shared by every chat
+	// (orchestrator.go). Created lazily on the first write.
+	orchLog *sidecarLog
 
 	newWorker     newWorkerForm
 	newWorkerOpen bool
@@ -303,6 +314,7 @@ func New(hcPath string) *App {
 		newWorker:        newWorkerForm{Kind: "claude"},
 		projectForm:      projectForm{Machine: "local"},
 		chatImageCache:   make(map[string]chatImageEntry),
+		orchLog:          &sidecarLog{},
 		cwd:              cwd,
 	}
 
@@ -483,6 +495,9 @@ func (a *App) Stop() {
 		}
 	}
 	a.orch = nil
+	if a.orchLog != nil {
+		_ = a.orchLog.Close()
+	}
 	if a.hc != nil {
 		a.hc.Close()
 	}
@@ -887,8 +902,9 @@ func (a *App) send(text string) {
 		if text != "" {
 			a.deriveChatTitle(c, text)
 		}
-		a.appendUserFor(c, text, images)
-		c.pending = append(c.pending, pendingTurn{text: text, images: images})
+		id := a.appendUserFor(c, text, images)
+		c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+		c.resultErrorShown = false
 		c.orchWorking = true
 		c.orchErr = ""
 		c.sending = true
@@ -901,7 +917,8 @@ func (a *App) send(text string) {
 	if text != "" {
 		a.deriveChatTitle(c, text)
 	}
-	a.appendUserFor(c, text, images)
+	id := a.appendUserFor(c, text, images)
+	c.resultErrorShown = false
 	c.orchWorking = true
 	c.orchErr = ""
 	c.sending = true
@@ -921,9 +938,25 @@ func (a *App) send(text string) {
 			}
 			c.sending = false
 			if err != nil {
+				// The write failed, so the sidecar never accepted this
+				// turn. Keep it in pending and mark the row, so the next
+				// start or restart delivers the message the person can
+				// still see. A rejected stdin also means this sidecar is
+				// unusable; drop it so the retry starts a fresh one.
 				c.orchWorking = false
+				c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+				a.markUndeliveredFor(c, id)
+				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
+				if c.orch == session {
+					c.generation++
+					c.orch = nil
+					c.orchActing = false
+					c.orchQueued = 0
+					go func() { _ = session.Close() }()
+				}
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
+				a.startChatOrchestrator(c)
 				return
 			}
 			a.alignChatProject(c)
