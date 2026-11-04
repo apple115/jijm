@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"image/png"
 	"os"
 	"testing"
@@ -18,6 +19,7 @@ func TestRenderPreview(t *testing.T) {
 	}
 	a := New("")
 	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.orch = &fakeOrch{}
 	a.machineInfo = []hc.MachineView{
 		{Name: "box", Host: "box.local", Version: "0.1.17", State: "connected"},
 		{Name: "gpu", Host: "gpu.local", Version: "0.1.17", State: "unreachable"},
@@ -32,8 +34,27 @@ func TestRenderPreview(t *testing.T) {
 	done.Status = &hc.Status{State: "done"}
 	done.Cwd = "/Users/apple115/Develop/jijm"
 
-	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{working, blocked, done}})
 	a.appendUser("看看 auth 测试为什么挂了")
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{working, blocked, done}})
+	a.applySDK(json.RawMessage(`{
+		"type":"assistant","uuid":"u1",
+		"message":{"role":"assistant","content":[
+			{"type":"text","text":"我在 box/t8 上跑了 auth 测试，结果如下。"},
+			{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"hc read box/t8 --lines 40"}}
+		]}
+	}`))
+	a.applySDK(json.RawMessage(`{
+		"type":"user","message":{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"tu1","content":[{"type":"text","text":"✓ src/auth.test.ts (12)"}]}
+		]}
+	}`))
+	a.applySDK(json.RawMessage(`{
+		"type":"assistant","uuid":"u2",
+		"message":{"role":"assistant","content":[
+			{"type":"text","text":"测试已全部通过；fix-auth 还在跑，box/t8 正等人处理。"}
+		]}
+	}`))
+	a.orchWorking = true
 	a.outputs["box/t8"] = &TerminalOutput{
 		Text:     "$ npm test\n\n> app@1.0.0 test\n> vitest run\n\n ✓ src/auth.test.ts (12)\n\nTest Files  1 passed (1)\n     Tests  12 passed (12)\n",
 		Complete: true,

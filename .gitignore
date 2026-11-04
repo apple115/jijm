@@ -1,0 +1,4 @@
+/sidecar/node_modules/
+/jijm
+*.app
+.DS_Store

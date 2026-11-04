@@ -1,0 +1,189 @@
+// jijm's Claude Agent SDK sidecar.
+//
+// The GUI speaks one JSON object per line on stdin/stdout. This process owns
+// the SDK query, its streaming input queue and its session id; everything the
+// SDK emits is forwarded verbatim as an "event" so the Go side can map it to
+// ChatItems without knowing the SDK's internals.
+import readline from "node:readline";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+
+// stdout is the protocol. Anything else (SDK warnings, stray logs) goes to
+// stderr so it can never corrupt a frame.
+console.log = (...args) => console.error(...args);
+console.info = (...args) => console.error(...args);
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+// InputQueue is the AsyncIterable the SDK reads user messages from. It stays
+// open across turns: one query/session, many turns.
+class InputQueue {
+  constructor() {
+    this.items = [];
+    this.waiters = [];
+    this.ended = false;
+  }
+
+  push(item) {
+    if (this.ended) return;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(item);
+    else this.items.push(item);
+  }
+
+  end() {
+    if (this.ended) return;
+    this.ended = true;
+    for (const waiter of this.waiters.splice(0)) waiter(null);
+  }
+
+  async next() {
+    if (this.items.length > 0) return this.items.shift();
+    if (this.ended) return null;
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  async *[Symbol.asyncIterator]() {
+    while (true) {
+      const item = await this.next();
+      if (item === null) return;
+      yield item;
+    }
+  }
+}
+
+function userMessage(text) {
+  return {
+    type: "user",
+    message: { role: "user", content: text },
+    parent_tool_use_id: null,
+  };
+}
+
+const queue = new InputQueue();
+let session = null;
+let started = false;
+let closing = false;
+
+async function start(cmd) {
+  if (started) {
+    send({ type: "error", error: "already started" });
+    return;
+  }
+  started = true;
+
+  const options = {
+    cwd: cmd.cwd || process.cwd(),
+    permissionMode: "dontAsk",
+    permissionPrompts: "none",
+    allowedTools: ["Bash(hc:*)", "Bash(hc *)"],
+    systemPrompt: {
+      type: "preset",
+      preset: "claude_code",
+      append: cmd.system_prompt || "",
+    },
+    // Do not let the user's CLAUDE.md, hooks or plugins shape the
+    // orchestrator. Workers are unaffected: they run in hc, not here.
+    settingSources: [],
+    includePartialMessages: false,
+  };
+  if (cmd.resume) options.resume = cmd.resume;
+  if (cmd.model) options.model = cmd.model;
+
+  try {
+    session = query({ prompt: queue, options });
+  } catch (err) {
+    send({ type: "error", error: String(err?.stack || err) });
+    send({ type: "closed" });
+    return;
+  }
+
+  send({ type: "ready", pid: process.pid });
+
+  try {
+    for await (const message of session) {
+      if (
+        message.type === "system" &&
+        message.subtype === "init" &&
+        message.session_id
+      ) {
+        send({ type: "ready", session_id: message.session_id });
+      }
+      send({ type: "event", event: message });
+      if (message.type === "result") {
+        send({
+          type: "turn_end",
+          session_id: message.session_id,
+          subtype: message.subtype,
+          is_error: Boolean(message.is_error),
+        });
+      }
+    }
+    if (!closing) send({ type: "closed" });
+  } catch (err) {
+    send({ type: "error", error: String(err?.stack || err) });
+    if (!closing) send({ type: "closed" });
+  }
+}
+
+function shutdown() {
+  if (closing) return;
+  closing = true;
+  queue.end();
+  try {
+    session?.close();
+  } catch (err) {
+    console.error("close:", err);
+  }
+  // Give the SDK a moment to drain stdin before this process goes away.
+  setTimeout(() => process.exit(0), 200).unref();
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+
+  let cmd;
+  try {
+    cmd = JSON.parse(trimmed);
+  } catch {
+    send({ type: "error", error: "bad command: invalid JSON" });
+    return;
+  }
+
+  switch (cmd.type) {
+    case "start":
+      void start(cmd);
+      break;
+    case "turn":
+      if (!started) {
+        send({ type: "error", error: "turn before start" });
+        return;
+      }
+      if (typeof cmd.text !== "string" || cmd.text.trim() === "") return;
+      queue.push(userMessage(cmd.text));
+      break;
+    case "interrupt":
+      session?.interrupt().catch((err) => {
+        send({ type: "error", error: String(err?.stack || err) });
+      });
+      break;
+    case "close":
+      shutdown();
+      break;
+    default:
+      send({ type: "error", error: `unknown command: ${cmd.type}` });
+  }
+});
+
+rl.on("close", shutdown);
+
+process.on("uncaughtException", (err) => {
+  send({ type: "error", error: String(err?.stack || err) });
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
+  send({ type: "error", error: String(err?.stack || err) });
+});

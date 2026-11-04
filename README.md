@@ -11,3 +11,16 @@ Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Cl
 Chat  ←→  Claude Code orchestrator (官方 Agent SDK)  ←→  hc (herdr-core)  ←→  claude / codex / pi TUI
                                                                   └── SSH / Tailscale ── 远端机器
 ```
+
+## 开发运行
+
+需要 Go、Node（sidecar 运行 `@anthropic-ai/claude-agent-sdk`）和 `hc`：
+
+```sh
+(cd sidecar && npm install)
+go run .
+```
+
+- `JIJM_SIDECAR=/path/to/main.mjs` 覆盖 sidecar 位置；默认找 `sidecar/main.mjs`（可执行文件旁或当前目录向上）。
+- 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
+- 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。

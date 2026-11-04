@@ -67,13 +67,33 @@ type notice struct {
 	isErr bool
 }
 
-// ChatItem is one row of the conversation: the person's message, or the
-// single card that stands for a run (docs/architecture.md 10.1).
+// ChatKind says what one row of the conversation is.
+type ChatKind string
+
+const (
+	ChatUser      ChatKind = "user"
+	ChatAssistant ChatKind = "assistant"
+	ChatTool      ChatKind = "tool"
+	ChatNotice    ChatKind = "notice"
+	ChatRun       ChatKind = "run"
+)
+
+// ChatItem is one row of the conversation: a person's message, the
+// orchestrator's Markdown, a tool activity line, a system notice, or the
+// single card that stands for a run (docs/architecture.md 8.4, 10.1).
 type ChatItem struct {
 	ID    string
-	RunID string // empty for a person's message
+	Kind  ChatKind
 	Text  string
-	User  bool
+	RunID string // only for ChatRun
+
+	ToolName    string // Bash
+	ToolDetail  string // the command
+	ToolSummary string // shortened tool result
+	ToolDone    bool
+	ToolOK      bool
+
+	IsErr bool // only for ChatNotice
 }
 
 // App is the window's state. All fields except win and hc are read and
@@ -110,6 +130,18 @@ type App struct {
 	sending bool
 	acting  bool
 
+	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
+	// A nil orch means the chat cannot send yet: it is starting, failed,
+	// or the sidecar exited.
+	orch         claudeSession
+	orchErr      string
+	orchWorking  bool
+	orchStarting bool
+	orchActing   bool
+	sessionID    string
+	stopping     bool
+	runCtx       context.Context
+
 	newWorker     newWorkerForm
 	newWorkerOpen bool
 
@@ -118,6 +150,12 @@ type App struct {
 	machineInfo     []hc.MachineView
 	machinesLoaded  bool
 	loadingMachines bool
+
+	// notified dedupes worker notifications by (address, turn). It is
+	// memory only; a restart seeds it from the current state
+	// (docs/architecture.md 9.3).
+	notified     map[string]bool
+	notifySeeded bool
 
 	notices []notice
 }
@@ -134,6 +172,7 @@ func New(hcPath string) *App {
 		outputs:      make(map[string]*TerminalOutput),
 		reading:      make(map[string]bool),
 		readKeys:     make(map[string]string),
+		notified:     make(map[string]bool),
 		newWorker:    newWorkerForm{Kind: "claude"},
 		cwd:          cwd,
 	}
@@ -165,6 +204,7 @@ func (a *App) Start(parent context.Context) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
+	a.runCtx = ctx
 
 	client := hc.New(hc.Options{Path: a.hcPath})
 	client.SetHandlers(hc.Handlers{
@@ -192,12 +232,19 @@ func (a *App) Start(parent context.Context) {
 	client.Start(ctx)
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
+	a.startOrchestrator(ctx)
 }
 
-// Stop closes the hc connections. Workers keep running in hc.
+// Stop closes the hc connections and the orchestrator sidecar. Workers
+// keep running in hc.
 func (a *App) Stop() {
+	a.stopping = true
 	if a.cancel != nil {
 		a.cancel()
+	}
+	if a.orch != nil {
+		_ = a.orch.Close()
+		a.orch = nil
 	}
 	if a.hc != nil {
 		a.hc.Close()
@@ -273,6 +320,7 @@ func (a *App) pollSelected() {
 func (a *App) applySnapshot(s hc.Snapshot) {
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
 	a.refresh()
+	a.watchNotifications(s.Reconnected)
 	if s.Reconnected {
 		a.loadMachines()
 	}
@@ -281,6 +329,7 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 func (a *App) applyEvent(ev hc.Event) {
 	a.state = a.state.Apply(ev)
 	a.refresh()
+	a.watchNotifications(false)
 }
 
 // refresh projects the hc state into what the window shows. It runs on
@@ -317,7 +366,7 @@ func (a *App) syncChat() {
 	kept := a.chat[:0]
 	seen := make(map[string]bool, len(a.runs))
 	for _, item := range a.chat {
-		if item.RunID == "" {
+		if item.Kind != ChatRun {
 			kept = append(kept, item)
 			continue
 		}
@@ -332,7 +381,11 @@ func (a *App) syncChat() {
 			continue
 		}
 		seen[r.ID] = true
-		kept = append(kept, ChatItem{ID: "run:" + r.ID, RunID: r.ID})
+		kept = append(kept, ChatItem{
+			ID:    "run:" + r.ID,
+			Kind:  ChatRun,
+			RunID: r.ID,
+		})
 	}
 	a.chat = kept
 }
@@ -346,14 +399,14 @@ func (a *App) runByID(id string) (Run, bool) {
 	return Run{}, false
 }
 
-// appendUser adds the person's message to the conversation before the
-// worker is asked anything.
+// appendUser adds the person's message to the conversation before it is
+// queued for the orchestrator.
 func (a *App) appendUser(text string) {
 	a.chatSeq++
 	a.chat = append(a.chat, ChatItem{
 		ID:   fmt.Sprintf("msg:%d", a.chatSeq),
+		Kind: ChatUser,
 		Text: text,
-		User: true,
 	})
 }
 
@@ -539,48 +592,36 @@ func (a *App) readLater(address string, lines int) {
 	}()
 }
 
-// send adds the message to the conversation and delivers it to the
-// selected live run. With no live run it starts one, so the chat works
-// from an empty window: the first message is the worker's task.
+// send adds the message to the conversation and queues it for the
+// orchestrator. A message sent while a turn runs becomes the next turn
+// (docs/architecture.md 9.2).
 func (a *App) send(text string) {
 	text = strings.TrimSpace(text)
-	if text == "" || a.sending || a.hc == nil {
+	if text == "" || a.sending {
 		return
 	}
+	if a.orch == nil {
+		a.notify("Claude 编排器未就绪", true)
+		return
+	}
+
 	a.draft = ""
 	a.appendUser(text)
-
-	if r, ok := a.selected(); ok && r.State == "live" {
-		a.deliver(r.Terminal, text)
-		return
-	}
-
-	id := newRunID()
-	a.launch(launchSpec{
-		kind:     "claude",
-		name:     "chat-" + id[:6],
-		cwd:      a.cwd,
-		task:     text,
-		runID:    id,
-		selectIt: true,
-	})
-}
-
-// deliver sends text to one live terminal. hc refuses a blocked program;
-// the GUI never forces one (docs/architecture.md 5.3).
-func (a *App) deliver(address, text string) {
-	client := a.hc
+	a.orchWorking = true
+	a.orchErr = ""
 	a.sending = true
+
+	session := a.orch
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		_, err := client.Send(ctx, address, text, false)
+		err := session.Turn(ctx, text)
 		a.submit(func() {
 			a.sending = false
 			if err != nil {
-				a.notify(sendError(err), true)
+				a.orchWorking = false
+				a.notify("发送失败："+err.Error(), true)
 			}
-			a.readLater(address, 0)
 		})
 	}()
 }
@@ -693,16 +734,6 @@ func waitReady(ctx context.Context, client *hc.Client, address string) error {
 func isNotFound(err error) bool {
 	var rpc *hc.RPCError
 	return errors.As(err, &rpc) && strings.Contains(rpc.Message, "not_found")
-}
-
-// sendError turns hc's refusal into the one thing the person needs to know:
-// a blocked program needs a look, not a retry.
-func sendError(err error) string {
-	var rpc *hc.RPCError
-	if errors.As(err, &rpc) && strings.Contains(rpc.Message, "blocked") {
-		return "blocked：先看屏幕，再用 Enter/Esc 回应"
-	}
-	return "发送失败：" + err.Error()
 }
 
 // pressKeys presses named keys on the selected run.

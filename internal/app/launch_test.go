@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/claude"
 	"jijm/internal/hc"
 )
 
-// fakeHC speaks the hc line protocol for the launch path: events and
-// terminal.list answer a snapshot, terminal.run reports a missing template
-// then accepts a direct command, and get/send answer readiness and the
-// first message.
+// fakeHC speaks the hc line protocol for the launch path: terminal.run
+// reports a missing template then accepts a direct command, and get/send
+// answer readiness and the first message.
 type fakeHC struct {
 	calls chan string
 }
@@ -91,7 +91,60 @@ func (f *fakeHC) respondError(conn net.Conn, id uint64, message string) {
 	_, _ = conn.Write(append(line, '\n'))
 }
 
-func TestSendWithoutRunStartsAgentAndSendsFirstMessage(t *testing.T) {
+// fakeOrch records what the chat sends to the orchestrator.
+type fakeOrch struct {
+	turns      chan string
+	interrupts int
+}
+
+func (f *fakeOrch) Turn(_ context.Context, text string) error {
+	f.turns <- text
+	return nil
+}
+
+func (f *fakeOrch) Interrupt(context.Context) error {
+	f.interrupts++
+	return nil
+}
+
+func (f *fakeOrch) Close() error                  { return nil }
+func (f *fakeOrch) Events() <-chan claude.Message { return nil }
+
+func TestSendQueuesForOrchestrator(t *testing.T) {
+	a := New("")
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	a.orch = orch
+
+	a.send("hello there")
+
+	if len(a.chat) != 1 || a.chat[0].Kind != ChatUser || a.chat[0].Text != "hello there" {
+		t.Fatalf("chat %+v", a.chat)
+	}
+	if !a.orchWorking {
+		t.Fatal("a queued turn should show the working spinner")
+	}
+	select {
+	case got := <-orch.turns:
+		if got != "hello there" {
+			t.Fatalf("turn %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the orchestrator never received the turn")
+	}
+}
+
+func TestSendWithoutOrchestratorOnlyNotices(t *testing.T) {
+	a := New("")
+	a.send("hello")
+	if len(a.chat) != 0 {
+		t.Fatalf("chat %+v", a.chat)
+	}
+	if len(a.notices) != 1 || !a.notices[0].isErr {
+		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	fake := &fakeHC{calls: make(chan string, 32)}
 	client := hc.New(hc.Options{
 		Path:             "fake-hc",
@@ -105,13 +158,28 @@ func TestSendWithoutRunStartsAgentAndSendsFirstMessage(t *testing.T) {
 	client.Start(ctx)
 	defer client.Close()
 
+	// launch is called on the UI thread, which only runs once the
+	// connection is up; wait for the same precondition here.
+	readyBy := time.Now().Add(2 * time.Second)
+	for {
+		callCtx, callCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		_, err := client.List(callCtx)
+		callCancel()
+		if err == nil {
+			break
+		}
+		if time.Now().After(readyBy) {
+			t.Fatalf("hc never connected: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
 	a := New("")
 	a.hc = client
-	a.send("hello there")
-
-	if len(a.chat) != 1 || !a.chat[0].User || a.chat[0].Text != "hello there" {
-		t.Fatalf("chat %+v", a.chat)
-	}
+	a.launch(launchSpec{
+		kind: "claude", name: "worker", cwd: "/tmp", task: "do it",
+		runID: "0123456789abcdef",
+	})
 
 	// The template is tried, then the direct agent, then readiness, then
 	// the first message.

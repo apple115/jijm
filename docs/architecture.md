@@ -173,7 +173,8 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - sidecar 里 `import { query } from "@anthropic-ai/claude-agent-sdk"`。
 - Go ↔ sidecar 用最小的行分隔 JSON 协议，不引完整 JSON-RPC 框架：
   - Go → sidecar：`start`（resume、cwd、system prompt、allowed tools、permission mode）、`turn`（text）、`interrupt`、`close`。
-  - sidecar → Go：`event`（原样转发 SDK 消息）、`permission`（启用 `canUseTool` 时）、`turn_end`、`error`。
+  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission`（启用 `canUseTool` 时）、`turn_end`、`error`、`closed`。
+- 实现：`sidecar/main.mjs` 用了一个跨 turn 的异步输入队列（streaming input），因此 `interrupt()` 可用；`result` 到来时发 `turn_end`，进程 stdout 只放协议帧，SDK 日志走 stderr。
 - sidecar 负责：`query()`、权限回调、hooks、in-process MCP（后续）、session id、错误归一化。
 - Go 只负责：进程生命周期、把事件映射成 ChatItem、把用户操作转成 sidecar 命令。
 
@@ -185,7 +186,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
 - 用 `SAFE_MODE` / 最小 settings 避免用户的 CLAUDE.md / hooks / plugins 干扰编排器；worker 不受影响。
 - `resume`：保存 SDK 返回的 session id；重启后 resume。
-- 版本：pin SDK 版本；启动时检查 `claude --version`。
+- 版本：pin SDK 版本；启动时检查 `claude --version`。当前 pin 为 `@anthropic-ai/claude-agent-sdk` 0.3.312（sidecar/package.json）。
 
 **打包**
 

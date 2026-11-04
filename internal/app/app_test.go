@@ -111,7 +111,7 @@ func TestChatKeepsMessagesAndOneCardPerRun(t *testing.T) {
 	if len(a.chat) != 3 {
 		t.Fatalf("chat %+v", a.chat)
 	}
-	if !a.chat[2].User || a.chat[2].Text != "hello" {
+	if a.chat[2].Kind != ChatUser || a.chat[2].Text != "hello" {
 		t.Fatalf("message %+v", a.chat[2])
 	}
 
@@ -119,7 +119,7 @@ func TestChatKeepsMessagesAndOneCardPerRun(t *testing.T) {
 	if len(a.chat) != 2 {
 		t.Fatalf("chat after removal %+v", a.chat)
 	}
-	if a.chat[0].RunID != "0123456789abcdef" || !a.chat[1].User {
+	if a.chat[0].RunID != "0123456789abcdef" || a.chat[1].Kind != ChatUser {
 		t.Fatalf("chat %+v", a.chat)
 	}
 
@@ -328,16 +328,36 @@ func TestNewRunID(t *testing.T) {
 	}
 }
 
-func TestSendErrorNamesBlocked(t *testing.T) {
-	err := &hc.RPCError{Code: -32000, Message: "blocked"}
-	if got := sendError(err); !strings.Contains(got, "blocked") {
-		t.Fatalf("error text %q", got)
-	}
-}
-
 func TestRunErrorNamesMissingTemplate(t *testing.T) {
 	err := &hc.RPCError{Code: -32000, Message: "not_found"}
 	if got := runError("claude", err); !strings.Contains(got, "jijm-claude") {
 		t.Fatalf("error text %q", got)
+	}
+}
+
+func TestNotificationsSeedAndDedupe(t *testing.T) {
+	a := New("")
+	blocked := workingTerminal("t7", "fix", "claude", "0123456789abcdef")
+	blocked.Status = &hc.Status{State: "blocked", Kind: "permission"}
+
+	// The first snapshot only seeds: an already-blocked worker is not
+	// news at startup (docs/architecture.md 9.3).
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{blocked}})
+	if !a.notifySeeded || !a.notified["t7|2"] {
+		t.Fatalf("seed %+v", a.notified)
+	}
+
+	done := workingTerminal("t8", "docs", "pi", "fedcba9876543210")
+	done.Status = &hc.Status{State: "done"}
+	done.Turn = 1
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{blocked, done}})
+	if !a.notified["t8|1"] {
+		t.Fatalf("new terminal state not marked: %+v", a.notified)
+	}
+
+	for _, status := range []string{"working", "idle", "unknown"} {
+		if key := notifyKey(Run{Terminal: "t1", Turn: 1, Status: status}); key != "" {
+			t.Errorf("%s notified with key %q", status, key)
+		}
 	}
 }

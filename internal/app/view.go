@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 
 	"jijm/internal/hc"
 )
@@ -165,12 +166,19 @@ func (a *App) chatArea(c *ui.Context) {
 		a.chatHeader(c)
 		ui.List(c, &a.chatList, len(a.chat), func(i int) {
 			item := a.chat[i]
-			if item.User {
+			switch item.Kind {
+			case ChatUser:
 				a.userMessage(c, item.Text)
-				return
-			}
-			if r, ok := a.runByID(item.RunID); ok {
-				a.runCard(c, r)
+			case ChatAssistant:
+				a.assistantMessage(c, item.Text)
+			case ChatTool:
+				a.toolMessage(c, item)
+			case ChatNotice:
+				a.noticeMessage(c, item)
+			case ChatRun:
+				if r, ok := a.runByID(item.RunID); ok {
+					a.runCard(c, r)
+				}
 			}
 		}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
 			// A list builds this while it has no rows: the empty chat.
@@ -188,13 +196,63 @@ func (a *App) chatHeader(c *ui.Context) {
 	ui.Row(c).Gap(8).Padding(10, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconChat).FontSize(14).TextColor(t.TextMuted)
-		r, ok := a.selected()
-		if ok {
-			ui.Text(c, r.Title()).FontSize(14).Bold().SingleLine()
-			a.statusIcon(c, r, "head:"+r.ID)
-		}
+		ui.Text(c, "claude").FontSize(14).Bold().SingleLine()
+		a.orchIcon(c)
 		ui.Spacer(c)
+		if a.orch == nil && !a.orchStarting {
+			iconButton(c, iconRefresh, "restart orchestrator", "重启编排器",
+				false, a.restartOrchestrator)
+		}
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
+	})
+}
+
+// assistantMessage is the orchestrator's Markdown. It is data, so it is
+// the one place long prose is allowed.
+func (a *App) assistantMessage(c *ui.Context, text string) {
+	ui.Row(c).Children(func() {
+		ui.Column(c).Grow(1).MaxWidth(760).Children(func() {
+			markdown.View(c, text, nil)
+		})
+	})
+}
+
+// toolMessage is one Bash call as a single line: status glyph, tool,
+// command. The result is the tooltip, not a wall of output.
+func (a *App) toolMessage(c *ui.Context, item ChatItem) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).Padding(1, 0).AlignItems(ui.Center).Children(func() {
+		switch {
+		case !item.ToolDone:
+			a.spinner(c, "tool:"+item.ID, t.TextMuted)
+		case item.ToolOK:
+			ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
+		default:
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
+		}
+		ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+		ui.Text(c, item.ToolName).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		cmd := ui.Text(c, item.ToolDetail).FontSize(11).Font("monospace").
+			TextColor(t.Text).SingleLine().Grow(1)
+		if item.ToolSummary != "" {
+			cmd.Tooltip(item.ToolSummary)
+		}
+	})
+}
+
+// noticeMessage is the rare system sentence: an error the person must
+// act on. It stays a row in the conversation, not a transient toast,
+// because it explains why the chat stopped.
+func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
+	t := c.Theme()
+	color := t.TextMuted
+	if item.IsErr {
+		color = t.Danger
+	}
+	ui.Row(c).Gap(6).Justify(ui.Center).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(11).TextColor(color)
+		ui.Text(c, item.Text).FontSize(11).TextColor(color).
+			Selectable().MaxWidth(640)
 	})
 }
 
@@ -313,25 +371,23 @@ func (a *App) runActions(c *ui.Context, r Run) {
 			delete(a.readKeys, r.ID)
 			a.readLater(r.Terminal, readLines(r))
 		})
-		iconButton(c, iconStop, "interrupt", "中断当前 turn", !live || a.acting, a.interrupt)
+		iconButton(c, iconStop, "interrupt", "中断 worker turn", !live || a.acting, a.interrupt)
 		ui.Spacer(c)
 		iconButton(c, iconEnter, "enter", "Enter", !live || a.acting, func() { a.pressKeys("enter") })
 		iconButton(c, iconEsc, "escape", "Esc", !live || a.acting, func() { a.pressKeys("esc") })
 	})
 }
 
-// composer sends to the selected run: Enter sends, Shift+Enter breaks the
-// line (docs/architecture.md 10.1).
+// composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
+// line (docs/architecture.md 10.1). The glyph on the left says whether
+// the chat can take a message and whether a turn is running.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).
 		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		r, ok := a.selected()
-		if ok {
-			a.statusIcon(c, r, "compose:"+r.ID)
-			ui.Text(c, r.Terminal).FontSize(9).Font("monospace").
-				TextColor(t.TextMuted).SingleLine()
-		}
+		a.orchIcon(c)
+		ui.Text(c, "claude").FontSize(9).Font("monospace").
+			TextColor(t.TextMuted).SingleLine()
 		in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEnter && k.Mods == 0 {
@@ -340,9 +396,32 @@ func (a *App) composer(c *ui.Context) {
 			}
 			return false
 		})
-		iconButton(c, iconSend, "send", "发送", a.hc == nil || a.sending ||
+		if a.orchWorking {
+			iconButton(c, iconStop, "stop", "中断编排器 turn", a.orchActing, a.stopOrchestrator)
+		}
+		iconButton(c, iconSend, "send", "发送", a.orch == nil || a.sending ||
 			strings.TrimSpace(a.draft) == "", func() { a.send(a.draft) })
 	})
+}
+
+// orchIcon draws the orchestrator's state: spinner while it starts or
+// works, a warning when it cannot talk, a quiet dot when it is ready.
+func (a *App) orchIcon(c *ui.Context) {
+	t := c.Theme()
+	switch {
+	case a.orchStarting:
+		a.spinner(c, "orch", t.TextMuted)
+	case a.orch == nil:
+		tip := a.orchErr
+		if tip == "" {
+			tip = "Claude 编排器未连接"
+		}
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(tip)
+	case a.orchWorking:
+		a.spinner(c, "orch", t.Accent)
+	default:
+		ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).Tooltip("claude · ready")
+	}
 }
 
 // newWorkerView is the create form. Lexical fields are data entry, so they
