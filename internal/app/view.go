@@ -484,6 +484,13 @@ func (a *App) composer(c *ui.Context) {
 			ui.Text(c, "claude").FontSize(9).Font("monospace").
 				TextColor(t.TextMuted).SingleLine()
 			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
+			// A paste carrying a picture attaches it instead of typing it.
+			// OnPaste is the hook Cmd+V reaches on every platform: macOS's
+			// Edit menu takes Cmd+V as an edit command before OnTextKey or
+			// the window sees it.
+			in.OnPaste(func(string) bool {
+				return a.pasteDraftImage()
+			})
 			in.OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					a.send(k.Text())
