@@ -196,6 +196,9 @@ func (a *App) connHint() (label, hint string) {
 		return "hc", ""
 	}
 	if errors.Is(a.conn.Err, hc.ErrHCPath) {
+		if a.hcResolveErr != nil {
+			return "hc", a.hcResolveErr.Error()
+		}
 		return "hc", "未安装 hc；安装 herdr-core 后重启 jijm"
 	}
 	if a.conn.Err != nil {

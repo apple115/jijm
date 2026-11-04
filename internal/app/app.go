@@ -124,6 +124,9 @@ type App struct {
 	win         *mygo.Window
 	resizeTimer *time.Timer // debounces window size saves
 	hcPath      string
+	// hcResolveErr explains an empty hcPath: the locations searched and how
+	// to set the path in settings. UI thread only.
+	hcResolveErr error
 	// post is a test seam. Production leaves it nil and uses win.Update.
 	post func(func())
 
@@ -423,8 +426,18 @@ func (a *App) loadConfig() {
 		a.notify("设置文件损坏，已使用默认值", true)
 	}
 	a.cfg = cfg
-	if path := strings.TrimSpace(cfg.HCPath); path != "" {
-		a.hcPath = path
+	// JIJM_HC is an explicit override, then the saved path. With neither,
+	// keep the autodetected path (hc.FindPath) that New received.
+	switch {
+	case strings.TrimSpace(os.Getenv("JIJM_HC")) != "":
+		a.hcPath = hc.FindPath()
+	case strings.TrimSpace(cfg.HCPath) != "":
+		a.hcPath = strings.TrimSpace(cfg.HCPath)
+	}
+	if a.hcPath == "" {
+		_, a.hcResolveErr = hc.Find("")
+	} else {
+		a.hcResolveErr = nil
 	}
 	a.restoreSettings(cfg)
 }

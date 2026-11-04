@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -15,14 +17,72 @@ type Transport interface {
 	Connect(ctx context.Context) (io.ReadWriteCloser, error)
 }
 
-// FindPath resolves hc from PATH. An empty string means it is not
-// installed; the GUI shows that instead of starting a server.
-func FindPath() string {
-	path, err := exec.LookPath("hc")
-	if err != nil {
-		return ""
+// Lookup seams; tests replace them to describe a machine without touching
+// the real filesystem, PATH or HOME.
+var (
+	fileExists = func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
 	}
+	lookupPath  = exec.LookPath
+	userHomeDir = os.UserHomeDir
+)
+
+// FindPath resolves hc with no configured path. An empty string means it is
+// not installed; the GUI shows that instead of starting a server.
+func FindPath() string {
+	path, _ := Find("")
 	return path
+}
+
+// Find resolves hc. JIJM_HC wins, then the path saved in settings, then
+// PATH, then the directories a Finder- or launchd-started app does not have
+// on PATH (/opt/homebrew/bin and friends). The error names every location
+// searched, so the sidebar can tell the person what to install or set.
+func Find(configured string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv("JIJM_HC")); p != "" {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+		return "", fmt.Errorf("%w: JIJM_HC=%s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
+	}
+	if p := strings.TrimSpace(configured); p != "" {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+		return "", fmt.Errorf("%w: 设置里的 hc 路径 %s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
+	}
+	if p, err := lookupPath("hc"); err == nil && p != "" {
+		return p, nil
+	}
+	for _, p := range hcCandidates() {
+		if fileExists(p) {
+			return filepath.Clean(p), nil
+		}
+	}
+	return "", fmt.Errorf("%w: 未找到 hc（%s）；请在设置里指定 hc 路径，或设置 JIJM_HC",
+		ErrHCPath, hcSearched())
+}
+
+// hcSearched names every location Find tries, for error messages.
+func hcSearched() string {
+	return "已搜索：JIJM_HC、设置中的 hc 路径、PATH、" + strings.Join(hcCandidates(), "、")
+}
+
+// hcCandidates is where a graphical launch may find hc without a login
+// shell's PATH.
+func hcCandidates() []string {
+	out := []string{
+		"/opt/homebrew/bin/hc",
+		"/usr/local/bin/hc",
+	}
+	if home, err := userHomeDir(); err == nil && home != "" {
+		out = append(out,
+			filepath.Join(home, ".local", "bin", "hc"),
+			filepath.Join(home, "bin", "hc"),
+		)
+	}
+	return append(out, "/usr/bin/hc")
 }
 
 // ExecTransport runs `hc connect` (docs/architecture.md 4.2). It is used

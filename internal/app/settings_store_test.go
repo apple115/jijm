@@ -16,6 +16,8 @@ func TestSettingsPreferencesRoundTrip(t *testing.T) {
 		Model:         "sonnet",
 		Theme:         "dark",
 		HCPath:        "/opt/homebrew/bin/hc",
+		NodePath:      "/opt/homebrew/bin/node",
+		SidecarPath:   "/Applications/jijm.app/Contents/Resources/sidecar/main.mjs",
 		Notifications: boolPtr(false),
 	}
 	if err := saveSettings(want); err != nil {
@@ -23,7 +25,8 @@ func TestSettingsPreferencesRoundTrip(t *testing.T) {
 	}
 
 	got := loadSettings()
-	if got.Model != want.Model || got.Theme != want.Theme || got.HCPath != want.HCPath {
+	if got.Model != want.Model || got.Theme != want.Theme || got.HCPath != want.HCPath ||
+		got.NodePath != want.NodePath || got.SidecarPath != want.SidecarPath {
 		t.Fatalf("loaded %+v", got)
 	}
 	if got.notificationsEnabled() {
@@ -41,7 +44,7 @@ func TestSettingsPreferencesRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"model", "theme", "hc_path", "notifications"} {
+	for _, key := range []string{"model", "theme", "hc_path", "node_path", "sidecar_path", "notifications"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing %q in %s", key, raw)
 		}
@@ -55,7 +58,7 @@ func TestMissingPreferencesUseDefaults(t *testing.T) {
 	}
 
 	got := loadSettings()
-	if got.Model != "" || got.HCPath != "" {
+	if got.Model != "" || got.HCPath != "" || got.NodePath != "" || got.SidecarPath != "" {
 		t.Fatalf("missing preferences must stay empty: %+v", got)
 	}
 	if !got.notificationsEnabled() {
@@ -120,6 +123,25 @@ func TestLoadConfigUsesTheSavedPreferences(t *testing.T) {
 	}
 	if len(a.notices) != 0 {
 		t.Fatalf("notices %+v", a.notices)
+	}
+}
+
+func TestLoadConfigPrefersJIJMHCOverTheSavedPath(t *testing.T) {
+	settingsFile(t)
+	if err := saveSettings(settingsState{HCPath: "/saved/hc"}); err != nil {
+		t.Fatal(err)
+	}
+	envPath := filepath.Join(t.TempDir(), "hc")
+	if err := os.WriteFile(envPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JIJM_HC", envPath)
+
+	a := New("")
+	a.loadConfig()
+
+	if a.hcPath != envPath {
+		t.Fatalf("hc path %q, want JIJM_HC %q", a.hcPath, envPath)
 	}
 }
 
