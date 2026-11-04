@@ -3,7 +3,7 @@
 Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Claude Code 编排器（官方 Claude Agent SDK，随包 sidecar），通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理本机与 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI。
 
 - 架构与决策：[docs/architecture.md](docs/architecture.md)
-- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）/ Shell（自己的终端）跟随当前项目或 Run，是辅助面板而不是另一个应用。
+- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，Shell（自己的终端）在首次打开时按项目或 Run 定目标，都是辅助面板而不是另一个应用。
 - UI 语言：**布局 + 图标**。文字只保留数据（run 名、地址、cwd、worker 输出）；状态和操作全部用图标 + 颜色 + tooltip 表达。
 - UI 只用 mygo 组件（Markdown、编辑器、DiffView、Tree、Table、终端、WebView…）；Browser 也用 mygo 自带的 WebView。
 
@@ -22,7 +22,7 @@ go run .
 ```
 
 - `JIJM_SIDECAR=/path/to/main.mjs` 覆盖 sidecar 位置；默认找 `sidecar/main.mjs`（可执行文件旁或当前目录向上）。
-- 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
+- 编排器 session id，以及模型、主题、通知开关和 hc 路径存在 `~/Library/Application Support/jijm/settings.json`（原子写）；重启后 resume。hc 路径改动在运行中立即重连，启动前改动下次启动生效。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
 - 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser / Shell 五个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log（底部可「加载更多」，每次 +20、上限 200；行内是 short hash、subject 与相对时间），log 可点看 commit diff。status 顶部一行是**整个工作区**的 diff（staged + working tree 两段），与单文件、commit 三个选择互斥；仓库有多个 worktree 时头部出现 worktree 选择器，切换后以该目录重读全部区块（只读，机器仍由项目/Run 决定）。命令经 hc machine.exec 在目标机器执行。
@@ -30,10 +30,13 @@ go run .
 - Files 页只读：目录与文本预览都经 hc 在目标机器读取，根是选中 Run 的 cwd（优先）或项目 path，不能越界。
 - Browser 页用 mygo 自带 WebView，地址栏回车加载；页面只在真实窗口里渲染。
 - Shell 页是**自己的终端**：用 `$SHELL`（空则 `/bin/zsh`）在项目（优先）或选中 Run 的机器/cwd 上起一个交互 shell，`jijm.shell=1` 标记使它不进侧栏 Run 列表。切页或切换 Run 不会结束它；头部有机器 + cwd、重启与关闭（均 kill + rm），退出后显示退出码并可重启，App 退出时一并清理。
-- 当前限制：Files 只读；Git 只读，写操作交给 worker；Browser 只开本机 WebView。
+- 图片：composer 右侧有「添加图片」和「粘贴剪贴板图片」两个图标。文件选择器接受 PNG/JPEG/GIF/WebP，单张 ≤5 MB、总计 ≤10 MB；粘贴优先取图片，剪贴板只有文字时照常粘贴文字。输入框没有焦点时 Cmd+V 也能附加图片，后备链是 mygo → `osascript` → `pngpaste`（每个后备 3 秒）。assistant 回复里的本地 Markdown 图片和工具命令/结果里的绝对图片路径会显示缩略图；远端项目的 Markdown 图片只显示图标与路径，远端工具图片不显示，历史回放的用户图片显示占位图标。
+- 当前限制：Files 只读；Git 只读，写操作交给 worker；Browser 只开本机 WebView；diff 每次最多 1 MiB / 2000 行；远端 transcript 只读尾部 8 MiB。完整列表见 architecture 第 12 节。
+- 设置：聊天头部的齿轮打开。可选模型（default/haiku/sonnet/opus/custom）、主题（system/light/dark）、通知开关和 hc 路径（只读输入框 + 文件选择器 + 自动检测 + 重置）。模型替换空闲 sidecar，正在跑的 turn 到结束时才换；主题下一帧生效；hc 路径保存后立即重连。
 - 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；路径用目录选择器按所选机器浏览（本机/远端同理），确认后在目标机器上 `test -d` 校验。
 - 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签，cwd 同样用目录选择器；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
 - 切换项目在编排器空闲时用同一 session id resume 重启 sidecar；有 turn 在跑时拒绝。
 - 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化，但重启后会从项目所在机器的 Claude transcript 回放（本机读文件，远端经 hc 只读尾部 8 MiB）。回放失败只留一条提示；瞬时错误可在下次选中或 hc 重连时重试，transcript 缺失则不再重试。
 - 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
+- chat 管理：侧栏 chat 列表与 Runs/项目共用顶部过滤框（空格分词，所有词都要命中；Esc 清空）。chat 双击或右键重命名（≤64 字符），关闭图标/右键删除先弹确认，写明仍在运行的 worker 数；删除只移除该 chat 的消息、草稿与面板并关闭它的 sidecar，worker 保留在 hc。最后一个 chat 删除后自动新建默认 chat。项目删除同理；当前项目有 turn 在跑时拒绝。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
