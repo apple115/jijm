@@ -345,7 +345,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 				ui.ScrollHorizontal(c).Gap(6).Children(func() {
 					for i := range item.Images {
 						img := &item.Images[i]
-						a.imageThumb(c, img, 96).Tooltip(img.Name)
+						a.messageImageThumb(c, img).Tooltip(img.Name)
 					}
 				})
 			}

@@ -17,8 +17,13 @@ const (
 	// maxImageBytes bounds one attachment; maxImagesBytes bounds the whole
 	// composer. The SDK accepts larger images, but this keeps one turn's
 	// base64 payload bounded.
-	maxImageBytes   = 5 << 20
-	maxImagesBytes  = 10 << 20
+	maxImageBytes  = 5 << 20
+	maxImagesBytes = 10 << 20
+	// A sent bubble's picture fits this box; a smaller one keeps its size,
+	// so a thumbnail never takes over the conversation.
+	messageImageMaxW = 240
+	messageImageMaxH = 180
+
 	imageChipPixels = 40
 )
 
@@ -235,6 +240,39 @@ func (a *App) draftImageChip(c *ui.Context, i int) {
 			a.removeDraftImage(i)
 		})
 	})
+}
+
+// messageImageSize fits a picture into the bubble's box without enlarging
+// a smaller one: the longest side hits the cap and the other follows, so
+// the aspect ratio never changes.
+func messageImageSize(w, h float32) (float32, float32) {
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	scale := float32(1)
+	if w > messageImageMaxW {
+		scale = messageImageMaxW / w
+	}
+	if h*scale > messageImageMaxH {
+		scale = messageImageMaxH / h
+	}
+	return w * scale, h * scale
+}
+
+// messageImageThumb is one attachment inside a sent bubble. The element
+// takes the scaled size, so a small picture does not reserve a large empty
+// box. Source is decoded once and cached, as with the chip.
+func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
+	t := c.Theme()
+	if img.Source == nil && !img.Placeholder && len(img.Data) > 0 {
+		img.Source, _ = ui.DecodeImage(img.Data)
+	}
+	w, h := ui.ImageSize(img.Source)
+	w, h = messageImageSize(w, h)
+	if w == 0 || h == 0 {
+		return ui.Icon(c, iconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
+	}
+	return ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4)
 }
 
 // imageThumb draws one image, or the placeholder icon when only its

@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +236,27 @@ func TestHistoryImagesBecomePlaceholders(t *testing.T) {
 	}
 	if items[1].Kind != ChatUser || items[1].Text != "look" {
 		t.Fatalf("text item %+v", items[1])
+	}
+}
+
+func TestMessageImageSizeCapsWithoutEnlarging(t *testing.T) {
+	tests := []struct {
+		w, h, wantW, wantH float32
+	}{
+		{64, 64, 64, 64},
+		{48, 96, 48, 96},
+		{1200, 800, 240, 160},
+		{300, 900, 60, 180},
+		{240, 180, 240, 180},
+		{241, 10, 240, 10},
+		{0, 0, 0, 0},
+	}
+	for _, tc := range tests {
+		gotW, gotH := messageImageSize(tc.w, tc.h)
+		if math.Abs(float64(gotW-tc.wantW)) > 0.1 || math.Abs(float64(gotH-tc.wantH)) > 0.1 {
+			t.Errorf("%gx%g = %gx%g, want %gx%g",
+				tc.w, tc.h, gotW, gotH, tc.wantW, tc.wantH)
+		}
 	}
 }
 

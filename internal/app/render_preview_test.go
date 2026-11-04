@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
 	"image/png"
 	"io"
 	"os"
@@ -113,6 +116,92 @@ func TestRenderPreview(t *testing.T) {
 	if err := png.Encode(f2, tt.Image()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// previewChatImage makes a small gradient PNG in memory and decodes it the
+// way a picked file would be, so the preview never reads the disk or a
+// window.
+func previewChatImage(t *testing.T, name string, base color.RGBA) ChatImage {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: base.R + uint8(x*2),
+				G: base.G + uint8(y*2),
+				B: base.B,
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	src, err := ui.DecodeImage(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ChatImage{
+		Name:      name,
+		MediaType: "image/png",
+		Data:      buf.Bytes(),
+		Source:    src,
+	}
+}
+
+// TestRenderPreviewFoldAndImages renders the folded tool group collapsed
+// and open, then the composer chips and an image-bearing user message. It
+// is skipped unless JIJM_RENDER is set.
+func TestRenderPreviewFoldAndImages(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.orch = &fakeOrch{}
+
+	first := previewChatImage(t, "shot-main.png", color.RGBA{R: 60, G: 110, B: 220, A: 255})
+	second := previewChatImage(t, "shot-diff.png", color.RGBA{R: 230, G: 150, B: 60, A: 255})
+	a.appendUserFor(a.active(), "这两张截图对一下：左边是现在的界面，右边是改完的。",
+		[]ChatImage{first, second})
+	a.appendAssistant("preview:assistant",
+		"先看截图，再跑一遍 app 包的单测确认没有回归。")
+
+	tools := []ChatItem{
+		{ID: "preview:tool:1", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "go build ./...", ToolDone: true, ToolOK: true,
+			ToolSummary: "ok"},
+		{ID: "preview:tool:2", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "go test ./internal/app", ToolDone: true, ToolOK: true,
+			ToolSummary: "ok"},
+		{ID: "preview:tool:3", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "git status --short", ToolDone: true, ToolOK: true,
+			ToolSummary: "clean"},
+		{ID: "preview:tool:4", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "go test -run TestRenderPreview -v", ToolDone: false},
+	}
+	for _, item := range tools {
+		a.appendChatItem(a.active(), item)
+	}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	renderPreview(t, tt, "/tmp/jijm-folded.png")
+
+	// The group key is its first call, as a.chatRows and toolGroup use it.
+	// The disclosure animates open, and the tester's clock is still until
+	// Advance moves it, so the panel only exists after the 200ms motion.
+	a.toolGroups[tools[0].ID] = true
+	tt.Advance(250 * time.Millisecond)
+	renderPreview(t, tt, "/tmp/jijm-folded-open.png")
+
+	a.toolGroups[tools[0].ID] = false
+	tt.Advance(250 * time.Millisecond)
+	a.draftImages = []ChatImage{first, second}
+	if c := a.active(); c != nil {
+		c.images = a.draftImages
+	}
+	renderPreview(t, tt, "/tmp/jijm-image.png")
 }
 
 // TestRenderPreviewGitPanel renders the right-side Git column with a
