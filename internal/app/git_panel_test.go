@@ -202,3 +202,192 @@ func TestGitPanelStartsClosed(t *testing.T) {
 		t.Fatal("git panel must start closed")
 	}
 }
+
+const appDiffPatch = `diff --git a/a.go b/a.go
+index 111..222 100644
+--- a/a.go
++++ b/a.go
+@@ -1,2 +1,2 @@
+ one
+-two
++added
+`
+
+const appUntrackedPatch = `diff --git a/notes.txt b/notes.txt
+new file mode 100644
+index 0000000..07f33c4
+--- /dev/null
++++ b/notes.txt
+@@ -0,0 +1,2 @@
++hello
++world
+`
+
+func gitAppWithEntries(entries ...git.Entry) *App {
+	a := New("")
+	a.git.open = true
+	a.git.req = gitRequest{seq: 1, runID: "run", on: "box", cwd: "/work"}
+	a.git.data = gitData{Status: git.Status{Branch: "main", Entries: entries}}
+	return a
+}
+
+func TestSelectGitEntrySwitchesFileAndDropsStalePatch(t *testing.T) {
+	a := gitAppWithEntries(
+		git.Entry{X: " ", Y: "M", Path: "a.go"},
+		git.Entry{X: " ", Y: "M", Path: "b.go"},
+	)
+
+	a.selectGitEntry("a.go")
+	first := a.git.diffSeq
+	if a.git.selectedPath != "a.go" {
+		t.Fatalf("selected = %q", a.git.selectedPath)
+	}
+	a.applyGitDiffResult(first, git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diff.Path != "a.go" || len(a.git.sections) != 1 {
+		t.Fatalf("first patch = %+v sections = %d", a.git.diff, len(a.git.sections))
+	}
+
+	a.selectGitEntry("b.go")
+	if a.git.selectedPath != "b.go" || a.git.diffSeq == first {
+		t.Fatalf("selection did not switch: %q seq %d", a.git.selectedPath, a.git.diffSeq)
+	}
+	if a.git.diff.Path != "" || len(a.git.sections) != 0 {
+		t.Error("switching files kept the old patch")
+	}
+
+	// The first file's reply arrives after the switch: drop it.
+	a.applyGitDiffResult(first, git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diff.Path != "" || len(a.git.sections) != 0 {
+		t.Error("stale patch installed")
+	}
+
+	a.applyGitDiffResult(a.git.diffSeq, git.FileDiff{
+		Path: "b.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diff.Path != "b.go" || len(a.git.sections) != 1 {
+		t.Errorf("current patch = %+v sections = %d", a.git.diff, len(a.git.sections))
+	}
+}
+
+func TestGitDiffErrorThenRetry(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.selectGitEntry("a.go")
+	failed := a.git.diffSeq
+	a.applyGitDiffResult(failed, git.FileDiff{}, "fatal: diff failed\n")
+	if a.git.diffErr != "fatal: diff failed\n" {
+		t.Fatalf("err = %q", a.git.diffErr)
+	}
+
+	a.loadGitDiff() // retry
+	retried := a.git.diffSeq
+	if retried == failed || a.git.diffErr != "" {
+		t.Fatalf("retry seq = %d err = %q", retried, a.git.diffErr)
+	}
+	a.applyGitDiffResult(failed, git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diffErr != "" || len(a.git.sections) != 0 {
+		t.Error("the failed reply was installed after the retry")
+	}
+
+	a.applyGitDiffResult(retried, git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diffErr != "" || len(a.git.sections) != 1 {
+		t.Errorf("retried patch = %+v sections = %d", a.git.diff, len(a.git.sections))
+	}
+}
+
+func TestGitDiffSectionsUntracked(t *testing.T) {
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Path: "notes.txt", Untracked: true,
+		Staged: git.Diff{Text: appUntrackedPatch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].label != "new file" || sections[0].state == nil {
+		t.Fatalf("sections = %+v", sections)
+	}
+	if hunks := sections[0].state.Hunks(); len(hunks) != 1 || hunks[0].NewStart != 0 || hunks[0].NewEnd != 2 {
+		t.Errorf("hunks = %+v", hunks)
+	}
+}
+
+func TestGitDiffSectionsBinaryAndBothSides(t *testing.T) {
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Path:   "img.png",
+		Staged: git.Diff{Text: "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n"},
+		Work:   git.Diff{Text: appDiffPatch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 2 {
+		t.Fatalf("sections = %d, want staged and work", len(sections))
+	}
+	if sections[0].state != nil || sections[0].note != "binary" {
+		t.Errorf("binary section = %+v", sections[0])
+	}
+	if sections[1].state == nil || sections[1].label != "working tree" {
+		t.Errorf("work section = %+v", sections[1])
+	}
+}
+
+func TestGitPanelRendersSelectedDiff(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.git.selectedPath = "a.go"
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.git.sections = sections
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	// The viewer paints its lines; the hunk header and section label are
+	// the model text the tester can read.
+	for _, want := range []string{"a.go", "working tree", "@@ -1,2 +1,2 @@"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q in %q", want, tt.Texts())
+		}
+	}
+}
+
+func TestCloseGitPanelForgetsSelection(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.git.selectedPath = "a.go"
+	a.selectGitEntry("a.go")
+	seq := a.git.diffSeq
+
+	a.toggleGitPanel()
+	if a.git.open {
+		t.Fatal("panel stayed open")
+	}
+	if a.git.selectedPath != "" || a.git.diffSeq == seq || a.git.sections != nil {
+		t.Errorf("selection survived close: %q seq %d", a.git.selectedPath, a.git.diffSeq)
+	}
+}
+
+func TestStatusRowClickSelectsFile(t *testing.T) {
+	a := gitAppWithEntries(
+		git.Entry{X: " ", Y: "M", Path: "a.go"},
+		git.Entry{X: " ", Y: "M", Path: "b.go"},
+	)
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("b.go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.selectedPath != "b.go" {
+		t.Errorf("selected = %q, want b.go after a row click", a.git.selectedPath)
+	}
+	if a.git.selectedRow != 1 {
+		t.Errorf("selectedRow = %d, want 1", a.git.selectedRow)
+	}
+}

@@ -120,6 +120,18 @@ type Diff struct {
 	Truncated bool // cut by the runner or by this package's output limit
 }
 
+// FileDiff is one status entry's unified diff, split by where the change
+// is. Staged holds what git diff --cached prints, Work what the working
+// tree has on top of it. An untracked file has no index part: Staged
+// holds git diff --no-index /dev/null output and Untracked is true.
+// Empty texts mean that part has no change.
+type FileDiff struct {
+	Path      string
+	Untracked bool
+	Staged    Diff
+	Work      Diff
+}
+
 // Commit is one line of the custom git log format.
 type Commit struct {
 	Hash    string
@@ -142,6 +154,8 @@ const (
 	maxDiffBytes = 1 << 20 // 1 MiB
 	maxDiffLines = 2000
 	logFormat    = "%H%x1f%h%x1f%an%x1f%at%x1f%s"
+	// devNull is the empty side of an untracked file's diff.
+	devNull = "/dev/null"
 )
 
 // argv builds a read-only invocation. --no-pager is a global git option and
@@ -199,6 +213,58 @@ func (r *Repo) DiffStat(ctx context.Context) (Diff, error) {
 	}
 	text, cut := clamp(res.Stdout)
 	return Diff{Text: text, Truncated: res.Truncated || cut}, nil
+}
+
+// FileDiff reads one status entry's patch. Tracked files get the staged
+// part when the index changed and the working-tree part when the working
+// tree did, so a file changed in both shows both. An untracked file is
+// shown as an addition with git diff --no-index, whose exit code 1 means
+// the files differ and is not an error. The first command error is
+// returned with whatever parts did load.
+func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
+	fd := FileDiff{Path: e.Path}
+	if e.Path == "" {
+		return fd, nil
+	}
+	if e.X == "?" && e.Y == "?" {
+		fd.Untracked = true
+		text, truncated, err := r.diffOutput(ctx, true,
+			argv("diff", "--no-color", "--no-ext-diff", "--no-index", "--", devNull, e.Path)...)
+		fd.Staged = Diff{Text: text, Truncated: truncated}
+		return fd, err
+	}
+	var first error
+	if e.X != " " && e.X != "?" {
+		text, truncated, err := r.diffOutput(ctx, false,
+			argv("diff", "--cached", "--no-color", "--no-ext-diff", "--", e.Path)...)
+		fd.Staged = Diff{Text: text, Truncated: truncated}
+		if err != nil {
+			first = err
+		}
+	}
+	if e.Y != " " && e.Y != "?" {
+		text, truncated, err := r.diffOutput(ctx, false,
+			argv("diff", "--no-color", "--no-ext-diff", "--", e.Path)...)
+		fd.Work = Diff{Text: text, Truncated: truncated}
+		if first == nil {
+			first = err
+		}
+	}
+	return fd, first
+}
+
+// diffOutput runs one patch command and clamps its text. allowOne accepts
+// exit code 1, which --no-index uses for "the files differ".
+func (r *Repo) diffOutput(ctx context.Context, allowOne bool, args ...string) (string, bool, error) {
+	if r == nil || r.Runner == nil {
+		return "", false, ErrNoRunner
+	}
+	res, err := r.Runner.Exec(ctx, r.On, r.Cwd, args)
+	if err != nil || res.TimedOut || (res.Code != 0 && !(allowOne && res.Code == 1)) {
+		return "", false, &CommandError{Argv: args, Result: res, Err: err}
+	}
+	text, cut := clamp(res.Stdout)
+	return text, res.Truncated || cut, nil
 }
 
 // Log reads at most n commits. A non-positive n uses DefaultLogLimit.
