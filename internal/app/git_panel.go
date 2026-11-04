@@ -155,6 +155,11 @@ func (a *App) loadGit() {
 		a.git.req = gitRequest{seq: a.git.seq}
 		a.git.pending = false
 		a.git.loading = false
+		if ok {
+			// The inspector opens without hc for the Browser; Git says why
+			// it has nothing instead of showing a blank column.
+			a.git.data = gitData{Err: "hc 未连接"}
+		}
 		return
 	}
 	target.seq = a.git.seq

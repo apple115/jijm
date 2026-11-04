@@ -64,6 +64,25 @@ type chatState struct {
 	// "queued" frames. A positive value means turns are already waiting
 	// there; the sidecar must not be restarted and lose them.
 	orchQueued int
+
+	// placeholder marks the untouched chat New made before any document
+	// arrived. A loaded document with chats of its own drops it; any other
+	// in-memory chat is merged into the list and kept.
+	placeholder bool
+	// busyNotified dedupes the toast shown when a turn is already sending.
+	busyNotified bool
+}
+
+// isPlaceholderChat reports whether c is the untouched chat New made
+// before jijm.chats answered. Such a chat is redundant once the document
+// has chats of its own; a chat that was used is never a placeholder.
+func (c *chatState) isPlaceholderChat() bool {
+	if c == nil || !c.placeholder {
+		return false
+	}
+	return len(c.items) == 0 && c.orch == nil && len(c.pending) == 0 &&
+		c.seq == 0 && !c.sending && !c.orchWorking && !c.orchStarting &&
+		strings.TrimSpace(c.draft) == ""
 }
 
 // newChatState makes a chat with a fresh 8-hex id.

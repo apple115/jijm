@@ -120,24 +120,31 @@ func (a *App) failChatStart(c *chatState, gen int, err error) {
 }
 
 // flushChatPending sends the turns typed while a lazily started sidecar
-// was not ready yet.
+// was not ready yet. A failure stops the flush at that turn; the failed
+// turn and everything after it go back to pending, so a message the person
+// already sees is never dropped.
 func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	if len(c.pending) == 0 {
 		return
 	}
-	texts := c.pending
+	texts := append([]string(nil), c.pending...)
 	c.pending = nil
 
 	go func() {
-		for _, text := range texts {
+		for i, text := range texts {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, text)
 			cancel()
 			if err != nil {
+				failedAt := i
 				a.submit(func() {
 					if c.generation != gen {
 						return
 					}
+					// Keep the failed turn and the ones behind it, plus
+					// anything typed while this flush ran.
+					rest := append([]string(nil), texts[failedAt:]...)
+					c.pending = append(rest, c.pending...)
 					c.sending = false
 					c.orchWorking = false
 					a.mirrorActive(c)
