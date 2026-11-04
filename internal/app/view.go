@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -182,8 +183,14 @@ func (a *App) chatArea(c *ui.Context) {
 		ui.Column(c).Grow(1).FillHeight().Children(func() {
 			a.chatsBar(c)
 			a.chatHeader(c)
-			ui.List(c, &a.chatList, len(a.chat), func(i int) {
-				item := a.chat[i]
+			rows := chatRows(a.chat)
+			ui.List(c, &a.chatList, len(rows), func(i int) {
+				row := rows[i]
+				if len(row.tools) > 0 {
+					a.toolGroup(c, row.tools)
+					return
+				}
+				item := row.item
 				switch item.Kind {
 				case ChatUser:
 					a.userMessage(c, item.Text)
@@ -267,6 +274,46 @@ func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 		if item.ToolSummary != "" {
 			cmd.Tooltip(item.ToolSummary)
 		}
+	})
+}
+
+// toolGroup folds a run of consecutive tool calls into one header row: the
+// group's state, its tool count, and the last command. Opening it shows
+// each call in the toolMessage style.
+func (a *App) toolGroup(c *ui.Context, tools []ChatItem) {
+	t := c.Theme()
+	key := tools[0].ID
+	open := a.toolGroups[key]
+
+	last := tools[len(tools)-1]
+	running, failed := toolGroupStatus(tools)
+	parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
+	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
+		Label("tool group " + strconv.Itoa(len(tools)) + " " + last.ToolDetail).
+		Children(func() {
+			switch {
+			case running:
+				a.spinner(c, "tools:"+key, t.TextMuted)
+			case failed:
+				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
+			default:
+				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
+			}
+			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, strconv.Itoa(len(tools))).FontSize(10).
+				TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, last.ToolDetail).FontSize(10).Font("monospace").
+				TextColor(t.TextMuted).SingleLine().Grow(1).Tooltip(last.ToolDetail)
+		})
+	if parts.Trigger.Changed() {
+		a.toolGroups[key] = open
+	}
+	parts.Panel(func() {
+		ui.Column(c).Gap(2).Padding(2, 0, 0, 0).Children(func() {
+			for _, tool := range tools {
+				a.toolMessage(c, tool)
+			}
+		})
 	})
 }
 

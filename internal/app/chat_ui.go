@@ -78,7 +78,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 // resetChatList points the conversation list at the active chat's items
 // while keeping its scroll position.
 func (a *App) resetChatList() {
-	a.chatList.Key = func(i int) any { return a.chat[i].ID }
+	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
 	a.chatList.FollowEnd = true
 	a.chatList.FollowAnimation = &ui.Smooth
 }
