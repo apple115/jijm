@@ -32,7 +32,25 @@ const (
 	// hc's 8 MB machine.exec stdout cap; the parser discards a partial first
 	// line left by cutting the file mid-line.
 	remoteTailBytes = 8 << 20
+	// remoteHistoryBudget bounds one remote load end to end: the slot wait and
+	// both RPCs. A half-open hc connection cannot hold the slot forever.
+	remoteHistoryBudget = remoteHomeTimeout + remoteReadTimeout + 30*time.Second
 )
+
+// historyNotice is the one row a failed replay leaves behind. It is not
+// conversation content, so a retryable failure may try again later.
+const historyNotice = "已恢复会话，历史未加载"
+
+// errHistoryMissing marks a replay that cannot succeed by retrying: the
+// transcript is absent, tail is unavailable, or the session path is invalid.
+// Transport, timeout and truncation errors are deliberately not wrapped in
+// it, so applyChatHistory can clear historyTried for a later attempt.
+var errHistoryMissing = errors.New("transcript not found")
+
+// missingHistory labels err as permanent without losing its message.
+func missingHistory(err error) error {
+	return fmt.Errorf("%w: %v", errHistoryMissing, err)
+}
 
 // remoteHistorySlots bounds concurrent remote transcript reads. A project
 // list restored with many chats must not issue a burst of machine.exec calls;
@@ -82,7 +100,7 @@ type historyItem struct {
 // returns nil when there is nothing to do: no session, visible items, an
 // already attempted chat, or a project whose document has not arrived.
 func (a *App) beginChatHistory(c *chatState) *historyItem {
-	if c == nil || c.meta.SessionID == "" || len(c.items) != 0 {
+	if c == nil || c.meta.SessionID == "" || !historyReplayable(c) {
 		return nil
 	}
 	if a.historyTried == nil {
@@ -155,8 +173,17 @@ func loadHistoryItem(ctx context.Context, exec execCaller, req *historyItem) ([]
 	if req.machine == "" {
 		return loadChatHistory(req.projectDir, req.sessionID)
 	}
-	return withRemoteSlot(ctx, func() ([]ChatItem, error) {
-		return loadRemoteChatHistory(ctx, exec, req.machine, req.projectPath, req.sessionID)
+	return loadRemoteWithSlot(ctx, remoteHistoryBudget, exec, req)
+}
+
+// loadRemoteWithSlot bounds the slot wait and both RPCs with one deadline.
+// The slot is released by withRemoteSlot's defer, so even an hc call that
+// ignores its own timeout cannot keep later chats waiting forever.
+func loadRemoteWithSlot(ctx context.Context, budget time.Duration, exec execCaller, req *historyItem) ([]ChatItem, error) {
+	loadCtx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	return withRemoteSlot(loadCtx, func() ([]ChatItem, error) {
+		return loadRemoteChatHistory(loadCtx, exec, req.machine, req.projectPath, req.sessionID)
 	})
 }
 
@@ -177,10 +204,16 @@ func withRemoteSlot(ctx context.Context, load func() ([]ChatItem, error)) ([]Cha
 func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	path, err := transcript.FindSession(projectDir, sessionID)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, missingHistory(err)
+		}
 		return nil, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, missingHistory(err)
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -207,7 +240,8 @@ func loadRemoteChatHistory(ctx context.Context, exec execCaller, machine, projec
 	}
 	path, err := remoteSessionPath(config, projectPath, sessionID)
 	if err != nil {
-		return nil, err
+		// An invalid session or project path cannot improve on retry.
+		return nil, missingHistory(err)
 	}
 	text, err := readRemoteTail(ctx, exec, machine, path)
 	if err != nil {
@@ -266,6 +300,8 @@ func remoteSessionPath(config, projectPath, sessionID string) (string, error) {
 // readRemoteTail runs tail -c on the project's machine. Argv is used, not a
 // shell line, so the path needs no quoting. A nonzero exit and a timeout are
 // read failures; hc's first-8-MB stdout cap matches remoteTailBytes.
+// Truncated output is an error: hc keeps the first bytes it saw, so the
+// newest part of the tail (the most recent history) would be missing.
 func readRemoteTail(ctx context.Context, exec execCaller, machine, path string) (string, error) {
 	result, err := exec.Exec(ctx, hc.ExecSpec{
 		On:      machine,
@@ -273,6 +309,9 @@ func readRemoteTail(ctx context.Context, exec execCaller, machine, path string) 
 		Timeout: remoteReadTimeout,
 	})
 	if err != nil {
+		if spawnMissing(err) {
+			return "", missingHistory(err)
+		}
 		return "", fmt.Errorf("read transcript: %w", err)
 	}
 	if result.TimedOut {
@@ -282,21 +321,65 @@ func readRemoteTail(ctx context.Context, exec execCaller, machine, path string) 
 		return "", errors.New("read transcript: ended without an exit code")
 	}
 	if *result.Code != 0 {
-		if msg := strings.TrimSpace(result.Stderr); msg != "" {
+		msg := strings.TrimSpace(result.Stderr)
+		if tailUnavailable(*result.Code, msg) {
+			if msg == "" {
+				msg = fmt.Sprintf("exited %d", *result.Code)
+			}
+			return "", missingHistory(fmt.Errorf("read transcript: %s", msg))
+		}
+		if msg != "" {
 			return "", fmt.Errorf("read transcript: %s", msg)
 		}
 		return "", fmt.Errorf("read transcript exited %d", *result.Code)
 	}
+	if result.Truncated {
+		return "", errors.New("read transcript: remote output was truncated; newest history may be missing")
+	}
 	return result.Stdout, nil
+}
+
+// tailUnavailable recognizes the permanent cases: the session file does not
+// exist, or the remote has no tail. Everything else (permission, transport,
+// timeout) may be transient.
+func tailUnavailable(code int32, stderr string) bool {
+	if code == 127 { // shell convention for "command not found"
+		return true
+	}
+	msg := strings.ToLower(stderr)
+	return strings.Contains(msg, "no such file or directory") ||
+		strings.Contains(msg, "not found")
+}
+
+// spawnMissing recognizes hc's spawn_failed for a program the machine does
+// not have, as when a minimal remote lacks tail. That is permanent, unlike a
+// transport error.
+func spawnMissing(err error) bool {
+	var rpc *hc.RPCError
+	if !errors.As(err, &rpc) {
+		return false
+	}
+	msg := strings.ToLower(rpc.Message)
+	return strings.Contains(msg, "cannot start") &&
+		(strings.Contains(msg, "no such file") || strings.Contains(msg, "not found"))
 }
 
 // applyChatHistory installs a finished replay. Nothing is written if the
 // chat left the tab list, was restarted, started a new turn, already has
-// visible rows, or now resumes a different session. A missing transcript
-// becomes one notice per chat.
+// visible rows, or now resumes a different session.
+//
+// A permanent failure (the transcript or tail is missing) leaves the chat
+// marked as tried and shows one notice. A transport, timeout or truncation
+// failure clears historyTried so a later selection or reconnect can retry;
+// its notice is ignored by historyReplayable, so it does not block that try.
 func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	if req == nil || req.applied {
 		return
+	}
+	if err != nil && !errors.Is(err, errHistoryMissing) {
+		// historyTried also marks the in-flight read. The read is finished
+		// here, so clearing it cannot start a second concurrent load.
+		delete(a.historyTried, req.chatID)
 	}
 	c := a.chatByID(req.chatID)
 	if c == nil {
@@ -306,18 +389,45 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 		c.meta.ProjectID != req.projectID || c.seq != req.seq {
 		return
 	}
-	if len(c.items) != 0 || c.sending || c.orchWorking {
+	if !historyReplayable(c) || c.sending || c.orchWorking {
 		return
 	}
 	req.applied = true
 
 	if err != nil {
-		a.appendNoticeFor(c, "已恢复会话，历史未加载", false)
+		a.appendHistoryNotice(c)
 		a.mirrorActive(c)
 		return
 	}
 	c.items = items
 	a.syncChats()
+}
+
+// historyReplayable reports whether a chat still has no conversation rows.
+// The notice left by a failed replay does not count, so a transient failure
+// can be retried when the chat is selected again or hc reconnects. Any other
+// row means the person or a live sidecar already owns the chat.
+func historyReplayable(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	for _, it := range c.items {
+		if it.Kind != ChatNotice || it.Text != historyNotice {
+			return false
+		}
+	}
+	return true
+}
+
+// appendHistoryNotice adds the failure notice unless the same one is already
+// present, so retries do not stack identical rows.
+func (a *App) appendHistoryNotice(c *chatState) {
+	for _, it := range c.items {
+		if it.Kind == ChatNotice && it.Text == historyNotice {
+			return
+		}
+	}
+	a.appendNoticeFor(c, historyNotice, false)
 }
 
 // historyItems maps the neutral transcript rows onto the chat. Text blocks

@@ -185,6 +185,9 @@ func TestReplayMissingTranscriptAddsOneNotice(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a missing transcript error")
 	}
+	if !errors.Is(err, errHistoryMissing) {
+		t.Fatalf("a missing local transcript must be permanent: %v", err)
+	}
 	a.applyChatHistory(req, items, err)
 	a.applyChatHistory(req, items, err)
 
@@ -311,6 +314,9 @@ func TestRemoteReplayHomeFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected a home lookup failure")
 			}
+			if errors.Is(err, errHistoryMissing) {
+				t.Fatalf("a home failure is retryable, not permanent: %v", err)
+			}
 			if len(stub.calls) != 1 {
 				t.Fatalf("calls = %d, want only the home lookup", len(stub.calls))
 			}
@@ -330,8 +336,152 @@ func TestRemoteReplayMissingFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "No such file") {
 		t.Fatalf("err = %v", err)
 	}
+	if !errors.Is(err, errHistoryMissing) {
+		t.Fatalf("a missing transcript must be permanent: %v", err)
+	}
 	if len(stub.calls) != 2 {
 		t.Fatalf("calls = %d, want home then tail", len(stub.calls))
+	}
+}
+
+func TestRemoteReplayMissingTail(t *testing.T) {
+	cases := []struct {
+		name string
+		res  hc.ExecResult
+		err  error
+	}{
+		{name: "exit 127", res: exitResult(127, "", "tail: command not found")},
+		{name: "spawn failure", err: &hc.RPCError{
+			Code:    -32000,
+			Message: "cannot start tail: No such file or directory (os error 2)",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+				if spec.Line != "" {
+					return exitResult(0, "/home/box", ""), nil
+				}
+				return tc.res, tc.err
+			}}
+
+			_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
+			if !errors.Is(err, errHistoryMissing) {
+				t.Fatalf("a missing tail must be permanent: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemoteReplayTruncatedOutput(t *testing.T) {
+	res := exitResult(0, "partial tail", "")
+	res.Truncated = true
+	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line != "" {
+			return exitResult(0, "/home/box", ""), nil
+		}
+		return res, nil
+	}}
+
+	_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
+	if err == nil {
+		t.Fatal("truncated output must be an error")
+	}
+	if !strings.Contains(err.Error(), "truncated") || !strings.Contains(err.Error(), "newest") {
+		t.Fatalf("err = %v, want it to name truncation and the newest history", err)
+	}
+	if errors.Is(err, errHistoryMissing) {
+		t.Fatal("a truncated read is retryable, not permanent")
+	}
+}
+
+// blockingHistoryExec simulates an hc call that ignores its own timeout and
+// waits for the client context, as a half-open connection can.
+type blockingHistoryExec struct {
+	started chan struct{}
+}
+
+func (b *blockingHistoryExec) Exec(ctx context.Context, _ hc.ExecSpec) (hc.ExecResult, error) {
+	b.started <- struct{}{}
+	<-ctx.Done()
+	return hc.ExecResult{}, ctx.Err()
+}
+
+func TestRemoteReplayDeadlineReleasesSlot(t *testing.T) {
+	req := &historyItem{machine: "box", projectPath: "/srv/app", sessionID: "sess-1"}
+	blocking := &blockingHistoryExec{started: make(chan struct{}, 1)}
+
+	start := time.Now()
+	_, err := loadRemoteWithSlot(context.Background(), 40*time.Millisecond, blocking, req)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("load took %v, want the 40ms budget", elapsed)
+	}
+
+	// If the timed-out load leaked the slot, this attempt would wait for its
+	// own budget and fail instead of succeeding.
+	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line != "" {
+			return exitResult(0, "/home/box", ""), nil
+		}
+		return exitResult(0, `{"type":"user","uuid":"u1","message":{"role":"user","content":"ok"}}`+"\n", ""), nil
+	}}
+	items, err := loadRemoteWithSlot(context.Background(), time.Second, stub, req)
+	if err != nil {
+		t.Fatalf("the slot was not released: %v", err)
+	}
+	if len(items) != 1 || items[0].Text != "ok" {
+		t.Fatalf("items after the timed-out load = %+v", items)
+	}
+}
+
+func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "remote", Machine: "box", Path: "/srv/app"}}
+	a.projectsLoaded = true
+	c := newChatState("chat 1", "p1")
+	c.meta.SessionID = "sess-1"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("the first attempt did not start")
+	}
+	a.applyChatHistory(req, nil, errors.New("box: connection reset"))
+	if a.historyTried[c.meta.ID] {
+		t.Fatal("a transient failure must clear historyTried")
+	}
+	if len(c.items) != 1 || c.items[0].Kind != ChatNotice || c.items[0].Text != historyNotice {
+		t.Fatalf("items after a transient failure = %+v", c.items)
+	}
+
+	req = a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("the notice-only chat must be retryable")
+	}
+	a.applyChatHistory(req, nil, errors.New("box: still down"))
+	if len(c.items) != 1 {
+		t.Fatalf("retries stacked notices: %+v", c.items)
+	}
+	if a.historyTried[c.meta.ID] {
+		t.Fatal("the second transient failure must clear historyTried too")
+	}
+
+	req = a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("the third attempt did not start")
+	}
+	items := []ChatItem{{ID: historyUserPrefix + "u1:0", Kind: ChatUser, Text: "hello"}}
+	a.applyChatHistory(req, items, nil)
+	if len(c.items) != 1 || c.items[0].Kind != ChatUser || c.items[0].Text != "hello" {
+		t.Fatalf("a successful retry must replace the notice: %+v", c.items)
+	}
+	if !a.historyTried[c.meta.ID] {
+		t.Fatal("a successful replay must stay marked as tried")
 	}
 }
 
