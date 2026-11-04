@@ -255,11 +255,20 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	if len(c.pending) == 0 {
 		return
 	}
+	// A flush for this generation is already writing the same session.
+	// Starting a second one would interleave its turns with the first and
+	// release sending while that turn is still pending. The running flush
+	// drains whatever queued up when it finishes.
+	if c.flushing && c.flushingGen == gen {
+		return
+	}
 	// Copy the queue: turns typed while this flush runs append to
 	// c.pending, and a failure must restore the failed one plus the rest
 	// of the snapshot before them.
 	turns := append([]pendingTurn(nil), c.pending...)
 	c.pending = nil
+	c.flushing = true
+	c.flushingGen = gen
 
 	// The flush is a send: claim the sending flag for its whole duration so
 	// a direct send cannot overtake the queued turns. A caller that already
@@ -293,6 +302,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 						for _, id := range delivered {
 							a.markDeliveredFor(c, id)
 						}
+						a.clearFlushingFor(c, gen)
 						a.restorePendingFor(c, gen, rest)
 						return
 					}
@@ -303,6 +313,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 						a.markUndeliveredFor(c, kept.id)
 					}
 					a.clearSendingFor(c, gen)
+					a.clearFlushingFor(c, gen)
 					c.orchWorking = false
 					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 					a.mirrorActive(c)
@@ -323,6 +334,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 				for _, id := range delivered {
 					a.markDeliveredFor(c, id)
 				}
+				a.clearFlushingFor(c, gen)
 				a.restorePendingFor(c, gen, turns[sent:])
 				return
 			}
@@ -331,8 +343,34 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 			}
 			a.clearSendingFor(c, gen)
 			a.mirrorActive(c)
+			a.finishFlushFor(c, gen)
 		})
 	}()
+}
+
+// finishFlushFor clears the flush-in-flight marker of a completed flush and
+// hands it anything typed while it ran. Starting the next flush here, from
+// the UI thread, keeps it from running beside this one: both write the same
+// session, so their turns could arrive out of order.
+func (a *App) finishFlushFor(c *chatState, gen int) {
+	if c == nil || !c.flushing || c.flushingGen != gen {
+		return
+	}
+	a.clearFlushingFor(c, gen)
+	if len(c.pending) > 0 && c.orch != nil && c.generation == gen {
+		a.flushChatPending(c, c.orch, gen)
+	}
+}
+
+// clearFlushingFor releases the flush marker only for the generation that
+// owns it; a late callback from a replaced flush must not clear the marker
+// of the flush now writing the replacement sidecar.
+func (a *App) clearFlushingFor(c *chatState, gen int) {
+	if c == nil || !c.flushing || c.flushingGen != gen {
+		return
+	}
+	c.flushing = false
+	c.flushingGen = 0
 }
 
 // restorePendingFor puts turns removed from pending by an interrupted
