@@ -188,7 +188,10 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	if c := a.active(); c != nil {
 		a.loadActiveMirror(c)
 		a.startChatOrchestrator(c)
-		queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+		// The writer goroutine only receives plain data: c.meta may be
+		// replaced by a reconcile while the patch is still queued.
+		chatID := c.meta.ID
+		queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
 		a.persistActiveProject()
 	}
 	a.syncChats()
@@ -366,7 +369,8 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// Drop a chat project the document no longer lists, then make an idle
 	// sidecar carry the project that survived.
 	a.syncOrchestratorProject()
-	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	chatID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
 	if emptyDoc || merged {
 		a.saveChats()
 	}
@@ -424,8 +428,9 @@ func (a *App) saveChats() {
 							a.loadActiveMirror(c)
 						}
 						a.startChatOrchestrator(c)
+						chatID := c.meta.ID
 						queueSettings(func(s *settingsState) {
-							s.ActiveChat = c.meta.ID
+							s.ActiveChat = chatID
 						})
 						a.persistActiveProject()
 					}
@@ -484,7 +489,8 @@ func (a *App) selectChat(id string) {
 	a.restoreChatID = ""
 
 	a.loadActiveMirror(c)
-	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	chatID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
 	a.persistActiveProject()
 	a.startChatOrchestrator(c)
 	a.replayChatHistory(c)
@@ -508,7 +514,8 @@ func (a *App) newChat() {
 	a.chats = append(a.chats, c)
 	a.loadActiveMirror(c)
 	a.syncChats()
-	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+	chatID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
 	a.persistActiveProject()
 	a.saveChats()
 	a.startChatOrchestrator(c)
