@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,13 +18,33 @@ import (
 	"jijm/internal/transcript"
 )
 
+// fixtureCWD and fixtureDirName are the cwd and the directory Claude Code
+// creates for it. The name is written out rather than computed so a change
+// in the encoding rule cannot make a replay test pass by encoding its own
+// fixture the same wrong way. The expected names below come from real
+// ~/.claude/projects entries and from Claude Code 2.1.308 itself.
+const (
+	fixtureCWD     = "/Users/example/My Project.v1_中文"
+	fixtureDirName = "-Users-example-My-Project-v1---"
+)
+
 func TestEncodeProjectDir(t *testing.T) {
+	longPath := "/Users/example/" + strings.Repeat("a", 190)
+	longName := "-Users-example-" + strings.Repeat("a", 185) + "-fjzc4l"
 	cases := map[string]string{
-		"/Users/apple115/Develop/jijm": "-Users-apple115-Develop-jijm",
-		"/tmp/proj/":                   "-tmp-proj",
-		"/":                            "-",
-		"":                             "",
-		".":                            "",
+		// Real entries in ~/.claude/projects.
+		"/Users/apple115/Develop/jijm":                                                 "-Users-apple115-Develop-jijm",
+		"/Users/apple115/Learn/codecrafters-shell-rust/src":                            "-Users-apple115-Learn-codecrafters-shell-rust-src",
+		"/Users/apple115/.lody/chats/02d6be10-486e-4a51-8230-88e65e46b1ef/quick-shell": "-Users-apple115--lody-chats-02d6be10-486e-4a51-8230-88e65e46b1ef-quick-shell",
+		// A dot, an underscore, a space and non-ASCII text each become "-".
+		fixtureCWD:   fixtureDirName,
+		"/tmp/proj/": "-tmp-proj",
+		"/":          "-",
+		"":           "",
+		".":          "",
+		// Over 200 characters: first 200 of the sanitized path, then "-" and
+		// the base36 path hash (verified against the CLI).
+		longPath: longName,
 	}
 	for path, want := range cases {
 		if got := encodeProjectDir(path); got != want {
@@ -84,10 +107,12 @@ func TestHistoryItemsMapTranscriptRows(t *testing.T) {
 }
 
 // historyFixture writes one session file for cwd under config and returns
-// a chat bound to a project at that path.
-func historyFixture(t *testing.T, config, cwd, sessionID, body string) (*App, *chatState) {
+// a chat bound to a project at that path. dirName is the directory Claude
+// Code uses for cwd; tests pass it explicitly so the fixture cannot inherit
+// a bug in encodeProjectDir.
+func historyFixture(t *testing.T, config, cwd, dirName, sessionID, body string) (*App, *chatState) {
 	t.Helper()
-	dir := filepath.Join(config, "projects", encodeProjectDir(cwd))
+	dir := filepath.Join(config, "projects", dirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -112,18 +137,17 @@ func historyFixture(t *testing.T, config, cwd, sessionID, body string) (*App, *c
 func TestReplayLoadsHistoryOnlyWhenEmpty(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	cwd := t.TempDir()
 	body := strings.Join([]string{
 		`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}`,
 		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
 	}, "\n")
-	a, c := historyFixture(t, config, cwd, "sess-1", body)
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-1", body)
 
 	req := a.beginChatHistory(c)
 	if req == nil {
 		t.Fatal("an empty chat with a session must replay")
 	}
-	if req.projectDir != filepath.Join(config, "projects", encodeProjectDir(cwd)) {
+	if req.projectDir != filepath.Join(config, "projects", fixtureDirName) {
 		t.Fatalf("project dir %q", req.projectDir)
 	}
 	// A second selection must not read the file again.
@@ -154,10 +178,49 @@ func TestReplayLoadsHistoryOnlyWhenEmpty(t *testing.T) {
 	}
 }
 
+// A live worker puts a run card into the chat before the replay starts; the
+// card is rebuilt from the run list, so it must neither block the replay nor
+// be lost when the history replaces the rows.
+func TestReplayKeepsALiveWorkerCard(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
+	}, "\n")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-live", body)
+	a.runs = []Run{{ID: "r1", ChatID: c.meta.ID}}
+	a.syncChats()
+	if len(c.items) != 1 || c.items[0].Kind != ChatRun || c.items[0].RunID != "r1" {
+		t.Fatalf("run card before the replay: %+v", c.items)
+	}
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("a live worker's run card must not block the replay")
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyChatHistory(req, items, nil)
+
+	if len(c.items) != 3 {
+		t.Fatalf("items after the replay: %+v", c.items)
+	}
+	if c.items[0].Kind != ChatUser || c.items[0].Text != "hello" ||
+		c.items[1].Kind != ChatAssistant || c.items[1].Text != "hi" {
+		t.Fatalf("history rows: %+v", c.items[:2])
+	}
+	if c.items[2].Kind != ChatRun || c.items[2].RunID != "r1" {
+		t.Fatalf("the run card was not restored: %+v", c.items[2])
+	}
+}
+
 func TestReplaySkipsWhenATurnStartedMeanwhile(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	a, c := historyFixture(t, config, t.TempDir(), "sess-1", "")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-1", "")
 
 	req := a.beginChatHistory(c)
 	if req == nil {
@@ -175,7 +238,7 @@ func TestReplaySkipsWhenATurnStartedMeanwhile(t *testing.T) {
 func TestReplayMissingTranscriptAddsOneNotice(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	a, c := historyFixture(t, config, t.TempDir(), "missing-session", "")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "missing-session", "")
 
 	req := a.beginChatHistory(c)
 	if req == nil {
@@ -199,6 +262,90 @@ func TestReplayMissingTranscriptAddsOneNotice(t *testing.T) {
 	}
 	if a.beginChatHistory(c) != nil {
 		t.Fatal("a missing transcript must not retry on every selection")
+	}
+}
+
+// A local transcript larger than the read window must be read from its end,
+// not loaded whole. The newest rows are what a replay needs; the head is
+// dropped and the line cut by the window is not parsed.
+func TestReplayReadsOnlyTheTailOfALargeTranscript(t *testing.T) {
+	const (
+		session = "sess-big"
+		lines   = 12000 // about 11 MB, above the 8 MiB window
+	)
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	dir := filepath.Join(config, "projects", "-Users-example-large-project")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, session+".jsonl")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bufio.NewWriterSize(f, 64<<10)
+	filler := strings.Repeat("x", 900)
+	for i := 0; i < lines; i++ {
+		if _, err := fmt.Fprintf(w,
+			`{"type":"user","uuid":"u%d","message":{"role":"user","content":"line %d %s"}}`+"\n",
+			i, i, filler); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= remoteTailBytes {
+		t.Fatalf("fixture is %d bytes, want more than the %d-byte window", info.Size(), remoteTailBytes)
+	}
+
+	start := time.Now()
+	items, err := loadChatHistory(dir, session)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed > 10*time.Second {
+		t.Fatalf("replaying %d bytes took %v", info.Size(), elapsed)
+	}
+	if len(items) == 0 {
+		t.Fatal("the tail produced no items")
+	}
+	last := items[len(items)-1]
+	if last.Kind != ChatUser || !strings.Contains(last.Text, "line 11999 ") {
+		t.Fatalf("the newest row is missing: %+v", last)
+	}
+	for _, it := range items {
+		if strings.HasPrefix(it.Text, "line 0 ") {
+			t.Fatalf("a row from the dropped head was parsed: %+v", it)
+		}
+	}
+
+	// The window itself stays within the shared cap, and it starts on a
+	// complete record because the cut line is dropped.
+	f, err = os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tail, err := readLocalTail(f, remoteTailBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(tail)) > remoteTailBytes {
+		t.Fatalf("tail is %d bytes, above the %d-byte cap", len(tail), remoteTailBytes)
+	}
+	first, _, ok := strings.Cut(string(tail), "\n")
+	if !ok || !json.Valid([]byte(first)) {
+		t.Fatalf("the first tail line is not a complete record: %.80q", first)
 	}
 }
 
