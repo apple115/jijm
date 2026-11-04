@@ -129,6 +129,7 @@ type App struct {
 	machinesList       ui.ListState
 	chatList           ui.ListState
 	openCards          map[string]*bool
+	toolGroups         map[string]bool
 	sidebarWidth       float32
 
 	// outputs is the disposable text projection of terminal.read; the maps
@@ -239,6 +240,7 @@ func New(hcPath string) *App {
 		state:        hc.EmptyState(),
 		selectedIdx:  -1,
 		openCards:    make(map[string]*bool),
+		toolGroups:   make(map[string]bool),
 		sidebarWidth: defaultSidebarWidth,
 		outputs:      make(map[string]*TerminalOutput),
 		reading:      make(map[string]bool),
@@ -258,7 +260,7 @@ func New(hcPath string) *App {
 	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
 	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
 
-	a.chatList.Key = func(i int) any { return a.chat[i].ID }
+	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
 	a.chatList.FollowEnd = true
 	a.chatList.FollowAnimation = &ui.Smooth
 
