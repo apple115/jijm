@@ -1,11 +1,16 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"image/png"
+	"io"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
@@ -159,5 +164,194 @@ func TestRenderPreviewGitPanel(t *testing.T) {
 	defer f.Close()
 	if err := png.Encode(f, tt.Image()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// renderPreview writes one tester frame to path and reports its size.
+func renderPreview(t *testing.T, tt *ui.Tester, path string) {
+	t.Helper()
+	tt.Frame()
+	img := tt.Image()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	t.Logf("%s: %dx%d", path, b.Dx(), b.Dy())
+}
+
+// TestRenderPreviewInspectorTerminal renders the Terminal tab around a
+// real mygo terminal fed by a fake attach stream. Nothing touches hc or a
+// window.
+func TestRenderPreviewInspectorTerminal(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
+	}})
+	a.git.open = true
+	a.inspector.tab = inspectorTerminal
+
+	conn := newFakeTermConn("t7", 100, 30)
+	conn.feed("\x1b[1m$ npm test\x1b[0m\r\n\r\n" +
+		"\x1b[32m✓\x1b[0m src/auth.test.ts \x1b[2m(12)\x1b[0m\r\n" +
+		"\x1b[32m✓\x1b[0m src/session.test.ts \x1b[2m(8)\x1b[0m\r\n\r\n" +
+		"\x1b[1m Test Files\x1b[0m  \x1b[32m2 passed\x1b[0m (2)\r\n" +
+		"\x1b[1m      Tests\x1b[0m  \x1b[32m20 passed\x1b[0m (20)\r\n")
+	a.terminal.attach = func(context.Context, string, hc.AttachOptions) (terminalConn, error) {
+		return conn, nil
+	}
+	// Literally terminal.New(terminal.Options{Conn: fakeConn}): the
+	// production default, kept explicit for this screenshot.
+	a.terminal.newTerm = func(c io.ReadWriteCloser, observe bool) (terminalScreen, error) {
+		term, err := terminal.New(terminal.Options{Conn: c})
+		if err != nil {
+			return nil, err
+		}
+		return termScreen{term}, nil
+	}
+	posted := make(chan func(), 8)
+	a.terminal.post = func(fn func()) { posted <- fn }
+	defer a.stopTerminal()
+
+	a.syncTerminalPanel()
+	waitPosted(t, posted, func() bool { return a.terminal.phase == terminalLive })
+	waitTerminalText(t, a, "npm test")
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-terminal.png")
+}
+
+// TestRenderPreviewInspectorFiles renders the Files tab from a fake hc:
+// one fixed listing and one file.read answer.
+func TestRenderPreviewInspectorFiles(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	run := workingTerminal("t7", "jijm", "claude", "0123456789abcdef")
+	run.Cwd = "/Users/apple115/Develop/jijm"
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{run}})
+	a.selectRun("0123456789abcdef")
+	a.git.open = true
+	a.inspector.tab = inspectorFiles
+
+	target, ok := a.filesTarget()
+	if !ok {
+		t.Fatal("the fake run has no files target")
+	}
+	fake := &fakeFilesRPC{
+		execRes: okExec(".github/\n.git/\ndocs/\ninternal/\n.gitignore\n" +
+			"README.md\ngo.mod\ngo.sum\nmain.go\n"),
+		readText: "# jijm\n\nA native shell for hc workers.\n",
+	}
+	listReq := filesRequest{target: target, dir: target.root}
+	list := fetchFiles(context.Background(), fake, listReq)
+	if list.err != "" || len(list.entries) == 0 {
+		t.Fatalf("fake listing = %+v", list)
+	}
+	fileReq := filesRequest{target: target, file: target.root + "/README.md"}
+	file := fetchFiles(context.Background(), fake, fileReq)
+	if file.err != "" || !strings.Contains(file.text, "# jijm") {
+		t.Fatalf("fake file = %+v", file)
+	}
+	t.Logf("fake README.md: %d bytes", file.size)
+
+	a.files.seq = 1
+	a.files.req = filesRequest{seq: 1, target: target, dir: target.root}
+	a.files.loading = true
+	a.applyFilesResult(1, list)
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-files.png")
+}
+
+// TestRenderPreviewInspectorBrowser renders the Browser tab without a
+// WebView, with only the address bar filled in.
+func TestRenderPreviewInspectorBrowser(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
+	}})
+	a.git.open = true
+	a.inspector.tab = inspectorBrowser
+	a.browser.address = "https://example.com"
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-browser.png")
+}
+
+// TestRenderPreviewPathPicker renders the new-worker cwd picker from a
+// fake machine.exec listing.
+func TestRenderPreviewPathPicker(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.newWorker.Cwd = "/Users/apple115/Develop/jijm"
+	a.openPathPicker(pathPickerNewWorkerCwd, "")
+
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		return okExec(".git/\n.github/\ndocs/\ninternal/\n" +
+			".gitignore\nREADME.md\ngo.mod\ngo.sum\nmain.go\n"), nil
+	}}
+	entries, err := listPathDir(context.Background(), exec, a.pathPicker.on, a.pathPicker.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyPathListing(a.pathPicker.seq, a.pathPicker.path, entries, nil)
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-picker.png")
+}
+
+// waitPosted runs posted UI results until cond holds.
+func waitPosted(t *testing.T, posted <-chan func(), cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the terminal to attach")
+		}
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+// waitTerminalText waits for the emulator to consume the fake stream.
+func waitTerminalText(t *testing.T, a *App, want string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if screen, ok := a.terminal.screen.(termScreen); ok {
+			if strings.Contains(string(screen.History()), want) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("terminal never showed %q", want)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
