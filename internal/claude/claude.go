@@ -32,13 +32,16 @@ var ErrClosed = errors.New("claude session closed")
 
 // Message is one frame from the sidecar.
 type Message struct {
-	Type      string          `json:"type"` // ready / event / turn_end / error / closed
+	Type      string          `json:"type"` // ready / queued / event / turn_end / error / closed
 	PID       int             `json:"pid,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
 	Subtype   string          `json:"subtype,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
 	Error     string          `json:"error,omitempty"`
+	// Queued is the sidecar input queue depth from a "queued" frame. It is
+	// nil on every other frame, so a depth of zero is distinguishable.
+	Queued *int `json:"count,omitempty"`
 }
 
 type command struct {

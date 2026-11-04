@@ -732,7 +732,6 @@ func (a *App) send(text string) {
 	c.orchWorking = true
 	c.orchErr = ""
 	c.sending = true
-	c.turnsOutstanding++
 
 	session := c.orch
 	gen := c.generation
@@ -750,11 +749,6 @@ func (a *App) send(text string) {
 			c.sending = false
 			if err != nil {
 				c.orchWorking = false
-				// The turn never reached the sidecar, so no turn_end will
-				// arrive for it.
-				if c.turnsOutstanding > 0 {
-					c.turnsOutstanding--
-				}
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
 				return

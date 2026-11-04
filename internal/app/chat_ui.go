@@ -273,14 +273,23 @@ func (a *App) saveChats() {
 				return
 			}
 			a.chatsSaveRetried = true
-			a.chatsSaveTimer = time.AfterFunc(2*time.Second, func() {
+			if a.chatsSaveTimer != nil {
+				a.chatsSaveTimer.Stop()
+			}
+			var timer *time.Timer
+			timer = time.AfterFunc(2*time.Second, func() {
 				a.submit(func() {
-					a.chatsSaveTimer = nil
+					// Only clear the handle this callback owns: a superseded
+					// timer must not orphan its replacement.
+					if a.chatsSaveTimer == timer {
+						a.chatsSaveTimer = nil
+					}
 					if !a.stopping && a.chatsDirty {
 						a.saveChats()
 					}
 				})
 			})
+			a.chatsSaveTimer = timer
 		})
 	}()
 }
@@ -384,7 +393,7 @@ func (a *App) stopChat(c *chatState) {
 	c.orchActing = false
 	c.sending = false
 	c.pending = nil
-	c.turnsOutstanding = 0
+	c.orchQueued = 0
 	c.orchProjectID = ""
 	a.mirrorActive(c)
 	if old != nil {

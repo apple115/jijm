@@ -60,11 +60,10 @@ type chatState struct {
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []string
-	// turnsOutstanding counts turns written to the live sidecar whose
-	// turn_end has not arrived. The sidecar queues them, so at a turn_end
-	// a positive count means the next turn is already waiting there; the
-	// sidecar must not be restarted and drop it.
-	turnsOutstanding int
+	// orchQueued is the sidecar's own input queue depth, reported by its
+	// "queued" frames. A positive value means turns are already waiting
+	// there; the sidecar must not be restarted and lose them.
+	orchQueued int
 }
 
 // newChatState makes a chat with a fresh 8-hex id.
@@ -84,11 +83,22 @@ func newChatState(title, projectID string) *chatState {
 // random id can collide with a restored one, and the document filter drops
 // duplicate ids, so retry until the label is free.
 func (a *App) freshChatState(title, projectID string) *chatState {
-	for {
+	for i := 0; i < 100; i++ {
 		c := newChatState(title, projectID)
 		if a.chatByID(c.meta.ID) == nil {
 			return c
 		}
+	}
+	// A broken id source (or a test hook that always repeats itself) must
+	// not spin forever. Fall back to the first free numeric id.
+	for n := 0; ; n++ {
+		id := fmt.Sprintf("%08x", n)
+		if a.chatByID(id) != nil {
+			continue
+		}
+		c := newChatState(title, projectID)
+		c.meta.ID = id
+		return c
 	}
 }
 

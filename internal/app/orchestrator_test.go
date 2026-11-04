@@ -204,10 +204,6 @@ func TestRestartDuringInterruptClearsActing(t *testing.T) {
 	}
 
 	close(first.release)
-	a.finishInterrupt(c, gen, nil) // the late callback the generation drops
-	if c.orchActing {
-		t.Fatal("a dropped interrupt must not resurrect acting")
-	}
 
 	// The chat is usable again: it can send and stop on the new sidecar.
 	second := &countingOrch{interrupts: make(chan struct{}, 2), turns: make(chan string, 2)}
@@ -224,12 +220,34 @@ func TestRestartDuringInterruptClearsActing(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the restarted chat refused to stop")
 	}
-	a.stopOrchestrator() // acting is already true: no second interrupt
+	if !c.orchActing {
+		t.Fatal("a new stop must set acting")
+	}
+
+	// The old interrupt returns after the restart. Its callback carries the
+	// old generation, so it must not clear the new stop's acting flag.
+	a.finishInterrupt(c, gen, nil)
+	if !c.orchActing {
+		t.Fatal("a dropped interrupt cleared the current acting flag")
+	}
+	a.stopOrchestrator() // acting is still true: no second interrupt
 	select {
 	case <-second.interrupts:
 		t.Fatal("stop was sent twice while the first one acted")
 	case <-time.After(100 * time.Millisecond):
 	}
+
+	// The current interrupt completes and clears its own flag.
+	a.finishInterrupt(c, c.generation, nil)
+	if c.orchActing {
+		t.Fatal("the current interrupt did not clear acting")
+	}
+}
+
+// queuedFrame is one input-queue depth report from the sidecar.
+func queuedFrame(n int) claude.Message {
+	depth := n
+	return claude.Message{Type: "queued", Queued: &depth}
 }
 
 func TestTurnEndDefersAlignmentWhileATurnIsQueued(t *testing.T) {
@@ -263,20 +281,63 @@ func TestTurnEndDefersAlignmentWhileATurnIsQueued(t *testing.T) {
 	waitTurn(t, orch.turns, "two")
 	c.sending = false
 
-	// The first turn ends while "two" still waits in the sidecar. Restarting
-	// for the project mismatch would silently drop it.
+	// The first turn ends while the sidecar reports "two" in its queue.
+	// Restarting for the project mismatch would silently drop it.
+	a.onClaudeFor(c, queuedFrame(1))
 	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
 	select {
 	case <-restarted:
-		t.Fatal("the sidecar restarted with a sent turn still queued")
+		t.Fatal("the sidecar restarted with a turn still queued")
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	// With the queue drained, the next turn_end applies the alignment.
+	// The queue drains before the queued turn's own end, which aligns.
+	a.onClaudeFor(c, queuedFrame(0))
 	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
 	select {
 	case <-restarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("alignment never ran after the queue drained")
+	}
+}
+
+func TestMergedQueuedMessagesDoNotBlockAlignment(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	a.projectsLoaded = true
+	c := newChatState("chat 1", "p2")
+	orch := &fakeOrch{turns: make(chan string, 4)}
+	c.orch = orch
+	c.orchProjectID = "p1"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	for _, text := range []string{"one", "two", "three"} {
+		a.send(text)
+		waitTurn(t, orch.turns, text)
+		c.sending = false
+	}
+
+	// The SDK merges all three queued messages into one turn: the depth
+	// rises and drains, but exactly one turn_end arrives.
+	for _, n := range []int{1, 2, 3, 2, 1, 0} {
+		a.onClaudeFor(c, queuedFrame(n))
+	}
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a merged turn kept alignment blocked forever")
 	}
 }

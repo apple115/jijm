@@ -123,10 +123,9 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	}
 	texts := c.pending
 	c.pending = nil
-	c.turnsOutstanding += len(texts)
 
 	go func() {
-		for i, text := range texts {
+		for _, text := range texts {
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, text)
 			cancel()
@@ -137,12 +136,6 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					}
 					c.sending = false
 					c.orchWorking = false
-					// This turn and the ones after it never reached the
-					// sidecar, so they no longer owe a turn_end.
-					c.turnsOutstanding -= len(texts) - i
-					if c.turnsOutstanding < 0 {
-						c.turnsOutstanding = 0
-					}
 					a.mirrorActive(c)
 					a.notify("发送失败："+err.Error(), true)
 				})
@@ -194,11 +187,11 @@ func (a *App) restartChatOrchestrator(c *chatState) {
 	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
 		return
 	}
-	// A turn already written to the sidecar's input queue has no turn_end
-	// yet. Restarting here would close that queue and silently drop the
-	// message the person already sees. Defer to a later turn_end; calling
-	// this again from alignChatProject is enough, nothing is re-queued.
-	if c.turnsOutstanding > 0 {
+	// The sidecar still has turns in its input queue. Restarting here would
+	// close that queue and silently drop messages the person already sees.
+	// Defer to a later turn_end; calling this again from alignChatProject
+	// is enough, nothing is re-queued.
+	if c.orchQueued > 0 {
 		return
 	}
 	old := c.orch
@@ -289,9 +282,9 @@ func (a *App) alignChatProject(c *chatState) {
 	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
 		return
 	}
-	// A sent turn is still queued in the sidecar. The next turn_end will
-	// call align again; restarting now would discard that message.
-	if c.turnsOutstanding > 0 {
+	// The sidecar still has queued turns. The queued frame that drains the
+	// queue arrives before that turn's end, so a later turn_end retries.
+	if c.orchQueued > 0 {
 		return
 	}
 	if c.orchProjectID == c.meta.ProjectID {
@@ -345,13 +338,15 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		}
 	case "event":
 		a.applySDKFor(c, m.Event)
+	case "queued":
+		if m.Queued != nil {
+			c.orchQueued = *m.Queued
+		}
 	case "turn_end":
 		c.orchWorking = false
-		// This turn ended; a queued turn, if any, now owes the next
-		// turn_end. Alignment waits for that one.
-		if c.turnsOutstanding > 0 {
-			c.turnsOutstanding--
-		}
+		// A positive queue means the sidecar already holds the next turn;
+		// do not restart it. The queued frame that empties the queue comes
+		// before that turn's end, which aligns then.
 		a.alignChatProject(c)
 	case "error":
 		c.orchWorking = false
@@ -381,7 +376,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.orchStarting = false
 	c.orchActing = false
 	c.sending = false
-	c.turnsOutstanding = 0
+	c.orchQueued = 0
 	// pending is kept: a sidecar that exited before the flush still owes
 	// those turns, and the next start delivers them.
 	c.orchProjectID = ""

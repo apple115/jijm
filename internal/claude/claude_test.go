@@ -218,3 +218,40 @@ func waitMessage(t *testing.T, events <-chan Message) Message {
 		return Message{}
 	}
 }
+
+func TestQueuedFrameCarriesTheInputQueueDepth(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queued-sidecar.sh")
+	script := `#!/bin/sh
+printf '%s\n' '{"type":"ready","pid":1}'
+printf '%s\n' '{"type":"queued","count":2}'
+printf '%s\n' '{"type":"queued","count":0}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Start(ctx, Options{NodePath: "/bin/sh", SidecarPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	ready := waitMessage(t, session.Events())
+	if ready.Type != "ready" || ready.Queued != nil {
+		t.Fatalf("ready frame %+v", ready)
+	}
+	two := waitMessage(t, session.Events())
+	if two.Type != "queued" || two.Queued == nil || *two.Queued != 2 {
+		t.Fatalf("first queued frame %+v", two)
+	}
+	zero := waitMessage(t, session.Events())
+	if zero.Type != "queued" || zero.Queued == nil || *zero.Queued != 0 {
+		t.Fatalf("drained queued frame %+v", zero)
+	}
+}

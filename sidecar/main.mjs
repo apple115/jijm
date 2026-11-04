@@ -30,6 +30,9 @@ class InputQueue {
     const waiter = this.waiters.shift();
     if (waiter) waiter(item);
     else this.items.push(item);
+    // The Go side must know whether a turn is still waiting here before it
+    // restarts the sidecar: restarting closes this queue.
+    send({ type: "queued", count: this.items.length });
   }
 
   end() {
@@ -39,7 +42,11 @@ class InputQueue {
   }
 
   async next() {
-    if (this.items.length > 0) return this.items.shift();
+    if (this.items.length > 0) {
+      const item = this.items.shift();
+      send({ type: "queued", count: this.items.length });
+      return item;
+    }
     if (this.ended) return null;
     return new Promise((resolve) => this.waiters.push(resolve));
   }

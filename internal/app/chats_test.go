@@ -369,7 +369,9 @@ func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
 	old := newChatIDFunc
 	t.Cleanup(func() { newChatIDFunc = old })
 	ids := []string{"aaaaaaaa", "aaaaaaaa", "bbbbbbbb"}
+	calls := 0
 	newChatIDFunc = func() string {
+		calls++
 		if len(ids) == 0 {
 			return "cccccccc"
 		}
@@ -384,7 +386,25 @@ func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
 	if c.meta.ID != "bbbbbbbb" {
 		t.Fatalf("duplicate id kept: %q", c.meta.ID)
 	}
-	if a.chatByID(c.meta.ID) == a.chats[0] {
-		t.Fatal("freshChatState returned an existing chat")
+	// New used one id; the duplicate and the replacement are two more. A
+	// freshChatState that skipped the collision would stop at two calls.
+	if calls != 3 {
+		t.Fatalf("newChatID calls %d, want 3: the duplicate was not retried", calls)
+	}
+}
+
+func TestFreshChatStateStopsRetryingABrokenIDSource(t *testing.T) {
+	old := newChatIDFunc
+	t.Cleanup(func() { newChatIDFunc = old })
+	newChatIDFunc = func() string { return "aaaaaaaa" }
+
+	a := New("") // the default chat takes aaaaaaaa
+	c := a.freshChatState("chat 2", "")
+
+	if c.meta.ID != "00000000" {
+		t.Fatalf("fallback id %q, want 00000000", c.meta.ID)
+	}
+	if a.chatByID(c.meta.ID) != nil {
+		t.Fatal("the fallback id collides with an existing chat")
 	}
 }
