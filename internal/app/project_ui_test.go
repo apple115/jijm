@@ -1,11 +1,17 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/claude"
 	"jijm/internal/hc"
 )
 
@@ -323,5 +329,288 @@ func TestProjectMismatchClassifiesEachRun(t *testing.T) {
 		if want := r.Title() == "outside"; mismatch != want {
 			t.Errorf("%s: mismatch = %v, want %v", r.Title(), mismatch, want)
 		}
+	}
+}
+
+func TestProjectPathEditPickerUsesTheProjectMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		machine string
+		wantOn  string
+	}{
+		{"local", "", ""},
+		{"local literal", "local", ""},
+		{"remote", "box", "box"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := New("")
+			p := Project{ID: "abcdef01", Name: "jijm", Machine: tc.machine, Path: "/srv/app"}
+			a.projects = []Project{p}
+
+			a.openProjectPathEdit(p)
+			a.openProjectPathPicker()
+
+			if a.pathPicker.field != pathPickerProjectPath {
+				t.Fatalf("picker field = %q", a.pathPicker.field)
+			}
+			if a.pathPicker.on != tc.wantOn {
+				t.Fatalf("picker host = %q, want %q", a.pathPicker.on, tc.wantOn)
+			}
+			// The picker starts at, and writes back, the edited project path.
+			if got := a.pathPickerValue(pathPickerProjectPath); got != "/srv/app" {
+				t.Fatalf("picker value = %q", got)
+			}
+		})
+	}
+}
+
+func TestProjectPathSaveRequiresAnAbsolutePath(t *testing.T) {
+	store := &fakeDocStore{}
+	exec := &fakeExecClient{}
+	a := New("")
+	a.docsOverride = store
+	a.execOverride = exec
+	a.projects = testProjects()
+	a.projectsLoaded = true
+
+	a.openProjectPathEdit(a.projects[0])
+	a.projectForm.Path = "relative/dir"
+	a.saveProjectPath()
+
+	if a.projectSaving {
+		t.Fatal("an invalid path must not start a save")
+	}
+	if a.projectPathEdit.err != "项目路径必须是绝对路径" {
+		t.Fatalf("err = %q", a.projectPathEdit.err)
+	}
+	if exec.calls != 0 || len(store.sets) != 0 {
+		t.Fatalf("a relative path must not be checked or saved: calls=%d sets=%d",
+			exec.calls, len(store.sets))
+	}
+}
+
+func TestProjectPathSaveRefusedWhenThePathIsNotADirectory(t *testing.T) {
+	code := int32(1)
+	exec := &fakeExecClient{res: hc.ExecResult{
+		Code: &code, Stderr: "No such file or directory",
+	}}
+	store := &fakeDocStore{version: 3, value: json.RawMessage(`{"projects":[
+		{"id":"abcdef01","name":"jijm","machine":"box","path":"/srv/app"}]}`)}
+	a := New("")
+	a.docsOverride = store
+	a.execOverride = exec
+	a.projects = testProjects()
+	a.projectsVersion = 3
+	a.projectsBaseline = cloneProjects(a.projects)
+	a.projectsLoaded = true
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	p := a.projects[0]
+	a.openProjectPathEdit(p)
+	a.projectForm.Path = "/srv/gone"
+	a.saveProjectPath()
+	waitPosted(t, posted, func() bool { return !a.projectSaving })
+
+	if exec.calls != 1 {
+		t.Fatalf("checks = %d", exec.calls)
+	}
+	if exec.spec.On != "box" ||
+		!slices.Equal(exec.spec.Argv, []string{"test", "-d", "/srv/gone"}) {
+		t.Fatalf("check spec = %+v", exec.spec)
+	}
+	if exec.spec.Timeout != projectExecTimeout {
+		t.Fatalf("timeout = %v", exec.spec.Timeout)
+	}
+	if !a.projectPathEdit.open {
+		t.Fatal("a failed check must keep the editor open")
+	}
+	if !strings.Contains(a.projectPathEdit.err, "路径验证失败") {
+		t.Fatalf("err = %q", a.projectPathEdit.err)
+	}
+	if len(store.sets) != 0 {
+		t.Fatalf("a failed check wrote the list: %+v", store.sets)
+	}
+	if a.projectForm.Path != "/srv/gone" {
+		t.Fatalf("path lost: %q", a.projectForm.Path)
+	}
+}
+
+func TestProjectPathSaveUsesTheBaselineAndMerges(t *testing.T) {
+	code := int32(0)
+	exec := &fakeExecClient{res: hc.ExecResult{Code: &code}}
+	store := &fakeDocStore{
+		version: 8,
+		value: json.RawMessage(`{"projects":[
+			{"id":"abcdef01","name":"jijm","machine":"box","path":"/srv/app"},
+			{"id":"abcdef02","name":"docs","path":"/home/me/docs"},
+			{"id":"abcdef03","name":"other","path":"/srv/other"}]}`),
+		setErrs: []error{&hc.RPCError{Code: -32000, Message: "version conflict"}},
+	}
+	a := New("")
+	a.docsOverride = store
+	a.execOverride = exec
+	a.projects = testProjects()
+	a.projectsVersion = 7
+	a.projectsBaseline = testProjects()
+	a.projectsLoaded = true
+	a.projectForm = projectForm{Name: "draft", Path: "/draft/path"}
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.openProjectPathEdit(a.projects[0])
+	a.projectForm.Path = "/srv/renamed"
+	a.saveProjectPath()
+	waitPosted(t, posted, func() bool {
+		return !a.projectSaving && !a.projectPathEdit.open
+	})
+
+	if len(store.sets) != 2 {
+		t.Fatalf("writes = %d, want the conflicted write and the retry", len(store.sets))
+	}
+	if store.sets[0].version != 7 || store.sets[1].version != 8 {
+		t.Fatalf("versions = %d, %d", store.sets[0].version, store.sets[1].version)
+	}
+	got := make(map[string]Project)
+	for _, p := range a.projects {
+		got[p.ID] = p
+	}
+	if got["abcdef03"].Name != "other" {
+		t.Fatalf("the entry another instance added was dropped: %+v", a.projects)
+	}
+	if got["abcdef01"].Path != "/srv/renamed" {
+		t.Fatalf("path = %q", got["abcdef01"].Path)
+	}
+	if a.projectForm.Name != "draft" || a.projectForm.Path != "/draft/path" {
+		t.Fatalf("the create form was not restored: %+v", a.projectForm)
+	}
+	found := false
+	for _, n := range a.notices {
+		if strings.Contains(n.text, "项目路径已更新") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("notices = %+v", a.notices)
+	}
+}
+
+func TestProjectPathSaveRestartsTheBoundChat(t *testing.T) {
+	settingsFile(t)
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	code := int32(0)
+	a := New("")
+	a.execOverride = &fakeExecClient{res: hc.ExecResult{Code: &code}}
+	a.docsOverride = &fakeDocStore{version: 1, value: json.RawMessage(`{"projects":[
+		{"id":"abcdef01","name":"jijm","path":"/old"}]}`)}
+	a.projects = []Project{{ID: "abcdef01", Name: "jijm", Path: "/old"}}
+	a.projectsVersion = 1
+	a.projectsBaseline = cloneProjects(a.projects)
+	a.projectsLoaded = true
+	a.runCtx = context.Background()
+
+	c := newChatState("chat 1", "abcdef01")
+	c.orch = &fakeOrch{turns: make(chan string, 1)}
+	c.orchProjectID = "abcdef01"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.openProjectPathEdit(a.projects[0])
+	a.projectForm.Path = "/new"
+	a.saveProjectPath()
+	waitPosted(t, posted, func() bool {
+		return !a.projectSaving && !a.projectPathEdit.open
+	})
+
+	select {
+	case opts := <-started:
+		if opts.Cwd != "/new" {
+			t.Fatalf("the bound sidecar cwd = %q, want /new", opts.Cwd)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the bound chat's idle sidecar was not restarted")
+	}
+}
+
+func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T) {
+	code := int32(0)
+	a := New("")
+	a.execOverride = &fakeExecClient{res: hc.ExecResult{Code: &code}}
+	a.docsOverride = &fakeDocStore{version: 1, value: json.RawMessage(`{"projects":[
+		{"id":"abcdef01","name":"jijm","path":"/srv/app"}]}`)}
+	a.projects = []Project{{ID: "abcdef01", Name: "jijm", Path: "/srv/app"}}
+	a.projectsVersion = 1
+	a.projectsBaseline = cloneProjects(a.projects)
+	a.projectsLoaded = true
+	a.runs = []Run{{ID: "run1", Cwd: "/srv/app/sub", State: "live"}}
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.openProjectPathEdit(a.projects[0])
+	a.projectForm.Path = "/srv/moved"
+	a.saveProjectPath()
+	waitPosted(t, posted, func() bool {
+		return !a.projectSaving && !a.projectPathEdit.open
+	})
+
+	found := false
+	for _, n := range a.notices {
+		if n.text == "已运行的 worker 仍使用旧目录" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("notices = %+v", a.notices)
+	}
+	if len(a.runs) != 1 || a.runs[0].State != "live" || a.runs[0].Cwd != "/srv/app/sub" {
+		t.Fatalf("a running worker was touched: %+v", a.runs)
+	}
+}
+
+func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
+	a := New("")
+	a.projects = testProjects()
+	a.projectModalOpen = true
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.RightClick("project row jijm"); err != nil {
+		t.Fatalf("open the project menu: %v", err)
+	}
+	if menu := tt.Menu(); !slices.Contains(menu, "编辑路径") {
+		t.Fatalf("menu = %q", menu)
+	}
+	if err := tt.ChooseMenuItem("编辑路径"); err != nil {
+		t.Fatalf("choose edit path: %v", err)
+	}
+	if !a.projectPathEdit.open || a.projectPathEdit.id != "abcdef01" {
+		t.Fatalf("editor = %+v", a.projectPathEdit)
+	}
+	if _, ok := tt.Find("project edit path"); !ok {
+		t.Fatalf("no read-only path field: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("save project path"); !ok {
+		t.Fatalf("no save glyph: %q", tt.Texts())
+	}
+
+	// The icon on the row reaches the same editor.
+	b := New("")
+	b.projects = testProjects()
+	b.projectModalOpen = true
+	tb := ui.NewTester(b.View, 1100, 720)
+	if err := tb.Click("edit path project jijm"); err != nil {
+		t.Fatalf("click the edit-path glyph: %v", err)
+	}
+	if !b.projectPathEdit.open || b.projectPathEdit.id != "abcdef01" {
+		t.Fatalf("editor = %+v", b.projectPathEdit)
 	}
 }
