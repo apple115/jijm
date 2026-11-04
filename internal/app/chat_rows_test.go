@@ -1,12 +1,177 @@
 package app
 
 import (
+	"fmt"
+	"math/rand"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/transcript"
 )
+
+// randomChatItems builds a conversation mixing people's messages, the
+// orchestrator's text, notices and runs of tool calls, with unique IDs.
+func randomChatItems(seed int64, n int) []ChatItem {
+	r := rand.New(rand.NewSource(seed))
+	items := make([]ChatItem, 0, n)
+	for len(items) < n {
+		switch r.Intn(4) {
+		case 0:
+			items = append(items, ChatItem{ID: fmt.Sprintf("user:%d", len(items)), Kind: ChatUser, Text: "hi"})
+		case 1:
+			items = append(items, ChatItem{ID: fmt.Sprintf("asst:%d", len(items)), Kind: ChatAssistant, Text: "ok"})
+		case 2:
+			// A run of one to five calls: lone ones must stay normal rows.
+			for k := r.Intn(5); k >= 0 && len(items) < n; k-- {
+				items = append(items, toolItem(fmt.Sprintf("tool:%d", len(items)), "ls", true, true))
+			}
+		default:
+			items = append(items, ChatItem{ID: fmt.Sprintf("notice:%d", len(items)), Kind: ChatNotice, Text: "note"})
+		}
+	}
+	return items
+}
+
+func TestChatRowsAndKeysMatchChatRowKey(t *testing.T) {
+	items := randomChatItems(7, 2000)
+	rows, keys := chatRowsAndKeys(items)
+	if len(rows) != len(keys) {
+		t.Fatalf("rows = %d, keys = %d", len(rows), len(keys))
+	}
+	covered := 0
+	for i := range rows {
+		want := chatRowKey(items, i)
+		if keys[i] != want {
+			t.Fatalf("key %d = %q, want %q", i, keys[i], want)
+		}
+		if got := rows[i].key(); got != want {
+			t.Fatalf("row %d key = %q, want %q", i, got, want)
+		}
+		if len(rows[i].tools) > 0 {
+			covered += len(rows[i].tools)
+		} else {
+			covered++
+		}
+	}
+	if covered != len(items) {
+		t.Fatalf("rows cover %d items, want %d", covered, len(items))
+	}
+}
+
+// TestChatRowsAndKeysReadsEachItemOnce counts the builder's reads: the row
+// and key pass must look at every item exactly once, as a single pass,
+// rather than recounting from the start for each key.
+func TestChatRowsAndKeysReadsEachItemOnce(t *testing.T) {
+	items := randomChatItems(11, 2000)
+	var visits []int
+	rowItemVisit = func(index int) { visits = append(visits, index) }
+	defer func() { rowItemVisit = nil }()
+
+	chatRowsAndKeys(items)
+
+	if len(visits) != len(items) {
+		t.Fatalf("%d visits for %d items", len(visits), len(items))
+	}
+	for i, got := range visits {
+		if got != i {
+			t.Fatalf("visit %d read item %d", i, got)
+		}
+	}
+}
+
+// TestChatListKeysStayWithRowsAcrossInteraction drives the real list and
+// checks that each row keeps its key as the person chooses a row, opens
+// and closes a folded group, a tool finishes, and the list scrolls.
+func TestChatListKeysStayWithRowsAcrossInteraction(t *testing.T) {
+	a := New("")
+	const messages = 60
+	for i := 0; i < messages; i++ {
+		kind := ChatUser
+		if i%2 == 1 {
+			kind = ChatAssistant
+		}
+		a.chat = append(a.chat, ChatItem{
+			ID:   fmt.Sprintf("msg:%d", i),
+			Kind: kind,
+			Text: fmt.Sprintf("message %d", i),
+		})
+	}
+	a.chat = append(a.chat,
+		toolItem("tool:a", "git status", true, true),
+		toolItem("tool:b", "go test ./...", true, true),
+		ChatItem{ID: "msg:done", Kind: ChatAssistant, Text: "done"},
+	)
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+
+	_, stable := chatRowsAndKeys(a.chat)
+	for i := range stable {
+		if got := chatRowKey(a.chat, i); got != stable[i] {
+			t.Fatalf("key %d = %q, reference %q", i, stable[i], got)
+		}
+	}
+	check := func(step string) {
+		t.Helper()
+		for i, want := range stable {
+			got, ok := a.chatList.Key(i).(string)
+			if !ok {
+				t.Fatalf("%s: key %d has type %T", step, i, a.chatList.Key(i))
+			}
+			if got != want {
+				t.Fatalf("%s: key %d = %q, want %q", step, i, got, want)
+			}
+		}
+	}
+	check("first frame")
+
+	// Choosing a row follows its key rather than staying at an index.
+	sel := -1
+	a.chatList.Selected = &sel
+	tt.Frame()
+	// Click the row, not the selectable text in it.
+	r, ok := tt.Find("message 59")
+	if !ok {
+		t.Fatal("message 59 is not shown")
+	}
+	tt.ClickAt(1050, r.Y+r.H/2)
+	tt.Frame()
+	if sel < 0 {
+		t.Fatalf("click did not choose a row: %d", sel)
+	}
+	check("row choice")
+
+	// Opening and closing a folded group redraws its row, not its identity.
+	group := "tool group 2 go test ./..."
+	if err := tt.Click(group); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.toolGroups["tool:a"] {
+		t.Fatalf("group did not open: %+v", a.toolGroups)
+	}
+	check("group open")
+	if err := tt.Click(group); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.toolGroups["tool:a"] {
+		t.Fatalf("group did not close: %+v", a.toolGroups)
+	}
+	check("group closed")
+
+	// A tool finishing changes the header glyph, not the row's key.
+	a.chat[messages].ToolDone = false
+	a.chat[messages].ToolOK = false
+	tt.Frame()
+	check("group running")
+
+	// Scrolling asks for the keys of other rows; they stay the same.
+	tt.Scroll(650, 400, 0, -600)
+	tt.Frame()
+	check("scrolled")
+}
 
 func toolItem(id, cmd string, done, ok bool) ChatItem {
 	return ChatItem{ID: id, Kind: ChatTool, ToolName: "Bash", ToolDetail: cmd, ToolDone: done, ToolOK: ok}
