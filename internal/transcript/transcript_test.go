@@ -51,17 +51,17 @@ func TestParseSample(t *testing.T) {
 	if text.Role != "assistant" || text.Text != "running it" {
 		t.Errorf("assistant text = %+v", text)
 	}
-	if call.ToolName != "Bash" || call.ToolInput != `{"command":"ls"}` {
+	if call.ToolName != "Bash" || call.ToolInput != `{"command":"ls"}` || call.ToolID != "t1" {
 		t.Errorf("tool_use = %+v", call)
 	}
 	if !call.Time.Equal(time.Date(2026, 11, 4, 8, 22, 57, 0, time.UTC)) {
 		t.Errorf("tool_use time = %v", call.Time)
 	}
 
-	if r1 := items[3]; r1.ToolResult != "file.txt" || !r1.ToolOK {
+	if r1 := items[3]; r1.ToolResult != "file.txt" || !r1.ToolOK || r1.ToolID != "t1" {
 		t.Errorf("string tool_result = %+v", r1)
 	}
-	if r2 := items[4]; r2.ToolResult != "line one\nline two" || r2.ToolOK {
+	if r2 := items[4]; r2.ToolResult != "line one\nline two" || r2.ToolOK || r2.ToolID != "t2" {
 		t.Errorf("array tool_result = %+v", r2)
 	}
 	if s1 := items[5]; s1.Role != "system" || s1.Text != "command output" {
@@ -100,6 +100,31 @@ func TestParseImageBlock(t *testing.T) {
 	}
 	if items[1].Text != "what is this?" || items[1].Images != 0 {
 		t.Errorf("text item = %+v", items[1])
+	}
+}
+
+// TestParseSkipsSidechain drops subagent turns: they belong to another
+// conversation and would otherwise be spliced into the main chat.
+func TestParseSkipsSidechain(t *testing.T) {
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"main"}}
+{"type":"assistant","uuid":"s1","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"subagent"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"user","uuid":"s2","isSidechain":true,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"sub output"}]}}
+{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"main reply"}]}}
+`
+	items, err := Parse(strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("got %d items, want 2: %+v", len(items), items)
+	}
+	if items[0].UUID != "u1" || items[1].UUID != "a1" {
+		t.Fatalf("sidechain rows leaked into replay: %+v", items)
+	}
+	for _, it := range items {
+		if it.ToolName != "" || it.ToolResult != "" {
+			t.Errorf("sidechain tool rows leaked: %+v", it)
+		}
 	}
 }
 

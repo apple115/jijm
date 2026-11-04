@@ -550,13 +550,19 @@ func (a *App) appendHistoryNotice(c *chatState) {
 
 // historyItems maps the neutral transcript rows onto the chat. Text blocks
 // keep their role, tool calls become activity rows, and a tool result
-// completes the oldest call still waiting for one (the transcript item
-// does not carry the tool_use id).
+// completes the call named by its tool_use id. Results without an id fall
+// back to the oldest call still waiting for one.
 func historyItems(items []transcript.Item) []ChatItem {
 	out := make([]ChatItem, 0, len(items))
 	textSeq := make(map[string]int)
 	toolSeq := make(map[string]int)
-	var openTools []string
+	// openTools holds the out indexes of calls awaiting a result, oldest
+	// first. openToolAt pairs a tool_use id with its row so parallel calls
+	// whose results arrive out of order land on the right row; openToolID is
+	// the reverse lookup used to forget the id once a result claims it.
+	var openTools []int
+	openToolAt := make(map[string]int)
+	openToolID := make(map[int]string)
 	// lastUser is the bubble the current message's blocks may extend. It
 	// lets a message's images and text share one bubble instead of one
 	// bubble per content block.
@@ -577,7 +583,12 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
 				ToolUnknown: true, // until a result says otherwise
 			})
-			openTools = append(openTools, id)
+			row := len(out) - 1
+			openTools = append(openTools, row)
+			if it.ToolID != "" {
+				openToolAt[it.ToolID] = row
+				openToolID[row] = it.ToolID
+			}
 		case it.Images > 0 && it.Role == "user":
 			// The transcript keeps only that a picture existed; draw the
 			// placeholder instead of loading its base64 into memory.
@@ -624,22 +635,41 @@ func historyItems(items []transcript.Item) []ChatItem {
 			})
 		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
 			lastUser = -1
-			if len(openTools) == 0 {
+			row := -1
+			if it.ToolID != "" {
+				// Pair by id so parallel calls do not steal each other's
+				// results. An unknown id stays unmatched rather than
+				// completing some unrelated open call.
+				if at, ok := openToolAt[it.ToolID]; ok {
+					row = at
+				}
+			} else if len(openTools) > 0 {
+				row = openTools[0]
+			}
+			if row < 0 {
 				continue
 			}
-			id := openTools[0]
-			openTools = openTools[1:]
-			for i := range out {
-				if out[i].ID != id {
-					continue
-				}
-				out[i].ToolDone = true
-				out[i].ToolOK = it.ToolOK
-				out[i].ToolUnknown = false
-				out[i].ToolSummary = truncate(stripANSI(it.ToolResult), 2000)
-				break
+			openTools = dropOpenTool(openTools, row)
+			if id, ok := openToolID[row]; ok {
+				delete(openToolID, row)
+				delete(openToolAt, id)
 			}
+			out[row].ToolDone = true
+			out[row].ToolOK = it.ToolOK
+			out[row].ToolUnknown = false
+			out[row].ToolSummary = truncate(stripANSI(it.ToolResult), 2000)
 		}
 	}
 	return out
+}
+
+// dropOpenTool removes row from the queue of calls awaiting a result,
+// keeping the remaining order.
+func dropOpenTool(queue []int, row int) []int {
+	for i, q := range queue {
+		if q == row {
+			return append(queue[:i], queue[i+1:]...)
+		}
+	}
+	return queue
 }
