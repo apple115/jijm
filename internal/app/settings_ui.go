@@ -39,8 +39,14 @@ var (
 // cfg holds the values that are actually applied and saved; the form only
 // holds what the person is choosing.
 type settingsFormState struct {
-	modelChoice   string
-	modelCustom   string
+	modelChoice string
+	// modelCustom is the draft model id the field is editing. It becomes
+	// the applied model only when the field is submitted or loses the
+	// focus: a half-typed id must never restart the idle sidecars.
+	modelCustom string
+	// modelFocused is whether the custom field held the focus on the last
+	// frame; the first frame without it is the blur that commits.
+	modelFocused  bool
 	theme         string
 	notifications bool
 	picker        filePickerState
@@ -75,6 +81,7 @@ func (a *App) openSettings() {
 	a.settingsOpen = true
 	f := &a.settingsForm
 	f.modelChoice, f.modelCustom = modelSelection(a.cfg.Model)
+	f.modelFocused = false
 	f.theme = a.cfg.themePreference()
 	f.notifications = a.cfg.notificationsEnabled()
 	f.picker = filePickerState{}
@@ -155,16 +162,31 @@ func (a *App) settingsView(c *ui.Context) {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("model")
 			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Changed() {
+				// The chosen option is an explicit commit; a later custom
+				// draft starts unfocused so it is not applied by a stale
+				// blur from before the switch.
+				f.modelFocused = false
 				a.applySettingsModel()
 			}
 		})
 		if f.modelChoice == "custom" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("model id")
-				if ui.TextInput(c, &f.modelCustom).Label("model id").
-					Placeholder("model id").Grow(1).Changed() {
+				in := ui.TextInput(c, &f.modelCustom).Label("model id").
+					Placeholder("model id").Grow(1)
+				// Typing only edits the draft. Enter, leaving the field, and
+				// the check glyph commit it; nothing restarts a sidecar per
+				// keystroke.
+				switch {
+				case in.Submitted():
+					a.applySettingsModel()
+				case f.modelFocused && !in.Focused():
 					a.applySettingsModel()
 				}
+				f.modelFocused = in.Focused()
+				iconButton(c, iconCheck, "apply model", "应用模型",
+					modelFromForm(f.modelChoice, f.modelCustom) == a.cfg.Model,
+					a.applySettingsModel)
 			})
 		}
 

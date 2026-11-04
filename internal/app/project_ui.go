@@ -472,8 +472,8 @@ func (a *App) createProject() {
 		a.notify("项目列表尚未加载", true)
 		return
 	}
-	client := a.hc
-	if client == nil {
+	client := a.projectExec()
+	if client == nil || a.docStore() == nil {
 		a.notify("hc 未连接", true)
 		return
 	}
@@ -500,7 +500,9 @@ func (a *App) createProject() {
 		Created: time.Now().Unix(),
 	}
 
-	next := append(append([]Project{}, a.projects...), p)
+	// The list is not copied here: the check runs off the UI thread while a
+	// reconcile may install projects another instance added. The write
+	// builds its list from a.projects when the check succeeds.
 	a.projectSaving = true
 
 	go func() {
@@ -516,6 +518,10 @@ func (a *App) createProject() {
 		}
 		a.submit(func() {
 			a.projectSaving = false
+			// Read the list now, with the baseline and version that belong
+			// to it: writing the snapshot taken before the check would
+			// silently drop an entry a reconcile installed meanwhile.
+			next := append(append([]Project{}, a.projects...), p)
 			a.saveProjectsList(next, func() {
 				a.projectForm = projectForm{Machine: "local"}
 			})

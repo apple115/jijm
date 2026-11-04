@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/claude"
@@ -82,6 +83,74 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 	if len(a.draftImages) != 0 || len(c.images) != 0 {
 		t.Fatalf("chip not removed: %+v %+v", a.draftImages, c.images)
 	}
+}
+
+// TestPickedImagesStayWithTheChatThatOpenedTheDialog is the audit case:
+// the picker used to install its answer into whichever chat was active
+// when the dialog closed, so a switch while choosing attached the pictures
+// to the wrong conversation.
+func TestPickedImagesStayWithTheChatThatOpenedTheDialog(t *testing.T) {
+	old := pickImagePaths
+	t.Cleanup(func() { pickImagePaths = old })
+	path := writeImage(t, "shot.png", pngBytes(t))
+	pickImagePaths = func(*mygo.Window) ([]string, error) {
+		return []string{path}, nil
+	}
+
+	a := New("")
+	first := newChatState("first", "")
+	second := newChatState("second", "")
+	a.chats = []*chatState{first, second}
+	a.loadActiveMirror(first)
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+
+	a.pickImagesFor(first.meta.ID, nil)
+	var install func()
+	select {
+	case install = <-posted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the picked file was never decoded")
+	}
+
+	// The person moves to another chat before the answer lands.
+	a.loadActiveMirror(second)
+	install()
+
+	if len(a.draftImages) != 0 || len(second.images) != 0 || len(first.images) != 0 {
+		t.Fatalf("a picked picture landed after a chat switch: draft=%d first=%d second=%d",
+			len(a.draftImages), len(first.images), len(second.images))
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "已切换会话") {
+		t.Fatalf("notices = %+v", a.notices)
+	}
+
+	// The same answer is installed when the chat stayed the one that asked.
+	a.notices = nil
+	a.loadActiveMirror(first)
+	a.installPickedImages(first.meta.ID, []imageLoad{{
+		name: "shot.png",
+		mime: "image/png",
+		data: pngBytes(t),
+		src:  decodeTestSource(t),
+	}})
+	if len(a.draftImages) != 1 || len(first.images) != 1 {
+		t.Fatalf("the answer was not installed in its chat: draft=%d first=%d",
+			len(a.draftImages), len(first.images))
+	}
+	if len(a.notices) != 0 {
+		t.Fatalf("a matching chat produced notices: %+v", a.notices)
+	}
+}
+
+// decodeTestSource returns a decoded picture the way the dialog's reads do.
+func decodeTestSource(t *testing.T) ui.ImageSource {
+	t.Helper()
+	src, err := decodePicture(pngBytes(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src
 }
 
 func TestAddImagePathsRejectsUnsupportedAndOversize(t *testing.T) {

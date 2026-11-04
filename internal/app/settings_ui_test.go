@@ -129,6 +129,151 @@ func TestModelChangeRestartsAnIdleSidecar(t *testing.T) {
 	}
 }
 
+// modelRestartChat is a chat whose idle sidecar records its model, so a
+// test can count how often a settings edit restarts it.
+func modelRestartChat(t *testing.T, a *App, cfgModel string) <-chan claude.Options {
+	t.Helper()
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 4)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a.runCtx = context.Background()
+	a.cfg.Model = cfgModel
+	c := newChatState("chat 1", "")
+	c.orch = &fakeOrch{}
+	c.orchModel = cfgModel
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	return started
+}
+
+// TestModelCustomFieldCommitsOnlyOnSubmit types an id one key at a time:
+// no keystroke may restart the idle sidecar, and Enter applies the final
+// id exactly once. The old code applied every intermediate id.
+func TestModelCustomFieldCommitsOnlyOnSubmit(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	started := modelRestartChat(t, a, "old-model")
+	a.openSettings()
+	// Start from an empty draft so the typed value is exactly what shows.
+	a.settingsForm.modelCustom = ""
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("model id"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"n", "e", "w"} {
+		tt.Type(s)
+		tt.Frame()
+		select {
+		case opts := <-started:
+			t.Fatalf("typing %q restarted the sidecar with %q", s, opts.Model)
+		default:
+		}
+	}
+	if a.cfg.Model != "old-model" {
+		t.Fatalf("a draft changed the applied model: %q", a.cfg.Model)
+	}
+	if a.settingsForm.modelCustom != "new" {
+		t.Fatalf("draft = %q, want the typed id", a.settingsForm.modelCustom)
+	}
+
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+
+	if a.cfg.Model != "new" {
+		t.Fatalf("Enter applied %q, want new", a.cfg.Model)
+	}
+	select {
+	case opts := <-started:
+		if opts.Model != "new" {
+			t.Fatalf("restarted with %q", opts.Model)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("submitting the field did not apply the model")
+	}
+	select {
+	case opts := <-started:
+		t.Fatalf("submitting restarted the sidecar twice: %q", opts.Model)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestModelCustomFieldCommitsOnBlur checks that leaving the field applies
+// the draft once, like clicking elsewhere does.
+func TestModelCustomFieldCommitsOnBlur(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	started := modelRestartChat(t, a, "old-model")
+	a.openSettings()
+	a.settingsForm.modelCustom = ""
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("model id"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("blur-model")
+	tt.Frame()
+	select {
+	case opts := <-started:
+		t.Fatalf("typing restarted the sidecar: %q", opts.Model)
+	default:
+	}
+
+	if err := tt.Click("theme"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if a.cfg.Model != "blur-model" {
+		t.Fatalf("blur applied %q", a.cfg.Model)
+	}
+	select {
+	case opts := <-started:
+		if opts.Model != "blur-model" {
+			t.Fatalf("restarted with %q", opts.Model)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blur did not apply the model")
+	}
+}
+
+// TestModelCustomFieldExplicitSaveAppliesTheDraft covers the check glyph.
+func TestModelCustomFieldExplicitSaveAppliesTheDraft(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	started := modelRestartChat(t, a, "old-model")
+	a.openSettings()
+	a.settingsForm.modelCustom = "saved-model"
+	a.settingsOpen = true
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if err := tt.Click("apply model"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if a.cfg.Model != "saved-model" {
+		t.Fatalf("save applied %q", a.cfg.Model)
+	}
+	select {
+	case opts := <-started:
+		if opts.Model != "saved-model" {
+			t.Fatalf("restarted with %q", opts.Model)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the save glyph did not apply the model")
+	}
+}
+
 func TestModelChangeWaitsForTurnEnd(t *testing.T) {
 	settingsFile(t)
 	old := startSidecar
