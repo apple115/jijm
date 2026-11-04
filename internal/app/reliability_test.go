@@ -1,0 +1,483 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/claude"
+)
+
+// TestSDKResultErrorKeepsSubtypeAndErrors covers the first failure mode:
+// the result frame is the only place the SDK reports some errors, and it
+// carries them in errors, not result.
+func TestSDKResultErrorKeepsSubtypeAndErrors(t *testing.T) {
+	a := New("")
+	a.applySDK(json.RawMessage(`{
+		"type":"result","subtype":"error_during_execution","is_error":true,
+		"errors":["permission denied","retry with a smaller context"]
+	}`))
+	last := a.chat[len(a.chat)-1]
+	if last.Kind != ChatNotice || !last.IsErr ||
+		!strings.Contains(last.Text, "error_during_execution") ||
+		!strings.Contains(last.Text, "permission denied") ||
+		!strings.Contains(last.Text, "retry with a smaller context") {
+		t.Fatalf("result error row %+v", last)
+	}
+
+	// No result and no errors still leaves the subtype on screen instead of
+	// silently dropping the error.
+	a.applySDK(json.RawMessage(`{"type":"result","subtype":"error_max_turns","is_error":true}`))
+	last = a.chat[len(a.chat)-1]
+	if last.Kind != ChatNotice || !last.IsErr || !strings.Contains(last.Text, "error_max_turns") {
+		t.Fatalf("empty result error row %+v", last)
+	}
+}
+
+// TestTurnEndErrorFrameShowsSubtypeAndErrors feeds the sidecar's turn_end
+// frame on its own, the fallback path when no result event explains it.
+func TestTurnEndErrorFrameShowsSubtypeAndErrors(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.onClaudeFor(c, claude.Message{
+		Type:    "turn_end",
+		Subtype: "error_during_execution",
+		IsError: true,
+		Errors:  []string{"sidecar exploded"},
+	})
+	last := c.items[len(c.items)-1]
+	if last.Kind != ChatNotice || !last.IsErr ||
+		!strings.Contains(last.Text, "error_during_execution") ||
+		!strings.Contains(last.Text, "sidecar exploded") {
+		t.Fatalf("turn_end error row %+v", last)
+	}
+}
+
+// TestTurnEndDoesNotRepeatTheResultError keeps a real stream from showing
+// the same failure twice: the result event precedes turn_end.
+func TestTurnEndDoesNotRepeatTheResultError(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.applySDKFor(c, json.RawMessage(`{
+		"type":"result","subtype":"error_during_execution","is_error":true,
+		"errors":["boom"]
+	}`))
+	n := len(c.items)
+	a.onClaudeFor(c, claude.Message{
+		Type:    "turn_end",
+		Subtype: "error_during_execution",
+		IsError: true,
+		Errors:  []string{"boom"},
+	})
+	if len(c.items) != n {
+		t.Fatalf("turn_end repeated the result error: %+v", c.items)
+	}
+}
+
+// TestChatTabMarksALostSidecar draws the error on the tab itself, so a
+// background chat whose sidecar died is visible before it is selected.
+func TestChatTabMarksALostSidecar(t *testing.T) {
+	render := func(second *chatState) *ui.Tester {
+		a := New("")
+		first := newChatState("chat 1", "")
+		a.chats = []*chatState{first, second}
+		a.activeChatID = first.meta.ID
+		a.loadActiveMirror(first)
+		return ui.NewTester(a.View, 1100, 720)
+	}
+
+	failed := newChatState("chat 2", "")
+	failed.orchErr = "Claude 编排器已退出"
+	if tt := render(failed); !tt.HasText("chat error chat 2") {
+		t.Fatalf("the failed tab has no marker: %q", tt.Texts())
+	}
+
+	// A chat with messages but no sidecar and no recorded error is lost
+	// just the same.
+	unstarted := newChatState("chat 2", "")
+	unstarted.items = []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "hello"}}
+	if tt := render(unstarted); !tt.HasText("chat error chat 2") {
+		t.Fatalf("a nil sidecar left no marker: %q", tt.Texts())
+	}
+}
+
+// TestBackgroundChatExitToasts checks that a sidecar death in a chat that
+// is not on screen still reaches the person.
+func TestBackgroundChatExitToasts(t *testing.T) {
+	a := New("")
+	first := newChatState("chat 1", "")
+	second := newChatState("chat 2", "")
+	second.orch = &fakeOrch{}
+	a.chats = []*chatState{first, second}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.onChatOrchestratorClosed(second)
+
+	if len(a.notices) != 1 || !a.notices[0].isErr ||
+		!strings.Contains(a.notices[0].text, "chat 2") {
+		t.Fatalf("no toast for the background chat: %+v", a.notices)
+	}
+	if second.orchErr == "" {
+		t.Fatal("the closed sidecar left no error state")
+	}
+	last := second.items[len(second.items)-1]
+	if last.Kind != ChatNotice || !last.IsErr {
+		t.Fatalf("no error row in the background chat: %+v", last)
+	}
+}
+
+func TestNotifyKeyIncludesLostAndRemovedState(t *testing.T) {
+	for _, status := range []string{"lost", "removed"} {
+		key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: status})
+		if want := "t1|3|" + status; key != want {
+			t.Fatalf("%s key %q, want %q", status, key, want)
+		}
+	}
+	if notifyKey(Run{Terminal: "t1", Turn: 3, Status: "done"}) ==
+		notifyKey(Run{Terminal: "t1", Turn: 3, Status: "lost"}) {
+		t.Fatal("a done run and a lost run at the same turn share a key")
+	}
+}
+
+func TestSidecarStderrIsWrittenToTheLogFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_LOG_DIR", dir)
+
+	log := &sidecarLog{}
+	if _, err := log.Write([]byte("node: cannot find module\n")); err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	want := filepath.Join(dir, "sidecar.log")
+	if got := log.Ensure(); got != want {
+		t.Fatalf("log path %q, want %q", got, want)
+	}
+	raw, err := os.ReadFile(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "cannot find module") {
+		t.Fatalf("stderr not on disk: %q", raw)
+	}
+}
+
+func TestStartChatOrchestratorSendsStderrToTheLog(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+	if opts.Stderr != a.orchLog {
+		t.Fatalf("sidecar stderr %T, want the app log", opts.Stderr)
+	}
+}
+
+// closeRecorderSidecar reports Close so a force restart can be observed.
+type closeRecorderSidecar struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (o *closeRecorderSidecar) Turn(context.Context, string, ...claude.Image) error { return nil }
+func (o *closeRecorderSidecar) Interrupt(context.Context) error                     { return nil }
+func (o *closeRecorderSidecar) Events() <-chan claude.Message                       { return nil }
+func (o *closeRecorderSidecar) Close() error {
+	o.once.Do(func() { close(o.closed) })
+	return nil
+}
+
+func TestForceRestartReplacesALiveSidecar(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	c := newChatState("chat 1", "")
+	oldSidecar := &closeRecorderSidecar{closed: make(chan struct{})}
+	c.orch = oldSidecar
+	c.orchWorking = true // a wedged turn must not veto a person's restart
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.forceRestartOrchestrator()
+
+	waitOptions(t, restarted)
+	select {
+	case <-oldSidecar.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the forced restart did not close the old sidecar")
+	}
+	if c.orchWorking || c.orchQueued != 0 {
+		t.Fatalf("forced restart kept stale state: %+v", c)
+	}
+}
+
+func TestResumeFailureOffersANewSessionWithoutTheOldID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	t.Setenv("JIJM_SETTINGS", path)
+	if err := saveSettings(settingsState{SessionID: "sess-old"}); err != nil {
+		t.Fatal(err)
+	}
+
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	starts := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		starts <- opts
+		if opts.Resume != "" {
+			return nil, errors.New("No conversation found with session ID: " + opts.Resume)
+		}
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	c.meta.SessionID = "sess-old"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	first := waitOptions(t, starts)
+	if first.Resume != "sess-old" {
+		t.Fatalf("first start resumed %q", first.Resume)
+	}
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the failed start was never reported")
+	}
+	if !strings.Contains(c.orchErr, "会话不存在") && !strings.Contains(c.orchErr, "无法恢复") {
+		t.Fatalf("resume failure text %q", c.orchErr)
+	}
+	last := c.items[len(c.items)-1]
+	if last.Kind != ChatNotice || last.Action != chatActionNewSession {
+		t.Fatalf("the error row has no new-session action: %+v", last)
+	}
+
+	// The offer clears both copies of the old id and starts without it.
+	a.startNewSessionFor(c)
+	second := waitOptions(t, starts)
+	if second.Resume != "" {
+		t.Fatalf("new session still resumed %q", second.Resume)
+	}
+	if c.meta.SessionID != "" {
+		t.Fatalf("chat kept session id %q", c.meta.SessionID)
+	}
+	waitSettings()
+	if got := loadSettings().SessionID; got != "" {
+		t.Fatalf("legacy settings kept session id %q", got)
+	}
+}
+
+func TestUnavailableSidecarTextDiffersFromAResumeFailure(t *testing.T) {
+	a := New("")
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.failChatStart(c, c.generation, "",
+		errors.Join(claude.ErrUnavailable, errors.New("node not found in PATH")))
+
+	if !strings.Contains(c.orchErr, "Node/sidecar 不可用") {
+		t.Fatalf("unavailable text %q", c.orchErr)
+	}
+	if strings.Contains(c.orchErr, "会话不存在") {
+		t.Fatalf("an unavailable sidecar was reported as a missing session: %q", c.orchErr)
+	}
+}
+
+// TestDeletedProjectRefreshesEveryChatSidecar covers a background chat
+// still bound to a deleted project: switching back must not keep its old
+// working directory.
+func TestDeletedProjectRefreshesEveryChatSidecar(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/projects/p2"}}
+	a.projectsLoaded = true
+
+	first := newChatState("chat 1", "p2")
+	first.orch = &fakeOrch{}
+	first.orchProjectID = "p2"
+	background := newChatState("chat 2", "p1")
+	background.orch = &fakeOrch{}
+	background.orchProjectID = "p1"
+	a.chats = []*chatState{first, background}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.syncOrchestratorProject()
+
+	if background.meta.ProjectID != "" {
+		t.Fatalf("deleted project kept on the background chat: %q", background.meta.ProjectID)
+	}
+	opts := waitOptions(t, restarted)
+	if opts.Cwd != "/local/work" {
+		t.Fatalf("background sidecar cwd %q, want the local fallback", opts.Cwd)
+	}
+	if strings.Contains(opts.SystemPrompt, "/projects/p1") {
+		t.Fatalf("the background sidecar kept the deleted project prompt:\n%s", opts.SystemPrompt)
+	}
+}
+
+// TestSelectChatRefreshesAStaleSidecar covers a background chat whose idle
+// sidecar was started before its project was known.
+func TestSelectChatRefreshesAStaleSidecar(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/projects/p2"}}
+	a.projectsLoaded = true
+
+	first := newChatState("chat 1", "")
+	background := newChatState("chat 2", "p2")
+	background.orch = &fakeOrch{}
+	background.orchProjectID = "" // started before the project was known
+	a.chats = []*chatState{first, background}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+
+	a.selectChat(background.meta.ID)
+
+	opts := waitOptions(t, restarted)
+	if opts.Cwd != "/projects/p2" {
+		t.Fatalf("switched-to sidecar cwd %q, want the project path", opts.Cwd)
+	}
+}
+
+func TestQueueDepthIsVisibleNextToTheOrchestratorIcon(t *testing.T) {
+	a := New("")
+	a.onClaudeFor(a.active(), queuedFrame(2))
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("+2") {
+		t.Fatalf("queue depth is invisible: %q", tt.Texts())
+	}
+
+	// The count is what still waits in the sidecar queue: when the SDK
+	// picks a turn up the frame reports the smaller depth.
+	b := New("")
+	b.onClaudeFor(b.active(), queuedFrame(2))
+	b.onClaudeFor(b.active(), queuedFrame(0))
+	tt = ui.NewTester(b.View, 1100, 720)
+	if tt.HasText("+2") || tt.HasText("+0") {
+		t.Fatalf("a consumed turn still shows as queued: %q", tt.Texts())
+	}
+}
+
+// failingTurnSidecar fails every Turn, like a closed stdin pipe.
+type failingTurnSidecar struct {
+	err error
+}
+
+func (f *failingTurnSidecar) Turn(context.Context, string, ...claude.Image) error { return f.err }
+func (f *failingTurnSidecar) Interrupt(context.Context) error                     { return nil }
+func (f *failingTurnSidecar) Close() error                                        { return nil }
+func (f *failingTurnSidecar) Events() <-chan claude.Message                       { return nil }
+
+func TestTurnWriteFailureKeepsTheMessageForAResend(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.orch = &failingTurnSidecar{err: errors.New("broken pipe")}
+	a.mirrorActive(c)
+
+	a.send("hello")
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the failed write was never reported")
+	}
+
+	if len(c.pending) != 1 || c.pending[0].text != "hello" {
+		t.Fatalf("the failed turn was dropped: %v", c.pending)
+	}
+	var row *ChatItem
+	for i := range c.items {
+		if c.items[i].Kind == ChatUser {
+			row = &c.items[i]
+		}
+	}
+	if row == nil || !row.Undelivered {
+		t.Fatalf("the user row is not marked undelivered: %+v", c.items)
+	}
+	last := c.items[len(c.items)-1]
+	if last.Kind != ChatNotice || !last.IsErr ||
+		!strings.Contains(last.Text, "未送达") {
+		t.Fatalf("no delivery error row: %+v", last)
+	}
+
+	// The kept turn goes out on the next sidecar.
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	a.flushChatPending(c, orch, c.generation)
+	waitTurn(t, orch.turns, "hello")
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the resend never reported success")
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after a successful resend: %v", c.pending)
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatUser && item.Undelivered {
+			t.Fatalf("the resent row is still marked undelivered: %+v", item)
+		}
+	}
+}

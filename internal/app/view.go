@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -244,10 +245,12 @@ func (a *App) chatHeader(c *ui.Context) {
 		// Files show their own error or empty state when it is absent.
 		iconButtonTinted(c, iconGit, "git panel", "Git 面板", gitColor,
 			false, a.toggleGitPanel)
-		if a.orch == nil && !a.orchStarting {
-			iconButton(c, iconRefresh, "restart orchestrator", "重启编排器",
-				false, a.restartOrchestrator)
+		restartTip := "重启编排器"
+		if a.orch != nil {
+			restartTip = "强制重启编排器"
 		}
+		iconButton(c, iconRefresh, "restart orchestrator", restartTip,
+			a.runCtx == nil, a.forceRestartOrchestrator)
 		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
 		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
 	})
@@ -348,10 +351,18 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 	if item.IsErr {
 		color = t.Danger
 	}
-	ui.Row(c).Gap(6).Justify(ui.Center).Children(func() {
+	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(11).TextColor(color)
 		ui.Text(c, item.Text).FontSize(11).TextColor(color).
 			Selectable().MaxWidth(640)
+		switch item.Action {
+		case chatActionNewSession:
+			iconButton(c, iconPlus, "new session", "开始新会话（清除旧会话 id）",
+				false, a.startNewSession)
+		case chatActionOpenLog:
+			iconButton(c, iconFolder, "open logs", "打开 sidecar 日志",
+				false, a.openOrchestratorLog)
+		}
 	})
 }
 
@@ -373,6 +384,17 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 			}
 			if item.Text != "" {
 				ui.Text(c, item.Text).FontSize(13).Selectable().TextColor(t.AccentText)
+			}
+			if item.Undelivered {
+				// The row stays so the message is not lost; the mark says
+				// the sidecar never accepted this turn and it can be sent
+				// again.
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+						Label("undelivered message")
+					ui.Text(c, "未送达").FontSize(9).TextColor(t.Warning).
+						Tooltip("未被编排器接收，可重发")
+				})
 			}
 		})
 	})
@@ -503,6 +525,7 @@ func (a *App) composer(c *ui.Context) {
 		a.draftImageView(c)
 		ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).Children(func() {
 			a.orchIcon(c)
+			a.orchQueueBadge(c)
 			ui.Text(c, "claude").FontSize(9).Font("monospace").
 				TextColor(t.TextMuted).SingleLine()
 			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
@@ -559,6 +582,19 @@ func (a *App) orchIcon(c *ui.Context) {
 	default:
 		ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).Tooltip("claude · ready")
 	}
+}
+
+// orchQueueBadge shows the sidecar's input queue depth beside the state
+// icon. The count is what is still waiting there; a turn the sidecar has
+// already picked up is not counted, so the badge falls as turns start.
+func (a *App) orchQueueBadge(c *ui.Context) {
+	if a.orchQueued <= 0 {
+		return
+	}
+	t := c.Theme()
+	ui.Text(c, fmt.Sprintf("+%d", a.orchQueued)).FontSize(9).Font("monospace").
+		TextColor(t.TextMuted).
+		Tooltip(fmt.Sprintf("sidecar 队列中 %d 条，已送达、等待处理", a.orchQueued))
 }
 
 // newWorkerView is the create form. Lexical fields are data entry, so they

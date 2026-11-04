@@ -68,6 +68,10 @@ type chatState struct {
 	// "queued" frames. A positive value means turns are already waiting
 	// there; the sidecar must not be restarted and lose them.
 	orchQueued int
+	// resultErrorShown marks that the SDK result frame already put an error
+	// row on screen, so the turn_end frame for the same turn does not
+	// repeat it.
+	resultErrorShown bool
 
 	// placeholder marks the untouched chat New made before any document
 	// arrived. A loaded document with chats of its own drops it; any other
@@ -94,6 +98,9 @@ func (c *chatState) isPlaceholderChat() bool {
 type pendingTurn struct {
 	text   string
 	images []ChatImage
+	// id is the user row this turn came from, so a failed delivery can be
+	// marked in the conversation and cleared when it finally goes through.
+	id string
 }
 
 // newChatState makes a chat with a fresh 8-hex id.

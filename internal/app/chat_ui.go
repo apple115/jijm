@@ -25,6 +25,7 @@ func (a *App) mirrorActive(c *chatState) {
 	a.orchStarting = c.orchStarting
 	a.orchWorking = c.orchWorking
 	a.orchActing = c.orchActing
+	a.orchQueued = c.orchQueued
 	a.sending = c.sending
 	a.sessionID = c.meta.SessionID
 	a.selectedProjectID = c.meta.ProjectID
@@ -68,6 +69,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.orchStarting = c.orchStarting
 	a.orchWorking = c.orchWorking
 	a.orchActing = c.orchActing
+	a.orchQueued = c.orchQueued
 	a.sending = c.sending
 	a.draft = c.draft
 	a.draftImages = c.images
@@ -340,6 +342,10 @@ func (a *App) selectChat(id string) {
 	a.persistActiveProject()
 	a.startChatOrchestrator(c)
 	a.replayChatHistory(c)
+	// The chat may have been in the background while its project was
+	// deleted or changed. Replace an idle sidecar before the person types
+	// into a conversation still bound to the old cwd.
+	a.syncChatOrchestratorProject(c)
 	a.syncGitPanel()
 }
 
@@ -451,14 +457,16 @@ func (a *App) appendUser(text string) {
 	a.appendUserFor(c, text, nil)
 }
 
-func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) {
+func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) string {
 	c.seq++
+	id := fmt.Sprintf("msg:%d", c.seq)
 	a.appendChatItem(c, ChatItem{
-		ID:     fmt.Sprintf("msg:%d", c.seq),
+		ID:     id,
 		Kind:   ChatUser,
 		Text:   text,
 		Images: images,
 	})
+	return id
 }
 
 // deriveChatTitle replaces a default "chat N" with the first message. It
@@ -517,9 +525,31 @@ func (a *App) chatTab(c *ui.Context, chat *chatState) {
 		if b.Clicked() {
 			a.selectChat(chat.meta.ID)
 		}
+		// A background chat's sidecar can be gone or failed; the tab must
+		// say so without the title having to carry an error message.
+		if tip, lost := chatOrchAlert(chat); lost {
+			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger).
+				Label("chat error " + chat.meta.Title).Tooltip(tip)
+		}
 		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天",
 			false, func() { a.deleteChat(chat.meta.ID) })
 	})
+}
+
+// chatOrchAlert reports whether a chat's sidecar is missing or failed, and
+// the tooltip that explains it. A chat that never started anything has no
+// error to show.
+func chatOrchAlert(c *chatState) (string, bool) {
+	if c == nil || c.orch != nil || c.orchStarting {
+		return "", false
+	}
+	if c.orchErr != "" {
+		return c.orchErr, true
+	}
+	if len(c.items) > 0 || len(c.pending) > 0 {
+		return "Claude 编排器未运行", true
+	}
+	return "", false
 }
 
 // chatProject returns the active chat's project, tolerating the legacy

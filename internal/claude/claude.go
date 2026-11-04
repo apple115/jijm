@@ -37,8 +37,11 @@ type Message struct {
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
 	Subtype   string          `json:"subtype,omitempty"`
-	IsError   bool            `json:"is_error,omitempty"`
-	Error     string          `json:"error,omitempty"`
+	// Errors is the SDK's error list from a turn_end frame, so a failed
+	// turn still has text when the result event was empty.
+	Errors  []string `json:"errors,omitempty"`
+	IsError bool     `json:"is_error,omitempty"`
+	Error   string   `json:"error,omitempty"`
 	// Queued is the sidecar input queue depth from a "queued" frame. It is
 	// nil on every other frame, so a depth of zero is distinguishable.
 	Queued *int `json:"count,omitempty"`
