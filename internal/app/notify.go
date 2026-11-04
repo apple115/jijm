@@ -26,13 +26,7 @@ func (a *App) notifyTurnEnd(c *chatState) {
 	if a.notifier == nil && a.win == nil {
 		return
 	}
-	active := false
-	if a.windowActive != nil {
-		active = a.windowActive()
-	} else if a.win != nil {
-		active = mygo.App.IsActive()
-	}
-	if active {
+	if a.windowInFront() {
 		return
 	}
 	body := c.meta.Title
@@ -45,6 +39,15 @@ func (a *App) notifyTurnEnd(c *chatState) {
 	}
 	// Off the UI thread: showing a notification waits on the system.
 	go func() { _ = fn("jijm", body) }()
+}
+
+// windowInFront reports whether jijm is already the active app, in which
+// case a notification would only interrupt the person looking at it.
+func (a *App) windowInFront() bool {
+	if a.windowActive != nil {
+		return a.windowActive()
+	}
+	return a.win != nil && mygo.App.IsActive()
 }
 
 // notifyMacOS shows a native notification with osascript. It returns the
@@ -66,10 +69,13 @@ func appleScriptLiteral(s string) string {
 	return `"` + s + `"`
 }
 
-// watchNotifications notifies once per (address, turn) when a worker
-// enters blocked, error or done (docs/architecture.md 9.3). The first
-// snapshot after start or reconnect only seeds the table: existing
-// states are not news. Working, idle and heartbeat never notify.
+// watchNotifications notifies once per (address, turn, status) when a
+// worker enters blocked, error, done, lost or removed
+// (docs/architecture.md 9.3). The first snapshot after start or reconnect
+// only seeds the table: existing states are not news. Working, idle and
+// heartbeat never notify. Repeated reports of the same status at the same
+// turn are silent; a different status is news again, so lost and the
+// removed that follows it each notify once.
 func (a *App) watchNotifications(reset bool) {
 	if reset || !a.notifySeeded {
 		a.notified = make(map[string]bool, len(a.runs))
@@ -102,22 +108,69 @@ func notifyKey(r Run) string {
 	return ""
 }
 
-// notifyRun shows the native notification. It is skipped when the app is
-// not packaged (mygo cannot notify without an app bundle) and in tests.
+// notifyRun shows the native notification for a worker's terminal state.
+// It obeys the same completion-notification switch as notifyTurnEnd and is
+// silent while jijm is in front. The injected notifier is the test seam;
+// production uses mygo so a click keeps its run id.
 func (a *App) notifyRun(r Run) {
+	if !a.cfg.notificationsEnabled() {
+		return
+	}
+	if a.windowInFront() {
+		return
+	}
+	title, body := runNotification(r)
+	if fn := a.notifier; fn != nil {
+		_ = fn(title, body)
+		return
+	}
+	// Not packaged: mygo cannot notify without an app bundle, and there is
+	// no window to click back to.
 	if a.win == nil || !mygo.NotificationsSupported() {
 		return
 	}
-	body := r.StatusMsg
-	if body == "" {
-		body = r.Terminal
-	}
 	_ = mygo.NewNotification(mygo.NotificationOptions{
 		ID:    "run:" + r.ID,
-		Title: r.Title(),
+		Title: title,
 		Body:  body,
 		Group: "jijm",
 	}).Show()
+}
+
+// runNotification is the plain-text title and body for a worker. The body
+// always names the worker and its address so a person with several
+// terminals can tell which one needs attention. blocked says so in words
+// at the start, without emoji or colour.
+func runNotification(r Run) (title, body string) {
+	name := r.Title()
+	where := name
+	if r.Terminal != "" {
+		where = name + "（" + r.Terminal + "）"
+	}
+	switch r.Status {
+	case "blocked":
+		title = "需要你处理：" + name
+		body = "【需要你处理】worker " + where + " 被阻塞"
+	case "error":
+		title = "worker 出错：" + name
+		body = "worker " + where + " 出错"
+	case "done":
+		title = "worker 完成：" + name
+		body = "worker " + where + " 已完成"
+	case "lost":
+		title = "worker 断开：" + name
+		body = "worker " + where + " 已断开（lost），可能仍在运行"
+	case "removed":
+		title = "worker 已移除：" + name
+		body = "worker " + where + " 已移除（removed）"
+	default:
+		title = name
+		body = "worker " + where
+	}
+	if msg := strings.TrimSpace(r.StatusMsg); msg != "" {
+		body += "：" + msg
+	}
+	return title, body
 }
 
 // RevealRun is the notification click: switch to the run's chat, open its

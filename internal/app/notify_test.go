@@ -123,6 +123,137 @@ func TestAppleScriptLiteralEscapesQuotesAndBackslashes(t *testing.T) {
 	}
 }
 
+// notifyHarness is an App whose run notifications go to the test instead of
+// the system, and whose window is not in front unless front is true.
+func notifyHarness(front bool) (*App, *[]string) {
+	a := New("")
+	a.windowActive = func() bool { return front }
+	calls := &[]string{}
+	a.notifier = func(title, body string) error {
+		*calls = append(*calls, title+"|"+body)
+		return nil
+	}
+	a.notifySeeded = true
+	a.notified = map[string]bool{}
+	return a, calls
+}
+
+func TestRunNotificationsAreSilentWhenTurnedOff(t *testing.T) {
+	a, calls := notifyHarness(false)
+	off := false
+	a.cfg.Notifications = &off
+	a.runs = []Run{{
+		ID: "r1", Terminal: "t7", Name: "build",
+		Status: "blocked", Turn: 2, StatusMsg: "allow bash?",
+	}}
+
+	a.watchNotifications(false)
+
+	if len(*calls) != 0 {
+		t.Fatalf("the switch is off but notified: %v", *calls)
+	}
+}
+
+func TestRunNotificationsAreSilentWhenTheWindowIsActive(t *testing.T) {
+	a, calls := notifyHarness(true)
+	a.runs = []Run{{
+		ID: "r1", Terminal: "t7", Name: "build",
+		Status: "error", Turn: 2, StatusMsg: "boom",
+	}}
+
+	a.watchNotifications(false)
+
+	if len(*calls) != 0 {
+		t.Fatalf("the app in front must not notify: %v", *calls)
+	}
+}
+
+func TestRunNotificationIsShownOncePerStatus(t *testing.T) {
+	a, calls := notifyHarness(false)
+	run := Run{
+		ID: "r1", Terminal: "t7", Name: "build",
+		Status: "done", Turn: 3,
+	}
+
+	a.runs = []Run{run}
+	a.watchNotifications(false)
+	a.watchNotifications(false)
+	a.watchNotifications(false)
+
+	if len(*calls) != 1 {
+		t.Fatalf("the same done state notified %d times: %v", len(*calls), *calls)
+	}
+}
+
+func TestLostAndRemovedEachNotifyOnce(t *testing.T) {
+	a, calls := notifyHarness(false)
+	lost := Run{ID: "r1", Terminal: "t7", Name: "build", Status: "lost", Turn: 3}
+
+	a.runs = []Run{lost}
+	a.watchNotifications(false)
+	a.watchNotifications(false)
+
+	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "build", Status: "removed", Turn: 3}}
+	a.watchNotifications(false)
+	a.watchNotifications(false)
+
+	if len(*calls) != 2 {
+		t.Fatalf("lost and removed should each notify once: %v", *calls)
+	}
+	if !strings.Contains((*calls)[0], "已断开") {
+		t.Fatalf("the first notification is not lost: %q", (*calls)[0])
+	}
+	if !strings.Contains((*calls)[1], "已移除") {
+		t.Fatalf("the second notification is not removed: %q", (*calls)[1])
+	}
+}
+
+func TestRunNotificationNamesWorkerAndAddress(t *testing.T) {
+	a, calls := notifyHarness(false)
+	a.runs = []Run{{
+		ID: "r1", Terminal: "box/t7", Name: "build",
+		Status: "blocked", Turn: 2, StatusMsg: "allow bash?",
+	}}
+
+	a.watchNotifications(false)
+
+	if len(*calls) != 1 {
+		t.Fatalf("notifications %v", *calls)
+	}
+	call := (*calls)[0]
+	for _, want := range []string{"build", "box/t7", "allow bash?", "需要你处理"} {
+		if !strings.Contains(call, want) {
+			t.Errorf("notification %q lacks %q", call, want)
+		}
+	}
+}
+
+func TestRunNotificationWordingFollowsStatus(t *testing.T) {
+	tests := []struct {
+		status string
+		title  string
+		body   string
+	}{
+		{"blocked", "需要你处理", "被阻塞"},
+		{"error", "出错", "出错"},
+		{"done", "完成", "已完成"},
+	}
+	for _, tt := range tests {
+		title, body := runNotification(Run{
+			Terminal: "t7", Name: "build", Status: tt.status, StatusMsg: "why",
+		})
+		if !strings.Contains(title, tt.title) || !strings.Contains(body, tt.body) {
+			t.Errorf("%s notification %q|%q lacks %q|%q",
+				tt.status, title, body, tt.title, tt.body)
+		}
+		if !strings.Contains(body, "build") || !strings.Contains(body, "t7") ||
+			!strings.Contains(body, "why") {
+			t.Errorf("%s notification lacks worker, address or message: %q",
+				tt.status, body)
+		}
+	}
+}
+
 func TestRevealRunSwitchesToItsChatAndOpensTheCard(t *testing.T) {
 	a := New("")
 	first := newChatState("chat 1", "")
