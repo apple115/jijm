@@ -154,13 +154,15 @@ type App struct {
 	git gitPanelState
 
 	// inspector is the right column's tab state, terminal is the Terminal
-	// tab's live stream, files is the Files tab's own projection, and
-	// browser is the window's WebView (inspector.go, terminal_panel.go,
-	// files_panel.go, browser_panel.go).
+	// tab's live stream, files is the Files tab's own projection, browser
+	// is the window's WebView, and shell is the person's own terminal
+	// (inspector.go, terminal_panel.go, files_panel.go, browser_panel.go,
+	// shell.go).
 	inspector inspectorState
 	terminal  terminalPanelState
 	files     filesPanelState
 	browser   browserPanelState
+	shell     shellPanelState
 
 	draft       string
 	draftImages []ChatImage // attached to the active chat's composer
@@ -391,6 +393,7 @@ func (a *App) Stop() {
 	a.stopping = true
 	a.stopTerminal()
 	a.stopBrowser()
+	a.stopShell()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil

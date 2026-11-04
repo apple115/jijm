@@ -3,7 +3,7 @@
 Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Claude Code 编排器（官方 Claude Agent SDK，随包 sidecar），通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理本机与 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI。
 
 - 架构与决策：[docs/architecture.md](docs/architecture.md)
-- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，是辅助面板而不是另一个应用。
+- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）/ Shell（自己的终端）跟随当前项目或 Run，是辅助面板而不是另一个应用。
 - UI 语言：**布局 + 图标**。文字只保留数据（run 名、地址、cwd、worker 输出）；状态和操作全部用图标 + 颜色 + tooltip 表达。
 - UI 只用 mygo 组件（Markdown、编辑器、DiffView、Tree、Table、终端、WebView…）；Browser 也用 mygo 自带的 WebView。
 
@@ -25,10 +25,11 @@ go run .
 - 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
-- 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser 四个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log（底部可「加载更多」，每次 +20、上限 200；行内是 short hash、subject 与相对时间），log 可点看 commit diff。status 顶部一行是**整个工作区**的 diff（staged + working tree 两段），与单文件、commit 三个选择互斥；仓库有多个 worktree 时头部出现 worktree 选择器，切换后以该目录重读全部区块（只读，机器仍由项目/Run 决定）。命令经 hc machine.exec 在目标机器执行。
+- 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser / Shell 五个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log（底部可「加载更多」，每次 +20、上限 200；行内是 short hash、subject 与相对时间），log 可点看 commit diff。status 顶部一行是**整个工作区**的 diff（staged + working tree 两段），与单文件、commit 三个选择互斥；仓库有多个 worktree 时头部出现 worktree 选择器，切换后以该目录重读全部区块（只读，机器仍由项目/Run 决定）。命令经 hc machine.exec 在目标机器执行。
 - Terminal 页用 hc framed attach（DATA / CREDIT / RESIZE / CLOSE）接上选中 Run 的终端，可直接输入；锁图标切到只读 observe（不发按键、不改尺寸）。本机与远端同一路径（`t7` / `box/t7`）。
 - Files 页只读：目录与文本预览都经 hc 在目标机器读取，根是选中 Run 的 cwd（优先）或项目 path，不能越界。
 - Browser 页用 mygo 自带 WebView，地址栏回车加载；页面只在真实窗口里渲染。
+- Shell 页是**自己的终端**：用 `$SHELL`（空则 `/bin/zsh`）在项目（优先）或选中 Run 的机器/cwd 上起一个交互 shell，`jijm.shell=1` 标记使它不进侧栏 Run 列表。切页或切换 Run 不会结束它；头部有机器 + cwd、重启与关闭（均 kill + rm），退出后显示退出码并可重启，App 退出时一并清理。
 - 当前限制：Files 只读；Git 只读，写操作交给 worker；Browser 只开本机 WebView。
 - 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；路径用目录选择器按所选机器浏览（本机/远端同理），确认后在目标机器上 `test -d` 校验。
 - 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签，cwd 同样用目录选择器；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。

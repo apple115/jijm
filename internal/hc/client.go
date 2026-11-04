@@ -272,6 +272,28 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (RunResult, error) {
 	return out, err
 }
 
+// Kill ends a terminal's program: hangup, then terminate, then kill. It
+// returns the terminal as hc observed it at the end.
+func (c *Client) Kill(ctx context.Context, address string) (Terminal, error) {
+	var out Terminal
+	params := struct {
+		Terminal string `json:"terminal"`
+	}{Terminal: address}
+	err := c.call(ctx, MethodTerminalKill, params, &out)
+	return out, err
+}
+
+// Rm removes a finished terminal. hc rejects a live one with an RPCError
+// whose data kind is "live", so Kill comes first.
+func (c *Client) Rm(ctx context.Context, address string) (RemoveResult, error) {
+	var out RemoveResult
+	params := struct {
+		Terminal string `json:"terminal"`
+	}{Terminal: address}
+	err := c.call(ctx, MethodTerminalRm, params, &out)
+	return out, err
+}
+
 // Machines returns the remotes this core has added, with their line now.
 func (c *Client) Machines(ctx context.Context) ([]MachineView, error) {
 	var out struct {

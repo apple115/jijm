@@ -1,0 +1,471 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/hc"
+)
+
+// fakeShellRPC answers Run, Kill and Rm, recording the order so a test can
+// check that a restart ends the old shell before starting a new one.
+type fakeShellRPC struct {
+	mu     sync.Mutex
+	calls  []string
+	specs  []hc.RunSpec
+	kills  []string
+	rms    []string
+	runErr error
+}
+
+func (f *fakeShellRPC) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "run")
+	f.specs = append(f.specs, spec)
+	if f.runErr != nil {
+		return hc.RunResult{}, f.runErr
+	}
+	return hc.RunResult{Terminal: hc.Terminal{
+		Address: fmt.Sprintf("t%d", 40+len(f.specs)),
+		State:   "live",
+	}}, nil
+}
+
+func (f *fakeShellRPC) Kill(_ context.Context, address string) (hc.Terminal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "kill")
+	f.kills = append(f.kills, address)
+	return hc.Terminal{Address: address, State: "finished"}, nil
+}
+
+func (f *fakeShellRPC) Rm(_ context.Context, address string) (hc.RemoveResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "rm")
+	f.rms = append(f.rms, address)
+	return hc.RemoveResult{Removed: address}, nil
+}
+
+func (f *fakeShellRPC) snapshot() (calls, kills, rms []string, specs []hc.RunSpec) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...), append([]string(nil), f.kills...),
+		append([]string(nil), f.rms...), append([]hc.RunSpec(nil), f.specs...)
+}
+
+// shellHarness drives the Shell panel with a fake hc and an attach stream
+// that never touches the network.
+type shellHarness struct {
+	t      *testing.T
+	app    *App
+	runner *fakeShellRPC
+	posted chan func()
+
+	mu         sync.Mutex
+	attachCall []terminalAttachRecord
+	conns      []*fakeTermConn
+	screens    map[*fakeTermConn]*fakeTermScreen
+	attachSize [2]uint16
+	attachErr  error
+}
+
+func newShellHarness(t *testing.T) *shellHarness {
+	t.Helper()
+	h := &shellHarness{
+		t:          t,
+		app:        New(""),
+		runner:     &fakeShellRPC{},
+		posted:     make(chan func(), 64),
+		screens:    make(map[*fakeTermConn]*fakeTermScreen),
+		attachSize: [2]uint16{terminalDefaultCols, terminalDefaultRows},
+	}
+	a := h.app
+	a.git.open = true
+	a.shell.rpc = h.runner
+	a.shell.attach = h.attach
+	a.shell.newTerm = h.newTerm
+	a.shell.post = func(fn func()) { h.posted <- fn }
+	t.Cleanup(func() { a.clearShell() })
+	return h
+}
+
+func (h *shellHarness) attach(_ context.Context, address string, opts hc.AttachOptions) (terminalConn, error) {
+	h.mu.Lock()
+	h.attachCall = append(h.attachCall, terminalAttachRecord{address: address, opts: opts})
+	err, size := h.attachErr, h.attachSize
+	h.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	conn := newFakeTermConn(address, size[0], size[1])
+	h.mu.Lock()
+	h.conns = append(h.conns, conn)
+	h.mu.Unlock()
+	return conn, nil
+}
+
+func (h *shellHarness) newTerm(conn io.ReadWriteCloser, _ bool) (terminalScreen, error) {
+	screen := newFakeTermScreen()
+	h.mu.Lock()
+	if fc, ok := conn.(*fakeTermConn); ok {
+		h.screens[fc] = screen
+	}
+	h.mu.Unlock()
+	return screen, nil
+}
+
+func (h *shellHarness) waitFor(what string, cond func() bool) {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("timed out waiting for %s", what)
+		}
+		select {
+		case fn := <-h.posted:
+			fn()
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func (h *shellHarness) connFor(address string) *fakeTermConn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := len(h.conns) - 1; i >= 0; i-- {
+		if h.conns[i].address == address {
+			return h.conns[i]
+		}
+	}
+	return nil
+}
+
+func (h *shellHarness) screenFor(conn *fakeTermConn) *fakeTermScreen {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.screens[conn]
+}
+
+func (h *shellHarness) attachCalls() []terminalAttachRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]terminalAttachRecord(nil), h.attachCall...)
+}
+
+func shellRunTerminal(address, runID, cwd string) hc.Terminal {
+	return hc.Terminal{
+		Address:  address,
+		State:    "live",
+		Cwd:      cwd,
+		Labels:   map[string]string{"jijm.run": runID, "jijm.kind": "claude"},
+		Reported: true,
+	}
+}
+
+func TestShellStartsOnProjectTarget(t *testing.T) {
+	h := newShellHarness(t)
+	t.Setenv("SHELL", "/bin/fish")
+	h.attachSize = [2]uint16{120, 40}
+	a := h.app
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p1", Path: "/srv/app", Machine: "box"}}
+	a.selectedProjectID = "p1"
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellRunTerminal("t7", "run1", "/srv/run"),
+	}})
+	a.selectRun("run1")
+
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+
+	calls, _, _, specs := h.runner.snapshot()
+	if len(specs) != 1 || len(calls) != 1 {
+		t.Fatalf("run calls %v specs %d", calls, len(specs))
+	}
+	spec := specs[0]
+	if len(spec.Argv) != 1 || spec.Argv[0] != "/bin/fish" {
+		t.Fatalf("argv %q, want the $SHELL", spec.Argv)
+	}
+	if spec.Cwd != "/srv/app" || spec.On != "box" {
+		t.Fatalf("target on=%q cwd=%q, want the project", spec.On, spec.Cwd)
+	}
+	if !regexp.MustCompile(`^jijm-shell-[0-9a-f]{4}$`).MatchString(spec.Name) {
+		t.Fatalf("name %q", spec.Name)
+	}
+	if spec.Labels[shellLabel] != "1" || !spec.NoParent {
+		t.Fatalf("labels %v no_parent %v", spec.Labels, spec.NoParent)
+	}
+	if a.shell.address != "t41" || a.shell.on != "box" || a.shell.cwd != "/srv/app" {
+		t.Fatalf("panel %+v", a.shell)
+	}
+
+	attaches := h.attachCalls()
+	if len(attaches) != 1 {
+		t.Fatalf("attach calls %d", len(attaches))
+	}
+	if got := attaches[0]; got.address != "t41" ||
+		got.opts.Cols != terminalDefaultCols || got.opts.Rows != terminalDefaultRows ||
+		got.opts.Observe {
+		t.Fatalf("attach %+v", got)
+	}
+	conn := h.connFor("t41")
+	screen := h.screenFor(conn)
+	if screen == nil {
+		t.Fatal("no screen was built")
+	}
+	found := false
+	for _, size := range screen.resizes {
+		if size == [2]int{120, 40} {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("screen was not sized from the stream: %v", screen.resizes)
+	}
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	for _, want := range []string{"shell tab", "/srv/app", "restart shell", "close shell"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in %q", want, tt.Texts())
+		}
+	}
+}
+
+func TestShellTargetFallsBackToRunThenLocal(t *testing.T) {
+	t.Run("run", func(t *testing.T) {
+		h := newShellHarness(t)
+		a := h.app
+		a.cwd = "/local/work"
+		a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+			shellRunTerminal("box/t2", "run1", "/run/dir"),
+		}})
+		a.selectRun("run1")
+		a.selectInspectorTab(inspectorShell)
+		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+		_, _, _, specs := h.runner.snapshot()
+		if specs[0].On != "box" || specs[0].Cwd != "/run/dir" {
+			t.Fatalf("target on=%q cwd=%q", specs[0].On, specs[0].Cwd)
+		}
+	})
+
+	t.Run("local", func(t *testing.T) {
+		h := newShellHarness(t)
+		a := h.app
+		a.cwd = "/local/work"
+		a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: nil})
+		a.selectInspectorTab(inspectorShell)
+		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+		_, _, _, specs := h.runner.snapshot()
+		if specs[0].On != "" || specs[0].Cwd != "/local/work" {
+			t.Fatalf("target on=%q cwd=%q", specs[0].On, specs[0].Cwd)
+		}
+	})
+}
+
+func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellRunTerminal("t7", "run1", "/one"),
+		shellRunTerminal("t8", "run2", "/two"),
+	}})
+	a.selectRun("run1")
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	conn := h.connFor(a.shell.address)
+	address := a.shell.address
+
+	a.selectInspectorTab(inspectorGit)
+	if conn.isClosed() {
+		t.Fatal("leaving the tab closed the shell")
+	}
+	_, kills, rms, _ := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("leaving the tab ended the shell: kills %v rms %v", kills, rms)
+	}
+	if a.shell.phase != shellLive {
+		t.Fatalf("phase %d after leaving the tab", a.shell.phase)
+	}
+
+	// A different run changes the worker Terminal, never this shell.
+	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{
+		shellRunTerminal("t7", "run1", "/one"),
+		shellRunTerminal("t8", "run2", "/two"),
+	}})
+	a.selectRun("run2")
+	a.selectInspectorTab(inspectorShell)
+	if a.shell.address != address || conn.isClosed() {
+		t.Fatalf("selection replaced the shell: address %q", a.shell.address)
+	}
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 1 {
+		t.Fatalf("runs %d, want the original shell only", len(specs))
+	}
+	if n := len(h.attachCalls()); n != 1 {
+		t.Fatalf("attach calls %d, want 1", n)
+	}
+}
+
+func TestShellCloseKillsAndRemoves(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	address := a.shell.address
+	conn := h.connFor(address)
+
+	a.closeShell()
+	if a.shell.phase != shellIdle || a.shell.address != "" ||
+		a.shell.conn != nil || a.shell.screen != nil {
+		t.Fatalf("close left state: %+v", a.shell)
+	}
+	if !conn.isClosed() {
+		t.Fatal("close left the stream open")
+	}
+	h.waitFor("kill and rm", func() bool {
+		calls, _, _, _ := h.runner.snapshot()
+		return len(calls) >= 3
+	})
+	calls, kills, rms, _ := h.runner.snapshot()
+	if strings.Join(calls, " ") != "run kill rm" {
+		t.Fatalf("calls %v", calls)
+	}
+	if len(kills) != 1 || kills[0] != address || len(rms) != 1 || rms[0] != address {
+		t.Fatalf("kills %v rms %v address %q", kills, rms, address)
+	}
+}
+
+func TestShellExitShowsCodeAndRestartReplacesIt(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	oldAddress := a.shell.address
+	oldConn := h.connFor(oldAddress)
+
+	code := int32(7)
+	oldConn.end(&hc.AttachCloseError{Reason: "exit", ExitCode: &code})
+	h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("退出码 7") || !tt.HasText("restart shell") {
+		t.Fatalf("exit state missing: %q", tt.Texts())
+	}
+
+	a.restartShell()
+	h.waitFor("new shell", func() bool {
+		return a.shell.phase == shellLive && a.shell.address != oldAddress
+	})
+	calls, kills, rms, specs := h.runner.snapshot()
+	if strings.Join(calls, " ") != "run kill rm run" {
+		t.Fatalf("calls %v, want kill and rm before the new run", calls)
+	}
+	if len(specs) != 2 {
+		t.Fatalf("runs %d", len(specs))
+	}
+	if kills[0] != oldAddress || rms[0] != oldAddress {
+		t.Fatalf("kills %v rms %v, want %q", kills, rms, oldAddress)
+	}
+	if !oldConn.isClosed() {
+		t.Fatal("restart left the old stream open")
+	}
+}
+
+func TestShellStopKillsAndRemoves(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	address := a.shell.address
+
+	a.Stop()
+	_, kills, rms, _ := h.runner.snapshot()
+	if len(kills) != 1 || kills[0] != address ||
+		len(rms) != 1 || rms[0] != address {
+		t.Fatalf("stop kills %v rms %v address %q", kills, rms, address)
+	}
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("stop left state: %+v", a.shell)
+	}
+}
+
+func TestShellFailureShowsErrorAndRetries(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	h.runner.runErr = errors.New("hc: disconnected")
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("failed", func() bool { return a.shell.phase == shellFailed })
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("hc: disconnected") || !tt.HasText("retry shell") {
+		t.Fatalf("failure state missing: %q", tt.Texts())
+	}
+
+	h.runner.mu.Lock()
+	h.runner.runErr = nil
+	h.runner.mu.Unlock()
+	a.restartShell()
+	h.waitFor("live after retry", func() bool { return a.shell.phase == shellLive })
+}
+
+func TestShellWithoutHCIsAnErrorState(t *testing.T) {
+	a := New("")
+	a.git.open = true
+	a.selectInspectorTab(inspectorShell)
+	if a.shell.phase != shellFailed || !strings.Contains(a.shell.err, "hc") {
+		t.Fatalf("phase %d err %q", a.shell.phase, a.shell.err)
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("retry shell") {
+		t.Fatalf("no retry state: %q", tt.Texts())
+	}
+}
+
+func TestShellTerminalIsNotARun(t *testing.T) {
+	a := New("")
+	shellTerm := hc.Terminal{
+		Address: "t9",
+		State:   "live",
+		Labels: map[string]string{
+			shellLabel:     "1",
+			"jijm.run":     "shellrun",
+			"jijm.kind":    "claude",
+			"jijm.chat":    "chat",
+			"jijm.project": "p1",
+		},
+		Status:   &hc.Status{State: "done"},
+		Reported: true,
+	}
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellTerm,
+		shellRunTerminal("t7", "run1", "/w"),
+	}})
+
+	if len(a.runs) != 1 || a.runs[0].ID != "run1" {
+		t.Fatalf("runs %+v", a.runs)
+	}
+	if _, ok := a.openCards["shellrun"]; ok {
+		t.Fatal("the shell got a run card")
+	}
+	a.notifySeeded = true
+	a.notified = map[string]bool{}
+	a.watchNotifications(false)
+	if len(a.notified) != 0 {
+		t.Fatalf("the shell produced notifications: %v", a.notified)
+	}
+}

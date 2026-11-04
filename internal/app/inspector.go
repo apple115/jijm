@@ -6,7 +6,8 @@ import "github.com/egoist/mygo/ui"
 // state and bindings (git_panel.go); Terminal attaches the selected run's
 // live stream (terminal_panel.go); Files adds a read-only browser for the
 // selected run or project (files_panel.go); Browser shows a page in
-// mygo's WebView (browser_panel.go).
+// mygo's WebView (browser_panel.go); Shell is the person's own terminal
+// on the same target (shell.go).
 type inspectorTab uint8
 
 const (
@@ -14,6 +15,7 @@ const (
 	inspectorTerminal
 	inspectorFiles
 	inspectorBrowser
+	inspectorShell
 )
 
 // inspectorState is the tab the column shows. Whether the column is open
@@ -35,6 +37,8 @@ func (a *App) inspectorView(c *ui.Context) {
 			a.filesPanelView(c)
 		case inspectorBrowser:
 			a.browserPanelView(c)
+		case inspectorShell:
+			a.shellPanelView(c)
 		default:
 			a.gitPanelHeader(c)
 			a.gitPanelBody(c)
@@ -56,6 +60,7 @@ func (a *App) inspectorTabs(c *ui.Context) {
 			browserTip += " · " + a.browser.err
 		}
 		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, a.browser.err != "")
+		a.inspectorTabButton(c, iconPrompt, "shell tab", "Shell（自己的终端）", inspectorShell, false)
 		ui.Spacer(c)
 	})
 }
@@ -84,8 +89,9 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 }
 
 // selectInspectorTab switches the open column without reloading a tab
-// whose data already follows the current target. The Terminal tab is the
-// only one with a live connection, so leaving it stops the stream.
+// whose data already follows the current target. The Terminal tab follows
+// a worker, so leaving it stops the stream. The Shell tab is the
+// person's own process and keeps running; it starts on first open.
 func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
 		return
@@ -93,6 +99,9 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	a.inspector.tab = tab
 	if tab == inspectorFiles {
 		a.ensureFilesLoaded()
+	}
+	if tab == inspectorShell {
+		a.ensureShell()
 	}
 	a.syncTerminalPanel()
 }

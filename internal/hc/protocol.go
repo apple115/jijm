@@ -15,6 +15,8 @@ const (
 	MethodTerminalKeys      = "terminal.keys"
 	MethodTerminalInterrupt = "terminal.interrupt"
 	MethodTerminalRun       = "terminal.run"
+	MethodTerminalKill      = "terminal.kill"
+	MethodTerminalRm        = "terminal.rm"
 	MethodMachineList       = "machine.list"
 	MethodEventsSubscribe   = "events.subscribe"
 )

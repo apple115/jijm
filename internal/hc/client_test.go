@@ -436,6 +436,86 @@ func TestClientListRPCError(t *testing.T) {
 	}
 }
 
+func TestClientKillAndRm(t *testing.T) {
+	params := make(chan map[string]any, 2)
+	transport := newFakeTransport(func(_ int, c *fakeConn) {
+		for {
+			req, err := c.read()
+			if err != nil {
+				return
+			}
+			switch req.Method {
+			case MethodTerminalList, MethodEventsSubscribe:
+				_ = c.respond(req.ID, map[string]any{"seq": 1, "terminals": []Terminal{}})
+			case MethodTerminalKill:
+				p, _ := req.Params.(map[string]any)
+				params <- p
+				if p["terminal"] == "gone" {
+					_ = c.respondError(req.ID, -32000, "not_found")
+					continue
+				}
+				term := testTerminal("t7")
+				term.State = "finished"
+				_ = c.respond(req.ID, term)
+			case MethodTerminalRm:
+				p, _ := req.Params.(map[string]any)
+				params <- p
+				_ = c.respond(req.ID, map[string]any{"removed": "t7"})
+			}
+		}
+	})
+
+	client := New(Options{
+		Path:             "fake-hc",
+		Transport:        transport,
+		Backoff:          []time.Duration{time.Millisecond},
+		HeartbeatTimeout: -1,
+		Logf:             t.Logf,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client.Start(ctx)
+	defer client.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		term, err := client.Kill(ctx, "t7")
+		if errors.Is(err, ErrNotConnected) {
+			if time.Now().After(deadline) {
+				t.Fatal("rpc never connected")
+			}
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if err != nil || term.Address != "t7" || term.State != "finished" {
+			t.Fatalf("kill = %+v, %v", term, err)
+		}
+		break
+	}
+	rm, err := client.Rm(ctx, "t7")
+	if err != nil || rm.Removed != "t7" {
+		t.Fatalf("rm = %+v, %v", rm, err)
+	}
+	for i, want := range []string{"t7", "t7"} {
+		select {
+		case p := <-params:
+			if p["terminal"] != want {
+				t.Fatalf("params %d = %+v, want terminal %q", i, p, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("call %d sent no params", i)
+		}
+	}
+	if _, err := client.Kill(ctx, "gone"); err == nil {
+		t.Fatal("missing terminal reported no error")
+	} else {
+		var rpcErr *RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != -32000 {
+			t.Fatalf("want RPCError not_found, got %v", err)
+		}
+	}
+}
+
 func TestListBeforeConnect(t *testing.T) {
 	client := New(Options{Path: "fake-hc", Transport: &fakeTransport{}})
 	if _, err := client.List(context.Background()); !errors.Is(err, ErrNotConnected) {

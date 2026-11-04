@@ -125,6 +125,11 @@ type RunSpec struct {
 	Wait          bool
 }
 
+// RemoveResult is terminal.rm: the address that was removed.
+type RemoveResult struct {
+	Removed string `json:"removed"`
+}
+
 // RunResult is terminal.run: the terminal plus whether a template's first
 // message went in.
 type RunResult struct {

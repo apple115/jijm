@@ -43,6 +43,11 @@ func runsFrom(s hc.State) []Run {
 	byID := make(map[string]Run)
 	for _, addr := range s.Addresses() {
 		t := s.Terminals[addr]
+		// The Shell tab's own terminal is not a run: it stays out of the
+		// sidebar, its cards and its notifications.
+		if t.Labels[shellLabel] == "1" {
+			continue
+		}
 		id := strings.TrimSpace(t.Labels["jijm.run"])
 		if id == "" {
 			continue
