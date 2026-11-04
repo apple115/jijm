@@ -348,8 +348,8 @@ func (a *App) pathPickerView(c *ui.Context) {
 				iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
 			})
 		default:
-			ui.Scroll(c).MaxHeight(260).Children(func() {
-				ui.Column(c).Gap(1).Children(func() {
+			ui.Scroll(c).MaxHeight(260).FillWidth().Children(func() {
+				ui.Column(c).Gap(1).FillWidth().AlignItems(ui.Start).Children(func() {
 					a.pathPickerRow(c, "..", true, p.path != "" && pickerCanGoUp(p.path), a.pathPickerUp)
 					for _, entry := range p.entries {
 						entry := entry
@@ -383,7 +383,10 @@ func (a *App) pathPickerRow(c *ui.Context, name string, dir, enabled bool, fn fu
 		ic = iconFolder
 		color = t.Accent
 	}
-	b := ui.ButtonBase(c).FillWidth().Padding(3, 6).Radius(6).Gap(8).
+	// ButtonBase centers its children; a directory row reads as a list
+	// item, so it fills the column and starts at its left padding.
+	b := ui.ButtonBase(c).FillWidth().AlignItems(ui.Start).Justify(ui.Start).
+		Padding(3, 6).Radius(6).Gap(8).
 		Label("path entry " + name).Disabled(!enabled).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
 		ui.Text(c, name).FontSize(12).SingleLine()

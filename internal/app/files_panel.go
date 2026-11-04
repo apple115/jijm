@@ -473,8 +473,8 @@ func (a *App) filesListView(c *ui.Context) {
 		})
 		return
 	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(1).Padding(4, 6).Children(func() {
+	ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+		ui.Column(c).Gap(1).Padding(4, 6).FillWidth().AlignItems(ui.Start).Children(func() {
 			if canUp {
 				a.pathPickerRow(c, "..", true, true, a.filesUp)
 			}
