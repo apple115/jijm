@@ -109,11 +109,28 @@ func (a *App) syncChats() {
 }
 
 // loadChats reads jijm.chats in the background once a connection is up.
-func (a *App) loadChats() {
-	if a.hc == nil || a.chatsLoading || a.chatsLoaded {
+func (a *App) loadChats() { a.fetchChats(loadOnce) }
+
+// refreshChats is the 30s reconcile path: it always reads the document and
+// installs it only when the version moved, so a write from another
+// instance shows up without overriding local state every tick.
+func (a *App) refreshChats() { a.fetchChats(loadOnChange) }
+
+// reloadChats re-reads after a reconnect even when the version is
+// unchanged, then merges the result with the local list.
+func (a *App) reloadChats() { a.fetchChats(loadAlways) }
+
+// fetchChats reads jijm.chats in the background. mode decides whether an
+// already loaded list is read again and whether an unchanged version is
+// installed anyway.
+func (a *App) fetchChats(mode docLoadMode) {
+	if a.chatsLoading {
 		return
 	}
-	client := a.hc
+	client := a.docStore()
+	if client == nil || (mode == loadOnce && a.chatsLoaded) {
+		return
+	}
 	a.chatsLoading = true
 
 	go func() {
@@ -133,9 +150,105 @@ func (a *App) loadChats() {
 				return
 			}
 			a.chatsLoadErrShown = false
-			a.applyLoadedChats(chats, version)
+			switch {
+			case !a.chatsLoaded:
+				a.applyLoadedChats(chats, version)
+			case mode == loadAlways || version != a.chatsVersion:
+				a.applyReloadedChats(chats, version)
+			}
 		})
 	}()
+}
+
+// applyReloadedChats installs a document read after a reconnect or a
+// version change. Local chats and edits made since the last load survive
+// through the same three-way merge the write path uses: both sides'
+// additions stay, and a same-id change on both sides resolves to the
+// remote copy.
+func (a *App) applyReloadedChats(remote []Chat, version uint64) {
+	a.stashActiveMirror()
+	local := a.chatMetas()
+	merged, conflicts := mergeDocList(a.chatsBaseline, local, remote, chatID)
+	added := a.adoptChatMetas(merged, local)
+	a.chatsVersion = version
+	a.chatsBaseline = cloneChats(remote)
+
+	for _, id := range added {
+		if c := a.chatByID(id); c != nil {
+			a.replayChatHistory(c)
+		}
+	}
+	changed := !sameDocList(merged, remote, chatID)
+	if len(a.chats) == 0 {
+		a.chats = []*chatState{
+			a.freshChatState(defaultChatTitle(1), a.selectedProjectID),
+		}
+		changed = true
+	}
+	if c := a.active(); c != nil {
+		a.loadActiveMirror(c)
+		a.startChatOrchestrator(c)
+		queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
+		a.persistActiveProject()
+	}
+	a.syncChats()
+	a.syncOrchestratorProject()
+	a.syncGitPanel()
+	if conflicts > 0 {
+		a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
+	}
+	if changed {
+		a.saveChats()
+	}
+}
+
+// adoptChatMetas installs merged metadata while preserving each chat's
+// runtime state (sidecar, messages, draft). A chat absent from merged but
+// present in sent was removed by the merge; a chat made after sent was
+// captured is not part of this merge and stays.
+func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
+	sentByID := make(map[string]Chat, len(sent))
+	for _, m := range sent {
+		sentByID[m.ID] = m
+	}
+	previous := make(map[string]*chatState, len(a.chats))
+	for _, c := range a.chats {
+		previous[c.meta.ID] = c
+	}
+
+	states := make([]*chatState, 0, len(merged)+1)
+	seen := make(map[string]bool, len(merged))
+	for _, meta := range merged {
+		seen[meta.ID] = true
+		if c := previous[meta.ID]; c != nil {
+			// A local edit made after the merge snapshot is not part of
+			// it. Keep it; the dirty flag queues another save.
+			if sentMeta, ok := sentByID[meta.ID]; ok && c.meta != sentMeta {
+				states = append(states, c)
+				continue
+			}
+			c.meta = meta
+			states = append(states, c)
+			continue
+		}
+		c := &chatState{meta: meta}
+		c.list.FollowEnd = true
+		c.list.FollowAnimation = &ui.Smooth
+		states = append(states, c)
+		added = append(added, meta.ID)
+	}
+	for _, c := range a.chats {
+		if seen[c.meta.ID] {
+			continue
+		}
+		if _, wasSent := sentByID[c.meta.ID]; wasSent {
+			continue // the merge removed it
+		}
+		states = append(states, c)
+		seen[c.meta.ID] = true
+	}
+	a.chats = states
+	return added
 }
 
 // applyLoadedChats installs the document's chats. An empty document keeps
@@ -144,6 +257,9 @@ func (a *App) loadChats() {
 func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	a.chatsLoaded = true
 	a.chatsVersion = version
+	// The document as read is the merge base for a later conflict; the
+	// in-memory chats appended below are local additions, not baseline.
+	a.chatsBaseline = cloneChats(loaded)
 	// selectedProjectID may hold the legacy settings value (or a project
 	// chosen before the document arrived); loadActiveMirror overwrites it
 	// with the chat's own binding.
@@ -279,17 +395,47 @@ func (a *App) saveChats() {
 	}
 	chats := a.chatMetas()
 	version := a.chatsVersion
+	baseline := cloneChats(a.chatsBaseline)
 	a.chatsSaving = true
 	a.chatsDirty = false
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		newVersion, err := SaveChats(ctx, client, chats, version)
+		result, err := SaveChats(ctx, client, chats, version, baseline)
 		a.submit(func() {
 			a.chatsSaving = false
 			if err == nil {
-				a.chatsVersion = newVersion
+				a.chatsVersion = result.Version
+				a.chatsBaseline = cloneChats(result.Items)
+				if !sameDocList(result.Items, chats, chatID) {
+					activeID := a.activeChatID
+					added := a.adoptChatMetas(result.Items, chats)
+					for _, id := range added {
+						if c := a.chatByID(id); c != nil {
+							a.replayChatHistory(c)
+						}
+					}
+					if c := a.active(); c != nil {
+						if activeID == c.meta.ID {
+							// Same chat: keep the live composer draft.
+							a.mirrorActive(c)
+						} else {
+							a.loadActiveMirror(c)
+						}
+						a.startChatOrchestrator(c)
+						queueSettings(func(s *settingsState) {
+							s.ActiveChat = c.meta.ID
+						})
+						a.persistActiveProject()
+					}
+					a.syncChats()
+					a.syncOrchestratorProject()
+					a.syncGitPanel()
+				}
+				if result.Conflicts > 0 {
+					a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
+				}
 				a.chatsSaveRetried = false
 				if a.chatsDirty {
 					a.chatsDirty = false

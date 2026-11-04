@@ -95,37 +95,64 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 	return doc.Projects, version, nil
 }
 
-// SaveProjects writes the whole list with the version LoadProjects
-// returned. A version conflict means another writer got there first: the
-// document is read once more for its new version and the write is retried
-// once, so a stale version does not turn into a lost click.
-func SaveProjects(ctx context.Context, docs DocStore, projects []Project, version uint64) (uint64, error) {
-	value := projectsDoc{Projects: projects}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return 0, err
-	}
-	if len(raw) > projectsDocLimit {
-		return 0, fmt.Errorf("projects document is %d bytes; limit is %d",
-			len(raw), projectsDocLimit)
-	}
+// SaveProjects writes the list with the version LoadProjects returned. A
+// version conflict is merged three ways against baseline, the last list
+// read from or written to the document: additions from both instances
+// survive, a deletion applies only to an entry the other side left alone,
+// and a same-id change on both sides resolves to the remote copy. The
+// merged list is written back with the version just read, up to
+// docSaveRetries times.
+func SaveProjects(ctx context.Context, docs DocStore, projects []Project, version uint64, baseline []Project) (docSaveResult[Project], error) {
+	local := cloneProjects(projects)
+	base := cloneProjects(baseline)
+	conflicts := 0
 
-	newVersion, err := docs.DocSet(ctx, ProjectsDoc, value, version)
-	if err == nil {
-		return newVersion, nil
-	}
-	if !isVersionConflict(err) {
-		return 0, err
-	}
-
-	_, fresh, readErr := docs.DocGet(ctx, ProjectsDoc)
-	if readErr != nil {
-		if !isNotFound(readErr) {
-			return 0, readErr
+	for retry := 0; ; retry++ {
+		value := projectsDoc{Projects: local}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return docSaveResult[Project]{Items: local}, err
 		}
-		fresh = 0
+		if len(raw) > projectsDocLimit {
+			return docSaveResult[Project]{Items: local}, fmt.Errorf(
+				"projects document is %d bytes; limit is %d",
+				len(raw), projectsDocLimit)
+		}
+
+		newVersion, err := docs.DocSet(ctx, ProjectsDoc, value, version)
+		if err == nil {
+			return docSaveResult[Project]{Version: newVersion, Items: local,
+				Conflicts: conflicts}, nil
+		}
+		if !isVersionConflict(err) {
+			return docSaveResult[Project]{Items: local}, err
+		}
+		if retry >= docSaveRetries {
+			return docSaveResult[Project]{Items: local, Conflicts: conflicts},
+				fmt.Errorf("projects document: %w after %d retries", err, docSaveRetries)
+		}
+
+		remote, remoteVersion, readErr := LoadProjects(ctx, docs)
+		if readErr != nil {
+			return docSaveResult[Project]{Items: local}, readErr
+		}
+		merged, mergedConflicts := mergeDocList(base, local, remote, projectID)
+		local = merged
+		conflicts += mergedConflicts
+		base = cloneProjects(remote)
+		version = remoteVersion
 	}
-	return docs.DocSet(ctx, ProjectsDoc, value, fresh)
+}
+
+// projectID is the identity a projects merge matches entries by.
+func projectID(p Project) string { return p.ID }
+
+// cloneProjects copies a project list, keeping nil as nil.
+func cloneProjects(projects []Project) []Project {
+	if projects == nil {
+		return nil
+	}
+	return append([]Project(nil), projects...)
 }
 
 // isVersionConflict recognizes the hc rejection of a write to a document
