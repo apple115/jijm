@@ -989,13 +989,21 @@ func (a *App) send(text string) {
 		err := session.Turn(ctx, text, claudeImages(images)...)
 		a.submit(func() {
 			// The chat may have been restarted or closed meanwhile; its
-			// old sidecar no longer owns these flags. The turn's outcome
-			// is unknown, so keep the message for the new sidecar instead
-			// of dropping it silently.
+			// old sidecar no longer owns these flags. A failed write means
+			// the new sidecar must deliver the turn; an accepted one must
+			// not be sent twice, so keep the row and say the reply may be
+			// gone.
 			if c.generation != gen {
-				a.restorePendingFor(c, gen, []pendingTurn{{
-					text: text, images: images, id: id,
-				}})
+				if err != nil {
+					a.restorePendingFor(c, gen, []pendingTurn{{
+						text: text, images: images, id: id,
+					}})
+					return
+				}
+				a.clearSendingFor(c, gen)
+				a.markDeliveredFor(c, id)
+				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失", chatActionOpenLog)
+				a.mirrorActive(c)
 				return
 			}
 			c.sending = false

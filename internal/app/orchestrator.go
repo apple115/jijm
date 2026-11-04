@@ -259,6 +259,16 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 	turns := append([]pendingTurn(nil), c.pending...)
 	c.pending = nil
 
+	// The flush is a send: claim the sending flag for its whole duration so
+	// a direct send cannot overtake the queued turns. A caller that already
+	// owns it for this generation (a turn typed before the sidecar was
+	// ready) keeps its claim; every callback below releases it.
+	if !c.sending || c.sendingGen != gen {
+		c.sending = true
+		c.sendingGen = gen
+		a.mirrorActive(c)
+	}
+
 	go func() {
 		var delivered []string
 		sent := 0
@@ -275,6 +285,12 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					// the person can still see.
 					rest := append([]pendingTurn(nil), turns[failedAt:]...)
 					if c.generation != gen {
+						// The turns before the failure did reach the old
+						// sidecar; clearing their mark keeps them from
+						// looking unsent in the replaced chat.
+						for _, id := range delivered {
+							a.markDeliveredFor(c, id)
+						}
 						a.restorePendingFor(c, gen, rest)
 						return
 					}
@@ -300,7 +316,11 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 		a.submit(func() {
 			if c.generation != gen {
 				// The sidecar was replaced while this flush ran. Put back
-				// any turn it did not take, so a restart never loses them.
+				// any turn it did not take, so a restart never loses them;
+				// the ones it did take are delivered even in the old chat.
+				for _, id := range delivered {
+					a.markDeliveredFor(c, id)
+				}
 				a.restorePendingFor(c, gen, turns[sent:])
 				return
 			}

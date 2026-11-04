@@ -647,3 +647,248 @@ func TestForceRestartDuringASendKeepsTheMessage(t *testing.T) {
 		t.Fatalf("the resent row is still marked undelivered: %+v", c.items)
 	}
 }
+
+// gatedRecordingSidecar records each turn and blocks the first one until
+// the test releases it, so a send or a restart can hit a flush in flight.
+// failAt fails the turns after that many successes.
+type gatedRecordingSidecar struct {
+	mu      sync.Mutex
+	turns   []string
+	failAt  int
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedRecordingSidecar) Turn(_ context.Context, text string, _ ...claude.Image) error {
+	g.mu.Lock()
+	g.turns = append(g.turns, text)
+	n := len(g.turns)
+	g.mu.Unlock()
+	if n == 1 {
+		select {
+		case g.entered <- struct{}{}:
+		default:
+		}
+		<-g.release
+	}
+	if g.failAt > 0 && n > g.failAt {
+		return errors.New("boom")
+	}
+	return nil
+}
+
+func (g *gatedRecordingSidecar) Interrupt(context.Context) error { return nil }
+func (g *gatedRecordingSidecar) Close() error                    { return nil }
+func (g *gatedRecordingSidecar) Events() <-chan claude.Message   { return nil }
+
+func (g *gatedRecordingSidecar) sent() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.turns...)
+}
+
+// TestSendDuringAFlushCannotOvertakeThePendingTurns covers the flush
+// claiming sending: a direct send while queued turns are going out is
+// refused instead of jumping in front of them.
+func TestSendDuringAFlushCannotOvertakeThePendingTurns(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.items = []ChatItem{{ID: "u1", Kind: ChatUser, Text: "one", Undelivered: true}}
+	c.pending = []pendingTurn{{text: "one", id: "u1"}}
+	session := &gatedRecordingSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+
+	a.flushChatPending(c, session, c.generation)
+	select {
+	case <-session.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the flush never started")
+	}
+	if !c.sending || !a.sending {
+		t.Fatalf("the flush did not claim sending: chat=%+v app=%v", c, a.sending)
+	}
+
+	// Enter still reaches send, but the flush owns the turn, so the late
+	// message cannot slip in before the queued ones.
+	a.send("late")
+	if len(c.pending) != 0 {
+		t.Fatalf("a send slipped into pending during the flush: %+v", c.pending)
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatUser && item.Text == "late" {
+			t.Fatalf("the overtaking turn was added: %+v", c.items)
+		}
+	}
+
+	close(session.release)
+	drainPosts(t, posted)
+	if got := session.sent(); len(got) != 1 || got[0] != "one" {
+		t.Fatalf("sent %v, want [one]", got)
+	}
+	if c.sending || c.sendingGen != 0 {
+		t.Fatalf("the flush left sending held: %+v", c)
+	}
+	if row := undeliveredRow(c, "u1"); row == nil || row.Undelivered {
+		t.Fatalf("the delivered row is still marked: %+v", c.items)
+	}
+}
+
+// TestAcceptedSendAfterRestartIsNotResent covers a write that succeeded
+// but whose generation changed before the callback: the turn must not go
+// back to pending (that would send it twice), and the row gets a note.
+func TestAcceptedSendAfterRestartIsNotResent(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	session := &gatedRecordingSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	c.orch = session
+	a.mirrorActive(c)
+
+	a.send("hello")
+	select {
+	case <-session.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the turn never reached the sidecar")
+	}
+
+	// The sidecar is replaced while the accepted turn is in flight.
+	c.generation++
+	close(session.release)
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the accepted turn never reported")
+	}
+
+	if len(c.pending) != 0 {
+		t.Fatalf("an accepted turn was restored and will be sent twice: %+v", c.pending)
+	}
+	if got := session.sent(); len(got) != 1 || got[0] != "hello" {
+		t.Fatalf("sent %v, want exactly [hello]", got)
+	}
+	var row, note bool
+	for _, item := range c.items {
+		if item.Kind == ChatUser && item.Text == "hello" {
+			row = true
+		}
+		if item.Kind == ChatNotice && item.IsErr && strings.Contains(item.Text, "会话已被重启") {
+			note = true
+		}
+	}
+	if !row || !note {
+		t.Fatalf("row=%v note=%v items=%+v", row, note, c.items)
+	}
+	if c.sending {
+		t.Fatal("the stale callback left sending held")
+	}
+}
+
+// TestRestartDuringAFlushKeepsDeliveredRowsDelivered covers a successful
+// flush whose generation changed: the turns it already took are delivered,
+// even though the callback no longer owns the chat.
+func TestRestartDuringAFlushKeepsDeliveredRowsDelivered(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "one", Undelivered: true},
+		{ID: "u2", Kind: ChatUser, Text: "two", Undelivered: true},
+	}
+	c.pending = []pendingTurn{{text: "one", id: "u1"}, {text: "two", id: "u2"}}
+	session := &gatedRecordingSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+
+	a.flushChatPending(c, session, c.generation)
+	select {
+	case <-session.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the flush never started")
+	}
+	c.generation++
+	close(session.release)
+	drainPosts(t, posted)
+
+	if len(c.pending) != 0 {
+		t.Fatalf("a delivered turn went back to pending: %+v", c.pending)
+	}
+	for _, id := range []string{"u1", "u2"} {
+		if row := undeliveredRow(c, id); row == nil || row.Undelivered {
+			t.Fatalf("delivered row %s is still marked: %+v", id, c.items)
+		}
+	}
+	if c.sending {
+		t.Fatal("the stale flush left sending held")
+	}
+}
+
+// TestFailedFlushAfterRestartKeepsDeliveredRowsDelivered covers the failure
+// branch: the turn before the failure was delivered and must lose its mark,
+// while the failed turn and the ones behind it stay undelivered.
+func TestFailedFlushAfterRestartKeepsDeliveredRowsDelivered(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.items = []ChatItem{
+		{ID: "u1", Kind: ChatUser, Text: "one", Undelivered: true},
+		{ID: "u2", Kind: ChatUser, Text: "two", Undelivered: true},
+	}
+	c.pending = []pendingTurn{{text: "one", id: "u1"}, {text: "two", id: "u2"}}
+	session := &gatedRecordingSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		failAt:  1, // "one" succeeds, "two" fails
+	}
+
+	a.flushChatPending(c, session, c.generation)
+	select {
+	case <-session.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the flush never started")
+	}
+	c.generation++
+	close(session.release)
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the interrupted flush was never reported")
+	}
+
+	if len(c.pending) != 1 || c.pending[0].text != "two" {
+		t.Fatalf("pending %+v, want [two]", c.pending)
+	}
+	if row := undeliveredRow(c, "u1"); row == nil || row.Undelivered {
+		t.Fatalf("the delivered row is still marked: %+v", c.items)
+	}
+	if row := undeliveredRow(c, "u2"); row == nil || !row.Undelivered {
+		t.Fatalf("the failed row is not marked: %+v", c.items)
+	}
+	if c.sending {
+		t.Fatal("the interrupted flush left sending held")
+	}
+}
