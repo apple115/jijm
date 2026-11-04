@@ -756,7 +756,7 @@ plan
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
 - Sidebar 只做导航和状态；没有独立的“仪表盘”页面。
-- Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。
+- Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
 - 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方）；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 在首次打开时定目标，之后不跟随（4.8）。
