@@ -185,6 +185,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - 需要“审批弹到 GUI”时，去掉 `permissionPrompts: "none"`，用 SDK 的 `canUseTool` 回调，把请求转成 `permission` 事件，再把人的决定回传。v1 默认不用，避免长跑被审批打断。
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
 - 用 `SAFE_MODE` / 最小 settings 避免用户的 CLAUDE.md / hooks / plugins 干扰编排器；worker 不受影响。
+- 认证：`settingSources: []` 意味着 spawn 出来的 `claude` 不会读 `~/.claude/settings.json`；代理式认证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）恰好写在该文件的 `env` 里。所以 GUI 拉起 sidecar 前把这份 `env` 合并进子进程环境（配置值优先），否则编排器会报 `Not logged in · Please run /login`。只继承环境，CLAUDE.md / hooks / plugins 仍不加载。
 - `resume`：保存 SDK 返回的 session id；重启后 resume。
 - 版本：pin SDK 版本；启动时检查 `claude --version`。当前 pin 为 `@anthropic-ai/claude-agent-sdk` 0.3.312（sidecar/package.json）。
 

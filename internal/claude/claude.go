@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -155,7 +156,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = cleanEnv(os.Environ())
+	cmd.Env = withSettingsEnv(cleanEnv(os.Environ()), settingsEnv())
 	cmd.Stderr = opts.Stderr
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
@@ -205,6 +206,79 @@ func cleanEnv(env []string) []string {
 			continue
 		}
 		out = append(out, kv)
+	}
+	return out
+}
+
+// settingsEnv reads the env block of Claude Code's user settings. Auth is
+// configured there rather than in the keychain on proxy setups, and the
+// sidecar's isolation mode (settingSources: [] in main.mjs) keeps the spawned
+// CLI from reading the file itself, which would leave it "Not logged in".
+func settingsEnv() map[string]string {
+	dir, err := claudeConfigDir()
+	if err != nil {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		return nil
+	}
+	var settings struct {
+		Env map[string]any `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(settings.Env))
+	for key, value := range settings.Env {
+		if s, ok := value.(string); ok {
+			out[key] = s
+		}
+	}
+	return out
+}
+
+// claudeConfigDir is ~/.claude unless CLAUDE_CONFIG_DIR relocates it.
+func claudeConfigDir() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude"), nil
+}
+
+// withSettingsEnv overlays Claude Code's configured env on the sidecar's
+// environment. Configured values win, so the orchestrator uses the same auth
+// and model routing as the CLI; keys the config does not mention pass
+// through untouched.
+func withSettingsEnv(env []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env)+len(overrides))
+	applied := make(map[string]bool, len(overrides))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if value, ok := overrides[key]; ok {
+			out = append(out, key+"="+value)
+			applied[key] = true
+			continue
+		}
+		out = append(out, kv)
+	}
+	// Sorted so the child's environment does not depend on map order.
+	keys := make([]string, 0, len(overrides))
+	for key := range overrides {
+		if !applied[key] {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		out = append(out, key+"="+overrides[key])
 	}
 	return out
 }

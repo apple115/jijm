@@ -23,4 +23,5 @@ go run .
 
 - `JIJM_SIDECAR=/path/to/main.mjs` 覆盖 sidecar 位置；默认找 `sidecar/main.mjs`（可执行文件旁或当前目录向上）。
 - 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
+- 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。

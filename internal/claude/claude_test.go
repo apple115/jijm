@@ -112,6 +112,68 @@ func TestFindMissingEnvironmentFails(t *testing.T) {
 	}
 }
 
+func TestSettingsEnvReadsClaudeConfig(t *testing.T) {
+	dir := t.TempDir()
+	settings := `{"env":{
+		"ANTHROPIC_BASE_URL":"http://127.0.0.1:3425",
+		"ANTHROPIC_AUTH_TOKEN":"magpie",
+		"NOT_A_STRING":42
+	}}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+
+	env := settingsEnv()
+	if env["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:3425" || env["ANTHROPIC_AUTH_TOKEN"] != "magpie" {
+		t.Fatalf("settingsEnv() = %v", env)
+	}
+	if _, ok := env["NOT_A_STRING"]; ok {
+		t.Fatalf("kept a non-string env value: %v", env)
+	}
+}
+
+func TestSettingsEnvMissingFileIsEmpty(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	if env := settingsEnv(); len(env) != 0 {
+		t.Fatalf("settingsEnv() = %v", env)
+	}
+}
+
+func TestWithSettingsEnvReplacesAndAppends(t *testing.T) {
+	got := withSettingsEnv(
+		[]string{"PATH=/bin", "ANTHROPIC_BASE_URL=http://old", "HC_ROLE=worker"},
+		map[string]string{
+			"ANTHROPIC_BASE_URL":   "http://new",
+			"ANTHROPIC_AUTH_TOKEN": "magpie",
+			"ANTHROPIC_API_KEY":    "key",
+		},
+	)
+	want := map[string]string{
+		"PATH":                 "/bin",
+		"ANTHROPIC_BASE_URL":   "http://new",
+		"HC_ROLE":              "worker",
+		"ANTHROPIC_AUTH_TOKEN": "magpie",
+		"ANTHROPIC_API_KEY":    "key",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("withSettingsEnv() = %v", got)
+	}
+	seen := make(map[string]int)
+	for _, kv := range got {
+		key, value, _ := strings.Cut(kv, "=")
+		seen[key]++
+		if want[key] != value {
+			t.Fatalf("%s = %q, want %q", key, value, want[key])
+		}
+	}
+	for key, n := range seen {
+		if n != 1 {
+			t.Fatalf("%s appears %d times", key, n)
+		}
+	}
+}
+
 func waitMessage(t *testing.T, events <-chan Message) Message {
 	t.Helper()
 	select {
