@@ -68,13 +68,25 @@ func (a *App) fetchProjects(mode docLoadMode) {
 		return
 	}
 	a.projectsLoading = true
+	epoch := a.projectsEpoch
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 		projects, version, err := LoadProjects(ctx, client)
 		a.submit(func() {
+			if a.projectsEpoch != epoch {
+				// A reconnect superseded this read; the new read owns the
+				// loading flag and the document state.
+				return
+			}
 			a.projectsLoading = false
+			if a.docStore() != client {
+				// The hc client changed while the read ran. This document
+				// and its version belong to the old server; installing
+				// them would make the next write carry old state.
+				return
+			}
 			if err != nil {
 				// One notice per failure streak; projectsLoaded stays false,
 				// so the 30s reconcile tries again.
@@ -95,6 +107,21 @@ func (a *App) fetchProjects(mode docLoadMode) {
 			}
 		})
 	}()
+}
+
+// resetProjectDocuments forgets what was read from the previous document
+// server. A path change points hc at a different server with its own
+// jijm.projects; keeping projectsLoaded or the old version and merge base
+// would let a write carry old-server projects and a stale CAS token into
+// it. The epoch supersedes reads and writes still in flight.
+func (a *App) resetProjectDocuments() {
+	a.projectsLoaded = false
+	a.projectsVersion = 0
+	a.projectsBaseline = nil
+	a.projectsLoading = false
+	a.projectSaving = false
+	a.projectsLoadErrShown = false
+	a.projectsEpoch++
 }
 
 // applyReloadedProjects merges a document read after a reconnect or a
@@ -129,13 +156,24 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	version := a.projectsVersion
 	baseline := cloneProjects(a.projectsBaseline)
 	a.projectSaving = true
+	epoch := a.projectsEpoch
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 		result, err := SaveProjects(ctx, store, next, version, baseline)
 		a.submit(func() {
+			if a.projectsEpoch != epoch {
+				// A reconnect superseded this write; its result carries the
+				// old server's version and must not become the new state.
+				return
+			}
 			a.projectSaving = false
+			if a.docStore() != store {
+				// The hc client changed under the write. Keep the local
+				// list; the new server's document is read after reconnect.
+				return
+			}
 			if err != nil {
 				a.notify("保存项目失败："+err.Error(), true)
 				return
@@ -277,6 +315,8 @@ func (a *App) saveProjectPath() {
 	// matching the project once the new path is installed.
 	workers := a.liveWorkersForProject(p)
 	a.projectSaving = true
+	epoch := a.projectsEpoch
+	store := a.docStore()
 	d.err = ""
 
 	go func() {
@@ -285,7 +325,15 @@ func (a *App) saveProjectPath() {
 		defer cancel()
 		err := ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
 		a.submit(func() {
+			if a.projectsEpoch != epoch {
+				// A reconnect superseded this check; the new server's list
+				// must not receive the old server's project list.
+				return
+			}
 			a.projectSaving = false
+			if a.docStore() != store {
+				return
+			}
 			if err != nil {
 				if d := &a.projectPathEdit; d.open && d.id == id {
 					d.err = "路径验证失败：" + err.Error()
@@ -328,18 +376,22 @@ func (a *App) commitProjectPath(id, path string, workers int) {
 }
 
 // syncProjectCwd makes the chats bound to a project use its new path. An
-// idle sidecar restarts at once. A running turn is never cut: its sidecar is
-// marked stale, and alignChatProject replaces it after the turn ends.
+// idle sidecar restarts at once. A running or starting sidecar is never
+// cut: it is marked stale so syncChatOrchestratorProject and
+// alignChatProject replace it once ready and its turns end.
 func (a *App) syncProjectCwd(id string) {
 	if id == "" {
 		return
 	}
 	for _, ch := range a.chats {
-		if ch.meta.ProjectID != id || ch.orch == nil {
+		if ch.meta.ProjectID != id {
 			continue
 		}
-		if ch.orchWorking || ch.orchStarting {
-			ch.orchProjectID = ""
+		// Mark before the nil skip. A starting sidecar has no ch.orch yet,
+		// and its ready callback compares orchProjectID to align itself;
+		// clearing it here is what carries the new path there.
+		ch.orchProjectID = ""
+		if ch.orch == nil || ch.orchWorking || ch.orchStarting {
 			continue
 		}
 		a.restartChatOrchestrator(ch)
@@ -504,6 +556,8 @@ func (a *App) createProject() {
 	// reconcile may install projects another instance added. The write
 	// builds its list from a.projects when the check succeeds.
 	a.projectSaving = true
+	epoch := a.projectsEpoch
+	store := a.docStore()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(),
@@ -511,13 +565,24 @@ func (a *App) createProject() {
 		defer cancel()
 		if err := ValidateProject(ctx, client, p); err != nil {
 			a.submit(func() {
+				if a.projectsEpoch != epoch {
+					return
+				}
 				a.projectSaving = false
 				a.notify("项目验证失败："+err.Error(), true)
 			})
 			return
 		}
 		a.submit(func() {
+			if a.projectsEpoch != epoch {
+				// A reconnect superseded this check; the new server's list
+				// must not receive the old server's project list.
+				return
+			}
 			a.projectSaving = false
+			if a.docStore() != store {
+				return
+			}
 			// Read the list now, with the baseline and version that belong
 			// to it: writing the snapshot taken before the check would
 			// silently drop an entry a reconcile installed meanwhile.

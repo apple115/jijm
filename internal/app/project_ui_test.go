@@ -691,3 +691,243 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 		t.Fatalf("editor = %+v", b.projectPathEdit)
 	}
 }
+
+// TestProjectPathChangeWhileStartingUsesTheNewCwdWhenReady covers a path
+// edited while the chat's sidecar is still starting: ch.orch is nil until
+// the start callback runs, so the old skip dropped the chat and the ready
+// sidecar kept the old cwd. The stale marker must make it restart.
+func TestProjectPathChangeWhileStartingUsesTheNewCwdWhenReady(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 4)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return &fakeOrch{turns: make(chan string, 1)}, nil
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/old/app"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	if first := waitOptions(t, started); first.Cwd != "/old/app" {
+		t.Fatalf("first cwd %q, want /old/app", first.Cwd)
+	}
+	if c.orch != nil || !c.orchStarting {
+		t.Fatalf("the sidecar must still be starting: orch %v starting %v",
+			c.orch, c.orchStarting)
+	}
+
+	// The path changes while ch.orch is nil.
+	a.projects[0].Path = "/new/app"
+	a.syncProjectCwd("p1")
+	if c.orchProjectID != "" {
+		t.Fatalf("a starting chat was not marked stale: %q", c.orchProjectID)
+	}
+
+	// The start callback sees the marker and replaces the sidecar.
+	waitPost(t, posted)
+	if second := waitOptions(t, started); second.Cwd != "/new/app" {
+		t.Fatalf("ready cwd %q, want the new /new/app", second.Cwd)
+	}
+}
+
+// TestQueuedFlushChatRealignsToTheNewCwd covers a path change while the
+// chat has turns waiting for its starting sidecar. The flush delivers them
+// to the old sidecar, and the turn end is the first moment the chat can be
+// realigned to the new cwd.
+func TestQueuedFlushChatRealignsToTheNewCwd(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 4)
+	sessions := make(chan *fakeOrch, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		o := &fakeOrch{turns: make(chan string, 4)}
+		sessions <- o
+		return o, nil
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/old/app"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.loadActiveMirror(c)
+	c.pending = []pendingTurn{{text: "one", id: "m1"}}
+	c.orchWorking = true
+	c.sending = true
+
+	a.startChatOrchestrator(c)
+	c.sendingGen = c.generation
+	if first := waitOptions(t, started); first.Cwd != "/old/app" {
+		t.Fatalf("first cwd %q, want /old/app", first.Cwd)
+	}
+
+	a.projects[0].Path = "/new/app"
+	a.syncProjectCwd("p1")
+
+	// The ready callback flushes the queued turn; the restart is deferred
+	// while that turn runs.
+	waitPost(t, posted)
+	o := <-sessions
+	select {
+	case got := <-o.turns:
+		if got != "one" {
+			t.Fatalf("flushed turn %q, want one", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the queued turn was never flushed")
+	}
+	drainPosts(t, posted)
+
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	if second := waitOptions(t, started); second.Cwd != "/new/app" {
+		t.Fatalf("realigned cwd %q, want the new /new/app", second.Cwd)
+	}
+}
+
+// TestProjectsReadFromTheOldServerIsDroppedAfterReconnect covers a read
+// racing an hc path change: the old document must not be installed as the
+// new server's project list.
+func TestProjectsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveProjects(ctx, oldStore,
+		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	gated := &gatedDocStore{DocStore: oldStore, getGate: gate}
+	a, posted := appWithDocs(gated)
+
+	a.reloadProjects() // the read is held inside the old server's DocGet
+
+	newStore := newMemDocStore()
+	newStore.setRaw(ProjectsDoc,
+		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	a.docsOverride = newStore
+	a.resetProjectDocuments()
+
+	close(gate)
+	waitPost(t, posted) // the old read's result arrives late
+
+	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
+		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",
+			a.projectsLoaded, a.projectsVersion, a.projectsBaseline)
+	}
+
+	a.loadProjects()
+	drainPosts(t, posted)
+
+	if !a.projectsLoaded || a.projectsVersion != 7 {
+		t.Fatalf("the new document did not load: loaded %v version %d",
+			a.projectsLoaded, a.projectsVersion)
+	}
+	if len(a.projects) != 1 || a.projects[0].ID != "bbbbbbbb" {
+		t.Fatalf("new server projects %+v", a.projects)
+	}
+}
+
+// TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect covers a save
+// already in flight when the hc path changed: its result carries the old
+// server's version and must not become the new server's state.
+func TestProjectsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveProjects(ctx, oldStore,
+		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(oldStore)
+	projects, version, err := LoadProjects(ctx, oldStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.projects = projects
+	a.projectsVersion = version
+	a.projectsBaseline = cloneProjects(projects)
+	a.projectsLoaded = true
+
+	gate := make(chan struct{})
+	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
+	a.docsOverride = gated
+	a.projects[0].Name = "local edit"
+	a.saveProjectsList(a.projects, nil) // held inside the old server's DocSet
+
+	newStore := newMemDocStore()
+	newStore.setRaw(ProjectsDoc,
+		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	a.docsOverride = newStore
+	a.resetProjectDocuments()
+
+	close(gate)
+	waitPost(t, posted) // the old write's result arrives late
+
+	if a.projectsLoaded || a.projectsVersion != 0 || a.projectsBaseline != nil {
+		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
+			a.projectsLoaded, a.projectsVersion, a.projectsBaseline)
+	}
+}
+
+// TestProjectsSaveAfterReconnectUsesTheNewBaseline covers the first write
+// after an hc path change: it must carry the new document's version, not
+// the old server's CAS token or merge base.
+func TestProjectsSaveAfterReconnectUsesTheNewBaseline(t *testing.T) {
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveProjects(ctx, oldStore,
+		[]Project{{ID: "aaaaaaaa", Name: "old", Path: "/old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(oldStore)
+	projects, version, err := LoadProjects(ctx, oldStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.projects = projects
+	a.projectsVersion = version
+	a.projectsBaseline = cloneProjects(projects)
+	a.projectsLoaded = true
+
+	a.resetProjectDocuments()
+
+	newStore := newMemDocStore()
+	newStore.setRaw(ProjectsDoc,
+		`{"projects":[{"id":"bbbbbbbb","name":"fresh","path":"/new"}]}`, 7)
+	rec := &gatedDocStore{DocStore: newStore}
+	a.docsOverride = rec
+	a.loadProjects()
+	drainPosts(t, posted)
+
+	if !a.projectsLoaded || a.projectsVersion != 7 {
+		t.Fatalf("the new document did not load: loaded %v version %d",
+			a.projectsLoaded, a.projectsVersion)
+	}
+
+	next := append(cloneProjects(a.projects),
+		Project{ID: "cccccccc", Name: "extra", Path: "/extra"})
+	a.saveProjectsList(next, nil)
+	drainPosts(t, posted)
+
+	written, ok := rec.firstSetVersion()
+	if !ok {
+		t.Fatal("the save never reached the new server")
+	}
+	if written != 7 {
+		t.Fatalf("write used version %d, want the new document's 7", written)
+	}
+	if a.projectsVersion != 8 {
+		t.Fatalf("version after the write %d, want 8", a.projectsVersion)
+	}
+	if len(a.projectsBaseline) != 2 {
+		t.Fatalf("baseline after the write %+v", a.projectsBaseline)
+	}
+}
