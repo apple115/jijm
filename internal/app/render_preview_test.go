@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"jijm/internal/git"
 	"jijm/internal/hc"
@@ -256,6 +257,94 @@ func TestRenderPreviewGitPanel(t *testing.T) {
 	}
 }
 
+// TestRenderPreviewGitFull renders the Git panel with three status rows
+// (one untracked), the whole-tree row, three log commits, and one commit's
+// parsed patch selected. It is skipped unless JIJM_RENDER is set.
+func TestRenderPreviewGitFull(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+
+	working := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	working.Cwd = "/Users/apple115/Develop/jijm"
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{working}})
+	a.selectRun("0123456789abcdef")
+
+	now := time.Now().Unix()
+	commits := []git.Commit{
+		{Hash: "d6e331f0aa", Short: "d6e331f", Author: "apple115",
+			Time: now - 45*60, Subject: "feat: add a Shell tab for the person's own terminal"},
+		{Hash: "40f67d7c11", Short: "40f67d7", Author: "apple115",
+			Time: now - 3*60*60, Subject: "feat: paste a clipboard image into the composer"},
+		{Hash: "c1e460e922", Short: "c1e460e", Author: "apple115",
+			Time: now - 26*60*60, Subject: "Merge branch 'wt/paste'"},
+	}
+	patch := `diff --git a/internal/app/shell.go b/internal/app/shell.go
+index 4f2a1c0..9b3d2e1 100644
+--- a/internal/app/shell.go
++++ b/internal/app/shell.go
+@@ -40,5 +40,6 @@ type shellPanelState struct {
+ 	on      string
+ 	cwd     string
+ 	phase   shellPhase
++	name    string
+ 	err     string
+ 	exitErr error
+@@ -120,7 +121,7 @@ func (a *App) startShell() {
+ 	s := &a.shell
+ 	s.gen++
+ 	gen := s.gen
+-	s.name = "jijm-shell"
++	s.name = "jijm-shell-" + newRunID()[:4]
+ 	s.phase = shellStarting
+ 	s.err, s.exitErr = "", nil
+
+`
+	patches, err := editor.ParsePatch(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := editor.FilePatch{}
+	for _, p := range patches {
+		merged.Hunks = append(merged.Hunks, p.Hunks...)
+	}
+	state := newGitDiffState()
+	state.SetPatch(merged)
+
+	a.git.open = true
+	a.git.req = gitRequest{
+		seq:   1,
+		runID: "0123456789abcdef",
+		cwd:   working.Cwd,
+	}
+	a.git.data = gitData{
+		Status: git.Status{
+			Branch:   "main",
+			Upstream: "origin/main",
+			Ahead:    1,
+			Entries: []git.Entry{
+				{X: "M", Y: " ", Path: "internal/app/shell.go"},
+				{Path: "docs/shell-tab.md", X: "?", Y: "?"},
+				{X: " ", Y: "M", Path: "internal/app/git_panel.go"},
+			},
+		},
+		Stat: git.Diff{Text: " docs/shell-tab.md            |  24 +++++\n" +
+			" internal/app/git_panel.go    |  12 ++-\n" +
+			" internal/app/shell.go        | 130 ++++++++++++++++\n" +
+			" 3 files changed, 160 insertions(+), 6 deletions(-)\n"},
+		Log: git.Log{Commits: commits},
+	}
+	a.git.selectedCommit = commits[1]
+	a.git.commitDiff = git.Diff{Text: patch}
+	a.git.sections = []gitDiffSection{{state: state}}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-git-full.png")
+}
+
 // renderPreview writes one tester frame to path and reports its size.
 func renderPreview(t *testing.T, tt *ui.Tester, path string) {
 	t.Helper()
@@ -318,6 +407,69 @@ func TestRenderPreviewInspectorTerminal(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	renderPreview(t, tt, "/tmp/jijm-terminal.png")
+}
+
+// TestRenderPreviewShell renders the Shell tab around a real mygo
+// terminal fed by a fake hc shell and attach stream. Nothing touches hc or
+// a window.
+func TestRenderPreviewShell(t *testing.T) {
+	if os.Getenv("JIJM_RENDER") == "" {
+		t.Skip("set JIJM_RENDER=1 to render")
+	}
+	a := New("")
+	a.conn = hc.ConnStatus{RPC: hc.Connected, Events: hc.Connected}
+	a.cwd = "/Users/apple115/Develop/jijm"
+	a.git.open = true
+	a.inspector.tab = inspectorShell
+
+	conn := newFakeTermConn("t41", 100, 30)
+	conn.feed("\x1b[32mapple115@mac\x1b[0m \x1b[36m~/Develop/jijm\x1b[0m $ echo ready\r\n" +
+		"ready\r\n" +
+		"\x1b[32mapple115@mac\x1b[0m \x1b[36m~/Develop/jijm\x1b[0m $ go test ./app\r\n" +
+		"ok  \tjijm/internal/app\t0.42s\r\n")
+	a.shell.rpc = &fakeShellRPC{}
+	a.shell.attach = func(context.Context, string, hc.AttachOptions) (terminalConn, error) {
+		return conn, nil
+	}
+	// Literally terminal.New(terminal.Options{Conn: fakeConn}): the
+	// production default, kept explicit for this screenshot.
+	a.shell.newTerm = func(c io.ReadWriteCloser, _ bool) (terminalScreen, error) {
+		term, err := terminal.New(terminal.Options{Conn: c})
+		if err != nil {
+			return nil, err
+		}
+		return termScreen{term}, nil
+	}
+	posted := make(chan func(), 8)
+	a.shell.post = func(fn func()) { posted <- fn }
+	defer a.clearShell()
+
+	a.startShell()
+	waitPosted(t, posted, func() bool { return a.shell.phase == shellLive })
+	waitShellText(t, a, "go test ./app")
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	tt.Frame()
+	renderPreview(t, tt, "/tmp/jijm-shell.png")
+}
+
+// waitShellText waits for the Shell tab's emulator to consume the fake
+// stream.
+func waitShellText(t *testing.T, a *App, want string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if screen, ok := a.shell.screen.(termScreen); ok {
+			if strings.Contains(string(screen.History()), want) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("shell never showed %q", want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // TestRenderPreviewInspectorFiles renders the Files tab from a fake hc:
