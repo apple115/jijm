@@ -391,3 +391,199 @@ func TestStatusRowClickSelectsFile(t *testing.T) {
 		t.Errorf("selectedRow = %d, want 1", a.git.selectedRow)
 	}
 }
+
+const appCommitHash = "abcdef1234567890"
+
+func gitAppWithLog(commits ...git.Commit) *App {
+	a := gitAppWithEntries()
+	a.git.data.Log = git.Log{Commits: commits}
+	return a
+}
+
+func TestSelectGitCommitLoadsPatchAndDropsStaleFileResult(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.selectGitEntry("a.go")
+	fileSeq := a.git.diffSeq
+
+	a.selectGitCommit(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
+	if a.git.selectedPath != "" {
+		t.Errorf("selectedPath = %q, want it cleared by the commit", a.git.selectedPath)
+	}
+	if a.git.selectedRow != -1 {
+		t.Errorf("selectedRow = %d, want -1", a.git.selectedRow)
+	}
+	if a.git.selectedCommit.Hash != appCommitHash || a.git.diffSeq == fileSeq {
+		t.Fatalf("commit = %+v seq %d", a.git.selectedCommit, a.git.diffSeq)
+	}
+	if a.git.diffReq.commit != appCommitHash || a.git.diffReq.entry.Path != "" {
+		t.Errorf("diffReq = %+v", a.git.diffReq)
+	}
+
+	// The file's reply arrives after the commit was chosen: drop it.
+	a.applyGitDiffResult(fileSeq, git.FileDiff{
+		Path: "a.go", Work: git.Diff{Text: appDiffPatch},
+	}, "")
+	if a.git.diff.Path != "" || len(a.git.sections) != 0 {
+		t.Error("stale file patch installed over the commit")
+	}
+
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
+	if a.git.commitDiff.Text != appDiffPatch || len(a.git.sections) != 1 ||
+		a.git.sections[0].state == nil {
+		t.Errorf("commit patch = %+v sections = %+v", a.git.commitDiff, a.git.sections)
+	}
+}
+
+func TestSwitchCommitDropsOldResult(t *testing.T) {
+	first := git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"}
+	second := git.Commit{Hash: "1234567890abcdef", Short: "1234567", Subject: "next"}
+	a := gitAppWithLog(first, second)
+
+	a.selectGitCommit(first)
+	firstSeq := a.git.diffSeq
+	a.selectGitCommit(second)
+	if a.git.selectedCommit.Hash != second.Hash || a.git.diffSeq == firstSeq {
+		t.Fatalf("selection = %+v seq %d", a.git.selectedCommit, a.git.diffSeq)
+	}
+
+	a.applyGitCommitResult(firstSeq, git.Diff{Text: appDiffPatch}, "")
+	if a.git.commitDiff.Text != "" || len(a.git.sections) != 0 {
+		t.Error("the first commit's reply was installed after the switch")
+	}
+
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
+	if a.git.commitDiff.Text != appDiffPatch || len(a.git.sections) != 1 {
+		t.Errorf("current patch = %+v sections = %d", a.git.commitDiff, len(a.git.sections))
+	}
+}
+
+func TestSelectGitEntryClearsCommit(t *testing.T) {
+	a := gitAppWithEntries(git.Entry{X: " ", Y: "M", Path: "a.go"})
+	a.selectGitCommit(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
+
+	a.selectGitEntry("a.go")
+	if a.git.selectedCommit.Hash != "" || a.git.commitDiff.Text != "" ||
+		a.git.selectedPath != "a.go" {
+		t.Errorf("selection = %q / commit %+v diff %+v",
+			a.git.selectedPath, a.git.selectedCommit, a.git.commitDiff)
+	}
+	if a.git.diffReq.commit != "" || a.git.diffReq.entry.Path != "a.go" {
+		t.Errorf("diffReq = %+v", a.git.diffReq)
+	}
+}
+
+func TestGitCommitErrorThenRetry(t *testing.T) {
+	a := gitAppWithLog(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	failed := a.git.diffSeq
+	a.applyGitCommitResult(failed, git.Diff{}, "fatal: bad object\n")
+	if a.git.diffErr != "fatal: bad object\n" {
+		t.Fatalf("err = %q", a.git.diffErr)
+	}
+
+	a.loadGitDiff() // retry, which follows the commit selection
+	retried := a.git.diffSeq
+	if retried == failed || a.git.diffErr != "" {
+		t.Fatalf("retry seq = %d err = %q", retried, a.git.diffErr)
+	}
+	a.applyGitCommitResult(failed, git.Diff{Text: appDiffPatch}, "")
+	if a.git.diffErr != "" || len(a.git.sections) != 0 {
+		t.Error("the failed reply was installed after the retry")
+	}
+
+	a.applyGitCommitResult(retried, git.Diff{Text: appDiffPatch}, "")
+	if a.git.diffErr != "" || len(a.git.sections) != 1 {
+		t.Errorf("retried patch = %+v sections = %d", a.git.commitDiff, len(a.git.sections))
+	}
+}
+
+func TestGitCommitSectionsKeepEveryFile(t *testing.T) {
+	other := `diff --git a/b.txt b/b.txt
+--- a/b.txt
++++ b/b.txt
+@@ -1 +1 @@
+-old
++new
+`
+	sections, err := buildGitCommitSections(git.Diff{Text: appDiffPatch + other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].state == nil {
+		t.Fatalf("sections = %+v", sections)
+	}
+	if hunks := sections[0].state.Hunks(); len(hunks) != 2 {
+		t.Errorf("hunks = %d, want both files' in one section", len(hunks))
+	}
+
+	binary, err := buildGitCommitSections(git.Diff{
+		Text: "diff --git a/img.png b/img.png\nBinary files a/img.png and b/img.png differ\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(binary) != 1 || binary[0].state != nil || binary[0].note != "binary" {
+		t.Errorf("binary sections = %+v", binary)
+	}
+}
+
+func TestGitPanelRendersSelectedCommit(t *testing.T) {
+	a := gitAppWithLog(git.Commit{
+		Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth",
+	})
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	for _, want := range []string{"abcdef1", "fix auth", "@@ -1,2 +1,2 @@"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q in %q", want, tt.Texts())
+		}
+	}
+}
+
+func TestLogRowClickSelectsCommit(t *testing.T) {
+	a := gitAppWithLog(git.Commit{
+		Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth",
+	})
+	a.git.selectedPath = "a.go"
+	a.git.selectedRow = 0
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("fix auth"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != appCommitHash {
+		t.Errorf("selectedCommit = %+v, want the clicked commit", a.git.selectedCommit)
+	}
+	if a.git.selectedPath != "" {
+		t.Errorf("selectedPath = %q, want it cleared by the commit click", a.git.selectedPath)
+	}
+}
+
+func TestRefreshKeepsCommitSelection(t *testing.T) {
+	a := gitAppWithLog(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	seq := a.git.seq
+
+	a.applyGitResult(seq, gitData{Log: a.git.data.Log})
+	if a.git.selectedCommit.Hash != appCommitHash {
+		t.Errorf("selectedCommit = %+v after refresh", a.git.selectedCommit)
+	}
+	if a.git.diffReq.commit != appCommitHash {
+		t.Errorf("diffReq = %+v, want the commit patch reloaded", a.git.diffReq)
+	}
+}
+
+func TestCloseGitPanelForgetsCommit(t *testing.T) {
+	a := gitAppWithLog(git.Commit{Hash: appCommitHash, Short: "abcdef1", Subject: "fix auth"})
+	a.selectGitCommit(a.git.data.Log.Commits[0])
+	seq := a.git.diffSeq
+
+	a.toggleGitPanel()
+	if a.git.selectedCommit.Hash != "" || a.git.diffSeq == seq || a.git.sections != nil {
+		t.Errorf("commit survived close: %+v seq %d", a.git.selectedCommit, a.git.diffSeq)
+	}
+}

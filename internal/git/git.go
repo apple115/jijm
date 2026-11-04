@@ -46,6 +46,9 @@ func New(r Runner, on, cwd string) *Repo {
 // ErrNoRunner is returned when a Repo has no Runner.
 var ErrNoRunner = errors.New("git: no runner")
 
+// ErrEmptyCommit is returned when CommitDiff is asked for no commit.
+var ErrEmptyCommit = errors.New("git: empty commit hash")
+
 // CommandError reports a command that did not finish with exit code 0.
 // Result keeps the raw outcome, including partial output and Truncated.
 type CommandError struct {
@@ -208,6 +211,20 @@ func (r *Repo) Diff(ctx context.Context) (Diff, error) {
 // DiffStat reads the unstaged diff summary, with the same output cap.
 func (r *Repo) DiffStat(ctx context.Context) (Diff, error) {
 	res, err := r.run(ctx, argv("diff", "--stat", "--no-color")...)
+	if err != nil {
+		return Diff{}, err
+	}
+	text, cut := clamp(res.Stdout)
+	return Diff{Text: text, Truncated: res.Truncated || cut}, nil
+}
+
+// CommitDiff reads one commit's patch, with the same output cap as Diff.
+// The hash is an argv element, never shell text.
+func (r *Repo) CommitDiff(ctx context.Context, hash string) (Diff, error) {
+	if hash == "" {
+		return Diff{}, ErrEmptyCommit
+	}
+	res, err := r.run(ctx, argv("show", "--no-color", "--no-ext-diff", "--format=", "--patch", hash)...)
 	if err != nil {
 		return Diff{}, err
 	}

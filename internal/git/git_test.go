@@ -439,6 +439,80 @@ func TestDiffKeepsRunnerTruncation(t *testing.T) {
 	}
 }
 
+func TestCommitDiffArgvAndOutput(t *testing.T) {
+	const out = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "box:1", "/work").CommitDiff(context.Background(), "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Text != out || diff.Truncated {
+		t.Errorf("diff = %+v", diff)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:1" || fake.calls[0].cwd != "/work" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"show", "--no-color", "--no-ext-diff", "--format=", "--patch", "abc123",
+	})
+}
+
+func TestCommitDiffEmptyHash(t *testing.T) {
+	fake := &fakeRunner{}
+	_, err := New(fake, "", "/w").CommitDiff(context.Background(), "")
+	if !errors.Is(err, ErrEmptyCommit) {
+		t.Fatalf("err = %v, want ErrEmptyCommit", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("calls = %d, want none", len(fake.calls))
+	}
+}
+
+func TestCommitDiffLineLimit(t *testing.T) {
+	out := strings.Repeat("+\n", maxDiffLines+1)
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	diff, err := New(fake, "", "/w").CommitDiff(context.Background(), "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Truncated {
+		t.Fatal("Truncated = false, want true")
+	}
+	if got := strings.Count(diff.Text, "\n"); got != maxDiffLines {
+		t.Errorf("lines = %d, want %d", got, maxDiffLines)
+	}
+}
+
+func TestCommitDiffKeepsRunnerTruncation(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: "diff\n", Truncated: true}}
+	diff, err := New(fake, "", "/w").CommitDiff(context.Background(), "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diff.Truncated {
+		t.Error("Truncated = false, want true")
+	}
+}
+
+func TestCommitDiffErrorKeepsStderr(t *testing.T) {
+	fake := &fakeRunner{result: Result{
+		Stderr: "fatal: bad object abc\n", Code: 128,
+	}}
+	_, err := New(fake, "", "/w").CommitDiff(context.Background(), "abc")
+	if err == nil {
+		t.Fatal("err = nil, want the command failure")
+	}
+	if err.Error() != "fatal: bad object abc" {
+		t.Errorf("err = %q, want git's stderr", err)
+	}
+}
+
 func TestLogParsesCommits(t *testing.T) {
 	out := "abc123\x1fabc\x1fAda Lovelace\x1f1700000000\x1finit commit\n" +
 		"def456\x1fdef\x1fLin\x1f1700000100\x1ffix: the thing\n"

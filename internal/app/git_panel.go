@@ -75,14 +75,17 @@ type gitData struct {
 	Err    string
 }
 
-// gitDiffRequest names the entry one patch load reads. Its seq is separate
-// from the panel load's so a file switch only invalidates the patch.
+// gitDiffRequest names the patch one load reads: a status entry, or the
+// commit whose hash is set. The two are exclusive, as their selections are.
+// Its seq is separate from the panel load's so a file or commit switch only
+// invalidates the patch.
 type gitDiffRequest struct {
-	seq   int
-	runID string
-	on    string
-	cwd   string
-	entry git.Entry
+	seq    int
+	runID  string
+	on     string
+	cwd    string
+	entry  git.Entry
+	commit string
 }
 
 // gitDiffSection is one part of a selected file's patch: its staged
@@ -116,14 +119,24 @@ type gitPanelState struct {
 	selectedPath string
 	selectedRow  int
 
-	// diff is the selected file's load. Its seq is independent of the
-	// panel load's, so a file switch replaces just the patch.
+	// selectedCommit is the log commit whose patch the panel shows, and
+	// selectedCommitRow its index for logList.Selected (-1 for none). It
+	// and selectedPath are mutually exclusive: selecting either clears the
+	// other, so the panel never shows two patches at once.
+	selectedCommit    git.Commit
+	selectedCommitRow int
+
+	// diff is the selected file's load and commitDiff the selected
+	// commit's. Their seq is independent of the panel load's, so a file or
+	// commit switch replaces just the patch, and it is shared so a reply
+	// from the superseded selection is dropped either way.
 	diffSeq     int
 	diffReq     gitDiffRequest
 	diffBusy    bool
 	diffPending bool
 	diffLoading bool
 	diff        git.FileDiff
+	commitDiff  git.Diff
 	diffErr     string
 	sections    []gitDiffSection
 }
@@ -144,6 +157,7 @@ func (a *App) toggleGitPanel() {
 	a.git.pending = false
 	a.git.loading = false
 	a.git.selectedPath = ""
+	a.git.selectedCommit = git.Commit{}
 	a.clearGitDiff()
 	a.resetFiles()
 	a.stopTerminal()
@@ -194,9 +208,10 @@ func (a *App) loadGit() {
 	target, ok := a.gitTarget()
 	prev := a.git.req
 	if !ok || prev.runID != target.runID || prev.on != target.on || prev.cwd != target.cwd {
-		// A refresh of the same target keeps the selected file; another
-		// target must not show its patch.
+		// A refresh of the same target keeps the selected file or commit;
+		// another target must not show either patch.
 		a.git.selectedPath = ""
+		a.git.selectedCommit = git.Commit{}
 		a.clearGitDiff()
 	}
 	if !ok || a.hc == nil {
@@ -289,6 +304,11 @@ func (a *App) applyGitResult(seq int, data gitData) {
 	}
 	a.git.data = data
 	a.git.loading = false
+	if a.git.selectedCommit.Hash != "" {
+		// A refresh reads the commit patch again, as it does a file's.
+		a.loadGitCommitDiff()
+		return
+	}
 	if a.git.selectedPath == "" {
 		return
 	}
@@ -312,32 +332,53 @@ func (a *App) selectedGitEntry() (git.Entry, bool) {
 }
 
 // selectGitEntry shows one status entry's patch. A click on the row that
-// is already selected changes nothing.
+// is already selected changes nothing. Selecting a file clears the commit
+// selection, so only one patch is ever shown.
 func (a *App) selectGitEntry(path string) {
 	if path == "" || path == a.git.selectedPath {
 		return
 	}
+	a.git.selectedCommit = git.Commit{}
 	a.git.selectedPath = path
 	a.loadGitDiff()
 }
 
-// clearGitDiff drops the selected file's patch and invalidates any load in
-// flight. A later result carries an older seq and is ignored.
+// selectGitCommit shows one log commit's patch. It clears the status file
+// selection, the mirror of selectGitEntry, and a click on the commit
+// already selected changes nothing.
+func (a *App) selectGitCommit(commit git.Commit) {
+	if commit.Hash == "" || commit.Hash == a.git.selectedCommit.Hash {
+		return
+	}
+	a.git.selectedPath = ""
+	a.git.selectedRow = -1
+	a.git.selectedCommit = commit
+	a.loadGitCommitDiff()
+}
+
+// clearGitDiff drops the selected patch, whichever kind it is, and
+// invalidates any load in flight. A later result carries an older seq and
+// is ignored.
 func (a *App) clearGitDiff() {
 	a.git.diffSeq++
 	a.git.diffReq = gitDiffRequest{}
 	a.git.diff = git.FileDiff{}
+	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = ""
 	a.git.diffLoading = false
 	a.git.diffPending = false
 	a.git.sections = nil
 }
 
-// loadGitDiff starts or queues one patch load for the selected entry.
-// Only one is in flight; a newer selection replaces the queued one, as
-// the panel load does.
+// loadGitDiff starts or queues one patch load for whichever selection is
+// live. Only one is in flight; a newer selection replaces the queued one,
+// as the panel load does.
 func (a *App) loadGitDiff() {
 	if !a.git.open {
+		return
+	}
+	if a.git.selectedCommit.Hash != "" {
+		a.loadGitCommitDiff()
 		return
 	}
 	entry, ok := a.selectedGitEntry()
@@ -347,6 +388,7 @@ func (a *App) loadGitDiff() {
 	}
 	a.git.diffSeq++
 	a.git.diff = git.FileDiff{}
+	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = ""
 	a.git.sections = nil
 	a.git.diffLoading = true
@@ -369,9 +411,41 @@ func (a *App) loadGitDiff() {
 	a.startGitDiffLoad()
 }
 
-// startGitDiffLoad reads the selected file's patch in one goroutine. It
-// never holds a ui.Element; the result comes back as plain data through
-// submit.
+// loadGitCommitDiff starts or queues one patch load for the selected
+// commit, with the same single-flight rule as a file's.
+func (a *App) loadGitCommitDiff() {
+	commit := a.git.selectedCommit
+	if !a.git.open || commit.Hash == "" {
+		return
+	}
+	a.git.diffSeq++
+	a.git.diff = git.FileDiff{}
+	a.git.commitDiff = git.Diff{}
+	a.git.diffErr = ""
+	a.git.sections = nil
+	a.git.diffLoading = true
+	a.git.diffReq = gitDiffRequest{
+		seq:    a.git.diffSeq,
+		runID:  a.git.req.runID,
+		on:     a.git.req.on,
+		cwd:    a.git.req.cwd,
+		commit: commit.Hash,
+	}
+	if a.hc == nil || a.git.diffReq.runID == "" {
+		a.git.diffPending = false
+		a.git.diffLoading = false
+		return
+	}
+	if a.git.diffBusy {
+		a.git.diffPending = true
+		return
+	}
+	a.startGitDiffLoad()
+}
+
+// startGitDiffLoad reads the selected file's or commit's patch in one
+// goroutine. It never holds a ui.Element; the result comes back as plain
+// data through submit.
 func (a *App) startGitDiffLoad() {
 	if !a.git.open || a.git.diffBusy {
 		return
@@ -392,6 +466,22 @@ func (a *App) startGitDiffLoad() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
+		if req.commit != "" {
+			d, err := repo.CommitDiff(ctx, req.commit)
+			msg := ""
+			if err != nil {
+				msg = err.Error()
+			}
+			a.submit(func() {
+				a.git.diffBusy = false
+				a.applyGitCommitResult(req.seq, d, msg)
+				if a.git.diffPending {
+					a.git.diffPending = false
+					a.startGitDiffLoad()
+				}
+			})
+			return
+		}
 		fd, err := repo.FileDiff(ctx, req.entry)
 		msg := ""
 		if err != nil {
@@ -416,10 +506,29 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 		return
 	}
 	a.git.diff = fd
+	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = errText
 	a.git.diffLoading = false
 	a.git.sections = nil
 	sections, err := buildGitDiffSections(fd)
+	if err != nil && a.git.diffErr == "" {
+		a.git.diffErr = err.Error()
+	}
+	a.git.sections = sections
+}
+
+// applyGitCommitResult installs a commit patch only when it belongs to the
+// newest selection. Switching commits or files, changing run and closing
+// the panel each bump diffSeq, so their replies are dropped here.
+func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
+	if seq != a.git.diffSeq {
+		return
+	}
+	a.git.commitDiff = d
+	a.git.diffErr = errText
+	a.git.diffLoading = false
+	a.git.sections = nil
+	sections, err := buildGitCommitSections(d)
 	if err != nil && a.git.diffErr == "" {
 		a.git.diffErr = err.Error()
 	}
@@ -432,29 +541,11 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
 	var sections []gitDiffSection
 	add := func(label string, d git.Diff) error {
-		if d.Text == "" {
-			return nil
+		section, ok, err := buildGitDiffSection(label, d)
+		if ok {
+			sections = append(sections, section)
 		}
-		patches, err := editor.ParsePatch(d.Text)
-		if err != nil {
-			return err
-		}
-		if len(patches) == 0 || patches[0].Binary {
-			note := "binary"
-			if len(patches) == 0 {
-				note = d.Text
-			}
-			sections = append(sections, gitDiffSection{
-				label: label, note: note, truncated: d.Truncated,
-			})
-			return nil
-		}
-		state := newGitDiffState()
-		state.SetPatch(patches[0])
-		sections = append(sections, gitDiffSection{
-			label: label, truncated: d.Truncated, state: state,
-		})
-		return nil
+		return err
 	}
 	if fd.Untracked {
 		return sections, add("new file", fd.Staged)
@@ -463,6 +554,48 @@ func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
 		return sections, err
 	}
 	return sections, add("working tree", fd.Work)
+}
+
+// buildGitCommitSections turns a commit's patch into the one section the
+// panel shows. Every hunk keeps its own @@ header; binary files, or output
+// with no hunk, become a note.
+func buildGitCommitSections(d git.Diff) ([]gitDiffSection, error) {
+	section, ok, err := buildGitDiffSection("", d)
+	if !ok {
+		return nil, err
+	}
+	return []gitDiffSection{section}, err
+}
+
+// buildGitDiffSection parses one diff text into a viewer. Every file's
+// hunks share the viewer, so a commit that changes several files still
+// shows all of them; binary files contribute a note when no text does.
+func buildGitDiffSection(label string, d git.Diff) (gitDiffSection, bool, error) {
+	if d.Text == "" {
+		return gitDiffSection{}, false, nil
+	}
+	patches, err := editor.ParsePatch(d.Text)
+	if err != nil {
+		return gitDiffSection{}, false, err
+	}
+	if len(patches) == 0 {
+		return gitDiffSection{label: label, note: d.Text, truncated: d.Truncated}, true, nil
+	}
+	merged := editor.FilePatch{}
+	hasText := false
+	for _, p := range patches {
+		if p.Binary {
+			continue
+		}
+		merged.Hunks = append(merged.Hunks, p.Hunks...)
+		hasText = true
+	}
+	if !hasText {
+		return gitDiffSection{label: label, note: "binary", truncated: d.Truncated}, true, nil
+	}
+	state := newGitDiffState()
+	state.SetPatch(merged)
+	return gitDiffSection{label: label, truncated: d.Truncated, state: state}, true, nil
 }
 
 // newGitDiffState is one unified, wrapping viewer: at the panel's 380 DIPs
@@ -546,19 +679,36 @@ func (a *App) gitPanelBody(c *ui.Context) {
 	a.gitLogView(c)
 }
 
-// gitDiffView is the selected file's patch. Each part is a mygo DiffView
-// that scrolls itself; at 380 DIPs a unified, wrapping layout stays
-// readable where a split one would not.
+// gitDiffView is the selected file's or commit's patch. Each part is a
+// mygo DiffView that scrolls itself; at 380 DIPs a unified, wrapping
+// layout stays readable where a split one would not.
 func (a *App) gitDiffView(c *ui.Context) {
-	if a.git.selectedPath == "" {
+	icon, title, tip := iconFile, a.git.selectedPath, a.git.selectedPath
+	if commit := a.git.selectedCommit; commit.Hash != "" {
+		icon, tip = iconGit, commit.Hash
+		title = commit.Short
+		if commit.Subject != "" {
+			if title != "" {
+				title += "  "
+			}
+			title += commit.Subject
+		}
+	} else if title == "" {
 		return
 	}
+	a.gitPatchView(c, icon, title, tip)
+}
+
+// gitPatchView draws one patch header and its sections. The title is the
+// file's path or the commit's short hash and subject; the tooltip carries
+// the full path or hash.
+func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 	t := c.Theme()
 	ui.Column(c).Grow(2).MinHeight(120).FillWidth().Children(func() {
 		ui.Row(c).Gap(6).Padding(6, 12, 2, 12).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFile).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, a.git.selectedPath).Font("monospace").FontSize(10).
-				TextColor(t.Text).SingleLine().Grow(1).Tooltip(a.git.selectedPath)
+			ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, title).Font("monospace").FontSize(10).
+				TextColor(t.Text).SingleLine().Grow(1).Tooltip(tip)
 			if a.git.diffLoading {
 				a.spinner(c, "git-diff", t.TextMuted)
 			}
@@ -577,14 +727,16 @@ func (a *App) gitDiffView(c *ui.Context) {
 		}
 		for i := range a.git.sections {
 			section := &a.git.sections[i]
-			ui.Row(c).Gap(6).Padding(2, 12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, section.label).FontSize(9).TextColor(t.TextMuted).
-					SingleLine().Grow(1)
-				if section.truncated {
-					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-						Tooltip("diff 输出已截断")
-				}
-			})
+			if section.label != "" || section.truncated {
+				ui.Row(c).Gap(6).Padding(2, 12).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, section.label).FontSize(9).TextColor(t.TextMuted).
+						SingleLine().Grow(1)
+					if section.truncated {
+						ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+							Tooltip("diff 输出已截断")
+					}
+				})
+			}
 			if section.state != nil {
 				editor.DiffView(c, section.state).Grow(1).FillWidth()
 				continue
@@ -596,9 +748,10 @@ func (a *App) gitDiffView(c *ui.Context) {
 }
 
 // clearGitSelection closes the patch and returns the panel to status,
-// stat and log.
+// stat and log. It clears both selections, which are exclusive.
 func (a *App) clearGitSelection() {
 	a.git.selectedPath = ""
+	a.git.selectedCommit = git.Commit{}
 	a.clearGitDiff()
 }
 
@@ -676,7 +829,15 @@ func (a *App) gitLogView(c *ui.Context) {
 				Tooltip("log 输出已截断")
 		})
 	}
-	ui.Table(c, &a.git.logList, cols, len(commits), func(row, col int) {
+	a.git.selectedCommitRow = -1
+	for i, commit := range commits {
+		if commit.Hash == a.git.selectedCommit.Hash {
+			a.git.selectedCommitRow = i
+			break
+		}
+	}
+	a.git.logList.Selected = &a.git.selectedCommitRow
+	table := ui.Table(c, &a.git.logList, cols, len(commits), func(row, col int) {
 		commit := commits[row]
 		switch col {
 		case 0:
@@ -687,6 +848,9 @@ func (a *App) gitLogView(c *ui.Context) {
 				Tooltip(commit.Hash)
 		}
 	}).Grow(1)
+	if table.Changed() && a.git.selectedCommitRow >= 0 && a.git.selectedCommitRow < len(commits) {
+		a.selectGitCommit(commits[a.git.selectedCommitRow])
+	}
 }
 
 // gitErrorText keeps stderr as it arrived; each line is its own glyph row.

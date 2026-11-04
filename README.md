@@ -25,7 +25,7 @@ go run .
 - 编排器 session id 存在 `~/Library/Application Support/jijm/settings.json`，重启后 resume。
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
-- 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser 四个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log；命令经 hc machine.exec 在目标机器执行。
+- 右侧检查器默认收起：点聊天头部的 Git 图标打开，内有 Git / Terminal / Files / Browser 四个图标页。Git 只读展示当前项目（优先）或选中 Run 的 status / diff --stat / 最近 20 条 log，log 可点看 commit diff；命令经 hc machine.exec 在目标机器执行。
 - Terminal 页用 hc framed attach（DATA / CREDIT / RESIZE / CLOSE）接上选中 Run 的终端，可直接输入；锁图标切到只读 observe（不发按键、不改尺寸）。本机与远端同一路径（`t7` / `box/t7`）。
 - Files 页只读：目录与文本预览都经 hc 在目标机器读取，根是选中 Run 的 cwd（优先）或项目 path，不能越界。
 - Browser 页用 mygo 自带 WebView，地址栏回车加载；页面只在真实窗口里渲染。
