@@ -553,6 +553,9 @@ func TestSettingsViewRendersTheFilePicker(t *testing.T) {
 	a.cfg.HCPath = filepath.Join(dir, "hc")
 	a.openSettings()
 	a.openHCFilePicker()
+	// The view lists on a worker; fill the entries through the seam so
+	// this test can render them without a window.
+	a.loadHCFilePicker()
 
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
@@ -714,5 +717,211 @@ func TestDetectAndResetPathUseAutodetect(t *testing.T) {
 	got := loadSettings()
 	if got.NodePath != "" || got.SidecarPath != "" {
 		t.Fatalf("saved reset node=%q sidecar=%q", got.NodePath, got.SidecarPath)
+	}
+}
+
+// TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted is the setting fix
+// regression: picking "custom" alone must not clear the applied model or
+// restart the idle sidecars, whose draft is empty at that moment.
+func TestSelectingCustomDoesNotApplyUntilTheIdIsCommitted(t *testing.T) {
+	settingsFile(t)
+	queueSettings(func(s *settingsState) { s.Model = "sonnet" })
+	waitSettings()
+
+	a := New("")
+	started := modelRestartChat(t, a, "sonnet")
+	a.openSettings()
+	if a.settingsForm.modelChoice != "sonnet" || a.settingsForm.modelCustom != "" {
+		t.Fatalf("form starts %q/%q", a.settingsForm.modelChoice, a.settingsForm.modelCustom)
+	}
+
+	a.settingsForm.modelChoice = "custom"
+	a.onModelChoiceChanged()
+
+	if a.cfg.Model != "sonnet" {
+		t.Fatalf("selecting custom applied %q", a.cfg.Model)
+	}
+	waitSettings()
+	if got := loadSettings().Model; got != "sonnet" {
+		t.Fatalf("saved model became %q", got)
+	}
+	if !a.settingsOpen {
+		t.Fatal("the modal must stay open")
+	}
+	if a.settingsForm.modelCustom != "" {
+		t.Fatalf("the draft changed to %q", a.settingsForm.modelCustom)
+	}
+	select {
+	case opts := <-started:
+		t.Fatalf("selecting custom restarted a sidecar with %q", opts.Model)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestInvalidCustomModelIdsAreRefused covers empty, whitespace and control
+// characters: the modal stays open with the reason and nothing is applied.
+func TestInvalidCustomModelIdsAreRefused(t *testing.T) {
+	ids := []string{"", "   ", "foo bar", "tab\there", "line\nbreak"}
+	for i, id := range ids {
+		settingsFile(t)
+		queueSettings(func(s *settingsState) { s.Model = "old-model" })
+		waitSettings()
+
+		a := New("")
+		started := modelRestartChat(t, a, "old-model")
+		a.openSettings()
+		a.settingsForm.modelChoice = "custom"
+		a.settingsForm.modelCustom = id
+
+		if a.applySettingsModel() {
+			t.Fatalf("id %d (%q) was accepted", i, id)
+		}
+		if a.cfg.Model != "old-model" {
+			t.Fatalf("id %d (%q) changed the model to %q", i, id, a.cfg.Model)
+		}
+		if a.settingsForm.modelErr == "" {
+			t.Fatalf("id %d (%q) left no reason", i, id)
+		}
+		if !a.settingsOpen {
+			t.Fatalf("id %d (%q) closed the modal", i, id)
+		}
+		waitSettings()
+		if got := loadSettings().Model; got != "old-model" {
+			t.Fatalf("id %d (%q) saved %q", i, id, got)
+		}
+		select {
+		case opts := <-started:
+			t.Fatalf("id %d (%q) restarted a sidecar with %q", i, id, opts.Model)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// TestInvalidCustomModelIdShowsAnInlineError renders the refusal where the
+// person typed the id.
+func TestInvalidCustomModelIdShowsAnInlineError(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.cfg.Model = "sonnet"
+	a.openSettings()
+	a.settingsForm.modelChoice = "custom"
+	a.settingsForm.modelCustom = "foo bar"
+	if a.applySettingsModel() {
+		t.Fatal("an id with a space was accepted")
+	}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	if !tt.HasText("模型 id 不能包含空格") {
+		t.Fatalf("inline error missing: %q", tt.Texts())
+	}
+	if !tt.HasText("model id") {
+		t.Fatalf("the custom field closed: %q", tt.Texts())
+	}
+}
+
+// TestFilePickerListsTheDirectoryOffTheUIThread opens the chooser and lets
+// the worker's listing land on the UI thread.
+func TestFilePickerListsTheDirectoryOffTheUIThread(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hc"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	posted := make(chan func(), 1)
+	a.post = func(fn func()) { posted <- fn }
+	a.cfg.HCPath = filepath.Join(dir, "hc")
+
+	a.openFilePicker(pathTargetHC)
+	p := &a.settingsForm.picker
+	if !p.loading {
+		t.Fatal("the chooser must list on a worker")
+	}
+	if len(p.entries) != 0 {
+		t.Fatalf("the frame listed %d entries", len(p.entries))
+	}
+
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the listing never landed")
+	}
+
+	if p.loading || p.err != "" {
+		t.Fatalf("loading=%v err=%q", p.loading, p.err)
+	}
+	if len(p.entries) != 2 {
+		t.Fatalf("entries %+v", p.entries)
+	}
+	if p.entries[0].Name != "web" || !p.entries[0].Dir {
+		t.Fatalf("first entry %+v", p.entries[0])
+	}
+	if p.entries[1].Name != "hc" || p.entries[1].Dir {
+		t.Fatalf("second entry %+v", p.entries[1])
+	}
+}
+
+// TestFilePickerDropsAListingFromBeforeItMoved keeps the chooser showing
+// the directory the person is in, not the one they left.
+func TestFilePickerDropsAListingFromBeforeItMoved(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	p := &a.settingsForm.picker
+	p.open, p.dir, p.seq, p.loading = true, "/srv/app", 2, true
+
+	a.applyFilePickerListing(1, []pathEntry{{Name: "stale"}}, nil)
+	if !p.loading || len(p.entries) != 0 {
+		t.Fatalf("a stale listing landed: %+v", p)
+	}
+
+	a.applyFilePickerListing(2, []pathEntry{{Name: "fresh"}}, nil)
+	if p.loading || p.err != "" || len(p.entries) != 1 || p.entries[0].Name != "fresh" {
+		t.Fatalf("fresh listing = %+v", p)
+	}
+
+	p.open = false
+	a.applyFilePickerListing(2, []pathEntry{{Name: "after-close"}}, nil)
+	if len(p.entries) != 1 || p.entries[0].Name != "fresh" {
+		t.Fatalf("a closed chooser changed: %+v", p)
+	}
+}
+
+// TestFilePickerVirtualizesALargeDirectory proves the chooser builds only
+// the rows in view, keyed by their paths.
+func TestFilePickerVirtualizesALargeDirectory(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.settingsForm.picker = filePickerState{
+		open:    true,
+		target:  pathTargetHC,
+		dir:     "/srv/app",
+		entries: fakeEntries(10000),
+	}
+
+	tt := ui.NewTester(a.View, 1200, 800)
+	p := &a.settingsForm.picker
+	if p.builtRows == 0 {
+		t.Fatal("the list built no rows")
+	}
+	if p.builtRows > 100 {
+		t.Fatalf("built %d rows of 10000", p.builtRows)
+	}
+	if !tt.HasText("entry-00000") {
+		t.Fatalf("first row missing: %q", tt.Texts())
+	}
+	if tt.HasText("entry-09999") {
+		t.Fatal("the last row was built off screen")
+	}
+	// Row 0 is "..", which stands for the parent; the entries follow.
+	if got := p.list.Key(0); got != "/srv" {
+		t.Fatalf("key(0) = %v", got)
+	}
+	if got := p.list.Key(1); got != "/srv/app/entry-00000" {
+		t.Fatalf("key(1) = %v", got)
 	}
 }
