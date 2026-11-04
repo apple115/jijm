@@ -295,23 +295,36 @@ func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
 		return fd, err
 	}
 	var first error
+	paths := append([]string{"--"}, diffPaths(e)...)
 	if e.X != " " && e.X != "?" {
-		text, truncated, err := r.diffOutput(ctx, false,
-			argv("diff", "--cached", "--no-color", "--no-ext-diff", "--", e.Path)...)
+		args := append([]string{"diff", "--cached", "--no-color", "--no-ext-diff"}, paths...)
+		text, truncated, err := r.diffOutput(ctx, false, argv(args...)...)
 		fd.Staged = Diff{Text: text, Truncated: truncated}
 		if err != nil {
 			first = err
 		}
 	}
 	if e.Y != " " && e.Y != "?" {
-		text, truncated, err := r.diffOutput(ctx, false,
-			argv("diff", "--no-color", "--no-ext-diff", "--", e.Path)...)
+		args := append([]string{"diff", "--no-color", "--no-ext-diff"}, paths...)
+		text, truncated, err := r.diffOutput(ctx, false, argv(args...)...)
 		fd.Work = Diff{Text: text, Truncated: truncated}
 		if first == nil {
 			first = err
 		}
 	}
 	return fd, first
+}
+
+// diffPaths is the pathspec for one entry's patch. A rename or copy needs
+// both names: given only the new one, git has no old blob to compare
+// against and prints the whole file as an addition. Every path stays its
+// own argv element after "--", so a name starting with "-" is still read
+// as a path.
+func diffPaths(e Entry) []string {
+	if e.Orig != "" {
+		return []string{e.Orig, e.Path}
+	}
+	return []string{e.Path}
 }
 
 // diffOutput runs one patch command and clamps its text. allowOne accepts
