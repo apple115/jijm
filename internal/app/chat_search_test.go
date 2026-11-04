@@ -124,6 +124,59 @@ func TestChatSearchBarCountsAndWraps(t *testing.T) {
 	}
 }
 
+func TestChatSearchNavClicksKeepTheQueryFocused(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		want  int // the cursor after the one click, from alpha's first match
+	}{
+		{"next match", 1},
+		{"previous match", 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			a := New("")
+			a.chat = searchItems()
+			tt := ui.NewTester(a.View, 1100, 720)
+
+			openSearch(t, a, tt)
+			tt.Type("alpha")
+			if a.chatSearch.cursor != 0 {
+				t.Fatalf("typing did not start at the first match: cursor %d", a.chatSearch.cursor)
+			}
+			if err := tt.Click(tc.label); err != nil {
+				t.Fatal(err)
+			}
+			if a.chatSearch.cursor != tc.want {
+				t.Fatalf("the click did not step exactly once: cursor %d, want %d", a.chatSearch.cursor, tc.want)
+			}
+			// The button was clicked, but the keyboard belongs to the query.
+			if !tt.Focused("chat search") {
+				t.Fatalf("the click kept the keyboard on the button: %q", tt.Texts())
+			}
+			// Enter steps once from the input, it does not re-fire the button.
+			tt.Key(0, ui.KeyEnter)
+			if want := (tc.want + 1) % 3; a.chatSearch.cursor != want {
+				t.Fatalf("Enter stepped by more than one: cursor %d, want %d", a.chatSearch.cursor, want)
+			}
+			// Typing edits the query instead of reaching the button.
+			tt.Type("x")
+			if a.chatSearch.query != "alphax" {
+				t.Fatalf("typing did not edit the query: %q", a.chatSearch.query)
+			}
+			if !tt.Focused("chat search") {
+				t.Fatalf("the query lost the keyboard while typing: %q", tt.Texts())
+			}
+			// Esc from the query still closes the bar and refocuses the composer.
+			tt.Key(0, ui.KeyEscape)
+			if a.chatSearch.open {
+				t.Fatal("Esc left the search open")
+			}
+			if !tt.Focused("message") {
+				t.Fatalf("Esc did not give the composer the keyboard: %q", tt.Texts())
+			}
+		})
+	}
+}
+
 func TestChatSearchShowsZeroForNoResults(t *testing.T) {
 	a := New("")
 	a.chat = searchItems()
@@ -149,7 +202,7 @@ func TestChatSearchEscClosesAndRestoresComposerFocus(t *testing.T) {
 	if err := tt.Click("next match"); err != nil {
 		t.Fatal(err)
 	}
-	// The click moved the focus to the button; Esc still closes the bar.
+	// The click hands the keyboard back to the query, which handles Esc.
 	tt.Key(0, ui.KeyEscape)
 	if a.chatSearch.open {
 		t.Fatal("Esc left the search open")

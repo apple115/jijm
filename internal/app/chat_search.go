@@ -241,10 +241,16 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 			ui.Text(c, count).FontSize(9).Font("monospace").TextColor(t.TextMuted)
 		}
 		none := len(s.matches) == 0
+		// The click leaves the keyboard on the button it pressed; hand it
+		// back to the query so typing keeps editing the search.
+		step := func(delta int) {
+			a.chatSearchStep(delta)
+			s.focus = true
+		}
 		iconButton(c, iconUp, "previous match", "上一个匹配", none,
-			func() { a.chatSearchStep(-1) })
+			func() { step(-1) })
 		iconButton(c, iconDown, "next match", "下一个匹配", none,
-			func() { a.chatSearchStep(1) })
+			func() { step(1) })
 		iconButton(c, iconEsc, "close search", "关闭搜索", false, a.closeChatSearch)
 	})
 	if bar.OverlayShortcut(0, ui.KeyEscape) {
