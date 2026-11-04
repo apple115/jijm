@@ -6,11 +6,84 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"jijm/internal/claude"
 )
+
+func waitOptions(t *testing.T, started <-chan claude.Options) claude.Options {
+	t.Helper()
+	select {
+	case opts := <-started:
+		return opts
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sidecar was never started")
+		return claude.Options{}
+	}
+}
+
+func TestStartChatOrchestratorUsesALocalProjectCwd(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p1", Name: "app", Path: "/local/app"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+
+	if opts.Cwd != "/local/app" {
+		t.Fatalf("local project cwd %q, want /local/app", opts.Cwd)
+	}
+	if !strings.Contains(opts.SystemPrompt, "Cwd: /local/app") {
+		t.Fatalf("prompt lost the local project path:\n%s", opts.SystemPrompt)
+	}
+}
+
+func TestStartChatOrchestratorKeepsLocalCwdForARemoteProject(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p1", Name: "app", Machine: "box", Path: "/srv/app"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+
+	// The sidecar is local; /srv/app exists only on box. Using it as the
+	// Go process cwd would make the sidecar fail to start.
+	if opts.Cwd != "/local/work" {
+		t.Fatalf("remote project cwd %q, want the local /local/work", opts.Cwd)
+	}
+	if !strings.Contains(opts.SystemPrompt, "Machine: box") ||
+		!strings.Contains(opts.SystemPrompt, "Cwd: /srv/app") {
+		t.Fatalf("prompt lost the remote project contract:\n%s", opts.SystemPrompt)
+	}
+}
 
 func TestSDKMapsAssistantToolAndNotice(t *testing.T) {
 	a := New("")

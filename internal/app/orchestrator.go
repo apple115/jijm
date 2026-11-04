@@ -60,7 +60,11 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	if p, ok := a.projectByID(c.meta.ProjectID); ok {
 		effective = p.ID
 		prompt += ProjectPrompt(p)
-		if p.Path != "" {
+		// The sidecar runs on this machine. Only a local project's path can
+		// be its working directory; a remote path (say /srv/app) does not
+		// exist here and would make exec chdir fail. Remote work goes
+		// through hc, which the project contract in the prompt describes.
+		if p.Path != "" && p.Machine == "" {
 			cwd = p.Path
 		}
 	}
