@@ -243,9 +243,10 @@ func (a *App) projectMismatch(r Run) (Project, bool) {
 	return p, true
 }
 
-// projectMachineOptions is the machine Select's list: this machine, the
-// machines hc knows, and any machine a project already names.
-func (a *App) projectMachineOptions() []string {
+// machineOptions is the machine Select's list: this machine, the machines
+// hc knows, and any machine a project already names. current stays even
+// before machine.list answers, so the Select never hides its own value.
+func (a *App) machineOptions(current string) []string {
 	opts := []string{"local"}
 	seen := map[string]bool{"local": true}
 	for _, m := range a.machines {
@@ -261,10 +262,30 @@ func (a *App) projectMachineOptions() []string {
 			opts = append(opts, p.Machine)
 		}
 	}
-	if a.projectForm.Machine != "" && !seen[a.projectForm.Machine] {
-		opts = append(opts, a.projectForm.Machine)
+	if current != "" && !seen[current] {
+		opts = append(opts, current)
 	}
 	return opts
+}
+
+// projectMachineOptions is the project form's machine Select list.
+func (a *App) projectMachineOptions() []string {
+	return a.machineOptions(a.projectForm.Machine)
+}
+
+// workerMachineOptions is the new-worker host Select list.
+func (a *App) workerMachineOptions() []string {
+	return a.machineOptions(a.newWorker.On)
+}
+
+// formMachine is a project's stored machine as a Select shows it: this
+// machine is "local", never the empty hc host.
+func formMachine(machine string) string {
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return "local"
+	}
+	return machine
 }
 
 // projectPane is the sidebar's current project, between the logo and the
@@ -332,7 +353,12 @@ func (a *App) projectsView(c *ui.Context) {
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-				ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).Label("machine")
+				// A path belongs to one machine: a new choice starts the
+				// directory over instead of keeping a path from the old one.
+				if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
+					Label("machine").Changed() {
+					a.projectForm.Path = ""
+				}
 			})
 			a.pathField(c, pathPickerProjectPath, "project path",
 				a.projectForm.Machine, &a.projectForm.Path)

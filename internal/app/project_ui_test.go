@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -172,6 +173,97 @@ func TestNewWorkerDefaultsFromTheProject(t *testing.T) {
 	}
 	if a.newWorker.Name == "" {
 		t.Fatal("the form must still propose a name")
+	}
+}
+
+func TestNewWorkerDefaultsToTheLocalMachine(t *testing.T) {
+	a := New("")
+	a.openNewWorker()
+
+	if a.newWorker.On != "local" {
+		t.Fatalf("host = %q, want local", a.newWorker.On)
+	}
+}
+
+func TestNewWorkerTakesALocalProjectMachineAsLocal(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "abcdef03", Name: "here", Path: "/tmp/here"}}
+	a.selectedProjectID = "abcdef03"
+
+	a.openNewWorker()
+
+	if a.newWorker.On != "local" || a.newWorker.Cwd != "/tmp/here" {
+		t.Fatalf("form = %+v", a.newWorker)
+	}
+}
+
+func TestWorkerMachineOptionsListKnownMachines(t *testing.T) {
+	a := New("")
+	a.machines = []Machine{
+		{Name: "local", Local: true},
+		{Name: "box"},
+		{Name: "gpu"},
+	}
+	a.newWorker.On = "box"
+
+	got := a.workerMachineOptions()
+	want := []string{"local", "box", "gpu"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("options = %q, want %q", got, want)
+	}
+}
+
+func TestWorkerMachineOptionsHaveOnlyLocalWhenNothingIsKnown(t *testing.T) {
+	a := New("")
+
+	if got := a.workerMachineOptions(); !slices.Equal(got, []string{"local"}) {
+		t.Fatalf("options = %q", got)
+	}
+}
+
+func TestProjectMachineChangeClearsThePath(t *testing.T) {
+	a := New("")
+	a.machines = []Machine{{Name: "local", Local: true}, {Name: "gpu-one"}}
+	a.projectForm = projectForm{Machine: "local", Path: "/srv/app"}
+	a.projectModalOpen = true
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.Click("machine"); err != nil {
+		t.Fatalf("open machine select: %v", err)
+	}
+	// local, then gpu-one, then choose the highlight.
+	tt.KeyDown(ui.KeyDown)
+	tt.KeyDown(ui.KeyDown)
+	tt.KeyDown(ui.KeyEnter)
+
+	if a.projectForm.Machine != "gpu-one" {
+		t.Fatalf("machine = %q", a.projectForm.Machine)
+	}
+	if a.projectForm.Path != "" {
+		t.Fatalf("path kept across machines: %q", a.projectForm.Path)
+	}
+}
+
+func TestWorkerHostChangeClearsTheCwd(t *testing.T) {
+	a := New("")
+	a.machines = []Machine{{Name: "local", Local: true}, {Name: "gpu-one"}}
+	a.newWorker = newWorkerForm{Kind: "claude", On: "local", Cwd: "/srv/app"}
+	a.newWorkerOpen = true
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.Click("host"); err != nil {
+		t.Fatalf("open host select: %v", err)
+	}
+	// local, then gpu-one, then choose the highlight.
+	tt.KeyDown(ui.KeyDown)
+	tt.KeyDown(ui.KeyDown)
+	tt.KeyDown(ui.KeyEnter)
+
+	if a.newWorker.On != "gpu-one" {
+		t.Fatalf("host = %q", a.newWorker.On)
+	}
+	if a.newWorker.Cwd != "" {
+		t.Fatalf("cwd kept across machines: %q", a.newWorker.Cwd)
 	}
 }
 

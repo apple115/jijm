@@ -119,6 +119,44 @@ func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathE
 	return parseDirEntries(result, err)
 }
 
+// pickerMachineLabel names the picker's target the way the forms do:
+// "local" for this machine, the machine name for a remote.
+func pickerMachineLabel(on string) string {
+	if on == "" {
+		return "local"
+	}
+	return on
+}
+
+// pickerOpenPath decides what the picker starts with. An absolute field
+// value is listed first; when the target machine cannot list it (a path
+// from another machine, for instance), the machine's home is listed
+// instead, once. The field itself is never changed here.
+func pickerOpenPath(ctx context.Context, exec execCaller, on, value string) (string, []pathEntry, error) {
+	value = strings.TrimSpace(value)
+	start, err := pickerStartPath(ctx, exec, on, value)
+	if err != nil {
+		return "", nil, err
+	}
+	entries, err := listPathDir(ctx, exec, on, start)
+	if err == nil || value == "" {
+		return start, entries, err
+	}
+
+	home, herr := pickerStartPath(ctx, exec, on, "")
+	if herr != nil {
+		return "", nil, herr
+	}
+	if home == start {
+		return "", nil, err
+	}
+	entries, herr = listPathDir(ctx, exec, on, home)
+	if herr != nil {
+		return "", nil, herr
+	}
+	return home, entries, nil
+}
+
 // pickerChildPath is the path of name inside dir.
 func pickerChildPath(dir, name string) string {
 	return filepath.Join(dir, name)
@@ -189,25 +227,25 @@ func (a *App) openPathPicker(field, on string) {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 
-		start := value
-		if start == "" {
-			home, err := pickerStartPath(ctx, client, on, "")
-			if err != nil {
-				a.submit(func() {
-					p := &a.pathPicker
-					if !p.open || p.seq != seq {
-						return
-					}
-					p.loading = false
-					p.err = err.Error()
-				})
+		start, entries, err := pickerOpenPath(ctx, client, on, value)
+		a.submit(func() {
+			p := &a.pathPicker
+			if !p.open || p.seq != seq {
 				return
 			}
-			start = home
-		}
-
-		entries, err := listPathDir(ctx, client, on, start)
-		a.submit(func() { a.applyPathListing(seq, start, entries, err) })
+			p.loading = false
+			if err != nil {
+				// Leaving path empty makes retry repeat the whole open,
+				// including the home fallback.
+				p.path = ""
+				p.entries = nil
+				p.err = err.Error()
+				return
+			}
+			p.path = start
+			p.err = ""
+			p.entries = entries
+		})
 	}()
 }
 
@@ -330,6 +368,11 @@ func (a *App) pathPickerView(c *ui.Context) {
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(18).TextColor(t.Accent).Label("path picker")
+			// The machine is data too: the person must see whose
+			// filesystem the rows come from.
+			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+			ui.Text(c, pickerMachineLabel(p.on)).FontSize(11).TextColor(t.TextMuted).
+				Font("monospace").SingleLine()
 			path := ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().Grow(1)
 			if p.path != "" {
 				path.Tooltip(p.path)

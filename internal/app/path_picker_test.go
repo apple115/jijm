@@ -208,6 +208,98 @@ func TestPickerMachineFollowsTheForm(t *testing.T) {
 	}
 }
 
+func TestPickerOpenPathFallsBackToTheRemoteHomeOnce(t *testing.T) {
+	bad := int32(2)
+	var calls []hc.ExecSpec
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		calls = append(calls, spec)
+		if spec.Line == remoteHomeLine {
+			return okExec("/home/box\n"), nil
+		}
+		switch spec.Argv[len(spec.Argv)-1] {
+		case "/srv/gone":
+			return hc.ExecResult{Code: &bad, Stderr: "no such directory"}, nil
+		case "/home/box":
+			return okExec("work/\n"), nil
+		}
+		t.Fatalf("unexpected exec %+v", spec)
+		return hc.ExecResult{}, nil
+	}}
+
+	path, entries, err := pickerOpenPath(context.Background(), exec, "box", "/srv/gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/home/box" {
+		t.Fatalf("start = %q, want /home/box", path)
+	}
+	if !slices.Equal(entries, []pathEntry{{Name: "work", Dir: true}}) {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("calls = %d, want ls, home, ls", len(calls))
+	}
+	for _, spec := range calls {
+		if spec.On != "box" {
+			t.Errorf("exec on %q, want box", spec.On)
+		}
+	}
+}
+
+func TestPickerOpenPathReportsAFailedHomeFallback(t *testing.T) {
+	bad := int32(2)
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line == remoteHomeLine {
+			return okExec("/home/box\n"), nil
+		}
+		return hc.ExecResult{Code: &bad, Stderr: "denied"}, nil
+	}}
+
+	if path, _, err := pickerOpenPath(context.Background(), exec, "box", "/srv/gone"); err == nil {
+		t.Fatalf("start %q, want error", path)
+	}
+	if len(exec.calls) != 3 {
+		t.Fatalf("calls = %d, want one fallback only", len(exec.calls))
+	}
+}
+
+func TestPickerOpenPathReportsARemoteHomeFailure(t *testing.T) {
+	bad := int32(2)
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.Line == remoteHomeLine {
+			return hc.ExecResult{Code: &bad, Stderr: "no home"}, nil
+		}
+		return hc.ExecResult{Code: &bad, Stderr: "gone"}, nil
+	}}
+
+	if path, _, err := pickerOpenPath(context.Background(), exec, "box", "/srv/gone"); err == nil {
+		t.Fatalf("start %q, want error", path)
+	}
+}
+
+func TestPickerMachineLabelNamesTheTarget(t *testing.T) {
+	if got := pickerMachineLabel(""); got != "local" {
+		t.Fatalf("local label = %q", got)
+	}
+	if got := pickerMachineLabel("box"); got != "box" {
+		t.Fatalf("remote label = %q", got)
+	}
+}
+
+func TestPathPickerShowsTheTargetMachine(t *testing.T) {
+	a := New("")
+	a.pathPicker = pathPickerState{
+		open:  true,
+		field: pathPickerNewWorkerCwd,
+		on:    "box",
+		path:  "/srv/app",
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("box") {
+		t.Fatalf("missing target machine in %q", tt.Texts())
+	}
+}
+
 func TestPickerEnterAndUpChangeTheCurrentPath(t *testing.T) {
 	a := New("")
 	a.pathPicker = pathPickerState{open: true, path: "/srv/app"}

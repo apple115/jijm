@@ -472,11 +472,16 @@ func (a *App) newWorkerView(c *ui.Context) {
 			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
 			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind")
 		})
-		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-			ui.TextInput(c, &f.On).Label("host").Placeholder("host").Grow(1)
+			// The host comes before the directory, and only a known machine
+			// can be chosen, so a path can never be typed against a guess.
+			// A new machine starts the directory over.
+			if ui.Select(c, &f.On, a.workerMachineOptions()).Label("host").Changed() {
+				f.Cwd = ""
+			}
 		})
+		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("task")
 			ui.TextArea(c, &f.Task).Lines(2, 6).Label("task").Placeholder("task").Grow(1)

@@ -969,17 +969,22 @@ func (a *App) interrupt() {
 }
 
 // openNewWorker opens the create form with the current run's directory.
+// The host always names a machine, "local" for this one, so the form can
+// show a Select and the path picker knows which filesystem it lists.
 func (a *App) openNewWorker() {
 	a.newWorkerOpen = true
 	if a.newWorker.Name == "" {
 		a.newWorker.Name = "run-" + newRunID()[:8]
 	}
 	if p, ok := a.selectedProject(); ok {
+		// A path taken from the project also takes its machine; otherwise
+		// the picker would list the path on the wrong host.
 		if a.newWorker.Cwd == "" {
 			a.newWorker.Cwd = p.Path
+			a.newWorker.On = formMachine(p.Machine)
 		}
 		if a.newWorker.On == "" {
-			a.newWorker.On = p.Machine
+			a.newWorker.On = formMachine(p.Machine)
 		}
 	}
 	if a.newWorker.Cwd == "" {
@@ -988,6 +993,9 @@ func (a *App) openNewWorker() {
 		} else {
 			a.newWorker.Cwd = a.cwd
 		}
+	}
+	if a.newWorker.On == "" {
+		a.newWorker.On = "local"
 	}
 }
 
@@ -1004,10 +1012,11 @@ func (a *App) startWorker() {
 		kind = "claude"
 	}
 	a.launch(launchSpec{
-		kind:      kind,
-		name:      name,
-		cwd:       strings.TrimSpace(f.Cwd),
-		on:        strings.TrimSpace(f.On),
+		kind: kind,
+		name: name,
+		cwd:  strings.TrimSpace(f.Cwd),
+		// The Select says "local"; hc means this machine by "".
+		on:        pathPickerOn(f.On),
 		task:      task,
 		runID:     newRunID(),
 		selectIt:  true,
