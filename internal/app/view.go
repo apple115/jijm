@@ -1,0 +1,547 @@
+package app
+
+import (
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/hc"
+)
+
+// View is the window's only view. It speaks in layout and icons: text is
+// data (a run's name, an address, a path, terminal output), never prose.
+// It draws only; side effects live in hc callbacks and Window.Update.
+func (a *App) View(c *ui.Context) {
+	a.drainNotices(c)
+	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
+}
+
+// drainNotices shows queued outcomes once, after the frame that queued
+// them. Toasts are the only chrome with sentences: they report a failure.
+func (a *App) drainNotices(c *ui.Context) {
+	for _, n := range a.notices {
+		if n.isErr {
+			c.AddToast(ui.Toast{Title: n.text, Type: "error"})
+			continue
+		}
+		c.Toast(n.text)
+	}
+	a.notices = a.notices[:0]
+}
+
+func (a *App) sidebar(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Padding(12, 14, 8, 14).Children(func() {
+			ui.Icon(c, iconLogo).FontSize(20).TextColor(t.Accent).Label("jijm")
+		})
+		a.runsPane(c)
+		a.machinesPane(c)
+		a.connPane(c)
+	})
+}
+
+func (a *App) runsPane(c *ui.Context) {
+	t := c.Theme()
+	if len(a.runs) == 0 {
+		ui.Column(c).Grow(1).Center().Children(func() {
+			ui.Icon(c, iconTerminal).FontSize(20).TextColor(t.TextMuted).Label("no runs")
+		})
+		return
+	}
+	list := ui.List(c, &a.runsList, len(a.runs)).Grow(1)
+	list.Rows(func(row ui.ListRow) {
+		a.runRow(row.Context, a.runs[row.Index])
+	})
+	if list.Changed() {
+		a.chooseSelectedRun()
+	}
+}
+
+func (a *App) runRow(c *ui.Context, r Run) {
+	t := c.Theme()
+	selected := r.ID == a.selectedRun
+	titleColor, metaColor := t.Text, t.TextMuted
+	if selected {
+		// The list paints the chosen row in the accent color; the words
+		// and glyphs need the contrasting ink on it.
+		titleColor, metaColor = t.AccentText, t.AccentText
+	}
+	ui.Row(c).Gap(8).Padding(6, 12).Label("run row " + r.Title()).Children(func() {
+		a.statusIconWith(c, r, "row:"+r.ID, statusColorOn(t, r.Status, selected))
+		ui.Column(c).Gap(1).Grow(1).Children(func() {
+			ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine()
+			ui.Row(c).Gap(4).Children(func() {
+				ui.Icon(c, iconTerminal).FontSize(9).TextColor(metaColor)
+				ui.Text(c, r.Terminal).FontSize(9).TextColor(metaColor).
+					Font("monospace").SingleLine()
+				if r.Host != "" {
+					ui.Icon(c, iconGlobe).FontSize(9).TextColor(metaColor).Tooltip(r.Host)
+				}
+			})
+		})
+		ui.Icon(c, iconBot).FontSize(11).TextColor(metaColor).Tooltip(kindLabel(r))
+	})
+}
+
+func (a *App) machinesPane(c *ui.Context) {
+	t := c.Theme()
+	if len(a.machines) == 0 {
+		return
+	}
+	ui.Column(c).Gap(1).Padding(4, 0, 4, 0).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		list := ui.List(c, &a.machinesList, len(a.machines)).MaxHeight(128)
+		list.Rows(func(row ui.ListRow) {
+			m := a.machines[row.Index]
+			ic := iconServer
+			if m.Local {
+				ic = iconMonitor
+			}
+			ui.Row(row.Context).Gap(8).Padding(4, 12).Label("machine " + m.Name).Children(func() {
+				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, m.Name).FontSize(11).SingleLine()
+				ui.Spacer(c)
+				ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).
+					Tooltip(machineTip(m))
+			})
+		})
+	})
+}
+
+func (a *App) connPane(c *ui.Context) {
+	t := c.Theme()
+	label, color, hint := a.connStatus(t)
+	tip := label
+	if hint != "" {
+		tip += " · " + hint
+	}
+	b := ui.ButtonBase(c).FillWidth().Padding(8, 14).Gap(8).Label("hc status").Tooltip(tip).Children(func() {
+		if a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting {
+			a.spinner(c, "conn", color)
+		} else if a.conn.Connected() {
+			ui.Icon(c, iconPlug).FontSize(12).TextColor(color)
+		} else {
+			ui.Icon(c, iconPlugOff).FontSize(12).TextColor(color)
+		}
+		ui.Spacer(c)
+		ui.Icon(c, iconDot).FontSize(5).TextColor(color)
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && hint != "" {
+		a.notify(label+"："+hint, true)
+	}
+}
+
+func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string) {
+	label, hint = a.connHint()
+	switch {
+	case a.conn.Connected():
+		color = t.Success
+	case a.conn.Err != nil:
+		color = t.Danger
+	default:
+		color = t.Warning
+	}
+	return label, color, hint
+}
+
+// connHint is the connection's meaning for the plug's tooltip and toast.
+func (a *App) connHint() (label, hint string) {
+	if a.conn.Connected() {
+		return "hc", ""
+	}
+	if errors.Is(a.conn.Err, hc.ErrHCPath) {
+		return "hc", "未安装 hc；安装 herdr-core 后重启 jijm"
+	}
+	if a.conn.Err != nil {
+		return "hc", a.conn.Err.Error()
+	}
+	return "hc", "在终端运行 hc server start"
+}
+
+func (a *App) chatArea(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Children(func() {
+		a.chatHeader(c)
+		ui.List(c, &a.chatList, len(a.chat), func(i int) {
+			a.runCard(c, a.chat[i])
+		}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
+			// A list builds this while it has no rows: the empty chat.
+			ui.Column(c).Fill().Center().Children(func() {
+				ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+			})
+		})
+		a.composer(c)
+	})
+	a.newWorkerView(c)
+}
+
+func (a *App) chatHeader(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).Padding(10, 16).AlignItems(ui.Center).
+		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconChat).FontSize(14).TextColor(t.TextMuted)
+		r, ok := a.selected()
+		if ok {
+			ui.Text(c, r.Title()).FontSize(14).Bold().SingleLine()
+			a.statusIcon(c, r, "head:"+r.ID)
+			if r.Cwd != "" {
+				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Tooltip(r.Cwd)
+			}
+		}
+		ui.Spacer(c)
+		iconButton(c, iconRefresh, "refresh", "读取屏幕", !ok || a.hc == nil, func() {
+			delete(a.readKeys, r.ID)
+			a.readLater(r.Terminal, readLines(r))
+		})
+		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
+	})
+}
+
+// runCard is the inline card for one run. It updates in place as status
+// events arrive rather than appending a message per event
+// (docs/architecture.md 10.1).
+func (a *App) runCard(c *ui.Context, r Run) {
+	t := c.Theme()
+	open := a.openCards[r.ID]
+	if open == nil {
+		closed := false
+		open = &closed
+		a.openCards[r.ID] = open
+	}
+
+	ui.Column(c).Padding(12).Gap(2).Radius(10).Background(t.Surface).
+		BorderWidth(1).BorderColor(t.Border).Children(func() {
+		parts := ui.CollapsibleBase(c.Key("card:"+r.ID), open)
+		parts.Trigger.Gap(8).Label("run card " + r.Title()).Children(func() {
+			a.statusIcon(c, r, "card:"+r.ID)
+			ui.Text(c, r.Title()).FontSize(13).Bold().SingleLine()
+			ui.Spacer(c)
+			ui.Icon(c, iconBot).FontSize(10).TextColor(t.TextMuted).Tooltip(kindLabel(r))
+			ui.Text(c, r.Terminal).FontSize(9).TextColor(t.TextMuted).
+				Font("monospace").SingleLine()
+		})
+		if parts.Trigger.Changed() {
+			a.selectRun(r.ID)
+			delete(a.readKeys, r.ID)
+			if *open {
+				a.readLater(r.Terminal, readLines(r))
+			}
+		}
+		parts.Panel(func() {
+			ui.Column(c).Gap(4).Padding(4, 0, 0, 0).Children(func() {
+				a.runFacts(c, r)
+				a.outputPane(c, r)
+				a.runActions(c, r)
+			})
+		})
+	})
+}
+
+// runFacts is the card's metadata as glyph + value rows, never a sentence.
+func (a *App) runFacts(c *ui.Context, r Run) {
+	t := c.Theme()
+	hostIcon := iconMonitor
+	if r.Host != "" {
+		hostIcon = iconGlobe
+	}
+	ui.Row(c).Gap(12).Children(func() {
+		fact(c, hostIcon, r.HostLabel(), "host")
+		fact(c, iconHash, strconv.FormatUint(r.Turn, 10), "turn")
+		fact(c, iconBot, kindLabel(r), "kind")
+	})
+	if r.Cwd != "" {
+		ui.Row(c).Gap(6).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, r.Cwd).FontSize(10).TextColor(t.TextMuted).SingleLine()
+		})
+	}
+	if r.Progress != nil {
+		ui.Progress(c, float64(*r.Progress)/100).Width(120)
+	}
+	if detail := runDetail(r); detail != "" {
+		ui.Row(c).Gap(6).Children(func() {
+			ui.Icon(c, statusIcon(r)).FontSize(10).TextColor(statusColor(t, r.Status))
+			ui.Text(c, detail).FontSize(10).TextColor(t.TextMuted)
+		})
+	}
+}
+
+func fact(c *ui.Context, ic *ui.SVG, value, tip string) {
+	t := c.Theme()
+	ui.Row(c).Gap(4).Children(func() {
+		ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted).Tooltip(tip)
+		ui.Text(c, value).FontSize(10).TextColor(t.TextMuted).SingleLine()
+	})
+}
+
+// outputPane is the terminal.read projection: the only large text in the
+// UI, because it is the worker's actual output.
+func (a *App) outputPane(c *ui.Context, r Run) {
+	t := c.Theme()
+	out := a.outputs[r.Terminal]
+	ui.Column(c).FillWidth().Padding(8).Gap(4).Radius(6).
+		Background(t.Background).BorderWidth(1).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+			if out != nil && out.Why != "" {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+					Tooltip("仅当前屏幕：" + out.Why)
+			}
+			if out != nil && !out.Complete && out.Why == "" {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("输出可能不完整")
+			}
+			ui.Spacer(c)
+			if out != nil && out.Loading {
+				a.spinner(c, "read:"+r.ID, t.TextMuted)
+			}
+		})
+		switch {
+		case out == nil || (out.Text == "" && out.Err == "" && !out.Loading):
+			ui.Icon(c, iconDot).FontSize(8).TextColor(t.TextMuted)
+		case out.Err != "":
+			ui.Row(c).Gap(6).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
+				ui.Text(c, out.Err).FontSize(10).TextColor(t.Danger)
+			})
+		default:
+			// A read-only text area lays out only the paragraphs in view,
+			// so a long screen does not cost a full layout each frame.
+			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(3, 12).
+				Font("monospace").FontSize(11).TextColor(t.Text)
+		}
+	})
+}
+
+func (a *App) runActions(c *ui.Context, r Run) {
+	live := r.State == "live" && a.hc != nil
+	ui.Row(c).Gap(4).Padding(2, 0, 0, 0).Children(func() {
+		iconButton(c, iconRefresh, "refresh", "读取屏幕", !live, func() {
+			delete(a.readKeys, r.ID)
+			a.readLater(r.Terminal, readLines(r))
+		})
+		iconButton(c, iconStop, "interrupt", "中断当前 turn", !live || a.acting, a.interrupt)
+		ui.Spacer(c)
+		iconButton(c, iconEnter, "enter", "Enter", !live || a.acting, func() { a.pressKeys("enter") })
+		iconButton(c, iconEsc, "escape", "Esc", !live || a.acting, func() { a.pressKeys("esc") })
+		iconButton(c, iconUp, "up", "↑", !live || a.acting, func() { a.pressKeys("up") })
+		iconButton(c, iconDown, "down", "↓", !live || a.acting, func() { a.pressKeys("down") })
+		iconButton(c, iconCopy, "attach command", "复制 hc attach 命令", !live, func() {
+			mygo.Clipboard.WriteText("hc attach " + r.Terminal)
+		})
+	})
+}
+
+// composer sends to the selected run: Enter sends, Shift+Enter breaks the
+// line (docs/architecture.md 10.1).
+func (a *App) composer(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).
+		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		r, ok := a.selected()
+		if ok {
+			a.statusIcon(c, r, "compose:"+r.ID)
+			ui.Text(c, r.Terminal).FontSize(9).Font("monospace").
+				TextColor(t.TextMuted).SingleLine()
+		}
+		in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message")
+		in.OnTextKey(func(k ui.TextKey) bool {
+			if k.Key == ui.KeyEnter && k.Mods == 0 {
+				a.sendSelected(k.Text())
+				return true
+			}
+			return false
+		})
+		iconButton(c, iconSend, "send", "发送", !ok || a.hc == nil || a.sending ||
+			strings.TrimSpace(a.draft) == "", func() { a.sendSelected(a.draft) })
+		iconButton(c, iconStop, "interrupt", "中断当前 turn",
+			!ok || a.hc == nil || a.acting || r.Status != "working", a.interrupt)
+	})
+}
+
+// newWorkerView is the create form. Lexical fields are data entry, so they
+// keep short identifiers; everything else is an icon.
+func (a *App) newWorkerView(c *ui.Context) {
+	ui.Modal(c, &a.newWorkerOpen, func() {
+		t := c.Theme()
+		f := &a.newWorker
+		ui.Icon(c, iconBot).FontSize(18).TextColor(t.Accent).Label("new worker")
+
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+			ui.TextInput(c, &f.Name).Label("name").Placeholder("name").Grow(1).AutoFocus()
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
+			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind")
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("cwd")
+			ui.TextInput(c, &f.Cwd).Label("cwd").Placeholder("cwd").Grow(1)
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+			ui.TextInput(c, &f.On).Label("host").Placeholder("host").Grow(1)
+		})
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("task")
+			ui.TextArea(c, &f.Task).Lines(2, 6).Label("task").Placeholder("task").Grow(1)
+		})
+		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			iconButton(c, iconEsc, "cancel", "取消", false, func() { a.newWorkerOpen = false })
+			iconButton(c, iconSend, "start", "启动",
+				strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Task) == "" || a.sending,
+				a.startWorker)
+		})
+	})
+}
+
+// statusIcon draws the run's state as an icon: a turning loader while it
+// works, a lock/question/key while it waits for a person, and a check or
+// alert when it is over.
+func (a *App) statusIcon(c *ui.Context, r Run, key string) {
+	a.statusIconWith(c, r, key, statusColor(c.Theme(), r.Status))
+}
+
+func (a *App) statusIconWith(c *ui.Context, r Run, key string, color ui.Color) {
+	if r.Status == "working" {
+		a.spinner(c, key, color)
+		return
+	}
+	ui.Icon(c, statusIcon(r)).FontSize(13).TextColor(color).Tooltip(statusTip(r))
+}
+
+func (a *App) spinner(c *ui.Context, key string, color ui.Color) {
+	ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(color)
+	ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
+}
+
+func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).
+		Disabled(disabled).Children(func() {
+		ui.Icon(c, ic).FontSize(13)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// statusIcon returns the glyph for a run's state, without drawing it.
+func statusIcon(r Run) *ui.SVG {
+	switch r.Status {
+	case "blocked":
+		switch r.StatusKind {
+		case "permission":
+			return iconLock
+		case "question":
+			return iconHelp
+		case "auth":
+			return iconKey
+		default:
+			return iconHelp
+		}
+	case "done":
+		return iconCheck
+	case "error", "lost", "removed":
+		return iconAlert
+	default:
+		return iconDot
+	}
+}
+
+// statusTip is the icon's meaning for the pointer and assistive
+// technology; it is not drawn.
+func statusTip(r Run) string {
+	parts := []string{r.Status}
+	if r.StatusKind != "" {
+		parts = append(parts, r.StatusKind)
+	}
+	if r.StatusMsg != "" {
+		parts = append(parts, r.StatusMsg)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// runDetail is the one piece of status that never fits an icon: what a
+// blocked worker is waiting for, in the program's own words.
+func runDetail(r Run) string {
+	if r.Status != "blocked" && r.Status != "error" {
+		return ""
+	}
+	if r.StatusMsg != "" {
+		return r.StatusMsg
+	}
+	return r.StatusTitle
+}
+
+func kindLabel(r Run) string {
+	if r.Kind == "" {
+		return "unknown"
+	}
+	return r.Kind
+}
+
+// statusColor only expresses the state's meaning: working, blocked, done,
+// error, unknown (docs/architecture.md 10.1).
+func statusColor(t *ui.Theme, status string) ui.Color {
+	switch status {
+	case "working":
+		return t.Accent
+	case "blocked":
+		return t.Warning
+	case "done":
+		return t.Success
+	case "error", "lost", "removed":
+		return t.Danger
+	default:
+		return t.TextMuted
+	}
+}
+
+// statusColorOn keeps the glyph visible on the list's accent selection.
+func statusColorOn(t *ui.Theme, status string, selected bool) ui.Color {
+	if selected {
+		return t.AccentText
+	}
+	return statusColor(t, status)
+}
+
+func machineColor(t *ui.Theme, m Machine) ui.Color {
+	switch m.State {
+	case "connected":
+		return t.Success
+	case "connecting":
+		return t.Warning
+	case "needs_login", "unreachable":
+		return t.Danger
+	default:
+		return t.TextMuted
+	}
+}
+
+func machineTip(m Machine) string {
+	parts := []string{m.State}
+	if m.Host != "" && m.Host != m.Name {
+		parts = append(parts, m.Host)
+	}
+	if m.Version != "" {
+		parts = append(parts, m.Version)
+	}
+	if m.Why != "" {
+		parts = append(parts, m.Why)
+	}
+	return strings.Join(parts, " · ")
+}
