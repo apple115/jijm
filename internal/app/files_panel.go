@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -55,6 +56,11 @@ type filesData struct {
 	truncated bool
 	size      int
 	err       string
+
+	// image is the decoded picture of an image file. imageErr explains
+	// why it could not be decoded, so the placeholder can say that much.
+	image    ui.ImageSource
+	imageErr string
 }
 
 // filesPanelState is the Files tab's plain data. It lives on the UI
@@ -194,6 +200,9 @@ func (a *App) startFilesLoad() {
 // fetchFiles reads one directory or one file on the target machine.
 func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesData {
 	if req.file != "" {
+		if _, ok := imageMime(req.file); ok {
+			return previewImageFile(ctx, client, req)
+		}
 		text, err := client.FileRead(ctx, req.target.on, req.file)
 		if err != nil {
 			return filesData{file: req.file, err: err.Error()}
@@ -205,6 +214,47 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 		return filesData{dir: req.dir, err: err.Error()}
 	}
 	return filesData{dir: req.dir, entries: entries}
+}
+
+// previewImageFile decodes a picture for the panel. A local file is read
+// from disk because file.read carries text over JSON and would corrupt
+// binary bytes; a remote file still goes through hc. A picture that is too
+// large or does not decode keeps the binary placeholder and says why.
+func previewImageFile(ctx context.Context, client filesRPC, req filesRequest) filesData {
+	var data []byte
+	if req.target.on == "" {
+		info, err := os.Stat(req.file)
+		if err != nil {
+			return filesData{file: req.file, err: err.Error()}
+		}
+		if info.IsDir() {
+			return filesData{file: req.file, err: "是一个目录"}
+		}
+		if info.Size() > maxImageBytes {
+			return filesData{file: req.file, binary: true, size: int(info.Size()), imageErr: errImageLarge.Error()}
+		}
+		data, err = os.ReadFile(req.file)
+		if err != nil {
+			return filesData{file: req.file, err: err.Error()}
+		}
+	} else {
+		text, err := client.FileRead(ctx, req.target.on, req.file)
+		if err != nil {
+			return filesData{file: req.file, err: err.Error()}
+		}
+		if len(text) > maxImageBytes {
+			return filesData{file: req.file, binary: true, size: len(text), imageErr: errImageLarge.Error()}
+		}
+		data = []byte(text)
+	}
+	if len(data) > maxImageBytes {
+		return filesData{file: req.file, binary: true, size: len(data), imageErr: errImageLarge.Error()}
+	}
+	src, err := ui.DecodeImage(data)
+	if err != nil {
+		return filesData{file: req.file, binary: true, size: len(data), imageErr: "无法解码图片"}
+	}
+	return filesData{file: req.file, size: len(data), image: src}
 }
 
 // previewFile turns file.read's text into what the panel draws. A NUL
@@ -495,12 +545,23 @@ func (a *App) filesListView(c *ui.Context) {
 func (a *App) filesPreviewView(c *ui.Context) {
 	t := c.Theme()
 	data := a.files.data
+	if data.image != nil {
+		ui.Column(c).Grow(1).FillWidth().Padding(12).Children(func() {
+			ui.Image(c, data.image).FillWidth().Grow(1).Fit(ui.Contain).
+				Radius(4).Label("image preview")
+		})
+		return
+	}
 	if data.binary {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
 				Tooltip("二进制文件（含 NUL 字节）")
 			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(10).
 				TextColor(t.TextMuted)
+			if data.imageErr != "" {
+				ui.Text(c, data.imageErr).FontSize(10).TextColor(t.Danger).
+					Tooltip(data.imageErr)
+			}
 		})
 		return
 	}
