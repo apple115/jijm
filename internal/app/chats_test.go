@@ -364,3 +364,27 @@ func TestSyncChatItemsDropsStaleAndDuplicateCards(t *testing.T) {
 		t.Fatalf("items %+v", got)
 	}
 }
+
+func TestFreshChatStateRetriesDuplicateIDs(t *testing.T) {
+	old := newChatIDFunc
+	t.Cleanup(func() { newChatIDFunc = old })
+	ids := []string{"aaaaaaaa", "aaaaaaaa", "bbbbbbbb"}
+	newChatIDFunc = func() string {
+		if len(ids) == 0 {
+			return "cccccccc"
+		}
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+
+	a := New("") // the default chat takes the first aaaaaaaa
+	c := a.freshChatState("chat 2", "")
+
+	if c.meta.ID != "bbbbbbbb" {
+		t.Fatalf("duplicate id kept: %q", c.meta.ID)
+	}
+	if a.chatByID(c.meta.ID) == a.chats[0] {
+		t.Fatal("freshChatState returned an existing chat")
+	}
+}

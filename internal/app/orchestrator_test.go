@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -109,5 +111,172 @@ func TestTurnEndStopsTheSpinner(t *testing.T) {
 	a.onClaude(claude.Message{Type: "turn_end", Subtype: "success"})
 	if a.orchWorking {
 		t.Fatal("turn_end must stop the spinner")
+	}
+}
+
+// gatedOrch reports every Interrupt and blocks one until release.
+type gatedOrch struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedOrch) Turn(context.Context, string) error { return nil }
+func (g *gatedOrch) Interrupt(ctx context.Context) error {
+	g.started <- struct{}{}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+func (g *gatedOrch) Close() error                  { return nil }
+func (g *gatedOrch) Events() <-chan claude.Message { return nil }
+
+// countingOrch reports interrupts and turns without blocking.
+type countingOrch struct {
+	interrupts chan struct{}
+	turns      chan string
+}
+
+func (c *countingOrch) Turn(_ context.Context, text string) error {
+	c.turns <- text
+	return nil
+}
+func (c *countingOrch) Interrupt(context.Context) error {
+	c.interrupts <- struct{}{}
+	return nil
+}
+func (c *countingOrch) Close() error                  { return nil }
+func (c *countingOrch) Events() <-chan claude.Message { return nil }
+
+func waitTurn(t *testing.T, turns <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-turns:
+		if got != want {
+			t.Fatalf("turn %q, want %q", got, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("turn %q was never sent", want)
+	}
+}
+
+func TestRestartDuringInterruptClearsActing(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	c := newChatState("chat 1", "")
+	first := &gatedOrch{started: make(chan struct{}, 1), release: make(chan struct{})}
+	c.orch = first
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.stopOrchestrator()
+	select {
+	case <-first.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Interrupt was never called")
+	}
+	if !c.orchActing {
+		t.Fatal("acting must be set while the interrupt is in flight")
+	}
+	gen := c.generation
+
+	// A project/document sync restarts the idle sidecar while the interrupt
+	// is still flying. The old callback will be dropped by the generation
+	// bump, so the restart itself must clear acting.
+	a.restartChatOrchestrator(c)
+	if c.orchActing {
+		t.Fatal("the restart left a stale acting flag")
+	}
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restart did not start a new sidecar")
+	}
+
+	close(first.release)
+	a.finishInterrupt(c, gen, nil) // the late callback the generation drops
+	if c.orchActing {
+		t.Fatal("a dropped interrupt must not resurrect acting")
+	}
+
+	// The chat is usable again: it can send and stop on the new sidecar.
+	second := &countingOrch{interrupts: make(chan struct{}, 2), turns: make(chan string, 2)}
+	c.orch = second
+	c.orchStarting = false
+	a.mirrorActive(c)
+
+	a.send("hello")
+	waitTurn(t, second.turns, "hello")
+
+	a.stopOrchestrator()
+	select {
+	case <-second.interrupts:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the restarted chat refused to stop")
+	}
+	a.stopOrchestrator() // acting is already true: no second interrupt
+	select {
+	case <-second.interrupts:
+		t.Fatal("stop was sent twice while the first one acted")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestTurnEndDefersAlignmentWhileATurnIsQueued(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	restarted := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		restarted <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	a.projectsLoaded = true
+	c := newChatState("chat 1", "p2")
+	orch := &fakeOrch{turns: make(chan string, 4)}
+	c.orch = orch
+	c.orchProjectID = "p1"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	// The second message is written to the sidecar's queue during the first
+	// turn. Turn's UI callback does not run in this test, so clear sending
+	// the way that callback does.
+	a.send("one")
+	waitTurn(t, orch.turns, "one")
+	c.sending = false
+	a.send("two")
+	waitTurn(t, orch.turns, "two")
+	c.sending = false
+
+	// The first turn ends while "two" still waits in the sidecar. Restarting
+	// for the project mismatch would silently drop it.
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	select {
+	case <-restarted:
+		t.Fatal("the sidecar restarted with a sent turn still queued")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// With the queue drained, the next turn_end applies the alignment.
+	a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("alignment never ran after the queue drained")
 	}
 }
