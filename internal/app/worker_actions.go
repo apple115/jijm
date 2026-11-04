@@ -130,7 +130,10 @@ func (a *App) openWorkerSend(r Run) {
 	s.busy = false
 }
 
-// cancelWorkerSend closes the popup and drops what was typed.
+// cancelWorkerSend closes the popup and drops what was typed. It does not
+// clear the in-flight lock: the Send RPC is still outstanding, so kill/rm/
+// interrupt must stay refused until it answers. The seq bump discards the
+// reply from the popup the person already closed.
 func (a *App) cancelWorkerSend() {
 	s := &a.worker.send
 	s.seq++
@@ -140,11 +143,11 @@ func (a *App) cancelWorkerSend() {
 	s.name = ""
 	s.text = ""
 	s.err = ""
-	s.busy = false
 }
 
 // sendWorkerMessage sends the popup's text with force=false. A blocked
-// program is never forced: hc's refusal is shown exactly as it came.
+// program is never forced: hc's refusal is shown exactly as it came. The
+// send takes the run's busy lock so no other control races it.
 func (a *App) sendWorkerMessage() {
 	s := &a.worker.send
 	if !s.open || s.busy {
@@ -161,6 +164,9 @@ func (a *App) sendWorkerMessage() {
 		return
 	}
 	seq, runID, address := s.seq, s.runID, s.terminal
+	if !a.beginWorkerAction(runID) {
+		return
+	}
 	s.busy = true
 	s.err = ""
 	go func() {
@@ -172,6 +178,9 @@ func (a *App) sendWorkerMessage() {
 }
 
 func (a *App) finishWorkerSend(seq int, runID, address string, err error) {
+	// The lock is released as soon as the RPC answers, even when the
+	// popup was closed with Escape while it was outstanding.
+	a.endWorkerAction(runID)
 	if err != nil {
 		// The text is hc's own words, not a translation: a blocked reply
 		// must stay readable and actionable.
@@ -303,6 +312,9 @@ func (a *App) confirmRunAction() {
 	a.worker.confirm = workerConfirmState{}
 	r, ok := a.runByID(c.runID)
 	if !ok {
+		text := "worker 已不在列表"
+		a.setWorkerLine(c.runID, text, true)
+		a.notify(text, true)
 		return
 	}
 	switch c.kind {
@@ -317,6 +329,11 @@ func (a *App) confirmRunAction() {
 // through the confirmation.
 func (a *App) killRun(r Run) {
 	if r.State != "live" {
+		// The run left live between the confirmation and the click; say
+		// so instead of dropping the click silently.
+		text := "worker 已不在运行"
+		a.setWorkerLine(r.ID, text, false)
+		a.notify(text, false)
 		return
 	}
 	ops := a.workerRPC()
@@ -359,6 +376,11 @@ func (a *App) finishKillRun(runID, address string, term hc.Terminal, err error) 
 // through the confirmation, and never for a live run.
 func (a *App) rmRun(r Run) {
 	if r.State == "live" {
+		// The run came back live between the confirmation and the click;
+		// it cannot be removed while it is running.
+		text := "worker 仍在运行，先结束再移除"
+		a.setWorkerLine(r.ID, text, true)
+		a.notify(text, true)
 		return
 	}
 	ops := a.workerRPC()
@@ -415,6 +437,13 @@ func (a *App) reconcileRuns() {
 		a.submit(func() {
 			if err != nil {
 				a.notify("刷新 run 列表失败："+err.Error(), true)
+				return
+			}
+			// The client that answered may have been replaced by a
+			// reconnect, and an event may have moved the projection past
+			// this list while the call was in flight. Either way the
+			// newer state wins and this snapshot is dropped.
+			if a.workerRPC() != ops || result.Seq < a.state.Seq {
 				return
 			}
 			// This is a run-list refresh after a control, not a
