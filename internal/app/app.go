@@ -140,6 +140,10 @@ type App struct {
 	toolGroups         map[string]bool
 	sidebarWidth       float32
 
+	// chatImageCache holds decoded pictures named by a reply or a tool
+	// row, keyed by resolved path (chat_images.go). UI thread only.
+	chatImageCache map[string]chatImageEntry
+
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
 	outputs  map[string]*TerminalOutput
@@ -252,22 +256,23 @@ type App struct {
 func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	a := &App{
-		hcPath:       hcPath,
-		state:        hc.EmptyState(),
-		selectedIdx:  -1,
-		openCards:    make(map[string]*bool),
-		toolGroups:   make(map[string]bool),
-		sidebarWidth: defaultSidebarWidth,
-		outputs:      make(map[string]*TerminalOutput),
-		reading:      make(map[string]bool),
-		readKeys:     make(map[string]string),
-		readAgain:    make(map[string]int),
-		notified:     make(map[string]bool),
-		historyTried: make(map[string]bool),
-		templates:    make(map[string]*templateCheckState),
-		newWorker:    newWorkerForm{Kind: "claude"},
-		projectForm:  projectForm{Machine: "local"},
-		cwd:          cwd,
+		hcPath:         hcPath,
+		state:          hc.EmptyState(),
+		selectedIdx:    -1,
+		openCards:      make(map[string]*bool),
+		toolGroups:     make(map[string]bool),
+		sidebarWidth:   defaultSidebarWidth,
+		outputs:        make(map[string]*TerminalOutput),
+		reading:        make(map[string]bool),
+		readKeys:       make(map[string]string),
+		readAgain:      make(map[string]int),
+		notified:       make(map[string]bool),
+		historyTried:   make(map[string]bool),
+		templates:      make(map[string]*templateCheckState),
+		newWorker:      newWorkerForm{Kind: "claude"},
+		projectForm:    projectForm{Machine: "local"},
+		chatImageCache: make(map[string]chatImageEntry),
+		cwd:            cwd,
 	}
 
 	a.runsList.Selected = &a.selectedIdx

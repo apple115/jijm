@@ -195,7 +195,7 @@ func (a *App) chatArea(c *ui.Context) {
 				case ChatUser:
 					a.userMessage(c, item)
 				case ChatAssistant:
-					a.assistantMessage(c, item.Text)
+					a.assistantMessage(c, item)
 				case ChatTool:
 					a.toolMessage(c, item)
 				case ChatNotice:
@@ -245,35 +245,42 @@ func (a *App) chatHeader(c *ui.Context) {
 }
 
 // assistantMessage is the orchestrator's Markdown. It is data, so it is
-// the one place long prose is allowed.
-func (a *App) assistantMessage(c *ui.Context, text string) {
+// the one place long prose is allowed. Pictures the reply names are drawn
+// under the text as bounded thumbnails (chat_images.go).
+func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
+	dirs, remote := a.chatImageDirs()
 	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(760).Children(func() {
-			markdown.View(c, text, nil)
+		ui.Column(c).Grow(1).MaxWidth(760).Gap(6).Children(func() {
+			markdown.View(c, item.Text, nil)
+			a.assistantImages(c, item.Text, dirs, remote)
 		})
 	})
 }
 
 // toolMessage is one Bash call as a single line: status glyph, tool,
-// command. The result is the tooltip, not a wall of output.
+// command. The result is the tooltip, not a wall of output. A picture the
+// call names hangs under the row.
 func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(1, 0).AlignItems(ui.Center).Children(func() {
-		switch {
-		case !item.ToolDone:
-			a.spinner(c, "tool:"+item.ID, t.TextMuted)
-		case item.ToolOK:
-			ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
-		default:
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
-		}
-		ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-		ui.Text(c, item.ToolName).FontSize(10).TextColor(t.TextMuted).SingleLine()
-		cmd := ui.Text(c, item.ToolDetail).FontSize(11).Font("monospace").
-			TextColor(t.Text).SingleLine().Grow(1)
-		if item.ToolSummary != "" {
-			cmd.Tooltip(item.ToolSummary)
-		}
+	ui.Column(c).Gap(4).Children(func() {
+		ui.Row(c).Gap(6).Padding(1, 0).AlignItems(ui.Center).Children(func() {
+			switch {
+			case !item.ToolDone:
+				a.spinner(c, "tool:"+item.ID, t.TextMuted)
+			case item.ToolOK:
+				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
+			default:
+				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
+			}
+			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, item.ToolName).FontSize(10).TextColor(t.TextMuted).SingleLine()
+			cmd := ui.Text(c, item.ToolDetail).FontSize(11).Font("monospace").
+				TextColor(t.Text).SingleLine().Grow(1)
+			if item.ToolSummary != "" {
+				cmd.Tooltip(item.ToolSummary)
+			}
+		})
+		a.toolImage(c, item)
 	})
 }
 
