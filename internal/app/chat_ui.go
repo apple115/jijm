@@ -143,13 +143,22 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// with the chat's own binding.
 	legacyProject := a.selectedProjectID
 
+	// The composer draft lives in a.draft until a swap stashes it; capture
+	// it now so a startup placeholder the person typed into counts as used
+	// and is merged rather than dropped.
+	a.stashActiveMirror()
+
 	emptyDoc := len(loaded) == 0
 	if emptyDoc {
-		keep := a.active()
-		if keep == nil {
-			keep = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+		// There is no document to restore, so the chats in memory are the
+		// only copy. Keep every one of them, not only the active tab.
+		for _, c := range a.chats {
+			loaded = append(loaded, c.meta)
 		}
-		loaded = []Chat{keep.meta}
+		if len(loaded) == 0 {
+			keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+			loaded = []Chat{keep.meta}
+		}
 	}
 
 	previous := make(map[string]*chatState, len(a.chats))
@@ -160,10 +169,25 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	for _, meta := range loaded {
 		keepIDs[meta.ID] = true
 	}
-	for id, c := range previous {
-		if !keepIDs[id] {
-			a.stopChat(c)
+
+	// A chat made or messaged before the document arrived has no entry in
+	// it yet. Keep the chat and its sidecar (stopping it would orphan the
+	// workers labelled with its id) and merge it into the list; the save
+	// below writes it into the document. The untouched startup placeholder
+	// is the exception: on a document with chats of its own it would
+	// otherwise reappear on every launch.
+	merged := false
+	for _, c := range a.chats {
+		if keepIDs[c.meta.ID] {
+			continue
 		}
+		if c.isPlaceholderChat() {
+			a.stopChat(c)
+			continue
+		}
+		loaded = append(loaded, c.meta)
+		keepIDs[c.meta.ID] = true
+		merged = true
 	}
 
 	states := make([]*chatState, 0, len(loaded))
@@ -221,7 +245,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// sidecar carry the project that survived.
 	a.syncOrchestratorProject()
 	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
-	if emptyDoc {
+	if emptyDoc || merged {
 		a.saveChats()
 	}
 	if a.chatsDirty {
@@ -229,6 +253,9 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		a.saveChats()
 	}
 	a.syncGitPanel()
+	// A notification click that arrived before the document could not find
+	// its chat; now that the chats are installed it can switch to it.
+	a.applyPendingReveal()
 }
 
 // saveChats serializes the metadata to jijm.chats in the background. One

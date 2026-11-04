@@ -225,8 +225,10 @@ func (a *App) chatHeader(c *ui.Context) {
 		if a.git.open {
 			gitColor = t.Accent
 		}
+		// The inspector also holds the Browser, which needs no hc; Git and
+		// Files show their own error or empty state when it is absent.
 		iconButtonTinted(c, iconGit, "git panel", "Git 面板", gitColor,
-			a.hc == nil, a.toggleGitPanel)
+			false, a.toggleGitPanel)
 		if a.orch == nil && !a.orchStarting {
 			iconButton(c, iconRefresh, "restart orchestrator", "重启编排器",
 				false, a.restartOrchestrator)

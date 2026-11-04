@@ -128,9 +128,9 @@ func (a *App) stopBrowser() {
 	}
 }
 
-// browserURL turns typed text into a URL. localhost is the one host that
-// gets http, because it is a local dev server; anything else without a
-// scheme gets https. Text with a scheme is taken as written.
+// browserURL turns typed text into a URL. Local hosts get http, because
+// they are local dev servers; anything else without a scheme gets https.
+// Text with a scheme is taken as written.
 func browserURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -139,12 +139,43 @@ func browserURL(raw string) string {
 	if strings.Contains(s, "://") {
 		return s
 	}
-	lower := strings.ToLower(s)
-	if lower == "localhost" || strings.HasPrefix(lower, "localhost:") ||
-		strings.HasPrefix(lower, "localhost/") {
+	if isLocalHost(s) {
 		return "http://" + s
 	}
 	return "https://" + s
+}
+
+// isLocalHost reports whether the authority of s names this machine:
+// localhost, 127.0.0.1, ::1 or 0.0.0.0, with an optional port. The text
+// keeps whatever case and path the person typed; only the host is
+// compared, lowercased.
+func isLocalHost(s string) bool {
+	host := s
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	// Bracketed IPv6: [::1] or [::1]:3000.
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return false
+		}
+		return strings.ToLower(host[1:end]) == "::1"
+	}
+	// Bare ::1, optionally followed by a port (no brackets allowed by a
+	// URL, but a person may type it).
+	if lower := strings.ToLower(host); lower == "::1" || strings.HasPrefix(lower, "::1:") {
+		return true
+	}
+	// IPv4 or DNS name with an optional :port.
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "0.0.0.0":
+		return true
+	}
+	return false
 }
 
 // browserPageURL is the page's own URL, which a redirect settles.

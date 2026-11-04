@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -272,6 +274,112 @@ func TestStartFailureKeepsPendingForRetry(t *testing.T) {
 	}
 	if len(c.pending) != 0 {
 		t.Fatalf("pending after flush: %v", c.pending)
+	}
+}
+
+func TestApplyLoadedChatsKeepsChatsMadeBeforeTheDocument(t *testing.T) {
+	a := New("")
+	early := newChatState("early work", "")
+	early.items = []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "hello"}}
+	orch := &closeRecorder{turns: make(chan string, 1), closed: make(chan struct{}, 1)}
+	early.orch = orch
+	a.chats = []*chatState{early}
+	a.activeChatID = early.meta.ID
+	a.loadActiveMirror(early)
+
+	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "loaded"}}, 4)
+
+	if a.chatByID(early.meta.ID) != early {
+		t.Fatal("the chat made before the document was dropped")
+	}
+	if early.orch != orch {
+		t.Fatal("the early chat lost its sidecar")
+	}
+	select {
+	case <-orch.closed:
+		t.Fatal("the early chat's sidecar was stopped")
+	default:
+	}
+	if len(a.chats) != 2 || a.chats[0].meta.ID != "abcdef01" {
+		t.Fatalf("merged chats %+v", a.chats)
+	}
+	if !a.chatsDirty {
+		t.Fatal("the merged chat was not scheduled for saving")
+	}
+}
+
+func TestApplyLoadedChatsDropsTheUntouchedStartupChat(t *testing.T) {
+	a := New("")
+	placeholderID := a.chats[0].meta.ID
+
+	a.applyLoadedChats([]Chat{{ID: "abcdef01", Title: "loaded"}}, 1)
+
+	if len(a.chats) != 1 || a.chats[0].meta.ID != "abcdef01" {
+		t.Fatalf("chats %+v", a.chats)
+	}
+	if a.chatByID(placeholderID) != nil {
+		t.Fatal("an untouched startup chat survived a loaded document")
+	}
+}
+
+// failingSession reports turns and fails the one after failAt successful
+// ones.
+type failingSession struct {
+	mu     sync.Mutex
+	turns  []string
+	failAt int
+}
+
+func (f *failingSession) Turn(_ context.Context, text string) error {
+	f.mu.Lock()
+	f.turns = append(f.turns, text)
+	n := len(f.turns)
+	f.mu.Unlock()
+	if n > f.failAt {
+		return errors.New("boom")
+	}
+	return nil
+}
+
+func (f *failingSession) Interrupt(context.Context) error { return nil }
+func (f *failingSession) Close() error                    { return nil }
+func (f *failingSession) Events() <-chan claude.Message   { return nil }
+
+func (f *failingSession) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.turns...)
+}
+
+func TestFlushChatPendingKeepsTheFailedTurnAndThoseAfterIt(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	c.pending = []string{"one", "two", "three"}
+	c.sending = true
+	c.orchWorking = true
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	orch := &failingSession{failAt: 1} // "one" succeeds, "two" fails
+	a.flushChatPending(c, orch, c.generation)
+
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the flush never reported its failure")
+	}
+	if got := c.pending; !slices.Equal(got, []string{"two", "three"}) {
+		t.Fatalf("pending %v, want [two three]", got)
+	}
+	if got := orch.sent(); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("sent %v", got)
+	}
+	if c.sending || c.orchWorking {
+		t.Fatalf("the chat is still busy: %+v", c)
 	}
 }
 

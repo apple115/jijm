@@ -335,6 +335,36 @@ func TestRunErrorNamesMissingTemplate(t *testing.T) {
 	}
 }
 
+func TestInspectorOpensWithoutHC(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "abcdef01", Name: "app", Path: "/tmp/app"}}
+	a.selectedProjectID = "abcdef01"
+
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("git panel"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.git.open {
+		t.Fatal("the inspector did not open without hc")
+	}
+	if !tt.HasText("hc 未连接") {
+		t.Fatalf("Git did not say why it is empty: %q", tt.Texts())
+	}
+
+	// The Browser tab lives in the same column and needs no connection.
+	if err := tt.Click("browser tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.tab != inspectorBrowser {
+		t.Fatalf("tab = %d, want browser", a.inspector.tab)
+	}
+	if _, ok := tt.Find("no browser page"); !ok {
+		t.Fatalf("the browser tab did not render: %q", tt.Texts())
+	}
+}
+
 func TestNotificationsSeedAndDedupe(t *testing.T) {
 	a := New("")
 	blocked := workingTerminal("t7", "fix", "claude", "0123456789abcdef")

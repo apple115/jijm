@@ -110,6 +110,8 @@ type App struct {
 	win         *mygo.Window
 	resizeTimer *time.Timer // debounces window size saves
 	hcPath      string
+	// post is a test seam. Production leaves it nil and uses win.Update.
+	post func(func())
 
 	hc       *hc.Client
 	cancel   context.CancelFunc
@@ -122,6 +124,7 @@ type App struct {
 
 	selectedRun        string
 	pendingSelect      string
+	pendingReveal      string // a notification click waiting for its run
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
@@ -136,6 +139,9 @@ type App struct {
 	outputs  map[string]*TerminalOutput
 	reading  map[string]bool
 	readKeys map[string]string
+	// readAgain holds one follow-up read per address that was requested
+	// while another read was in flight. The widest line count wins.
+	readAgain map[string]int
 
 	// git is the read-only right column. It follows the selected run and
 	// lives on the UI thread only (git_panel.go).
@@ -183,6 +189,8 @@ type App struct {
 	projectsLoading   bool
 	projectsLoaded    bool
 	projectSaving     bool
+	// projectsLoadErrShown dedupes the load-failure toast for one streak.
+	projectsLoadErrShown bool
 
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime
@@ -243,6 +251,7 @@ func New(hcPath string) *App {
 		outputs:      make(map[string]*TerminalOutput),
 		reading:      make(map[string]bool),
 		readKeys:     make(map[string]string),
+		readAgain:    make(map[string]int),
 		notified:     make(map[string]bool),
 		historyTried: make(map[string]bool),
 		templates:    make(map[string]*templateCheckState),
@@ -263,9 +272,12 @@ func New(hcPath string) *App {
 	a.chatList.FollowAnimation = &ui.Smooth
 
 	// One in-memory chat keeps the composer usable before jijm.chats
-	// answers; applyLoadedChats replaces or keeps it.
-	a.chats = []*chatState{a.freshChatState(defaultChatTitle(1), "")}
-	a.activeChatID = a.chats[0].meta.ID
+	// answers; applyLoadedChats replaces or keeps it. It is a placeholder
+	// so an untouched one does not survive a document that has chats.
+	initial := a.freshChatState(defaultChatTitle(1), "")
+	initial.placeholder = true
+	a.chats = []*chatState{initial}
+	a.activeChatID = initial.meta.ID
 
 	a.git.statusList.Key = func(i int) any {
 		e := a.git.data.Status.Entries[i]
@@ -286,6 +298,9 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	// A WebView belongs to its window, so it is made once here, not while
 	// the view builds; the Browser tab only places it.
 	a.attachBrowser(w)
+	// A notification click on a cold start arrives before the window; apply
+	// the one it remembered now that the UI thread can take it.
+	a.applyPendingReveal()
 }
 
 // noteWindowSize saves the window's size after a resize, once the user
@@ -382,6 +397,10 @@ func (a *App) Stop() {
 // submit runs fn on the UI thread. The background side only ever holds
 // plain data, never *ui.Context or ui.Element (docs/architecture.md 10.3).
 func (a *App) submit(fn func()) {
+	if a.post != nil {
+		a.post(fn)
+		return
+	}
 	win := a.win
 	if win == nil {
 		return
@@ -488,6 +507,9 @@ func (a *App) refresh() {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncTerminalPanel()
+	// A notification click can name a run whose snapshot had not arrived
+	// yet; retry it once the run list is current.
+	a.applyPendingReveal()
 }
 
 func (a *App) runByID(id string) (Run, bool) {
@@ -667,10 +689,27 @@ func readLines(r Run) int {
 	return historyLines
 }
 
+// readTerminal is (*hc.Client).Read in production. Tests replace it to
+// drive the read state machine without a connection.
+var readTerminal = func(client *hc.Client, ctx context.Context, address string, lines int) (hc.ReadResult, error) {
+	return client.Read(ctx, address, lines)
+}
+
 // readLater reads a terminal in the background and stores the projection
-// on the UI thread. One read per address is in flight at a time.
+// on the UI thread. One read per address is in flight at a time; a request
+// that arrives meanwhile is remembered as a single follow-up, so a done
+// state seen while a screen read runs is not lost.
 func (a *App) readLater(address string, lines int) {
-	if address == "" || a.hc == nil || a.reading[address] {
+	if address == "" {
+		return
+	}
+	if a.reading[address] {
+		if cur, ok := a.readAgain[address]; !ok || lines > cur {
+			a.readAgain[address] = lines
+		}
+		return
+	}
+	if a.hc == nil {
 		return
 	}
 	a.reading[address] = true
@@ -685,30 +724,38 @@ func (a *App) readLater(address string, lines int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
-		result, err := client.Read(ctx, address, lines)
-		a.submit(func() {
-			delete(a.reading, address)
-			out := a.outputs[address]
-			if out == nil {
-				out = &TerminalOutput{}
-				a.outputs[address] = out
-			}
-			out.Loading = false
-			out.At = time.Now()
-			if err != nil {
-				out.Err = err.Error()
-				return
-			}
-			out.Err = ""
-			out.Text = stripANSI(result.Text)
-			out.Complete = result.Complete
-			out.How = result.How
-			out.Why = ""
-			if result.Why != nil {
-				out.Why = *result.Why
-			}
-		})
+		result, err := readTerminal(client, ctx, address, lines)
+		a.submit(func() { a.finishRead(address, result, err) })
 	}()
+}
+
+// finishRead installs one read's projection and performs the single
+// follow-up that was requested while it was in flight.
+func (a *App) finishRead(address string, result hc.ReadResult, err error) {
+	delete(a.reading, address)
+	out := a.outputs[address]
+	if out == nil {
+		out = &TerminalOutput{}
+		a.outputs[address] = out
+	}
+	out.Loading = false
+	out.At = time.Now()
+	if err != nil {
+		out.Err = err.Error()
+	} else {
+		out.Err = ""
+		out.Text = stripANSI(result.Text)
+		out.Complete = result.Complete
+		out.How = result.How
+		out.Why = ""
+		if result.Why != nil {
+			out.Why = *result.Why
+		}
+	}
+	if lines, ok := a.readAgain[address]; ok {
+		delete(a.readAgain, address)
+		a.readLater(address, lines)
+	}
 }
 
 // send adds the message to the active chat and queues it for that chat's
@@ -726,8 +773,15 @@ func (a *App) send(text string) {
 	}
 	a.adoptLegacyOrch(c)
 	if c.sending {
+		// The composer disables its send glyph, but Enter still reaches
+		// here. Say why once instead of swallowing the message silently.
+		if !c.busyNotified {
+			c.busyNotified = true
+			a.notify("上一条消息还在处理，稍后再发送", true)
+		}
 		return
 	}
+	c.busyNotified = false
 
 	if c.orch == nil {
 		if a.runCtx == nil {
@@ -832,7 +886,7 @@ func (a *App) launch(spec launchSpec) {
 	templateSpec := base
 	templateSpec.Argv = []string{"jijm-" + spec.kind, spec.task}
 	directSpec := base
-	directSpec.Argv = []string{spec.kind}
+	directSpec.Argv = directArgv(spec.kind)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -877,6 +931,16 @@ func (a *App) launch(spec launchSpec) {
 			}
 		})
 	}()
+}
+
+// directArgv is the command for starting an agent without its template.
+// codex must keep --no-daemon, exactly like the built-in template, or its
+// commands run outside hc's terminal.
+func directArgv(kind string) []string {
+	if kind == "codex" {
+		return []string{"codex", "--no-daemon"}
+	}
+	return []string{kind}
 }
 
 func (a *App) finishLaunch(spec launchSpec, c *chatState, err error) {

@@ -45,8 +45,15 @@ func (a *App) loadProjects() {
 		a.submit(func() {
 			a.projectsLoading = false
 			if err != nil {
+				// One notice per failure streak; projectsLoaded stays false,
+				// so the 30s reconcile tries again.
+				if !a.projectsLoadErrShown {
+					a.projectsLoadErrShown = true
+					a.notify("读取项目列表失败："+err.Error(), true)
+				}
 				return
 			}
+			a.projectsLoadErrShown = false
 			a.projectsLoaded = true
 			a.applyProjects(projects, version)
 		})

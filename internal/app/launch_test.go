@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,8 @@ import (
 // answer readiness and the first message.
 type fakeHC struct {
 	calls chan string
+	// argvs carries each terminal.run argv when a test sets it.
+	argvs chan []string
 }
 
 func (f *fakeHC) Connect(context.Context) (io.ReadWriteCloser, error) {
@@ -52,6 +55,9 @@ func (f *fakeHC) serve(conn net.Conn) {
 				Argv []string `json:"argv"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
+			if f.argvs != nil {
+				f.argvs <- params.Argv
+			}
 			if len(params.Argv) > 0 && strings.HasPrefix(params.Argv[0], "jijm-") {
 				f.respondError(conn, req.ID, "not_found")
 				continue
@@ -195,5 +201,114 @@ func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	}
 	if counts["terminal.run"] != 2 || counts["terminal.get"] < 1 {
 		t.Fatalf("calls %v", counts)
+	}
+}
+
+// startFakeHC starts an hc client over transport and waits until it answers.
+func startFakeHC(t *testing.T, transport hc.Transport) *hc.Client {
+	t.Helper()
+	client := hc.New(hc.Options{
+		Path:             "fake-hc",
+		Transport:        transport,
+		Backoff:          []time.Duration{time.Millisecond},
+		HeartbeatTimeout: -1,
+		Logf:             t.Logf,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		client.Close()
+	})
+	client.Start(ctx)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		callCtx, callCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		_, err := client.List(callCtx)
+		callCancel()
+		if err == nil {
+			return client
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("hc never connected: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLaunchDirectCodexKeepsNoDaemon(t *testing.T) {
+	fake := &fakeHC{calls: make(chan string, 32), argvs: make(chan []string, 8)}
+	client := startFakeHC(t, fake)
+	a := New("")
+	a.hc = client
+	a.launch(launchSpec{
+		kind: "codex", name: "worker", cwd: "/tmp", task: "do it",
+		runID: "0123456789abcdef",
+	})
+
+	var runs [][]string
+	deadline := time.After(3 * time.Second)
+	for sent := false; !sent; {
+		select {
+		case call := <-fake.calls:
+			if call == "terminal.run" {
+				select {
+				case argv := <-fake.argvs:
+					runs = append(runs, argv)
+				case <-time.After(2 * time.Second):
+					t.Fatal("terminal.run did not report its argv")
+				}
+			}
+			if call == "terminal.send" {
+				sent = true
+			}
+		case <-deadline:
+			t.Fatalf("the launch never sent the task: %q", runs)
+		}
+	}
+	if len(runs) != 2 {
+		t.Fatalf("terminal.run calls %q, want template then direct", runs)
+	}
+	if !slices.Equal(runs[1], []string{"codex", "--no-daemon"}) {
+		t.Fatalf("direct argv %q, want [codex --no-daemon]", runs[1])
+	}
+}
+
+func TestSendWhileSendingShowsOneToast(t *testing.T) {
+	a := New("")
+	c := newChatState("chat 1", "")
+	c.sending = true
+	orch := &fakeOrch{turns: make(chan string, 2)}
+	c.orch = orch
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	// Enter reaches send even though the glyph is disabled; say why once.
+	a.send("one")
+	a.send("two")
+	if len(a.notices) != 1 || !a.notices[0].isErr {
+		t.Fatalf("notices %+v", a.notices)
+	}
+	if len(c.items) != 0 {
+		t.Fatalf("a blocked message was appended: %+v", c.items)
+	}
+
+	// The turn ending lets a message through again, which re-arms the
+	// notice for the next blocked attempt.
+	c.sending = false
+	a.send("three")
+	select {
+	case got := <-orch.turns:
+		if got != "three" {
+			t.Fatalf("turn %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the unblocked message never reached the orchestrator")
+	}
+	c.sending = true
+	a.send("four")
+	if len(a.notices) != 2 {
+		t.Fatalf("notices after a new turn %+v", a.notices)
 	}
 }
