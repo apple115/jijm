@@ -24,7 +24,7 @@
 
 - **主进程单二进制 + 一个随包 sidecar**：GUI 是 Go + mygo；Claude 编排器跑在一个随 .app 分发的 Node/Bun sidecar 里，用官方 Agent SDK。除 Browser 面板用 mygo 自带的 WebView 外，不引入其他 WebView。
 - **UI 只用 mygo 原生组件**：凡是 mygo 已有的（Chat 文本/Markdown、列表、表格、输入框、编辑器、DiffView、终端、Tree、Split、WebView…），一律直接用；不引第三方 UI 库、不写 HTML/JS 界面。Browser 也用 mygo 的 `ui.WebView`，见 10.6。
-- **无本地数据库**：运行态以 hc 为唯一真相；GUI 只存窗口偏好和 Claude session id。
+- **无本地数据库**：运行态以 hc 为唯一真相；GUI 只存窗口偏好、选中项和会话 id。
 - **无新常驻守护进程**：sidecar 是 GUI 的子进程，随 GUI 退出；唯一常驻的是 hc core（用户本来就跑着）。
 - **无新网络入口**：GUI 不监听端口；远程由 hc 的 machine/SSH 负责。
 
@@ -62,7 +62,7 @@
 | **worker** | 跑在 hc terminal 里的交互式 agent：`claude` / `codex` / `pi`。 |
 | **run** | 一个逻辑任务。1 个 run 通常对应 1 个 worker terminal；用 hc label 关联。 |
 | **orchestrator** | GUI 内置的编排 agent；v1 只有 Claude Code，走官方 Agent SDK（随包 sidecar）。 |
-| **Chat** | 主界面：编排器对话，内嵌 run 卡片、工具活动、审批。 |
+| **Chat** | 主界面：可多开的编排器对话，内嵌 run 卡片、工具活动、审批；每个 tab 是一个 chat（4.7）。 |
 | **sidecar** | 随 .app 分发的 Node/Bun 子进程，里面跑官方 Claude Agent SDK；不是守护进程，随 GUI 退出。 |
 | **host** | 运行 hc 的机器。本机或 `hc machine` 里的远端。 |
 
@@ -73,8 +73,8 @@
 ```
 jijm (mygo Go GUI + Claude SDK sidecar)
 ├─ UI (Chat 优先)
-│  ├─ Chat      编排器对话 / run 卡片 / 工具活动 / 审批
-│  ├─ Sidebar   Runs / Machines / 模板预检
+│  ├─ Chats     多会话 tab / 编排器对话 / run 卡片 / 工具活动 / 审批
+│  ├─ Sidebar   Project / Runs / Machines / 模板预检
 │  └─ Panels    (v2) Browser / Git / Files，跟随当前 Run
 ├─ Orchestrator (v1: Claude Code only)
 │  └─ sidecar (Node/Bun) ── stdio JSON ──▶ official Agent SDK ──▶ claude
@@ -102,9 +102,9 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 ### 4.1 mygo GUI（Chat 优先）
 
 - 一个窗口，三块区域：
-  - **左侧 Sidebar**：Runs 列表（状态徽标、host、cwd）+ Machines 入口。
-  - **中间 Chat**：编排器对话是主线程；worker 的启动、状态变化、结果、审批作为卡片嵌在消息流里。
-  - **右侧 Panel（v1 可折叠/不显示）**：预留给 Browser / Git / Files；始终跟随当前选中的 Run。
+  - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
+  - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
+  - **右侧 Panel（v1 可折叠/不显示）**：预留给 Browser / Git / Files；跟随当前项目（优先）或选中的 Run。
 - Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，直接发消息、按审批键、中断。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。
@@ -150,7 +150,7 @@ type runCaller interface {
 
 ### 4.3 Orchestrator（v1: Claude Code only，官方 Agent SDK）
 
-v1 只有一个编排器。不抽多引擎接口；以后真的加第二个（例如 Codex App Server）再抽。
+v1 只有一个编排器引擎（Claude Code），但可以有多个 chat；每个 chat 一个 sidecar（4.7）。不抽多引擎接口；以后真的加第二个（例如 Codex App Server）再抽。
 
 ```go
 type ClaudeSession struct { /* sidecar 进程 + 事件通道 */ }
@@ -170,6 +170,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
                                           └─ spawn claude（SDK 自己管理）
 ```
 
+- 每个 chat 有自己的 sidecar 进程（4.7）；协议和生命周期规则相同。
 - sidecar 里 `import { query } from "@anthropic-ai/claude-agent-sdk"`。
 - Go ↔ sidecar 用最小的行分隔 JSON 协议，不引完整 JSON-RPC 框架：
   - Go → sidecar：`start`（resume、cwd、system prompt、allowed tools、permission mode）、`turn`（text）、`interrupt`、`close`。
@@ -243,6 +244,8 @@ command: pi
 ```text
 jijm.run=<run-id>
 jijm.kind=claude|codex|pi
+jijm.project=<project-id>?      # 有活动项目时
+jijm.chat=<chat-id>?            # 有活动 chat 时
 jijm.parent=<run-id>?           # 可选，嵌套时
 ```
 
@@ -272,6 +275,65 @@ hc run --bg --no-parent --on box --cwd /srv/app ... jijm-claude "<task>"
 - 预检：`machine.list` + `file.read --on box ~/.config/herdr-core/templates/jijm-claude.md`。缺失时显示安装提示/按钮（`file.write`，需用户明确点击）。
 - 预检读取目标机器上的绝对路径：本机用 os.UserHomeDir()，远端用 machine.exec 执行 printf %s "$HOME" 取 home，再拼 .config/herdr-core/templates/jijm-<kind>.md。hc 不展开 ~。只在人点安装时 file.write；安装 30s 超时，部分写入会报告并重新预检。
 
+### 4.6 Projects
+
+项目是一个人工作的目录，可能在本机，也可能在 hc 的某台远端机器上。
+
+```go
+type Project struct {
+    ID      string // 8 位小写 hex
+    Name    string
+    Machine string // "" = 本机
+    Path    string // 目标机器上的绝对路径
+    Created int64
+}
+```
+
+- **存储**：hc doc `jijm.projects`，值为 `{projects: [...]}`；doc 名 13 字符，在 32 字符上限内。
+  - `doc.set` 带 `doc.get` 返回的 version（CAS）；version 冲突说明别人先写了，重读一次新 version 再写一次，避免一次点击丢失。
+  - 文档不存在视为空列表、version 0；单个文档上限 1 MiB。
+  - GUI 不另存项目列表；本地 settings 只记选中 ID（8.3）。
+- **校验**：新建前在项目自己的机器上执行 `machine.exec test -d <path>`（10s 超时），失败保留表单。路径必须绝对：hc 不展开 `~`。校验通过才写 doc。
+- **匹配**：run 的 `jijm.project` 等于项目 ID 即属于该项目；否则要求同一台机器，且 run 的 cwd 在项目 path 之下。路径按分隔符边界比较，`/a/b` 不会认领 `/a/bc`。不匹配只显示警告图标，不停止、不通知。
+- **选中约束**：
+  - 新建 worker 表单默认 cwd / on 取项目；launch 给 worker 加 `jijm.project=<id>` 标签（4.4）。
+  - 活动 chat 的编排器 system prompt = `SupervisorPrompt` + `ProjectPrompt(p)` + `ChatPrompt(c)`（7.3、4.7）：点名项目、machine、cwd，要求每个 worker `--cwd <path>`、远端加 `--on <machine>`、并带 `--label jijm.project=<id>`，不离开 cwd。
+  - Git 面板优先绑定项目（项目本身就是目录）；没有项目时才跟随选中 Run（10.5）。
+  - 不属于项目的 run 在侧栏和卡片上标警告图标，仍可查看和操作。
+- **切换语义**：
+  - `selected_project` 立即写入本地 settings。
+  - 项目只作用于活动 chat：写入该 chat 的 `project_id`（4.7），其它 chat 保持各自的项目。
+  - 活动 chat 的编排器空闲时，用同一 session id resume 重启它的 sidecar，使新 system prompt 生效，对话继续。
+  - 有 turn 在跑或 sidecar 启动中则拒绝并提示；不中断正在进行的 turn。
+  - 删除当前项目在同样条件下拒绝；doc 重新加载后发现选中的项目已不存在，清空选择并忘记。
+  - 启动时选中项目尚未从 doc 到达，先以普通 supervisor prompt 启动；项目到达后若编排器空闲，再重启对齐。
+
+### 4.7 Chats
+
+一个 chat 是一条独立的编排会话 / tab；每个 chat 有自己的 sidecar。
+
+```go
+type Chat struct {
+    ID        string // 8 位小写 hex
+    Title     string // 默认 "chat N"；首条消息后取前 24 个字符
+    SessionID string // Claude session id，resume 用
+    ProjectID string // 可选；活动项目
+    Created   int64
+}
+```
+
+- **存储**：hc doc `jijm.chats`，值为 `{chats: [...]}`；`doc.set` 带 version（CAS），冲突重读一次、重试一次；文档不存在视为空列表、version 0；上限 1 MiB。消息不写入 doc。
+- **本地设置**：`active_chat` 存最近活动的 chat id；`jijm.chats` 到达前先保留，到达后据此选中，找不到则回退到第一个 chat。
+- **运行时**：每个 chat 独立持有 sidecar、消息、草稿、working / sending 状态。
+  - 懒启动：载入时只启动活动 chat 的 sidecar；其它 chat 在首次被选中时启动。sidecar 就绪前输入的消息排队，就绪后按顺序发送。
+  - 切 tab 只切换视图，后台 chat 的 sidecar 和事件流保持存活。
+  - 关闭 tab 关闭该 chat 的 sidecar，不触碰 worker；删除当前 chat 后选中相邻的 chat，列表为空时新建一个默认 chat。
+  - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
+- **项目**：新建 chat 继承当前 chat 的项目；项目切换只作用于活动 chat，并写入该 chat 的 `project_id`。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
+- **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
+- **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
+- **消息**：只在内存，不写 doc（同 8.4）。重启后靠各 chat 的 session id resume 让 Claude 继续上下文；界面不重建历史消息。
+
 ---
 
 ## 5. 控制链
@@ -282,8 +344,8 @@ hc run --bg --no-parent --on box --cwd /srv/app ... jijm-claude "<task>"
 2. 起 conn A（RPC）、conn B（events）。
 3. conn B `events.subscribe` → `{seq, terminals}`，立即渲染。
 4. 从 terminal labels 里收集 `jijm.run`，按需 `doc.get("jijm.r."+id)`（doc 名上限 32 字符，所以 run-id 用 16 位 hex）。
-5. 读本地 `settings.json`：上次选中的 run、Claude session id、窗口尺寸。
-6. 如果存在 Claude session id，启动 sidecar 并用 SDK 的 `resume` 恢复。
+5. 读本地 `settings.json`：`active_chat`、上次选中的 run、窗口尺寸；旧文件的 session_id / selected_project 作回退。
+6. 连接后读 `jijm.chats`（缺失则创建默认 chat），启动活动 chat 的 sidecar；其它 chat 懒启动。每个 sidecar 用自己 chat 的 session id resume。
 7. 之后：事件驱动更新；30s 一次 `terminal.list` 兜底对账。
 
 ### 5.2 一次编排 turn
@@ -420,11 +482,18 @@ Rules:
   what needs a person.
 ```
 
+有活动项目时，末尾追加 `ProjectPrompt(p)`（4.6）：项目名、machine、cwd，并要求每个 worker `--cwd <path>`、远端 `--on <machine>`、带 `--label jijm.project=<id>`，不离开 cwd。
+
+每个 chat 的 sidecar 再追加 `ChatPrompt(c)`（4.7）：chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
+
 ### 7.4 Run 元数据
 
 - run-id：16 位小写 hex（`[a-z0-9]{16}`），短且够用。
-- label：`jijm.run=<run-id>`, `jijm.kind`, `jijm.parent`（可选）。
+- 项目 / chat ID：8 位小写 hex；只做关联，不是秘密。
+- label：`jijm.run=<run-id>`, `jijm.kind`, `jijm.project=<project-id>`（有活动项目时）, `jijm.chat=<chat-id>`（有活动 chat 时）, `jijm.parent`（可选）。
 - doc：`doc.set("jijm.r.<run-id>", {goal, plan, created_at, cwd, host}, version)`；doc 名上限 32 字符，`jijm.r.` + 16 位 = 23。
+- doc：`jijm.projects` 存项目列表 `{projects: [...]}`，带 version CAS；这是项目的唯一副本（4.6）。
+- doc：`jijm.chats` 存 chat 元数据 `{chats: [{id, title, session_id, project_id, created}]}`，带 version CAS；不存消息（4.7）。
 - 运行态（状态、turn、输出）永远不写 doc；从 hc 实时读。
 - 删除 run：先 `kill`/`rm` 终端，run 从 UI 消失。hc 没有 doc.list，v1 不保证能枚举残留 doc；需要历史时再加 `jijm.runs` 索引（不在 v1）。
 
@@ -471,6 +540,8 @@ type Run struct {
     Terminal string // address；可能为空（终端已删）
     Kind     string
     Goal     string
+    Project  string // 8 hex；label jijm.project，无项目时为空
+    ChatID   string // 8 hex；label jijm.chat，无 chat 标签时为空
     Host     string // "" = 本机
 }
 ```
@@ -479,13 +550,15 @@ type Run struct {
 
 ```json
 {
-  "claude_session_id": "uuid",
+  "session_id": "uuid",
   "selected_run": "16-hex",
+  "selected_project": "8-hex",
+  "active_chat": "8-hex",
   "window": {"w": 1200, "h": 800}
 }
 ```
 
-用原子写文件（临时文件 + rename）。不做数据库。
+用原子写文件（临时文件 + rename）。不做数据库。`active_chat` 是最近活动的 chat。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
 
@@ -504,7 +577,7 @@ type SystemNotice     struct{ ID, Text string }
 
 - sidecar 原样转发 SDK 的 assistant / user / result / tool_use / tool_result 消息。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
-- **历史归属**：聊天历史不另存。Claude 读自己的 session JSONL；读取失败时显示“已恢复会话，历史见终端”，不伪造。
+- **历史归属**：聊天历史不另存。每个 chat 用自己的 session id 在重启后 resume；GUI 不重建历史气泡，不伪造。
 
 ---
 
@@ -586,7 +659,8 @@ plan
 
 ```
 ┌──────────────┬──────────────────────────────────────────────┬──────────────┐
-│ jijm         │  Chat                          Claude Code   │ Panel (v2)   │
+│ jijm         │ [fix-auth] [review] [+]                      │ Panel (v2)   │
+│ ▣ app  local │  Chat                          Claude Code   │              │
 │              │                                              │              │
 │ ● fix-auth   │  You: 修复登录，跑测试，然后开个 PR            │ Browser      │
 │   t7 working │                                              │ Git          │
@@ -605,14 +679,15 @@ plan
 └──────────────┴──────────────────────────────────────────────┴──────────────┘
 ```
 
-- **Chat 是主视图**：编排器的文本、工具活动、run 卡片按时间顺序流动。人发的消息显示为右侧气泡；一条消息只对应一个动作，worker 的状态更新只改它自己的卡片。
+- **Chat 是主视图**：顶部是 chat tab 行（会话标题 + 关闭图标，右侧新建图标）；切 tab 只换视图，后台 chat 的 sidecar 继续运行。编排器的文本、工具活动、run 卡片按时间顺序流动。人发的消息显示为右侧气泡；一条消息只对应一个动作，worker 的状态更新只改它自己的卡片。
 - 空对话时，第一条消息直接启动一个 `claude` worker：有 `jijm-claude` 模板就用模板（任务作为首条消息）；没有模板就直启 agent，等它上报就绪后再 `terminal.send`（ADR 12 的兜底）。
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
 - Sidebar 只做导航和状态；没有独立的“仪表盘”页面。
+- Sidebar 顶部是**项目行**：文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
-- 右侧 Panel 默认收起；打开时始终绑定当前选中的 Run（host + cwd）。
+- 右侧 Panel 默认收起；打开时绑定当前项目（优先）或选中的 Run（host + cwd）。
 
 ### 10.2 刷新策略
 
@@ -646,7 +721,7 @@ Git 只读面板已在 M3 实现（status / diff --stat / log，全部经 machin
 
 这三个面板都是**当前 Run 的上下文视图**，不是新的数据源。共同规则：
 
-1. 作用对象是当前 Run 的 `host` + `cwd`，不是 GUI 所在机器。
+1. 作用对象是当前项目（优先）或当前 Run 的 `host` + `cwd`，不是 GUI 所在机器。
 2. 读写都走 hc：Git 用 `hc exec --on <host> --cwd <cwd> git ...`；文件用 `hc file read/write/edit` 或 `hc exec ls`。
 3. 不在 GUI 里引入 Git 库、文件同步、WebView 内核；面板只是把 hc 的文本/字节投影到 mygo 原生组件上（见 10.6）。
 4. 面板失败不影响 Chat 和 worker；面板是可选视图。
@@ -825,7 +900,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 | 需求 | 极简答案 | 不做什么 |
 |---|---|---|
-| 聊天式 UI | Chat 主视图 + 内联 run 卡片 | 不做仪表盘、不做多 tab 路由 |
+| 聊天式 UI | Chat 主视图 + 内联 run 卡片；chat tab 只切换会话 | 不做仪表盘、不做多页面路由 |
 | 浏览器 | v1 系统打开 URL；内嵌另评估 | 不为浏览器把整个应用变成 WebView |
 | Git | `hc exec --on ... git ...`，只读优先；diff 用 `editor.DiffView` | 不引 Git 库、不在 GUI 做交互式 rebase |
 | 文件浏览 | `hc file read` + `hc exec find`；用 `ui.Tree` + `ui/editor.View` | 不做文件同步、本地缓存、远端监听 |

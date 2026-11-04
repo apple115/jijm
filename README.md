@@ -26,4 +26,9 @@ go run .
 - 编排器继承 `~/.claude/settings.json` 的 `env`（认证、代理、模型）；sidecar 自身仍不加载 CLAUDE.md、hooks、plugins。
 - 侧边栏每台机器都有模板图标：后台预检 jijm-claude/codex/pi，缺失时显示警告；点开弹窗、点安装才写入目标机器的 $HOME/.config/herdr-core/templates/（hc 不展开 ~）。
 - Git 面板默认收起：点聊天头部的 Git 图标，只读展示当前选中 Run 的 git status / diff --stat / 最近 20 条 log；命令经 hc machine.exec 在目标机器执行。
+- 项目 =（machine, path），machine 空即本机；列表存 hc doc `jijm.projects`（version CAS），侧栏顶部项目行可新建、切换、删除；新建时在目标机器上 `test -d` 校验路径。
+- 选中项目后：新建 worker 默认用项目的 cwd / 机器并带 `jijm.project` 标签；编排器 system prompt 注入项目契约；不属于项目的 run 只标警告；Git 面板优先绑定项目。
+- 切换项目在编排器空闲时用同一 session id resume 重启 sidecar；有 turn 在跑时拒绝。
+- 多 chat：每个 tab 是独立会话，各有 sidecar、消息、草稿和 working 状态；元数据（id、title、session_id、project_id）存 hc doc `jijm.chats`，`active_chat` 存 settings；消息不持久化。
+- 新建 chat 继承当前项目；切 tab 不中断后台 chat 的 sidecar；关闭 tab 只关该 chat 的 sidecar，worker 继续跑。worker 用 `jijm.chat` 标签归属，卡片只出现在所属 chat，无标签的 run 只在侧栏。
 - 聊天只走编排器；编排器通过 `Bash(hc:*)` 启停 worker，worker 卡片仍由 hc 事件实时更新。
