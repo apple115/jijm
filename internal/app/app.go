@@ -288,10 +288,18 @@ func New(hcPath string) *App {
 	a.activeChatID = initial.meta.ID
 
 	a.git.statusList.Key = func(i int) any {
-		e := a.git.data.Status.Entries[i]
+		if i <= 0 {
+			return "all-changes"
+		}
+		e := a.git.data.Status.Entries[i-1]
 		return e.X + e.Y + "\x00" + e.Orig + "\x00" + e.Path
 	}
-	a.git.statusList.Label = func(i int) string { return a.git.data.Status.Entries[i].Path }
+	a.git.statusList.Label = func(i int) string {
+		if i <= 0 {
+			return "all changes"
+		}
+		return a.git.data.Status.Entries[i-1].Path
+	}
 	a.git.logList.Key = func(i int) any { return a.git.data.Log.Commits[i].Hash }
 	a.git.logList.Label = func(i int) string { return a.git.data.Log.Commits[i].Subject }
 

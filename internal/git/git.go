@@ -135,6 +135,19 @@ type FileDiff struct {
 	Work      Diff
 }
 
+// Worktree is one entry of git worktree list --porcelain. Main marks the
+// first one, which is the worktree a clone starts with.
+type Worktree struct {
+	Path     string
+	Head     string
+	Branch   string // the checked-out branch, without refs/heads/
+	Detached bool
+	Bare     bool
+	Locked   bool
+	Prunable bool
+	Main     bool
+}
+
 // Commit is one line of the custom git log format.
 type Commit struct {
 	Hash    string
@@ -284,6 +297,42 @@ func (r *Repo) diffOutput(ctx context.Context, allowOne bool, args ...string) (s
 	return text, res.Truncated || cut, nil
 }
 
+// WorktreeDiff reads every change in the working tree: the index against
+// HEAD in Staged, then the working tree against the index in Work. It has
+// no path and is never an untracked addition, so a file changed in both
+// shows in both sections. The first command error is returned with
+// whatever part did load.
+func (r *Repo) WorktreeDiff(ctx context.Context) (FileDiff, error) {
+	var fd FileDiff
+	var first error
+
+	text, truncated, err := r.diffOutput(ctx, false,
+		argv("diff", "--cached", "--no-color", "--no-ext-diff")...)
+	fd.Staged = Diff{Text: text, Truncated: truncated}
+	if err != nil {
+		first = err
+	}
+
+	text, truncated, err = r.diffOutput(ctx, false,
+		argv("diff", "--no-color", "--no-ext-diff")...)
+	fd.Work = Diff{Text: text, Truncated: truncated}
+	if first == nil {
+		first = err
+	}
+	return fd, first
+}
+
+// Worktrees reads the repository's worktrees, the one the Repo points at
+// and every linked one. The first entry, git's own order, is the main
+// worktree.
+func (r *Repo) Worktrees(ctx context.Context) ([]Worktree, error) {
+	res, err := r.run(ctx, argv("worktree", "list", "--porcelain")...)
+	if err != nil {
+		return nil, err
+	}
+	return parseWorktrees(res.Stdout, res.Truncated)
+}
+
 // Log reads at most n commits. A non-positive n uses DefaultLogLimit.
 func (r *Repo) Log(ctx context.Context, n int) (Log, error) {
 	if n <= 0 {
@@ -419,6 +468,69 @@ func parseLog(out string, truncated bool) ([]Commit, error) {
 		})
 	}
 	return commits, nil
+}
+
+// parseWorktrees reads git worktree list --porcelain. A record starts with
+// a "worktree <path>" line and ends with a blank line. HEAD, branch,
+// detached, bare, locked and prunable follow; locked and prunable may
+// carry a reason after their name. When the runner truncated the stream,
+// the record after the last blank line is dropped, since it never ended
+// and may be cut anywhere.
+func parseWorktrees(out string, truncated bool) ([]Worktree, error) {
+	if truncated {
+		// git ends every record, the last one too, with a blank line. The
+		// record after the last blank line was cut.
+		if i := strings.LastIndex(out, "\n\n"); i >= 0 {
+			out = out[:i+2]
+		} else {
+			out = ""
+		}
+	}
+	lines := strings.Split(out, "\n")
+
+	var worktrees []Worktree
+	var cur *Worktree
+	flush := func() {
+		if cur != nil {
+			cur.Main = len(worktrees) == 0
+			worktrees = append(worktrees, *cur)
+			cur = nil
+		}
+	}
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if line == "" {
+			flush()
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "worktree "):
+			flush()
+			path := strings.TrimPrefix(line, "worktree ")
+			if path == "" {
+				return nil, &ParseError{What: "worktree", Line: line}
+			}
+			cur = &Worktree{Path: path}
+		case cur == nil:
+			return nil, &ParseError{What: "worktree", Line: line}
+		case strings.HasPrefix(line, "HEAD "):
+			cur.Head = strings.TrimPrefix(line, "HEAD ")
+		case strings.HasPrefix(line, "branch "):
+			cur.Branch = strings.TrimPrefix(strings.TrimPrefix(line, "branch "), "refs/heads/")
+		case line == "detached":
+			cur.Detached = true
+		case line == "bare":
+			cur.Bare = true
+		case line == "locked", strings.HasPrefix(line, "locked "):
+			cur.Locked = true
+		case line == "prunable", strings.HasPrefix(line, "prunable "):
+			cur.Prunable = true
+		default:
+			return nil, &ParseError{What: "worktree", Line: line}
+		}
+	}
+	flush()
+	return worktrees, nil
 }
 
 // clamp applies the byte and line caps to diff output and reports whether

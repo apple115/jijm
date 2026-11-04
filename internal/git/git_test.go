@@ -788,3 +788,251 @@ func TestFileDiffNoRunner(t *testing.T) {
 		t.Errorf("err = %v, want ErrNoRunner", err)
 	}
 }
+
+func TestWorktreeDiffReadsBothSections(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		if slices.Contains(argv, "--cached") {
+			return Result{Stdout: stagedPatch}, nil
+		}
+		return Result{Stdout: workPatch}, nil
+	}}
+
+	fd, err := New(fake, "box:1", "/work").WorktreeDiff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fd.Path != "" || fd.Untracked {
+		t.Errorf("path = %q untracked = %v, want neither", fd.Path, fd.Untracked)
+	}
+	if fd.Staged.Text != stagedPatch || fd.Work.Text != workPatch {
+		t.Errorf("staged = %q work = %q", fd.Staged.Text, fd.Work.Text)
+	}
+	if len(fake.calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:1" || fake.calls[0].cwd != "/work" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--cached", "--no-color", "--no-ext-diff",
+	})
+	assertArgv(t, fake.calls[1].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"diff", "--no-color", "--no-ext-diff",
+	})
+}
+
+func TestWorktreeDiffOnlyTheChangedSection(t *testing.T) {
+	cases := []struct {
+		name string
+		out  func(argv []string) string
+		want func(t *testing.T, fd FileDiff)
+	}{
+		{
+			name: "staged",
+			out: func(argv []string) string {
+				if slices.Contains(argv, "--cached") {
+					return stagedPatch
+				}
+				return ""
+			},
+			want: func(t *testing.T, fd FileDiff) {
+				if fd.Staged.Text == "" || fd.Work.Text != "" {
+					t.Errorf("file diff = %+v", fd)
+				}
+			},
+		},
+		{
+			name: "working tree",
+			out: func(argv []string) string {
+				if slices.Contains(argv, "--cached") {
+					return ""
+				}
+				return workPatch
+			},
+			want: func(t *testing.T, fd FileDiff) {
+				if fd.Work.Text == "" || fd.Staged.Text != "" {
+					t.Errorf("file diff = %+v", fd)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+				return Result{Stdout: tc.out(argv)}, nil
+			}}
+			fd, err := New(fake, "", "/w").WorktreeDiff(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.want(t, fd)
+		})
+	}
+}
+
+func TestWorktreeDiffClampsAndKeepsTruncation(t *testing.T) {
+	fake := &fakeRunner{result: Result{
+		Stdout:    strings.Repeat("+\n", maxDiffLines+1),
+		Truncated: true,
+	}}
+	fd, err := New(fake, "", "/w").WorktreeDiff(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, d := range map[string]Diff{"staged": fd.Staged, "work": fd.Work} {
+		if !d.Truncated {
+			t.Errorf("%s.Truncated = false, want true", name)
+		}
+		if got := strings.Count(d.Text, "\n"); got != maxDiffLines {
+			t.Errorf("%s lines = %d, want %d", name, got, maxDiffLines)
+		}
+	}
+}
+
+func TestWorktreeDiffKeepsFirstError(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		if slices.Contains(argv, "--cached") {
+			return Result{Stderr: "fatal: index failed\n", Code: 128}, nil
+		}
+		return Result{Stdout: workPatch}, nil
+	}}
+	fd, err := New(fake, "", "/w").WorktreeDiff(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "fatal: index failed") {
+		t.Fatalf("err = %v, want the staged error", err)
+	}
+	if fd.Work.Text != workPatch {
+		t.Errorf("work = %q, want what loaded", fd.Work.Text)
+	}
+}
+
+func TestWorktreeDiffNoRunner(t *testing.T) {
+	_, err := New(nil, "", "/w").WorktreeDiff(context.Background())
+	if !errors.Is(err, ErrNoRunner) {
+		t.Errorf("err = %v, want ErrNoRunner", err)
+	}
+}
+
+func TestWorktreesParsesPorcelain(t *testing.T) {
+	const out = "worktree /src/main\n" +
+		"HEAD 1111111111111111111111111111111111111111\n" +
+		"branch refs/heads/main\n" +
+		"\n" +
+		"worktree /src/feature\n" +
+		"HEAD 2222222222222222222222222222222222222222\n" +
+		"detached\n" +
+		"locked reason here\n" +
+		"\n" +
+		"worktree /src/bare\n" +
+		"HEAD 3333333333333333333333333333333333333333\n" +
+		"bare\n" +
+		"prunable gitdir file points to non-existent location\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	worktrees, err := New(fake, "box:3", "/src/main").Worktrees(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(worktrees) != 3 {
+		t.Fatalf("worktrees = %+v", worktrees)
+	}
+	main := worktrees[0]
+	if main.Path != "/src/main" || main.Branch != "main" || !main.Main ||
+		main.Detached || main.Bare || main.Locked || main.Prunable {
+		t.Errorf("main = %+v", main)
+	}
+	if main.Head != "1111111111111111111111111111111111111111" {
+		t.Errorf("main head = %q", main.Head)
+	}
+	feature := worktrees[1]
+	if feature.Path != "/src/feature" || !feature.Detached || !feature.Locked || feature.Main {
+		t.Errorf("feature = %+v", feature)
+	}
+	bare := worktrees[2]
+	if bare.Path != "/src/bare" || !bare.Bare || !bare.Prunable {
+		t.Errorf("bare = %+v", bare)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:3" || fake.calls[0].cwd != "/src/main" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"worktree", "list", "--porcelain",
+	})
+}
+
+func TestWorktreesEmpty(t *testing.T) {
+	for _, out := range []string{"", "\n\n"} {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		worktrees, err := New(fake, "", "/w").Worktrees(context.Background())
+		if err != nil {
+			t.Fatalf("output %q: %v", out, err)
+		}
+		if len(worktrees) != 0 {
+			t.Errorf("output %q: worktrees = %+v", out, worktrees)
+		}
+	}
+}
+
+func TestWorktreesBadOutput(t *testing.T) {
+	cases := []string{
+		"HEAD 1111111111111111111111111111111111111111\n", // no worktree line first
+		"worktree /src\nHEAD 111\nnonsense\n",             // unknown key
+		"worktree \nHEAD 111\n",                           // empty path
+	}
+	for _, out := range cases {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		_, err := New(fake, "", "/w").Worktrees(context.Background())
+		var perr *ParseError
+		if !errors.As(err, &perr) {
+			t.Fatalf("output %q: err = %v, want *ParseError", out, err)
+		}
+		if perr.What != "worktree" {
+			t.Errorf("output %q: What = %q", out, perr.What)
+		}
+	}
+}
+
+func TestWorktreesDropsPartialRecordWhenTruncated(t *testing.T) {
+	const complete = "worktree /src/main\nHEAD 111\nbranch refs/heads/main\n"
+	fake := &fakeRunner{result: Result{
+		Stdout:    complete + "\nworktree /src/other\nHEAD 22",
+		Truncated: true,
+	}}
+	worktrees, err := New(fake, "", "/w").Worktrees(context.Background())
+	if err != nil {
+		t.Fatalf("truncated output must not fail: %v", err)
+	}
+	if len(worktrees) != 1 || worktrees[0].Path != "/src/main" {
+		t.Errorf("worktrees = %+v", worktrees)
+	}
+}
+
+func TestWorktreesKeepsStderr(t *testing.T) {
+	const stderr = "fatal: not a git repository\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	_, err := New(fake, "", "/w").Worktrees(context.Background())
+	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
+
+func TestLogPassesTheRequestedCount(t *testing.T) {
+	fake := &fakeRunner{result: Result{Stdout: ""}}
+	if _, err := New(fake, "", "/w").Log(context.Background(), 200); err != nil {
+		t.Fatal(err)
+	}
+	argv := fake.calls[0].argv
+	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "200" {
+		t.Errorf("limit argv = %q", argv)
+	}
+}
