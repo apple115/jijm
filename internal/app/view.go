@@ -19,6 +19,7 @@ func (a *App) View(c *ui.Context) {
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
 	a.templatesView(c)
 	a.projectsView(c)
+	a.pathPickerView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued
@@ -471,10 +472,7 @@ func (a *App) newWorkerView(c *ui.Context) {
 			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
 			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind")
 		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("cwd")
-			ui.TextInput(c, &f.Cwd).Label("cwd").Placeholder("cwd").Grow(1)
-		})
+		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
 			ui.TextInput(c, &f.On).Label("host").Placeholder("host").Grow(1)

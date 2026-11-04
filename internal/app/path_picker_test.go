@@ -1,0 +1,383 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/hc"
+)
+
+// pathPickerExec answers machine.exec from fn and records every call, so
+// a test can see the home lookup followed by the listing.
+type pathPickerExec struct {
+	calls []hc.ExecSpec
+	fn    func(hc.ExecSpec) (hc.ExecResult, error)
+}
+
+func (p *pathPickerExec) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
+	p.calls = append(p.calls, spec)
+	return p.fn(spec)
+}
+
+func okExec(stdout string) hc.ExecResult {
+	code := int32(0)
+	return hc.ExecResult{Stdout: stdout, Code: &code}
+}
+
+func TestParseDirEntriesSortsAndMarksDirectories(t *testing.T) {
+	entries, err := parseDirEntries(okExec("zeta/\n.hidden/\nalpha\r\n.beta\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pathEntry{
+		{Name: ".beta", Dir: false},
+		{Name: ".hidden", Dir: true},
+		{Name: "alpha", Dir: false},
+		{Name: "zeta", Dir: true},
+	}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("entries = %+v, want %+v", entries, want)
+	}
+}
+
+func TestParseDirEntriesKeepsHiddenDirectoriesEnterable(t *testing.T) {
+	entries, err := parseDirEntries(okExec(".config/\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name != ".config" || !entries[0].Dir {
+		t.Fatalf("entries = %+v", entries)
+	}
+}
+
+func TestParseDirEntriesErrors(t *testing.T) {
+	ok := int32(0)
+	bad := int32(2)
+	boom := errors.New("dial box")
+	tests := []struct {
+		name   string
+		result hc.ExecResult
+		err    error
+		want   string
+	}{
+		{"transport", hc.ExecResult{}, boom, "dial box"},
+		{"timeout", hc.ExecResult{TimedOut: true, Code: &ok}, nil, "超时"},
+		{"no exit code", hc.ExecResult{Stdout: "a\n"}, nil, "退出码"},
+		{"exit with stderr", hc.ExecResult{Code: &bad, Stderr: "denied\n"}, nil, "denied"},
+		{"exit without stderr", hc.ExecResult{Code: &bad}, nil, "ls 退出 2"},
+	}
+	for _, tc := range tests {
+		entries, err := parseDirEntries(tc.result, tc.err)
+		if err == nil {
+			t.Errorf("%s: entries %+v, want error", tc.name, entries)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %q missing %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestListPathDirRunsLsOnTheTargetMachine(t *testing.T) {
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if spec.On != "box" {
+			t.Errorf("on = %q, want box", spec.On)
+		}
+		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) {
+			t.Errorf("argv = %q", spec.Argv)
+		}
+		return okExec("web/\nREADME.md\n"), nil
+	}}
+
+	entries, err := listPathDir(context.Background(), exec, "box", "/srv/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pathEntry{{Name: "README.md"}, {Name: "web", Dir: true}}
+	if !slices.Equal(entries, want) {
+		t.Fatalf("entries = %+v, want %+v", entries, want)
+	}
+	if len(exec.calls) != 1 {
+		t.Fatalf("calls = %d", len(exec.calls))
+	}
+}
+
+func TestPickerStartPathKeepsAnAbsoluteFieldValue(t *testing.T) {
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		t.Fatal("exec must not run for an absolute field value")
+		return hc.ExecResult{}, nil
+	}}
+
+	got, err := pickerStartPath(context.Background(), exec, "box", " /srv/app/ ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "/srv/app" {
+		t.Fatalf("start = %q, want /srv/app", got)
+	}
+	if len(exec.calls) != 0 {
+		t.Fatalf("calls = %d", len(exec.calls))
+	}
+}
+
+func TestPickerStartPathRejectsARelativeFieldValue(t *testing.T) {
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		t.Fatal("exec must not run for a relative field value")
+		return hc.ExecResult{}, nil
+	}}
+
+	for _, value := range []string{"relative", ".", "~/work"} {
+		if got, err := pickerStartPath(context.Background(), exec, "", value); err == nil {
+			t.Errorf("%q: start %q, want error", value, got)
+		}
+	}
+	if len(exec.calls) != 0 {
+		t.Fatalf("calls = %d", len(exec.calls))
+	}
+}
+
+func TestPickerStartPathFallsBackToTheLocalHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		t.Fatal("local home must not use machine.exec")
+		return hc.ExecResult{}, nil
+	}}
+
+	got, err := pickerStartPath(context.Background(), exec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != home {
+		t.Fatalf("start = %q, want %q", got, home)
+	}
+	if len(exec.calls) != 0 {
+		t.Fatalf("calls = %d", len(exec.calls))
+	}
+}
+
+func TestPickerStartPathAsksTheRemoteForItsHome(t *testing.T) {
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		return okExec("/home/box\n"), nil
+	}}
+
+	got, err := pickerStartPath(context.Background(), exec, "box", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "/home/box" {
+		t.Fatalf("start = %q, want /home/box", got)
+	}
+	if len(exec.calls) != 1 {
+		t.Fatalf("calls = %d", len(exec.calls))
+	}
+	spec := exec.calls[0]
+	if spec.On != "box" || spec.Line != remoteHomeLine || len(spec.Argv) != 0 {
+		t.Fatalf("spec = %+v", spec)
+	}
+}
+
+func TestPickerStartPathReportsARemoteHomeFailure(t *testing.T) {
+	bad := int32(1)
+	exec := &pathPickerExec{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
+		return hc.ExecResult{Code: &bad, Stderr: "no home"}, nil
+	}}
+
+	if got, err := pickerStartPath(context.Background(), exec, "box", ""); err == nil {
+		t.Fatalf("start %q, want error", got)
+	}
+}
+
+func TestPickerMachineFollowsTheForm(t *testing.T) {
+	tests := map[string]string{
+		"":        "",
+		"  ":      "",
+		"local":   "",
+		" box ":   "box",
+		"gpu-one": "gpu-one",
+	}
+	for in, want := range tests {
+		if got := pathPickerOn(in); got != want {
+			t.Errorf("pathPickerOn(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPickerEnterAndUpChangeTheCurrentPath(t *testing.T) {
+	a := New("")
+	a.pathPicker = pathPickerState{open: true, path: "/srv/app"}
+
+	a.enterPathPickerDir("web")
+	if a.pathPicker.path != "/srv/app/web" {
+		t.Fatalf("enter path = %q", a.pathPicker.path)
+	}
+
+	a.pathPicker.path = "/srv"
+	a.enterPathPickerDir(".config")
+	if a.pathPicker.path != "/srv/.config" {
+		t.Fatalf("hidden enter path = %q", a.pathPicker.path)
+	}
+
+	a.pathPicker.path = "/srv/app"
+	a.pathPickerUp()
+	if a.pathPicker.path != "/srv" {
+		t.Fatalf("up path = %q", a.pathPicker.path)
+	}
+
+	a.pathPicker.path = "/"
+	a.pathPickerUp()
+	if a.pathPicker.path != "/" {
+		t.Fatalf("root up path = %q", a.pathPicker.path)
+	}
+}
+
+func TestApplyPathListingIgnoresStaleResults(t *testing.T) {
+	a := New("")
+	a.pathPicker = pathPickerState{open: true, seq: 4, loading: true, path: "/old"}
+
+	entries := []pathEntry{{Name: "web", Dir: true}}
+	a.applyPathListing(4, "/srv", entries, nil)
+	if a.pathPicker.path != "/srv" || a.pathPicker.loading ||
+		a.pathPicker.err != "" || !slices.Equal(a.pathPicker.entries, entries) {
+		t.Fatalf("listing = %+v", a.pathPicker)
+	}
+
+	a.applyPathListing(3, "/stale", nil, nil)
+	if a.pathPicker.path != "/srv" || !slices.Equal(a.pathPicker.entries, entries) {
+		t.Fatalf("stale listing applied: %+v", a.pathPicker)
+	}
+
+	a.applyPathListing(4, "/srv/denied", nil, errors.New("permission denied"))
+	if a.pathPicker.err != "permission denied" || len(a.pathPicker.entries) != 0 {
+		t.Fatalf("error listing = %+v", a.pathPicker)
+	}
+
+	a.pathPicker.open = false
+	a.applyPathListing(4, "/after-close", nil, nil)
+	if a.pathPicker.path != "/srv/denied" {
+		t.Fatalf("closed picker changed: %+v", a.pathPicker)
+	}
+}
+
+func TestConfirmPathPickerWritesBackAndCloses(t *testing.T) {
+	a := New("")
+	a.newWorker.Cwd = "/old"
+	a.pathPicker = pathPickerState{
+		open:  true,
+		field: pathPickerNewWorkerCwd,
+		path:  "/srv/app",
+	}
+	a.confirmPathPicker()
+	if a.newWorker.Cwd != "/srv/app" {
+		t.Fatalf("worker cwd = %q", a.newWorker.Cwd)
+	}
+	if a.pathPicker.open {
+		t.Fatal("picker stayed open after confirm")
+	}
+
+	a.projectForm.Path = "/old"
+	a.pathPicker = pathPickerState{
+		open:  true,
+		field: pathPickerProjectPath,
+		path:  "/srv/docs",
+	}
+	a.confirmPathPicker()
+	if a.projectForm.Path != "/srv/docs" {
+		t.Fatalf("project path = %q", a.projectForm.Path)
+	}
+	if a.pathPicker.open {
+		t.Fatal("picker stayed open after confirm")
+	}
+}
+
+func TestConfirmPathPickerRefusesAnUnreadablePath(t *testing.T) {
+	tests := []struct {
+		name  string
+		state pathPickerState
+	}{
+		{"loading", pathPickerState{open: true, loading: true, path: "/srv"}},
+		{"error", pathPickerState{open: true, err: "denied", path: "/srv"}},
+		{"relative", pathPickerState{open: true, path: "srv"}},
+		{"empty", pathPickerState{open: true}},
+		{"closed", pathPickerState{field: pathPickerNewWorkerCwd, path: "/srv"}},
+	}
+	for _, tc := range tests {
+		a := New("")
+		a.newWorker.Cwd = "/old"
+		tc.state.field = pathPickerNewWorkerCwd
+		a.pathPicker = tc.state
+		a.confirmPathPicker()
+		if a.newWorker.Cwd != "/old" {
+			t.Errorf("%s: wrote %q", tc.name, a.newWorker.Cwd)
+		}
+		if !a.pathPicker.open && tc.name != "closed" {
+			t.Errorf("%s: picker closed", tc.name)
+		}
+	}
+}
+
+func TestPathPickerRendersTheDirectory(t *testing.T) {
+	a := New("")
+	a.pathPicker = pathPickerState{
+		open:  true,
+		field: pathPickerNewWorkerCwd,
+		path:  "/srv/app",
+		entries: []pathEntry{
+			{Name: ".config", Dir: true},
+			{Name: "README.md"},
+			{Name: "web", Dir: true},
+		},
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	for _, want := range []string{"/srv/app", "..", ".config", "README.md", "web"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q in %q", want, tt.Texts())
+		}
+	}
+}
+
+func TestPathPickerRendersTheErrorWithRetry(t *testing.T) {
+	a := New("")
+	a.pathPicker = pathPickerState{
+		open:  true,
+		field: pathPickerNewWorkerCwd,
+		path:  "/srv/denied",
+		err:   "permission denied",
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	for _, want := range []string{"/srv/denied", "permission denied"} {
+		if !tt.HasText(want) {
+			t.Errorf("missing %q in %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("retry listing"); err != nil {
+		t.Fatalf("retry button: %v", err)
+	}
+}
+
+func TestOpenPathPickerWithoutAConnectionKeepsTheField(t *testing.T) {
+	a := New("")
+	a.newWorker.Cwd = "/srv/app"
+	a.openPathPicker(pathPickerNewWorkerCwd, "box")
+	if !a.pathPicker.open || a.pathPicker.loading {
+		t.Fatalf("picker = %+v", a.pathPicker)
+	}
+	if a.pathPicker.path != "/srv/app" || a.pathPicker.on != "box" {
+		t.Fatalf("picker = %+v", a.pathPicker)
+	}
+	if !strings.Contains(a.pathPicker.err, "hc") {
+		t.Fatalf("err = %q", a.pathPicker.err)
+	}
+
+	a.newWorker.Cwd = "relative/path"
+	a.openPathPicker(pathPickerNewWorkerCwd, "")
+	if a.pathPicker.loading || a.pathPicker.path != "" ||
+		!strings.Contains(a.pathPicker.err, "绝对路径") {
+		t.Fatalf("relative picker = %+v", a.pathPicker)
+	}
+}

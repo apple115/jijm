@@ -1,0 +1,399 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/hc"
+)
+
+// Path fields the picker can write back. The picker never edits a field
+// directly: it names its target, and only confirm applies the result.
+const (
+	pathPickerNewWorkerCwd = "new-worker.cwd"
+	pathPickerProjectPath  = "project.path"
+)
+
+// pathEntry is one child of the directory the picker shows. Name is the
+// base name without the trailing slash ls adds for a directory.
+type pathEntry struct {
+	Name string
+	Dir  bool
+}
+
+// pathPickerState is the picker's whole state, owned by the UI thread.
+// seq drops a listing that finished after the person moved elsewhere.
+type pathPickerState struct {
+	open    bool
+	field   string // pathPickerNewWorkerCwd or pathPickerProjectPath
+	on      string // "" is this machine
+	path    string // absolute path being shown
+	entries []pathEntry
+	loading bool
+	err     string
+	seq     uint64
+}
+
+// pathPickerOn turns a form's machine choice into machine.exec's on. Both
+// the project Select's "local" and an empty new-worker host mean here.
+func pathPickerOn(machine string) string {
+	machine = strings.TrimSpace(machine)
+	if machine == "local" {
+		return ""
+	}
+	return machine
+}
+
+// pickerStartPath keeps a non-empty field value and uses the machine's
+// home only when the field is empty. A relative value is an error; it is
+// never joined with a guess.
+func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		if !filepath.IsAbs(value) {
+			return "", fmt.Errorf("路径 %q 不是绝对路径", value)
+		}
+		return filepath.Clean(value), nil
+	}
+	if on == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return cleanHome(home)
+	}
+	return remoteHome(ctx, exec, on)
+}
+
+// parseDirEntries reads ls -1Ap's answer. Names ending in "/" are
+// directories; the slash is dropped for display. Every entry shows,
+// hidden ones included, sorted by name.
+func parseDirEntries(result hc.ExecResult, err error) ([]pathEntry, error) {
+	if err != nil {
+		return nil, err
+	}
+	if result.TimedOut {
+		return nil, errors.New("列出目录超时")
+	}
+	if result.Code == nil {
+		return nil, errors.New("ls 未返回退出码")
+	}
+	if *result.Code != 0 {
+		if msg := strings.TrimSpace(result.Stderr); msg != "" {
+			return nil, fmt.Errorf("ls 退出 %d: %s", *result.Code, msg)
+		}
+		return nil, fmt.Errorf("ls 退出 %d", *result.Code)
+	}
+
+	entries := make([]pathEntry, 0, strings.Count(result.Stdout, "\n")+1)
+	for _, line := range strings.Split(result.Stdout, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		dir := strings.HasSuffix(line, "/")
+		name := strings.TrimSuffix(line, "/")
+		if name == "" {
+			continue
+		}
+		entries = append(entries, pathEntry{Name: name, Dir: dir})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	return entries, nil
+}
+
+// listPathDir lists one absolute directory on the target machine through
+// hc, never through this process's filesystem.
+func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathEntry, error) {
+	result, err := exec.Exec(ctx, hc.ExecSpec{
+		On:   on,
+		Argv: []string{"ls", "-1Ap", "--", path},
+	})
+	return parseDirEntries(result, err)
+}
+
+// pickerChildPath is the path of name inside dir.
+func pickerChildPath(dir, name string) string {
+	return filepath.Join(dir, name)
+}
+
+// pickerParentPath is the parent of path; it equals path at the root.
+func pickerParentPath(path string) string {
+	return filepath.Dir(path)
+}
+
+func pickerCanGoUp(path string) bool {
+	return path != "" && pickerParentPath(path) != path
+}
+
+// pathPickerValue is the field the picker will write on confirm.
+func (a *App) pathPickerValue(field string) string {
+	switch field {
+	case pathPickerNewWorkerCwd:
+		return a.newWorker.Cwd
+	case pathPickerProjectPath:
+		return a.projectForm.Path
+	}
+	return ""
+}
+
+func (a *App) setPathPickerValue(field, value string) {
+	switch field {
+	case pathPickerNewWorkerCwd:
+		a.newWorker.Cwd = value
+	case pathPickerProjectPath:
+		a.projectForm.Path = value
+	}
+}
+
+// openPathPicker starts at the field's absolute value, or at the target
+// machine's home when the field is empty. The first listing decides
+// whether the starting directory is readable.
+func (a *App) openPathPicker(field, on string) {
+	p := &a.pathPicker
+	p.open = true
+	p.field = field
+	p.on = on
+	p.seq++
+	p.path = ""
+	p.entries = nil
+	p.err = ""
+	p.loading = true
+
+	value := strings.TrimSpace(a.pathPickerValue(field))
+	if value != "" && !filepath.IsAbs(value) {
+		p.loading = false
+		p.err = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		return
+	}
+	if value != "" {
+		p.path = filepath.Clean(value)
+	}
+
+	client := a.hc
+	if client == nil {
+		p.loading = false
+		p.err = "hc 未连接"
+		return
+	}
+
+	seq := p.seq
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+
+		start := value
+		if start == "" {
+			home, err := pickerStartPath(ctx, client, on, "")
+			if err != nil {
+				a.submit(func() {
+					p := &a.pathPicker
+					if !p.open || p.seq != seq {
+						return
+					}
+					p.loading = false
+					p.err = err.Error()
+				})
+				return
+			}
+			start = home
+		}
+
+		entries, err := listPathDir(ctx, client, on, start)
+		a.submit(func() { a.applyPathListing(seq, start, entries, err) })
+	}()
+}
+
+// enterPathPickerDir moves into one child and lists it. The path changes
+// at once so the header shows where the person is going.
+func (a *App) enterPathPickerDir(name string) {
+	if name == "" {
+		return
+	}
+	a.pathPicker.path = pickerChildPath(a.pathPicker.path, name)
+	a.loadPathPicker()
+}
+
+// pathPickerUp moves to the parent; at the root it does nothing.
+func (a *App) pathPickerUp() {
+	if !pickerCanGoUp(a.pathPicker.path) {
+		return
+	}
+	a.pathPicker.path = pickerParentPath(a.pathPicker.path)
+	a.loadPathPicker()
+}
+
+// loadPathPicker lists the current path again. A newer request makes an
+// older listing land harmlessly.
+func (a *App) loadPathPicker() {
+	p := &a.pathPicker
+	if !p.open {
+		return
+	}
+	p.seq++
+	seq := p.seq
+	p.loading = true
+	p.err = ""
+	p.entries = nil
+
+	path := strings.TrimSpace(p.path)
+	if path == "" || !filepath.IsAbs(path) {
+		p.loading = false
+		p.err = fmt.Sprintf("路径 %q 不是绝对路径", path)
+		return
+	}
+	client := a.hc
+	if client == nil {
+		p.loading = false
+		p.err = "hc 未连接"
+		return
+	}
+
+	on := p.on
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		entries, err := listPathDir(ctx, client, on, path)
+		a.submit(func() { a.applyPathListing(seq, path, entries, err) })
+	}()
+}
+
+// retryPathPicker repeats the last step. With no path yet the failure was
+// the home lookup, so the whole open runs again; otherwise the current
+// directory is listed again.
+func (a *App) retryPathPicker() {
+	p := &a.pathPicker
+	if p.path == "" {
+		a.openPathPicker(p.field, p.on)
+		return
+	}
+	a.loadPathPicker()
+}
+
+// applyPathListing installs one listing unless the person has moved on or
+// closed the picker.
+func (a *App) applyPathListing(seq uint64, path string, entries []pathEntry, err error) {
+	p := &a.pathPicker
+	if !p.open || p.seq != seq {
+		return
+	}
+	p.path = path
+	p.loading = false
+	if err != nil {
+		p.err = err.Error()
+		p.entries = nil
+		return
+	}
+	p.err = ""
+	p.entries = entries
+}
+
+// confirmPathPicker writes the current absolute path back to the field
+// and closes. A failed listing or a path that is not absolute is never
+// confirmed.
+func (a *App) confirmPathPicker() {
+	p := &a.pathPicker
+	if !p.open || p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path) {
+		return
+	}
+	a.setPathPickerValue(p.field, p.path)
+	p.open = false
+}
+
+// pathField draws a path the person may not type: a browse button and a
+// read-only display whose tooltip carries the whole path.
+func (a *App) pathField(c *ui.Context, field, label, machine string, value *string) {
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		iconButton(c, iconFolder, "browse "+label, "选择目录", a.hc == nil, func() {
+			a.openPathPicker(field, pathPickerOn(machine))
+		})
+		input := ui.TextInput(c, value).Label(label).ReadOnly(true).Grow(1)
+		if path := strings.TrimSpace(*value); path != "" {
+			input.Tooltip(path)
+		}
+	})
+}
+
+// pathPickerView is the directory chooser. Entering a directory only
+// changes the current path; the check button is what writes the field.
+func (a *App) pathPickerView(c *ui.Context) {
+	ui.Modal(c, &a.pathPicker.open, func() {
+		t := c.Theme()
+		p := &a.pathPicker
+
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(18).TextColor(t.Accent).Label("path picker")
+			path := ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().Grow(1)
+			if p.path != "" {
+				path.Tooltip(p.path)
+			}
+		})
+
+		switch {
+		case p.loading:
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				a.spinner(c, "path-picker", t.TextMuted)
+			})
+		case p.err != "":
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
+				ui.Text(c, p.err).FontSize(11).TextColor(t.Danger).SingleLine().Grow(1)
+				iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
+			})
+		default:
+			ui.Scroll(c).MaxHeight(260).Children(func() {
+				ui.Column(c).Gap(1).Children(func() {
+					a.pathPickerRow(c, "..", true, p.path != "" && pickerCanGoUp(p.path), a.pathPickerUp)
+					for _, entry := range p.entries {
+						entry := entry
+						a.pathPickerRow(c, entry.Name, entry.Dir, entry.Dir, func() {
+							a.enterPathPickerDir(entry.Name)
+						})
+					}
+				})
+			})
+		}
+
+		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
+			iconButton(c, iconRefresh, "refresh path picker", "刷新", p.loading || a.hc == nil, a.retryPathPicker)
+			iconButton(c, iconCheck, "choose path", "选择",
+				p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path),
+				a.confirmPathPicker)
+			iconButton(c, iconEsc, "close path picker", "关闭", false, func() {
+				a.pathPicker.open = false
+			})
+		})
+	})
+}
+
+// pathPickerRow is one row; a directory can be entered, a file and the
+// root's ".." show muted and do nothing.
+func (a *App) pathPickerRow(c *ui.Context, name string, dir, enabled bool, fn func()) {
+	t := c.Theme()
+	ic := iconFile
+	color := t.TextMuted
+	if dir {
+		ic = iconFolder
+		color = t.Accent
+	}
+	b := ui.ButtonBase(c).FillWidth().Padding(3, 6).Radius(6).Gap(8).
+		Label("path entry " + name).Disabled(!enabled).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(color)
+		ui.Text(c, name).FontSize(12).SingleLine()
+	})
+	if !enabled {
+		b.Opacity(0.45)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if enabled && b.Clicked() {
+		fn()
+	}
+}

@@ -165,7 +165,7 @@ func homeFromExec(result hc.ExecResult, err error) (string, error) {
 	return cleanHome(result.Stdout)
 }
 
-func remoteHome(ctx context.Context, client *hc.Client, on string) (string, error) {
+func remoteHome(ctx context.Context, client execCaller, on string) (string, error) {
 	return homeFromExec(client.Exec(ctx, hc.ExecSpec{On: on, Line: remoteHomeLine}))
 }
 

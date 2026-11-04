@@ -160,6 +160,10 @@ type App struct {
 	newWorker     newWorkerForm
 	newWorkerOpen bool
 
+	// pathPicker is the shared directory chooser used by every path field
+	// (path_picker.go). It writes back only on confirm.
+	pathPicker pathPickerState
+
 	// projects is the hc document copy the sidebar row and modal show. The
 	// version is what a save compares against; both live on the UI thread.
 	projects          []Project

@@ -332,11 +332,8 @@ func (a *App) projectsView(c *ui.Context) {
 				ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
 				ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).Label("machine")
 			})
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("path")
-				ui.TextInput(c, &a.projectForm.Path).Label("project path").
-					Placeholder("/path").Grow(1)
-			})
+			a.pathField(c, pathPickerProjectPath, "project path",
+				a.projectForm.Machine, &a.projectForm.Path)
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				iconButton(c, iconEsc, "close projects", "关闭", false,
 					func() { a.projectModalOpen = false })
