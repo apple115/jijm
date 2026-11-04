@@ -26,6 +26,10 @@ func settingsFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "settings.json")
 	t.Setenv("JIJM_SETTINGS", path)
+	// Queued writes run on a background goroutine. Drain them before the
+	// test's temporary directories are cleaned up, or the writer can create
+	// settings.json while TempDir is removing the directory.
+	t.Cleanup(waitSettings)
 	return path
 }
 
