@@ -225,6 +225,7 @@ func (a *App) markUndeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = true
+			c.touchItems()
 			a.mirrorActive(c)
 			return
 		}
@@ -239,6 +240,7 @@ func (a *App) markDeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = false
+			c.touchItems()
 			a.mirrorActive(c)
 			return
 		}
@@ -798,6 +800,7 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
 			c.items[i].Text = text
+			c.touchItems()
 			a.mirrorActive(c)
 			return
 		}
@@ -854,6 +857,7 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		c.items[i].ToolDone = true
 		c.items[i].ToolOK = !isErr
 		c.items[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		c.touchItems()
 		a.mirrorActive(c)
 		return
 	}

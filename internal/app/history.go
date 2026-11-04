@@ -511,6 +511,7 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 		return
 	}
 	c.items = items
+	c.touchItems()
 	a.syncChats()
 	// A replay replaces a chat's rows; drop group states it no longer owns.
 	a.pruneToolGroups()

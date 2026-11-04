@@ -9,8 +9,9 @@ import (
 
 // chatSearchState is the in-conversation find bar (Cmd+F). The query is
 // bound to its input; matches are the list rows of the active chat that
-// hold it. Rows are rebuilt every frame because a folded tool group and a
-// streaming reply change them, so the matches are recomputed there too.
+// hold it. The rows come from the chat's memo until an item changes, but
+// the matches are still recomputed each frame because the query is typed
+// between frames.
 type chatSearchState struct {
 	open  bool
 	query string

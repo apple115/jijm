@@ -322,7 +322,10 @@ func TestRunsRouteByChatLabel(t *testing.T) {
 		{ID: "c"},
 	}
 
-	items := syncChatItems(nil, runs, "chat0001", false)
+	items, changed := syncChatItems(nil, runs, "chat0001", false)
+	if !changed {
+		t.Fatal("adding a run card must report a change")
+	}
 	var got []string
 	for _, item := range items {
 		if item.Kind == ChatRun {
@@ -334,7 +337,7 @@ func TestRunsRouteByChatLabel(t *testing.T) {
 	}
 
 	// Unlabelled runs appear only in the pre-load compatibility mode.
-	items = syncChatItems(nil, runs, "chat0001", true)
+	items, _ = syncChatItems(nil, runs, "chat0001", true)
 	got = got[:0]
 	for _, item := range items {
 		if item.Kind == ChatRun {
@@ -358,10 +361,23 @@ func TestSyncChatItemsDropsStaleAndDuplicateCards(t *testing.T) {
 		{ID: "run:new", Kind: ChatRun, RunID: "new"},
 	}
 	runs := []Run{{ID: "new", ChatID: "chat0001"}}
-	got := syncChatItems(items, runs, "chat0001", false)
+	got, changed := syncChatItems(items, runs, "chat0001", false)
 
 	if len(got) != 2 || got[0].Kind != ChatUser || got[1].RunID != "new" {
 		t.Fatalf("items %+v", got)
+	}
+	if !changed {
+		t.Fatal("dropping stale and duplicate cards must report a change")
+	}
+
+	// Reconciling the same run set again leaves the slice alone, so the
+	// row memo can serve another frame.
+	again, changed := syncChatItems(got, runs, "chat0001", false)
+	if changed {
+		t.Fatal("an unchanged run set reported a change")
+	}
+	if len(again) != len(got) {
+		t.Fatalf("unchanged sync resized the list: %d", len(again))
 	}
 }
 
