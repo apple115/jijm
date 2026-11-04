@@ -75,6 +75,8 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatList = c.list
 	a.resetChatList()
+	// Switching chat may leave open states for rows that no longer exist.
+	a.pruneToolGroups()
 }
 
 // resetChatList points the conversation list at the active chat's items
@@ -405,6 +407,7 @@ func (a *App) deleteChat(id string) {
 	} else {
 		a.mirrorActive(a.active())
 	}
+	a.pruneToolGroups()
 	a.saveChats()
 }
 

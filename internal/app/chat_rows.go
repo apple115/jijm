@@ -64,15 +64,69 @@ func chatRowKey(items []ChatItem, index int) string {
 	return ""
 }
 
-// toolGroupStatus is the header glyph's meaning: the last call decides, so
-// a group still running keeps its spinner even while collapsed.
-func toolGroupStatus(tools []ChatItem) (running, failed bool) {
-	if len(tools) == 0 {
-		return false, false
+// toolGroupStatus is the header glyph's meaning. A failure anywhere wins,
+// then a call still running, then an unknown replayed call, and only a
+// fully successful group reads as success. Looking at every call keeps a
+// failure visible even when a later call is still working.
+func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
+	anyRunning := false
+	anyUnknown := false
+	for _, tool := range tools {
+		if tool.ToolDone {
+			if !tool.ToolOK {
+				return false, true, false
+			}
+			continue
+		}
+		if tool.ToolUnknown {
+			anyUnknown = true
+			continue
+		}
+		anyRunning = true
 	}
-	last := tools[len(tools)-1]
-	if !last.ToolDone {
-		return true, false
+	if anyRunning {
+		return true, false, false
 	}
-	return false, !last.ToolOK
+	return false, false, anyUnknown
+}
+
+// toolGroupKeys returns the keys of every folded group in items, following
+// chatRows' grouping rule. It is used to drop open states for groups whose
+// rows no longer exist.
+func toolGroupKeys(items []ChatItem) map[string]bool {
+	keys := make(map[string]bool)
+	for i := 0; i < len(items); {
+		if items[i].Kind != ChatTool {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(items) && items[j].Kind == ChatTool {
+			j++
+		}
+		if j-i > 1 {
+			keys[items[i].ID] = true
+		}
+		i = j
+	}
+	return keys
+}
+
+// pruneToolGroups drops open states for keys no chat's rows own any more.
+// It looks across every chat so switching tabs keeps each group's state.
+func (a *App) pruneToolGroups() {
+	if len(a.toolGroups) == 0 {
+		return
+	}
+	live := toolGroupKeys(a.chat)
+	for _, c := range a.chats {
+		for key := range toolGroupKeys(c.items) {
+			live[key] = true
+		}
+	}
+	for key := range a.toolGroups {
+		if !live[key] {
+			delete(a.toolGroups, key)
+		}
+	}
 }

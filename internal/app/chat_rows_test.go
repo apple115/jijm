@@ -98,19 +98,47 @@ func TestToolGroupExpandsAndCollapses(t *testing.T) {
 }
 
 func TestToolGroupHeaderShowsWorkWhileCollapsed(t *testing.T) {
-	running, failed := toolGroupStatus([]ChatItem{
+	running, failed, unknown := toolGroupStatus([]ChatItem{
 		toolItem("tool:1", "ls", true, true),
 		toolItem("tool:2", "go test ./...", false, false),
 	})
-	if !running || failed {
-		t.Fatalf("a group whose last call runs should be running, failed=%v", failed)
+	if !running || failed || unknown {
+		t.Fatalf("a group whose last call runs should be running, failed=%v unknown=%v", failed, unknown)
 	}
-	running, failed = toolGroupStatus([]ChatItem{
+	running, failed, unknown = toolGroupStatus([]ChatItem{
 		toolItem("tool:1", "ls", true, true),
 		toolItem("tool:2", "go test ./...", true, false),
 	})
-	if running || !failed {
-		t.Fatalf("a group whose last call failed should be failed, running=%v", running)
+	if running || !failed || unknown {
+		t.Fatalf("a group whose last call failed should be failed, running=%v unknown=%v", running, unknown)
+	}
+
+	// A failure anywhere wins, even when a later call is still running.
+	running, failed, unknown = toolGroupStatus([]ChatItem{
+		toolItem("tool:1", "ls", true, false),
+		toolItem("tool:2", "go test ./...", false, false),
+	})
+	if running || !failed || unknown {
+		t.Fatalf("an earlier failure must win: running=%v failed=%v unknown=%v", running, failed, unknown)
+	}
+
+	// A replayed call without a result is unknown, not running.
+	replayed := toolItem("hist:tool:u:0", "ls", false, false)
+	replayed.ToolUnknown = true
+	running, failed, unknown = toolGroupStatus([]ChatItem{
+		toolItem("tool:1", "git status", true, true),
+		replayed,
+	})
+	if running || failed || !unknown {
+		t.Fatalf("a replayed unfinished call must be unknown: running=%v failed=%v unknown=%v", running, failed, unknown)
+	}
+
+	running, failed, unknown = toolGroupStatus([]ChatItem{
+		toolItem("tool:1", "ls", true, true),
+		toolItem("tool:2", "pwd", true, true),
+	})
+	if running || failed || unknown {
+		t.Fatalf("a fully successful group is success: running=%v failed=%v unknown=%v", running, failed, unknown)
 	}
 
 	a := New("")
@@ -166,6 +194,52 @@ func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("git status") {
 		t.Fatalf("group lost its open state on replay: %q", tt.Texts())
+	}
+}
+
+func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
+	a := New("")
+	first := newChatState("chat 1", "")
+	first.items = []ChatItem{
+		toolItem("tool:1", "ls", true, true),
+		toolItem("tool:2", "pwd", true, true),
+	}
+	second := newChatState("chat 2", "")
+	second.items = []ChatItem{
+		toolItem("tool:3", "id", true, true),
+		toolItem("tool:4", "whoami", true, true),
+	}
+	a.chats = []*chatState{first, second}
+	a.activeChatID = first.meta.ID
+	a.loadActiveMirror(first)
+	a.toolGroups["tool:1"] = true
+	a.toolGroups["tool:3"] = true
+	a.toolGroups["gone:1"] = true
+
+	// Switching chats keeps every live group's state but drops a dead key.
+	a.loadActiveMirror(second)
+	if a.toolGroups["gone:1"] {
+		t.Fatalf("a dead key survived the switch: %+v", a.toolGroups)
+	}
+	if !a.toolGroups["tool:1"] || !a.toolGroups["tool:3"] {
+		t.Fatalf("a live group lost its state: %+v", a.toolGroups)
+	}
+
+	// A replay that replaces the rows drops the old group's state.
+	req := &historyItem{chatID: first.meta.ID, generation: first.generation, seq: first.seq}
+	first.items = nil
+	a.applyChatHistory(req, []ChatItem{{ID: "hist:user:x", Kind: ChatUser, Text: "new"}}, nil)
+	if a.toolGroups["tool:1"] {
+		t.Fatalf("a replayed-away group kept its state: %+v", a.toolGroups)
+	}
+	if !a.toolGroups["tool:3"] {
+		t.Fatalf("another chat's group lost its state: %+v", a.toolGroups)
+	}
+
+	// Deleting a chat drops only that chat's group state.
+	a.deleteChat(second.meta.ID)
+	if a.toolGroups["tool:3"] {
+		t.Fatalf("a deleted chat's group kept its state: %+v", a.toolGroups)
 	}
 }
 

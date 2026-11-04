@@ -105,6 +105,9 @@ type ChatItem struct {
 	ToolSummary string // shortened tool result
 	ToolDone    bool
 	ToolOK      bool
+	// ToolUnknown marks a replayed call whose transcript has no result.
+	// It is not running, so the view must not spin forever.
+	ToolUnknown bool
 
 	IsErr bool // only for ChatNotice
 }

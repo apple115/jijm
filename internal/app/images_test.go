@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,18 +225,60 @@ func TestHistoryImagesBecomePlaceholders(t *testing.T) {
 		{UUID: "u1", Role: "user", Images: 1},
 		{UUID: "u1", Role: "user", Text: "look"},
 	})
-	if len(items) != 2 {
+	// The image and the text belong to one message, so they share a bubble.
+	if len(items) != 1 {
 		t.Fatalf("items %+v", items)
 	}
-	if items[0].Kind != ChatUser || items[0].Text != "" || len(items[0].Images) != 1 {
-		t.Fatalf("image item %+v", items[0])
+	item := items[0]
+	if item.Kind != ChatUser || item.Text != "look" || len(item.Images) != 1 {
+		t.Fatalf("user item %+v", item)
 	}
-	img := items[0].Images[0]
+	img := item.Images[0]
 	if !img.Placeholder || len(img.Data) != 0 {
 		t.Fatalf("replayed image kept data: %+v", img)
 	}
-	if items[1].Kind != ChatUser || items[1].Text != "look" {
-		t.Fatalf("text item %+v", items[1])
+}
+
+func TestHistoryImageBlocksShareOneBubble(t *testing.T) {
+	// Text first, then two image blocks: one bubble with both pictures.
+	items := historyItems([]transcript.Item{
+		{UUID: "u1", Role: "user", Text: "look"},
+		{UUID: "u1", Role: "user", Images: 1},
+		{UUID: "u1", Role: "user", Images: 1},
+	})
+	if len(items) != 1 || items[0].Text != "look" || len(items[0].Images) != 2 {
+		t.Fatalf("text and images should share a bubble: %+v", items)
+	}
+
+	// Images only: a single image bubble, not one per block.
+	items = historyItems([]transcript.Item{
+		{UUID: "u2", Role: "user", Images: 1},
+		{UUID: "u2", Role: "user", Images: 1},
+	})
+	if len(items) != 1 || items[0].Text != "" || len(items[0].Images) != 2 {
+		t.Fatalf("image-only message should be one bubble: %+v", items)
+	}
+
+	// A different message still gets its own bubble.
+	items = historyItems([]transcript.Item{
+		{UUID: "u1", Role: "user", Images: 1},
+		{UUID: "u2", Role: "user", Text: "next"},
+	})
+	if len(items) != 2 {
+		t.Fatalf("messages were merged across UUIDs: %+v", items)
+	}
+}
+
+func TestHistoryUnfinishedToolIsUnknown(t *testing.T) {
+	items := historyItems([]transcript.Item{
+		{UUID: "a1", Role: "assistant", ToolName: "Bash", ToolInput: `{"command":"ls"}`},
+	})
+	if len(items) != 1 || !items[0].ToolUnknown || items[0].ToolDone {
+		t.Fatalf("unanswered call %+v", items)
+	}
+	running, failed, unknown := toolGroupStatus(append(items, items[0]))
+	if running || failed || !unknown {
+		t.Fatalf("replay status running=%v failed=%v unknown=%v", running, failed, unknown)
 	}
 }
 
@@ -261,6 +304,8 @@ func TestMessageImageSizeCapsWithoutEnlarging(t *testing.T) {
 }
 
 // TestRenderUserMessageWithImages draws a sent message's thumbnails headless.
+// The view only reads Source: attachment entry points decode, and a message
+// image without one shows the placeholder icon.
 func TestRenderUserMessageWithImages(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -275,8 +320,58 @@ func TestRenderUserMessageWithImages(t *testing.T) {
 	if !tt.HasText("what is this?") {
 		t.Fatalf("text missing: %q", tt.Texts())
 	}
-	// The thumbnail has no decoded Source; the view decodes it once.
-	if a.chat[0].Images[0].Source == nil {
-		t.Fatal("the view did not decode the thumbnail")
+	if a.chat[0].Images[0].Source != nil {
+		t.Fatal("the view decoded and wrote Source")
+	}
+
+	// An attachment that entered through the file picker is decoded by
+	// then, so the view draws the real picture.
+	a.addImagePaths([]string{writeImage(t, "decoded.png", data)})
+	if len(a.draftImages) != 1 || a.draftImages[0].Source == nil {
+		t.Fatalf("the file entry point did not decode: %+v", a.draftImages)
+	}
+	tt.Frame()
+	if !tt.HasText("remove image attachment 1 decoded.png") {
+		t.Fatalf("decoded chip missing: %q", tt.Texts())
+	}
+}
+
+// TestMessageImageSourceIsReadOnlyUnderConcurrentSend is the -race shape of
+// the sending path: the send goroutine copies the same ChatImage while the
+// UI thread draws it. Source must never be written by the view.
+func TestMessageImageSourceIsReadOnlyUnderConcurrentSend(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+	a.appendUserFor(a.active(), "look", []ChatImage{{
+		Name:      "shot.png",
+		MediaType: "image/png",
+		Data:      pngBytes(t),
+	}})
+	images := a.chat[0].Images
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = claudeImages(images)
+			}
+		}
+	}()
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	for i := 0; i < 5; i++ {
+		tt.Frame()
+	}
+	close(stop)
+	wg.Wait()
+
+	if images[0].Source != nil {
+		t.Fatal("the view decoded and wrote Source while a send copied it")
 	}
 }
