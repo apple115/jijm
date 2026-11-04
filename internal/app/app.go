@@ -136,12 +136,21 @@ type App struct {
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
-	runsList           ui.ListState
-	machinesList       ui.ListState
-	chatList           ui.ListState
-	openCards          map[string]*bool
-	toolGroups         map[string]bool
-	sidebarWidth       float32
+	// runsShown is a.runs under the sidebar filter, and selectedShownIdx
+	// is the chosen row within it (workflow_ui.go).
+	runsShown        []Run
+	selectedShownIdx int
+	runsList         ui.ListState
+	machinesList     ui.ListState
+	chatList         ui.ListState
+	openCards        map[string]*bool
+	toolGroups       map[string]bool
+	sidebarWidth     float32
+
+	// sidebarFilter narrows the chat list, the runs and the project list.
+	sidebarFilter string
+	renameDialog  renameDialogState
+	confirmDialog confirmDialogState
 
 	// chatImageCache holds decoded pictures named by a reply or a tool
 	// row, keyed by resolved path (chat_images.go). UI thread only.
@@ -233,6 +242,9 @@ type App struct {
 	chatsSaveTimer    *time.Timer // pending delayed save retry; stopped on exit
 	chatsLoadErrShown bool        // one notice per failure streak
 
+	// docsOverride is the document store a test injects instead of hc.
+	docsOverride DocStore
+
 	// historyTried marks the chats whose Claude transcript replay has
 	// already been attempted in this process. The notice for a missing
 	// transcript is likewise once per chat.
@@ -274,28 +286,29 @@ type App struct {
 func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	a := &App{
-		hcPath:         hcPath,
-		state:          hc.EmptyState(),
-		selectedIdx:    -1,
-		openCards:      make(map[string]*bool),
-		toolGroups:     make(map[string]bool),
-		sidebarWidth:   defaultSidebarWidth,
-		outputs:        make(map[string]*TerminalOutput),
-		reading:        make(map[string]bool),
-		readKeys:       make(map[string]string),
-		readAgain:      make(map[string]int),
-		notified:       make(map[string]bool),
-		historyTried:   make(map[string]bool),
-		templates:      make(map[string]*templateCheckState),
-		newWorker:      newWorkerForm{Kind: "claude"},
-		projectForm:    projectForm{Machine: "local"},
-		chatImageCache: make(map[string]chatImageEntry),
-		cwd:            cwd,
+		hcPath:           hcPath,
+		state:            hc.EmptyState(),
+		selectedIdx:      -1,
+		selectedShownIdx: -1,
+		openCards:        make(map[string]*bool),
+		toolGroups:       make(map[string]bool),
+		sidebarWidth:     defaultSidebarWidth,
+		outputs:          make(map[string]*TerminalOutput),
+		reading:          make(map[string]bool),
+		readKeys:         make(map[string]string),
+		readAgain:        make(map[string]int),
+		notified:         make(map[string]bool),
+		historyTried:     make(map[string]bool),
+		templates:        make(map[string]*templateCheckState),
+		newWorker:        newWorkerForm{Kind: "claude"},
+		projectForm:      projectForm{Machine: "local"},
+		chatImageCache:   make(map[string]chatImageEntry),
+		cwd:              cwd,
 	}
 
-	a.runsList.Selected = &a.selectedIdx
-	a.runsList.Key = func(i int) any { return a.runs[i].ID }
-	a.runsList.Label = func(i int) string { return a.runs[i].Title() }
+	a.runsList.Selected = &a.selectedShownIdx
+	a.runsList.Key = func(i int) any { return a.runsShown[i].ID }
+	a.runsList.Label = func(i int) string { return a.runsShown[i].Title() }
 
 	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
 	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
@@ -709,10 +722,10 @@ func (a *App) persistSelection() {
 }
 
 func (a *App) chooseSelectedRun() {
-	if a.selectedIdx < 0 || a.selectedIdx >= len(a.runs) {
+	if a.selectedShownIdx < 0 || a.selectedShownIdx >= len(a.runsShown) {
 		return
 	}
-	a.selectRun(a.runs[a.selectedIdx].ID)
+	a.selectRun(a.runsShown[a.selectedShownIdx].ID)
 }
 
 // selectRun points the chat and the composer at one run and reads its

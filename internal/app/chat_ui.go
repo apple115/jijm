@@ -266,7 +266,8 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 // save runs at a time; a change made meanwhile marks the list dirty and is
 // written by the next save.
 func (a *App) saveChats() {
-	if !a.chatsLoaded || a.hc == nil || a.win == nil {
+	client := a.docStore()
+	if !a.chatsLoaded || client == nil {
 		a.chatsDirty = true
 		return
 	}
@@ -274,7 +275,6 @@ func (a *App) saveChats() {
 		a.chatsDirty = true
 		return
 	}
-	client := a.hc
 	chats := a.chatMetas()
 	version := a.chatsVersion
 	a.chatsSaving = true
@@ -380,6 +380,7 @@ func (a *App) deleteChat(id string) {
 	a.restoreChatID = ""
 	c := a.chats[idx]
 	a.stopChat(c)
+	a.forgetChatPanels(c)
 	delete(a.historyTried, id)
 	a.chats = append(a.chats[:idx], a.chats[idx+1:]...)
 
@@ -509,16 +510,27 @@ func (a *App) chatTab(c *ui.Context, chat *chatState) {
 			Tooltip(chat.meta.Title).Children(func() {
 			ui.Text(c, chat.meta.Title).FontSize(11).TextColor(color).SingleLine()
 		})
+		b.ContextMenu(func(m *ui.Menu) {
+			if m.Item("重命名").Chosen() {
+				a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
+			}
+			m.Separator()
+			if m.Item("删除").Chosen() {
+				a.requestDeleteChat(chat.meta.ID)
+			}
+		})
 		if active {
 			b.Background(t.Surface)
 		} else if b.Hovered() {
 			b.Background(t.SurfaceHover)
 		}
-		if b.Clicked() {
+		if b.DoubleClicked() {
+			a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
+		} else if b.Clicked() {
 			a.selectChat(chat.meta.ID)
 		}
 		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天",
-			false, func() { a.deleteChat(chat.meta.ID) })
+			false, func() { a.requestDeleteChat(chat.meta.ID) })
 	})
 }
 
