@@ -211,6 +211,12 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 
 	a.syncChats()
 	a.startChatOrchestrator(c)
+	// Replay each restored chat's Claude transcript in the background. A
+	// chat whose project document has not arrived yet retries on
+	// selection.
+	for _, chat := range a.chats {
+		a.replayChatHistory(chat)
+	}
 	// Drop a chat project the document no longer lists, then make an idle
 	// sidecar carry the project that survived.
 	a.syncOrchestratorProject()
@@ -292,6 +298,7 @@ func (a *App) selectChat(id string) {
 	queueSettings(func(s *settingsState) { s.ActiveChat = c.meta.ID })
 	a.persistActiveProject()
 	a.startChatOrchestrator(c)
+	a.replayChatHistory(c)
 	a.syncGitPanel()
 }
 
@@ -332,6 +339,7 @@ func (a *App) deleteChat(id string) {
 	a.restoreChatID = ""
 	c := a.chats[idx]
 	a.stopChat(c)
+	delete(a.historyTried, id)
 	a.chats = append(a.chats[:idx], a.chats[idx+1:]...)
 
 	wasActive := a.activeChatID == id

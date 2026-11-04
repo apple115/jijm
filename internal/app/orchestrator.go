@@ -208,6 +208,7 @@ func (a *App) syncOrchestratorProject() {
 	// the list before it calls here, so a non-empty list is authoritative.
 	if !a.projectsLoaded && len(a.projects) == 0 {
 		a.syncChatOrchestratorProject(c)
+		a.replayChatHistory(c)
 		return
 	}
 
@@ -233,6 +234,11 @@ func (a *App) syncOrchestratorProject() {
 	if changed {
 		a.persistActiveProject()
 		a.saveChats()
+	}
+	// The project list just arrived or changed; retry the history reads
+	// that needed a project path.
+	for _, ch := range a.chats {
+		a.replayChatHistory(ch)
 	}
 	a.syncChatOrchestratorProject(c)
 }

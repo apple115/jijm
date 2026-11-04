@@ -192,6 +192,11 @@ type App struct {
 	chatsSaveRetried  bool // the delayed save retry already ran
 	chatsLoadErrShown bool // one notice per failure streak
 
+	// historyTried marks the chats whose Claude transcript replay has
+	// already been attempted in this process. The notice for a missing
+	// transcript is likewise once per chat.
+	historyTried map[string]bool
+
 	machineInfo     []hc.MachineView
 	machinesLoaded  bool
 	loadingMachines bool
@@ -225,6 +230,7 @@ func New(hcPath string) *App {
 		reading:      make(map[string]bool),
 		readKeys:     make(map[string]string),
 		notified:     make(map[string]bool),
+		historyTried: make(map[string]bool),
 		templates:    make(map[string]*templateCheckState),
 		newWorker:    newWorkerForm{Kind: "claude"},
 		projectForm:  projectForm{Machine: "local"},
