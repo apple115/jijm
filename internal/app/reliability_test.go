@@ -481,3 +481,169 @@ func TestTurnWriteFailureKeepsTheMessageForAResend(t *testing.T) {
 		}
 	}
 }
+
+// gatedTurnSidecar holds Turn until the test releases it, so a restart
+// can hit while the turn is still in flight.
+type gatedTurnSidecar struct {
+	entered chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (g *gatedTurnSidecar) Turn(context.Context, string, ...claude.Image) error {
+	g.entered <- struct{}{}
+	<-g.release
+	return g.err
+}
+
+func (g *gatedTurnSidecar) Interrupt(context.Context) error { return nil }
+func (g *gatedTurnSidecar) Close() error                    { return nil }
+func (g *gatedTurnSidecar) Events() <-chan claude.Message   { return nil }
+
+// undeliveredRow finds the user row a pending turn came from.
+func undeliveredRow(c *chatState, id string) *ChatItem {
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
+			return &c.items[i]
+		}
+	}
+	return nil
+}
+
+// TestRestartDuringAFlushKeepsThePendingTurns covers a flush that is in
+// flight when the sidecar is replaced: the turns already removed from
+// pending must come back, stay visibly undelivered and remain resendable.
+func TestRestartDuringAFlushKeepsThePendingTurns(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	first := a.appendUserFor(c, "one", nil)
+	second := a.appendUserFor(c, "two", nil)
+	session := &gatedTurnSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		err:     errors.New("broken pipe"),
+	}
+	gen := c.generation
+	c.pending = []pendingTurn{{text: "one", id: first}, {text: "two", id: second}}
+	c.sending = true
+	c.sendingGen = gen
+	a.mirrorActive(c)
+
+	a.flushChatPending(c, session, gen)
+	<-session.entered
+
+	// A forced restart replaces the sidecar while the flush is blocked.
+	c.generation++
+	close(session.release)
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the interrupted flush was never reported")
+	}
+
+	if c.sending {
+		t.Fatal("the interrupted flush left sending stuck")
+	}
+	if len(c.pending) != 2 || c.pending[0].text != "one" || c.pending[1].text != "two" {
+		t.Fatalf("the interrupted turns were not restored: %+v", c.pending)
+	}
+	for _, id := range []string{first, second} {
+		if row := undeliveredRow(c, id); row == nil || !row.Undelivered {
+			t.Fatalf("row %s is not marked undelivered: %+v", id, c.items)
+		}
+	}
+
+	// The next sidecar delivers them, and the marks clear.
+	orch := &fakeOrch{turns: make(chan string, 2)}
+	a.flushChatPending(c, orch, c.generation)
+	waitTurn(t, orch.turns, "one")
+	waitTurn(t, orch.turns, "two")
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the resend never reported success")
+	}
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after the resend: %+v", c.pending)
+	}
+	for _, id := range []string{first, second} {
+		if row := undeliveredRow(c, id); row == nil || row.Undelivered {
+			t.Fatalf("row %s is still marked undelivered: %+v", id, c.items)
+		}
+	}
+}
+
+// TestForceRestartDuringASendKeepsTheMessage covers a direct send that is
+// in flight when the person forces a restart: sending is released and the
+// message goes back to pending for the new sidecar instead of vanishing.
+func TestForceRestartDuringASendKeepsTheMessage(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	a.runCtx = context.Background()
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	session := &gatedTurnSidecar{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		err:     errors.New("broken pipe"),
+	}
+	c.orch = session
+	a.mirrorActive(c)
+
+	a.send("hello")
+	<-session.entered
+
+	a.forceRestartOrchestrator()
+	if c.sending {
+		t.Fatal("the forced restart left sending stuck")
+	}
+	close(session.release)
+
+	// The stale callback and the failed stub start both report through
+	// the UI thread; wait for the turn to come back.
+	deadline := time.After(2 * time.Second)
+	for len(c.pending) == 0 {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("the in-flight message was dropped by the restart")
+		}
+	}
+	if len(c.pending) != 1 || c.pending[0].text != "hello" {
+		t.Fatalf("pending after the restart: %+v", c.pending)
+	}
+	id := c.pending[0].id
+	if row := undeliveredRow(c, id); row == nil || !row.Undelivered {
+		t.Fatalf("the returned message is not marked undelivered: %+v", c.items)
+	}
+
+	// It can be sent again on a fresh sidecar.
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	a.flushChatPending(c, orch, c.generation)
+	waitTurn(t, orch.turns, "hello")
+	drainPosts(t, posted)
+	if len(c.pending) != 0 {
+		t.Fatalf("pending after the resend: %+v", c.pending)
+	}
+	if row := undeliveredRow(c, id); row == nil || row.Undelivered {
+		t.Fatalf("the resent row is still marked undelivered: %+v", c.items)
+	}
+}

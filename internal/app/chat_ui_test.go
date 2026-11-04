@@ -522,3 +522,173 @@ func TestTurnEndKeepsAnAlignedChat(t *testing.T) {
 	case <-time.After(150 * time.Millisecond):
 	}
 }
+
+// TestHCReconnectForgetsTheOldChatDocument covers a changed hc path: the
+// new hc has its own jijm.chats, so the old server's version and merge
+// base must never be the ones used for the first write there.
+func TestHCReconnectForgetsTheOldChatDocument(t *testing.T) {
+	t.Cleanup(waitSettings)
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveChats(ctx, oldStore,
+		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(oldStore)
+	oldChats, oldVersion, err := LoadChats(ctx, oldStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyLoadedChats(oldChats, oldVersion)
+	// The settings patch queued by the load reads the chat pointer; let it
+	// finish before the second load mutates that chat.
+	waitSettings()
+	a.historyTried["aaaaaaaa"] = true
+	a.chatsLoading = true
+	a.chatsSaving = true
+
+	a.resetChatDocuments()
+
+	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
+		t.Fatalf("old document state survived: loaded %v version %d baseline %v",
+			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	}
+	if a.chatsLoading || a.chatsSaving {
+		t.Fatal("the old server's busy flags survived the reconnect")
+	}
+	if len(a.historyTried) != 0 {
+		t.Fatalf("old history attempts survived: %v", a.historyTried)
+	}
+
+	// The new server's document arrives with its own version. The save it
+	// triggers must carry that version, not the old server's CAS token.
+	newStore := newMemDocStore()
+	newStore.setRaw(ChatsDoc,
+		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	rec := &gatedDocStore{DocStore: newStore}
+	a.docsOverride = rec
+	a.loadChats()
+	drainPosts(t, posted)
+
+	version, ok := rec.firstSetVersion()
+	if !ok {
+		t.Fatal("the merged list was never written to the new server")
+	}
+	if version != 7 {
+		t.Fatalf("write used version %d, want the new document's 7", version)
+	}
+	if a.chatsVersion != 8 {
+		t.Fatalf("version after the write %d, want 8", a.chatsVersion)
+	}
+}
+
+// TestChatsWriteFromTheOldServerIsDroppedAfterReconnect covers a save
+// that was already in flight when the hc path changed: its result carries
+// the old server's version and must not become the new server's state.
+func TestChatsWriteFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
+	t.Cleanup(waitSettings)
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveChats(ctx, oldStore,
+		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(oldStore)
+	chats, version, err := LoadChats(ctx, oldStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyLoadedChats(chats, version)
+
+	gate := make(chan struct{})
+	gated := &gatedDocStore{DocStore: oldStore, setGate: gate}
+	a.docsOverride = gated
+	a.chats[0].meta.Title = "local edit"
+	a.saveChats() // held inside the old server's DocSet
+
+	newStore := newMemDocStore()
+	newStore.setRaw(ChatsDoc,
+		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	a.docsOverride = newStore
+	a.resetChatDocuments()
+
+	close(gate)
+	waitPost(t, posted) // the old write's result arrives late
+
+	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
+		t.Fatalf("the old server's result was adopted: loaded %v version %d baseline %v",
+			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	}
+}
+
+// TestChatsReadFromTheOldServerIsDroppedAfterReconnect covers a read
+// racing a path change: the old document must not be installed as the new
+// server's chat list.
+func TestChatsReadFromTheOldServerIsDroppedAfterReconnect(t *testing.T) {
+	t.Cleanup(waitSettings)
+	ctx := context.Background()
+	oldStore := newMemDocStore()
+	if _, err := SaveChats(ctx, oldStore,
+		[]Chat{{ID: "aaaaaaaa", Title: "old"}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	gated := &gatedDocStore{DocStore: oldStore, getGate: gate}
+	a, posted := appWithDocs(gated)
+
+	a.reloadChats() // the read is held inside the old server's DocGet
+
+	newStore := newMemDocStore()
+	newStore.setRaw(ChatsDoc,
+		`{"chats":[{"id":"bbbbbbbb","title":"fresh","created":2}]}`, 7)
+	a.docsOverride = newStore
+	a.resetChatDocuments()
+
+	close(gate)
+	waitPost(t, posted) // the old read's result arrives late
+
+	if a.chatsLoaded || a.chatsVersion != 0 || a.chatsBaseline != nil {
+		t.Fatalf("the old server's document was installed: loaded %v version %d baseline %v",
+			a.chatsLoaded, a.chatsVersion, a.chatsBaseline)
+	}
+}
+
+// TestMergeRemovalStopsTheChatSidecarAndPanels covers a three-way merge
+// that deletes a chat: its sidecar, tool groups, history attempt and
+// attached terminal panel must go with it.
+func TestMergeRemovalStopsTheChatSidecarAndPanels(t *testing.T) {
+	a := New("")
+	keep := newChatState("keep", "")
+	gone := newChatState("gone", "")
+	gone.items = []ChatItem{{Kind: ChatTool, ID: "tool-1"}}
+	rec := &closeRecorder{turns: make(chan string, 1), closed: make(chan struct{}, 1)}
+	gone.orch = rec
+	a.chats = []*chatState{keep, gone}
+	a.activeChatID = keep.meta.ID
+	a.loadActiveMirror(keep)
+	a.toolGroups["tool-1"] = true
+	a.historyTried[gone.meta.ID] = true
+	a.runs = []Run{{ID: "run-1", ChatID: gone.meta.ID}}
+	a.terminal.runID = "run-1"
+	a.terminal.phase = terminalConnecting
+
+	a.adoptChatMetas([]Chat{keep.meta}, []Chat{keep.meta, gone.meta})
+
+	if len(a.chats) != 1 || a.chats[0] != keep {
+		t.Fatalf("chats after the merge: %+v", a.chats)
+	}
+	select {
+	case <-rec.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the removed chat's sidecar was not stopped")
+	}
+	if a.toolGroups["tool-1"] {
+		t.Fatal("the removed chat's tool group survived")
+	}
+	if a.historyTried[gone.meta.ID] {
+		t.Fatal("the removed chat's history attempt survived")
+	}
+	if a.terminal.runID != "" || a.terminal.phase != terminalIdle {
+		t.Fatalf("the removed chat's terminal panel survived: %+v", a.terminal)
+	}
+}

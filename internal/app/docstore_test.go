@@ -62,6 +62,66 @@ func (m *memDocStore) setRaw(name string, raw string, version uint64) {
 	m.docs[name] = memDoc{value: json.RawMessage(raw), version: version}
 }
 
+// gatedDocStore records document calls and can hold one direction open so
+// a test switches the hc client while a read or write is still in flight.
+type gatedDocStore struct {
+	DocStore
+	getGate     chan struct{}
+	setGate     chan struct{}
+	mu          sync.Mutex
+	gets        int
+	setVersions []uint64
+}
+
+func (g *gatedDocStore) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
+	if g.getGate != nil {
+		<-g.getGate
+	}
+	g.mu.Lock()
+	g.gets++
+	g.mu.Unlock()
+	return g.DocStore.DocGet(ctx, name)
+}
+
+func (g *gatedDocStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
+	if g.setGate != nil {
+		<-g.setGate
+	}
+	g.mu.Lock()
+	g.setVersions = append(g.setVersions, version)
+	g.mu.Unlock()
+	return g.DocStore.DocSet(ctx, name, value, version)
+}
+
+func (g *gatedDocStore) getCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gets
+}
+
+func (g *gatedDocStore) firstSetVersion() (uint64, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.setVersions) == 0 {
+		return 0, false
+	}
+	return g.setVersions[0], true
+}
+
+// drainPosts runs every UI callback the test App posted until the channel
+// stays quiet, so a load can trigger its follow-up save.
+func drainPosts(t *testing.T, posted chan func()) {
+	t.Helper()
+	for {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-time.After(200 * time.Millisecond):
+			return
+		}
+	}
+}
+
 func chatIDs(chats []Chat) map[string]bool {
 	out := make(map[string]bool, len(chats))
 	for _, c := range chats {

@@ -50,11 +50,14 @@ type chatState struct {
 	orchWorking  bool
 	orchActing   bool
 	sending      bool
-	draft        string
-	images       []ChatImage // attached to this chat's composer
-	list         ui.ListState
-	seq          int
-	generation   int
+	// sendingGen is the generation whose turn owns sending. A callback
+	// from a replaced sidecar must not clear a flag a newer turn set.
+	sendingGen int
+	draft      string
+	images     []ChatImage // attached to this chat's composer
+	list       ui.ListState
+	seq        int
+	generation int
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string

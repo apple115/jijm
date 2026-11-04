@@ -132,13 +132,27 @@ func (a *App) fetchChats(mode docLoadMode) {
 		return
 	}
 	a.chatsLoading = true
+	seq := a.chatsLoadSeq + 1
+	a.chatsLoadSeq = seq
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 		chats, version, err := LoadChats(ctx, client)
 		a.submit(func() {
+			if a.chatsLoadSeq != seq {
+				// A reconnect started a newer read; that read owns the
+				// loading flag and the document state.
+				return
+			}
 			a.chatsLoading = false
+			if a.docStore() != client {
+				// The hc client changed while the read ran. This document
+				// and its version belong to the old server; installing
+				// them would make the next write target the new server
+				// with old state.
+				return
+			}
 			if err != nil {
 				// One notice per failure streak; the next connect or
 				// reconcile calls loadChats again because chatsLoaded stays
@@ -158,6 +172,29 @@ func (a *App) fetchChats(mode docLoadMode) {
 			}
 		})
 	}()
+}
+
+// resetChatDocuments forgets what was read from the previous document
+// server. A path change points hc at a different server with its own
+// jijm.chats; keeping chatsLoaded or the old version and merge base would
+// let a write carry old-server chats and a stale CAS token into it.
+func (a *App) resetChatDocuments() {
+	a.chatsLoaded = false
+	a.chatsVersion = 0
+	a.chatsBaseline = nil
+	a.chatsLoading = false
+	a.chatsSaving = false
+	a.chatsLoadErrShown = false
+	a.chatsSaveRetried = false
+	if a.chatsSaveTimer != nil {
+		a.chatsSaveTimer.Stop()
+		a.chatsSaveTimer = nil
+	}
+	// In-flight reads and writes from the old client are superseded: the
+	// epoch makes their callbacks stop without touching the new state.
+	a.chatsLoadSeq++
+	a.chatsSaveSeq++
+	a.historyTried = make(map[string]bool)
 }
 
 // applyReloadedChats installs a document read after a reconnect or a
@@ -190,8 +227,8 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 		a.startChatOrchestrator(c)
 		// The writer goroutine only receives plain data: c.meta may be
 		// replaced by a reconcile while the patch is still queued.
-		chatID := c.meta.ID
-		queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
+		activeID := c.meta.ID
+		queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 		a.persistActiveProject()
 	}
 	a.syncChats()
@@ -245,7 +282,13 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 			continue
 		}
 		if _, wasSent := sentByID[c.meta.ID]; wasSent {
-			continue // the merge removed it
+			// The merge removed this chat. Stop its sidecar and drop the
+			// view state bound to it; a removed chat must not keep
+			// running a worker turn or an attached terminal panel.
+			a.stopChat(c)
+			a.forgetChatPanels(c)
+			delete(a.historyTried, c.meta.ID)
+			continue
 		}
 		states = append(states, c)
 		seen[c.meta.ID] = true
@@ -369,8 +412,8 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// Drop a chat project the document no longer lists, then make an idle
 	// sidecar carry the project that survived.
 	a.syncOrchestratorProject()
-	chatID := c.meta.ID
-	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
+	activeID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	if emptyDoc || merged {
 		a.saveChats()
 	}
@@ -402,13 +445,27 @@ func (a *App) saveChats() {
 	baseline := cloneChats(a.chatsBaseline)
 	a.chatsSaving = true
 	a.chatsDirty = false
+	seq := a.chatsSaveSeq + 1
+	a.chatsSaveSeq = seq
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 		defer cancel()
 		result, err := SaveChats(ctx, client, chats, version, baseline)
 		a.submit(func() {
+			if a.chatsSaveSeq != seq {
+				// A reconnect or a newer save owns the state now; this
+				// result must not clear or overwrite it.
+				return
+			}
 			a.chatsSaving = false
+			if a.docStore() != client {
+				// The hc client changed under the write. Its version and
+				// items belong to the old server; keep the local change
+				// dirty for the new document instead of adopting them.
+				a.chatsDirty = true
+				return
+			}
 			if err == nil {
 				a.chatsVersion = result.Version
 				a.chatsBaseline = cloneChats(result.Items)
@@ -428,9 +485,9 @@ func (a *App) saveChats() {
 							a.loadActiveMirror(c)
 						}
 						a.startChatOrchestrator(c)
-						chatID := c.meta.ID
+						activeID := c.meta.ID
 						queueSettings(func(s *settingsState) {
-							s.ActiveChat = chatID
+							s.ActiveChat = activeID
 						})
 						a.persistActiveProject()
 					}
@@ -489,8 +546,8 @@ func (a *App) selectChat(id string) {
 	a.restoreChatID = ""
 
 	a.loadActiveMirror(c)
-	chatID := c.meta.ID
-	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
+	activeID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
 	a.startChatOrchestrator(c)
 	a.replayChatHistory(c)
@@ -514,8 +571,8 @@ func (a *App) newChat() {
 	a.chats = append(a.chats, c)
 	a.loadActiveMirror(c)
 	a.syncChats()
-	chatID := c.meta.ID
-	queueSettings(func(s *settingsState) { s.ActiveChat = chatID })
+	activeID := c.meta.ID
+	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
 	a.saveChats()
 	a.startChatOrchestrator(c)
@@ -584,6 +641,7 @@ func (a *App) stopChat(c *chatState) {
 	c.orchWorking = false
 	c.orchActing = false
 	c.sending = false
+	c.sendingGen = 0
 	c.pending = nil
 	c.orchQueued = 0
 	c.orchProjectID = ""
