@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -74,31 +73,47 @@ func claudeConfigDir() string {
 	return filepath.Join(home, ".claude")
 }
 
-// projectDirUnsafe matches every character Claude Code replaces with "-" in
-// a project directory name.
-var projectDirUnsafe = regexp.MustCompile("[^A-Za-z0-9]")
-
 // projectDirMax is the longest sanitized name Claude Code uses as-is. Longer
 // names are cut to this many characters and get a hash suffix.
 const projectDirMax = 200
 
 // encodeProjectDir is Claude Code's project directory name for a cwd. Every
-// character outside [A-Za-z0-9] becomes "-", so
-// /Users/apple115/Develop/jijm becomes -Users-apple115-Develop-jijm and
-// "My Project.v1_中文" becomes My-Project-v1---. Claude Code 2.1.308 caps the
-// name at 200 characters and appends "-" plus a base36 hash of the full
-// path; the same suffix is needed here or a long project has no transcript
-// directory to read.
+// UTF-16 code unit outside [A-Za-z0-9] becomes "-", so
+// /Users/apple115/Develop/jijm becomes -Users-apple115-Develop-jijm,
+// "My Project.v1_中文" becomes My-Project-v1---, and an emoji (a surrogate
+// pair in JavaScript) becomes "--". Claude Code 2.1.308 caps the name at 200
+// characters and appends "-" plus a base36 hash of the full path; the same
+// suffix is needed here or a long project has no transcript directory.
 func encodeProjectDir(path string) string {
 	path = filepath.Clean(path)
 	if path == "." || path == "" {
 		return ""
 	}
-	name := projectDirUnsafe.ReplaceAllString(path, "-")
+	name := projectDirName(path)
 	if len(name) <= projectDirMax {
 		return name
 	}
 	return name[:projectDirMax] + "-" + strconv.FormatInt(projectDirHash(path), 36)
+}
+
+// projectDirName replaces every UTF-16 code unit outside [A-Za-z0-9] with
+// "-". It works on code units rather than runes because JavaScript does:
+// charCodeAt sees an astral character as two surrogate halves, so the 200
+// character limit counts them twice and each half becomes its own dash.
+func projectDirName(path string) string {
+	units := utf16.Encode([]rune(path))
+	name := make([]byte, len(units))
+	for i, unit := range units {
+		switch {
+		case unit >= 'a' && unit <= 'z',
+			unit >= 'A' && unit <= 'Z',
+			unit >= '0' && unit <= '9':
+			name[i] = byte(unit)
+		default:
+			name[i] = '-'
+		}
+	}
+	return string(name)
 }
 
 // projectDirHash is the 31-hash Claude Code applies to the path for the
@@ -114,6 +129,19 @@ func projectDirHash(path string) int64 {
 		return -int64(h)
 	}
 	return int64(h)
+}
+
+// localProjectDir is the projects directory Claude Code made for a local cwd.
+// The CLI encodes process.cwd(), which is the physical path, so a project
+// reached through a symlink (/tmp points at /private/tmp on macOS) must be
+// resolved before encoding. A path that cannot be resolved keeps the form it
+// was given.
+func localProjectDir(config, cwd string) string {
+	physical := cwd
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		physical = resolved
+	}
+	return filepath.Join(config, "projects", encodeProjectDir(physical))
 }
 
 // historyItem is one replay request resolved on the UI thread before the
@@ -172,7 +200,7 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 		if config == "" {
 			return nil
 		}
-		req.projectDir = filepath.Join(config, "projects", encodeProjectDir(cwd))
+		req.projectDir = localProjectDir(config, cwd)
 	}
 
 	a.historyTried[c.meta.ID] = true
@@ -355,7 +383,10 @@ func remoteClaudeConfigDir(ctx context.Context, exec execCaller, machine string)
 }
 
 // remoteSessionPath mirrors transcript.FindSession without a local stat:
-// <config>/projects/<path with / replaced by ->/<session>.jsonl.
+// <config>/projects/<encoded project path>/<session>.jsonl. The path is
+// encoded exactly as the document gives it: it names the remote machine's
+// directory, and resolving symlinks here would consult this machine's
+// filesystem instead of the remote one.
 func remoteSessionPath(config, projectPath, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("transcript: empty session ID")

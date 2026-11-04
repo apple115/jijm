@@ -26,11 +26,20 @@ import (
 const (
 	fixtureCWD     = "/Users/example/My Project.v1_中文"
 	fixtureDirName = "-Users-example-My-Project-v1---"
+	// Two astral characters are four UTF-16 code units, so Claude Code turns
+	// them into four dashes, not two.
+	emojiCWD     = "/Users/apple115/jijm-enc-probe/🚀🎉"
+	emojiDirName = "-Users-apple115-jijm-enc-probe-----"
 )
 
 func TestEncodeProjectDir(t *testing.T) {
 	longPath := "/Users/example/" + strings.Repeat("a", 190)
 	longName := "-Users-example-" + strings.Repeat("a", 185) + "-fjzc4l"
+	// The 200-character limit also counts UTF-16 code units, so the emoji
+	// cost four units in the cut and in the hash. This name is the directory
+	// Claude Code 2.1.308 actually created for the path.
+	emojiLongPath := "/Users/apple115/jijm-enc-probe-long/" + strings.Repeat("a", 190) + "/🚀🎉"
+	emojiLongName := "-Users-apple115-jijm-enc-probe-long-" + strings.Repeat("a", 164) + "-70fson"
 	cases := map[string]string{
 		// Real entries in ~/.claude/projects.
 		"/Users/apple115/Develop/jijm":                                                 "-Users-apple115-Develop-jijm",
@@ -42,6 +51,9 @@ func TestEncodeProjectDir(t *testing.T) {
 		"/":          "-",
 		"":           "",
 		".":          "",
+		// Real emoji directories created by Claude Code 2.1.308.
+		emojiCWD:      emojiDirName,
+		emojiLongPath: emojiLongName,
 		// Over 200 characters: first 200 of the sanitized path, then "-" and
 		// the base36 path hash (verified against the CLI).
 		longPath: longName,
@@ -175,6 +187,75 @@ func TestReplayLoadsHistoryOnlyWhenEmpty(t *testing.T) {
 	a.chats = append(a.chats, other)
 	if req := a.beginChatHistory(other); req != nil {
 		t.Fatal("a chat with visible rows must not replay")
+	}
+}
+
+// A project path containing an emoji must find the directory Claude Code
+// named after the emoji's UTF-16 code units.
+func TestReplayFromEmojiProjectPath(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"hi from emoji"}}`
+	a, c := historyFixture(t, config, emojiCWD, emojiDirName, "sess-emoji", body)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	if req.projectDir != filepath.Join(config, "projects", emojiDirName) {
+		t.Fatalf("project dir %q", req.projectDir)
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Text != "hi from emoji" {
+		t.Fatalf("items %+v", items)
+	}
+}
+
+// The CLI encodes the physical cwd, so a project reached through a symlink
+// must be resolved before its directory name is built.
+func TestReplayResolvesSymlinkedProjectPath(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	if err := os.MkdirAll(filepath.Join(realDir, "project"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(root, "alias")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	linkCWD := filepath.Join(linkDir, "project")
+	physical, err := filepath.EvalSymlinks(linkCWD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirName := encodeProjectDir(physical)
+	if filepath.Join(config, "projects", encodeProjectDir(linkCWD)) ==
+		filepath.Join(config, "projects", dirName) {
+		t.Fatal("the fixture cwd does not exercise symlink resolution")
+	}
+
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"via link"}}`
+	a, c := historyFixture(t, config, linkCWD, dirName, "sess-link", body)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	want := filepath.Join(config, "projects", dirName)
+	if req.projectDir != want {
+		t.Fatalf("project dir %q, want the physical path's directory %q", req.projectDir, want)
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Text != "via link" {
+		t.Fatalf("items %+v", items)
 	}
 }
 
