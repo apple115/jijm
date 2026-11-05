@@ -35,6 +35,7 @@ const turnTimeout = 10 * time.Second
 type claudeSession interface {
 	Turn(ctx context.Context, text string, images ...claude.Image) error
 	Interrupt(ctx context.Context) error
+	SetModel(model string) error
 	Close() error
 	Events() <-chan claude.Message
 }
@@ -100,9 +101,15 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	// The generation marks this sidecar so its late callbacks cannot
 	// outlive a restart, a tab close or a project switch.
 	c.generation++
+	c.commands = nil
+	c.models = nil
+	c.commandsLoaded = false
+	c.modelsLoaded = false
+	c.currentModel = ""
+	c.modelWriteDone = nil
 	gen := c.generation
 	resume := c.meta.SessionID
-	model := a.cfg.Model
+	model := a.chatModel(c)
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
 	hcPath := a.hcPath
@@ -621,7 +628,7 @@ func (a *App) syncChatModel(c *chatState) {
 	if c.orchQueued > 0 {
 		return
 	}
-	if c.orchModel == a.cfg.Model {
+	if c.orchModel == a.chatModel(c) {
 		return
 	}
 	a.restartChatOrchestrator(c)
@@ -673,6 +680,14 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		if m.SessionID != "" {
 			a.noteChatSession(c, m.SessionID)
 		}
+	case "model":
+		c.currentModel = m.Model
+	case "commands":
+		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
+		c.commandsLoaded = true
+	case "models":
+		c.models = append([]claude.ModelInfo(nil), m.Models...)
+		c.modelsLoaded = true
 	case "event":
 		a.applySDKFor(c, m.Event)
 	case "queued":
@@ -702,6 +717,18 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.syncChatModel(c)
 		a.notifyTurnEnd(c)
 	case "error":
+		if m.Scope != "" {
+			if m.Scope == "commands" {
+				c.commandsLoaded = true
+			}
+			if m.Scope == "models" {
+				c.modelsLoaded = true
+			}
+			if !a.stopping {
+				a.notify(m.Error, true)
+			}
+			break
+		}
 		c.orchWorking = false
 		c.orchErr = m.Error
 		if !a.stopping {
@@ -804,8 +831,14 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 
 	switch msg.Type {
 	case "system":
-		if msg.Subtype == "init" && msg.SessionID != "" {
-			a.noteChatSession(c, msg.SessionID)
+		if msg.Subtype == "init" {
+			c.currentModel = msg.Model
+			if msg.SessionID != "" {
+				a.noteChatSession(c, msg.SessionID)
+			}
+		}
+		if msg.Subtype == "local_command_output" {
+			a.appendAssistantFor(c, "local:"+msg.UUID, msg.Content)
 		}
 	case "assistant":
 		if msg.Message == nil {
@@ -1048,6 +1081,8 @@ type sdkMessage struct {
 	Errors    []string        `json:"errors"`
 	IsError   bool            `json:"is_error"`
 	Error     string          `json:"error"`
+	Content   string          `json:"content"`
+	Model     string          `json:"model"`
 }
 
 type sdkMessageBody struct {
