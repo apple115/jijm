@@ -379,7 +379,9 @@ Shell 是检查器第五页，也是 composer 行里的终端图标入口；它�
 - **符号链接**：本机先 `filepath.EvalSymlinks` 取物理路径再编码（CLI 用物理 cwd；macOS 的 `/tmp` 指向 `/private/tmp`），无法解析时用原路径。远端不做符号链接解析，直接用存储的绝对路径编码；远端项目路径本身是符号链接时可能对不上 transcript 目录。
 - **读取窗口**：本机与远端都只读尾部 8 MiB。本机 `ReadAt` 从文件尾读取，切在行中间的第一行丢弃；远端用 `machine.exec tail -c 8388608`。hc 的 `machine.exec` stdout 上限也是 8 MB，输出被 `Truncated` 时按失败处理，因为留下的是头部、最新历史会缺。
 - **失败分类**：transcript/session 不存在、session 路径非法、远端没有 `tail` 是永久失败，标记为已尝试并只留一条提示；传输、超时、截断是瞬时失败，清除 `historyTried`，下次选中 chat 或 hc 重连时重试。
-- **live run 不阻塞回放**：run 卡片不算对话行。回放只要求该 chat 还没有用户/assistant/工具/其它 notice 行；有 live run 卡片时仍会回放，完成后由 `syncChats` 把卡片重新加回。回放结果在 chat 已切换、重启、开始 turn 或 session/project 已变时丢弃。
+- **live run 不阻塞回放**：run 卡片不算对话行。回放只要求该 chat 还没有 `hist:` 行和失败提示；有 live run 卡片时仍会回放，完成后由 `syncChats` 把卡片重新加回。
+- **晚到的回放不丢**：读进行中输入的 live 行不会让结果作废；回放行排在它们之前，transcript 与 live 都有的同 Kind+Text 行只保留 live 一份（保留其 id、图片和未送达标记），默认标题取 transcript 的第一条用户消息。结果仍在 chat 已删除、generation 变化、session/project 已变或已有 `hist:`/失败提示时丢弃。
+- **项目列表未到的重试**：跳过回放时记住 `historyPending`；`jijm.projects` 到达后重试，即使期间已经输入。成功或永久失败后清除该标记。
 - 失败提示是一条中性 notice，不算「已有对话」，重试不会叠加。
 
 ---
@@ -1013,7 +1015,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - 图片字节只在内存和发往编排器的消息里，不写 settings、`jijm.chats` 或 transcript。
 - **Chat**
   - 消息不持久化，只有 `jijm.chats` 元数据；删除 chat 会丢掉内存消息与草稿。
-  - 历史回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行。本机与远端都只读尾部 8 MiB，被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
+  - 历史回放只对还没有 `hist:` 行和失败提示的 chat 生效，run 卡片不算行；读期间输入的 live 行不阻塞回放，回放行排在它们之前并去重。本机与远端都只读尾部 8 MiB，被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
   - 项目目录名按 Claude Code 的 UTF-16 code unit 规则编码；本机先解析符号链接，远端不解析，远端项目路径本身是符号链接时可能找不到 transcript。
   - 有 turn 在跑时发送会被拒绝（一次 toast），不会排队成下一 turn。
   - chat/项目名称最多 64 字符；空名拒绝。

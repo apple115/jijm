@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"jijm/internal/claude"
 	"jijm/internal/hc"
 	"jijm/internal/transcript"
 )
@@ -328,21 +329,295 @@ func TestReplayKeepsALiveWorkerCard(t *testing.T) {
 	}
 }
 
-func TestReplaySkipsWhenATurnStartedMeanwhile(t *testing.T) {
+// A replay that was already reading when the person typed must still land.
+// Its rows belong before the live message, and the still-default title is
+// taken from the transcript's first person message.
+func TestLateReplayKeepsHistoryBeforeATypedMessage(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
-	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-1", "")
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"the true first message"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}`,
+	}, "\n")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-late", body)
 
 	req := a.beginChatHistory(c)
 	if req == nil {
 		t.Fatal("an empty chat with a session must replay")
 	}
+	// The person types while the read is in flight.
 	a.appendUserFor(c, "typed while loading", nil)
+	if c.meta.Title != "chat 1" {
+		t.Fatalf("fixture title %q", c.meta.Title)
+	}
 
-	a.applyChatHistory(req, []ChatItem{{ID: "hist:as:1", Kind: ChatAssistant, Text: "old"}}, nil)
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyChatHistory(req, items, nil)
 
-	if len(c.items) != 1 || c.items[0].Text != "typed while loading" {
-		t.Fatalf("late history overwrote the chat: %+v", c.items)
+	if len(c.items) != 3 {
+		t.Fatalf("items after a late replay: %+v", c.items)
+	}
+	if c.items[0].Kind != ChatUser || c.items[0].Text != "the true first message" ||
+		c.items[1].Kind != ChatAssistant || c.items[1].Text != "first answer" {
+		t.Fatalf("history rows are not first: %+v", c.items)
+	}
+	if c.items[2].Kind != ChatUser || c.items[2].Text != "typed while loading" {
+		t.Fatalf("the live message was not kept last: %+v", c.items)
+	}
+	if c.meta.Title != "the true first message" {
+		t.Fatalf("title %q, want the transcript's first message", c.meta.Title)
+	}
+	if !a.historyTried[c.meta.ID] {
+		t.Fatal("a successful replay must stay marked as tried")
+	}
+	if len(a.chat) != 3 || a.chat[2].Text != "typed while loading" {
+		t.Fatalf("mirror %+v", a.chat)
+	}
+}
+
+// The transcript may already contain the message that was typed before the
+// replay landed. It must be drawn once, at its transcript position, keeping
+// the live row's id and state.
+func TestLateReplayDropsATypedMessageTheTranscriptAlreadyHas(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"first"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}`,
+		`{"type":"user","uuid":"u2","message":{"role":"user","content":"typed while loading"}}`,
+		`{"type":"assistant","uuid":"a2","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]}}`,
+	}, "\n")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-dup", body)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	liveID := a.appendUserFor(c, "typed while loading", nil)
+
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyChatHistory(req, items, nil)
+
+	if len(c.items) != 4 {
+		t.Fatalf("duplicate or missing rows: %+v", c.items)
+	}
+	seen := 0
+	for i, it := range c.items {
+		if it.Text == "typed while loading" {
+			seen++
+			if i != 2 || it.ID != liveID {
+				t.Fatalf("the typed message is not the kept live row at 2: %+v", it)
+			}
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("the typed message was drawn %d times: %+v", seen, c.items)
+	}
+	if c.items[3].Kind != ChatAssistant || c.items[3].Text != "reply" {
+		t.Fatalf("the reply after the typed message was lost: %+v", c.items)
+	}
+	if c.meta.Title != "first" {
+		t.Fatalf("title %q, want the transcript's first message", c.meta.Title)
+	}
+}
+
+// A read that finishes after the chat moved to another session belongs to
+// the old session and must not be installed, but it must not block the new
+// session's replay either.
+func TestLateReplayDiscardedWhenSessionChanged(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "app", Path: fixtureCWD}}
+	a.projectsLoaded = true
+	a.chatsLoaded = true
+	c := newChatState("chat 1", "p1")
+	c.meta.SessionID = "old-session"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("the first attempt did not start")
+	}
+	c.meta.SessionID = "new-session"
+	a.applyChatHistory(req, []ChatItem{{ID: historyUserPrefix + "u1:0", Kind: ChatUser, Text: "old"}}, nil)
+
+	if len(c.items) != 0 {
+		t.Fatalf("the old session's replay was installed: %+v", c.items)
+	}
+	if a.historyTried[c.meta.ID] {
+		t.Fatal("the discarded read must not block the new session's replay")
+	}
+	if next := a.beginChatHistory(c); next == nil || next.sessionID != "new-session" {
+		t.Fatalf("the new session did not replay: %+v", next)
+	}
+}
+
+// A chat whose project document had not arrived must replay once it does,
+// even if the person typed while waiting. The retry must not be stopped by
+// historyTried or by the live rows that now exist.
+func TestPendingReplayRetriedWhenProjectsArrive(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"before the restart"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"old answer"}]}}`,
+	}, "\n")
+	dir := filepath.Join(config, "projects", fixtureDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sess-pending.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.chatsLoaded = true
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "p1")
+	c.meta.SessionID = "sess-pending"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	// The project list has not arrived: the replay is skipped but remembered.
+	a.replayChatHistory(c)
+	if !c.historyPending {
+		t.Fatal("the skipped replay was not remembered")
+	}
+	if a.historyTried[c.meta.ID] {
+		t.Fatal("a skipped replay must not be marked as tried")
+	}
+	// The person types while waiting.
+	a.appendUserFor(c, "typed while waiting", nil)
+
+	// jijm.projects arrives.
+	a.projectsLoaded = true
+	a.applyProjects([]Project{{ID: "p1", Name: "app", Path: fixtureCWD}}, 1)
+	if !a.historyTried[c.meta.ID] {
+		t.Fatal("the arriving project did not retry the replay")
+	}
+
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the retried replay never finished")
+	}
+
+	if len(c.items) != 3 {
+		t.Fatalf("items after the retry: %+v", c.items)
+	}
+	if c.items[0].Text != "before the restart" || c.items[1].Text != "old answer" ||
+		c.items[2].Text != "typed while waiting" {
+		t.Fatalf("history must precede the live row: %+v", c.items)
+	}
+	if c.historyPending {
+		t.Fatal("a successful retry must clear the pending mark")
+	}
+	// A later project sync must not replay over the installed history.
+	a.syncOrchestratorProject()
+	if len(c.items) != 3 {
+		t.Fatalf("a second sync changed the rows: %+v", c.items)
+	}
+}
+
+// A sidecar that started before the project list arrived carries no project.
+// When the list arrives it is restarted, which bumps the chat's generation.
+// The replay must start after that bump, or its result would be discarded
+// as belonging to the old sidecar.
+func TestReplayStartsAfterTheProjectSidecarRestart(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+		return nil, errors.New("stub start")
+	}
+
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`
+	dir := filepath.Join(config, "projects", fixtureDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sess-race.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.chatsLoaded = true
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "p1")
+	c.meta.SessionID = "sess-race"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	// The sidecar is up but was started while the project was unknown.
+	c.orch = &fakeOrch{}
+	c.orchProjectID = ""
+
+	// The project list has not arrived yet; the replay is remembered.
+	a.replayChatHistory(c)
+	if !c.historyPending {
+		t.Fatal("the replay was not remembered")
+	}
+
+	a.projectsLoaded = true
+	a.applyProjects([]Project{{ID: "p1", Name: "app", Path: fixtureCWD}}, 1)
+
+	deadline := time.After(2 * time.Second)
+	for !hasHistoryRows(c) {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatalf("the replay was lost across the sidecar restart: %+v", c.items)
+		}
+	}
+	if c.items[0].Kind != ChatUser || c.items[0].Text != "hello" {
+		t.Fatalf("history rows %+v", c.items)
+	}
+}
+
+// The ordinary startup path is unchanged: an empty chat's replay replaces
+// nothing, keeps the transcript order, and names the tab.
+func TestReplayOnNormalStartupUnchanged(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}`,
+	}, "\n")
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-normal", body)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.applyChatHistory(req, items, nil)
+
+	if len(c.items) != 2 || c.items[0].Text != "hello" || c.items[1].Text != "hi" {
+		t.Fatalf("rows %+v", c.items)
+	}
+	if c.meta.Title != "hello" {
+		t.Fatalf("title %q", c.meta.Title)
+	}
+	if c.historyPending {
+		t.Fatal("a successful replay must not stay pending")
 	}
 }
 

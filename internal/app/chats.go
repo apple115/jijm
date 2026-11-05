@@ -87,6 +87,10 @@ type chatState struct {
 	// repeat it.
 	resultErrorShown bool
 
+	// historyPending marks a replay that was skipped because the chat's
+	// project had not loaded yet. syncOrchestratorProject retries it when
+	// the project list arrives, even if the chat gained live rows meanwhile.
+	historyPending bool
 	// placeholder marks the untouched chat New made before any document
 	// arrived. A loaded document with chats of its own drops it; any other
 	// in-memory chat is merged into the list and kept.
