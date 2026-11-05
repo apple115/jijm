@@ -271,7 +271,8 @@ func (a *App) browserHeader(c *ui.Context) {
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted)
-		in := ui.TextInput(c, &b.address).Label("browser url").Placeholder("url").Grow(1)
+		in := ui.TextInput(c, &b.address).Label("browser url").Grow(1).
+			Tooltip("地址")
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEnter && k.Mods == 0 {
 				b.address = k.Text()
