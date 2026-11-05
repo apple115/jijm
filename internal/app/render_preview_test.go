@@ -117,6 +117,20 @@ func TestRenderPreview(t *testing.T) {
 	if err := png.Encode(f2, tt.Image()); err != nil {
 		t.Fatal(err)
 	}
+	a.newWorkerOpen = false
+
+	// The click-to-enlarge preview over the chat.
+	data, err := os.ReadFile(writeTestPNG(t, t.TempDir(), "preview.png", 480, 300))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := decodePicture(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.openImagePreview(src, "image preview preview.png")
+	renderPreview(t, tt, "/tmp/jijm-image-preview.png")
+	a.imagePreview.open = false
 }
 
 // previewChatImage makes a small gradient PNG in memory and decodes it the

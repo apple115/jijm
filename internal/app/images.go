@@ -330,13 +330,18 @@ func (a *App) draftImageView(c *ui.Context) {
 	})
 }
 
+// draftImageChip is one picture waiting in the composer. A decoded one
+// opens the same preview as a sent picture; the button beside it is the
+// separate way to drop the attachment.
 func (a *App) draftImageChip(c *ui.Context, i int) {
 	t := c.Theme()
 	img := &a.draftImages[i]
 	label := fmt.Sprintf("attachment %d %s", i+1, img.Name)
 	ui.Row(c).Gap(2).Padding(3).Radius(6).Background(t.Surface).
 		BorderWidth(1).BorderColor(t.Border).AlignItems(ui.Center).Children(func() {
-		a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
+		a.previewableImage(c, img.Source, "image preview "+img.Name, func() {
+			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
+		})
 		iconButton(c, iconEsc, "remove image "+label, img.Name, false, func() {
 			a.removeDraftImage(i)
 		})
@@ -364,6 +369,8 @@ func messageImageSize(w, h float32) (float32, float32) {
 // takes the scaled size, so a small picture does not reserve a large empty
 // box. Source is decoded when the attachment enters the draft; the view
 // only reads it, so a sending goroutine may copy the message concurrently.
+// A decoded picture opens its preview when clicked; a placeholder has no
+// source and stays inert.
 func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	t := c.Theme()
 	w, h := ui.ImageSize(img.Source)
@@ -371,7 +378,10 @@ func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	if w == 0 || h == 0 {
 		return ui.Icon(c, iconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
 	}
-	return ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4)
+	return a.previewableImage(c, img.Source, "image preview "+img.Name, func() {
+		ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4).
+			Label("image " + img.Name)
+	})
 }
 
 // imageThumb draws one image, or its placeholder icon. Replayed pictures
