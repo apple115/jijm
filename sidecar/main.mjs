@@ -112,6 +112,73 @@ const queue = new InputQueue();
 let session = null;
 let started = false;
 let closing = false;
+let commandsRevision = 0;
+let capabilitiesStarted = false;
+// SDK controls complete asynchronously; preserve model-selection input order.
+let modelChanges = Promise.resolve();
+
+function commandRows(commands) {
+  return commands.map((command) => ({
+    name: command.name,
+    description: command.description,
+    argument_hint: command.argumentHint,
+    aliases: command.aliases,
+    builtin: command.builtin,
+  }));
+}
+
+function modelRows(models) {
+  return models.map((model) => ({
+    value: model.value,
+    display_name: model.displayName,
+    description: model.description,
+    resolved_model: model.resolvedModel,
+  }));
+}
+
+// Capability lookups are independent of each other and the SDK event stream.
+// A commands_changed push wins over an older lookup still in flight.
+function capabilities() {
+  const revision = commandsRevision;
+  void Promise.resolve()
+    .then(() => session.supportedCommands())
+    .then((commands) => {
+      if (!closing && revision === commandsRevision) {
+        send({ type: "commands", commands: commandRows(commands) });
+      }
+    })
+    .catch((err) => {
+      if (!closing && revision === commandsRevision) {
+        send({ type: "error", scope: "commands", error: String(err?.stack || err) });
+      }
+    });
+  void Promise.resolve()
+    .then(() => session.supportedModels())
+    .then((models) => {
+      if (!closing) send({ type: "models", models: modelRows(models) });
+    })
+    .catch((err) => {
+      if (!closing) {
+        send({ type: "error", scope: "models", error: String(err?.stack || err) });
+      }
+    });
+}
+
+async function setModel(cmd) {
+  try {
+    if (!session || closing) throw new Error("set_model requires an open session");
+    if (cmd.model != null && typeof cmd.model !== "string") {
+      throw new Error("set_model requires a model string");
+    }
+    const model = cmd.model || "";
+    await session.setModel(model || undefined);
+    if (!closing) send({ type: "model", model });
+  } catch (err) {
+    if (!closing) {
+      send({ type: "error", scope: "set_model", error: String(err?.stack || err) });
+    }
+  }
+}
 
 async function start(cmd) {
   if (started) {
@@ -150,12 +217,18 @@ async function start(cmd) {
 
   try {
     for await (const message of session) {
-      if (
-        message.type === "system" &&
-        message.subtype === "init" &&
-        message.session_id
-      ) {
-        send({ type: "ready", session_id: message.session_id });
+      if (message.type === "system" && message.subtype === "init") {
+        if (message.session_id) {
+          send({ type: "ready", session_id: message.session_id });
+        }
+        if (!capabilitiesStarted) {
+          capabilitiesStarted = true;
+          capabilities();
+        }
+      }
+      if (message.type === "system" && message.subtype === "commands_changed") {
+        commandsRevision++;
+        send({ type: "commands", commands: commandRows(message.commands) });
       }
       send({ type: "event", event: message });
       if (message.type === "result") {
@@ -218,6 +291,9 @@ rl.on("line", (line) => {
       queue.push(userMessage(text, images));
       break;
     }
+    case "set_model":
+      modelChanges = modelChanges.then(() => setModel(cmd));
+      break;
     case "interrupt":
       session?.interrupt().catch((err) => {
         send({ type: "error", error: String(err?.stack || err) });

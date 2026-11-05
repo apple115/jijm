@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/claude"
 )
 
 const (
@@ -31,6 +33,7 @@ type Chat struct {
 	Title     string `json:"title"`
 	SessionID string `json:"session_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
+	Model     string `json:"model,omitempty"`
 	Created   int64  `json:"created"`
 }
 
@@ -72,9 +75,16 @@ type chatState struct {
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string
-	// orchModel is the model id the live sidecar was started with. A
-	// settings change replaces an idle sidecar whose model differs.
-	orchModel string
+	// orchModel is the resolved choice carried by the live sidecar.
+	orchModel      string
+	currentModel   string
+	commands       []claude.SlashCommand
+	models         []claude.ModelInfo
+	commandsLoaded bool
+	modelsLoaded   bool
+	composer       composerState
+	modelWriteDone <-chan struct{}
+	modelSeq       int
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn

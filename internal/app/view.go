@@ -584,13 +584,18 @@ func (a *App) runActions(c *ui.Context, r Run) {
 // the chat can take a message and whether a turn is running.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+	chat := a.active()
+	box := ui.Column(c).Label("composer").BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
+	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)
 		ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).Children(func() {
 			a.orchIcon(c)
 			a.orchQueueBadge(c)
 			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
+			if chat != nil {
+				focusComposer(in, &chat.composer, a.draft)
+			}
 			// Closing the find bar returns the keyboard here, where a
 			// person goes back to typing their turn.
 			if a.chatSearch.restoreComposer {
@@ -603,13 +608,24 @@ func (a *App) composer(c *ui.Context) {
 			// the window sees it. Text that comes with no picture goes on
 			// to the normal paste path.
 			in.OnPaste(a.pasteDraftImage)
+			composing := in.Composing()
 			in.OnTextKey(func(k ui.TextKey) bool {
+				if composing && k.Mods == 0 {
+					switch k.Key {
+					case ui.KeyEnter, ui.KeyTab, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
+						return true
+					}
+				}
+				if a.composerKey(chat, k) {
+					return true
+				}
 				if k.Key == ui.KeyEnter && k.Mods == 0 {
 					a.send(k.Text())
 					return true
 				}
 				return false
 			})
+			a.composerSlashView(c, chat, in, box)
 			iconButton(c, iconImage, "attach image", "添加图片",
 				a.orch == nil || a.sending, a.pickImages)
 			// A pasteboard picture can also be attached with a click, for
@@ -629,6 +645,7 @@ func (a *App) composer(c *ui.Context) {
 				(strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
 				func() { a.send(a.draft) })
 		})
+		a.composerModelView(c, chat, box)
 	})
 }
 

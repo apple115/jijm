@@ -154,6 +154,114 @@ func TestTurnEncodesImages(t *testing.T) {
 	}
 }
 
+func TestSessionCapabilityFramesAndSetModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "capabilities-sidecar.sh")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"start"'*)
+      printf '%s\n' '{"type":"ready","session_id":"cap-session"}'
+      printf '%s\n' '{"type":"commands","commands":[{"name":"usage","description":"Usage","argument_hint":"<scope>","aliases":["cost","stats"],"builtin":true},{"name":"review","description":"Review","argument_hint":""}]}'
+      printf '%s\n' '{"type":"models","models":[{"value":"sonnet","display_name":"Sonnet","description":"Model","resolved_model":"claude-sonnet-test"},{"value":"custom","display_name":"Custom","description":"Proxy model"}]}'
+      ;;
+    *'"type":"set_model"'*)
+      printf '{"type":"event","event":%s}\n' "$line"
+      case "$line" in
+        *'"model":"bad"'*) printf '%s\n' '{"type":"error","scope":"set_model","error":"model rejected"}' ;;
+        *'"model":"sonnet"'*) printf '%s\n' '{"type":"model","model":"sonnet"}' ;;
+        *) printf '%s\n' '{"type":"model","model":""}' ;;
+      esac
+      ;;
+    *'"type":"turn"'*)
+      printf '%s\n' '{"type":"commands","commands":[]}'
+      printf '%s\n' '{"type":"event","event":{"type":"system","subtype":"commands_changed","commands":[]}}'
+      printf '%s\n' '{"type":"error","scope":"models","error":"models unavailable"}'
+      printf '%s\n' '{"type":"error","scope":"commands","error":"commands unavailable"}'
+      printf '%s\n' '{"type":"turn_end","session_id":"cap-session","subtype":"success"}'
+      ;;
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Start(ctx, Options{NodePath: "/bin/sh", SidecarPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	waitMessage(t, session.Events()) // ready
+	commands := waitMessage(t, session.Events())
+	if commands.Type != "commands" || len(commands.Commands) != 2 {
+		t.Fatalf("commands frame %+v", commands)
+	}
+	first := commands.Commands[0]
+	if first.Name != "usage" || first.Description != "Usage" || first.ArgumentHint != "<scope>" ||
+		!first.Builtin || !slices.Equal(first.Aliases, []string{"cost", "stats"}) {
+		t.Fatalf("command %+v", first)
+	}
+	if custom := commands.Commands[1]; custom.Builtin || custom.Aliases != nil || custom.ArgumentHint != "" {
+		t.Fatalf("custom command %+v", custom)
+	}
+	models := waitMessage(t, session.Events())
+	if models.Type != "models" || len(models.Models) != 2 || models.Models[0] != (ModelInfo{
+		Value: "sonnet", DisplayName: "Sonnet", Description: "Model", ResolvedModel: "claude-sonnet-test",
+	}) || models.Models[1].ResolvedModel != "" {
+		t.Fatalf("models frame %+v", models)
+	}
+	for _, model := range []string{"sonnet", "bad", ""} {
+		if err := session.SetModel(model); err != nil {
+			t.Fatal(err)
+		}
+		echo := waitMessage(t, session.Events())
+		var request command
+		if err := json.Unmarshal(echo.Event, &request); err != nil {
+			t.Fatal(err)
+		}
+		if echo.Type != "event" || request.Type != "set_model" || request.Model != model {
+			t.Fatalf("set model request %+v", request)
+		}
+		response := waitMessage(t, session.Events())
+		if model == "bad" {
+			if response.Type != "error" || response.Scope != "set_model" || response.Error != "model rejected" {
+				t.Fatalf("set model error %+v", response)
+			}
+		} else if response.Type != "model" || response.Model != model || response.Scope != "" {
+			t.Fatalf("model frame %+v", response)
+		}
+	}
+	if err := session.Turn(ctx, "continue after model error"); err != nil {
+		t.Fatal(err)
+	}
+	empty := waitMessage(t, session.Events())
+	if empty.Type != "commands" || empty.Commands == nil || len(empty.Commands) != 0 {
+		t.Fatalf("empty replacement %+v", empty)
+	}
+	changed := waitMessage(t, session.Events())
+	if changed.Type != "event" || !strings.Contains(string(changed.Event), "commands_changed") {
+		t.Fatalf("changed event %+v", changed)
+	}
+	for _, scope := range []string{"models", "commands"} {
+		failure := waitMessage(t, session.Events())
+		if failure.Type != "error" || failure.Scope != scope || failure.Error != scope+" unavailable" {
+			t.Fatalf("capability error %+v", failure)
+		}
+	}
+	end := waitMessage(t, session.Events())
+	if end.Type != "turn_end" || end.SessionID != "cap-session" || session.SessionID() != "cap-session" {
+		t.Fatalf("session after scoped errors %+v", end)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SetModel("sonnet"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("set model after close: %v", err)
+	}
+}
+
 func TestFindUsesEnvironment(t *testing.T) {
 	path := writeFakeSidecar(t)
 	t.Setenv("JIJM_SIDECAR", path)

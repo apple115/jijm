@@ -639,6 +639,12 @@ func (a *App) stopChat(c *chatState) {
 		return
 	}
 	c.generation++
+	c.commands = nil
+	c.models = nil
+	c.commandsLoaded = false
+	c.modelsLoaded = false
+	c.currentModel = ""
+	c.modelWriteDone = nil
 	old := c.orch
 	c.orch = nil
 	c.orchStarting = false

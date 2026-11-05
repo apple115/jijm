@@ -31,9 +31,27 @@ var ErrUnavailable = errors.New("claude sidecar unavailable")
 // ErrClosed is returned by commands sent after Close.
 var ErrClosed = errors.New("claude session closed")
 
-// Message is one frame from the sidecar.
+// SlashCommand describes one command available in the SDK session.
+type SlashCommand struct {
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	ArgumentHint string   `json:"argument_hint"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Builtin      bool     `json:"builtin,omitempty"`
+}
+
+// ModelInfo describes one model choice reported by the SDK.
+type ModelInfo struct {
+	Value         string `json:"value"`
+	DisplayName   string `json:"display_name"`
+	Description   string `json:"description"`
+	ResolvedModel string `json:"resolved_model,omitempty"`
+}
+
+// Message is one frame from the sidecar. Commands and Models frames replace
+// the previous capability lists, including when their lists are empty.
 type Message struct {
-	Type      string          `json:"type"` // ready / queued / event / turn_end / error / closed
+	Type      string          `json:"type"` // ready / queued / commands / models / model / event / turn_end / error / closed
 	PID       int             `json:"pid,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
@@ -45,7 +63,13 @@ type Message struct {
 	Error   string   `json:"error,omitempty"`
 	// Queued is the sidecar input queue depth from a "queued" frame. It is
 	// nil on every other frame, so a depth of zero is distinguishable.
-	Queued *int `json:"count,omitempty"`
+	Queued   *int           `json:"count,omitempty"`
+	Commands []SlashCommand `json:"commands,omitempty"`
+	Models   []ModelInfo    `json:"models,omitempty"`
+	Model    string         `json:"model,omitempty"`
+	// Scope identifies a failed capability lookup or set_model request;
+	// an empty scope retains the existing session/turn error semantics.
+	Scope string `json:"scope,omitempty"`
 }
 
 // Image is one image attached to a user turn. Data is the file's bytes;
@@ -542,6 +566,12 @@ func (s *Session) Turn(ctx context.Context, text string, images ...Image) error 
 		return err
 	}
 	return s.write(command{Type: "turn", Text: text, Images: images})
+}
+
+// SetModel requests a model for subsequent turns. Success or failure arrives
+// asynchronously on Events as a model frame or an error scoped to set_model.
+func (s *Session) SetModel(model string) error {
+	return s.write(command{Type: "set_model", Model: model})
 }
 
 // Interrupt stops the current turn. The session and live workers remain.
