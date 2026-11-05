@@ -25,8 +25,17 @@ type fakeShellRPC struct {
 	specs   []hc.RunSpec
 	kills   []string
 	rms     []string
+	gets    []string
 	runErr  error
 	killErr error
+	// getState and getErr answer Get; the default is the live terminal hc
+	// keeps after a stream drops.
+	getState   string
+	getErr     error
+	getExit    *int32
+	getReason  *string
+	getGate    chan struct{}
+	getEntered chan struct{}
 	// rmFailures makes the next Rm calls fail, so retry behavior is visible.
 	rmFailures int
 	// runGate, when non-nil, holds every Run until the channel is closed.
@@ -72,6 +81,40 @@ func (f *fakeShellRPC) Run(_ context.Context, spec hc.RunSpec) (hc.RunResult, er
 	}}, nil
 }
 
+func (f *fakeShellRPC) Get(_ context.Context, address string) (hc.Terminal, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, "get")
+	f.gets = append(f.gets, address)
+	state, getErr, exit, reason := f.getState, f.getErr, f.getExit, f.getReason
+	gate, entered, closed := f.getGate, f.getEntered, f.closed
+	f.mu.Unlock()
+
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
+	if closed {
+		return hc.Terminal{}, hc.ErrNotConnected
+	}
+	if getErr != nil {
+		return hc.Terminal{}, getErr
+	}
+	if state == "" {
+		state = "live"
+	}
+	return hc.Terminal{
+		Address:  address,
+		State:    state,
+		ExitCode: exit,
+		Reason:   reason,
+	}, nil
+}
+
 func (f *fakeShellRPC) Kill(_ context.Context, address string) (hc.Terminal, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -108,6 +151,12 @@ func (f *fakeShellRPC) snapshot() (calls, kills, rms []string, specs []hc.RunSpe
 		append([]string(nil), f.rms...), append([]hc.RunSpec(nil), f.specs...)
 }
 
+func (f *fakeShellRPC) getCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.gets...)
+}
+
 // shellHarness drives the Shell panel with a fake hc and an attach stream
 // that never touches the network.
 type shellHarness struct {
@@ -122,6 +171,10 @@ type shellHarness struct {
 	screens    map[*fakeTermConn]*fakeTermScreen
 	attachSize [2]uint16
 	attachErr  error
+	// attachGate holds every attach started after blockAttach, so a test can
+	// move the panel on while a reattach is still opening.
+	attachGate    chan struct{}
+	attachEntered chan struct{}
 }
 
 func newShellHarness(t *testing.T) *shellHarness {
@@ -148,7 +201,17 @@ func (h *shellHarness) attach(_ context.Context, address string, opts hc.AttachO
 	h.mu.Lock()
 	h.attachCall = append(h.attachCall, terminalAttachRecord{address: address, opts: opts})
 	err, size := h.attachErr, h.attachSize
+	gate, entered := h.attachGate, h.attachEntered
 	h.mu.Unlock()
+	if entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +230,40 @@ func (h *shellHarness) newTerm(conn io.ReadWriteCloser, _ bool) (terminalScreen,
 	}
 	h.mu.Unlock()
 	return screen, nil
+}
+
+// blockAttach holds every attach from now on until release runs, signalling
+// each one that entered. A test sets it once the shell is already live.
+func (h *shellHarness) blockAttach() (release func()) {
+	gate := make(chan struct{})
+	h.mu.Lock()
+	h.attachGate = gate
+	h.attachEntered = make(chan struct{}, 8)
+	h.mu.Unlock()
+	return func() { close(gate) }
+}
+
+func (h *shellHarness) waitAttachEntered() {
+	h.t.Helper()
+	h.mu.Lock()
+	entered := h.attachEntered
+	h.mu.Unlock()
+	if entered == nil {
+		h.t.Fatal("attach was not blocked")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case <-entered:
+			return
+		case fn := <-h.posted:
+			fn()
+		case <-time.After(time.Millisecond):
+			if time.Now().After(deadline) {
+				h.t.Fatal("attach never started")
+			}
+		}
+	}
 }
 
 func (h *shellHarness) waitFor(what string, cond func() bool) {
@@ -646,6 +743,254 @@ func TestShellExitShowsCodeAndRestartReplacesIt(t *testing.T) {
 	if !oldConn.isClosed() {
 		t.Fatal("restart left the old stream open")
 	}
+}
+
+// TestShellReattachesWhenStreamDropsButTerminalLives: a bare EOF is not a
+// program exit. hc still reports the terminal live, so the panel attaches the
+// same address again at the last laid-out size and goes back to live without
+// touching the terminal.
+func TestShellReattachesWhenStreamDropsButTerminalLives(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	address, name := a.shell.address, a.shell.name
+	on, cwd := a.shell.on, a.shell.cwd
+	oldConn := h.connFor(address)
+	oldScreen := h.screenFor(oldConn)
+	a.shell.cols, a.shell.rows = 133, 41
+
+	oldConn.end(io.EOF)
+	h.waitFor("reattached", func() bool {
+		return a.shell.phase == shellLive && len(h.attachCalls()) == 2
+	})
+
+	attaches := h.attachCalls()
+	if got := attaches[1]; got.address != address ||
+		got.opts.Cols != 133 || got.opts.Rows != 41 {
+		t.Fatalf("reattach %+v, want %s at 133x41", got, address)
+	}
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != address {
+		t.Fatalf("liveness checks %v, want one for %q", got, address)
+	}
+	newConn := h.connFor(address)
+	if newConn == oldConn {
+		t.Fatal("the panel kept the dead stream")
+	}
+	if got := h.screenFor(newConn); got == nil || a.shell.screen != got {
+		t.Fatalf("new screen %v is not the one shown", got)
+	}
+	if !oldScreen.isClosed() {
+		t.Fatal("the screen of the dropped stream was kept")
+	}
+	// The terminal is the same shell: its identity and target survive.
+	if a.shell.address != address || a.shell.name != name ||
+		a.shell.on != on || a.shell.cwd != cwd {
+		t.Fatalf("reattach changed the shell: address=%q name=%q on=%q cwd=%q",
+			a.shell.address, a.shell.name, a.shell.on, a.shell.cwd)
+	}
+	if a.shell.retries != 0 || a.shell.retryTimer != nil {
+		t.Fatalf("reconnect state left behind: retries=%d timer=%v", a.shell.retries, a.shell.retryTimer)
+	}
+	// A broken stream must never end the terminal.
+	_, kills, rms, _ := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("reattach ended the terminal: kills %v rms %v", kills, rms)
+	}
+}
+
+// TestShellStreamDropWhenTerminalIsGoneShowsCleanExit: hc says the terminal
+// no longer exists, so the shell ended while the stream was down. The panel
+// shows an exit state with a readable reason, never a bare EOF.
+func TestShellStreamDropWhenTerminalIsGoneShowsCleanExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		get  func(*fakeShellRPC)
+	}{
+		{"not found", func(f *fakeShellRPC) {
+			f.getErr = &hc.RPCError{Code: -32000, Message: "not_found"}
+		}},
+		{"finished without facts", func(f *fakeShellRPC) { f.getState = "finished" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newShellHarness(t)
+			a := h.app
+			a.cwd = "/w"
+			a.selectInspectorTab(inspectorShell)
+			h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+			address := a.shell.address
+			h.runner.mu.Lock()
+			tc.get(h.runner)
+			h.runner.mu.Unlock()
+
+			h.connFor(address).end(io.EOF)
+			h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
+
+			if n := len(h.attachCalls()); n != 1 {
+				t.Fatalf("attach calls %d, want no reattach", n)
+			}
+			text, ok := shellExitSummary(a.shell.exitErr)
+			if text != errShellConnectionLost.Error() || ok {
+				t.Fatalf("summary %q ok=%v, want the lost connection", text, ok)
+			}
+			tt := ui.NewTester(a.View, 1100, 720)
+			if !tt.HasText(errShellConnectionLost.Error()) {
+				t.Fatalf("clean exit message missing: %q", tt.Texts())
+			}
+			if strings.Contains(strings.Join(tt.Texts(), " "), "EOF") {
+				t.Fatalf("a bare EOF reached the panel: %q", tt.Texts())
+			}
+			_, kills, rms, _ := h.runner.snapshot()
+			if len(kills) != 0 || len(rms) != 0 {
+				t.Fatalf("a gone terminal was ended again: kills %v rms %v", kills, rms)
+			}
+		})
+	}
+}
+
+// TestShellExitCodeDoesNotReattach: the core's CLOSE carried the program's
+// exit code, so the shell really ended; there is nothing to ask hc about.
+func TestShellExitCodeDoesNotReattach(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	address := a.shell.address
+
+	code := int32(3)
+	h.connFor(address).end(&hc.AttachCloseError{Reason: "exit", ExitCode: &code})
+	h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
+
+	if got := h.runner.getCalls(); len(got) != 0 {
+		t.Fatalf("a real exit asked hc about the terminal: %v", got)
+	}
+	if n := len(h.attachCalls()); n != 1 {
+		t.Fatalf("attach calls %d, want no reattach", n)
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("退出码 3") {
+		t.Fatalf("exit code missing: %q", tt.Texts())
+	}
+}
+
+// TestShellCloseWhileReattachPendingCancelsIt covers the generation guard:
+// a close or restart while a reattach is opening stops the attempt and any
+// stream that still arrives is closed, not installed.
+func TestShellCloseWhileReattachPendingCancelsIt(t *testing.T) {
+	setup := func(t *testing.T) (*shellHarness, *App, string, *fakeTermConn) {
+		h := newShellHarness(t)
+		a := h.app
+		a.cwd = "/w"
+		a.selectInspectorTab(inspectorShell)
+		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+		address := a.shell.address
+		conn := h.connFor(address)
+		return h, a, address, conn
+	}
+
+	t.Run("close", func(t *testing.T) {
+		h, a, address, conn := setup(t)
+		release := h.blockAttach()
+		conn.end(io.EOF)
+		h.waitAttachEntered()
+
+		a.closeShell()
+		release()
+
+		h.waitFor("the late stream is closed", func() bool {
+			late := h.connFor(address)
+			return late != nil && late != conn && late.isClosed()
+		})
+		if a.shell.phase != shellIdle || a.shell.address != "" || a.shell.retryTimer != nil {
+			t.Fatalf("close left phase=%d address=%q", a.shell.phase, a.shell.address)
+		}
+		// Close still ends the terminal it owns.
+		h.waitFor("close ends the terminal", func() bool {
+			_, kills, rms, _ := h.runner.snapshot()
+			return hasCall(kills, address) && hasCall(rms, address)
+		})
+	})
+
+	t.Run("restart", func(t *testing.T) {
+		h, a, address, conn := setup(t)
+		release := h.blockAttach()
+		conn.end(io.EOF)
+		h.waitAttachEntered()
+
+		a.restartShell()
+		release()
+
+		h.waitFor("the new shell is live", func() bool {
+			return a.shell.phase == shellLive && a.shell.address != address
+		})
+		h.waitFor("the late stream is closed", func() bool {
+			late := h.connFor(address)
+			return late != nil && late != conn && late.isClosed()
+		})
+		_, kills, _, _ := h.runner.snapshot()
+		if !hasCall(kills, address) {
+			t.Fatalf("restart did not end the old terminal: kills %v", kills)
+		}
+	})
+}
+
+// TestShellStreamDropAfterPersonExitShowsCleanExit: the person typed exit
+// while the stream happened to drop first. hc still reports the finished
+// terminal and its exit code, so the panel shows that rather than "EOF".
+func TestShellStreamDropAfterPersonExitShowsCleanExit(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	h.runner.getState = "finished"
+	code := int32(0)
+	reason := "exit"
+	h.runner.getExit = &code
+	h.runner.getReason = &reason
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+
+	h.connFor(a.shell.address).end(io.EOF)
+	h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
+
+	if n := len(h.attachCalls()); n != 1 {
+		t.Fatalf("attach calls %d, want no reattach", n)
+	}
+	text, ok := shellExitSummary(a.shell.exitErr)
+	if text != "退出码 0" || !ok {
+		t.Fatalf("summary %q ok=%v, want a clean exit", text, ok)
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	if !tt.HasText("退出码 0") {
+		t.Fatalf("clean exit missing: %q", tt.Texts())
+	}
+}
+
+// TestShellReattachRetriesWhenHCDoesNotAnswer: a failed liveness check is
+// retried on the bounded backoff, and the shell recovers once hc answers.
+func TestShellReattachRetriesWhenHCDoesNotAnswer(t *testing.T) {
+	old := shellReconnectDelays
+	shellReconnectDelays = []time.Duration{0, 5 * time.Millisecond, 5 * time.Millisecond}
+	t.Cleanup(func() { shellReconnectDelays = old })
+
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/w"
+	h.runner.getErr = hc.ErrNotConnected
+	a.selectInspectorTab(inspectorShell)
+	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
+	address := a.shell.address
+
+	h.connFor(address).end(io.EOF)
+	h.waitFor("first liveness check", func() bool { return len(h.runner.getCalls()) == 1 })
+	h.runner.mu.Lock()
+	h.runner.getErr = nil
+	h.runner.mu.Unlock()
+
+	h.waitFor("reattached", func() bool {
+		return a.shell.phase == shellLive && len(h.attachCalls()) == 2
+	})
 }
 
 func TestShellStopKillsAndRemoves(t *testing.T) {

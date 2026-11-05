@@ -36,12 +36,28 @@ const (
 // may answer only after its own deadline.
 var shellStopTimeout = 3 * time.Second
 
+// shellReconnectDelays is the bounded backoff after the attach stream drops
+// without the program's exit facts. The first attempt is immediate: the
+// terminal is usually still alive and the person is looking at it. It is a
+// variable so a test can shorten the episode.
+var shellReconnectDelays = []time.Duration{0, 250 * time.Millisecond, time.Second, 2 * time.Second}
+
+// shellGetTimeout bounds the liveness check, so a half-open hc cannot hold a
+// reattach for long.
+var shellGetTimeout = 2 * time.Second
+
+// errShellConnectionLost stands in for a stream that ended without the
+// program's exit facts. A bare "EOF" only says the wire closed, which is
+// nothing a person can act on.
+var errShellConnectionLost = errors.New("连接已断开")
+
 type shellPhase uint8
 
 const (
 	shellIdle shellPhase = iota
 	shellStarting
 	shellLive
+	shellReconnecting
 	shellExited
 	shellFailed
 )
@@ -50,6 +66,7 @@ const (
 // interface so tests can run without a connection.
 type shellRPC interface {
 	Run(ctx context.Context, spec hc.RunSpec) (hc.RunResult, error)
+	Get(ctx context.Context, address string) (hc.Terminal, error)
 	Kill(ctx context.Context, address string) (hc.Terminal, error)
 	Rm(ctx context.Context, address string) (hc.RemoveResult, error)
 }
@@ -149,8 +166,14 @@ type shellPanelState struct {
 	cleanupWG sync.WaitGroup
 
 	// cols and rows are the last size the view actually laid out at, so a
-	// restart keeps the screen the size the person sees.
+	// restart and a reattach keep the screen the size the person sees.
 	cols, rows int
+
+	// retries counts the attempts of the current reconnect episode and
+	// retryTimer is its pending backoff. The timer is stopped whenever the
+	// panel moves on, so a late callback only meets a generation check.
+	retries    int
+	retryTimer *time.Timer
 
 	// wantFocus asks the live screen to take the keyboard once it is
 	// drawn. AutoFocus only fires on the frame an element is born, and the
@@ -519,18 +542,251 @@ func (a *App) finishShellExit(gen int, err error) {
 	if gen != s.gen || s.phase != shellLive {
 		return
 	}
+	if shellExitedOnItsOwn(err) {
+		s.phase = shellExited
+		s.exitErr = err
+		return
+	}
+	// The stream ended without the program's exit facts (a bare EOF, a
+	// transport error, or a CLOSE with neither code nor signal). The
+	// terminal may still be alive in hc, so ask before writing it off; the
+	// last screen stays and the header says it is reconnecting.
+	a.startShellReconnect(gen, err)
+}
+
+// shellExitedOnItsOwn reports whether err carries the program's own exit
+// facts. Only the core's CLOSE with an exit code or signal proves the
+// program ended; anything else may be a dropped stream over a live shell.
+func shellExitedOnItsOwn(err error) bool {
+	var closeErr *hc.AttachCloseError
+	return errors.As(err, &closeErr) && (closeErr.ExitCode != nil || closeErr.Signal != nil)
+}
+
+// shellLostMessage names a broken stream in words a person can read. A
+// transport error that says more than "the wire closed" is kept.
+func shellLostMessage(err error) string {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, hc.ErrStreamClosed) {
+		return errShellConnectionLost.Error()
+	}
+	if msg := strings.TrimSpace(err.Error()); msg != "" && msg != "EOF" {
+		return msg
+	}
+	return errShellConnectionLost.Error()
+}
+
+// startShellReconnect begins one reconnect episode for the same address. A
+// broken stream is not a reason to end the terminal: only close, restart,
+// stop or an hc reconnect may Kill/Rm it.
+func (a *App) startShellReconnect(gen int, err error) {
+	s := &a.shell
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	// The stream is over; let it go but keep the screen, so the person still
+	// sees their output while the panel reconnects.
+	if s.conn != nil {
+		closeTerminalConn(s.conn)
+		s.conn = nil
+	}
+	s.err = shellLostMessage(err)
+	s.phase = shellReconnecting
+	s.retries = 0
+	a.scheduleShellReattach(gen)
+}
+
+// scheduleShellReattach waits one backoff step before asking hc again, or
+// gives up when the budget is spent. It never blocks the UI thread.
+func (a *App) scheduleShellReattach(gen int) {
+	s := &a.shell
+	if gen != s.gen || s.phase != shellReconnecting {
+		return
+	}
+	if s.retries >= len(shellReconnectDelays) {
+		// hc never said whether the terminal survived. Do not show a stale
+		// screen with no way forward: offer a restart, with the connection
+		// named as lost rather than a bare EOF.
+		s.phase = shellFailed
+		return
+	}
+	delay := shellReconnectDelays[s.retries]
+	s.retries++
+	s.retryTimer = time.AfterFunc(delay, func() {
+		a.shellPost(func() { a.shellReattachFired(gen) })
+	})
+}
+
+// shellReattachFired runs one scheduled attempt on the UI thread. A callback
+// from a shell the panel already left is dropped by the generation check.
+func (a *App) shellReattachFired(gen int) {
+	s := &a.shell
+	if gen != s.gen || s.phase != shellReconnecting {
+		return
+	}
+	s.retryTimer = nil
+	a.reattachShell(gen)
+}
+
+// reattachShell asks hc whether the terminal is still live and, if it is,
+// attaches the same address again at the last laid-out size. Both steps run
+// in the background; their results come back through shellPost.
+func (a *App) reattachShell(gen int) {
+	s := &a.shell
+	address := s.address
+	if address == "" {
+		s.phase = shellFailed
+		s.err = errShellConnectionLost.Error()
+		return
+	}
+	rpc := a.shellClient()
+	if rpc == nil {
+		s.phase = shellFailed
+		s.err = errTerminalNoHC.Error()
+		return
+	}
+	cols, rows := s.cols, s.rows
+	if cols <= 0 || rows <= 0 {
+		cols, rows = terminalDefaultCols, terminalDefaultRows
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	attach := a.shellAttachFunc()
+	newTerm := a.shellNewFunc()
+	go func() {
+		getCtx, getCancel := context.WithTimeout(ctx, shellGetTimeout)
+		term, err := rpc.Get(getCtx, address)
+		getCancel()
+		if ctx.Err() != nil {
+			// close, restart, stop or an hc reconnect moved the panel on.
+			return
+		}
+		if err != nil {
+			if isNotFound(err) {
+				a.shellPost(func() { a.finishShellGone(gen, hc.Terminal{}) })
+				return
+			}
+			a.shellPost(func() { a.finishShellReattachFailure(gen, err) })
+			return
+		}
+		if term.State != "live" {
+			a.shellPost(func() { a.finishShellGone(gen, term) })
+			return
+		}
+		conn, err := attach(ctx, address, hc.AttachOptions{
+			Cols: uint16(cols),
+			Rows: uint16(rows),
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			a.shellPost(func() { a.finishShellReattachFailure(gen, err) })
+			return
+		}
+		screen, err := newTerm(conn, false)
+		if err != nil {
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				return
+			}
+			a.shellPost(func() { a.finishShellReattachFailure(gen, err) })
+			return
+		}
+		if ctx.Err() != nil {
+			// The panel moved on while this stream was opening: close what
+			// was built rather than leak it.
+			_ = screen.Close()
+			_ = conn.Close()
+			return
+		}
+		// The reattached stream may report a different size than the one we
+		// asked for; match what it has, like the first attach does.
+		if sizeCols, sizeRows := conn.Size(); sizeCols > 0 && sizeRows > 0 {
+			screen.Resize(int(sizeCols), int(sizeRows))
+		}
+		a.shellPost(func() { a.finishShellReattach(gen, conn, screen) })
+	}()
+}
+
+// finishShellReattach installs the reattached stream when the panel is still
+// on the same generation. A stream that arrives late is closed, never shown.
+func (a *App) finishShellReattach(gen int, conn terminalConn, screen terminalScreen) {
+	s := &a.shell
+	if gen != s.gen || s.phase != shellReconnecting {
+		if screen != nil {
+			_ = screen.Close()
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return
+	}
+	// The old screen showed the dropped stream. Replace it with the one that
+	// speaks for the same terminal; address, name, target and cwd are kept.
+	if s.screen != nil {
+		_ = s.screen.Close()
+	}
+	s.conn, s.screen = conn, screen
+	s.phase = shellLive
+	s.err, s.exitErr = "", nil
+	s.retries = 0
+	s.retryTimer = nil
+	a.watchShellDone(gen)
+}
+
+// finishShellReattachFailure spends one attempt of the episode. The panel
+// stays in the reconnecting state, with the last screen still shown.
+func (a *App) finishShellReattachFailure(gen int, err error) {
+	s := &a.shell
+	if gen != s.gen || s.phase != shellReconnecting {
+		return
+	}
+	s.err = shellLostMessage(err)
+	a.scheduleShellReattach(gen)
+}
+
+// finishShellGone handles hc saying the terminal is no longer live. The
+// program ended while the stream was down, so there is no CLOSE to carry its
+// facts; a finished terminal may still report them, and the summary prefers
+// them over a bare "EOF".
+func (a *App) finishShellGone(gen int, term hc.Terminal) {
+	s := &a.shell
+	if gen != s.gen || s.phase != shellReconnecting {
+		return
+	}
 	s.phase = shellExited
-	s.exitErr = err
+	s.exitErr = shellGoneExit(term)
+}
+
+// shellGoneExit recovers the exit facts hc reports for a finished terminal.
+// Without any, the summary names the lost connection rather than inventing
+// an exit code.
+func shellGoneExit(term hc.Terminal) error {
+	if term.ExitCode == nil {
+		return errShellConnectionLost
+	}
+	reason := ""
+	if term.Reason != nil {
+		reason = *term.Reason
+	}
+	return &hc.AttachCloseError{Reason: reason, ExitCode: term.ExitCode}
 }
 
 // clearShell closes the stream and the emulator, invalidates results in
 // flight and forgets the shell, returning the live address to end in hc.
 // A pending start is cancelled; its goroutine ends its own terminal when
-// hc answers. The last layout size is kept for the next start.
+// hc answers. A pending reattach is cancelled the same way: the generation
+// bump drops its callback and its context ends a stream that still opens.
+// The last layout size is kept for the next start.
 func (a *App) clearShell() string {
 	s := &a.shell
 	address := s.address
 	s.gen++
+	if s.retryTimer != nil {
+		s.retryTimer.Stop()
+		s.retryTimer = nil
+	}
+	s.retries = 0
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -719,6 +975,11 @@ func (a *App) shellPanelView(c *ui.Context) {
 		a.shellFailedState(c)
 	case shellLive:
 		a.shellScreen(c, true)
+	case shellReconnecting:
+		// Keep the last screen: it is still the person's output. The header
+		// spinner is the state, and no keys are claimed while the stream is
+		// down, so typing cannot look as if it reached the shell.
+		a.shellScreen(c, false)
 	case shellExited:
 		ui.Column(c).Grow(1).Children(func() {
 			a.shellScreen(c, false)
@@ -777,6 +1038,12 @@ func (a *App) shellHeader(c *ui.Context) {
 		switch s.phase {
 		case shellStarting:
 			a.spinner(c, "shell", t.TextMuted)
+		case shellReconnecting:
+			// The warning color says the stream is down, not merely busy:
+			// keys typed at the screen are not reaching the shell.
+			ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(t.Warning).
+				Tooltip(s.err)
+			ic.Rotate(ic.Loop("shell", time.Second, ui.Linear) * 360)
 		case shellLive:
 			ui.Icon(c, iconDot).FontSize(6).TextColor(t.Success).Tooltip("已连接")
 		case shellExited:
