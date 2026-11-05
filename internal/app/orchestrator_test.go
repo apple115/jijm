@@ -36,6 +36,7 @@ func TestStartChatOrchestratorUsesALocalProjectCwd(t *testing.T) {
 	a := New("")
 	a.runCtx = context.Background()
 	a.cwd = "/local/work"
+	a.hcPath = "/opt/hc/bin/hc"
 	a.projects = []Project{{ID: "p1", Name: "app", Path: "/local/app"}}
 	c := newChatState("chat 1", "p1")
 	a.chats = []*chatState{c}
@@ -48,8 +49,41 @@ func TestStartChatOrchestratorUsesALocalProjectCwd(t *testing.T) {
 	if opts.Cwd != "/local/app" {
 		t.Fatalf("local project cwd %q, want /local/app", opts.Cwd)
 	}
-	if !strings.Contains(opts.SystemPrompt, "Cwd: /local/app") {
+	if !strings.Contains(opts.SystemPrompt, "Project cwd: /local/app") {
 		t.Fatalf("prompt lost the local project path:\n%s", opts.SystemPrompt)
+	}
+	if opts.HCPath != "/opt/hc/bin/hc" {
+		t.Fatalf("sidecar hc path %q, want the resolved executable", opts.HCPath)
+	}
+}
+
+// A chat with no project still gets the supervisor contract, the shell cwd
+// and the chat scope: nothing it needs lives only in the README.
+func TestChatPromptCarriesRuntimeContextWithoutAProject(t *testing.T) {
+	a := New("")
+	a.cwd = "/local/work"
+	c := newChatState("chat 1", "")
+
+	prompt, cwd, project := a.chatPrompt(c)
+	if cwd != "/local/work" || project != nil {
+		t.Fatalf("cwd %q, project %+v", cwd, project)
+	}
+	for _, want := range []string{
+		"Shell cwd: /local/work",
+		"start workers with --cwd /local/work",
+		"hc runs on the local machine",
+		"hc exec openssl rand -hex 8",
+		"jijm.run=",
+		"jijm.kind=",
+		"Active chat: chat 1",
+		"jijm.chat=" + c.meta.ID,
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "Active project:") {
+		t.Errorf("a chat without a project got the project contract:\n%s", prompt)
 	}
 }
 
@@ -79,9 +113,14 @@ func TestStartChatOrchestratorKeepsLocalCwdForARemoteProject(t *testing.T) {
 	if opts.Cwd != "/local/work" {
 		t.Fatalf("remote project cwd %q, want the local /local/work", opts.Cwd)
 	}
-	if !strings.Contains(opts.SystemPrompt, "Machine: box") ||
-		!strings.Contains(opts.SystemPrompt, "Cwd: /srv/app") {
+	if !strings.Contains(opts.SystemPrompt, "Project machine: box") ||
+		!strings.Contains(opts.SystemPrompt, "Project cwd: /srv/app") {
 		t.Fatalf("prompt lost the remote project contract:\n%s", opts.SystemPrompt)
+	}
+	// The sidecar's own cwd is local; the prompt must not let the agent
+	// mistake the remote path for it.
+	if !strings.Contains(opts.SystemPrompt, "Shell cwd: /local/work") {
+		t.Fatalf("prompt lost the shell cwd:\n%s", opts.SystemPrompt)
 	}
 }
 

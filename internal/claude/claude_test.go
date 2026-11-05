@@ -246,6 +246,108 @@ func TestCleanEnvDropsHCAndChildSession(t *testing.T) {
 	}
 }
 
+func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
+	for _, want := range []string{
+		"Run only hc commands",
+		"hc run --bg --no-parent --name <unique-name> --cwd <cwd>",
+		"jijm.run=$(hc exec openssl rand -hex 8)",
+		"jijm.kind=<claude|codex|pi>",
+		"hc wait <address>",
+		"hc read <address> --lines N",
+		"reason=timeout is a check-in, not a failure",
+		"Never infer success",
+		"End every turn with",
+	} {
+		if !strings.Contains(SupervisorPrompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, SupervisorPrompt)
+		}
+	}
+	// The orchestrator is not an hc terminal: it has no $HC_TERMINAL_ID and
+	// no children, so it must not be told to use either.
+	for _, bad := range []string{"$HC_TERMINAL_ID", "--children"} {
+		if strings.Contains(SupervisorPrompt, bad) {
+			t.Errorf("prompt claims a facility the orchestrator lacks: %q", bad)
+		}
+	}
+}
+
+func TestEnvironmentPromptStatesCwdAndMachine(t *testing.T) {
+	got := EnvironmentPrompt("/work/app")
+	for _, want := range []string{
+		"Shell cwd: /work/app",
+		"start workers with --cwd /work/app",
+		"hc machine ls",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt %q lacks %q", got, want)
+		}
+	}
+	// An unknown cwd must not be presented as a real path.
+	if empty := EnvironmentPrompt("  "); strings.Contains(empty, "Shell cwd:") ||
+		!strings.Contains(empty, "hc machine ls") {
+		t.Errorf("empty-cwd prompt %q", empty)
+	}
+}
+
+// The agent invokes `hc` itself, so the resolved executable must win over
+// whatever PATH the sidecar inherited or read from Claude's settings.
+func TestStartPrependsHCToTheSidecarPath(t *testing.T) {
+	dir := t.TempDir()
+	hcDir := filepath.Join(dir, "hcbin")
+	script := filepath.Join(dir, "path-sidecar.sh")
+	body := `#!/bin/sh
+printf '{"type":"ready","session_id":"%s"}\n' "$PATH"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Start(ctx, Options{
+		NodePath:    "/bin/sh",
+		SidecarPath: script,
+		HCPath:      filepath.Join(hcDir, "hc"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	ready := waitMessage(t, session.Events())
+	if !strings.HasPrefix(ready.SessionID, hcDir+string(os.PathListSeparator)) {
+		t.Fatalf("sidecar PATH %q does not start with %q", ready.SessionID, hcDir)
+	}
+}
+
+func TestWithHCPathPrependsTheResolvedDirectory(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	got := withHCPath([]string{"HOME=/h", "PATH=/usr/bin:/bin"}, "/opt/hc/bin/hc")
+	want := []string{"HOME=/h", "PATH=" + "/opt/hc/bin" + sep + "/usr/bin:/bin"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("withHCPath() = %v, want %v", got, want)
+	}
+
+	// Already first: untouched.
+	env := []string{"PATH=/opt/hc/bin:/usr/bin"}
+	if got := withHCPath(env, "/opt/hc/bin/hc"); !slices.Equal(got, env) {
+		t.Fatalf("withHCPath() = %v, want %v", got, env)
+	}
+
+	// No absolute path, or no PATH at all, is still safe.
+	if got := withHCPath([]string{"PATH=/bin"}, ""); !slices.Equal(got, []string{"PATH=/bin"}) {
+		t.Fatalf("empty hc path changed the env: %v", got)
+	}
+	if got := withHCPath([]string{"HOME=/h"}, "/opt/hc/bin/hc"); !slices.Equal(got,
+		[]string{"HOME=/h", "PATH=/opt/hc/bin"}) {
+		t.Fatalf("missing PATH: %v", got)
+	}
+}
+
 func TestWithForcedPersistenceAddsDefault(t *testing.T) {
 	got := withForcedPersistence([]string{"PATH=/bin"})
 	want := []string{"PATH=/bin", "CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1"}

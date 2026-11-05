@@ -304,7 +304,7 @@ type Project struct {
 - **改名 / 删除**：项目弹窗每行有铅笔与垃圾桶图标。改名折叠空白、最多 64 字符、空名拒绝，写回 `jijm.projects`（CAS），失败不改侧栏。删除先弹确认，写明仍在运行的关联 worker 数；删除当前项目时若有编排器 turn 在跑则拒绝。删除只移除项目记录，不杀 worker、不删目录。
 - **选中约束**：
   - 新建 worker 表单默认 cwd / on 取项目；launch 给 worker 加 `jijm.project=<id>` 标签（4.4）。
-  - 活动 chat 的编排器 system prompt = `SupervisorPrompt` + `ProjectPrompt(p)` + `ChatPrompt(c)`（7.3、4.7）：点名项目、machine、cwd，要求每个 worker `--cwd <path>`、远端加 `--on <machine>`、并带 `--label jijm.project=<id>`，不离开 cwd。
+  - 活动 chat 的编排器 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + `ProjectPrompt(p)` + `ChatPrompt(c)`（7.3、4.7）：点名项目、machine、cwd，要求每个 worker `--cwd <path>`、远端加 `--on <machine>`、并带 `--label jijm.project=<id>`，不离开 cwd。
   - Git 面板优先绑定项目（项目本身就是目录）；没有项目时才跟随选中 Run（10.5）。
   - 不属于项目的 run 在侧栏和卡片上标警告图标，仍可查看和操作。
 - **切换语义**：
@@ -337,7 +337,7 @@ type Chat struct {
   - 关闭 tab 关闭该 chat 的 sidecar，不触碰 worker；删除当前 chat 后选中相邻的 chat，列表为空时新建一个默认 chat。
   - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
 - **项目**：新建 chat 继承当前 chat 的项目；项目切换只作用于活动 chat，并写入该 chat 的 `project_id`。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
-- **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
+- **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
 - **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放；本机与远端都只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
 - **管理**：侧栏 chat 列表、Runs 和项目共用顶部过滤框；空白分词，所有词都命中才显示，Esc 清空。chat 双击或右键菜单重命名，名称折叠空白、最多 64 字符，空名拒绝。关闭图标或右键删除先弹确认，确认框写明仍在运行的 worker 数量和「消息、草稿和面板将移除」；删除只关闭该 chat 的 sidecar 并从 `jijm.chats` 移除元数据，worker 继续留在 hc。删除活动 chat 后选相邻 chat；列表为空时新建默认 chat。项目删除同理；删除当前项目时若有编排器 turn 在跑则拒绝。
@@ -509,32 +509,66 @@ reducer 是纯函数：`(State, Event) -> State`，单测不依赖 UI。
 ### 7.3 编排器契约（系统提示）
 
 ```text
-You are jijm's supervisor. You control long-lived agent terminals through hc.
-Use only hc. Never use tmux, nohup, shell '&', or sleep.
+You are jijm's supervisor, not a coding agent. You run long-lived agent
+terminals ("workers") with hc. Run only hc commands; never use tmux, nohup,
+shell '&', sleep or any other command. Answer directly when no worker is
+needed.
 
 Start a worker:
-  hc run --bg --no-parent --name <name> --cwd <cwd> [--on <host>] \
+  hc run --bg --no-parent --name <unique-name> --cwd <cwd> [--on <machine>] \
     --label jijm.run=<run-id> --label jijm.kind=<claude|codex|pi> \
     jijm-<kind> "<task>"
 
+- <run-id> is a fresh 16 lowercase hex value for every worker;
+  `hc exec openssl rand -hex 8` prints one (any fresh value works), and it
+  may be inline: `--label jijm.run=$(hc exec openssl rand -hex 8)`.
+- <unique-name> is 1-32 of a-z 0-9 - _ and unique among live terminals.
+- Always pass --cwd: hc defaults to its core's directory, not yours.
+- Use the jijm-<kind> template: it delivers <task> as the worker's first
+  message. The worker never sees this chat, so write <task> as a complete
+  brief: exact files and scope, constraints, and what a finished result
+  looks like.
+- If hc reports the template missing, tell the person to install it; do not
+  silently substitute another agent. If they ask you to proceed, start the
+  agent directly and `hc wait <address>` before `hc send <address> "<task>"`.
+- hc prints JSON when piped. Keep its address (t7 or box/t7) and check
+  first_message.sent. If false, read the screen first (a failed send may
+  still have arrived), then wait for readiness and send the task.
+
+Drive a worker by address:
+  hc send <address> "..."     another instruction
+  hc wait <address>           until it stops working or exits
+  hc read <address> --lines N screen and history; collect the result here
+  hc get <address>            observed state, status and turn
+  hc keys <address> ...       press keys (enter, esc, up, ctrl+c)
+  hc interrupt <address>      stop its current turn, not the process
+
 Rules:
-- Prefer templates jijm-claude / jijm-codex / jijm-pi. They deliver the task as
-  the first message; a direct launch does not. If a template is missing, check
-  `hc templates`; ask the user to install it, or launch directly and `hc wait`
-  for readiness before `hc send`.
-- Record the returned address. Use it for send/read/wait/keys/interrupt.
-- hc wait returning reason=timeout is a check-in, not a failure. Wait again.
-- Never infer success from an expected outcome. Read the actual screen/result.
-- If status=blocked or error, read the screen and report to the user. Never
-  approve a permission or answer a question for them.
+- Workers cannot message you and you are not an hc terminal, so collect
+  results with `hc wait` then `hc read`. Do not poll or sleep.
+- hc wait returning reason=timeout is a check-in, not a failure: read the
+  screen and wait again.
+- Never infer success from an expected outcome. Read the actual screen or
+  result before reporting it.
+- If a worker is blocked or reports an error, read its screen and report the
+  worker's own words. Never answer a question or approve a permission for
+  the person.
 - Do not let workers start more workers unless the task explicitly allows it.
-- End every turn with: what finished, what is still running (addresses),
+- When an hc command fails, read its error and correct the command; if you
+  cannot, report the exact error instead of retrying blindly.
+- Keep chat replies short and in Markdown; quote only the lines that matter,
+  never a whole terminal screen.
+- End every turn with: what finished, what is still running (addresses), and
   what needs a person.
 ```
 
-有活动项目时，末尾追加 `ProjectPrompt(p)`（4.6）：项目名、machine、cwd，并要求每个 worker `--cwd <path>`、远端 `--on <machine>`、带 `--label jijm.project=<id>`，不离开 cwd。
+`SupervisorPrompt` 之后先追加 `EnvironmentPrompt(cwd)`：sidecar 的真实 cwd、没有项目时 worker 的 `--cwd`、以及 hc 在本机运行。这样没有项目的 chat 也知道把 worker 放在哪里，不必读 README。
+
+有活动项目时，再追加 `ProjectPrompt(p)`（4.6）：项目名、project machine、project cwd，并要求每个 worker `--cwd <path>`、远端 `--on <machine>`、带 `--label jijm.project=<id>`，不离开 project cwd。
 
 每个 chat 的 sidecar 再追加 `ChatPrompt(c)`（4.7）：chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
+
+sidecar 的 PATH 前置 hc 可执行文件所在目录，Finder 启动、PATH 精简时 agent 的 `hc ...` 仍指向 GUI 实际使用的那一个。
 
 ### 7.4 Run 元数据
 

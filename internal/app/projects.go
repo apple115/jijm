@@ -239,7 +239,8 @@ func pathWithin(root, child string) bool {
 
 // ProjectPrompt is appended to the supervisor prompt while a project is
 // active. It names the project and makes its cwd, machine and label part
-// of every worker the orchestrator starts.
+// of every worker the orchestrator starts. The labels say "Project" so they
+// cannot be mistaken for the orchestrator's own cwd and machine.
 func ProjectPrompt(p Project) string {
 	if strings.TrimSpace(p.ID) == "" {
 		return ""
@@ -247,9 +248,9 @@ func ProjectPrompt(p Project) string {
 	var b strings.Builder
 	b.WriteString("\n\nActive project: ")
 	b.WriteString(p.Name)
-	b.WriteString("\nMachine: ")
+	b.WriteString("\nProject machine: ")
 	b.WriteString(p.Host())
-	b.WriteString("\nCwd: ")
+	b.WriteString("\nProject cwd: ")
 	b.WriteString(p.Path)
 	b.WriteString("\nEvery worker you start belongs to this project:\n")
 	b.WriteString("- pass --cwd ")
@@ -262,8 +263,10 @@ func ProjectPrompt(p Project) string {
 	}
 	b.WriteString("- add --label jijm.project=")
 	b.WriteString(p.ID)
+	b.WriteString("\n- find them with hc ls --label jijm.project=")
+	b.WriteString(p.ID)
 	b.WriteString("\n")
-	b.WriteString("- keep the worker inside the cwd; never leave it\n")
+	b.WriteString("- keep the worker inside the project cwd; never leave it\n")
 	return b.String()
 }
 
