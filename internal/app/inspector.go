@@ -94,6 +94,11 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 // person's own process and keeps running; it starts on first open.
 func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
+		// Clicking the tab already shown means to go back to typing
+		// there, as the click left the keyboard on the button.
+		if tab == inspectorShell {
+			a.focusShellPanel()
+		}
 		return
 	}
 	a.inspector.tab = tab
@@ -101,6 +106,7 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.ensureFilesLoaded()
 	}
 	if tab == inspectorShell {
+		a.focusShellPanel()
 		a.ensureShell()
 	}
 	a.syncTerminalPanel()

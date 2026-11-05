@@ -152,6 +152,12 @@ type shellPanelState struct {
 	// restart keeps the screen the size the person sees.
 	cols, rows int
 
+	// wantFocus asks the live screen to take the keyboard once it is
+	// drawn. AutoFocus only fires on the frame an element is born, and the
+	// shell shares its inspector slot with the Terminal tab's view, so a
+	// tab switch back would otherwise leave the keys nowhere.
+	wantFocus bool
+
 	// rpc, attach, newTerm and post are test seams. Production leaves them
 	// nil and uses a.hc, its attach, terminal.New and a.submit.
 	rpc     shellRPC
@@ -247,6 +253,12 @@ func (a *App) openShellPanel() {
 	a.ensureShell()
 }
 
+// focusShellPanel asks the live screen to take the keyboard when it is
+// next drawn, as opening the tab or its composer entry means to type there.
+func (a *App) focusShellPanel() {
+	a.shell.wantFocus = true
+}
+
 // ensureShell starts the shell the first time the Shell tab is opened. A
 // shell that is already starting, live, exited or failed is kept as it
 // is; switching runs or projects never replaces it.
@@ -274,6 +286,10 @@ func (a *App) startShell() {
 	s.name = "jijm-shell-" + newRunID()[:4]
 	s.phase = shellStarting
 	s.err, s.exitErr = "", nil
+	// Every start is the person asking to type in the shell: the fresh
+	// screen takes the keyboard even when it reuses the element identity
+	// of the one it replaces, which AutoFocus would miss.
+	s.wantFocus = true
 
 	rpc := a.shellClient()
 	if rpc == nil {
@@ -715,6 +731,14 @@ func (a *App) shellScreen(c *ui.Context, focus bool) {
 		view := s.screen.View(c).Fill()
 		if focus {
 			view.AutoFocus()
+			// The element may keep the identity of the view that last
+			// held this inspector slot (the Terminal tab's), in which
+			// case it is not born now and AutoFocus does nothing. The
+			// panel is built last in the frame, so taking it once wins.
+			if s.wantFocus {
+				view.Focus()
+				s.wantFocus = false
+			}
 		}
 	})
 	// The view laid the terminal out in the last frame; keep that size for
