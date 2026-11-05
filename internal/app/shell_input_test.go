@@ -389,7 +389,8 @@ func TestShellExitAndRestartTakesKeyboard(t *testing.T) {
 	a := h.app
 	tt := h.openShellFromComposer(t)
 	conn := h.connFor(a.shell.address)
-	conn.end(errors.New("exit"))
+	code := int32(0)
+	conn.end(&hc.AttachCloseError{Reason: "exit", ExitCode: &code})
 	h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
 	tt.Frame()
 
