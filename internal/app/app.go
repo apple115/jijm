@@ -248,6 +248,10 @@ type App struct {
 	// (path_picker.go). It writes back only on confirm.
 	pathPicker pathPickerState
 
+	// imagePreview is the click-to-enlarge overlay (image_preview.go). It
+	// holds the decoded picture a chat already drew, never a file to read.
+	imagePreview imagePreviewState
+
 	// projects is the hc document copy the sidebar row and modal show. The
 	// version is what a save compares against; both live on the UI thread.
 	projects        []Project

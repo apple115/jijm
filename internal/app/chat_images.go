@@ -390,8 +390,10 @@ func (a *App) assistantImages(c *ui.Context, text string, dirs []string, remote 
 			continue
 		}
 		w, h := fitChatImage(src, assistantImageMaxW, assistantImageMaxH)
-		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(6).
-			Label("image " + path).Tooltip(path)
+		a.previewableImage(c, src, "image preview "+path, func() {
+			ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(6).
+				Label("image " + path).Tooltip(path)
+		})
 	}
 }
 
@@ -407,6 +409,8 @@ func (a *App) toolImage(c *ui.Context, item ChatItem) {
 		return
 	}
 	w, h := fitChatImage(src, toolImageMaxW, toolImageMaxH)
-	ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).
-		Label("tool image " + path).Tooltip(path)
+	a.previewableImage(c, src, "image preview "+path, func() {
+		ui.Image(c, src).Width(w).Height(h).Fit(ui.Contain).Radius(4).
+			Label("tool image " + path).Tooltip(path)
+	})
 }

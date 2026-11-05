@@ -35,6 +35,7 @@ func (a *App) View(c *ui.Context) {
 	a.renameView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)
+	a.imagePreviewView(c)
 }
 
 // drainNotices shows queued outcomes once, after the frame that queued

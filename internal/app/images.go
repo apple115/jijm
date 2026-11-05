@@ -364,6 +364,8 @@ func messageImageSize(w, h float32) (float32, float32) {
 // takes the scaled size, so a small picture does not reserve a large empty
 // box. Source is decoded when the attachment enters the draft; the view
 // only reads it, so a sending goroutine may copy the message concurrently.
+// A decoded picture opens its preview when clicked; a placeholder has no
+// source and stays inert.
 func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	t := c.Theme()
 	w, h := ui.ImageSize(img.Source)
@@ -371,7 +373,10 @@ func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	if w == 0 || h == 0 {
 		return ui.Icon(c, iconImage).FontSize(24).TextColor(t.TextMuted).Label("image")
 	}
-	return ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4)
+	return a.previewableImage(c, img.Source, "image preview "+img.Name, func() {
+		ui.Image(c, img.Source).Width(w).Height(h).Fit(ui.Contain).Radius(4).
+			Label("image " + img.Name)
+	})
 }
 
 // imageThumb draws one image, or its placeholder icon. Replayed pictures
