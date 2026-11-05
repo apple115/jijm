@@ -718,12 +718,14 @@ func (a *App) projectsView(c *ui.Context) {
 			ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
 				BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+					ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Width(16).
+						Tooltip("name")
 					ui.TextInput(c, &a.projectForm.Name).Label("project name").
 						Placeholder("name").Grow(1).AutoFocus()
 				})
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+					ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Width(16).
+						Tooltip("host")
 					// A path belongs to one machine: a new choice starts the
 					// directory over instead of keeping a path from the old one.
 					if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).

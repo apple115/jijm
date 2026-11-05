@@ -498,10 +498,9 @@ func (a *App) terminalPanelView(c *ui.Context) {
 	a.terminalHeader(c)
 	t := &a.terminal
 	switch t.phase {
-	case terminalConnecting:
-		a.terminalLoadingState(c)
-	case terminalRetrying:
-		a.terminalRetryingState(c)
+	case terminalConnecting, terminalRetrying:
+		// The header's spinner is the whole state; a second one here would
+		// only repeat it.
 	case terminalFailed:
 		a.terminalFailedState(c)
 	case terminalLive, terminalExited:
@@ -530,11 +529,7 @@ func (a *App) terminalHeader(c *ui.Context) {
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(13).TextColor(t.TextMuted)
-		address := st.address
-		if address == "" {
-			address = "terminal"
-		}
-		ui.Text(c, address).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		ui.Text(c, st.address).Font("monospace").FontSize(11).SingleLine().Grow(1)
 		switch st.phase {
 		case terminalConnecting:
 			a.spinner(c, "terminal", t.TextMuted)
@@ -569,24 +564,6 @@ func terminalExitIcon(t *ui.Theme, err error) (*ui.SVG, ui.Color, string) {
 		return iconAlert, t.Danger, closeErr.Error()
 	}
 	return iconAlert, t.Danger, err.Error()
-}
-
-func (a *App) terminalLoadingState(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		a.spinner(c, "terminal", t.TextMuted)
-	})
-}
-
-// terminalRetryingState shows the automatic reconnect without losing the
-// reason it is needed; the tooltip carries the transport error.
-func (a *App) terminalRetryingState(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		a.spinner(c, "terminal", t.Warning)
-		ui.Text(c, "重连中…").FontSize(11).TextColor(t.TextMuted).
-			SingleLine().Grow(1).Tooltip(a.terminal.err)
-	})
 }
 
 func (a *App) terminalFailedState(c *ui.Context) {

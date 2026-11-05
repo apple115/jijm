@@ -413,17 +413,20 @@ func (a *App) confirmPathPicker() {
 	p.open = false
 }
 
-// pathField draws a path the person may not type: a browse button and a
-// read-only display whose tooltip carries the whole path.
+// pathField draws a path the person may not type: a leading glyph, a
+// read-only display whose tooltip carries the whole path, and the browse
+// button that opens the chooser.
 func (a *App) pathField(c *ui.Context, field, label, machine string, value *string) {
+	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		iconButton(c, iconFolder, "browse "+label, "选择目录", a.hc == nil, func() {
-			a.openPathPicker(field, pathPickerOn(machine))
-		})
+		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Width(16)
 		input := ui.TextInput(c, value).Label(label).ReadOnly(true).Grow(1)
 		if path := strings.TrimSpace(*value); path != "" {
 			input.Tooltip(path)
 		}
+		iconButton(c, iconFolder, "browse "+label, "选择目录", a.hc == nil, func() {
+			a.openPathPicker(field, pathPickerOn(machine))
+		})
 	})
 }
 

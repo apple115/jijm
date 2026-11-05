@@ -993,17 +993,13 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(13).TextColor(t.TextMuted)
-		branch := st.Branch
-		if branch == "" {
-			branch = "git"
-		}
-		ui.Text(c, branch).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		ui.Text(c, st.Branch).Font("monospace").FontSize(11).SingleLine().Grow(1)
 		a.gitWorktreeSelector(c)
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
 		}
 		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.loadGit)
-		iconButton(c, iconEsc, "close git", "收起 Git", false, a.toggleGitPanel)
+		iconButton(c, iconEsc, "close git", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 

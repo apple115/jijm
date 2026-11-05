@@ -234,16 +234,17 @@ func (a *App) settingsView(c *ui.Context) {
 		ui.Icon(c, iconGear).FontSize(18).TextColor(t.Accent).Label("settings")
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("model")
+			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Width(16).
+				Tooltip("model")
 			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Changed() {
 				a.onModelChoiceChanged()
 			}
 		})
 		if f.modelChoice == "custom" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("model id")
-				in := ui.TextInput(c, &f.modelCustom).Label("model id").
-					Placeholder("model id").Grow(1)
+				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Width(16).
+					Tooltip("model id")
+				in := ui.TextInput(c, &f.modelCustom).Label("model id").Grow(1)
 				// Typing only edits the draft. Enter, leaving the field, and
 				// the check glyph commit it; nothing restarts a sidecar per
 				// keystroke.
@@ -271,70 +272,38 @@ func (a *App) settingsView(c *ui.Context) {
 		}
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Tooltip("theme")
+			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Width(16).
+				Tooltip("theme")
 			if ui.Select(c, &f.theme, settingsThemeOptions).Label("theme").Changed() {
 				a.applySettingsTheme()
 			}
 		})
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBell).FontSize(12).TextColor(t.TextMuted).Tooltip("notifications")
+			ui.Icon(c, iconBell).FontSize(12).TextColor(t.TextMuted).Width(16).
+				Tooltip("notifications")
 			if ui.Switch(c, &f.notifications).Label("notifications").Changed() {
 				a.applySettingsNotifications()
 			}
 		})
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("hc path")
-			input := ui.TextInput(c, &a.cfg.HCPath).Label("hc path").
-				Placeholder("自动检测").ReadOnly(true).Grow(1)
-			if path := strings.TrimSpace(a.cfg.HCPath); path != "" {
-				input.Tooltip(path)
-			}
-			iconButton(c, iconFolder, "browse hc", "选择 hc 可执行文件",
-				false, a.openHCFilePicker)
-			iconButton(c, iconRefresh, "detect hc", "自动检测", false, a.detectHCPath)
-			iconButton(c, iconTrash, "reset hc", "重置为自动检测", false, a.resetHCPath)
-			if a.runCtx == nil {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-					Tooltip("重启 jijm 后生效")
-			}
-		})
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(12).TextColor(t.TextMuted).Tooltip("node path")
-			input := ui.TextInput(c, &a.cfg.NodePath).Label("node path").
-				Placeholder("自动检测").ReadOnly(true).Grow(1)
-			if path := strings.TrimSpace(a.cfg.NodePath); path != "" {
-				input.Tooltip(path)
-			}
-			iconButton(c, iconFolder, "browse node", "选择 Node 可执行文件",
-				false, func() { a.openFilePicker(pathTargetNode) })
-			iconButton(c, iconRefresh, "detect node", "自动检测", false,
-				func() { a.detectPath(pathTargetNode) })
-			iconButton(c, iconTrash, "reset node", "重置为自动检测", false,
-				func() { a.resetPath(pathTargetNode) })
+		a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
+			&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
+			a.runCtx == nil)
+		a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
+			&a.cfg.NodePath,
+			func() { a.openFilePicker(pathTargetNode) },
+			func() { a.detectPath(pathTargetNode) },
+			func() { a.resetPath(pathTargetNode) },
 			// Node is a long-lived child process: a new path needs a restart.
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip("重启 jijm 后生效")
-		})
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted).Tooltip("sidecar path")
-			input := ui.TextInput(c, &a.cfg.SidecarPath).Label("sidecar path").
-				Placeholder("自动检测").ReadOnly(true).Grow(1)
-			if path := strings.TrimSpace(a.cfg.SidecarPath); path != "" {
-				input.Tooltip(path)
-			}
-			iconButton(c, iconFolder, "browse sidecar", "选择 sidecar/main.mjs",
-				false, func() { a.openFilePicker(pathTargetSidecar) })
-			iconButton(c, iconRefresh, "detect sidecar", "自动检测", false,
-				func() { a.detectPath(pathTargetSidecar) })
-			iconButton(c, iconTrash, "reset sidecar", "重置为自动检测", false,
-				func() { a.resetPath(pathTargetSidecar) })
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip("重启 jijm 后生效")
-		})
+			true)
+		a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
+			&a.cfg.SidecarPath,
+			func() { a.openFilePicker(pathTargetSidecar) },
+			func() { a.detectPath(pathTargetSidecar) },
+			func() { a.resetPath(pathTargetSidecar) },
+			// The sidecar is a child process too.
+			true)
 
 		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
 			iconButton(c, iconEsc, "close settings", "关闭", false,
@@ -342,6 +311,32 @@ func (a *App) settingsView(c *ui.Context) {
 		})
 	})
 	a.filePickerView(c)
+}
+
+// settingsPathRow is one executable path row: a read-only value written
+// only by the picker or autodetect, and the glyphs that do it. An empty
+// value means autodetect, so the field's tooltip says that and the reset
+// glyph is off while there is nothing to reset.
+func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, fieldLabel, browseTip string, value *string, browse, detect, reset func(), restart bool) {
+	t := c.Theme()
+	configured := strings.TrimSpace(*value) != ""
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(t.TextMuted).Width(16).
+			Tooltip(fieldLabel)
+		input := ui.TextInput(c, value).Label(fieldLabel).ReadOnly(true).Grow(1)
+		if path := strings.TrimSpace(*value); path != "" {
+			input.Tooltip(path)
+		} else {
+			input.Tooltip("自动检测")
+		}
+		iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
+		iconButton(c, iconRefresh, "detect "+name, "自动检测", false, detect)
+		iconButton(c, iconTrash, "reset "+name, "重置为自动检测", !configured, reset)
+		if restart {
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				Tooltip("重启 jijm 后生效")
+		}
+	})
 }
 
 // openHCFilePicker opens the local chooser for the hc executable.

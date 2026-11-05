@@ -396,7 +396,7 @@ func (a *App) templatesView(c *ui.Context) {
 		t := c.Theme()
 		state := a.templates[key]
 
-		ui.Icon(c, iconDownload).FontSize(18).TextColor(t.Accent).Label("templates")
+		ui.Icon(c, iconTemplate).FontSize(18).TextColor(t.Accent).Label("templates")
 		if key != "" {
 			ui.Text(c, a.templateMachineLabel(key)).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		}

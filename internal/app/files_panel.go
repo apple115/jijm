@@ -512,7 +512,8 @@ func (a *App) filesPanelView(c *ui.Context) {
 	}
 	switch {
 	case a.files.loading:
-		a.filesLoadingState(c)
+		// The header's spinner is the whole state; a second one here would
+		// only repeat it.
 	case a.files.data.err != "":
 		a.filesErrorState(c)
 	case a.files.req.file != "":
@@ -559,13 +560,6 @@ func (a *App) filesEmptyState(c *ui.Context) {
 	ui.Column(c).Grow(1).Center().Children(func() {
 		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
 			Label("no files target").Tooltip("没有选中的 run 或项目")
-	})
-}
-
-func (a *App) filesLoadingState(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		a.spinner(c, "files", t.TextMuted)
 	})
 }
 

@@ -60,7 +60,7 @@ func (a *App) inspectorTabs(c *ui.Context) {
 			browserTip += " · " + a.browser.err
 		}
 		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, a.browser.err != "")
-		a.inspectorTabButton(c, iconPrompt, "shell tab", "Shell（自己的终端）", inspectorShell, false)
+		a.inspectorTabButton(c, iconPrompt, "shell tab", "Shell", inspectorShell, false)
 		ui.Spacer(c)
 	})
 }
