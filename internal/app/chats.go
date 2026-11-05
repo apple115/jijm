@@ -216,6 +216,8 @@ func ChatPrompt(c Chat) string {
 	b.WriteString("\nEvery worker you start belongs to this chat:\n")
 	b.WriteString("- add --label jijm.chat=")
 	b.WriteString(c.ID)
+	b.WriteString("\n- find them with hc ls --label jijm.chat=")
+	b.WriteString(c.ID)
 	b.WriteString("\n")
 	b.WriteString("- use this chat's runs for follow-up; do not move them to another chat\n")
 	return b.String()

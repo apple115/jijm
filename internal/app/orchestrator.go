@@ -57,6 +57,29 @@ func (a *App) adoptLegacyOrch(c *chatState) {
 	c.orch = a.orch
 }
 
+// chatPrompt composes one chat's system prompt and cwd. The supervisor
+// rules always come with the runtime facts, so the orchestrator knows its
+// own cwd and machine even when the chat has no project. The project and
+// chat sections then scope every worker it starts.
+func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
+	cwd = a.cwd
+	if p, ok := a.projectByID(c.meta.ProjectID); ok {
+		project = &p
+		// The sidecar runs on this machine. Only a local project's path can
+		// be its working directory; a remote path (say /srv/app) does not
+		// exist here and would make exec chdir fail. Remote work goes
+		// through hc, which the project contract in the prompt describes.
+		if p.Path != "" && p.Machine == "" {
+			cwd = p.Path
+		}
+	}
+	prompt = claude.SupervisorPrompt + claude.EnvironmentPrompt(cwd)
+	if project != nil {
+		prompt += ProjectPrompt(*project)
+	}
+	return prompt + ChatPrompt(c.meta), cwd, project
+}
+
 // startChatOrchestrator lazily spawns one chat's SDK sidecar off the UI
 // thread. Its project supplies the system prompt and working directory;
 // its session id is resumed when present.
@@ -67,22 +90,12 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.orchStarting = true
 	c.orchErr = ""
 
-	prompt := claude.SupervisorPrompt
-	cwd := a.cwd
-	effective := ""
-	if p, ok := a.projectByID(c.meta.ProjectID); ok {
-		effective = p.ID
-		prompt += ProjectPrompt(p)
-		// The sidecar runs on this machine. Only a local project's path can
-		// be its working directory; a remote path (say /srv/app) does not
-		// exist here and would make exec chdir fail. Remote work goes
-		// through hc, which the project contract in the prompt describes.
-		if p.Path != "" && p.Machine == "" {
-			cwd = p.Path
-		}
+	prompt, cwd, project := a.chatPrompt(c)
+	if project != nil {
+		c.orchProjectID = project.ID
+	} else {
+		c.orchProjectID = ""
 	}
-	prompt += ChatPrompt(c.meta)
-	c.orchProjectID = effective
 
 	// The generation marks this sidecar so its late callbacks cannot
 	// outlive a restart, a tab close or a project switch.
@@ -92,6 +105,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	model := a.cfg.Model
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
+	hcPath := a.hcPath
 	a.mirrorActive(c)
 
 	go func() {
@@ -102,6 +116,10 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			Model:        model,
 			NodePath:     nodePath,
 			SidecarPath:  sidecarPath,
+			// The agent runs `hc ...` itself, so the resolved executable's
+			// directory must be on the sidecar's PATH even when jijm was
+			// launched by Finder with a minimal PATH.
+			HCPath: hcPath,
 			// The sidecar's stderr is the only place a Node/SDK crash
 			// explains itself; keep it next to the app's other logs.
 			Stderr: a.orchLog,
@@ -417,16 +435,6 @@ func (a *App) clearSendingFor(c *chatState, gen int) {
 	c.sendingGen = 0
 }
 
-// restartOrchestrator retries a chat's sidecar that exited or never
-// started.
-func (a *App) restartOrchestrator() {
-	c := a.active()
-	if c == nil || c.orch != nil || c.orchStarting || a.runCtx == nil {
-		return
-	}
-	a.startChatOrchestrator(c)
-}
-
 // forceRestartOrchestrator replaces the active chat's sidecar even when it
 // looks alive. The person asked for it, so a stuck turn or a wedged sidecar
 // must not be able to veto the restart.
@@ -559,28 +567,28 @@ func (a *App) syncOrchestratorProject() {
 // syncChatOrchestratorProject restarts an idle sidecar whose prompt does
 // not carry the chat's current project.
 func (a *App) syncChatOrchestratorProject(c *chatState) {
-	if c == nil || c.orch == nil || c.orchWorking || c.orchStarting || a.runCtx == nil {
-		return
-	}
-	if c.orchProjectID == c.meta.ProjectID {
-		return
-	}
-	if c.meta.ProjectID != "" {
-		if _, ok := a.projectByID(c.meta.ProjectID); !ok {
-			return
-		}
-	}
-	a.restartChatOrchestrator(c)
+	a.restartIdleForProject(c, false)
 }
 
 // alignChatProject replaces an idle sidecar whose prompt names a different
 // project. It runs when a turn ends, which is the first moment a binding
 // that changed mid-turn can be applied without cutting work.
 func (a *App) alignChatProject(c *chatState) {
+	a.restartIdleForProject(c, true)
+}
+
+// restartIdleForProject is the one project-alignment rule. afterTurn adds
+// the checks a turn-end caller needs: an interrupt or a send still in flight
+// must not be cut. The other caller runs from the document sync, where those
+// flags are already settled.
+func (a *App) restartIdleForProject(c *chatState, afterTurn bool) {
 	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
 		return
 	}
-	if c.orchWorking || c.orchStarting || c.orchActing || c.sending {
+	if c.orchWorking || c.orchStarting {
+		return
+	}
+	if afterTurn && (c.orchActing || c.sending) {
 		return
 	}
 	// The sidecar still has queued turns. The queued frame that drains the

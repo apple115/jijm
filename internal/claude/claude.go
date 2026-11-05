@@ -84,6 +84,10 @@ type Options struct {
 	// (JIJM_SIDECAR, the app bundle and the development tree, see
 	// FindSidecar).
 	SidecarPath string
+	// HCPath is the hc executable the shell resolved. Its directory is put
+	// first on the sidecar's PATH so the agent's `hc ...` works even when
+	// jijm was started by Finder with a minimal PATH.
+	HCPath string
 	// Stderr receives the sidecar's logs; nil means os.Stderr.
 	Stderr io.Writer
 }
@@ -321,7 +325,10 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = withForcedPersistence(withSettingsEnv(cleanEnv(os.Environ()), settingsEnv()))
+	cmd.Env = withHCPath(
+		withForcedPersistence(withSettingsEnv(cleanEnv(os.Environ()), settingsEnv())),
+		opts.HCPath,
+	)
 	cmd.Stderr = opts.Stderr
 	if cmd.Stderr == nil {
 		cmd.Stderr = os.Stderr
@@ -376,6 +383,31 @@ func cleanEnv(env []string) []string {
 		out = append(out, kv)
 	}
 	return out
+}
+
+// withHCPath puts the resolved hc executable's directory first on PATH, so
+// the sidecar's `hc` is the same binary the shell talks to. It does nothing
+// without an absolute executable path or when that directory is already
+// first.
+func withHCPath(env []string, hcPath string) []string {
+	hcPath = strings.TrimSpace(hcPath)
+	dir := filepath.Dir(hcPath)
+	if hcPath == "" || dir == "." || dir == string(filepath.Separator) {
+		return env
+	}
+	for i, kv := range env {
+		key, value, _ := strings.Cut(kv, "=")
+		if key != "PATH" {
+			continue
+		}
+		if parts := filepath.SplitList(value); len(parts) > 0 && parts[0] == dir {
+			return env
+		}
+		out := append([]string(nil), env...)
+		out[i] = "PATH=" + dir + string(os.PathListSeparator) + value
+		return out
+	}
+	return append(env, "PATH="+dir)
 }
 
 // forcedPersistenceEnv keeps the orchestrator's transcript persistable for

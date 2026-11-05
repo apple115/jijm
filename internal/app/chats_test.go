@@ -305,7 +305,7 @@ func TestChatPromptNamesTheChatAndItsLabel(t *testing.T) {
 	c := Chat{ID: "abcdef01", Title: "fix login"}
 	got := ChatPrompt(c)
 	for _, want := range []string{"Active chat: fix login", "Chat id: abcdef01",
-		"--label jijm.chat=abcdef01"} {
+		"--label jijm.chat=abcdef01", "hc ls --label jijm.chat=abcdef01"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt %q lacks %q", got, want)
 		}

@@ -373,11 +373,12 @@ func TestProjectPromptNamesTheProjectRules(t *testing.T) {
 	got := ProjectPrompt(p)
 	for _, want := range []string{
 		"Active project: jijm",
-		"Machine: box",
-		"Cwd: /srv/app",
+		"Project machine: box",
+		"Project cwd: /srv/app",
 		"--cwd /srv/app",
 		"--on box",
 		"--label jijm.project=abcdef01",
+		"hc ls --label jijm.project=abcdef01",
 		"never leave it",
 	} {
 		if !strings.Contains(got, want) {
@@ -391,7 +392,7 @@ func TestProjectPromptLocalOmitsOn(t *testing.T) {
 	if strings.Contains(got, "--on") {
 		t.Errorf("a local project must not tell the orchestrator to add --on: %q", got)
 	}
-	if !strings.Contains(got, "Machine: local") {
+	if !strings.Contains(got, "Project machine: local") {
 		t.Errorf("prompt %q", got)
 	}
 	if ProjectPrompt(Project{Name: "no id"}) != "" {
