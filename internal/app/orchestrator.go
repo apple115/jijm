@@ -525,8 +525,8 @@ func (a *App) syncOrchestratorProject() {
 	// the list before it calls here, so a non-empty list is authoritative.
 	if !a.projectsLoaded && len(a.projects) == 0 {
 		for _, ch := range a.chats {
-			a.replayChatHistory(ch)
 			a.syncChatOrchestratorProject(ch)
+			a.replayChatHistory(ch)
 		}
 		return
 	}
@@ -554,13 +554,14 @@ func (a *App) syncOrchestratorProject() {
 		a.persistActiveProject()
 		a.saveChats()
 	}
-	// The project list just arrived or changed; retry the history reads
-	// that needed a project path and refresh every chat's idle sidecar, not
-	// only the one on screen. A background chat must not keep using the cwd
-	// of a project that was just deleted.
+	// The project list just arrived or changed; refresh every chat's idle
+	// sidecar, not only the one on screen. A background chat must not keep
+	// using the cwd of a project that was just deleted. The sidecar restart
+	// goes first because it bumps the chat's generation; a replay started
+	// before that bump would be discarded when its read finished.
 	for _, ch := range a.chats {
-		a.replayChatHistory(ch)
 		a.syncChatOrchestratorProject(ch)
+		a.replayChatHistory(ch)
 	}
 }
 

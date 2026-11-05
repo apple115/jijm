@@ -18,8 +18,10 @@ import (
 )
 
 // ID prefixes for replayed rows. They are stronger than the live ids so a
-// history row and a live event can never collide.
+// history row and a live event can never collide. A chat that already has a
+// history row owns its replay and is never replayed over.
 const (
+	historyRowPrefix       = "hist:"
 	historyUserPrefix      = "hist:user:"
 	historyAssistantPrefix = "hist:as:"
 	historyToolPrefix      = "hist:tool:"
@@ -155,15 +157,22 @@ type historyItem struct {
 	projectPath string // remote project cwd; the transcript dir is encoded from it
 	generation  int
 	seq         int
-	applied     bool
+	// retry is set when the chat already showed the failure notice before
+	// this read. A successful retry replaces that notice; a notice that
+	// appeared after the request instead means the chat was resolved
+	// elsewhere and the late result is dropped.
+	retry   bool
+	applied bool
 }
 
 // beginChatHistory decides whether a chat should replay its transcript
 // now, and marks the attempt so two selections cannot read twice. It
-// returns nil when there is nothing to do: no session, visible items, an
-// already attempted chat, or a project whose document has not arrived.
+// returns nil when there is nothing to do: no session, already replayed
+// history, an already attempted chat, or a project whose document has not
+// arrived (the chat is remembered so its arrival retries). A notice-only
+// chat and one whose project was missing may replay even with live rows.
 func (a *App) beginChatHistory(c *chatState) *historyItem {
-	if c == nil || c.meta.SessionID == "" || !historyReplayable(c) {
+	if c == nil || c.meta.SessionID == "" || !historyEligible(c) {
 		return nil
 	}
 	if a.historyTried == nil {
@@ -179,13 +188,17 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 		projectID:  c.meta.ProjectID,
 		generation: c.generation,
 		seq:        c.seq,
+		retry:      hasHistoryNotice(c),
 	}
 	cwd := a.cwd
 	if c.meta.ProjectID != "" {
 		p, ok := a.projectByID(c.meta.ProjectID)
 		if !ok {
-			// The project list may still be loading; a later selection
-			// retries because the chat is not marked as attempted.
+			// The project list may still be loading. Remember that this chat
+			// still wants its replay so the arrival of the list retries it,
+			// even if the person has typed meanwhile. It is not marked as
+			// tried, so the retry is not blocked.
+			c.historyPending = true
 			return nil
 		}
 		cwd = p.Path
@@ -476,8 +489,14 @@ func spawnMissing(err error) bool {
 }
 
 // applyChatHistory installs a finished replay. Nothing is written if the
-// chat left the tab list, was restarted, started a new turn, already has
-// visible rows, or now resumes a different session.
+// chat left the tab list, was restarted, now resumes a different session or
+// project, or already has replayed rows or the failure notice.
+//
+// A replay whose read started before the person typed must not be lost: the
+// chat has no history rows yet, so the replayed rows are merged in front of
+// the live rows that appeared since the request (deduplicating a row the
+// transcript and the live chat both show). That is why c.seq is not a
+// guard here; the generation, session and project guards still are.
 //
 // A permanent failure (the transcript or tail is missing) leaves the chat
 // marked as tried and shows one notice. A transport, timeout or truncation
@@ -497,24 +516,126 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 		return
 	}
 	if c.generation != req.generation || c.meta.SessionID != req.sessionID ||
-		c.meta.ProjectID != req.projectID || c.seq != req.seq {
+		c.meta.ProjectID != req.projectID {
+		// The read belongs to a state the chat has left. It is finished, so
+		// clearing the attempt mark lets the new state replay later.
+		delete(a.historyTried, req.chatID)
 		return
 	}
-	if !historyReplayable(c) || c.sending || c.orchWorking {
+	if hasHistoryRows(c) || (hasHistoryNotice(c) && !req.retry) {
+		// A replay already owns this chat; a second one would duplicate rows
+		// or stack notices. A notice present before the request is the one
+		// this retry replaces.
+		c.historyPending = false
 		return
 	}
 	req.applied = true
 
 	if err != nil {
+		if errors.Is(err, errHistoryMissing) {
+			// A permanent failure has nothing left to retry.
+			c.historyPending = false
+		}
 		a.appendHistoryNotice(c)
 		a.mirrorActive(c)
 		return
 	}
-	c.items = items
+	c.historyPending = false
+	a.deriveHistoryTitle(c, items)
+	// A successful replay supersedes the failure notice from an earlier
+	// attempt; it must not survive after the rows it said were missing.
+	c.items = mergeHistoryRows(items, withoutHistoryNotice(c.items))
 	c.touchItems()
 	a.syncChats()
 	// A replay replaces a chat's rows; drop group states it no longer owns.
 	a.pruneToolGroups()
+}
+
+// mergeHistoryRows puts replayed rows in front of the live rows created
+// after the request. A replayed row that a live row already shows is
+// replaced by that live row in the replayed position: its id, images and
+// undelivered mark stay, and the transcript copy is not drawn twice.
+func mergeHistoryRows(replayed, live []ChatItem) []ChatItem {
+	used := make([]bool, len(live))
+	merged := make([]ChatItem, 0, len(replayed)+len(live))
+	for _, it := range replayed {
+		if at := matchingLiveRow(live, used, it); at >= 0 {
+			used[at] = true
+			merged = append(merged, live[at])
+			continue
+		}
+		merged = append(merged, it)
+	}
+	for i, it := range live {
+		if !used[i] {
+			merged = append(merged, it)
+		}
+	}
+	return merged
+}
+
+// matchingLiveRow finds the first unused live row that already shows want.
+func matchingLiveRow(live []ChatItem, used []bool, want ChatItem) int {
+	for i, it := range live {
+		if !used[i] && sameHistoryRow(it, want) {
+			return i
+		}
+	}
+	return -1
+}
+
+// sameHistoryRow reports whether a live row already shows a replayed row.
+// Messages compare by kind and text; a tool row also compares what it
+// displays, because every tool row has an empty text and would otherwise
+// match any other call.
+func sameHistoryRow(a, b ChatItem) bool {
+	if a.Kind != b.Kind || a.Text != b.Text {
+		return false
+	}
+	switch a.Kind {
+	case ChatTool:
+		return a.ToolName == b.ToolName && a.ToolDetail == b.ToolDetail
+	case ChatUser:
+		return len(a.Images) == len(b.Images)
+	}
+	return true
+}
+
+// deriveHistoryTitle names a chat that is still "chat N" after its first
+// user message. A title the person chose, or one already derived from a live
+// message, is left alone.
+func (a *App) deriveHistoryTitle(c *chatState, replayed []ChatItem) {
+	if c == nil || !isDefaultChatTitle(c.meta.Title) {
+		return
+	}
+	for _, it := range replayed {
+		if it.Kind != ChatUser || strings.TrimSpace(it.Text) == "" {
+			continue
+		}
+		title := shortChatTitle(it.Text)
+		if title == "" {
+			return
+		}
+		c.meta.Title = title
+		a.saveChats()
+		return
+	}
+}
+
+// historyEligible reports whether a chat may start a replay. A chat with no
+// conversation rows always may. A chat whose replay was skipped because its
+// project had not arrived may too, even if the person typed meanwhile: the
+// merge in applyChatHistory keeps those live rows after the replayed ones.
+func historyEligible(c *chatState) bool {
+	if historyReplayable(c) {
+		return true
+	}
+	if hasHistoryRows(c) {
+		return false
+	}
+	// A pending replay (its project had not arrived) and a retry after a
+	// transient failure may both find live rows now; the merge keeps them.
+	return c.historyPending || hasHistoryNotice(c)
 }
 
 // historyReplayable reports whether a chat still has no conversation rows.
@@ -536,6 +657,49 @@ func historyReplayable(c *chatState) bool {
 		}
 	}
 	return true
+}
+
+// hasHistoryRows reports whether a replayed transcript is already installed.
+// The hist: prefix is unique to replay rows, so live rows and run cards never
+// count.
+func hasHistoryRows(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	for _, it := range c.items {
+		if strings.HasPrefix(it.ID, historyRowPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasHistoryNotice reports whether a previous replay already failed for this
+// chat. One notice is all it leaves, and it stays until a successful replay
+// replaces the rows.
+func hasHistoryNotice(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	for _, it := range c.items {
+		if it.Kind == ChatNotice && it.Text == historyNotice {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutHistoryNotice drops the failure notice a successful replay makes
+// obsolete, keeping every other live row.
+func withoutHistoryNotice(items []ChatItem) []ChatItem {
+	kept := items[:0]
+	for _, it := range items {
+		if it.Kind == ChatNotice && it.Text == historyNotice {
+			continue
+		}
+		kept = append(kept, it)
+	}
+	return kept
 }
 
 // appendHistoryNotice adds the failure notice unless the same one is already
