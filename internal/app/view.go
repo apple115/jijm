@@ -266,8 +266,9 @@ func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Padding(10, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		// The chat's name is on its tab; the glyph left of the status is
+		// enough to say which pane these controls belong to.
 		ui.Icon(c, iconChat).FontSize(14).TextColor(t.TextMuted)
-		ui.Text(c, "claude").FontSize(14).Bold().SingleLine()
 		a.orchIcon(c)
 		ui.Spacer(c)
 		gitColor := t.TextMuted
@@ -589,8 +590,6 @@ func (a *App) composer(c *ui.Context) {
 		ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).Children(func() {
 			a.orchIcon(c)
 			a.orchQueueBadge(c)
-			ui.Text(c, "claude").FontSize(9).Font("monospace").
-				TextColor(t.TextMuted).SingleLine()
 			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
 			// Closing the find bar returns the keyboard here, where a
 			// person goes back to typing their turn.
@@ -676,7 +675,7 @@ func (a *App) newWorkerView(c *ui.Context) {
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-			ui.TextInput(c, &f.Name).Label("name").Placeholder("name").Grow(1).AutoFocus()
+			ui.TextInput(c, &f.Name).Label("name").Grow(1).AutoFocus()
 		})
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
@@ -694,7 +693,7 @@ func (a *App) newWorkerView(c *ui.Context) {
 		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("task")
-			ui.TextArea(c, &f.Task).Lines(2, 6).Label("task").Placeholder("task").Grow(1)
+			ui.TextArea(c, &f.Task).Lines(2, 6).Label("task").Grow(1)
 		})
 		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 			iconButton(c, iconEsc, "cancel", "取消", false, func() { a.newWorkerOpen = false })

@@ -239,6 +239,16 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 	}
 }
 
+func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
+	a := New("")
+	chats := loadedChats(a, "chat 1", "chat 2")
+
+	a.requestDeleteChat(chats[1].meta.ID)
+	if a.confirmDialog.impact != "" {
+		t.Fatalf("impact %q, want none when nothing is running", a.confirmDialog.impact)
+	}
+}
+
 func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	a := New("")
 	chats := loadedChats(a, "chat 1", "chat 2")
