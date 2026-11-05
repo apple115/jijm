@@ -721,7 +721,7 @@ func (a *App) projectsView(c *ui.Context) {
 					ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Width(16).
 						Tooltip("name")
 					ui.TextInput(c, &a.projectForm.Name).Label("project name").
-						Placeholder("name").Grow(1).AutoFocus()
+						Grow(1).AutoFocus()
 				})
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Width(16).

@@ -211,8 +211,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
 	bar.Children(func() {
 		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("聊天内搜索")
-		in := ui.TextInput(c, &s.query).Label("chat search").
-			Placeholder("search").Grow(1)
+		in := ui.TextInput(c, &s.query).Label("chat search").Grow(1)
 		// The composer is built after the bar and its AutoFocus may claim
 		// the first frame the bar appears, so keep asking until the input
 		// actually holds the keyboard.
