@@ -193,6 +193,124 @@ func TestPlaceholderPictureDoesNotOpenThePreview(t *testing.T) {
 	}
 }
 
+// draftChipTester puts one decoded picture in the composer and returns
+// the tester and that picture's source.
+func draftChipTester(t *testing.T) (*App, *ui.Tester, ui.ImageSource) {
+	t.Helper()
+	a := New("")
+	c := activeChat(t, a)
+	a.draft = "keep this"
+	c.draft = "keep this"
+	src := decodeTestSource(t)
+	a.draftImages = []ChatImage{{
+		Name:      "shot.png",
+		MediaType: "image/png",
+		Data:      pngBytes(t),
+		Source:    src,
+	}}
+	c.images = a.draftImages
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	if _, ok := tt.Find("attachment 1 shot.png"); !ok {
+		t.Fatalf("draft chip missing; labels: %q", tt.Texts())
+	}
+	return a, tt, src
+}
+
+// TestDraftChipOpensThePreview covers the composer's attachment: the
+// picture the person is about to send enlarges too, from its decoded
+// source.
+func TestDraftChipOpensThePreview(t *testing.T) {
+	a, tt, src := draftChipTester(t)
+	if err := tt.Click("attachment 1 shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if !a.imagePreview.open || a.imagePreview.src != src {
+		t.Fatalf("preview = %+v, want the chip's source", a.imagePreview)
+	}
+	if _, ok := tt.Find("image preview shot.png"); !ok {
+		t.Fatalf("preview missing; labels: %q", tt.Texts())
+	}
+}
+
+// TestDraftChipRemoveStillRemoves keeps the X its own action: it drops the
+// attachment and does not enlarge anything.
+func TestDraftChipRemoveStillRemoves(t *testing.T) {
+	a, tt, _ := draftChipTester(t)
+	if err := tt.Click("remove image attachment 1 shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	if len(a.draftImages) != 0 || len(a.active().images) != 0 {
+		t.Fatalf("chip not removed: %+v", a.draftImages)
+	}
+	if a.imagePreview.open {
+		t.Fatal("the remove button opened the preview")
+	}
+}
+
+// TestDraftPreviewClosesWithoutTouchingTheDraft presses Escape and then a
+// click on the preview: each closes it, and the composer keeps its text
+// and attachment.
+func TestDraftPreviewClosesWithoutTouchingTheDraft(t *testing.T) {
+	a, tt, _ := draftChipTester(t)
+
+	if err := tt.Click("attachment 1 shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.imagePreview.open {
+		t.Fatal("Escape did not close the preview")
+	}
+
+	if err := tt.Click("attachment 1 shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("image preview shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.imagePreview.open {
+		t.Fatal("a click did not close the preview")
+	}
+
+	if len(a.draftImages) != 1 || a.draftImages[0].Source == nil {
+		t.Fatalf("the draft lost its attachment: %+v", a.draftImages)
+	}
+	if a.draft != "keep this" || a.active().draft != "keep this" {
+		t.Fatalf("the preview touched the draft: app=%q chat=%q", a.draft, a.active().draft)
+	}
+}
+
+// TestNilSourceDraftChipDoesNotOpen keeps a replay or placeholder chip
+// inert.
+func TestNilSourceDraftChipDoesNotOpen(t *testing.T) {
+	a := New("")
+	c := activeChat(t, a)
+	a.draftImages = []ChatImage{{Name: "replay.png"}}
+	c.images = a.draftImages
+
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	if _, ok := tt.Find("attachment 1 replay.png"); !ok {
+		t.Fatalf("chip missing; labels: %q", tt.Texts())
+	}
+	if err := tt.Click("attachment 1 replay.png"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.imagePreview.open {
+		t.Fatal("a chip with no source opened the preview")
+	}
+}
+
 // TestPreviewOpenAndCloseKeepTheRowLayout checks that the overlay is not
 // part of the row: the thumbnail returns to the same place after a click
 // opens the preview and Escape closes it.

@@ -330,13 +330,18 @@ func (a *App) draftImageView(c *ui.Context) {
 	})
 }
 
+// draftImageChip is one picture waiting in the composer. A decoded one
+// opens the same preview as a sent picture; the button beside it is the
+// separate way to drop the attachment.
 func (a *App) draftImageChip(c *ui.Context, i int) {
 	t := c.Theme()
 	img := &a.draftImages[i]
 	label := fmt.Sprintf("attachment %d %s", i+1, img.Name)
 	ui.Row(c).Gap(2).Padding(3).Radius(6).Background(t.Surface).
 		BorderWidth(1).BorderColor(t.Border).AlignItems(ui.Center).Children(func() {
-		a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
+		a.previewableImage(c, img.Source, "image preview "+img.Name, func() {
+			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
+		})
 		iconButton(c, iconEsc, "remove image "+label, img.Name, false, func() {
 			a.removeDraftImage(i)
 		})
