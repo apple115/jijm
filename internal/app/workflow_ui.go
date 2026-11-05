@@ -26,14 +26,12 @@ const (
 	deleteProjectKind = "project"
 )
 
-// renameDialog is the rename form. original is the name shown above the
-// input; name is what the person is typing.
+// renameDialog is the rename form; name is what the person is typing.
 type renameDialogState struct {
-	open     bool
-	kind     string
-	id       string
-	original string
-	name     string
+	open bool
+	kind string
+	id   string
+	name string
 }
 
 // confirmDialogState is a delete confirmation. It names the thing and says
@@ -138,8 +136,7 @@ func (a *App) filterPane(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(2, 10, 6, 10).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("过滤")
-		in := ui.TextInput(c, &a.sidebarFilter).Label("filter").
-			Placeholder("filter").Grow(1)
+		in := ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1)
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEscape {
 				return false
@@ -229,11 +226,10 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 // openRename shows the rename form for one chat or project.
 func (a *App) openRename(kind, id, name string) {
 	a.renameDialog = renameDialogState{
-		open:     true,
-		kind:     kind,
-		id:       id,
-		original: name,
-		name:     name,
+		open: true,
+		kind: kind,
+		id:   id,
+		name: name,
 	}
 }
 
@@ -334,11 +330,9 @@ func (a *App) renameView(c *ui.Context) {
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
 		ui.Icon(c, iconPencil).FontSize(18).TextColor(t.Accent).Label("rename")
-		ui.Text(c, d.original).FontSize(11).TextColor(t.TextMuted).SingleLine()
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-			in := ui.TextInput(c, &d.name).Label("rename name").
-				Placeholder("name").Grow(1).AutoFocus()
+			in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
 			in.OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEnter {
 					a.confirmRename()
@@ -376,11 +370,12 @@ func (a *App) liveWorkersForProject(p Project) int {
 	return n
 }
 
-// deleteImpact says what a delete leaves behind. Workers live in hc, so
-// closing a chat or removing a project never stops them.
+// deleteImpact is the one non-obvious consequence of a delete: workers
+// live in hc, so closing a chat or removing a project never stops them.
+// Nothing running needs no sentence.
 func deleteImpact(workers int, what string) string {
 	if workers == 0 {
-		return "没有关联的 worker 在运行"
+		return ""
 	}
 	return fmt.Sprintf("%d 个关联 worker 仍在运行；删除%s后它们保留在 hc 中",
 		workers, what)
@@ -393,7 +388,6 @@ func (a *App) requestDeleteChat(id string) {
 		return
 	}
 	impact := deleteImpact(a.liveWorkersForChat(id), "聊天")
-	impact += "；该聊天的消息、草稿和面板将移除"
 	a.confirmDialog = confirmDialogState{
 		open:   true,
 		kind:   deleteChatKind,
@@ -412,7 +406,10 @@ func (a *App) requestDeleteProject(id string) {
 	}
 	impact := deleteImpact(a.liveWorkersForProject(p), "项目")
 	if id == a.selectedProjectID && (a.orchWorking || a.orchStarting) {
-		impact += "；当前项目的编排器正在运行，删除会被拒绝"
+		if impact != "" {
+			impact += "；"
+		}
+		impact += "当前项目的编排器正在运行，删除会被拒绝"
 	}
 	a.confirmDialog = confirmDialogState{
 		open:   true,
@@ -449,7 +446,9 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 		t := c.Theme()
 		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
 		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
-		ui.Text(c, d.impact).FontSize(11).TextColor(t.TextMuted)
+		if d.impact != "" {
+			ui.Text(c, d.impact).FontSize(11).TextColor(t.TextMuted)
+		}
 		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 			iconButton(c, iconEsc, "cancel delete", "取消", false, a.cancelDelete)
 			iconButton(c, iconTrash, "confirm delete action", "删除", false,
