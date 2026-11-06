@@ -17,8 +17,12 @@ import (
 )
 
 // Shell is the person's own terminal, started through hc on the current
-// project target. It outlives drawer dismissal and selection changes; only
-// an explicit restart or App.Stop ends it.
+// project target. Every project (or chat without a project) plus its
+// resolved target owns one shell; switching scope closes only the local
+// stream, parks the terminal in hc and reattaches it when that scope is
+// active again. Hiding the drawer changes nothing, and only an explicit
+// restart/close of the active scope ends a terminal. Quitting jijm leaves
+// it running in hc under its scope label, so the next launch adopts it.
 const (
 	shellStartTimeout = 60 * time.Second
 	// Kill and Rm get their own deadlines: one slow call must not starve the
@@ -28,6 +32,7 @@ const (
 	shellRmTimeout   = 3 * time.Second
 	shellRmRetryWait = 200 * time.Millisecond
 	shellLabel       = "jijm.shell"
+	shellScopeLabel  = "jijm.shell.scope"
 	// A handshake followed by another immediate EOF is still the same
 	// reconnect episode. Only a stable connection earns a fresh budget.
 	shellStableConnection = 10 * time.Second
@@ -64,6 +69,19 @@ const (
 	shellFailed
 )
 
+// shellParked is one scope's shell that is still alive in hc while another
+// scope is active. It holds no stream and no screen: the terminal outlives
+// the local attach, and the stream is opened again on return.
+type shellParked struct {
+	name    string
+	address string
+	on      string
+	cwd     string
+	phase   shellPhase
+	err     string
+	exitErr error
+}
+
 // shellRPC is the part of *hc.Client the Shell panel uses. It is an
 // interface so tests can run without a connection.
 type shellRPC interface {
@@ -74,14 +92,33 @@ type shellRPC interface {
 }
 
 // shellStart is one Run in flight. Run's address is recorded as soon as hc
-// answers, before the panel installs it, so a close, restart or Stop can
-// end the terminal even when the panel's generation has already moved on.
-// Exactly one owner takes the address for cleanup.
+// answers, before the panel installs it, so a close or restart can end the
+// terminal even when the panel's generation has already moved on; Stop
+// instead preserves it for the next launch. Exactly one owner takes the
+// address for cleanup.
 type shellStart struct {
 	mu      sync.Mutex
 	address string
 	claimed bool
-	done    chan struct{}
+	// preserve keeps the terminal alive when the start is cancelled during
+	// App.Stop: hc keeps it for the next launch to adopt by scope label.
+	preserve bool
+	done     chan struct{}
+}
+
+// keepAlive marks this start's terminal as surviving quit. It is set before
+// Stop cancels the context, so every cancellation path can see it.
+func (st *shellStart) keepAlive() {
+	st.mu.Lock()
+	st.preserve = true
+	st.mu.Unlock()
+}
+
+// preserved reports whether quit is keeping this start's terminal alive.
+func (st *shellStart) preserved() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.preserve
 }
 
 // setAddress records the terminal hc created. It reports whether this
@@ -146,6 +183,23 @@ type shellPanelState struct {
 	restoreComposer bool
 	height          float32
 
+	// scope names the personal shell the drawer is showing: the active
+	// chat/project capability scope plus its resolved target. A different
+	// project, chat or target is a different shell.
+	scope string
+	// parked keeps every other started scope alive in hc without a local
+	// stream or screen.
+	parked map[string]shellParked
+	// closedScopes are scopes the person explicitly closed or restarted in
+	// this process; adoption must not resurrect their old terminals.
+	closedScopes map[string]bool
+	// endedAddresses are terminals an explicit action killed. A stale hc
+	// projection may still list them, but adoption must not offer them.
+	endedAddresses map[string]bool
+	// stateStale means the hc client changed and a.state still belongs to
+	// the old daemon. Adoption waits for the new client's snapshot.
+	stateStale bool
+
 	gen     int
 	address string
 	name    string
@@ -161,8 +215,9 @@ type shellPanelState struct {
 	cancel     context.CancelFunc
 
 	// starts are the Runs that have not settled yet. They are registered on
-	// the UI thread and finish on their own goroutine; a close or Stop uses
-	// them to end a terminal the panel does not have an address for.
+	// the UI thread and finish on their own goroutine; a close uses them to
+	// end a terminal the panel does not have an address for, and Stop waits
+	// for them so quit leaves the terminal they created for adoption.
 	starts []*shellStart
 	// cleanupMu guards cleanup, which is written by background cleanup even
 	// after Stop has taken the UI thread away.
@@ -268,9 +323,336 @@ func (a *App) shellTarget() (on, cwd string) {
 	return "", a.cwd
 }
 
+// shellScopeKey names the shell that belongs to the active chat/project and
+// the target it resolves to. A project path change moves the capability
+// key, and a selected-run target change moves on/cwd, so both isolate the
+// previous shell instead of retargeting it.
+func (a *App) shellScopeKey() (key, on, cwd string) {
+	scope := a.capabilityScopeFor(a.active())
+	on, cwd = a.shellTarget()
+	return shellScopeOf(scope.Key, on, cwd), on, cwd
+}
+
+// shellScopeOf joins a capability scope and its target into one shell key.
+// The separator cannot appear in an id or path, so prefixes identify a
+// deleted chat or project without ambiguity.
+func shellScopeOf(scope, on, cwd string) string {
+	return scope + "\x00" + on + "\x00" + cwd
+}
+
+// shellScopePrefix matches every shell key of one capability scope.
+func shellScopePrefix(scope string) string {
+	return scope + "\x00"
+}
+
+// shellScopeLabelValue is the stable 16-hex label a terminal carries so a
+// later launch can find the shell of the same scope. It derives only from
+// the scope key, which is itself stable across restarts.
+func shellScopeLabelValue(key string) string {
+	return capabilityHash([]byte(key))[:16]
+}
+
+// syncShellScope moves the drawer to the shell of the active scope. The
+// previous scope's shell is parked: its local stream and screen close, but
+// the hc terminal and its address stay alive. A parked shell of the new
+// scope is restored and reattached through the normal reconnect path; when
+// none is parked, a terminal left by an earlier jijm run is adopted by its
+// scope label. When the drawer is open, an idle new scope starts a shell
+// now, exactly as reopening it would.
+func (a *App) syncShellScope() {
+	s := &a.shell
+	key, on, cwd := a.shellScopeKey()
+	if key == s.scope {
+		if s.phase == shellIdle {
+			a.adoptShellForScope(key, on, cwd)
+		}
+		return
+	}
+	// Stop detaches everything and the hc client swap ends the old daemon's
+	// terminals; either way only remember where the next drawer belongs.
+	if a.stopping || a.hcReconnecting {
+		s.scope = key
+		return
+	}
+	a.parkActiveShell()
+	s.scope = key
+	a.restoreParkedShell(key)
+	if s.phase == shellIdle {
+		a.adoptShellForScope(key, on, cwd)
+	}
+	if s.open {
+		a.ensureShell()
+	}
+}
+
+// adoptShellForScope finds a shell an earlier jijm run left in hc for this
+// exact scope and restores it through the parked/reconnect path. The scope
+// label makes adoption safe: another project's terminal can never match.
+// It reports whether a terminal was adopted; when it returns true the
+// caller must not start a new Run.
+func (a *App) adoptShellForScope(key, on, cwd string) bool {
+	s := &a.shell
+	if a.stopping || a.hcReconnecting || s.stateStale || s.phase != shellIdle ||
+		s.closedScopes[key] {
+		return false
+	}
+	if _, ok := s.parked[key]; ok {
+		return false
+	}
+	hash := shellScopeLabelValue(key)
+	var live, inactive *hc.Terminal
+	for _, term := range a.state.Terminals {
+		if term.Labels[shellLabel] != "1" || term.Labels[shellScopeLabel] != hash ||
+			s.endedAddresses[term.Address] {
+			continue
+		}
+		candidate := term
+		if term.State == "live" {
+			if live == nil || shellTerminalNewer(candidate, *live) {
+				live = &candidate
+			}
+			continue
+		}
+		// finished, lost and removed terminals still carry the exit facts
+		// or the reason the shell is gone.
+		if inactive == nil || shellTerminalNewer(candidate, *inactive) {
+			inactive = &candidate
+		}
+	}
+	term := live
+	if term == nil {
+		term = inactive
+	}
+	if term == nil {
+		return false
+	}
+	if s.parked == nil {
+		s.parked = make(map[string]shellParked)
+	}
+	s.parked[key] = shellParkedFromTerminal(*term, on, cwd)
+	a.restoreParkedShell(key)
+	return true
+}
+
+// shellTerminalNewer prefers the most recently created terminal when hc
+// kept duplicates of one scope. The address makes the choice deterministic.
+func shellTerminalNewer(candidate, current hc.Terminal) bool {
+	if candidate.CreatedMS != current.CreatedMS {
+		return candidate.CreatedMS > current.CreatedMS
+	}
+	return candidate.Address > current.Address
+}
+
+// shellParkedFromTerminal rebuilds one scope's inactive metadata from hc's
+// terminal record. The address prefix names the remote machine, like
+// terminal.addresses elsewhere.
+func shellParkedFromTerminal(term hc.Terminal, on, cwd string) shellParked {
+	p := shellParked{
+		address: term.Address,
+		on:      shellAddressOn(term.Address, on),
+		cwd:     term.Cwd,
+	}
+	if p.cwd == "" {
+		p.cwd = cwd
+	}
+	if term.Name != nil {
+		p.name = *term.Name
+	}
+	switch term.State {
+	case "live":
+		p.phase = shellLive
+	case "finished":
+		p.phase = shellExited
+		p.exitErr = shellGoneExit(term)
+	default:
+		p.phase = shellFailed
+		p.err = shellUnverifiedStateMessage(term.State)
+	}
+	return p
+}
+
+// shellAddressOn reads the machine from a remote address like box/t7.
+// Local addresses have no prefix, so the target's machine is the fallback.
+func shellAddressOn(address, fallback string) string {
+	if i := strings.LastIndex(address, "/"); i > 0 && i < len(address)-1 {
+		return address[:i]
+	}
+	return fallback
+}
+
+// parkActiveShell detaches the active scope without ending its terminal.
+// A start in flight has no user-visible shell yet: it is cancelled and its
+// own goroutine ends the terminal once hc answers. The connection and
+// screen always go away with the scope; the address and state stay.
+func (a *App) parkActiveShell() {
+	s := &a.shell
+	if s.phase == shellIdle {
+		return
+	}
+	if s.phase != shellStarting {
+		key := s.scope
+		if key == "" {
+			// A shell started before its scope was known still has an
+			// address to keep for Stop; store it under its own target.
+			key = shellScopeOf("", s.on, s.cwd)
+		}
+		if s.parked == nil {
+			s.parked = make(map[string]shellParked)
+		}
+		s.parked[key] = shellParked{
+			name:    s.name,
+			address: s.address,
+			on:      s.on,
+			cwd:     s.cwd,
+			phase:   s.phase,
+			err:     s.err,
+			exitErr: s.exitErr,
+		}
+	}
+	a.resetShellActive()
+}
+
+// restoreParkedShell takes one scope out of the parked map. A live or
+// reconnecting terminal is asked about and attached again at the normal
+// size; an exited or failed one comes back with its state so the drawer
+// still offers restart or retry. Anything else leaves the scope idle.
+func (a *App) restoreParkedShell(key string) {
+	s := &a.shell
+	p, ok := s.parked[key]
+	if !ok {
+		return
+	}
+	delete(s.parked, key)
+	s.name, s.address, s.on, s.cwd = p.name, p.address, p.on, p.cwd
+	s.err, s.exitErr = p.err, p.exitErr
+	switch p.phase {
+	case shellLive, shellReconnecting:
+		if p.address == "" {
+			s.phase = shellFailed
+			if s.err == "" {
+				s.err = errShellConnectionLost.Error()
+			}
+			return
+		}
+		s.phase = shellReconnecting
+		s.retries = 0
+		s.connectedAt = time.Time{}
+		a.startShellReconnect(s.gen, errors.New(s.err))
+	case shellExited:
+		s.phase = shellExited
+	case shellFailed:
+		s.phase = shellFailed
+		if s.err == "" {
+			s.err = errShellConnectionLost.Error()
+		}
+	default:
+		// A parked starting or idle shell has nothing to resume.
+		s.name, s.address, s.on, s.cwd = "", "", "", ""
+		s.err, s.exitErr = "", nil
+	}
+}
+
+// resetShellActive forgets the active stream and screen while leaving the
+// terminal in hc alone. Generation moves first, so callbacks from the
+// detached stream only meet a stale check.
+func (a *App) resetShellActive() {
+	s := &a.shell
+	s.gen++
+	if s.retryTimer != nil {
+		s.retryTimer.Stop()
+		s.retryTimer = nil
+	}
+	s.retries = 0
+	s.connectedAt = time.Time{}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if s.screen != nil {
+		_ = s.screen.Close()
+	}
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+	s.address, s.name, s.on, s.cwd = "", "", "", ""
+	s.conn, s.screen = nil, nil
+	s.phase = shellIdle
+	s.err, s.exitErr = "", nil
+}
+
+// takeParkedShell removes one scope's parked shell. Only the active
+// scope's own entry is ever taken here, by an explicit close or restart.
+func (a *App) takeParkedShell(key string) (shellParked, bool) {
+	s := &a.shell
+	p, ok := s.parked[key]
+	if ok {
+		delete(s.parked, key)
+	}
+	return p, ok
+}
+
+// takeParkedShells empties the parked map and returns every terminal it
+// held, for Stop and the hc client swap.
+func (a *App) takeParkedShells() []string {
+	s := &a.shell
+	var addresses []string
+	for key, p := range s.parked {
+		if p.address != "" {
+			addresses = append(addresses, p.address)
+		}
+		delete(s.parked, key)
+	}
+	return addresses
+}
+
+// closeParkedShells ends the terminals parked for a deleted chat or
+// project. Their scopes can never be active again, so keeping them would
+// leak terminals with nothing left to adopt them.
+func (a *App) closeParkedShells(scopePrefix string) {
+	s := &a.shell
+	for key, p := range s.parked {
+		if !strings.HasPrefix(key, scopePrefix) {
+			continue
+		}
+		delete(s.parked, key)
+		a.forgetShellTerminal(p.address)
+		a.shellKillRmAsync(p.address)
+	}
+}
+
+// forgetShellTerminal records a terminal an explicit action ended, so a
+// stale hc projection cannot offer it to adoption, and drops it from the
+// projection the UI reads.
+func (a *App) forgetShellTerminal(address string) {
+	if address == "" {
+		return
+	}
+	s := &a.shell
+	if s.endedAddresses == nil {
+		s.endedAddresses = make(map[string]bool)
+	}
+	s.endedAddresses[address] = true
+	delete(a.state.Terminals, address)
+}
+
+// closeShellScope marks a scope the person explicitly closed or restarted.
+// Adoption must not bring back an old terminal of that scope in this app
+// lifetime; a fresh launch has no such marker and may adopt normally.
+func (a *App) closeShellScope(scope string) {
+	if scope == "" {
+		return
+	}
+	s := &a.shell
+	if s.closedScopes == nil {
+		s.closedScopes = make(map[string]bool)
+	}
+	s.closedScopes[scope] = true
+}
+
 // openShellPanel reopens the same personal session without touching the
-// inspector's worker stream. Only first use starts a shell.
+// inspector's worker stream. Only first use of a scope starts a shell.
 func (a *App) openShellPanel() {
+	a.syncShellScope()
 	if a.shellClient() == nil && a.shell.phase == shellIdle {
 		return
 	}
@@ -292,9 +674,10 @@ func (a *App) focusShellPanel() {
 	a.shell.wantFocus = true
 }
 
-// ensureShell starts the shell the first time the drawer is opened. A
-// shell that is already starting, live, exited or failed is kept as it
-// is; switching runs or projects never replaces it.
+// ensureShell starts the shell the first time the drawer is opened for a
+// scope. A scope that is already starting, live, exited or failed is kept
+// as it is; switching scope parks the previous shell and restores this
+// scope's own state instead of replacing it.
 func (a *App) ensureShell() {
 	if a.stopping || a.hcReconnecting || !a.shell.open {
 		return
@@ -308,11 +691,18 @@ func (a *App) ensureShell() {
 // startShell runs a shell on the current target and attaches it in the
 // background. It never holds a ui.Element.
 func (a *App) startShell() {
-	if a.stopping || a.hcReconnecting || a.shell.phase != shellIdle {
+	if a.stopping || a.hcReconnecting {
 		return
 	}
-	on, cwd := a.shellTarget()
+	// A direct caller may not have synced the scope yet; never start one
+	// terminal under another scope's key.
+	a.syncShellScope()
+	if a.shell.phase != shellIdle {
+		return
+	}
+	key, on, cwd := a.shellScopeKey()
 	s := &a.shell
+	s.scope = key
 	s.gen++
 	gen := s.gen
 	s.on, s.cwd = on, cwd
@@ -344,11 +734,14 @@ func (a *App) startShell() {
 		argv = remoteShellArgv()
 	}
 	spec := hc.RunSpec{
-		Argv:     argv,
-		Cwd:      cwd,
-		On:       on,
-		Name:     s.name,
-		Labels:   map[string]string{shellLabel: "1"},
+		Argv: argv,
+		Cwd:  cwd,
+		On:   on,
+		Name: s.name,
+		Labels: map[string]string{
+			shellLabel:      "1",
+			shellScopeLabel: shellScopeLabelValue(key),
+		},
 		NoParent: true,
 	}
 	attach := a.shellAttachFunc()
@@ -362,17 +755,16 @@ func (a *App) startShell() {
 			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
 			return
 		}
-		// Record the address before any later check: a close, restart or
-		// Stop can now end this terminal even if it never reaches the panel.
+		// Record the address before any later check: a close or restart can
+		// now end this terminal even if it never reaches the panel, and Stop
+		// can leave it alive for the next launch to adopt.
 		owner := start.setAddress(result.Address)
 		if !owner {
 			// A clear already took the address and is ending it.
 			return
 		}
 		if ctx.Err() != nil {
-			if address := start.take(); address != "" {
-				a.shellKillRmThrough(rpc, address)
-			}
+			a.cleanupShellStart(rpc, start)
 			return
 		}
 		conn, err := attach(ctx, result.Address, hc.AttachOptions{
@@ -381,9 +773,7 @@ func (a *App) startShell() {
 		})
 		if err != nil {
 			if ctx.Err() != nil {
-				if address := start.take(); address != "" {
-					a.shellKillRmThrough(rpc, address)
-				}
+				a.cleanupShellStart(rpc, start)
 				return
 			}
 			// Run succeeded: an attach failure does not end its program.
@@ -394,9 +784,7 @@ func (a *App) startShell() {
 		if err != nil {
 			_ = conn.Close()
 			if ctx.Err() != nil {
-				if address := start.take(); address != "" {
-					a.shellKillRmThrough(rpc, address)
-				}
+				a.cleanupShellStart(rpc, start)
 				return
 			}
 			a.shellPost(func() { a.finishShellStart(gen, start, result.Address, nil, nil, err) })
@@ -405,9 +793,7 @@ func (a *App) startShell() {
 		if ctx.Err() != nil {
 			_ = screen.Close()
 			_ = conn.Close()
-			if address := start.take(); address != "" {
-				a.shellKillRmThrough(rpc, address)
-			}
+			a.cleanupShellStart(rpc, start)
 			return
 		}
 		// The first frames may have arrived before the screen existed;
@@ -468,6 +854,27 @@ func (a *App) takeShellStarts() []string {
 	return addresses
 }
 
+// cleanupShellStart ends a cancelled start's terminal unless quit is
+// preserving it for the next launch to adopt. It runs on the start's own
+// goroutine and claims the address either way, so nothing ends it later.
+func (a *App) cleanupShellStart(rpc shellRPC, start *shellStart) {
+	address := start.take()
+	if address == "" || start.preserved() {
+		return
+	}
+	a.shellKillRmThrough(rpc, address)
+}
+
+// cleanupShellStartAsync is cleanupShellStart for a stale reply handled on
+// the UI thread.
+func (a *App) cleanupShellStartAsync(start *shellStart) {
+	address := start.take()
+	if address == "" || start.preserved() {
+		return
+	}
+	a.shellKillRmAsync(address)
+}
+
 // waitShellStarts waits up to timeout for every start to settle. A settled
 // start has completed its own cleanup, so Stop can close hc afterwards.
 func (a *App) waitShellStarts(starts []*shellStart, timeout time.Duration) {
@@ -512,9 +919,8 @@ func (a *App) finishShellStart(gen int, start *shellStart, address string, conn 
 		}
 		// A clear normally claimed the address already; this covers a late
 		// reply that arrived before the clear looked at the start list.
-		if address := start.take(); address != "" {
-			a.shellKillRmAsync(address)
-		}
+		// A quit-preserved start leaves its terminal for the next launch.
+		a.cleanupShellStartAsync(start)
 		return
 	}
 	start.settle()
@@ -782,14 +1188,22 @@ func (a *App) finishShellGone(gen int, term hc.Terminal) {
 	}
 	if term.State != "finished" && term.ExitCode == nil {
 		s.phase = shellFailed
-		s.err = "连接已断开，终端状态无法确认"
-		if term.State != "" {
-			s.err += " (" + term.State + ")"
-		}
+		s.err = shellUnverifiedStateMessage(term.State)
 		return
 	}
 	s.phase = shellExited
 	s.exitErr = shellGoneExit(term)
+}
+
+// shellUnverifiedStateMessage names a terminal whose state does not prove
+// the program ended. It is used both when a reattach finds it gone and when
+// an older terminal is adopted from hc's record.
+func shellUnverifiedStateMessage(state string) string {
+	msg := "连接已断开，终端状态无法确认"
+	if state != "" {
+		msg += " (" + state + ")"
+	}
+	return msg
 }
 
 // shellGoneExit recovers the exit facts hc reports for a finished terminal.
@@ -807,52 +1221,48 @@ func shellGoneExit(term hc.Terminal) error {
 }
 
 // clearShell closes the stream and the emulator, invalidates results in
-// flight and forgets the shell, returning the live address to end in hc.
-// A pending start is cancelled; its goroutine ends its own terminal when
-// hc answers. A pending reattach is cancelled the same way: the generation
-// bump drops its callback and its context ends a stream that still opens.
-// The last layout size is kept for the next start.
+// flight and forgets the active shell, returning the live address to end in
+// hc. A pending start is cancelled; its goroutine ends its own terminal
+// when hc answers. A pending reattach is cancelled the same way: the
+// generation bump drops its callback and its context ends a stream that
+// still opens. The last layout size is kept for the next start, and parked
+// scopes are untouched.
 func (a *App) clearShell() string {
-	s := &a.shell
-	address := s.address
-	s.gen++
-	if s.retryTimer != nil {
-		s.retryTimer.Stop()
-		s.retryTimer = nil
-	}
-	s.retries = 0
-	s.connectedAt = time.Time{}
-	if s.cancel != nil {
-		s.cancel()
-	}
-	if s.screen != nil {
-		_ = s.screen.Close()
-	}
-	if s.conn != nil {
-		_ = s.conn.Close()
-	}
-	s.address, s.name, s.on, s.cwd = "", "", "", ""
-	s.conn, s.screen, s.cancel = nil, nil, nil
-	s.phase = shellIdle
-	s.err, s.exitErr = "", nil
+	address := a.shell.address
+	a.resetShellActive()
 	return address
 }
 
-// closeShell ends and removes the shell, leaving the tab empty. It also
-// claims the address of a start that hc has already answered but the panel
-// has not installed.
+// closeShell ends and removes the active scope's shell, leaving the drawer
+// empty without touching any other scope. It also claims the address of a
+// start that hc has already answered but the panel has not installed.
 func (a *App) closeShell() {
+	a.syncShellScope()
+	scope := a.shell.scope
+	a.closeShellScope(scope)
+	var parked string
+	if p, ok := a.takeParkedShell(scope); ok {
+		parked = p.address
+	}
 	address := a.clearShell()
 	addresses := a.takeShellStarts()
-	a.shellKillRmAsync(address)
+	if address != "" {
+		addresses = append(addresses, address)
+	}
+	if parked != "" {
+		addresses = append(addresses, parked)
+	}
 	for _, pending := range addresses {
+		a.forgetShellTerminal(pending)
 		a.shellKillRmAsync(pending)
 	}
 }
 
-// retryShell reconnects the retained address. Only a start that never created
-// a terminal needs another Run; restart remains a separate explicit action.
+// retryShell reconnects the active scope's retained address. Only a start
+// that never created a terminal needs another Run; restart remains a
+// separate explicit action, and other scopes are never touched.
 func (a *App) retryShell() {
+	a.syncShellScope()
 	s := &a.shell
 	if a.stopping || a.hcReconnecting || s.phase != shellFailed {
 		return
@@ -867,18 +1277,27 @@ func (a *App) retryShell() {
 	a.startShellReconnect(s.gen, errors.New(s.err))
 }
 
-// restartShell ends and removes the shell, then starts a new one on the
-// current target. The old address is gone before the new Run begins.
+// restartShell ends and removes the active scope's shell, then starts a new
+// one on the current target. The old address is gone before the new Run
+// begins; parked scopes keep running.
 func (a *App) restartShell() {
 	// A restart during the client swap would leave the panel starting a
 	// shell on a client that is being closed.
 	if a.stopping || a.hcReconnecting {
 		return
 	}
+	a.syncShellScope()
+	a.closeShellScope(a.shell.scope)
 	old := a.clearShell()
 	olds := a.takeShellStarts()
+	if p, ok := a.takeParkedShell(a.shell.scope); ok && p.address != "" {
+		olds = append(olds, p.address)
+	}
 	if old != "" {
 		olds = append(olds, old)
+	}
+	for _, address := range olds {
+		a.forgetShellTerminal(address)
 	}
 	on, cwd := a.shellTarget()
 	s := &a.shell
@@ -914,27 +1333,27 @@ func (a *App) restartShell() {
 	}()
 }
 
-// stopShell ends and removes the shell with the window. It cancels pending
-// starts, waits for them to finish their own Kill/Rm, then ends any live
-// address synchronously before Stop closes the RPC connection.
+// stopShell detaches every local stream and forgets the in-memory shell
+// state, but deliberately leaves the terminals running in hc: they are
+// NoParent and carry the scope label, so the next launch adopts them. A
+// start still in flight is preserved too; if hc answers during quit its
+// terminal stays alive for adoption instead of being killed. Waiting for
+// the starts keeps hc open until they have observed the cancellation.
 func (a *App) stopShell() {
-	address := a.clearShell()
-	starts := append([]*shellStart(nil), a.shell.starts...)
-	addresses := a.takeShellStarts()
-	if address != "" {
-		addresses = append(addresses, address)
+	s := &a.shell
+	starts := append([]*shellStart(nil), s.starts...)
+	for _, start := range starts {
+		start.keepAlive()
 	}
+	a.clearShell()
+	s.parked = nil
+	s.closedScopes = nil
+	s.endedAddresses = nil
 
-	// A Run gets shellStartTimeout; wait for it plus the cleanup budget. An
-	// address that arrives after Stop cancelled the panel can then still be
-	// killed through hc before it closes.
+	// A Run gets shellStartTimeout; wait for it plus the cleanup budget so
+	// its goroutine has preserved its address before hc closes. Explicit
+	// closes already in flight still finish through their captured client.
 	a.waitShellStarts(starts, shellStartTimeout+shellStopTimeout)
-	// A start that answered while we waited either ended itself or left an
-	// address for us; collect the latter.
-	addresses = append(addresses, a.takeShellStarts()...)
-	for _, pending := range addresses {
-		a.shellKillRm(pending)
-	}
 	a.waitShellCleanup(shellStopTimeout)
 }
 
@@ -1086,10 +1505,7 @@ func (a *App) shellHeader(c *ui.Context) {
 		if msg := a.shellCleanupError(); msg != "" {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
 		}
-		on, dir := a.shellTarget()
-		if on == "" {
-			on = "local"
-		}
+		on, dir := a.shellDisplayTarget()
 		iconButton(c, iconRefresh, "restart shell", "重启到 "+on+":"+dir, a.stopping, a.restartShell)
 		iconButton(c, iconEsc, "close shell", "收起终端", false, a.hideShellPanel)
 	})

@@ -2,7 +2,7 @@
 
 > 一句话：**jijm 是一个 Chat 形式的 mygo 原生 GUI；你像聊天一样给编排器下任务，编排器 v1 只有 Claude Code（官方 Agent SDK），通过 `hc`（herdr-core）的 JSON-RPC 管理本机和 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI 终端。**
 
-产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。右侧检查器里的 Git / Terminal / Files / Browser 是**跟随当前项目或 Run 的辅助面板**（Shell 是例外：启动后不随选择切换，见 4.8），不是另一个应用。
+产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。右侧检查器里的 Git / Terminal / Files / Browser 是**跟随当前项目或 Run 的辅助面板**（Shell 是例外：按项目/聊天作用域各自保活，见 4.8），不是另一个应用。
 
 本文只描述架构，不描述实现细节。所有决策都按同一个标准检查：
 
@@ -352,14 +352,15 @@ type Chat struct {
 
 Shell 从 composer 下方独立紧凑行展开内嵌抽屉，参与聊天列布局、不覆盖消息；它不是 worker，不经过编排器，也不占用右侧检查器。
 
-- 首次点击入口时启动，目标与 Git 相同：项目优先，没有项目时跟随选中 Run，否则本机默认 cwd；机器和 cwd 取目标的值（`internal/app/shell.go`）。
-- 命令是 `$SHELL`，为空则 `/bin/zsh`；经 hc `terminal.run` 启动，`NoParent` + label `jijm.shell=1`，因此不进侧栏 Run 列表。
-- 每个 App 只有一个 Shell；切聊天、Run、项目或隐藏抽屉都不会结束它，也不会改目标。入口和顶部始终显示启动时固定的 `local` 或实际机器名；仅未启动时预览当前待连接目标。连接中、已连接、断开/重连由图标、点和 tooltip 表达。
-- 顶部显示机器、cwd、连接状态、重启与小叉。再次点击入口或小叉只隐藏抽屉并返回输入框，保留会话、目标、流、屏幕和后台重连；终端内普通 Esc 发送给终端，不收起抽屉。重新打开取得终端焦点，不改变 worker 检查器及其流。
-- 要换机器/cwd，显式使用头部重启（tooltip 显示即将连接的目标）：先 `kill` 再 `rm`（各 3s 超时，`rm` 与程序退出竞争时重试一次），然后在当前项目目标启动。
-- 退出后保留屏幕与退出码/信号，可一键重启。App 退出时等正在启动的终端落定，再同步清理已启动的地址（`stopShell`）。
-- attach 流可能先断而 shell 还在：只有 core 的 CLOSE 带退出码/信号才算真正退出。裸 `EOF`、传输错误或没有事实的 CLOSE 一律先用 `terminal.get` 确认；仍 live 就用最后的布局尺寸重连同一地址（新流、新屏幕，地址/目标/cwd 不变），头部转圈表示重连中、屏幕保留、不显示退出栏；确认已结束则显示退出态（有退出码用退出码，否则写「连接已断开」，不显示裸 `EOF`）。重连按有上限的退避重试，restart/stop/hc 客户端重建会按 generation 取消，迟到的流被关闭；隐藏抽屉不取消重连，断流本身从不 Kill/Rm 终端。
-- 与 Terminal 页的区别：Terminal 跟随选中 Run 的 hc attach 流，切走即断开；Shell 是自己的进程，独立于 Run。
+- 一个作用域没有可用会话时在首次需要时启动，目标与 Git 相同：项目优先，没有项目时跟随选中 Run，否则本机默认 cwd；机器和 cwd 取目标的值（`internal/app/shell.go`）。作用域键由 `capabilityScopeFor(活动 chat)` 与解析后的目标（on + cwd）组成，因此每个项目（无项目时每个聊天）各有自己的 Shell，项目路径或选中 Run 目标变化也是新作用域。
+- 命令是 `$SHELL`，为空则 `/bin/zsh`；经 hc `terminal.run` 启动，`NoParent` + label `jijm.shell=1` 与 `jijm.shell.scope=<作用域键 sha256 前 16 位 hex>`，因此不进侧栏 Run 列表，也能跨启动识别同一作用域。
+- 切聊天、Run 或项目时，旧作用域只关闭本地 attach 流与屏幕（generation 前进、重连定时器和 attach context 取消），终端和地址留在 hc 后台运行，绝不 Kill/Rm；元数据（地址、名称、on/cwd、phase、错误/退出事实）存入 parked 表。新作用域若有 parked 会话，恢复目标与状态：live/reconnecting 的地址经 `terminal.get` 确认后按最后布局尺寸重新 attach，exited/failed 直接恢复状态。没有 parked 会话时，`syncShellScope` 在 hc 的 terminal 投影里查找带同一 `jijm.shell.scope` 的遗留终端（多个时取最新 live；只有 finished 时恢复退出事实），经同一 Get/Attach 路径恢复而不重新 Run；作用域 hash 不同的终端永不匹配。都没有才保持 idle，仅在抽屉打开（包括切换作用域时仍打开）的情况下启动新 Shell。正在启动、尚无可见终端的旧作用域直接取消启动，由其 goroutine 在 hc 应答后结束终端。
+- 入口和顶部只描述当前作用域的机器/cwd 与状态，不会显示或操作另一个项目的终端。连接中、已连接、断开/重连由图标、点和 tooltip 表达。
+- 顶部显示机器、cwd、连接状态、重启与小叉。再次点击入口或小叉只隐藏抽屉并返回输入框，保留当前作用域的会话、目标、流、屏幕和后台重连；终端内普通 Esc 发送给终端，不收起抽屉。重新打开取得终端焦点，不改变 worker 检查器及其流。
+- 要换机器/cwd，显式使用头部重启（tooltip 显示当前作用域目标）：先 `kill` 再 `rm`（各 3s 超时，`rm` 与程序退出竞争时重试一次），然后在当前项目目标启动；重启和关闭只动当前作用域，其它 parked 终端继续运行。删除聊天或项目时清理其作用域的后台终端。
+- 退出后保留屏幕与退出码/信号，可一键重启。App 退出时 `stopShell` 只断开本地流并清空内存中的 active/parked 表，不等同于结束：运行中的终端与 parked 终端都不 Kill/Rm，它们带着 scope label 留在 hc，下次启动按 label 找回；退出时正在启动的 Run 也一样保留（标记为 preserve），Stop 只等它落定后返回。hc 客户端重建仍会收集并结束旧 daemon 的全部作用域终端，因为新 daemon 无法接管这些地址。
+- attach 流可能先断而 shell 还在：只有 core 的 CLOSE 带退出码/信号才算真正退出。裸 `EOF`、传输错误或没有事实的 CLOSE 一律先用 `terminal.get` 确认；仍 live 就用最后的布局尺寸重连同一地址（新流、新屏幕，地址/目标/cwd 不变），头部转圈表示重连中、屏幕保留、不显示退出栏；确认已结束则显示退出态（有退出码用退出码，否则写「连接已断开」，不显示裸 `EOF`）。parked 作用域没有流，恢复时的 `terminal.get` 会发现期间退出的终端。重连按有上限的退避重试，restart/stop/hc 客户端重建会按 generation 取消，迟到的流被关闭；隐藏抽屉不取消重连，断流本身从不 Kill/Rm 终端。
+- 与 Terminal 页的区别：Terminal 跟随选中 Run 的 hc attach 流，切走即断开；Shell 是自己的进程，独立于 Run，并按作用域在 hc 中保活。
 
 ### 4.9 文档存储（docstore）
 
@@ -817,7 +818,7 @@ plan
 - Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；sidecar 的 cwd 对齐见 4.6。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
-- 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 普通浏览优先选中的 Run（各自回退到另一方），聊天文件链接绑定消息来源；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 在首次打开时定目标，之后不跟随（4.8）。
+- 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 普通浏览优先选中的 Run（各自回退到另一方），聊天文件链接绑定消息来源；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 按项目/聊天作用域各自保活（4.8）。
 
 ### 10.2 刷新策略
 
@@ -847,7 +848,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 
 ### 10.5 检查器：Git / Terminal / Files / Browser
 
-四个页都是**当前项目或 Run 的上下文视图**，不是新的数据源；个人 Shell 独立放在 composer 下方抽屉，启动后固定目标。检查器最大为窗口宽度的 60%，实际宽度达到 480 时使用工作区布局；聊天优先保留 320 宽，小窗口收缩辅助面板。共同规则：
+四个页都是**当前项目或 Run 的上下文视图**，不是新的数据源；个人 Shell 独立放在 composer 下方抽屉，按项目/聊天作用域各自保活。检查器最大为窗口宽度的 60%，实际宽度达到 480 时使用工作区布局；聊天优先保留 320 宽，小窗口收缩辅助面板。共同规则：
 
 1. 作用对象使用目标的 `host` + `cwd`：Git 优先项目，Files 普通浏览优先 Run，聊天文件链接按消息来源固定目标，Shell 启动时项目优先。
 2. 全部走 hc：Git 用 `machine.exec --on <host> --cwd <cwd> git ...`；Files 用 `file.read` / `machine.exec ls`；Terminal 用 `terminal.attach`；Shell 用 `terminal.run` + attach。Browser 是本机 WebView，不经过 hc。
@@ -896,7 +897,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 
 **Shell**
 
-见 4.8：composer 下方内嵌抽屉中的自有交互 shell，启动时绑定项目（优先）或选中 Run 的 machine + cwd，之后不随选择切换；入口/小叉只隐藏并保留会话与目标，普通 Esc 进入终端。显式重启才 kill + rm 并改用当前目标，App 退出时清理。
+见 4.8：composer 下方内嵌抽屉中的自有交互 shell，每个项目（无项目时每个聊天）连同解析后的 machine + cwd 拥有独立会话；切换选择只断开旧作用域的本地流，回到该作用域时重新 attach。入口/小叉只隐藏并保留会话与目标，普通 Esc 进入终端。显式重启才 kill + rm 并改用当前目标；退出 jijm 只断开本地流，终端留在 hc，下次启动按 `jijm.shell.scope` label 找回。
 
 ### 10.6 原生组件映射（mygo first）
 
@@ -1014,7 +1015,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 |---|---|---|---|
 | 远程终端 send / read / keys / interrupt / wait | v1 | `terminal.*` + `box/t7` | 依赖本机 core 与远端 core 的连接 |
 | 内嵌真实远程 TUI | v1 面板 | `terminal.attach` framed stream；本机 core relay | 与本地同一路径；有延迟/带宽成本 |
-| Shell（自有终端） | v1 面板 | `terminal.run` + `terminal.attach`；label `jijm.shell=1` | 每个 App 一个，启动时固定 machine + cwd；退出时清理 |
+| Shell（自有终端） | v1 面板 | `terminal.run` + `terminal.attach`；label `jijm.shell=1` + `jijm.shell.scope` | 每个项目/聊天作用域一个，绑定解析后的 machine + cwd；quit 时保留，下次启动按 scope label 找回，显式重启/关闭才 kill + rm |
 | Git status / diff --stat / log | v1 面板 | `machine.exec --on box --cwd <cwd> git --no-pager ...` | 只读；写操作交给 worker |
 | 文件浏览（列目录） | v1 面板 | `machine.exec --on box ls -1Ap -- <dir>` | 只读；不能越过 Run 的 cwd / 项目根 |
 | 文本文件显示 | v1 面板 | `file.read --on box <path>` | 只读；预览 512 KB，含 NUL 视为二进制 |

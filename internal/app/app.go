@@ -688,7 +688,11 @@ func (a *App) pollSelected() {
 
 func (a *App) applySnapshot(s hc.Snapshot) {
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
+	// This snapshot belongs to the current client; a shell left by an
+	// earlier jijm run may now be adoptable by its scope label.
+	a.shell.stateStale = false
 	a.refresh()
+	a.syncShellScope()
 	a.watchNotifications(s.Reconnected)
 	a.applyNotificationTarget()
 	if s.Reconnected {
@@ -879,6 +883,9 @@ func (a *App) selectRun(id string) {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncTerminalPanel()
+	// Without a project the shell follows the selected run; a new target is
+	// a different shell, not a retargeted one.
+	a.syncShellScope()
 }
 
 // selected returns the run the chat is following.

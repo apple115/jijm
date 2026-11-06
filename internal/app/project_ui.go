@@ -202,6 +202,10 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
 		}
 	}
+	// A project path change moves the shell target, and a removed project
+	// moves the active chat back to its chat scope. Neither may retarget the
+	// running terminal, so the previous scope's shell is parked here.
+	a.syncShellScope()
 	a.syncOrchestratorProject()
 	a.syncGitPanel()
 	a.syncFilesPanel()
@@ -446,6 +450,7 @@ func (a *App) selectProject(id string) {
 	a.projectModalOpen = false
 	a.syncGitPanel()
 	a.syncFilesPanel()
+	a.syncShellScope()
 }
 
 // projectsWithout copies projects without id. It is pure so the delete
@@ -472,7 +477,8 @@ func (a *App) deleteProject(id string) {
 		a.notify("项目列表尚未加载", true)
 		return
 	}
-	if _, ok := a.projectByID(id); !ok {
+	p, ok := a.projectByID(id)
+	if !ok {
 		return
 	}
 	if id == a.selectedProjectID && (a.orchWorking || a.orchStarting) {
@@ -485,7 +491,11 @@ func (a *App) deleteProject(id string) {
 	}
 
 	next := projectsWithout(a.projects, id)
-	a.saveProjectsList(next, nil)
+	a.saveProjectsList(next, func() {
+		// The project is gone from the document, so its scope can never be
+		// active again; its parked terminal would otherwise live until quit.
+		a.closeParkedShells(shellScopePrefix("project:" + p.ID + ":" + p.Machine + ":" + p.Path))
+	})
 }
 
 // createProject validates the directory on its target machine, then adds

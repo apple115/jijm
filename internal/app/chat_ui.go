@@ -88,6 +88,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.chatList = c.list
 	a.resetChatList()
 	a.syncChatSelection()
+	// The personal shell follows the active chat/project; the previous
+	// scope's terminal stays alive in hc.
+	a.syncShellScope()
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneToolGroups()
 }
@@ -405,6 +408,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		c.meta.ProjectID = legacyProject
 		a.selectedProjectID = legacyProject
 		a.saveChats()
+		a.syncShellScope()
 	}
 	// A project chosen while loading may have made another chat active.
 	// The legacy session belongs only to the original startup chat.
@@ -654,6 +658,10 @@ func (a *App) deleteChat(id string) {
 	} else {
 		a.mirrorActive(a.active())
 	}
+	// A deleted chat without a project owned a shell that no future scope
+	// can reach. Project shells are shared with the project's other chats
+	// and stay parked.
+	a.closeParkedShells(shellScopePrefix("chat:" + id))
 	a.pruneToolGroups()
 	a.saveChats()
 }

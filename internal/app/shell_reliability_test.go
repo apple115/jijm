@@ -74,7 +74,9 @@ func TestShellRetryKeepsCreatedSessionAndTarget(t *testing.T) {
 			h.mu.Lock()
 			h.attachErr = nil
 			h.mu.Unlock()
-			a.projects = nil
+			// Still the same project scope: the project target keeps the
+			// shell on /srv/project even though the local cwd moved. Retry
+			// must reattach the created terminal, not start another Run.
 			a.cwd = "/local/other"
 			tt := ui.NewTester(a.View, 1000, 700)
 			if err := tt.Click("retry shell"); err != nil {
@@ -166,6 +168,53 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 	_, kills, rms, specs := h.runner.snapshot()
 	if len(kills) != 0 || len(rms) != 0 || len(specs) != 1 {
 		t.Fatalf("recovery restarted program: kills=%v rms=%v runs=%d", kills, rms, len(specs))
+	}
+}
+
+// TestShellParkedExitIsFoundOnResume: a parked scope has no stream, so a
+// shell that ends while inactive is discovered by the Get that precedes
+// reattaching. The finished record brings its exit code into the drawer.
+func TestShellParkedExitIsFoundOnResume(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{
+		{ID: "pa", Name: "A", Machine: "boxa", Path: "/proj/a"},
+		{ID: "pb", Name: "B", Machine: "boxb", Path: "/proj/b"},
+	}
+	a.selectProject("pa")
+	a.openShellPanel()
+	h.waitFor("A live", func() bool { return a.shell.phase == shellLive })
+	addrA := a.shell.address
+
+	a.selectProject("pb")
+	h.waitFor("B live", func() bool { return a.shell.phase == shellLive && a.shell.cwd == "/proj/b" })
+
+	// A exits in hc while B is active. The parked state cannot see it.
+	code := int32(9)
+	h.runner.mu.Lock()
+	h.runner.getState = "finished"
+	h.runner.getExit = &code
+	h.runner.mu.Unlock()
+
+	a.selectProject("pa")
+	h.waitFor("A resumes as exited", func() bool {
+		return a.shell.phase == shellExited && a.shell.address == addrA
+	})
+	text, ok := shellExitSummary(a.shell.exitErr)
+	if text != "退出码 9" || ok {
+		t.Fatalf("summary %q ok=%v, want the parked exit code", text, ok)
+	}
+	if n := len(h.attachCalls()); n != 2 {
+		t.Fatalf("attach calls %d, want only the two first attaches", n)
+	}
+	_, kills, rms, specs := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 || len(specs) != 2 {
+		t.Fatalf("resume touched terminals: kills %v rms %v runs %d", kills, rms, len(specs))
+	}
+	tt := ui.NewTester(a.View, 1200, 800)
+	if !tt.HasText("退出码 9") || !tt.HasText("/proj/a") {
+		t.Fatalf("A's exit state missing: %v", tt.Texts())
 	}
 }
 

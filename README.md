@@ -3,7 +3,7 @@
 Chat 形式的原生 GUI（[mygo](https://github.com/egoist/mygo)），内置 Claude Code 编排器（官方 Claude Agent SDK，随包 sidecar），通过 [herdr-core](https://github.com/herdrdev/herdr-core)（`hc`）管理本机与 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI。
 
 - 架构与决策：[docs/architecture.md](docs/architecture.md)
-- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，Shell（自己的终端）在首次打开时按项目或 Run 定目标，都是辅助面板而不是另一个应用。
+- 原则：hc 负责执行、状态与持久化；GUI 只做 Chat、观察和人工介入；右侧检查器里的 Git / Terminal（可交互）/ Files / Browser（WebView）跟随当前项目或 Run，Shell（自己的终端）按项目/聊天作用域各自保活，都是辅助面板而不是另一个应用。
 - UI 语言：**布局 + 图标**。文字只保留数据（run 名、地址、cwd、worker 输出）；状态和操作全部用图标 + 颜色 + tooltip 表达。
 - UI 只用 mygo 组件（Markdown、编辑器、DiffView、Tree、Table、终端、WebView…）；Browser 也用 mygo 自带的 WebView。
 

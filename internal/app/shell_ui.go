@@ -6,8 +6,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// An idle shell previews the next target. Every other phase belongs to the
-// target captured by startShell, even after the active chat/project changes.
+// The drawer describes only the active scope. An idle shell previews the
+// target it would start on; every other phase belongs to the shell of that
+// same scope, which was restored with its parked terminal on a switch.
 func (a *App) shellDisplayTarget() (host, cwd string) {
 	on, cwd := a.shell.on, a.shell.cwd
 	if a.shell.phase == shellIdle {
@@ -59,9 +60,12 @@ func (a *App) shellStatusIcon(c *ui.Context, key string) {
 	}
 }
 
-// shellEntry sits outside the composer surface. Machine names are necessary
-// connection data, including when a retained session belongs to another project.
+// shellEntry sits outside the composer surface. It describes only the
+// active scope: switching chat/project detaches the previous scope's shell
+// and reattaches this scope's, so the machine and cwd here never name
+// another project's terminal.
 func (a *App) shellEntry(c *ui.Context) {
+	a.syncShellScope()
 	t := c.Theme()
 	host, cwd := a.shellDisplayTarget()
 	tip := host + ":" + cwd + "\n" + a.shellConnectionStatus()

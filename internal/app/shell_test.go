@@ -354,6 +354,10 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 	if spec.Labels[shellLabel] != "1" || !spec.NoParent {
 		t.Fatalf("labels %v no_parent %v", spec.Labels, spec.NoParent)
 	}
+	if got := spec.Labels[shellScopeLabel]; got != shellScopeLabelValue(a.shell.scope) ||
+		!regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(got) {
+		t.Fatalf("scope label %q, want 16 hex digits derived from %q", got, a.shell.scope)
+	}
 	if a.shell.address != "t41" || a.shell.on != "box" || a.shell.cwd != "/srv/app" {
 		t.Fatalf("panel address=%q on=%q cwd=%q", a.shell.address, a.shell.on, a.shell.cwd)
 	}
@@ -421,6 +425,11 @@ func TestShellTargetFallsBackToRunThenLocal(t *testing.T) {
 	})
 }
 
+// TestShellKeepsRunningAcrossTabsAndSelection: inspector tabs never touch
+// the personal shell, while a different selected-run target is a different
+// scope. The old shell parks in hc, the drawer shows the new target, and
+// selecting the first run again reattaches the original address without a
+// second Run.
 func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -446,22 +455,285 @@ func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
 		t.Fatalf("phase %d after leaving the tab", a.shell.phase)
 	}
 
-	// A different run changes the worker Terminal, never this shell.
+	// A different run target is another scope: the first shell keeps
+	// running in hc, but its stream and screen leave the UI.
 	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{
 		shellRunTerminal("t7", "run1", "/one"),
 		shellRunTerminal("t8", "run2", "/two"),
 	}})
 	a.selectRun("run2")
+	h.waitFor("the second scope is live", func() bool {
+		return a.shell.phase == shellLive && a.shell.address != address && a.shell.cwd == "/two"
+	})
+	if !conn.isClosed() {
+		t.Fatal("the previous scope's stream stayed attached")
+	}
+	if host, cwd := a.shellDisplayTarget(); cwd != "/two" {
+		t.Fatalf("drawer still shows %s:%s", host, cwd)
+	}
+	_, kills, rms, specs := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 || len(specs) != 2 {
+		t.Fatalf("scope switch ended or duplicated terminals: kills %v rms %v runs %d", kills, rms, len(specs))
+	}
+
+	// Returning reattaches the parked address; it never starts it again.
+	a.selectRun("run1")
+	h.waitFor("the first scope is reattached", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == address
+	})
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != address {
+		t.Fatalf("resume checks %v, want one Get for %q", got, address)
+	}
+	reattached := 0
+	for _, call := range h.attachCalls() {
+		if call.address == address {
+			reattached++
+		}
+	}
+	if reattached != 2 {
+		t.Fatalf("attach calls for %q = %d, want the original and one reattach", address, reattached)
+	}
+	_, _, _, specs = h.runner.snapshot()
+	if len(specs) != 2 {
+		t.Fatalf("returning started another Run: %d", len(specs))
+	}
+}
+
+// A project's shell survives a switch away: the local stream and screen
+// close, the hc terminal keeps its address, and returning asks hc for it
+// before attaching again. The entry and drawer only ever describe the
+// active scope.
+func TestShellParksPerProjectAndReattachesOnReturn(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.cwd = "/local"
+	a.git.open = false
+	a.projects = []Project{
+		{ID: "pa", Name: "A", Machine: "boxa", Path: "/proj/a"},
+		{ID: "pb", Name: "B", Machine: "boxb", Path: "/proj/b"},
+	}
+	a.selectProject("pa")
 	a.openShellPanel()
-	if a.shell.address != address || conn.isClosed() {
-		t.Fatalf("selection replaced the shell: address %q", a.shell.address)
+	h.waitFor("project A live", func() bool { return a.shell.phase == shellLive })
+	addrA := a.shell.address
+	connA := h.connFor(addrA)
+
+	// Hiding the drawer and switching project must not end A's terminal.
+	a.hideShellPanel()
+	a.selectProject("pb")
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("new scope reused the old state: phase=%d address=%q", a.shell.phase, a.shell.address)
 	}
-	_, _, _, specs := h.runner.snapshot()
-	if len(specs) != 1 {
-		t.Fatalf("runs %d, want the original shell only", len(specs))
+	_, kills, rms, specs := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 || len(specs) != 1 {
+		t.Fatalf("parking A ended or restarted it: kills %v rms %v runs %d", kills, rms, len(specs))
 	}
-	if n := len(h.attachCalls()); n != 1 {
-		t.Fatalf("attach calls %d, want 1", n)
+	if !connA.isClosed() {
+		t.Fatal("A's stream stayed attached while another scope is active")
+	}
+	parkedA := shellScopeOf("project:pa:boxa:/proj/a", "boxa", "/proj/a")
+	if p, ok := a.shell.parked[parkedA]; !ok || p.address != addrA || p.phase != shellLive || p.cwd != "/proj/a" {
+		t.Fatalf("A was not parked intact: %+v ok=%v", p, ok)
+	}
+
+	// With the drawer closed the new scope stays idle and only previews
+	// its own target; nothing shows or starts A's shell.
+	tt := ui.NewTester(a.View, 1200, 800)
+	tt.Frame()
+	if _, ok := tt.Find("shell entry target boxb"); !ok {
+		t.Fatalf("entry does not preview B: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("shell entry target boxa"); ok {
+		t.Fatal("entry still names A's machine")
+	}
+	if host, cwd := a.shellDisplayTarget(); host != "boxb" || cwd != "/proj/b" {
+		t.Fatalf("display target %s:%s, want B", host, cwd)
+	}
+	if _, _, _, specs := h.runner.snapshot(); len(specs) != 1 {
+		t.Fatalf("a hidden drawer started B: %d runs", len(specs))
+	}
+
+	// Opening the drawer starts B on B's target.
+	a.openShellPanel()
+	h.waitFor("project B live", func() bool {
+		return a.shell.phase == shellLive && a.shell.address != addrA && a.shell.cwd == "/proj/b"
+	})
+	tt.Frame()
+	if !tt.HasText("/proj/b") || tt.HasText("/proj/a") {
+		t.Fatalf("drawer shows another scope's cwd: %v", tt.Texts())
+	}
+	if host, cwd := a.shellDisplayTarget(); host != "boxb" || cwd != "/proj/b" {
+		t.Fatalf("display target %s:%s, want B", host, cwd)
+	}
+
+	// Returning reattaches A's address; it never starts a second Run.
+	a.selectProject("pa")
+	h.waitFor("project A reattached", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == addrA
+	})
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != addrA {
+		t.Fatalf("resume checks %v, want one Get for %q", got, addrA)
+	}
+	attaches := 0
+	for _, call := range h.attachCalls() {
+		if call.address == addrA {
+			attaches++
+		}
+	}
+	if attaches != 2 {
+		t.Fatalf("attach calls for %q = %d, want the original and one reattach", addrA, attaches)
+	}
+	if host, cwd := a.shellDisplayTarget(); host != "boxa" || cwd != "/proj/a" {
+		t.Fatalf("display target %s:%s, want A", host, cwd)
+	}
+	_, kills, rms, specs = h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 || len(specs) != 2 {
+		t.Fatalf("resume ended or restarted a terminal: kills %v rms %v runs %d", kills, rms, len(specs))
+	}
+	if _, ok := a.shell.parked[shellScopeOf("project:pb:boxb:/proj/b", "boxb", "/proj/b")]; !ok {
+		t.Fatal("B's shell was not parked on the way back")
+	}
+}
+
+// Restart belongs to the active scope: it replaces that scope's terminal
+// and never parks, kills or restarts another scope's shell.
+func TestShellRestartIsScopedToTheActiveProject(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{
+		{ID: "pa", Name: "A", Machine: "boxa", Path: "/proj/a"},
+		{ID: "pb", Name: "B", Machine: "boxb", Path: "/proj/b"},
+	}
+	a.selectProject("pa")
+	a.openShellPanel()
+	h.waitFor("A live", func() bool { return a.shell.phase == shellLive })
+	addrA := a.shell.address
+
+	a.selectProject("pb")
+	h.waitFor("B live", func() bool { return a.shell.phase == shellLive && a.shell.cwd == "/proj/b" })
+	addrB := a.shell.address
+
+	a.restartShell()
+	h.waitFor("B restarted", func() bool {
+		return a.shell.phase == shellLive && a.shell.address != addrB && a.shell.cwd == "/proj/b"
+	})
+	_, kills, rms, _ := h.runner.snapshot()
+	for _, address := range append(append([]string(nil), kills...), rms...) {
+		if address == addrA {
+			t.Fatalf("restart in B touched A: kills %v rms %v", kills, rms)
+		}
+	}
+	if !hasCall(kills, addrB) || !hasCall(rms, addrB) {
+		t.Fatalf("restart did not end B's old terminal: kills %v rms %v", kills, rms)
+	}
+
+	// A is still resumable after B restarted.
+	a.selectProject("pa")
+	h.waitFor("A resumed", func() bool { return a.shell.phase == shellLive && a.shell.address == addrA })
+}
+
+// Closing the active scope ends only its terminal. Another project's
+// parked shell is still resumable afterwards.
+func TestShellCloseOnlyAffectsActiveScope(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{
+		{ID: "pa", Name: "A", Machine: "boxa", Path: "/proj/a"},
+		{ID: "pb", Name: "B", Machine: "boxb", Path: "/proj/b"},
+	}
+	a.selectProject("pa")
+	a.openShellPanel()
+	h.waitFor("A live", func() bool { return a.shell.phase == shellLive })
+	addrA := a.shell.address
+	a.selectProject("pb")
+	h.waitFor("B live", func() bool { return a.shell.phase == shellLive && a.shell.cwd == "/proj/b" })
+	addrB := a.shell.address
+
+	a.closeShell()
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("close left phase=%d address=%q", a.shell.phase, a.shell.address)
+	}
+	h.waitFor("B removed", func() bool {
+		_, kills, rms, _ := h.runner.snapshot()
+		return hasCall(kills, addrB) && hasCall(rms, addrB)
+	})
+	_, kills, rms, _ := h.runner.snapshot()
+	if hasCall(kills, addrA) || hasCall(rms, addrA) {
+		t.Fatalf("close ended A's parked shell: kills %v rms %v", kills, rms)
+	}
+
+	a.selectProject("pa")
+	h.waitFor("A resumed", func() bool { return a.shell.phase == shellLive && a.shell.address == addrA })
+}
+
+// App.Stop detaches every scope's local stream and forgets the parked
+// entries, but leaves their terminals running in hc for the next launch to
+// adopt by scope label.
+func TestShellStopLeavesEveryScopeAlive(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{
+		{ID: "pa", Name: "A", Machine: "boxa", Path: "/proj/a"},
+		{ID: "pb", Name: "B", Machine: "boxb", Path: "/proj/b"},
+	}
+	a.selectProject("pa")
+	a.openShellPanel()
+	h.waitFor("A live", func() bool { return a.shell.phase == shellLive })
+	addrA := a.shell.address
+	a.selectProject("pb")
+	h.waitFor("B live", func() bool { return a.shell.phase == shellLive && a.shell.cwd == "/proj/b" })
+	addrB := a.shell.address
+	if _, ok := a.shell.parked[shellScopeOf("project:pa:boxa:/proj/a", "boxa", "/proj/a")]; !ok {
+		t.Fatal("A was not parked before Stop")
+	}
+
+	a.Stop()
+	_, kills, rms, _ := h.runner.snapshot()
+	if hasCall(kills, addrA) || hasCall(kills, addrB) ||
+		hasCall(rms, addrA) || hasCall(rms, addrB) {
+		t.Fatalf("Stop ended a terminal: kills %v rms %v", kills, rms)
+	}
+	if len(a.shell.parked) != 0 {
+		t.Fatalf("Stop left parked shells: %v", a.shell.parked)
+	}
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("Stop left phase=%d address=%q", a.shell.phase, a.shell.address)
+	}
+}
+
+// A changed project path is a changed scope: the old terminal parks intact
+// and a new one starts on the new path; going back reattaches the old
+// address.
+func TestShellProjectPathChangeIsANewScope(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{{ID: "p", Machine: "box", Path: "/old"}}
+	a.selectProject("p")
+	a.openShellPanel()
+	h.waitFor("old path live", func() bool { return a.shell.phase == shellLive })
+	addrOld := a.shell.address
+
+	a.projects = []Project{{ID: "p", Machine: "box", Path: "/new"}}
+	a.syncShellScope()
+	h.waitFor("new path live", func() bool {
+		return a.shell.phase == shellLive && a.shell.address != addrOld && a.shell.cwd == "/new"
+	})
+	_, kills, rms, specs := h.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 || len(specs) != 2 || specs[1].Cwd != "/new" {
+		t.Fatalf("path change touched the old terminal: kills %v rms %v runs %v", kills, rms, specs)
+	}
+
+	a.projects = []Project{{ID: "p", Machine: "box", Path: "/old"}}
+	a.syncShellScope()
+	h.waitFor("old path reattached", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == addrOld
+	})
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != addrOld {
+		t.Fatalf("path return checks %v, want one Get for %q", got, addrOld)
 	}
 }
 
@@ -492,6 +764,226 @@ func TestShellCloseKillsAndRemoves(t *testing.T) {
 	}
 	if len(kills) != 1 || kills[0] != address || len(rms) != 1 || rms[0] != address {
 		t.Fatalf("kills %v rms %v address %q", kills, rms, address)
+	}
+}
+
+// shellAdoptableTerminal builds an hc terminal record as an earlier jijm
+// launch left it: labelled with the scope hash so adoption can find it.
+func shellAdoptableTerminal(address, name, key, state, cwd string, created uint64) hc.Terminal {
+	term := hc.Terminal{
+		Address:   address,
+		State:     state,
+		Cwd:       cwd,
+		CreatedMS: created,
+		Labels: map[string]string{
+			shellLabel:      "1",
+			shellScopeLabel: shellScopeLabelValue(key),
+		},
+	}
+	if name != "" {
+		term.Name = &name
+	}
+	return term
+}
+
+// TestShellScopeLabelValueIsStableAndDistinct covers the identity a
+// terminal carries across launches: a stable 16-hex digest of its scope key.
+func TestShellScopeLabelValueIsStableAndDistinct(t *testing.T) {
+	key := shellScopeOf("project:p1:box:/srv/app", "box", "/srv/app")
+	got := shellScopeLabelValue(key)
+	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(got) {
+		t.Fatalf("label %q, want 16 lowercase hex digits", got)
+	}
+	if again := shellScopeLabelValue(key); again != got {
+		t.Fatalf("label is not stable: %q then %q", got, again)
+	}
+	if other := shellScopeLabelValue(key + "\x00other"); other == got {
+		t.Fatalf("different scopes share the label %q", got)
+	}
+}
+
+// TestShellAdoptsLiveTerminalFromAnEarlierLaunch: startup finds the scope's
+// labelled terminal in hc's projection and reattaches it without a Run.
+func TestShellAdoptsLiveTerminalFromAnEarlierLaunch(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{{ID: "p1", Name: "P", Machine: "box", Path: "/srv/app"}}
+	a.selectProject("p1")
+	key, _, _ := a.shellScopeKey()
+
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellAdoptableTerminal("box/t9", "jijm-shell-abcd", key, "live", "/srv/app", 42),
+	}})
+
+	h.waitFor("the previous launch's shell reattached", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == "box/t9"
+	})
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 0 {
+		t.Fatalf("adoption started a new Run: %v", specs)
+	}
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != "box/t9" {
+		t.Fatalf("liveness checks %v, want one Get for box/t9", got)
+	}
+	attaches := h.attachCalls()
+	if len(attaches) != 1 || attaches[0].address != "box/t9" {
+		t.Fatalf("attach calls %+v, want box/t9", attaches)
+	}
+	if a.shell.name != "jijm-shell-abcd" || a.shell.on != "box" || a.shell.cwd != "/srv/app" {
+		t.Fatalf("adopted metadata name=%q on=%q cwd=%q",
+			a.shell.name, a.shell.on, a.shell.cwd)
+	}
+}
+
+// TestShellAdoptionPrefersTheNewestLiveTerminal: stale duplicates must not
+// win over the most recent live shell, and a finished one never does.
+func TestShellAdoptionPrefersTheNewestLiveTerminal(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{{ID: "p1", Name: "P", Machine: "box", Path: "/srv/app"}}
+	a.selectProject("p1")
+	key, _, _ := a.shellScopeKey()
+
+	exit := int32(0)
+	finished := shellAdoptableTerminal("box/t4", "", key, "finished", "/srv/app", 3000)
+	finished.ExitCode = &exit
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellAdoptableTerminal("box/t2", "", key, "live", "/srv/app", 100),
+		finished,
+		shellAdoptableTerminal("box/t3", "", key, "live", "/srv/app", 200),
+	}})
+
+	h.waitFor("the newest live terminal reattached", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == "box/t3"
+	})
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 0 {
+		t.Fatalf("adoption started a new Run: %v", specs)
+	}
+	if got := h.runner.getCalls(); len(got) != 1 || got[0] != "box/t3" {
+		t.Fatalf("liveness checks %v, want only box/t3", got)
+	}
+}
+
+// TestShellAdoptionRestoresAFinishedTerminal: a shell that ended while jijm
+// was closed comes back with its exit facts, not as a new Run.
+func TestShellAdoptionRestoresAFinishedTerminal(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{{ID: "p1", Name: "P", Machine: "box", Path: "/srv/app"}}
+	a.selectProject("p1")
+	key, _, _ := a.shellScopeKey()
+
+	exit := int32(7)
+	term := shellAdoptableTerminal("box/t9", "", key, "finished", "/srv/app", 42)
+	term.ExitCode = &exit
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{term}})
+
+	if a.shell.phase != shellExited || a.shell.address != "box/t9" {
+		t.Fatalf("adopted phase=%d address=%q", a.shell.phase, a.shell.address)
+	}
+	text, ok := shellExitSummary(a.shell.exitErr)
+	if text != "退出码 7" || ok {
+		t.Fatalf("summary %q ok=%v, want the recorded failure", text, ok)
+	}
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 0 {
+		t.Fatalf("adoption started a new Run: %v", specs)
+	}
+	if got := h.runner.getCalls(); len(got) != 0 {
+		t.Fatalf("a finished terminal was checked for liveness: %v", got)
+	}
+	if attaches := h.attachCalls(); len(attaches) != 0 {
+		t.Fatalf("a finished terminal was attached: %+v", attaches)
+	}
+}
+
+// TestShellAdoptionIgnoresAnotherScopesTerminal: only the exact scope hash
+// may be adopted. A foreign terminal or one from before the label existed
+// is left alone and a normal Run starts instead.
+func TestShellAdoptionIgnoresAnotherScopesTerminal(t *testing.T) {
+	h := newShellHarness(t)
+	a := h.app
+	a.git.open = false
+	a.projects = []Project{{ID: "p1", Name: "P", Machine: "box", Path: "/srv/app"}}
+	a.selectProject("p1")
+	other := shellScopeOf("project:p2:box:/elsewhere", "box", "/elsewhere")
+
+	unlabelled := shellRunTerminal("box/t8", "run1", "/srv/app")
+	unlabelled.Labels[shellLabel] = "1"
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		shellAdoptableTerminal("box/t9", "", other, "live", "/elsewhere", 42),
+		unlabelled,
+	}})
+
+	a.openShellPanel()
+	h.waitFor("a fresh shell started", func() bool {
+		return a.shell.phase == shellLive && a.shell.address == "t41"
+	})
+	_, _, _, specs := h.runner.snapshot()
+	if len(specs) != 1 {
+		t.Fatalf("runs %d, want one fresh Run", len(specs))
+	}
+	if got := h.runner.getCalls(); len(got) != 0 {
+		t.Fatalf("another scope's terminal was checked: %v", got)
+	}
+}
+
+// TestShellSurvivesQuitAndIsAdoptedOnRelaunch simulates two jijm launches
+// over one hc: the first leaves its shell running on Stop, and the second
+// prefers the existing terminal found by the label over a new Run.
+func TestShellSurvivesQuitAndIsAdoptedOnRelaunch(t *testing.T) {
+	project := Project{ID: "p1", Name: "P", Machine: "box", Path: "/srv/app"}
+
+	first := newShellHarness(t)
+	a := first.app
+	a.git.open = false
+	a.projects = []Project{project}
+	a.selectProject("p1")
+	a.openShellPanel()
+	first.waitFor("the first launch's shell", func() bool { return a.shell.phase == shellLive })
+	address := a.shell.address
+	_, _, _, specs := first.runner.snapshot()
+	if len(specs) != 1 {
+		t.Fatalf("first launch runs %d", len(specs))
+	}
+	leaving := specs[0]
+	a.Stop()
+	_, kills, rms, _ := first.runner.snapshot()
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("quit ended the shell: kills %v rms %v", kills, rms)
+	}
+
+	second := newShellHarness(t)
+	b := second.app
+	b.git.open = false
+	b.projects = []Project{project}
+	b.selectProject("p1")
+	b.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{{
+		Address:   address,
+		Name:      &leaving.Name,
+		State:     "live",
+		Labels:    leaving.Labels,
+		Cwd:       leaving.Cwd,
+		CreatedMS: 1,
+	}}})
+	b.openShellPanel()
+
+	second.waitFor("the relaunch reattached the previous shell", func() bool {
+		return b.shell.phase == shellLive && b.shell.address == address
+	})
+	_, _, _, secondSpecs := second.runner.snapshot()
+	if len(secondSpecs) != 0 {
+		t.Fatalf("the relaunch started a second Run: %v", secondSpecs)
+	}
+	if got := second.runner.getCalls(); len(got) != 1 || got[0] != address {
+		t.Fatalf("liveness checks %v, want one Get for %q", got, address)
+	}
+	if attaches := second.attachCalls(); len(attaches) != 1 || attaches[0].address != address {
+		t.Fatalf("attach calls %+v, want %q", attaches, address)
 	}
 }
 
@@ -586,16 +1078,21 @@ func TestShellRestartWhileStartingEndsOldAndStartsNew(t *testing.T) {
 	}
 }
 
-func TestShellStopWhileStartingWaitsForCleanup(t *testing.T) {
+func TestShellStopWhileStartingWaitsAndPreserves(t *testing.T) {
 	h := newShellHarness(t)
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
 	a.openShellPanel()
 	h.waitRunEntered()
+	starts := append([]*shellStart(nil), a.shell.starts...)
+	if len(starts) != 1 {
+		t.Fatalf("starts %d", len(starts))
+	}
 
 	// Release hc in the background: Stop must wait for the answering start
-	// and its Kill/Rm before closing the connection.
+	// to observe the cancellation, then leave its terminal for adoption
+	// instead of killing it.
 	released := make(chan struct{})
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -605,22 +1102,38 @@ func TestShellStopWhileStartingWaitsForCleanup(t *testing.T) {
 	a.Stop()
 	<-released
 
+	select {
+	case <-starts[0].done:
+	default:
+		t.Fatal("Stop returned before the in-flight start settled")
+	}
+	if !starts[0].preserved() {
+		t.Fatal("Stop did not mark the in-flight start for the next launch")
+	}
 	_, kills, rms, _ := h.runner.snapshot()
-	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
-		t.Fatalf("Stop left a live shell: kills %v rms %v", kills, rms)
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("Stop ended the answering start: kills %v rms %v", kills, rms)
+	}
+	if a.shell.phase != shellIdle || a.shell.address != "" {
+		t.Fatalf("Stop left phase=%d address=%q", a.shell.phase, a.shell.address)
 	}
 }
 
-// TestShellStopDuringSlowStartWaitsForCleanup: a Run may answer after its
-// request was cancelled. Stop must keep waiting for that address, because
-// hc closes when Stop returns; a Kill/Rm sent later cannot reach it.
-func TestShellStopDuringSlowStartWaitsForCleanup(t *testing.T) {
+// TestShellStopDuringSlowStartWaitsAndPreserves: a Run may answer after its
+// request was cancelled. Stop must keep waiting for that start to settle,
+// because hc closes when Stop returns; the answering terminal stays alive
+// with its scope label so the next launch can adopt it.
+func TestShellStopDuringSlowStartWaitsAndPreserves(t *testing.T) {
 	h := newShellHarness(t)
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
 	a.openShellPanel()
 	h.waitRunEntered()
+	starts := append([]*shellStart(nil), a.shell.starts...)
+	if len(starts) != 1 {
+		t.Fatalf("starts %d", len(starts))
+	}
 
 	old := shellStopTimeout
 	shellStopTimeout = 50 * time.Millisecond
@@ -635,14 +1148,17 @@ func TestShellStopDuringSlowStartWaitsForCleanup(t *testing.T) {
 		close(released)
 	}()
 	a.Stop()
-	// Stop is the point at which hc would close: a late cleanup now cannot
-	// reach it.
+	select {
+	case <-starts[0].done:
+	default:
+		t.Fatal("Stop closed hc before the slow start had settled")
+	}
 	h.runner.closeConnection()
 	<-released
 
 	_, kills, rms, _ := h.runner.snapshot()
-	if !hasCall(kills, "t41") || !hasCall(rms, "t41") {
-		t.Fatalf("Stop closed hc before the slow start was cleaned up: kills %v rms %v", kills, rms)
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("Stop ended the slow start: kills %v rms %v", kills, rms)
 	}
 }
 
@@ -997,19 +1513,22 @@ func TestShellReattachRetriesWhenHCDoesNotAnswer(t *testing.T) {
 	})
 }
 
-func TestShellStopKillsAndRemoves(t *testing.T) {
+func TestShellStopDetachesWithoutKilling(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
 	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
+	conn := h.connFor(address)
 
 	a.Stop()
 	_, kills, rms, _ := h.runner.snapshot()
-	if len(kills) != 1 || kills[0] != address ||
-		len(rms) != 1 || rms[0] != address {
-		t.Fatalf("stop kills %v rms %v address %q", kills, rms, address)
+	if len(kills) != 0 || len(rms) != 0 {
+		t.Fatalf("stop killed live shell %q: kills %v rms %v", address, kills, rms)
+	}
+	if !conn.isClosed() {
+		t.Fatal("stop left the local stream open")
 	}
 	if a.shell.phase != shellIdle || a.shell.address != "" {
 		t.Fatalf("stop left phase=%d address=%q", a.shell.phase, a.shell.address)

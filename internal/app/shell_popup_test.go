@@ -9,7 +9,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestShellDrawerTargetSurvivesProjectAndChatSwitch(t *testing.T) {
+// A project switch changes scope. A shell that was still starting never
+// became visible, so its start is cancelled; the open drawer moves to the
+// new project's target and starts that scope's shell. A chat inside the
+// same project keeps the same stream, and returning to the first project
+// starts its own shell instead of reusing the second's.
+func TestShellDrawerSwitchesScopeWithProjectAndChat(t *testing.T) {
 	for _, machine := range []string{"", "workspace"} {
 		t.Run("from-"+machine, func(t *testing.T) {
 			h := newShellFocusHarness(t)
@@ -20,16 +25,16 @@ func TestShellDrawerTargetSurvivesProjectAndChatSwitch(t *testing.T) {
 				other = ""
 			}
 			a.projects = []Project{
-				{ID: "first", Machine: machine, Path: "/first"},
-				{ID: "second", Machine: other, Path: "/second"},
+				{ID: "first", Name: "First", Machine: machine, Path: "/first"},
+				{ID: "second", Name: "Second", Machine: other, Path: "/second"},
 			}
 			a.selectProject("first")
-			host := machine
-			if host == "" {
-				host = "local"
+			firstHost := machine
+			if firstHost == "" {
+				firstHost = "local"
 			}
 			tt := ui.NewTester(a.View, 1000, 700)
-			if !tt.HasText(host) || !tt.HasText("shell 未连接") {
+			if !tt.HasText(firstHost) || !tt.HasText("shell 未连接") {
 				t.Fatalf("idle target missing: %v", tt.Texts())
 			}
 			release := h.blockRuns()
@@ -37,52 +42,66 @@ func TestShellDrawerTargetSurvivesProjectAndChatSwitch(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.waitRunEntered()
+
+			// Switching projects while the first shell is still starting:
+			// no user-visible terminal existed, so that start is cancelled
+			// and the open drawer shows and starts the second project.
 			a.selectProject("second")
 			tt.Frame()
-			if got, cwd := a.shellDisplayTarget(); got != host || cwd != "/first" || !tt.HasText("shell 连接中") {
-				t.Fatalf("pending connection relabelled: %s %s, %v", got, cwd, tt.Texts())
+			secondHost := other
+			if secondHost == "" {
+				secondHost = "local"
 			}
-			if err := tt.Click("message"); err != nil {
-				t.Fatal(err)
+			if got, cwd := a.shellDisplayTarget(); got != secondHost || cwd != "/second" {
+				t.Fatalf("scope switch kept the old target: %s %s", got, cwd)
 			}
-			tt.Type("draft while connecting")
+			if !tt.HasText("/second") || tt.HasText("/first") {
+				t.Fatalf("drawer shows another scope's target: %v", tt.Texts())
+			}
 			release()
-			h.waitFor("live", func() bool { return a.shell.phase == shellLive })
-			tt.Frame()
-			requireFocused(t, tt, "message", "connection must not steal composer focus")
+			h.waitFor("the second project is live", func() bool {
+				return a.shell.phase == shellLive && a.shell.cwd == "/second"
+			})
+			h.waitFor("the cancelled start is ended", func() bool {
+				_, kills, rms, _ := h.runner.snapshot()
+				return hasCall(kills, "t41") && hasCall(rms, "t41")
+			})
 			address, screen, conn := a.shell.address, a.shell.screen, a.shell.conn
-			if !tt.HasText("shell 已连接") || !tt.HasText(host) {
-				t.Fatalf("live target missing: %v", tt.Texts())
-			}
-			if err := tt.Click("open shell"); err != nil {
-				t.Fatal(err)
+			if address != "t42" {
+				t.Fatalf("second scope address %q", address)
 			}
 			tt.Frame()
-			second := newChatState("other project", "second")
+			if !tt.HasText(secondHost) || !tt.HasText("/second") || !tt.HasText("shell 已连接") {
+				t.Fatalf("second scope not shown: %v", tt.Texts())
+			}
+
+			// Another chat in the same project is the same scope: the
+			// stream and screen must not be replaced.
+			second := newChatState("other chat", "second")
 			a.chats = append(a.chats, second)
 			a.selectChat(second.meta.ID)
 			tt.Frame()
-			if err := tt.Click("open shell"); err != nil {
-				t.Fatal(err)
+			if a.shell.address != address || a.shell.screen != screen || a.shell.conn != conn {
+				t.Fatal("a chat in the same project replaced the shell")
 			}
-			tt.Frame()
-			if got, cwd := a.shellDisplayTarget(); got != host || cwd != "/first" || !tt.HasText(host) ||
-				a.shell.address != address || a.shell.screen != screen || a.shell.conn != conn {
-				t.Fatalf("chat switch replaced/relabelled session: %s %s %s", got, cwd, a.shell.address)
-			}
-			requireFocused(t, tt, "Shell terminal", "after changing chat and reopening")
+
+			// Returning to the first project starts its own shell. The
+			// second project's terminal parks without Kill/Rm.
+			a.selectProject("first")
+			h.waitFor("the first project starts its own shell", func() bool {
+				return a.shell.phase == shellLive && a.shell.address != address && a.shell.cwd == "/first"
+			})
 			_, kills, rms, specs := h.runner.snapshot()
-			if len(specs) != 1 || len(kills) != 0 || len(rms) != 0 || specs[0].On != machine {
-				t.Fatalf("switch touched shell: specs=%v kills=%v rms=%v", specs, kills, rms)
+			if len(specs) != 3 || specs[0].Cwd != "/first" || specs[1].Cwd != "/second" || specs[2].Cwd != "/first" {
+				t.Fatalf("scope runs %v", specs)
 			}
-			// Restart is the explicit action that moves to the new project.
-			if err := tt.Click("restart shell"); err != nil {
-				t.Fatal(err)
+			if len(kills) != 1 || kills[0] != "t41" || len(rms) != 1 || rms[0] != "t41" {
+				t.Fatalf("scope switch ended a live terminal: kills %v rms %v", kills, rms)
 			}
-			h.waitFor("restarted", func() bool { return a.shell.phase == shellLive && a.shell.address != address })
-			_, _, _, specs = h.runner.snapshot()
-			if len(specs) != 2 || specs[1].On != other || specs[1].Cwd != "/second" {
-				t.Fatalf("explicit restart target: %v", specs)
+			secondKey := shellScopeOf("project:second:"+other+":/second", other, "/second")
+			parked, ok := a.shell.parked[secondKey]
+			if !ok || parked.address != address || parked.phase != shellLive {
+				t.Fatalf("second scope not parked: %+v ok=%v", parked, ok)
 			}
 		})
 	}
