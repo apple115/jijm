@@ -243,7 +243,7 @@ func (a *App) modelStatus(chat *chatState) (string, string) {
 	if confirmed == "" {
 		confirmed = strings.TrimSpace(chat.orchModel)
 	}
-	if confirmed != "" && confirmed != selected {
+	if confirmed != "" && !sameWireModel(chat, confirmed, selected) {
 		tip += "；SDK 当前值：" + confirmed
 	}
 	if chat.modelPending {

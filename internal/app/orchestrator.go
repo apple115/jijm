@@ -631,8 +631,8 @@ func (a *App) restartIdleForProject(c *chatState, afterTurn bool) {
 }
 
 // syncChatModel replaces an idle sidecar started with a different model.
-// The SDK fixes its model at start, so a change made during a turn waits
-// for turn_end, and a queued turn defers it like a project change.
+// A change made during a turn waits for turn_end, and a queued turn defers
+// it like a project change.
 func (a *App) syncChatModel(c *chatState) {
 	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
 		return
@@ -641,6 +641,13 @@ func (a *App) syncChatModel(c *chatState) {
 		return
 	}
 	if c.orchQueued > 0 {
+		return
+	}
+	// The acknowledgement is the only confirmation. turn_end can race an
+	// in-flight set_model; rebuilding here would install the new model
+	// before the SDK accepted it and drop the late ack or failure with the
+	// replaced generation.
+	if c.modelPending {
 		return
 	}
 	if sameWireModel(c, c.orchModel, a.wireChatModel(c)) {

@@ -220,6 +220,75 @@ func TestWorkingModelFailureDefersRebuildToTurnEnd(t *testing.T) {
 	waitCallback(t, posted)
 }
 
+// turn_end can arrive before a set_model acknowledgement. The pending
+// selection must wait for that answer instead of being restarted into
+// existence and losing a late failure.
+func TestPendingModelAckSurvivesTurnEnd(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return &fakeOrch{}, nil
+	}
+	a := New("")
+	a.runCtx = context.Background()
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	c.meta.SessionID = "saved-session"
+	c.orchModel = "old-wire"
+	c.orchWorking = true
+	live := &capabilitySession{models: make(chan string, 1)}
+	c.orch = live
+
+	a.setChatModel(c, "opus")
+	seq := c.modelSeq
+	<-live.models
+	c.orchWorking = false
+	a.onClaudeFor(c, claude.Message{Type: "turn_end", Subtype: "success"})
+	select {
+	case opts := <-started:
+		t.Fatalf("turn_end restarted with an unacknowledged model: %+v", opts)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if !c.modelPending || c.orchModel != "old-wire" || c.currentModel != "" {
+		t.Fatalf("pending model was confirmed early: %+v", c)
+	}
+
+	// The late failure still rolls back and corrects once, now idle.
+	a.onClaudeFor(c, claude.Message{Type: "error", Scope: "set_model", RequestID: seq, Error: "model rejected"})
+	opts := waitOptions(t, started)
+	if opts.Model != "opus" || opts.Resume != "saved-session" {
+		t.Fatalf("correction options %+v", opts)
+	}
+	waitCallback(t, posted)
+	if c.modelPending || c.modelError == "" {
+		t.Fatalf("failure was swallowed by the correction: %+v", c)
+	}
+}
+
+func TestModelStatusDoesNotReportAliasAsDifferent(t *testing.T) {
+	a, chat, _ := composerFixture(t)
+	chat.meta.Model = "sonnet"
+	chat.currentModel = "claude-sonnet-resolved"
+	_, tip := a.modelStatus(chat)
+	if strings.Contains(tip, "SDK 当前值") {
+		t.Fatalf("alias and its resolved id reported as a difference: %q", tip)
+	}
+
+	// With no override, the actual model is worth showing.
+	chat.meta.Model = ""
+	a.cfg.Model = ""
+	_, tip = a.modelStatus(chat)
+	if !strings.Contains(tip, "SDK 当前值") {
+		t.Fatalf("actual model hidden for the default selection: %q", tip)
+	}
+}
+
 func TestModelCorrectionKeepsAQueuedChat(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
