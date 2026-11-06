@@ -136,7 +136,7 @@ func (a *App) filterPane(c *ui.Context) {
 	t := c.Theme()
 	row := ui.Row(c).Label("filter field").Height(30).Gap(7).
 		Margin(10, 10, 2, 10).Padding(0, 8).Radius(7).
-		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		AlignItems(ui.Center)
 	var in ui.Element
 	row.Children(func() {
@@ -170,12 +170,15 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 	var b ui.Element
 	row := ui.Row(c).FillWidth().Radius(6).AlignItems(ui.Center)
 	row.Children(func() {
-		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(8, 8).Radius(6).Gap(8).
+		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(8, 8, 8, 20).Radius(6).Gap(8).
 			Label("chat row " + chat.meta.Title).Tooltip(chat.meta.Title).
 			Children(func() {
-				ui.Icon(c, iconChat).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
+				ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				title := ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
 					SingleLine().MinWidth(0).Grow(1)
+				if active {
+					title.FontWeight(500)
+				}
 				if chat.orchWorking {
 					a.spinner(c, "side:"+chat.meta.ID, t.TextMuted)
 				}

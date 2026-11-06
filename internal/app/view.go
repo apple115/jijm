@@ -116,10 +116,9 @@ func (a *App) runRow(c *ui.Context, r Run) {
 		a.statusIconWith(c, r, "row:"+r.ID, statusColorOn(t, r.Status, selected))
 		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
+				ui.Text(c, r.Title()).FontSize(13).FontWeight(500).TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
 				if r.Terminal != "" {
-					ui.Text(c, r.Terminal).FontSize(11).TextColor(metaColor).
-						Font("monospace").SingleLine().Shrink(0)
+					terminalChip(c, r.Terminal)
 				}
 			})
 			if r.Cwd != "" {
@@ -239,7 +238,7 @@ func (a *App) chatArea(c *ui.Context) {
 			// the rows drawn here, not a later chat event's.
 			rows, keys := a.activeChatRowsAndKeys()
 			anchors := a.chatNavigationAnchors(rows)
-			rightPadding := float32(16)
+			rightPadding := chatMessagePadding
 			if len(anchors) > 1 {
 				rightPadding = 48
 			}
@@ -299,7 +298,7 @@ func (a *App) chatHeader(c *ui.Context) {
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.orchIcon(c)
 		if chat := a.active(); chat != nil {
-			ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
+			ui.Text(c, chat.meta.Title).FontSize(13).FontWeight(600).TextColor(t.Text).
 				SingleLine().Grow(1).Tooltip(chat.meta.Title)
 		} else {
 			ui.Spacer(c)
@@ -443,7 +442,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	ui.Row(c).Children(func() {
 		ui.Spacer(c)
 		ui.Column(c).Gap(6).AlignItems(ui.End).Padding(10, 14).Radius(12).
-			Background(t.Surface).MaxWidth(560).Children(func() {
+			Background(t.Surface).MaxWidth(520).Children(func() {
 			if len(item.Images) > 0 {
 				ui.ScrollHorizontal(c).Gap(6).Children(func() {
 					for i := range item.Images {
@@ -482,25 +481,55 @@ func (a *App) runCard(c *ui.Context, r Run) {
 		a.openCards[r.ID] = open
 	}
 
-	ui.Column(c).Padding(8, 0).Gap(4).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+	// A blocked or failed run is the card that asks for a person: it gets
+	// the raised surface and shows what it waits for, not just a row.
+	attention := r.Status == "blocked" || r.Status == "error"
+	card := ui.Column(c)
+	if attention {
+		card.Padding(10, 12).Radius(10).Gap(4).
+			Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+	} else {
+		card.Padding(8, 0).Gap(4).
+			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
+	}
+	card.Children(func() {
 		parts := ui.CollapsibleBase(c.Key("card:"+r.ID), open)
 		parts.Trigger.Gap(8).Label("run card " + r.Title()).Children(func() {
 			a.statusIcon(c, r, "card:"+r.ID)
-			ui.Text(c, r.Title()).FontSize(12).SingleLine().Grow(1)
+			title := ui.Text(c, r.Title()).SingleLine().Grow(1)
+			if attention {
+				title.FontSize(13).FontWeight(600)
+			} else {
+				title.FontSize(12)
+			}
 			ui.Spacer(c)
 			if p, mismatch := a.projectMismatch(r); mismatch {
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 					Tooltip("不属于项目 " + p.Name)
 			}
-			ui.Text(c, r.Terminal).FontSize(12).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
+			if r.Terminal != "" {
+				terminalChip(c, r.Terminal)
+			}
 		})
 		if parts.Trigger.Changed() {
 			a.selectRun(r.ID)
 			delete(a.readKeys, r.ID)
 			if *open {
 				a.readLater(r.Terminal, readLines(r))
+			}
+		}
+		// Closed, the attention card keeps the reason and the path in view;
+		// open, runFacts already draws both.
+		if attention && !*open {
+			if r.Cwd != "" {
+				ui.Row(c).Gap(6).Children(func() {
+					ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+					ui.Text(c, r.Cwd).FontSize(12).Font("monospace").
+						TextColor(t.TextMuted).SingleLine()
+				})
+			}
+			if detail := runDetail(r); detail != "" {
+				ui.Text(c, detail).FontSize(12).TextColor(t.Warning)
 			}
 		}
 		parts.Panel(func() {
@@ -622,7 +651,7 @@ func (a *App) composer(c *ui.Context) {
 	chat := a.active()
 	box := ui.Column(c).Label("composer").Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
 		Margin(0, ui.Auto).Padding(8).Radius(12).Shrink(0).
-		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border)
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)
@@ -738,6 +767,15 @@ func (a *App) spinner(c *ui.Context, key string, color ui.Color) {
 	if !c.Preferences().ReduceMotion {
 		ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
 	}
+}
+
+// terminalChip is a run's address as a quiet mono pill, so the title keeps
+// the row and the terminal reads as metadata.
+func terminalChip(c *ui.Context, text string) {
+	t := c.Theme()
+	ui.Text(c, text).FontSize(11).Font("monospace").TextColor(t.TextMuted).
+		Padding(3, 5).Radius(4).Background(raisedSurface(t)).
+		BorderWidth(0.5).BorderColor(t.Border).SingleLine().Shrink(0)
 }
 
 func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {

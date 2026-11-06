@@ -50,6 +50,16 @@ func appAppearance(base *ui.Theme) *ui.Theme {
 	return &t
 }
 
+// raisedSurface is the surface that sits above the page: white in the light
+// appearance, and the theme's own surface in dark where it already reads
+// raised against the background.
+func raisedSurface(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return t.Surface
+	}
+	return ui.Hex("#ffffff")
+}
+
 // Reserve a full layout pixel so a half-pixel stroke survives 1x snapping.
 func hairline(c *ui.Context, color ui.Color, vertical bool) ui.Element {
 	line := ui.Box(c).Shrink(0)

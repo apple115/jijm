@@ -81,12 +81,13 @@ func (a *App) projectSidebarRow(c *ui.Context, p Project) {
 	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(8, 8).Radius(6).Gap(6).
 			Label("sidebar project " + p.Name).Tooltip(p.Name + "\n" + p.Host() + "\n" + p.Path).Children(func() {
-			name := ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+			ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+			name := ui.Text(c, p.Name).FontSize(13).FontWeight(500).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
 			if selected {
 				name.Bold()
 			}
 			if a.sidebarWidth >= defaultSidebarWidth {
-				ui.Text(c, p.Host()).FontSize(12).TextColor(t.TextMuted).SingleLine().MaxWidth(76).Tooltip(p.Host())
+				ui.Text(c, p.Host()).FontSize(11).TextColor(t.TextMuted).SingleLine().MaxWidth(76).Tooltip(p.Host())
 			}
 		})
 		b.ContextMenu(func(m *ui.Menu) {

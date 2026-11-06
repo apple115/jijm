@@ -238,35 +238,55 @@ func (a *App) settingsView(c *ui.Context) {
 		dialogHeader(c, iconGear, "settings", "", "close settings", func() { a.settingsOpen = false })
 		ui.Scroll(c).FillWidth().MaxHeight(height - 48).MinHeight(0).Label("settings content").Children(func() {
 			ui.Column(c).FillWidth().Gap(16).Children(func() {
-				a.settingsChoices(c)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "模型与外观")
+					a.settingsChoices(c)
+				})
 				dialogRule(c)
-				a.settingsFonts(c, height)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "字体")
+					a.settingsFonts(c, height)
+				})
 				dialogRule(c)
-				a.settingsNotifications(c)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "通知")
+					a.settingsNotifications(c)
+				})
 				dialogRule(c)
-				ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
-					a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
-						&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
-						a.runCtx == nil)
-					dialogRule(c)
-					a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
-						&a.cfg.NodePath,
-						func() { a.openFilePicker(pathTargetNode) },
-						func() { a.detectPath(pathTargetNode) },
-						func() { a.resetPath(pathTargetNode) }, true)
-					dialogRule(c)
-					a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
-						&a.cfg.SidecarPath,
-						func() { a.openFilePicker(pathTargetSidecar) },
-						func() { a.detectPath(pathTargetSidecar) },
-						func() { a.resetPath(pathTargetSidecar) }, true)
-					ui.Text(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效").
-						FontSize(11).TextColor(c.Theme().TextMuted).Padding(6, 0)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "程序位置")
+					ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
+						ui.Text(c, "路径只通过文件选择器修改").
+							FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 0, 4, 0)
+						a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
+							&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
+							a.runCtx == nil)
+						dialogRule(c)
+						a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
+							&a.cfg.NodePath,
+							func() { a.openFilePicker(pathTargetNode) },
+							func() { a.detectPath(pathTargetNode) },
+							func() { a.resetPath(pathTargetNode) }, true)
+						dialogRule(c)
+						a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
+							&a.cfg.SidecarPath,
+							func() { a.openFilePicker(pathTargetSidecar) },
+							func() { a.detectPath(pathTargetSidecar) },
+							func() { a.resetPath(pathTargetSidecar) }, true)
+						ui.Text(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效").
+							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
+					})
 				})
 			})
 		})
 	})
 	a.filePickerView(c)
+}
+
+// settingsSectionTitle is the quiet heading above one group of settings.
+func settingsSectionTitle(c *ui.Context, text string) {
+	t := c.Theme()
+	ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Padding(0, 0, 8, 0)
 }
 
 func (a *App) settingsChoices(c *ui.Context) {
