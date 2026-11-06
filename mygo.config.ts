@@ -105,8 +105,14 @@ export default ({ command }: { command: string }) => {
   return {
     name: "jijm",
     identifier: "dev.jijm.app",
-    version: "0.1.0",
+    version: "0.1.1-preview.1",
     out: "build",
     resources: ["sidecar"],
+    // Signed updates: installed apps accept only archives signed with the
+    // private key of this public key, published on the releases repository.
+    updates: {
+      publicKey: "ATE3mcpSWiielGMWry6wtI46qanOwBr7QHUbxdXArT8=",
+      github: "apple115/jijm-releases",
+    },
   };
 };

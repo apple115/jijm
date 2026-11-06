@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"log"
+	"strings"
 
 	"github.com/egoist/mygo"
 	updaternative "github.com/egoist/mygo/plugins/updater/native"
@@ -21,6 +22,11 @@ func main() {
 	// checks on its own; the sidebar entry explains that instead of opening
 	// an empty window.
 	mygo.Use(updaternative.Plugin)
+	// Preview builds also accept prereleases; stable builds keep to stable
+	// releases.
+	if strings.Contains(mygo.App.Version(), "-preview") {
+		mygo.Updater.SetPrereleases(true)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	shell := app.New(hc.FindPath())
