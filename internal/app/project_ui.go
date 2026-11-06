@@ -640,8 +640,8 @@ func (a *App) projectPane(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(4, 8).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(5, 8).Radius(6).
-			Label("project").Tooltip("管理项目").Children(func() {
-			ui.Text(c, "项目").FontSize(13).TextColor(t.TextMuted).SingleLine()
+			Label("project section").Tooltip("管理项目").Children(func() {
+			ui.Icon(c, iconProjects).FontSize(13).TextColor(t.TextMuted)
 		})
 		if b.Hovered() {
 			b.Background(t.SurfaceHover)

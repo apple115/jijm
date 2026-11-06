@@ -68,7 +68,10 @@ func reviewUIFixture(t *testing.T) (*App, *review.ReviewSnapshot, *review.Result
 func reviewUITester(a *App, width float32) *ui.Tester {
 	a.inspector.width = width
 	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(a.inspectorWidth(c)).FillHeight().Children(func() { a.gitPanelBody(c) })
+		ui.Column(c).Width(a.inspectorWidth(c)).FillHeight().Children(func() {
+			a.gitPanelHeader(c)
+			a.gitPanelBody(c)
+		})
 	}, 1800, 760)
 }
 

@@ -190,7 +190,7 @@ func TestGitPanelRendersReadOnlyData(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	for _, want := range []string{"main", "a.go", "abcdef1", "fix auth", "a.go | 1 +"} {
+	for _, want := range []string{"main", "a.go", "abcdef1", "fix auth", "1 file changed"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}

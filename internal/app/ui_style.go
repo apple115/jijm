@@ -2,7 +2,17 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-const chatContentWidth float32 = 720
+const (
+	chatContentWidth float32 = 720
+	// The calm reading rhythm: a little more air than the dense variant,
+	// enough that a long conversation keeps its structure at a glance.
+	chatHeaderHeight   float32 = 52
+	chatMessageGap     float32 = 22
+	chatMessagePadding float32 = 28
+	// inspectorHeaderHeight is the one header row every inspector page
+	// shares, below the icon tabs.
+	inspectorHeaderHeight float32 = 42
+)
 
 var (
 	lightAppearance = appAppearance(ui.LightTheme())

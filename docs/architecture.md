@@ -104,7 +104,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 - 一个窗口，三块区域：
   - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
   - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
-  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser 四个图标页，工具栏另有 Skills / MCP 管理入口；左边界可拖宽至窗口宽度的 60%，窄窗口优先保护聊天宽度，宽版断点为实际面板宽 480；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 支持当前聊天/项目的 worker，Browser 独立。个人 Shell 位于 composer 下方抽屉（4.8）。
+  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser / Skills 与 MCP 五个图标页；左边界可拖宽至窗口宽度的 60%，窄窗口优先保护聊天宽度，宽版断点为实际面板宽 480；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 支持当前聊天/项目的 worker，Browser 独立。个人 Shell 位于 composer 下方抽屉（4.8）。
 - Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，刷新屏幕、发消息、中断、结束、移除、打开终端、按 Enter/Esc（10.9）。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。

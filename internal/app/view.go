@@ -33,7 +33,6 @@ func (a *App) View(c *ui.Context) {
 	a.projectsView(c)
 	a.pathPickerView(c)
 	a.settingsView(c)
-	a.capabilityView(c)
 	a.renameView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)
@@ -80,7 +79,10 @@ func (a *App) runsPane(c *ui.Context) {
 		}
 	}
 	hairline(c, t.Border, false).Margin(0, 12)
-	ui.Text(c, "运行").FontSize(12).TextColor(t.TextMuted).Padding(8, 16, 4, 16).Shrink(0)
+	ui.Row(c).FillWidth().Gap(6).Padding(6, 16, 2, 16).MinHeight(24).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, iconActivity).FontSize(13).TextColor(t.TextMuted).Label("runs section").Tooltip("运行")
+		ui.Text(c, fmt.Sprint(len(runs))).FontSize(11).TextColor(t.TextMuted).Font("monospace").Label("runs count")
+	})
 	if len(runs) == 0 {
 		label, text := "no runs", "暂无运行"
 		if cleanName(a.sidebarFilter) != "" {
@@ -110,14 +112,20 @@ func (a *App) runRow(c *ui.Context, r Run) {
 		// and glyphs need the contrasting ink on it.
 		titleColor, metaColor = t.AccentText, t.AccentText
 	}
-	ui.Row(c).Gap(8).Padding(6, 12).Label("run row " + r.Title()).Children(func() {
+	ui.Row(c).Gap(8).Padding(8, 12).Label("run row " + r.Title()).Children(func() {
 		a.statusIconWith(c, r, "row:"+r.ID, statusColorOn(t, r.Status, selected))
-		ui.Column(c).Gap(1).Grow(1).Children(func() {
-			ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine()
-			ui.Row(c).Gap(4).Children(func() {
-				ui.Text(c, r.Terminal).FontSize(12).TextColor(metaColor).
-					Font("monospace").SingleLine()
+		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine().Grow(1).MinWidth(0)
+				if r.Terminal != "" {
+					ui.Text(c, r.Terminal).FontSize(11).TextColor(metaColor).
+						Font("monospace").SingleLine().Shrink(0)
+				}
 			})
+			if r.Cwd != "" {
+				ui.Text(c, r.Cwd).FontSize(11).TextColor(metaColor).
+					Font("monospace").SingleLine().Tooltip(r.Cwd)
+			}
 		})
 		if p, mismatch := a.projectMismatch(r); mismatch {
 			warnColor := t.Warning
@@ -137,6 +145,10 @@ func (a *App) machinesPane(c *ui.Context) {
 	}
 	ui.Column(c).Gap(1).Padding(4, 0, 4, 0).
 		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		ui.Row(c).FillWidth().Gap(6).Padding(2, 12, 0, 12).MinHeight(24).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconChip).FontSize(13).TextColor(t.TextMuted).Label("machines section").Tooltip("机器")
+			ui.Text(c, fmt.Sprint(len(a.machines))).FontSize(11).TextColor(t.TextMuted).Font("monospace").Label("machines count")
+		})
 		list := ui.List(c, &a.machinesList, len(a.machines)).MaxHeight(128)
 		list.Rows(func(row ui.ListRow) {
 			m := a.machines[row.Index]
@@ -144,7 +156,7 @@ func (a *App) machinesPane(c *ui.Context) {
 			if m.Local {
 				ic = iconMonitor
 			}
-			ui.Row(row.Context).Gap(8).Padding(4, 12).Label("machine " + m.Name).Children(func() {
+			ui.Row(row.Context).Gap(8).Padding(7, 12).Label("machine " + m.Name).Children(func() {
 				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
 				ui.Text(c, m.Name).FontSize(12).SingleLine()
 				issue, color, tip := a.machineTemplateButton(t, m)
@@ -283,7 +295,7 @@ func (a *App) chatArea(c *ui.Context) {
 
 func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Padding(10, 16).MinHeight(48).AlignItems(ui.Center).
+	ui.Row(c).Label("chat header").Gap(8).Padding(0, 20).MinHeight(chatHeaderHeight).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.orchIcon(c)
 		if chat := a.active(); chat != nil {
@@ -666,7 +678,7 @@ func (a *App) composer(c *ui.Context) {
 			if a.orchWorking {
 				iconButton(c, iconStop, "stop", "中断编排器当前任务", a.orchActing, a.stopOrchestrator)
 			}
-			iconButtonTinted(c, iconSend, "send", "发送", t.Accent, a.orch == nil || a.sending ||
+			primaryIconButton(c, iconSend, "send", "发送", a.orch == nil || a.sending ||
 				(strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
 				func() { a.send(a.draft) })
 		})
@@ -738,6 +750,28 @@ func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn 
 		b.Opacity(0.35)
 	} else if b.Hovered() {
 		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// primaryIconButton is the composer's one filled action. A tinted glyph
+// disappears among the other controls; a filled square shows where a turn
+// leaves from.
+func primaryIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(26).Height(26).Radius(7).Label(label).Tooltip(tip).
+		Disabled(disabled).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(t.AccentText)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else {
+		b.Background(t.Accent)
+		if b.Hovered() {
+			b.Background(t.AccentHover)
+		}
 	}
 	if b.Clicked() {
 		fn()

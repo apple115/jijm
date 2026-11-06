@@ -240,7 +240,7 @@ func (a *App) settingsView(c *ui.Context) {
 			ui.Column(c).FillWidth().Gap(16).Children(func() {
 				a.settingsChoices(c)
 				dialogRule(c)
-				a.settingsFonts(c)
+				a.settingsFonts(c, height)
 				dialogRule(c)
 				a.settingsNotifications(c)
 				dialogRule(c)
@@ -260,6 +260,8 @@ func (a *App) settingsView(c *ui.Context) {
 						func() { a.openFilePicker(pathTargetSidecar) },
 						func() { a.detectPath(pathTargetSidecar) },
 						func() { a.resetPath(pathTargetSidecar) }, true)
+					ui.Text(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效").
+						FontSize(11).TextColor(c.Theme().TextMuted).Padding(6, 0)
 				})
 			})
 		})
@@ -272,8 +274,10 @@ func (a *App) settingsChoices(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("模型")
-			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Tooltip("模型").
+			label := settingsModelLabel(f.modelChoice)
+			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("模型").
 				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				f.modelChoice = settingsModelValue(label)
 				a.onModelChoiceChanged()
 			}
 		})
@@ -305,12 +309,75 @@ func (a *App) settingsChoices(c *ui.Context) {
 		}
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconMonitor).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("外观")
-			if ui.Select(c, &f.theme, settingsThemeOptions).Label("theme").Tooltip("外观").
+			label := settingsThemeLabel(f.theme)
+			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("外观").
 				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				f.theme = settingsThemeValue(label)
 				a.applySettingsTheme()
 			}
 		})
 	})
+}
+
+var (
+	settingsModelLabels = []string{"默认", "Haiku", "Sonnet", "Opus", "自定义"}
+	settingsThemeLabels = []string{"跟随系统", "浅色", "深色"}
+)
+
+func settingsModelLabel(value string) string {
+	switch value {
+	case "default":
+		return settingsModelLabels[0]
+	case "custom":
+		return settingsModelLabels[4]
+	case "haiku":
+		return settingsModelLabels[1]
+	case "sonnet":
+		return settingsModelLabels[2]
+	case "opus":
+		return settingsModelLabels[3]
+	}
+	return value
+}
+
+func settingsModelValue(label string) string {
+	switch label {
+	case settingsModelLabels[0]:
+		return "default"
+	case settingsModelLabels[4]:
+		return "custom"
+	case settingsModelLabels[1]:
+		return "haiku"
+	case settingsModelLabels[2]:
+		return "sonnet"
+	case settingsModelLabels[3]:
+		return "opus"
+	}
+	return label
+}
+
+func settingsThemeLabel(value string) string {
+	switch value {
+	case "system":
+		return settingsThemeLabels[0]
+	case "light":
+		return settingsThemeLabels[1]
+	case "dark":
+		return settingsThemeLabels[2]
+	}
+	return value
+}
+
+func settingsThemeValue(label string) string {
+	switch label {
+	case settingsThemeLabels[0]:
+		return "system"
+	case settingsThemeLabels[1]:
+		return "light"
+	case settingsThemeLabels[2]:
+		return "dark"
+	}
+	return label
 }
 
 // Paths remain read-only and copyable, with the program and its actions
@@ -318,31 +385,24 @@ func (a *App) settingsChoices(c *ui.Context) {
 func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, fieldLabel, browseTip string, value *string, browse, detect, reset func(), restart bool) {
 	t := c.Theme()
 	configured := strings.TrimSpace(*value) != ""
-	ui.Column(c).FillWidth().Padding(8, 0).Gap(2).Label(name + " path row").Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, ic).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip(fieldLabel)
-			ui.Text(c, pathName(name)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
-			ui.Box(c).Size(14, 14).Shrink(0).Center().Children(func() {
-				if restart {
-					ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
-						Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
-				}
-			})
-			ui.Row(c).Gap(4).Shrink(0).Children(func() {
-				iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
-				iconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-				iconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
-			})
-		})
-		ui.Row(c).FillWidth().Padding(0, 0, 0, 28).Children(func() {
-			tip := strings.TrimSpace(*value)
-			if tip == "" {
-				tip = "自动检测；点击文件夹指定 " + pathName(name) + " 路径"
-			}
-			ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
-				FontSize(12).Font("monospace").TextColor(t.TextMuted).
-				MinWidth(0).Grow(1).Height(18).Tooltip(tip)
-		})
+	// The path shares the project form's row: name, one read-only field,
+	// then its actions. Keeping the value in the field is what makes the
+	// two screens read as the same control. The field stays untipped: the
+	// value or placeholder already explains it, and a second tip here
+	// competes with the actions' hints.
+	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Label(name + " path row").Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
+		ui.Text(c, pathName(name)).FontSize(12).SingleLine().Width(50).Shrink(0)
+		if restart {
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
+				Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
+		}
+		ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
+			FontSize(12).Font("monospace").TextColor(t.TextMuted).
+			MinWidth(0).Grow(1).Height(26)
+		iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
+		iconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
+		iconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
 	})
 }
 

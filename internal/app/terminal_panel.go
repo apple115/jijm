@@ -594,8 +594,8 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 func (a *App) terminalHeaderFor(t *terminalPanelState, c *ui.Context) {
 	theme := c.Theme()
 	st := t
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
+	ui.Row(c).Label("terminal panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(13).TextColor(theme.TextMuted)
 		ui.Text(c, st.address).Font("monospace").FontSize(12).SingleLine().Grow(1)
 		switch st.phase {

@@ -429,7 +429,7 @@ async function setEffort(cmd) {
       throw new Error("invalid effort level");
     }
     // null resets session effort to the model default. The inherited env stays
-    // intact; settingSources: [] means no settings-file effort was loaded.
+    // intact; only project settings load, so ~/.claude never supplies one.
     await session.applyFlagSettings({ effortLevel: cmd.effort || null });
     await reportEffort(cmd.request_id, cmd.effort);
   } catch (err) {

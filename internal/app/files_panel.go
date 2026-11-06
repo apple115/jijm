@@ -640,8 +640,8 @@ func (a *App) filesHeader(c *ui.Context) {
 	path := a.filesCurrentPath()
 	rel := filesRelativePath(target.root, path)
 
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+	ui.Row(c).Label("files panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ic := iconFolder
 		if a.files.req.file != "" {
 			ic = iconFile

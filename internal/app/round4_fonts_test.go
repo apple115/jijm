@@ -70,7 +70,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		b.applyTheme(c)
 		themeFont = c.Theme().Font
-		b.settingsFonts(c)
+		b.settingsFonts(c, 220)
 	}, 400, 220)
 	tt.Frame()
 	if themeFont != proportional || b.fontFamily(fontBody) != mono || b.fontFamily(fontTerminal) != "monospace" || b.cfg.Fonts != seed.Fonts {

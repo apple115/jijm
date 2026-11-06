@@ -79,7 +79,7 @@ func (a *App) projectSidebarRow(c *ui.Context, p Project) {
 	t := c.Theme()
 	selected := p.ID == a.selectedProjectID
 	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
-		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(7, 8).Radius(6).Gap(6).
+		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(8, 8).Radius(6).Gap(6).
 			Label("sidebar project " + p.Name).Tooltip(p.Name + "\n" + p.Host() + "\n" + p.Path).Children(func() {
 			name := ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
 			if selected {

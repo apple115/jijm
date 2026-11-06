@@ -503,8 +503,9 @@ func withForcedPersistence(env []string) []string {
 
 // settingsEnv reads the env block of Claude Code's user settings. Auth is
 // configured there rather than in the keychain on proxy setups, and the
-// sidecar's isolation mode (settingSources: [] in main.mjs) keeps the spawned
-// CLI from reading the file itself, which would leave it "Not logged in".
+// sidecar's isolation mode (settingSources: ['project'] in main.mjs) keeps the
+// spawned CLI from reading the user settings file itself, which would leave it
+// "Not logged in".
 func settingsEnv() map[string]string {
 	dir, err := claudeConfigDir()
 	if err != nil {

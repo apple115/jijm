@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	defaultSidebarWidth = 224
+	defaultSidebarWidth = 248
 	reconcileEvery      = 30 * time.Second
 	pollEvery           = time.Second
 	listTimeout         = 5 * time.Second

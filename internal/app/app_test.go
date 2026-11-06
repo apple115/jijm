@@ -90,14 +90,14 @@ func TestRunCardOpens(t *testing.T) {
 		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
 	}})
 	tt := ui.NewTester(a.View, 1100, 720)
-	if tt.HasText("/srv/app") {
+	if tt.HasText("refresh worker screen") {
 		t.Fatalf("card should start collapsed: %q", tt.Texts())
 	}
 	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.HasText("/srv/app") {
-		t.Errorf("missing cwd in %q", tt.Texts())
+	if !tt.HasText("refresh worker screen") {
+		t.Errorf("card actions did not open: %q", tt.Texts())
 	}
 }
 

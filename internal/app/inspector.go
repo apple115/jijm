@@ -6,7 +6,8 @@ import "github.com/egoist/mygo/ui"
 // state and bindings (git_panel.go); Terminal attaches the selected run's
 // live stream (terminal_panel.go); Files adds a read-only browser for the
 // selected run or project (files_panel.go); Browser shows a page in
-// mygo's WebView (browser_panel.go). The personal Shell has its own popup.
+// mygo's WebView (browser_panel.go); Capabilities manages the active chat's
+// Skills and MCP (capability_ui.go). The personal Shell has its own popup.
 type inspectorTab uint8
 
 const (
@@ -44,6 +45,10 @@ func (a *App) inspectorView(c *ui.Context) {
 				a.filesPanelView(c)
 			case inspectorBrowser:
 				a.browserPanelView(c)
+			case inspectorComputer:
+				a.computerPanelView(c)
+			case inspectorCapabilities:
+				a.capabilityPanelView(c)
 			default:
 				a.gitPanelHeader(c)
 				a.gitPanelBody(c)
@@ -51,22 +56,23 @@ func (a *App) inspectorView(c *ui.Context) {
 		})
 }
 
-// inspectorTabs groups the inspector tabs and the active chat's managers.
-// A selected tab is tinted and filled; managers open their native dialog.
+// inspectorTabs groups the inspector's tabs. A selected tab is tinted and
+// filled; each tab keeps its own state while another is shown.
 func (a *App) inspectorTabs(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Label("inspector toolbar").Gap(2).Padding(10, 8).MinHeight(48).Shrink(0).AlignItems(ui.Center).
+	ui.Row(c).Label("inspector toolbar").Gap(2).Height(48).Padding(0, 12).Shrink(0).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.inspectorTabButton(c, iconGit, "git tab", "Git", inspectorGit, false)
 		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
 		a.inspectorTabButton(c, iconFile, "files tab", "文件", inspectorFiles, false)
 		browserTip := "浏览器"
-		if a.browser.err != "" {
-			browserTip += "：" + a.browser.err
+		browserErr := a.browserActiveTab().err
+		if browserErr != "" {
+			browserTip += "：" + browserErr
 		}
-		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, a.browser.err != "")
-		hairline(c, t.Border, true).Height(16).Margin(0, 6)
-		a.capabilityToolbar(c)
+		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, browserErr != "")
+		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
+		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "Skills 与 MCP（当前聊天或项目）", inspectorCapabilities, false)
 		ui.Spacer(c)
 		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
@@ -82,7 +88,7 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 	case alert:
 		color = t.Danger
 	}
-	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Children(func() {
+	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Label(label).Tooltip(tip).Children(func() {
 		ui.Icon(c, ic).FontSize(13).TextColor(color)
 	})
 	if selected {
@@ -105,9 +111,19 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == inspectorBrowser {
 		a.cancelBrowserPick()
 	}
+	if a.inspector.tab == inspectorComputer {
+		a.stopComputerMirror()
+	}
 	a.inspector.tab = tab
-	if tab == inspectorFiles {
+	switch tab {
+	case inspectorFiles:
 		a.ensureFilesLoaded()
+	case inspectorComputer:
+		a.computerRefresh()
+	case inspectorCapabilities:
+		// Activation is also the reload: the panel follows the active chat,
+		// and a stale skills/mcp subtab choice is kept.
+		a.openCapabilities(a.capabilities.tab)
 	}
 	a.syncTerminalPanel()
 }

@@ -390,7 +390,7 @@ test("effort startup omission, explicit levels and resume preserve configuration
     const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
     assert.equal(options.effort, effort);
     assert.equal(options.resume, 'old-session');
-    assert.deepEqual(options.settingSources, []);
+    assert.deepEqual(options.settingSources, ["project"]);
     const state = await c.wait(f => f.type === 'effort');
     assert.equal(state.effective, effort || 'medium');
     assert.equal(state.known, true);
@@ -619,19 +619,97 @@ test("refresh errors stay scoped and commands_changed wins over refresh", async 
   }
 });
 
-test("managed skills and MCP retain isolation and hc-only permissions", async t => {
+test("managed skills and MCP keep hc-only permissions and load project settings", async t => {
   const c = await launch(t);
   start(c, {managed_skills:[{name:'jijm-fixture:review',path:'/fixture/generated/skill'}], mcp_servers:{fixture:{type:'http',url:'https://fixture.invalid/mcp'}}});
   c.turn('options');
   const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
-  assert.deepEqual(options.skills, ['jijm-fixture:review']);
+  assert.equal(options.skills, "all");
   assert.deepEqual(options.plugins, [{type:'local',path:'/fixture/generated/skill',skipMcpDiscovery:true}]);
-  assert.deepEqual(options.allowedTools, ['Bash(hc:*)','Bash(hc *)']);
-  assert.deepEqual(options.disallowedTools, ['mcp__*']);
-  assert.deepEqual(options.settingSources, []);
+  assert.deepEqual(options.allowedTools, builtinTools);
+  assert.deepEqual(options.disallowedTools, ['mcp__fixture__*']);
+  assert.equal(options.permissionPrompts, 'host');
+  assert.equal(options.mcpServers.fixture.type, 'http');
+  assert.equal(options.mcpServers.jijm_browser.name, 'jijm_browser');
+  assert.deepEqual(options.settingSources, ["project"]);
   assert.equal(options.strictMcpConfig, true);
-  assert.equal(options.settings.disableAllHooks, true);
+  assert.ok(!("disableAllHooks" in options.settings));
   assert.equal(options.settings.disableSkillShellExecution, true);
+});
+
+test("a user MCP server cannot take a built-in server name", async t => {
+  for (const name of ['jijm_browser', 'jijm_computer']) {
+    const c = await launch(t);
+    start(c, {mcp_servers:{[name]:{type:'http',url:'https://fixture.invalid/mcp'}}});
+    assert.match((await c.wait(f => f.type === 'error')).error, /reserved/);
+    await c.wait(f => f.type === 'closed');
+    assert.ok(!c.frames.some(f => f.type === 'ready'));
+  }
+});
+
+test("the browser tool opens a URL and is the only non-hc permission", async t => {
+  const c = await launch(t);
+  start(c);
+  c.turn('browser open');
+  const opened = await c.wait(f => f.type === 'browser_open');
+  assert.equal(opened.url, 'https://example.com/');
+  const {result} = (await c.wait(f => f.event?.type === 'test_browser_result')).event;
+  assert.equal(result.isError, undefined);
+  assert.equal(result.content[0].text, "Opening https://example.com/ in jijm's Browser tab.");
+  c.turn('options');
+  const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.deepEqual(options.allowedTools, builtinTools);
+  assert.deepEqual(options.disallowedTools, []);
+});
+
+test("computer tools round-trip as computer_request and computer_result", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('computer call');
+  const shot = await c.wait(f => f.type === 'computer_request' && f.op === 'screenshot');
+  assert.deepEqual(shot.args, {});
+  c.send({type:'computer_result', request_id:shot.request_id, ok:true, payload:{media_type:'image/png', data:'AQI='}});
+  const screenshot = await c.wait(f => f.event?.type === 'test_computer_screenshot');
+  assert.deepEqual(screenshot.event.result.content, [
+    {type:'image', source:{type:'base64', media_type:'image/png', data:'AQI='}},
+  ]);
+
+  const mirrorRequest = await c.wait(f => f.type === 'computer_request' && f.op === 'mirror');
+  assert.deepEqual(mirrorRequest.args, {window:'fixture-window'});
+  assert.notEqual(mirrorRequest.request_id, shot.request_id);
+  c.send({type:'computer_result', request_id:mirrorRequest.request_id, ok:true, payload:{text:'Mirrored fixture-window'}});
+  const mirrored = await c.wait(f => f.event?.type === 'test_computer_mirror');
+  assert.equal(mirrored.event.result.isError, undefined);
+  assert.equal(mirrored.event.result.content[0].text, 'Mirrored fixture-window');
+
+  // A failed Go answer is a tool error, not a broken turn.
+  c.turn('computer fail');
+  const failedRequest = await c.wait(f => f.type === 'computer_request' && f.request_id > mirrorRequest.request_id);
+  c.send({type:'computer_result', request_id:failedRequest.request_id, ok:false, error:'no mirrored window'});
+  const failed = await c.wait(f => f.event?.type === 'test_computer_failure');
+  assert.equal(failed.event.result.isError, true);
+  assert.equal(failed.event.result.content[0].text, 'no mirrored window');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("an unanswered computer call times out and leaves the session usable", async t => {
+  const c = await launch(t, 'normal', {JIJM_COMPUTER_TIMEOUT_MS: '80'});
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('computer call');
+  await c.wait(f => f.type === 'computer_request' && f.op === 'screenshot');
+  const screenshot = await c.wait(f => f.event?.type === 'test_computer_screenshot');
+  assert.equal(screenshot.event.result.isError, true);
+  assert.match(screenshot.event.result.content[0].text, /timed out/);
+  const mirrorRequest = await c.wait(f => f.type === 'computer_request' && f.op === 'mirror');
+  assert.equal(mirrorRequest.args.window, 'fixture-window');
+  const mirrored = await c.wait(f => f.event?.type === 'test_computer_mirror');
+  assert.equal(mirrored.event.result.isError, true);
+  assert.match(mirrored.event.result.content[0].text, /timed out/);
+  c.turn('after timeout');
+  await c.wait(f => f.event?.message?.content === 'after timeout');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
 });
 
 test("MCP replacement, redacted status, reconnect and removal use SDK controls", async t => {
@@ -639,6 +717,9 @@ test("MCP replacement, redacted status, reconnect and removal use SDK controls",
   start(c);
   await c.wait(f => f.type === 'mcp_status');
   c.send({type:'set_mcp_servers',request_id:1,mcp_servers:{bad:{type:'http',url:'https://fixture.invalid/mcp',headers:{Authorization:'Bearer fixture-secret'}},auth:{type:'sse',url:'https://auth.invalid/mcp'}}});
+  // The in-process built-in servers are re-sent with every replacement, so
+  // the SDK keeps them alongside the user's servers.
+  assert.deepEqual((await c.wait(f => f.event?.type === 'mcp_set')).event.names, ['bad','auth','jijm_browser','jijm_computer']);
   const state = await c.wait(f => f.type === 'mcp_status' && f.request_id === 1);
   assert.equal(state.servers[0].tool_count, 2);
   assert.equal(state.servers[1].status, 'needs-auth');

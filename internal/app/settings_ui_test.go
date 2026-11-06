@@ -519,7 +519,7 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
 		}
 	}
-	if !tt.HasText("default") || !tt.HasText("system") {
+	if !tt.HasText("默认") || !tt.HasText("跟随系统") {
 		t.Errorf("choices missing: %q", tt.Texts())
 	}
 

@@ -134,10 +134,16 @@ func (a *App) filteredRuns() []Run {
 // query narrows the chats, runs and project list.
 func (a *App) filterPane(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(0, 16, 8, 16).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("过滤")
-		in := ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
-			BorderWidth(0).Background(ui.Transparent).Padding(4, 0)
+	row := ui.Row(c).Label("filter field").Height(30).Gap(7).
+		Margin(10, 10, 2, 10).Padding(0, 8).Radius(7).
+		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).
+		AlignItems(ui.Center)
+	var in ui.Element
+	row.Children(func() {
+		ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Tooltip("过滤")
+		in = ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
+			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).FontSize(12).
+			Placeholder("过滤项目、聊天、运行")
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEscape {
 				return false
@@ -151,6 +157,9 @@ func (a *App) filterPane(c *ui.Context) {
 				func() { a.sidebarFilter = "" })
 		}
 	})
+	if in.Focused() {
+		row.BorderColor(t.Accent)
+	}
 }
 
 // chatSidebarRow is one chat: a click switches to it, a double click or
@@ -161,7 +170,7 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 	var b ui.Element
 	row := ui.Row(c).FillWidth().Radius(6).AlignItems(ui.Center)
 	row.Children(func() {
-		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 8).Radius(6).Gap(8).
+		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(8, 8).Radius(6).Gap(8).
 			Label("chat row " + chat.meta.Title).Tooltip(chat.meta.Title).
 			Children(func() {
 				ui.Icon(c, iconChat).FontSize(11).TextColor(t.TextMuted).Shrink(0)

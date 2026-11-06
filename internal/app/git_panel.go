@@ -225,6 +225,8 @@ func (a *App) toggleGitPanel() {
 	a.clearGitDiff()
 	a.resetFiles()
 	a.stopTerminal()
+	a.resetComputer()
+	a.capabilities.open = false
 }
 
 // gitBaseTarget binds the panel to the active project first, because a
@@ -1016,14 +1018,21 @@ func newGitDiffState() *editor.DiffState {
 func (a *App) gitPanelHeader(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+	ui.Row(c).Label("git panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(13).TextColor(t.TextMuted)
 		ui.Text(c, gitTrackText(st)).Font("monospace").FontSize(12).SingleLine().Grow(1).Tooltip(gitTrackText(st))
 		if st.Truncated {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
 		}
 		a.gitWorktreeSelector(c)
+		if !a.git.review.open {
+			_, _, available := a.gitReviewOwner()
+			if ui.Button(c, "Review").FontSize(12).Padding(3, 8).Label("open git review").
+				Tooltip("审查当前选择的固定快照").Disabled(!available).Clicked() {
+				a.openGitReview()
+			}
+		}
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
 		}
@@ -1051,8 +1060,10 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 	sel.Trigger.Padding(3, 6).Radius(6).Label("worktree").Tooltip(current.Path).
 		Children(func() {
 			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+			// The header shares its width with the branch and the actions;
+			// a long directory name ellipsizes instead of crowding them out.
 			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(12).
-				TextColor(t.Text).SingleLine()
+				TextColor(t.Text).SingleLine().MaxWidth(100)
 		})
 	if sel.Trigger.Hovered() {
 		sel.Trigger.Background(t.SurfaceHover)
@@ -1141,12 +1152,6 @@ func (a *App) gitPanelBody(c *ui.Context) {
 		a.gitReviewView(c)
 		return
 	}
-	ui.Row(c).Padding(4, 12).Children(func() {
-		_, _, available := a.gitReviewOwner()
-		if ui.Button(c, "Review").FontSize(13).Label("open git review").Disabled(!available).Tooltip("审查当前选择的固定快照").Clicked() {
-			a.openGitReview()
-		}
-	})
 	if a.inspectorWide(c) {
 		a.gitWideBody(c)
 		return
@@ -1360,31 +1365,39 @@ func gitTrackText(st git.Status) string {
 	return line
 }
 
+// gitStatSummary keeps the diffstat's closing line. Per-file rows already
+// say what changed; repeating them here only competes with the change list.
+func gitStatSummary(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.Contains(line, "changed") || strings.Contains(line, "insertion") || strings.Contains(line, "deletion") {
+			return line
+		}
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
 func (a *App) gitStatView(c *ui.Context) {
 	text := strings.TrimRight(a.git.data.Stat.Text, "\n")
-	if text == "" {
+	summary := gitStatSummary(text)
+	if summary == "" {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(4, 12, 0, 12).Children(func() {
-		ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted)
+	ui.Row(c).FillWidth().Gap(6).Padding(8, 12, 0, 12).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted).Shrink(0)
 		if a.git.data.Stat.Truncated {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-				Tooltip("diff 输出已截断")
+				Shrink(0).Tooltip("diff 输出已截断")
 		}
-	})
-	lines := strings.Split(text, "\n")
-	height := float32(len(lines))*17 + 4
-	if height > 120 {
-		height = 120
-	}
-	ui.Scroll(c).Height(height).Children(func() {
-		ui.Column(c).Gap(1).Children(func() {
-			for _, line := range lines {
-				ui.Text(c, line).Font("monospace").FontSize(12).
-					TextColor(t.TextMuted).SingleLine()
-			}
-		})
+		ui.Text(c, summary).Font("monospace").FontSize(11).
+			TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(text)
 	})
 }
 

@@ -109,15 +109,19 @@ func (a *App) applyTerminalFont(screen terminalScreen, applied *string) {
 	}
 }
 
-func (a *App) settingsFonts(c *ui.Context) {
+func (a *App) settingsFonts(c *ui.Context, height float32) {
+	// Samples need their own room. A short window keeps the selectors
+	// above the fold and drops the previews rather than the controls.
+	preview := height >= 500
 	ui.Column(c).FillWidth().Gap(10).Label("font settings").Children(func() {
-		a.settingsFontRow(c, fontInterface, "界面字体", "interface font")
-		a.settingsFontRow(c, fontBody, "正文字体", "body font")
-		a.settingsFontRow(c, fontTerminal, "终端字体", "terminal font")
+		a.settingsFontRow(c, fontInterface, "界面字体", "interface font", preview)
+		a.settingsFontRow(c, fontBody, "正文字体", "body font", preview)
+		a.settingsFontRow(c, fontTerminal, "终端字体", "terminal font", preview)
 	})
 }
 
-func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label string) {
+func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label string, preview bool) {
+	t := c.Theme()
 	fonts := availableFonts()
 	options := fonts.all
 	if target == fontTerminal {
@@ -128,14 +132,39 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 	if choice == "" {
 		choice = fontDefaultLabel
 	}
-	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(12).Width(72).Shrink(0)
-		if ui.Combobox(c, &choice, options).Label(label).Tooltip(title).
-			FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
-			a.applySettingsFont(target, choice)
-		}
-		iconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
-			a.applySettingsFont(target, "")
+	ui.Column(c).FillWidth().Gap(4).Label(label + " row").Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).FontSize(12).Width(72).Shrink(0)
+			if ui.Combobox(c, &choice, options).Label(label).Tooltip(title).
+				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				a.applySettingsFont(target, choice)
+			}
+			iconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
+				a.applySettingsFont(target, "")
+			})
 		})
+		// Choosing a font by name asks people to imagine it. The sample
+		// shows the decision already made, in the font it applies to.
+		if preview {
+			ui.Row(c).FillWidth().Height(32).Gap(8).AlignItems(ui.Center).Padding(0, 0, 0, 82).
+				Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Radius(6).Children(func() {
+				ui.Text(c, fontSample(target)).FontSize(12).Font(a.fontFamily(target)).
+					TextColor(t.Text).SingleLine().MinWidth(0).Grow(1).
+					Padding(0, 10)
+				ui.Text(c, "预览").FontSize(10).Font("monospace").TextColor(t.TextMuted).
+					Shrink(0).Padding(0, 10, 0, 0)
+			})
+		}
 	})
+}
+
+func fontSample(target fontTarget) string {
+	switch target {
+	case fontInterface:
+		return "Aa 0123 · 界面"
+	case fontBody:
+		return "正文预览：让聊天成为主角"
+	default:
+		return "$ hc server start · ok jijm/internal/app 1.42s"
+	}
 }
