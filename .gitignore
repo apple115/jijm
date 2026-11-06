@@ -3,3 +3,10 @@
 /jijm
 *.app
 .DS_Store
+
+# Local tooling, worktrees and scratch reports
+.claude/
+.ryugi/
+wt/
+RESULT.md
+ios/RESULT.md
