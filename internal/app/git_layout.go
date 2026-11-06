@@ -19,34 +19,64 @@ func gitAuthor(commit git.Commit) string {
 }
 
 const (
-	gitNavRatio    float32 = 0.46
-	gitNavMaxWidth float32 = 340
+	gitNavRatio        float32 = 0.40
+	gitNavDefaultMax   float32 = 320
+	gitNavMinWidth     float32 = 200
+	gitNavMaxWidth     float32 = 420
+	gitNavMinDetail    float32 = 220
+	gitNavDividerWidth float32 = 6
 )
 
 // gitNavWidth keeps the navigation readable in the wide split without
-// letting it squeeze the diff on large windows.
-func gitNavWidth(inspector float32) float32 {
-	return min(inspector*gitNavRatio, gitNavMaxWidth)
+// letting it squeeze the diff on large windows. A requested width comes
+// from dragging the separator; zero uses the default share.
+func gitNavWidth(inspector, requested float32) float32 {
+	width := requested
+	if width == 0 {
+		width = min(inspector*gitNavRatio, gitNavDefaultMax)
+	}
+	limit := max(min(gitNavMaxWidth, inspector-gitNavMinDetail), gitNavMinWidth)
+	return min(max(width, gitNavMinWidth), limit)
 }
 
 // gitDetailOpen reports whether the pane on the right of the navigation has
-// content. The separator is drawn only then, so the empty state does not end
-// in a dangling vertical line.
+// content. The separator is drawn even when it is empty: the change list's
+// header rule ends there, and it needs a vertical line to meet.
 func (a *App) gitDetailOpen() bool {
 	return a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" || a.git.allChanges
+}
+
+// gitNavDivider is the draggable separator between the change list and the
+// diff. Its line sits at the list's edge so the list header's horizontal
+// rule meets it instead of dead-ending.
+func (a *App) gitNavDivider(c *ui.Context, nav float32) {
+	t := c.Theme()
+	d := ui.Box(c).Label("git nav divider").Width(gitNavDividerWidth).Shrink(0).FillHeight().
+		AlignItems(ui.Start).Cursor(ui.CursorResizeEW).Focusable().Tooltip("拖动调整变更列表宽度")
+	dx, _, held := d.Dragged()
+	if held {
+		d.Focus()
+		if dx != 0 {
+			a.git.navWidth = gitNavWidth(a.inspectorWidth(c), nav+dx)
+		}
+	}
+	color := t.Border
+	if held || d.Hovered() {
+		color = t.Accent
+	}
+	d.Background(t.Surface).Children(func() {
+		hairline(c, color, true)
+	})
 }
 
 func (a *App) gitWideBody(c *ui.Context) {
 	t := c.Theme()
 	a.gitErrorText(c)
 	detailOpen := a.gitDetailOpen()
-	border := float32(0)
-	if detailOpen {
-		border = 0.5
-	}
+	navWidth := gitNavWidth(a.inspectorWidth(c), a.git.navWidth)
 	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("git wide workspace").Children(func() {
-		ui.Column(c).Width(gitNavWidth(a.inspectorWidth(c))).Shrink(0).FillHeight().MinHeight(0).
-			BorderWidth(0, border, 0, 0).BorderColor(t.Border).Label("git navigation").Children(func() {
+		ui.Column(c).Width(navWidth).Shrink(0).FillHeight().MinHeight(0).
+			Label("git navigation").Children(func() {
 			ui.Row(c).Gap(4).Padding(6, 8).Children(func() {
 				changes := ui.ButtonBase(c).Label("git changes").Tooltip("变更").Padding(5).Children(func() { ui.Icon(c, iconFile).FontSize(12) })
 				if !a.git.historyTab {
@@ -71,6 +101,7 @@ func (a *App) gitWideBody(c *ui.Context) {
 				a.gitStatView(c)
 			}
 		})
+		a.gitNavDivider(c, navWidth)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("git detail").Children(func() {
 			if detailOpen {
 				a.gitDiffView(c)

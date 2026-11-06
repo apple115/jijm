@@ -129,13 +129,16 @@ type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
-	open         bool
-	loading      bool
-	pending      bool // a newer request waited while one was in flight
-	busy         bool // a background load is running
-	seq          int
-	req          gitRequest
-	data         gitData
+	// navWidth is the change list's requested width in the wide split. Zero
+	// uses the default share; dragging the separator stores the choice.
+	navWidth float32
+	open     bool
+	loading  bool
+	pending  bool // a newer request waited while one was in flight
+	busy     bool // a background load is running
+	seq      int
+	req      gitRequest
+	data     gitData
 
 	statusList ui.ListState
 	logList    ui.ListState

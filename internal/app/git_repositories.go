@@ -203,12 +203,36 @@ func (a *App) selectGitRepository(path string) {
 
 func (a *App) refreshGitRepositories() { a.ensureGitRepositories(true); a.loadGit() }
 
+// gitRepositoriesAreWorktrees reports whether discovery found exactly the
+// worktrees the header already lists. The worktree selector then names every
+// target once; the repository row would only repeat it.
+func (a *App) gitRepositoriesAreWorktrees() bool {
+	worktrees := a.git.data.Worktrees
+	if len(worktrees) < 2 || len(a.git.repositories.paths) == 0 {
+		return false
+	}
+	paths := make(map[string]bool, len(worktrees))
+	for _, w := range worktrees {
+		paths[filepath.Clean(w.Path)] = true
+	}
+	for _, path := range a.git.repositories.paths {
+		if !paths[filepath.Clean(path)] {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *App) gitRepositorySelector(c *ui.Context) {
 	r := &a.git.repositories
 	// A single repository needs no picker; the header already names the
-	// working tree. Keep the row while discovery is running, failed or
-	// truncated so its status stays visible.
+	// working tree. The same holds when every repository is a worktree the
+	// header's selector already offers. Keep the row while discovery is
+	// running, failed or truncated so its status stays visible.
 	if len(r.paths) <= 1 && !r.loading && r.err == "" && !r.limited {
+		return
+	}
+	if a.gitRepositoriesAreWorktrees() && !r.loading && r.err == "" && !r.limited {
 		return
 	}
 	t := c.Theme()

@@ -77,14 +77,19 @@ func TestGitWideNarrowLayoutAndSelection(t *testing.T) {
 }
 
 func TestGitNavWidth(t *testing.T) {
-	for _, tc := range []struct{ inspector, want float32 }{
-		{380, 174.8},
-		{480, 220.8},
-		{980, 340},
-		{1543, 340},
+	for _, tc := range []struct{ inspector, requested, want float32 }{
+		{480, 0, 200},
+		{615, 0, 246},
+		{700, 0, 280},
+		{980, 0, 320},
+		{1543, 0, 320},
+		{700, 100, 200},
+		{700, 500, 420},
+		{615, 400, 395},
+		{480, 400, 260},
 	} {
-		if got := gitNavWidth(tc.inspector); math.Abs(float64(got-tc.want)) > 0.01 {
-			t.Errorf("gitNavWidth(%v) = %v, want %v", tc.inspector, got, tc.want)
+		if got := gitNavWidth(tc.inspector, tc.requested); math.Abs(float64(got-tc.want)) > 0.01 {
+			t.Errorf("gitNavWidth(%v, %v) = %v, want %v", tc.inspector, tc.requested, got, tc.want)
 		}
 	}
 }
@@ -100,9 +105,11 @@ func TestGitWideNavigationWidthFollowsInspector(t *testing.T) {
 		wantDetail float32
 	}{
 		{380, false, 0, 0},
-		{480, true, 220.8, 259.2},
-		{980, true, 340, 640},
-		{1543, true, 340, 1203},
+		{480, true, 200, 274},
+		{615, true, 246, 363},
+		{700, true, 280, 414},
+		{980, true, 320, 654},
+		{1543, true, 320, 1217},
 	} {
 		a.inspector.width = tc.inspector
 		tt.Frame()
@@ -113,6 +120,9 @@ func TestGitWideNavigationWidthFollowsInspector(t *testing.T) {
 		if !tc.wide {
 			if _, ok := tt.Find("git detail"); ok {
 				t.Fatalf("inspector %v: narrow body has a wide detail column", tc.inspector)
+			}
+			if _, ok := tt.Find("git nav divider"); ok {
+				t.Fatalf("inspector %v: narrow body has a nav divider", tc.inspector)
 			}
 			continue
 		}
@@ -126,9 +136,96 @@ func TestGitWideNavigationWidthFollowsInspector(t *testing.T) {
 		if math.Abs(float64(detail.W-tc.wantDetail)) > 1 {
 			t.Errorf("inspector %v: detail width %v want %v", tc.inspector, detail.W, tc.wantDetail)
 		}
+		divider, ok := tt.Find("git nav divider")
+		if !ok {
+			t.Fatalf("inspector %v: nav divider missing", tc.inspector)
+		}
+		if math.Abs(float64(divider.X-(nav.X+nav.W))) > 0.6 || math.Abs(float64(divider.W-gitNavDividerWidth)) > 0.6 {
+			t.Errorf("inspector %v: divider %+v does not follow nav %+v", tc.inspector, divider, nav)
+		}
 		if _, ok := tt.Find("git detail empty"); !ok {
 			t.Errorf("inspector %v: empty detail state missing", tc.inspector)
 		}
+	}
+}
+
+// The separator stays while the detail is empty, so the change list's
+// header rule meets a vertical line instead of dead-ending, and dragging it
+// moves the boundary within the allowed range.
+func TestGitNavDividerDragAndClamp(t *testing.T) {
+	a := gitWideFixture()
+	a.inspector.width = 700
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.Frame()
+	nav, ok := tt.Find("git navigation")
+	if !ok {
+		t.Fatalf("navigation missing: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("git detail empty"); !ok {
+		t.Fatalf("empty detail state missing: %v", tt.Texts())
+	}
+	divider, ok := tt.Find("git nav divider")
+	if !ok {
+		t.Fatalf("empty detail has no divider: %v", tt.Texts())
+	}
+	if math.Abs(float64(divider.X-(nav.X+nav.W))) > 0.6 {
+		t.Errorf("divider x=%v does not touch nav right edge %v", divider.X, nav.X+nav.W)
+	}
+	drag := func(dx float32) float32 {
+		t.Helper()
+		r, ok := tt.Find("git nav divider")
+		if !ok {
+			t.Fatalf("divider missing before drag: %v", tt.Texts())
+		}
+		// Press the divider's left half, where its line is drawn.
+		x, y := r.X+2, r.Y+r.H/2
+		tt.Press(x, y)
+		tt.Move(x+dx, y)
+		tt.Frame()
+		tt.Release(x+dx, y)
+		tt.Frame()
+		nav, ok := tt.Find("git navigation")
+		if !ok {
+			t.Fatalf("navigation missing after drag: %v", tt.Texts())
+		}
+		return nav.W
+	}
+	if got := drag(60); math.Abs(float64(got-340)) > 1 {
+		t.Errorf("drag right: nav width %v want 340", got)
+	}
+	if got := drag(-500); math.Abs(float64(got-200)) > 1 {
+		t.Errorf("drag left past minimum: nav width %v want 200", got)
+	}
+	if got := drag(500); math.Abs(float64(got-420)) > 1 {
+		t.Errorf("drag right past maximum: nav width %v want 420", got)
+	}
+	if _, ok := tt.Find("git detail"); !ok {
+		t.Fatalf("detail missing after drags: %v", tt.Texts())
+	}
+}
+
+// Every repository being a worktree of the current repository means the
+// header's worktree selector already covers all targets, so the repository
+// selector would only repeat the same name.
+func TestGitWorktreeOnlyHidesRepositorySelector(t *testing.T) {
+	a := gitWideFixture()
+	base, _ := a.gitBaseTarget()
+	a.git.repositories.paths = []string{base.cwd, base.cwd + "/wt/topic"}
+	a.git.repositories.selected = base.cwd
+	a.inspector.width = 700
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.Frame()
+	if _, ok := tt.Find("git repository"); ok {
+		t.Errorf("repository selector repeats the worktree list: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("worktree"); !ok {
+		t.Fatalf("worktree selector missing: %v", tt.Texts())
+	}
+	// A repository outside the worktree list keeps the picker.
+	a.git.repositories.paths = append(a.git.repositories.paths, base.cwd+"/services/api")
+	tt.Frame()
+	if _, ok := tt.Find("git repository"); !ok {
+		t.Fatalf("repository selector missing for a non-worktree target: %v", tt.Texts())
 	}
 }
 
