@@ -35,6 +35,7 @@ type pathPickerState struct {
 	field   string // pathPickerNewWorkerCwd or pathPickerProjectPath
 	on      string // "" is this machine
 	path    string // absolute path being shown
+	start   string // first readable directory, retained as a location
 	entries []pathEntry
 	loading bool
 	err     string
@@ -260,6 +261,7 @@ func (a *App) openPathPicker(field, on string) {
 	p.on = on
 	p.seq++
 	p.path = ""
+	p.start = ""
 	p.entries = nil
 	p.err = ""
 	p.loading = true
@@ -303,7 +305,7 @@ func (a *App) openPathPicker(field, on string) {
 				p.err = err.Error()
 				return
 			}
-			p.path = start
+			p.path, p.start = start, start
 			p.err = ""
 			p.entries = entries
 		})
@@ -420,7 +422,7 @@ func (a *App) pathField(c *ui.Context, field, label, machine string, value *stri
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Width(16)
-		input := ui.TextInput(c, value).Label(label).ReadOnly(true).Grow(1)
+		input := ui.TextInput(c, value).Label(label).ReadOnly(true).FontSize(12).MinWidth(0).Grow(1)
 		if path := strings.TrimSpace(*value); path != "" {
 			input.Tooltip(path)
 		}
@@ -430,36 +432,122 @@ func (a *App) pathField(c *ui.Context, field, label, machine string, value *stri
 	})
 }
 
-// pathPickerView is the directory chooser. Entering a directory only
-// changes the current path; the check button is what writes the field.
+// pathPickerView keeps locations and navigation on the same target machine.
 func (a *App) pathPickerView(c *ui.Context) {
-	ui.Modal(c, &a.pathPicker.open, func() {
-		t := c.Theme()
-		p := &a.pathPicker
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(18).TextColor(t.Accent).Label("path picker")
-			// The machine is data too: the person must see whose
-			// filesystem the rows come from.
-			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-			ui.Text(c, pickerMachineLabel(p.on)).FontSize(11).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
-			path := ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().Grow(1)
-			if p.path != "" {
-				path.Tooltip(p.path)
-			}
+	dialogPanel(c, &a.pathPicker.open, "path picker dialog", 420, func(width, height float32) {
+		t, p := c.Theme(), &a.pathPicker
+		dialogHeader(c, iconFolder, "path picker", pickerMachineLabel(p.on), "close path picker",
+			func() { p.open = false })
+		if width < 560 {
+			ui.ScrollHorizontal(c).Height(34).FillWidth().Shrink(0).Children(func() {
+				ui.Row(c).Gap(4).Children(func() { a.pathPickerLocations(c) })
+			})
+			ui.Column(c).Grow(1).MinHeight(0).Gap(10).Children(func() {
+				a.pathPickerNavigation(c)
+				a.pathPickerDirectory(c)
+			})
+		} else {
+			ui.Row(c).Grow(1).MinHeight(0).Gap(18).Children(func() {
+				ui.Scroll(c).Width(150).Shrink(0).FillHeight().Padding(0, 14, 0, 0).
+					BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
+					ui.Column(c).Gap(4).FillWidth().Children(func() { a.pathPickerLocations(c) })
+				})
+				ui.Column(c).Grow(1).MinWidth(0).FillHeight().Gap(10).Children(func() {
+					a.pathPickerNavigation(c)
+					a.pathPickerDirectory(c)
+				})
+			})
+		}
+		dialogRule(c)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().MinWidth(0).Grow(1).
+				Label("confirm path value").Tooltip(pickerMachineLabel(p.on) + ":" + p.path)
+			iconButton(c, iconRefresh, "refresh path picker", "刷新", p.loading || a.hc == nil, a.retryPathPicker)
+			iconButton(c, iconCheck, "choose path", "选择 "+pickerMachineLabel(p.on)+":"+p.path,
+				p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path), a.confirmPathPicker)
 		})
+	})
+}
 
+func (a *App) navigatePathPicker(path string) {
+	if path == "" || !filepath.IsAbs(path) {
+		return
+	}
+	p := &a.pathPicker
+	p.path, p.selected, p.scrollTop = filepath.Clean(path), -1, true
+	a.loadPathPicker()
+}
+
+func (a *App) pathPickerLocations(c *ui.Context) {
+	p := &a.pathPicker
+	// Use only paths already known on this machine, never the local process's home.
+	start := p.start
+	if start == "" {
+		start = p.path
+	}
+	locations := []string{"/"}
+	if filepath.IsAbs(start) && start != "/" {
+		if parent := filepath.Dir(start); parent != "/" {
+			locations = append(locations, parent)
+		}
+		locations = append(locations, start)
+	}
+	for _, path := range locations {
+		b := ui.ButtonBase(c.Key(path)).FillWidth().MinWidth(0).Justify(ui.Start).Padding(8).Gap(8).Radius(5).
+			Label("location " + path).Tooltip(pickerMachineLabel(p.on) + ":" + path).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+		})
+		if path == p.path || b.Hovered() {
+			b.Background(c.Theme().SurfaceHover)
+		}
+		if b.Clicked() {
+			a.navigatePathPicker(path)
+		}
+	}
+}
+
+func (a *App) pathPickerNavigation(c *ui.Context) {
+	p := &a.pathPicker
+	ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(28).Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				parts := strings.Split(strings.Trim(p.path, "/"), "/")
+				paths := []string{"/"}
+				if p.path != "" && p.path != "/" {
+					for i := range parts {
+						paths = append(paths, "/"+strings.Join(parts[:i+1], "/"))
+					}
+				}
+				for _, path := range paths {
+					b := ui.ButtonBase(c.Key(path)).Padding(4, 5).Radius(4).
+						Label("breadcrumb " + path).Tooltip(path).Disabled(p.path == "").Children(func() {
+						ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+					})
+					if b.Clicked() {
+						a.navigatePathPicker(path)
+					}
+				}
+			})
+		})
+		iconButton(c, iconUp, "parent directory", "进入上级目录", !pickerCanGoUp(p.path), a.pathPickerUp)
+	})
+}
+
+func (a *App) pathPickerDirectory(c *ui.Context) {
+	t, p := c.Theme(), &a.pathPicker
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Label("picker directory").Children(func() {
 		switch {
 		case p.loading:
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "path-picker", t.TextMuted)
-			})
+			a.spinner(c, "path-picker", t.TextMuted)
 		case p.err != "":
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-				ui.Text(c, p.err).FontSize(11).TextColor(t.Danger).SingleLine().Grow(1)
-				iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).Gap(8).FillWidth().Children(func() {
+					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
+					ui.Text(c, p.err).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+					iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
+				})
 			})
 		default:
 			rows := a.pathPickerRows()
@@ -473,32 +561,28 @@ func (a *App) pathPickerView(c *ui.Context) {
 				p.scrollTop = false
 			}
 			p.builtRows = 0
-			list := ui.List(c, &p.list, len(rows), func(i int) {
-				p.builtRows++
-				row := rows[i]
-				pathEntryRow(c, row.name, row.dir, row.enabled)
-			}).MaxHeight(260).FillWidth()
-			if list.Submitted() {
-				if i := p.selected; i >= 0 && i < len(rows) {
-					switch row := rows[i]; {
-					case row.up:
-						a.pathPickerUp()
-					case row.dir:
-						a.enterPathPickerDir(row.name)
+			rowTheme := *t
+			rowTheme.Accent = t.TextMuted
+			ui.Themed(c, sidebarAppearance(t)).Grow(1).MinHeight(0).FillWidth().Background(t.Background).Children(func() {
+				list := ui.List(c, &p.list, len(rows), func(i int) {
+					p.builtRows++
+					row := rows[i]
+					ui.Themed(c, &rowTheme).FillWidth().Background(ui.Transparent).Children(func() {
+						pathEntryRow(c, row.name, row.dir, row.enabled)
+					})
+				}).Grow(1).MinHeight(0).FillWidth().Gap(5)
+				if list.Submitted() {
+					if i := p.selected; i >= 0 && i < len(rows) {
+						switch row := rows[i]; {
+						case row.up:
+							a.pathPickerUp()
+						case row.dir:
+							a.enterPathPickerDir(row.name)
+						}
 					}
 				}
-			}
-		}
-
-		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-			iconButton(c, iconRefresh, "refresh path picker", "刷新", p.loading || a.hc == nil, a.retryPathPicker)
-			iconButton(c, iconCheck, "choose path", "选择",
-				p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path),
-				a.confirmPathPicker)
-			iconButton(c, iconEsc, "close path picker", "关闭", false, func() {
-				a.pathPicker.open = false
 			})
-		})
+		}
 	})
 }
 

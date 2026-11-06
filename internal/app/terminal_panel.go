@@ -125,9 +125,10 @@ type terminalPanelState struct {
 	err     string
 	exitErr error
 
-	conn   terminalConn
-	screen terminalScreen
-	cancel context.CancelFunc
+	conn       terminalConn
+	screen     terminalScreen
+	fontFamily string
+	cancel     context.CancelFunc
 
 	// cols and rows are the last size the view actually laid out at, so a
 	// re-attach keeps the worker's screen the size the person sees.
@@ -165,7 +166,7 @@ func (a *App) terminalNewFunc() terminalNewFunc {
 		return a.terminal.newTerm
 	}
 	return func(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
-		term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: observe})
+		term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: observe, Scrollback: 2 << 20})
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +189,12 @@ func (a *App) terminalTarget() (Run, bool) {
 	if !ok || strings.TrimSpace(r.Terminal) == "" {
 		return Run{}, false
 	}
-	return r, true
+	for _, candidate := range a.terminalWorkspaceRuns() {
+		if candidate.ID == r.ID {
+			return r, true
+		}
+	}
+	return Run{}, false
 }
 
 // syncTerminalPanel binds the stream to the selected run while the
@@ -197,18 +203,23 @@ func (a *App) terminalTarget() (Run, bool) {
 // so a snapshot every second does not reconnect a terminal that already
 // closed or race the panel's own bounded reconnect.
 func (a *App) syncTerminalPanel() {
+	defer a.syncTerminalWorkspace()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		a.stopTerminal()
 		return
 	}
 	r, ok := a.terminalTarget()
 	if !ok {
-		a.stopTerminal()
+		a.stopTerminalFor(&a.terminal)
 		return
 	}
 	t := &a.terminal
 	if t.runID == r.ID && t.address == r.Terminal && t.phase != terminalIdle {
 		return
+	}
+	if a.terminalWorkspace.second.address == r.Terminal {
+		a.stopTerminalFor(&a.terminalWorkspace.second)
+		a.terminalWorkspace.secondID = ""
 	}
 	a.startTerminal(r)
 }
@@ -217,23 +228,25 @@ func (a *App) syncTerminalPanel() {
 // the background. It never holds a ui.Element. A person-initiated attach
 // always starts with a fresh reconnect budget.
 func (a *App) startTerminal(r Run) {
-	t := &a.terminal
+	a.startTerminalFor(&a.terminal, r)
+}
+
+func (a *App) startTerminalFor(t *terminalPanelState, r Run) {
 	t.retrying = false
 	t.retries = 0
-	a.startTerminalAttempt(r)
+	a.startTerminalAttemptFor(t, r)
 }
 
 // startTerminalAttempt attaches r, stopping the previous stream first so two
 // attaches never overlap. An automatic reconnect keeps its budget.
-func (a *App) startTerminalAttempt(r Run) {
+func (a *App) startTerminalAttemptFor(t *terminalPanelState, r Run) {
 	// The client is being swapped; an attach started now would race the
 	// close. reconnectHC already stopped the old stream.
 	if a.hcReconnecting {
 		return
 	}
-	a.stopTerminal()
+	a.stopTerminalFor(t)
 
-	t := &a.terminal
 	t.gen++
 	gen := t.gen
 	t.runID, t.address = r.ID, r.Terminal
@@ -251,14 +264,27 @@ func (a *App) startTerminalAttempt(r Run) {
 
 	attach := a.terminalAttachFunc()
 	newTerm := a.terminalNewFunc()
+	if a.terminalWorkspace.attachSlots == nil {
+		a.terminalWorkspace.attachSlots = make(chan struct{}, 2)
+	}
+	slots := a.terminalWorkspace.attachSlots
 	go func() {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		conn, err := attach(ctx, r.Terminal, hc.AttachOptions{
 			Cols:    uint16(cols),
 			Rows:    uint16(rows),
 			Observe: observe,
 		})
 		if err != nil {
-			a.terminalPost(func() { a.finishTerminalAttach(gen, r.ID, r.Terminal, nil, nil, err) })
+			a.terminalPost(func() { a.finishTerminalAttachFor(t, gen, r.ID, r.Terminal, nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
@@ -278,7 +304,7 @@ func (a *App) startTerminalAttempt(r Run) {
 		screen, err := newTerm(conn, observe)
 		if err != nil {
 			closeTerminalConn(conn)
-			a.terminalPost(func() { a.finishTerminalAttach(gen, r.ID, r.Terminal, nil, nil, err) })
+			a.terminalPost(func() { a.finishTerminalAttachFor(t, gen, r.ID, r.Terminal, nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
@@ -293,7 +319,7 @@ func (a *App) startTerminalAttempt(r Run) {
 			screen.Resize(int(sizeCols), int(sizeRows))
 		}
 		a.terminalPost(func() {
-			a.finishTerminalAttach(gen, r.ID, r.Terminal, conn, screen, nil)
+			a.finishTerminalAttachFor(t, gen, r.ID, r.Terminal, conn, screen, nil)
 		})
 	}()
 }
@@ -302,7 +328,10 @@ func (a *App) startTerminalAttempt(r Run) {
 // at the same run and generation; a late reply from an abandoned run is
 // closed instead of shown.
 func (a *App) finishTerminalAttach(gen int, runID, address string, conn terminalConn, screen terminalScreen, err error) {
-	t := &a.terminal
+	a.finishTerminalAttachFor(&a.terminal, gen, runID, address, conn, screen, err)
+}
+
+func (a *App) finishTerminalAttachFor(t *terminalPanelState, gen int, runID, address string, conn terminalConn, screen terminalScreen, err error) {
 	if gen != t.gen || t.runID != runID || t.address != address {
 		if screen != nil {
 			_ = screen.Close()
@@ -315,36 +344,44 @@ func (a *App) finishTerminalAttach(gen int, runID, address string, conn terminal
 		// A failed automatic attempt spends the remaining budget; the first
 		// attach is person-initiated and just shows the retry button.
 		if t.retrying {
-			a.scheduleTerminalRetry()
+			a.scheduleTerminalRetryFor(t)
 			return
 		}
 		t.phase = terminalFailed
 		return
 	}
 	t.conn, t.screen = conn, screen
+	t.fontFamily = ""
+	a.applyTerminalFont(screen, &t.fontFamily)
 	t.phase = terminalLive
 	t.retrying = false
 	t.retries = 0
 	t.err = ""
-	a.watchTerminalDone(gen)
+	if t == &a.terminal && a.terminalWorkspace.focus == nil {
+		a.terminalWorkspace.focus = t
+	}
+	a.watchTerminalDoneFor(t, gen)
 }
 
 // watchTerminalDone reports a stream that ends on its own, such as a
 // program that exited. A stream the panel stops is already stale by gen.
-func (a *App) watchTerminalDone(gen int) {
-	conn := a.terminal.conn
+func (a *App) watchTerminalDoneFor(t *terminalPanelState, gen int) {
+	conn := t.conn
 	if conn == nil {
 		return
 	}
 	go func() {
 		<-conn.Done()
 		err := conn.Err()
-		a.terminalPost(func() { a.finishTerminalExit(gen, err) })
+		a.terminalPost(func() { a.finishTerminalExitFor(t, gen, err) })
 	}()
 }
 
 func (a *App) finishTerminalExit(gen int, err error) {
-	t := &a.terminal
+	a.finishTerminalExitFor(&a.terminal, gen, err)
+}
+
+func (a *App) finishTerminalExitFor(t *terminalPanelState, gen int, err error) {
 	if gen != t.gen || t.phase != terminalLive {
 		return
 	}
@@ -370,7 +407,7 @@ func (a *App) finishTerminalExit(gen int, err error) {
 		closeTerminalConn(t.conn)
 		t.conn = nil
 	}
-	a.scheduleTerminalRetry()
+	a.scheduleTerminalRetryFor(t)
 }
 
 // terminalTransportFailure reports whether err ended the stream on the wire
@@ -396,8 +433,7 @@ func closeTerminalConn(conn terminalConn) {
 
 // scheduleTerminalRetry waits one backoff step, or gives up and leaves the
 // manual retry button when the budget is spent.
-func (a *App) scheduleTerminalRetry() {
-	t := &a.terminal
+func (a *App) scheduleTerminalRetryFor(t *terminalPanelState) {
 	if !t.retrying {
 		return
 	}
@@ -411,30 +447,33 @@ func (a *App) scheduleTerminalRetry() {
 	t.phase = terminalRetrying
 	gen, runID, address := t.gen, t.runID, t.address
 	t.retryTimer = time.AfterFunc(delay, func() {
-		a.terminalPost(func() { a.terminalRetryFired(gen, runID, address) })
+		a.terminalPost(func() { a.terminalRetryFiredFor(t, gen, runID, address) })
 	})
 }
 
 // terminalRetryFired runs one scheduled reconnect on the UI thread. A result
 // for a stream the panel already left is dropped by the generation check.
 func (a *App) terminalRetryFired(gen int, runID, address string) {
-	t := &a.terminal
+	a.terminalRetryFiredFor(&a.terminal, gen, runID, address)
+}
+
+func (a *App) terminalRetryFiredFor(t *terminalPanelState, gen int, runID, address string) {
 	if gen != t.gen || t.runID != runID || t.address != address || t.phase != terminalRetrying {
 		return
 	}
 	t.retryTimer = nil
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
-		a.stopTerminal()
+		a.stopTerminalFor(t)
 		return
 	}
-	r, ok := a.terminalTarget()
+	r, ok := a.terminalTargetFor(t)
 	if !ok || r.ID != runID || r.Terminal != address {
 		// The selection moved while the backoff ran; the next snapshot
 		// sync binds whatever is selected now.
-		a.stopTerminal()
+		a.stopTerminalFor(t)
 		return
 	}
-	a.startTerminalAttempt(r)
+	a.startTerminalAttemptFor(t, r)
 }
 
 // stopTerminal closes the stream and the emulator and invalidates every
@@ -442,7 +481,12 @@ func (a *App) terminalRetryFired(gen int, runID, address string) {
 // attach. An automatic reconnect calls it between attempts, so the retry
 // budget survives until startTerminal or a success clears it.
 func (a *App) stopTerminal() {
-	t := &a.terminal
+	a.stopTerminalFor(&a.terminal)
+	a.stopTerminalFor(&a.terminalWorkspace.second)
+	a.terminalWorkspace.focus = nil
+}
+
+func (a *App) stopTerminalFor(t *terminalPanelState) {
 	if t.retryTimer != nil {
 		t.retryTimer.Stop()
 		t.retryTimer = nil
@@ -468,50 +512,72 @@ func (a *App) stopTerminal() {
 // retryTerminal re-attaches after a failure right away and starts a fresh
 // reconnect budget.
 func (a *App) retryTerminal() {
+	a.retryTerminalFor(&a.terminal)
+}
+
+func (a *App) retryTerminalFor(t *terminalPanelState) {
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		return
 	}
-	r, ok := a.terminalTarget()
+	r, ok := a.terminalTargetFor(t)
 	if !ok {
 		return
 	}
-	a.startTerminal(r)
+	a.startTerminalFor(t, r)
 }
 
 // toggleTerminalObserve locks or unlocks the stream by re-attaching with
 // the other mode. Locked, the panel watches only.
 func (a *App) toggleTerminalObserve() {
-	a.terminal.observe = !a.terminal.observe
+	a.toggleTerminalObserveFor(&a.terminal)
+}
+
+func (a *App) toggleTerminalObserveFor(t *terminalPanelState) {
+	t.observe = !t.observe
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		return
 	}
-	r, ok := a.terminalTarget()
+	r, ok := a.terminalTargetFor(t)
 	if !ok {
 		return
 	}
-	a.startTerminal(r)
+	a.startTerminalFor(t, r)
 }
 
 // terminalPanelView is the Terminal tab: one header row, then the live
 // screen or the current state.
 func (a *App) terminalPanelView(c *ui.Context) {
-	a.terminalHeader(c)
-	t := &a.terminal
+	a.setTerminalWorkspaceWide(a.inspectorWide(c))
+	a.syncTerminalPanel()
+	if a.terminalWorkspace.wide {
+		a.terminalWorkspaceView(c)
+		return
+	}
+	a.terminalPaneView(c, &a.terminal)
+}
+
+func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
+	a.terminalHeaderFor(t, c)
 	switch t.phase {
 	case terminalConnecting:
 		// The header's spinner is the whole state; a second one here would
 		// only repeat it.
 	case terminalRetrying:
-		a.terminalRetryingState(c)
+		a.terminalRetryingStateFor(t, c)
 	case terminalFailed:
-		a.terminalFailedState(c)
+		a.terminalFailedStateFor(t, c)
 	case terminalLive, terminalExited:
 		if t.screen == nil {
-			a.terminalEmptyState(c)
+			a.terminalEmptyStateFor(t, c)
 			return
 		}
-		ui.Column(c).Grow(1).Children(func() {
-			t.screen.View(c).Fill().AutoFocus()
+		a.applyTerminalFont(t.screen, &t.fontFamily)
+		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+			view := t.screen.View(c).Fill()
+			if a.terminalWorkspace.focus == t {
+				view.Focus()
+				a.terminalWorkspace.focus = nil
+			}
 		})
 		if !t.observe {
 			// The view laid the terminal out in the last frame; keep that
@@ -521,34 +587,38 @@ func (a *App) terminalPanelView(c *ui.Context) {
 			}
 		}
 	default:
-		a.terminalEmptyState(c)
+		a.terminalEmptyStateFor(t, c)
 	}
 }
 
-func (a *App) terminalHeader(c *ui.Context) {
-	t := c.Theme()
-	st := &a.terminal
+func (a *App) terminalHeaderFor(t *terminalPanelState, c *ui.Context) {
+	theme := c.Theme()
+	st := t
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, st.address).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
+		ui.Icon(c, iconTerminal).FontSize(13).TextColor(theme.TextMuted)
+		ui.Text(c, st.address).Font("monospace").FontSize(12).SingleLine().Grow(1)
 		switch st.phase {
 		case terminalConnecting:
-			a.spinner(c, "terminal", t.TextMuted)
+			a.spinner(c, "terminal", theme.TextMuted)
 		case terminalRetrying:
-			a.spinner(c, "terminal", t.Warning)
+			a.spinner(c, "terminal", theme.Warning)
 		case terminalLive:
-			ui.Icon(c, iconDot).FontSize(6).TextColor(t.Success).Tooltip("已连接")
+			ui.Icon(c, iconDot).FontSize(6).TextColor(theme.Success).Tooltip("已连接")
 		case terminalExited:
-			ic, color, tip := terminalExitIcon(t, st.exitErr)
+			ic, color, tip := terminalExitIcon(theme, st.exitErr)
 			ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
 		}
-		color, tip := t.TextMuted, "锁定：只读观察，不发送按键和尺寸"
+		color, tip := theme.TextMuted, "锁定终端：停止发送按键和尺寸"
 		if st.observe {
-			color, tip = t.Warning, "已锁定：只读观察；解开后可输入"
+			color, tip = theme.Warning, "已锁定：只读观察；解开后可输入"
 		}
-		iconButtonTinted(c, iconLock, "lock terminal", tip, color, false, a.toggleTerminalObserve)
-		iconButton(c, iconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
+		iconButtonTinted(c, iconLock, "lock terminal", tip, color, false, func() { a.toggleTerminalObserveFor(t) })
+		label, tip := "close terminal", "收起检查器"
+		if t != &a.terminal {
+			label, tip = "close secondary terminal", "断开此视图；worker 继续运行"
+		}
+		iconButton(c, iconEsc, label, tip, false, func() { a.closeTerminalPane(t) })
 	})
 }
 
@@ -570,29 +640,29 @@ func terminalExitIcon(t *ui.Theme, err error) (*ui.SVG, ui.Color, string) {
 
 // terminalRetryingState shows the automatic reconnect without losing the
 // reason it is needed; the tooltip carries the transport error.
-func (a *App) terminalRetryingState(c *ui.Context) {
-	t := c.Theme()
+func (a *App) terminalRetryingStateFor(t *terminalPanelState, c *ui.Context) {
+	theme := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		a.spinner(c, "terminal", t.Warning)
-		ui.Text(c, "重连中…").FontSize(11).TextColor(t.TextMuted).
-			SingleLine().Grow(1).Tooltip(a.terminal.err)
+		a.spinner(c, "terminal", theme.Warning)
+		ui.Text(c, "重连中…").FontSize(12).TextColor(theme.TextMuted).
+			SingleLine().Grow(1).Tooltip(t.err)
 	})
 }
 
-func (a *App) terminalFailedState(c *ui.Context) {
-	t := c.Theme()
+func (a *App) terminalFailedStateFor(t *terminalPanelState, c *ui.Context) {
+	theme := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.terminal.err).FontSize(11).TextColor(t.Danger).
-			SingleLine().Grow(1).Tooltip(a.terminal.err)
-		iconButton(c, iconRefresh, "retry terminal", "重试", false, a.retryTerminal)
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger)
+		ui.Text(c, t.err).FontSize(12).TextColor(theme.Danger).
+			SingleLine().Grow(1).Tooltip(t.err)
+		iconButton(c, iconRefresh, "retry terminal", "重试", false, func() { a.retryTerminalFor(t) })
 	})
 }
 
-func (a *App) terminalEmptyState(c *ui.Context) {
-	t := c.Theme()
+func (a *App) terminalEmptyStateFor(t *terminalPanelState, c *ui.Context) {
+	theme := c.Theme()
 	ui.Column(c).Grow(1).Center().Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(26).TextColor(t.TextMuted).
+		ui.Icon(c, iconTerminal).FontSize(26).TextColor(theme.TextMuted).
 			Label("no terminal target").Tooltip("没有选中的 run")
 	})
 }

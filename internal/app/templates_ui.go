@@ -38,6 +38,7 @@ type templateCheckState struct {
 	installing bool
 	checked    bool
 	at         time.Time
+	selected   TemplateKind
 }
 
 // templateSummary is a precheck sorted into the three states the UI draws.
@@ -208,7 +209,7 @@ func templateIssueTip(summary templateSummary) string {
 	if len(summary.Failed) > 0 {
 		parts = append(parts, "读取失败 "+kindList(summary.Failed))
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "；")
 }
 
 // installResultText reports an install's outcome. A partial install is a
@@ -388,44 +389,119 @@ func (a *App) machineTemplateButton(t *ui.Theme, m Machine) (ic *ui.SVG, color u
 	}
 }
 
-// templatesView is the per-machine template modal. Each row is a kind's
-// status glyph and its name; the buttons install, refresh and close.
+// templatesView separates the machine's template choices from the selected result.
 func (a *App) templatesView(c *ui.Context) {
 	key := a.templateModalOn
-	ui.Modal(c, &a.templateModalOpen, func() {
+	dialogPanel(c, &a.templateModalOpen, "templates dialog", 450, func(width, height float32) {
 		t := c.Theme()
-		state := a.templates[key]
-
-		ui.Icon(c, iconTemplate).FontSize(18).TextColor(t.Accent).Label("templates")
-		if key != "" {
-			ui.Text(c, a.templateMachineLabel(key)).FontSize(11).TextColor(t.TextMuted).SingleLine()
-		}
-
-		if state == nil || (state.loading && len(state.precheck.Statuses) == 0) {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "templates:"+key, t.TextMuted)
+		dialogHeader(c, iconTemplate, "templates", a.templateMachineLabel(key), "close",
+			func() { a.templateModalOpen = false })
+		state := a.templateState(key)
+		if len(state.precheck.Statuses) == 0 {
+			ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+				if state.loading {
+					a.spinner(c, "templates:"+key, t.TextMuted)
+				} else if state.homeErr != "" {
+					ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+						ui.Text(c, state.homeErr).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+					})
+				}
 			})
 		} else {
-			for _, status := range state.precheck.Statuses {
-				a.templateKindRow(c, status, state.homeErr)
+			selected := selectedTemplateStatus(state)
+			if width < 560 || height < 300 {
+				ui.Column(c).Grow(1).MinHeight(0).Gap(12).Children(func() {
+					ui.Scroll(c).Height(112).Shrink(0).FillWidth().Children(func() { a.templateChoices(c, state) })
+					dialogRule(c)
+					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { templateDetails(c, selected, state) })
+				})
+			} else {
+				ui.Row(c).Grow(1).MinHeight(0).Gap(20).Children(func() {
+					ui.Scroll(c).Width(210).Shrink(0).FillHeight().Padding(0, 14, 0, 0).
+						BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() { a.templateChoices(c, state) })
+					ui.Scroll(c).Grow(1).MinWidth(0).FillHeight().Children(func() { templateDetails(c, selected, state) })
+				})
 			}
 		}
-
-		var summary templateSummary
-		loading, installing := false, false
-		if state != nil {
-			summary = summarizePrecheck(state.precheck, state.homeErr)
-			loading, installing = state.loading, state.installing
-		}
-		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-			iconButton(c, iconRefresh, "refresh templates", "重新预检", loading || installing,
+		dialogRule(c)
+		summary := summarizePrecheck(state.precheck, state.homeErr)
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if state.loading || state.installing {
+				a.spinner(c, "template-operation:"+key, t.TextMuted)
+			} else if tip := templateIssueTip(summary); tip != "" {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.TextMuted).Tooltip(tip).Label("template issues")
+			}
+			ui.Spacer(c)
+			iconButton(c, iconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
 				func() { a.precheckTemplates(key) })
-			iconButton(c, iconDownload, "install templates", installTip(summary, loading, installing),
-				!installEnabled(summary, loading, installing),
-				func() { a.installTemplates(key) })
-			iconButton(c, iconEsc, "close", "关闭", false,
-				func() { a.templateModalOpen = false })
+			iconButton(c, iconDownload, "install templates", installTip(summary, state.loading, state.installing),
+				!installEnabled(summary, state.loading, state.installing), func() { a.installTemplates(key) })
 		})
+	})
+}
+
+func selectedTemplateStatus(state *templateCheckState) TemplateStatus {
+	for _, status := range state.precheck.Statuses {
+		if status.Kind == state.selected {
+			return status
+		}
+	}
+	// Open on the first failure, then the first missing template, then installed.
+	selected := state.precheck.Statuses[0]
+	for _, status := range state.precheck.Statuses {
+		if kindState(status, state.homeErr) > kindState(selected, state.homeErr) {
+			selected = status
+		}
+	}
+	state.selected = selected.Kind
+	return selected
+}
+
+func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
+	ui.Column(c).FillWidth().Gap(3).Label("template choices").Children(func() {
+		for _, status := range state.precheck.Statuses {
+			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
+			b := ui.ButtonBase(c.Key(string(status.Kind))).FillWidth().Justify(ui.Start).Gap(8).Padding(10, 8).
+				Radius(6).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
+				ui.Icon(c, glyph).FontSize(12).TextColor(color)
+				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+			})
+			if state.selected == status.Kind || b.Hovered() {
+				b.Background(c.Theme().SurfaceHover)
+			}
+			if b.Clicked() {
+				state.selected = status.Kind
+			}
+		}
+	})
+}
+
+func templateDetails(c *ui.Context, status TemplateStatus, state *templateCheckState) {
+	t := c.Theme()
+	glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
+	ui.Column(c).FillWidth().Gap(16).Label("template details").Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip).Label("template status")
+			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+		})
+		if status.Path != "" {
+			ui.Text(c, status.Path).FontSize(12).Font("monospace").TextColor(t.TextMuted).
+				FillWidth().Tooltip(status.Path).Selectable()
+		}
+		errText := state.homeErr
+		if errText == "" && status.Err != nil {
+			errText = status.Err.Error()
+		}
+		switch {
+		case errText != "":
+			ui.Text(c, errText).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+		case status.Missing:
+			ui.Text(c, "未安装").FontSize(12).TextColor(t.TextMuted).FillWidth()
+		case status.Content == "":
+			ui.Text(c, "模板文件为空").FontSize(12).TextColor(t.TextMuted).FillWidth()
+		default:
+			ui.Text(c, status.Content).FontSize(12).Font("monospace").FillWidth().Selectable()
+		}
 	})
 }
 
@@ -436,13 +512,12 @@ func (a *App) templateMachineLabel(key string) string {
 	return key
 }
 
-func (a *App) templateKindRow(c *ui.Context, status TemplateStatus, homeErr string) {
-	t := c.Theme()
-	ic, color, tip := iconCheck, t.Success, status.Path
+func templateStatusAppearance(t *ui.Theme, status TemplateStatus, homeErr string) (*ui.SVG, ui.Color, string) {
+	ic, color, tip := iconCheck, t.TextMuted, status.Path
 	switch kindState(status, homeErr) {
 	case templateMissing:
 		ic, color = iconAlert, t.Warning
-		tip = status.Path + " · 缺失"
+		tip = "缺失：" + status.Path
 	case templateFailed:
 		ic, color = iconAlert, t.Danger
 		switch {
@@ -452,16 +527,13 @@ func (a *App) templateKindRow(c *ui.Context, status TemplateStatus, homeErr stri
 			tip = status.Err.Error()
 		}
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
-		ui.Text(c, string(status.Kind)).FontSize(12).SingleLine()
-	})
+	return ic, color, tip
 }
 
 func iconButtonTinted(c *ui.Context, ic *ui.SVG, label, tip string, color ui.Color, disabled bool, fn func()) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(3).Radius(6).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(12).TextColor(color)
+	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Disabled(disabled).Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(color)
 	})
 	if disabled {
 		b.Opacity(0.35)

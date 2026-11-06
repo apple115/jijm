@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -544,6 +545,10 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	a.deriveHistoryTitle(c, items)
 	// A successful replay supersedes the failure notice from an earlier
 	// attempt; it must not survive after the rows it said were missing.
+	origin := a.chatFileOriginFor(c)
+	for i := range items {
+		items[i].FileOrigin = origin
+	}
 	c.items = mergeHistoryRows(items, withoutHistoryNotice(c.items))
 	c.touchItems()
 	a.syncChats()
@@ -746,6 +751,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Kind:        ChatTool,
 				ToolName:    it.ToolName,
 				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
+				Files:       chatToolFiles(it.ToolName, []byte(it.ToolInput)),
 				ToolUnknown: true, // until a result says otherwise
 			})
 			row := len(out) - 1
@@ -794,9 +800,10 @@ func historyItems(items []transcript.Item) []ChatItem {
 			seq := textSeq[it.UUID]
 			textSeq[it.UUID]++
 			out = append(out, ChatItem{
-				ID:   fmt.Sprintf("%s%s:%d", historyAssistantPrefix, it.UUID, seq),
-				Kind: ChatAssistant,
-				Text: it.Text,
+				ID:    fmt.Sprintf("%s%s:%d", historyAssistantPrefix, it.UUID, seq),
+				Kind:  ChatAssistant,
+				Text:  it.Text,
+				Files: chatTextFiles(it.Text),
 			})
 		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
 			lastUser = -1
@@ -823,6 +830,8 @@ func historyItems(items []transcript.Item) []ChatItem {
 			out[row].ToolOK = it.ToolOK
 			out[row].ToolUnknown = false
 			out[row].ToolSummary = truncate(stripANSI(it.ToolResult), 2000)
+			content, _ := json.Marshal(it.ToolResult)
+			updateChatToolFiles(&out[row], content, nil)
 		}
 	}
 	return out

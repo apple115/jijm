@@ -327,7 +327,7 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 	}})
 	a.selectRun("run1")
 
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 
 	calls, _, _, specs := h.runner.snapshot()
@@ -383,7 +383,7 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"shell tab", "/srv/app", "restart shell", "close shell"} {
+	for _, want := range []string{"personal shell drawer", "box", "/srv/app", "restart shell", "close shell"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}
@@ -399,7 +399,7 @@ func TestShellTargetFallsBackToRunThenLocal(t *testing.T) {
 			shellRunTerminal("box/t2", "run1", "/run/dir"),
 		}})
 		a.selectRun("run1")
-		a.selectInspectorTab(inspectorShell)
+		a.openShellPanel()
 		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 		_, _, _, specs := h.runner.snapshot()
 		if specs[0].On != "box" || specs[0].Cwd != "/run/dir" {
@@ -412,7 +412,7 @@ func TestShellTargetFallsBackToRunThenLocal(t *testing.T) {
 		a := h.app
 		a.cwd = "/local/work"
 		a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: nil})
-		a.selectInspectorTab(inspectorShell)
+		a.openShellPanel()
 		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 		_, _, _, specs := h.runner.snapshot()
 		if specs[0].On != "" || specs[0].Cwd != "/local/work" {
@@ -429,7 +429,7 @@ func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
 		shellRunTerminal("t8", "run2", "/two"),
 	}})
 	a.selectRun("run1")
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	conn := h.connFor(a.shell.address)
 	address := a.shell.address
@@ -452,7 +452,7 @@ func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
 		shellRunTerminal("t8", "run2", "/two"),
 	}})
 	a.selectRun("run2")
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	if a.shell.address != address || conn.isClosed() {
 		t.Fatalf("selection replaced the shell: address %q", a.shell.address)
 	}
@@ -469,7 +469,7 @@ func TestShellCloseKillsAndRemoves(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 	conn := h.connFor(address)
@@ -533,7 +533,7 @@ func TestShellCloseWhileStartingEndsTheTerminal(t *testing.T) {
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitRunEntered()
 
 	// hc has not answered yet, so the panel has no address; closing must
@@ -559,7 +559,7 @@ func TestShellRestartWhileStartingEndsOldAndStartsNew(t *testing.T) {
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitRunEntered()
 
 	a.restartShell()
@@ -591,7 +591,7 @@ func TestShellStopWhileStartingWaitsForCleanup(t *testing.T) {
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitRunEntered()
 
 	// Release hc in the background: Stop must wait for the answering start
@@ -619,7 +619,7 @@ func TestShellStopDuringSlowStartWaitsForCleanup(t *testing.T) {
 	release := h.blockRuns()
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitRunEntered()
 
 	old := shellStopTimeout
@@ -653,7 +653,7 @@ func TestShellLocalUsesLocalShell(t *testing.T) {
 	t.Setenv("SHELL", "/bin/fish")
 	a := h.app
 	a.cwd = "/local/work"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 	_, _, _, specs := h.runner.snapshot()
 	if len(specs) != 1 || !slices.Equal(specs[0].Argv, []string{"/bin/fish"}) {
@@ -712,7 +712,7 @@ func TestShellExitShowsCodeAndRestartReplacesIt(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	oldAddress := a.shell.address
 	oldConn := h.connFor(oldAddress)
@@ -753,7 +753,7 @@ func TestShellReattachesWhenStreamDropsButTerminalLives(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address, name := a.shell.address, a.shell.name
 	on, cwd := a.shell.on, a.shell.cwd
@@ -790,8 +790,8 @@ func TestShellReattachesWhenStreamDropsButTerminalLives(t *testing.T) {
 		t.Fatalf("reattach changed the shell: address=%q name=%q on=%q cwd=%q",
 			a.shell.address, a.shell.name, a.shell.on, a.shell.cwd)
 	}
-	if a.shell.retries != 0 || a.shell.retryTimer != nil {
-		t.Fatalf("reconnect state left behind: retries=%d timer=%v", a.shell.retries, a.shell.retryTimer)
+	if a.shell.retries != 1 || a.shell.retryTimer != nil {
+		t.Fatalf("reattach lost its episode budget: retries=%d timer=%v", a.shell.retries, a.shell.retryTimer)
 	}
 	// A broken stream must never end the terminal.
 	_, kills, rms, _ := h.runner.snapshot()
@@ -800,9 +800,8 @@ func TestShellReattachesWhenStreamDropsButTerminalLives(t *testing.T) {
 	}
 }
 
-// TestShellStreamDropWhenTerminalIsGoneShowsCleanExit: hc says the terminal
-// no longer exists, so the shell ended while the stream was down. The panel
-// shows an exit state with a readable reason, never a bare EOF.
+// A missing record cannot prove an exit; a finished record can. Both keep
+// a readable state and never send Kill/Rm to an unavailable terminal.
 func TestShellStreamDropWhenTerminalIsGoneShowsCleanExit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -817,7 +816,7 @@ func TestShellStreamDropWhenTerminalIsGoneShowsCleanExit(t *testing.T) {
 			h := newShellHarness(t)
 			a := h.app
 			a.cwd = "/w"
-			a.selectInspectorTab(inspectorShell)
+			a.openShellPanel()
 			h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 			address := a.shell.address
 			h.runner.mu.Lock()
@@ -825,18 +824,23 @@ func TestShellStreamDropWhenTerminalIsGoneShowsCleanExit(t *testing.T) {
 			h.runner.mu.Unlock()
 
 			h.connFor(address).end(io.EOF)
-			h.waitFor("exited", func() bool { return a.shell.phase == shellExited })
+			want := shellExited
+			if tc.name == "not found" {
+				want = shellFailed
+			}
+			h.waitFor("liveness resolved", func() bool { return a.shell.phase == want })
 
 			if n := len(h.attachCalls()); n != 1 {
 				t.Fatalf("attach calls %d, want no reattach", n)
 			}
-			text, ok := shellExitSummary(a.shell.exitErr)
-			if text != errShellConnectionLost.Error() || ok {
-				t.Fatalf("summary %q ok=%v, want the lost connection", text, ok)
-			}
 			tt := ui.NewTester(a.View, 1100, 720)
-			if !tt.HasText(errShellConnectionLost.Error()) {
-				t.Fatalf("clean exit message missing: %q", tt.Texts())
+			if want == shellExited {
+				text, ok := shellExitSummary(a.shell.exitErr)
+				if text != errShellConnectionLost.Error() || ok || !tt.HasText(text) {
+					t.Fatalf("summary %q ok=%v, want unknown exit facts", text, ok)
+				}
+			} else if a.shell.exitErr != nil || !tt.HasText("retry shell") {
+				t.Fatalf("missing terminal falsely exited or has no retry: %v", tt.Texts())
 			}
 			if strings.Contains(strings.Join(tt.Texts(), " "), "EOF") {
 				t.Fatalf("a bare EOF reached the panel: %q", tt.Texts())
@@ -855,7 +859,7 @@ func TestShellExitCodeDoesNotReattach(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 
@@ -883,7 +887,7 @@ func TestShellCloseWhileReattachPendingCancelsIt(t *testing.T) {
 		h := newShellHarness(t)
 		a := h.app
 		a.cwd = "/w"
-		a.selectInspectorTab(inspectorShell)
+		a.openShellPanel()
 		h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 		address := a.shell.address
 		conn := h.connFor(address)
@@ -948,7 +952,7 @@ func TestShellStreamDropAfterPersonExitShowsCleanExit(t *testing.T) {
 	reason := "exit"
 	h.runner.getExit = &code
 	h.runner.getReason = &reason
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 
 	h.connFor(a.shell.address).end(io.EOF)
@@ -978,7 +982,7 @@ func TestShellReattachRetriesWhenHCDoesNotAnswer(t *testing.T) {
 	a := h.app
 	a.cwd = "/w"
 	h.runner.getErr = hc.ErrNotConnected
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 
@@ -997,7 +1001,7 @@ func TestShellStopKillsAndRemoves(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 
@@ -1017,7 +1021,7 @@ func TestShellFailureShowsErrorAndRetries(t *testing.T) {
 	a := h.app
 	a.cwd = "/w"
 	h.runner.runErr = errors.New("hc: disconnected")
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("failed", func() bool { return a.shell.phase == shellFailed })
 
 	tt := ui.NewTester(a.View, 1100, 720)
@@ -1034,8 +1038,8 @@ func TestShellFailureShowsErrorAndRetries(t *testing.T) {
 
 func TestShellWithoutHCIsAnErrorState(t *testing.T) {
 	a := New("")
-	a.git.open = true
-	a.selectInspectorTab(inspectorShell)
+	a.shell.open = true
+	a.startShell()
 	if a.shell.phase != shellFailed || !strings.Contains(a.shell.err, "hc") {
 		t.Fatalf("phase %d err %q", a.shell.phase, a.shell.err)
 	}
@@ -1079,10 +1083,8 @@ func TestShellTerminalIsNotARun(t *testing.T) {
 	}
 }
 
-// TestComposerShellButtonOpensShellTab: the composer's shell icon opens the
-// inspector on the Shell tab and starts the person's shell, reusing the tab
-// row's own panel and start path.
-func TestComposerShellButtonOpensShellTab(t *testing.T) {
+// The entry opens the personal popup without changing the inspector.
+func TestComposerShellButtonOpensPopup(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
 	a.git.open = false
@@ -1093,11 +1095,11 @@ func TestComposerShellButtonOpensShellTab(t *testing.T) {
 		t.Fatalf("open shell button: %v", err)
 	}
 
-	if !a.git.open {
-		t.Fatal("the inspector stayed closed")
+	if !a.shell.open {
+		t.Fatal("the personal shell popup stayed closed")
 	}
-	if a.inspector.tab != inspectorShell {
-		t.Fatalf("tab %d, want Shell", a.inspector.tab)
+	if a.git.open || a.inspector.tab != inspectorGit {
+		t.Fatal("the shell changed the inspector")
 	}
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 	_, _, _, specs := h.runner.snapshot()

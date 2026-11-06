@@ -167,9 +167,9 @@ while IFS= read -r line; do
     *'"type":"set_model"'*)
       printf '{"type":"event","event":%s}\n' "$line"
       case "$line" in
-        *'"model":"bad"'*) printf '%s\n' '{"type":"error","scope":"set_model","error":"model rejected"}' ;;
-        *'"model":"sonnet"'*) printf '%s\n' '{"type":"model","model":"sonnet"}' ;;
-        *) printf '%s\n' '{"type":"model","model":""}' ;;
+        *'"model":"bad"'*) printf '%s\n' '{"type":"error","scope":"set_model","request_id":7,"error":"model rejected"}' ;;
+        *'"model":"sonnet"'*) printf '%s\n' '{"type":"model","request_id":7,"model":"sonnet"}' ;;
+        *) printf '%s\n' '{"type":"model","request_id":7,"model":""}' ;;
       esac
       ;;
     *'"type":"turn"'*)
@@ -213,7 +213,7 @@ done
 		t.Fatalf("models frame %+v", models)
 	}
 	for _, model := range []string{"sonnet", "bad", ""} {
-		if err := session.SetModel(model); err != nil {
+		if err := session.SetModel(model, 7); err != nil {
 			t.Fatal(err)
 		}
 		echo := waitMessage(t, session.Events())
@@ -221,10 +221,13 @@ done
 		if err := json.Unmarshal(echo.Event, &request); err != nil {
 			t.Fatal(err)
 		}
-		if echo.Type != "event" || request.Type != "set_model" || request.Model != model {
+		if echo.Type != "event" || request.Type != "set_model" || request.Model != model || request.RequestID != 7 {
 			t.Fatalf("set model request %+v", request)
 		}
 		response := waitMessage(t, session.Events())
+		if response.RequestID != 7 {
+			t.Fatalf("set model response lost its request id: %+v", response)
+		}
 		if model == "bad" {
 			if response.Type != "error" || response.Scope != "set_model" || response.Error != "model rejected" {
 				t.Fatalf("set model error %+v", response)
@@ -257,7 +260,7 @@ done
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.SetModel("sonnet"); !errors.Is(err, ErrClosed) {
+	if err := session.SetModel("sonnet", 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("set model after close: %v", err)
 	}
 }

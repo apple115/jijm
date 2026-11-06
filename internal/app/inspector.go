@@ -6,8 +6,7 @@ import "github.com/egoist/mygo/ui"
 // state and bindings (git_panel.go); Terminal attaches the selected run's
 // live stream (terminal_panel.go); Files adds a read-only browser for the
 // selected run or project (files_panel.go); Browser shows a page in
-// mygo's WebView (browser_panel.go); Shell is the person's own terminal
-// on the same target (shell.go).
+// mygo's WebView (browser_panel.go). The personal Shell has its own popup.
 type inspectorTab uint8
 
 const (
@@ -15,53 +14,53 @@ const (
 	inspectorTerminal
 	inspectorFiles
 	inspectorBrowser
-	inspectorShell
 )
 
 // inspectorState is the tab the column shows. Whether the column is open
 // stays on gitPanelState.open, because that is also the Git load's
 // lifetime.
 type inspectorState struct {
-	tab inspectorTab
+	tab   inspectorTab
+	width float32 // requested width; a small window only clamps the displayed width
 }
 
 func (a *App) inspectorView(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Width(gitPanelWidth).FillHeight().
-		BorderWidth(0, 0, 0, 1).BorderColor(t.Border).Children(func() {
-		a.inspectorTabs(c)
-		switch a.inspector.tab {
-		case inspectorTerminal:
-			a.terminalPanelView(c)
-		case inspectorFiles:
-			a.filesPanelView(c)
-		case inspectorBrowser:
-			a.browserPanelView(c)
-		case inspectorShell:
-			a.shellPanelView(c)
-		default:
-			a.gitPanelHeader(c)
-			a.gitPanelBody(c)
-		}
-	})
+	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(t.Surface).
+		Children(func() {
+			a.inspectorTabs(c)
+			switch a.inspector.tab {
+			case inspectorTerminal:
+				a.terminalPanelView(c)
+			case inspectorFiles:
+				a.filesPanelView(c)
+			case inspectorBrowser:
+				a.browserPanelView(c)
+			default:
+				a.gitPanelHeader(c)
+				a.gitPanelBody(c)
+			}
+		})
 }
 
-// inspectorTabs is the icon row. A selected tab is tinted and filled;
-// future tools add one more glyph here.
+// inspectorTabs groups the inspector tabs and the active chat's managers.
+// A selected tab is tinted and filled; managers open their native dialog.
 func (a *App) inspectorTabs(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(2).Padding(4, 6).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+	ui.Row(c).Label("inspector toolbar").Gap(2).Padding(10, 8).MinHeight(48).Shrink(0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.inspectorTabButton(c, iconGit, "git tab", "Git", inspectorGit, false)
 		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
 		a.inspectorTabButton(c, iconFile, "files tab", "文件", inspectorFiles, false)
 		browserTip := "浏览器"
 		if a.browser.err != "" {
-			browserTip += " · " + a.browser.err
+			browserTip += "：" + a.browser.err
 		}
 		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, a.browser.err != "")
-		a.inspectorTabButton(c, iconPrompt, "shell tab", "Shell", inspectorShell, false)
+		hairline(c, t.Border, true).Height(16).Margin(0, 6)
+		a.capabilityToolbar(c)
 		ui.Spacer(c)
+		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
 }
 
@@ -90,24 +89,91 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 
 // selectInspectorTab switches the open column without reloading a tab
 // whose data already follows the current target. The Terminal tab follows
-// a worker, so leaving it stops the stream. The Shell tab is the
-// person's own process and keeps running; it starts on first open.
+// a worker, so leaving it stops the stream.
 func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
-		// Clicking the tab already shown means to go back to typing
-		// there, as the click left the keyboard on the button.
-		if tab == inspectorShell {
-			a.focusShellPanel()
-		}
 		return
+	}
+	if a.inspector.tab == inspectorBrowser {
+		a.cancelBrowserPick()
 	}
 	a.inspector.tab = tab
 	if tab == inspectorFiles {
 		a.ensureFilesLoaded()
 	}
-	if tab == inspectorShell {
-		a.focusShellPanel()
-		a.ensureShell()
-	}
 	a.syncTerminalPanel()
+}
+
+const (
+	minChatPaneWidth      float32 = 320
+	minInspectorWidth     float32 = 280
+	minSidebarWidth       float32 = 140
+	inspectorWideWidth    float32 = 480
+	inspectorDividerWidth float32 = 6
+)
+
+// Reserve the chat's controls before sharing the rest with auxiliary panes.
+// Split also writes sidebarWidth when dragged, so constrain it each frame.
+func (a *App) constrainSidebar(width float32) {
+	reserved := minChatPaneWidth + 1
+	if a.git.open {
+		reserved += minInspectorWidth + inspectorDividerWidth
+	}
+	limit := max(0, width-reserved)
+	a.sidebarWidth = min(max(a.sidebarWidth, min(minSidebarWidth, limit)), limit)
+}
+
+func (a *App) inspectorWidth(c *ui.Context) float32 {
+	width, _ := c.Size()
+	return a.fitInspectorWidth(width, a.inspector.width)
+}
+
+func (a *App) fitInspectorWidth(window, requested float32) float32 {
+	limit := max(0, min(window*0.6, window-a.sidebarWidth-1-inspectorDividerWidth-minChatPaneWidth))
+	if requested <= 0 {
+		requested = gitPanelWidth
+	}
+	return min(max(requested, minInspectorWidth), limit)
+}
+
+// inspectorWide is shared by every tab and uses the constrained, displayed width.
+func (a *App) inspectorWide(c *ui.Context) bool {
+	return a.inspectorWidth(c) >= inspectorWideWidth
+}
+
+func (a *App) inspectorDivider(c *ui.Context) {
+	t := c.Theme()
+	d := ui.Box(c).Label("resize inspector").Width(inspectorDividerWidth).Shrink(0).FillHeight().
+		Cursor(ui.CursorResizeEW).Focusable().Tooltip("拖动调整检查器宽度；左右方向键微调")
+	dx, _, held := d.Dragged()
+	width, _ := c.Size()
+	current := a.inspectorWidth(c)
+	if held {
+		d.Focus()
+		if dx != 0 {
+			a.inspector.width = a.fitInspectorWidth(width, current-dx)
+		}
+	}
+	if d.Shortcut(0, ui.KeyLeft) {
+		a.inspector.width = a.fitInspectorWidth(width, current+10)
+	}
+	if d.Shortcut(0, ui.KeyRight) {
+		a.inspector.width = a.fitInspectorWidth(width, current-10)
+	}
+	color := t.Border
+	if held || d.Hovered() {
+		color = t.Accent
+	}
+	d.Background(t.Surface).Center().Children(func() {
+		hairline(c, color, true)
+	})
+}
+
+func (a *App) chatPaneWidth(c *ui.Context) float32 {
+	width, _ := c.Size()
+	width -= a.sidebarWidth + 1
+	if a.git.open {
+		width -= a.inspectorWidth(c) + inspectorDividerWidth
+	}
+	return max(0, width)
 }

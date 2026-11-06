@@ -11,16 +11,16 @@ import (
 )
 
 // Existing session fakes also implement the model control command.
-func (*fakeOrch) SetModel(string) error              { return nil }
-func (*closeRecorder) SetModel(string) error         { return nil }
-func (*failingSession) SetModel(string) error        { return nil }
-func (*gatedOrch) SetModel(string) error             { return nil }
-func (*countingOrch) SetModel(string) error          { return nil }
-func (*closeRecorderSidecar) SetModel(string) error  { return nil }
-func (*failingTurnSidecar) SetModel(string) error    { return nil }
-func (*gatedTurnSidecar) SetModel(string) error      { return nil }
-func (*gatedRecordingSidecar) SetModel(string) error { return nil }
-func (*flushProbeSidecar) SetModel(string) error     { return nil }
+func (*fakeOrch) SetModel(string, int) error              { return nil }
+func (*closeRecorder) SetModel(string, int) error         { return nil }
+func (*failingSession) SetModel(string, int) error        { return nil }
+func (*gatedOrch) SetModel(string, int) error             { return nil }
+func (*countingOrch) SetModel(string, int) error          { return nil }
+func (*closeRecorderSidecar) SetModel(string, int) error  { return nil }
+func (*failingTurnSidecar) SetModel(string, int) error    { return nil }
+func (*gatedTurnSidecar) SetModel(string, int) error      { return nil }
+func (*gatedRecordingSidecar) SetModel(string, int) error { return nil }
+func (*flushProbeSidecar) SetModel(string, int) error     { return nil }
 
 type capabilitySession struct {
 	fakeOrch
@@ -30,7 +30,7 @@ type capabilitySession struct {
 }
 
 func (s *capabilitySession) Events() <-chan claude.Message { return s.messages }
-func (s *capabilitySession) SetModel(model string) error {
+func (s *capabilitySession) SetModel(model string, requestID int) error {
 	s.models <- model
 	return s.modelErr
 }
@@ -116,8 +116,11 @@ func TestSetChatModelLiveAndResetWithoutRestart(t *testing.T) {
 	c.orchWorking = true
 	a.setChatModel(c, "sonnet")
 	a.setChatModel(c, "opus")
+	// The default choice is the global preference, not the CLI's own
+	// default, so an explicit reset and an untouched chat agree.
+	seq := c.modelSeq + 1
 	a.setChatModel(c, "")
-	for _, want := range []string{"sonnet", "opus", ""} {
+	for _, want := range []string{"sonnet", "opus", "global"} {
 		select {
 		case got := <-s.models:
 			if got != want {
@@ -127,8 +130,63 @@ func TestSetChatModelLiveAndResetWithoutRestart(t *testing.T) {
 			t.Fatal("SetModel not called")
 		}
 	}
-	if c.orch != s || c.generation != 3 || !c.orchWorking || c.meta.Model != "" || c.orchModel != "global" || !a.chatsDirty {
+	// Nothing was acknowledged yet: the click must not claim success.
+	if !c.modelPending || c.currentModel != "" || c.orchModel != "" || c.meta.Model != "" {
+		t.Fatalf("model selection reported before acknowledgement: %+v", c)
+	}
+	a.onClaudeFor(c, claude.Message{Type: "model", RequestID: seq, Model: "global"})
+	if c.modelPending || c.orchModel != "global" || c.currentModel != "global" || c.modelError != "" {
+		t.Fatalf("matching acknowledgement not applied: %+v", c)
+	}
+	if c.orch != s || c.generation != 3 || !c.orchWorking || !a.chatsDirty {
 		t.Fatalf("model selection restarted or lost state: %+v", c)
+	}
+}
+
+func TestChatModelAcknowledgementCorrelationAndFailureRollback(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.cfg.Model = "global"
+	c.orch = &capabilitySession{models: make(chan string, 2)}
+	c.generation = 2
+	c.orchWorking = true
+	c.orchModel, c.currentModel = "confirmed-wire", "confirmed-wire"
+
+	a.setChatModel(c, "opus")
+	seq := c.modelSeq
+	a.onClaudeFor(c, claude.Message{Type: "model", RequestID: seq - 1, Model: "stale"})
+	if c.orchModel != "confirmed-wire" || c.currentModel != "confirmed-wire" || !c.modelPending {
+		t.Fatalf("stale acknowledgement won: %+v", c)
+	}
+
+	a.onClaudeFor(c, claude.Message{Type: "error", Scope: "set_model", RequestID: seq, Error: "model rejected"})
+	if c.modelPending || c.modelError != "model rejected" {
+		t.Fatalf("matching failure not recorded: %+v", c)
+	}
+	// The failed selection never becomes the confirmed model.
+	if c.orchModel != "confirmed-wire" || c.currentModel != "confirmed-wire" || c.meta.Model != "opus" {
+		t.Fatalf("failure changed the confirmed model: %+v", c)
+	}
+}
+
+func TestDefaultChatModelResolvesToConfiguredWireModel(t *testing.T) {
+	a := New("")
+	a.cfg.Model = "sonnet"
+	c := a.active()
+	c.models = []claude.ModelInfo{{Value: "sonnet", DisplayName: "Sonnet", ResolvedModel: "claude-sonnet-wire"}}
+	c.orch = &capabilitySession{models: make(chan string, 1)}
+	c.generation = 2
+	a.setChatModel(c, "")
+	select {
+	case got := <-c.orch.(*capabilitySession).models:
+		if got != "claude-sonnet-wire" {
+			t.Fatalf("default sent %q, want the explicit configured model", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("default choice never reached the sidecar")
+	}
+	if c.meta.Model != "" {
+		t.Fatalf("default persisted as an override: %q", c.meta.Model)
 	}
 }
 

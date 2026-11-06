@@ -685,8 +685,8 @@ func TestLogParsesCommits(t *testing.T) {
 		"git", "--no-pager",
 		"-c", "color.ui=false",
 		"-c", "core.quotePath=false",
-		"log", "-n", "5", "--no-color",
-		"--format=%H%x1f%h%x1f%an%x1f%at%x1f%s",
+		"log", "-n", "5", "--no-color", "--graph", "--topo-order", "--all",
+		"--format=" + logFormat,
 	})
 }
 

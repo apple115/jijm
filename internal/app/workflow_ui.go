@@ -134,9 +134,10 @@ func (a *App) filteredRuns() []Run {
 // query narrows the chats, runs and project list.
 func (a *App) filterPane(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(2, 10, 6, 10).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(6).Padding(0, 16, 8, 16).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("过滤")
-		in := ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1)
+		in := ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
+			BorderWidth(0).Background(ui.Transparent).Padding(4, 0)
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEscape {
 				return false
@@ -152,54 +153,31 @@ func (a *App) filterPane(c *ui.Context) {
 	})
 }
 
-// chatsPane is the sidebar's chat list. It is the place a chat is renamed
-// (double click or the context menu) or deleted (with confirmation).
-func (a *App) chatsPane(c *ui.Context) {
-	t := c.Theme()
-	chats := a.filteredChats()
-	ui.Column(c).Gap(1).Padding(2, 0, 2, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Gap(4).Padding(2, 10, 2, 8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconChat).FontSize(10).TextColor(t.TextMuted).Tooltip("chats")
-			ui.Spacer(c)
-			iconButton(c, iconPlus, "new chat sidebar", "新建聊天", false, a.newChat)
-		})
-		if len(chats) == 0 {
-			ui.Column(c).Padding(4, 0, 6, 0).Center().Children(func() {
-				ui.Icon(c, iconSearch).FontSize(14).TextColor(t.TextMuted).
-					Label("no matching chats")
-			})
-			return
-		}
-		ui.Scroll(c).MaxHeight(140).Children(func() {
-			ui.Column(c).Gap(1).Children(func() {
-				for _, chat := range chats {
-					a.chatSidebarRow(c, chat)
-				}
-			})
-		})
-	})
-}
-
 // chatSidebarRow is one chat: a click switches to it, a double click or
 // the context menu renames it.
 func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 	t := c.Theme()
 	active := chat.meta.ID == a.activeChatID
-	color := t.Text
-	if active {
-		color = t.Accent
-	}
-	b := ui.ButtonBase(c).FillWidth().Padding(3, 10).Radius(6).Gap(6).
-		Label("chat row " + chat.meta.Title).Tooltip(chat.meta.Title).
-		Children(func() {
-			ui.Icon(c, iconChat).FontSize(10).TextColor(color)
-			ui.Text(c, chat.meta.Title).FontSize(11).TextColor(color).
-				SingleLine().Grow(1)
-			if chat.orchWorking {
-				a.spinner(c, "side:"+chat.meta.ID, t.Accent)
-			}
-		})
+	var b ui.Element
+	row := ui.Row(c).FillWidth().Radius(6).AlignItems(ui.Center)
+	row.Children(func() {
+		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(7, 8).Radius(6).Gap(8).
+			Label("chat row " + chat.meta.Title).Tooltip(chat.meta.Title).
+			Children(func() {
+				ui.Icon(c, iconChat).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
+					SingleLine().MinWidth(0).Grow(1)
+				if chat.orchWorking {
+					a.spinner(c, "side:"+chat.meta.ID, t.TextMuted)
+				}
+				if tip, lost := chatOrchAlert(chat); lost {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger).
+						Label("chat error " + chat.meta.Title).Tooltip(tip)
+				}
+			})
+		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天", false,
+			func() { a.requestDeleteChat(chat.meta.ID) })
+	})
 	b.ContextMenu(func(m *ui.Menu) {
 		if m.Item("重命名").Chosen() {
 			a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
@@ -210,9 +188,9 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 		}
 	})
 	if active {
-		b.Background(t.Surface)
+		row.Background(t.SurfacePressed)
 	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		row.Background(t.SurfaceHover)
 	}
 	if b.DoubleClicked() {
 		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
@@ -220,6 +198,91 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 	}
 	if b.Clicked() {
 		a.selectChat(chat.meta.ID)
+	}
+}
+
+// newWorkerView keeps configuration beside the task, stacking in small windows.
+func (a *App) newWorkerView(c *ui.Context) {
+	dialogPanel(c, &a.newWorkerOpen, "new worker dialog", 500, func(width, height float32) {
+		f := &a.newWorker
+		dialogHeader(c, iconBot, "new worker", "", "cancel", func() { a.newWorkerOpen = false })
+		if width < 560 || height < 340 {
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).Gap(12).FillWidth().Children(func() {
+					a.newWorkerConfig(c)
+					dialogRule(c)
+					a.newWorkerTask(c).Height(140)
+				})
+			})
+		} else {
+			ui.Row(c).Grow(1).MinHeight(0).Gap(20).Children(func() {
+				ui.Scroll(c).Width(230).Shrink(0).FillHeight().
+					BorderWidth(0, 0.5, 0, 0).BorderColor(c.Theme().Border).Padding(0, 16, 0, 0).Children(func() {
+					a.newWorkerConfig(c)
+				})
+				a.newWorkerTask(c).Grow(1).FillHeight()
+			})
+		}
+		dialogRule(c)
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+			a.newWorkerTemplateStatus(c)
+			ui.Spacer(c)
+			iconButton(c, iconSend, "start", "启动",
+				strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Task) == "" || a.sending,
+				a.startWorker)
+		})
+	})
+}
+
+func (a *App) newWorkerConfig(c *ui.Context) {
+	t, f := c.Theme(), &a.newWorker
+	ui.Column(c).Gap(12).FillWidth().Label("worker configuration").Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+			ui.TextInput(c, &f.Name).Label("name").FontSize(12).MinWidth(0).Grow(1).AutoFocus()
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconTemplate).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
+			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind").MinWidth(0).Grow(1)
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+			if ui.Select(c, &f.On, a.workerMachineOptions()).Label("host").MinWidth(0).Grow(1).Changed() {
+				f.Cwd = ""
+			}
+		})
+		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
+	})
+}
+
+func (a *App) newWorkerTask(c *ui.Context) ui.Element {
+	return ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(13).Lines(4, 8).
+		MinWidth(0).MinHeight(0).FillWidth().Padding(12).Background(c.Theme().Surface).BorderWidth(0).Radius(7)
+}
+
+func (a *App) newWorkerTemplateStatus(c *ui.Context) {
+	key := pathPickerOn(a.newWorker.On)
+	if key == "" {
+		key = localTemplateKey
+	}
+	state := a.templates[key]
+	if state == nil {
+		return
+	}
+	if state.loading || state.installing {
+		a.spinner(c, "worker-template", c.Theme().TextMuted)
+		return
+	}
+	if !state.checked {
+		return
+	}
+	for _, status := range state.precheck.Statuses {
+		if string(status.Kind) == a.newWorker.Kind {
+			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
+			ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip)
+			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().MinWidth(0)
+			return
+		}
 	}
 }
 
@@ -447,7 +510,7 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
 		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
 		if d.impact != "" {
-			ui.Text(c, d.impact).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
 		}
 		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 			iconButton(c, iconEsc, "cancel delete", "取消", false, a.cancelDelete)

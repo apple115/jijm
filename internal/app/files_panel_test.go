@@ -70,8 +70,8 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	}
 }
 
-func TestFetchFilesReadsThroughFileRead(t *testing.T) {
-	fake := &fakeFilesRPC{readText: "package main\n"}
+func TestFetchFilesReadsThroughTargetExec(t *testing.T) {
+	fake := &fakeFilesRPC{execRes: okExec(`{"text":"package main\n","size":13,"revision":"v1"}`)}
 	req := filesRequest{
 		target: filesTarget{key: "run:1", on: "box", root: "/srv/app"},
 		file:   "/srv/app/main.go",
@@ -81,8 +81,8 @@ func TestFetchFilesReadsThroughFileRead(t *testing.T) {
 	if data.err != "" {
 		t.Fatalf("err = %q", data.err)
 	}
-	if fake.reads != 1 || fake.readOn != "box" || fake.readPath != "/srv/app/main.go" {
-		t.Fatalf("read = %d on %q path %q", fake.reads, fake.readOn, fake.readPath)
+	if fake.reads != 0 || len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "box" || !strings.Contains(string(fake.execSpecs[0].Input), `/srv/app/main.go`) {
+		t.Fatalf("read = %d, exec = %+v", fake.reads, fake.execSpecs)
 	}
 	if data.text != "package main\n" || data.size != len("package main\n") {
 		t.Fatalf("data = %+v", data)
@@ -93,7 +93,7 @@ func TestFetchFilesReadsThroughFileRead(t *testing.T) {
 }
 
 func TestFetchFilesKeepsReadError(t *testing.T) {
-	fake := &fakeFilesRPC{readError: context.DeadlineExceeded}
+	fake := &fakeFilesRPC{execErr: context.DeadlineExceeded}
 	req := filesRequest{file: "/srv/app/locked"}
 
 	data := fetchFiles(context.Background(), fake, req)

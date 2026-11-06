@@ -166,11 +166,16 @@ type Worktree struct {
 
 // Commit is one line of the custom git log format.
 type Commit struct {
-	Hash    string
-	Short   string
-	Author  string
-	Time    int64 // author time, Unix seconds
-	Subject string
+	Hash       string
+	Short      string
+	Author     string
+	Time       int64 // author time, Unix seconds
+	Subject    string
+	Email      string // raw author email from %ae, not a hosting-service identity
+	Parents    string // space-separated full parent hashes from %P
+	Refs       string
+	Graph      string // git's graph prefix for this commit
+	GraphAfter string // git's connecting lines before the next commit
 }
 
 // Log is a page of history, newest first.
@@ -185,7 +190,7 @@ const DefaultLogLimit = 20
 const (
 	maxDiffBytes = 1 << 20 // 1 MiB
 	maxDiffLines = 2000
-	logFormat    = "%H%x1f%h%x1f%an%x1f%at%x1f%s"
+	logFormat    = "%x00%H%x1f%h%x1f%an%x1f%at%x1f%ae%x1f%P%x1f%D%x1f%s"
 	// devNull is the empty side of an untracked file's diff.
 	devNull = "/dev/null"
 )
@@ -434,7 +439,7 @@ func (r *Repo) Log(ctx context.Context, n int) (Log, error) {
 	if n <= 0 {
 		n = DefaultLogLimit
 	}
-	res, err := r.run(ctx, argv("log", "-n", strconv.Itoa(n), "--no-color", "--format="+logFormat)...)
+	res, err := r.run(ctx, argv("log", "-n", strconv.Itoa(n), "--no-color", "--graph", "--topo-order", "--all", "--format="+logFormat)...)
 	if err != nil {
 		return Log{}, err
 	}
@@ -547,21 +552,28 @@ func parseLog(out string, truncated bool) ([]Commit, error) {
 		if line == "" {
 			continue
 		}
-		fields := strings.SplitN(line, "\x1f", 5)
-		if len(fields) != 5 {
+		graph := ""
+		if i := strings.IndexByte(line, 0); i >= 0 {
+			graph, line = line[:i], line[i+1:]
+		} else if !strings.Contains(line, "\x1f") && strings.Trim(line, " |/\\*_.-") == "" {
+			if len(commits) > 0 {
+				commits[len(commits)-1].GraphAfter += line + "\n"
+			}
+			continue
+		}
+		fields := strings.SplitN(line, "\x1f", 8)
+		if len(fields) != 5 && len(fields) != 8 {
 			return nil, &ParseError{What: "log", Line: line}
 		}
 		ts, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil {
 			return nil, &ParseError{What: "log", Line: line, Err: err}
 		}
-		commits = append(commits, Commit{
-			Hash:    fields[0],
-			Short:   fields[1],
-			Author:  fields[2],
-			Time:    ts,
-			Subject: fields[4],
-		})
+		commit := Commit{Hash: fields[0], Short: fields[1], Author: fields[2], Time: ts, Subject: fields[4], Graph: graph}
+		if len(fields) == 8 {
+			commit.Email, commit.Parents, commit.Refs, commit.Subject = fields[4], fields[5], fields[6], fields[7]
+		}
+		commits = append(commits, commit)
 	}
 	return commits, nil
 }

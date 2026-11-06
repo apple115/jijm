@@ -239,11 +239,11 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 		a.setWorkerLine(runID, msg, true)
 		a.notify("中断失败："+msg, true)
 	case result.Outcome == "still_working":
-		a.setWorkerLine(runID, "interrupt · "+result.Outcome, true)
+		a.setWorkerLine(runID, "中断结果："+result.Outcome, true)
 		a.notify("仍在运行", true)
 	default:
-		a.setWorkerLine(runID, "interrupt · "+result.Outcome, false)
-		a.notify("interrupt · "+result.Outcome, false)
+		a.setWorkerLine(runID, "中断结果："+result.Outcome, false)
+		a.notify("中断结果："+result.Outcome, false)
 	}
 	a.readLater(address, 0)
 	a.reconcileRuns()
@@ -364,7 +364,7 @@ func (a *App) finishKillRun(runID, address string, term hc.Terminal, err error) 
 		if state == "" {
 			state = "finished"
 		}
-		text := "killed · " + state
+		text := "已结束：" + state
 		a.setWorkerLine(runID, text, false)
 		a.notify(text, false)
 	}
@@ -470,13 +470,13 @@ func (a *App) workerSendView(c *ui.Context) {
 		ui.Text(c, s.name).FontSize(13).Bold().SingleLine()
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, s.terminal).FontSize(10).TextColor(t.TextMuted).
+			ui.Text(c, s.terminal).FontSize(12).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		})
 		if s.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(s.err)
-				ui.Text(c, s.err).FontSize(11).TextColor(t.Danger).
+				ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).
 					Selectable().Tooltip(s.err)
 			})
 		}
@@ -524,7 +524,7 @@ func (a *App) runActionLine(c *ui.Context, line workerLine) {
 	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(10).TextColor(color).Tooltip(line.text)
-		ui.Text(c, line.text).FontSize(10).TextColor(color).
+		ui.Text(c, line.text).FontSize(12).TextColor(color).
 			SingleLine().Tooltip(line.text)
 	})
 }
@@ -541,7 +541,7 @@ func (a *App) runConfirmRow(c *ui.Context, r Run) {
 	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(11).TextColor(t.Warning).Tooltip(tip)
-		ui.Text(c, r.Terminal).FontSize(10).TextColor(t.TextMuted).
+		ui.Text(c, r.Terminal).FontSize(12).TextColor(t.TextMuted).
 			Font("monospace").SingleLine()
 		iconButton(c, iconCheck, "confirm worker action", tip, false,
 			a.confirmRunAction)

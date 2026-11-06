@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
 )
@@ -246,6 +249,66 @@ func TestInstallResultText(t *testing.T) {
 	text, isErr = installResultText(nil, nil)
 	if isErr || text == "" {
 		t.Fatalf("empty success text %q isErr %v", text, isErr)
+	}
+}
+
+func TestTemplateDetailsShowsReadContent(t *testing.T) {
+	ctx := context.Background()
+	custom := "---\ncommand: custom-claude --model custom\n---\nUser instructions.\n"
+	files := &fakeTemplateFiles{files: map[string]string{
+		TemplatePath(testHome, TemplateClaude): custom,
+	}}
+	precheck := PrecheckTemplates(ctx, files, "", testHome)
+	if precheck.Statuses[0].Content != custom {
+		t.Fatalf("custom content lost: %+v", precheck.Statuses[0])
+	}
+	a := New("")
+	a.templateModalOn, a.templateModalOpen = localTemplateKey, true
+	state := a.templateState(localTemplateKey)
+	state.home, state.checked, state.precheck = testHome, true, precheck
+	tt := ui.NewTester(a.templatesView, 800, 600)
+	tt.Frame()
+	if !tt.HasText("未安装") {
+		t.Fatal("missing template needs an actionable installation hint")
+	}
+	if tt.HasText(TemplateCodexContent) {
+		t.Fatal("missing template displayed built-in content as installed")
+	}
+
+	installed, err := InstallTemplates(ctx, files, "", testHome)
+	if err != nil || len(installed) != 2 {
+		t.Fatalf("install missing templates: %v, %v", installed, err)
+	}
+	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
+	if summary := summarizePrecheck(state.precheck, ""); summary.hasIssue() || len(summary.Installed) != 3 {
+		t.Fatalf("templates unavailable after install: %+v", summary)
+	}
+	for _, kind := range templateKinds {
+		if err := tt.Click("select template " + string(kind)); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		want := files.files[TemplatePath(testHome, kind)]
+		if want == "" || !tt.HasText(want) || !tt.HasText(TemplatePath(testHome, kind)) {
+			t.Fatalf("%s details did not show file content and path (selected=%s): %q", kind, state.selected, tt.Texts())
+		}
+		if kind == TemplateClaude && (want != custom || tt.HasText(TemplateClaudeContent)) {
+			t.Fatal("custom template was replaced by built-in content")
+		}
+	}
+
+	files.files[TemplatePath(testHome, TemplatePi)] = ""
+	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
+	tt.Frame()
+	if !tt.HasText("模板文件为空") || tt.HasText(TemplatePiContent) {
+		t.Fatal("empty user file must not fall back to built-in content")
+	}
+	readErr := errors.New("permission denied (EACCES)")
+	files.readErrs = map[string]error{TemplatePath(testHome, TemplatePi): readErr}
+	state.precheck = PrecheckTemplates(ctx, files, "", testHome)
+	tt.Frame()
+	if !tt.HasText(readErr.Error()) || tt.HasText("模板文件为空") {
+		t.Fatal("read failure must remain visible instead of content")
 	}
 }
 

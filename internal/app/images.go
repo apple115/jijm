@@ -323,7 +323,7 @@ func (a *App) draftImageView(c *ui.Context) {
 	if len(a.draftImages) == 0 {
 		return
 	}
-	ui.ScrollHorizontal(c).Padding(8, 16, 0, 16).Gap(8).Children(func() {
+	ui.ScrollHorizontal(c).Padding(4, 4, 8, 4).Gap(8).Children(func() {
 		for i := range a.draftImages {
 			a.draftImageChip(c, i)
 		}
@@ -337,8 +337,7 @@ func (a *App) draftImageChip(c *ui.Context, i int) {
 	t := c.Theme()
 	img := &a.draftImages[i]
 	label := fmt.Sprintf("attachment %d %s", i+1, img.Name)
-	ui.Row(c).Gap(2).Padding(3).Radius(6).Background(t.Surface).
-		BorderWidth(1).BorderColor(t.Border).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Gap(2).Padding(3).Radius(6).Background(t.Background).AlignItems(ui.Center).Children(func() {
 		a.previewableImage(c, img.Source, "image preview "+img.Name, func() {
 			a.imageThumb(c, img, imageChipPixels).Label(label).Tooltip(img.Name)
 		})

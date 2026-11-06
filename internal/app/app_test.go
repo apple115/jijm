@@ -31,12 +31,12 @@ func workingTerminal(address, title, kind, runID string) hc.Terminal {
 func TestEmptyShell(t *testing.T) {
 	a := New("")
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"jijm", "no runs", "empty chat", "new worker", "send", "hc status"} {
+	for _, want := range []string{"new chat sidebar", "toggle inspector", "no runs", "empty chat", "new worker", "send", "hc status"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	for _, unwanted := range []string{"没有 run", "对话区为空", "只读观察", "RUNS", "MACHINES"} {
+	for _, unwanted := range []string{"jijm", "没有 run", "对话区为空", "只读观察", "RUNS", "MACHINES"} {
 		if tt.HasText(unwanted) {
 			t.Errorf("text %q should not be in the icon UI: %q", unwanted, tt.Texts())
 		}
@@ -341,7 +341,7 @@ func TestInspectorOpensWithoutHC(t *testing.T) {
 	a.selectedProjectID = "abcdef01"
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("git panel"); err != nil {
+	if err := tt.Click("toggle inspector"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

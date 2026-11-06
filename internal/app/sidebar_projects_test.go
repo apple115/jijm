@@ -1,0 +1,311 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/app"},
+		{ID: "p2", Name: "Work", Machine: "workspace", Path: "/srv/work"},
+		{ID: "p3", Name: "Empty", Path: "/code/empty"}}
+	first := newChatState("review", "p1")
+	second := newChatState("release", "p2")
+	legacy := newChatState("legacy", "")
+	missing := newChatState("retained", "missing")
+	// The document order is deliberately interleaved. Neither title nor active
+	// project may be used to infer ownership.
+	a.chats = []*chatState{second, legacy, first, missing}
+	before := a.chatMetas()
+	for _, sample := range []struct {
+		query string
+		want  [][]string
+	}{
+		{"", [][]string{{"p1", first.meta.ID}, {"p2", second.meta.ID}, {"p3"}, {"", legacy.meta.ID, missing.meta.ID}}},
+		{"review", [][]string{{"p1", first.meta.ID}}},
+		{"Work", [][]string{{"p2", second.meta.ID}}},
+		{"workspace release", [][]string{{"p2", second.meta.ID}}},
+		{"/code/empty", [][]string{{"p3"}}},
+		{"retained", [][]string{{"", missing.meta.ID}}},
+		{"unmatched", nil},
+	} {
+		a.sidebarFilter = sample.query
+		var got [][]string
+		for _, group := range a.sidebarProjectGroups() {
+			row := []string{group.project.ID}
+			for _, chat := range group.chats {
+				row = append(row, chat.meta.ID)
+			}
+			got = append(got, row)
+		}
+		if !reflect.DeepEqual(got, sample.want) {
+			t.Fatalf("filter %q: groups=%v want=%v", sample.query, got, sample.want)
+		}
+	}
+	a.projects, a.sidebarFilter = nil, ""
+	for _, loaded := range []bool{false, true} {
+		a.projectsLoaded = loaded
+		groups := a.sidebarProjectGroups()
+		if len(groups) != 1 || groups[0].project.ID != "" || !reflect.DeepEqual(groups[0].chats, a.chats) {
+			t.Fatalf("loaded=%v: unavailable projects hid chats: %+v", loaded, groups)
+		}
+	}
+	if !reflect.DeepEqual(a.chatMetas(), before) {
+		t.Fatal("rendering or filtering changed saved ownership")
+	}
+}
+
+func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
+	a, first, posted, started := projectSwitchFixture(t)
+	source := first.orch.(*projectSwitchSession)
+	first.orchWorking, first.orchQueued = true, 2
+	first.pending = []pendingTurn{{id: "queued-a", text: "continue A"}}
+	a.mirrorActive(first)
+	a.draft = "unsent A draft"
+	for i := 0; i < 24; i++ {
+		first.items = append(first.items,
+			ChatItem{ID: fmt.Sprintf("user-a-%d", i), Kind: ChatUser, Text: fmt.Sprintf("A question %d", i)},
+			ChatItem{ID: fmt.Sprintf("reply-a-%d", i), Kind: ChatAssistant, Text: "A's earlier answer.\n\nThis history stays in the source project."})
+	}
+	first.touchItems()
+	a.mirrorActive(first)
+	a.runs = []Run{{ID: "worker-a", Project: first.meta.ProjectID, ChatID: first.meta.ID,
+		Terminal: "t1", Name: "A worker", State: "live", Cwd: a.projects[0].Path}}
+	a.selectedRun = "worker-a"
+	a.git.open, a.inspector.tab = true, inspectorFiles
+	store := &chatDocStore{}
+	a.docsOverride = store
+	tt := ui.NewTester(a.View, 1400, 800)
+	if err := tt.Click("chat turn user-a-5"); err != nil {
+		t.Fatal(err)
+	}
+	position, _ := a.chatList.Visible()
+	if position == 0 || a.chatList.AtEnd() {
+		t.Fatal("source navigation did not reach the middle of the history")
+	}
+	if err := tt.Click("new chat project project-b"); err != nil {
+		t.Fatal(err)
+	}
+	second := a.active()
+	call := waitProjectSwitchStart(t, started)
+	waitPosted(t, posted, func() bool { return !a.chatsSaving && second.orch != nil })
+	if len(a.chats) != 2 || second.meta.ProjectID != "project-b" || call.opts.Resume != "" || call.opts.Cwd != a.projects[1].Path {
+		t.Fatalf("new-chat button created extra chat or inherited A: %+v, %+v", a.chatMetas(), call.opts)
+	}
+	if a.selectedRun != "" || a.files.req.target.root != a.projects[1].Path || a.draft != "" || a.orchQueued != 0 {
+		t.Fatal("new project chat carried source worker, Files target, draft or queue")
+	}
+	loaded, _, err := LoadChats(context.Background(), store)
+	if err != nil || len(loaded) != 2 || loaded[0] != first.meta || loaded[1] != second.meta {
+		t.Fatalf("incorrect saved chat ownership: %+v, %v", loaded, err)
+	}
+	if source.closed.Load() != 0 || source.interrupted.Load() != 0 || first.orchQueued != 2 || first.pending[0].text != "continue A" {
+		t.Fatal("new chat interrupted the busy source")
+	}
+	tt.Frame()
+	if err := tt.Click("chat row A conversation"); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := a.chatList.Visible()
+	if a.active() != first || a.draft != "unsent A draft" || a.sessionID != "session-a" || restored != position || a.chatList.AtEnd() {
+		t.Fatalf("child click did not restore its session, draft and navigation: position=%d restored=%d", position, restored)
+	}
+	if err := tt.Click("sidebar project B"); err != nil {
+		t.Fatal(err)
+	}
+	if a.active() != second || len(a.chats) != 2 || len(started) != 0 {
+		t.Fatal("project row recreated an existing project's chat")
+	}
+}
+
+func TestSidebarEmptyProjectSelectionAndFilteredNewChat(t *testing.T) {
+	a, _, _, _ := projectSwitchFixture(t)
+	a.runCtx = nil
+	a.sidebarFilter = "B"
+	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.Click("sidebar project B"); err != nil {
+		t.Fatal(err)
+	}
+	second := a.active()
+	if len(a.chats) != 2 || second.meta.ProjectID != "project-b" || !tt.HasText("chat row "+second.meta.Title) {
+		t.Fatal("empty project could not select its own chat under the filter")
+	}
+	if err := tt.Click("sidebar project B"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.chats) != 2 {
+		t.Fatal("reselecting the empty project created another chat")
+	}
+	// A title-only filter would otherwise conceal the newly created chat.
+	a.sidebarFilter = second.meta.Title
+	tt.Frame()
+	if err := tt.Click("new chat project project-b"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.chats) != 3 || a.active().meta.ProjectID != "project-b" || a.sidebarFilter != "" || !tt.HasText("chat row "+a.active().meta.Title) {
+		t.Fatal("filtered new-chat action did not create exactly one visible child")
+	}
+}
+
+func TestSidebarProjectFilterKeepsParentsAndLegacyRuns(t *testing.T) {
+	a := New("")
+	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/app"}, {ID: "p2", Name: "Work", Machine: "workspace", Path: "/srv/work"}}
+	first, second := newChatState("alpha", "p1"), newChatState("beta", "p2")
+	legacy := newChatState("legacy chat", "")
+	a.chats = []*chatState{first, second, legacy}
+	a.loadActiveMirror(first)
+	a.runs = []Run{{ID: "legacy-run", Name: "old worker", Terminal: "t7", State: "live"}}
+	tt := ui.NewTester(a.View, 1100, 720)
+	project, _ := tt.Find("sidebar project jijm")
+	child, _ := tt.Find("chat row alpha")
+	next, _ := tt.Find("sidebar project Work")
+	if child.X <= project.X || child.Y < project.Y+project.H || child.Y+child.H > next.Y {
+		t.Fatalf("chat is not visibly below its own project: parent=%+v child=%+v next=%+v", project, child, next)
+	}
+	for _, sample := range []struct {
+		query string
+		show  []string
+		hide  []string
+	}{
+		{"beta", []string{"sidebar project Work", "chat row beta"}, []string{"sidebar project jijm", "chat row alpha"}},
+		{"jijm", []string{"sidebar project jijm", "chat row alpha"}, []string{"sidebar project Work"}},
+		{"legacy", []string{"未分组", "chat row legacy chat"}, []string{"sidebar project jijm", "sidebar project Work"}},
+	} {
+		if err := tt.Click("filter"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Command("selectAll")
+		tt.Type(sample.query)
+		for _, label := range sample.show {
+			if !tt.HasText(label) {
+				t.Fatalf("filter %q hid %q", sample.query, label)
+			}
+		}
+		for _, label := range sample.hide {
+			if tt.HasText(label) {
+				t.Fatalf("filter %q retained %q", sample.query, label)
+			}
+		}
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !tt.HasText("run row old worker") || !tt.HasText("chat row legacy chat") || a.sidebarFilter != "" {
+		t.Fatal("clearing the filter lost legacy chats or unlabelled runs")
+	}
+	if err := tt.Click("run row old worker"); err != nil {
+		t.Fatal(err)
+	}
+	if a.selectedRun != "legacy-run" {
+		t.Fatal("unlabelled worker cannot be selected")
+	}
+}
+
+func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.sidebarWidth = minSidebarWidth
+	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
+	a.chats = nil
+	for i := 0; i < 24; i++ {
+		id := fmt.Sprintf("p%d", i)
+		a.projects = append(a.projects, Project{ID: id, Name: "Project " + id, Machine: "long-machine-name", Path: "/code/" + id})
+		a.chats = append(a.chats, newChatState("Conversation "+id, id))
+	}
+	a.loadActiveMirror(a.chats[0])
+	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
+	tt := ui.NewTester(a.View, 1400, 800)
+	for _, label := range []string{"sidebar project Project p0", "new chat project p0", "chat row Conversation p0", "close chat Conversation p0"} {
+		r, ok := tt.Find(label)
+		if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > minSidebarWidth+1 {
+			t.Fatalf("minimum sidebar cannot fit %q: %+v", label, r)
+		}
+	}
+	chat, _ := tt.Find("chat pane")
+	inspector, _ := tt.Find("inspector pane")
+	composer, _ := tt.Find("composer")
+	if chat.W < 400 || inspector.W != 840 || composer.X < chat.X || composer.X+composer.W > inspector.X {
+		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
+	}
+	tree, _ := tt.Find("project chats")
+	runs, _ := tt.Find("sidebar runs")
+	if tree.H <= 0 || tree.Y+tree.H > runs.Y {
+		t.Fatalf("project tree overlaps the separate runs: tree=%+v runs=%+v", tree, runs)
+	}
+	tt.Scroll(tree.X+tree.W/2, tree.Y+tree.H/2, 0, 5000)
+	if err := tt.Click("sidebar project Project p23"); err != nil {
+		t.Fatal(err)
+	}
+	if a.active() != a.chats[23] || a.selectedProjectID != "p23" {
+		t.Fatal("last project is not selectable after scrolling")
+	}
+	if err := tt.Click("new chat project p23"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.chats) != 25 || a.active().meta.ProjectID != "p23" {
+		t.Fatal("narrow project new-chat button is not independently clickable")
+	}
+}
+
+func TestSidebarProjectManagementEntries(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects, a.projectsLoaded = testProjects(), true
+	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.Click("new project sidebar"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.projectModalOpen || !tt.HasText("new project form") || !tt.HasText("browse project path") {
+		t.Fatal("sidebar add did not open the project form with a directory picker")
+	}
+	if err := tt.Click("cancel new project"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("close projects"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.RightClick("sidebar project jijm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("编辑路径"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.projectPathEdit.open || a.projectPathEdit.id != "abcdef01" || !tt.HasText("browse project edit path") {
+		t.Fatal("sidebar path action did not open the existing picker editor")
+	}
+	if err := tt.Click("close projects"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.RightClick("sidebar project jijm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("重命名"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.renameDialog.open || a.renameDialog.id != "abcdef01" {
+		t.Fatal("sidebar rename targeted the wrong project")
+	}
+	a.renameDialog = renameDialogState{}
+	active := a.active()
+	active.meta.ProjectID, active.orchWorking = "abcdef01", true
+	a.mirrorActive(active)
+	tt.Frame()
+	if err := tt.RightClick("sidebar project jijm"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("删除"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.confirmDialog.open || a.confirmDialog.id != "abcdef01" || len(a.projects) != 2 {
+		t.Fatal("project removal skipped its confirmation")
+	}
+	if err := tt.Click("confirm delete action"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.projects) != 2 || !tt.HasText("编排器运行中") {
+		t.Fatal("busy-project deletion protection was bypassed")
+	}
+}

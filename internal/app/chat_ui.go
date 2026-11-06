@@ -52,8 +52,11 @@ func (a *App) persistActiveProject() {
 	if c == nil {
 		return
 	}
-	id := c.meta.ProjectID
-	queueSettings(func(s *settingsState) { s.SelectedProject = id })
+	id, sessionID := c.meta.ProjectID, c.meta.SessionID
+	queueSettings(func(s *settingsState) {
+		s.SelectedProject = id
+		s.SessionID = sessionID
+	})
 }
 
 // loadActiveMirror installs a chat as the active one, including its draft
@@ -61,6 +64,13 @@ func (a *App) persistActiveProject() {
 func (a *App) loadActiveMirror(c *chatState) {
 	if c == nil {
 		return
+	}
+	if c.meta.ID != a.activeChatID {
+		a.cancelBrowserPick()
+	}
+	if a.activeChatID != c.meta.ID {
+		a.invalidateChatFileNavigation()
+		a.invalidateCapabilitySelection()
 	}
 	a.activeChatID = c.meta.ID
 	a.chat = c.items
@@ -77,6 +87,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.selectedProjectID = c.meta.ProjectID
 	a.chatList = c.list
 	a.resetChatList()
+	a.syncChatSelection()
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneToolGroups()
 }
@@ -395,11 +406,14 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		a.selectedProjectID = legacyProject
 		a.saveChats()
 	}
-	// The same rule for the session id: the legacy value seeds the first
-	// chat, then lives on that chat.
-	if emptyDoc && c.meta.SessionID == "" && a.restoreSessionID != "" {
-		c.meta.SessionID = a.restoreSessionID
-		a.sessionID = c.meta.SessionID
+	// A project chosen while loading may have made another chat active.
+	// The legacy session belongs only to the original startup chat.
+	if initial := a.chatByID(a.startupChatID); emptyDoc && initial != nil &&
+		initial.meta.SessionID == "" && a.restoreSessionID != "" {
+		initial.meta.SessionID = a.restoreSessionID
+		if initial == c {
+			a.sessionID = initial.meta.SessionID
+		}
 		a.saveChats()
 	}
 	a.restoreSessionID = ""
@@ -560,6 +574,7 @@ func (a *App) selectChat(id string) {
 	// into a conversation still bound to the old cwd.
 	a.syncChatOrchestratorProject(c)
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 // newChat appends a chat that inherits the active project and activates
@@ -569,7 +584,17 @@ func (a *App) newChat() {
 	if c := a.active(); c != nil {
 		projectID = c.meta.ProjectID
 	}
+	a.newChatForProject(projectID)
+}
+
+// newChatForProject creates directly in the chosen project. Selecting an empty
+// project first would already create a chat through selectProjectChat.
+func (a *App) newChatForProject(projectID string) {
+	if a.stopping {
+		return
+	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	a.sidebarFilter = ""
 	a.restoreChatID = ""
 	a.stashActiveMirror()
 	a.chats = append(a.chats, c)
@@ -581,6 +606,7 @@ func (a *App) newChat() {
 	a.saveChats()
 	a.startChatOrchestrator(c)
 	a.syncGitPanel()
+	a.syncFilesPanel()
 }
 
 // deleteChat closes one chat's sidecar and removes its metadata. Workers
@@ -645,6 +671,8 @@ func (a *App) stopChat(c *chatState) {
 	c.modelsLoaded = false
 	c.currentModel = ""
 	c.modelWriteDone = nil
+	c.modelPending = false
+	c.modelError = ""
 	old := c.orch
 	c.orch = nil
 	c.orchStarting = false
@@ -665,6 +693,12 @@ func (a *App) stopChat(c *chatState) {
 func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if c == nil {
 		return
+	}
+	if item.Kind == ChatAssistant || item.Kind == ChatTool {
+		item.FileOrigin = a.chatFileOriginFor(c)
+		if item.Kind == ChatAssistant {
+			item.Files = chatTextFiles(item.Text)
+		}
 	}
 	c.items = append(c.items, item)
 	c.touchItems()
@@ -710,64 +744,6 @@ func (a *App) deriveChatTitle(c *chatState, text string) {
 	}
 	c.meta.Title = title
 	a.saveChats()
-}
-
-// chatsBar is the tab row above the chat header. Each tab is its title
-// (data) plus a close glyph; the right side adds a chat.
-func (a *App) chatsBar(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(2).Padding(4, 8).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		for _, chat := range a.chats {
-			a.chatTab(c, chat)
-		}
-		ui.Spacer(c)
-		iconButton(c, iconPlus, "new chat", "新建聊天", false, a.newChat)
-	})
-}
-
-func (a *App) chatTab(c *ui.Context, chat *chatState) {
-	t := c.Theme()
-	active := chat.meta.ID == a.activeChatID
-	color := t.TextMuted
-	if active {
-		color = t.Accent
-	}
-
-	ui.Row(c).Gap(0).AlignItems(ui.Center).Children(func() {
-		b := ui.ButtonBase(c).Padding(4, 8).Radius(6).Gap(6).
-			Label("chat tab " + chat.meta.Title).
-			Tooltip(chat.meta.Title).Children(func() {
-			ui.Text(c, chat.meta.Title).FontSize(11).TextColor(color).SingleLine()
-		})
-		b.ContextMenu(func(m *ui.Menu) {
-			if m.Item("重命名").Chosen() {
-				a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
-			}
-			m.Separator()
-			if m.Item("删除").Chosen() {
-				a.requestDeleteChat(chat.meta.ID)
-			}
-		})
-		if active {
-			b.Background(t.Surface)
-		} else if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.DoubleClicked() {
-			a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
-		} else if b.Clicked() {
-			a.selectChat(chat.meta.ID)
-		}
-		// A background chat's sidecar can be gone or failed; the tab must
-		// say so without the title having to carry an error message.
-		if tip, lost := chatOrchAlert(chat); lost {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger).
-				Label("chat error " + chat.meta.Title).Tooltip(tip)
-		}
-		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天",
-			false, func() { a.requestDeleteChat(chat.meta.ID) })
-	})
 }
 
 // chatOrchAlert reports whether a chat's sidecar is missing or failed, and

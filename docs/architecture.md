@@ -2,7 +2,7 @@
 
 > 一句话：**jijm 是一个 Chat 形式的 mygo 原生 GUI；你像聊天一样给编排器下任务，编排器 v1 只有 Claude Code（官方 Agent SDK），通过 `hc`（herdr-core）的 JSON-RPC 管理本机和 Tailscale 远端上长期存活的 `claude` / `codex` / `pi` TUI 终端。**
 
-产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。右侧检查器里的 Git / Terminal / Files / Browser / Shell 是**跟随当前项目或 Run 的辅助面板**（Shell 是例外：启动后不随选择切换，见 4.8），不是另一个应用。
+产品形态是 **Chat 优先**：对话是主线程，worker 的启动、状态变化、结果和审批请求作为卡片嵌在对话里；Run 列表只是侧边栏。右侧检查器里的 Git / Terminal / Files / Browser 是**跟随当前项目或 Run 的辅助面板**（Shell 是例外：启动后不随选择切换，见 4.8），不是另一个应用。
 
 本文只描述架构，不描述实现细节。所有决策都按同一个标准检查：
 
@@ -47,7 +47,7 @@
 - 不在远端安装 hc / agent；远端环境由用户准备。模板只在用户明确点击时写入，不算运行时安装。
 - 不做多用户、权限系统、审计。
 - 不做完整自研终端模拟器：直接复用 mygo 的 `plugins/terminal`（Ghostty VT，自绘），数据来自 `terminal.attach` framed 流。
-- 面板只做 hc 的投影（见 10.5）：Git 与 Files 只读，写操作交给 worker；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核、不引本地文件/Git 库。
+- 面板只做 hc 的投影（见 10.5）：Git 只读，写操作交给 worker；Files 支持有界文本编辑与搜索；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核、不引本地文件/Git 库。
 - 不做任务队列、cron、调度器：长任务由编排器的一个长 turn + hc 的持久终端完成。
 - 不做 Web/移动端。
 
@@ -75,7 +75,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 ├─ UI (Chat 优先)
 │  ├─ Chats     多会话 tab / 编排器对话 / run 卡片 / 工具活动 / 审批
 │  ├─ Sidebar   Project / Runs / Machines / 模板预检
-│  └─ Inspector Git / Terminal / Files / Browser / Shell，跟随当前项目或 Run
+│  └─ Inspector Git / Terminal / Files / Browser，跟随当前项目或 Run
 ├─ Orchestrator (v1: Claude Code only)
 │  └─ sidecar (Node/Bun) ── stdio JSON ──▶ official Agent SDK ──▶ claude
 ├─ HerdrClient ── hc connect ──▶ 本机 herdr-core
@@ -104,7 +104,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 - 一个窗口，三块区域：
   - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
   - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
-  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser / Shell 五个图标页；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 跟随选中的 Run，Browser 独立，Shell 启动时按项目（优先）或选中 Run 定目标后不再跟随（4.8）。
+  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser 四个图标页，工具栏另有 Skills / MCP 管理入口；左边界可拖宽至窗口宽度的 60%，窄窗口优先保护聊天宽度，宽版断点为实际面板宽 480；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 支持当前聊天/项目的 worker，Browser 独立。个人 Shell 位于 composer 下方抽屉（4.8）。
 - Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，刷新屏幕、发消息、中断、结束、移除、打开终端、按 Enter/Esc（10.9）。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。
@@ -174,20 +174,19 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - 每个 chat 有自己的 sidecar 进程（4.7）；协议和生命周期规则相同。
 - sidecar 里 `import { query } from "@anthropic-ai/claude-agent-sdk"`。
 - Go ↔ sidecar 用最小的行分隔 JSON 协议，不引完整 JSON-RPC 框架：
-  - Go → sidecar：`start`（resume、cwd、system prompt、allowed tools、permission mode）、`turn`（text）、`interrupt`、`close`。
-  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission`（启用 `canUseTool` 时）、`turn_end`、`error`、`closed`。
+  - Go → sidecar：`start`（resume、cwd、system prompt、权限、显式 Skills/MCP 配置）、`turn`、`interrupt`、`close`；能力管理另有 `refresh_capabilities`、`mcp_status`、`set_mcp_servers`、`reconnect_mcp`。
+  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission`（启用 `canUseTool` 时）、`turn_end`、`error`、`closed`，以及 `commands` / `models` / `mcp_status` 能力帧。
 - 实现：`sidecar/main.mjs` 用了一个跨 turn 的异步输入队列（streaming input），因此 `interrupt()` 可用；`result` 到来时发 `turn_end`，进程 stdout 只放协议帧，SDK 日志走 stderr。
-- sidecar 负责：`query()`、权限回调、hooks、in-process MCP（后续）、session id、错误归一化。
+- sidecar 负责：`query()`、权限策略、命令发现与刷新、受管 Skills 指令快照、显式 MCP 配置/状态/重连、session id、错误归一化。
 - Go 只负责：进程生命周期、把事件映射成 ChatItem、把用户操作转成 sidecar 命令。
 
 **能力与权限**
 
-- `permissionMode: "dontAsk"` + `permissionPrompts: "none"` + `allowedTools: ["Bash(hc:*)"]`：只允许 `hc` 的 Bash 规则，其它直接拒绝，不会挂起等人。
-  - 前缀规则；若本机版本不认 `:*`，用 `Bash(hc *)`。
+- `permissionMode: "dontAsk"` + `permissionPrompts: "none"` + `allowedTools: ["Bash(hc:*)", "Bash(hc *)"]`：只允许 `hc` 的 Bash 规则，其它直接拒绝，不会挂起等人；`disallowedTools: ["mcp__*"]` 明确禁止 MCP 工具调用，配置或连接服务器不增加工具权限。
 - 需要“审批弹到 GUI”时，去掉 `permissionPrompts: "none"`，用 SDK 的 `canUseTool` 回调，把请求转成 `permission` 事件，再把人的决定回传。v1 默认不用，避免长跑被审批打断。
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
-- 用 `SAFE_MODE` / 最小 settings 避免用户的 CLAUDE.md / hooks / plugins 干扰编排器；worker 不受影响。
-- 认证：`settingSources: []` 意味着 spawn 出来的 `claude` 不会读 `~/.claude/settings.json`；代理式认证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）恰好写在该文件的 `env` 里。所以 GUI 拉起 sidecar 前把这份 `env` 合并进子进程环境（配置值优先），否则编排器会报 `Not logged in · Please run /login`。只继承环境，CLAUDE.md / hooks / plugins 仍不加载。
+- 用 `SAFE_MODE` / `settingSources: []`、禁用 hooks / Skill shell execution / 云插件同步及 `strictMcpConfig: true` 避免自动加载用户配置；worker 不受影响。唯一显式载入的插件是 jijm 根据启用的 Skills 指令快照生成的受管插件，并使用精确技能名单。
+- 认证：`settingSources: []` 意味着 spawn 出来的 `claude` 不会读 `~/.claude/settings.json`；代理式认证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）恰好写在该文件的 `env` 里。所以 GUI 拉起 sidecar 前把这份 `env` 合并进子进程环境（配置值优先），否则编排器会报 `Not logged in · Please run /login`。只继承环境，不自动加载用户的 CLAUDE.md / hooks / plugins。
 - `resume`：保存 SDK 返回的 session id；重启后 resume。
 - 版本：pin SDK 版本；启动时检查 `claude --version`。当前 pin 为 `@anthropic-ai/claude-agent-sdk` 0.3.312（sidecar/package.json）。
 
@@ -198,7 +197,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - sidecar 查找顺序：`JIJM_SIDECAR` → 设置里的 `sidecar_path` → 由 `os.Executable()` 推导的 .app 布局（`../Resources/sidecar/main.mjs`、`Resources/sidecar/main.mjs`、`sidecar/main.mjs`）→ 开发树（从 cwd 向上找 `sidecar/main.mjs`）。Finder/launchd 启动没有登录 shell 的 `PATH`，固定目录和开发树就是兜底。
 - 找不到时错误列出所有搜索过的位置；设置里的路径可以用文件选择器指定。
 - sidecar 是 GUI 的子进程，不是守护进程；GUI 退出就结束。worker 在 hc 里继续跑。
-- 不把 SDK 逻辑塞进 Go；Go 侧只依赖上面 4 条命令和事件流。
+- 不把 SDK 逻辑塞进 Go；Go 侧依赖上述会话/能力管理命令和事件流。
 
 **Codex App Server 不在 v1。** worker 仍然可以是 `codex` / `pi`：它们只是 hc 模板，不经过编排器引擎。
 
@@ -308,11 +307,10 @@ type Project struct {
   - Git 面板优先绑定项目（项目本身就是目录）；没有项目时才跟随选中 Run（10.5）。
   - 不属于项目的 run 在侧栏和卡片上标警告图标，仍可查看和操作。
 - **切换语义**：
-  - `selected_project` 立即写入本地 settings。
-  - 项目只作用于活动 chat：写入该 chat 的 `project_id`（4.7），其它 chat 保持各自的项目。
-  - 活动 chat 的编排器空闲时，用同一 session id resume 重启它的 sidecar，使新 system prompt 生效，对话继续。
-  - 有 turn 在跑或 sidecar 启动中则拒绝并提示；不中断正在进行的 turn。
-  - 删除当前项目在同样条件下拒绝；doc 重新加载后发现选中的项目已不存在，清空选择并忘记。
+  - 选中目标项目已有的 chat，没有时新建绑定该项目的独立 chat/session（4.7）；不改绑原 chat 的项目或复用原 session。
+  - `active_chat`、`selected_project` 与活动 session 的兼容回退写入本地 settings，各 chat 的项目/session 映射保存在 `jijm.chats`。
+  - 原 chat 的 sidecar、正在执行的 turn 与待发送队列继续在后台运行；有 turn 在跑或 sidecar 启动中仍可切换。返回原 chat 恢复消息、草稿与滚动位置。
+  - 删除当前项目时，若有 turn 在跑或 sidecar 启动中仍拒绝；doc 重新加载后发现选中的项目已不存在，清空选择并忘记。
   - 启动时选中项目尚未从 doc 到达，先以普通 supervisor prompt 启动；项目到达后若编排器空闲，再重启对齐。
 
 ### 4.7 Chats
@@ -336,7 +334,7 @@ type Chat struct {
   - 切 tab 只切换视图，后台 chat 的 sidecar 和事件流保持存活。
   - 关闭 tab 关闭该 chat 的 sidecar，不触碰 worker；删除当前 chat 后选中相邻的 chat，列表为空时新建一个默认 chat。
   - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
-- **项目**：新建 chat 继承当前 chat 的项目；项目切换只作用于活动 chat，并写入该 chat 的 `project_id`。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
+- **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
 - **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
 - **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放；本机与远端都只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
@@ -345,14 +343,15 @@ type Chat struct {
 
 ### 4.8 Shell（自有终端）
 
-Shell 是检查器第五页，也是 composer 行里的终端图标入口；它不是 worker，不经过编排器。
+Shell 从 composer 下方独立紧凑行展开内嵌抽屉，参与聊天列布局、不覆盖消息；它不是 worker，不经过编排器，也不占用右侧检查器。
 
-- 首次打开（标签页或 composer 图标）时启动，目标与 Git 相同：项目优先，没有项目时跟随选中 Run，否则本机默认 cwd；机器和 cwd 取目标的值（`internal/app/shell.go`）。
+- 首次点击入口时启动，目标与 Git 相同：项目优先，没有项目时跟随选中 Run，否则本机默认 cwd；机器和 cwd 取目标的值（`internal/app/shell.go`）。
 - 命令是 `$SHELL`，为空则 `/bin/zsh`；经 hc `terminal.run` 启动，`NoParent` + label `jijm.shell=1`，因此不进侧栏 Run 列表。
-- 每个 App 只有一个 Shell；切标签页、切 Run、切项目、收起检查器都不会结束它，也不会改目标。目标在启动时固定；要换机器/cwd 用头部重启。
-- 头部显示 `machine  cwd`、连接状态、重启与关闭。两者都先 `kill` 再 `rm`（各 3s 超时，`rm` 与程序退出竞争时重试一次）；关闭后回到空状态。
+- 每个 App 只有一个 Shell；切聊天、Run、项目或隐藏抽屉都不会结束它，也不会改目标。入口和顶部始终显示启动时固定的 `local` 或实际机器名；仅未启动时预览当前待连接目标。连接中、已连接、断开/重连由图标、点和 tooltip 表达。
+- 顶部显示机器、cwd、连接状态、重启与小叉。再次点击入口或小叉只隐藏抽屉并返回输入框，保留会话、目标、流、屏幕和后台重连；终端内普通 Esc 发送给终端，不收起抽屉。重新打开取得终端焦点，不改变 worker 检查器及其流。
+- 要换机器/cwd，显式使用头部重启（tooltip 显示即将连接的目标）：先 `kill` 再 `rm`（各 3s 超时，`rm` 与程序退出竞争时重试一次），然后在当前项目目标启动。
 - 退出后保留屏幕与退出码/信号，可一键重启。App 退出时等正在启动的终端落定，再同步清理已启动的地址（`stopShell`）。
-- attach 流可能先断而 shell 还在：只有 core 的 CLOSE 带退出码/信号才算真正退出。裸 `EOF`、传输错误或没有事实的 CLOSE 一律先用 `terminal.get` 确认；仍 live 就用最后的布局尺寸重连同一地址（新流、新屏幕，地址/目标/cwd 不变），头部转圈表示重连中、屏幕保留、不显示退出栏；确认已结束则显示退出态（有退出码用退出码，否则写「连接已断开」，不显示裸 `EOF`）。重连按有上限的退避重试，close/restart/stop/hc 重连都会按 generation 取消，迟到的流被关闭；断流本身从不 Kill/Rm 终端。
+- attach 流可能先断而 shell 还在：只有 core 的 CLOSE 带退出码/信号才算真正退出。裸 `EOF`、传输错误或没有事实的 CLOSE 一律先用 `terminal.get` 确认；仍 live 就用最后的布局尺寸重连同一地址（新流、新屏幕，地址/目标/cwd 不变），头部转圈表示重连中、屏幕保留、不显示退出栏；确认已结束则显示退出态（有退出码用退出码，否则写「连接已断开」，不显示裸 `EOF`）。重连按有上限的退避重试，restart/stop/hc 客户端重建会按 generation 取消，迟到的流被关闭；隐藏抽屉不取消重连，断流本身从不 Kill/Rm 终端。
 - 与 Terminal 页的区别：Terminal 跟随选中 Run 的 hc attach 流，切走即断开；Shell 是自己的进程，独立于 Run。
 
 ### 4.9 文档存储（docstore）
@@ -633,7 +632,7 @@ type Run struct {
 }
 ```
 
-### 8.3 本地 settings（唯一的 GUI 持久化）
+### 8.3 本地 settings 与能力配置
 
 ```json
 {
@@ -656,8 +655,11 @@ type Run struct {
 - **原子写**：同目录临时文件 → 写 JSON → `chmod 0600` → `rename`。一个后台 goroutine 按队列顺序读-改-写，避免后到的补丁被先到的覆盖。不做数据库。文件缺失视为默认；解析失败回退默认并提示一次。
 - **默认值**：`model` 空 = 用 CLI 自己配置的模型；`theme` 空 = system；`hc_path` / `node_path` / `sidecar_path` 空 = 自动检测；`notifications` 缺省 = 开（字段用指针，区分「关」和「没写过」）。
 - **弹窗**：模型下拉 `default / haiku / sonnet / opus / custom`（custom 另给 model id 输入框）；主题 `system / light / dark`；通知开关；hc / Node / sidecar 路径输入框只读，旁边是文件选择器、自动检测和重置。三者都只能是本机的，选择器直接读本进程文件系统；hc 与 Node 要求可执行文件，sidecar 要求普通文件（`main.mjs`）。
+- **字体**：界面（应用内控件）、正文（Markdown / 用户消息，代码与路径保持等宽）、终端（个人 Shell / worker）分别使用可搜索的原生选择器；来自本机字体，终端仅等宽。选择即时应用并按项持久化，可恢复系统默认；mygo 未提供 macOS 系统菜单及原生右键菜单的字体接口，这些菜单继续使用系统字体。
 - **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关同时约束编排器 turn 结束和 worker 状态通知，保存后立即按新值执行，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。三条路径输入框只读，写入只来自文件选择器、自动检测或重置。
 - `active_chat` 是最近活动的 chat；`browser_url` 只用来在下次启动时填好 Browser 地址栏，不自动加载。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
+- **Skills/MCP 配置**：保存于 settings 所在目录的 `capabilities/<scopehash>.json`，按项目 id + machine + path 分作用域，无项目时按 chat id；原子替换、文件权限 0600，revision 冲突要求刷新重试。单配置最多 1 MiB，Skills/MCP 各最多 64 项。Skills 保存导入时的指令快照，MCP 保存显式连接配置；不写 hc doc。
+- **Skills/MCP 管理**：右侧检查器工具栏的两个图标打开原生管理器，作用域跟随当前聊天所属项目（无项目时为当前聊天），不跟随选中的 Run。Skills 从目录选择器选定的 `SKILL.md` 导入（≤128 KiB），只允许有限指令元数据，拒绝 hooks、工具授权、执行型元数据及内联 shell，不复制脚本或资源目录。导入、启停、删除会同步同作用域聊天；技能变更等 turn、发送与队列空闲后，以同一 session resume 重建 sidecar。MCP 支持 stdio/http/sse 配置、启停、状态及重连，但工具调用仍禁止；当前 SDK 0.3.312 没有公开 MCP OAuth 登录 API。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
 
@@ -672,6 +674,10 @@ type ChatItem struct {
 
     // 只属于用户消息；只在内存，回放时是占位符（没有 Data）。
     Images []ChatImage
+
+    // assistant / tool 的消息来源与有界文件引用投影；只在内存。
+    FileOrigin chatFileOrigin
+    Files      []chatFileRef
 
     ToolName, ToolDetail, ToolSummary string
     ToolDone, ToolOK, ToolUnknown     bool
@@ -730,11 +736,11 @@ plan
 
 ### 9.3 通知规则
 
-- 触发：worker 进入 `blocked` / `error` / `done` / `lost` / `removed`，且 `(address, turn, status)` 没通知过。
-- 形式：mygo 原生通知 + 列表徽标；点击聚焦到该 run。
-- 编排器 turn 结束走 `notifyTurnEnd`，worker 状态走 `notifyRun`；两者读同一个通知开关（8.3），App 在前台时都不弹。
-- 不触发：`working`、`idle`、`heartbeat`、重连后的第一份快照。
-- 去重表只放内存；GUI 重启后按当前状态重建（已完成的不再弹）。
+- 聊天有实际活动的 turn 结束，以及 worker 进入 `blocked` / `error` / `done` / `lost` / `removed` 时，通过 mygo `NewNotification(...).ShowContext(...)` 投递。自动通知要求应用在后台、本地开关开启且系统已授权；前台或关闭期间的事件不补发。
+- macOS 权限由 `notification_darwin.go` 的原生 `UNUserNotificationCenter` 桥查询；只有设置中显式启用或测试会请求授权，自动投递与刷新只查询。设置提供状态、测试、刷新及系统设置入口，关闭开关取消待发送请求。
+- worker 按 `(address, turn, status)` 去重；聊天抑制重复 result/turn_end。首次/重连/missed 快照只更新基线，历史回放、heartbeat、仅 turn 计数变化及重复/旧事件不提醒；去重状态只在内存。
+- 点击按通知中的 chat/project/run 定位；冷启动可等待文档与快照，已删除 worker 可返回所属 chat，兼容旧 `run:<id>` 通知。
+- macOS 需带 bundle identifier 的 `.app`（`mygo dev` / `mygo build`），`go run` / 裸二进制不支持；“已提交”只代表系统接受请求，横幅仍受系统设置与专注模式影响。真实授权弹窗、横幅与 OS 点击回跳尚未实机验证；通知状态布局与操作由假服务回归测试覆盖。
 
 ### 9.4 超时与退避
 
@@ -770,7 +776,7 @@ plan
 │ [filter…]    │                                              │ Terminal     │
 │ ● fix-auth   │  You: 修复登录，跑测试，然后开个 PR            │ Files        │
 │   t7 working │                                              │ Browser      │
-│ ● review     │  jijm: 好，我先起两个 worker。                 │ Shell        │
+│ ● review     │  jijm: 好，我先起两个 worker。                 │              │
 │   box/t8     │  ┌─ run: fix-auth ─────────────────────────┐  │              │
 │   blocked    │  │ box/t7 · claude · working · turn 2      │  │ (跟随当前    │
 │ ○ docs       │  │ [刷新] [发送] [中断] [结束] [移除]       │  │  项目或 Run) │
@@ -788,8 +794,8 @@ plan
 - **Chat 是主视图**：顶部是 chat tab 行（会话标题 + 关闭图标，右侧新建图标）；切 tab 只换视图，后台 chat 的 sidecar 继续运行。编排器的文本、工具活动、run 卡片按时间顺序流动。人发的消息显示为右侧气泡；一条消息只对应一个动作，worker 的状态更新只改它自己的卡片。
 - **Chat 管理**：tab 或侧栏 chat 行单击切换，双击/右键重命名（≤64 字符，空名拒绝），右键或关闭图标删除。删除先弹确认，写明仍在运行的 worker 数量与「消息、草稿和面板将移除」；删除只关该 chat 的 sidecar，worker 留在 hc。最后一个 chat 删除后自动新建默认 chat。
 - **侧栏过滤**：顶部过滤框同时收窄 chat 列表、Runs 和项目列表。空白分词、大小写不敏感，所有词都命中才显示（chat 标题；run 的地址/名称/id/cwd；项目名）；Esc 清空；过滤不写 settings。
-- **chat 头部**：`claude` 名称、编排器状态图标，右侧是 Git（打开检查器）、重启编排器（仅未连接时）、设置齿轮、新建 worker。
-- **composer 行**：编排器状态图标 + `claude` + 输入框，右侧是添图、粘贴剪贴板图片、Shell、运行中才出现的中断、发送。Enter 发送，Shift+Enter 换行；输入框内粘贴图片走 `OnPaste`，焦点不在输入框时由窗口 Cmd+V 快捷键兜底（10.7）。
+- **chat 头部**：`claude` 名称、编排器状态图标，右侧是检查器开关、重启编排器（仅未连接时）、设置齿轮、新建 worker。
+- **composer 行**：编排器状态图标 + `claude` + 输入框，右侧是添图、粘贴剪贴板图片、Shell、运行中才出现的中断、发送。Enter 发送，Shift+Enter 换行；输入框内粘贴图片走 `OnPaste`，焦点不在输入框时由窗口 Cmd+V 快捷键兜底（10.7）。原生 `/` 候选来自 SDK，按聊天及项目/机器/运行环境缓存，8 秒超时后可调用 `RefreshCapabilities` 重试，保留已有候选、不打断 turn。`@文件` 仅搜索聊天项目所在机器（需 Python 3），有界扫描路径、不读文件正文；选择后插入 `@"绝对路径"` 或 `@{"machine":"box","path":"/srv/..."}`，不自动发送。Browser 拾取通过 `browserPickComposer` 保留草稿选区。
 - **聊天只走编排器**：空对话的第一条消息发给编排器，由它用 `Bash(hc:*)` 决定是否启动 worker；消息本身不直接变成 worker 任务。新建 worker 表单是人的显式操作，和聊天分开。
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
@@ -797,7 +803,7 @@ plan
 - Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；sidecar 的 cwd 对齐见 4.6。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
-- 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方）；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 在首次打开时定目标，之后不跟随（4.8）。
+- 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 普通浏览优先选中的 Run（各自回退到另一方），聊天文件链接绑定消息来源；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 在首次打开时定目标，之后不跟随（4.8）。
 
 ### 10.2 刷新策略
 
@@ -821,25 +827,28 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 - 一条独立的 framed 连接，帧类型为 DATA / CREDIT / RESIZE / CLOSE；DATA 进终端，按键经 Write 回 worker，RESIZE 跟随面板尺寸，CREDIT 按消费量返还，CLOSE 表示流结束。
 - 本机与远端是同一路径：地址就是 `t7` 或 `box/t7`，远端由本机 core relay；GUI 不写第二套 SSH/PTY。
 - 锁图标把面板切成 observe：重新 attach 为只读流，不发送按键、不设置尺寸，只跟随 core 的 RESIZE。
+- attach 握手使用独立超时 context；成功后解除握手截止对连接的取消，长连接由调用方 context / Close 管理。Terminal / Shell 重试只重连原地址与机器，保留原进程，不执行 kill/rm/run。
 - 传输断线（hc 重启、远端断开）按 1s → 2s → 5s 自动重连，最多 3 次；预算用完停在失败态并显示手动重试。核心 CLOSE（程序退出）不重连，保留最后一屏和退出信息；手动重试立即重连并清零预算。
 - 流失败显示错误和重试；没有选中的 Run 时显示空状态。
 
-### 10.5 检查器：Git / Terminal / Files / Browser / Shell
+### 10.5 检查器：Git / Terminal / Files / Browser
 
-五个页都已实现，都是**当前项目或 Run 的上下文视图**（Shell 在启动后固定目标），不是新的数据源。共同规则：
+四个页都是**当前项目或 Run 的上下文视图**，不是新的数据源；个人 Shell 独立放在 composer 下方抽屉，启动后固定目标。检查器最大为窗口宽度的 60%，实际宽度达到 480 时使用工作区布局；聊天优先保留 320 宽，小窗口收缩辅助面板。共同规则：
 
-1. 作用对象是当前项目或当前 Run 的 `host` + `cwd`，不是 GUI 所在机器：Git 优先项目，Files 优先 Run，Shell 启动时同样项目优先。
+1. 作用对象使用目标的 `host` + `cwd`：Git 优先项目，Files 普通浏览优先 Run，聊天文件链接按消息来源固定目标，Shell 启动时项目优先。
 2. 全部走 hc：Git 用 `machine.exec --on <host> --cwd <cwd> git ...`；Files 用 `file.read` / `machine.exec ls`；Terminal 用 `terminal.attach`；Shell 用 `terminal.run` + attach。Browser 是本机 WebView，不经过 hc。
 3. 不在 GUI 里引入 Git 库、文件同步或第三方 WebView 内核；面板只是把 hc 的文本/字节投影到 mygo 原生组件上（见 10.6）。
 4. 面板失败不影响 Chat 和 worker。
 
-当前限制：**Files 只读；Git 只读，写操作交给 worker；Browser 的页面只在真实窗口里渲染**（无窗口的测试只验证状态）。
+当前限制：**Files 编辑需目标机器 Python 3，仅支持不超过 128 KiB 的 UTF-8 文本；Review 采集也需目标机器 Python 3；Git 只读，写操作交给 worker；Review 关系视图只覆盖快照内 Go/JavaScript/Python 的直接 import 声明，不是调用图；Browser 的页面与原生 DevTools 只在真实窗口里渲染**（无窗口测试使用 fake 验证状态和入口）。真实 AI 分析、真实远端 hc 采集与真实窗口交互尚未验证。
 
 **Browser**
 
 - 单独一页，用 **mygo 自带 WebView**：窗口创建时 `win.NewWebView`，页内 `ui.WebView` 放进检查器。它用系统已有内核（WKWebView / WebKitGTK / WebView2），不引第三方依赖或前端构建链。
-- 地址栏是唯一输入；Enter 或前往按钮才加载。`localhost` 补 `http://`，其它无 scheme 的地址补 `https://`；后退 / 刷新 / 前往都是图标。
+- 宽版提供真实 `WebView.Page().OpenDevTools()` 入口，创建页面时显式启用 DevTools；停靠方式由平台 WebView 决定，不承诺自定义内嵌停靠。
+- 地址栏是导航输入；Enter 或前往按钮才加载。`localhost` 补 `http://`，其它无 scheme 的地址补 `https://`；后退 / 刷新 / 前往都是图标。
 - 它属于本机：能打开什么取决于本机网络；远端 dev server 需要 Tailscale Serve / `ssh -L`，或由 worker 处理。
+- 拾取图标仅选择顶层文档元素，拒绝 iframe / object / embed 内部；可见文字、属性和 selector 均有界，不读输入值或整页 HTML。结果作为不可信引用追加到当前聊天草稿，保留原文、选区与附件，不自动发送。Esc、导航、切聊天、关闭面板或 120 秒超时会取消；chat/token/导航世代检查丢弃迟到结果。Eval 使用 pageWorld，结果不能视为可信 DOM 证据；绑定来源、取消、草稿保留与工具栏边界由回归测试覆盖。
 - 不把整个应用变成 WebView：Chat / Git / Files / Terminal / Shell 仍是 `ui` 原生组件；菜单、弹窗、Toast 仍由 mygo 绘制在它之上。
 - 让 agent 打开网站是 worker 的能力，不是这个面板。
 
@@ -855,18 +864,25 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 - 渲染：status/log 用 `ui.Table`；patch 用 `editor.DiffView`（unified + wrap）。二进制、纯重命名/模式变化、untracked 目录显示 note；无法解析但非空的段保留原文。
 - **截断**：每次 diff/stat/commit/全部改动读取最多 1 MiB 且最多 2000 行（`internal/git/git.go` 的 `clamp`）；hc 传输截断也计入。被截的段保留能解析的 hunk，尾部不完整内容丢弃，UI 用警告图标提示。status/log 被 hc 截断时同样标记。
 - 不做 Git 缓存/索引；每次打开面板现查。
+- **Review**：Git 页的 Review 是只读固定快照审查。模式为工作区（HEAD→采集时工作区，含未跟踪）、仅暂存（HEAD→index）、单提交（第一父提交→提交，根提交用空树）与提交范围（共同祖先或两端直接比较，默认直接比较）；仓库、worktree、提交均用现有原生选择器。采集经目标机器 `python3 -I` helper，统一 argv、literal pathspec，禁用外部 diff/textconv，不写 Git 对象或 index；快照记录 owner/machine/repo/worktree、解析后 SHA、文件旧新内容摘要、patch、覆盖范围和未读取原因。
+- Review 快照只写用户缓存目录下的 `jijm/git-review` 私有目录，不写仓库：每 owner 最多 3 份、全局 8 份 / 32 MiB，按内容指纹校验身份与不可变性。「检查变化」只更新 current / stale / unknown，不清空旧快照；刷新保存新快照，保存失败保留旧快照并报错。
+- Review 视图为 Diff / 讲解 / 问题 / 关系，Diff 用原生 DiffView，证据跳转快照文件与行并可返回来源。分析必须点「分析」显式启动，经独立 sidecar（`review.mjs`）运行：`tools: []`、禁止 MCP/插件/设置源及任何工具调用，只接收冻结快照 JSON 并返回结构化结果；问题一律标待验证，不把模型自报当复现。取消/超时回收整个进程组，迟到结果按 task/generation 身份丢弃。
+- 问题只能手动「添加到修复草稿」：把所选问题及证据追加到快照所属聊天的现有草稿，不自动发送、不改图片或待发队列。关系视图只解析快照内 Go / JavaScript / Python 的直接 import / export-from 声明，模块节点是字面量、不解析到文件，明确不是调用图；其他语言只保留文件节点。JS/Python 走有界词法扫描，不是完整解析器：裸 `/`、`<`、模板插值、f-string 等无法识别的语法会使该版本不产出关系，并在限制列表中说明。
 
 **Files**
 
-- 只读。根是选中 Run 的 cwd（优先），没有 Run 时退回项目 path；不能向上越过这个根。
+- 支持文件名/内容搜索与文本编辑；宽版并排显示导航和文档。普通浏览以选中 Run 的 cwd（优先）或项目 path 为根。聊天链接使用 `ChatItem.FileOrigin` 捕获的聊天/项目/机器，不受无关 Run 选择影响；明确链接超出项目时以文件父目录为浏览根，机器不变。目录导航不能向上越过所绑定的根。
+- Markdown 文件链接、有限 inline-code 路径和已知 Read/Edit/Write/apply_patch 工具条目可打开 Files；支持绝对/相对路径、带空格的链接及 `path:line` / `#Lxx`，只定位起始行。普通图片链接仍打开图片预览。不从任意 prose、代码块或 Bash 输出猜文件。打开文件与 diff 都经过脏稿保存/丢弃/取消；后台 I/O 有界、请求合并，切聊天与旧请求回包会失效。
+- 同文件条目去重；“本次工具改动”从成功工具的可靠 patch / 结构化 hunk 逐次累计 +新增/-删除，“当前工作区差异”从目标机器真实 Git numstat 获取暂存与未暂存之和，未跟踪文件用 no-index。两种范围以独立图标/tooltip 区分，统一 diff 使用原生 DiffView，专用 patch 保留只读原文。没有可靠数据、二进制或历史缺结构化结果时不编造计数；工具累计不等于工作区净差异。
 - 目录列表：`machine.exec ls -1Ap -- <dir>`，用 `ui.List`（stable key = path）虚拟化渲染，只构建可见行；`..` 只在根内可用。路径选择器同规则。
-- 文本文件：`file.read` 后只读显示；预览上限 512 KB，超出标记截断；含 NUL 字节视为二进制，只显示大小。
+- 文本编辑/搜索经目标机器 Python 3 helper；只编辑不含 NUL、最多 128 KiB 的 UTF-8 文本，超限或非文本只读。草稿只在内存；保存做版本检查、锁和临时文件替换，但不能完全排除不遵守锁的外部写入 TOCTOU。
+- 搜索最多扫描 5000 项 / 16 MiB，返回 200 命中；固定排除 `.git`、`node_modules`、`vendor`、`.venv`、`dist`、`build`，不读取 `.gitignore`。
 - 图片：PNG/JPEG/GIF/WebP 直接预览。本机读文件；远端用 `machine.exec base64 <path>`（argv，不经 shell）取回字节再解码。超过 5 MB、输出被截断、解码失败或宽×高超过 40 MP 时保留二进制占位并说明原因。
-- 不写文件、不做同步或监听；需要编辑或实时看变化时用 worker 或 Terminal。
+- 不做文件同步或实时监听；超出编辑/搜索边界的操作仍使用 worker 或 Terminal。
 
 **Shell**
 
-见 4.8：自有交互 shell，启动时绑定项目（优先）或选中 Run 的 machine + cwd，之后不随选择切换；头部重启/关闭均 kill + rm，App 退出时清理。
+见 4.8：composer 下方内嵌抽屉中的自有交互 shell，启动时绑定项目（优先）或选中 Run 的 machine + cwd，之后不随选择切换；入口/小叉只隐藏并保留会话与目标，普通 Esc 进入终端。显式重启才 kill + rm 并改用当前目标，App 退出时清理。
 
 ### 10.6 原生组件映射（mygo first）
 
@@ -885,7 +901,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 | run 卡片的输出 | `ui.Text` / `ui.Scroll` | `terminal.read` 的文本快照 |
 | Terminal 页 | `plugins/terminal`（Ghostty VT） | 接 `terminal.attach` framed 流；不自己写 VT 解析 |
 | Shell 页 | `plugins/terminal` + hc `terminal.run` | 自己的进程，独立于选中 Run；同样不写 VT 解析 |
-| 文本文件预览（Files） | `ui.TextArea`（只读）+ 等宽字体 | 只读；不写文件 |
+| 文本文件（Files） | 原生编辑器 / `ui.TextArea` + 等宽字体 | 有界 UTF-8 编辑与保存；不支持的文件只读 |
 | 布局 | `ui.Split` / `ui.Tabs` / `ui.Scroll` | Chat 主区 + Sidebar + 右侧检查器 |
 | 确认 / 选择 | `ui.Modal` / `ui.Popover` / `ui.Combobox` | 例如结束 / 移除的确认、选择模板 |
 | 通知 | `ui.Context.AddToast` + 原生通知 | 去重规则见 9.3 |
@@ -910,7 +926,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 
 **聊天内显示**（`internal/app/chat_images.go`）
 
-- assistant 文本里的本地 Markdown 图片（`![…](path)`）在文字下方显示；`http(s)://`、`data:` 和其它 scheme 不读。相对路径依次相对选中 Run 的本地 cwd、活动项目 path、App 默认 cwd 解析；绝对路径按原样。
+- assistant 文本里的本地 Markdown 图片（`![…](path)`）在文字下方显示；`http(s)://`、`data:` 和其它 scheme 不读。相对路径按消息捕获的聊天/项目目录解析，绝对路径保留原目标机器，不依赖当前选中的无关 Run。普通图片链接打开原生图片预览，远端经 hc 取回字节；请求绑定聊天与世代，迟到结果丢弃。
 - 每条回复最多解析 8 个图片；缩略图框 320×240，小图不放大。解码在后台 goroutine；结果按路径 + 文件大小 + mtime 缓存，LRU 上限 64 项 / 256 MiB（按压缩文件字节计），超出逐出最久未用。失败后 1 秒再试，方便 worker 正在写文件的情况；超像素的失败永久忽略，不反复报错。
 - 活动项目在远端时，Markdown 图片只显示图标 + 路径，不在本机读文件。
 - 工具行显示它命令或结果里第一个绝对图片路径的缩略图（各只扫前 8 KiB，命令优先），框 160×120；路径不存在或解码失败时静默不显示。
@@ -988,7 +1004,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 | Git status / diff --stat / log | v1 面板 | `machine.exec --on box --cwd <cwd> git --no-pager ...` | 只读；写操作交给 worker |
 | 文件浏览（列目录） | v1 面板 | `machine.exec --on box ls -1Ap -- <dir>` | 只读；不能越过 Run 的 cwd / 项目根 |
 | 文本文件显示 | v1 面板 | `file.read --on box <path>` | 只读；预览 512 KB，含 NUL 视为二进制 |
-| 文本文件编辑 | 不做 | 交给 worker 或 Terminal | 面板不写文件、不同步 |
+| 文本文件编辑 | 已实现 | 目标机器 Python 3 helper | UTF-8、≤128 KiB；内存草稿，版本检查后保存；不同步，外部不守锁写入仍可能竞争 |
 | Claude transcript 回放 | v1 | 本机与远端都只读尾部 8 MiB（本机 `ReadAt`，远端 `machine.exec tail -c`） | 失败留一条提示；瞬时错误可重试；远端符号链接路径可能对不上 |
 | Browser（外部网站） | v1 面板 | mygo `ui.WebView`（本机内核） | 与远端无关；页面只在真实窗口渲染 |
 | Browser（远端 dev server） | 需额外通路 | Tailscale Serve / `ssh -L` 转发，或远端 headless + CDP | hc 不做端口转发；GUI 不管 Tailscale |
@@ -1027,7 +1043,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - untracked 目录无法 diff，只显示 note；二进制、纯重命名/模式变化也只显示 note。
   - commit diff 固定对第一父提交；根提交回退 `git show --root`。
   - worktree 选择器只在仓库有多个 worktree 时出现。
-- **Files**：只读；文本预览上限 512 KB，超出标记截断；含 NUL 视为二进制，只显示大小。图片预览上限 5 MB / 40 MP；远端图片经 `machine.exec base64` 读取，失败或截断保留二进制占位。目录列表与路径选择器只构建可见行。
+- **Files**：编辑依赖目标机器 Python 3，限不含 NUL、≤128 KiB 的 UTF-8 文本；草稿只存内存。搜索限 5000 项 / 16 MiB / 200 命中，固定排除、不读取 `.gitignore`。保存有版本检查、锁和临时替换，仍存在不守锁外部写入的 TOCTOU 边界（见 10.5）。图片预览上限 5 MB / 40 MP；远端图片经 `machine.exec base64` 读取，失败或截断保留二进制占位。目录列表与路径选择器只构建可见行。
 - **Shell**：每个 App 一个，启动时固定 machine + cwd；切换项目/Run 不会改目标，必须重启。它不是 worker，不经过编排器。
 - **设置**
   - 只写本地 `settings.json`；hc / Node 路径必须是本机可执行文件，sidecar 路径必须是本机文件，只能通过选择器或自动检测写入，不能手填。
@@ -1102,7 +1118,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 ### M5 — 检查器面板（已实现）
 
-- 右侧检查器：Git / Terminal / Files / Browser / Shell 五个图标页；Git 优先项目，Files 优先选中的 Run，Shell 启动时项目优先。
+- 右侧检查器：Git / Terminal / Files / Browser 五个图标页；Git 优先项目，Files 优先选中的 Run，Shell 启动时项目优先。
 - Git 只读（status / diff --stat / log / per-file / commit / 全部改动 / worktree，渲染用 `ui.Table` / `editor.DiffView`）；Files 只读浏览（`ls -1Ap` / `file.read`）；Browser 用 mygo WebView，只在真实窗口渲染；Shell 是自己的 hc 终端。
 - 验收：面板只读不落库；断开远端时面板失败但 Chat/worker 不受影响。
 

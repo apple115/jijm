@@ -1,44 +1,90 @@
 package app
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
+
+	"jijm/internal/claude"
+	"jijm/internal/hc"
 )
 
-// notificationTimeout bounds osascript, so a blocked system call cannot
-// leave a stuck child behind. The UI thread never waits for it.
-const notificationTimeout = 5 * time.Second
+type notificationTurn struct {
+	generation int
+	active     bool
+	resultID   string
+}
 
-// notifyTurnEnd tells the person a chat's turn is over. It is skipped
-// when the setting is off and when jijm is already in front, and a
-// failure is silent: a notification must never affect the conversation.
-func (a *App) notifyTurnEnd(c *chatState) {
-	if c == nil || !a.cfg.notificationsEnabled() {
+// Only the live event entry point records turns. Transcript replay never
+// passes here. result ends orchWorking before turn_end, so remember it
+// separately; duplicate result/turn_end frames must not notify twice.
+func (a *App) trackNotificationTurn(c *chatState, m claude.Message) {
+	if c == nil {
 		return
 	}
-	// Headless: no window and no injected notifier means there is no
-	// person to tell (tests and embedded use).
-	if a.notifier == nil && a.win == nil {
+	if a.notifications.turns == nil {
+		a.notifications.turns = make(map[string]notificationTurn)
+	}
+	turn := a.notifications.turns[c.meta.ID]
+	if turn.generation != c.generation {
+		turn = notificationTurn{generation: c.generation}
+	}
+	if m.Type == "event" {
+		var msg sdkMessage
+		if json.Unmarshal(m.Event, &msg) == nil {
+			switch msg.Type {
+			case "assistant", "user":
+				turn.active = msg.Message != nil
+			case "result":
+				if msg.UUID != "" && msg.UUID != turn.resultID {
+					turn.active = true
+					turn.resultID = msg.UUID
+				} else if c.orchWorking {
+					turn.active = true
+				}
+			}
+		}
+	}
+	if m.Type == "turn_end" && c.orchWorking {
+		turn.active = true
+	}
+	if m.Type == "error" && m.Scope == "" {
+		turn.active = false
+	}
+	a.notifications.turns[c.meta.ID] = turn
+}
+
+func (a *App) notifyTurnEnd(c *chatState, failed bool) {
+	if c == nil {
 		return
 	}
-	if a.windowInFront() {
+	turn := a.notifications.turns[c.meta.ID]
+	if !turn.active {
 		return
 	}
+	turn.active = false
+	a.notifications.turns[c.meta.ID] = turn
 	body := c.meta.Title
 	if body == "" {
 		body = "jijm"
 	}
-	fn := a.notifier
-	if fn == nil {
-		fn = notifyMacOS
+	title := "jijm"
+	if failed {
+		title = "聊天出错"
 	}
-	// Off the UI thread: showing a notification waits on the system.
-	go func() { _ = fn("jijm", body) }()
+	a.deliverNotification(mygo.NotificationOptions{
+		ID:    notificationID(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}),
+		Title: title, Body: body, Group: "chat:" + c.meta.ID,
+	})
+}
+
+func (a *App) deliverNotification(opts mygo.NotificationOptions) {
+	if !a.cfg.notificationsEnabled() || a.windowInFront() {
+		return
+	}
+	a.notificationOperation(notificationSend, opts)
 }
 
 // windowInFront reports whether jijm is already the active app, in which
@@ -50,25 +96,6 @@ func (a *App) windowInFront() bool {
 	return a.win != nil && mygo.App.IsActive()
 }
 
-// notifyMacOS shows a native notification with osascript. It returns the
-// command's error to a caller that supplies its own notifier; production
-// ignores it.
-func notifyMacOS(title, body string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), notificationTimeout)
-	defer cancel()
-	script := "display notification " + appleScriptLiteral(body) +
-		" with title " + appleScriptLiteral(title)
-	return exec.CommandContext(ctx, "osascript", "-e", script).Run()
-}
-
-// appleScriptLiteral quotes s as an AppleScript string literal, escaping
-// the backslash and the quote.
-func appleScriptLiteral(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	return `"` + s + `"`
-}
-
 // watchNotifications notifies once per (address, turn, status) when a
 // worker enters blocked, error, done, lost or removed
 // (docs/architecture.md 9.3). The first snapshot after start or reconnect
@@ -77,23 +104,56 @@ func appleScriptLiteral(s string) string {
 // turn are silent; a different status is news again, so lost and the
 // removed that follows it each notify once.
 func (a *App) watchNotifications(reset bool) {
-	if reset || !a.notifySeeded {
+	seed := reset || !a.notifySeeded
+	if seed || a.notified == nil {
 		a.notified = make(map[string]bool, len(a.runs))
-		for _, r := range a.runs {
-			if key := notifyKey(r); key != "" {
-				a.notified[key] = true
-			}
-		}
-		a.notifySeeded = true
-		return
 	}
+	previous := a.notifications.runs
+	a.notifications.runs = make(map[string]Run, len(a.runs))
 	for _, r := range a.runs {
+		a.notifications.runs[r.Terminal] = r
 		key := notifyKey(r)
 		if key == "" || a.notified[key] {
 			continue
 		}
+		old, known := previous[r.Terminal]
+		if seed {
+			a.notified[key] = true
+			continue
+		}
+		// A turn counter or heartbeat alone is not a status transition;
+		// leave its key free for the real transition that may follow.
+		if known && old.ID == r.ID && old.Status == r.Status {
+			continue
+		}
 		a.notified[key] = true
 		a.notifyRun(r)
+	}
+	a.notifySeeded = true
+}
+
+func (a *App) applyMissedNotifications(m hc.Missed) {
+	a.notifySeeded = false // missed is a baseline, not new activity
+	a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals})
+}
+
+// removed disappears from the reducer's projection. Capture the worker
+// before applying that live event, then notify with its click destination.
+func (a *App) notifyRemoved(ev hc.Event) {
+	if ev.Type != "removed" || !a.notifySeeded {
+		return
+	}
+	for _, r := range a.runs {
+		if r.Terminal != ev.Terminal {
+			continue
+		}
+		r.Status = "removed"
+		key := notifyKey(r)
+		if !a.notified[key] {
+			a.notified[key] = true
+			a.notifyRun(r)
+		}
+		return
 	}
 }
 
@@ -108,33 +168,13 @@ func notifyKey(r Run) string {
 	return ""
 }
 
-// notifyRun shows the native notification for a worker's terminal state.
-// It obeys the same completion-notification switch as notifyTurnEnd and is
-// silent while jijm is in front. The injected notifier is the test seam;
-// production uses mygo so a click keeps its run id.
+// notifyRun shares the same permission and delivery path as chat turns.
 func (a *App) notifyRun(r Run) {
-	if !a.cfg.notificationsEnabled() {
-		return
-	}
-	if a.windowInFront() {
-		return
-	}
 	title, body := runNotification(r)
-	if fn := a.notifier; fn != nil {
-		_ = fn(title, body)
-		return
-	}
-	// Not packaged: mygo cannot notify without an app bundle, and there is
-	// no window to click back to.
-	if a.win == nil || !mygo.NotificationsSupported() {
-		return
-	}
-	_ = mygo.NewNotification(mygo.NotificationOptions{
-		ID:    "run:" + r.ID,
-		Title: title,
-		Body:  body,
-		Group: "jijm",
-	}).Show()
+	a.deliverNotification(mygo.NotificationOptions{
+		ID:    notificationID(notificationTarget{Run: r.ID, Chat: r.ChatID, Project: r.Project}),
+		Title: title, Body: body, Group: "jijm",
+	})
 }
 
 // runNotification is the plain-text title and body for a worker. The body
@@ -191,6 +231,7 @@ func (a *App) RevealRun(id string) {
 // applyPendingReveal retries a remembered notification click. It is a
 // no-op when there is none or the run is still missing.
 func (a *App) applyPendingReveal() {
+	a.applyNotificationTarget()
 	if a.pendingReveal == "" {
 		return
 	}

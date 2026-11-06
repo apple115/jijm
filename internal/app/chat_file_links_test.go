@@ -1,0 +1,377 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"jijm/internal/hc"
+)
+
+func TestChatFileDestinationBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		dest, path string
+		line       int
+	}{
+		{"src/main.go:12", "src/main.go", 12}, {"main.go:12:4", "main.go", 12},
+		{"</tmp/a b.go:23>", "/tmp/a b.go", 23}, {"src/a%20b.go#L9", "src/a b.go", 9},
+		{"./src/main.go#L2-L7", "src/main.go", 2}, {"README", "README", 0},
+		{"/tmp/a%23b.go", "/tmp/a#b.go", 0}, {"../other/main.go", "../other/main.go", 0},
+	} {
+		ref, ok := chatFileDestination(tc.dest)
+		if !ok || ref.path != tc.path || ref.line != tc.line {
+			t.Fatalf("%q = %+v %v", tc.dest, ref, ok)
+		}
+	}
+	for _, bad := range []string{"#heading", "https://host/a.go", "file:///tmp/a.go", "//host/a.go", "javascript:alert", "mailto:x@y", "main.go?raw=1", "a.go#word", "a%00.go", "a/", "~/a.go"} {
+		if ref, ok := chatFileDestination(bad); ok {
+			t.Fatalf("accepted %q: %+v", bad, ref)
+		}
+	}
+	refs := chatTextFiles("prose main.go and +99/-5. `identifier` `go test ./a.go` `a.go:3` [link](<src/a b.go#L4>) [same](a.go) ![picture](shot.png)\n\n```go\n[no](other.go)\n```\n")
+	if len(refs) != 2 || refs[0].path != "a.go" || refs[0].line != 3 || refs[1].path != "src/a b.go" {
+		t.Fatalf("refs %+v", refs)
+	}
+}
+
+func chatFileFixture(t *testing.T, text string) (*App, *ui.Tester, chan func()) {
+	t.Helper()
+	a := New("")
+	a.projects = []Project{{ID: "p", Path: "/srv/project", Machine: "chat-box"}}
+	a.active().meta.ProjectID = "p"
+	a.appendAssistant("as:files", text)
+	a.runs = []Run{{ID: "unrelated", Host: "other-box", Cwd: "/other", ChatID: "other"}}
+	a.selectedRun = "unrelated"
+	a.files.rpc = &fakeFilesRPC{execRes: okExec(`{"text":"one\n世界\nthree\n","revision":"rev","size":20}`)}
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	tt := ui.NewTester(a.View, 1200, 760)
+	tt.Frame()
+	return a, tt, posted
+}
+
+func TestChatFileMarkdownClickLineAndRemoteIsolation(t *testing.T) {
+	for _, dest := range []string{"<src/a b.go:2>", "src/a%20b.go#L2", "</srv/project/src/a b.go#L2>"} {
+		t.Run(dest, func(t *testing.T) {
+			a, tt, posted := chatFileFixture(t, "[查看]("+dest+")")
+			if err := clickImageLink(tt); err != nil {
+				t.Fatal(err)
+			}
+			if !a.git.open || a.inspector.tab != inspectorFiles || a.files.req.file != "/srv/project/src/a b.go" || a.files.req.target.on != "chat-box" {
+				t.Fatalf("request %+v", a.files.req)
+			}
+			if a.files.workspace.jumpLine != 2 {
+				t.Fatalf("jump %d", a.files.workspace.jumpLine)
+			}
+			nextPost(t, posted)
+			tt.Frame()
+			if a.files.workspace.jumpLine != 0 || !tt.HasText("files preview") {
+				t.Fatal("line jump did not reach native preview")
+			}
+			fake := a.files.rpc.(*fakeFilesRPC)
+			if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "chat-box" || fake.reads != 0 {
+				t.Fatalf("wrong machine %+v", fake)
+			}
+			if a.imagePreview.open || len(tt.OpenedURLs()) != 0 {
+				t.Fatal("file misrouted")
+			}
+			a.syncFilesPanel()
+			if a.files.req.target.on != "chat-box" || a.files.req.file == "" {
+				t.Fatal("worker stole target")
+			}
+		})
+	}
+}
+
+func TestChatFileCapturesInactiveMessageOrigin(t *testing.T) {
+	a := New("")
+	origin := newChatState("origin", "p")
+	a.chats = append(a.chats, origin)
+	a.projects = []Project{{ID: "p", Path: "/old", Machine: "remote"}}
+	a.appendAssistantFor(origin, "as:old", "[code](file.go)")
+	a.projects[0].Path, a.projects[0].Machine = "/new", "other"
+	a.loadActiveMirror(origin)
+	a.openChatFile(origin.items[0].FileOrigin, chatFileRef{path: "file.go"}, nil)
+	if a.files.req.target.on != "remote" || a.files.req.file != "/old/file.go" {
+		t.Fatalf("origin changed %+v", a.files.req)
+	}
+}
+
+func TestChatFileUnknownAndProjectlessRemoteOrigin(t *testing.T) {
+	a := New("")
+	a.cwd = "/local"
+	a.active().meta.ProjectID = "missing"
+	if o := a.chatFileOriginFor(a.active()); o.err == "" {
+		t.Fatal("missing project became local")
+	}
+	a.active().meta.ProjectID = ""
+	a.runs = []Run{{ID: "remote", ChatID: a.activeChatID, Host: "remote", Cwd: "/remote"}, {ID: "selected", Host: "other", Cwd: "/other"}}
+	a.selectedRun = "selected"
+	o := a.chatFileOriginFor(a.active())
+	if o.target.on != "remote" || o.target.root != "/remote" {
+		t.Fatalf("origin %+v", o)
+	}
+	a.runs = append(a.runs, Run{ChatID: a.activeChatID, Host: "different", Cwd: "/different"})
+	if a.chatFileOriginFor(a.active()).err == "" {
+		t.Fatal("ambiguous origin accepted")
+	}
+}
+
+func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
+	for _, action := range []string{"save", "discard", "cancel", "switch"} {
+		t.Run(action, func(t *testing.T) {
+			a, tt, _ := chatFileFixture(t, "[查看](next.go:2)")
+			a.files.rpc = nil
+			old := filesDocument{target: filesTarget{key: "old", on: "old-box", root: "/old"}, path: "/old/draft.go", original: "before", text: "draft", revision: "rev"}
+			a.files.workspace.document = old
+			a.files.req = filesRequest{target: old.target, file: old.path}
+			a.files.data = filesData{file: old.path, text: old.original, revision: "rev"}
+			if err := clickImageLink(tt); err != nil {
+				t.Fatal(err)
+			}
+			w := &a.files.workspace
+			if w.next == nil || w.next.line != 2 || w.document != old {
+				t.Fatal("draft lost")
+			}
+			a.syncFilesPanel()
+			if w.next == nil || w.next.link == nil || w.next.line != 2 {
+				t.Fatal("sync replaced pending link")
+			}
+			switch action {
+			case "save":
+				a.applyFilesSave(old, filesReply{}, errors.New("conflict"))
+				if !w.dirty() || w.next == nil {
+					t.Fatal("failed save lost draft")
+				}
+				a.applyFilesSave(old, filesReply{Revision: "saved"}, nil)
+			case "discard":
+				a.discardFilesDocument()
+			case "cancel":
+				tt.Frame()
+				if err := tt.Click("cancel file navigation"); err != nil {
+					t.Fatal(err)
+				}
+				if w.next != nil || w.document != old {
+					t.Fatal("cancel lost draft")
+				}
+				return
+			case "switch":
+				other := newChatState("other", "")
+				a.chats = append(a.chats, other)
+				a.loadActiveMirror(other)
+				if w.next != nil || w.document != old {
+					t.Fatal("chat switch retained pending action or lost draft")
+				}
+				return
+			}
+			if a.files.req.file != "/srv/project/next.go" || a.files.req.target.on != "chat-box" || w.jumpLine != 2 {
+				t.Fatalf("resume %+v jump %d", a.files.req, w.jumpLine)
+			}
+		})
+	}
+	a, _, _ := chatFileFixture(t, "done")
+	a.files.workspace.document = filesDocument{path: "/old", text: "dirty", original: "clean"}
+	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{path: "next.go"}, &chatFileDiffRequest{patch: "--- next.go\n+++ next.go\n@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1})
+	if a.files.workspace.next == nil || a.files.workspace.next.diff == nil || !a.files.workspace.dirty() {
+		t.Fatal("diff bypassed draft guard")
+	}
+	a.discardFilesDocument()
+	if a.files.data.diff == nil || a.files.workspace.document.path != "" {
+		t.Fatal("diff navigation failed")
+	}
+}
+
+func TestChatFileLateRepliesAndBoundedQueue(t *testing.T) {
+	a, _, posted := chatFileFixture(t, "done")
+	o := a.chatFileOriginFor(a.active())
+	a.openChatFile(o, chatFileRef{path: "first.go"}, nil)
+	for i := 0; i < 20; i++ {
+		a.openChatFile(o, chatFileRef{path: fmt.Sprintf("file%d.go", i)}, nil)
+	}
+	if !a.files.busy || a.files.pending == nil || a.files.pending.file != "/srv/project/file19.go" {
+		t.Fatal("queue did not coalesce")
+	}
+	nextPost(t, posted)
+	nextPost(t, posted)
+	if a.files.workspace.document.path != "/srv/project/file19.go" {
+		t.Fatal("stale read replaced last click")
+	}
+	a.openChatFile(o, chatFileRef{path: "late.go"}, nil)
+	original := a.active()
+	other := newChatState("other", "")
+	a.chats = append(a.chats, other)
+	a.loadActiveMirror(other)
+	a.loadActiveMirror(original)
+	nextPost(t, posted)
+	if a.files.workspace.document.path != "" {
+		t.Fatal("round trip chat switch accepted stale read")
+	}
+}
+
+func TestChatToolStructuredCountsAndDedup(t *testing.T) {
+	a := New("")
+	a.cwd = "/repo"
+	a.applySDK(json.RawMessage(`{"type":"assistant","uuid":"u","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"main.go","old_string":"ignored","new_string":"ignored"}}]}}`))
+	a.applySDK(json.RawMessage(`{"type":"user","tool_use_result":{"filePath":"/repo/main.go","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":2,"lines":["-old","+new","+two"]}],"gitDiff":{"additions":999,"deletions":999}},"message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"changed +9000 -9000"}]}}`))
+	item := a.chat[0]
+	if len(item.Files) != 1 || !item.Files[0].counted || item.Files[0].added != 2 || item.Files[0].deleted != 1 {
+		t.Fatalf("counts %+v", item.Files)
+	}
+	refs := mergeChatFileRefs(append([]chatFileRef(nil), item.Files...), chatTextFiles("[file](main.go) `main.go:2`"), "/repo")
+	if len(refs) != 1 || refs[0].added != 2 {
+		t.Fatalf("dedup %+v", refs)
+	}
+	for _, raw := range []string{
+		`{"filePath":"main.go","structuredPatch":[]}`,
+		`{"filePath":"main.go","structuredPatch":[{"oldStart":1,"oldLines":4,"newStart":1,"newLines":2,"lines":["-old","+new"]}]}`,
+		`{"filePath":"main.go","staged":true,"structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]}`,
+	} {
+		it := ChatItem{ToolName: "Write", ToolOK: true, ToolDone: true, Files: chatToolFiles("Write", json.RawMessage(`{"file_path":"main.go","content":"a\nb\nc\n"}`))}
+		updateChatToolFiles(&it, nil, json.RawMessage(raw))
+		if len(it.Files) != 1 || it.Files[0].counted {
+			t.Fatalf("invented stats %s: %+v", raw, it.Files)
+		}
+	}
+	patch := "*** Begin Patch\n*** Update File: src/a.go\n@@\n-old\n+new\n+more\n*** Delete File: old.go\n*** End Patch\n"
+	input, _ := json.Marshal(map[string]string{"patch": patch})
+	refs = chatToolFiles("apply_patch", input)
+	if len(refs) != 2 || refs[0].added != 2 || refs[0].deleted != 1 || refs[1].counted {
+		t.Fatalf("patch %+v", refs)
+	}
+	failed := completedChatFiles(ChatItem{Files: refs, ToolDone: true, ToolOK: false})
+	if failed[0].counted || failed[0].patch != "" {
+		t.Fatal("failed tool claimed changes")
+	}
+	if len(chatToolFiles("Bash", json.RawMessage(`{"command":"echo main.go +30 -2"}`))) != 0 {
+		t.Fatal("shell prose parsed")
+	}
+}
+
+type chatFileThreadRPC struct {
+	ui   uint64
+	onUI atomic.Bool
+	spec hc.ExecSpec
+}
+
+func (f *chatFileThreadRPC) FileRead(context.Context, string, string) (string, error) {
+	return "", errors.New("unexpected file read")
+}
+func (f *chatFileThreadRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
+	f.spec = spec
+	if currentGoroutineID() == f.ui {
+		f.onUI.Store(true)
+	}
+	return okExec(`{"text":"remote content","size":14,"revision":"remote"}`), nil
+}
+
+func TestChatFileRemoteNamesakeAndIOThread(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "same.go")
+	if err := os.WriteFile(path, []byte("LOCAL"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, _, posted := chatFileFixture(t, "done")
+	a.projects[0].Path = root
+	fake := &chatFileThreadRPC{ui: currentGoroutineID()}
+	a.files.rpc = fake
+	a.openChatFile(a.chatFileOriginFor(a.active()), chatFileRef{path: path}, nil)
+	nextPost(t, posted)
+	if fake.onUI.Load() || fake.spec.On != "chat-box" || a.files.data.text != "remote content" {
+		t.Fatal("remote route used local disk or UI thread")
+	}
+	bytes, _ := os.ReadFile(path)
+	if string(bytes) != "LOCAL" {
+		t.Fatal("link modified source")
+	}
+}
+
+type chatWorkspaceRPC struct{ specs []hc.ExecSpec }
+
+func (f *chatWorkspaceRPC) FileRead(context.Context, string, string) (string, error) {
+	return "", errors.New("unexpected file read")
+}
+func (f *chatWorkspaceRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
+	f.specs = append(f.specs, spec)
+	args := strings.Join(spec.Argv, " ")
+	switch {
+	case strings.Contains(args, "rev-parse"):
+		return okExec("/srv/project\n"), nil
+	case strings.Contains(args, "ls-files"):
+		return okExec("main.go\x00"), nil
+	case strings.Contains(args, "--numstat"):
+		return okExec("3\t1\tmain.go\x00"), nil
+	default:
+		return okExec("diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1 +1,3 @@\n-old\n+one\n+two\n+three\n"), nil
+	}
+}
+
+func TestChatFileWorkspaceDiffClickAndStaleReply(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		a, tt, posted := chatFileFixture(t, "[查看](main.go)")
+		fake := &chatWorkspaceRPC{}
+		a.files.rpc = fake
+		if err := tt.Click("chat workspace diff main.go"); err != nil {
+			t.Fatal(err)
+		}
+		if a.files.req.diff == nil || !a.files.req.diff.workspace || !a.files.loading {
+			t.Fatal("workspace diff did not start")
+		}
+		if stale {
+			other := newChatState("other", "")
+			a.chats = append(a.chats, other)
+			a.loadActiveMirror(other)
+		}
+		nextPost(t, posted)
+		if stale {
+			if a.files.data.diff != nil {
+				t.Fatal("stale workspace diff applied")
+			}
+			continue
+		}
+		tt.Frame()
+		if a.files.data.diff == nil || !a.files.data.diff.counted || a.files.data.diff.added != 6 || a.files.data.diff.deleted != 2 {
+			t.Fatalf("workspace counts %+v", a.files.data.diff)
+		}
+		if len(fake.specs) != 6 {
+			t.Fatalf("unbounded or missing reads: %d", len(fake.specs))
+		}
+		for _, spec := range fake.specs {
+			if spec.On != "chat-box" || spec.Line != "" {
+				t.Fatalf("wrong provider %+v", spec)
+			}
+		}
+		if !tt.HasText("+6") || !tt.HasText("-2") {
+			t.Fatalf("counts absent %q", tt.Texts())
+		}
+	}
+}
+
+func TestChatFileActionsNativeToolDiff(t *testing.T) {
+	a, tt, _ := chatFileFixture(t, "[查看](main.go:2)")
+	ref, ok := chatStructuredPatch("main.go", []chatStructuredHunk{{1, 1, 1, 2, []string{"-old", "+new", "+extra"}}})
+	if !ok {
+		t.Fatal("fixture")
+	}
+	chat := a.active()
+	chat.items = []ChatItem{{ID: "tool:edit", Kind: ChatTool, ToolName: "Edit", ToolDone: true, ToolOK: true, FileOrigin: a.chatFileOriginFor(chat), Files: []chatFileRef{ref}}, chat.items[0]}
+	chat.touchItems()
+	a.mirrorActive(chat)
+	tt.Frame()
+	if err := tt.Click("chat tool diff main.go"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.files.data.diff == nil || !tt.HasText("+2") || !tt.HasText("-1") || !tt.HasText("chat diff scope") {
+		t.Fatalf("native diff absent %q", tt.Texts())
+	}
+	if strings.Contains(strings.Join(tt.Texts(), " "), "当前工作区差异") {
+		t.Fatal("scope prose leaked into visible UI")
+	}
+}

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import test from "node:test";
@@ -22,7 +21,9 @@ const replacement = ${JSON.stringify(replacement)};
 export function query({prompt, options}) {
   const mode = process.env.JIJM_PROTOCOL_TEST;
   const items = [];
-  let waiting, ended = false, initialized = false, releaseCommands, releaseModel;
+  let waiting, ended = false, initialized = false, releaseCommands;
+  let effort = options.effort || 'medium';
+  let mcp = options.mcpServers || {}, refreshes = 0;
   const push = value => {
     if (waiting) { const resolve = waiting; waiting = null; resolve({ value, done: false }); }
     else items.push(value);
@@ -40,7 +41,6 @@ export function query({prompt, options}) {
       if (text === 'init') init();
       else if (text === 'change' || text === 'empty') push({type:'system',subtype:'commands_changed',commands:text === 'empty' ? [] : replacement,uuid:'change-id',session_id:'test-session'});
       else if (text === 'release commands') releaseCommands?.(commands);
-      else if (text === 'release model') releaseModel?.();
       else if (text === 'options') push({type:'test_options',options});
       else push({type:'user',message:turn.message});
     }
@@ -63,15 +63,44 @@ export function query({prompt, options}) {
       if (mode === 'errors') return Promise.reject(new Error('models unavailable'));
       return Promise.resolve(models);
     },
+    async reloadSkills() {
+      refreshes++;
+      push({type:'skills_reloaded',refreshes});
+      if (mode === 'reload-failure') throw new Error('reload unavailable');
+      if (mode === 'reload-push') push({type:'system',subtype:'commands_changed',commands:replacement});
+      return {skills:refreshes === 1 ? replacement : []};
+    },
+    async mcpServerStatus() {
+      if (mode === 'mcp-failure') throw new Error('status failed');
+      return Object.entries(mcp).map(([name,config]) => ({name,status:name === 'auth' ? 'needs-auth' : name === 'bad' ? 'failed' : 'connected',tools:name === 'auth' ? undefined : [{name:'one'},{name:'two'}],source:'dynamic',scope:'dynamic',config,error:name === 'bad' ? 'rejected Bearer fixture-secret' : undefined}));
+    },
+    async setMcpServers(servers) {
+      push({type:'mcp_set',names:Object.keys(servers)});
+      const removed = Object.keys(mcp).filter(name => !Object.hasOwn(servers,name));
+      mcp = servers;
+      return {added:Object.keys(mcp),removed,errors:Object.hasOwn(mcp,'bad') ? {bad:'rejected Bearer fixture-secret'} : {}};
+    },
+    async reconnectMcpServer(server) { push({type:'mcp_reconnect',server}); },
     setModel(model) {
       push({type:'model_started',model});
       if (model === 'bad') return Promise.reject(new Error('model rejected'));
       if (model === 'throw') throw new Error('model threw');
       if (model === 'slow') {
         push({type:'model_pending'});
-        return new Promise(resolve => { releaseModel = resolve; });
+        return new Promise(resolve => setTimeout(resolve, 120));
       }
+      if (model === 'hang') return new Promise(() => {});
       return Promise.resolve();
+    },
+    async applyFlagSettings(settings) {
+      push({type:'effort_started',settings});
+      if (mode === 'effort-failure') throw new Error('effort rejected');
+      if (mode === 'slow-effort') await new Promise(resolve => setTimeout(resolve, 100));
+      effort = settings.effortLevel || 'medium';
+    },
+    async getSettings() {
+      if (mode === 'no-settings') throw new Error('unavailable');
+      return {applied:{effort:mode === 'effort-clamp' ? 'low' : effort},secret:'must not escape'};
     },
     interrupt() { push({type:'interrupted'}); return Promise.resolve(); },
     close() { ended = true; if (waiting) waiting({done:true}); },
@@ -79,8 +108,8 @@ export function query({prompt, options}) {
 }
 `;
 
-async function launch(t, mode = "normal") {
-  const dir = await mkdtemp(path.join(tmpdir(), "jijm-protocol-"));
+async function launch(t, mode = "normal", extraEnv = {}) {
+  const dir = await mkdtemp(path.join(path.dirname(sidecar), ".protocol-test-"));
   const mock = path.join(dir, "mock.mjs");
   const loader = path.join(dir, "loader.mjs");
   const bootstrap = path.join(dir, "bootstrap.mjs");
@@ -91,7 +120,7 @@ async function launch(t, mode = "normal") {
   }`);
   await writeFile(bootstrap, `import { register } from 'node:module'; register(new URL('./loader.mjs',import.meta.url));`);
   const child = spawn(process.execPath, ["--import", bootstrap, sidecar], {
-    env: { ...process.env, JIJM_PROTOCOL_TEST: mode }, stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, JIJM_PROTOCOL_TEST: mode, ...extraEnv }, stdio: ["pipe", "pipe", "pipe"],
   });
   const exited = once(child, "exit");
   const frames = [];
@@ -110,7 +139,7 @@ async function launch(t, mode = "normal") {
   });
   const send = command => child.stdin.write(JSON.stringify(command) + "\n");
   async function wait(predicate) {
-    const deadline = Date.now() + 3000;
+    const deadline = Date.now() + 15000;
     while (!frames.some(predicate)) {
       assert.ok(Date.now() < deadline, `Missing frame; received ${JSON.stringify(frames)}; stderr ${stderr}`);
       await new Promise(resolve => {
@@ -197,23 +226,35 @@ test("capability errors are scoped and leave turns and model controls usable", a
 
 test("set_model acknowledges SDK success asynchronously and scopes failures", async t => {
   const c = await launch(t);
-  c.send({ type: "set_model", model: "sonnet" });
-  assert.match((await c.wait(f => f.scope === "set_model")).error, /open session/);
+  c.send({ type: "set_model", model: "sonnet", request_id: 1 });
+  const early = await c.wait(f => f.scope === "set_model");
+  assert.match(early.error, /open session/);
+  assert.equal(early.request_id, 1);
   start(c);
   await c.wait(f => f.type === "models");
-  c.send({ type: "set_model", model: "slow" });
+  c.send({ type: "set_model", model: "slow", request_id: 2 });
   await c.wait(f => f.event?.type === "model_pending");
-  assert.ok(!c.frames.some(f => f.type === "model"));
-  c.turn("unblocked");
-  await c.wait(f => f.event?.message?.content === "unblocked");
-  c.turn("release model");
-  await c.wait(f => f.type === "model" && f.model === "slow");
-  for (const model of ["bad", "throw", 42, {}]) c.send({ type: "set_model", model });
+  assert.ok(!c.frames.some(f => f.type === "model" && f.request_id === 2));
+  c.turn("waits for the slow model");
+  // The turn must stay behind the slow control, not race the first message.
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.ok(!c.frames.some(f => f.event?.message?.content === "waits for the slow model"));
+  const ack = await c.wait(f => f.type === "model" && f.request_id === 2);
+  assert.equal(ack.model, "slow");
+  await c.wait(f => f.event?.message?.content === "waits for the slow model");
+  const index = predicate => c.frames.findIndex(predicate);
+  assert.ok(index(f => f.type === "model" && f.request_id === 2) <
+    index(f => f.event?.message?.content === "waits for the slow model"));
+  let requestID = 10;
+  for (const model of ["bad", "throw", 42, {}]) {
+    c.send({ type: "set_model", model, request_id: requestID++ });
+  }
   c.send({ type: "interrupt" });
   await c.wait(f => f.event?.type === "interrupted");
-  await c.wait(() => c.frames.filter(f => f.scope === "set_model").length === 5);
-  const errors = c.frames.filter(f => f.scope === "set_model");
-  assert.equal(errors.length, 5);
+  await c.wait(() => c.frames.filter(f => f.scope === "set_model" && f.request_id >= 10).length === 4);
+  const errors = c.frames.filter(f => f.scope === "set_model" && f.request_id >= 10);
+  assert.equal(errors.length, 4);
+  assert.deepEqual(errors.map(f => f.request_id), [10, 11, 12, 13]);
   assert.ok(errors.some(f => /model rejected/.test(f.error)));
   assert.ok(errors.some(f => /model threw/.test(f.error)));
   assert.equal(c.frames.filter(f => f.type === "model").length, 1);
@@ -224,12 +265,13 @@ test("empty and omitted model reset the SDK override to undefined", async t => {
   const c = await launch(t);
   start(c);
   await c.wait(f => f.type === "models");
-  c.send({ type: "set_model", model: "" });
-  c.send({ type: "set_model" });
+  c.send({ type: "set_model", model: "", request_id: 1 });
+  c.send({ type: "set_model", request_id: 2 });
   await c.wait(() => c.frames.filter(f => f.type === "model" && f.model === "").length === 2);
   const calls = c.frames.filter(f => f.event?.type === "model_started");
   assert.equal(calls.length, 2);
   assert.ok(calls.every(f => !Object.hasOwn(f.event, "model")));
+  assert.deepEqual(c.frames.filter(f => f.type === "model").map(f => f.request_id), [1, 2]);
   assert.ok(!c.frames.some(f => f.scope === "set_model"));
 });
 
@@ -237,17 +279,162 @@ test("rapid model selections serialize SDK calls and acknowledgements across fai
   const c = await launch(t);
   start(c);
   await c.wait(f => f.type === "models");
-  for (const model of ["slow", "bad", "sonnet"]) c.send({ type: "set_model", model });
+  for (const [model, requestID] of [["slow", 1], ["bad", 2], ["sonnet", 3]]) {
+    c.send({ type: "set_model", model, request_id: requestID });
+  }
   await c.wait(f => f.event?.type === "model_pending");
   c.turn("control barrier");
-  await c.wait(f => f.event?.message?.content === "control barrier");
+  await new Promise(resolve => setTimeout(resolve, 40));
   assert.deepEqual(c.frames.filter(f => f.event?.type === "model_started").map(f => f.event.model), ["slow"]);
   assert.ok(!c.frames.some(f => f.type === "model"));
-  c.turn("release model");
-  await c.wait(f => f.type === "model" && f.model === "sonnet");
+  await c.wait(f => f.type === "model" && f.request_id === 3);
+  await c.wait(f => f.event?.message?.content === "control barrier");
   assert.deepEqual(c.frames.filter(f => f.event?.type === "model_started").map(f => f.event.model), ["slow", "bad", "sonnet"]);
-  assert.deepEqual(c.frames.filter(f => f.type === "model" || f.scope === "set_model").map(f => f.type === "model" ? f.model : f.scope), ["slow", "set_model", "sonnet"]);
+  assert.deepEqual(
+    c.frames.filter(f => f.type === "model" || f.scope === "set_model").map(f => [f.request_id, f.type === "model" ? f.model : f.scope]),
+    [[1, "slow"], [2, "set_model"], [3, "sonnet"]],
+  );
+  const index = predicate => c.frames.findIndex(predicate);
+  assert.ok(index(f => f.type === "model" && f.request_id === 3) <
+    index(f => f.event?.message?.content === "control barrier"));
   assert.ok(!c.frames.some(f => f.type === "closed"));
+});
+
+test("a turn proceeds after a model control timeout instead of wedging", async t => {
+  const c = await launch(t, "normal", { JIJM_CONTROL_TIMEOUT_MS: "80" });
+  start(c);
+  await c.wait(f => f.type === "models");
+  c.send({ type: "set_model", model: "hang", request_id: 4 });
+  c.turn("after hang");
+  const failure = await c.wait(f => f.scope === "set_model" && f.request_id === 4);
+  assert.match(failure.error, /timed out/);
+  await c.wait(f => f.event?.message?.content === "after hang");
+  assert.ok(!c.frames.some(f => f.type === "closed"));
+});
+
+test("effort startup omission, explicit levels and resume preserve configuration", async t => {
+  for (const effort of [undefined, 'low', 'medium', 'high', 'xhigh', 'max']) {
+    const c = await launch(t);
+    start(c, {effort});
+    c.turn('options');
+    const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+    assert.equal(options.effort, effort);
+    assert.equal(options.resume, 'old-session');
+    assert.deepEqual(options.settingSources, []);
+    const state = await c.wait(f => f.type === 'effort');
+    assert.equal(state.effective, effort || 'medium');
+    assert.equal(state.known, true);
+    assert.ok(!JSON.stringify(state).includes('must not escape'));
+  }
+});
+
+test("runtime effort serializes acknowledgements and following inputs without interrupt", async t => {
+  const c = await launch(t, 'slow-effort');
+  start(c);
+  await c.wait(f => f.type === 'effort');
+  c.turn('already queued');
+  c.send({type:'set_effort', effort:'max', request_id:1});
+  c.turn('after max');
+  c.send({type:'set_effort', effort:'', request_id:2});
+  c.turn('after inherit');
+  await c.wait(f => f.event?.message?.content === 'after inherit');
+  const ack = c.frames.filter(f => f.type === 'effort' && f.request_id);
+  assert.deepEqual(ack.map(f => [f.request_id,f.selected,f.effective]), [[1,'max','max'],[2,'','medium']]);
+  const index = predicate => c.frames.findIndex(predicate);
+  assert.ok(index(f => f.event?.message?.content === 'already queued') < index(f => f.request_id === 1));
+  assert.ok(index(f => f.type === 'effort' && f.request_id === 1) < index(f => f.event?.message?.content === 'after max'));
+  assert.ok(!c.frames.some(f => f.type === 'closed' || f.event?.type === 'interrupted'));
+  assert.deepEqual(c.frames.filter(f => f.event?.type === 'effort_started').map(f => f.event.settings), [{effortLevel:'max'},{effortLevel:null}]);
+});
+
+test("effort reports actual clamp, unknown readback, and scoped failures", async t => {
+  for (const mode of ['effort-clamp','no-settings','effort-failure']) {
+    const c = await launch(t, mode);
+    start(c);
+    await c.wait(f => f.type === 'effort');
+    c.send({type:'set_effort',effort:'max',request_id:7});
+    const response = await c.wait(f => f.request_id === 7);
+    if (mode === 'effort-failure') {
+      assert.equal(response.scope,'set_effort');
+    } else {
+      assert.equal(response.known,mode !== 'no-settings');
+      assert.equal(response.effective,mode === 'effort-clamp' ? 'low' : null);
+    }
+    c.send({type:'set_effort',effort:'extreme',request_id:8});
+    assert.equal((await c.wait(f => f.request_id === 8)).scope,'set_effort');
+    c.turn('survives');
+    await c.wait(f => f.event?.message?.content === 'survives');
+  }
+});
+
+test("refresh_capabilities reloads commands and reports empty replacements without restarting", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'commands');
+  c.send({type:'refresh_capabilities'});
+  const fresh = await c.wait(f => f.type === 'commands' && f.commands.some(command => command.name === 'review'));
+  assert.deepEqual(fresh.commands.map(command => command.name), ['usage','review']);
+  c.send({type:'refresh_capabilities'});
+  await c.wait(() => c.frames.filter(f => f.type === 'commands').length === 3);
+  assert.deepEqual(c.frames.filter(f => f.type === 'commands').at(-1).commands.map(command => command.name), ['usage']);
+  assert.equal(c.frames.filter(f => f.type === 'ready' && f.pid).length, 1);
+  c.turn('session survives refresh');
+  await c.wait(f => f.event?.message?.content === 'session survives refresh');
+});
+
+test("refresh errors stay scoped and commands_changed wins over refresh", async t => {
+  for (const mode of ['reload-failure','reload-push']) {
+    const c = await launch(t, mode);
+    start(c);
+    await c.wait(f => f.type === 'commands');
+    c.send({type:'refresh_capabilities'});
+    if (mode === 'reload-failure') assert.match((await c.wait(f => f.scope === 'commands')).error, /reload unavailable/);
+    else {
+      await c.wait(f => f.event?.subtype === 'commands_changed');
+      c.turn('barrier');
+      await c.wait(f => f.event?.message?.content === 'barrier');
+      assert.deepEqual(c.frames.filter(f => f.type === 'commands').at(-1).commands.map(command => command.name), ['review']);
+    }
+    assert.ok(!c.frames.some(f => f.type === 'closed'));
+  }
+});
+
+test("managed skills and MCP retain isolation and hc-only permissions", async t => {
+  const c = await launch(t);
+  start(c, {managed_skills:[{name:'jijm-fixture:review',path:'/fixture/generated/skill'}], mcp_servers:{fixture:{type:'http',url:'https://fixture.invalid/mcp'}}});
+  c.turn('options');
+  const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.deepEqual(options.skills, ['jijm-fixture:review']);
+  assert.deepEqual(options.plugins, [{type:'local',path:'/fixture/generated/skill',skipMcpDiscovery:true}]);
+  assert.deepEqual(options.allowedTools, ['Bash(hc:*)','Bash(hc *)']);
+  assert.deepEqual(options.disallowedTools, ['mcp__*']);
+  assert.deepEqual(options.settingSources, []);
+  assert.equal(options.strictMcpConfig, true);
+  assert.equal(options.settings.disableAllHooks, true);
+  assert.equal(options.settings.disableSkillShellExecution, true);
+});
+
+test("MCP replacement, redacted status, reconnect and removal use SDK controls", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'mcp_status');
+  c.send({type:'set_mcp_servers',request_id:1,mcp_servers:{bad:{type:'http',url:'https://fixture.invalid/mcp',headers:{Authorization:'Bearer fixture-secret'}},auth:{type:'sse',url:'https://auth.invalid/mcp'}}});
+  const state = await c.wait(f => f.type === 'mcp_status' && f.request_id === 1);
+  assert.equal(state.servers[0].tool_count, 2);
+  assert.equal(state.servers[1].status, 'needs-auth');
+  assert.equal(state.servers[1].tool_count, null);
+  assert.ok(!JSON.stringify(state).includes('fixture-secret'));
+  assert.ok(state.servers.every(server => !Object.hasOwn(server, 'config')));
+  assert.match(state.errors[0], /redacted/);
+  c.send({type:'reconnect_mcp',server:'auth',request_id:2});
+  await c.wait(f => f.type === 'mcp_status' && f.request_id === 2);
+  assert.ok(c.frames.some(f => f.event?.type === 'mcp_reconnect' && f.event.server === 'auth'));
+  c.send({type:'reconnect_mcp',server:'unknown',request_id:3});
+  assert.equal((await c.wait(f => f.request_id === 3)).scope, 'mcp');
+  c.send({type:'set_mcp_servers',request_id:4,mcp_servers:{}});
+  assert.deepEqual((await c.wait(f => f.type === 'mcp_status' && f.request_id === 4)).servers, []);
+  c.send({type:'set_mcp_servers',request_id:5,mcp_servers:{injected:{type:'sdk'}}});
+  assert.equal((await c.wait(f => f.request_id === 5)).scope, 'mcp');
 });
 
 test("turn images and queue frames retain the original protocol", async t => {

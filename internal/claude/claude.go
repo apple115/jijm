@@ -69,7 +69,12 @@ type Message struct {
 	Model    string         `json:"model,omitempty"`
 	// Scope identifies a failed capability lookup or set_model request;
 	// an empty scope retains the existing session/turn error semantics.
-	Scope string `json:"scope,omitempty"`
+	Scope     string            `json:"scope,omitempty"`
+	RequestID int               `json:"request_id,omitempty"`
+	Selected  *string           `json:"selected,omitempty"`
+	Known     bool              `json:"known,omitempty"`
+	Effective *string           `json:"effective,omitempty"`
+	Servers   []MCPServerStatus `json:"servers,omitempty"`
 }
 
 // Image is one image attached to a user turn. Data is the file's bytes;
@@ -81,13 +86,18 @@ type Image struct {
 }
 
 type command struct {
-	Type         string  `json:"type"`
-	Cwd          string  `json:"cwd,omitempty"`
-	Resume       string  `json:"resume,omitempty"`
-	SystemPrompt string  `json:"system_prompt,omitempty"`
-	Model        string  `json:"model,omitempty"`
-	Text         string  `json:"text,omitempty"`
-	Images       []Image `json:"images,omitempty"`
+	Type          string                     `json:"type"`
+	Cwd           string                     `json:"cwd,omitempty"`
+	Resume        string                     `json:"resume,omitempty"`
+	SystemPrompt  string                     `json:"system_prompt,omitempty"`
+	Model         string                     `json:"model,omitempty"`
+	Effort        string                     `json:"effort,omitempty"`
+	RequestID     int                        `json:"request_id,omitempty"`
+	Text          string                     `json:"text,omitempty"`
+	Images        []Image                    `json:"images,omitempty"`
+	MCPServers    map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
+	ManagedSkills []ManagedSkill             `json:"managed_skills,omitempty"`
+	Server        string                     `json:"server,omitempty"`
 }
 
 // Options configures a session.
@@ -101,6 +111,11 @@ type Options struct {
 	SystemPrompt string
 	// Model overrides the CLI's configured model when set.
 	Model string
+	// Effort is a per-chat override; empty inherits the runtime configuration.
+	Effort string
+	// Managed capabilities are explicit jijm project configuration, never Claude settings.
+	MCPServers    map[string]MCPServerConfig
+	ManagedSkills []ManagedSkill
 	// NodePath is the Node executable from settings; empty means autodetect
 	// (JIJM_NODE, PATH and the usual install directories, see FindNode).
 	NodePath string
@@ -380,11 +395,14 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	go s.read(stdout)
 
 	if err := s.write(command{
-		Type:         "start",
-		Cwd:          opts.Cwd,
-		Resume:       opts.Resume,
-		SystemPrompt: opts.SystemPrompt,
-		Model:        opts.Model,
+		Type:          "start",
+		Cwd:           opts.Cwd,
+		Resume:        opts.Resume,
+		SystemPrompt:  opts.SystemPrompt,
+		Model:         opts.Model,
+		Effort:        opts.Effort,
+		MCPServers:    opts.MCPServers,
+		ManagedSkills: opts.ManagedSkills,
 	}); err != nil {
 		s.Close()
 		return nil, err
@@ -568,10 +586,17 @@ func (s *Session) Turn(ctx context.Context, text string, images ...Image) error 
 	return s.write(command{Type: "turn", Text: text, Images: images})
 }
 
-// SetModel requests a model for subsequent turns. Success or failure arrives
-// asynchronously on Events as a model frame or an error scoped to set_model.
-func (s *Session) SetModel(model string) error {
-	return s.write(command{Type: "set_model", Model: model})
+// SetModel requests a model for subsequent turns. requestID correlates the
+// asynchronous acknowledgement: success arrives as a model frame and failure
+// as an error scoped to set_model, both carrying the same id.
+func (s *Session) SetModel(model string, requestID int) error {
+	return s.write(command{Type: "set_model", Model: model, RequestID: requestID})
+}
+
+// SetEffort requests a session-scoped setting. The correlated effort frame
+// reports acknowledgement and, when available, the SDK's actual applied value.
+func (s *Session) SetEffort(effort string, requestID int) error {
+	return s.write(command{Type: "set_effort", Effort: effort, RequestID: requestID})
 }
 
 // Interrupt stops the current turn. The session and live workers remain.

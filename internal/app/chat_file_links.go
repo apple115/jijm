@@ -1,0 +1,355 @@
+package app
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
+)
+
+const chatFileLimit = 64
+const chatFileTextLimit = 128 * 1024
+
+// Captured when a message arrives, including messages of an inactive chat.
+// An unresolved project stays unresolved instead of falling back to local disk.
+type chatFileOrigin struct {
+	chatID, projectID string
+	target            filesTarget
+	err               string
+}
+
+type chatFileRef struct {
+	path           string
+	line           int
+	tool           bool
+	counted        bool
+	added, deleted int
+	patch          string
+}
+
+type chatFileBinding struct {
+	origin    chatFileOrigin
+	epoch     int
+	project   Project
+	projectID string
+	target    filesTarget
+}
+
+func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
+	o := chatFileOrigin{}
+	if chat == nil {
+		o.err = "无法确定文件所属会话"
+		return o
+	}
+	o.chatID, o.projectID = chat.meta.ID, chat.meta.ProjectID
+	o.target = filesTarget{key: "chat:" + o.chatID, root: a.cwd}
+	if o.projectID != "" {
+		p, ok := a.projectByID(o.projectID)
+		if !ok {
+			o.err = "会话项目尚未加载，无法确定文件所在机器"
+			return o
+		}
+		o.target.on, o.target.root = p.Machine, p.Path
+	} else {
+		// An explicitly owned remote run can supply a projectless chat's
+		// origin. Ambiguous machines/roots must never resolve locally.
+		var owned *Run
+		for i := range a.runs {
+			r := &a.runs[i]
+			if r.ChatID != o.chatID {
+				continue
+			}
+			if owned != nil && (owned.Host != r.Host || owned.Cwd != r.Cwd) {
+				o.err = "会话包含多个工作目录，无法确定文件来源"
+				return o
+			}
+			owned = r
+		}
+		if owned != nil {
+			o.target.on, o.target.root = owned.Host, owned.Cwd
+		}
+	}
+	if !filepath.IsAbs(o.target.root) {
+		o.err = "无法确定文件所在目录"
+	}
+	return o
+}
+
+func (a *App) messageFileOrigin(item ChatItem) chatFileOrigin {
+	if item.FileOrigin.chatID != "" || item.FileOrigin.err != "" {
+		return item.FileOrigin
+	}
+	// Compatibility for manually assembled preview/test rows.
+	return a.chatFileOriginFor(a.active())
+}
+
+var chatFileLine = regexp.MustCompile(`^(.*?):([1-9][0-9]*)(?::[1-9][0-9]*)?$`)
+var chatFileAnchor = regexp.MustCompile(`^L([1-9][0-9]*)(?:-L?[1-9][0-9]*)?$`)
+
+// Destinations come from mygo's Markdown parser; spaces remain literal. URI
+// schemes, hosts, queries and non-line anchors are not filesystem references.
+func chatFileDestination(dest string) (chatFileRef, bool) {
+	if strings.HasPrefix(dest, "<") && strings.HasSuffix(dest, ">") {
+		dest = dest[1 : len(dest)-1]
+	}
+	if dest == "" || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, "//") || strings.ContainsAny(dest, "\x00\r\n\t") {
+		return chatFileRef{}, false
+	}
+	line := 0
+	if i := strings.LastIndexByte(dest, '#'); i >= 0 {
+		m := chatFileAnchor.FindStringSubmatch(dest[i+1:])
+		if m == nil {
+			return chatFileRef{}, false
+		}
+		line, _ = strconv.Atoi(m[1])
+		dest = dest[:i]
+	}
+	if m := chatFileLine.FindStringSubmatch(dest); m != nil {
+		if line == 0 {
+			line, _ = strconv.Atoi(m[2])
+		}
+		dest = m[1]
+	}
+	u, err := url.Parse(dest)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return chatFileRef{}, false
+	}
+	if !chatFilePath(u.Path) || strings.HasSuffix(u.Path, "/") {
+		return chatFileRef{}, false
+	}
+	return chatFileRef{path: filepath.Clean(u.Path), line: line}, true
+}
+
+func chatFilePath(path string) bool {
+	return path != "" && path != "." && path != ".." && len(path) <= 4096 &&
+		!strings.ContainsAny(path, "\x00\r\n\t") && !strings.Contains(path, "://") &&
+		!strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "//")
+}
+
+// Only explicit links and single inline-code paths are candidates. Prose,
+// fenced code, shell commands and image syntax are never mined for filenames.
+func chatTextFiles(text string) []chatFileRef {
+	if len(text) > chatFileTextLimit {
+		return nil
+	}
+	doc := parser.Parse(text)
+	var refs []chatFileRef
+	for i := 0; i < doc.Len(); i++ {
+		inlines := doc.Inlines(i)
+		for at := 0; at < len(inlines); at++ {
+			in := inlines[at]
+			if in.Kind == parser.Image {
+				at = in.Next - 1
+				continue
+			}
+			if in.Kind == parser.Link {
+				at = in.Next - 1
+			}
+			var dest string
+			switch in.Kind {
+			case parser.Link:
+				dest = in.Dest
+			case parser.Code:
+				dest = in.Text
+				// Inline code must look like a path, not an identifier or command.
+				if strings.ContainsAny(dest, " =(){};|&<>\\") || (!strings.Contains(dest, "/") && filepath.Ext(dest) == "") {
+					continue
+				}
+			}
+			ref, ok := chatFileDestination(dest)
+			if _, image := imageMime(ref.path); !ok || image {
+				continue
+			}
+			refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")
+			if len(refs) >= chatFileLimit {
+				return refs
+			}
+		}
+	}
+	return refs
+}
+
+func resolvedChatFile(root, path string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(root, path)
+}
+
+func mergeChatFileRefs(dst, src []chatFileRef, root string) []chatFileRef {
+	for _, ref := range src {
+		found := -1
+		for i := range dst {
+			if resolvedChatFile(root, dst[i].path) == resolvedChatFile(root, ref.path) {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			if len(dst) < chatFileLimit {
+				dst = append(dst, ref)
+			}
+			continue
+		}
+		old := &dst[found]
+		if old.line == 0 {
+			old.line = ref.line
+		}
+		if !ref.tool {
+			continue
+		}
+		if !old.tool {
+			*old = ref
+			continue
+		}
+		old.counted = old.counted && ref.counted
+		old.added += ref.added
+		old.deleted += ref.deleted
+		if len(old.patch)+len(ref.patch) <= chatFileTextLimit {
+			old.patch += ref.patch
+		} else {
+			old.patch, old.counted = "", false
+		}
+	}
+	return dst
+}
+
+func completedChatFiles(item ChatItem) []chatFileRef {
+	refs := append([]chatFileRef(nil), item.Files...)
+	if !item.ToolDone || !item.ToolOK {
+		for i := range refs {
+			refs[i].counted, refs[i].patch, refs[i].tool = false, "", false
+		}
+	}
+	return refs
+}
+
+func (a *App) assistantFileRows(c *ui.Context, item ChatItem) {
+	origin := a.messageFileOrigin(item)
+	var refs []chatFileRef
+	// Only the immediately preceding tool batch contributes; an earlier turn
+	// or an earlier assistant response is not attributed to this message.
+	for i := len(a.chat) - 1; i >= 0; i-- {
+		if a.chat[i].ID != item.ID {
+			continue
+		}
+		start := i
+		for start > 0 && i-start < chatFileLimit && a.chat[start-1].Kind == ChatTool {
+			start--
+		}
+		for _, tool := range a.chat[start:i] {
+			if a.messageFileOrigin(tool) == origin {
+				refs = mergeChatFileRefs(refs, completedChatFiles(tool), origin.target.root)
+			}
+		}
+		break
+	}
+	references := item.Files
+	if references == nil {
+		references = chatTextFiles(item.Text)
+	}
+	refs = mergeChatFileRefs(refs, references, origin.target.root)
+	a.chatFileRows(c, origin, refs)
+}
+
+var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3h10l4 4v14H5zM8 9h6M11 6v6M8 16h6"/></svg>`)
+
+func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFileRef) {
+	t := c.Theme()
+	for _, ref := range refs {
+		ui.Row(c).Key(ref.path).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			label := ref.path
+			if ref.line > 0 {
+				label += fmt.Sprintf(":%d", ref.line)
+			}
+			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(3, 4).Radius(4).
+				Label("chat file " + ref.path).Tooltip(origin.target.on + ":" + resolvedChatFile(origin.target.root, ref.path)).Children(func() {
+				ui.Icon(c, iconFile).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, label).Font("monospace").FontSize(12).SingleLine().Grow(1)
+			})
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() {
+				a.openChatFile(origin, ref, nil)
+			}
+			if ref.counted && ref.patch != "" {
+				b := ui.ButtonBase(c).Gap(5).Padding(3, 4).Radius(4).Label("chat tool diff " + ref.path).
+					Tooltip("本次工具改动，按次累计；不代表工作区净差异").Children(func() {
+					ui.Icon(c, iconChatDiff).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, fmt.Sprintf("+%d", ref.added)).FontSize(12).TextColor(t.Success)
+					ui.Text(c, fmt.Sprintf("-%d", ref.deleted)).FontSize(12).TextColor(t.Danger)
+				})
+				if b.Clicked() {
+					a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
+				}
+			}
+			iconButton(c, iconGit, "chat workspace diff "+ref.path, "当前工作区差异：暂存区 + 未暂存 + 未跟踪；不归属于本次工具", false, func() {
+				a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
+			})
+		})
+	}
+}
+
+func (a *App) chatFileBindingValid(b *chatFileBinding) bool {
+	if b == nil {
+		return true
+	}
+	chat := a.active()
+	if chat == nil || chat.meta.ID != b.origin.chatID || a.chatFileEpoch != b.epoch || chat.meta.ProjectID != b.projectID {
+		return false
+	}
+	p, _ := a.projectByID(b.projectID)
+	return p == b.project
+}
+
+func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {
+	if origin.chatID != a.activeChatID {
+		return
+	}
+	if origin.err != "" {
+		a.notify(origin.err, true)
+		return
+	}
+	if !chatFilePath(ref.path) || !filepath.IsAbs(origin.target.root) {
+		return
+	}
+	path := resolvedChatFile(origin.target.root, ref.path)
+	target := origin.target
+	// An explicit absolute reference may live outside the project. Give the
+	// existing Files helper that file's parent as its browsing boundary.
+	if !filesInside(target.root, path) {
+		target.root = filepath.Dir(path)
+	}
+	chat := a.active()
+	p, _ := a.projectByID(chat.meta.ProjectID)
+	binding := &chatFileBinding{origin: origin, epoch: a.chatFileEpoch, project: p, projectID: chat.meta.ProjectID, target: target}
+	a.git.open, a.inspector.tab = true, inspectorFiles
+	a.stopTerminal()
+	w := &a.files.workspace
+	if diff == nil && w.document.target == target && w.document.path == path {
+		w.jumpPath, w.jumpLine, w.next = path, ref.line, nil
+		a.files.req.link = binding
+		return
+	}
+	a.beginFilesNavigation(filesRequest{target: target, file: path, line: ref.line, link: binding, diff: diff})
+}
+
+// A chat switch invalidates pending reads and pending dirty-document actions.
+// The draft itself remains owned by the machine/path it was opened from.
+func (a *App) invalidateChatFileNavigation() {
+	a.chatFileEpoch++
+	a.files.workspace.next = nil
+	if a.files.req.link != nil {
+		a.files.seq++
+		a.files.pending, a.files.loading = nil, false
+		if !a.files.workspace.dirty() && !a.files.workspace.saving {
+			a.resetFiles()
+		}
+	}
+}

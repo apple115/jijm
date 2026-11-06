@@ -158,7 +158,7 @@ func TestReconnectEndsShellThroughOldClient(t *testing.T) {
 	waitHCConnected(t, old)
 
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 	if address != "t1" {
@@ -211,7 +211,7 @@ func TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts(t *testing.T) {
 	a.post = func(fn func()) { posted <- fn }
 
 	release := h.blockRuns()
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitRunEntered()
 
 	started := time.Now()
@@ -283,7 +283,7 @@ func TestReconnectSwapsClientsWithoutLateOrEarlyRPCs(t *testing.T) {
 	a.post = func(fn func()) { posted <- fn }
 
 	a.cwd = "/w"
-	a.selectInspectorTab(inspectorShell)
+	a.openShellPanel()
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 	address := a.shell.address
 

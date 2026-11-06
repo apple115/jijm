@@ -208,7 +208,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	t := c.Theme()
 	s := &a.chatSearch
 	bar := ui.Row(c).Gap(6).Padding(6, 16).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border)
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	bar.Children(func() {
 		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("聊天内搜索")
 		in := ui.TextInput(c, &s.query).Label("chat search").Grow(1)
@@ -237,7 +237,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 			return false
 		})
 		if count := s.count(); count != "" {
-			ui.Text(c, count).FontSize(9).Font("monospace").TextColor(t.TextMuted)
+			ui.Text(c, count).FontSize(12).Font("monospace").TextColor(t.TextMuted)
 		}
 		none := len(s.matches) == 0
 		// The click leaves the keyboard on the button it pressed; hand it

@@ -100,6 +100,9 @@ type ChatItem struct {
 	// A replayed transcript item carries placeholders with no Data.
 	Images []ChatImage
 
+	FileOrigin chatFileOrigin
+	Files      []chatFileRef
+
 	ToolName    string // Bash
 	ToolDetail  string // the command
 	ToolSummary string // shortened tool result
@@ -165,7 +168,9 @@ type App struct {
 	sidebarWidth     float32
 
 	// chatSearch is the conversation's find bar (chat_search.go).
-	chatSearch chatSearchState
+	chatSearch     chatSearchState
+	chatNavigation chatNavigationState
+	chatFileEpoch  int
 
 	// sidebarFilter narrows the chat list, the runs and the project list.
 	sidebarFilter string
@@ -204,11 +209,12 @@ type App struct {
 	// is the window's WebView, and shell is the person's own terminal
 	// (inspector.go, terminal_panel.go, files_panel.go, browser_panel.go,
 	// shell.go).
-	inspector inspectorState
-	terminal  terminalPanelState
-	files     filesPanelState
-	browser   browserPanelState
-	shell     shellPanelState
+	inspector         inspectorState
+	terminal          terminalPanelState
+	terminalWorkspace terminalWorkspaceState
+	files             filesPanelState
+	browser           browserPanelState
+	shell             shellPanelState
 
 	draft       string
 	draftImages []ChatImage // attached to the active chat's composer
@@ -262,6 +268,7 @@ type App struct {
 	projectsBaseline  []Project
 	selectedProjectID string
 	projectModalOpen  bool
+	projectCreating   bool
 	projectForm       projectForm
 	projectPathEdit   projectPathEditState
 	projectsLoading   bool
@@ -277,8 +284,9 @@ type App struct {
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime
 	// in its chatState. The version is the CAS token for jijm.chats.
-	chats        []*chatState
-	activeChatID string
+	chats         []*chatState
+	activeChatID  string
+	startupChatID string // only this chat may inherit the legacy session on an empty document
 	// restoreChatID is the saved active_chat, held until jijm.chats
 	// arrives. It is separate from activeChatID because a snapshot can hit
 	// first and a fallback must not forget the saved choice.
@@ -339,12 +347,11 @@ type App struct {
 	cfg          settingsState
 	settingsOpen bool
 	settingsForm settingsFormState
+	capabilities capabilityManagerState
 
-	// notifier and windowActive are seams for the turn-end notification.
-	// Production leaves both nil: mygo decides whether the app is front
-	// and osascript shows the notification (notify.go).
-	notifier     func(title, body string) error
-	windowActive func() bool
+	// Notification permission, delivery and turn tracking stay UI-owned.
+	notifications notificationState
+	windowActive  func() bool // fake foreground state in notification tests
 
 	notices []notice
 }
@@ -393,6 +400,7 @@ func New(hcPath string) *App {
 	initial.placeholder = true
 	a.chats = []*chatState{initial}
 	a.activeChatID = initial.meta.ID
+	a.startupChatID = initial.meta.ID
 
 	a.git.statusList.Key = func(i int) any {
 		if i <= 0 {
@@ -523,7 +531,7 @@ func (a *App) startHCClient(ctx context.Context) {
 				if a.hc != client {
 					return
 				}
-				a.applySnapshot(hc.Snapshot{Seq: m.Seq, Terminals: m.Terminals})
+				a.applyMissedNotifications(m)
 			})
 		},
 		OnStatus: func(st hc.ConnStatus) {
@@ -666,6 +674,7 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
 	a.refresh()
 	a.watchNotifications(s.Reconnected)
+	a.applyNotificationTarget()
 	if s.Reconnected {
 		// The connection was lost and came back. Anything the document
 		// gained while jijm was disconnected must be read even when its
@@ -677,6 +686,10 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 }
 
 func (a *App) applyEvent(ev hc.Event) {
+	if ev.Seq <= a.state.Seq {
+		return
+	}
+	a.notifyRemoved(ev)
 	a.state = a.state.Apply(ev)
 	a.refresh()
 	a.watchNotifications(false)
@@ -804,9 +817,14 @@ func (a *App) syncSelection() {
 			break
 		}
 	}
-	if index < 0 && len(a.runs) > 0 {
-		a.selectedRun = a.runs[0].ID
-		index = 0
+	if index < 0 {
+		a.selectedRun = ""
+		for i, r := range a.runs {
+			if a.runMatchesActiveChat(r) {
+				a.selectedRun, index = r.ID, i
+				break
+			}
+		}
 	}
 	if len(a.runs) == 0 {
 		a.selectedRun = ""
@@ -1019,8 +1037,18 @@ func (a *App) send(text string) {
 
 	session := c.orch
 	gen := c.generation
+	// Wait for the latest model control to reach the sidecar before this
+	// turn: the sidecar orders the turn behind that control's
+	// acknowledgement, and the turn write must not overtake its command.
+	modelWrite, effortWrite := c.modelWriteDone, c.effortWriteDone
 	a.mirrorActive(c)
 	go func() {
+		if modelWrite != nil {
+			<-modelWrite
+		}
+		if effortWrite != nil {
+			<-effortWrite
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
 		err := session.Turn(ctx, text, claudeImages(images)...)

@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"log"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -21,13 +20,9 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	shell := app.New(hc.FindPath())
 
-	// A click on a worker notification focuses that run. Register before
-	// Run so a click that launched this process is delivered too.
-	mygo.App.OnNotificationClick(func(id string) {
-		if runID, ok := strings.CutPrefix(id, "run:"); ok {
-			shell.RevealRun(runID)
-		}
-	})
+	// Register before Run so notification clicks that launch the app also
+	// return to the originating chat, project or worker.
+	mygo.App.OnNotificationClick(shell.RevealNotification)
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{

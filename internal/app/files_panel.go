@@ -45,6 +45,9 @@ type filesRequest struct {
 	target filesTarget
 	dir    string
 	file   string
+	line   int
+	link   *chatFileBinding
+	diff   *chatFileDiffRequest
 }
 
 // filesData is one listing or preview. err keeps the failure text so the
@@ -58,6 +61,8 @@ type filesData struct {
 	truncated bool
 	size      int
 	err       string
+	revision  string
+	diff      *chatFileDiffData
 
 	// image is the decoded picture of an image file. imageErr explains
 	// why it could not be decoded, so the placeholder can say that much.
@@ -93,6 +98,9 @@ type filesPanelState struct {
 	rows    []filesListRow
 	rowsSeq int
 
+	workspace  filesWorkspace
+	navigation filesData
+
 	// rpc is a test seam. Production leaves it nil and uses a.hc.
 	rpc filesRPC
 }
@@ -100,6 +108,12 @@ type filesPanelState struct {
 // filesTarget binds the panel to the selected run first, because a run's
 // cwd is where its worker lives; a project is the fallback.
 func (a *App) filesTarget() (filesTarget, bool) {
+	if next := a.files.workspace.next; next != nil && next.link != nil && a.chatFileBindingValid(next.link) {
+		return next.target, true
+	}
+	if link := a.files.req.link; link != nil && a.chatFileBindingValid(link) {
+		return link.target, true
+	}
 	if r, ok := a.selected(); ok {
 		if root := strings.TrimSpace(r.Cwd); root != "" {
 			return filesTarget{key: "run:" + r.ID, on: r.Host, root: filepath.Clean(root)}, true
@@ -139,6 +153,12 @@ func (a *App) ensureFilesLoaded() {
 	if !a.git.open {
 		return
 	}
+	if next := a.files.workspace.next; next != nil && next.link != nil {
+		if a.chatFileBindingValid(next.link) {
+			return
+		}
+		a.files.workspace.next = nil
+	}
 	target, ok := a.filesTarget()
 	if !ok {
 		if a.files.req.target.key != "" {
@@ -164,6 +184,33 @@ func (a *App) loadFiles() {
 // beginFilesRequest invalidates older results and either starts the read
 // or queues it behind the one in flight.
 func (a *App) beginFilesRequest(target filesTarget, dir, file string) {
+	req := filesRequest{target: target, dir: dir, file: file}
+	if target == a.files.req.target && a.chatFileBindingValid(a.files.req.link) {
+		req.link = a.files.req.link
+	}
+	a.beginFilesNavigation(req)
+}
+
+func (a *App) beginFilesNavigation(req filesRequest) {
+	if !a.chatFileBindingValid(req.link) {
+		return
+	}
+	target, dir, file := req.target, req.dir, req.file
+	if a.files.workspace.dirty() || a.files.workspace.saving {
+		a.files.workspace.next = &req
+		return
+	}
+	if a.files.req.target != target {
+		a.files.navigation = filesData{}
+		a.files.workspace.searchSeq++
+		a.files.workspace.searching = false
+		a.files.workspace.hits = nil
+		a.files.workspace.searched = false
+		a.files.workspace.query = ""
+	}
+	a.files.workspace.document = filesDocument{}
+	a.files.workspace.saveErr = ""
+	a.files.workspace.next = nil
 	// A new listing—another target or directory, or back from a file—
 	// starts at the top with nothing chosen. A refresh of the same
 	// listing keeps its place and its choice.
@@ -174,8 +221,15 @@ func (a *App) beginFilesRequest(target filesTarget, dir, file string) {
 	a.files.seq++
 	a.files.loading = true
 	a.files.data = filesData{}
-	a.files.req = filesRequest{seq: a.files.seq, target: target, dir: dir, file: file}
+	req.seq = a.files.seq
+	a.files.req = req
+	a.files.workspace.jumpPath, a.files.workspace.jumpLine = file, req.line
 
+	if req.diff != nil && !req.diff.workspace {
+		a.files.pending = nil
+		a.applyFilesResult(req.seq, fetchChatFileDiff(context.Background(), nil, req))
+		return
+	}
 	client := a.filesClient()
 	if client == nil {
 		a.files.loading = false
@@ -199,7 +253,7 @@ func (a *App) startFilesLoad() {
 	}
 	req := a.files.req
 	client := a.filesClient()
-	if client == nil || req.target.root == "" {
+	if client == nil || req.target.root == "" || !a.chatFileBindingValid(req.link) {
 		a.files.pending = nil
 		a.files.loading = false
 		return
@@ -225,15 +279,18 @@ func (a *App) startFilesLoad() {
 
 // fetchFiles reads one directory or one file on the target machine.
 func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesData {
+	if req.diff != nil {
+		return fetchChatFileDiff(ctx, client, req)
+	}
 	if req.file != "" {
 		if _, ok := imageMime(req.file); ok {
 			return previewImageFile(ctx, client, req)
 		}
-		text, err := client.FileRead(ctx, req.target.on, req.file)
+		reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "read", Path: req.file})
 		if err != nil {
 			return filesData{file: req.file, err: err.Error()}
 		}
-		return previewFile(req.file, text)
+		return filesData{file: req.file, text: reply.Text, size: reply.Size, binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
 	}
 	entries, err := listPathDir(ctx, client, req.target.on, req.dir)
 	if err != nil {
@@ -349,7 +406,7 @@ func previewFile(path, text string) filesData {
 // applyFilesResult installs a result only when it belongs to the newest
 // request, so a run switch ignores the old run's reply.
 func (a *App) applyFilesResult(seq int, data filesData) {
-	if seq != a.files.seq {
+	if seq != a.files.seq || !a.chatFileBindingValid(a.files.req.link) {
 		return
 	}
 	// The listing changed even though its request's seq did not, so the
@@ -357,10 +414,24 @@ func (a *App) applyFilesResult(seq int, data filesData) {
 	a.files.rows = nil
 	a.files.data = data
 	a.files.loading = false
+	if data.file == "" && data.err == "" {
+		a.files.navigation = data
+	}
+	if data.file != "" && data.err == "" && data.diff == nil {
+		a.files.workspace.document = filesDocument{target: a.files.req.target, path: data.file, original: data.text, text: data.text, revision: data.revision}
+	}
 }
 
 // resetFiles drops the projection and invalidates an in-flight read.
 func (a *App) resetFiles() {
+	if a.files.workspace.dirty() || a.files.workspace.saving {
+		a.files.workspace.next = &filesRequest{}
+		return
+	}
+	a.files.workspace.searchSeq++
+	a.files.workspace.searching = false
+	a.files.workspace.document = filesDocument{}
+	a.files.navigation = filesData{}
 	a.files.seq++
 	a.files.loading = false
 	a.files.pending = nil
@@ -441,7 +512,7 @@ func (a *App) retryFiles() {
 		return
 	}
 	req := a.files.req
-	a.beginFilesRequest(req.target, req.dir, req.file)
+	a.beginFilesNavigation(req)
 }
 
 // filesInside reports whether path is root or a descendant of it.
@@ -506,6 +577,15 @@ func formatBytes(n int) string {
 // tooltip; paths and names are data.
 func (a *App) filesPanelView(c *ui.Context) {
 	a.filesHeader(c)
+	a.filesDocumentBar(c)
+	if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
+		a.chatFileDiffView(c)
+		return
+	}
+	if a.inspectorWide(c) && a.files.req.target.root != "" {
+		a.filesWorkspaceView(c)
+		return
+	}
 	if a.files.req.target.root == "" {
 		a.filesEmptyState(c)
 		return
@@ -530,13 +610,13 @@ func (a *App) filesHeader(c *ui.Context) {
 	rel := filesRelativePath(target.root, path)
 
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ic := iconFolder
 		if a.files.req.file != "" {
 			ic = iconFile
 		}
 		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
-		name := ui.Text(c, rel).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		name := ui.Text(c, rel).Font("monospace").FontSize(12).SingleLine().Grow(1)
 		if path != "" {
 			name.Tooltip(path)
 		}
@@ -545,7 +625,7 @@ func (a *App) filesHeader(c *ui.Context) {
 		}
 		if a.files.data.truncated {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip("已截断，仅显示前 512 KB")
+				Tooltip("只读预览：超过 128 KiB")
 		}
 		iconButton(c, iconUp, "files up", "上级目录",
 			target.root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
@@ -567,7 +647,7 @@ func (a *App) filesErrorState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.files.data.err).FontSize(11).TextColor(t.Danger).
+		ui.Text(c, a.files.data.err).FontSize(12).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.files.data.err)
 		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
 	})
@@ -667,24 +747,33 @@ func (a *App) filesPreviewView(c *ui.Context) {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
 				Tooltip("二进制文件（含 NUL 字节）")
-			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(10).
+			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(12).
 				TextColor(t.TextMuted)
 			if data.imageErr != "" {
-				ui.Text(c, data.imageErr).FontSize(10).TextColor(t.Danger).
+				ui.Text(c, data.imageErr).FontSize(12).TextColor(t.Danger).
 					Tooltip(data.imageErr)
 			}
 		})
 		return
 	}
-	if data.text == "" {
+	text := &a.files.data.text
+	if a.files.workspace.document.path == data.file {
+		text = &a.files.workspace.document.text
+	}
+	if *text == "" {
 		ui.Column(c).Grow(1).Center().Children(func() {
 			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
 		})
 		return
 	}
 	ui.Column(c).Grow(1).Padding(6, 8).Children(func() {
-		// Read-only and monospace: the file's bytes are data, not chrome.
-		ui.TextArea(c, &a.files.data.text).ReadOnly(true).Grow(1).
-			Font("monospace").FontSize(11).TextColor(t.Text)
+		in := ui.TextArea(c, text).Label("files preview").ReadOnly(true).Grow(1).
+			Font("monospace").FontSize(12).TextColor(t.Text)
+		w := &a.files.workspace
+		if w.jumpPath == data.file && w.jumpLine > 0 {
+			start, end := filesLineSelection(*text, w.jumpLine)
+			in.SetTextSelection(start, end).Focus()
+			w.jumpLine = 0
+		}
 	})
 }

@@ -1,0 +1,69 @@
+package app
+
+import "github.com/egoist/mygo/ui"
+
+const chatContentWidth float32 = 720
+
+var (
+	lightAppearance = appAppearance(ui.LightTheme())
+	darkAppearance  = appAppearance(ui.DarkTheme())
+)
+
+// Keep the system font and native spacing, with a 13px control baseline.
+func appAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	t.FontSize = 13
+	if t.Dark {
+		t.Background = ui.Hex("#1c1c1e")
+		t.Surface = ui.Hex("#242426")
+		t.SurfaceHover = ui.Hex("#303033")
+		t.SurfacePressed = ui.Hex("#3b3b3f")
+		t.Border = ui.Hex("#363639")
+		t.Text = ui.Hex("#e8e8ea")
+		t.TextMuted = ui.Hex("#a0a0a7")
+		t.Accent = ui.Hex("#8caaf0")
+		t.AccentText = ui.Hex("#171a22")
+		t.Focus = ui.RGBA(140, 170, 240, 0.35)
+	} else {
+		t.Background = ui.Hex("#fdfdfc")
+		t.Surface = ui.Hex("#f3f3f1")
+		t.SurfaceHover = ui.Hex("#eaeae8")
+		t.SurfacePressed = ui.Hex("#dfdfdd")
+		t.Border = ui.Hex("#e2e2df")
+		t.Text = ui.Hex("#29292c")
+		t.TextMuted = ui.Hex("#75757c")
+		t.Accent = ui.Hex("#496dc0")
+		t.AccentHover = ui.Hex("#3f60ad")
+		t.AccentPressed = ui.Hex("#355398")
+		t.Focus = ui.RGBA(73, 109, 192, 0.3)
+	}
+	return &t
+}
+
+// Reserve a full layout pixel so a half-pixel stroke survives 1x snapping.
+func hairline(c *ui.Context, color ui.Color, vertical bool) ui.Element {
+	line := ui.Box(c).Shrink(0)
+	if vertical {
+		line.Width(1).FillHeight()
+	} else {
+		line.Height(1).FillWidth()
+	}
+	return line.Draw(func(p *ui.Painter, r ui.Rect) {
+		var path ui.Path
+		if vertical {
+			path.MoveTo(r.X+r.W/2, r.Y).LineTo(r.X+r.W/2, r.Y+r.H)
+		} else {
+			path.MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2)
+		}
+		p.StrokePath(&path, 0.5, color)
+	})
+}
+
+// Lists use Accent as a solid selection fill. In auxiliary panes the
+// selection stays neutral, with status and error glyphs retaining meaning.
+func sidebarAppearance(base *ui.Theme) *ui.Theme {
+	t := *base
+	t.Background = base.Surface
+	t.Accent, t.AccentText = base.SurfaceHover, base.Text
+	return &t
+}

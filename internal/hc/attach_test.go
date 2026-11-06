@@ -420,6 +420,66 @@ func TestAttachErrorReply(t *testing.T) {
 	}
 }
 
+// Like ExecTransport's CommandContext, this transport stays alive only while
+// its Connect context does. A successful handshake must not cancel that context.
+func TestAttachHandshakeKeepsTransportContextAlive(t *testing.T) {
+	base := newFakeTransport(func(_ int, c *fakeConn) {
+		if _, ok := serveAttachHandshake(t, c); !ok {
+			return
+		}
+		if !replyAttach(t, c, map[string]any{"channel": 1}) {
+			return
+		}
+		drain(c)
+	})
+	var transportCtx context.Context
+	transport := &fakeTransport{dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+		transportCtx = ctx
+		conn, err := base.Connect(ctx)
+		if err == nil {
+			context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := New(Options{Transport: transport, AttachHandshakeTimeout: 50 * time.Millisecond})
+	st, err := client.Attach(ctx, "t7", AttachOptions{Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := transportCtx.Err(); err != nil {
+		t.Fatalf("successful Attach canceled its transport: %v", err)
+	}
+	select {
+	case <-transportCtx.Done():
+		t.Fatalf("handshake deadline ended the live transport: %v", transportCtx.Err())
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := st.Write([]byte("still connected")); err != nil {
+		t.Fatalf("input after handshake: %v", err)
+	}
+	cancel()
+	select {
+	case <-st.Done():
+	case <-time.After(time.Second):
+		t.Fatal("stream lifetime cancellation did not end the stream")
+	}
+}
+
+func TestAttachConnectTimeout(t *testing.T) {
+	transport := &fakeTransport{dial: func(ctx context.Context) (io.ReadWriteCloser, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	client := New(Options{Transport: transport, AttachHandshakeTimeout: 20 * time.Millisecond})
+	_, err := client.Attach(context.Background(), "t7", AttachOptions{Cols: 80, Rows: 24})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("connect timeout = %v, want deadline exceeded", err)
+	}
+}
+
 // TestAttachHandshakeTimeoutAndRetry: a core that accepts the connection but
 // never answers the handshake must not block Attach forever, and the same
 // client must be able to attach once the core answers.

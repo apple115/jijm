@@ -1,55 +1,146 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"math"
 
-// imagePreviewState is the click-to-enlarge overlay. src is the picture
-// already decoded in the chat cache: opening a preview never reads or
-// decodes a file, and a nil source (a placeholder) cannot open one.
+	"github.com/egoist/mygo/ui"
+)
+
+const imagePreviewMaxZoom = 16
+
+// imagePreviewState holds only decoded pixels and navigation state. Link
+// loads use request to discard late answers after closing or opening another.
 type imagePreviewState struct {
-	open  bool
-	src   ui.ImageSource
-	label string
+	open         bool
+	src          ui.ImageSource
+	label        string
+	loading      bool
+	request      uint64
+	zoom         float32
+	x, y         float32
+	drag         bool
+	lastX, lastY float32
 }
 
-// openImagePreview shows src over the chat. A nil source does nothing.
+// openImagePreview shares the already decoded thumbnail with the overlay.
 func (a *App) openImagePreview(src ui.ImageSource, label string) {
 	if src == nil {
 		return
 	}
-	a.imagePreview.src = src
-	a.imagePreview.label = label
-	a.imagePreview.open = true
+	a.imagePreview = imagePreviewState{
+		open: true, src: src, label: label, zoom: 1,
+		request: a.imagePreview.request + 1,
+	}
 }
 
-// imagePreviewView is the preview: a dim backdrop with the picture fitted
-// to the window by a small margin, its aspect kept. It has no title or
-// description; the label is for assistive technology only. A click
-// anywhere, on the picture or beside it, closes it, as does Escape. The
-// dialog scopes the keyboard while it shows and gives it back after.
+func (p *imagePreviewState) fitted(w, h float32) (float32, float32) {
+	return fitChatImage(p.src, w, h)
+}
+
+func (p *imagePreviewState) constrain(w, h float32) {
+	fw, fh := p.fitted(w, h)
+	bx, by := max(0, (fw*p.zoom-w)/2), max(0, (fh*p.zoom-h)/2)
+	p.x = min(bx, max(-bx, p.x))
+	p.y = min(by, max(-by, p.y))
+}
+
+func (p *imagePreviewState) zoomAt(w, h, x, y, factor float32) {
+	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
+		return
+	}
+	before := p.zoom
+	p.zoom = min(imagePreviewMaxZoom, max(1, before*factor))
+	ratio := p.zoom / before
+	// Keep the pixel beneath the pointer fixed until an edge is reached.
+	p.x = (p.x-(x-w/2))*ratio + x - w/2
+	p.y = (p.y-(y-h/2))*ratio + y - h/2
+	p.constrain(w, h)
+}
+
+func (p *imagePreviewState) input(ev ui.InputEvent, w, h float32) bool {
+	switch ev.Kind {
+	case ui.InputScroll:
+		factor := float32(1)
+		if ev.Precise {
+			factor = float32(math.Exp(float64(min(120, max(-120, -ev.DY))) * 0.01))
+		} else if ev.DY < 0 {
+			factor = 1.25
+		} else if ev.DY > 0 {
+			factor = 0.8
+		}
+		p.zoomAt(w, h, ev.X, ev.Y, factor)
+		return true
+	case ui.InputZoom:
+		p.zoomAt(w, h, ev.X, ev.Y, ev.Scale)
+		return true
+	case ui.InputPointerDown:
+		if ev.Button != 0 {
+			return false
+		}
+		p.drag, p.lastX, p.lastY = true, ev.X, ev.Y
+		return true
+	case ui.InputPointerMove:
+		if !p.drag {
+			return false
+		}
+		p.x += ev.X - p.lastX
+		p.y += ev.Y - p.lastY
+		p.lastX, p.lastY = ev.X, ev.Y
+		p.constrain(w, h)
+		return true
+	case ui.InputPointerUp:
+		if !p.drag {
+			return false
+		}
+		p.drag = false
+		return true
+	}
+	return false
+}
+
+// DialogBase owns Escape and focus restoration. The image viewport captures
+// drags, including releases outside it; only the margin and X close by click.
 func (a *App) imagePreviewView(c *ui.Context) {
 	p := &a.imagePreview
-	if !p.open || p.src == nil {
-		// Drop the reference once the dialog has closed, so an evicted
-		// bitmap is not held alive by a picture nobody sees.
-		p.src, p.label = nil, ""
+	if !p.open {
+		p.src, p.label, p.loading, p.drag = nil, "", false, false
 		return
 	}
 	t := c.Theme()
+	w, h := c.Size()
+	margin := min(t.Space(6), min(w, h)/4)
+	vw, vh := max(1, w-2*margin), max(1, h-2*margin)
 	ui.DialogBase(c, &p.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.6))
-		// The panel fills the window so a click anywhere lands on it; the
-		// padding is the small margin around the picture.
-		panel.Fill().Padding(t.Space(6)).OnClick(func() { p.open = false })
-		ui.Image(c, p.src).Fill().Fit(ui.Contain).Focusable().
-			OnClick(func() { p.open = false }).Label(p.label)
+		panel.Fill().Padding(margin).OnClick(func() { p.open = false })
+		if p.loading {
+			ui.Box(c).Fill().Center().Children(func() { a.spinner(c, "image link loading", t.TextMuted) })
+		} else if p.src != nil {
+			p.constrain(vw, vh)
+			viewport := ui.Box(c).Fill().Clip().Focusable().Label(p.label)
+			viewport.HandleInput(func(ev ui.InputEvent) bool { return p.input(ev, vw, vh) })
+			if p.zoom > 1 {
+				if p.drag {
+					viewport.Cursor(ui.CursorGrabbing)
+				} else {
+					viewport.Cursor(ui.CursorGrab)
+				}
+			}
+			viewport.Draw(func(painter *ui.Painter, r ui.Rect) {
+				fw, fh := p.fitted(r.W, r.H)
+				iw, ih := fw*p.zoom, fh*p.zoom
+				picture := ui.Rect{X: r.X + (r.W-iw)/2 + p.x, Y: r.Y + (r.H-ih)/2 + p.y, W: iw, H: ih}
+				painter.Clip(r, 0, func() { painter.Image(p.src, picture, ui.Contain) })
+			})
+		}
+		ui.Box(c).Absolute().Top(8).Right(8).Children(func() {
+			iconButton(c, iconEsc, "close image preview", "关闭图片 (Esc)", false, func() { p.open = false })
+		})
 	})
 }
 
 // previewableImage draws one chat picture so a click opens its preview.
-// src is the decoded source the chat already holds; a nil one (a
-// placeholder or an undecoded replay) is drawn as before and cannot open
-// a preview. The wrapper adds no text: hover only tints its edge so the
-// thumbnail reads as clickable.
+// A nil source (a replayed placeholder) stays inert.
 func (a *App) previewableImage(c *ui.Context, src ui.ImageSource, label string, draw func()) ui.Element {
 	if src == nil {
 		draw()

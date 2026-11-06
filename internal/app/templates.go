@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+
+	"jijm/internal/hc"
 )
 
 // TemplateKind is a worker template name. The file is jijm-<kind>.md in
@@ -90,6 +94,7 @@ func TemplateContent(kind TemplateKind) string {
 type TemplateStatus struct {
 	Kind    TemplateKind
 	Path    string
+	Content string
 	Missing bool
 	Err     error
 }
@@ -122,11 +127,11 @@ func PrecheckTemplates(ctx context.Context, files TemplateFileClient, on, home s
 	precheck := TemplatePrecheck{On: on}
 	for _, kind := range templateKinds {
 		status := TemplateStatus{Kind: kind, Path: TemplatePath(home, kind)}
-		_, err := files.FileRead(ctx, on, status.Path)
+		content, err := files.FileRead(ctx, on, status.Path)
 		switch {
 		case err == nil:
-			// Installed.
-		case isNotFound(err):
+			status.Content = content
+		case templateFileMissing(err):
 			status.Missing = true
 		default:
 			status.Err = err
@@ -134,6 +139,22 @@ func PrecheckTemplates(ctx context.Context, files TemplateFileClient, on, home s
 		precheck.Statuses = append(precheck.Statuses, status)
 	}
 	return precheck
+}
+
+// hc puts the file error kind in data; message is human-readable text.
+// Keep the legacy exact message when no structured kind is available.
+func templateFileMissing(err error) bool {
+	var rpc *hc.RPCError
+	if !errors.As(err, &rpc) || rpc == nil {
+		return false
+	}
+	var data struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(rpc.Data, &data) == nil && data.Kind != "" {
+		return data.Kind == "not_found"
+	}
+	return rpc.Message == "not_found"
 }
 
 // InstallTemplates writes the templates that are missing on on. It only

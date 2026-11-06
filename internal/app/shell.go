@@ -16,10 +16,9 @@ import (
 	"jijm/internal/hc"
 )
 
-// The Shell tab is the person's own terminal, started through hc on the
-// inspector's current target. Unlike a worker's Terminal tab it outlives
-// tab switches and selection changes: only its own restart or close ends
-// it, and App.Stop ends it with the window so no shell is left behind.
+// Shell is the person's own terminal, started through hc on the current
+// project target. It outlives drawer dismissal and selection changes; only
+// an explicit restart or App.Stop ends it.
 const (
 	shellStartTimeout = 60 * time.Second
 	// Kill and Rm get their own deadlines: one slow call must not starve the
@@ -29,6 +28,9 @@ const (
 	shellRmTimeout   = 3 * time.Second
 	shellRmRetryWait = 200 * time.Millisecond
 	shellLabel       = "jijm.shell"
+	// A handshake followed by another immediate EOF is still the same
+	// reconnect episode. Only a stable connection earns a fresh budget.
+	shellStableConnection = 10 * time.Second
 )
 
 // shellStopTimeout is a variable so a test can shorten Stop's waits. Stop
@@ -136,10 +138,14 @@ func (st *shellStart) settled() bool {
 	return st.claimed || st.address == ""
 }
 
-// shellPanelState is the Shell tab's plain data. It lives on the UI
+// shellPanelState is the personal shell's plain data. It lives on the UI
 // thread; the background Run/attach hands results back through post. gen
 // invalidates results from a shell the panel has already left.
 type shellPanelState struct {
+	open            bool
+	restoreComposer bool
+	height          float32
+
 	gen     int
 	address string
 	name    string
@@ -149,9 +155,10 @@ type shellPanelState struct {
 	err     string
 	exitErr error
 
-	conn   terminalConn
-	screen terminalScreen
-	cancel context.CancelFunc
+	conn       terminalConn
+	screen     terminalScreen
+	fontFamily string
+	cancel     context.CancelFunc
 
 	// starts are the Runs that have not settled yet. They are registered on
 	// the UI thread and finish on their own goroutine; a close or Stop uses
@@ -172,13 +179,12 @@ type shellPanelState struct {
 	// retries counts the attempts of the current reconnect episode and
 	// retryTimer is its pending backoff. The timer is stopped whenever the
 	// panel moves on, so a late callback only meets a generation check.
-	retries    int
-	retryTimer *time.Timer
+	retries     int
+	retryTimer  *time.Timer
+	connectedAt time.Time
 
-	// wantFocus asks the live screen to take the keyboard once it is
-	// drawn. AutoFocus only fires on the frame an element is born, and the
-	// shell shares its inspector slot with the Terminal tab's view, so a
-	// tab switch back would otherwise leave the keys nowhere.
+	// wantFocus asks the live screen to take the keyboard once when the
+	// drawer opens, including when its element already exists.
 	wantFocus bool
 
 	// rpc, attach, newTerm and post are test seams. Production leaves them
@@ -203,11 +209,12 @@ func (a *App) shellAttachFunc() terminalAttachFunc {
 	if a.shell.attach != nil {
 		return a.shell.attach
 	}
+	client := a.hc
 	return func(ctx context.Context, address string, opts hc.AttachOptions) (terminalConn, error) {
-		if a.hc == nil {
+		if client == nil {
 			return nil, errTerminalNoHC
 		}
-		return a.hc.Attach(ctx, address, opts)
+		return client.Attach(ctx, address, opts)
 	}
 }
 
@@ -261,39 +268,35 @@ func (a *App) shellTarget() (on, cwd string) {
 	return "", a.cwd
 }
 
-// openShellPanel opens the inspector on the Shell tab and starts the
-// person's shell on first use. It is the composer's entry to the same
-// panel the tab row shows; the shell keeps running while the tab or the
-// inspector is closed.
+// openShellPanel reopens the same personal session without touching the
+// inspector's worker stream. Only first use starts a shell.
 func (a *App) openShellPanel() {
-	if a.shellClient() == nil {
+	if a.shellClient() == nil && a.shell.phase == shellIdle {
 		return
 	}
-	a.git.open = true
-	a.selectInspectorTab(inspectorShell)
-	// The tab may already be Shell while the inspector was closed, in
-	// which case selectInspectorTab has nothing to switch.
+	a.shell.open = true
+	a.shell.restoreComposer = false
+	a.focusShellPanel()
 	a.ensureShell()
 }
 
-// focusShellPanel asks the live screen to take the keyboard when it is
-// next drawn, as opening the tab or its composer entry means to type there.
-// Only a screen already drawn can spend the request on the next frame: a
-// shell that is still starting gets the keyboard from AutoFocus when its
-// screen is born. Queueing the request before that would let it outlive a
-// click on the composer while the shell starts.
+func (a *App) hideShellPanel() {
+	a.shell.open = false
+	a.shell.wantFocus = false
+	a.shell.restoreComposer = true
+}
+
+// focusShellPanel requests focus once, on the live terminal or its container
+// while connecting. Clicking the composer then keeps the keyboard there.
 func (a *App) focusShellPanel() {
-	if a.shell.phase != shellLive || a.shell.screen == nil {
-		return
-	}
 	a.shell.wantFocus = true
 }
 
-// ensureShell starts the shell the first time the Shell tab is opened. A
+// ensureShell starts the shell the first time the drawer is opened. A
 // shell that is already starting, live, exited or failed is kept as it
 // is; switching runs or projects never replaces it.
 func (a *App) ensureShell() {
-	if a.stopping || a.hcReconnecting || !a.git.open || a.inspector.tab != inspectorShell {
+	if a.stopping || a.hcReconnecting || !a.shell.open {
 		return
 	}
 	if a.shell.phase != shellIdle {
@@ -316,10 +319,6 @@ func (a *App) startShell() {
 	s.name = "jijm-shell-" + newRunID()[:4]
 	s.phase = shellStarting
 	s.err, s.exitErr = "", nil
-	// The start replaces the screen, so the new one is born on its first
-	// drawn frame and AutoFocus takes the keyboard there. A queued request
-	// would survive the starting frames and could fire after the person
-	// has clicked into the composer.
 
 	rpc := a.shellClient()
 	if rpc == nil {
@@ -381,19 +380,26 @@ func (a *App) startShell() {
 			Rows: uint16(rows),
 		})
 		if err != nil {
-			if address := start.take(); address != "" {
-				a.shellKillRmThrough(rpc, address)
+			if ctx.Err() != nil {
+				if address := start.take(); address != "" {
+					a.shellKillRmThrough(rpc, address)
+				}
+				return
 			}
-			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
+			// Run succeeded: an attach failure does not end its program.
+			a.shellPost(func() { a.finishShellStart(gen, start, result.Address, nil, nil, err) })
 			return
 		}
 		screen, err := newTerm(conn, false)
 		if err != nil {
 			_ = conn.Close()
-			if address := start.take(); address != "" {
-				a.shellKillRmThrough(rpc, address)
+			if ctx.Err() != nil {
+				if address := start.take(); address != "" {
+					a.shellKillRmThrough(rpc, address)
+				}
+				return
 			}
-			a.shellPost(func() { a.finishShellStart(gen, start, "", nil, nil, err) })
+			a.shellPost(func() { a.finishShellStart(gen, start, result.Address, nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
@@ -511,15 +517,21 @@ func (a *App) finishShellStart(gen int, start *shellStart, address string, conn 
 		}
 		return
 	}
-	if err != nil {
-		start.settle()
-		s.phase = shellFailed
-		s.err = err.Error()
-		return
-	}
 	start.settle()
 	s.address, s.conn, s.screen = address, conn, screen
+	s.fontFamily = ""
+	a.applyTerminalFont(screen, &s.fontFamily)
+	if err != nil {
+		if s.cancel != nil {
+			s.cancel()
+			s.cancel = nil
+		}
+		s.phase = shellFailed
+		s.err = shellLostMessage(err)
+		return
+	}
 	s.phase = shellLive
+	s.connectedAt = time.Now()
 	a.watchShellDone(gen)
 }
 
@@ -574,11 +586,19 @@ func shellLostMessage(err error) string {
 	return errShellConnectionLost.Error()
 }
 
-// startShellReconnect begins one reconnect episode for the same address. A
-// broken stream is not a reason to end the terminal: only close, restart,
-// stop or an hc reconnect may Kill/Rm it.
+// startShellReconnect resumes the same address. Repeated short-lived streams
+// spend one budget; a broken connection never authorizes ending the program.
 func (a *App) startShellReconnect(gen int, err error) {
 	s := &a.shell
+	if gen != s.gen {
+		return
+	}
+	if !s.connectedAt.IsZero() && time.Since(s.connectedAt) >= shellStableConnection {
+		s.retries = 0
+	}
+	s.connectedAt = time.Time{}
+	s.gen++
+	gen = s.gen
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
@@ -591,7 +611,6 @@ func (a *App) startShellReconnect(gen int, err error) {
 	}
 	s.err = shellLostMessage(err)
 	s.phase = shellReconnecting
-	s.retries = 0
 	a.scheduleShellReattach(gen)
 }
 
@@ -603,9 +622,8 @@ func (a *App) scheduleShellReattach(gen int) {
 		return
 	}
 	if s.retries >= len(shellReconnectDelays) {
-		// hc never said whether the terminal survived. Do not show a stale
-		// screen with no way forward: offer a restart, with the connection
-		// named as lost rather than a bare EOF.
+		// Keep the session and offer a manual reattach after the bounded
+		// episode. Failure to reach hc is not permission to restart it.
 		s.phase = shellFailed
 		return
 	}
@@ -727,9 +745,11 @@ func (a *App) finishShellReattach(gen int, conn terminalConn, screen terminalScr
 		_ = s.screen.Close()
 	}
 	s.conn, s.screen = conn, screen
+	s.fontFamily = ""
+	a.applyTerminalFont(screen, &s.fontFamily)
 	s.phase = shellLive
 	s.err, s.exitErr = "", nil
-	s.retries = 0
+	s.connectedAt = time.Now()
 	s.retryTimer = nil
 	a.watchShellDone(gen)
 }
@@ -741,17 +761,31 @@ func (a *App) finishShellReattachFailure(gen int, err error) {
 	if gen != s.gen || s.phase != shellReconnecting {
 		return
 	}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
 	s.err = shellLostMessage(err)
 	a.scheduleShellReattach(gen)
 }
 
-// finishShellGone handles hc saying the terminal is no longer live. The
-// program ended while the stream was down, so there is no CLOSE to carry its
-// facts; a finished terminal may still report them, and the summary prefers
-// them over a bare "EOF".
+// finishShellGone distinguishes a finished program from a missing or lost
+// record. Only the finished record proves the shell ended while disconnected.
 func (a *App) finishShellGone(gen int, term hc.Terminal) {
 	s := &a.shell
 	if gen != s.gen || s.phase != shellReconnecting {
+		return
+	}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	if term.State != "finished" && term.ExitCode == nil {
+		s.phase = shellFailed
+		s.err = "连接已断开，终端状态无法确认"
+		if term.State != "" {
+			s.err += " (" + term.State + ")"
+		}
 		return
 	}
 	s.phase = shellExited
@@ -787,6 +821,7 @@ func (a *App) clearShell() string {
 		s.retryTimer = nil
 	}
 	s.retries = 0
+	s.connectedAt = time.Time{}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -815,6 +850,23 @@ func (a *App) closeShell() {
 	}
 }
 
+// retryShell reconnects the retained address. Only a start that never created
+// a terminal needs another Run; restart remains a separate explicit action.
+func (a *App) retryShell() {
+	s := &a.shell
+	if a.stopping || a.hcReconnecting || s.phase != shellFailed {
+		return
+	}
+	s.wantFocus = s.open
+	if s.address == "" {
+		s.phase = shellIdle
+		a.startShell()
+		return
+	}
+	s.retries = 0
+	a.startShellReconnect(s.gen, errors.New(s.err))
+}
+
 // restartShell ends and removes the shell, then starts a new one on the
 // current target. The old address is gone before the new Run begins.
 func (a *App) restartShell() {
@@ -835,6 +887,7 @@ func (a *App) restartShell() {
 	s.on, s.cwd = on, cwd
 	s.phase = shellStarting
 	s.err, s.exitErr = "", nil
+	s.wantFocus = s.open
 
 	if a.shellClient() == nil {
 		for _, address := range olds {
@@ -844,11 +897,12 @@ func (a *App) restartShell() {
 		s.err = errTerminalNoHC.Error()
 		return
 	}
+	rpc := a.shellClient()
 	s.cleanupWG.Add(1)
 	go func() {
 		defer s.cleanupWG.Done()
 		for _, address := range olds {
-			a.shellKillRm(address)
+			a.shellKillRmThrough(rpc, address)
 		}
 		a.shellPost(func() {
 			if s.gen != gen || a.stopping {
@@ -956,15 +1010,15 @@ func (a *App) shellKillRmAsync(address string) {
 	if address == "" {
 		return
 	}
+	rpc := a.shellClient()
 	a.shell.cleanupWG.Add(1)
 	go func() {
 		defer a.shell.cleanupWG.Done()
-		a.shellKillRm(address)
+		a.shellKillRmThrough(rpc, address)
 	}()
 }
 
-// shellPanelView is the Shell tab: one header row, then the live screen
-// or the current state.
+// shellPanelView shows one header row, then the live screen or current state.
 func (a *App) shellPanelView(c *ui.Context) {
 	a.shellHeader(c)
 	s := &a.shell
@@ -972,7 +1026,10 @@ func (a *App) shellPanelView(c *ui.Context) {
 	case shellStarting:
 		a.shellLoadingState(c)
 	case shellFailed:
-		a.shellFailedState(c)
+		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+			a.shellScreen(c, false)
+			a.shellFailedState(c)
+		})
 	case shellLive:
 		a.shellScreen(c, true)
 	case shellReconnecting:
@@ -995,14 +1052,12 @@ func (a *App) shellScreen(c *ui.Context, focus bool) {
 	if s.screen == nil {
 		return
 	}
+	a.applyTerminalFont(s.screen, &s.fontFamily)
 	ui.Column(c).Grow(1).Children(func() {
 		view := s.screen.View(c).Fill()
 		if focus {
-			view.AutoFocus()
-			// The element may keep the identity of the view that last
-			// held this inspector slot (the Terminal tab's), in which
-			// case it is not born now and AutoFocus does nothing. The
-			// panel is built last in the frame, so taking it once wins.
+			// Reopening explicitly takes focus even if the view's identity
+			// survived; spend the request once so later clicks keep focus.
 			if s.wantFocus {
 				view.Focus()
 				s.wantFocus = false
@@ -1018,51 +1073,25 @@ func (a *App) shellScreen(c *ui.Context, focus bool) {
 
 func (a *App) shellHeader(c *ui.Context) {
 	t := c.Theme()
-	s := &a.shell
-	host := s.on
-	if host == "" {
-		host = "local"
-	}
-	cwd := s.cwd
-	if cwd == "" {
-		cwd = a.cwd
-	}
-	if cwd == "" {
-		cwd = "~"
-	}
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+	host, cwd := a.shellDisplayTarget()
+	ui.Row(c).Gap(8).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, host+"  "+cwd).Font("monospace").FontSize(11).
-			SingleLine().Grow(1).Tooltip(cwd)
-		switch s.phase {
-		case shellStarting:
-			a.spinner(c, "shell", t.TextMuted)
-		case shellReconnecting:
-			// The warning color says the stream is down, not merely busy:
-			// keys typed at the screen are not reaching the shell.
-			ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(t.Warning).
-				Tooltip(s.err)
-			ic.Rotate(ic.Loop("shell", time.Second, ui.Linear) * 360)
-		case shellLive:
-			ui.Icon(c, iconDot).FontSize(6).TextColor(t.Success).Tooltip("已连接")
-		case shellExited:
-			text, ok := shellExitSummary(s.exitErr)
-			color := t.Danger
-			if ok {
-				color = t.Success
-			}
-			ui.Icon(c, iconAlert).FontSize(12).TextColor(color).Tooltip(text)
-		}
+		ui.Text(c, host).FontSize(12).SingleLine().MinWidth(0).MaxWidthPercent(40).
+			Label("shell drawer target " + host).Tooltip(host + "\n" + a.shellConnectionStatus())
+		ui.Text(c, cwd).Font("monospace").FontSize(12).TextColor(t.TextMuted).
+			SingleLine().MinWidth(0).Grow(1).Tooltip(cwd)
+		a.shellStatusIcon(c, "shell drawer connection")
 		// A failure to end an old terminal is shown, not silently dropped.
 		if msg := a.shellCleanupError(); msg != "" {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
 		}
-		// Restart may cancel a start still in flight; closeShell does the
-		// same, and both guarantee the old terminal is ended.
-		iconButton(c, iconRefresh, "restart shell", "重启", a.stopping, a.restartShell)
-		iconButton(c, iconEsc, "close shell", "关闭", a.stopping ||
-			s.phase == shellIdle, a.closeShell)
+		on, dir := a.shellTarget()
+		if on == "" {
+			on = "local"
+		}
+		iconButton(c, iconRefresh, "restart shell", "重启到 "+on+":"+dir, a.stopping, a.restartShell)
+		iconButton(c, iconEsc, "close shell", "收起终端", false, a.hideShellPanel)
 	})
 }
 
@@ -1094,9 +1123,9 @@ func (a *App) shellExitState(c *ui.Context) {
 		color, ic = t.Success, iconCheck
 	}
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
-		ui.Text(c, text).Font("monospace").FontSize(11).TextColor(color).
+		ui.Text(c, text).Font("monospace").FontSize(12).TextColor(color).
 			SingleLine().Grow(1).Tooltip(text)
 		iconButton(c, iconRefresh, "restart shell", "重启", false, a.restartShell)
 	})
@@ -1113,9 +1142,9 @@ func (a *App) shellFailedState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.shell.err).FontSize(11).TextColor(t.Danger).
+		ui.Text(c, a.shell.err).FontSize(12).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.shell.err)
-		iconButton(c, iconRefresh, "retry shell", "重试", false, a.restartShell)
+		iconButton(c, iconRefresh, "retry shell", "重连原会话", a.stopping || a.hcReconnecting, a.retryShell)
 	})
 }
 

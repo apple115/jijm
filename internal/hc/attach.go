@@ -90,6 +90,7 @@ func (e *AttachCloseError) Error() string {
 // the caller consumed.
 type AttachStream struct {
 	rwc      io.ReadWriteCloser
+	cancel   context.CancelFunc
 	observe  bool
 	channel  uint32
 	resizeNt bool // the core confirmed RESIZE before replacement paints
@@ -125,22 +126,31 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 		return nil, ErrHCPath
 	}
 
-	// The handshake gets a deadline of its own; the stream keeps the
-	// caller's cancel-only context for its lifetime.
+	// ExecTransport keeps its process tied to Connect's context. Give it the
+	// stream lifetime, and cancel that only if the separate handshake deadline
+	// expires. Canceling a successful handshake must not kill hc connect.
 	handshakeCtx := ctx
 	cancel := func() {}
 	if timeout := c.opts.AttachHandshakeTimeout; timeout > 0 {
 		handshakeCtx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	defer cancel()
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	stopConnectTimeout := context.AfterFunc(handshakeCtx, streamCancel)
+	defer stopConnectTimeout()
 
-	rwc, err := c.transport.Connect(handshakeCtx)
+	rwc, err := c.transport.Connect(streamCtx)
 	if err != nil {
+		streamCancel()
+		if handshakeCtx.Err() != nil {
+			err = handshakeCtx.Err()
+		}
 		return nil, fmt.Errorf("hc: attach connect: %w", err)
 	}
 
 	s := &AttachStream{
 		rwc:     rwc,
+		cancel:  streamCancel,
 		observe: opts.Observe,
 		buf:     make([]byte, 0, 64<<10),
 		doneCh:  make(chan struct{}),
@@ -166,6 +176,10 @@ func (c *Client) Attach(ctx context.Context, address string, opts AttachOptions)
 		}
 		_ = rwc.Close()
 		<-handshakeDone
+	}
+	stopConnectTimeout()
+	if handshakeErr := handshakeCtx.Err(); handshakeErr != nil {
+		err = handshakeErr
 	}
 	if err != nil {
 		s.end(err)
@@ -421,6 +435,9 @@ func (s *AttachStream) end(err error) {
 		s.mu.Unlock()
 
 		close(s.doneCh)
+		if s.cancel != nil {
+			s.cancel()
+		}
 		_ = s.rwc.Close()
 	})
 }

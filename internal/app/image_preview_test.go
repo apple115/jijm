@@ -127,9 +127,9 @@ func TestPreviewEscapeClosesAndKeepsTheDraft(t *testing.T) {
 	}
 }
 
-// TestClickingThePreviewClosesIt covers the pointer's way out: the preview
-// itself is a click target, as is the backdrop beside it.
-func TestClickingThePreviewClosesIt(t *testing.T) {
+// TestClickingThePreviewCloseButton covers the pointer's ways out: the
+// independent close button and the dim margin beside the image viewport.
+func TestClickingThePreviewCloseButton(t *testing.T) {
 	a, tt, path := previewTester(t)
 	if err := tt.Click("image " + path); err != nil {
 		t.Fatal(err)
@@ -139,12 +139,12 @@ func TestClickingThePreviewClosesIt(t *testing.T) {
 		t.Fatal("preview did not open")
 	}
 
-	if err := tt.Click("image preview " + path); err != nil {
+	if err := tt.Click("close image preview"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.imagePreview.open {
-		t.Fatal("a click on the preview did not close it")
+		t.Fatal("the preview close button did not close it")
 	}
 
 	// The dim margin beside the picture closes it too.
@@ -253,8 +253,8 @@ func TestDraftChipRemoveStillRemoves(t *testing.T) {
 	}
 }
 
-// TestDraftPreviewClosesWithoutTouchingTheDraft presses Escape and then a
-// click on the preview: each closes it, and the composer keeps its text
+// TestDraftPreviewClosesWithoutTouchingTheDraft presses Escape and then the
+// close button: each closes it, and the composer keeps its text
 // and attachment.
 func TestDraftPreviewClosesWithoutTouchingTheDraft(t *testing.T) {
 	a, tt, _ := draftChipTester(t)
@@ -273,7 +273,7 @@ func TestDraftPreviewClosesWithoutTouchingTheDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("image preview shot.png"); err != nil {
+	if err := tt.Click("close image preview"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

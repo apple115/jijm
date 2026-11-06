@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -189,19 +187,14 @@ func TestSDKRepeatedAssistantMessageUpdatesInPlace(t *testing.T) {
 }
 
 func TestSessionIDIsSavedForResume(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
-	t.Setenv("JIJM_SETTINGS", path)
+	// An earlier queued patch can create the file before the session patch
+	// reaches disk. Drain both boundaries instead of treating existence as ack.
+	waitSettings()
+	settingsFile(t)
 
 	a := New("")
 	a.applySDK(json.RawMessage(`{"type":"system","subtype":"init","session_id":"sess-1"}`))
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitSettings()
 	if got := loadSettings().SessionID; got != "sess-1" {
 		t.Fatalf("saved session id %q", got)
 	}

@@ -34,6 +34,7 @@ type Chat struct {
 	SessionID string `json:"session_id,omitempty"`
 	ProjectID string `json:"project_id,omitempty"`
 	Model     string `json:"model,omitempty"`
+	Effort    string `json:"effort,omitempty"`
 	Created   int64  `json:"created"`
 }
 
@@ -75,7 +76,9 @@ type chatState struct {
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string
-	// orchModel is the resolved choice carried by the live sidecar.
+	// orchModel is the resolved wire model carried by the live sidecar.
+	// currentModel is the SDK's reported model; both change only after a
+	// matching acknowledgement, never on an optimistic click.
 	orchModel      string
 	currentModel   string
 	commands       []claude.SlashCommand
@@ -84,7 +87,19 @@ type chatState struct {
 	modelsLoaded   bool
 	composer       composerState
 	modelWriteDone <-chan struct{}
-	modelSeq       int
+	// modelSeq is the id of the latest set_model request; modelPending says
+	// its acknowledgement has not arrived. modelError is the last matching
+	// failure. modelRestarts bounds idle sidecar rebuilds for one selection.
+	modelSeq        int
+	modelPending    bool
+	modelError      string
+	modelRestarts   int
+	effortSeq       int
+	effortPending   bool
+	effortKnown     bool
+	effortEffective *string
+	effortError     string
+	effortWriteDone <-chan struct{}
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn
@@ -542,6 +557,36 @@ func (a *App) active() *chatState {
 	}
 	a.activeChatID = a.chats[0].meta.ID
 	return a.chats[0]
+}
+
+// selectProjectChat selects a chat already owned by the project, or creates
+// an empty one. A project switch never rebinds the source chat or its sidecar.
+func (a *App) selectProjectChat(id string) {
+	if a.stopping {
+		return
+	}
+	if _, ok := a.projectByID(id); !ok {
+		return
+	}
+	if c := a.active(); c != nil {
+		if c.meta.ProjectID == id {
+			return
+		}
+		// An explicit project choice keeps the source even if the initial
+		// chat document has not arrived yet.
+		c.placeholder = false
+	}
+	for _, c := range a.chats {
+		if c.meta.ProjectID == id {
+			a.selectChat(c.meta.ID)
+			return
+		}
+	}
+	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), id)
+	a.chats = append(a.chats, c)
+	a.selectChat(c.meta.ID)
+	a.syncChats()
+	a.saveChats()
 }
 
 // chatMetas copies the persisted part of every chat.

@@ -211,6 +211,7 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 // connection did not deliver it yet.
 func (a *App) openProjectModal() {
 	a.closeProjectPathEdit()
+	a.projectCreating = false
 	if a.projectForm.Machine == "" {
 		a.projectForm.Machine = "local"
 	}
@@ -406,29 +407,20 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 	d := &a.projectPathEdit
 	p, _ := a.projectByID(d.id)
 
-	ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.Accent).Tooltip("编辑路径")
-			ui.Text(c, p.Name).FontSize(12).SingleLine().Grow(1)
-			ui.Icon(c, iconServer).FontSize(10).TextColor(t.TextMuted).Tooltip("host")
-			ui.Text(c, d.machine).FontSize(10).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
+	ui.Column(c).Gap(10).FillWidth().Shrink(0).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
+			ui.Text(c, p.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
+			ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
+			ui.Text(c, d.machine).FontSize(12).TextColor(t.TextMuted).
+				SingleLine().MaxWidth(100).Tooltip(d.machine)
 		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			iconButton(c, iconFolder, "browse project edit path", "选择目录",
-				a.projectSaving || a.hc == nil, a.openProjectPathPicker)
-			in := ui.TextInput(c, &a.projectForm.Path).Label("project edit path").
-				ReadOnly(true).Grow(1)
-			if path := strings.TrimSpace(a.projectForm.Path); path != "" {
-				in.Tooltip(path)
-			}
-		})
+		a.projectDirectoryRow(c, "project edit path", "browse project edit path", d.machine, a.openProjectPathPicker)
 		if d.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-				ui.Text(c, d.err).FontSize(11).TextColor(t.Danger).
-					SingleLine().Grow(1)
+				ui.Text(c, d.err).FontSize(12).TextColor(t.Danger).
+					SingleLine().MinWidth(0).Grow(1).Label("project path error").Tooltip(d.err)
 			})
 		}
 		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
@@ -442,32 +434,16 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 	})
 }
 
-// selectProject makes p active. The choice is saved at once, and an idle
-// orchestrator is replaced so its system prompt carries the project. A
-// running turn is never interrupted.
+// selectProject delegates the session change to the project's own chat.
 func (a *App) selectProject(id string) {
-	if id == a.selectedProjectID {
-		a.projectModalOpen = false
+	if _, ok := a.projectByID(id); !ok {
 		return
 	}
-	p, ok := a.projectByID(id)
-	if !ok {
-		return
+	if ch := a.active(); ch == nil || ch.meta.ProjectID != id {
+		a.selectProjectChat(id)
 	}
-	if a.orchWorking {
-		a.notify("编排器运行中，稍后再切换项目", true)
-		return
-	}
-	if a.orchStarting {
-		a.notify("编排器启动中，稍后再切换项目", true)
-		return
-	}
-
-	a.selectedProjectID = p.ID
-	queueSettings(func(s *settingsState) { s.SelectedProject = p.ID })
 	a.closeProjectPathEdit()
 	a.projectModalOpen = false
-	a.restartForProject()
 	a.syncGitPanel()
 	a.syncFilesPanel()
 }
@@ -649,102 +625,126 @@ func formMachine(machine string) string {
 	return machine
 }
 
-// projectPane is the sidebar's current project, between the logo and the
-// run list. It is data: the project's name and host, not a sentence.
+// projectPane keeps project management beside the visible project/chat tree.
 func (a *App) projectPane(c *ui.Context) {
 	t := c.Theme()
-	p, ok := a.selectedProject()
-	tip := "项目"
-	if ok {
-		tip = "项目 " + p.Name
-	}
-
-	b := ui.ButtonBase(c).FillWidth().Padding(5, 12).Gap(8).
-		Label("project").Tooltip(tip).Children(func() {
-		color := t.TextMuted
-		if ok {
-			color = t.Accent
+	ui.Row(c).FillWidth().Padding(4, 8).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(5, 8).Radius(6).
+			Label("project").Tooltip("管理项目").Children(func() {
+			ui.Text(c, "项目").FontSize(13).TextColor(t.TextMuted).SingleLine()
+		})
+		if b.Hovered() {
+			b.Background(t.SurfaceHover)
 		}
-		ui.Icon(c, iconFolder).FontSize(12).TextColor(color)
-		if ok {
-			ui.Text(c, p.Name).FontSize(12).SingleLine().Grow(1)
-			ui.Text(c, p.Host()).FontSize(9).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
-		} else {
-			ui.Spacer(c)
+		if b.Clicked() {
+			a.openProjectModal()
 		}
+		iconButton(c, iconPlus, "new project sidebar", "新建项目", a.projectSaving, func() {
+			a.openProjectModal()
+			a.projectCreating = true
+		})
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		a.openProjectModal()
-	}
 }
 
-// projectsView is the project modal: the loaded list with select and
-// delete glyphs, then the create form. Every action is an icon with a
-// tooltip; names and paths are data.
+// projectsView keeps the list primary; the create form opens explicitly.
 func (a *App) projectsView(c *ui.Context) {
-	ui.Modal(c, &a.projectModalOpen, func() {
+	managementDialog(c, &a.projectModalOpen, "projects dialog", func(width, height float32, panel ui.Element) {
 		t := c.Theme()
-		ui.Icon(c, iconFolder).FontSize(18).TextColor(t.Accent).Label("projects")
+		creating := &a.projectCreating
+		wasSaving := ui.Local(panel, "saving", func() bool { return false })
+		if *wasSaving && !a.projectSaving && a.projectForm.Path == "" && a.projectForm.Name == "" {
+			*creating = false
+		}
+		*wasSaving = a.projectSaving
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(17).TextColor(t.TextMuted).Label("projects").Tooltip("项目")
+			ui.Spacer(c)
+			iconButton(c, iconPlus, "new project", "新建项目", a.projectSaving || *creating || a.projectPathEdit.open,
+				func() { *creating = true })
+			iconButton(c, iconEsc, "close projects", "关闭", false,
+				func() { a.projectModalOpen = false })
+		})
+		dialogRule(c)
 
-		if a.projectsLoading && len(a.projects) == 0 {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "projects", t.TextMuted)
-			})
+		editing := a.projectPathEdit.open || *creating
+		listHeight := min(float32(300), height-48)
+		if editing {
+			listHeight = min(listHeight, max(float32(56), height-232))
 		}
-		projects := a.filteredProjects()
-		if len(projects) == 0 && cleanName(a.sidebarFilter) != "" {
-			ui.Column(c).Padding(4, 0, 6, 0).Center().Children(func() {
-				ui.Icon(c, iconSearch).FontSize(16).TextColor(t.TextMuted).
-					Label("no matching projects")
+		ui.Scroll(c).FillWidth().MaxHeight(listHeight).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				projects := a.filteredProjects()
+				if len(projects) == 0 {
+					ui.Column(c).Height(64).Center().Children(func() {
+						switch {
+						case a.projectsLoading:
+							a.spinner(c, "projects", t.TextMuted)
+						case cleanName(a.sidebarFilter) != "":
+							ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
+						default:
+							ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
+						}
+					})
+				}
+				for _, p := range projects {
+					a.projectModalRow(c, p)
+				}
 			})
-		}
-		if len(projects) > 0 {
-			ui.Scroll(c).MaxHeight(220).Children(func() {
-				ui.Column(c).Gap(1).Children(func() {
-					for _, p := range projects {
-						a.projectModalRow(c, p)
-					}
-				})
-			})
-		}
+		})
 
 		if a.projectPathEdit.open {
+			dialogRule(c)
 			a.projectPathEditPanel(c)
-		} else {
-			ui.Column(c).Gap(6).Padding(6, 0, 0, 0).
-				BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Width(16).
-						Tooltip("name")
-					ui.TextInput(c, &a.projectForm.Name).Label("project name").
-						Grow(1).AutoFocus()
+		} else if *creating {
+			dialogRule(c)
+			ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("new project form").Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
+					ui.TextInput(c, &a.projectForm.Name).Label("project name").Tooltip("名称；留空使用目录名").
+						FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
 				})
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Width(16).
-						Tooltip("host")
-					// A path belongs to one machine: a new choice starts the
-					// directory over instead of keeping a path from the old one.
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
+					// A directory is only valid on the machine it was chosen on.
 					if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
-						Label("machine").Changed() {
+						Label("machine").Tooltip("机器").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
+						Disabled(a.projectSaving).Changed() {
 						a.projectForm.Path = ""
 					}
 				})
-				a.pathField(c, pathPickerProjectPath, "project path",
-					a.projectForm.Machine, &a.projectForm.Path)
-				ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-					iconButton(c, iconEsc, "close projects", "关闭", false,
-						func() { a.projectModalOpen = false })
-					iconButton(c, iconPlus, "create project", "新建项目",
-						a.hc == nil || a.projectSaving ||
-							strings.TrimSpace(a.projectForm.Path) == "",
+				a.projectDirectoryRow(c, "project path", "browse project path", a.projectForm.Machine, func() {
+					a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectForm.Machine))
+				})
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if a.projectSaving {
+						a.spinner(c, "saving-project", t.TextMuted)
+					}
+					ui.Spacer(c)
+					iconButton(c, iconEsc, "cancel new project", "取消新建", a.projectSaving,
+						func() { *creating = false })
+					iconButton(c, iconCheck, "create project", "新建项目",
+						a.hc == nil || a.projectSaving || a.projectsLoading || strings.TrimSpace(a.projectForm.Path) == "",
 						a.createProject)
 				})
 			})
 		}
+	})
+}
+
+// Keep directory values selectable and copyable, without an empty input box.
+func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine string, browse func()) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0)
+		tip := strings.TrimSpace(a.projectForm.Path)
+		if tip == "" {
+			tip = "选择目录\n" + formMachine(machine)
+		}
+		ui.TextInputBase(c, &a.projectForm.Path).Label(label).ReadOnly(true).
+			FontSize(12).Font("monospace").TextColor(t.TextMuted).Padding(5, 0).
+			MinWidth(0).Grow(1).Tooltip(tip)
+		iconButton(c, iconFolder, browseLabel, "选择目录\n"+formMachine(machine),
+			a.projectSaving || a.hc == nil, browse)
 	})
 }
 
@@ -755,32 +755,27 @@ func (a *App) projectsView(c *ui.Context) {
 func (a *App) projectModalRow(c *ui.Context, p Project) {
 	t := c.Theme()
 	selected := p.ID == a.selectedProjectID
-	color := t.Text
+	color := t.TextMuted
 	if selected {
-		color = t.Accent
+		color = t.Text
 	}
 
-	ui.Row(c).Gap(4).Children(func() {
-		b := ui.ButtonBase(c).Grow(1).Padding(4, 6).Radius(6).Gap(8).
-			Label("project row " + p.Name).Tooltip("切换项目").Children(func() {
-			ui.Icon(c, iconFolder).FontSize(12).TextColor(color)
-			ui.Column(c).Gap(1).Grow(1).Children(func() {
-				ui.Row(c).Gap(6).Children(func() {
-					ui.Text(c, p.Name).FontSize(12).TextColor(color).SingleLine()
-					if selected {
-						ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent)
-					}
+	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(4).Children(func() {
+		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(6, 4).Radius(4).Gap(10).
+			Label("project row " + p.Name).Tooltip(p.Name + "\n" + p.Host() + "\n" + p.Path).Children(func() {
+			glyph := iconFolder
+			if selected {
+				glyph = iconCheck
+			}
+			ui.Icon(c, glyph).FontSize(14).TextColor(color).Shrink(0)
+			ui.Column(c).Gap(5).MinWidth(0).Grow(1).Children(func() {
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+					ui.Text(c, p.Host()).FontSize(12).TextColor(t.TextMuted).
+						SingleLine().MaxWidth(100).Tooltip(p.Host())
 				})
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if p.Machine != "" {
-						ui.Icon(c, iconServer).FontSize(9).TextColor(t.TextMuted).
-							Tooltip("远程机器")
-					}
-					ui.Text(c, p.Host()).FontSize(9).TextColor(t.TextMuted).
-						Font("monospace").SingleLine()
-					ui.Text(c, p.Path).FontSize(9).TextColor(t.TextMuted).
-						Font("monospace").SingleLine().Tooltip("路径只读")
-				})
+				ui.Text(c, p.Path).FontSize(12).TextColor(t.TextMuted).
+					Font("monospace").SingleLine().MinWidth(0).Tooltip(p.Path)
 			})
 		})
 		b.ContextMenu(func(m *ui.Menu) {

@@ -85,12 +85,19 @@ type filePickerState struct {
 // applyTheme installs the saved light or dark theme. With no choice the
 // frame keeps mygo's system theme.
 func (a *App) applyTheme(c *ui.Context) {
+	dark := c.Theme().Dark
 	switch a.cfg.Theme {
 	case "light":
-		c.SetTheme(ui.LightTheme())
+		dark = false
 	case "dark":
-		c.SetTheme(ui.DarkTheme())
+		dark = true
 	}
+	theme := *lightAppearance
+	if dark {
+		theme = *darkAppearance
+	}
+	theme.Font = a.fontFamily(fontInterface)
+	c.SetTheme(&theme)
 }
 
 // openSettings shows the modal with the form filled from the live config.
@@ -103,6 +110,7 @@ func (a *App) openSettings() {
 	f.theme = a.cfg.themePreference()
 	f.notifications = a.cfg.notificationsEnabled()
 	f.picker = filePickerState{}
+	a.refreshNotificationStatus()
 }
 
 // modelSelection turns a stored model id into the Select's choice and
@@ -221,33 +229,59 @@ func (a *App) applySettingsNotifications() {
 	}
 	a.cfg.Notifications = &on
 	queueSettings(func(s *settingsState) { s.Notifications = &on })
+	a.notificationPreferenceChanged()
 }
 
-// settingsView is the settings modal. Every field is a control named for
-// assistive technology; the hc path is read-only and only the chooser (or
-// autodetect and reset) writes it.
+// settingsView groups choices, notification access and program locations.
 func (a *App) settingsView(c *ui.Context) {
-	ui.Modal(c, &a.settingsOpen, func() {
-		t := c.Theme()
-		f := &a.settingsForm
+	managementDialog(c, &a.settingsOpen, "settings dialog", func(width, height float32, panel ui.Element) {
+		dialogHeader(c, iconGear, "settings", "", "close settings", func() { a.settingsOpen = false })
+		ui.Scroll(c).FillWidth().MaxHeight(height - 48).MinHeight(0).Label("settings content").Children(func() {
+			ui.Column(c).FillWidth().Gap(16).Children(func() {
+				a.settingsChoices(c)
+				dialogRule(c)
+				a.settingsFonts(c)
+				dialogRule(c)
+				a.settingsNotifications(c)
+				dialogRule(c)
+				ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
+					a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
+						&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
+						a.runCtx == nil)
+					dialogRule(c)
+					a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
+						&a.cfg.NodePath,
+						func() { a.openFilePicker(pathTargetNode) },
+						func() { a.detectPath(pathTargetNode) },
+						func() { a.resetPath(pathTargetNode) }, true)
+					dialogRule(c)
+					a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
+						&a.cfg.SidecarPath,
+						func() { a.openFilePicker(pathTargetSidecar) },
+						func() { a.detectPath(pathTargetSidecar) },
+						func() { a.resetPath(pathTargetSidecar) }, true)
+				})
+			})
+		})
+	})
+	a.filePickerView(c)
+}
 
-		ui.Icon(c, iconGear).FontSize(18).TextColor(t.Accent).Label("settings")
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Width(16).
-				Tooltip("model")
-			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Changed() {
+func (a *App) settingsChoices(c *ui.Context) {
+	t, f := c.Theme(), &a.settingsForm
+	ui.Column(c).FillWidth().Gap(10).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("模型")
+			if ui.Select(c, &f.modelChoice, settingsModelOptions).Label("model").Tooltip("模型").
+				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
 				a.onModelChoiceChanged()
 			}
 		})
 		if f.modelChoice == "custom" {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Width(16).
-					Tooltip("model id")
-				in := ui.TextInput(c, &f.modelCustom).Label("model id").Grow(1)
-				// Typing only edits the draft. Enter, leaving the field, and
-				// the check glyph commit it; nothing restarts a sidecar per
-				// keystroke.
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("model id")
+				in := ui.TextInput(c, &f.modelCustom).Label("model id").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1)
+				// Typing only edits the draft. Enter, blur and the check commit it.
 				if in.Changed() {
 					f.modelErr = ""
 				}
@@ -258,84 +292,57 @@ func (a *App) settingsView(c *ui.Context) {
 					a.applySettingsModel()
 				}
 				f.modelFocused = in.Focused()
-				iconButton(c, iconCheck, "apply model", "应用模型",
-					a.modelChoiceApplied(),
+				iconButton(c, iconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
 					func() { a.applySettingsModel() })
 			})
 			if f.modelErr != "" {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(f.modelErr)
-					ui.Text(c, f.modelErr).FontSize(11).TextColor(t.Danger).
-						SingleLine().Grow(1)
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(12).Width(18).Shrink(0).TextColor(t.Danger).Tooltip(f.modelErr)
+					ui.Text(c, f.modelErr).FontSize(12).TextColor(t.Danger).
+						SingleLine().MinWidth(0).Grow(1).Tooltip(f.modelErr)
 				})
 			}
 		}
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Width(16).
-				Tooltip("theme")
-			if ui.Select(c, &f.theme, settingsThemeOptions).Label("theme").Changed() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconMonitor).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("外观")
+			if ui.Select(c, &f.theme, settingsThemeOptions).Label("theme").Tooltip("外观").
+				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
 				a.applySettingsTheme()
 			}
 		})
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBell).FontSize(12).TextColor(t.TextMuted).Width(16).
-				Tooltip("notifications")
-			if ui.Switch(c, &f.notifications).Label("notifications").Changed() {
-				a.applySettingsNotifications()
-			}
-		})
-
-		a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
-			&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
-			a.runCtx == nil)
-		a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
-			&a.cfg.NodePath,
-			func() { a.openFilePicker(pathTargetNode) },
-			func() { a.detectPath(pathTargetNode) },
-			func() { a.resetPath(pathTargetNode) },
-			// Node is a long-lived child process: a new path needs a restart.
-			true)
-		a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
-			&a.cfg.SidecarPath,
-			func() { a.openFilePicker(pathTargetSidecar) },
-			func() { a.detectPath(pathTargetSidecar) },
-			func() { a.resetPath(pathTargetSidecar) },
-			// The sidecar is a child process too.
-			true)
-
-		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "close settings", "关闭", false,
-				func() { a.settingsOpen = false })
-		})
 	})
-	a.filePickerView(c)
 }
 
-// settingsPathRow is one executable path row: a read-only value written
-// only by the picker or autodetect, and the glyphs that do it. An empty
-// value means autodetect, so the field's tooltip says that and the reset
-// glyph is off while there is nothing to reset.
+// Paths remain read-only and copyable, with the program and its actions
+// above the value so long locations have the same room on every row.
 func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, fieldLabel, browseTip string, value *string, browse, detect, reset func(), restart bool) {
 	t := c.Theme()
 	configured := strings.TrimSpace(*value) != ""
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, ic).FontSize(12).TextColor(t.TextMuted).Width(16).
-			Tooltip(fieldLabel)
-		input := ui.TextInput(c, value).Label(fieldLabel).ReadOnly(true).Grow(1)
-		if path := strings.TrimSpace(*value); path != "" {
-			input.Tooltip(path)
-		} else {
-			input.Tooltip("自动检测")
-		}
-		iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
-		iconButton(c, iconRefresh, "detect "+name, "自动检测", false, detect)
-		iconButton(c, iconTrash, "reset "+name, "重置为自动检测", !configured, reset)
-		if restart {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip("重启 jijm 后生效")
-		}
+	ui.Column(c).FillWidth().Padding(8, 0).Gap(2).Label(name + " path row").Children(func() {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, ic).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip(fieldLabel)
+			ui.Text(c, pathName(name)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+			ui.Box(c).Size(14, 14).Shrink(0).Center().Children(func() {
+				if restart {
+					ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
+						Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
+				}
+			})
+			ui.Row(c).Gap(4).Shrink(0).Children(func() {
+				iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
+				iconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
+				iconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
+			})
+		})
+		ui.Row(c).FillWidth().Padding(0, 0, 0, 28).Children(func() {
+			tip := strings.TrimSpace(*value)
+			if tip == "" {
+				tip = "自动检测；点击文件夹指定 " + pathName(name) + " 路径"
+			}
+			ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
+				FontSize(12).Font("monospace").TextColor(t.TextMuted).
+				MinWidth(0).Grow(1).Height(18).Tooltip(tip)
+		})
 	})
 }
 
@@ -777,7 +784,7 @@ func (a *App) filePickerView(c *ui.Context) {
 			ui.Text(c, p.dir).FontSize(12).Font("monospace").SingleLine().Grow(1)
 		})
 		if p.selected != "" {
-			ui.Text(c, p.selected).FontSize(10).TextColor(t.TextMuted).
+			ui.Text(c, p.selected).FontSize(12).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		}
 
@@ -789,7 +796,7 @@ func (a *App) filePickerView(c *ui.Context) {
 		case p.err != "":
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-				ui.Text(c, p.err).FontSize(11).TextColor(t.Danger).SingleLine().Grow(1)
+				ui.Text(c, p.err).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1)
 				iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
 					a.requestFilePickerListing)
 			})

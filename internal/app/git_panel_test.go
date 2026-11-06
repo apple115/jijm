@@ -311,7 +311,7 @@ func TestGitDiffSectionsUntracked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sections) != 1 || sections[0].label != "new file · notes.txt" || sections[0].state == nil {
+	if len(sections) != 1 || sections[0].label != "new file: notes.txt" || sections[0].state == nil {
 		t.Fatalf("sections = %+v", sections)
 	}
 	if hunks := sections[0].state.Hunks(); len(hunks) != 1 || hunks[0].NewStart != 0 || hunks[0].NewEnd != 2 {
@@ -334,7 +334,7 @@ func TestGitDiffSectionsBinaryAndBothSides(t *testing.T) {
 	if sections[0].state != nil || sections[0].note != "binary" {
 		t.Errorf("binary section = %+v", sections[0])
 	}
-	if sections[1].state == nil || sections[1].label != "working tree · a.go" {
+	if sections[1].state == nil || sections[1].label != "working tree: a.go" {
 		t.Errorf("work section = %+v", sections[1])
 	}
 }
@@ -644,7 +644,7 @@ func TestGitUntrackedDirectoryShowsNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(sections) != 1 || sections[0].note != "untracked directory" ||
-		sections[0].label != "new file · dir/" || sections[0].state != nil ||
+		sections[0].label != "new file: dir/" || sections[0].state != nil ||
 		sections[0].raw != "" {
 		t.Fatalf("sections = %+v", sections)
 	}
@@ -664,10 +664,10 @@ func TestGitAllChangesIncludesUntracked(t *testing.T) {
 	if len(sections) != 3 {
 		t.Fatalf("sections = %+v, want staged and both untracked paths", sections)
 	}
-	if sections[1].label != "untracked · notes.txt" || sections[1].state == nil {
+	if sections[1].label != "untracked: notes.txt" || sections[1].state == nil {
 		t.Errorf("untracked file section = %+v", sections[1])
 	}
-	if sections[2].label != "untracked · dir/" || sections[2].note != "untracked directory" {
+	if sections[2].label != "untracked: dir/" || sections[2].note != "untracked directory" {
 		t.Errorf("untracked directory section = %+v", sections[2])
 	}
 }
@@ -763,8 +763,8 @@ func TestGitAllChangesRowSelectsWholeTree(t *testing.T) {
 		Work:   git.Diff{Text: appDiffPatch},
 	}, "")
 	if len(a.git.sections) != 2 ||
-		a.git.sections[0].label != "staged · a.go" ||
-		a.git.sections[1].label != "working tree · a.go" {
+		a.git.sections[0].label != "staged: a.go" ||
+		a.git.sections[1].label != "working tree: a.go" {
 		t.Errorf("sections = %+v", a.git.sections)
 	}
 }

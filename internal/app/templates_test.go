@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -43,7 +45,10 @@ func (f *fakeTemplateFiles) FileRead(_ context.Context, on, path string) (string
 	}
 	content, ok := f.files[path]
 	if !ok {
-		return "", &hc.RPCError{Code: -32000, Message: "not_found"}
+		return "", &hc.RPCError{
+			Code: -32000, Message: "no file " + path,
+			Data: json.RawMessage(`{"kind":"not_found","hint":"check the path, or hc exec ls"}`),
+		}
 	}
 	return content, nil
 }
@@ -177,6 +182,53 @@ func TestPrecheckTemplatesLocalPassesEmptyOn(t *testing.T) {
 	}
 }
 
+func TestPrecheckTemplatesErrorKinds(t *testing.T) {
+	missing := &hc.RPCError{Code: -32000, Message: "no file /template.md", Data: json.RawMessage(`{"kind":"not_found"}`)}
+	for _, tc := range []struct {
+		name    string
+		err     error
+		missing bool
+	}{
+		{"structured missing", missing, true},
+		{"wrapped missing", fmt.Errorf("read: %w", missing), true},
+		{"legacy missing", &hc.RPCError{Code: -32000, Message: "not_found"}, true},
+		{"permission", &hc.RPCError{Code: -32000, Message: "permission denied", Data: json.RawMessage(`{"kind":"io"}`)}, false},
+		{"io mentioning not_found", &hc.RPCError{Code: -32000, Message: "cannot read /not_found/template.md", Data: json.RawMessage(`{"kind":"io"}`)}, false},
+		{"structured kind takes precedence", &hc.RPCError{Code: -32000, Message: "not_found", Data: json.RawMessage(`{"kind":"unavailable"}`)}, false},
+		{"malformed data", &hc.RPCError{Code: -32000, Message: "no file /template.md", Data: json.RawMessage(`{"kind":`)}, false},
+		{"method missing", &hc.RPCError{Code: -32601, Message: "method not found"}, false},
+		{"transport", errors.New("dial box: connection refused"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := &fakeTemplateFiles{
+				files:    map[string]string{},
+				readErrs: map[string]error{TemplatePath(testHome, TemplateClaude): tc.err},
+			}
+			precheck := PrecheckTemplates(context.Background(), files, "box", testHome)
+			status := precheck.Statuses[0]
+			if status.Missing != tc.missing {
+				t.Fatalf("status %+v, missing want %v", status, tc.missing)
+			}
+			if tc.missing {
+				if status.Err != nil {
+					t.Fatalf("missing treated as read failure: %v", status.Err)
+				}
+			} else if !errors.Is(status.Err, tc.err) {
+				t.Fatalf("lost read error: %v, want %v", status.Err, tc.err)
+			}
+			if enabled := installEnabled(summarizePrecheck(precheck, ""), false, false); enabled != tc.missing {
+				t.Fatalf("install enabled = %v, want %v", enabled, tc.missing)
+			}
+			if !tc.missing {
+				_, err := InstallTemplates(context.Background(), files, "box", testHome)
+				if !errors.Is(err, tc.err) || len(files.writes) != 0 {
+					t.Fatalf("read failure must prevent writes: err=%v writes=%+v", err, files.writes)
+				}
+			}
+		})
+	}
+}
+
 func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	claudePath := TemplatePath(testHome, TemplateClaude)
 	codexPath := TemplatePath(testHome, TemplateCodex)
@@ -205,6 +257,24 @@ func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	}
 	if files.files[codexPath] != TemplateCodexContent {
 		t.Fatalf("codex content %q", files.files[codexPath])
+	}
+}
+
+func TestInstallTemplatesPreservesExistingFiles(t *testing.T) {
+	for _, content := range []string{"user edited", ""} {
+		files := &fakeTemplateFiles{files: map[string]string{}}
+		for _, kind := range templateKinds {
+			files.files[TemplatePath(testHome, kind)] = content
+		}
+		installed, err := InstallTemplates(context.Background(), files, "", testHome)
+		if err != nil || len(installed) != 0 || len(files.writes) != 0 {
+			t.Fatalf("existing files must not be written: installed=%v writes=%+v err=%v", installed, files.writes, err)
+		}
+		for _, kind := range templateKinds {
+			if got := files.files[TemplatePath(testHome, kind)]; got != content {
+				t.Fatalf("%s overwritten: %q", kind, got)
+			}
+		}
 	}
 }
 

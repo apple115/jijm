@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 
 	"jijm/internal/hc"
 )
@@ -27,11 +26,14 @@ func (a *App) View(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
 	// Cmd+F opens the conversation's find bar, wherever the focus is.
 	c.OnShortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
+	width, _ := c.Size()
+	a.constrainSidebar(width)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() { a.chatArea(c) }).Fill()
 	a.templatesView(c)
 	a.projectsView(c)
 	a.pathPickerView(c)
 	a.settingsView(c)
+	a.capabilityView(c)
 	a.renameView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)
@@ -53,13 +55,12 @@ func (a *App) drainNotices(c *ui.Context) {
 
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Fill().BorderWidth(0, 1, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Padding(12, 14, 4, 14).Children(func() {
-			ui.Icon(c, iconLogo).FontSize(20).TextColor(t.Accent).Label("jijm")
-		})
+	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.filterPane(c)
-		a.projectPane(c)
-		a.chatsPane(c)
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			a.projectPane(c)
+			a.projectChatsPane(c)
+		})
 		a.runsPane(c)
 		a.machinesPane(c)
 		a.connPane(c)
@@ -77,24 +78,26 @@ func (a *App) runsPane(c *ui.Context) {
 			break
 		}
 	}
+	hairline(c, t.Border, false).Margin(0, 12)
+	ui.Text(c, "运行").FontSize(12).TextColor(t.TextMuted).Padding(8, 16, 4, 16).Shrink(0)
 	if len(runs) == 0 {
-		ui.Column(c).Grow(1).Center().Children(func() {
-			if cleanName(a.sidebarFilter) != "" {
-				ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).
-					Label("no matching runs")
-				return
-			}
-			ui.Icon(c, iconTerminal).FontSize(20).TextColor(t.TextMuted).Label("no runs")
-		})
+		label, text := "no runs", "暂无运行"
+		if cleanName(a.sidebarFilter) != "" {
+			label, text = "no matching runs", "无匹配运行"
+		}
+		ui.Text(c, text).Label(label).FontSize(12).TextColor(t.TextMuted).Padding(4, 16, 8, 16).Shrink(0)
 		return
 	}
-	list := ui.List(c, &a.runsList, len(runs)).Grow(1)
-	list.Rows(func(row ui.ListRow) {
-		a.runRow(row.Context, runs[row.Index])
+	_, height := c.Size()
+	ui.Column(c).FillWidth().Height(min(float32(len(runs))*48, height*0.25)).MinHeight(48).Children(func() {
+		list := ui.List(c, &a.runsList, len(runs)).Label("sidebar runs").Grow(1)
+		list.Rows(func(row ui.ListRow) {
+			a.runRow(row.Context, runs[row.Index])
+		})
+		if list.Changed() {
+			a.chooseSelectedRun()
+		}
 	})
-	if list.Changed() {
-		a.chooseSelectedRun()
-	}
 }
 
 func (a *App) runRow(c *ui.Context, r Run) {
@@ -111,7 +114,7 @@ func (a *App) runRow(c *ui.Context, r Run) {
 		ui.Column(c).Gap(1).Grow(1).Children(func() {
 			ui.Text(c, r.Title()).FontSize(13).TextColor(titleColor).SingleLine()
 			ui.Row(c).Gap(4).Children(func() {
-				ui.Text(c, r.Terminal).FontSize(9).TextColor(metaColor).
+				ui.Text(c, r.Terminal).FontSize(12).TextColor(metaColor).
 					Font("monospace").SingleLine()
 			})
 		})
@@ -132,7 +135,7 @@ func (a *App) machinesPane(c *ui.Context) {
 		return
 	}
 	ui.Column(c).Gap(1).Padding(4, 0, 4, 0).
-		BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
 		list := ui.List(c, &a.machinesList, len(a.machines)).MaxHeight(128)
 		list.Rows(func(row ui.ListRow) {
 			m := a.machines[row.Index]
@@ -142,7 +145,7 @@ func (a *App) machinesPane(c *ui.Context) {
 			}
 			ui.Row(row.Context).Gap(8).Padding(4, 12).Label("machine " + m.Name).Children(func() {
 				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, m.Name).FontSize(11).SingleLine()
+				ui.Text(c, m.Name).FontSize(12).SingleLine()
 				issue, color, tip := a.machineTemplateButton(t, m)
 				iconButtonTinted(c, issue, "templates "+m.Name, tip, color, false, func() {
 					a.openTemplates(machineTemplateKey(m))
@@ -160,7 +163,7 @@ func (a *App) connPane(c *ui.Context) {
 	label, color, hint := a.connStatus(t)
 	tip := label
 	if hint != "" {
-		tip += " · " + hint
+		tip += "\n" + hint
 	}
 	b := ui.ButtonBase(c).FillWidth().Padding(8, 14).Gap(8).Label("hc status").Tooltip(tip).Children(func() {
 		if a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting {
@@ -185,7 +188,7 @@ func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string
 	label, hint = a.connHint()
 	switch {
 	case a.conn.Connected():
-		color = t.Success
+		color = t.TextMuted
 	case a.conn.Err != nil:
 		color = t.Danger
 	default:
@@ -214,8 +217,7 @@ func (a *App) connHint() (label, hint string) {
 func (a *App) chatArea(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Grow(1).FillHeight().Children(func() {
-			a.chatsBar(c)
+		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
 			a.chatHeader(c)
 			// Rows and keys are one memoized pass (chat_rows.go), reused
 			// until the active chat's items change, and the keys belong to
@@ -223,40 +225,52 @@ func (a *App) chatArea(c *ui.Context) {
 			// while it looks for its anchor, and those lookups must see
 			// the rows drawn here, not a later chat event's.
 			rows, keys := a.activeChatRowsAndKeys()
+			anchors := a.chatNavigationAnchors(rows)
+			rightPadding := float32(16)
+			if len(anchors) > 1 {
+				rightPadding = 48
+			}
 			a.chatList.Key = func(i int) any { return keys[i] }
 			if a.chatSearch.open {
 				a.chatSearchBar(c, rows)
 			}
-			ui.List(c, &a.chatList, len(rows), func(i int) {
-				row := rows[i]
-				if len(row.tools) > 0 {
-					a.toolGroup(c, row)
-					return
-				}
-				item := row.item
-				switch item.Kind {
-				case ChatUser:
-					a.userMessage(c, item)
-				case ChatAssistant:
-					a.assistantMessage(c, item)
-				case ChatTool:
-					a.toolMessage(c, item)
-				case ChatNotice:
-					a.noticeMessage(c, item)
-				case ChatRun:
-					if r, ok := a.runByID(item.RunID); ok {
-						a.runCard(c, r)
+			ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
+				ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).Children(func() {
+					row := rows[i]
+					if len(row.tools) > 0 {
+						a.toolGroup(c, row)
+						return
 					}
-				}
-			}).Grow(1).Padding(16, 20).Gap(10).Children(func() {
-				// A list builds this while it has no rows: the empty chat.
-				ui.Column(c).Fill().Center().Children(func() {
-					ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+					item := row.item
+					switch item.Kind {
+					case ChatUser:
+						a.userMessage(c, item)
+					case ChatAssistant:
+						a.assistantMessage(c, item)
+					case ChatTool:
+						a.toolMessage(c, item)
+					case ChatNotice:
+						a.noticeMessage(c, item)
+					case ChatRun:
+						if r, ok := a.runByID(item.RunID); ok {
+							a.runCard(c, r)
+						}
+					}
 				})
+			}).Label("chat messages").Grow(1).FillWidth().Padding(18, rightPadding, 24, 16).Gap(18).Children(func() {
+				if len(rows) == 0 {
+					ui.Column(c).Fill().Center().Children(func() {
+						ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+					})
+				}
+				a.chatNavigationView(c, anchors)
 			})
 			a.composer(c)
+			a.shellEntry(c)
+			a.shellDrawerView(c)
 		})
 		if a.git.open {
+			a.inspectorDivider(c)
 			a.inspectorView(c)
 		}
 	})
@@ -265,20 +279,22 @@ func (a *App) chatArea(c *ui.Context) {
 
 func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Padding(10, 16).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
-		// The chat's name is on its tab; the glyph left of the status is
-		// enough to say which pane these controls belong to.
-		ui.Icon(c, iconChat).FontSize(14).TextColor(t.TextMuted)
+	ui.Row(c).Gap(8).Padding(10, 16).MinHeight(48).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.orchIcon(c)
-		ui.Spacer(c)
-		gitColor := t.TextMuted
+		if chat := a.active(); chat != nil {
+			ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
+				SingleLine().Grow(1).Tooltip(chat.meta.Title)
+		} else {
+			ui.Spacer(c)
+		}
+		inspectorColor := t.TextMuted
 		if a.git.open {
-			gitColor = t.Accent
+			inspectorColor = t.Accent
 		}
 		// The inspector also holds the Browser, which needs no hc; Git and
 		// Files show their own error or empty state when it is absent.
-		iconButtonTinted(c, iconGit, "git panel", "Git 面板", gitColor,
+		iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
 			false, a.toggleGitPanel)
 		restartTip := "重启编排器"
 		if a.orch != nil {
@@ -295,10 +311,12 @@ func (a *App) chatHeader(c *ui.Context) {
 // the one place long prose is allowed. Pictures the reply names are drawn
 // under the text as bounded thumbnails (chat_images.go).
 func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
-	dirs, remote := a.chatImageDirs()
+	origin := a.messageFileOrigin(item)
+	dirs, remote := []string{origin.target.root}, origin.target.on != "" || origin.err != ""
 	ui.Row(c).Children(func() {
-		ui.Column(c).Grow(1).MaxWidth(760).Gap(6).Children(func() {
-			markdown.View(c, item.Text, nil)
+		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
+			a.chatMarkdownFor(c, item.Text, origin)
+			a.assistantFileRows(c, item)
 			a.assistantImages(c, item.Text, dirs, remote)
 		})
 	})
@@ -319,14 +337,14 @@ func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 			case !item.ToolDone:
 				a.spinner(c, "tool:"+item.ID, t.TextMuted)
 			case item.ToolOK:
-				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
+				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.TextMuted)
 			default:
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger)
 			}
 			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, item.ToolName).FontSize(10).TextColor(t.TextMuted).SingleLine()
-			cmd := ui.Text(c, item.ToolDetail).FontSize(11).Font("monospace").
-				TextColor(t.Text).SingleLine().Grow(1)
+			ui.Text(c, item.ToolName).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			cmd := ui.Text(c, item.ToolDetail).FontSize(12).Font("monospace").
+				TextColor(t.TextMuted).SingleLine().Grow(1)
 			if item.ToolSummary != "" {
 				cmd.Tooltip(item.ToolSummary)
 			}
@@ -358,12 +376,12 @@ func (a *App) toolGroup(c *ui.Context, row chatRow) {
 			case unknown:
 				ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 			default:
-				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Success)
+				ui.Icon(c, iconCheck).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, strconv.Itoa(len(tools))).FontSize(10).
+			ui.Text(c, strconv.Itoa(len(tools))).FontSize(12).
 				TextColor(t.TextMuted).SingleLine()
-			ui.Text(c, last.ToolDetail).FontSize(10).Font("monospace").
+			ui.Text(c, last.ToolDetail).FontSize(12).Font("monospace").
 				TextColor(t.TextMuted).SingleLine().Grow(1).Tooltip(last.ToolDetail)
 		})
 	if parts.Trigger.Changed() {
@@ -389,7 +407,7 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 	}
 	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(11).TextColor(color)
-		ui.Text(c, item.Text).FontSize(11).TextColor(color).
+		ui.Text(c, item.Text).FontSize(12).TextColor(color).
 			Selectable().MaxWidth(640)
 		switch item.Action {
 		case chatActionNewSession:
@@ -408,8 +426,8 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	ui.Row(c).Children(func() {
 		ui.Spacer(c)
-		ui.Column(c).Gap(6).AlignItems(ui.End).Padding(8, 12).Radius(12).
-			Background(t.Accent).MaxWidth(560).Children(func() {
+		ui.Column(c).Gap(6).AlignItems(ui.End).Padding(10, 14).Radius(12).
+			Background(t.Surface).MaxWidth(560).Children(func() {
 			if len(item.Images) > 0 {
 				ui.ScrollHorizontal(c).Gap(6).Children(func() {
 					for i := range item.Images {
@@ -419,7 +437,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 				})
 			}
 			if item.Text != "" {
-				ui.Text(c, item.Text).FontSize(13).Selectable().TextColor(t.AccentText)
+				ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(13).Selectable().TextColor(t.Text)
 			}
 			if item.Undelivered {
 				// The row stays so the message is not lost; the mark says
@@ -428,7 +446,7 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 						Label("undelivered message")
-					ui.Text(c, "未送达").FontSize(9).TextColor(t.Warning).
+					ui.Text(c, "未送达").FontSize(12).TextColor(t.Warning).
 						Tooltip("未被编排器接收，可重发")
 				})
 			}
@@ -448,18 +466,18 @@ func (a *App) runCard(c *ui.Context, r Run) {
 		a.openCards[r.ID] = open
 	}
 
-	ui.Column(c).Padding(12).Gap(2).Radius(10).Background(t.Surface).
-		BorderWidth(1).BorderColor(t.Border).Children(func() {
+	ui.Column(c).Padding(8, 0).Gap(4).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		parts := ui.CollapsibleBase(c.Key("card:"+r.ID), open)
 		parts.Trigger.Gap(8).Label("run card " + r.Title()).Children(func() {
 			a.statusIcon(c, r, "card:"+r.ID)
-			ui.Text(c, r.Title()).FontSize(13).Bold().SingleLine()
+			ui.Text(c, r.Title()).FontSize(12).SingleLine().Grow(1)
 			ui.Spacer(c)
 			if p, mismatch := a.projectMismatch(r); mismatch {
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 					Tooltip("不属于项目 " + p.Name)
 			}
-			ui.Text(c, r.Terminal).FontSize(9).TextColor(t.TextMuted).
+			ui.Text(c, r.Terminal).FontSize(12).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		})
 		if parts.Trigger.Changed() {
@@ -485,7 +503,7 @@ func (a *App) runFacts(c *ui.Context, r Run) {
 	if r.Cwd != "" {
 		ui.Row(c).Gap(6).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, r.Cwd).FontSize(10).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, r.Cwd).FontSize(12).TextColor(t.TextMuted).SingleLine()
 		})
 	}
 	if r.Progress != nil {
@@ -494,7 +512,7 @@ func (a *App) runFacts(c *ui.Context, r Run) {
 	if detail := runDetail(r); detail != "" {
 		ui.Row(c).Gap(6).Children(func() {
 			ui.Icon(c, statusIcon(r)).FontSize(10).TextColor(statusColor(t, r.Status))
-			ui.Text(c, detail).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, detail).FontSize(12).TextColor(t.TextMuted)
 		})
 	}
 }
@@ -508,7 +526,7 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 		return
 	}
 	ui.Column(c).FillWidth().Padding(8).Gap(4).Radius(6).
-		Background(t.Background).BorderWidth(1).BorderColor(t.Border).Children(func() {
+		Background(t.Surface).Children(func() {
 		warn := out.Why != "" || !out.Complete
 		if out.Loading || warn || out.Err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -523,7 +541,7 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 				}
 				if out.Err != "" {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-					ui.Text(c, out.Err).FontSize(10).TextColor(t.Danger)
+					ui.Text(c, out.Err).FontSize(12).TextColor(t.Danger)
 				}
 				ui.Spacer(c)
 			})
@@ -531,8 +549,8 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 		if out.Text != "" && out.Err == "" {
 			// A read-only text area lays out only the paragraphs in view,
 			// so a long screen does not cost a full layout each frame.
-			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(3, 12).
-				Font("monospace").FontSize(11).TextColor(t.Text)
+			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(3, 12).BorderWidth(0).Padding(0).Background(ui.Transparent).
+				Font("monospace").FontSize(12).TextColor(t.Text)
 		}
 	})
 }
@@ -552,11 +570,11 @@ func (a *App) runActions(c *ui.Context, r Run) {
 		})
 		iconButton(c, iconSend, "send worker message", "发送消息", !live || busy,
 			func() { a.openWorkerSend(r) })
-		iconButton(c, iconStop, "interrupt worker", "中断 worker turn", !live || busy,
+		iconButton(c, iconStop, "interrupt worker", "中断 worker 当前任务", !live || busy,
 			func() { a.interruptRun(r) })
 		iconButton(c, iconPower, "kill worker", "结束 worker（需确认）", !live || busy,
 			func() { a.requestRunKill(r) })
-		iconButton(c, iconTrash, "remove worker", "移除 worker（需确认；仅非 live）",
+		iconButton(c, iconTrash, "remove worker", "移除 worker（需确认；仅限已结束）",
 			live || ops == nil || busy, func() { a.requestRunRm(r) })
 		if live {
 			// A disabled button's own tooltip stays hidden, so this glyph
@@ -569,7 +587,7 @@ func (a *App) runActions(c *ui.Context, r Run) {
 		ui.Spacer(c)
 		iconButton(c, iconEnter, "enter worker", "Enter", !live || busy,
 			func() { a.pressRunKeys(r, "enter") })
-		iconButton(c, iconEsc, "escape worker", "Esc", !live || busy,
+		iconButton(c, iconEscapeKey, "escape worker", "发送 Esc", !live || busy,
 			func() { a.pressRunKeys(r, "esc") })
 	})
 	if a.worker.confirm.runID == r.ID {
@@ -581,27 +599,30 @@ func (a *App) runActions(c *ui.Context, r Run) {
 }
 
 // composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
-// line (docs/architecture.md 10.1). The glyph on the left says whether
-// the chat can take a message and whether a turn is running.
+// line (docs/architecture.md 10.1). Attachments, text and actions share one
+// surface; command and model palettes float above it.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
-	box := ui.Column(c).Label("composer").BorderWidth(1, 0, 0, 0).BorderColor(t.Border)
+	box := ui.Column(c).Label("composer").Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
+		Margin(0, ui.Auto).Padding(8).Radius(12).Shrink(0).
+		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)
-		ui.Row(c).Gap(8).Padding(10, 16, 12, 16).AlignItems(ui.End).Children(func() {
-			a.orchIcon(c)
-			a.orchQueueBadge(c)
-			in := ui.TextArea(c, &a.draft).Lines(1, 4).Grow(1).Label("message").AutoFocus()
+		ui.Row(c).Padding(0, 4).Children(func() {
+			in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(36).Grow(1).
+				Padding(6, 4).BorderWidth(0).Background(ui.Transparent).FontSize(13).Label("message").AutoFocus()
 			if chat != nil {
 				focusComposer(in, &chat.composer, a.draft)
+				a.browserPickComposer(in, chat)
 			}
 			// Closing the find bar returns the keyboard here, where a
 			// person goes back to typing their turn.
-			if a.chatSearch.restoreComposer {
+			if a.chatSearch.restoreComposer || a.shell.restoreComposer {
 				in.Focus()
 				a.chatSearch.restoreComposer = false
+				a.shell.restoreComposer = false
 			}
 			// A paste carrying a picture attaches it instead of typing it.
 			// OnPaste is the hook Cmd+V reaches on every platform: macOS's
@@ -626,27 +647,27 @@ func (a *App) composer(c *ui.Context) {
 				}
 				return false
 			})
-			a.composerSlashView(c, chat, in, box)
+			a.composerDiscoveryView(c, chat, in, box)
+		})
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			a.composerModelView(c, chat, box)
+			a.composerEffortView(c, chat, box)
+			a.composerFileButton(c, chat)
+			a.orchQueueBadge(c)
+			ui.Spacer(c)
 			iconButton(c, iconImage, "attach image", "添加图片",
 				a.orch == nil || a.sending, a.pickImages)
 			// A pasteboard picture can also be attached with a click, for
 			// when the composer does not hold the keyboard.
 			iconButton(c, iconClipboard, "paste image", "粘贴剪贴板图片",
 				a.orch == nil || a.sending, a.pasteClipboardImage)
-			shellTip := "打开 Shell（自己的终端）"
-			if a.shellClient() == nil {
-				shellTip = "hc 不可用，无法打开 Shell"
-			}
-			iconButton(c, iconPrompt, "open shell", shellTip,
-				a.shellClient() == nil, a.openShellPanel)
 			if a.orchWorking {
-				iconButton(c, iconStop, "stop", "中断编排器 turn", a.orchActing, a.stopOrchestrator)
+				iconButton(c, iconStop, "stop", "中断编排器当前任务", a.orchActing, a.stopOrchestrator)
 			}
-			iconButton(c, iconSend, "send", "发送", a.orch == nil || a.sending ||
+			iconButtonTinted(c, iconSend, "send", "发送", t.Accent, a.orch == nil || a.sending ||
 				(strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
 				func() { a.send(a.draft) })
 		})
-		a.composerModelView(c, chat, box)
 	})
 }
 
@@ -666,7 +687,7 @@ func (a *App) orchIcon(c *ui.Context) {
 	case a.orchWorking:
 		a.spinner(c, "orch", t.Accent)
 	default:
-		ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).Tooltip("claude · ready")
+		ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).Tooltip("编排器已就绪")
 	}
 }
 
@@ -678,48 +699,9 @@ func (a *App) orchQueueBadge(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Text(c, fmt.Sprintf("+%d", a.orchQueued)).FontSize(9).Font("monospace").
+	ui.Text(c, fmt.Sprintf("+%d", a.orchQueued)).FontSize(12).Font("monospace").
 		TextColor(t.TextMuted).
-		Tooltip(fmt.Sprintf("sidecar 队列中 %d 条，已送达、等待处理", a.orchQueued))
-}
-
-// newWorkerView is the create form. Lexical fields are data entry, so they
-// keep short identifiers; everything else is an icon.
-func (a *App) newWorkerView(c *ui.Context) {
-	ui.Modal(c, &a.newWorkerOpen, func() {
-		t := c.Theme()
-		f := &a.newWorker
-		ui.Icon(c, iconBot).FontSize(18).TextColor(t.Accent).Label("new worker")
-
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-			ui.TextInput(c, &f.Name).Label("name").Grow(1).AutoFocus()
-		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
-			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind")
-		})
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-			// The host comes before the directory, and only a known machine
-			// can be chosen, so a path can never be typed against a guess.
-			// A new machine starts the directory over.
-			if ui.Select(c, &f.On, a.workerMachineOptions()).Label("host").Changed() {
-				f.Cwd = ""
-			}
-		})
-		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("task")
-			ui.TextArea(c, &f.Task).Lines(2, 6).Label("task").Grow(1)
-		})
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel", "取消", false, func() { a.newWorkerOpen = false })
-			iconButton(c, iconSend, "start", "启动",
-				strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Task) == "" || a.sending,
-				a.startWorker)
-		})
-	})
+		Tooltip(fmt.Sprintf("%d 条消息已送达，等待处理", a.orchQueued))
 }
 
 // statusIcon draws the run's state as an icon: a turning loader while it
@@ -739,14 +721,16 @@ func (a *App) statusIconWith(c *ui.Context, r Run, key string, color ui.Color) {
 
 func (a *App) spinner(c *ui.Context, key string, color ui.Color) {
 	ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(color)
-	ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
+	if !c.Preferences().ReduceMotion {
+		ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
+	}
 }
 
 func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).
 		Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(13)
+		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
 	})
 	if disabled {
 		b.Opacity(0.35)
@@ -791,7 +775,7 @@ func statusTip(r Run) string {
 	if r.StatusMsg != "" {
 		parts = append(parts, r.StatusMsg)
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "\n")
 }
 
 // runDetail is the one piece of status that never fits an icon: what a
@@ -815,7 +799,7 @@ func statusColor(t *ui.Theme, status string) ui.Color {
 	case "blocked":
 		return t.Warning
 	case "done":
-		return t.Success
+		return t.TextMuted
 	case "error", "lost", "removed":
 		return t.Danger
 	default:
@@ -828,13 +812,17 @@ func statusColorOn(t *ui.Theme, status string, selected bool) ui.Color {
 	if selected {
 		return t.AccentText
 	}
+	// The sidebar's Accent is its neutral selection fill, not status ink.
+	if status == "working" {
+		return t.TextMuted
+	}
 	return statusColor(t, status)
 }
 
 func machineColor(t *ui.Theme, m Machine) ui.Color {
 	switch m.State {
 	case "connected":
-		return t.Success
+		return t.TextMuted
 	case "connecting":
 		return t.Warning
 	case "needs_login", "unreachable":
@@ -855,5 +843,5 @@ func machineTip(m Machine) string {
 	if m.Why != "" {
 		parts = append(parts, m.Why)
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "\n")
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -274,9 +275,20 @@ func (a *App) startChatImageLoad(path string, size int64, mod time.Time) {
 // decodeChatImage reads and decodes one file. It runs off the UI thread.
 func decodeChatImage(path string, size int64, mod time.Time) chatImageEntry {
 	entry := chatImageEntry{size: size, modTime: mod, at: time.Now()}
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) > maxImageBytes {
-		entry.err = errors.New("无法读取图片")
+	file, err := os.Open(path)
+	if err != nil {
+		entry.err = err
+		return entry
+	}
+	defer file.Close()
+	// The file may grow after stat; cap the read itself before decoding.
+	data, err := io.ReadAll(io.LimitReader(file, maxImageBytes+1))
+	if err != nil {
+		entry.err = err
+		return entry
+	}
+	if len(data) > maxImageBytes {
+		entry.err = errImageLarge
 		return entry
 	}
 	src, err := decodePicture(data)
@@ -400,6 +412,11 @@ func (a *App) assistantImages(c *ui.Context, text string, dirs []string, remote 
 // toolImage draws the picture a tool row names, below the row. It is
 // silent when the path does not exist or does not decode.
 func (a *App) toolImage(c *ui.Context, item ChatItem) {
+	origin := a.messageFileOrigin(item)
+	a.chatFileRows(c, origin, completedChatFiles(item))
+	if origin.err != "" || origin.target.on != "" {
+		return
+	}
 	path := firstToolImagePath(item)
 	if path == "" {
 		return

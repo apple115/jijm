@@ -2,6 +2,7 @@ package app
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,7 @@ import (
 // data entry: typed URLs are the person's own, so they are not offered a
 // path picker.
 type browserPanelState struct {
+	pick browserPickState
 	pane browserPane
 	offs []func() // event subscriptions, removed on Stop
 
@@ -55,6 +57,9 @@ func (v browserView) OnDidFinishLoad(fn func()) func()     { return v.Page().OnD
 func (v browserView) OnDidFailLoad(fn func(*mygo.LoadError)) func() {
 	return v.Page().OnDidFailLoad(fn)
 }
+func (v browserView) OpenDevTools()                    { v.Page().OpenDevTools() }
+func (v browserView) CloseDevTools()                   { v.Page().CloseDevTools() }
+func (v browserView) IsDevToolsOpened() bool           { return v.Page().IsDevToolsOpened() }
 func (v browserView) Destroy()                         { v.WebView.Destroy() }
 func (v browserView) Element(c *ui.Context) ui.Element { return ui.WebView(c, v.WebView) }
 
@@ -64,7 +69,9 @@ func (a *App) attachBrowser(w *mygo.Window) {
 	if a.browser.pane != nil {
 		return
 	}
-	v, err := w.NewWebView(mygo.WebViewOptions{})
+	v, err := w.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{
+		DevTools: mygo.DevToolsEnabled, PreloadScript: browserPickPreload,
+	}})
 	if err != nil {
 		a.browser.err = err.Error()
 		return
@@ -74,10 +81,24 @@ func (a *App) attachBrowser(w *mygo.Window) {
 
 // setBrowserPane installs the page and follows its navigation.
 func (a *App) setBrowserPane(pane browserPane) {
+	a.cancelBrowserPick()
 	a.browser.pane = pane
+	if a.browser.pick.navigation == nil {
+		a.browser.pick.navigation = new(atomic.Uint64)
+	}
+	navigation := a.browser.pick.navigation
+	if picker, ok := pane.(browserPicker); ok {
+		a.browser.offs = append(a.browser.offs, picker.OnWillNavigate(func(e *mygo.NavigateEvent) {
+			navigation.Add(1)
+			a.browserPost(a.cancelBrowserPick)
+		}))
+	}
 	a.browser.offs = append(a.browser.offs,
 		pane.OnDidNavigate(func(url string) {
+			navigation.Add(1)
 			a.browserPost(func() {
+				a.cancelBrowserPick()
+				a.browser.pick.last = nil
 				a.browser.url = url
 				a.browser.address = url
 				a.persistBrowserURL(url)
@@ -96,6 +117,7 @@ func (a *App) setBrowserPane(pane browserPane) {
 		}),
 		pane.OnDidFailLoad(func(e *mygo.LoadError) {
 			a.browserPost(func() {
+				a.cancelBrowserPick()
 				a.browser.loading = false
 				if e != nil {
 					a.browser.err = e.Error()
@@ -116,6 +138,7 @@ func (a *App) browserPost(fn func()) {
 
 // stopBrowser drops the callbacks and closes the page. App.Stop calls it.
 func (a *App) stopBrowser() {
+	a.cancelBrowserPick()
 	for _, off := range a.browser.offs {
 		if off != nil {
 			off()
@@ -200,6 +223,8 @@ func (a *App) browserGo() {
 	if target == "" {
 		return
 	}
+	a.cancelBrowserPick()
+	a.browser.pick.last = nil
 	a.browser.address = target
 	if a.browser.pane == nil {
 		return
@@ -217,6 +242,8 @@ func (a *App) browserReload() {
 	if a.browser.pane == nil || a.browser.url == "" {
 		return
 	}
+	a.cancelBrowserPick()
+	a.browser.pick.last = nil
 	a.browser.err = ""
 	a.browser.loading = true
 	a.browser.pane.Reload()
@@ -226,6 +253,8 @@ func (a *App) browserBack() {
 	if a.browser.pane == nil || !a.browser.pane.CanGoBack() {
 		return
 	}
+	a.cancelBrowserPick()
+	a.browser.pick.last = nil
 	a.browser.loading = true
 	a.browser.pane.GoBack()
 }
@@ -244,6 +273,10 @@ func (a *App) persistBrowserURL(url string) {
 // the state that stands in for it.
 func (a *App) browserPanelView(c *ui.Context) {
 	a.browserHeader(c)
+	if a.inspectorWide(c) {
+		a.browserWorkspaceTools(c)
+	}
+	a.browserPickResult(c)
 	b := &a.browser
 	if b.pane == nil {
 		if b.err != "" {
@@ -269,9 +302,9 @@ func (a *App) browserHeader(c *ui.Context) {
 	t := c.Theme()
 	b := &a.browser
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted)
-		in := ui.TextInput(c, &b.address).Label("browser url").Grow(1).
+		in := ui.TextInput(c, &b.address).Label("browser url").Width(0).MinWidth(0).Grow(1).
 			Tooltip("地址")
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEnter && k.Mods == 0 {
@@ -284,6 +317,7 @@ func (a *App) browserHeader(c *ui.Context) {
 		if b.loading {
 			a.spinner(c, "browser", t.TextMuted)
 		}
+		a.browserPickButton(c)
 		iconButton(c, iconArrowLeft, "browser back", "后退",
 			!a.browserCanGoBack(), a.browserBack)
 		iconButton(c, iconRefresh, "browser reload", "刷新",
@@ -298,7 +332,7 @@ func (a *App) browserErrorState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.browser.err).FontSize(11).TextColor(t.Danger).
+		ui.Text(c, a.browser.err).FontSize(12).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.browser.err)
 	})
 }

@@ -119,40 +119,56 @@ func TestSelectProjectSavesImmediatelyAndClosesTheModal(t *testing.T) {
 	}
 }
 
-func TestSelectProjectRefusedWhileATurnRuns(t *testing.T) {
+func TestSelectProjectPreservesTheRunningSourceChat(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.projects = testProjects()
-	a.selectedProjectID = "abcdef02"
-	a.orchWorking = true
+	source := a.active()
+	source.meta.ProjectID, source.meta.SessionID = "abcdef02", "source-session"
+	source.orch, source.orchWorking = &fakeOrch{}, true
+	source.draft = "source draft"
+	a.loadActiveMirror(source)
+	original := source.orch
 
 	a.selectProject("abcdef01")
 
-	if a.selectedProjectID != "abcdef02" {
-		t.Fatalf("selection moved to %q", a.selectedProjectID)
+	if target := a.active(); target == source || target.meta.ProjectID != "abcdef01" || target.meta.SessionID != "" {
+		t.Fatalf("target chat = %+v", target.meta)
 	}
-	if len(a.notices) != 1 || !a.notices[0].isErr {
-		t.Fatalf("notices %+v", a.notices)
+	if source.meta.ProjectID != "abcdef02" || source.meta.SessionID != "source-session" ||
+		source.orch != original || !source.orchWorking || source.draft != "source draft" {
+		t.Fatalf("source chat changed: %+v", source)
+	}
+	if a.selectedProjectID != "abcdef01" || a.orchWorking {
+		t.Fatalf("target selection=%q working=%v", a.selectedProjectID, a.orchWorking)
 	}
 	waitSettings()
-	if got := loadSettings().SelectedProject; got != "" {
-		t.Fatalf("a refused switch must not save: %q", got)
+	if got := loadSettings().SelectedProject; got != "abcdef01" {
+		t.Fatalf("saved project %q", got)
 	}
 }
 
-func TestSelectProjectRefusedWhileStarting(t *testing.T) {
+func TestSelectProjectPreservesTheStartingSourceChat(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.projects = testProjects()
-	a.orchStarting = true
+	source := a.active()
+	source.meta.ProjectID, source.meta.SessionID = "abcdef02", "starting-session"
+	source.orchStarting = true
+	source.draft = "source draft"
+	a.loadActiveMirror(source)
 
 	a.selectProject("abcdef01")
 
-	if a.selectedProjectID != "" {
-		t.Fatalf("selection = %q", a.selectedProjectID)
+	if target := a.active(); target == source || target.meta.ProjectID != "abcdef01" || target.meta.SessionID != "" {
+		t.Fatalf("target chat = %+v", target.meta)
 	}
-	if len(a.notices) != 1 {
-		t.Fatalf("notices %+v", a.notices)
+	if source.meta.ProjectID != "abcdef02" || source.meta.SessionID != "starting-session" ||
+		!source.orchStarting || source.draft != "source draft" {
+		t.Fatalf("source chat changed: %+v", source)
+	}
+	if a.selectedProjectID != "abcdef01" || a.orchStarting {
+		t.Fatalf("target selection=%q starting=%v", a.selectedProjectID, a.orchStarting)
 	}
 }
 
@@ -311,6 +327,9 @@ func TestProjectMachineChangeClearsThePath(t *testing.T) {
 	a.projectModalOpen = true
 
 	tt := ui.NewTester(a.View, 1100, 720)
+	if err := tt.Click("new project"); err != nil {
+		t.Fatalf("open create form: %v", err)
+	}
 	if err := tt.Click("machine"); err != nil {
 		t.Fatalf("open machine select: %v", err)
 	}

@@ -130,7 +130,7 @@ func TestNewChatInheritsTheProjectAndBecomesActive(t *testing.T) {
 	}
 }
 
-func TestProjectSwitchIsRefusedWhileTheActiveChatRuns(t *testing.T) {
+func TestProjectSwitchKeepsTheBusySourceChat(t *testing.T) {
 	a := New("")
 	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"},
 		{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
@@ -143,15 +143,15 @@ func TestProjectSwitchIsRefusedWhileTheActiveChatRuns(t *testing.T) {
 
 	a.selectProject("p2")
 
-	if c.meta.ProjectID != "p1" || a.selectedProjectID != "p1" {
-		t.Fatalf("chat %q selected %q", c.meta.ProjectID, a.selectedProjectID)
+	if c.meta.ProjectID != "p1" || !c.orchWorking || a.active() == c || a.selectedProjectID != "p2" {
+		t.Fatalf("source %+v active %+v selected %q", c.meta, a.active().meta, a.selectedProjectID)
 	}
-	if len(a.notices) != 1 || !a.notices[0].isErr {
+	if len(a.notices) != 0 {
 		t.Fatalf("notices %+v", a.notices)
 	}
 }
 
-func TestProjectSwitchBindsOnlyTheActiveChat(t *testing.T) {
+func TestProjectSwitchPreservesExistingChatBindings(t *testing.T) {
 	a := New("")
 	a.projects = []Project{{ID: "p1", Name: "app", Path: "/tmp/app"},
 		{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
@@ -163,11 +163,11 @@ func TestProjectSwitchBindsOnlyTheActiveChat(t *testing.T) {
 
 	a.selectProject("p2")
 
-	if first.meta.ProjectID != "p2" || a.selectedProjectID != "p2" {
-		t.Fatalf("active chat %q selected %q", first.meta.ProjectID, a.selectedProjectID)
+	if a.active() == first || a.active() == second || a.active().meta.ProjectID != "p2" || a.selectedProjectID != "p2" {
+		t.Fatalf("active chat %+v selected %q", a.active().meta, a.selectedProjectID)
 	}
-	if second.meta.ProjectID != "p1" {
-		t.Fatalf("background chat changed to %q", second.meta.ProjectID)
+	if first.meta.ProjectID != "p1" || second.meta.ProjectID != "p1" {
+		t.Fatalf("source bindings changed: %q %q", first.meta.ProjectID, second.meta.ProjectID)
 	}
 }
 

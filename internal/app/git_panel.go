@@ -126,13 +126,16 @@ type gitDiffSection struct {
 // gitPanelState is the right column's plain data. It lives on the UI
 // thread only; background loads hand results back through submit.
 type gitPanelState struct {
-	open    bool
-	loading bool
-	pending bool // a newer request waited while one was in flight
-	busy    bool // a background load is running
-	seq     int
-	req     gitRequest
-	data    gitData
+	review       gitReviewState
+	repositories gitRepositories
+	historyTab   bool
+	open         bool
+	loading      bool
+	pending      bool // a newer request waited while one was in flight
+	busy         bool // a background load is running
+	seq          int
+	req          gitRequest
+	data         gitData
 
 	statusList ui.ListState
 	logList    ui.ListState
@@ -199,6 +202,9 @@ func (a *App) toggleGitPanel() {
 		a.loadFiles()
 		return
 	}
+	a.cancelBrowserPick()
+	a.closeGitReview()
+	a.resetGitRepositories()
 	a.git.seq++
 	a.git.pending = false
 	a.git.loading = false
@@ -232,7 +238,7 @@ func (a *App) gitBaseTarget() (gitRequest, bool) {
 
 // gitTargetID names the project or run a worktree choice belongs to, so
 // switching back does not apply it to another target.
-func gitTargetID(t gitRequest) string { return t.runID + "\x00" + t.on }
+func gitTargetID(t gitRequest) string { return t.runID + "\x00" + t.on + "\x00" + t.cwd }
 
 // gitTarget is gitBaseTarget with the chosen worktree's path as the cwd.
 // Only git commands follow it: projects and runs still decide the machine.
@@ -241,7 +247,11 @@ func (a *App) gitTarget() (gitRequest, bool) {
 	if !ok {
 		return target, false
 	}
-	if a.git.worktreePath != "" && a.git.worktreeID == gitTargetID(target) {
+	baseID := gitTargetID(target)
+	if r := a.git.repositories; sameGitBase(r.base, target) && r.selected != "" {
+		target.cwd = r.selected
+	}
+	if a.git.worktreePath != "" && a.git.worktreeID == baseID {
 		target.cwd = a.git.worktreePath
 	}
 	return target, true
@@ -250,6 +260,7 @@ func (a *App) gitTarget() (gitRequest, bool) {
 // syncGitPanel reloads when the panel follows a different project, run,
 // host or cwd. refresh calls it after selection settles.
 func (a *App) syncGitPanel() {
+	a.syncGitReview()
 	if !a.git.open {
 		return
 	}
@@ -273,6 +284,9 @@ func (a *App) loadGit() {
 	if !a.git.open {
 		return
 	}
+	a.ensureGitRepositories(false)
+	a.syncGitReview()
+	a.checkGitReview()
 	a.git.seq++
 	a.git.data = gitData{}
 	a.git.loading = true
@@ -300,8 +314,17 @@ func (a *App) loadGit() {
 		a.git.logLoading = false
 		a.git.logErr = ""
 	}
+	if !ok || prev.cwd != target.cwd {
+		a.clearGitDiff()
+		a.git.logSeq++
+		a.git.logLimit = gitLogLimit
+		a.git.logPending, a.git.logLoading = false, false
+		a.git.logErr = ""
+		a.git.logReq = gitLogRequest{}
+	}
 	if !ok || a.hc == nil {
-		a.git.req = gitRequest{seq: a.git.seq}
+		target.seq = a.git.seq
+		a.git.req = target
 		a.git.pending = false
 		a.git.loading = false
 		if ok {
@@ -962,7 +985,7 @@ func patchNoTextNote(p editor.FilePatch) string {
 	if len(parts) == 0 {
 		return "no text changes"
 	}
-	return strings.Join(parts, " · ")
+	return strings.Join(parts, "; ")
 }
 
 // partLabel joins the part of the patch, as "staged", with the file's name.
@@ -973,7 +996,7 @@ func partLabel(label, name string) string {
 	case name == "":
 		return label
 	default:
-		return label + " · " + name
+		return label + ": " + name
 	}
 }
 
@@ -983,7 +1006,7 @@ func newGitDiffState() *editor.DiffState {
 	return &editor.DiffState{
 		Layout: editor.DiffUnified,
 		Wrap:   true,
-		Font:   ui.Font{Family: "monospace", Size: 11},
+		Font:   ui.Font{Family: "monospace", Size: 12},
 	}
 }
 
@@ -991,14 +1014,14 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, st.Branch).Font("monospace").FontSize(11).SingleLine().Grow(1)
+		ui.Text(c, st.Branch).Font("monospace").FontSize(12).SingleLine().Grow(1)
 		a.gitWorktreeSelector(c)
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
 		}
-		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.loadGit)
+		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.refreshGitRepositories)
 		iconButton(c, iconEsc, "close git", "收起检查器", false, a.toggleGitPanel)
 	})
 }
@@ -1022,14 +1045,14 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 	sel.Trigger.Padding(3, 6).Radius(6).Label("worktree").Tooltip(current.Path).
 		Children(func() {
 			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(10).
+			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(12).
 				TextColor(t.Text).SingleLine()
 		})
 	if sel.Trigger.Hovered() {
 		sel.Trigger.Background(t.SurfaceHover)
 	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(6).Background(t.Surface).Border(1, t.Border)
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
 		for _, w := range worktrees {
 			item := sel.Item(w.Path).Padding(4, 6).Radius(4).Tooltip(w.Path)
 			if item.Highlighted() {
@@ -1037,7 +1060,7 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 			}
 			item.Children(func() {
 				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
-				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(10).
+				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(12).
 					TextColor(t.Text).SingleLine().Grow(1)
 			})
 		}
@@ -1055,12 +1078,14 @@ func (a *App) currentWorktree() (git.Worktree, bool) {
 		return git.Worktree{}, false
 	}
 	cwd := a.git.req.cwd
+	current := worktrees[0]
+	matched := 0
 	for _, w := range worktrees {
-		if pathWithin(w.Path, cwd) {
-			return w, true
+		if pathWithin(w.Path, cwd) && len(w.Path) > matched {
+			current, matched = w, len(w.Path)
 		}
 	}
-	return worktrees[0], true
+	return current, true
 }
 
 // worktreeName is the worktree's directory name: its data text. The path
@@ -1083,7 +1108,11 @@ func (a *App) selectGitWorktree(path string) {
 	if current, ok := a.gitTarget(); ok && samePath(path, current.cwd) {
 		return
 	}
-	if samePath(path, base.cwd) {
+	repoPath := base.cwd
+	if a.git.repositories.selected != "" {
+		repoPath = a.git.repositories.selected
+	}
+	if samePath(path, repoPath) {
 		a.git.worktreePath = ""
 	} else {
 		a.git.worktreePath = path
@@ -1100,11 +1129,31 @@ func samePath(a, b string) bool {
 }
 
 func (a *App) gitPanelBody(c *ui.Context) {
+	a.gitRepositorySelector(c)
+	a.syncGitReview()
+	if a.git.review.open {
+		a.gitReviewView(c)
+		return
+	}
+	ui.Row(c).Padding(4, 12).Children(func() {
+		_, _, available := a.gitReviewOwner()
+		if ui.Button(c, "Review").FontSize(13).Label("open git review").Disabled(!available).Tooltip("审查当前选择的固定快照").Clicked() {
+			a.openGitReview()
+		}
+	})
+	if a.inspectorWide(c) {
+		a.gitWideBody(c)
+		return
+	}
+	a.gitNarrowBody(c)
+}
+
+func (a *App) gitNarrowBody(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(6, 12).Children(func() {
 		ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted)
 		ui.Text(c, gitTrackText(a.git.data.Status)).Font("monospace").
-			FontSize(10).TextColor(t.TextMuted).SingleLine().Grow(1)
+			FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
 		if a.git.data.Status.Truncated {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 				Tooltip("状态输出已截断")
@@ -1112,6 +1161,15 @@ func (a *App) gitPanelBody(c *ui.Context) {
 	})
 	a.gitErrorText(c)
 
+	a.gitChangesView(c)
+
+	a.gitDiffView(c)
+	a.gitStatView(c)
+	a.gitLogView(c)
+}
+
+func (a *App) gitChangesView(c *ui.Context) {
+	t := c.Theme()
 	entries := a.git.data.Status.Entries
 	if n := len(entries); n > 0 {
 		cols := []ui.TableColumn{
@@ -1141,21 +1199,21 @@ func (a *App) gitPanelBody(c *ui.Context) {
 					ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted)
 				case 1:
 					ui.Text(c, gitAllChangesText(entries)).Font("monospace").
-						FontSize(10).TextColor(t.Text).SingleLine().Tooltip("全部改动")
+						FontSize(12).TextColor(t.Text).SingleLine().Tooltip("全部改动")
 				}
 				return
 			}
 			e := entries[row-1]
 			switch col {
 			case 0:
-				ui.Text(c, e.X+e.Y).Font("monospace").FontSize(10).
+				ui.Text(c, e.X+e.Y).Font("monospace").FontSize(12).
 					TextColor(gitEntryColor(t, e)).SingleLine()
 			case 1:
 				path := e.Path
 				if e.Orig != "" {
 					path = e.Orig + " → " + e.Path
 				}
-				ui.Text(c, path).Font("monospace").FontSize(10).
+				ui.Text(c, path).Font("monospace").FontSize(12).
 					TextColor(t.Text).SingleLine()
 			}
 		}).Grow(1)
@@ -1168,9 +1226,6 @@ func (a *App) gitPanelBody(c *ui.Context) {
 		}
 	}
 
-	a.gitDiffView(c)
-	a.gitStatView(c)
-	a.gitLogView(c)
 }
 
 // gitDiffView is the selected file's or commit's patch. Each part is a
@@ -1179,7 +1234,7 @@ func (a *App) gitPanelBody(c *ui.Context) {
 func (a *App) gitDiffView(c *ui.Context) {
 	icon, title, tip := iconFile, a.git.selectedPath, a.git.selectedPath
 	if commit := a.git.selectedCommit; commit.Hash != "" {
-		icon, tip = iconGit, commit.Hash
+		icon, tip = iconGit, commit.Hash+"\n"+commitTimeTip(commit)+"\n"+commit.Parents
 		title = commit.Short
 		if commit.Subject != "" {
 			if title != "" {
@@ -1204,7 +1259,7 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 	ui.Column(c).Grow(2).MinHeight(120).FillWidth().Children(func() {
 		ui.Row(c).Gap(6).Padding(6, 12, 2, 12).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, title).Font("monospace").FontSize(10).
+			ui.Text(c, title).Font("monospace").FontSize(12).
 				TextColor(t.Text).SingleLine().Grow(1).Tooltip(tip)
 			if a.git.diffLoading {
 				a.spinner(c, "git-diff", t.TextMuted)
@@ -1214,10 +1269,16 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 			}
 			iconButton(c, iconEsc, "clear diff", "收起 diff", false, a.clearGitSelection)
 		})
+		if commit := a.git.selectedCommit; commit.Hash != "" {
+			ui.Text(c, gitAuthor(commit)).FontSize(12).SingleLine().Padding(2, 12).Tooltip(commitTimeTip(commit))
+			if commit.Refs != "" {
+				ui.Text(c, commit.Refs).FontSize(12).SingleLine().Padding(2, 12).TextColor(t.TextMuted)
+			}
+		}
 		if a.git.diffErr != "" {
 			ui.Column(c).Gap(2).Padding(0, 12, 4, 12).Children(func() {
 				for _, line := range strings.Split(a.git.diffErr, "\n") {
-					ui.Text(c, line).Font("monospace").FontSize(10).
+					ui.Text(c, line).Font("monospace").FontSize(12).
 						TextColor(t.Danger).Selectable().MaxWidth(gitPanelWidth - 24)
 				}
 			})
@@ -1226,7 +1287,7 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 			section := &a.git.sections[i]
 			if section.label != "" || section.truncated {
 				ui.Row(c).Gap(6).Padding(2, 12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, section.label).FontSize(9).TextColor(t.TextMuted).
+					ui.Text(c, section.label).FontSize(12).TextColor(t.TextMuted).
 						SingleLine().Grow(1)
 					if section.truncated {
 						ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
@@ -1244,11 +1305,11 @@ func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
 				// than dropping it.
 				ui.Column(c).Grow(1).FillWidth().Padding(0, 12).Children(func() {
 					ui.TextArea(c, &section.raw).ReadOnly(true).Grow(1).
-						Font("monospace").FontSize(10).TextColor(t.Text)
+						Font("monospace").FontSize(12).TextColor(t.Text)
 				})
 				continue
 			}
-			ui.Text(c, section.note).Font("monospace").FontSize(10).
+			ui.Text(c, section.note).Font("monospace").FontSize(12).
 				TextColor(t.TextMuted).Selectable().MaxWidth(gitPanelWidth - 24)
 		}
 	})
@@ -1317,14 +1378,14 @@ func (a *App) gitStatView(c *ui.Context) {
 		}
 	})
 	lines := strings.Split(text, "\n")
-	height := float32(len(lines))*14 + 4
+	height := float32(len(lines))*17 + 4
 	if height > 120 {
 		height = 120
 	}
 	ui.Scroll(c).Height(height).Children(func() {
 		ui.Column(c).Gap(1).Children(func() {
 			for _, line := range lines {
-				ui.Text(c, line).Font("monospace").FontSize(10).
+				ui.Text(c, line).Font("monospace").FontSize(12).
 					TextColor(t.TextMuted).SingleLine()
 			}
 		})
@@ -1337,54 +1398,13 @@ func (a *App) gitLogView(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	now := time.Now()
-	cols := []ui.TableColumn{
-		{Title: "", ID: "hash", Width: 58, Fixed: true},
-		{Title: "", ID: "subject"},
-		{Title: "", ID: "time", Width: 46, Fixed: true, Align: ui.End},
-	}
 	if a.git.data.Log.Truncated {
-		ui.Row(c).Gap(6).Padding(4, 12, 0, 12).Children(func() {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-				Tooltip("log 输出已截断")
-		})
+		ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("log 输出已截断")
 	}
 	if a.git.logErr != "" {
-		ui.Column(c).Gap(2).Padding(4, 12, 0, 12).Children(func() {
-			for _, line := range strings.Split(a.git.logErr, "\n") {
-				ui.Text(c, line).Font("monospace").FontSize(10).
-					TextColor(t.Danger).Selectable().MaxWidth(gitPanelWidth - 24)
-			}
-		})
+		ui.Text(c, a.git.logErr).FontSize(12).TextColor(t.Danger).Tooltip(a.git.logErr)
 	}
-	a.git.selectedCommitRow = -1
-	for i, commit := range commits {
-		if commit.Hash == a.git.selectedCommit.Hash {
-			a.git.selectedCommitRow = i
-			break
-		}
-	}
-	a.git.logList.Selected = &a.git.selectedCommitRow
-	table := ui.Table(c, &a.git.logList, cols, len(commits), func(row, col int) {
-		commit := commits[row]
-		switch col {
-		case 0:
-			ui.Text(c, commit.Short).Font("monospace").FontSize(10).
-				TextColor(t.TextMuted).SingleLine()
-		case 1:
-			ui.Text(c, commit.Subject).FontSize(10).SingleLine().
-				Tooltip(commit.Hash)
-		case 2:
-			// The narrow column keeps the data that fits; the tooltip
-			// carries the author and the absolute time.
-			ui.Text(c, relativeTime(commit.Time, now)).Font("monospace").
-				FontSize(9).TextColor(t.TextMuted).SingleLine().
-				Tooltip(commitTimeTip(commit))
-		}
-	}).Grow(1)
-	if table.Changed() && a.git.selectedCommitRow >= 0 && a.git.selectedCommitRow < len(commits) {
-		a.selectGitCommit(commits[a.git.selectedCommitRow])
-	}
+	a.gitHistoryRows(c)
 	a.gitLogMore(c, len(commits))
 }
 
@@ -1401,7 +1421,7 @@ func (a *App) gitLogMore(c *ui.Context, loaded int) {
 	ui.Row(c).Gap(6).Padding(2, 12, 4, 12).AlignItems(ui.Center).Children(func() {
 		if a.git.logLoading {
 			a.spinner(c, "git-log", t.TextMuted)
-			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(9).
+			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(12).
 				TextColor(t.TextMuted).SingleLine().Grow(1)
 			return
 		}
@@ -1446,7 +1466,7 @@ func commitTimeTip(commit git.Commit) string {
 	if commit.Author == "" {
 		return at
 	}
-	return commit.Author + " · " + at
+	return gitAuthor(commit) + "\n" + at
 }
 
 // gitErrorText keeps stderr as it arrived; each line is its own glyph row.
@@ -1457,7 +1477,7 @@ func (a *App) gitErrorText(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Gap(2).Padding(6, 12, 4, 12).Children(func() {
 		for _, line := range strings.Split(a.git.data.Err, "\n") {
-			ui.Text(c, line).Font("monospace").FontSize(10).TextColor(t.Danger).
+			ui.Text(c, line).Font("monospace").FontSize(12).TextColor(t.Danger).
 				Selectable().MaxWidth(gitPanelWidth - 24)
 		}
 	})

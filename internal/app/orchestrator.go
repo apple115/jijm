@@ -35,7 +35,7 @@ const turnTimeout = 10 * time.Second
 type claudeSession interface {
 	Turn(ctx context.Context, text string, images ...claude.Image) error
 	Interrupt(ctx context.Context) error
-	SetModel(model string) error
+	SetModel(model string, requestID int) error
 	Close() error
 	Events() <-chan claude.Message
 }
@@ -99,30 +99,52 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	}
 
 	// The generation marks this sidecar so its late callbacks cannot
-	// outlive a restart, a tab close or a project switch.
+	// outlive a restart or a tab close. Switching chats keeps it alive.
 	c.generation++
+	a.beginChatCommands(c)
 	c.commands = nil
 	c.models = nil
 	c.commandsLoaded = false
 	c.modelsLoaded = false
 	c.currentModel = ""
 	c.modelWriteDone = nil
+	c.modelPending = false
+	c.effortWriteDone = nil
+	c.effortKnown, c.effortPending = false, false
+	c.effortEffective, c.effortError = nil, ""
 	gen := c.generation
 	resume := c.meta.SessionID
-	model := a.chatModel(c)
+	model := a.wireChatModel(c)
+	effort := c.meta.Effort
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
 	hcPath := a.hcPath
+	capScope := a.capabilityScopeFor(c)
+	ctx := a.runCtx
 	a.mirrorActive(c)
 
 	go func() {
-		session, err := startSidecar(a.runCtx, claude.Options{
-			Cwd:          cwd,
-			Resume:       resume,
-			SystemPrompt: prompt,
-			Model:        model,
-			NodePath:     nodePath,
-			SidecarPath:  sidecarPath,
+		capConfig, _, err := readCapabilityConfig(capabilityPath(capScope))
+		if err != nil {
+			a.submit(func() { a.failChatStart(c, gen, resume, err) })
+			return
+		}
+		skills, cleanup, err := prepareManagedSkills(capConfig, capabilityBundleParent(capScope))
+		if err != nil {
+			a.submit(func() { a.failChatStart(c, gen, resume, err) })
+			return
+		}
+		defer cleanup()
+		session, err := startSidecar(ctx, claude.Options{
+			Cwd:           cwd,
+			Resume:        resume,
+			SystemPrompt:  prompt,
+			Model:         model,
+			Effort:        effort,
+			MCPServers:    capConfig.mcpServers(),
+			ManagedSkills: skills,
+			NodePath:      nodePath,
+			SidecarPath:   sidecarPath,
 			// The agent runs `hc ...` itself, so the resolved executable's
 			// directory must be on the sidecar's PATH even when jijm was
 			// launched by Finder with a minimal PATH.
@@ -136,7 +158,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			return
 		}
 		a.submit(func() {
-			if c.generation != gen {
+			if c.generation != gen || a.stopping || ctx.Err() != nil {
 				_ = session.Close()
 				return
 			}
@@ -144,6 +166,10 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			c.orchStarting = false
 			c.orchErr = ""
 			c.orchModel = model
+			a.installChatCapabilities(c, capScope, capConfig)
+			if c.meta.Effort != effort {
+				a.writeChatEffort(c)
+			}
 			a.mirrorActive(c)
 			hadPending := len(c.pending) > 0
 			a.flushChatPending(c, session, gen)
@@ -165,7 +191,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 // while resuming an old session is the one case a retry cannot fix, so the
 // error row offers a new session instead.
 func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
-	if c == nil || c.generation != gen {
+	if c == nil || c.generation != gen || a.stopping {
 		return
 	}
 	c.orchStarting = false
@@ -305,7 +331,14 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 		a.mirrorActive(c)
 	}
 
+	modelWrite, effortWrite := c.modelWriteDone, c.effortWriteDone
 	go func() {
+		if modelWrite != nil {
+			<-modelWrite
+		}
+		if effortWrite != nil {
+			<-effortWrite
+		}
 		var delivered []string
 		sent := 0
 		for i, turn := range turns {
@@ -476,24 +509,6 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	}
 }
 
-// restartForProject gives the active chat the project from the App-level
-// selection and replaces its idle sidecar so the prompt names that
-// project. A running turn is never cut.
-func (a *App) restartForProject() {
-	c := a.active()
-	if c == nil {
-		return
-	}
-	if c.meta.ProjectID != a.selectedProjectID {
-		c.meta.ProjectID = a.selectedProjectID
-		a.saveChats()
-	}
-	if a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
-		return
-	}
-	a.restartChatOrchestrator(c)
-}
-
 // restartChatOrchestrator replaces one chat's idle sidecar with a fresh
 // one. The session id is reused, so the conversation continues, and the
 // generation bump suppresses the old sidecar's exit notice.
@@ -628,9 +643,16 @@ func (a *App) syncChatModel(c *chatState) {
 	if c.orchQueued > 0 {
 		return
 	}
-	if c.orchModel == a.chatModel(c) {
+	if sameWireModel(c, c.orchModel, a.wireChatModel(c)) {
+		a.syncChatCapabilities(c)
 		return
 	}
+	// One rebuild per selection: a model the runtime refuses must not
+	// restart the sidecar after every turn.
+	if c.modelRestarts >= 1 {
+		return
+	}
+	c.modelRestarts++
 	a.restartChatOrchestrator(c)
 }
 
@@ -638,6 +660,7 @@ func (a *App) syncChatModel(c *chatState) {
 // it now; a working chat is picked up when its turn ends.
 func (a *App) syncAllChatModels() {
 	for _, c := range a.chats {
+		c.modelRestarts = 0
 		a.syncChatModel(c)
 	}
 }
@@ -648,7 +671,7 @@ func (a *App) readChatOrchestrator(c *chatState, session claudeSession, gen int)
 	for m := range session.Events() {
 		m := m
 		a.submit(func() {
-			if c.generation != gen {
+			if c.generation != gen || a.stopping {
 				return
 			}
 			a.onClaudeFor(c, m)
@@ -674,14 +697,22 @@ func (a *App) onClaude(m claude.Message) {
 }
 
 func (a *App) onClaudeFor(c *chatState, m claude.Message) {
+	if !a.trackChatCommands(c, m) {
+		return
+	}
+	a.trackNotificationTurn(c, m)
 	switch m.Type {
 	case "ready":
 		c.orchStarting = false
 		if m.SessionID != "" {
 			a.noteChatSession(c, m.SessionID)
 		}
+	case "mcp_status":
+		a.onMCPCapability(c, m)
+	case "effort":
+		a.onEffort(c, m)
 	case "model":
-		c.currentModel = m.Model
+		a.onModel(c, m)
 	case "commands":
 		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
 		c.commandsLoaded = true
@@ -715,9 +746,24 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// A model changed during the turn was deferred; this is the first
 		// safe moment to replace the idle sidecar.
 		a.syncChatModel(c)
-		a.notifyTurnEnd(c)
+		a.notifyTurnEnd(c, m.IsError)
 	case "error":
 		if m.Scope != "" {
+			if m.Scope == "set_model" {
+				a.onModelError(c, m)
+				break
+			}
+			if m.Scope == "mcp" {
+				a.onMCPCapability(c, m)
+				break
+			}
+			if m.Scope == "set_effort" {
+				if m.RequestID != c.effortSeq {
+					break
+				}
+				c.effortPending = false
+				c.effortError = m.Error
+			}
 			if m.Scope == "commands" {
 				c.commandsLoaded = true
 			}
@@ -763,6 +809,9 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.sending = false
 	c.sendingGen = 0
 	c.orchQueued = 0
+	// A dead sidecar can never acknowledge a model request.
+	c.modelPending = false
+	c.modelWriteDone = nil
 	// pending is kept: a sidecar that exited before the flush still owes
 	// those turns, and the next start delivers them.
 	c.orchProjectID = ""
@@ -794,8 +843,10 @@ func (a *App) noteChatSession(c *chatState, id string) {
 		return
 	}
 	c.meta.SessionID = id
-	a.sessionID = id
-	queueSettings(func(s *settingsState) { s.SessionID = id })
+	if c.meta.ID == a.activeChatID {
+		a.sessionID = id
+		queueSettings(func(s *settingsState) { s.SessionID = id })
+	}
 	a.saveChats()
 }
 
@@ -833,6 +884,11 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 	case "system":
 		if msg.Subtype == "init" {
 			c.currentModel = msg.Model
+			// A fresh process reports the model it actually runs, so a
+			// failure from the replaced one no longer describes it.
+			if msg.Model != "" {
+				c.modelError = ""
+			}
 			if msg.SessionID != "" {
 				a.noteChatSession(c, msg.SessionID)
 			}
@@ -858,9 +914,20 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 			return
 		}
 		c.orchWorking = true
-		for _, block := range decodeBlocks(msg.Message.Content) {
+		blocks := decodeBlocks(msg.Message.Content)
+		results := 0
+		for _, block := range blocks {
 			if block.Type == "tool_result" {
-				a.finishToolFor(c, block.ToolUseID, block.Content, block.IsError)
+				results++
+			}
+		}
+		var structured json.RawMessage
+		if results == 1 {
+			structured = msg.ToolUseResult
+		}
+		for _, block := range blocks {
+			if block.Type == "tool_result" {
+				a.finishToolFor(c, block.ToolUseID, block.Content, block.IsError, structured)
 			}
 		}
 	case "result":
@@ -900,6 +967,7 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
 			c.items[i].Text = text
+			c.items[i].Files = chatTextFiles(text)
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -933,6 +1001,7 @@ func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage
 		Kind:       ChatTool,
 		ToolName:   name,
 		ToolDetail: toolCommand(name, input),
+		Files:      chatToolFiles(name, input),
 	})
 }
 
@@ -945,7 +1014,7 @@ func (a *App) finishTool(toolUseID string, content json.RawMessage, isErr bool) 
 	}
 }
 
-func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMessage, isErr bool) {
+func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMessage, isErr bool, result ...json.RawMessage) {
 	if toolUseID == "" {
 		return
 	}
@@ -957,6 +1026,11 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		c.items[i].ToolDone = true
 		c.items[i].ToolOK = !isErr
 		c.items[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		var structured json.RawMessage
+		if len(result) == 1 {
+			structured = result[0]
+		}
+		updateChatToolFiles(&c.items[i], content, structured)
 		c.touchItems()
 		a.mirrorActive(c)
 		return
@@ -1072,17 +1146,18 @@ func (a *App) finishInterrupt(c *chatState, gen int, err error) {
 // sdkMessage is the subset of SDKMessage the chat maps. Unknown fields
 // are ignored; the sidecar remains the source of truth.
 type sdkMessage struct {
-	Type      string          `json:"type"`
-	Subtype   string          `json:"subtype"`
-	UUID      string          `json:"uuid"`
-	SessionID string          `json:"session_id"`
-	Message   *sdkMessageBody `json:"message"`
-	Result    string          `json:"result"`
-	Errors    []string        `json:"errors"`
-	IsError   bool            `json:"is_error"`
-	Error     string          `json:"error"`
-	Content   string          `json:"content"`
-	Model     string          `json:"model"`
+	Type          string          `json:"type"`
+	Subtype       string          `json:"subtype"`
+	UUID          string          `json:"uuid"`
+	SessionID     string          `json:"session_id"`
+	Message       *sdkMessageBody `json:"message"`
+	ToolUseResult json.RawMessage `json:"tool_use_result"`
+	Result        string          `json:"result"`
+	Errors        []string        `json:"errors"`
+	IsError       bool            `json:"is_error"`
+	Error         string          `json:"error"`
+	Content       string          `json:"content"`
+	Model         string          `json:"model"`
 }
 
 type sdkMessageBody struct {
@@ -1273,7 +1348,8 @@ type settingsState struct {
 	// CLI's configured model.
 	Model string `json:"model,omitempty"`
 	// Theme is "light" or "dark"; empty follows the system.
-	Theme string `json:"theme,omitempty"`
+	Theme string          `json:"theme,omitempty"`
+	Fonts fontPreferences `json:"fonts,omitempty"`
 	// HCPath is an explicit hc executable; empty means autodetect.
 	HCPath string `json:"hc_path,omitempty"`
 	// NodePath is an explicit Node executable for the Claude sidecar;
@@ -1322,6 +1398,11 @@ func (a *App) restoreSettings(s settingsState) {
 	}
 	if s.SelectedProject != "" {
 		a.selectedProjectID = s.SelectedProject
+		// Keep the legacy project with the startup chat if the person
+		// selects another project before the chat document arrives.
+		if initial := a.chatByID(a.startupChatID); initial.isPlaceholderChat() && initial.meta.ProjectID == "" {
+			initial.meta.ProjectID = s.SelectedProject
+		}
 	}
 	if s.ActiveChat != "" {
 		a.restoreChatID = s.ActiveChat

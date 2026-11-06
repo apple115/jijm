@@ -347,7 +347,6 @@ func TestComposerModelClickPersistsAndControlsLiveSession(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("model click never reached live sidecar")
 	}
-	waitCallback(t, posted)
 	if chat.meta.Model != "opus" || !a.chatsDirty || chat.generation != 7 || chat.orch != session {
 		t.Fatalf("model click not persisted or replaced session: model=%q dirty=%v gen=%d", chat.meta.Model, a.chatsDirty, chat.generation)
 	}
