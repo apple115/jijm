@@ -1,0 +1,60 @@
+import SwiftUI
+import UIKit
+
+@main
+struct JijmMobileApp: App {
+    @State private var model = AppModel()
+    @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
+
+    init() {
+        Chrome.configure()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootTabView()
+                .environment(model)
+                .preferredColorScheme(appearance.colorScheme)
+        }
+    }
+}
+
+enum Chrome {
+    static func configure() {
+        let tabBar = UITabBarAppearance()
+        tabBar.configureWithOpaqueBackground()
+        tabBar.backgroundColor = UIColor(Theme.background)
+        tabBar.shadowColor = UIColor(Theme.line)
+
+        let item = UITabBarItemAppearance()
+        item.normal.iconColor = UIColor(Theme.faint)
+        item.normal.titleTextAttributes = [
+            .foregroundColor: UIColor(Theme.faint),
+            .font: UIFont.systemFont(ofSize: 10.5, weight: .medium)
+        ]
+        item.selected.iconColor = UIColor(Theme.accent)
+        item.selected.titleTextAttributes = [
+            .foregroundColor: UIColor(Theme.accent),
+            .font: UIFont.systemFont(ofSize: 10.5, weight: .medium)
+        ]
+        tabBar.stackedLayoutAppearance = item
+        tabBar.inlineLayoutAppearance = item
+        tabBar.compactInlineLayoutAppearance = item
+
+        UITabBar.appearance().standardAppearance = tabBar
+        UITabBar.appearance().scrollEdgeAppearance = tabBar
+
+        let navigationBar = UINavigationBarAppearance()
+        navigationBar.configureWithOpaqueBackground()
+        navigationBar.backgroundColor = UIColor(Theme.background)
+        navigationBar.shadowColor = UIColor(Theme.line)
+        navigationBar.titleTextAttributes = [
+            .foregroundColor: UIColor(Theme.text),
+            .font: UIFont.systemFont(ofSize: 15, weight: .semibold)
+        ]
+
+        UINavigationBar.appearance().standardAppearance = navigationBar
+        UINavigationBar.appearance().scrollEdgeAppearance = navigationBar
+        UINavigationBar.appearance().compactAppearance = navigationBar
+    }
+}

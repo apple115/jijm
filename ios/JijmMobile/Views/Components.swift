@@ -1,0 +1,256 @@
+import SwiftUI
+
+// MARK: - Chrome
+
+extension ToolbarContent {
+    /// iOS 26 wraps bar buttons in glass capsules by default. The artboards use
+    /// flat, unboxed bar buttons, so opt out where the SDK supports it.
+    @ToolbarContentBuilder
+    func jijmPlainBackground() -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Surfaces
+
+struct PanelCard<Content: View>: View {
+    var cornerRadius: CGFloat = 13
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Theme.line, lineWidth: 0.5)
+            }
+    }
+}
+
+struct Hairline: View {
+    var body: some View {
+        Rectangle()
+            .fill(Theme.line)
+            .frame(height: 0.5)
+    }
+}
+
+struct SectionHeader: View {
+    let title: String
+    var identifier: String? = nil
+
+    var body: some View {
+        Text(title)
+            .font(Theme.text(12, weight: .semibold))
+            .foregroundStyle(Theme.faint)
+            .tracking(0.2)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier(identifier ?? "section.\(title)")
+    }
+}
+
+// MARK: - Status
+
+struct StatusDot: View {
+    enum Kind {
+        case running
+        case done
+        case blocked
+        case idle
+    }
+
+    let kind: Kind
+
+    var body: some View {
+        ZStack {
+            if kind == .running {
+                Circle()
+                    .fill(Theme.accentSoft)
+                    .frame(width: 14, height: 14)
+            }
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+        }
+        .frame(width: 14, height: 14)
+        .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        switch kind {
+        case .running: return Theme.accent
+        case .done: return Theme.ok
+        case .blocked: return Theme.danger
+        case .idle: return Theme.idleDot
+        }
+    }
+}
+
+extension ChatStatus {
+    var dotKind: StatusDot.Kind {
+        switch self {
+        case .running: return .running
+        case .done: return .done
+        case .blocked: return .blocked
+        case .idle: return .idle
+        }
+    }
+}
+
+extension RunStatus {
+    var dotKind: StatusDot.Kind {
+        switch self {
+        case .running: return .running
+        case .awaitingApproval: return .blocked
+        case .completed: return .done
+        }
+    }
+}
+
+struct ApprovalTag: View {
+    var body: some View {
+        Text("待审批")
+            .font(Theme.text(11, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .foregroundStyle(Theme.danger)
+            .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .accessibilityLabel("待审批")
+    }
+}
+
+struct MonoChip: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(Theme.mono(10.5))
+            .foregroundStyle(Theme.muted)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+            }
+    }
+}
+
+// MARK: - Terminal
+
+struct TerminalCard: View {
+    let run: Run
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(run.terminalID)
+                Text("120×30")
+                Spacer(minLength: 0)
+                Text("attach")
+            }
+            .font(Theme.mono(10.5))
+            .foregroundStyle(Theme.terminalHeaderText)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(Theme.terminalBackground)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Theme.terminalHeaderLine)
+                    .frame(height: 0.5)
+            }
+
+            TerminalOutputText(run: run, large: false)
+        }
+        .background(Theme.terminalBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("run.terminal.card")
+    }
+}
+
+struct TerminalOutputText: View {
+    let run: Run
+    let large: Bool
+
+    var body: some View {
+        Text(attributedOutput)
+            .font(Theme.mono(large ? 13.5 : 11.5))
+            .lineSpacing(large ? 6 : 4.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, large ? 18 : 12)
+            .padding(.vertical, large ? 16 : 10)
+            .textSelection(.enabled)
+            .accessibilityLabel(plainOutput)
+            .accessibilityIdentifier("run.terminal.output")
+    }
+
+    private var plainOutput: String {
+        run.output.map { $0.text.isEmpty ? " " : $0.text }.joined(separator: "\n")
+    }
+
+    private var attributedOutput: AttributedString {
+        var result = AttributedString()
+
+        for (index, line) in run.output.enumerated() {
+            if index > 0 {
+                result += AttributedString("\n")
+            }
+            if line.text.isEmpty {
+                result += AttributedString(" ")
+                continue
+            }
+
+            let prefix: String?
+            let prefixColor: Color?
+            switch line.kind {
+            case .prompt:
+                prefix = ">"
+                prefixColor = Theme.terminalAccent
+            case .bullet:
+                prefix = "●"
+                prefixColor = Theme.terminalAccent
+            case .ok:
+                prefix = "✓"
+                prefixColor = Theme.terminalGreen
+            case .warn:
+                prefix = "✻"
+                prefixColor = Theme.terminalYellow
+            case .plain, .dim:
+                prefix = nil
+                prefixColor = nil
+            }
+
+            if let prefix, let prefixColor, line.text.hasPrefix(prefix) {
+                var head = AttributedString(prefix)
+                head.foregroundColor = prefixColor
+                result += head
+
+                var tail = AttributedString(String(line.text.dropFirst()))
+                tail.foregroundColor = Theme.terminalText
+                result += tail
+            } else {
+                var piece = AttributedString(line.text)
+                piece.foregroundColor = lineColor(for: line.kind)
+                result += piece
+            }
+        }
+        return result
+    }
+
+    private func lineColor(for kind: TerminalLineKind) -> Color {
+        switch kind {
+        case .dim: return Theme.terminalDim
+        case .plain, .prompt, .bullet, .ok, .warn: return Theme.terminalText
+        }
+    }
+}
