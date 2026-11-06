@@ -62,7 +62,7 @@ jobs:
           fi
 
           visibility="$(GH_TOKEN="$RELEASE_TOKEN" gh repo view "$PREVIEW_REPO" \
-            --json visibility --jq .visibility)"
+            --json visibility --jq '.visibility | ascii_downcase')"
           echo "Release repository: $PREVIEW_REPO ($visibility)"
           if [ "$visibility" != "public" ]; then
             echo "::error::$PREVIEW_REPO must be public; preview assets are downloaded without the private source repository's credentials"
