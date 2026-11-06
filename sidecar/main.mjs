@@ -120,10 +120,19 @@ let managedMcpServers = {};
 // SDK controls complete asynchronously; preserve model-selection input order.
 let modelChanges = Promise.resolve();
 let effortChanges = Promise.resolve();
+let permissionModeChanges = Promise.resolve();
 // inputChanges is the tail of the turns that have not entered the queue yet.
 // Controls sent after a turn wait for it, so they never overtake that turn.
 let inputChanges = Promise.resolve();
 const effortLevels = ["low", "medium", "high", "xhigh", "max"];
+// bypassPermissions is deliberately absent: it would bypass the hc boundary
+// and needs the SDK's dangerous flag. Every mode keeps the same pre-approved
+// tools and the same hard deny on user-configured MCP servers.
+const permissionModes = ["dontAsk", "default", "acceptEdits", "plan", "auto"];
+// pendingPermissions maps a permission_request id to the canUseTool call
+// waiting for the person's decision.
+const pendingPermissions = new Map();
+let permissionRequestSeq = 0;
 
 // A control that never settles must not block the input queue forever. The
 // turn still goes out when this expires; its model/effort may be stale, which
@@ -142,12 +151,118 @@ function withTimeout(promise, ms, message) {
 // waitForControls bounds a turn's wait for the controls queued before it.
 function waitForControls() {
   return Promise.race([
-    Promise.all([effortChanges, modelChanges]).catch(() => {}),
+    Promise.all([effortChanges, modelChanges, permissionModeChanges]).catch(() => {}),
     new Promise((resolve) => {
       const timer = setTimeout(resolve, controlTimeoutMs);
       timer.unref?.();
     }),
   ]);
+}
+
+// permissionDeny is the one denial shape: one-time rejection, no persistent
+// rule. The person's answer is final for this call only.
+function permissionDeny(message) {
+  return { behavior: "deny", message, decisionClassification: "user_reject" };
+}
+
+// settlePermission resolves one waiting canUseTool call, if it is still
+// pending. A late decision or a duplicate expiry is ignored.
+function settlePermission(requestId, result) {
+  const pending = pendingPermissions.get(requestId);
+  if (!pending) return false;
+  pendingPermissions.delete(requestId);
+  pending.resolve(result);
+  return true;
+}
+
+// expirePermission settles a request as deny and tells Go to retire its
+// approval card. This runs on abort, close and shutdown.
+function expirePermission(requestId) {
+  if (!settlePermission(requestId, permissionDeny("The permission request expired."))) return;
+  send({ type: "permission_expired", request_id: requestId });
+}
+
+function expireAllPermissions() {
+  for (const requestId of [...pendingPermissions.keys()]) {
+    expirePermission(requestId);
+  }
+}
+
+// canUseTool is the SDK's approval surface. Instead of printing a terminal
+// prompt it forwards the request to Go and waits for the person's answer in
+// the chat. Only permissionModes that ask reach this callback; dontAsk denies
+// non-pre-approved tools before it runs.
+//
+// MCP is the one hard boundary this callback must enforce itself. The
+// startup disallowedTools list only names servers known at start; servers
+// added later through set_mcp_servers, or contributed by project plugins and
+// settings, can still surface here. Deny every mcp__ tool except the built-in
+// browser and computer tools without emitting a request, so no mode can
+// prompt for or approve a user/plugin MCP tool.
+function canUseTool(toolName, input, options = {}) {
+  return new Promise((resolve) => {
+    const name = String(toolName || "");
+    if (name.startsWith("mcp__") && name !== BROWSER_TOOL && !COMPUTER_TOOL_SET.has(name)) {
+      resolve(permissionDeny("MCP tools from configured servers are not available to the orchestrator."));
+      return;
+    }
+    if (closing) {
+      resolve(permissionDeny("The conversation is closing."));
+      return;
+    }
+    const requestId = ++permissionRequestSeq;
+    pendingPermissions.set(requestId, { resolve, input: input && typeof input === "object" ? input : {} });
+    const signal = options.signal;
+    if (signal) {
+      if (signal.aborted) {
+        expirePermission(requestId);
+        return;
+      }
+      signal.addEventListener("abort", () => expirePermission(requestId), { once: true });
+    }
+    send({
+      type: "permission_request",
+      request_id: requestId,
+      tool_name: name,
+      input: input && typeof input === "object" ? input : {},
+      prompt: typeof options.title === "string" ? options.title : (typeof options.description === "string" ? options.description : ""),
+      decision_reason: typeof options.decisionReason === "string" ? options.decisionReason : "",
+      blocked_path: typeof options.blockedPath === "string" ? options.blockedPath : "",
+    });
+  });
+}
+
+function decidePermission(cmd) {
+  const pending = pendingPermissions.get(cmd.request_id);
+  if (!pending) return; // a late decision for an expired or answered request
+  pendingPermissions.delete(cmd.request_id);
+  if (cmd.behavior === "allow") {
+    // One-time approval: updatedInput echoes the call, no updatedPermissions
+    // rule is written, so the same tool asks again next time.
+    pending.resolve({
+      behavior: "allow",
+      updatedInput: pending.input,
+      decisionClassification: "user_temporary",
+    });
+  } else {
+    pending.resolve(permissionDeny("The person denied this tool call."));
+  }
+}
+
+async function setPermissionMode(cmd) {
+  const requestID = cmd.request_id;
+  try {
+    if (!session || closing) throw new Error("set_permission_mode requires an open session");
+    if (typeof cmd.mode !== "string" || !permissionModes.includes(cmd.mode)) {
+      throw new Error("invalid permission mode");
+    }
+    await withTimeout(session.setPermissionMode(cmd.mode), controlTimeoutMs, "permission mode change timed out");
+    if (!closing) send({ type: "permission_mode", request_id: requestID, mode: cmd.mode });
+  } catch (err) {
+    if (!closing) {
+      send({ type: "error", scope: "set_permission_mode", request_id: requestID, error: String(err?.message || err) });
+    }
+  }
 }
 
 // getSettings is present in SDK 0.3.312's runtime. Never forward the full
@@ -331,29 +446,58 @@ async function start(cmd) {
   }
   started = true;
 
+  const reserved = RESERVED_SERVERS.find(name => Object.hasOwn(cmd.mcp_servers || {}, name));
+  if (reserved) {
+    send({ type: "error", error: `MCP server name "${reserved}" is reserved` });
+    send({ type: "closed" });
+    return;
+  }
+
   const options = {
     cwd: cmd.cwd || process.cwd(),
     permissionMode: "dontAsk",
-    permissionPrompts: "none",
-    allowedTools: ["Bash(hc:*)", "Bash(hc *)"],
+    permissionPrompts: "host",
+    canUseTool,
+    // Every mode keeps the same pre-approved tools: the hc Bash rules, the
+    // built-in browser tool and each built-in computer tool. A mode that asks
+    // broadens what may be requested/approved through canUseTool, never the
+    // user MCP boundary.
+    allowedTools: ["Bash(hc:*)", "Bash(hc *)", BROWSER_TOOL, ...COMPUTER_TOOLS],
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
       append: cmd.system_prompt || "",
     },
-    // Do not let the user's CLAUDE.md, hooks or plugins shape the
-    // orchestrator. Workers are unaffected: they run in hc, not here.
-    settingSources: [],
+    // Load only the project's .claude settings: a project can add plugins
+    // and their hooks to the orchestrator from .claude/settings.json. The
+    // person's global CLAUDE.md, hooks and plugins stay out. Workers are
+    // unaffected: they run in hc, not here.
+    settingSources: ["project"],
     strictMcpConfig: true,
-    // A connection is not a tool grant. The supervisor remains hc-only apart
-    // from the exact, explicitly selected instruction skills below.
-    disallowedTools: ["mcp__*"],
-    skills: [],
-    settings: { disableAllHooks: true, disableSkillShellExecution: true, syncClaudeAiPlugins: false },
+    // A connection is not a tool grant. The supervisor stays hc-only apart
+    // from the built-in browser and computer tools, which cannot be denied.
+    // These patterns cover servers known at startup; canUseTool also
+    // hard-denies every other mcp__ tool, so servers added later or
+    // contributed by project plugins and settings remain denied too.
+    disallowedTools: Object.keys(cmd.mcp_servers || {}).map(name => "mcp__" + name + "__*"),
+    // Skill names are only known after discovery, so plugin skills are
+    // enabled as a group; the project settings above are the plugin source.
+    skills: "all",
+    settings: { disableSkillShellExecution: true, syncClaudeAiPlugins: false },
     includePartialMessages: false,
   };
   if (cmd.resume) options.resume = cmd.resume;
   if (cmd.model) options.model = cmd.model;
+  if (cmd.permission_mode == null || cmd.permission_mode === "") {
+    options.permissionMode = "dontAsk";
+  } else {
+    if (!permissionModes.includes(cmd.permission_mode)) {
+      send({ type: "error", error: "invalid startup permission mode" });
+      send({ type: "closed" });
+      return;
+    }
+    options.permissionMode = cmd.permission_mode;
+  }
   if (cmd.effort) {
     if (!effortLevels.includes(cmd.effort)) {
       send({ type: "error", error: "invalid startup effort level" });
@@ -392,7 +536,7 @@ async function start(cmd) {
           capabilities();
         }
         mcpChanges = mcpChanges.then(() => manageMcp({ type: "mcp_status" }));
-        effortChanges = Promise.all([effortChanges, modelChanges, inputChanges]).then(() => reportEffort());
+        effortChanges = Promise.all([effortChanges, modelChanges, permissionModeChanges, inputChanges]).then(() => reportEffort());
       }
       if (message.type === "system" && message.subtype === "commands_changed") {
         commandsRevision++;
@@ -411,8 +555,12 @@ async function start(cmd) {
         });
       }
     }
+    expireAllPermissions();
+    expireComputers("The conversation ended.");
     if (!closing) send({ type: "closed" });
   } catch (err) {
+    expireAllPermissions();
+    expireComputers("The conversation ended.");
     send({ type: "error", error: String(err?.stack || err) });
     if (!closing) send({ type: "closed" });
   }
@@ -421,6 +569,11 @@ async function start(cmd) {
 function shutdown() {
   if (closing) return;
   closing = true;
+  // A pending approval can never be answered once the session is gone. Send
+  // the expiry before stdin closes so every card settles. The same goes for
+  // a computer tool call waiting on Go.
+  expireAllPermissions();
+  expireComputers("The conversation is closing.");
   queue.end();
   try {
     session?.close();
@@ -473,10 +626,19 @@ rl.on("line", (line) => {
       mcpChanges = mcpChanges.then(() => manageMcp(cmd));
       break;
     case "set_effort":
-      effortChanges = Promise.all([effortChanges, modelChanges, inputChanges]).then(() => setEffort(cmd));
+      effortChanges = Promise.all([effortChanges, modelChanges, permissionModeChanges, inputChanges]).then(() => setEffort(cmd));
       break;
     case "set_model":
-      modelChanges = Promise.all([modelChanges, effortChanges, inputChanges]).then(() => setModel(cmd));
+      modelChanges = Promise.all([modelChanges, effortChanges, permissionModeChanges, inputChanges]).then(() => setModel(cmd));
+      break;
+    case "set_permission_mode":
+      permissionModeChanges = Promise.all([permissionModeChanges, modelChanges, effortChanges, inputChanges]).then(() => setPermissionMode(cmd));
+      break;
+    case "permission_decision":
+      decidePermission(cmd);
+      break;
+    case "computer_result":
+      settleComputer(cmd);
       break;
     case "interrupt":
       session?.interrupt().catch((err) => {

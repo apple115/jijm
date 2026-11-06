@@ -360,6 +360,11 @@ func TestCleanEnvDropsHCAndChildSession(t *testing.T) {
 func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 	for _, want := range []string{
 		"Run only hc commands",
+		"jijm_browser's open tool",
+		"jijm_computer's tools",
+		"mirror chooses one",
+		"opens the Computer tab",
+		"act only on that mirrored window",
 		"hc run --bg --no-parent --name <unique-name> --cwd <cwd>",
 		"jijm.run=$(hc exec openssl rand -hex 8)",
 		"jijm.kind=<claude|codex|pi>",
@@ -368,6 +373,9 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		"reason=timeout is a check-in, not a failure",
 		"Never infer success",
 		"End every turn with",
+		"the person answers",
+		"in-chat approval channel",
+		"Approvals are one-time",
 	} {
 		if !strings.Contains(SupervisorPrompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, SupervisorPrompt)

@@ -1,0 +1,441 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/claude"
+)
+
+// permissionModeChoices is the exact set jijm offers. bypassPermissions is
+// deliberately absent: it would bypass the hc boundary and needs the SDK's
+// dangerous opt-in flag. Empty or unknown stored values mean dontAsk.
+var permissionModeChoices = []string{"dontAsk", "default", "acceptEdits", "plan", "auto"}
+
+// Permission card states. They are in-memory only and never persisted.
+const (
+	permissionPending = "pending"
+	permissionAllowed = "allowed"
+	permissionDenied  = "denied"
+	permissionExpired = "expired"
+)
+
+func validPermissionMode(value string) bool {
+	for _, choice := range permissionModeChoices {
+		if value == choice {
+			return true
+		}
+	}
+	return false
+}
+
+// permissionModeForChat resolves the mode actually sent to a sidecar. An old
+// chat document without a mode, or a value this build does not know, keeps
+// the original dontAsk behavior.
+func permissionModeForChat(c Chat) string {
+	if validPermissionMode(c.Mode) {
+		return c.Mode
+	}
+	return "dontAsk"
+}
+
+func permissionModeName(value string) string {
+	switch value {
+	case "default":
+		return "询问"
+	case "acceptEdits":
+		return "自动编辑"
+	case "plan":
+		return "计划"
+	case "auto":
+		return "自动"
+	default:
+		return "仅 hc"
+	}
+}
+
+// permissionModeDescription explains what a mode changes. Every description
+// keeps the same pre-approved tools; only the asking policy differs.
+func permissionModeDescription(value string) string {
+	switch value {
+	case "default":
+		return "需要额外工具时在聊天里请求授权"
+	case "acceptEdits":
+		return "文件编辑自动允许、其他敏感操作仍请求授权"
+	case "plan":
+		return "只读规划、不执行修改"
+	case "auto":
+		return "分类器判断、无法判断时请求授权"
+	default:
+		return "未预授权的工具直接拒绝、不弹窗"
+	}
+}
+
+// permissionModeStatus returns the selected mode's label and its full
+// tooltip. The label is the selected mode, not an SDK claim: only the
+// acknowledgement clears the pending marker.
+func permissionModeStatus(c *chatState) (string, string) {
+	mode := permissionModeForChat(c.meta)
+	label := permissionModeName(mode)
+	var meanings []string
+	for _, choice := range permissionModeChoices {
+		meanings = append(meanings, permissionModeName(choice)+" = "+permissionModeDescription(choice))
+	}
+	tip := "权限模式：" + label + "。" + strings.Join(meanings, "；") +
+		"。所有模式都只预授权 hc 命令与内置浏览器工具；用户 MCP 工具始终被拒绝"
+	if c.orch == nil && !c.orchStarting {
+		tip += "；下次会话启动时使用"
+	}
+	if c.modePending {
+		tip += "；等待 SDK 确认"
+	}
+	if c.modeError != "" {
+		tip += "；" + c.modeError
+	}
+	return label, tip
+}
+
+// setChatPermissionMode persists the person's choice. A live sidecar receives
+// a runtime command; a starting one reads the latest value when it becomes
+// ready. Neither path restarts the sidecar.
+func (a *App) setChatPermissionMode(c *chatState, value string) {
+	if c == nil || !validPermissionMode(value) {
+		return
+	}
+	c.meta.Mode = value
+	c.placeholder = false
+	c.modeError = ""
+	a.saveChats()
+	if c.orch == nil {
+		return
+	}
+	a.writeChatPermissionMode(c)
+}
+
+// writeChatPermissionMode sends set_permission_mode off the UI thread. Writes
+// to one session are ordered, and only a matching acknowledgement clears
+// pending.
+func (a *App) writeChatPermissionMode(c *chatState) {
+	session, ok := c.orch.(interface{ SetPermissionMode(string, int) error })
+	if !ok {
+		c.modeError = "当前 sidecar 不支持运行时权限模式设置"
+		return
+	}
+	c.modeSeq++
+	seq, gen, mode := c.modeSeq, c.generation, permissionModeForChat(c.meta)
+	c.modePending = true
+	previous := c.modeWriteDone
+	done := make(chan struct{})
+	c.modeWriteDone = done
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		err := session.SetPermissionMode(mode, seq)
+		if err != nil {
+			a.submit(func() {
+				if c.generation != gen || c.modeSeq != seq {
+					return
+				}
+				c.modePending = false
+				c.modeError = err.Error()
+				a.notify("设置权限模式失败："+err.Error(), true)
+			})
+		}
+	}()
+}
+
+func (a *App) onPermissionMode(c *chatState, m claude.Message) {
+	if m.RequestID != 0 && m.RequestID != c.modeSeq {
+		return
+	}
+	if m.RequestID == 0 && c.modePending {
+		return
+	}
+	if m.RequestID != 0 {
+		c.modePending = false
+		c.modeError = ""
+	}
+}
+
+// permissionInputDetail is the one line a card shows for a tool call: the
+// command for Bash, the path for file tools, pattern/path for search, url for
+// WebFetch, and otherwise compact JSON. It stays a single line of about 400
+// runes and is never logged.
+func permissionInputDetail(tool string, input json.RawMessage) string {
+	if len(input) == 0 {
+		return ""
+	}
+	detail := ""
+	switch tool {
+	case "Bash":
+		var v struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(input, &v) == nil {
+			detail = v.Command
+		}
+	case "Read", "Write", "Edit", "NotebookEdit":
+		var v struct {
+			FilePath string `json:"file_path"`
+		}
+		if json.Unmarshal(input, &v) == nil {
+			detail = v.FilePath
+		}
+	case "Glob", "Grep":
+		var v struct {
+			Pattern string `json:"pattern"`
+			Path    string `json:"path"`
+		}
+		if json.Unmarshal(input, &v) == nil {
+			switch {
+			case v.Pattern != "" && v.Path != "":
+				detail = v.Pattern + " · " + v.Path
+			case v.Pattern != "":
+				detail = v.Pattern
+			default:
+				detail = v.Path
+			}
+		}
+	case "WebFetch":
+		var v struct {
+			URL string `json:"url"`
+		}
+		if json.Unmarshal(input, &v) == nil {
+			detail = v.URL
+		}
+	}
+	if strings.TrimSpace(detail) == "" {
+		var buf bytes.Buffer
+		if json.Compact(&buf, input) == nil {
+			detail = buf.String()
+		}
+	}
+	detail = strings.Join(strings.Fields(detail), " ")
+	return truncate(detail, 400)
+}
+
+// permissionNote keeps the SDK's own explanation when it adds context to the
+// tool and input summary.
+func permissionNote(m claude.Message) string {
+	var parts []string
+	if s := strings.TrimSpace(m.Prompt); s != "" {
+		parts = append(parts, s)
+	}
+	if s := strings.TrimSpace(m.DecisionReason); s != "" {
+		parts = append(parts, s)
+	}
+	return truncate(strings.Join(parts, " · "), 400)
+}
+
+// onPermissionRequest appends one approval card per (generation, request id).
+// Request ids restart with every sidecar process, so the generation is part of
+// the row identity: a new sidecar may legitimately reuse id 1 while an expired
+// card from the previous one is still on screen. A repeated frame for the same
+// id is ignored, and a request from a replaced generation never reaches here
+// (readChatOrchestrator drops it).
+func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
+	if c == nil || m.RequestID <= 0 {
+		return
+	}
+	id := permissionCardID(c.generation, m.RequestID)
+	for i := range c.items {
+		if c.items[i].ID == id {
+			return
+		}
+	}
+	name := strings.TrimSpace(m.ToolName)
+	if name == "" {
+		name = "tool"
+	}
+	a.appendChatItem(c, ChatItem{
+		ID:              id,
+		Kind:            ChatPermission,
+		ToolName:        name,
+		ToolDetail:      permissionInputDetail(name, m.Input),
+		PermissionID:    m.RequestID,
+		PermissionState: permissionPending,
+		PermissionNote:  permissionNote(m),
+	})
+	// A background chat would otherwise wait unseen. The card stays in that
+	// chat; the toast only points to it.
+	if c.meta.ID != a.activeChatID && !a.stopping {
+		a.notify("Claude 请求权限："+name, false)
+	}
+}
+
+func permissionCardID(generation, requestID int) string {
+	return "permission:" + strconv.Itoa(generation) + ":" + strconv.Itoa(requestID)
+}
+
+// setPermissionCardState updates the card of the current sidecar generation in
+// place, so the message list can settle without appending another row.
+func (a *App) setPermissionCardState(c *chatState, requestID int, state, errText string) {
+	if c == nil || requestID <= 0 {
+		return
+	}
+	a.setPermissionCardStateByID(c, permissionCardID(c.generation, requestID), state, errText)
+}
+
+func (a *App) setPermissionCardStateByID(c *chatState, id, state, errText string) {
+	for i := range c.items {
+		if c.items[i].ID != id || c.items[i].Kind != ChatPermission {
+			continue
+		}
+		c.items[i].PermissionState = state
+		c.items[i].PermissionError = errText
+		c.touchItems()
+		a.mirrorActive(c)
+		return
+	}
+}
+
+// permissionCardState reads one card's state without changing it.
+func (a *App) permissionCardState(c *chatState, id string) (string, bool) {
+	for i := range c.items {
+		if c.items[i].ID == id && c.items[i].Kind == ChatPermission {
+			return c.items[i].PermissionState, true
+		}
+	}
+	return "", false
+}
+
+// expirePermissionCardsFor retires every pending card of a chat. It runs when
+// a sidecar starts, exits, fails to start, or is replaced, because that
+// generation is the only one that could accept the answer.
+func (a *App) expirePermissionCardsFor(c *chatState) {
+	if c == nil {
+		return
+	}
+	changed := false
+	for i := range c.items {
+		if c.items[i].Kind == ChatPermission && c.items[i].PermissionState == permissionPending {
+			c.items[i].PermissionState = permissionExpired
+			changed = true
+		}
+	}
+	if changed {
+		c.touchItems()
+		a.mirrorActive(c)
+	}
+}
+
+// decidePermission answers one card. The card changes state immediately; a
+// failed write puts it back to pending and leaves a notice, so the person can
+// never believe a decision reached a sidecar that never got it.
+func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
+	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending {
+		return
+	}
+	session, ok := c.orch.(interface{ DecidePermission(int, bool) error })
+	if !ok {
+		a.appendNoticeFor(c, "当前 sidecar 不支持权限决定", true)
+		return
+	}
+	state := permissionDenied
+	if allow {
+		state = permissionAllowed
+	}
+	a.setPermissionCardStateByID(c, item.ID, state, "")
+	gen := c.generation
+	go func() {
+		err := session.DecidePermission(item.PermissionID, allow)
+		if err == nil {
+			return
+		}
+		a.submit(func() {
+			if c.generation != gen {
+				return
+			}
+			// An expiry may have settled the card while the write was in
+			// flight. Only a card still showing our optimistic answer is
+			// answerable again.
+			if current, ok := a.permissionCardState(c, item.ID); !ok || current != state {
+				return
+			}
+			a.setPermissionCardStateByID(c, item.ID, permissionPending, err.Error())
+			a.appendNoticeFor(c, "发送权限决定失败："+err.Error(), true)
+		})
+	}()
+}
+
+func permissionStateName(state string) string {
+	switch state {
+	case permissionAllowed:
+		return "已允许"
+	case permissionDenied:
+		return "已拒绝"
+	case permissionExpired:
+		return "已失效"
+	default:
+		return "等待回答"
+	}
+}
+
+// permissionMessage is the in-chat approval card: no modal, no persistent
+// rule, one decision for this call.
+func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
+	t := c.Theme()
+	state := item.PermissionState
+	if state == "" {
+		state = permissionPending
+	}
+	border := t.Warning
+	switch state {
+	case permissionAllowed:
+		border = t.Success
+	case permissionDenied, permissionExpired:
+		border = t.Border
+	}
+	chat := a.active()
+	ui.Row(c).Children(func() {
+		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Padding(10, 12).Radius(10).
+			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconLock).FontSize(12).TextColor(t.Warning)
+				ui.Text(c, "Claude 请求权限").FontSize(12).TextColor(t.Text).Grow(1).SingleLine()
+				ui.Text(c, permissionStateName(state)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+			})
+			ui.Text(c, item.ToolName).FontSize(12).Font("monospace").TextColor(t.TextMuted).SingleLine()
+			if item.ToolDetail != "" {
+				ui.Text(c, item.ToolDetail).FontSize(12).Font("monospace").TextColor(t.Text).
+					SingleLine().Tooltip(item.ToolDetail)
+			}
+			if item.PermissionNote != "" {
+				ui.Text(c, item.PermissionNote).FontSize(12).TextColor(t.TextMuted).
+					SingleLine().Tooltip(item.PermissionNote)
+			}
+			if item.PermissionError != "" {
+				ui.Text(c, item.PermissionError).FontSize(12).TextColor(t.Danger).SingleLine()
+			}
+			if state != permissionPending {
+				return
+			}
+			ui.Row(c).Gap(6).Children(func() {
+				allow := ui.ButtonBase(c.Key("permission allow "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
+					Label("permission allow").Tooltip("仅允许这一次调用，不创建持久规则")
+				allow.Children(func() { ui.Text(c, "允许一次").FontSize(12).TextColor(t.Accent) })
+				if allow.Hovered() {
+					allow.Background(t.SurfaceHover)
+				}
+				if allow.Clicked() {
+					a.decidePermission(chat, item, true)
+				}
+				deny := ui.ButtonBase(c.Key("permission deny "+strconv.Itoa(item.PermissionID))).KeepFocus().Padding(5, 10).Radius(6).
+					Label("permission deny").Tooltip("拒绝这次调用，Claude 会收到拒绝原因")
+				deny.Children(func() { ui.Text(c, "拒绝").FontSize(12).TextColor(t.Danger) })
+				if deny.Hovered() {
+					deny.Background(t.SurfaceHover)
+				}
+				if deny.Clicked() {
+					a.decidePermission(chat, item, false)
+				}
+			})
+		})
+	})
+}

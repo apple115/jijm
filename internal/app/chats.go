@@ -35,7 +35,10 @@ type Chat struct {
 	ProjectID string `json:"project_id,omitempty"`
 	Model     string `json:"model,omitempty"`
 	Effort    string `json:"effort,omitempty"`
-	Created   int64  `json:"created"`
+	// Mode is the chat's Claude permission mode. Empty (or a value this
+	// build does not know) means dontAsk, the original behavior.
+	Mode    string `json:"mode,omitempty"`
+	Created int64  `json:"created"`
 }
 
 // chatsDoc is the value stored under ChatsDoc.
@@ -100,6 +103,12 @@ type chatState struct {
 	effortEffective *string
 	effortError     string
 	effortWriteDone <-chan struct{}
+	// modeSeq is the latest set_permission_mode request; modePending says its
+	// acknowledgement has not arrived. Only a matching ack clears pending.
+	modeSeq       int
+	modePending   bool
+	modeError     string
+	modeWriteDone <-chan struct{}
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn

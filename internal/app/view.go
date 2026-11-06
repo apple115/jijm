@@ -252,13 +252,16 @@ func (a *App) chatArea(c *ui.Context) {
 						a.toolMessage(c, item)
 					case ChatNotice:
 						a.noticeMessage(c, item)
+					case ChatPermission:
+						a.permissionMessage(c, item)
 					case ChatRun:
 						if r, ok := a.runByID(item.RunID); ok {
 							a.runCard(c, r)
 						}
 					}
 				})
-			}).Label("chat messages").Grow(1).FillWidth().Padding(18, rightPadding, 24, 16).Gap(18).Children(func() {
+			}).Label("chat messages").Grow(1).FillWidth().
+				Padding(18, rightPadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
 				if len(rows) == 0 {
 					ui.Column(c).Fill().Center().Children(func() {
 						ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")

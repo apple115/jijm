@@ -51,7 +51,7 @@ type ModelInfo struct {
 // Message is one frame from the sidecar. Commands and Models frames replace
 // the previous capability lists, including when their lists are empty.
 type Message struct {
-	Type      string          `json:"type"` // ready / queued / commands / models / model / event / turn_end / error / closed
+	Type      string          `json:"type"` // ready / queued / commands / models / model / permission_mode / permission_request / permission_expired / browser_open / computer_request / event / turn_end / error / closed
 	PID       int             `json:"pid,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
@@ -75,6 +75,26 @@ type Message struct {
 	Known     bool              `json:"known,omitempty"`
 	Effective *string           `json:"effective,omitempty"`
 	Servers   []MCPServerStatus `json:"servers,omitempty"`
+	// Mode is the acknowledged permission mode from a permission_mode frame.
+	Mode string `json:"mode,omitempty"`
+	// A permission_request carries the tool the SDK wants to run, its input,
+	// and the SDK's own prompt/reason. A permission_expired carries the id of
+	// a request the person can no longer answer.
+	ToolName       string          `json:"tool_name,omitempty"`
+	Input          json.RawMessage `json:"input,omitempty"`
+	Prompt         string          `json:"prompt,omitempty"`
+	DecisionReason string          `json:"decision_reason,omitempty"`
+	BlockedPath    string          `json:"blocked_path,omitempty"`
+	// URL is the page the built-in browser tool asked to open in the
+	// Browser tab.
+	URL string `json:"url,omitempty"`
+	// A computer_request carries one call to the built-in jijm_computer MCP
+	// server: the operation, its JSON arguments, and the request id the
+	// answer must echo. A computer_result carries the Go side's answer.
+	Op      string          `json:"op,omitempty"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	OK      bool            `json:"ok,omitempty"`
 }
 
 // Image is one image attached to a user turn. Data is the file's bytes;
@@ -86,18 +106,29 @@ type Image struct {
 }
 
 type command struct {
-	Type          string                     `json:"type"`
-	Cwd           string                     `json:"cwd,omitempty"`
-	Resume        string                     `json:"resume,omitempty"`
-	SystemPrompt  string                     `json:"system_prompt,omitempty"`
-	Model         string                     `json:"model,omitempty"`
-	Effort        string                     `json:"effort,omitempty"`
+	Type           string `json:"type"`
+	Cwd            string `json:"cwd,omitempty"`
+	Resume         string `json:"resume,omitempty"`
+	SystemPrompt   string `json:"system_prompt,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	// Mode is the set_permission_mode argument. PermissionMode is the startup
+	// value; keeping them separate stops a runtime change from starting a new
+	// conversation with the old mode.
+	Mode          string                     `json:"mode,omitempty"`
+	Behavior      string                     `json:"behavior,omitempty"`
 	RequestID     int                        `json:"request_id,omitempty"`
 	Text          string                     `json:"text,omitempty"`
 	Images        []Image                    `json:"images,omitempty"`
 	MCPServers    map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	ManagedSkills []ManagedSkill             `json:"managed_skills,omitempty"`
 	Server        string                     `json:"server,omitempty"`
+	// OK, Payload and Error answer one computer_request. OK is a pointer so
+	// a false answer is still written; every other command omits it.
+	OK      *bool           `json:"ok,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   string          `json:"error,omitempty"`
 }
 
 // Options configures a session.
@@ -113,6 +144,9 @@ type Options struct {
 	Model string
 	// Effort is a per-chat override; empty inherits the runtime configuration.
 	Effort string
+	// PermissionMode is a per-chat startup mode (dontAsk, default, acceptEdits,
+	// plan or auto). Empty means dontAsk.
+	PermissionMode string
 	// Managed capabilities are explicit jijm project configuration, never Claude settings.
 	MCPServers    map[string]MCPServerConfig
 	ManagedSkills []ManagedSkill
@@ -395,14 +429,15 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	go s.read(stdout)
 
 	if err := s.write(command{
-		Type:          "start",
-		Cwd:           opts.Cwd,
-		Resume:        opts.Resume,
-		SystemPrompt:  opts.SystemPrompt,
-		Model:         opts.Model,
-		Effort:        opts.Effort,
-		MCPServers:    opts.MCPServers,
-		ManagedSkills: opts.ManagedSkills,
+		Type:           "start",
+		Cwd:            opts.Cwd,
+		Resume:         opts.Resume,
+		SystemPrompt:   opts.SystemPrompt,
+		Model:          opts.Model,
+		Effort:         opts.Effort,
+		PermissionMode: opts.PermissionMode,
+		MCPServers:     opts.MCPServers,
+		ManagedSkills:  opts.ManagedSkills,
 	}); err != nil {
 		s.Close()
 		return nil, err
@@ -597,6 +632,31 @@ func (s *Session) SetModel(model string, requestID int) error {
 // reports acknowledgement and, when available, the SDK's actual applied value.
 func (s *Session) SetEffort(effort string, requestID int) error {
 	return s.write(command{Type: "set_effort", Effort: effort, RequestID: requestID})
+}
+
+// SetPermissionMode changes the live session's permission mode without
+// restarting it. Success is the correlated permission_mode frame; failure is
+// an error scoped to set_permission_mode.
+func (s *Session) SetPermissionMode(mode string, requestID int) error {
+	return s.write(command{Type: "set_permission_mode", Mode: mode, RequestID: requestID})
+}
+
+// DecidePermission answers one pending permission_request. allow approves only
+// that call; deny rejects it. Both are single-use and create no rule.
+func (s *Session) DecidePermission(requestID int, allow bool) error {
+	behavior := "deny"
+	if allow {
+		behavior = "allow"
+	}
+	return s.write(command{Type: "permission_decision", RequestID: requestID, Behavior: behavior})
+}
+
+// ComputerResult answers one computer_request. ok reports whether the
+// operation succeeded, payload is its JSON result and errText explains a
+// failure. Like DecidePermission, the answer is single-use and correlated by
+// the request id.
+func (s *Session) ComputerResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
+	return s.write(command{Type: "computer_result", RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
 }
 
 // Interrupt stops the current turn. The session and live workers remain.

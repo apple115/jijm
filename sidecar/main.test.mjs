@@ -11,6 +11,15 @@ const sidecar = fileURLToPath(new URL("./main.mjs", import.meta.url));
 const commands = [{ name: "usage", description: "Usage", argumentHint: "<scope>", aliases: ["cost", "stats"], builtin: true }];
 const models = [{ value: "sonnet", displayName: "Sonnet", description: "Model", resolvedModel: "claude-sonnet-test" }];
 const replacement = [{ name: "review", description: "Review", argumentHint: "<file>" }];
+// Every built-in tool is pre-approved by its fully qualified name. The
+// computer family is listed tool by tool, never as a server wildcard.
+const builtinTools = [
+  "Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open",
+  "mcp__jijm_computer__list", "mcp__jijm_computer__mirror",
+  "mcp__jijm_computer__screenshot", "mcp__jijm_computer__window_info",
+  "mcp__jijm_computer__click", "mcp__jijm_computer__type",
+  "mcp__jijm_computer__keys", "mcp__jijm_computer__scroll",
+];
 
 // The loader always replaces the SDK import. Tests cannot start the real SDK,
 // even on machines with credentials and node_modules installed.
@@ -41,7 +50,51 @@ export function query({prompt, options}) {
       if (text === 'init') init();
       else if (text === 'change' || text === 'empty') push({type:'system',subtype:'commands_changed',commands:text === 'empty' ? [] : replacement,uuid:'change-id',session_id:'test-session'});
       else if (text === 'release commands') releaseCommands?.(commands);
-      else if (text === 'options') push({type:'test_options',options});
+      else if (text === 'options') push({type:'test_options',options,has_can_use_tool:typeof options.canUseTool === 'function'});
+      else if (text === 'permission ask' || text === 'permission abort') {
+        const controller = new AbortController();
+        if (text === 'permission abort') setTimeout(() => controller.abort(), 30);
+        const result = await options.canUseTool('Bash', {command:'npm test'}, {
+          signal: controller.signal,
+          title: 'Claude wants to run npm test',
+          decisionReason: 'Bash command is not pre-approved',
+          blockedPath: '/tmp/out.log',
+        });
+        push({type:'test_permission_result',result});
+      }
+      else if (text === 'permission mcp' || text === 'permission browser tool') {
+        const browser = text === 'permission browser tool';
+        const result = await options.canUseTool(
+          browser ? 'mcp__jijm_browser__open' : 'mcp__fixture__search',
+          browser ? {url:'https://example.com/'} : {query:'fixture'},
+          {title: browser ? 'Open a URL' : 'Search fixtures'},
+        );
+        push({type:'test_permission_result',result});
+      }
+      else if (text === 'permission computer tool') {
+        const result = await options.canUseTool('mcp__jijm_computer__screenshot', {}, {title:'Capture the mirrored window'});
+        push({type:'test_permission_result',result});
+      }
+      else if (text === 'browser open') {
+        const server = mcp?.jijm_browser;
+        const open = server?.tools?.find(entry => entry.name === 'open');
+        const result = await open.handler({url:'https://example.com/'});
+        push({type:'test_browser_result',result});
+      }
+      else if (text === 'computer call' || text === 'computer fail') {
+        const server = mcp?.jijm_computer;
+        const shot = server?.tools?.find(entry => entry.name === 'screenshot');
+        const mirror = server?.tools?.find(entry => entry.name === 'mirror');
+        if (text === 'computer call') {
+          const result = await shot.handler({});
+          push({type:'test_computer_screenshot',result});
+          const mirrored = await mirror.handler({window:'fixture-window'});
+          push({type:'test_computer_mirror',result:mirrored});
+        } else {
+          const result = await mirror.handler({window:'fixture-window'});
+          push({type:'test_computer_failure',result});
+        }
+      }
       else push({type:'user',message:turn.message});
     }
   })();
@@ -97,6 +150,11 @@ export function query({prompt, options}) {
       if (mode === 'effort-failure') throw new Error('effort rejected');
       if (mode === 'slow-effort') await new Promise(resolve => setTimeout(resolve, 100));
       effort = settings.effortLevel || 'medium';
+    },
+    async setPermissionMode(next) {
+      push({type:'permission_mode_started',mode:next});
+      if (process.env.JIJM_PROTOCOL_TEST === 'permission-mode-failure') throw new Error('mode rejected');
+      if (process.env.JIJM_PROTOCOL_TEST === 'slow-permission-mode') await new Promise(resolve => setTimeout(resolve, 100));
     },
     async getSettings() {
       if (mode === 'no-settings') throw new Error('unavailable');
@@ -170,13 +228,19 @@ test("init capabilities map SDK fields and preserve settings and normal events",
   assert.ok(c.frames.some(f => f.type === "ready" && f.session_id === "test-session"));
   assert.ok(c.frames.some(f => f.type === "event" && f.event.subtype === "init"));
   c.turn("options");
-  const { options } = (await c.wait(f => f.event?.type === "test_options")).event;
-  assert.deepEqual(options.settingSources, []);
+  const { options, has_can_use_tool } = (await c.wait(f => f.event?.type === "test_options")).event;
+  assert.equal(has_can_use_tool, true);
+  assert.deepEqual(options.settingSources, ["project"]);
   assert.equal(options.cwd, "/test/project");
   assert.equal(options.resume, "old-session");
   assert.equal(options.model, "initial");
-  assert.deepEqual(options.allowedTools, ["Bash(hc:*)", "Bash(hc *)"]);
+  assert.deepEqual(options.allowedTools, builtinTools);
   assert.equal(options.permissionMode, "dontAsk");
+  assert.equal(options.permissionPrompts, "host");
+  assert.equal(options.mcpServers.jijm_browser.type, "sdk");
+  assert.equal(options.mcpServers.jijm_browser.name, "jijm_browser");
+  assert.equal(options.mcpServers.jijm_computer.type, "sdk");
+  assert.equal(options.mcpServers.jijm_computer.tools.length, 8);
   assert.equal(options.systemPrompt.append, "append me");
 });
 
@@ -365,6 +429,156 @@ test("effort reports actual clamp, unknown readback, and scoped failures", async
     c.turn('survives');
     await c.wait(f => f.event?.message?.content === 'survives');
   }
+});
+
+test("startup permission mode defaults to dontAsk and accepts only the five host modes", async t => {
+  for (const permission_mode of [undefined, 'dontAsk', 'default', 'acceptEdits', 'plan', 'auto']) {
+    const c = await launch(t);
+    start(c, {permission_mode});
+    c.turn('options');
+    const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+    assert.equal(options.permissionMode, permission_mode || 'dontAsk');
+    assert.equal(options.permissionPrompts, 'host');
+  }
+  for (const permission_mode of ['bypassPermissions', 'nonsense']) {
+    const c = await launch(t);
+    start(c, {permission_mode});
+    assert.match((await c.wait(f => f.type === 'error')).error, /invalid startup permission mode/);
+    await c.wait(f => f.type === 'closed');
+    assert.ok(!c.frames.some(f => f.type === 'ready'));
+  }
+});
+
+test("set_permission_mode validates, acknowledges and serializes with a following turn", async t => {
+  const c = await launch(t, 'slow-permission-mode');
+  c.send({type:'set_permission_mode', mode:'acceptEdits', request_id:1});
+  const early = await c.wait(f => f.scope === 'set_permission_mode');
+  assert.match(early.error, /open session/);
+  assert.equal(early.request_id, 1);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.send({type:'set_permission_mode', mode:'acceptEdits', request_id:2});
+  c.turn('after mode');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.ok(!c.frames.some(f => f.event?.message?.content === 'after mode'));
+  const ack = await c.wait(f => f.type === 'permission_mode' && f.request_id === 2);
+  assert.equal(ack.mode, 'acceptEdits');
+  await c.wait(f => f.event?.message?.content === 'after mode');
+  const index = predicate => c.frames.findIndex(predicate);
+  assert.ok(index(f => f.type === 'permission_mode' && f.request_id === 2) <
+    index(f => f.event?.message?.content === 'after mode'));
+  assert.deepEqual(c.frames.filter(f => f.event?.type === 'permission_mode_started').map(f => f.event.mode), ['acceptEdits']);
+  c.send({type:'set_permission_mode', mode:'bypassPermissions', request_id:3});
+  assert.match((await c.wait(f => f.scope === 'set_permission_mode' && f.request_id === 3)).error, /invalid permission mode/);
+  c.turn('survives');
+  await c.wait(f => f.event?.message?.content === 'survives');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("set_permission_mode reports SDK failure and leaves turns usable", async t => {
+  const c = await launch(t, 'permission-mode-failure');
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.send({type:'set_permission_mode', mode:'plan', request_id:4});
+  const failure = await c.wait(f => f.scope === 'set_permission_mode' && f.request_id === 4);
+  assert.match(failure.error, /mode rejected/);
+  c.turn('survives');
+  await c.wait(f => f.event?.message?.content === 'survives');
+  assert.ok(!c.frames.some(f => f.type === 'permission_mode'));
+});
+
+test("canUseTool forwards permission_request and resolves one-time allow and deny", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('permission ask');
+  const first = await c.wait(f => f.type === 'permission_request');
+  assert.equal(first.tool_name, 'Bash');
+  assert.deepEqual(first.input, {command:'npm test'});
+  assert.equal(first.prompt, 'Claude wants to run npm test');
+  assert.equal(first.decision_reason, 'Bash command is not pre-approved');
+  assert.equal(first.blocked_path, '/tmp/out.log');
+  c.send({type:'permission_decision', request_id:first.request_id, behavior:'allow'});
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_permission_result').length === 1);
+  const allowed = c.frames.find(f => f.event?.type === 'test_permission_result').event.result;
+  assert.deepEqual(allowed, {
+    behavior:'allow', updatedInput:{command:'npm test'}, decisionClassification:'user_temporary',
+  });
+  assert.ok(!Object.hasOwn(allowed, 'updatedPermissions'));
+
+  c.turn('permission ask');
+  await c.wait(() => c.frames.filter(f => f.type === 'permission_request').length === 2);
+  const second = c.frames.filter(f => f.type === 'permission_request')[1];
+  assert.notEqual(second.request_id, first.request_id);
+  c.send({type:'permission_decision', request_id:second.request_id, behavior:'deny'});
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_permission_result').length === 2);
+  const denied = c.frames.filter(f => f.event?.type === 'test_permission_result')[1].event.result;
+  assert.deepEqual(denied, {
+    behavior:'deny', message:'The person denied this tool call.', decisionClassification:'user_reject',
+  });
+});
+
+test("canUseTool hard-denies every MCP tool except the built-in tools without asking", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  // Servers added at runtime or contributed by project settings are absent
+  // from the startup disallowedTools list. The callback itself must deny them
+  // without producing an approval card.
+  c.turn('permission mcp');
+  await c.wait(f => f.event?.type === 'test_permission_result');
+  const denied = c.frames.find(f => f.event?.type === 'test_permission_result').event.result;
+  assert.equal(denied.behavior, 'deny');
+  assert.equal(denied.decisionClassification, 'user_reject');
+  assert.match(denied.message, /MCP tools from configured servers/);
+  assert.ok(!c.frames.some(f => f.type === 'permission_request'));
+
+  // The built-in browser tool is exempt: if the SDK asks, it uses the normal
+  // host approval path rather than the hard deny.
+  c.turn('permission browser tool');
+  const asked = await c.wait(f => f.type === 'permission_request');
+  assert.equal(asked.tool_name, 'mcp__jijm_browser__open');
+  c.send({type:'permission_decision', request_id:asked.request_id, behavior:'allow'});
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_permission_result').length === 2);
+  const allowed = c.frames.filter(f => f.event?.type === 'test_permission_result')[1].event.result;
+  assert.equal(allowed.behavior, 'allow');
+
+  // The built-in computer tools are exempt as well.
+  c.turn('permission computer tool');
+  await c.wait(() => c.frames.filter(f => f.type === 'permission_request').length === 2);
+  const computerAsk = c.frames.filter(f => f.type === 'permission_request')[1];
+  assert.equal(computerAsk.tool_name, 'mcp__jijm_computer__screenshot');
+  c.send({type:'permission_decision', request_id:computerAsk.request_id, behavior:'allow'});
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_permission_result').length === 3);
+  const computerAllowed = c.frames.filter(f => f.event?.type === 'test_permission_result')[2].event.result;
+  assert.equal(computerAllowed.behavior, 'allow');
+
+  // It also stays pre-approved on ordinary turns.
+  c.turn('browser open');
+  assert.equal((await c.wait(f => f.type === 'browser_open')).url, 'https://example.com/');
+  c.turn('options');
+  const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.ok(options.allowedTools.includes('mcp__jijm_browser__open'));
+  assert.ok(options.allowedTools.includes('mcp__jijm_computer__screenshot'));
+});
+
+test("aborting or closing a pending approval resolves deny and sends permission_expired", async t => {
+  const aborted = await launch(t);
+  start(aborted);
+  await aborted.wait(f => f.type === 'models');
+  aborted.turn('permission abort');
+  const first = await aborted.wait(f => f.type === 'permission_request');
+  await aborted.wait(f => f.type === 'permission_expired' && f.request_id === first.request_id);
+  await aborted.wait(f => f.event?.type === 'test_permission_result');
+  assert.equal(aborted.frames.find(f => f.event?.type === 'test_permission_result').event.result.behavior, 'deny');
+
+  const closed = await launch(t);
+  start(closed);
+  await closed.wait(f => f.type === 'models');
+  closed.turn('permission ask');
+  const second = await closed.wait(f => f.type === 'permission_request');
+  closed.send({type:'close'});
+  await closed.wait(f => f.type === 'permission_expired' && f.request_id === second.request_id);
 });
 
 test("refresh_capabilities reloads commands and reports empty replacements without restarting", async t => {

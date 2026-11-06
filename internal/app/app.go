@@ -79,11 +79,12 @@ type notice struct {
 type ChatKind string
 
 const (
-	ChatUser      ChatKind = "user"
-	ChatAssistant ChatKind = "assistant"
-	ChatTool      ChatKind = "tool"
-	ChatNotice    ChatKind = "notice"
-	ChatRun       ChatKind = "run"
+	ChatUser       ChatKind = "user"
+	ChatAssistant  ChatKind = "assistant"
+	ChatTool       ChatKind = "tool"
+	ChatNotice     ChatKind = "notice"
+	ChatRun        ChatKind = "run"
+	ChatPermission ChatKind = "permission"
 )
 
 // ChatItem is one row of the conversation: a person's message, the
@@ -119,6 +120,15 @@ type ChatItem struct {
 	// Undelivered marks a person's message the sidecar never accepted. It
 	// stays visible and can be sent again.
 	Undelivered bool
+
+	// A permission card is the in-chat approval channel. PermissionID is the
+	// sidecar request id, PermissionState is pending / allowed / denied /
+	// expired, and PermissionNote carries the SDK's prompt or decision reason.
+	// The tool name and concise input summary live in ToolName / ToolDetail.
+	PermissionID    int
+	PermissionState string
+	PermissionNote  string
+	PermissionError string
 }
 
 // App is the window's state. All fields except win and hc are read and

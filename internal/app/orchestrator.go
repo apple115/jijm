@@ -112,10 +112,16 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.effortWriteDone = nil
 	c.effortKnown, c.effortPending = false, false
 	c.effortEffective, c.effortError = nil, ""
+	c.modeWriteDone = nil
+	c.modePending, c.modeError = false, ""
+	// A permission card belongs to the sidecar generation that asked. A new
+	// start replaces that sidecar, so no pending card can still be answered.
+	a.expirePermissionCardsFor(c)
 	gen := c.generation
 	resume := c.meta.SessionID
 	model := a.wireChatModel(c)
 	effort := c.meta.Effort
+	permissionMode := permissionModeForChat(c.meta)
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
 	hcPath := a.hcPath
@@ -136,15 +142,16 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		}
 		defer cleanup()
 		session, err := startSidecar(ctx, claude.Options{
-			Cwd:           cwd,
-			Resume:        resume,
-			SystemPrompt:  prompt,
-			Model:         model,
-			Effort:        effort,
-			MCPServers:    capConfig.mcpServers(),
-			ManagedSkills: skills,
-			NodePath:      nodePath,
-			SidecarPath:   sidecarPath,
+			Cwd:            cwd,
+			Resume:         resume,
+			SystemPrompt:   prompt,
+			Model:          model,
+			Effort:         effort,
+			PermissionMode: permissionMode,
+			MCPServers:     capConfig.mcpServers(),
+			ManagedSkills:  skills,
+			NodePath:       nodePath,
+			SidecarPath:    sidecarPath,
 			// The agent runs `hc ...` itself, so the resolved executable's
 			// directory must be on the sidecar's PATH even when jijm was
 			// launched by Finder with a minimal PATH.
@@ -169,6 +176,12 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			a.installChatCapabilities(c, capScope, capConfig)
 			if c.meta.Effort != effort {
 				a.writeChatEffort(c)
+			}
+			// The person changed the mode while this sidecar was starting.
+			// Apply the latest selection now; a runtime change never restarts
+			// the sidecar.
+			if permissionModeForChat(c.meta) != permissionMode {
+				a.writeChatPermissionMode(c)
 			}
 			a.mirrorActive(c)
 			hadPending := len(c.pending) > 0
@@ -198,6 +211,9 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	c.orchWorking = false
 	c.sending = false
 	c.sendingGen = 0
+	c.modePending = false
+	// A start that never produced a sidecar cannot answer an approval card.
+	a.expirePermissionCardsFor(c)
 	action := chatActionOpenLog
 	switch {
 	case resumeFailure(resume, err.Error()):
@@ -720,6 +736,16 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.onEffort(c, m)
 	case "model":
 		a.onModel(c, m)
+	case "permission_mode":
+		a.onPermissionMode(c, m)
+	case "permission_request":
+		a.onPermissionRequest(c, m)
+	case "permission_expired":
+		a.setPermissionCardState(c, m.RequestID, "expired", "")
+	case "browser_open":
+		a.openBrowserURL(m.URL)
+	case "computer_request":
+		a.onComputerRequest(c, m)
 	case "commands":
 		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
 		c.commandsLoaded = true
@@ -771,6 +797,13 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 				c.effortPending = false
 				c.effortError = m.Error
 			}
+			if m.Scope == "set_permission_mode" {
+				if m.RequestID != c.modeSeq {
+					break
+				}
+				c.modePending = false
+				c.modeError = m.Error
+			}
 			if m.Scope == "commands" {
 				c.commandsLoaded = true
 			}
@@ -816,9 +849,13 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	c.sending = false
 	c.sendingGen = 0
 	c.orchQueued = 0
-	// A dead sidecar can never acknowledge a model request.
+	// A dead sidecar can never acknowledge a model or permission-mode request.
 	c.modelPending = false
 	c.modelWriteDone = nil
+	c.modePending = false
+	c.modeWriteDone = nil
+	// Its approval cards have no sidecar left to answer them.
+	a.expirePermissionCardsFor(c)
 	// pending is kept: a sidecar that exited before the flush still owes
 	// those turns, and the next start delivers them.
 	c.orchProjectID = ""

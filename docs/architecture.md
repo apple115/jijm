@@ -174,19 +174,21 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - 每个 chat 有自己的 sidecar 进程（4.7）；协议和生命周期规则相同。
 - sidecar 里 `import { query } from "@anthropic-ai/claude-agent-sdk"`。
 - Go ↔ sidecar 用最小的行分隔 JSON 协议，不引完整 JSON-RPC 框架：
-  - Go → sidecar：`start`（resume、cwd、system prompt、权限、显式 Skills/MCP 配置）、`turn`、`interrupt`、`close`；能力管理另有 `refresh_capabilities`、`mcp_status`、`set_mcp_servers`、`reconnect_mcp`。
-  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission`（启用 `canUseTool` 时）、`turn_end`、`error`、`closed`，以及 `commands` / `models` / `mcp_status` 能力帧。
+  - Go → sidecar：`start`（resume、cwd、system prompt、权限模式、显式 Skills/MCP 配置）、`turn`、`interrupt`、`close`；运行时另有 `set_model`、`set_effort`、`set_permission_mode`、`permission_decision`；能力管理另有 `refresh_capabilities`、`mcp_status`、`set_mcp_servers`、`reconnect_mcp`。
+  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission_request` / `permission_expired`（`canUseTool` 审批通道）、`permission_mode`（模式确认）、`turn_end`、`error`、`closed`，以及 `commands` / `models` / `mcp_status` 能力帧。
 - 实现：`sidecar/main.mjs` 用了一个跨 turn 的异步输入队列（streaming input），因此 `interrupt()` 可用；`result` 到来时发 `turn_end`，进程 stdout 只放协议帧，SDK 日志走 stderr。
 - sidecar 负责：`query()`、权限策略、命令发现与刷新、受管 Skills 指令快照、显式 MCP 配置/状态/重连、session id、错误归一化。
 - Go 只负责：进程生命周期、把事件映射成 ChatItem、把用户操作转成 sidecar 命令。
 
 **能力与权限**
 
-- `permissionMode: "dontAsk"` + `permissionPrompts: "none"` + `allowedTools: ["Bash(hc:*)", "Bash(hc *)"]`：只允许 `hc` 的 Bash 规则，其它直接拒绝，不会挂起等人；`disallowedTools: ["mcp__*"]` 明确禁止 MCP 工具调用，配置或连接服务器不增加工具权限。
-- 需要“审批弹到 GUI”时，去掉 `permissionPrompts: "none"`，用 SDK 的 `canUseTool` 回调，把请求转成 `permission` 事件，再把人的决定回传。v1 默认不用，避免长跑被审批打断。
+- 每个 chat 有可切换的 `permissionMode`，随 `jijm.chats` 的 `mode` 持久化；空或未知值按 `dontAsk`，保持旧行为。只提供五种：`dontAsk`（仅 hc，默认；未预授权直接拒绝、不弹窗）、`default`（询问；需要额外工具时在聊天里请求授权）、`acceptEdits`（自动编辑；文件编辑自动允许，其他敏感操作仍请求授权）、`plan`（计划；只读规划、不执行修改）、`auto`（自动；分类器判断，无法判断时请求授权）。**不提供 `bypassPermissions`**：它会绕过 hc 边界，且需要 SDK 的危险开关。
+- 所有模式都固定 `allowedTools: ["Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open"]`：`hc` 的 Bash 规则加内置 `jijm_browser` 的 `open` 工具（在 Browser 标签页打开网页）。`disallowedTools` 始终按用户配置的 MCP 服务器生成 `mcp__<name>__*`，配置或连接服务器不增加工具权限；用户 MCP 工具在所有模式下都被硬拒绝。权限模式只扩大“可请求/可批准”的范围，从不移动这条边界。
+- sidecar 固定 `permissionPrompts: "host"` 并提供 `canUseTool`。会询问的模式把请求发成 `permission_request`（工具、输入、SDK prompt/理由、blocked_path），等 Go 回 `permission_decision` 后才放行或拒绝；`allow` 返回 `updatedInput` + `decisionClassification: "user_temporary"`，`deny` 返回 `user_reject`，**不返回 `updatedPermissions`**，因此批准只对当次调用生效、不写持久规则。abort、close、shutdown 把未决请求按拒绝结算并发 `permission_expired`。`set_permission_mode` 与模型/推理强度/输入串行，成功发 `permission_mode` 确认，失败发 scope 错误；改模式不重启 sidecar。若在 sidecar 启动期间改模式，就绪后补发最新值。
+- `review.mjs` 是独立的只读审查 sidecar，仍为 `dontAsk` + `permissionPrompts: "none"` + 无工具；审批通道只属于聊天编排器。
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
-- 用 `SAFE_MODE` / `settingSources: []`、禁用 hooks / Skill shell execution / 云插件同步及 `strictMcpConfig: true` 避免自动加载用户配置；worker 不受影响。唯一显式载入的插件是 jijm 根据启用的 Skills 指令快照生成的受管插件，并使用精确技能名单。
-- 认证：`settingSources: []` 意味着 spawn 出来的 `claude` 不会读 `~/.claude/settings.json`；代理式认证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）恰好写在该文件的 `env` 里。所以 GUI 拉起 sidecar 前把这份 `env` 合并进子进程环境（配置值优先），否则编排器会报 `Not logged in · Please run /login`。只继承环境，不自动加载用户的 CLAUDE.md / hooks / plugins。
+- 用 `SAFE_MODE` / `settingSources: ['project']`、禁用 Skill shell execution / 云插件同步及 `strictMcpConfig: true` 避免自动加载用户配置；项目级 `.claude/settings.json` 的插件、hooks 与 CLAUDE.md 会生效（项目可据此给编排器添加插件），worker 不受影响。受管插件仍由 jijm 根据启用的 Skills 指令快照生成。
+- 认证：`settingSources: ['project']` 意味着 spawn 出来的 `claude` 不会读 `~/.claude/settings.json`；代理式认证（`ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`）恰好写在该文件的 `env` 里。所以 GUI 拉起 sidecar 前把这份 `env` 合并进子进程环境（配置值优先），否则编排器会报 `Not logged in · Please run /login`。只继承环境，不自动加载用户级的 CLAUDE.md / hooks / plugins。
 - `resume`：保存 SDK 返回的 session id；重启后 resume。
 - 版本：pin SDK 版本；启动时检查 `claude --version`。当前 pin 为 `@anthropic-ai/claude-agent-sdk` 0.3.312（sidecar/package.json）。
 
@@ -323,6 +325,9 @@ type Chat struct {
     Title     string // 默认 "chat N"；首条消息后取前 24 个字符
     SessionID string // Claude session id，resume 用
     ProjectID string // 可选；活动项目
+    Model     string // 可选；模型覆盖
+    Effort    string // 可选；推理强度覆盖
+    Mode      string // 可选；权限模式，空 = dontAsk
     Created   int64
 }
 ```
@@ -334,6 +339,8 @@ type Chat struct {
   - 切 tab 只切换视图，后台 chat 的 sidecar 和事件流保持存活。
   - 关闭 tab 关闭该 chat 的 sidecar，不触碰 worker；删除当前 chat 后选中相邻的 chat，列表为空时新建一个默认 chat。
   - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
+  - 权限模式：composer 的模型、推理强度、权限模式三个选择 chip 已移除；按 chat 保存的 `model`/`effort`/`mode` 仍在启动时使用，有 live sidecar 时 `set_permission_mode` 仍可热更新（不重启），等匹配的 `permission_mode` 确认才结束 pending；写失败或 scope 错误保留旧状态并提示。sidecar 启动期间的选择在就绪后补发；存储或默认模式产生请求时仍追加下面的内联审批卡片。
+  - 审批：`permission_request` 在所属 chat 追加一张 `ChatPermission` 内联卡片（按 request id 去重；工具、输入摘要、SDK prompt/理由、允许一次 / 拒绝）。决定经 `permission_decision` 发给侧车；写失败把卡片恢复为 pending 并追加错误行。sidecar 重启、退出、启动失败或收到 `permission_expired` 时，未决卡片标记「已失效」。非活动 chat 的请求走通知。
 - **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
 - **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
@@ -579,7 +586,7 @@ sidecar 的 PATH 前置 hc 可执行文件所在目录，Finder 启动、PATH �
 - label：`jijm.run=<run-id>`, `jijm.kind`, `jijm.project=<project-id>`（有活动项目时）, `jijm.chat=<chat-id>`（有活动 chat 时）, `jijm.parent`（可选）。
 - run 不写 doc：它的元数据全部来自 label 和 hc 的终端快照。v1 只写两个文档（4.9）。
 - doc：`jijm.projects` 存项目列表 `{projects: [...]}`；这是项目的唯一副本（4.6）。
-- doc：`jijm.chats` 存 chat 元数据 `{chats: [{id, title, session_id, project_id, created}]}`；不存消息（4.7）。
+- doc：`jijm.chats` 存 chat 元数据 `{chats: [{id, title, session_id, project_id, model, effort, mode, created}]}`；不存消息（4.7）。
 - 运行态（状态、turn、输出）永远不写 doc；从 hc 实时读。
 - 删除 run：先 `kill`/`rm` 终端，run 从 UI 消失。hc 没有 doc.list；v1 不写 run 文档，因此也没有需要枚举的残留 doc。
 
@@ -668,7 +675,7 @@ Chat 只渲染 Claude SDK 的流式事件 + hc 的 run 状态，自己不产生�
 ```go
 type ChatItem struct {
     ID   string
-    Kind ChatKind // user / assistant / tool / run / notice
+    Kind ChatKind // user / assistant / tool / run / notice / permission
     Text string
     RunID string
 
@@ -682,10 +689,17 @@ type ChatItem struct {
     ToolName, ToolDetail, ToolSummary string
     ToolDone, ToolOK, ToolUnknown     bool
     IsErr bool // 只属于 notice
+
+    // 只属于 permission 卡片，只在内存。
+    PermissionID    int    // sidecar permission_request id
+    PermissionState string // pending / allowed / denied / expired
+    PermissionNote  string // SDK prompt / decision reason
+    PermissionError string
 }
 ```
 
 - sidecar 原样转发 SDK 的 assistant / user / result / tool_use / tool_result 消息。
+- `permission_request` 不是 SDK 事件，而是 sidecar 的 `canUseTool` 审批帧；Go 为每个 request id 建一张 `ChatPermission` 卡片，`permission_expired` 或 sidecar 生命周期结束把它标记为已失效。输入摘要只保留命令行、文件路径、pattern/path、url 或紧凑 JSON 的单行版本（约 400 rune），不写日志。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
 - **图片**：用户附件在内存里保留字节和解码结果；写进 `settings`、`jijm.chats` 或 transcript 的只有会话文本。回放时 transcript 只告诉「这里有一张图」，所以按数量生成 `Placeholder`，不重新读 base64。assistant 文本里的本地 Markdown 图片另行按路径加载（10.7）。
 - **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从项目（或默认 cwd）所在机器的 Claude transcript 回放（本机与远端都只读尾部 8 MiB，编码与失败规则见 4.10）；只回放还没有消息的 chat，run 卡片不阻塞回放，失败留一条提示。
@@ -1063,7 +1077,8 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 - **hc API 等于该账户的 shell 权限**（官方文档明确）。不要暴露 socket，不要把 `hc connect` 转发到不可信网络。
 - GUI 只连本机 core；远端走 hc 的 SSH machine 层。Tailscale 不替代 SSH 认证。
 - 编排器是最高权限组件：
-  - Claude：SDK 的 `permissionMode: "dontAsk"` + `allowedTools: ["Bash(hc:*)"]`，只能跑 hc 命令；需要 GUI 审批时用 `canUseTool` 回调。
+  - Claude：每个 chat 可选 `dontAsk` / `default` / `acceptEdits` / `plan` / `auto`；无论哪种模式，预授权集合都只有 `Bash(hc:*)`、`Bash(hc *)` 和 `mcp__jijm_browser__open`，其它能力只能通过聊天内的一次性审批获得，用户 MCP 工具始终硬拒绝。不提供 `bypassPermissions`。
+  - 审批由 `permissionPrompts: "host"` + `canUseTool` 实现；批准返回 `user_temporary` 且不写 `updatedPermissions`，拒绝返回 `user_reject`。GUI 不自动批准；只有人在卡片上明确点「允许一次」才放行当次调用。
   - 后续 `jijm mcp` 可把能力面收窄到固定工具集。
 - worker 的权限由 worker 自己决定（claude/codex/pi 的配置）。GUI **不自动审批**任何 `blocked`；只展示、只转发人的明确操作。
 - `force` 发送、`kill`、`rm`、`workspace/machine` 变更都必须是显式用户动作。
