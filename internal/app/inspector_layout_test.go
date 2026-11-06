@@ -133,7 +133,7 @@ func TestInspectorSmallWindowNeverOverlapsChat(t *testing.T) {
 		}
 		if width >= 820 {
 			previous := composer.X
-			for _, label := range []string{"chat model", "attach image", "paste image", "send"} {
+			for _, label := range []string{"attach image", "paste image", "send"} {
 				bounds, ok := tt.Find(label)
 				if !ok || bounds.W <= 0 || bounds.X < previous || bounds.X+bounds.W > composer.X+composer.W+1 {
 					t.Fatalf("window=%v %q overlaps or leaves composer: bounds=%+v composer=%+v", width, label, bounds, composer)

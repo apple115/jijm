@@ -107,7 +107,7 @@ func (a *App) refreshComposerFiles(chat *chatState, draft string, start, end int
 	if draft != s.dismissedDraft {
 		s.dismissed = false
 	}
-	if !valid || !focused || s.dismissed || chat.composer.modelOpen || chat.composer.effortOpen {
+	if !valid || !focused || s.dismissed {
 		if s.open || s.loading {
 			s.stop()
 		}

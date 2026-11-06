@@ -24,11 +24,6 @@ type composerState struct {
 	slashDismissed bool
 	dismissedDraft string
 	slashReveal    bool
-	effortOpen     bool
-	effortCursor   int
-	modelOpen      bool
-	modelCursor    int
-	modelReveal    bool
 	restoreFocus   bool
 	caretEnd       bool
 }
@@ -61,7 +56,7 @@ func (a *App) refreshSlash(chat *chatState, draft string) []claude.SlashCommand 
 	if s.slashDismissed && draft != s.dismissedDraft {
 		s.slashDismissed = false
 	}
-	open := valid && !s.slashDismissed && !s.modelOpen && !s.effortOpen
+	open := valid && !s.slashDismissed
 	if open && !s.slashOpen {
 		s.slashCursor = 0
 		s.slashReveal = true
@@ -99,36 +94,6 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 		return false
 	}
 	s := &chat.composer
-	if s.effortOpen {
-		switch k.Key {
-		case ui.KeyEscape:
-			s.effortOpen, s.restoreFocus = false, true
-			return true
-		case ui.KeyUp, ui.KeyDown:
-			s.effortCursor = stepComposerCursor(s.effortCursor, len(effortChoices), k.Key)
-			return true
-		case ui.KeyEnter, ui.KeyTab:
-			a.chooseComposerEffort(chat, effortChoices[s.effortCursor])
-			return true
-		}
-	}
-	if s.modelOpen {
-		choices := a.composerModels(chat)
-		switch k.Key {
-		case ui.KeyEscape:
-			s.modelOpen, s.restoreFocus = false, true
-			return true
-		case ui.KeyUp, ui.KeyDown:
-			s.modelCursor = stepComposerCursor(s.modelCursor, len(choices), k.Key)
-			s.modelReveal = true
-			return true
-		case ui.KeyEnter, ui.KeyTab:
-			if chat.modelsLoaded && len(choices) > 0 {
-				a.chooseComposerModel(chat, choices[s.modelCursor].Value)
-			}
-			return true
-		}
-	}
 	if a.composerFileKey(chat, k) {
 		return true
 	}
@@ -229,7 +194,7 @@ func (a *App) composerSlashView(c *ui.Context, chat *chatState, in, box ui.Eleme
 	})
 }
 
-// modelStatus returns the chip label and a tooltip that separates the
+// modelStatus returns the model label and a tooltip that separates the
 // selection from what the SDK actually reported. An unacknowledged or failed
 // switch never reads as applied.
 func (a *App) modelStatus(chat *chatState) (string, string) {
@@ -277,181 +242,6 @@ func (a *App) composerModelName(chat *chatState) string {
 		return "默认"
 	}
 	return configured
-}
-
-func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
-	if chat.meta.Model == "" {
-		return chat.models
-	}
-	models := make([]claude.ModelInfo, 0, len(chat.models)+1)
-	models = append(models, claude.ModelInfo{DisplayName: "默认"})
-	return append(models, chat.models...)
-}
-
-func (a *App) chooseComposerModel(chat *chatState, value string) {
-	chat.composer.modelOpen = false
-	chat.composer.restoreFocus = true
-	a.setChatModel(chat, value)
-}
-
-func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) {
-	if chat == nil {
-		return
-	}
-	t, s := c.Theme(), &chat.composer
-	modelWidth := min(float32(200), max(48, a.chatPaneWidth(c)-224))
-	modelLabel, modelTip := a.modelStatus(chat)
-	ui.Row(c).MinWidth(0).MaxWidth(modelWidth).Children(func() {
-		chip := ui.ButtonBase(c).KeepFocus().MaxWidth(modelWidth).
-			Label("chat model").Tooltip(modelTip).Padding(5, 7).Radius(6).Gap(6)
-		chip.Children(func() {
-			ui.Text(c, modelLabel).FontSize(12).MinWidth(0).Grow(1).TextColor(t.TextMuted).SingleLine()
-			if chat.modelPending {
-				a.spinner(c, "model pending", t.TextMuted)
-			} else if chat.modelError != "" {
-				ui.Icon(c, iconAlert).FontSize(10).Shrink(0).TextColor(t.Danger)
-			} else {
-				ui.Icon(c, iconDown).FontSize(9).Shrink(0).TextColor(t.TextMuted)
-			}
-		})
-		if chip.Hovered() || s.modelOpen {
-			chip.Background(t.SurfaceHover)
-		}
-		if chip.Clicked() {
-			s.modelOpen = !s.modelOpen
-			s.restoreFocus = true
-			if s.modelOpen {
-				s.effortOpen = false
-				s.dismissSlash(a.draft)
-				s.modelCursor, s.modelReveal = 0, true
-				if !chat.modelsLoaded {
-					a.startChatOrchestrator(chat)
-				}
-			}
-		}
-		if !s.modelOpen {
-			return
-		}
-		ui.Overlay(c, func() {
-			panel := ui.Column(c.Key("model palette")).Label("model palette").KeepFocus().
-				AttachTo(box, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(8, 0).
-				Width(min(320, box.Bounds().W)).Padding(6).Radius(10).Background(t.Background).
-				BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
-			panel.Children(func() {
-				if !chat.modelsLoaded {
-					ui.Row(c).Padding(10).Children(func() { a.spinner(c, "composer models", t.TextMuted) })
-					return
-				}
-				choices := a.composerModels(chat)
-				s.modelCursor = min(s.modelCursor, max(0, len(choices)-1))
-				ui.Scroll(c).MaxHeight(260).Children(func() {
-					for i, model := range choices {
-						row := ui.ButtonBase(c.Key(model.Value)).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
-							Label("chat model " + model.Value).Gap(8)
-						if i == s.modelCursor || row.Hovered() {
-							row.Background(t.SurfaceHover)
-						}
-						row.Children(func() {
-							name := model.DisplayName
-							if name == "" {
-								name = model.Value
-							}
-							ui.Text(c, name).Grow(1).FontSize(12).SingleLine()
-							if model.Value == chat.meta.Model {
-								ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent)
-							}
-						})
-						if i == s.modelCursor && s.modelReveal {
-							row.ScrollIntoView()
-						}
-						if row.Clicked() {
-							a.chooseComposerModel(chat, model.Value)
-						}
-					}
-				})
-				s.modelReveal = false
-			})
-			if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
-				s.modelOpen, s.restoreFocus = false, true
-			}
-		})
-	})
-}
-
-func (a *App) chooseComposerEffort(chat *chatState, value string) {
-	chat.composer.effortOpen = false
-	chat.composer.restoreFocus = true
-	a.setChatEffort(chat, value)
-}
-
-func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element) {
-	if chat == nil {
-		return
-	}
-	t, s := c.Theme(), &chat.composer
-	label, tip := effortStatus(chat)
-	chip := ui.ButtonBase(c.Key("effort chip")).KeepFocus().Label("chat effort").
-		Tooltip(tip).Padding(5, 7).Radius(6).Gap(5)
-	chip.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
-		if chat.effortPending {
-			a.spinner(c, "effort pending", t.TextMuted)
-		} else if chat.effortError != "" {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-		} else {
-			ui.Icon(c, iconDown).FontSize(9).TextColor(t.TextMuted)
-		}
-	})
-	if chip.Hovered() || s.effortOpen {
-		chip.Background(t.SurfaceHover)
-	}
-	if chip.Clicked() {
-		s.effortOpen = !s.effortOpen
-		s.restoreFocus = true
-		if s.effortOpen {
-			s.modelOpen = false
-			s.dismissSlash(a.draft)
-			for i, value := range effortChoices {
-				if value == chat.meta.Effort {
-					s.effortCursor = i
-				}
-			}
-		}
-	}
-	if !s.effortOpen {
-		return
-	}
-	ui.Overlay(c, func() {
-		panel := ui.Column(c.Key("effort palette")).Label("effort palette").KeepFocus().
-			AttachTo(box, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(8, 0).
-			Width(min(220, box.Bounds().W)).Padding(6).Radius(10).Background(t.Background).
-			BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
-		panel.Children(func() {
-			for i, value := range effortChoices {
-				tip := "推理强度：" + effortName(value) + "；以会话实际值为准"
-				if value == "" {
-					tip = "继承现有环境配置与模型默认值"
-				}
-				row := ui.ButtonBase(c.Key("effort "+value)).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
-					Label("chat effort " + effortName(value)).Tooltip(tip).Gap(8)
-				if i == s.effortCursor || row.Hovered() {
-					row.Background(t.SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Text(c, effortName(value)).Grow(1).FontSize(12).SingleLine()
-					if value == chat.meta.Effort {
-						ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Accent)
-					}
-				})
-				if row.Clicked() {
-					a.chooseComposerEffort(chat, value)
-				}
-			}
-		})
-		if panel.OverlayShortcut(0, ui.KeyEscape) || panel.PressedOutside() {
-			s.effortOpen, s.restoreFocus = false, true
-		}
-	})
 }
 
 func focusComposer(in ui.Element, s *composerState, draft string) {

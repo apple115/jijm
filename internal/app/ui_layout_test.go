@@ -13,9 +13,6 @@ func TestSidebarResizeKeepsComposerActionsWithinChat(t *testing.T) {
 			a.sidebarWidth = sidebar
 			a.git.open = true
 			chat.orch, chat.orchWorking, chat.orchQueued = &fakeOrch{}, true, 12
-			chat.currentModel = "custom"
-			chat.models[0].Value = "custom"
-			chat.models[0].DisplayName = "team/production/long-custom-model-name"
 			a.mirrorActive(chat)
 			a.draft = "Continue"
 			tt.SetSize(820, 520)
@@ -25,18 +22,12 @@ func TestSidebarResizeKeepsComposerActionsWithinChat(t *testing.T) {
 				t.Fatalf("sidebar=%v composer=%+v", a.sidebarWidth, composer)
 			}
 			var previous ui.Rect
-			for _, label := range []string{"chat model", "attach image", "paste image", "stop", "send"} {
+			for _, label := range []string{"attach image", "paste image", "stop", "send"} {
 				bounds, ok := tt.Find(label)
 				if !ok || bounds.W <= 0 || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W || bounds.X < previous.X+previous.W {
 					t.Fatalf("%s overlaps or leaves composer: bounds=%+v previous=%+v composer=%+v", label, bounds, previous, composer)
 				}
 				previous = bounds
-			}
-			if err := tt.Click("chat model"); err != nil {
-				t.Fatal(err)
-			}
-			if _, ok := tt.Find("model palette"); !ok {
-				t.Fatal("model picker cannot open after resizing")
 			}
 			if err := tt.Click("close inspector"); err != nil {
 				t.Fatal(err)

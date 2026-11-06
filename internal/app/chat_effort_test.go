@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/claude"
 )
 
@@ -190,43 +189,5 @@ func TestEffortStartAndResumeUseChatSelection(t *testing.T) {
 			t.Fatalf("options %+v", o)
 		}
 		waitCallback(t, posted)
-	}
-}
-
-func TestComposerEffortMenuKeyboardAndUnknownRoute(t *testing.T) {
-	a, c, tt := composerFixture(t)
-	c.currentModel = "codex/gpt-6.1-sol[1m]"
-	a.draft = "keep draft"
-	tt.Frame()
-	if err := tt.Click("chat effort"); err != nil {
-		t.Fatal(err)
-	}
-	requireComposerPopup(t, tt, "effort palette", true)
-	for _, value := range effortChoices {
-		if _, ok := tt.Find("chat effort " + effortName(value)); !ok {
-			t.Fatalf("hidden %s", value)
-		}
-	}
-	before, _ := tt.Find("message")
-	menu, _ := tt.Find("effort palette")
-	composer, _ := tt.Find("composer")
-	if menu.Y+menu.H > composer.Y {
-		t.Fatal("effort menu overlaps composer")
-	}
-	if err := tt.Click("chat effort max"); err != nil {
-		t.Fatal(err)
-	}
-	if c.meta.Effort != "max" || a.draft != "keep draft" {
-		t.Fatal("selection lost draft")
-	}
-	after, _ := tt.Find("message")
-	if before != after {
-		t.Fatal("menu moved input")
-	}
-	tt.Click("chat effort")
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyEnter)
-	if c.meta.Effort != "" || a.draft != "keep draft" {
-		t.Fatal("keyboard selection submitted draft")
 	}
 }

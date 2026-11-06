@@ -604,7 +604,7 @@ func (a *App) runActions(c *ui.Context, r Run) {
 
 // composer sends to the orchestrator: Enter sends, Shift+Enter breaks the
 // line (docs/architecture.md 10.1). Attachments, text and actions share one
-// surface; command and model palettes float above it.
+// surface; the command palette floats above it.
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
@@ -653,9 +653,7 @@ func (a *App) composer(c *ui.Context) {
 			})
 			a.composerDiscoveryView(c, chat, in, box)
 		})
-		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			a.composerModelView(c, chat, box)
-			a.composerEffortView(c, chat, box)
+		ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
 			a.composerFileButton(c, chat)
 			a.orchQueueBadge(c)
 			ui.Spacer(c)

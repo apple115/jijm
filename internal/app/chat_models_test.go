@@ -271,24 +271,6 @@ func TestPendingModelAckSurvivesTurnEnd(t *testing.T) {
 	}
 }
 
-func TestModelStatusDoesNotReportAliasAsDifferent(t *testing.T) {
-	a, chat, _ := composerFixture(t)
-	chat.meta.Model = "sonnet"
-	chat.currentModel = "claude-sonnet-resolved"
-	_, tip := a.modelStatus(chat)
-	if strings.Contains(tip, "SDK 当前值") {
-		t.Fatalf("alias and its resolved id reported as a difference: %q", tip)
-	}
-
-	// With no override, the actual model is worth showing.
-	chat.meta.Model = ""
-	a.cfg.Model = ""
-	_, tip = a.modelStatus(chat)
-	if !strings.Contains(tip, "SDK 当前值") {
-		t.Fatalf("actual model hidden for the default selection: %q", tip)
-	}
-}
-
 func TestModelCorrectionKeepsAQueuedChat(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
@@ -321,16 +303,30 @@ func TestModelCorrectionKeepsAQueuedChat(t *testing.T) {
 	}
 }
 
+func TestModelStatusDoesNotReportAliasAsDifferent(t *testing.T) {
+	a, chat, _ := composerFixture(t)
+	chat.meta.Model = "sonnet"
+	chat.currentModel = "claude-sonnet-resolved"
+	_, tip := a.modelStatus(chat)
+	if strings.Contains(tip, "SDK 当前值") {
+		t.Fatalf("alias and its resolved id reported as a difference: %q", tip)
+	}
+
+	// With no override, the actual model is worth showing.
+	chat.meta.Model = ""
+	a.cfg.Model = ""
+	_, tip = a.modelStatus(chat)
+	if !strings.Contains(tip, "SDK 当前值") {
+		t.Fatalf("actual model hidden for the default selection: %q", tip)
+	}
+}
+
 func TestComposerModelStatusShowsConfirmedModel(t *testing.T) {
-	a, chat, tt := composerFixture(t)
+	a, chat, _ := composerFixture(t)
 	a.cfg.Model = "sonnet"
 	chat.meta.Model = "opus"
 	chat.currentModel = "claude-sonnet-resolved"
 	chat.modelPending = true
-	tt.Frame()
-	if !tt.HasText("Sonnet") || tt.HasText("Opus") {
-		t.Fatalf("pending selection was shown as applied: %q", tt.Texts())
-	}
 	label, tip := a.modelStatus(chat)
 	if label != "Sonnet" || !strings.Contains(tip, "等待 SDK 确认") {
 		t.Fatalf("pending status %q %q", label, tip)
@@ -338,12 +334,8 @@ func TestComposerModelStatusShowsConfirmedModel(t *testing.T) {
 
 	chat.modelPending = false
 	chat.modelError = "model rejected"
-	tt.Frame()
 	label, tip = a.modelStatus(chat)
 	if label != "Sonnet" || !strings.Contains(tip, "model rejected") {
 		t.Fatalf("failure status %q %q", label, tip)
-	}
-	if !tt.HasText("Sonnet") || tt.HasText("Opus") {
-		t.Fatalf("failed selection was shown as applied: %q", tt.Texts())
 	}
 }

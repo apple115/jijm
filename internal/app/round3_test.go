@@ -86,7 +86,7 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 		}
 		for _, labels := range [][]string{
 			{"chat search", "previous match", "next match", "close search"},
-			{"chat model", "attach image", "paste image", "send"},
+			{"attach image", "paste image", "send"},
 		} {
 			end := chat.X
 			for _, label := range labels {
@@ -159,34 +159,28 @@ func TestRound3EscapeFromMenusAndManagersKeepsDraft(t *testing.T) {
 	}
 	a.draft = "Draft with attachment"
 	tt.Frame()
-	if err := tt.Click("chat model"); err != nil {
+	// The capability manager is an inspector tab now: entering it keeps the
+	// composer's draft and attachments, and switching back to Git resumes
+	// typing.
+	if err := tt.Click("capabilities tab"); err != nil {
 		t.Fatal(err)
 	}
-	requireComposerPopup(t, tt, "model palette", true)
-	tt.Key(0, ui.KeyEscape)
-	requireComposerPopup(t, tt, "model palette", false)
-	if !tt.Focused("message") {
-		t.Fatal("model Escape did not restore composer focus")
+	waitCallback(t, posted)
+	tt.Frame()
+	if !a.capabilities.open || a.capabilities.chatID != chat.meta.ID || a.capabilities.scope.Path != "/fixture/current" {
+		t.Fatalf("capability tab followed the worker: %+v", a.capabilities)
 	}
-	for _, tab := range []string{"skills", "mcp"} {
-		if err := tt.Click("manage " + tab); err != nil {
-			t.Fatal(err)
-		}
-		waitCallback(t, posted)
-		tt.Frame()
-		if !a.capabilities.open || a.capabilities.chatID != chat.meta.ID || a.capabilities.scope.Path != "/fixture/current" {
-			t.Fatalf("%s manager followed the worker: %+v", tab, a.capabilities)
-		}
-		tt.Key(0, ui.KeyEscape)
-		tt.Frame()
-		if a.capabilities.open || a.draft != "Draft with attachment" || len(a.draftImages) != 1 || a.draftImages[0].Name != "kept.png" || len(chat.items) != before || len(fake.turns) != 0 {
-			t.Fatalf("%s Escape lost draft/attachment or sent a turn: open=%v draft=%q images=%d turns=%d", tab, a.capabilities.open, a.draft, len(a.draftImages), len(fake.turns))
-		}
-		if err := tt.Click("message"); err != nil {
-			t.Fatal(err)
-		}
-		if !tt.Focused("message") {
-			t.Fatal("composer cannot resume after dismissing manager")
-		}
+	if err := tt.Click("git tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.tab != inspectorGit || a.draft != "Draft with attachment" || len(a.draftImages) != 1 || a.draftImages[0].Name != "kept.png" || len(chat.items) != before || len(fake.turns) != 0 {
+		t.Fatalf("capability tab lost draft/attachment or sent a turn: tab=%v draft=%q images=%d turns=%d", a.inspector.tab, a.draft, len(a.draftImages), len(fake.turns))
+	}
+	if err := tt.Click("message"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("message") {
+		t.Fatal("composer cannot resume after leaving capabilities")
 	}
 }
