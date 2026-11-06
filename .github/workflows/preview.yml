@@ -1,0 +1,347 @@
+name: Preview
+
+on:
+  push:
+    tags:
+      - "v*-preview*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Never cancel a run while it is uploading a release.
+  group: preview-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # owner/repo of the public repository that hosts preview releases.
+  # Set the repository variable PREVIEW_REPO to override the default.
+  PREVIEW_REPO: ${{ vars.PREVIEW_REPO || 'apple115/jijm-releases' }}
+
+jobs:
+  preview:
+    name: macOS arm64 preview
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+
+      - name: Check release configuration
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          UPDATER_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::secret RELEASE_REPO_TOKEN is not set on this repository"
+            exit 1
+          fi
+          if [ -z "$UPDATER_KEY" ]; then
+            echo "::error::secret MYGO_UPDATER_PRIVATE_KEY is not set; mygo build needs it to sign update archives and update-darwin-arm64.json"
+            exit 1
+          fi
+          if ! printf '%s' "$PREVIEW_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            echo "::error::PREVIEW_REPO must be owner/repo, got: $PREVIEW_REPO"
+            exit 1
+          fi
+
+          visibility="$(GH_TOKEN="$RELEASE_TOKEN" gh repo view "$PREVIEW_REPO" \
+            --json visibility --jq .visibility)"
+          echo "Release repository: $PREVIEW_REPO ($visibility)"
+          if [ "$visibility" != "public" ]; then
+            echo "::error::$PREVIEW_REPO must be public; preview assets are downloaded without the private source repository's credentials"
+            exit 1
+          fi
+
+      - name: Check tag and version
+        id: version
+        run: |
+          set -euo pipefail
+
+          APP_VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::could not read the app version from mygo.config.ts"
+            exit 1
+          fi
+          if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*-preview[0-9A-Za-z._-]*$'; then
+            echo "::error::mygo.config.ts version must be a preview version such as 0.1.1-preview.1, got: $APP_VERSION"
+            exit 1
+          fi
+
+          TAG="v${APP_VERSION}"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match mygo.config.ts version $TAG"
+            echo "::error::bump version in mygo.config.ts, commit it, then tag v<version>"
+            exit 1
+          fi
+
+          {
+            echo "app_version=$APP_VERSION"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Preview \`$APP_VERSION\`"
+            echo
+            echo "- Tag: \`$TAG\`"
+            echo "- Source commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install sidecar dependencies for arm64
+        # The SDK ships one native CLI per platform. npm would otherwise pick
+        # the runner's architecture (x64 on macos-latest), and the bundle
+        # would carry a binary the arm64 app cannot run.
+        run: npm ci --prefix sidecar --os=darwin --cpu=arm64 --no-audit --no-fund
+
+      - name: Build updater-enabled macOS arm64 app
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go run github.com/egoist/mygo/cmd/mygo@v0.7.4 build \
+            -platform darwin/arm64 \
+            -skip-dmg \
+            -skip-notarize \
+            -sign - \
+            -o build/preview
+
+          out="build/preview/darwin-arm64"
+          app="$out/jijm.app"
+          archive="$out/jijm-${APP_VERSION}-darwin-arm64.tar.gz"
+          update="$out/update-darwin-arm64.json"
+
+          if [ ! -d "$app" ]; then
+            echo "::error::mygo build wrote no app bundle at $app"
+            exit 1
+          fi
+          archs="$(lipo -archs "$app/Contents/MacOS/jijm")"
+          echo "Architectures: $archs"
+          if [ "$archs" != "arm64" ]; then
+            echo "::error::jijm is not an arm64-only binary"
+            exit 1
+          fi
+
+          sdk="$app/Contents/Resources/sidecar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"
+          if [ ! -x "$sdk" ]; then
+            echo "::error::the arm64 Claude Agent SDK CLI is missing from the bundle: $sdk"
+            echo "::error::sidecar dependencies were installed for the wrong platform; use npm ci --os=darwin --cpu=arm64"
+            exit 1
+          fi
+          sdk_archs="$(lipo -archs "$sdk")"
+          echo "Sidecar SDK architectures: $sdk_archs"
+          if [ "$sdk_archs" != "arm64" ]; then
+            echo "::error::the bundled Claude Agent SDK CLI is not arm64"
+            exit 1
+          fi
+
+          codesign --verify --deep --strict "$app"
+
+          if [ ! -f "$update" ] || [ ! -f "$archive" ]; then
+            echo "::error::mygo build wrote no signed update files."
+            echo "::error::mygo.config.ts must set updates.publicKey (mygo keygen) and updates.github: $PREVIEW_REPO; see docs/ci-cd.md."
+            exit 1
+          fi
+
+          expected_archive_url="${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/download/${TAG}/$(basename "$archive")"
+          if ! jq -e \
+            --arg version "$APP_VERSION" \
+            --arg url "$expected_archive_url" \
+            '.version == $version and .url == $url' \
+            "$update" > /dev/null; then
+            echo "::error::update-darwin-arm64.json does not describe version $APP_VERSION at $expected_archive_url"
+            echo "::error::check updates.publicKey and updates.github in mygo.config.ts, and the default tagPrefix v"
+            cat "$update"
+            exit 1
+          fi
+
+      - name: Package app and compute SHA-256
+        id: package
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          out="build/preview/darwin-arm64"
+          zip_name="jijm-${APP_VERSION}-darwin-arm64.zip"
+          archive_name="jijm-${APP_VERSION}-darwin-arm64.tar.gz"
+
+          mkdir -p dist
+          ditto -c -k --keepParent "$out/jijm.app" "dist/$zip_name"
+          cp "$out/$archive_name" "$out/update-darwin-arm64.json" dist/
+
+          sha256="$(shasum -a 256 "dist/$zip_name" | awk '{print $1}')"
+          size="$(wc -c < "dist/$zip_name" | tr -d ' ')"
+          archive_sha256="$(shasum -a 256 "dist/$archive_name" | awk '{print $1}')"
+          archive_size="$(wc -c < "dist/$archive_name" | tr -d ' ')"
+          {
+            echo "zip_name=$zip_name"
+            echo "sha256=$sha256"
+            echo "size=$size"
+            echo "archive_name=$archive_name"
+            echo "archive_sha256=$archive_sha256"
+            echo "archive_size=$archive_size"
+          } >> "$GITHUB_OUTPUT"
+          echo "Packaged $zip_name ($size bytes, sha256 $sha256)"
+          echo "Update archive $archive_name ($archive_size bytes, sha256 $archive_sha256)"
+
+      - name: Write preview manifest
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+          SIZE: ${{ steps.package.outputs.size }}
+          ARCHIVE_NAME: ${{ steps.package.outputs.archive_name }}
+          ARCHIVE_SHA256: ${{ steps.package.outputs.archive_sha256 }}
+          ARCHIVE_SIZE: ${{ steps.package.outputs.archive_size }}
+        run: |
+          set -euo pipefail
+          release_url="${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/download/${TAG}"
+          zip_url="${release_url}/${ZIP_NAME}"
+          archive_url="${release_url}/${ARCHIVE_NAME}"
+          update_url="${release_url}/update-darwin-arm64.json"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          notes="$(git log -1 --pretty=%s)"
+
+          jq -n \
+            --arg app "jijm" \
+            --arg version "$APP_VERSION" \
+            --arg app_version "$APP_VERSION" \
+            --arg channel "preview" \
+            --arg platform "darwin-arm64" \
+            --arg tag "$TAG" \
+            --arg asset "$ZIP_NAME" \
+            --arg url "$zip_url" \
+            --arg sha256 "$SHA256" \
+            --argjson size "$SIZE" \
+            --arg archive "$ARCHIVE_NAME" \
+            --arg archive_url "$archive_url" \
+            --arg archive_sha256 "$ARCHIVE_SHA256" \
+            --argjson archive_size "$ARCHIVE_SIZE" \
+            --arg update_manifest "update-darwin-arm64.json" \
+            --arg update_manifest_url "$update_url" \
+            --arg published_at "$published_at" \
+            --arg notes "$notes" \
+            --arg commit "$GITHUB_SHA" \
+            --arg run_url "$run_url" \
+            '{
+              app: $app,
+              version: $version,
+              app_version: $app_version,
+              channel: $channel,
+              platform: $platform,
+              tag: $tag,
+              asset: $asset,
+              url: $url,
+              sha256: $sha256,
+              size: $size,
+              update: {
+                manifest: $update_manifest,
+                manifest_url: $update_manifest_url,
+                archive: $archive,
+                archive_url: $archive_url,
+                archive_sha256: $archive_sha256,
+                archive_size: $archive_size
+              },
+              published_at: $published_at,
+              notes: $notes,
+              commit: $commit,
+              run_url: $run_url
+            }' > dist/preview-manifest.json
+
+          cat dist/preview-manifest.json
+          {
+            echo
+            echo "### preview-manifest.json"
+            echo '```json'
+            cat dist/preview-manifest.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "Preview build \`$APP_VERSION\` for macOS arm64."
+            echo
+            echo "- Commit: \`$GITHUB_SHA\` $notes"
+            echo "- Workflow run: $run_url"
+            echo "- Update manifest: $update_url"
+            echo
+            echo "This build is ad-hoc signed and not notarized. macOS Gatekeeper blocks it on other Macs until the quarantine attribute is removed."
+            echo "The first updater-enabled version must be installed manually; later preview versions update only in apps that enable prereleases."
+          } > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish prerelease to release repository
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+          ARCHIVE_NAME: ${{ steps.package.outputs.archive_name }}
+        run: |
+          set -euo pipefail
+          # Start as a draft, upload everything, then publish explicitly as a
+          # prerelease. A failed run leaves only a draft, never a prerelease
+          # whose manifest points at a missing archive.
+          if ! gh release view "$TAG" --repo "$PREVIEW_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "$PREVIEW_REPO" \
+              --draft \
+              --title "jijm ${TAG}" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+          # Upload the payloads before the manifests that point at them.
+          gh release upload "$TAG" \
+            --repo "$PREVIEW_REPO" \
+            --clobber \
+            "dist/${ZIP_NAME}" \
+            "dist/${ARCHIVE_NAME}"
+          gh release upload "$TAG" \
+            --repo "$PREVIEW_REPO" \
+            --clobber \
+            "dist/update-darwin-arm64.json" \
+            "dist/preview-manifest.json"
+
+          # The explicit --prerelease is required: a preview must never be
+          # published as a stable release, including when a rerun reuses a
+          # release that an interrupted run left as a draft.
+          gh release edit "$TAG" \
+            --repo "$PREVIEW_REPO" \
+            --draft=false \
+            --prerelease \
+            --title "jijm ${TAG}" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+          {
+            echo "### Published prerelease"
+            echo "${GITHUB_SERVER_URL}/${PREVIEW_REPO}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload preview artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: jijm-preview-${{ steps.version.outputs.app_version }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/update-darwin-arm64.json
+            dist/preview-manifest.json
+          if-no-files-found: error
+          retention-days: 14

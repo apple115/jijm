@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Go and sidecar checks
+    # jijm is a macOS native MyGo app. A macOS runner can compile and test
+    # every package, including the darwin-only UI paths.
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          # The whitespace check compares the change against its base, so the
+          # base commit must be in the clone.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+
+      - name: Check gofmt
+        run: |
+          set -euo pipefail
+          unformatted="$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt reported unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Check whitespace (git diff --check)
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base="${PR_BASE_SHA:-$PUSH_BEFORE_SHA}"
+          if [ -n "$base" ] && ! printf '%s' "$base" | grep -Eq '^0+$' &&
+            git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "git diff --check ${base}...HEAD"
+            git diff --check "${base}...HEAD"
+          else
+            # First push of a branch, or a commit the clone does not have.
+            # Check the working tree, which is clean in CI.
+            echo "No usable base commit; running git diff --check on the working tree."
+            git diff --check
+          fi
+
+      - name: Install sidecar dependencies
+        run: npm ci --prefix sidecar --no-audit --no-fund
+
+      - name: Test Go
+        run: go test -count=1 -timeout=10m ./...
+
+      - name: Test sidecar
+        run: node --test sidecar/main.test.mjs sidecar/review.test.mjs
+
+      - name: Build Go
+        run: go build ./...
