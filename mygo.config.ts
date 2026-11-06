@@ -105,7 +105,7 @@ export default ({ command }: { command: string }) => {
   return {
     name: "jijm",
     identifier: "dev.jijm.app",
-    version: "0.1.1-preview.1",
+    version: "0.1.1-preview.2",
     out: "build",
     resources: ["sidecar"],
     // Signed updates: installed apps accept only archives signed with the
