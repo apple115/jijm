@@ -48,7 +48,7 @@ func TestFontPreferencesSaveIndependently(t *testing.T) {
 		t.Fatalf("saved fonts=%+v live=%+v err=%v", loaded.Fonts, a.cfg.Fonts, err)
 	}
 	loaded.Fonts = fontPreferences{}
-	if loaded != seed {
+	if !settingsEqual(loaded, seed) {
 		t.Fatalf("font changes overwrote other settings: %+v", loaded)
 	}
 

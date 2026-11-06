@@ -64,7 +64,7 @@ func newBrowserPickHarness(t *testing.T) (*App, *fakeBrowserPicker, chan func())
 	posted := make(chan func(), 32)
 	a.browser.post = func(fn func()) { posted <- fn }
 	a.setBrowserPane(p)
-	a.browser.url = p.url
+	a.browserActiveTab().url = p.url
 	a.browser.address = p.url
 	t.Cleanup(func() { a.stopBrowser() })
 	return a, p, posted
@@ -179,6 +179,42 @@ func TestBrowserPickCancelAndLateReplies(t *testing.T) {
 				awaitBrowserPick(t, posted)()
 			}
 			awaitBrowserPick(t, p.cleaned)
+		})
+	}
+}
+
+func TestBrowserPickCancelsOnTabSwitchAndClose(t *testing.T) {
+	for _, kind := range []string{"switch", "close"} {
+		t.Run(kind, func(t *testing.T) {
+			a, p, posted := newBrowserPickHarness(t)
+			a.draft = "untouched"
+			a.toggleBrowserPick()
+			r := a.browser.pick.request
+			awaitBrowserPick(t, p.calls)
+			switch kind {
+			case "switch":
+				a.addBrowserTab()
+			case "close":
+				a.closeBrowserTab(0)
+			}
+			if a.browser.pick.request != nil {
+				t.Fatalf("%s kept the pick request", kind)
+			}
+			a.finishBrowserPick(r, browserPickFixture(r), nil)
+			if a.draft != "untouched" || a.browser.pick.last != nil {
+				t.Fatalf("%s accepted a late pick", kind)
+			}
+			awaitBrowserPick(t, p.cleaned)
+			// A pane event that arrives after the switch or close still
+			// updates only its own tab.
+			p.didNavigate(p.url)
+			awaitBrowserPick(t, posted)()
+			if kind == "close" && (len(a.browser.tabs) != 1 || a.browserActiveTab().url != "") {
+				t.Fatalf("closed tab's event changed the strip: %+v", a.browser.tabs)
+			}
+			if kind == "switch" && (len(a.browser.tabs) != 2 || a.browserActiveTab().url != "") {
+				t.Fatalf("background event changed the active tab: %+v", a.browser.tabs)
+			}
 		})
 	}
 }

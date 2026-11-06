@@ -395,6 +395,7 @@ func New(hcPath string) *App {
 		chatImageCache:   make(map[string]chatImageEntry),
 		orchLog:          &sidecarLog{},
 		chatImageLoading: make(map[string]bool),
+		browser:          browserPanelState{tabs: []*browserTab{{}}},
 		cwd:              cwd,
 	}
 
@@ -438,12 +439,13 @@ func New(hcPath string) *App {
 }
 
 // AttachWindow gives the shell the window used to submit background
-// results and to make the Browser tab's WebView. Call it before Start.
+// results and to make the Browser tabs' WebViews. Call it before Start.
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.win = w
 	w.OnResize(a.noteWindowSize)
-	// A WebView belongs to its window, so it is made once here, not while
-	// the view builds; the Browser tab only places it.
+	// A WebView belongs to its window. AttachWindow records how a tab makes
+	// one; the tab creates it on its first navigation and only places it in
+	// the view afterwards.
 	a.attachBrowser(w)
 	// A notification click on a cold start arrives before the window; apply
 	// the one it remembered now that the UI thread can take it.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"jijm/internal/claude"
 )
 
 func TestBrowserURL(t *testing.T) {
@@ -49,14 +50,18 @@ func TestBrowserURL(t *testing.T) {
 // fakeBrowserPane stands in for the window's WebView, so the tab's state
 // can be driven without a window, a page, or a network.
 type fakeBrowserPane struct {
-	mu       sync.Mutex
-	loaded   []string
-	reloads  int
-	backs    int
-	canBack  bool
-	url      string
-	loadErr  error
-	destroy  bool
+	mu      sync.Mutex
+	loaded  []string
+	reloads int
+	backs   int
+	canBack bool
+	url     string
+	loadErr error
+	destroy bool
+	offs    int
+	page    string
+	// Callbacks stay registered after Destroy, so a tab must guard its own
+	// late events; offs proves the panel still unsubscribed them.
 	navigate []func(string)
 	finish   []func()
 	fail     []func(*mygo.LoadError)
@@ -93,25 +98,33 @@ func (f *fakeBrowserPane) URL() string {
 	return f.url
 }
 
+func (f *fakeBrowserPane) off() func() {
+	return func() {
+		f.mu.Lock()
+		f.offs++
+		f.mu.Unlock()
+	}
+}
+
 func (f *fakeBrowserPane) OnDidNavigate(fn func(string)) func() {
 	f.mu.Lock()
 	f.navigate = append(f.navigate, fn)
 	f.mu.Unlock()
-	return func() {}
+	return f.off()
 }
 
 func (f *fakeBrowserPane) OnDidFinishLoad(fn func()) func() {
 	f.mu.Lock()
 	f.finish = append(f.finish, fn)
 	f.mu.Unlock()
-	return func() {}
+	return f.off()
 }
 
 func (f *fakeBrowserPane) OnDidFailLoad(fn func(*mygo.LoadError)) func() {
 	f.mu.Lock()
 	f.fail = append(f.fail, fn)
 	f.mu.Unlock()
-	return func() {}
+	return f.off()
 }
 
 func (f *fakeBrowserPane) Destroy() {
@@ -120,7 +133,19 @@ func (f *fakeBrowserPane) Destroy() {
 	f.mu.Unlock()
 }
 
-func (f *fakeBrowserPane) Element(c *ui.Context) ui.Element { return ui.Text(c, "fake page") }
+func (f *fakeBrowserPane) Element(c *ui.Context) ui.Element {
+	page := f.page
+	if page == "" {
+		page = "fake page"
+	}
+	return ui.Text(c, page)
+}
+
+func (f *fakeBrowserPane) offCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.offs
+}
 
 func (f *fakeBrowserPane) loadedURLs() []string {
 	f.mu.Lock()
@@ -210,25 +235,58 @@ func TestBrowserGoLoadsOnlyOnDemand(t *testing.T) {
 	if h.app.browser.address != "http://localhost:3000" {
 		t.Fatalf("address = %q", h.app.browser.address)
 	}
-	if !h.app.browser.loading {
+	tab := h.app.browserActiveTab()
+	if !tab.loading {
 		t.Fatal("loading = false while the page loads")
 	}
 
 	h.pane.didNavigate("http://localhost:3000/")
 	h.settle()
-	if h.app.browser.url != "http://localhost:3000/" || h.app.browser.address != "http://localhost:3000/" {
-		t.Fatalf("panel = %+v", h.app.browser)
+	if tab.url != "http://localhost:3000/" || h.app.browser.address != "http://localhost:3000/" {
+		t.Fatalf("tab = %+v", tab)
 	}
 
 	h.pane.didFinish()
 	h.settle()
-	if h.app.browser.loading || h.app.browser.err != "" {
-		t.Fatalf("panel after load = %+v", h.app.browser)
+	if tab.loading || tab.err != "" {
+		t.Fatalf("tab after load = %+v", tab)
 	}
 
 	waitSettings()
 	if got := loadSettings().BrowserURL; got != "http://localhost:3000/" {
 		t.Fatalf("saved URL = %q", got)
+	}
+}
+
+func TestBrowserOpenURLFromSupervisor(t *testing.T) {
+	settingsFile(t)
+	h := newBrowserHarness(t)
+
+	h.app.onClaudeFor(nil, claude.Message{Type: "browser_open", URL: "example.com/docs"})
+	if !h.app.git.open || h.app.inspector.tab != inspectorBrowser {
+		t.Fatalf("inspector = open:%v tab:%d", h.app.git.open, h.app.inspector.tab)
+	}
+	if h.app.browser.address != "https://example.com/docs" {
+		t.Fatalf("address = %q", h.app.browser.address)
+	}
+	if got := h.pane.loadedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
+		t.Fatalf("loaded %q", got)
+	}
+}
+
+func TestBrowserOpenURLRejectsNonWebAddresses(t *testing.T) {
+	for _, raw := range []string{"file:///tmp/x", "javascript:alert(1)", "https://"} {
+		h := newBrowserHarness(t)
+		h.app.onClaudeFor(nil, claude.Message{Type: "browser_open", URL: raw})
+		if !h.app.git.open || h.app.inspector.tab != inspectorBrowser {
+			t.Fatalf("%q: inspector = open:%v tab:%d", raw, h.app.git.open, h.app.inspector.tab)
+		}
+		if h.app.browserActiveTab().err == "" {
+			t.Fatalf("%q: no error", raw)
+		}
+		if got := h.pane.loadedURLs(); len(got) != 0 {
+			t.Fatalf("%q loaded %q", raw, got)
+		}
 	}
 }
 
@@ -251,18 +309,19 @@ func TestBrowserShowsLoadErrors(t *testing.T) {
 	h.pane.loadErr = errors.New("bad url")
 
 	h.app.browserGo()
-	if h.app.browser.err == "" || h.app.browser.loading {
-		t.Fatalf("panel = %+v", h.app.browser)
+	tab := h.app.browserActiveTab()
+	if tab.err == "" || tab.loading {
+		t.Fatalf("tab = %+v", tab)
 	}
 
 	// A later page-load failure from the engine replaces the text.
-	h.app.browser.err = ""
+	tab.err = ""
 	h.pane.didFail(&mygo.LoadError{URL: "https://bad", Code: -105, Description: "host not found"})
 	h.settle()
-	if !strings.Contains(h.app.browser.err, "host not found") {
-		t.Fatalf("err = %q", h.app.browser.err)
+	if !strings.Contains(tab.err, "host not found") {
+		t.Fatalf("err = %q", tab.err)
 	}
-	if h.app.browser.loading {
+	if tab.loading {
 		t.Fatal("loading stayed true after a failure")
 	}
 }
@@ -277,13 +336,14 @@ func TestBrowserReloadAndBack(t *testing.T) {
 		t.Fatalf("reloads=%d backs=%d with no page", reloads, backs)
 	}
 
-	h.app.browser.url = "https://example.com"
+	tab := h.app.browserActiveTab()
+	tab.url = "https://example.com"
 	h.app.browserReload()
-	if reloads, _ := h.pane.counts(); reloads != 1 || !h.app.browser.loading {
-		t.Fatalf("reloads=%d loading=%v", reloads, h.app.browser.loading)
+	if reloads, _ := h.pane.counts(); reloads != 1 || !tab.loading {
+		t.Fatalf("reloads=%d loading=%v", reloads, tab.loading)
 	}
 
-	h.app.browser.loading = false
+	tab.loading = false
 	h.pane.canBack = true
 	h.app.browserBack()
 	if _, backs := h.pane.counts(); backs != 1 {
@@ -299,8 +359,8 @@ func TestBrowserRestoreFillsTheAddressWithoutLoading(t *testing.T) {
 	if h.app.browser.address != "https://example.com/docs" {
 		t.Fatalf("address = %q", h.app.browser.address)
 	}
-	if h.app.browser.url != "" {
-		t.Fatalf("restored page = %q, want nothing loaded", h.app.browser.url)
+	if tab := h.app.browserActiveTab(); tab.url != "https://example.com/docs" || tab.pane != nil {
+		t.Fatalf("restored tab = %+v, want the saved URL without a pane", tab)
 	}
 	if got := h.pane.loadedURLs(); len(got) != 0 {
 		t.Fatalf("restore loaded %q", got)
@@ -314,8 +374,8 @@ func TestBrowserStopDestroysThePage(t *testing.T) {
 	if !h.pane.destroy {
 		t.Fatal("the page was not destroyed")
 	}
-	if h.app.browser.pane != nil {
-		t.Fatalf("panel kept a page: %+v", h.app.browser)
+	if h.app.browserActiveTab().pane != nil {
+		t.Fatalf("panel kept a page: %+v", h.app.browserActiveTab())
 	}
 }
 
@@ -332,7 +392,7 @@ func TestBrowserHeadlessRendersAnEmptyStateAndSwitchesTabs(t *testing.T) {
 		t.Fatalf("tab = %d, want browser", a.inspector.tab)
 	}
 	tt.Frame()
-	if a.browser.pane != nil {
+	if a.browserActiveTab().pane != nil {
 		t.Fatal("headless built a WebView")
 	}
 	if _, ok := tt.Find("no browser page"); !ok {

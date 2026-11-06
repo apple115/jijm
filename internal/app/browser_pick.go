@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -54,14 +53,15 @@ var _ browserPicker = browserView{}
 type browserPickRequest struct {
 	token, chatID, url string
 	pane               browserPane
-	navigation         uint64
-	bridge             browserPicker
-	cancel             context.CancelFunc
+	// tab is the tab the request was made in; generation is its navigation
+	// counter then, which native navigation bumps before the UI queue drains.
+	tab        *browserTab
+	generation uint64
+	bridge     browserPicker
+	cancel     context.CancelFunc
 }
 
 type browserPickState struct {
-	// Native navigation invalidates replies before the UI queue drains.
-	navigation *atomic.Uint64
 	request    *browserPickRequest
 	last       *browserPickedElement
 	lastChatID string
@@ -88,8 +88,9 @@ type browserPickMessage struct {
 }
 
 func (a *App) browserPickAvailable() bool {
-	_, ok := a.browser.pane.(browserPicker)
-	return ok && !a.browser.loading && a.browser.err == "" && a.browser.url != "" && a.chatByID(a.activeChatID) != nil
+	tab := a.browserActiveTab()
+	_, ok := tab.pane.(browserPicker)
+	return ok && !tab.loading && tab.err == "" && tab.url != "" && a.chatByID(a.activeChatID) != nil
 }
 
 func (a *App) toggleBrowserPick() {
@@ -110,11 +111,12 @@ func (a *App) toggleBrowserPick() {
 		a.notify("无法启动元素选取", true)
 		return
 	}
+	tab := a.browserActiveTab()
 	ctx, cancel := context.WithTimeout(context.Background(), browserPickTimeout)
 	r := &browserPickRequest{
 		token: hex.EncodeToString(token[:]), chatID: a.activeChatID, url: pageURL,
-		pane: a.browser.pane, navigation: a.browser.pick.navigation.Load(),
-		bridge: a.browser.pane.(browserPicker), cancel: cancel,
+		pane: tab.pane, tab: tab, generation: tab.navigation.Load(),
+		bridge: tab.pane.(browserPicker), cancel: cancel,
 	}
 	a.browser.pick.request = r
 	a.browser.pick.last = nil
@@ -163,7 +165,7 @@ func (a *App) finishBrowserPick(r *browserPickRequest, value any, err error) {
 	a.browser.pick.request = nil
 	r.cancel()
 	cleanupBrowserPick(r)
-	if a.browser.pane != r.pane || a.browser.pick.navigation.Load() != r.navigation ||
+	if a.browserActivePane() != r.pane || (r.tab != nil && r.tab.navigation.Load() != r.generation) ||
 		a.activeChatID != r.chatID || a.chatByID(r.chatID) == nil ||
 		!a.git.open || a.inspector.tab != inspectorBrowser || a.browserPageURL() != r.url {
 		return
@@ -343,7 +345,7 @@ func (a *App) browserPickButton(c *ui.Context) {
 	if a.browser.pick.request != nil {
 		color, tip = t.Accent, "取消选取元素（Esc）"
 		c.OnShortcut(0, ui.KeyEscape, a.cancelBrowserPick)
-	} else if _, ok := a.browser.pane.(browserPicker); !ok {
+	} else if _, ok := a.browserActivePane().(browserPicker); !ok {
 		tip = "此 WebView 不支持元素选取"
 	}
 	iconButtonTinted(c, iconBrowserPick, "browser pick element", tip, color,

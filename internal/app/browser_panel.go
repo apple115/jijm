@@ -1,6 +1,8 @@
 package app
 
 import (
+	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -8,24 +10,45 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The Browser tab shows a page in mygo's native WebView. The view belongs
-// to the window, so it is made once in AttachWindow — never while the view
-// builds — and kept while the tab is hidden. The address bar is the only
-// data entry: typed URLs are the person's own, so they are not offered a
-// path picker.
+// browserMaxTabs bounds the tab strip, so a supervisor loop cannot leave
+// jijm with an unbounded number of live pages.
+const browserMaxTabs = 8
+
+// The Browser tab shows native WebViews. Each tab owns one page, made lazily
+// on its first navigation — never while the view builds — and kept while the
+// tab is hidden. The address bar is the only data entry: typed URLs are the
+// person's own, so they are not offered a path picker.
 type browserPanelState struct {
 	pick browserPickState
-	pane browserPane
-	offs []func() // event subscriptions, removed on Stop
 
-	err     string // the last creation or load failure
-	address string // the text field
-	url     string // the page's current URL, "" until one committed
-	loading bool
-	saved   string // the last URL written to settings
+	tabs   []*browserTab
+	active int
+
+	// newPane creates a tab's page on first navigation. Production installs
+	// it in AttachWindow; tests inject a fake.
+	newPane func() (browserPane, error)
+
+	address string // the address bar's edit buffer for the active tab
+	saved   string // the last tab snapshot written to settings
 
 	// post is a test seam. Production leaves it nil and uses a.submit.
 	post func(func())
+}
+
+// browserTab is one page. url is the committed URL, "" while the tab is
+// blank. Pane events update the tab they belong to; a closed tab's late
+// events are dropped.
+type browserTab struct {
+	pane browserPane
+	offs []func() // event subscriptions, removed on close
+
+	url     string
+	loading bool
+	err     string
+
+	// navigation invalidates a pick request when this page commits a URL,
+	// even before its UI notification drains.
+	navigation atomic.Uint64
 }
 
 // browserPane is the part of the page the tab drives. browserView adapts
@@ -63,64 +86,151 @@ func (v browserView) IsDevToolsOpened() bool           { return v.Page().IsDevTo
 func (v browserView) Destroy()                         { v.WebView.Destroy() }
 func (v browserView) Element(c *ui.Context) ui.Element { return ui.WebView(c, v.WebView) }
 
-// attachBrowser makes the window's web view once. A failure is kept for
-// the tab, which shows an error instead of a page.
+// attachBrowser records how tabs make their pages. A tab's WebView is made
+// only when it first navigates, because a blank tab has nothing to show.
 func (a *App) attachBrowser(w *mygo.Window) {
-	if a.browser.pane != nil {
+	if a.browser.newPane != nil {
 		return
 	}
-	v, err := w.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{
-		DevTools: mygo.DevToolsEnabled, PreloadScript: browserPickPreload,
-	}})
-	if err != nil {
-		a.browser.err = err.Error()
-		return
+	a.browser.newPane = func() (browserPane, error) {
+		v, err := w.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{
+			DevTools: mygo.DevToolsEnabled, PreloadScript: browserPickPreload,
+		}})
+		if err != nil {
+			return nil, err
+		}
+		return browserView{v}, nil
 	}
-	a.setBrowserPane(browserView{v})
 }
 
-// setBrowserPane installs the page and follows its navigation.
+// browserActiveTab returns the tab the panel drives, creating the first
+// blank tab for a zero value or a test-built App.
+func (a *App) browserActiveTab() *browserTab {
+	b := &a.browser
+	if len(b.tabs) == 0 {
+		b.tabs = []*browserTab{{}}
+		b.active = 0
+	}
+	if b.active < 0 || b.active >= len(b.tabs) {
+		b.active = 0
+	}
+	return b.tabs[b.active]
+}
+
+func (a *App) browserActivePane() browserPane {
+	return a.browserActiveTab().pane
+}
+
+// browserTabOpen reports whether tab is still in the strip, so a pane's
+// late events cannot change a closed tab or crash on one.
+func (a *App) browserTabOpen(tab *browserTab) bool {
+	for _, t := range a.browser.tabs {
+		if t == tab {
+			return true
+		}
+	}
+	return false
+}
+
+// setBrowserPane installs a page in the active tab. Tests use it; production
+// reaches the same state through newPane on the tab's first navigation.
 func (a *App) setBrowserPane(pane browserPane) {
 	a.cancelBrowserPick()
-	a.browser.pane = pane
-	if a.browser.pick.navigation == nil {
-		a.browser.pick.navigation = new(atomic.Uint64)
+	tab := a.browserActiveTab()
+	a.destroyBrowserPane(tab)
+	a.attachBrowserPane(tab, pane)
+}
+
+// ensureBrowserPane makes the tab's page on demand. A creation failure is
+// kept on the tab, which shows it instead of a page.
+func (a *App) ensureBrowserPane(tab *browserTab) browserPane {
+	if tab == nil {
+		return nil
 	}
-	navigation := a.browser.pick.navigation
+	if tab.pane != nil {
+		return tab.pane
+	}
+	if a.browser.newPane == nil {
+		return nil
+	}
+	pane, err := a.browser.newPane()
+	if err != nil {
+		tab.err = err.Error()
+		return nil
+	}
+	if pane == nil {
+		return nil
+	}
+	a.attachBrowserPane(tab, pane)
+	return pane
+}
+
+// attachBrowserPane installs the page and follows its navigation into its
+// own tab. Every callback checks that the tab is still open and still owns
+// the pane before it changes anything.
+func (a *App) attachBrowserPane(tab *browserTab, pane browserPane) {
+	if tab == nil || pane == nil {
+		return
+	}
+	tab.pane = pane
 	if picker, ok := pane.(browserPicker); ok {
-		a.browser.offs = append(a.browser.offs, picker.OnWillNavigate(func(e *mygo.NavigateEvent) {
-			navigation.Add(1)
-			a.browserPost(a.cancelBrowserPick)
+		tab.offs = append(tab.offs, picker.OnWillNavigate(func(e *mygo.NavigateEvent) {
+			tab.navigation.Add(1)
+			a.browserPost(func() {
+				if !a.browserTabOpen(tab) || tab.pane != pane {
+					return
+				}
+				if r := a.browser.pick.request; r != nil && r.pane == pane {
+					a.cancelBrowserPick()
+				}
+			})
 		}))
 	}
-	a.browser.offs = append(a.browser.offs,
+	tab.offs = append(tab.offs,
 		pane.OnDidNavigate(func(url string) {
-			navigation.Add(1)
+			tab.navigation.Add(1)
 			a.browserPost(func() {
-				a.cancelBrowserPick()
-				a.browser.pick.last = nil
-				a.browser.url = url
-				a.browser.address = url
-				a.persistBrowserURL(url)
+				if !a.browserTabOpen(tab) || tab.pane != pane {
+					return
+				}
+				if r := a.browser.pick.request; r != nil && r.pane == pane {
+					a.cancelBrowserPick()
+				}
+				tab.url = url
+				if a.browserActiveTab() == tab {
+					a.browser.pick.last = nil
+					a.browser.address = url
+				}
+				a.persistBrowserTabs()
 			})
 		}),
 		pane.OnDidFinishLoad(func() {
 			a.browserPost(func() {
-				a.browser.loading = false
-				a.browser.err = ""
-				if url := a.browserPageURL(); url != "" {
-					a.browser.url = url
-					a.browser.address = url
-					a.persistBrowserURL(url)
+				if !a.browserTabOpen(tab) || tab.pane != pane {
+					return
+				}
+				tab.loading = false
+				tab.err = ""
+				if url := pane.URL(); url != "" {
+					tab.url = url
+					if a.browserActiveTab() == tab {
+						a.browser.address = url
+					}
+					a.persistBrowserTabs()
 				}
 			})
 		}),
 		pane.OnDidFailLoad(func(e *mygo.LoadError) {
 			a.browserPost(func() {
-				a.cancelBrowserPick()
-				a.browser.loading = false
+				if !a.browserTabOpen(tab) || tab.pane != pane {
+					return
+				}
+				if r := a.browser.pick.request; r != nil && r.pane == pane {
+					a.cancelBrowserPick()
+				}
+				tab.loading = false
 				if e != nil {
-					a.browser.err = e.Error()
+					tab.err = e.Error()
 				}
 			})
 		}),
@@ -136,19 +246,40 @@ func (a *App) browserPost(fn func()) {
 	a.submit(fn)
 }
 
-// stopBrowser drops the callbacks and closes the page. App.Stop calls it.
-func (a *App) stopBrowser() {
-	a.cancelBrowserPick()
-	for _, off := range a.browser.offs {
+// destroyBrowserPane drops the callbacks and closes the page. The tab may
+// stay in the strip; its pane is made again on the next navigation.
+func (a *App) destroyBrowserPane(tab *browserTab) {
+	if tab == nil {
+		return
+	}
+	tab.navigation.Add(1)
+	for _, off := range tab.offs {
 		if off != nil {
 			off()
 		}
 	}
-	a.browser.offs = nil
-	if pane := a.browser.pane; pane != nil {
+	tab.offs = nil
+	if pane := tab.pane; pane != nil {
 		pane.Destroy()
-		a.browser.pane = nil
+		tab.pane = nil
 	}
+}
+
+func (a *App) destroyBrowserTab(tab *browserTab) {
+	a.destroyBrowserPane(tab)
+}
+
+// stopBrowser drops every tab's callbacks and closes its page. App.Stop
+// calls it.
+func (a *App) stopBrowser() {
+	a.cancelBrowserPick()
+	for _, tab := range a.browser.tabs {
+		a.destroyBrowserTab(tab)
+	}
+	a.browser.tabs = []*browserTab{{}}
+	a.browser.active = 0
+	a.browser.address = ""
+	a.browser.newPane = nil
 }
 
 // browserURL turns typed text into a URL. Local hosts get http, because
@@ -201,108 +332,379 @@ func isLocalHost(s string) bool {
 	return false
 }
 
+// openBrowserURL shows a page requested by the supervisor's built-in
+// browser tool. It reuses the active tab while that tab is blank; otherwise
+// it adds one, up to the strip's limit. An address that is not http(s)
+// still opens the tab, so the person sees the error where the page would be
+// rather than nothing.
+func (a *App) openBrowserURL(raw string) {
+	target := browserURL(raw)
+	parsed, err := url.Parse(target)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		a.git.open = true
+		a.selectInspectorTab(inspectorBrowser)
+		a.browserActiveTab().err = "只能打开 http 或 https 地址"
+		return
+	}
+	a.git.open = true
+	a.selectInspectorTab(inspectorBrowser)
+	tab := a.browserActiveTab()
+	if tab.url != "" {
+		if len(a.browser.tabs) < browserMaxTabs {
+			tab = a.addBrowserTab()
+		} else {
+			a.notify("标签页已达上限，已在当前标签页打开", true)
+		}
+	}
+	if tab == nil {
+		tab = a.browserActiveTab()
+	}
+	a.browser.address = target
+	a.browserGo()
+}
+
 // browserPageURL is the page's own URL, which a redirect settles.
 func (a *App) browserPageURL() string {
-	if a.browser.pane == nil {
-		return ""
+	if pane := a.browserActivePane(); pane != nil {
+		return pane.URL()
 	}
-	return a.browser.pane.URL()
+	return ""
 }
 
 func (a *App) browserCanGoBack() bool {
-	if a.browser.pane == nil {
-		return false
+	if pane := a.browserActivePane(); pane != nil {
+		return pane.CanGoBack()
 	}
-	return a.browser.pane.CanGoBack()
+	return false
 }
 
-// browserGo loads what the address bar says. Only Enter or the button
-// calls it; typing alone never navigates.
+// browserCanGo reports whether the active tab can load the address bar's
+// text: a blank tab gets its pane on first navigation, so a missing pane is
+// fine while the window has a factory.
+func (a *App) browserCanGo() bool {
+	if strings.TrimSpace(a.browser.address) == "" {
+		return false
+	}
+	return a.browserActivePane() != nil || a.browser.newPane != nil
+}
+
+// browserGo loads what the address bar says into the active tab. Only Enter
+// or the button calls it; typing alone never navigates.
 func (a *App) browserGo() {
 	target := browserURL(a.browser.address)
 	if target == "" {
 		return
 	}
+	tab := a.browserActiveTab()
 	a.cancelBrowserPick()
 	a.browser.pick.last = nil
 	a.browser.address = target
-	if a.browser.pane == nil {
+	tab.err = ""
+	tab.loading = true
+	pane := a.ensureBrowserPane(tab)
+	if pane == nil {
+		tab.loading = false
 		return
 	}
-	a.browser.err = ""
-	a.browser.loading = true
-	a.persistBrowserURL(target)
-	if err := a.browser.pane.LoadURL(target); err != nil {
-		a.browser.loading = false
-		a.browser.err = err.Error()
+	a.persistBrowserTabs()
+	if err := pane.LoadURL(target); err != nil {
+		tab.loading = false
+		tab.err = err.Error()
 	}
 }
 
 func (a *App) browserReload() {
-	if a.browser.pane == nil || a.browser.url == "" {
+	tab := a.browserActiveTab()
+	if tab.pane == nil || tab.url == "" {
 		return
 	}
 	a.cancelBrowserPick()
 	a.browser.pick.last = nil
-	a.browser.err = ""
-	a.browser.loading = true
-	a.browser.pane.Reload()
+	tab.err = ""
+	tab.loading = true
+	tab.pane.Reload()
 }
 
 func (a *App) browserBack() {
-	if a.browser.pane == nil || !a.browser.pane.CanGoBack() {
+	tab := a.browserActiveTab()
+	if tab.pane == nil || !tab.pane.CanGoBack() {
 		return
 	}
 	a.cancelBrowserPick()
 	a.browser.pick.last = nil
-	a.browser.loading = true
-	a.browser.pane.GoBack()
+	tab.loading = true
+	tab.pane.GoBack()
 }
 
-// persistBrowserURL saves the last URL for the next launch, which fills
-// the address bar without loading anything.
-func (a *App) persistBrowserURL(url string) {
-	if url == "" || url == a.browser.saved {
+// browserTabsKey identifies the persisted tab snapshot, so redundant writes
+// are skipped. The active index is part of the key because switching tabs
+// is itself a persisted change.
+func browserTabsKey(tabs []*browserTab, active int) string {
+	var b strings.Builder
+	for _, tab := range tabs {
+		if tab != nil {
+			b.WriteString(tab.url)
+		}
+		b.WriteByte('\x00')
+	}
+	b.WriteString(strconv.Itoa(active))
+	return b.String()
+}
+
+// persistBrowserTabs saves the ordered tab URLs and the active tab for the
+// next launch. BrowserURL remains the active tab's committed URL for files
+// written before the tab fields existed.
+func (a *App) persistBrowserTabs() {
+	b := &a.browser
+	key := browserTabsKey(b.tabs, b.active)
+	if key == b.saved {
 		return
 	}
-	a.browser.saved = url
-	queueSettings(func(s *settingsState) { s.BrowserURL = url })
+	b.saved = key
+	urls := make([]string, len(b.tabs))
+	for i, tab := range b.tabs {
+		if tab != nil {
+			urls[i] = tab.url
+		}
+	}
+	active := b.active
+	activeURL := ""
+	if active >= 0 && active < len(urls) {
+		activeURL = urls[active]
+	}
+	queueSettings(func(s *settingsState) {
+		s.BrowserURL = activeURL
+		s.BrowserTabs = urls
+		s.BrowserTab = active
+	})
 }
 
-// browserPanelView is the Browser tab: the address row, then the page or
-// the state that stands in for it.
-func (a *App) browserPanelView(c *ui.Context) {
-	a.browserHeader(c)
-	if a.inspectorWide(c) {
-		a.browserWorkspaceTools(c)
+// restoreBrowserTabs loads the saved strip without opening any page. A file
+// written before BrowserTabs existed falls back to its single BrowserURL.
+// The strip is capped at browserMaxTabs even if the file holds more.
+func (a *App) restoreBrowserTabs(s settingsState) {
+	urls := s.BrowserTabs
+	if len(urls) > browserMaxTabs {
+		urls = urls[:browserMaxTabs]
 	}
-	a.browserPickResult(c)
+	tabs := make([]*browserTab, 0, len(urls))
+	for _, raw := range urls {
+		tabs = append(tabs, &browserTab{url: strings.TrimSpace(raw)})
+	}
+	if len(tabs) == 0 {
+		if raw := strings.TrimSpace(s.BrowserURL); raw != "" {
+			tabs = append(tabs, &browserTab{url: raw})
+		}
+	}
+	if len(tabs) == 0 {
+		tabs = []*browserTab{{}}
+	}
+	active := s.BrowserTab
+	if active < 0 || active >= len(tabs) {
+		active = 0
+	}
+	a.cancelBrowserPick()
+	for _, tab := range a.browser.tabs {
+		a.destroyBrowserTab(tab)
+	}
+	a.browser.tabs = tabs
+	a.browser.active = active
+	a.browser.address = tabs[active].url
+	a.browser.saved = browserTabsKey(tabs, active)
+}
+
+// selectBrowserTab makes tab i the one the panel drives. A restored tab
+// (URL but no pane) gets its page and loads it here; a blank one stays
+// blank until its first navigation.
+func (a *App) selectBrowserTab(i int) {
 	b := &a.browser
-	if b.pane == nil {
-		if b.err != "" {
+	if i < 0 || i >= len(b.tabs) || i == b.active {
+		return
+	}
+	a.cancelBrowserPick()
+	b.active = i
+	a.browser.pick.last = nil
+	a.activateBrowserTab()
+	a.persistBrowserTabs()
+}
+
+func (a *App) activateBrowserTab() {
+	tab := a.browserActiveTab()
+	a.browser.address = tab.url
+	if tab.url == "" || tab.pane != nil {
+		return
+	}
+	pane := a.ensureBrowserPane(tab)
+	if pane == nil {
+		return
+	}
+	tab.loading = true
+	tab.err = ""
+	if err := pane.LoadURL(tab.url); err != nil {
+		tab.loading = false
+		tab.err = err.Error()
+	}
+}
+
+// addBrowserTab appends and selects a blank tab, up to the limit.
+func (a *App) addBrowserTab() *browserTab {
+	b := &a.browser
+	if len(b.tabs) >= browserMaxTabs {
+		return nil
+	}
+	a.cancelBrowserPick()
+	tab := &browserTab{}
+	b.tabs = append(b.tabs, tab)
+	b.active = len(b.tabs) - 1
+	a.browser.pick.last = nil
+	b.address = ""
+	a.persistBrowserTabs()
+	return tab
+}
+
+// closeBrowserTab removes a tab without activating it first. Closing the
+// active tab selects the right neighbor, else the left; closing the last
+// one leaves a fresh blank tab.
+func (a *App) closeBrowserTab(i int) {
+	b := &a.browser
+	if i < 0 || i >= len(b.tabs) {
+		return
+	}
+	a.cancelBrowserPick()
+	a.destroyBrowserTab(b.tabs[i])
+	b.tabs = append(b.tabs[:i], b.tabs[i+1:]...)
+	switch {
+	case len(b.tabs) == 0:
+		b.tabs = []*browserTab{{}}
+		b.active = 0
+		b.address = ""
+	case i < b.active:
+		b.active--
+	case i == b.active:
+		if i >= len(b.tabs) {
+			i = len(b.tabs) - 1
+		}
+		b.active = i
+		a.activateBrowserTab()
+	}
+	a.persistBrowserTabs()
+}
+
+// browserTabLabel names a tab by its host, without a leading www., or the
+// blank-tab label before a URL commits.
+func browserTabLabel(tab *browserTab) string {
+	if tab == nil || tab.url == "" {
+		return "新标签页"
+	}
+	u, err := url.Parse(tab.url)
+	if err != nil {
+		return "新标签页"
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+	if host == "" {
+		return "新标签页"
+	}
+	return host
+}
+
+func browserTabTip(tab *browserTab) string {
+	if tab == nil || tab.url == "" {
+		return "新标签页"
+	}
+	return tab.url
+}
+
+// browserPanelView is the Browser tab: the tab strip, the address row, then
+// the active tab's page or the state that stands in for it.
+func (a *App) browserPanelView(c *ui.Context) {
+	a.browserTabStrip(c)
+	a.browserHeader(c)
+	a.browserPickResult(c)
+	tab := a.browserActiveTab()
+	if tab.pane == nil {
+		if tab.err != "" {
 			a.browserErrorState(c)
+			return
+		}
+		if tab.url == "" && a.browser.newPane != nil {
+			a.browserEmptyState(c, "输入地址后按回车")
 			return
 		}
 		a.browserEmptyState(c, "浏览器不可用")
 		return
 	}
-	if b.err != "" {
+	if tab.err != "" {
 		a.browserErrorState(c)
 	}
-	if b.url == "" {
+	if tab.url == "" {
 		a.browserEmptyState(c, "输入地址后按回车")
 		return
 	}
 	ui.Column(c).Grow(1).Children(func() {
-		b.pane.Element(c).Fill()
+		tab.pane.Element(c).Fill()
 	})
+}
+
+// browserTabStrip is the compact row above the address bar. The labels
+// scroll sideways when they overflow; the plus button stays outside the
+// scroller, so it is always reachable.
+func (a *App) browserTabStrip(c *ui.Context) {
+	t := c.Theme()
+	b := &a.browser
+	switchTo, closeTab := -1, -1
+	ui.Row(c).Label("browser tab strip").Gap(2).Padding(3, 8).MinHeight(32).Shrink(0).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.ScrollHorizontal(c).Label("browser tabs").Grow(1).MinWidth(0).Height(30).Children(func() {
+			for i, tab := range b.tabs {
+				active := i == b.active
+				ui.Row(c.Key("browser-tab:" + strconv.Itoa(i))).Gap(2).AlignItems(ui.Center).Children(func() {
+					color := t.TextMuted
+					if active {
+						color = t.Accent
+					}
+					label := ui.ButtonBase(c).Padding(4, 6).Label("browser tab " + strconv.Itoa(i)).
+						Tooltip(browserTabTip(tab)).Children(func() {
+						ui.Text(c, browserTabLabel(tab)).FontSize(12).SingleLine().TextColor(color)
+					})
+					if active {
+						label.BorderWidth(0, 0, 1, 0).BorderColor(t.Accent)
+					} else if label.Hovered() {
+						label.Background(t.SurfaceHover)
+					}
+					if label.Clicked() {
+						switchTo = i
+					}
+					close := ui.ButtonBase(c).Padding(2).Radius(4).
+						Label("close browser tab " + strconv.Itoa(i)).Tooltip("关闭标签页").Children(func() {
+						ui.Icon(c, iconEsc).FontSize(10).TextColor(t.TextMuted)
+					})
+					if close.Hovered() {
+						close.Background(t.SurfaceHover)
+					}
+					if close.Clicked() {
+						closeTab = i
+					}
+				})
+			}
+		})
+		iconButton(c, iconPlus, "new browser tab", "新建标签页",
+			len(b.tabs) >= browserMaxTabs, func() { a.addBrowserTab() })
+	})
+	// Apply after the strip is built, so a click cannot mutate the slice
+	// being iterated.
+	if closeTab >= 0 {
+		a.closeBrowserTab(closeTab)
+	} else if switchTo >= 0 {
+		a.selectBrowserTab(switchTo)
+	}
 }
 
 func (a *App) browserHeader(c *ui.Context) {
 	t := c.Theme()
 	b := &a.browser
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+	tab := a.browserActiveTab()
+	ui.Row(c).Label("browser panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted)
 		in := ui.TextInput(c, &b.address).Label("browser url").Width(0).MinWidth(0).Grow(1).
 			Tooltip("地址")
@@ -314,26 +716,42 @@ func (a *App) browserHeader(c *ui.Context) {
 			}
 			return false
 		})
-		if b.loading {
+		if tab.loading {
 			a.spinner(c, "browser", t.TextMuted)
 		}
 		a.browserPickButton(c)
 		iconButton(c, iconArrowLeft, "browser back", "后退",
 			!a.browserCanGoBack(), a.browserBack)
 		iconButton(c, iconRefresh, "browser reload", "刷新",
-			b.pane == nil || b.url == "", a.browserReload)
+			tab.pane == nil || tab.url == "", a.browserReload)
 		iconButton(c, iconEnter, "browser go", "前往",
-			b.pane == nil || strings.TrimSpace(b.address) == "", a.browserGo)
+			!a.browserCanGo(), a.browserGo)
+		if a.inspectorWide(c) {
+			if dev, ok := tab.pane.(browserDevTools); ok {
+				color := t.TextMuted
+				if dev.IsDevToolsOpened() {
+					color = t.Accent
+				}
+				iconButtonTinted(c, iconTerminal, "browser devtools", "开发者工具", color, false, func() {
+					if dev.IsDevToolsOpened() {
+						dev.CloseDevTools()
+					} else {
+						dev.OpenDevTools()
+					}
+				})
+			}
+		}
 		iconButton(c, iconEsc, "close browser", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 
 func (a *App) browserErrorState(c *ui.Context) {
 	t := c.Theme()
+	err := a.browserActiveTab().err
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.browser.err).FontSize(12).TextColor(t.Danger).
-			SingleLine().Grow(1).Tooltip(a.browser.err)
+		ui.Text(c, err).FontSize(12).TextColor(t.Danger).
+			SingleLine().Grow(1).Tooltip(err)
 	})
 }
 

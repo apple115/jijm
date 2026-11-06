@@ -5,8 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
+
+// settingsEqual compares two settings values; BrowserTabs makes the struct
+// non-comparable with ==.
+func settingsEqual(a, b settingsState) bool { return reflect.DeepEqual(a, b) }
 
 // TestMain gives every test a temporary settings file, so a test that
 // selects a run never writes the real user config.
@@ -42,6 +47,8 @@ func TestSettingsRoundTrip(t *testing.T) {
 		ActiveChat:      "abcdef02",
 		Window:          &settingsWindow{W: 1200, H: 800},
 		BrowserURL:      "http://localhost:3000/",
+		BrowserTabs:     []string{"http://localhost:3000/", "https://example.test/"},
+		BrowserTab:      1,
 	}
 	if err := saveSettings(want); err != nil {
 		t.Fatal(err)
@@ -50,7 +57,8 @@ func TestSettingsRoundTrip(t *testing.T) {
 	got := loadSettings()
 	if got.SessionID != want.SessionID || got.SelectedRun != want.SelectedRun ||
 		got.SelectedProject != want.SelectedProject || got.ActiveChat != want.ActiveChat ||
-		got.BrowserURL != want.BrowserURL {
+		got.BrowserURL != want.BrowserURL || !reflect.DeepEqual(got.BrowserTabs, want.BrowserTabs) ||
+		got.BrowserTab != want.BrowserTab {
 		t.Fatalf("loaded %+v", got)
 	}
 	if got.Window == nil || got.Window.W != 1200 || got.Window.H != 800 {
@@ -65,7 +73,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"session_id", "selected_run", "selected_project", "active_chat", "window", "browser_url"} {
+	for _, key := range []string{"session_id", "selected_run", "selected_project", "active_chat", "window", "browser_url", "browser_tabs", "browser_tab"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing %q in %s", key, raw)
 		}

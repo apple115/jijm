@@ -473,7 +473,7 @@ User            UI          Claude SDK            hc core             workers
 | 11 | **状态只认 OSC 7501** | 解析屏幕文字猜状态 | hc 明确不猜；当前 claude/codex/pi 都上报 7501。首次启动用 `hc get` 验证 `reported`，否则显示 unknown。 |
 | 12 | **模板交付第一条任务** | `run` 后立刻 `send` | 只有模板会把 task 合进首条消息；直启后再 send 可能丢在启动阶段。 |
 | 13 | **Chat 优先，不做仪表盘** | 表格/看板优先 | 编排本质是对话；run 卡片嵌在消息流里，人不用在多个视图间切换。 |
-| 14 | **检查器面板只做 hc 投影** | GUI 内建 Git 库 / 文件树 / 浏览器内核 | 当前项目或 Run 的 host/cwd 决定 `--on`/`--cwd`；Git 用 `machine.exec git`，文件用 `file.read`/`machine.exec`；Browser 用 mygo WebView。 |
+| 14 | **检查器面板只做 hc 投影** | GUI 内建 Git 库 / 文件树 / 浏览器内核 | 当前项目或 Run 的 host/cwd 决定 `--on`/`--cwd`；Git 用 `machine.exec git`，文件用 `file.read`/`machine.exec`；Browser 用 mygo WebView（最多 8 个标签页，MCP 打开复用空白页或新建）。 |
 | 15 | **UI 只用 mygo 原生组件** | 第三方 UI 库 / HTML+JS / 自研组件 | mygo 已有 Markdown、编辑器、DiffView、Tree、Table、终端、WebView；自己写只会更差、更慢、更难维护。Browser 也用 `ui.WebView`，且隔离在独立面板。 |
 
 ---
@@ -649,6 +649,8 @@ type Run struct {
   "selected_project": "8-hex",
   "active_chat": "8-hex",
   "browser_url": "https://…",
+  "browser_tabs": ["https://…", "https://…"],
+  "browser_tab": 1,
   "window": {"w": 1200, "h": 800},
   "model": "sonnet",
   "theme": "dark",
@@ -665,9 +667,9 @@ type Run struct {
 - **弹窗**：模型下拉 `default / haiku / sonnet / opus / custom`（custom 另给 model id 输入框）；主题 `system / light / dark`；通知开关；hc / Node / sidecar 路径输入框只读，旁边是文件选择器、自动检测和重置。三者都只能是本机的，选择器直接读本进程文件系统；hc 与 Node 要求可执行文件，sidecar 要求普通文件（`main.mjs`）。
 - **字体**：界面（应用内控件）、正文（Markdown / 用户消息，代码与路径保持等宽）、终端（个人 Shell / worker）分别使用可搜索的原生选择器；来自本机字体，终端仅等宽。选择即时应用并按项持久化，可恢复系统默认；mygo 未提供 macOS 系统菜单及原生右键菜单的字体接口，这些菜单继续使用系统字体。
 - **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关同时约束编排器 turn 结束和 worker 状态通知，保存后立即按新值执行，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。三条路径输入框只读，写入只来自文件选择器、自动检测或重置。
-- `active_chat` 是最近活动的 chat；`browser_url` 只用来在下次启动时填好 Browser 地址栏，不自动加载。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
+- `active_chat` 是最近活动的 chat；`browser_tabs` / `browser_tab` 是 Browser 的标签页 URL 顺序与当前索引（最多 8 个），下次启动只填地址栏、不自动加载；`browser_url` 是当前标签页 URL，供旧文件回退。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 - **Skills/MCP 配置**：保存于 settings 所在目录的 `capabilities/<scopehash>.json`，按项目 id + machine + path 分作用域，无项目时按 chat id；原子替换、文件权限 0600，revision 冲突要求刷新重试。单配置最多 1 MiB，Skills/MCP 各最多 64 项。Skills 保存导入时的指令快照，MCP 保存显式连接配置；不写 hc doc。
-- **Skills/MCP 管理**：右侧检查器工具栏的两个图标打开原生管理器，作用域跟随当前聊天所属项目（无项目时为当前聊天），不跟随选中的 Run。Skills 从目录选择器选定的 `SKILL.md` 导入（≤128 KiB），只允许有限指令元数据，拒绝 hooks、工具授权、执行型元数据及内联 shell，不复制脚本或资源目录。导入、启停、删除会同步同作用域聊天；技能变更等 turn、发送与队列空闲后，以同一 session resume 重建 sidecar。MCP 支持 stdio/http/sse 配置、启停、状态及重连，但工具调用仍禁止；当前 SDK 0.3.312 没有公开 MCP OAuth 登录 API。
+- **Skills/MCP 管理**：右侧检查器的「Skills 与 MCP」页打开原生管理器，作用域跟随当前聊天所属项目（无项目时为当前聊天），不跟随选中的 Run。Skills 从目录选择器选定的 `SKILL.md` 导入（≤128 KiB），只允许有限指令元数据，拒绝 hooks、工具授权、执行型元数据及内联 shell，不复制脚本或资源目录。导入、启停、删除会同步同作用域聊天；技能变更等 turn、发送与队列空闲后，以同一 session resume 重建 sidecar。MCP 支持 stdio/http/sse 配置、启停、状态及重连，但用户 MCP 工具调用仍禁止；唯一例外是内置 `jijm_browser` 的 `open` 工具，用于在 Browser 标签页打开网页；当前 SDK 0.3.312 没有公开 MCP OAuth 登录 API。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
 
@@ -859,9 +861,11 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 
 **Browser**
 
-- 单独一页，用 **mygo 自带 WebView**：窗口创建时 `win.NewWebView`，页内 `ui.WebView` 放进检查器。它用系统已有内核（WKWebView / WebKitGTK / WebView2），不引第三方依赖或前端构建链。
-- 宽版提供真实 `WebView.Page().OpenDevTools()` 入口，创建页面时显式启用 DevTools；停靠方式由平台 WebView 决定，不承诺自定义内嵌停靠。
-- 地址栏是导航输入；Enter 或前往按钮才加载。`localhost` 补 `http://`，其它无 scheme 的地址补 `https://`；后退 / 刷新 / 前往都是图标。
+- 单独一页，用 **mygo 自带 WebView**，最多 8 个标签页。窗口创建时只记录 `win.NewWebView` 工厂；标签页首次导航才建页，空白标签页不占 WebView。页内 `ui.WebView` 只放置当前标签页。它用系统已有内核（WKWebView / WebKitGTK / WebView2），不引第三方依赖或前端构建链。
+- 标签栏在地址栏上方：显示主机名（去掉开头的 `www.`，无地址时「新标签页」）、每页关闭按钮和固定在最右侧的新建按钮；标签过多时横向滚动，新建按钮不随滚动移出。切换标签恢复其地址栏文本与页面；关闭当前标签页优先选右侧，否则左侧，关完最后一个保留一个空白页；关闭/切换会取消进行中的元素拾取。
+- 宽版提供真实 `WebView.Page().OpenDevTools()` 入口，作用于当前标签页，创建页面时显式启用 DevTools；停靠方式由平台 WebView 决定，不承诺自定义内嵌停靠。
+- 地址栏是当前标签页的导航输入；Enter 或前往按钮才加载。`localhost` 补 `http://`，其它无 scheme 的地址补 `https://`；后退 / 刷新 / 前往都是图标，只作用于当前标签页。
+- 内置 `jijm_browser` 打开网页时复用当前空白标签页，否则新建；达到 8 个上限后在当前标签页打开并提示。标签顺序、各页已提交 URL 和当前标签索引持久化到 settings（`browser_tabs` / `browser_tab`，`browser_url` 保留为当前页 URL），下次启动只恢复不加载。
 - 它属于本机：能打开什么取决于本机网络；远端 dev server 需要 Tailscale Serve / `ssh -L`，或由 worker 处理。
 - 拾取图标仅选择顶层文档元素，拒绝 iframe / object / embed 内部；可见文字、属性和 selector 均有界，不读输入值或整页 HTML。结果作为不可信引用追加到当前聊天草稿，保留原文、选区与附件，不自动发送。Esc、导航、切聊天、关闭面板或 120 秒超时会取消；chat/token/导航世代检查丢弃迟到结果。Eval 使用 pageWorld，结果不能视为可信 DOM 证据；绑定来源、取消、草稿保留与工具栏边界由回归测试覆盖。
 - 不把整个应用变成 WebView：Chat / Git / Files / Terminal / Shell 仍是 `ui` 原生组件；菜单、弹窗、Toast 仍由 mygo 绘制在它之上。

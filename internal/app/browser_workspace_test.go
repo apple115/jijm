@@ -17,7 +17,7 @@ var _ browserDevTools = browserView{}
 func TestBrowserWorkspaceDevToolsTargetsPage(t *testing.T) {
 	a, tt := inspectorLayoutFixture()
 	pane := &fakeBrowserDevTools{}
-	a.browser.pane = pane
+	a.setBrowserPane(pane)
 	a.inspector.width = 700
 	tt.Frame()
 	if err := tt.Click("browser devtools"); err != nil {
@@ -38,7 +38,7 @@ func TestBrowserWorkspaceDevToolsTargetsPage(t *testing.T) {
 		t.Fatal("narrow panel exposes wide tools")
 	}
 	a.inspector.width = 700
-	a.browser.pane = &fakeBrowserPane{}
+	a.setBrowserPane(&fakeBrowserPane{})
 	tt.Frame()
 	if _, ok := tt.Find("browser devtools"); ok {
 		t.Fatal("unsupported pane exposes fake inspector action")

@@ -45,7 +45,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	}
 	a := New("")
 	a.loadConfig()
-	if a.cfg != seed || a.restoreSessionID != seed.SessionID || a.restoreChatID != seed.ActiveChat {
+	if !settingsEqual(a.cfg, seed) || a.restoreSessionID != seed.SessionID || a.restoreChatID != seed.ActiveChat {
 		t.Fatalf("startup lost saved preferences or session metadata: %+v", a.cfg)
 	}
 	for target, want := range map[fontTarget]string{fontInterface: proportional, fontBody: mono, fontTerminal: mono} {
@@ -91,7 +91,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	seed.Fonts.Terminal = ""
 	restored := New("")
 	restored.loadConfig()
-	if restored.cfg != seed || restored.fontFamily(fontTerminal) != "monospace" {
+	if !settingsEqual(restored.cfg, seed) || restored.fontFamily(fontTerminal) != "monospace" {
 		t.Fatalf("reset did not survive startup or overwrote other settings: %+v", restored.cfg)
 	}
 }

@@ -1376,8 +1376,8 @@ var openLocalPath = func(path string) error {
 
 // settingsState is the only thing jijm persists (docs/architecture.md
 // 8.3): the last Claude session id as a fallback, the run the window
-// followed, the active chat, the window's size, the Browser tab's last
-// URL, and the preferences from the settings modal (model, theme,
+// followed, the active chat, the window's size, the Browser tabs and their
+// active index, and the preferences from the settings modal (model, theme,
 // notifications and the hc, Node and sidecar paths). An old file with just
 // session_id loads with the other fields at their defaults.
 type settingsState struct {
@@ -1386,7 +1386,11 @@ type settingsState struct {
 	SelectedProject string          `json:"selected_project,omitempty"`
 	ActiveChat      string          `json:"active_chat,omitempty"`
 	Window          *settingsWindow `json:"window,omitempty"`
-	BrowserURL      string          `json:"browser_url,omitempty"`
+	// BrowserURL is the active tab's committed URL. It precedes BrowserTabs
+	// and remains written for older files.
+	BrowserURL  string   `json:"browser_url,omitempty"`
+	BrowserTabs []string `json:"browser_tabs,omitempty"`
+	BrowserTab  int      `json:"browser_tab,omitempty"`
 
 	// Model is the SDK model id sent to a new sidecar; empty means the
 	// CLI's configured model.
@@ -1427,14 +1431,11 @@ type settingsWindow struct {
 }
 
 // restoreSettings applies the saved run, chat, project, window size and
-// Browser URL. Start calls it with the file it read; the run is waited
+// Browser tabs. Start calls it with the file it read; the run is waited
 // for until a snapshot lists it, the chat id is resolved when jijm.chats
-// arrives, and the Browser address is filled without loading the page.
+// arrives, and the Browser tabs are restored without loading their pages.
 func (a *App) restoreSettings(s settingsState) {
-	if url := strings.TrimSpace(s.BrowserURL); url != "" {
-		a.browser.address = url
-		a.browser.saved = url
-	}
+	a.restoreBrowserTabs(s)
 	if s.SelectedRun != "" {
 		a.pendingSelect = s.SelectedRun
 		a.restoringSelection = true
