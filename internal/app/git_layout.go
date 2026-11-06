@@ -18,12 +18,35 @@ func gitAuthor(commit git.Commit) string {
 	return commit.Author + " <" + commit.Email + ">"
 }
 
+const (
+	gitNavRatio    float32 = 0.46
+	gitNavMaxWidth float32 = 340
+)
+
+// gitNavWidth keeps the navigation readable in the wide split without
+// letting it squeeze the diff on large windows.
+func gitNavWidth(inspector float32) float32 {
+	return min(inspector*gitNavRatio, gitNavMaxWidth)
+}
+
+// gitDetailOpen reports whether the pane on the right of the navigation has
+// content. The separator is drawn only then, so the empty state does not end
+// in a dangling vertical line.
+func (a *App) gitDetailOpen() bool {
+	return a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" || a.git.allChanges
+}
+
 func (a *App) gitWideBody(c *ui.Context) {
 	t := c.Theme()
 	a.gitErrorText(c)
+	detailOpen := a.gitDetailOpen()
+	border := float32(0)
+	if detailOpen {
+		border = 0.5
+	}
 	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("git wide workspace").Children(func() {
-		ui.Column(c).Width(a.inspectorWidth(c)*0.46).Shrink(0).FillHeight().MinHeight(0).
-			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("git navigation").Children(func() {
+		ui.Column(c).Width(gitNavWidth(a.inspectorWidth(c))).Shrink(0).FillHeight().MinHeight(0).
+			BorderWidth(0, border, 0, 0).BorderColor(t.Border).Label("git navigation").Children(func() {
 			ui.Row(c).Gap(4).Padding(6, 8).Children(func() {
 				changes := ui.ButtonBase(c).Label("git changes").Tooltip("变更").Padding(5).Children(func() { ui.Icon(c, iconFile).FontSize(12) })
 				if !a.git.historyTab {
@@ -39,7 +62,7 @@ func (a *App) gitWideBody(c *ui.Context) {
 				if history.Clicked() {
 					a.git.historyTab = true
 				}
-				ui.Text(c, gitTrackText(a.git.data.Status)).FontSize(12).SingleLine().Grow(1).Tooltip(gitTrackText(a.git.data.Status))
+				ui.Spacer(c)
 			})
 			if a.git.historyTab {
 				a.gitLogView(c)
@@ -49,12 +72,12 @@ func (a *App) gitWideBody(c *ui.Context) {
 			}
 		})
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("git detail").Children(func() {
-			if a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" || a.git.allChanges {
+			if detailOpen {
 				a.gitDiffView(c)
 			} else {
-				ui.Column(c).Grow(1).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconGit).FontSize(24).TextColor(t.TextMuted)
-					ui.Text(c, a.git.data.Status.Branch).Font("monospace").FontSize(12).TextColor(t.TextMuted)
+				ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
+					ui.Icon(c, iconGit).FontSize(26).TextColor(t.TextMuted).
+						Label("git detail empty").Tooltip("选择变更或提交查看 diff")
 				})
 			}
 		})
@@ -76,7 +99,9 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().Padding(0, 8).Children(func() {
 			for _, commit := range a.git.data.Log.Commits {
-				row := ui.ButtonBase(c).FillWidth().Height(24).Gap(5).Padding(0).Label("commit " + commit.Hash).
+				// The row and Git's own connector lines must share one line
+				// height; a taller row leaves gaps the pipe glyphs cannot bridge.
+				row := ui.ButtonBase(c).FillWidth().Gap(5).Padding(0).Label("commit " + commit.Hash).
 					Tooltip(commit.Hash + "\n" + commitTimeTip(commit) + "\n" + commit.Parents).Children(func() {
 					ui.Text(c, commit.Graph).Font("monospace").FontSize(12).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
 					ui.Text(c, commit.Short).Font("monospace").FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)

@@ -1016,7 +1016,10 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, st.Branch).Font("monospace").FontSize(12).SingleLine().Grow(1)
+		ui.Text(c, gitTrackText(st)).Font("monospace").FontSize(12).SingleLine().Grow(1).Tooltip(gitTrackText(st))
+		if st.Truncated {
+			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
+		}
 		a.gitWorktreeSelector(c)
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
@@ -1149,16 +1152,6 @@ func (a *App) gitPanelBody(c *ui.Context) {
 }
 
 func (a *App) gitNarrowBody(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(6, 12).Children(func() {
-		ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted)
-		ui.Text(c, gitTrackText(a.git.data.Status)).Font("monospace").
-			FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
-		if a.git.data.Status.Truncated {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-				Tooltip("状态输出已截断")
-		}
-	})
 	a.gitErrorText(c)
 
 	a.gitChangesView(c)
@@ -1214,7 +1207,7 @@ func (a *App) gitChangesView(c *ui.Context) {
 					path = e.Orig + " → " + e.Path
 				}
 				ui.Text(c, path).Font("monospace").FontSize(12).
-					TextColor(t.Text).SingleLine()
+					TextColor(t.Text).SingleLine().Tooltip(path)
 			}
 		}).Grow(1)
 		if table.Changed() && a.git.selectedRow >= 0 && a.git.selectedRow < rows {

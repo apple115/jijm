@@ -205,6 +205,12 @@ func (a *App) refreshGitRepositories() { a.ensureGitRepositories(true); a.loadGi
 
 func (a *App) gitRepositorySelector(c *ui.Context) {
 	r := &a.git.repositories
+	// A single repository needs no picker; the header already names the
+	// working tree. Keep the row while discovery is running, failed or
+	// truncated so its status stays visible.
+	if len(r.paths) <= 1 && !r.loading && r.err == "" && !r.limited {
+		return
+	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Gap(6).Padding(6, 12).AlignItems(ui.Center).Children(func() {
 		choice := r.selected
