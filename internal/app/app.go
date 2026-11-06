@@ -132,6 +132,12 @@ type App struct {
 	hcResolveErr error
 	// post is a test seam. Production leaves it nil and uses win.Update.
 	post func(func())
+	// appVersion, updaterEnabled and openUpdater are test seams. Production
+	// leaves them nil: mygo.App.Version, mygo.Updater.Enabled and the native
+	// updater window.
+	appVersion     func() string
+	updaterEnabled func() bool
+	openUpdater    func()
 
 	hc     *hc.Client
 	cancel context.CancelFunc

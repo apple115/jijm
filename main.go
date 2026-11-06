@@ -8,6 +8,7 @@ import (
 	"log"
 
 	"github.com/egoist/mygo"
+	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/app"
@@ -16,6 +17,10 @@ import (
 
 func main() {
 	mygo.App.SetName("jijm")
+	// The native update window. With no update feed in the build it never
+	// checks on its own; the sidebar entry explains that instead of opening
+	// an empty window.
+	mygo.Use(updaternative.Plugin)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	shell := app.New(hc.FindPath())

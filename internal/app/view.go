@@ -63,6 +63,7 @@ func (a *App) sidebar(c *ui.Context) {
 		})
 		a.runsPane(c)
 		a.machinesPane(c)
+		a.updatePane(c)
 		a.connPane(c)
 	})
 }
