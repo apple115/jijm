@@ -222,14 +222,15 @@ type App struct {
 
 	// inspector is the right column's tab state, terminal is the Terminal
 	// tab's live stream, files is the Files tab's own projection, browser
-	// is the window's WebView, and shell is the person's own terminal
-	// (inspector.go, terminal_panel.go, files_panel.go, browser_panel.go,
-	// shell.go).
+	// is the window's WebViews, computer mirrors one window of this Mac, and
+	// shell is the person's own terminal (inspector.go, terminal_panel.go,
+	// files_panel.go, browser_panel.go, computer_panel.go, shell.go).
 	inspector         inspectorState
 	terminal          terminalPanelState
 	terminalWorkspace terminalWorkspaceState
 	files             filesPanelState
 	browser           browserPanelState
+	computer          computerPanelState
 	shell             shellPanelState
 
 	draft       string
@@ -578,6 +579,7 @@ func (a *App) Stop() {
 	a.stopping = true
 	a.stopTerminal()
 	a.stopBrowser()
+	a.stopComputer()
 	a.stopShell()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()

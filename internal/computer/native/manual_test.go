@@ -1,0 +1,365 @@
+//go:build darwin && manual
+
+// Manual end-to-end checks. They need a WindowServer session and, for capture,
+// Screen Recording permission, so they stay out of the normal test run.
+//
+//	go test -tags manual -run TestManual -v ./internal/computer/native
+package native
+
+import (
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego/objc"
+)
+
+func TestManualPermissionsAndWindowList(t *testing.T) {
+	backend := New()
+	permissions := backend.Permissions()
+	t.Logf("permissions: screen=%v accessibility=%v postEvent=%v",
+		permissions.ScreenCapture, permissions.Accessibility, permissions.PostEvent)
+
+	windows, err := backend.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	t.Logf("List returned %d normal windows", len(windows))
+	shown := 0
+	for _, window := range windows {
+		if window.W < 100 || window.H < 100 {
+			continue
+		}
+		t.Logf("id=%d pid=%d owner=%q name=%q bounds=%.0f,%.0f %.0fx%.0f onScreen=%v",
+			window.ID, window.PID, window.Owner, window.Name,
+			window.X, window.Y, window.W, window.H, window.OnScreen)
+		shown++
+		if shown == 10 {
+			break
+		}
+	}
+	if len(windows) == 0 {
+		t.Fatal("no normal windows listed")
+	}
+}
+
+func TestManualCaptureOneFrame(t *testing.T) {
+	backend := New()
+	permissions := backend.Permissions()
+	if !permissions.ScreenCapture {
+		t.Skip("Screen Recording is not granted for this test process; grant it and rerun")
+	}
+
+	windows, err := backend.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var target Window
+	for _, window := range windows {
+		if window.OnScreen && window.W >= 300 && window.H >= 200 &&
+			window.Owner != "Window Server" && window.Owner != "Dock" {
+			target = window
+			break
+		}
+	}
+	if target.ID == 0 {
+		t.Skip("no suitable on-screen window to capture")
+	}
+	t.Logf("capturing window id=%d owner=%q bounds=%.0fx%.0f", target.ID, target.Owner, target.W, target.H)
+
+	frames := make(chan Frame, 1)
+	stop, err := backend.StartCapture(target.ID, 5, 1280, func(frame Frame) {
+		select {
+		case frames <- frame:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("StartCapture: %v", err)
+	}
+	defer stop()
+
+	select {
+	case frame := <-frames:
+		t.Logf("FRAME width=%d height=%d seq=%d bytes=%d", frame.W, frame.H, frame.Seq, len(frame.Pix))
+		if frame.W <= 0 || frame.H <= 0 {
+			t.Fatalf("bad frame dimensions %dx%d", frame.W, frame.H)
+		}
+		if len(frame.Pix) != frame.W*frame.H*4 {
+			t.Fatalf("pixel length = %d, want %d", len(frame.Pix), frame.W*frame.H*4)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("no frame within 20s")
+	}
+}
+
+func TestManualLookupWindow(t *testing.T) {
+	backend := New().(*backend)
+	windows, err := backend.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(windows) == 0 {
+		t.Skip("no windows to look up")
+	}
+	var lastErr error
+	tried := 0
+	for _, want := range windows {
+		if tried == 20 {
+			break
+		}
+		tried++
+		got, err := backend.lookupWindow(want.ID)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if got.ID != want.ID || got.PID != want.PID || got.Owner != want.Owner ||
+			got.X != want.X || got.Y != want.Y || got.W != want.W || got.H != want.H {
+			t.Fatalf("lookup mismatch:\n got %+v\nwant %+v", got, want)
+		}
+		t.Logf("lookupWindow(%d) = %q %.0fx%.0f after %d attempts", got.ID, got.Owner, got.W, got.H, tried)
+		return
+	}
+	t.Fatalf("lookup failed for %d windows: %v", tried, lastErr)
+}
+
+func TestManualScreenCaptureKitSurface(t *testing.T) {
+	if err := screenCaptureKit(); err != nil {
+		t.Fatalf("ScreenCaptureKit: %v", err)
+	}
+	for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream"} {
+		if objcClass(name) == 0 {
+			t.Fatalf("class %s missing", name)
+		}
+	}
+
+	class, err := captureOutputStreamClass()
+	if err != nil {
+		t.Fatalf("captureOutputStreamClass: %v", err)
+	}
+	output := objc.ID(class).Send(selAlloc).Send(selInit)
+	if output == 0 {
+		t.Fatal("could not instantiate the stream output")
+	}
+	defer releaseObject(output)
+	protocol, err := streamOutputProtocol()
+	if err != nil {
+		t.Fatalf("streamOutputProtocol: %v", err)
+	}
+	if !objc.Send[bool](output, objc.RegisterName("conformsToProtocol:"), protocol) {
+		t.Fatal("output class does not conform to SCStreamOutput")
+	}
+
+	config := objc.ID(objc.GetClass("SCStreamConfiguration")).Send(selAlloc).Send(selInit)
+	if config == 0 {
+		t.Fatal("could not instantiate SCStreamConfiguration")
+	}
+	defer releaseObject(config)
+	if !respondsTo(config, selSetWidth) {
+		t.Fatal("SCStreamConfiguration does not respond to setWidth:")
+	}
+	if respondsTo(config, objc.RegisterName("jijmMissingSelector:")) {
+		t.Fatal("respondsToSelector reported a missing selector as present")
+	}
+	config.Send(selSetWidth, int64(1280))
+	config.Send(selSetHeight, int64(720))
+	config.Send(selSetQueueDepth, int64(1))
+	config.Send(selSetShowsCursor, false)
+	config.Send(selSetPixelFormat, pixelFormatBGRA)
+	config.Send(selSetCapturesAudio, false)
+
+	if got := objc.Send[int64](config, objc.RegisterName("width")); got != 1280 {
+		t.Fatalf("width = %d", got)
+	}
+	if got := objc.Send[int64](config, objc.RegisterName("height")); got != 720 {
+		t.Fatalf("height = %d", got)
+	}
+	if got := objc.Send[int64](config, objc.RegisterName("queueDepth")); got != 1 {
+		t.Fatalf("queueDepth = %d", got)
+	}
+	if got := objc.Send[bool](config, objc.RegisterName("showsCursor")); got {
+		t.Fatal("showsCursor = true")
+	}
+	if got := objc.Send[uint32](config, objc.RegisterName("pixelFormat")); got != pixelFormatBGRA {
+		t.Fatalf("pixelFormat = %#x", got)
+	}
+
+	createQueue, err := dispatchQueueCreate()
+	if err != nil {
+		t.Fatalf("dispatchQueueCreate: %v", err)
+	}
+	queue := createQueue("jijm.computer.native.manual", 0)
+	if queue == 0 {
+		t.Fatal("dispatch_queue_create returned nil")
+	}
+	releaseObject(objc.ID(queue))
+
+	// Verify RegisterClass emitted the encoding purego derived for the
+	// SCStreamOutput callback: void, self, _cmd, id, pointer, NSInteger.
+	libobjc, err := openFramework("/usr/lib/libobjc.A.dylib")
+	if err != nil {
+		t.Fatalf("libobjc: %v", err)
+	}
+	var (
+		classGetInstanceMethod func(objc.Class, objc.SEL) uintptr
+		methodGetTypeEncoding  func(uintptr) string
+	)
+	if err := bindFunc(libobjc, "class_getInstanceMethod", &classGetInstanceMethod); err != nil {
+		t.Fatalf("class_getInstanceMethod: %v", err)
+	}
+	if err := bindFunc(libobjc, "method_getTypeEncoding", &methodGetTypeEncoding); err != nil {
+		t.Fatalf("method_getTypeEncoding: %v", err)
+	}
+	method := classGetInstanceMethod(class, selStreamDidOutput)
+	if method == 0 {
+		t.Fatal("stream:didOutputSampleBuffer:ofType: is not installed")
+	}
+	if encoding := methodGetTypeEncoding(method); encoding != "v@:@^vq" {
+		t.Fatalf("stream output method encoding = %q, want %q", encoding, "v@:@^vq")
+	}
+
+	// Dispatch the selector through the runtime. The state is already stopped,
+	// so handle() returns before touching the fake sample buffer; this exercises
+	// the ObjC -> NewIMP -> Go callback path without capture permission.
+	state := newCaptureState(func(Frame) { t.Error("stopped state delivered a frame") }, 0)
+	state.stopped = true
+	captureRegistry.Store(output, state)
+	fakeSample := new(byte)
+	objc.Send[objc.ID](output, selStreamDidOutput, objc.ID(0), unsafe.Pointer(fakeSample), scStreamOutputTypeScreen)
+	captureRegistry.Delete(output)
+
+	t.Log("ScreenCaptureKit classes, protocol conformance, method encoding, callback dispatch, configuration and dispatch queue verified")
+}
+
+type cgPoint struct {
+	X, Y float64
+}
+
+func TestManualEventABI(t *testing.T) {
+	cg, err := coreGraphics()
+	if err != nil {
+		t.Fatalf("CoreGraphics: %v", err)
+	}
+	cf, err := coreFoundation()
+	if err != nil {
+		t.Fatalf("CoreFoundation: %v", err)
+	}
+	handle, err := openFramework(frameworkCoreGraphics)
+	if err != nil {
+		t.Fatalf("open CoreGraphics: %v", err)
+	}
+	var (
+		getLocation       func(uintptr) cgPoint
+		getWindowLocation func(uintptr) cgPoint
+		getInteger        func(uintptr, uint32) int64
+		getFlags          func(uintptr) uint64
+		getUnicode        func(uintptr, uint64, *uint64, *uint16)
+	)
+	if err := bindFunc(handle, "CGEventGetLocation", &getLocation); err != nil {
+		t.Fatalf("CGEventGetLocation: %v", err)
+	}
+	if err := bindFunc(handle, "CGEventGetIntegerValueField", &getInteger); err != nil {
+		t.Fatalf("CGEventGetIntegerValueField: %v", err)
+	}
+	if err := bindFunc(handle, "CGEventGetFlags", &getFlags); err != nil {
+		t.Fatalf("CGEventGetFlags: %v", err)
+	}
+	if err := bindFunc(handle, "CGEventKeyboardGetUnicodeString", &getUnicode); err != nil {
+		t.Fatalf("CGEventKeyboardGetUnicodeString: %v", err)
+	}
+	hasWindowLocation := bindFunc(handle, "CGEventGetWindowLocation", &getWindowLocation) == nil
+
+	mouse := cg.eventCreateMouse(0, eventLeftMouseDown, 123.5, 456.25, 0)
+	if mouse == 0 {
+		t.Fatal("CGEventCreateMouseEvent failed")
+	}
+	defer cf.release(mouse)
+	cg.eventSetIntegerValueField(mouse, fieldWindowNumber, 4242)
+	cg.eventSetIntegerValueField(mouse, fieldMouseEventSubtype, mouseEventSubtypeWindow)
+	if got := getInteger(mouse, fieldWindowNumber); got != 4242 {
+		t.Fatalf("window number = %d", got)
+	}
+	if got := getInteger(mouse, fieldMouseEventSubtype); got != 3 {
+		t.Fatalf("mouse subtype = %d", got)
+	}
+	point := getLocation(mouse)
+	if point.X != 123.5 || point.Y != 456.25 {
+		t.Fatalf("mouse location = %v", point)
+	}
+	if hasWindowLocation {
+		cg.eventSetWindowLocation(mouse, 10.5, 20.25)
+		local := getWindowLocation(mouse)
+		if local.X != 10.5 || local.Y != 20.25 {
+			t.Fatalf("window location = %v", local)
+		}
+	} else {
+		t.Log("CGEventGetWindowLocation unavailable; setter not round-tripped")
+	}
+
+	key := cg.eventCreateKeyboard(0, 36, true)
+	if key == 0 {
+		t.Fatal("CGEventCreateKeyboardEvent failed")
+	}
+	defer cf.release(key)
+	cg.eventSetFlags(key, flagShift|flagCommand)
+	if got := getFlags(key); got != flagShift|flagCommand {
+		t.Fatalf("flags = %#x", got)
+	}
+	payload := utf16Payload("hé😀")
+	cg.eventKeyboardSetUnicode(key, uint64(len(payload)), &payload[0])
+	out := make([]uint16, len(payload)+8)
+	var actual uint64
+	getUnicode(key, uint64(len(out)), &actual, &out[0])
+	if actual != uint64(len(payload)) {
+		t.Fatalf("unicode length actual=%d want=%d", actual, len(payload))
+	}
+	for i, want := range payload {
+		if out[i] != want {
+			t.Fatalf("unicode[%d] = %#x, want %#x", i, out[i], want)
+		}
+	}
+
+	scroll := cg.eventCreateScrollWheel(0, scrollEventUnitPixel, 2, -8, 12, 0)
+	if scroll == 0 {
+		t.Fatal("CGEventCreateScrollWheelEvent2 failed")
+	}
+	defer cf.release(scroll)
+	cg.eventSetLocation(scroll, 300.5, 400.25)
+	point = getLocation(scroll)
+	if point.X != 300.5 || point.Y != 400.25 {
+		t.Fatalf("scroll location = %v", point)
+	}
+	// kCGScrollWheelEventPointDeltaAxis1/2 for pixel-unit scrolling.
+	if got := getInteger(scroll, 96); got != -8 {
+		t.Fatalf("scroll vertical delta = %d, want -8", got)
+	}
+	if got := getInteger(scroll, 97); got != 12 {
+		t.Fatalf("scroll horizontal delta = %d, want 12", got)
+	}
+	t.Log("CGEvent mouse, keyboard, Unicode, flags and scroll round-trips verified")
+}
+
+func TestManualSkyLightDiscovery(t *testing.T) {
+	sl, err := skyLight()
+	if err != nil {
+		t.Skipf("SkyLight unavailable: %v", err)
+	}
+	connection := sl.mainConnectionID()
+	t.Logf("SLSMainConnectionID = %d", connection)
+
+	windows, err := New().List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(windows) == 0 {
+		t.Skip("no windows")
+	}
+	target := windows[0]
+	psn, err := processSerialNumber(sl, connection, target)
+	if err != nil {
+		t.Logf("process serial number unavailable without a GUI connection (expected): %v", err)
+		return
+	}
+	t.Logf("PSN for pid %d window %d = % x", target.PID, target.ID, psn)
+}

@@ -5,7 +5,8 @@
 // SDK emits is forwarded verbatim as an "event" so the Go side can map it to
 // ChatItems without knowing the SDK's internals.
 import readline from "node:readline";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 
 // stdout is the protocol. Anything else (SDK warnings, stray logs) goes to
 // stderr so it can never corrupt a frame.
@@ -15,6 +16,146 @@ console.info = (...args) => console.error(...args);
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
+
+// jijm_browser is a built-in MCP server: its tool asks the Go side to show a
+// page in jijm's Browser tab. The name is reserved so a user MCP
+// configuration can never shadow it.
+const BROWSER_SERVER = "jijm_browser";
+const BROWSER_TOOL = "mcp__jijm_browser__open";
+
+const browserServer = createSdkMcpServer({
+  name: BROWSER_SERVER,
+  version: "1.0.0",
+  instructions: "Open pages in jijm's built-in Browser tab.",
+  tools: [tool("open", "Open a URL in jijm's built-in Browser tab.", { url: z.string().describe("http(s) URL or host to open") }, async ({ url }) => {
+    const target = String(url || "").trim();
+    if (!target) return { content: [{ type: "text", text: "url is required" }], isError: true };
+    send({ type: "browser_open", url: target });
+    return { content: [{ type: "text", text: "Opening " + target + " in jijm's Browser tab." }] };
+  })],
+});
+
+// jijm_computer is the second built-in MCP server: it inspects and drives the
+// window mirrored in jijm's Computer tab. Every call is a round trip to Go as
+// a computer_request/computer_result pair, because only the Computer manager
+// can see or operate the window. Input tools act on the mirrored window
+// alone; mirror chooses it and opens the panel.
+const COMPUTER_SERVER = "jijm_computer";
+// Each tool is pre-approved by its fully qualified name, never a server
+// wildcard, so canUseTool can keep denying every other mcp__ tool.
+const COMPUTER_TOOLS = [
+  "mcp__jijm_computer__list",
+  "mcp__jijm_computer__mirror",
+  "mcp__jijm_computer__screenshot",
+  "mcp__jijm_computer__window_info",
+  "mcp__jijm_computer__click",
+  "mcp__jijm_computer__type",
+  "mcp__jijm_computer__keys",
+  "mcp__jijm_computer__scroll",
+];
+const COMPUTER_TOOL_SET = new Set(COMPUTER_TOOLS);
+const RESERVED_SERVERS = [BROWSER_SERVER, COMPUTER_SERVER];
+
+// A Go answer that never arrives must not leave the tool call hanging. The
+// caller still fails visibly when this expires.
+const computerTimeoutMs = Number(process.env.JIJM_COMPUTER_TIMEOUT_MS) || 30000;
+// pendingComputer maps a computer_request id to the tool call waiting for
+// Go's answer.
+const pendingComputer = new Map();
+let computerRequestSeq = 0;
+
+function requestComputer(op, args) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++computerRequestSeq;
+    const timer = setTimeout(() => {
+      pendingComputer.delete(requestId);
+      reject(new Error(`computer ${op} timed out`));
+    }, computerTimeoutMs);
+    timer.unref?.();
+    pendingComputer.set(requestId, { resolve, reject, timer });
+    send({ type: "computer_request", request_id: requestId, op, args: args || {} });
+  });
+}
+
+// settleComputer resolves one waiting call. A late answer for a timed-out or
+// closed request is ignored.
+function settleComputer(cmd) {
+  const pending = pendingComputer.get(cmd.request_id);
+  if (!pending) return;
+  pendingComputer.delete(cmd.request_id);
+  clearTimeout(pending.timer);
+  if (cmd.ok) pending.resolve(cmd.payload);
+  else pending.reject(new Error(String(cmd.error || "computer request failed")));
+}
+
+// expireComputers rejects every waiting call on close or shutdown, so no
+// tool call outlives the conversation that issued it.
+function expireComputers(message) {
+  if (pendingComputer.size === 0) return;
+  const pending = [...pendingComputer.values()];
+  pendingComputer.clear();
+  for (const entry of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error(message));
+  }
+}
+
+// computerContent maps Go's payload to MCP content. A screenshot payload is
+// the same {media_type, data} pair a turn image uses; everything else is
+// text, preferring an explicit text field over raw JSON.
+function computerContent(op, payload) {
+  if (op === "screenshot" && payload && typeof payload === "object" &&
+    typeof payload.media_type === "string" && typeof payload.data === "string") {
+    return { content: [imageBlock(payload)] };
+  }
+  const text = typeof payload === "string"
+    ? payload
+    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
+  return { content: [{ type: "text", text }] };
+}
+
+function computerTool(name, description, schema, op) {
+  return tool(name, description, schema, async (args) => {
+    try {
+      return computerContent(op, await requestComputer(op, args && typeof args === "object" ? args : {}));
+    } catch (err) {
+      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
+    }
+  });
+}
+
+const computerServer = createSdkMcpServer({
+  name: COMPUTER_SERVER,
+  version: "1.0.0",
+  instructions: "Inspect and drive the window mirrored in jijm's Computer tab. Input tools act only on that window; mirror chooses it and opens the tab.",
+  tools: [
+    computerTool("list", "List the windows available to mirror. Does not change the mirrored window.", {}, "list"),
+    computerTool("mirror", "Mirror one window in jijm's Computer tab and open the panel. Input tools act only on this window.", {
+      window: z.string().describe("window id or title returned by list"),
+    }, "mirror"),
+    computerTool("screenshot", "Capture the currently mirrored window as an image.", {}, "screenshot"),
+    computerTool("window_info", "Describe the currently mirrored window.", {}, "window_info"),
+    computerTool("click", "Click inside the currently mirrored window.", {
+      x: z.number().min(0).max(1).describe("normalized x, 0 at the window's left edge and 1 at its right edge"),
+      y: z.number().min(0).max(1).describe("normalized y, 0 at the window's top edge and 1 at its bottom edge"),
+      button: z.enum(["left", "right", "middle"]).optional().describe("mouse button, left by default"),
+      clicks: z.number().int().min(1).max(3).optional().describe("click count, 1 by default"),
+    }, "click"),
+    computerTool("type", "Type text into the currently mirrored window.", {
+      text: z.string().describe("text to type"),
+      enter: z.boolean().optional().describe("press Enter after typing, false by default"),
+    }, "type"),
+    computerTool("keys", "Press a key combination in the currently mirrored window.", {
+      keys: z.string().describe("one combination: enter, esc, tab, space, backspace, delete, home, end, pageup, pagedown, up, down, left, right, or a letter or digit with modifiers such as cmd+c or ctrl+shift+t"),
+    }, "keys"),
+    computerTool("scroll", "Scroll the currently mirrored window.", {
+      x: z.number().min(0).max(1).optional().describe("normalized x, 0 at the window's left edge and 1 at its right edge"),
+      y: z.number().min(0).max(1).optional().describe("normalized y, 0 at the window's top edge and 1 at its bottom edge"),
+      delta_x: z.number().optional().describe("normalized horizontal scroll delta, 0 by default"),
+      delta_y: z.number().optional().describe("normalized vertical scroll delta, positive scrolls down, 0 by default"),
+    }, "scroll"),
+  ],
+});
 
 // InputQueue is the AsyncIterable the SDK reads user messages from. It stays
 // open across turns: one query/session, many turns.
@@ -403,7 +544,14 @@ async function manageMcp(cmd) {
       // Keep both sets while reporting removal/connection failures, to redact
       // credentials belonging to either the old or new configuration.
       managedMcpServers = { ...managedMcpServers, ...next };
-      const result = await session.setMcpServers(next);
+      // setMcpServers replaces the session's dynamic servers, including the
+      // in-process ones, so both built-in servers are sent every time;
+      // managedMcpServers itself stays user-only for status and redaction.
+      const result = await session.setMcpServers({
+        ...next,
+        [BROWSER_SERVER]: browserServer,
+        [COMPUTER_SERVER]: computerServer,
+      });
       errors = result.errors || {};
       await reportMcp(cmd.request_id, errors);
       managedMcpServers = next;
@@ -509,12 +657,18 @@ async function start(cmd) {
 
   try {
     managedMcpServers = mcpConfigs(cmd.mcp_servers);
-    options.mcpServers = managedMcpServers;
+    // The built-in browser and computer servers ride alongside the person's
+    // servers but stay out of managedMcpServers, so the MCP capability
+    // controls never treat them as user-configured servers.
+    options.mcpServers = {
+      ...managedMcpServers,
+      [BROWSER_SERVER]: browserServer,
+      [COMPUTER_SERVER]: computerServer,
+    };
     // Paths are jijm-generated instruction-only snapshots, never a selected
     // user's plugin directory. Go validates and rebuilds them before startup.
     if (Array.isArray(cmd.managed_skills)) {
       options.plugins = cmd.managed_skills.map(skill => ({ type: "local", path: skill.path, skipMcpDiscovery: true }));
-      options.skills = cmd.managed_skills.map(skill => skill.name);
     }
     session = query({ prompt: queue, options });
   } catch (err) {

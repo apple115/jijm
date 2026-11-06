@@ -1,0 +1,415 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"jijm/internal/computer"
+)
+
+const (
+	// computerToolTimeout leaves room under the sidecar's 30 second expiry,
+	// so the agent always receives this bridge's clearer error instead of a
+	// generic timeout.
+	computerToolTimeout = 20 * time.Second
+	// computerToolMaxImageBytes bounds one base64 screenshot payload.
+	computerToolMaxImageBytes = 8 << 20
+)
+
+// computerTool runs one jijm_computer operation for the MCP bridge. Every
+// operation works against the shared manager, so the panel and the agent see
+// the same mirrored window.
+func (a *App) computerTool(ctx context.Context, op string, args map[string]any) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, computerToolTimeout)
+	defer cancel()
+	if args == nil {
+		args = map[string]any{}
+	}
+	switch op {
+	case "list":
+		return a.computerToolList(ctx)
+	case "mirror":
+		return a.computerToolMirror(ctx, args)
+	case "screenshot":
+		return a.computerToolScreenshot(ctx)
+	case "window_info":
+		return a.computerToolWindowInfo(ctx)
+	case "click":
+		return a.computerToolClick(ctx, args)
+	case "type":
+		return a.computerToolType(ctx, args)
+	case "keys":
+		return a.computerToolKeys(ctx, args)
+	case "scroll":
+		return a.computerToolScroll(ctx, args)
+	default:
+		return nil, fmt.Errorf("unknown computer operation %q", op)
+	}
+}
+
+func (a *App) computerToolList(ctx context.Context) (map[string]any, error) {
+	windows, err := a.computerManager().List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(windows) == 0 {
+		return map[string]any{"text": "no windows are available to mirror"}, nil
+	}
+	lines := make([]string, len(windows))
+	for i, window := range windows {
+		lines[i] = computerToolWindowLine(window)
+	}
+	return map[string]any{"text": fmt.Sprintf("%d window(s):\n%s", len(windows), strings.Join(lines, "\n"))}, nil
+}
+
+// computerToolMirror finds one window by id or title, mirrors it and opens the
+// panel on it. The panel does its own Mirror afterwards; the manager treats
+// the identical call as a no-op.
+func (a *App) computerToolMirror(ctx context.Context, args map[string]any) (map[string]any, error) {
+	query, err := computerStringArg(args, "window")
+	if err != nil {
+		return nil, err
+	}
+	manager := a.computerManager()
+	windows, err := manager.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	window, err := resolveComputerWindow(windows, query)
+	if err != nil {
+		return nil, err
+	}
+	if err := manager.Mirror(ctx, window.ID); err != nil {
+		return nil, err
+	}
+	a.computerPostUI(func() {
+		a.git.open = true
+		a.selectInspectorTab(inspectorComputer)
+		a.computerSelectWindow(window.ID)
+	})
+	return map[string]any{"text": fmt.Sprintf("mirroring %s in the Computer tab", computerToolWindowName(window))}, nil
+}
+
+func (a *App) computerToolScreenshot(ctx context.Context) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	pix, width, height, _, ok := a.computerManager().LatestFrame()
+	if !ok {
+		return nil, errors.New("no frame is available yet; mirror a window and try again")
+	}
+	return computerScreenshotPayload(pix, width, height, computerToolMaxImageBytes)
+}
+
+// computerScreenshotPayload encodes one RGBA frame as the MCP image payload,
+// refusing anything whose base64 form would exceed limit bytes.
+func computerScreenshotPayload(pix []byte, width, height, limit int) (map[string]any, error) {
+	picture := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}
+	var buffer bytes.Buffer
+	if err := png.Encode(&buffer, picture); err != nil {
+		return nil, fmt.Errorf("encode screenshot: %w", err)
+	}
+	data := base64.StdEncoding.EncodeToString(buffer.Bytes())
+	if len(data) > limit {
+		return nil, fmt.Errorf("screenshot is too large: %d encoded bytes, limit %d", len(data), limit)
+	}
+	return map[string]any{"media_type": "image/png", "data": data}, nil
+}
+
+func (a *App) computerToolWindowInfo(ctx context.Context) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	manager := a.computerManager()
+	window, ok := manager.Window()
+	if !ok {
+		return nil, computer.ErrNoWindow
+	}
+	permissions, status := manager.Status()
+	if status == "" {
+		status = "ok"
+	}
+	frame := "none"
+	if _, width, height, seq, ok := manager.LatestFrame(); ok {
+		frame = fmt.Sprintf("%dx%d seq %d", width, height, seq)
+	}
+	lines := []string{
+		fmt.Sprintf("id: %d", window.ID),
+		fmt.Sprintf("pid: %d", window.PID),
+		fmt.Sprintf("owner: %s", window.Owner),
+		fmt.Sprintf("name: %s", window.Name),
+		fmt.Sprintf("bounds: %g,%g %gx%g", window.X, window.Y, window.W, window.H),
+		fmt.Sprintf("on_screen: %t", window.OnScreen),
+		"frame: " + frame,
+		fmt.Sprintf("screen_capture: %t", permissions.ScreenCapture),
+		fmt.Sprintf("accessibility: %t", permissions.Accessibility),
+		fmt.Sprintf("post_event: %t", permissions.PostEvent),
+		"status: " + status,
+	}
+	return map[string]any{"text": strings.Join(lines, "\n")}, nil
+}
+
+func (a *App) computerToolClick(ctx context.Context, args map[string]any) (map[string]any, error) {
+	x, err := computerFractionArg(args, "x")
+	if err != nil {
+		return nil, err
+	}
+	y, err := computerFractionArg(args, "y")
+	if err != nil {
+		return nil, err
+	}
+	button := "left"
+	if raw, ok := args["button"]; ok && raw != nil {
+		text, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("button must be a string")
+		}
+		if trimmed := strings.ToLower(strings.TrimSpace(text)); trimmed != "" {
+			button = trimmed
+		}
+	}
+	clicks := 1
+	if raw, ok := args["clicks"]; ok && raw != nil {
+		number, ok := computerNumber(raw)
+		if !ok {
+			return nil, errors.New("clicks must be a number")
+		}
+		if number < 1 || number != math.Trunc(number) {
+			return nil, errors.New("clicks must be a whole number of at least 1")
+		}
+		clicks = int(number)
+	}
+	manager := a.computerManager()
+	if err := manager.Click(ctx, x, y, button, clicks); err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": fmt.Sprintf("clicked %s at %.3f, %.3f with the %s button (%d click(s))",
+		computerToolTarget(manager), x, y, button, clicks)}, nil
+}
+
+func (a *App) computerToolType(ctx context.Context, args map[string]any) (map[string]any, error) {
+	raw, ok := args["text"]
+	if !ok || raw == nil {
+		return nil, errors.New("text is required")
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return nil, errors.New("text must be a string")
+	}
+	enter := false
+	if raw, ok := args["enter"]; ok && raw != nil {
+		value, ok := raw.(bool)
+		if !ok {
+			return nil, errors.New("enter must be a boolean")
+		}
+		enter = value
+	}
+	manager := a.computerManager()
+	if err := manager.Type(ctx, text, enter); err != nil {
+		return nil, err
+	}
+	suffix := ""
+	if enter {
+		suffix = " and pressed Enter"
+	}
+	return map[string]any{"text": fmt.Sprintf("typed %d character(s) into %s%s",
+		utf8.RuneCountInString(text), computerToolTarget(manager), suffix)}, nil
+}
+
+func (a *App) computerToolKeys(ctx context.Context, args map[string]any) (map[string]any, error) {
+	combination, err := computerStringArg(args, "keys")
+	if err != nil {
+		return nil, err
+	}
+	keyCode, modifiers, text, err := computer.ParseKeyCombo(combination)
+	if err != nil {
+		return nil, err
+	}
+	manager := a.computerManager()
+	if err := manager.Keys(ctx, keyCode, modifiers, text); err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": fmt.Sprintf("pressed %s in %s", combination, computerToolTarget(manager))}, nil
+}
+
+func (a *App) computerToolScroll(ctx context.Context, args map[string]any) (map[string]any, error) {
+	dx, err := computerDeltaArg(args, "delta_x")
+	if err != nil {
+		return nil, err
+	}
+	dy, err := computerDeltaArg(args, "delta_y")
+	if err != nil {
+		return nil, err
+	}
+	manager := a.computerManager()
+	if err := manager.Scroll(ctx, dx, dy); err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": fmt.Sprintf("scrolled %s by %.3f, %.3f", computerToolTarget(manager), dx, dy)}, nil
+}
+
+// resolveComputerWindow finds one window by id, then by a case-insensitive
+// exact name or owner, then by a unique substring. Anything else is an error
+// that lists the candidates, so the agent can retry with an id.
+func resolveComputerWindow(windows []computer.Window, query string) (computer.Window, error) {
+	query = strings.TrimSpace(query)
+	if id, err := strconv.ParseUint(query, 10, 32); err == nil {
+		for _, window := range windows {
+			if window.ID == uint32(id) {
+				return window, nil
+			}
+		}
+	}
+	var exact []computer.Window
+	for _, window := range windows {
+		if strings.EqualFold(window.Name, query) || strings.EqualFold(window.Owner, query) {
+			exact = append(exact, window)
+		}
+	}
+	switch len(exact) {
+	case 1:
+		return exact[0], nil
+	case 0:
+	default:
+		return computer.Window{}, fmt.Errorf("window %q is ambiguous; choose one by id:\n  %s",
+			query, computerToolCandidates(exact))
+	}
+	var partial []computer.Window
+	lower := strings.ToLower(query)
+	for _, window := range windows {
+		if strings.Contains(strings.ToLower(window.Name), lower) || strings.Contains(strings.ToLower(window.Owner), lower) {
+			partial = append(partial, window)
+		}
+	}
+	switch len(partial) {
+	case 1:
+		return partial[0], nil
+	case 0:
+		return computer.Window{}, fmt.Errorf("no window matches %q; available windows:\n  %s",
+			query, computerToolCandidates(windows))
+	default:
+		return computer.Window{}, fmt.Errorf("window %q matches more than one; choose one by id:\n  %s",
+			query, computerToolCandidates(partial))
+	}
+}
+
+func computerToolWindowLine(window computer.Window) string {
+	return fmt.Sprintf("id=%d owner=%q name=%q bounds=%g,%g %gx%g on_screen=%t",
+		window.ID, window.Owner, window.Name, window.X, window.Y, window.W, window.H, window.OnScreen)
+}
+
+func computerToolCandidates(windows []computer.Window) string {
+	if len(windows) == 0 {
+		return "none"
+	}
+	lines := make([]string, len(windows))
+	for i, window := range windows {
+		lines[i] = computerToolWindowLine(window)
+	}
+	return strings.Join(lines, "\n  ")
+}
+
+func computerToolWindowName(window computer.Window) string {
+	owner := strings.TrimSpace(window.Owner)
+	name := strings.TrimSpace(window.Name)
+	switch {
+	case owner != "" && name != "":
+		return owner + " · " + name
+	case name != "":
+		return name
+	case owner != "":
+		return owner
+	default:
+		return fmt.Sprintf("window %d", window.ID)
+	}
+}
+
+func computerToolTarget(manager *computer.Manager) string {
+	if window, ok := manager.Window(); ok {
+		return computerToolWindowName(window)
+	}
+	return "the mirrored window"
+}
+
+func computerStringArg(args map[string]any, name string) (string, error) {
+	raw, ok := args[name]
+	if !ok || raw == nil {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string", name)
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fmt.Errorf("%s is required", name)
+	}
+	return text, nil
+}
+
+func computerFractionArg(args map[string]any, name string) (float64, error) {
+	value, err := computerOptionalNumber(args, name)
+	if err != nil {
+		return 0, err
+	}
+	if value == nil {
+		return 0, fmt.Errorf("%s is required and normalized to 0..1", name)
+	}
+	number := *value
+	if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
+		return 0, fmt.Errorf("%s must be normalized to 0..1", name)
+	}
+	return number, nil
+}
+
+func computerDeltaArg(args map[string]any, name string) (float64, error) {
+	value, err := computerOptionalNumber(args, name)
+	if err != nil {
+		return 0, err
+	}
+	if value == nil {
+		return 0, nil
+	}
+	return *value, nil
+}
+
+func computerOptionalNumber(args map[string]any, name string) (*float64, error) {
+	raw, ok := args[name]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	number, ok := computerNumber(raw)
+	if !ok {
+		return nil, fmt.Errorf("%s must be a number", name)
+	}
+	return &number, nil
+}
+
+func computerNumber(value any) (float64, bool) {
+	switch number := value.(type) {
+	case float64:
+		return number, true
+	case float32:
+		return float64(number), true
+	case int:
+		return float64(number), true
+	case int32:
+		return float64(number), true
+	case int64:
+		return float64(number), true
+	}
+	return 0, false
+}

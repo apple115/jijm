@@ -14,6 +14,8 @@ const (
 	inspectorTerminal
 	inspectorFiles
 	inspectorBrowser
+	inspectorComputer
+	inspectorCapabilities
 )
 
 // inspectorState is the tab the column shows. Whether the column is open
@@ -25,6 +27,12 @@ type inspectorState struct {
 }
 
 func (a *App) inspectorView(c *ui.Context) {
+	// A tab switch that did not go through selectInspectorTab (a chat
+	// link, or the capabilities shortcut) must not leave the Computer tab
+	// capturing under another panel.
+	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
+		a.stopComputerMirror()
+	}
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(t.Surface).
 		Children(func() {

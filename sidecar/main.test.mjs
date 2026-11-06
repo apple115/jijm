@@ -27,6 +27,12 @@ const mockSDK = `
 const commands = ${JSON.stringify(commands)};
 const models = ${JSON.stringify(models)};
 const replacement = ${JSON.stringify(replacement)};
+export function createSdkMcpServer(options) {
+  return {type:'sdk', name:options.name, tools:options.tools};
+}
+export function tool(name, description, schema, handler) {
+  return {name, description, schema, handler};
+}
 export function query({prompt, options}) {
   const mode = process.env.JIJM_PROTOCOL_TEST;
   const items = [];
@@ -640,13 +646,17 @@ test("MCP replacement, redacted status, reconnect and removal use SDK controls",
   assert.ok(!JSON.stringify(state).includes('fixture-secret'));
   assert.ok(state.servers.every(server => !Object.hasOwn(server, 'config')));
   assert.match(state.errors[0], /redacted/);
+  // The browser tool survives the dynamic MCP replacement.
+  c.turn('browser open');
+  assert.equal((await c.wait(f => f.type === 'browser_open')).url, 'https://example.com/');
   c.send({type:'reconnect_mcp',server:'auth',request_id:2});
   await c.wait(f => f.type === 'mcp_status' && f.request_id === 2);
   assert.ok(c.frames.some(f => f.event?.type === 'mcp_reconnect' && f.event.server === 'auth'));
   c.send({type:'reconnect_mcp',server:'unknown',request_id:3});
   assert.equal((await c.wait(f => f.request_id === 3)).scope, 'mcp');
   c.send({type:'set_mcp_servers',request_id:4,mcp_servers:{}});
-  assert.deepEqual((await c.wait(f => f.type === 'mcp_status' && f.request_id === 4)).servers, []);
+  const cleared = (await c.wait(f => f.type === 'mcp_status' && f.request_id === 4)).servers;
+  assert.deepEqual(cleared.map(server => server.name), ['jijm_browser','jijm_computer']);
   c.send({type:'set_mcp_servers',request_id:5,mcp_servers:{injected:{type:'sdk'}}});
   assert.equal((await c.wait(f => f.request_id === 5)).scope, 'mcp');
 });
