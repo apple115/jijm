@@ -21,6 +21,10 @@ const (
 	// rest is dropped and the header marks the preview truncated.
 	filesPreviewLimit = 512 * 1024
 	filesTimeout      = 20 * time.Second
+
+	// filesKindDir marks a file operation result that found a directory. The
+	// panel lists it instead of showing a file error.
+	filesKindDir = "dir"
 )
 
 // filesRPC is the part of *hc.Client the Files panel uses. It is an
@@ -45,9 +49,13 @@ type filesRequest struct {
 	target filesTarget
 	dir    string
 	file   string
-	line   int
-	link   *chatFileBinding
-	diff   *chatFileDiffRequest
+	// dirHint marks an explicit trailing-slash directory. The machine runner
+	// verifies it with stat before the panel lists it; a file must fail with
+	// "路径不是目录" rather than being read.
+	dirHint bool
+	line    int
+	link    *chatFileBinding
+	diff    *chatFileDiffRequest
 }
 
 // filesData is one listing or preview. err keeps the failure text so the
@@ -61,6 +69,7 @@ type filesData struct {
 	truncated bool
 	size      int
 	err       string
+	kind      string
 	revision  string
 	diff      *chatFileDiffData
 
@@ -283,12 +292,25 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 		return fetchChatFileDiff(ctx, client, req)
 	}
 	if req.file != "" {
+		// An explicit trailing slash means directory. Verify that on the
+		// target machine before listing: "ls" on a regular file succeeds and
+		// prints the file, which would look like a one-entry directory.
+		if req.dirHint {
+			reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "stat", Path: req.file})
+			if err != nil {
+				return filesData{file: req.file, err: err.Error()}
+			}
+			if reply.Kind != filesKindDir {
+				return filesData{file: req.file, err: "路径不是目录"}
+			}
+			return filesData{file: req.file, kind: filesKindDir}
+		}
 		if _, ok := imageMime(req.file); ok {
 			return previewImageFile(ctx, client, req)
 		}
 		reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "read", Path: req.file})
 		if err != nil {
-			return filesData{file: req.file, err: err.Error()}
+			return filesData{file: req.file, err: err.Error(), kind: reply.Kind}
 		}
 		return filesData{file: req.file, text: reply.Text, size: reply.Size, binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
 	}
@@ -312,7 +334,7 @@ func previewImageFile(ctx context.Context, client filesRPC, req filesRequest) fi
 			return filesData{file: req.file, err: err.Error()}
 		}
 		if info.IsDir() {
-			return filesData{file: req.file, err: "是一个目录"}
+			return filesData{file: req.file, err: "是一个目录", kind: filesKindDir}
 		}
 		if info.Size() > maxImageBytes {
 			return filesData{file: req.file, binary: true, size: int(info.Size()), imageErr: errImageLarge.Error()}
@@ -407,6 +429,15 @@ func previewFile(path, text string) filesData {
 // request, so a run switch ignores the old run's reply.
 func (a *App) applyFilesResult(seq int, data filesData) {
 	if seq != a.files.seq || !a.chatFileBindingValid(a.files.req.link) {
+		return
+	}
+	// A chat path was first checked on the target machine: read for an
+	// unmarked path, stat for an explicit trailing slash. When it reports a
+	// directory, browse it instead. The listing reuses the same binding, so
+	// stale replies stay dropped.
+	if data.kind == filesKindDir && a.files.req.file != "" && a.files.req.diff == nil {
+		req := a.files.req
+		a.beginFilesNavigation(filesRequest{target: req.target, dir: req.file, link: req.link})
 		return
 	}
 	// The listing changed even though its request's seq did not, so the

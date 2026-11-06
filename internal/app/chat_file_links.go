@@ -25,6 +25,7 @@ type chatFileOrigin struct {
 
 type chatFileRef struct {
 	path           string
+	dir            bool
 	line           int
 	tool           bool
 	counted        bool
@@ -119,10 +120,20 @@ func chatFileDestination(dest string) (chatFileRef, bool) {
 	if err != nil || u.Scheme != "" || u.Host != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return chatFileRef{}, false
 	}
-	if !chatFilePath(u.Path) || strings.HasSuffix(u.Path, "/") {
+	// Clean first, then validate again: "./", "../" and "a/../" clean to a
+	// dot path that a click would reject, so they must not become chips.
+	clean := filepath.Clean(u.Path)
+	if !chatFilePath(clean) {
 		return chatFileRef{}, false
 	}
-	return chatFileRef{path: filepath.Clean(u.Path), line: line}, true
+	// A trailing slash names a directory. Keep that hint so a click can verify
+	// and browse it instead of reading it as a file; a directory without the
+	// slash is recognized by the machine runner when the read reports one.
+	dir := strings.HasSuffix(u.Path, "/")
+	if dir {
+		line = 0
+	}
+	return chatFileRef{path: clean, dir: dir, line: line}, true
 }
 
 func chatFilePath(path string) bool {
@@ -197,6 +208,7 @@ func mergeChatFileRefs(dst, src []chatFileRef, root string) []chatFileRef {
 			continue
 		}
 		old := &dst[found]
+		old.dir = old.dir || ref.dir
 		if old.line == 0 {
 			old.line = ref.line
 		}
@@ -264,12 +276,18 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 	for _, ref := range refs {
 		ui.Row(c).Key(ref.path).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			label := ref.path
-			if ref.line > 0 {
+			ic := iconFile
+			if ref.dir {
+				ic = iconFolder
+				if !strings.HasSuffix(label, "/") {
+					label += "/"
+				}
+			} else if ref.line > 0 {
 				label += fmt.Sprintf(":%d", ref.line)
 			}
 			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(3, 4).Radius(4).
 				Label("chat file " + ref.path).Tooltip(origin.target.on + ":" + resolvedChatFile(origin.target.root, ref.path)).Children(func() {
-				ui.Icon(c, iconFile).FontSize(11).TextColor(t.TextMuted)
+				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
 				ui.Text(c, label).Font("monospace").FontSize(12).SingleLine().Grow(1)
 			})
 			if b.Hovered() {
@@ -289,9 +307,11 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 					a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
 				}
 			}
-			iconButton(c, iconGit, "chat workspace diff "+ref.path, "当前工作区差异：暂存区 + 未暂存 + 未跟踪；不归属于本次工具", false, func() {
-				a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
-			})
+			if !ref.dir {
+				iconButton(c, iconGit, "chat workspace diff "+ref.path, "当前工作区差异：暂存区 + 未暂存 + 未跟踪；不归属于本次工具", false, func() {
+					a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
+				})
+			}
 		})
 	}
 }
@@ -332,6 +352,14 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
 	w := &a.files.workspace
+	// A trailing slash is an explicit directory request. Stat it on the
+	// target machine first, so a regular file named "main.go/" is reported
+	// instead of being listed as a one-entry directory. A directory without
+	// the slash is detected by the read and switched to a listing there.
+	if diff == nil && (ref.dir || strings.HasSuffix(ref.path, "/")) {
+		a.beginFilesNavigation(filesRequest{target: target, file: path, dirHint: true, link: binding})
+		return
+	}
 	if diff == nil && w.document.target == target && w.document.path == path {
 		w.jumpPath, w.jumpLine, w.next = path, ref.line, nil
 		a.files.req.link = binding

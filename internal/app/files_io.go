@@ -25,6 +25,7 @@ def revision(st, data):
     return ':'.join(str(v) for v in (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_mode)) + ':' + hashlib.sha256(data).hexdigest()
 def read(p):
     if not inside(p): raise ValueError('文件位于项目目录之外')
+    if os.path.isdir(p): raise IsADirectoryError('是一个目录')
     if os.path.islink(p): raise ValueError('符号链接仅支持目录浏览，不支持文本编辑')
     fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as f:
@@ -49,6 +50,11 @@ try:
                     else: binary = True
             else: binary = True
         print(json.dumps(dict(text='' if binary else text, size=st.st_size, binary=binary, truncated=large, revision='' if large or binary or st.st_nlink > 1 or st.st_uid != os.geteuid() or not os.access(r['path'], os.W_OK) else revision(st, data))))
+    elif op == 'stat':
+        p = r['path']
+        if not inside(p): raise ValueError('文件位于项目目录之外')
+        st = os.stat(p)
+        print(json.dumps(dict(kind='dir' if stat.S_ISDIR(st.st_mode) else 'file')))
     elif op == 'save':
         p = r['path']
         data = r['text'].encode('utf-8')
@@ -126,6 +132,14 @@ try:
             if limited: break
         print(json.dumps(dict(hits=hits, limited=limited, skipped=skipped)))
     else: raise ValueError('未知文件操作')
+except IsADirectoryError:
+    print(json.dumps(dict(error='是一个目录', kind='dir')))
+except NotADirectoryError:
+    print(json.dumps(dict(error='路径不是目录')))
+except FileNotFoundError:
+    print(json.dumps(dict(error='路径不存在')))
+except PermissionError:
+    print(json.dumps(dict(error='没有访问权限')))
 except Exception as e:
     print(json.dumps(dict(error=str(e))))
 `
@@ -157,6 +171,9 @@ type filesReply struct {
 	Limited   bool       `json:"limited"`
 	Skipped   int        `json:"skipped"`
 	Error     string     `json:"error"`
+	// Kind is "dir" when a read or stat found a directory, so the panel can
+	// browse it instead of showing a file error.
+	Kind string `json:"kind"`
 }
 
 func runFilesOperation(ctx context.Context, client filesRPC, target filesTarget, op filesOperation) (filesReply, error) {

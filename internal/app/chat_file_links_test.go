@@ -19,25 +19,46 @@ func TestChatFileDestinationBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		dest, path string
 		line       int
+		dir        bool
 	}{
-		{"src/main.go:12", "src/main.go", 12}, {"main.go:12:4", "main.go", 12},
-		{"</tmp/a b.go:23>", "/tmp/a b.go", 23}, {"src/a%20b.go#L9", "src/a b.go", 9},
-		{"./src/main.go#L2-L7", "src/main.go", 2}, {"README", "README", 0},
-		{"/tmp/a%23b.go", "/tmp/a#b.go", 0}, {"../other/main.go", "../other/main.go", 0},
+		{"src/main.go:12", "src/main.go", 12, false}, {"main.go:12:4", "main.go", 12, false},
+		{"</tmp/a b.go:23>", "/tmp/a b.go", 23, false}, {"src/a%20b.go#L9", "src/a b.go", 9, false},
+		{"./src/main.go#L2-L7", "src/main.go", 2, false}, {"README", "README", 0, false},
+		{"/tmp/a%23b.go", "/tmp/a#b.go", 0, false}, {"../other/main.go", "../other/main.go", 0, false},
+		{"src/", "src", 0, true}, {"/tmp/docs/", "/tmp/docs", 0, true},
+		{"./src/#L9", "src", 0, true},
 	} {
 		ref, ok := chatFileDestination(tc.dest)
-		if !ok || ref.path != tc.path || ref.line != tc.line {
+		if !ok || ref.path != tc.path || ref.line != tc.line || ref.dir != tc.dir {
 			t.Fatalf("%q = %+v %v", tc.dest, ref, ok)
 		}
 	}
-	for _, bad := range []string{"#heading", "https://host/a.go", "file:///tmp/a.go", "//host/a.go", "javascript:alert", "mailto:x@y", "main.go?raw=1", "a.go#word", "a%00.go", "a/", "~/a.go"} {
+	for _, bad := range []string{"#heading", "https://host/a.go", "file:///tmp/a.go", "//host/a.go", "javascript:alert", "mailto:x@y", "main.go?raw=1", "a.go#word", "a%00.go", "~/a.go", "./", "../", "a/../", "a/.."} {
 		if ref, ok := chatFileDestination(bad); ok {
 			t.Fatalf("accepted %q: %+v", bad, ref)
 		}
 	}
-	refs := chatTextFiles("prose main.go and +99/-5. `identifier` `go test ./a.go` `a.go:3` [link](<src/a b.go#L4>) [same](a.go) ![picture](shot.png)\n\n```go\n[no](other.go)\n```\n")
-	if len(refs) != 2 || refs[0].path != "a.go" || refs[0].line != 3 || refs[1].path != "src/a b.go" {
+	refs := chatTextFiles("prose main.go and +99/-5. `identifier` `go test ./a.go` `a.go:3` `docs/` [link](<src/a b.go#L4>) [same](a.go) ![picture](shot.png)\n\n```go\n[no](other.go)\n```\n")
+	if len(refs) != 3 || refs[0].path != "a.go" || refs[0].line != 3 || refs[1].path != "docs" || !refs[1].dir || refs[2].path != "src/a b.go" {
 		t.Fatalf("refs %+v", refs)
+	}
+}
+
+func TestChatFileDotDirectoriesNeverBecomeChips(t *testing.T) {
+	for _, dest := range []string{"./", "../", "a/../"} {
+		if ref, ok := chatFileDestination(dest); ok {
+			t.Fatalf("%q accepted: %+v", dest, ref)
+		}
+		if refs := chatTextFiles("[查看](" + dest + ")"); len(refs) != 0 {
+			t.Fatalf("%q chipped: %+v", dest, refs)
+		}
+	}
+	a, tt, _ := chatFileFixture(t, "[查看](../)")
+	if err := clickImageLink(tt); err != nil {
+		t.Fatal(err)
+	}
+	if a.git.open || a.files.req.file != "" || a.files.req.dir != "" || len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("dot link opened something: req=%+v urls=%v", a.files.req, tt.OpenedURLs())
 	}
 }
 

@@ -30,6 +30,10 @@ type fakeFilesRPC struct {
 
 func (f *fakeFilesRPC) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
 	f.execSpecs = append(f.execSpecs, spec)
+	// listPathDir probes with a silent test -d before every listing.
+	if len(spec.Argv) == 3 && spec.Argv[0] == "test" && spec.Argv[1] == "-d" {
+		return okExec(""), nil
+	}
 	return f.execRes, f.execErr
 }
 
@@ -54,14 +58,21 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	if !slices.Equal(data.entries, want) {
 		t.Fatalf("entries = %+v, want %+v", data.entries, want)
 	}
-	// A plain listing finds the entries; a followed one classifies
-	// symlinks to directories, which ls -p leaves unmarked.
-	if len(fake.execSpecs) != 2 {
-		t.Fatalf("exec calls = %d, want two listings", len(fake.execSpecs))
+	// A silent directory probe runs first; the plain listing finds the
+	// entries and a followed one classifies symlinks to directories, which
+	// ls -p leaves unmarked.
+	if len(fake.execSpecs) != 3 {
+		t.Fatalf("exec calls = %d, want probe and two listings", len(fake.execSpecs))
 	}
-	for _, spec := range fake.execSpecs {
+	for i, spec := range fake.execSpecs {
 		if spec.On != "box" {
 			t.Fatalf("spec = %+v", spec)
+		}
+		if i == 0 {
+			if !slices.Equal(spec.Argv, []string{"test", "-d", "/srv/app"}) {
+				t.Fatalf("probe argv = %q", spec.Argv)
+			}
+			continue
 		}
 		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) &&
 			!slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}) {

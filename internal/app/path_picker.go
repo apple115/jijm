@@ -135,13 +135,16 @@ func parseDirEntries(result hc.ExecResult, err error) ([]pathEntry, error) {
 // upgrades entries it still shows; if following fails, the plain answer
 // stands on its own.
 func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathEntry, error) {
+	if err := checkPathDir(ctx, exec, on, path); err != nil {
+		return nil, err
+	}
 	result, err := exec.Exec(ctx, hc.ExecSpec{
 		On:   on,
 		Argv: []string{"ls", "-1Ap", "--", path},
 	})
 	entries, err := parseDirEntries(result, err)
 	if err != nil {
-		return nil, err
+		return nil, filesListingError(err)
 	}
 
 	// Only an entry ls left unmarked can be a symlink to a directory, so
@@ -177,6 +180,63 @@ func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathE
 		}
 	}
 	return entries, nil
+}
+
+// checkPathDir proves path is a directory before its contents are listed.
+// `ls` also succeeds and prints a regular file's name, so the listing alone
+// says nothing about the operand's type. `test -d` is silent on success;
+// unexpected output means the check did not run as a plain directory probe,
+// so the answer is not trusted. When the operand is not a directory, ls is
+// given a trailing separator so it names the reason: a file reports Not a
+// directory, a missing path No such file or directory.
+func checkPathDir(ctx context.Context, exec execCaller, on, path string) error {
+	result, err := exec.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"test", "-d", path}})
+	if err != nil {
+		return err
+	}
+	switch {
+	case result.TimedOut:
+		return errors.New("检查目录超时")
+	case result.Code == nil:
+		return errors.New("test 未返回退出码")
+	case strings.TrimSpace(result.Stdout) != "" || strings.TrimSpace(result.Stderr) != "":
+		return errors.New("无法确认路径是目录")
+	case *result.Code == 0:
+		return nil
+	}
+	result, err = exec.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"ls", "-1Ap", "--", dirListingOperand(path)}})
+	if err != nil {
+		return err
+	}
+	if _, lerr := parseDirEntries(result, err); lerr != nil {
+		return filesListingError(lerr)
+	}
+	return errors.New("路径不是目录")
+}
+
+// dirListingOperand adds the trailing separator that makes ls require a
+// directory. The root already has one.
+func dirListingOperand(path string) string {
+	if strings.HasSuffix(path, "/") {
+		return path
+	}
+	return path + "/"
+}
+
+// filesListingError names the common reasons ls cannot list a directory, so
+// a path that does not exist or cannot be read says so plainly.
+func filesListingError(err error) error {
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "no such file or directory"):
+		return fmt.Errorf("路径不存在：%s", msg)
+	case strings.Contains(lower, "permission denied"):
+		return fmt.Errorf("没有访问权限：%s", msg)
+	case strings.Contains(lower, "not a directory"):
+		return fmt.Errorf("路径不是目录：%s", msg)
+	}
+	return err
 }
 
 // pickerMachineLabel names the picker's target the way the forms do:
