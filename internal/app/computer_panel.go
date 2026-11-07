@@ -227,8 +227,8 @@ func (a *App) stopComputer() {
 func (a *App) computerPanelView(c *ui.Context) {
 	a.computerSyncFrame()
 	perms, _ := a.computerManager().Status()
-	a.computerPanelHeader(c, perms)
-	a.computerPanelBody(c)
+	a.computerPanelHeader(c)
+	a.computerPanelBody(c, perms)
 	switch {
 	case a.computer.mirroring:
 		c.After(computerFramePoll)
@@ -260,35 +260,43 @@ func (a *App) computerSyncFrame() {
 	p.frameSeq, p.frameW, p.frameH = seq, w, h
 }
 
-func (a *App) computerPanelHeader(c *ui.Context, perms computer.Permissions) {
+// computerPanelHeader is the tab's calm toolbar: the window picker reads as
+// an address field, then the three quiet 26px controls.
+func (a *App) computerPanelHeader(c *ui.Context) {
 	t := c.Theme()
 	p := &a.computer
-	ui.Row(c).Gap(4).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
+	ui.Row(c).Label("computer panel header").Gap(4).Height(inspectorHeaderHeight).Padding(0, 10).
+		AlignItems(ui.Center).Shrink(0).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.computerWindowPicker(c)
-		iconButton(c, iconRefresh, "refresh computer windows", "刷新窗口列表", p.loading, a.computerRefresh)
-		if !p.unavailable {
-			if !perms.ScreenCapture {
-				iconButtonTinted(c, iconAlert, "screen recording permission",
-					"缺少屏幕录制权限；点击打开系统设置", t.Danger, false, func() {
-						a.openComputerSettings("Privacy_ScreenCapture")
-					})
-			}
-			if !perms.Accessibility {
-				iconButtonTinted(c, iconAlert, "accessibility permission",
-					"缺少辅助功能权限，无法转发键盘和鼠标；点击打开系统设置", t.Danger, false, func() {
-						a.openComputerSettings("Privacy_Accessibility")
-					})
-			}
-		}
+		computerToolbarButton(c, iconRefresh, "refresh computer windows", "刷新窗口列表", p.loading, a.computerRefresh)
 		if p.mirroring || p.wantID != 0 {
-			iconButton(c, iconStop, "stop computer mirror", "停止镜像", false, a.stopComputerMirror)
+			computerToolbarButton(c, iconStop, "stop computer mirror", "停止镜像", false, a.stopComputerMirror)
 		}
-		iconButton(c, iconEsc, "close computer", "收起检查器", false, a.toggleGitPanel)
+		computerToolbarButton(c, iconEsc, "close computer", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 
+// computerToolbarButton is one 26px icon control of the head, quiet until
+// the pointer is over it.
+func computerToolbarButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Tooltip(tip).
+		Disabled(disabled).Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		fn()
+	}
+}
+
 func (a *App) computerWindowPicker(c *ui.Context) {
+	t := c.Theme()
 	p := &a.computer
 	var current computer.Window
 	mirrored := false
@@ -299,17 +307,27 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 	if mirrored {
 		choice = strconv.FormatUint(uint64(current.ID), 10)
 	}
-	sel := ui.SelectBase(c, &choice)
 	label := "选择窗口"
+	color := t.TextMuted
 	if mirrored {
 		label = computerWindowLabel(current)
+		color = t.Text
 	}
+	sel := ui.SelectBase(c, &choice)
 	sel.Trigger.Label("computer window picker").Tooltip("选择要镜像的窗口").
-		Padding(4, 6).MinWidth(0).Grow(1).Children(func() {
-		ui.Text(c, label).FontSize(12).SingleLine().MinWidth(0).Grow(1)
-	})
+		Height(28).Gap(7).Padding(0, 8).Radius(7).MinWidth(0).Grow(1).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
+		Children(func() {
+			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().MinWidth(0).Grow(1)
+			ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
+		})
+	if sel.Open() {
+		sel.Trigger.BorderColor(t.Accent)
+	}
 	sel.Popup(func(panel ui.Element) {
-		panel.Padding(4).Background(c.Theme().Surface).Border(0.5, c.Theme().Border).MaxHeight(320)
+		panel.Padding(4).Background(raisedSurface(t)).Radius(7).
+			Border(0.5, t.Border).MaxHeight(320)
 		if len(p.windows) == 0 {
 			ui.Text(c, "没有可镜像的窗口").FontSize(12).Padding(6, 8)
 			return
@@ -333,13 +351,14 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 	}
 }
 
-func (a *App) computerPanelBody(c *ui.Context) {
+func (a *App) computerPanelBody(c *ui.Context, perms computer.Permissions) {
 	p := &a.computer
 	if p.unavailable {
-		a.computerEmptyState(c, "电脑控制不可用", p.err)
+		a.computerEmptyState(c, "电脑控制不可用", "此构建不包含原生窗口捕获。", p.err)
 		return
 	}
-	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+	ui.Column(c).Label("computer panel body").Grow(1).MinHeight(0).Children(func() {
+		a.computerPermissionRow(c, perms)
 		if p.err != "" {
 			a.computerNotice(c, p.err, a.computerRefresh)
 		}
@@ -347,23 +366,87 @@ func (a *App) computerPanelBody(c *ui.Context) {
 			a.computerNotice(c, p.mirrorErr, nil)
 		}
 		if !p.mirroring {
-			a.computerEmptyState(c, "选择一个窗口开始镜像", "")
+			a.computerEmptyState(c, "选择一个窗口开始镜像", "在此选择窗口，或让 agent 选择", "")
 			return
 		}
 		if p.inputErr != "" {
 			a.computerNotice(c, p.inputErr, nil)
 		}
+		a.computerMirror(c)
+	})
+}
+
+// computerPermissionRow is the body's one quiet warning: it names the grants
+// that are missing and opens each one in System Settings. It sits in the body
+// so the head stays a toolbar, and it disappears on its own once the grants
+// arrive.
+func (a *App) computerPermissionRow(c *ui.Context, perms computer.Permissions) {
+	if perms.ScreenCapture && perms.Accessibility {
+		return
+	}
+	t := c.Theme()
+	missing := "缺少屏幕录制与辅助功能权限"
+	switch {
+	case perms.Accessibility:
+		missing = "缺少屏幕录制权限"
+	case perms.ScreenCapture:
+		missing = "缺少辅助功能权限"
+	}
+	ui.Row(c).Label("computer permissions").Gap(8).Padding(8, 12).Shrink(0).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Warning).Shrink(0).
+			Tooltip("镜像与键鼠转发需要这些权限；授权后会自动消失")
+		ui.Text(c, missing).FontSize(12).TextColor(t.TextMuted).
+			SingleLine().MinWidth(0).Grow(1).Tooltip(missing)
+		if !perms.ScreenCapture {
+			computerPermissionLink(c, "screen recording permission", "屏幕录制",
+				"打开系统设置的屏幕录制权限", func() {
+					a.openComputerSettings("Privacy_ScreenCapture")
+				})
+		}
+		if !perms.Accessibility {
+			computerPermissionLink(c, "accessibility permission", "辅助功能",
+				"打开系统设置的辅助功能权限", func() {
+					a.openComputerSettings("Privacy_Accessibility")
+				})
+		}
+	})
+}
+
+// computerPermissionLink is the row's quiet action: the visible Chinese name
+// of the pane, while label keeps the permission's stable identity.
+func computerPermissionLink(c *ui.Context, label, text, tip string, open func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label(label).Tooltip(tip).Children(func() {
+		ui.Text(c, text).FontSize(12).TextColor(t.Accent).SingleLine()
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		open()
+	}
+}
+
+// computerMirror frames the captured picture on black: the picture keeps its
+// aspect ratio and the black around it is the letterbox that swallows input.
+func (a *App) computerMirror(c *ui.Context) {
+	p := &a.computer
+	t := c.Theme()
+	ui.Column(c).Grow(1).MinHeight(0).Padding(8).Children(func() {
+		view := ui.Box(c).Fill().Clip().Radius(6).Background(ui.RGBA(0, 0, 0, 1)).
+			BorderWidth(0.5).BorderColor(t.Border).Focusable().Label("computer mirror")
+		view.HandleInput(func(ev ui.InputEvent) bool { return a.computerInput(ev) })
 		if p.bitmap == nil {
-			t := c.Theme()
-			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				a.spinner(c, "computer mirror", t.TextMuted)
-				ui.Text(c, "等待画面…").FontSize(12).TextColor(t.TextMuted)
+			view.Children(func() {
+				ui.Column(c).Fill().Center().Gap(8).Children(func() {
+					ink := ui.RGBA(235, 235, 238, 0.7)
+					a.spinner(c, "computer mirror", ink)
+					ui.Text(c, "等待画面…").FontSize(12).TextColor(ink)
+				})
 			})
 			return
 		}
-		view := ui.Box(c).Fill().Clip().Background(ui.RGBA(0, 0, 0, 1)).
-			Focusable().Label("computer mirror")
-		view.HandleInput(func(ev ui.InputEvent) bool { return a.computerInput(ev) })
 		view.Draw(func(painter *ui.Painter, r ui.Rect) {
 			fit := computerFitRect(r.W, r.H, p.frameW, p.frameH)
 			p.view = fit
@@ -426,23 +509,35 @@ func (a *App) computerInputDone(err error) bool {
 	return true
 }
 
-func (a *App) computerEmptyState(c *ui.Context, text, tip string) {
+func (a *App) computerEmptyState(c *ui.Context, title, hint, tip string) {
 	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-		ui.Icon(c, iconMonitor).FontSize(26).TextColor(t.TextMuted).
-			Label("no computer window").Tooltip(tip)
-		ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Tooltip(tip)
-	})
+	ui.Column(c).Label("computer empty state").Grow(1).Center().Gap(6).Padding(0, 24).
+		Children(func() {
+			ui.Icon(c, iconMonitor).FontSize(28).TextColor(t.TextMuted).
+				Label("no computer window").Tooltip(tip)
+			ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(tip)
+			if hint != "" {
+				ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(tip)
+			}
+		})
 }
 
 func (a *App) computerNotice(c *ui.Context, text string, retry func()) {
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(6, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+	ui.Row(c).Gap(8).Padding(7, 12).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 		ui.Text(c, text).FontSize(12).TextColor(t.Danger).
 			SingleLine().MinWidth(0).Grow(1).Tooltip(text)
 		if retry != nil {
-			if ui.Button(c, "重试").FontSize(11).Padding(3, 8).Label("retry computer windows").Clicked() {
+			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("retry computer windows").
+				Tooltip("重新列出可镜像的窗口").Children(func() {
+				ui.Text(c, "重试").FontSize(12).TextColor(t.Danger)
+			})
+			b.BorderWidth(0.5).BorderColor(t.Border)
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() {
 				retry()
 			}
 		}
