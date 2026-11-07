@@ -18,7 +18,6 @@ const (
 	frameworkCoreVideo        = "/System/Library/Frameworks/CoreVideo.framework/CoreVideo"
 	frameworkApplicationSvcs  = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
 	frameworkScreenCaptureKit = "/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit"
-	libSystem                 = "/usr/lib/libSystem.B.dylib"
 
 	skyLightFramework                   = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 	skyLightFrameworkAlt                = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight"
@@ -287,32 +286,6 @@ func media() (*mediaAPI, error) {
 }
 
 // ---------------------------------------------------------------------------
-// libdispatch
-
-var (
-	dispatchOnce        sync.Once
-	dispatchCreateQueue func(string, uintptr) uintptr
-	dispatchErr         error
-)
-
-func dispatchQueueCreate() (func(string, uintptr) uintptr, error) {
-	dispatchOnce.Do(func() {
-		handle, err := openFramework(libSystem)
-		if err != nil {
-			dispatchErr = err
-			return
-		}
-		if err := bindFunc(handle, "dispatch_queue_create", &dispatchCreateQueue); err != nil {
-			dispatchErr = err
-		}
-	})
-	if dispatchErr != nil {
-		return nil, dispatchErr
-	}
-	return dispatchCreateQueue, nil
-}
-
-// ---------------------------------------------------------------------------
 // ScreenCaptureKit
 
 var (
@@ -332,7 +305,7 @@ func screenCaptureKit() (uintptr, error) {
 			return
 		}
 		sckHandle = handle
-		for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream"} {
+		for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCScreenshotManager"} {
 			if objcClass(name) == 0 {
 				sckErr = errors.New("ScreenCaptureKit class " + name + " unavailable")
 				return
