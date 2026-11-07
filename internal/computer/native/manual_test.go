@@ -7,12 +7,24 @@
 package native
 
 import (
+	"strings"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
 )
+
+// stripEncodingOffsets removes the argument frame offsets method_getTypeEncoding
+// reports (for example "v40@0:8@16@24@?32") and leaves the bare type signature
+// ("v@:@@@?") that objc_msgSend dispatch depends on.
+func stripEncodingOffsets(encoding string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, encoding)
+}
 
 func TestManualPermissionsAndWindowList(t *testing.T) {
 	backend := New()
@@ -124,31 +136,19 @@ func TestManualLookupWindow(t *testing.T) {
 	t.Fatalf("lookup failed for %d windows: %v", tried, lastErr)
 }
 
-func TestManualScreenCaptureKitSurface(t *testing.T) {
+func TestManualScreenshotCaptureSurface(t *testing.T) {
 	if _, err := screenCaptureKit(); err != nil {
 		t.Fatalf("ScreenCaptureKit: %v", err)
 	}
-	for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream"} {
+	for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCScreenshotManager"} {
 		if objcClass(name) == 0 {
 			t.Fatalf("class %s missing", name)
 		}
 	}
 
-	class, err := captureOutputStreamClass()
-	if err != nil {
-		t.Fatalf("captureOutputStreamClass: %v", err)
-	}
-	output := objc.ID(class).Send(selAlloc).Send(selInit)
-	if output == 0 {
-		t.Fatal("could not instantiate the stream output")
-	}
-	defer releaseObject(output)
-	protocol, err := streamOutputProtocol()
-	if err != nil {
-		t.Fatalf("streamOutputProtocol: %v", err)
-	}
-	if !objc.Send[bool](output, objc.RegisterName("conformsToProtocol:"), protocol) {
-		t.Fatal("output class does not conform to SCStreamOutput")
+	class := objcClass("SCScreenshotManager")
+	if !respondsTo(objc.ID(class), selCaptureSampleBuffer) {
+		t.Fatal("SCScreenshotManager does not respond to captureSampleBufferWithFilter:configuration:completionHandler:")
 	}
 
 	config := objc.ID(objc.GetClass("SCStreamConfiguration")).Send(selAlloc).Send(selInit)
@@ -169,67 +169,65 @@ func TestManualScreenCaptureKitSurface(t *testing.T) {
 	config.Send(selSetPixelFormat, pixelFormatBGRA)
 	config.Send(selSetCapturesAudio, false)
 
-	if got := objc.Send[int64](config, objc.RegisterName("width")); got != 1280 {
+	if got := objc.Send[int64](config, selWidth); got != 1280 {
 		t.Fatalf("width = %d", got)
 	}
-	if got := objc.Send[int64](config, objc.RegisterName("height")); got != 720 {
+	if got := objc.Send[int64](config, selHeight); got != 720 {
 		t.Fatalf("height = %d", got)
 	}
-	if got := objc.Send[int64](config, objc.RegisterName("queueDepth")); got != 1 {
+	if got := objc.Send[int64](config, selQueueDepth); got != 1 {
 		t.Fatalf("queueDepth = %d", got)
 	}
 	if got := objc.Send[bool](config, objc.RegisterName("showsCursor")); got {
 		t.Fatal("showsCursor = true")
 	}
-	if got := objc.Send[uint32](config, objc.RegisterName("pixelFormat")); got != pixelFormatBGRA {
+	if got := objc.Send[uint32](config, selPixelFormat); got != pixelFormatBGRA {
 		t.Fatalf("pixelFormat = %#x", got)
 	}
 
-	createQueue, err := dispatchQueueCreate()
-	if err != nil {
-		t.Fatalf("dispatchQueueCreate: %v", err)
-	}
-	queue := createQueue("jijm.computer.native.manual", 0)
-	if queue == 0 {
-		t.Fatal("dispatch_queue_create returned nil")
-	}
-	releaseObject(objc.ID(queue))
-
-	// Verify RegisterClass emitted the encoding purego derived for the
-	// SCStreamOutput callback: void, self, _cmd, id, pointer, NSInteger.
+	// Verify the SDK class method encoding matches the ABI the poller
+	// dispatches with: void, self, _cmd, filter, configuration, block.
 	libobjc, err := openFramework("/usr/lib/libobjc.A.dylib")
 	if err != nil {
 		t.Fatalf("libobjc: %v", err)
 	}
 	var (
-		classGetInstanceMethod func(objc.Class, objc.SEL) uintptr
-		methodGetTypeEncoding  func(uintptr) string
+		classGetClassMethod   func(objc.Class, objc.SEL) uintptr
+		methodGetTypeEncoding func(uintptr) string
 	)
-	if err := bindFunc(libobjc, "class_getInstanceMethod", &classGetInstanceMethod); err != nil {
-		t.Fatalf("class_getInstanceMethod: %v", err)
+	if err := bindFunc(libobjc, "class_getClassMethod", &classGetClassMethod); err != nil {
+		t.Fatalf("class_getClassMethod: %v", err)
 	}
 	if err := bindFunc(libobjc, "method_getTypeEncoding", &methodGetTypeEncoding); err != nil {
 		t.Fatalf("method_getTypeEncoding: %v", err)
 	}
-	method := classGetInstanceMethod(class, selStreamDidOutput)
+	method := classGetClassMethod(class, selCaptureSampleBuffer)
 	if method == 0 {
-		t.Fatal("stream:didOutputSampleBuffer:ofType: is not installed")
+		t.Fatal("captureSampleBufferWithFilter:configuration:completionHandler: is not installed")
 	}
-	if encoding := methodGetTypeEncoding(method); encoding != "v@:@^vq" {
-		t.Fatalf("stream output method encoding = %q, want %q", encoding, "v@:@^vq")
+	if encoding := stripEncodingOffsets(methodGetTypeEncoding(method)); encoding != "v@:@@@?" {
+		t.Fatalf("capture method encoding = %q, want %q", encoding, "v@:@@@?")
 	}
 
-	// Dispatch the selector through the runtime. The state is already stopped,
-	// so handle() returns before touching the fake sample buffer; this exercises
-	// the ObjC -> NewIMP -> Go callback path without capture permission.
+	// The poll interval and single-flight claim need no capture permission, so
+	// they are part of this surface check.
 	state := newCaptureState(func(Frame) { t.Error("stopped state delivered a frame") }, 0)
-	state.stopped = true
-	captureRegistry.Store(output, state)
-	fakeSample := new(byte)
-	objc.Send[objc.ID](output, selStreamDidOutput, objc.ID(0), unsafe.Pointer(fakeSample), scStreamOutputTypeScreen)
-	captureRegistry.Delete(output)
+	if state.interval != 100*time.Millisecond {
+		t.Fatalf("default poll interval = %v, want 100ms", state.interval)
+	}
+	if !state.beginCapture() {
+		t.Fatal("first capture did not claim the in-flight slot")
+	}
+	if state.beginCapture() {
+		t.Fatal("second capture claimed a busy in-flight slot")
+	}
+	state.endCapture()
+	if !state.beginCapture() {
+		t.Fatal("capture slot was not released")
+	}
+	state.endCapture()
 
-	t.Log("ScreenCaptureKit classes, protocol conformance, method encoding, callback dispatch, configuration and dispatch queue verified")
+	t.Log("ScreenCaptureKit classes, SCScreenshotManager method encoding, configuration and poll guards verified")
 }
 
 type cgPoint struct {

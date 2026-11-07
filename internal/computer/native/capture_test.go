@@ -5,7 +5,50 @@ package native
 import (
 	"math"
 	"testing"
+	"time"
 )
+
+func TestPollInterval(t *testing.T) {
+	tests := []struct {
+		name string
+		fps  int
+		want time.Duration
+	}{
+		{"zero falls back to default", 0, 100 * time.Millisecond},
+		{"negative falls back to default", -5, 100 * time.Millisecond},
+		{"one frame per second", 1, time.Second},
+		{"five frames per second", 5, 200 * time.Millisecond},
+		{"default frame rate", 10, 100 * time.Millisecond},
+		{"twenty frames per second at the floor", 20, minPollInterval},
+		{"sixty frames per second clamped", 60, minPollInterval},
+		{"huge frame rate clamped", math.MaxInt, minPollInterval},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := pollInterval(test.fps); got != test.want {
+				t.Fatalf("pollInterval(%d) = %v, want %v", test.fps, got, test.want)
+			}
+		})
+	}
+}
+
+func TestCaptureStateSingleFlight(t *testing.T) {
+	state := newCaptureState(func(Frame) {}, 10)
+	if state.interval != 100*time.Millisecond {
+		t.Fatalf("interval = %v, want 100ms", state.interval)
+	}
+	if !state.beginCapture() {
+		t.Fatal("first capture did not claim the slot")
+	}
+	if state.beginCapture() {
+		t.Fatal("second capture claimed a busy slot")
+	}
+	state.endCapture()
+	if !state.beginCapture() {
+		t.Fatal("slot was not released")
+	}
+	state.endCapture()
+}
 
 func TestBgraToRGBA(t *testing.T) {
 	// 2x2 BGRA with four bytes of row padding.
