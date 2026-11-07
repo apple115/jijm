@@ -1,8 +1,12 @@
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(AppModel.self) private var model
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
     @AppStorage("jijm.notificationsEnabled") private var notificationsEnabled = true
+
+    @State private var showConnection = false
+    @State private var showUnpairConfirm = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,6 +33,19 @@ struct SettingsView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showConnection) {
+            ConnectionView()
+        }
+        .confirmationDialog(
+            "取消与这台 Mac 的配对？",
+            isPresented: $showUnpairConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("取消配对", role: .destructive) { model.unpair() }
+            Button("保留", role: .cancel) {}
+        } message: {
+            Text("手机上的配对凭据会被删除，需要重新扫码。")
+        }
     }
 
     private var header: some View {
@@ -53,44 +70,162 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings.section.\(title)")
     }
 
+    // MARK: - Connection
+
     private var connectionCard: some View {
         PanelCard {
-            HStack(spacing: 11) {
-                ZStack {
-                    Circle()
-                        .fill(Theme.accentSoft)
-                        .frame(width: 32, height: 32)
-                    Image(systemName: "desktopcomputer")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.accent)
+            VStack(spacing: 0) {
+                HStack(spacing: 11) {
+                    ZStack {
+                        Circle()
+                            .fill(model.connection.isReady ? Theme.okSoft : Theme.raise)
+                            .frame(width: 32, height: 32)
+                        Image(systemName: model.connection.isReady ? "wifi" : "desktopcomputer")
+                            .font(.system(size: 15))
+                            .foregroundStyle(model.connection.isReady ? Theme.ok : Theme.muted)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("桌面 jijm")
+                            .font(Theme.text(15, weight: .medium))
+                            .foregroundStyle(Theme.text)
+
+                        Text(connectionDetail)
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.faint)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("settings.connection.detail")
+                            .accessibilityLabel(connectionDetail)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(stateLabel)
+                        .font(Theme.text(11))
+                        .foregroundStyle(stateColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(stateSoftColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .accessibilityIdentifier("settings.connection.state")
+                        .accessibilityLabel(stateLabel)
                 }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 58)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("settings.connection")
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("本机")
-                        .font(Theme.text(15, weight: .medium))
-                        .foregroundStyle(Theme.text)
-
-                    Text("示例数据 · 未连接服务端")
+                if let pairing = model.pairing {
+                    Hairline().padding(.leading, 14)
+                    infoRow(
+                        "服务器",
+                        "\(pairing.hosts.first ?? "—"):\(pairing.port)",
+                        mono: true,
+                        identifier: "settings.connection.server"
+                    )
+                    Hairline().padding(.leading, 14)
+                    infoRow("最近同步", lastSyncText, identifier: "settings.connection.sync")
+                } else {
+                    Hairline().padding(.leading, 14)
+                    Text("在 Mac 的 jijm 设置 → 移动端里打开配对，然后扫码或用配对链接连接。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .accessibilityIdentifier("settings.connection.hint")
                 }
 
-                Spacer(minLength: 4)
+                Hairline().padding(.leading, 14)
 
-                Text("示例")
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                HStack(spacing: 8) {
+                    if model.pairing == nil {
+                        Button("粘贴配对链接") { showConnection = true }
+                            .buttonStyle(SettingsButtonStyle(prominent: true))
+                            .accessibilityIdentifier("settings.connect")
+                            .accessibilityLabel("粘贴配对链接")
+                    } else {
+                        if !model.connection.isReady {
+                            Button("重新连接") { model.connect() }
+                                .buttonStyle(SettingsButtonStyle(prominent: true))
+                                .accessibilityIdentifier("settings.reconnect")
+                                .accessibilityLabel("重新连接")
+                        }
+                        Button("粘贴配对链接") { showConnection = true }
+                            .buttonStyle(SettingsButtonStyle(prominent: false))
+                            .accessibilityIdentifier("settings.pasteLink")
+                            .accessibilityLabel("粘贴配对链接")
+                        Button("取消配对") { showUnpairConfirm = true }
+                            .buttonStyle(SettingsButtonStyle(prominent: false))
+                            .accessibilityIdentifier("settings.unpair")
+                            .accessibilityLabel("取消配对")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 58)
-            .accessibilityElement(children: .ignore)
-            .accessibilityIdentifier("settings.connection")
-            .accessibilityLabel("连接，本机，示例数据，未连接服务端")
         }
     }
+
+    private var stateLabel: String {
+        switch model.connection {
+        case .ready: return "已连接"
+        case .connecting, .authenticating: return "连接中"
+        case .reconnecting: return "重试中"
+        case .failed: return "未连接"
+        case .disconnected: return "未连接"
+        case .unpaired: return "未配对"
+        }
+    }
+
+    private var stateColor: Color {
+        switch model.connection {
+        case .ready: return Theme.ok
+        case .connecting, .authenticating, .reconnecting: return Theme.accent
+        case .failed: return Theme.danger
+        case .disconnected, .unpaired: return Theme.muted
+        }
+    }
+
+    private var stateSoftColor: Color {
+        switch model.connection {
+        case .ready: return Theme.okSoft
+        case .connecting, .authenticating, .reconnecting: return Theme.accentSoft
+        case .failed: return Theme.dangerSoft
+        case .disconnected, .unpaired: return Theme.raise
+        }
+    }
+
+    private var connectionDetail: String {
+        guard let pairing = model.pairing else {
+            return "未连接 Mac"
+        }
+        let host = pairing.hosts.first ?? "—"
+        switch model.connection {
+        case .ready:
+            return "\(host):\(pairing.port)"
+        case .reconnecting(let attempt):
+            return "未连接 · 正在重试（第 \(attempt) 次）"
+        case .failed(let message):
+            return message
+        case .connecting, .authenticating:
+            return "正在连接 \(host):\(pairing.port)"
+        case .disconnected:
+            return "未连接"
+        case .unpaired:
+            return "未配对"
+        }
+    }
+
+    private var lastSyncText: String {
+        guard let lastSync = model.lastSync else { return "—" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: lastSync)
+    }
+
+    // MARK: - Appearance, notifications, about
 
     private var appearanceCard: some View {
         PanelCard {
@@ -154,7 +289,7 @@ struct SettingsView: View {
                         Text("通知")
                             .font(Theme.text(15, weight: .medium))
                             .foregroundStyle(Theme.text)
-                        Text("偏好保存在本机；示例数据不会发送通知。")
+                        Text("偏好保存在本机")
                             .font(Theme.text(12))
                             .foregroundStyle(Theme.faint)
                     }
@@ -179,12 +314,17 @@ struct SettingsView: View {
                 infoRow("版本", "0.1.0 (1)", identifier: "settings.version")
                 Hairline()
                     .padding(.leading, 14)
-                infoRow("关于", "jijm 随身伴侣 · 示例数据", identifier: "settings.about")
+                infoRow("关于", "jijm 随身伴侣", identifier: "settings.about")
             }
         }
     }
 
-    private func infoRow(_ key: String, _ value: String, identifier: String) -> some View {
+    private func infoRow(
+        _ key: String,
+        _ value: String,
+        mono: Bool = false,
+        identifier: String
+    ) -> some View {
         HStack(spacing: 12) {
             Text(key)
                 .font(Theme.text(14))
@@ -193,7 +333,7 @@ struct SettingsView: View {
             Spacer(minLength: 8)
 
             Text(value)
-                .font(Theme.text(13))
+                .font(mono ? Theme.mono(13) : Theme.text(13))
                 .foregroundStyle(Theme.faint)
                 .multilineTextAlignment(.trailing)
                 .accessibilityIdentifier(identifier)
@@ -201,5 +341,19 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 44)
+    }
+}
+
+private struct SettingsButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.text(13, weight: .medium))
+            .foregroundStyle(prominent ? Theme.accent : Theme.muted)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(prominent ? Theme.accentSoft : Theme.raise, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity(configuration.isPressed ? 0.65 : 1)
     }
 }

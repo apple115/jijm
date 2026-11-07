@@ -5,6 +5,7 @@ import UIKit
 struct JijmMobileApp: App {
     @State private var model = AppModel()
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         Chrome.configure()
@@ -15,6 +16,18 @@ struct JijmMobileApp: App {
             RootTabView()
                 .environment(model)
                 .preferredColorScheme(appearance.colorScheme)
+                .task {
+                    model.connect()
+                }
+                .onOpenURL { url in
+                    guard url.scheme?.lowercased() == "jijm" else { return }
+                    Task { _ = await model.handlePairingURL(url) }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        model.connect()
+                    }
+                }
         }
     }
 }

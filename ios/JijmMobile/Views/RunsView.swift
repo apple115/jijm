@@ -3,7 +3,7 @@ import SwiftUI
 struct RunsView: View {
     @Environment(AppModel.self) private var model
 
-    private let groupOrder: [RunStatus] = [.running, .awaitingApproval, .completed]
+    private let groupOrder: [RunStatus] = [.running, .awaitingApproval, .completed, .unknown]
 
     var body: some View {
         VStack(spacing: 0) {

@@ -19,7 +19,8 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.connection.isReady
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -106,6 +107,12 @@ struct ChatView: View {
             InspectorSheet(chat: chat, run: run)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
+        }
+        .task {
+            await model.openChat(chatID)
+        }
+        .onDisappear {
+            Task { await model.closeChat() }
         }
     }
 
@@ -195,19 +202,12 @@ struct ChatView: View {
 
         case .approval(let command, let hint):
             ApprovalCard(
-                decision: model.approval(for: chatID),
+                state: message.permissionState,
                 command: command,
                 hint: hint,
-                onDeny: {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        model.resolveApproval(chatID: chatID, command: command, decision: .denied)
-                    }
-                },
-                onAllow: {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        model.resolveApproval(chatID: chatID, command: command, decision: .allowed)
-                    }
-                }
+                isConnected: model.connection.isReady,
+                onDeny: { resolve(message, allow: false) },
+                onAllow: { resolve(message, allow: true) }
             )
 
         case .system(let text):
@@ -259,7 +259,11 @@ struct ChatView: View {
             Hairline()
 
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("回复编排器…", text: $draft, axis: .vertical)
+                TextField(
+                    model.connection.isReady ? "回复编排器…" : "未连接",
+                    text: $draft,
+                    axis: .vertical
+                )
                     .font(Theme.text(15))
                     .foregroundStyle(Theme.text)
                     .tint(Theme.accent)
@@ -267,6 +271,7 @@ struct ChatView: View {
                     .lineLimit(1...4)
                     .submitLabel(.send)
                     .onSubmit(sendDraft)
+                    .disabled(!model.connection.isReady)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(minHeight: 42)
@@ -299,9 +304,24 @@ struct ChatView: View {
     }
 
     private func sendDraft() {
-        guard model.send(draft, chatID: chatID) else { return }
-        draft = ""
-        composerFocused = false
+        let text = draft
+        Task {
+            if await model.send(text, chatID: chatID) {
+                draft = ""
+                composerFocused = false
+            }
+        }
+    }
+
+    private func resolve(_ message: ChatMessage, allow: Bool) {
+        guard let permissionID = message.permissionID else { return }
+        Task {
+            await model.resolveApproval(
+                chatID: chatID,
+                permissionID: permissionID,
+                allow: allow
+            )
+        }
     }
 }
 
@@ -365,7 +385,13 @@ private struct RunCard: View {
     let run: Run
 
     private var outputPreview: String {
-        run.output.suffix(2).map { $0.text.isEmpty ? " " : $0.text }.joined(separator: "\n")
+        if !run.terminalText.isEmpty {
+            return run.terminalText
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .suffix(2)
+                .joined(separator: "\n")
+        }
+        return run.output.suffix(2).map { $0.text.isEmpty ? " " : $0.text }.joined(separator: "\n")
     }
 
     private var statusColor: Color {
@@ -373,6 +399,7 @@ private struct RunCard: View {
         case .running: return Theme.accent
         case .awaitingApproval: return Theme.warn
         case .completed: return Theme.ok
+        case .unknown: return Theme.muted
         }
     }
 
@@ -432,20 +459,32 @@ private struct RunCard: View {
 }
 
 private struct ApprovalCard: View {
-    let decision: ApprovalDecision?
+    let state: ApprovalState?
     let command: String
     let hint: String
+    let isConnected: Bool
     let onDeny: () -> Void
     let onAllow: () -> Void
 
+    private var decision: ApprovalDecision? { state?.decision }
+    private var isPending: Bool { state == nil || state == .pending }
+    private var isExpired: Bool { state == .expired }
+
     private var headerIcon: String {
+        if isExpired { return "clock.badge.exclamationmark" }
         guard let decision else { return "exclamationmark.triangle.fill" }
         return decision == .allowed ? "checkmark.circle.fill" : "xmark.circle.fill"
     }
 
     private var headerColor: Color {
+        if isExpired { return Theme.faint }
         guard let decision else { return Theme.warn }
         return decision == .allowed ? Theme.ok : Theme.danger
+    }
+
+    private var title: String {
+        if isExpired { return "审批已过期" }
+        return decision == nil ? "需要审批" : "审批已处理"
     }
 
     var body: some View {
@@ -453,13 +492,13 @@ private struct ApprovalCard: View {
             HStack(spacing: 6) {
                 Image(systemName: headerIcon)
                     .font(.system(size: 14))
-                Text(decision == nil ? "需要审批" : "审批已处理")
+                Text(title)
                     .font(Theme.text(13, weight: .semibold))
                     .accessibilityIdentifier("chat.approval.title")
             }
             .foregroundStyle(headerColor)
 
-            Text("允许执行下面的命令？")
+            Text(isExpired ? "这条命令已失效，不再等待审批。" : "允许执行下面的命令？")
                 .font(Theme.text(13.5))
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("chat.approval.question")
@@ -500,17 +539,28 @@ private struct ApprovalCard: View {
                     .font(Theme.text(11.5))
                     .foregroundStyle(Theme.faint)
                     .accessibilityIdentifier("chat.approval.note")
-            } else {
+            } else if !isExpired {
+                if !isConnected {
+                    Text("未连接 Mac，无法审批")
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.faint)
+                        .accessibilityIdentifier("chat.approval.offline")
+                }
+
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
 
                     Button("拒绝", action: onDeny)
                         .buttonStyle(SecondaryActionStyle())
+                        .disabled(!isConnected)
+                        .opacity(isConnected ? 1 : 0.5)
                         .accessibilityIdentifier("chat.approval.deny")
                         .accessibilityLabel("拒绝")
 
                     Button("允许", action: onAllow)
                         .buttonStyle(PrimaryActionStyle())
+                        .disabled(!isConnected)
+                        .opacity(isConnected ? 1 : 0.5)
                         .accessibilityIdentifier("chat.approval.allow")
                         .accessibilityLabel("允许")
                 }

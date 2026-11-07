@@ -1,0 +1,427 @@
+import Foundation
+import XCTest
+@testable import JijmMobile
+
+/// Fake transport surface. Events are delivered either through `push` (the
+/// real AsyncStream path) or by calling `model.handle` directly so assertions
+/// are deterministic.
+final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
+    let events: AsyncStream<ClientEvent>
+    private let continuation: AsyncStream<ClientEvent>.Continuation
+
+    var state: ConnectionState = .unpaired
+    var pairing: JijmPairing?
+    var openedChats: [String] = []
+    var closedChats = 0
+    var sent: [(chatID: String, text: String)] = []
+    var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
+    var interrupted: [String] = []
+    var watched: [String] = []
+    var unwatched = 0
+    var newChatID = "new-chat"
+    var nextError: JijmClientError?
+
+    init() {
+        (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
+    }
+
+    func push(_ event: ClientEvent) {
+        continuation.yield(event)
+    }
+
+    func currentState() async -> ConnectionState { state }
+    func currentPairing() async -> JijmPairing? { pairing }
+
+    func connect() async {
+        state = .ready
+        continuation.yield(.state(.ready))
+    }
+
+    func disconnect() async {
+        state = .disconnected
+        continuation.yield(.state(.disconnected))
+    }
+
+    func pair(with pairing: JijmPairing) async throws {
+        self.pairing = pairing
+    }
+
+    func unpair() async {
+        pairing = nil
+        state = .unpaired
+    }
+
+    func openChat(_ chatID: String) async throws {
+        openedChats.append(chatID)
+    }
+
+    func closeChat() async throws {
+        closedChats += 1
+    }
+
+    func send(text: String, chatID: String) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        sent.append((chatID: chatID, text: text))
+    }
+
+    func newChat(projectID: String?) async throws -> String {
+        newChatID
+    }
+
+    func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        approvals.append((chatID: chatID, permissionID: permissionID, allow: allow))
+    }
+
+    func interrupt(runID: String) async throws {
+        interrupted.append(runID)
+    }
+
+    func watchTerminal(runID: String) async throws -> String {
+        watched.append(runID)
+        return "tty-\(runID)"
+    }
+
+    func unwatchTerminal() async throws {
+        unwatched += 1
+    }
+
+    func ping() async throws -> Int { 1 }
+}
+
+@MainActor
+final class AppModelTests: XCTestCase {
+    private var calendar: Calendar!
+    private var now: Date!
+    private var fake: FakeJijmClient!
+    private var model: AppModel!
+
+    override func setUp() async throws {
+        calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        now = calendar.date(from: DateComponents(
+            year: 2026, month: 11, day: 7, hour: 14, minute: 0, second: 0
+        ))!
+        fake = FakeJijmClient()
+        model = AppModel(client: fake, now: { [unowned self] in self.now }, calendar: calendar)
+    }
+
+    private func date(hoursAgo: Double) -> Date {
+        now.addingTimeInterval(-hoursAgo * 3600)
+    }
+
+    private func millis(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private func timeString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    // MARK: - Chats
+
+    func testChatsEventFillsListAndDerivesDayAndTime() {
+        let recent = date(hoursAgo: 0.166) // 13:50
+        let older = date(hoursAgo: 26)     // yesterday 12:00
+
+        model.handle(.chats(ChatsEventPayload(version: 3, chats: [
+            ChatSummaryPayload(
+                id: "chat-a",
+                title: "Refine the workspace",
+                projectID: "p1",
+                projectName: "jijm",
+                updatedMS: millis(recent),
+                preview: "正在检查布局",
+                status: "running",
+                needsApproval: true,
+                runIDs: ["t7"]
+            ),
+            ChatSummaryPayload(
+                id: "chat-b",
+                title: "Docs pass",
+                projectID: "p2",
+                projectName: "design-system",
+                updatedMS: millis(older),
+                preview: "已更新文档",
+                status: "done",
+                needsApproval: false,
+                runIDs: []
+            )
+        ])))
+
+        // Newest first.
+        XCTAssertEqual(model.chats.map(\.id), ["chat-a", "chat-b"])
+
+        let first = model.chats[0]
+        XCTAssertEqual(first.title, "Refine the workspace")
+        XCTAssertEqual(first.project, "jijm")
+        XCTAssertEqual(first.projectID, "p1")
+        XCTAssertEqual(first.time, timeString(recent))
+        XCTAssertEqual(first.day, .today)
+        XCTAssertEqual(first.status, .running)
+        XCTAssertTrue(first.needsApproval)
+        XCTAssertEqual(first.runID, "t7")
+
+        let second = model.chats[1]
+        XCTAssertEqual(second.day, .yesterday)
+        XCTAssertEqual(second.status, .done)
+        XCTAssertEqual(second.project, "design-system")
+    }
+
+    func testProjectsEventDrivesFilters() {
+        model.handle(.projects(ProjectsEventPayload(version: 1, projects: [
+            ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm"),
+            ProjectSummaryPayload(id: "p2", name: "design-system", machine: "local", path: "/ds")
+        ])))
+
+        XCTAssertEqual(model.filters.map(\.label), ["全部", "jijm", "design-system"])
+        XCTAssertEqual(model.filters.map(\.project), [nil, "p1", "p2"])
+        XCTAssertEqual(model.count(for: model.filters[1]), 0)
+    }
+
+    func testChatFilterMatchesProjectIDOrName() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(id: "a", title: "A", projectID: "p1", projectName: "jijm",
+                               updatedMS: millis(now), preview: "", status: "idle"),
+            ChatSummaryPayload(id: "b", title: "B", projectID: "p2", projectName: "design-system",
+                               updatedMS: millis(now), preview: "", status: "idle")
+        ])))
+        let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
+        XCTAssertEqual(model.visibleChats(searchText: "", filter: jijm).map(\.id), ["a"])
+    }
+
+    // MARK: - Runs
+
+    func testRunsEventFillsRunsAndElapsed() {
+        model.handle(.projects(ProjectsEventPayload(projects: [
+            ProjectSummaryPayload(id: "p1", name: "jijm")
+        ])))
+        let created = date(hoursAgo: 12.0 / 60.0) // 12 minutes ago
+
+        model.handle(.runs(RunsEventPayload(version: 2, runs: [
+            RunSummaryPayload(
+                id: "t7",
+                terminal: "t7",
+                kind: "claude",
+                projectID: "p1",
+                chatID: "chat-a",
+                host: "local",
+                name: "ui-refine",
+                state: "live",
+                status: "working",
+                statusMessage: "正在检查小窗口布局",
+                createdMS: millis(created)
+            ),
+            RunSummaryPayload(
+                id: "t9",
+                projectID: "p1",
+                name: "Ship preview.2",
+                state: "live",
+                status: "blocked",
+                statusMessage: "等待审批"
+            ),
+            RunSummaryPayload(
+                id: "t5",
+                projectID: "p1",
+                name: "Review the git split",
+                state: "finished",
+                status: "done",
+                statusMessage: "完成"
+            )
+        ])))
+
+        XCTAssertEqual(model.runs.map(\.id), ["t7", "t9", "t5"])
+        let live = model.run(id: "t7")!
+        XCTAssertEqual(live.status, .running)
+        XCTAssertEqual(live.elapsed, "12m")
+        XCTAssertEqual(live.project, "jijm")
+        XCTAssertEqual(live.machine, "local")
+        XCTAssertEqual(live.subtitle, "正在检查小窗口布局")
+        XCTAssertEqual(model.run(id: "t9")!.status, .awaitingApproval)
+        XCTAssertEqual(model.run(id: "t5")!.status, .completed)
+    }
+
+    // MARK: - Thread
+
+    func testChatEventMapsUserAssistantToolRunPermissionAndNotice() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "请检查布局"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "我先看一遍现有布局。"),
+            ChatItemPayload(id: "i3", kind: "tool", toolName: "Bash",
+                            toolDetail: "$ go test ./...", toolSummary: "运行 go test",
+                            toolDone: true, toolOK: true),
+            ChatItemPayload(id: "i4", kind: "run", runID: "t7"),
+            ChatItemPayload(id: "i5", kind: "permission", text: "git push origin master",
+                            permissionID: 7, permissionState: "pending",
+                            permissionNote: "推送到 origin/master"),
+            ChatItemPayload(id: "i6", kind: "notice", text: "远程连接已恢复")
+        ])))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.count, 6)
+
+        XCTAssertEqual(messages[0].kind, .user("请检查布局"))
+        XCTAssertEqual(messages[1].kind, .orchestrator("我先看一遍现有布局。"))
+        XCTAssertEqual(
+            messages[2].kind,
+            .tool(summary: "运行 go test", detail: "$ go test ./...")
+        )
+        XCTAssertEqual(messages[3].kind, .runCard(runID: "t7"))
+        XCTAssertEqual(
+            messages[4].kind,
+            .approval(command: "git push origin master", hint: "推送到 origin/master")
+        )
+        XCTAssertEqual(messages[4].permissionID, 7)
+        XCTAssertEqual(messages[4].permissionState, .pending)
+        XCTAssertEqual(messages[5].kind, .system("远程连接已恢复"))
+
+        XCTAssertEqual(model.currentChatID, "chat-a")
+    }
+
+    // MARK: - Terminal
+
+    func testTerminalEventFillsBufferAndCapsAt200KiB() {
+        model.handle(.terminal(TerminalEventPayload(
+            runID: "t7",
+            text: "hello\nworld",
+            complete: true
+        )))
+        XCTAssertEqual(model.terminalText(for: "t7"), "hello\nworld")
+        XCTAssertEqual(model.run(id: "t7"), nil) // no run yet, text still buffered
+
+        let huge = String(repeating: "x", count: 210_000)
+        model.handle(.terminal(TerminalEventPayload(runID: "t7", text: huge)))
+        XCTAssertEqual(model.terminalText(for: "t7")?.count, 200 * 1024)
+    }
+
+    // MARK: - Connection
+
+    func testConnectionTransitionsUpdateConnection() {
+        XCTAssertEqual(model.connection, .unpaired)
+
+        model.handle(.state(.connecting))
+        XCTAssertEqual(model.connection, .connecting)
+        XCTAssertFalse(model.connection.isReady)
+
+        model.handle(.state(.authenticating))
+        XCTAssertEqual(model.connection, .authenticating)
+
+        model.handle(.state(.ready))
+        XCTAssertEqual(model.connection, .ready)
+        XCTAssertTrue(model.connection.isReady)
+        XCTAssertNotNil(model.lastSync)
+
+        model.handle(.state(.reconnecting(attempt: 3)))
+        XCTAssertEqual(model.connection, .reconnecting(attempt: 3))
+
+        model.handle(.state(.failed("端口占用")))
+        XCTAssertEqual(model.connection, .failed("端口占用"))
+    }
+
+    func testUnpairedModelHasNoSampleChats() {
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertTrue(model.runs.isEmpty)
+        XCTAssertTrue(model.threads.isEmpty)
+        XCTAssertEqual(model.connection, .unpaired)
+    }
+
+    // MARK: - Actions
+
+    func testSendUsesClientAndDoesNotAddOptimisticMessage() async {
+        model.handle(.state(.ready))
+        let accepted = await model.send("  你好  ", chatID: "chat-a")
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.sent.count, 1)
+        XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
+        XCTAssertEqual(fake.sent.first?.text, "你好")
+        XCTAssertTrue(model.messages(for: "chat-a").isEmpty)
+    }
+
+    func testSendFailsHonestlyWhenNotConnected() async {
+        let accepted = await model.send("你好", chatID: "chat-a")
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(fake.sent.isEmpty)
+        XCTAssertNotNil(model.notice)
+    }
+
+    func testResolveApprovalCallsClient() async {
+        model.handle(.state(.ready))
+        await model.resolveApproval(chatID: "chat-a", permissionID: 7, allow: true)
+
+        XCTAssertEqual(fake.approvals.count, 1)
+        XCTAssertEqual(fake.approvals.first?.permissionID, 7)
+        XCTAssertEqual(fake.approvals.first?.allow, true)
+    }
+
+    func testStartNewChatOpensReturnedID() async {
+        model.handle(.state(.ready))
+        let id = await model.startNewChat(projectID: "p1")
+
+        XCTAssertEqual(id, "new-chat")
+        XCTAssertEqual(fake.openedChats, ["new-chat"])
+        XCTAssertEqual(model.currentChatID, "new-chat")
+    }
+
+    func testInterruptCallsClient() async {
+        model.handle(.state(.ready))
+        await model.interrupt(runID: "t7")
+        XCTAssertEqual(fake.interrupted, ["t7"])
+    }
+
+    func testWatchTerminalCallsClient() async {
+        model.handle(.state(.ready))
+        await model.watchTerminal(runID: "t7")
+        XCTAssertEqual(fake.watched, ["t7"])
+        await model.unwatchTerminal()
+        XCTAssertEqual(fake.unwatched, 1)
+    }
+
+    func testPairingURLParsesAndPairs() async throws {
+        let psk = Data(repeating: 0x11, count: 32)
+        let pairing = JijmPairing(
+            deviceID: "device-1",
+            deviceName: "iPhone",
+            certFingerprint: String(repeating: "ab", count: 32),
+            psk: psk,
+            port: 47800,
+            hosts: ["127.0.0.1"]
+        )
+        let url = try XCTUnwrap(URL(string: try pairing.uri()))
+
+        let paired = await model.handlePairingURL(url)
+        XCTAssertTrue(paired)
+        XCTAssertEqual(fake.pairing, pairing)
+        XCTAssertEqual(model.pairing, pairing)
+        XCTAssertEqual(model.connection, .ready)
+    }
+
+    func testInvalidPairingURLReportsNotice() async {
+        let url = URL(string: "https://example.com")!
+        let paired = await model.handlePairingURL(url)
+        XCTAssertFalse(paired)
+        XCTAssertNotNil(model.notice)
+    }
+
+    func testEventStreamPathUpdatesModel() async {
+        model.handle(.state(.connecting))
+        fake.push(.state(.ready))
+
+        // Let the model's event consumer run.
+        for _ in 0..<50 where model.connection != .ready {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(model.connection, .ready)
+    }
+}

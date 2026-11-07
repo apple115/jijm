@@ -1,24 +1,7 @@
 import SwiftUI
-import UIKit
 
-enum RunSegment: String, CaseIterable, Identifiable {
-    case terminal
-    case changes
-    case browser
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .terminal: return "终端"
-        case .changes: return "变更"
-        case .browser: return "浏览器"
-        }
-    }
-
-    var accessibilityID: String { "run.seg.\(rawValue)" }
-}
-
+/// v1 shows the terminal projection only: there is no change or browser data
+/// over the mobile protocol, so no dead segments are offered (spec §10.3).
 struct RunView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -26,8 +9,9 @@ struct RunView: View {
     let runID: String
     let backTitle: String
 
-    @State private var segment: RunSegment = .terminal
     @State private var showFullTerminal = false
+    @State private var showInterruptConfirm = false
+    @State private var followTerminal = true
 
     private var run: Run? { model.run(id: runID) }
 
@@ -83,33 +67,86 @@ struct RunView: View {
                 FullScreenTerminal(run: run)
             }
         }
+        .confirmationDialog(
+            "中断这次运行？",
+            isPresented: $showInterruptConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("中断运行", role: .destructive) {
+                Task { await model.interrupt(runID: runID) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("运行中的 worker 会被要求停止。")
+        }
+        .task {
+            await model.watchTerminal(runID: runID)
+        }
+        .onDisappear {
+            Task { await model.unwatchTerminal() }
+        }
     }
 
     private func content(_ run: Run) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             statusRow(run)
             metaCard(run)
-            RunSegmentedControl(selection: $segment)
-
-            Group {
-                switch segment {
-                case .terminal:
-                    TerminalCard(run: run)
-                case .changes:
-                    ChangesPanel(run: run)
-                case .browser:
-                    BrowserPanel(run: run)
-                }
-            }
+            TerminalCard(run: run, followTail: $followTerminal)
 
             Spacer(minLength: 12)
 
-            gitRow(run)
-            openTerminalButton
+            HStack(spacing: 10) {
+                Button {
+                    showInterruptConfirm = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "stop.circle")
+                            .font(.system(size: 15))
+                        Text("中断运行")
+                            .font(Theme.text(14, weight: .medium))
+                    }
+                    .foregroundStyle(canInterrupt(run) ? Theme.danger : Theme.faint)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canInterrupt(run))
+                .accessibilityIdentifier("run.interrupt")
+                .accessibilityLabel("中断运行")
+
+                Button {
+                    showFullTerminal = true
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 16))
+                        Text("全屏终端")
+                            .font(Theme.text(14, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("run.openTerminal")
+                .accessibilityLabel("打开全屏终端")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.top, 14)
-        .padding(.bottom, 4)
+        .padding(.bottom, 14)
+    }
+
+    private func canInterrupt(_ run: Run) -> Bool {
+        (run.status == .running || run.status == .awaitingApproval) && model.connection.isReady
     }
 
     // MARK: - Status & metadata
@@ -158,6 +195,7 @@ struct RunView: View {
         case .running: return Theme.accent
         case .awaitingApproval: return Theme.warn
         case .completed: return Theme.ok
+        case .unknown: return Theme.muted
         }
     }
 
@@ -166,6 +204,7 @@ struct RunView: View {
         case .running: return Theme.accentSoft
         case .awaitingApproval: return Theme.warnSoft
         case .completed: return Theme.okSoft
+        case .unknown: return Theme.raise
         }
     }
 
@@ -173,7 +212,7 @@ struct RunView: View {
         PanelCard {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    metaCell("机器", run.machine, identifier: "run.meta.machine")
+                    metaCell("机器", run.machine.isEmpty ? "—" : run.machine, identifier: "run.meta.machine")
                     Rectangle()
                         .fill(Theme.line)
                         .frame(width: 0.5, height: 54)
@@ -183,11 +222,11 @@ struct RunView: View {
                 Hairline()
 
                 HStack(spacing: 0) {
-                    metaCell("分支", run.branch, mono: true, identifier: "run.meta.branch")
+                    metaCell("分支", run.branch.isEmpty ? "—" : run.branch, mono: true, identifier: "run.meta.branch")
                     Rectangle()
                         .fill(Theme.line)
                         .frame(width: 0.5, height: 54)
-                    metaCell("项目", run.project, identifier: "run.meta.project")
+                    metaCell("项目", run.project.isEmpty ? "—" : run.project, identifier: "run.meta.project")
                 }
             }
         }
@@ -210,224 +249,6 @@ struct RunView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
     }
-
-    // MARK: - Bottom
-
-    private func gitRow(_ run: Run) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                segment = .changes
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.faint)
-
-                Text("变更 \(run.changedFiles.count) 个文件")
-                    .font(Theme.text(13.5, weight: .medium))
-                    .foregroundStyle(Theme.text)
-
-                Spacer(minLength: 4)
-
-                Text("+\(run.additions)")
-                    .font(Theme.mono(11.5))
-                    .foregroundStyle(Theme.ok)
-
-                Text("−\(run.deletions)")
-                    .font(Theme.mono(11.5))
-                    .foregroundStyle(Theme.danger)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.faint)
-            }
-            .padding(.horizontal, 13)
-            .frame(height: 50)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Theme.line, lineWidth: 0.5)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("run.git.summary")
-        .accessibilityLabel("变更 \(run.changedFiles.count) 个文件，新增 \(run.additions) 行，删除 \(run.deletions) 行")
-    }
-
-    private var openTerminalButton: some View {
-        Button {
-            showFullTerminal = true
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 16))
-                Text("打开终端")
-                    .font(Theme.text(15, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("run.openTerminal")
-        .accessibilityLabel("打开终端")
-    }
-}
-
-// MARK: - Segment control
-
-private struct RunSegmentedControl: View {
-    @Binding var selection: RunSegment
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(RunSegment.allCases) { segment in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        selection = segment
-                    }
-                } label: {
-                    Text(segment.label)
-                        .font(Theme.text(13, weight: selection == segment ? .semibold : .regular))
-                        .foregroundStyle(selection == segment ? Theme.text : Theme.muted)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .background {
-                            if selection == segment {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Theme.surface)
-                                    .shadow(color: Theme.selectedShadow, radius: 1, x: 0, y: 1)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(segment.accessibilityID)
-                .accessibilityLabel(segment.label)
-                .accessibilityAddTraits(selection == segment ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-}
-
-// MARK: - Changes
-
-private struct ChangesPanel: View {
-    let run: Run
-
-    var body: some View {
-        PanelCard {
-            VStack(spacing: 0) {
-                ForEach(Array(run.changedFiles.enumerated()), id: \.element.id) { index, file in
-                    HStack(spacing: 8) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.faint)
-
-                        Text(file.path)
-                            .font(Theme.mono(12))
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        Spacer(minLength: 6)
-
-                        Text("+\(file.additions)")
-                            .font(Theme.mono(11.5))
-                            .foregroundStyle(Theme.ok)
-
-                        Text("−\(file.deletions)")
-                            .font(Theme.mono(11.5))
-                            .foregroundStyle(Theme.danger)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 44)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityIdentifier("run.changes.\(file.id)")
-                    .accessibilityLabel("\(file.path)，新增 \(file.additions) 行，删除 \(file.deletions) 行")
-
-                    if index < run.changedFiles.count - 1 {
-                        Hairline()
-                            .padding(.leading, 12)
-                    }
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Browser
-
-private struct BrowserPanel: View {
-    let run: Run
-
-    var body: some View {
-        PanelCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: "globe")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.faint)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("预览地址")
-                            .font(Theme.text(11))
-                            .foregroundStyle(Theme.faint)
-
-                        if let url = run.browserURL {
-                            Text(url.absoluteString)
-                                .font(Theme.mono(12.5))
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .accessibilityIdentifier("run.browser.url")
-                                .accessibilityLabel(url.absoluteString)
-                        } else {
-                            Text("此运行没有浏览器页面")
-                                .font(Theme.text(13))
-                                .foregroundStyle(Theme.muted)
-                                .accessibilityIdentifier("run.browser.empty")
-                                .accessibilityLabel("此运行没有浏览器页面")
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-                }
-
-                if let url = run.browserURL {
-                    Button {
-                        UIApplication.shared.open(url)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "safari")
-                                .font(.system(size: 15))
-                            Text("在 Safari 中打开")
-                                .font(Theme.text(14, weight: .medium))
-                        }
-                        .foregroundStyle(Theme.accent)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 40)
-                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("run.browser.open")
-                    .accessibilityLabel("在 Safari 中打开")
-                }
-            }
-            .padding(12)
-        }
-    }
 }
 
 // MARK: - Full-screen terminal
@@ -436,6 +257,9 @@ private struct FullScreenTerminal: View {
     @Environment(\.dismiss) private var dismiss
 
     let run: Run
+
+    @State private var followTail = true
+    private let bottomID = "terminal.fullscreen.bottom"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -454,7 +278,7 @@ private struct FullScreenTerminal: View {
                 .accessibilityLabel("关闭终端")
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("全屏终端")
+                    Text("全屏终端 · 只读")
                         .font(Theme.mono(10.5))
                         .foregroundStyle(Theme.terminalHeaderText)
                         .accessibilityIdentifier("run.terminal.fullscreen")
@@ -465,7 +289,7 @@ private struct FullScreenTerminal: View {
 
                 Spacer(minLength: 0)
 
-                Text("\(run.terminalID) · 120×30")
+                Text(run.terminalID)
                     .font(Theme.mono(10.5))
                     .foregroundStyle(Theme.terminalHeaderText)
             }
@@ -477,9 +301,32 @@ private struct FullScreenTerminal: View {
                 .fill(Theme.terminalHeaderLine)
                 .frame(height: 0.5)
 
-            ScrollView {
-                TerminalOutputText(run: run, large: true)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        TerminalOutputText(run: run, large: true)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        Color.clear
+                            .frame(height: 1)
+                            .id(bottomID)
+                    }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8).onChanged { value in
+                        if value.translation.height < -12 {
+                            followTail = false
+                        } else if value.translation.height > 12 {
+                            followTail = true
+                        }
+                    }
+                )
+                .onChange(of: run.terminalText) { _, _ in
+                    guard followTail else { return }
+                    proxy.scrollTo(bottomID, anchor: .bottom)
+                }
+                .onAppear {
+                    proxy.scrollTo(bottomID, anchor: .bottom)
+                }
             }
         }
         .background(Theme.terminalBackground.ignoresSafeArea())

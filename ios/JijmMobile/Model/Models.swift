@@ -12,32 +12,19 @@ enum ChatStatus: String, Hashable {
 enum DayGroup: String, CaseIterable, Hashable {
     case today = "今天"
     case yesterday = "昨天"
+    case earlier = "更早"
 }
 
-enum ChatFilter: String, CaseIterable, Identifiable, Hashable {
-    case all
-    case jijm
-    case designSystem = "design-system"
+/// Data-driven project filter (spec §10.3). `project` is the server's project
+/// id; nil means “全部”.
+struct ChatFilter: Identifiable, Hashable {
+    static let all = ChatFilter(id: "all", label: "全部", project: nil)
 
-    var id: String { rawValue }
+    let id: String
+    let label: String
+    let project: String?
 
-    var label: String {
-        switch self {
-        case .all: return "全部"
-        case .jijm: return "jijm"
-        case .designSystem: return "design-system"
-        }
-    }
-
-    var project: String? {
-        switch self {
-        case .all: return nil
-        case .jijm: return "jijm"
-        case .designSystem: return "design-system"
-        }
-    }
-
-    var accessibilityID: String { "chats.filter.\(rawValue)" }
+    var accessibilityID: String { "chats.filter.\(id)" }
 }
 
 struct ChatSummary: Identifiable, Hashable {
@@ -50,6 +37,8 @@ struct ChatSummary: Identifiable, Hashable {
     var day: DayGroup
     var needsApproval: Bool
     var runID: String?
+    var projectID: String = ""
+    var updatedMS: Int64 = 0
 }
 
 // MARK: - Runs
@@ -58,12 +47,14 @@ enum RunStatus: String, CaseIterable, Hashable {
     case running
     case awaitingApproval
     case completed
+    case unknown
 
     var label: String {
         switch self {
         case .running: return "运行中"
         case .awaitingApproval: return "待审批"
         case .completed: return "已完成"
+        case .unknown: return "未知"
         }
     }
 }
@@ -106,6 +97,8 @@ struct Run: Identifiable, Hashable {
     var output: [TerminalLine]
     var changedFiles: [ChangedFile]
     var browserURL: URL?
+    var terminalText: String = ""
+    var createdMS: Int64 = 0
 
     var terminalID: String { id }
     var accessibilitySlug: String { "terminal-\(id.dropFirst())" }
@@ -129,11 +122,37 @@ struct ChatMessage: Identifiable, Hashable {
     let id: String
     let kind: Kind
     var accessibilityID: String?
+    var permissionID: Int?
+    var permissionState: ApprovalState?
 
-    init(id: String, kind: Kind, accessibilityID: String? = nil) {
+    init(
+        id: String,
+        kind: Kind,
+        accessibilityID: String? = nil,
+        permissionID: Int? = nil,
+        permissionState: ApprovalState? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.accessibilityID = accessibilityID
+        self.permissionID = permissionID
+        self.permissionState = permissionState
+    }
+}
+
+/// Matches `permission_state` from the server (spec §9.5).
+enum ApprovalState: String, Hashable {
+    case pending
+    case allowed
+    case denied
+    case expired
+
+    var decision: ApprovalDecision? {
+        switch self {
+        case .allowed: return .allowed
+        case .denied: return .denied
+        case .pending, .expired: return nil
+        }
     }
 }
 

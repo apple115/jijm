@@ -7,15 +7,28 @@ struct ChatsView: View {
     @State private var filter: ChatFilter = .all
     @State private var isSearching = false
     @State private var searchText = ""
+    @State private var showConnection = false
     @FocusState private var searchFocused: Bool
 
+    private var effectiveFilter: ChatFilter {
+        model.filters.first { $0.id == filter.id } ?? .all
+    }
+
     private var visibleChats: [ChatSummary] {
-        model.visibleChats(searchText: searchText, filter: filter)
+        model.visibleChats(searchText: searchText, filter: effectiveFilter)
+    }
+
+    private var showsOfflineBanner: Bool {
+        !model.connection.isReady && !model.chats.isEmpty
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+
+            if showsOfflineBanner {
+                offlineBanner
+            }
 
             if isSearching {
                 searchBar
@@ -31,14 +44,18 @@ struct ChatsView: View {
                         if !rows.isEmpty {
                             SectionHeader(
                                 title: day.rawValue,
-                                identifier: day == .today ? "chats.date.today" : "chats.date.yesterday"
+                                identifier: dayIdentifier(day)
                             )
                             chatCard(rows)
                         }
                     }
 
                     if visibleChats.isEmpty {
-                        emptyState
+                        if model.chats.isEmpty {
+                            disconnectedState
+                        } else {
+                            emptyState
+                        }
                     }
                 }
                 .padding(.bottom, 10)
@@ -46,6 +63,45 @@ struct ChatsView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showConnection) {
+            ConnectionView()
+        }
+    }
+
+    private func dayIdentifier(_ day: DayGroup) -> String {
+        switch day {
+        case .today: return "chats.date.today"
+        case .yesterday: return "chats.date.yesterday"
+        case .earlier: return "chats.date.earlier"
+        }
+    }
+
+    private var offlineBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 11))
+            Text(offlineText)
+                .font(Theme.text(11.5))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(Theme.faint)
+        .padding(.horizontal, 16)
+        .frame(height: 26)
+        .background(Theme.contextBackground)
+        .overlay(alignment: .bottom) { Hairline() }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chats.offline")
+        .accessibilityLabel(offlineText)
+    }
+
+    private var offlineText: String {
+        switch model.connection {
+        case .reconnecting(let attempt):
+            return "未连接 · 正在重试（第 \(attempt) 次）"
+        default:
+            return "未连接 · 显示上次同步的内容"
+        }
     }
 
     // MARK: - Header
@@ -80,16 +136,20 @@ struct ChatsView: View {
             .accessibilityLabel("搜索对话")
 
             Button {
-                let chat = model.startNewChat()
-                onNewChat(chat.id)
+                Task {
+                    if let chatID = await model.startNewChat(projectID: effectiveFilter.project) {
+                        onNewChat(chatID)
+                    }
+                }
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(model.connection.isReady ? Theme.accent : Theme.faint)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!model.connection.isReady)
             .accessibilityIdentifier("chats.new")
             .accessibilityLabel("新建对话")
         }
@@ -138,7 +198,7 @@ struct ChatsView: View {
 
     private var filterBar: some View {
         HStack(spacing: 7) {
-            ForEach(ChatFilter.allCases) { candidate in
+            ForEach(model.filters) { candidate in
                 filterChip(candidate)
             }
             Spacer(minLength: 0)
@@ -149,7 +209,7 @@ struct ChatsView: View {
     }
 
     private func filterChip(_ candidate: ChatFilter) -> some View {
-        let isOn = filter == candidate
+        let isOn = effectiveFilter.id == candidate.id
         let count = model.count(for: candidate)
 
         return Button {
@@ -276,5 +336,43 @@ struct ChatsView: View {
         .padding(.top, 56)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chats.empty")
+    }
+
+    private var disconnectedState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(Theme.faint)
+
+            Text(model.pairing == nil ? "尚未连接 Mac" : "未连接 Mac")
+                .font(Theme.text(15, weight: .medium))
+                .foregroundStyle(Theme.text)
+
+            Text("在 Mac 的 jijm 设置里打开移动端连接，然后扫码或粘贴配对链接。")
+                .font(Theme.text(12.5))
+                .foregroundStyle(Theme.faint)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 32)
+
+            Button {
+                showConnection = true
+            } label: {
+                Text(model.pairing == nil ? "连接到 Mac" : "重新配对")
+                    .font(Theme.text(14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(height: 40)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+            .accessibilityIdentifier("chats.connect")
+            .accessibilityLabel("连接到 Mac")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 48)
+        .accessibilityIdentifier("chats.disconnected")
     }
 }

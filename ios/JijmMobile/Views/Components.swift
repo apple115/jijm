@@ -111,6 +111,7 @@ extension RunStatus {
         case .running: return .running
         case .awaitingApproval: return .blocked
         case .completed: return .done
+        case .unknown: return .idle
         }
     }
 }
@@ -149,6 +150,9 @@ struct MonoChip: View {
 
 struct TerminalCard: View {
     let run: Run
+    @Binding var followTail: Bool
+
+    private let bottomID = "terminal.bottom"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -156,7 +160,7 @@ struct TerminalCard: View {
                 Text(run.terminalID)
                 Text("120×30")
                 Spacer(minLength: 0)
-                Text("attach")
+                Text(followTail ? "只读 · 跟随" : "只读")
             }
             .font(Theme.mono(10.5))
             .foregroundStyle(Theme.terminalHeaderText)
@@ -169,7 +173,32 @@ struct TerminalCard: View {
                     .frame(height: 0.5)
             }
 
-            TerminalOutputText(run: run, large: false)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        TerminalOutputText(run: run, large: false)
+                        Color.clear
+                            .frame(height: 1)
+                            .id(bottomID)
+                    }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8).onChanged { value in
+                        if value.translation.height < -12 {
+                            followTail = false
+                        } else if value.translation.height > 12 {
+                            followTail = true
+                        }
+                    }
+                )
+                .onChange(of: run.terminalText) { _, _ in
+                    guard followTail else { return }
+                    proxy.scrollTo(bottomID, anchor: .bottom)
+                }
+                .onAppear {
+                    proxy.scrollTo(bottomID, anchor: .bottom)
+                }
+            }
         }
         .background(Theme.terminalBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -195,10 +224,19 @@ struct TerminalOutputText: View {
     }
 
     private var plainOutput: String {
-        run.output.map { $0.text.isEmpty ? " " : $0.text }.joined(separator: "\n")
+        if !run.terminalText.isEmpty {
+            return run.terminalText
+        }
+        return run.output.map { $0.text.isEmpty ? " " : $0.text }.joined(separator: "\n")
     }
 
     private var attributedOutput: AttributedString {
+        if !run.terminalText.isEmpty {
+            var live = AttributedString(run.terminalText)
+            live.foregroundColor = Theme.terminalText
+            return live
+        }
+
         var result = AttributedString()
 
         for (index, line) in run.output.enumerated() {
