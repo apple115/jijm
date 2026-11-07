@@ -1027,7 +1027,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
 	ui.Row(c).Label("git panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
-		AlignItems(ui.Center).Background(t.Background).
+		AlignItems(ui.Center).Background(raisedSurface(t)).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(12).TextColor(t.TextMuted)
 		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Grow(1).Tooltip(gitTrackText(st))

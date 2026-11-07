@@ -35,7 +35,7 @@ func (a *App) inspectorView(c *ui.Context) {
 		a.stopComputerMirror()
 	}
 	t := c.Theme()
-	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(t.Surface).
+	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
 			a.inspectorTabs(c)
 			switch a.inspector.tab {
@@ -92,7 +92,7 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 		ui.Icon(c, ic).FontSize(13).TextColor(color)
 	})
 	if selected {
-		b.Background(t.SurfaceHover)
+		b.Background(t.Accent.Alpha(0.10))
 	} else if b.Hovered() {
 		b.Background(t.SurfaceHover)
 	}

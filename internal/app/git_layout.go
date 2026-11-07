@@ -64,7 +64,7 @@ func (a *App) gitNavDivider(c *ui.Context, nav float32) {
 	if held || d.Hovered() {
 		color = t.Accent
 	}
-	d.Background(t.Background).Children(func() {
+	d.Background(raisedSurface(t)).Children(func() {
 		hairline(c, color, true)
 	})
 }
