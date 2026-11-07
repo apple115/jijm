@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -24,6 +25,34 @@ const (
 	// replaces it with the real one.
 	terminalDefaultCols = 100
 	terminalDefaultRows = 30
+
+	// The secondary stream keeps a fixed slice of the wide inspector, below
+	// a thin divider and its own quiet header.
+	terminalSecondaryHeight     float32 = 230
+	terminalSecondaryHeadHeight float32 = 30
+	terminalDividerHeight       float32 = 6
+)
+
+// terminalPanelTheme makes the emulator's surface follow the app's own
+// light or dark appearance instead of mygo's default white page.
+func terminalPanelTheme(base *ui.Theme) *terminal.Theme {
+	th := terminal.LightTheme()
+	if base.Dark {
+		th = terminal.DarkTheme()
+	}
+	th.Foreground = base.Text
+	th.Background = base.Background
+	th.Cursor = base.Accent
+	return th
+}
+
+var (
+	terminalLightTheme = terminalPanelTheme(lightAppearance)
+	terminalDarkTheme  = terminalPanelTheme(darkAppearance)
+
+	// An open shackle reads as "typing is live"; the closed lock of
+	// iconLock marks a read-only observe stream.
+	iconTerminalUnlock = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>`)
 )
 
 var errTerminalNoHC = errors.New("hc 未连接")
@@ -166,7 +195,13 @@ func (a *App) terminalNewFunc() terminalNewFunc {
 		return a.terminal.newTerm
 	}
 	return func(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
-		term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: observe, Scrollback: 2 << 20})
+		term, err := terminal.New(terminal.Options{
+			Conn:         conn,
+			ResizeByConn: observe,
+			Scrollback:   2 << 20,
+			Theme:        terminalLightTheme,
+			DarkTheme:    terminalDarkTheme,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -544,11 +579,12 @@ func (a *App) toggleTerminalObserveFor(t *terminalPanelState) {
 	a.startTerminalFor(t, r)
 }
 
-// terminalPanelView is the Terminal tab: one header row, then the live
-// screen or the current state.
+// terminalPanelView is the Terminal tab: one head that names and switches
+// the run, then the live surface and, when wide, a fixed companion.
 func (a *App) terminalPanelView(c *ui.Context) {
 	a.setTerminalWorkspaceWide(a.inspectorWide(c))
 	a.syncTerminalPanel()
+	a.terminalPanelHead(c)
 	if a.terminalWorkspace.wide {
 		a.terminalWorkspaceView(c)
 		return
@@ -556,11 +592,110 @@ func (a *App) terminalPanelView(c *ui.Context) {
 	a.terminalPaneView(c, &a.terminal)
 }
 
+// terminalPanelHead is the one page header: the run picker with its
+// terminal address, then the stream's controls.
+func (a *App) terminalPanelHead(c *ui.Context) {
+	t := c.Theme()
+	st := &a.terminal
+	ui.Row(c).Label("terminal panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		a.terminalRunPicker(c, st)
+		if st.address != "" {
+			terminalChip(c, st.address)
+		}
+		a.terminalStatusGlyph(c, st)
+		ui.Spacer(c)
+		a.terminalLockButton(c, st)
+		iconButton(c, iconRefresh, "refresh terminal", "重新连接终端", st.address == "",
+			func() { a.retryTerminalFor(st) })
+		iconButton(c, iconEsc, "close terminal", "收起检查器", false,
+			func() { a.closeTerminalPane(st) })
+	})
+}
+
+// terminalRunPicker names the primary run. Its popup switches the run and,
+// in the wide inspector, opens a second stream below.
+func (a *App) terminalRunPicker(c *ui.Context, st *terminalPanelState) {
+	t := c.Theme()
+	runs := a.terminalWorkspaceRuns()
+	if len(runs) == 0 {
+		ui.Text(c, "选择 run").FontSize(12).TextColor(t.TextMuted).SingleLine()
+		return
+	}
+	choice := st.runID
+	if choice == "" {
+		if r, ok := a.selected(); ok {
+			choice = r.ID
+		}
+	}
+	sel := ui.SelectBase(c, &choice)
+	sel.Trigger.Padding(3, 7).Radius(6).Border(0.5, t.Border).Background(raisedSurface(t)).
+		Label("terminal run picker").Tooltip("切换主终端").
+		Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted)
+		title := choice
+		if r, ok := terminalRunByID(runs, choice); ok {
+			title = r.Title()
+		}
+		ui.Text(c, title).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(180)
+		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
+	})
+	if sel.Trigger.Hovered() {
+		sel.Trigger.Background(t.SurfaceHover)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+		ui.Scroll(c).MaxHeight(280).Children(func() {
+			for _, r := range runs {
+				run := r
+				ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+					item := sel.Item(run.ID).Padding(4, 6).Radius(4).
+						Label("select terminal " + run.ID).Grow(1)
+					if item.Highlighted() {
+						item.Background(t.SurfaceHover)
+					}
+					item.Children(func() {
+						ui.Text(c, run.Title()).FontSize(12).SingleLine().Grow(1)
+						terminalChip(c, run.Terminal)
+					})
+					if a.terminalWorkspace.wide {
+						paired := a.terminalWorkspace.secondID == run.ID
+						self := run.Terminal == a.terminal.address
+						tip := "在下方打开；最多两个连接"
+						switch {
+						case self:
+							tip = "主终端已在此视图中"
+						case paired:
+							tip = "已在此视图中"
+						}
+						iconButton(c, iconPlus, "pair terminal "+run.ID, tip, self || paired,
+							func() { a.chooseTerminalCompanion(run) })
+					}
+				})
+			}
+		})
+	})
+	if sel.Trigger.Changed() {
+		a.selectRun(choice)
+		a.terminalWorkspace.focus = &a.terminal
+	}
+}
+
+func terminalRunByID(runs []Run, id string) (Run, bool) {
+	for _, r := range runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Run{}, false
+}
+
+// terminalPaneView is one pane's body: the live screen or its current
+// state. The head above the pane names the run, not this.
 func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
-	a.terminalHeaderFor(t, c)
 	switch t.phase {
 	case terminalConnecting:
-		// The header's spinner is the whole state; a second one here would
+		// The head's spinner is the whole state; a second one here would
 		// only repeat it.
 	case terminalRetrying:
 		a.terminalRetryingStateFor(t, c)
@@ -572,11 +707,19 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 			return
 		}
 		a.applyTerminalFont(t.screen, &t.fontFamily)
+		theme := c.Theme()
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 			view := t.screen.View(c).Fill()
 			if a.terminalWorkspace.focus == t {
 				view.Focus()
 				a.terminalWorkspace.focus = nil
+			}
+			// The board's quiet status line: the address and the grid the
+			// stream is actually laid out at.
+			if cols, rows := t.screen.Size(); cols > 0 && rows > 0 && t.address != "" {
+				ui.Text(c, fmt.Sprintf("%s · %d×%d", t.address, cols, rows)).
+					Font("monospace").FontSize(10.5).TextColor(theme.TextMuted).
+					SingleLine().Absolute().Top(10).Right(12).Shrink(0)
 			}
 		})
 		if !t.observe {
@@ -591,35 +734,31 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 	}
 }
 
-func (a *App) terminalHeaderFor(t *terminalPanelState, c *ui.Context) {
+func (a *App) terminalStatusGlyph(c *ui.Context, st *terminalPanelState) {
 	theme := c.Theme()
-	st := t
-	ui.Row(c).Label("terminal panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
-		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
-		ui.Icon(c, iconTerminal).FontSize(13).TextColor(theme.TextMuted)
-		ui.Text(c, st.address).Font("monospace").FontSize(12).SingleLine().Grow(1)
-		switch st.phase {
-		case terminalConnecting:
-			a.spinner(c, "terminal", theme.TextMuted)
-		case terminalRetrying:
-			a.spinner(c, "terminal", theme.Warning)
-		case terminalLive:
-			ui.Icon(c, iconDot).FontSize(6).TextColor(theme.Success).Tooltip("已连接")
-		case terminalExited:
-			ic, color, tip := terminalExitIcon(theme, st.exitErr)
-			ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
-		}
-		color, tip := theme.TextMuted, "锁定终端：停止发送按键和尺寸"
-		if st.observe {
-			color, tip = theme.Warning, "已锁定：只读观察；解开后可输入"
-		}
-		iconButtonTinted(c, iconLock, "lock terminal", tip, color, false, func() { a.toggleTerminalObserveFor(t) })
-		label, tip := "close terminal", "收起检查器"
-		if t != &a.terminal {
-			label, tip = "close secondary terminal", "断开此视图；worker 继续运行"
-		}
-		iconButton(c, iconEsc, label, tip, false, func() { a.closeTerminalPane(t) })
-	})
+	switch st.phase {
+	case terminalConnecting:
+		a.spinner(c, "terminal", theme.TextMuted)
+	case terminalRetrying:
+		a.spinner(c, "terminal", theme.Warning)
+	case terminalLive:
+		// The live surface is the state; the board keeps the head quiet.
+	case terminalExited:
+		ic, color, tip := terminalExitIcon(theme, st.exitErr)
+		ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
+	}
+}
+
+func (a *App) terminalLockButton(c *ui.Context, st *terminalPanelState) {
+	theme := c.Theme()
+	ic := iconTerminalUnlock
+	color, tip := theme.TextMuted, "锁定终端：停止发送按键和尺寸"
+	if st.observe {
+		ic = iconLock
+		color, tip = theme.Warning, "已锁定：只读观察；解开后可输入"
+	}
+	iconButtonTinted(c, ic, "lock terminal", tip, color, false,
+		func() { a.toggleTerminalObserveFor(st) })
 }
 
 // terminalExitIcon names why the stream ended; the reason's own text is
