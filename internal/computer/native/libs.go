@@ -23,6 +23,7 @@ const (
 	skyLightFramework                   = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 	skyLightFrameworkAlt                = "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight"
 	cfStringEncodingUTF8                = 0x08000100
+	kCFNumberSInt64Type                 = 4
 	kCFNumberFloat64Type                = 6
 	kCGWindowListOptionAll              = 0
 	kCGWindowListExcludeDesktopElements = 1 << 4
@@ -64,6 +65,7 @@ type cfAPI struct {
 	booleanGetValue         func(uintptr) uint8
 	getTypeID               func(uintptr) uintptr
 	booleanGetTypeID        func() uintptr
+	numberGetTypeID         func() uintptr
 }
 
 var (
@@ -94,6 +96,7 @@ func coreFoundation() (*cfAPI, error) {
 			{"CFBooleanGetValue", &cfVal.booleanGetValue},
 			{"CFGetTypeID", &cfVal.getTypeID},
 			{"CFBooleanGetTypeID", &cfVal.booleanGetTypeID},
+			{"CFNumberGetTypeID", &cfVal.numberGetTypeID},
 		}
 		for _, b := range binds {
 			if err := bindFunc(handle, b.name, b.fn); err != nil {
@@ -227,6 +230,7 @@ func applicationServices() (*appServicesAPI, error) {
 
 type mediaAPI struct {
 	sampleBufferGetImageBuffer   func(uintptr) uintptr
+	sampleBufferGetAttachments   func(uintptr, uint8) uintptr
 	pixelBufferLockBaseAddress   func(uintptr, uint64) int32
 	pixelBufferUnlockBaseAddress func(uintptr, uint64) int32
 	pixelBufferGetBaseAddress    func(uintptr) uintptr
@@ -260,6 +264,7 @@ func media() (*mediaAPI, error) {
 			fn     any
 		}{
 			{cmHandle, "CMSampleBufferGetImageBuffer", &mediaVal.sampleBufferGetImageBuffer},
+			{cmHandle, "CMSampleBufferGetSampleAttachmentsArray", &mediaVal.sampleBufferGetAttachments},
 			{cvHandle, "CVPixelBufferLockBaseAddress", &mediaVal.pixelBufferLockBaseAddress},
 			{cvHandle, "CVPixelBufferUnlockBaseAddress", &mediaVal.pixelBufferUnlockBaseAddress},
 			{cvHandle, "CVPixelBufferGetBaseAddress", &mediaVal.pixelBufferGetBaseAddress},
@@ -311,18 +316,22 @@ func dispatchQueueCreate() (func(string, uintptr) uintptr, error) {
 // ScreenCaptureKit
 
 var (
-	sckOnce sync.Once
-	sckErr  error
+	sckOnce   sync.Once
+	sckHandle uintptr
+	sckErr    error
 )
 
-func screenCaptureKit() error {
+// screenCaptureKit loads ScreenCaptureKit and returns its dlopen handle, which
+// stays valid for the life of the process and is also used to resolve the
+// framework's exported constants.
+func screenCaptureKit() (uintptr, error) {
 	sckOnce.Do(func() {
 		handle, err := openFramework(frameworkScreenCaptureKit)
 		if err != nil {
 			sckErr = err
 			return
 		}
-		_ = handle // keep the framework loaded for its Objective-C classes
+		sckHandle = handle
 		for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream"} {
 			if objcClass(name) == 0 {
 				sckErr = errors.New("ScreenCaptureKit class " + name + " unavailable")
@@ -330,5 +339,8 @@ func screenCaptureKit() error {
 			}
 		}
 	})
-	return sckErr
+	if sckErr != nil {
+		return 0, sckErr
+	}
+	return sckHandle, nil
 }

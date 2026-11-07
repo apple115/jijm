@@ -267,11 +267,12 @@ func TestComputerToolScreenshot(t *testing.T) {
 		t.Fatalf("screenshot before a frame err = %v", err)
 	}
 
-	pix := []byte{
+	pix := make([]byte, 8*8*4)
+	copy(pix, []byte{
 		255, 0, 0, 255, 0, 255, 0, 255,
 		0, 0, 255, 255, 255, 255, 255, 255,
-	}
-	fake.emit(computer.Frame{Pix: pix, W: 2, H: 2, Seq: 3})
+	})
+	fake.emit(computer.Frame{Pix: pix, W: 8, H: 8, Seq: 3})
 	payload, err := a.computerTool(ctx, "screenshot", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +289,7 @@ func TestComputerToolScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("data is not a PNG: %v", err)
 	}
-	if picture.Bounds() != image.Rect(0, 0, 2, 2) {
+	if picture.Bounds() != image.Rect(0, 0, 8, 8) {
 		t.Fatalf("PNG bounds = %v", picture.Bounds())
 	}
 	r, g, b, alpha := picture.At(0, 0).RGBA()
@@ -296,7 +297,7 @@ func TestComputerToolScreenshot(t *testing.T) {
 		t.Fatalf("first pixel = %x %x %x %x, want red", r, g, b, alpha)
 	}
 
-	if _, err := computerScreenshotPayload(pix, 2, 2, 16); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := computerScreenshotPayload(pix, 8, 8, 16); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("oversized payload err = %v", err)
 	}
 }
@@ -325,12 +326,12 @@ func TestComputerToolWindowInfo(t *testing.T) {
 		}
 	}
 
-	fake.emit(computer.Frame{Pix: make([]byte, 2*3*4), W: 2, H: 3, Seq: 5})
+	fake.emit(computer.Frame{Pix: make([]byte, 8*9*4), W: 8, H: 9, Seq: 5})
 	payload, err = a.computerTool(ctx, "window_info", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := payload["text"].(string); !strings.Contains(text, "frame: 2x3 seq 5") {
+	if text, _ := payload["text"].(string); !strings.Contains(text, "frame: 8x9 seq 5") {
 		t.Fatalf("frame line missing: %q", text)
 	}
 }
