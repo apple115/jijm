@@ -8,11 +8,30 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 type filesDocument struct {
 	target                         filesTarget
 	path, original, text, revision string
+}
+
+// filesEditorKey names the document an editor shows. A different path, a
+// read-only preview, or another appearance starts the editor over.
+type filesEditorKey struct {
+	path     string
+	readOnly bool
+	dark     bool
+}
+
+// filesEditor is the code editor of the open document and the text it last
+// handed the app, so external changes (discard, reload) reset the buffer and
+// its own edits flow back into the draft.
+type filesEditor struct {
+	state   *editor.State
+	key     filesEditorKey
+	text    string
+	version uint64
 }
 
 type filesWorkspace struct {
@@ -31,6 +50,12 @@ type filesWorkspace struct {
 	navSelected                           int
 	jumpPath                              string
 	jumpLine                              int
+	// editor is the code view of the open document; focusSearch asks the
+	// next frame to put the keyboard in the search field, and searchWide
+	// says whether this frame laid the search row out.
+	editor      filesEditor
+	focusSearch bool
+	searchWide  bool
 }
 
 func (w *filesWorkspace) dirty() bool { return w.document.text != w.document.original }
@@ -154,96 +179,216 @@ func (a *App) filesDocumentBar(c *ui.Context) {
 	if w.document.path == "" {
 		return
 	}
-	ui.Row(c).FillWidth().Padding(4, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-		on := w.document.target.on
-		if on == "" {
-			on = "local"
-		}
-		ui.Text(c, on).FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1).Tooltip(w.document.path)
-		switch {
-		case w.saving:
-			a.spinner(c, "files saving", t.Accent)
-		case w.dirty():
-			ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Label("files unsaved").Tooltip("未保存")
-		case w.document.revision == "":
-			ui.Icon(c, iconLock).FontSize(13).TextColor(t.TextMuted).Label("files read only").Tooltip("只读")
-		default:
-			ui.Icon(c, iconCheck).FontSize(13).TextColor(t.Success).Label("files saved").Tooltip("已保存")
-		}
-		iconButton(c, iconFilesSave, "save file", "保存到打开时的机器与路径", !w.dirty() || w.saving || w.document.revision == "", a.saveFilesDocument)
-		iconButton(c, iconTrash, "discard file", "丢弃草稿并重新加载；随后继续待完成的切换", !w.dirty() || w.saving, a.discardFilesDocument)
+	host := w.document.target.on
+	if host == "" {
+		host = "local"
+	}
+	ui.Row(c).Height(34).FillWidth().Padding(0, 12).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("files document bar").Children(func() {
+		ui.Row(c).Grow(1).MinWidth(0).Gap(5).AlignItems(ui.Center).Children(func() {
+			state := "已保存"
+			switch {
+			case w.saving:
+				a.spinner(c, "files saving", t.Accent)
+				state = "保存中"
+			case w.dirty():
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Warning).Label("files unsaved").Tooltip("未保存")
+				state = "未保存"
+			case w.document.revision == "":
+				ui.Icon(c, iconLock).FontSize(12).TextColor(t.TextMuted).Label("files read only").Tooltip("只读")
+				state = "只读"
+			default:
+				ui.Icon(c, iconCheck).FontSize(12).TextColor(t.Success).Label("files saved").Tooltip("已保存")
+			}
+			ui.Text(c, state+" · "+host).FontSize(12).TextColor(t.TextMuted).SingleLine().
+				Grow(1).MinWidth(0).Tooltip(w.document.path)
+		})
+		filesIconButton(c, iconFilesSave, "save file", "保存到打开时的机器与路径",
+			!w.dirty() || w.saving || w.document.revision == "", a.saveFilesDocument)
+		filesIconButton(c, iconTrash, "discard file", "丢弃草稿并重新加载；随后继续待完成的切换",
+			!w.dirty() || w.saving, a.discardFilesDocument)
 	})
+}
+
+// filesNotices shows the draft that holds navigation and a failed save,
+// under the document bar where the draft lives.
+func (a *App) filesNotices(c *ui.Context) {
+	w, t := &a.files.workspace, c.Theme()
 	if w.next != nil {
-		ui.Row(c).Padding(4, 10).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("当前文件未保存：保存或丢弃后继续，或取消切换")
 			path := w.next.file
 			if path == "" {
 				path = w.next.dir
 			}
-			ui.Text(c, path).FontSize(12).SingleLine().Grow(1).Tooltip(w.next.target.on + ":" + path)
-			iconButton(c, iconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() { w.next = nil })
+			ui.Text(c, path).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(w.next.target.on + ":" + path)
+			filesIconButton(c, iconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() { w.next = nil })
 		})
 	}
 	if w.saveErr != "" {
-		ui.Text(c, w.saveErr).FontSize(12).TextColor(t.Danger).Padding(4, 10).Tooltip(w.saveErr).Label("files save error")
+		ui.Text(c, w.saveErr).FontSize(12).TextColor(t.Danger).Padding(5, 12).
+			Tooltip(w.saveErr).Label("files save error")
 	}
+}
+
+// filesSearchRow is the artboard's search band: a mode chip, the field, and
+// the shortcut that reaches it.
+func (a *App) filesSearchRow(c *ui.Context) {
+	w, t := &a.files.workspace, c.Theme()
+	mode, modeTip, placeholder := iconFile, "文件名/相对路径搜索；点击切换为内容搜索", "搜索文件名或内容"
+	if w.content {
+		mode, modeTip, placeholder = iconHash, "项目内容搜索（UTF-8，单文件 ≤128 KiB）；点击切换为文件名搜索", "搜索文件内容"
+	}
+	ui.Row(c).Height(36).FillWidth().Padding(0, 10).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("files search row").Children(func() {
+		b := ui.ButtonBase(c).Height(24).Padding(0, 6).Radius(5).Gap(3).
+			AlignItems(ui.Center).Label("files search mode").Tooltip(modeTip).
+			Disabled(w.searching).Children(func() {
+			ui.Icon(c, mode).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, filesSearchModeLabel(w.content)).FontSize(11).
+				TextColor(t.TextMuted).Shrink(0)
+		})
+		if w.searching {
+			b.Opacity(0.35)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			w.content = !w.content
+			w.searched, w.hits, w.searchErr = false, nil, ""
+		}
+		ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 8).Gap(7).AlignItems(ui.Center).
+			BorderWidth(0.5).BorderColor(t.Border).Radius(6).
+			Background(raisedSurface(t)).Label("files search field").Children(func() {
+			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(12).
+				Label("files search").Placeholder(placeholder).TextColor(t.Text)
+			if w.focusSearch {
+				in.Focus()
+				w.focusSearch = false
+			}
+			if in.Changed() {
+				w.searchSeq++
+				w.searching, w.searched = false, false
+				w.hits, w.searchErr = nil, ""
+			}
+			if in.Submitted() {
+				a.searchFiles()
+			}
+			ui.Text(c, "⌘F").Font("monospace").FontSize(10.5).TextColor(t.TextMuted).
+				Padding(1, 4).Radius(4).Background(t.Surface).
+				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+		})
+	})
+}
+
+func filesSearchModeLabel(content bool) string {
+	if content {
+		return "内容"
+	}
+	return "文件名"
 }
 
 func (a *App) filesWorkspaceView(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
-	ui.Row(c).Padding(6, 8).Gap(4).AlignItems(ui.Center).Children(func() {
-		mode := iconFile
-		tip := "文件名/相对路径搜索；点击切换为内容搜索"
-		if w.content {
-			mode, tip = iconHash, "项目内容搜索（UTF-8，单文件 ≤128 KiB）；点击切换为文件名搜索"
-		}
-		iconButton(c, mode, "files search mode", tip, w.searching, func() { w.content = !w.content; w.searched = false; w.hits = nil; w.searchErr = "" })
-		in := ui.TextInput(c, &w.query).Grow(1).FontSize(12).Label("files search").Placeholder("搜索")
-		if in.Changed() {
-			w.searchSeq++
-			w.searching, w.searched = false, false
-			w.hits, w.searchErr = nil, ""
-		}
-		if in.Submitted() {
-			a.searchFiles()
-		}
-		iconButton(c, iconSearch, "search files", "搜索项目：忽略大小写的字面子串", w.searching || strings.TrimSpace(w.query) == "", a.searchFiles)
-		iconButton(c, iconFolder, "files browse", "返回目录", false, func() { w.searchSeq++; w.searching = false; w.searched = false; w.searchErr = "" })
-	})
-	ui.Row(c).Grow(1).FillWidth().Label("files workspace").Children(func() {
-		width := min(float32(220), a.inspectorWidth(c)*0.34)
-		ui.Column(c).Width(width).Shrink(0).FillHeight().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("files navigation").Children(func() {
+	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("files workspace").Children(func() {
+		ui.Column(c).Width(232).Shrink(0).FillHeight().Padding(8).
+			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("files navigation").Children(func() {
 			if w.searched {
 				a.filesSearchResults(c)
 			} else {
 				a.filesNavigation(c)
 			}
 		})
-		ui.Column(c).Grow(1).FillHeight().Label("files document").Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("files document").Children(func() {
+			a.filesDocumentBar(c)
+			a.filesNotices(c)
 			switch {
 			case a.files.loading:
 				a.spinner(c, "files document loading", t.TextMuted)
 			case a.files.data.err != "":
 				a.filesErrorState(c)
 			case a.files.req.file == "":
-				ui.Column(c).Grow(1).Center().Children(func() { ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted) })
+				ui.Column(c).Grow(1).Center().Children(func() {
+					ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted)
+				})
 			case w.document.revision == "":
 				a.filesPreviewView(c)
 			default:
-				ui.Column(c).Key(struct {
-					Target filesTarget
-					Path   string
-				}{w.document.target, w.document.path}).Grow(1).FillWidth().Padding(6).Children(func() {
-					in := ui.TextArea(c, &w.document.text).Grow(1).FillWidth().ReadOnly(w.saving).Font("monospace").FontSize(12).Label("files editor")
-					if w.jumpPath == w.document.path && w.jumpLine > 0 {
-						start, end := filesLineSelection(w.document.text, w.jumpLine)
-						in.SetTextSelection(start, end).Focus()
-						w.jumpLine = 0
-					}
-				})
+				a.filesDocumentView(c)
 			}
 		})
 	})
+}
+
+// filesDocumentView is the editable document: the code editor with its
+// status line.
+func (a *App) filesDocumentView(c *ui.Context) {
+	w := &a.files.workspace
+	a.filesEditorView(c, w.document.path, w.document.text, false, "files editor")
+	filesStatusBar(c, w.document.path, w.document.text)
+}
+
+// filesEditorView shows path's text in the code editor, read-only for a
+// preview. An editable document's buffer flows back into the draft.
+func (a *App) filesEditorView(c *ui.Context, path, text string, readOnly bool, label string) {
+	w, t := &a.files.workspace, c.Theme()
+	es := &w.editor
+	key := filesEditorKey{path: path, readOnly: readOnly, dark: t.Dark}
+	incoming := filesLF(text)
+	if es.state == nil || es.key != key {
+		st := &editor.State{
+			Buffer:         editor.NewBuffer(text),
+			ReadOnly:       readOnly,
+			LineNumbers:    editor.LineNumbersOn,
+			NoFolding:      true,
+			NoIndentGuides: true,
+			NoActiveLine:   true,
+			Font:           ui.Font{Family: "monospace", Size: 12},
+			Label:          label,
+			Theme:          filesEditorTheme(t),
+			OnInput:        a.filesEditorKeys,
+		}
+		if language := editor.LanguageFor(path); language != nil {
+			st.Buffer.SetLanguage(language)
+		}
+		es.state, es.key, es.text = st, key, incoming
+		es.version = st.Buffer.Version()
+	} else if es.text != incoming {
+		// A discard or a reload replaced the text under the editor; the
+		// buffer follows the draft.
+		es.state.Buffer.Reset(text)
+		es.text = incoming
+		es.version = es.state.Buffer.Version()
+	}
+	st := es.state
+	// A save locks the draft, as the text area did, so the bytes sent are
+	// the bytes on screen.
+	st.ReadOnly = readOnly || w.saving
+	if w.jumpPath == path && w.jumpLine > 0 {
+		start, end := filesLineOffsets(incoming, w.jumpLine)
+		st.Select(start, end)
+		st.ScrollTo(max(0, w.jumpLine-1))
+		w.jumpLine = 0
+	}
+	editor.View(c, st).Grow(1).FillWidth().MinHeight(0)
+	if !readOnly {
+		if v := st.Buffer.Version(); v != es.version {
+			w.document.text = filesEditorText(st)
+			es.text = filesLF(w.document.text)
+			es.version = v
+		}
+	}
+}
+
+// filesEditorKeys gives the editor's Cmd-F to the Files search field rather
+// than its own find bar, as the artboard's shortcut promises.
+func (a *App) filesEditorKeys(ev ui.InputEvent) bool {
+	if a.files.workspace.searchWide && ev.Kind == ui.InputKeyDown && ev.Mods == ui.Cmd && ev.Key == ui.KeyF {
+		a.files.workspace.focusSearch = true
+		return true
+	}
+	return false
 }
 
 func filesLineSelection(text string, line int) (int, int) {
@@ -263,7 +408,7 @@ func filesLineSelection(text string, line int) (int, int) {
 }
 
 func (a *App) filesNavigation(c *ui.Context) {
-	w := &a.files.workspace
+	w, t := &a.files.workspace, c.Theme()
 	data := a.files.navigation
 	if a.files.req.file == "" && !a.files.loading && a.files.data.err == "" {
 		data = a.files.data
@@ -271,16 +416,27 @@ func (a *App) filesNavigation(c *ui.Context) {
 	if data.dir == "" {
 		return
 	}
+	filesNavHead(c, a.files.req.target.root, data.dir, len(data.entries))
 	rows := make([]filesListRow, 0, len(data.entries)+1)
 	if up, ok := filesUpPath(a.files.req.target.root, data.dir); ok {
-		rows = append(rows, filesListRow{name: "..", path: up, dir: true})
+		rows = append(rows, filesListRow{name: "..", path: up, dir: true, up: true})
 	}
 	for _, entry := range data.entries {
 		rows = append(rows, filesListRow{name: entry.Name, dir: entry.Dir, path: filepath.Join(data.dir, entry.Name)})
 	}
+	if len(rows) == 0 {
+		ui.Text(c, "空目录").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
+		return
+	}
 	w.nav.Selected = &w.navSelected
 	w.nav.Key = func(i int) any { return rows[i].path }
-	list := ui.List(c, &w.nav, len(rows), func(i int) { pathEntryRow(c, rows[i].name, rows[i].dir, true) }).Grow(1).FillWidth()
+	selected := w.navSelected
+	var list ui.Element
+	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
+		list = ui.List(c, &w.nav, len(rows), func(i int) {
+			filesRow(c, rows[i], i == selected, t)
+		}).Grow(1).FillWidth().Gap(1)
+	})
 	if list.Submitted() && w.navSelected >= 0 && w.navSelected < len(rows) {
 		row := rows[w.navSelected]
 		if row.dir {
@@ -293,15 +449,19 @@ func (a *App) filesNavigation(c *ui.Context) {
 
 func (a *App) filesSearchResults(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
-	ui.Row(c).Padding(4, 6).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).
+		Label("files search results head").Children(func() {
+		ui.Text(c, "搜索结果").FontSize(11).FontWeight(600).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, fmt.Sprintf("%d", len(w.hits))).Font("monospace").FontSize(11).
+			TextColor(t.TextMuted).Shrink(0).Tooltip("搜索结果数")
 		if w.searching {
 			a.spinner(c, "files searching", t.TextMuted)
 		}
-		ui.Text(c, fmt.Sprintf("%d", len(w.hits))).FontSize(12).Grow(1).Tooltip("搜索结果数")
 		if w.limited || w.skipped > 0 {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(fmt.Sprintf("搜索上限：5000 文件 / 16 MiB / 200 结果；已跳过 %d 个文件；忽略 .git、node_modules、vendor、.venv、dist、build", w.skipped))
 		}
-		iconButton(c, iconUp, "previous file result", "上一个结果", len(w.hits) == 0, func() {
+		ui.Spacer(c)
+		filesIconButton(c, iconUp, "previous file result", "上一个结果", len(w.hits) == 0, func() {
 			index := w.selected - 1
 			if index < 0 {
 				index = len(w.hits) - 1
@@ -309,27 +469,40 @@ func (a *App) filesSearchResults(c *ui.Context) {
 			a.openFilesHit(index)
 			w.results.ScrollTo(w.selected, ui.Center)
 		})
-		iconButton(c, iconDown, "next file result", "下一个结果", len(w.hits) == 0, func() { a.openFilesHit((w.selected + 1) % len(w.hits)); w.results.ScrollTo(w.selected, ui.Center) })
+		filesIconButton(c, iconDown, "next file result", "下一个结果", len(w.hits) == 0, func() {
+			a.openFilesHit((w.selected + 1) % len(w.hits))
+			w.results.ScrollTo(w.selected, ui.Center)
+		})
+		filesIconButton(c, iconFolder, "files browse", "返回目录", w.searching, func() {
+			w.searchSeq++
+			w.searching, w.searched, w.searchErr = false, false, ""
+		})
 	})
 	if w.searchErr != "" {
-		ui.Text(c, w.searchErr).FontSize(12).TextColor(t.Danger).Tooltip(w.searchErr)
+		ui.Text(c, w.searchErr).FontSize(12).TextColor(t.Danger).Padding(6, 8).
+			Tooltip(w.searchErr)
 		return
 	}
 	w.results.Selected = &w.selected
 	w.results.Key = func(i int) any { return fmt.Sprintf("%s:%d", w.hits[i].Path, w.hits[i].Line) }
-	list := ui.List(c, &w.results, len(w.hits), func(i int) {
-		hit := w.hits[i]
-		ui.Column(c).Padding(5, 6).Gap(3).FillWidth().Label(fmt.Sprintf("file result %d", i)).Tooltip(hit.Name + "\n" + hit.Snippet).Children(func() {
-			name := hit.Name
-			if hit.Line > 0 {
-				name = fmt.Sprintf("%s:%d", name, hit.Line)
-			}
-			ui.Text(c, name).FontSize(12).SingleLine()
-			if hit.Snippet != "" {
-				ui.Text(c, hit.Snippet).FontSize(12).SingleLine()
-			}
-		})
-	}).Grow(1).FillWidth()
+	var list ui.Element
+	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
+		list = ui.List(c, &w.results, len(w.hits), func(i int) {
+			hit := w.hits[i]
+			ui.Column(c).Padding(5, 8).Gap(2).FillWidth().
+				Label(fmt.Sprintf("file result %d", i)).
+				Tooltip(hit.Name + "\n" + hit.Snippet).Children(func() {
+				name := hit.Name
+				if hit.Line > 0 {
+					name = fmt.Sprintf("%s:%d", name, hit.Line)
+				}
+				ui.Text(c, name).FontSize(12).SingleLine()
+				if hit.Snippet != "" {
+					ui.Text(c, hit.Snippet).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				}
+			})
+		}).Grow(1).FillWidth().Gap(1)
+	})
 	if list.Submitted() {
 		a.openFilesHit(w.selected)
 	}

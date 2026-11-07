@@ -605,32 +605,46 @@ func formatBytes(n int) string {
 }
 
 // filesPanelView is the Files tab. Every action is a glyph with a
-// tooltip; paths and names are data.
+// tooltip; paths and names are data. A wide panel splits into the
+// directory and the document, as the calm artboard does.
 func (a *App) filesPanelView(c *ui.Context) {
-	a.filesHeader(c)
-	a.filesDocumentBar(c)
-	if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
-		a.chatFileDiffView(c)
-		return
-	}
-	if a.inspectorWide(c) && a.files.req.target.root != "" {
-		a.filesWorkspaceView(c)
-		return
-	}
-	if a.files.req.target.root == "" {
-		a.filesEmptyState(c)
-		return
-	}
-	switch {
-	case a.files.loading:
-		// The header's spinner is the whole state; a second one here would
-		// only repeat it.
-	case a.files.data.err != "":
-		a.filesErrorState(c)
-	case a.files.req.file != "":
-		a.filesPreviewView(c)
-	default:
-		a.filesListView(c)
+	a.files.workspace.searchWide = false
+	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
+		a.filesHeader(c)
+		if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
+			a.filesDocumentBar(c)
+			a.filesNotices(c)
+			a.chatFileDiffView(c)
+			return
+		}
+		if a.inspectorWide(c) && a.files.req.target.root != "" {
+			a.files.workspace.searchWide = true
+			a.filesSearchRow(c)
+			a.filesWorkspaceView(c)
+			return
+		}
+		a.filesDocumentBar(c)
+		a.filesNotices(c)
+		if a.files.req.target.root == "" {
+			a.filesEmptyState(c)
+			return
+		}
+		switch {
+		case a.files.loading:
+			// The header's spinner is the whole state; a second one here would
+			// only repeat it.
+		case a.files.data.err != "":
+			a.filesErrorState(c)
+		case a.files.req.file != "":
+			a.filesPreviewView(c)
+		default:
+			a.filesListView(c)
+		}
+	})
+	// Cmd-F reaches the Files search while the keyboard is in this panel.
+	// The editor takes it first and sets the same flag.
+	if a.files.workspace.searchWide && panel.Shortcut(ui.Cmd, ui.KeyF) {
+		a.files.workspace.focusSearch = true
 	}
 }
 
@@ -640,16 +654,13 @@ func (a *App) filesHeader(c *ui.Context) {
 	path := a.filesCurrentPath()
 	rel := filesRelativePath(target.root, path)
 
-	ui.Row(c).Label("files panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 12).
+	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ic := iconFolder
-		if a.files.req.file != "" {
-			ic = iconFile
-		}
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
-		name := ui.Text(c, rel).Font("monospace").FontSize(12).SingleLine().Grow(1)
+		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Shrink(0)
 		if path != "" {
-			name.Tooltip(path)
+			filesBreadcrumb(c, target.root, rel, path)
+		} else {
+			ui.Spacer(c)
 		}
 		if a.files.loading {
 			a.spinner(c, "files", t.TextMuted)
@@ -658,11 +669,10 @@ func (a *App) filesHeader(c *ui.Context) {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 				Tooltip("只读预览：超过 128 KiB")
 		}
-		iconButton(c, iconUp, "files up", "上级目录",
+		filesIconButton(c, iconUp, "files up", "上级目录",
 			target.root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
-		iconButton(c, iconRefresh, "refresh files", "刷新",
+		filesIconButton(c, iconRefresh, "refresh files", "刷新",
 			target.root == "" || a.files.loading, a.retryFiles)
-		iconButton(c, iconEsc, "close files", "收起检查器", false, a.toggleGitPanel)
 	})
 }
 
@@ -743,6 +753,7 @@ func (a *App) filesListView(c *ui.Context) {
 		})
 		return
 	}
+	filesNavHead(c, a.files.req.target.root, a.filesCurrentDir(), len(a.files.data.entries))
 	a.files.list.Key = func(i int) any { return rows[i].path }
 	if a.files.list.Selected == nil {
 		a.files.selected = -1
@@ -753,10 +764,14 @@ func (a *App) filesListView(c *ui.Context) {
 		a.files.scrollTop = false
 	}
 	a.files.builtRows = 0
-	list := ui.List(c, &a.files.list, len(rows), func(i int) {
-		a.files.builtRows++
-		pathEntryRow(c, rows[i].name, rows[i].dir, true)
-	}).Grow(1).FillWidth()
+	selected := a.files.selected
+	var list ui.Element
+	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
+		list = ui.List(c, &a.files.list, len(rows), func(i int) {
+			a.files.builtRows++
+			filesRow(c, rows[i], i == selected, t)
+		}).Grow(1).FillWidth().Gap(1)
+	})
 	if list.Submitted() {
 		if i := a.files.selected; i >= 0 && i < len(rows) {
 			a.activateFilesRow(rows[i])
@@ -787,24 +802,16 @@ func (a *App) filesPreviewView(c *ui.Context) {
 		})
 		return
 	}
-	text := &a.files.data.text
+	text := data.text
 	if a.files.workspace.document.path == data.file {
-		text = &a.files.workspace.document.text
+		text = a.files.workspace.document.text
 	}
-	if *text == "" {
+	if text == "" {
 		ui.Column(c).Grow(1).Center().Children(func() {
 			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
 		})
 		return
 	}
-	ui.Column(c).Grow(1).Padding(6, 8).Children(func() {
-		in := ui.TextArea(c, text).Label("files preview").ReadOnly(true).Grow(1).
-			Font("monospace").FontSize(12).TextColor(t.Text)
-		w := &a.files.workspace
-		if w.jumpPath == data.file && w.jumpLine > 0 {
-			start, end := filesLineSelection(*text, w.jumpLine)
-			in.SetTextSelection(start, end).Focus()
-			w.jumpLine = 0
-		}
-	})
+	a.filesEditorView(c, data.file, text, true, "files preview")
+	filesStatusBar(c, data.file, text)
 }
