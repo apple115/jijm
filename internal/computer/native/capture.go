@@ -404,18 +404,42 @@ func captureOutputStreamClass() (objc.Class, error) {
 	return outputClass, outputClassErr
 }
 
-// shareableContentWindow finds the SCWindow for windowID. The returned object
-// is retained; the caller releases it.
-func shareableContentWindow(windowID uint32) (objc.ID, error) {
+// windowPixelScale reads SCWindow.pointPixelScale, the backing scale factor of
+// the display showing the window. SCShareableContent.h declares the property on
+// SCWindow as a 32-bit float; SCContentFilter does not implement it, so reading
+// it from the filter always fell back to 1 and Retina windows were captured at
+// point size.
+func windowPixelScale(window objc.ID) float64 {
+	if !respondsTo(window, selPointPixelScale) {
+		return 1
+	}
+	return normalizePixelScale(objc.Send[float32](window, selPointPixelScale))
+}
+
+// normalizePixelScale maps a reported backing scale to a usable one. A window
+// that reports zero, a negative value, NaN or infinity falls back to one point
+// per pixel.
+func normalizePixelScale(scale float32) float64 {
+	value := float64(scale)
+	if !finitePositive(value) {
+		return 1
+	}
+	return value
+}
+
+// shareableContentWindow finds the SCWindow for windowID and reads its
+// pointPixelScale. The returned object is retained; the caller releases it.
+func shareableContentWindow(windowID uint32) (objc.ID, float64, error) {
 	if _, err := screenCaptureKit(); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	class := objc.GetClass("SCShareableContent")
 	if class == 0 {
-		return 0, errors.New("SCShareableContent unavailable")
+		return 0, 0, errors.New("SCShareableContent unavailable")
 	}
 	type result struct {
 		window objc.ID
+		scale  float64
 		err    error
 	}
 	results := make(chan result, 1)
@@ -439,6 +463,7 @@ func shareableContentWindow(windowID uint32) (objc.ID, error) {
 			for i := uint64(0); i < count; i++ {
 				window := windows.Send(selObjectAtIndex, i)
 				if window != 0 && objc.Send[uint32](window, selWindowID) == windowID {
+					res.scale = windowPixelScale(window)
 					res.window = window.Send(selRetain)
 					return
 				}
@@ -452,9 +477,9 @@ func shareableContentWindow(windowID uint32) (objc.ID, error) {
 
 	select {
 	case res := <-results:
-		return res.window, res.err
+		return res.window, res.scale, res.err
 	case <-time.After(completionTimeout):
-		return 0, errors.New("timed out waiting for SCShareableContent")
+		return 0, 0, errors.New("timed out waiting for SCShareableContent")
 	}
 }
 
@@ -511,7 +536,7 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 		maxWidth = defaultMaxWidth
 	}
 
-	shareableWindow, err := shareableContentWindow(windowID)
+	shareableWindow, scale, err := shareableContentWindow(windowID)
 	if err != nil {
 		return nil, err
 	}
@@ -530,10 +555,6 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 		return nil, errors.New("SCContentFilter initWithDesktopIndependentWindow failed")
 	}
 
-	scale := 1.0
-	if respondsTo(filter, selPointPixelScale) {
-		scale = objc.Send[float64](filter, selPointPixelScale)
-	}
 	configWidth, configHeight := streamSize(window.W, window.H, scale, maxWidth)
 
 	config := objc.ID(configClass).Send(selAlloc).Send(selInit)

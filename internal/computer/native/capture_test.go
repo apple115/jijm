@@ -77,6 +77,31 @@ func TestFrameStatusKeyResolves(t *testing.T) {
 	}
 }
 
+func TestNormalizePixelScale(t *testing.T) {
+	tests := []struct {
+		name  string
+		scale float32
+		want  float64
+	}{
+		{"one x display", 1, 1},
+		{"retina display", 2, 2},
+		{"fractional scale kept", 1.5, 1.5},
+		{"tiny positive scale kept", 0.5, 0.5},
+		{"zero falls back", 0, 1},
+		{"negative falls back", -2, 1},
+		{"NaN falls back", float32(math.NaN()), 1},
+		{"positive infinity falls back", float32(math.Inf(1)), 1},
+		{"negative infinity falls back", float32(math.Inf(-1)), 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := normalizePixelScale(test.scale); got != test.want {
+				t.Fatalf("normalizePixelScale(%v) = %v, want %v", test.scale, got, test.want)
+			}
+		})
+	}
+}
+
 func TestStreamSize(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -86,6 +111,7 @@ func TestStreamSize(t *testing.T) {
 		wantW, wantH     int
 	}{
 		{"retina width capped", 2560, 1410, 2, 1280, 1280, 705},
+		{"retina window at point size capped", 924, 650, 2, 1280, 1280, 900},
 		{"already within max width", 800, 600, 1, 1280, 800, 600},
 		{"point size capped", 2560, 1410, 1, 1280, 1280, 705},
 		{"fractional aspect kept", 3000, 1000, 1, 1280, 1280, 427},
