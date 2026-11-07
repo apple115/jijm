@@ -72,6 +72,7 @@ protocol JijmClientProtocol: Sendable {
     func newChat(projectID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func interrupt(runID: String) async throws
+    func sendKeys(runID: String, keys: [String]) async throws
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
     func ping() async throws -> Int
@@ -672,6 +673,18 @@ actor JijmClient: JijmClientProtocol {
 
     func interrupt(runID: String) async throws {
         _ = try await request("run.interrupt", params: ["run_id": .string(runID)])
+    }
+
+    /// Sends named shortcut keys (never raw bytes) for a live run's terminal.
+    /// `request` rejects the call when the connection is not ready.
+    func sendKeys(runID: String, keys: [String]) async throws {
+        _ = try await request(
+            "terminal.keys",
+            params: [
+                "run_id": .string(runID),
+                "keys": .array(keys.map(JSONValue.string))
+            ]
+        )
     }
 
     func watchTerminal(runID: String) async throws -> String {

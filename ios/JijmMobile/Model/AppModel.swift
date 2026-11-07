@@ -463,6 +463,18 @@ final class AppModel {
         }
     }
 
+    func sendKeys(runID: String, keys: [String]) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法发送按键")
+            return
+        }
+        do {
+            try await client.sendKeys(runID: runID, keys: keys)
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
     func watchTerminal(runID: String) async {
         do {
             _ = try await client.watchTerminal(runID: runID)

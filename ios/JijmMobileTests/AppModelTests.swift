@@ -17,6 +17,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var sent: [(chatID: String, text: String)] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var interrupted: [String] = []
+    var sentKeys: [(runID: String, keys: [String])] = []
     var watched: [String] = []
     var unwatched = 0
     var desiredChatID: String?
@@ -87,6 +88,14 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func interrupt(runID: String) async throws {
         interrupted.append(runID)
+    }
+
+    func sendKeys(runID: String, keys: [String]) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        sentKeys.append((runID: runID, keys: keys))
     }
 
     func watchTerminal(runID: String) async throws -> String {
@@ -559,6 +568,13 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fake.watched, ["t7"])
         await model.unwatchTerminal()
         XCTAssertEqual(fake.unwatched, 1)
+    }
+
+    func testSendKeysFailsHonestlyWhenNotConnected() async {
+        await model.sendKeys(runID: "t7", keys: ["esc"])
+
+        XCTAssertTrue(fake.sentKeys.isEmpty)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法发送按键")
     }
 
     func testPairingURLParsesAndPairs() async throws {

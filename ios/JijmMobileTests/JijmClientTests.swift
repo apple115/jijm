@@ -2,6 +2,12 @@ import Foundation
 import XCTest
 @testable import JijmMobile
 
+/// One request the fake saw on the encrypted client-to-server channel.
+struct CapturedRequest {
+    let method: String
+    let params: [String: Any]?
+}
+
 /// In-memory transport that completes the PSK welcome handshake like the Go
 /// server. A gated transport parks inside `connect` so a test can hold an
 /// attempt in flight and observe what the client does while it is stale.
@@ -20,6 +26,8 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private var connectCountValue = 0
     private var sendLineCountValue = 0
     private var closedValue = false
+    private var codecValue: JijmFrameCodec?
+    private var requestsValue: [CapturedRequest] = []
 
     init(pairing: JijmPairing, gated: Bool = false, helloHosts: [String]? = nil) {
         self.pairing = pairing
@@ -49,6 +57,13 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return closedValue
+    }
+
+    /// Requests decoded from the encrypted client-to-server channel.
+    var capturedRequests: [CapturedRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestsValue
     }
 
     /// Waits until `connect` has been entered at least once.
@@ -106,6 +121,18 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         data.append(0x0A)
         chunkContinuation.yield(data)
 
+        let keys = JijmCrypto.sessionKeys(
+            psk: pairing.psk,
+            version: JijmPairing.protocolVersion,
+            deviceID: pairing.deviceID,
+            cNonce: cNonce,
+            sNonce: sNonce
+        )
+        let codec = JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
+        lock.lock()
+        codecValue = codec
+        lock.unlock()
+
         guard let helloHosts else { return }
         let event: [String: Any] = [
             "event": "hello",
@@ -116,19 +143,36 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
             ]
         ]
         guard let plaintext = try? JSONSerialization.data(withJSONObject: event) else { return }
-        let keys = JijmCrypto.sessionKeys(
-            psk: pairing.psk,
-            version: JijmPairing.protocolVersion,
-            deviceID: pairing.deviceID,
-            cNonce: cNonce,
-            sNonce: sNonce
-        )
-        let codec = JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
         guard let frame = codec.seal(direction: .serverToClient, plaintext: plaintext) else { return }
         chunkContinuation.yield(frame)
     }
 
-    func sendFrame(_ frame: Data) async throws {}
+    /// Decrypts one request, records it, and answers `ok` so a caller awaiting
+    /// the response does not sit until the request timeout.
+    func sendFrame(_ frame: Data) async throws {
+        lock.lock()
+        let codec = codecValue
+        lock.unlock()
+        guard let codec,
+              let plaintext = try? codec.open(direction: .clientToServer, frame: frame),
+              let object = try? JSONSerialization.jsonObject(with: plaintext) as? [String: Any]
+        else { return }
+
+        let captured = CapturedRequest(
+            method: object["method"] as? String ?? "",
+            params: object["params"] as? [String: Any]
+        )
+        lock.lock()
+        requestsValue.append(captured)
+        lock.unlock()
+
+        guard let id = object["id"] as? Int else { return }
+        let response: [String: Any] = ["id": id, "ok": true, "result": [:]]
+        guard let data = try? JSONSerialization.data(withJSONObject: response),
+              let sealed = codec.seal(direction: .serverToClient, plaintext: data)
+        else { return }
+        chunkContinuation.yield(sealed)
+    }
 
     func close() {
         lock.lock()
@@ -297,6 +341,40 @@ final class JijmClientTests: XCTestCase {
         XCTAssertEqual(state, .ready)
         XCTAssertEqual(counter.count, 1)
         await client.disconnect()
+    }
+
+    // MARK: - Shortcut keys
+
+    func testSendKeysSendsTerminalKeysRequest() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.sendKeys(runID: "t7", keys: ["esc", "ctrl+c"])
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "terminal.keys" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["run_id"] as? String, "t7")
+        XCTAssertEqual(request.params?["keys"] as? [String], ["esc", "ctrl+c"])
+        await client.disconnect()
+    }
+
+    func testSendKeysWhileNotReadyThrowsNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            try await client.sendKeys(runID: "t7", keys: ["esc"])
+            XCTFail("sendKeys must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
     }
 
     // MARK: - Offline subscriptions

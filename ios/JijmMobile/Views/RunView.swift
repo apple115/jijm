@@ -254,12 +254,47 @@ struct RunView: View {
 // MARK: - Full-screen terminal
 
 private struct FullScreenTerminal: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     let run: Run
 
     @State private var followTail = true
     private let bottomID = "terminal.fullscreen.bottom"
+
+    /// Shortcut keys are meaningful only while the worker is live: a finished
+    /// or unknown run has no terminal to type into.
+    private var canSendKeys: Bool {
+        (run.status == .running || run.status == .awaitingApproval) && model.connection.isReady
+    }
+
+    private struct ShortcutKey: Identifiable {
+        let id: String
+        let label: String
+        let accessibilityID: String
+        let accessibilityLabel: String
+    }
+
+    private static let shortcutKeys: [ShortcutKey] = [
+        ShortcutKey(id: "esc", label: "esc",
+                    accessibilityID: "run.terminal.key.esc", accessibilityLabel: "Esc 键"),
+        ShortcutKey(id: "tab", label: "tab",
+                    accessibilityID: "run.terminal.key.tab", accessibilityLabel: "Tab 键"),
+        ShortcutKey(id: "up", label: "↑",
+                    accessibilityID: "run.terminal.key.up", accessibilityLabel: "上方向键"),
+        ShortcutKey(id: "down", label: "↓",
+                    accessibilityID: "run.terminal.key.down", accessibilityLabel: "下方向键"),
+        ShortcutKey(id: "left", label: "←",
+                    accessibilityID: "run.terminal.key.left", accessibilityLabel: "左方向键"),
+        ShortcutKey(id: "right", label: "→",
+                    accessibilityID: "run.terminal.key.right", accessibilityLabel: "右方向键"),
+        ShortcutKey(id: "ctrl+c", label: "⌃C",
+                    accessibilityID: "run.terminal.key.ctrlC", accessibilityLabel: "Ctrl+C"),
+        ShortcutKey(id: "ctrl+d", label: "⌃D",
+                    accessibilityID: "run.terminal.key.ctrlD", accessibilityLabel: "Ctrl+D"),
+        ShortcutKey(id: "enter", label: "⏎",
+                    accessibilityID: "run.terminal.key.enter", accessibilityLabel: "回车")
+    ]
 
     var body: some View {
         VStack(spacing: 0) {
@@ -278,7 +313,7 @@ private struct FullScreenTerminal: View {
                 .accessibilityLabel("关闭终端")
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("全屏终端 · 只读")
+                    Text("全屏终端 · 快捷键输入")
                         .font(Theme.mono(10.5))
                         .foregroundStyle(Theme.terminalHeaderText)
                         .accessibilityIdentifier("run.terminal.fullscreen")
@@ -328,8 +363,54 @@ private struct FullScreenTerminal: View {
                     proxy.scrollTo(bottomID, anchor: .bottom)
                 }
             }
+
+            Rectangle()
+                .fill(Theme.terminalHeaderLine)
+                .frame(height: 0.5)
+
+            keyBar
         }
         .background(Theme.terminalBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
+    }
+
+    /// One tap sends exactly one named key, matching the desktop allowlist.
+    private var keyBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Self.shortcutKeys) { key in
+                    Button {
+                        Task { await model.sendKeys(runID: run.id, keys: [key.id]) }
+                    } label: {
+                        Text(key.label)
+                            .font(Theme.mono(12, weight: .medium))
+                            .foregroundStyle(Theme.terminalText)
+                            .padding(.horizontal, 9)
+                            .frame(minWidth: 44)
+                            .frame(height: 38)
+                            .background(
+                                Theme.terminalHeaderLine,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(
+                                        Theme.terminalDim.opacity(0.25),
+                                        lineWidth: 0.5
+                                    )
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSendKeys)
+                    .opacity(canSendKeys ? 1 : 0.35)
+                    .accessibilityIdentifier(key.accessibilityID)
+                    .accessibilityLabel(key.accessibilityLabel)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Theme.terminalBackground)
     }
 }
