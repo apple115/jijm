@@ -694,7 +694,9 @@ func (c *conn) writeLoop() {
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		_ = c.qconn.CloseWithError(0, "")
+		if c.qconn != nil {
+			_ = c.qconn.CloseWithError(0, "")
+		}
 	})
 }
 
@@ -709,19 +711,11 @@ func (c *conn) enqueue(frame []byte) {
 		return
 	default:
 	}
-	// Bounded queue overflow: drop the oldest frame and ask the next Publish
-	// for a full resend.
-	select {
-	case <-c.queue:
-	default:
-	}
-	select {
-	case c.queue <- frame:
-	default:
-	}
-	c.mu.Lock()
-	c.resync = true
-	c.mu.Unlock()
+	// The frame is already sealed, so it cannot be dropped: the receiver
+	// demands consecutive nonces and would reject every later frame. Close
+	// the connection instead; the client reconnects and resyncs from a new
+	// handshake.
+	c.close()
 }
 
 func (c *conn) pushEvent(name string, data any) {

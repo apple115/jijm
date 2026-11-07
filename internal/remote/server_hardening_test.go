@@ -100,6 +100,39 @@ func TestServerPublishSkipsUnreadyConnection(t *testing.T) {
 	}
 }
 
+// TestServerQueueOverflowClosesConnection pins the overflow rule: a sealed
+// frame cannot be skipped, because the receiver's nonce counter would then
+// reject every later frame. The connection closes instead, and the client
+// reconnects with a fresh handshake and resync.
+func TestServerQueueOverflowClosesConnection(t *testing.T) {
+	srv := New(Config{}, newFakeBackend(), func(fn func()) { fn() })
+	// A bare conn in a test has no QUIC connection; close must tolerate it.
+	c := &conn{srv: srv, queue: make(chan []byte, 1), done: make(chan struct{})}
+
+	c.enqueue([]byte("first"))
+	if got := len(c.queue); got != 1 {
+		t.Fatalf("queued %d frames, want 1", got)
+	}
+	c.enqueue([]byte("second"))
+
+	select {
+	case <-c.done:
+	default:
+		t.Fatal("queue overflow left the connection open")
+	}
+	select {
+	case frame := <-c.queue:
+		if string(frame) != "first" {
+			t.Fatalf("queued frame = %q, want the first frame retained", frame)
+		}
+	default:
+		t.Fatal("overflow discarded the already-queued frame")
+	}
+	if got := len(c.queue); got != 0 {
+		t.Fatalf("overflow queued %d more frames after closing", got)
+	}
+}
+
 // TestServerCountsSealDrops keeps the last-line drop observable: a producer
 // that somehow exceeds the frame cap leaves a counter instead of silence.
 func TestServerCountsSealDrops(t *testing.T) {
