@@ -25,6 +25,10 @@ const (
 	remoteToolSummaryLimit = 2 << 10
 	remoteTerminalLimit    = 64 << 10
 	remotePreviewRunes     = 120
+	// remoteEventBudget leaves room for the event envelope and AEAD overhead
+	// under MaxFrameSize. A frame over the cap is silently dropped by Seal,
+	// so the projections must stay below it on their own.
+	remoteEventBudget = remote.MaxFrameSize - (64 << 10)
 )
 
 // Snapshot projects the desktop's in-memory state for the mobile client.
@@ -82,7 +86,30 @@ func (a *App) Snapshot() remote.Snapshot {
 			Path:    p.Path,
 		})
 	}
+	snapshot.Chats = trimRemoteList(snapshot.Chats, remoteEventBudget)
+	snapshot.Runs = trimRemoteList(snapshot.Runs, remoteEventBudget)
+	snapshot.Projects = trimRemoteList(snapshot.Projects, remoteEventBudget)
 	return snapshot
+}
+
+// trimRemoteList keeps the newest entries of a list whose encoded body would
+// otherwise exceed one encrypted frame. The oldest entries come first.
+func trimRemoteList[T any](items []T, budget int) []T {
+	total := 0
+	start := len(items)
+	for i := len(items) - 1; i >= 0; i-- {
+		raw, err := json.Marshal(items[i])
+		if err != nil {
+			continue
+		}
+		size := len(raw) + 1
+		if total+size > budget && start < len(items) {
+			break
+		}
+		total += size
+		start = i
+	}
+	return items[start:]
 }
 
 // Chat returns the projection of one open chat, capped at 200 items and the
@@ -98,15 +125,42 @@ func (a *App) Chat(chatID string) (remote.ChatSnapshot, error) {
 		start = len(c.items) - remoteChatItems
 		truncated = true
 	}
-	items := make([]remote.ChatItem, 0, len(c.items)-start)
-	for _, item := range c.items[start:] {
-		items = append(items, remoteChatItem(item))
-	}
+	items, truncated := remoteChatItemsFor(c.items, start, truncated)
 	return remote.ChatSnapshot{
 		Version:   uint64(c.itemsRev),
 		Items:     items,
 		Truncated: truncated,
 	}, nil
+}
+
+// remoteChatItemsFor projects the newest items from items[start:] that fit
+// one frame. A single item can be tens of KiB; without this aggregate
+// budget a full 200-item chat would exceed MaxFrameSize and Seal would drop
+// the whole event after chat.open had already reported success.
+func remoteChatItemsFor(items []ChatItem, start int, truncated bool) ([]remote.ChatItem, bool) {
+	if start > 0 {
+		truncated = true
+	}
+	kept := make([]remote.ChatItem, 0, len(items)-start)
+	used := 0
+	for i := len(items) - 1; i >= start; i-- {
+		item := remoteChatItem(items[i])
+		raw, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		size := len(raw) + 1
+		if used+size > remoteEventBudget && len(kept) > 0 {
+			truncated = true
+			break
+		}
+		used += size
+		kept = append(kept, item)
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	return kept, truncated
 }
 
 // SubscribeChat replays a chat's transcript if this process has not tried
@@ -200,6 +254,7 @@ func (a *App) Interrupt(runID string) error {
 		return remote.ErrNotReady
 	}
 	if a.workerBusy(r.ID) {
+		a.mobileNotice("上一个操作仍在进行，请稍后再试", true)
 		return nil
 	}
 	a.interruptRun(r)
@@ -325,15 +380,15 @@ func remoteChatItem(item ChatItem) remote.ChatItem {
 		Text:            truncateUTF8(item.Text, remoteChatTextLimit),
 		RunID:           item.RunID,
 		ToolName:        item.ToolName,
-		ToolDetail:      item.ToolDetail,
+		ToolDetail:      truncateUTF8(item.ToolDetail, remoteToolSummaryLimit),
 		ToolSummary:     truncateUTF8(item.ToolSummary, remoteToolSummaryLimit),
 		ToolDone:        item.ToolDone,
 		ToolOK:          item.ToolOK,
 		ToolUnknown:     item.ToolUnknown,
 		PermissionID:    item.PermissionID,
 		PermissionState: item.PermissionState,
-		PermissionNote:  item.PermissionNote,
-		PermissionError: item.PermissionError,
+		PermissionNote:  truncateUTF8(item.PermissionNote, remoteToolSummaryLimit),
+		PermissionError: truncateUTF8(item.PermissionError, remoteToolSummaryLimit),
 		HasImages:       len(item.Images) > 0,
 	}
 }
@@ -369,6 +424,7 @@ type mobileServerAPI interface {
 	Start() error
 	Stop()
 	Publish()
+	Notice(text string, isError bool)
 	Connected() int
 	SetDevices([]remote.Device)
 	Devices() []remote.Device
@@ -564,6 +620,14 @@ func (a *App) setMobileEnabled(on bool) error {
 	return a.saveMobileConfig()
 }
 
+// mobileNotice tells connected phones about an outcome that will not appear
+// in the next state snapshot, as spec 8.1 does for a failed interrupt.
+func (a *App) mobileNotice(text string, isError bool) {
+	if a.mobileServer != nil {
+		a.mobileServer.Notice(text, isError)
+	}
+}
+
 // startMobileIfEnabled restores the listener after a launch when the person
 // had enabled it. A failed restore keeps the switch off and reports why.
 func (a *App) startMobileIfEnabled() {
@@ -595,7 +659,12 @@ func (a *App) startMobilePublish() {
 			case <-stop:
 				return
 			case <-ticker.C:
-				a.submit(srv.Publish)
+				a.submit(func() {
+					srv.Publish()
+					// Persist the first handshake so the device is no longer a
+					// pending pairing and survives a desktop restart.
+					a.syncMobileLastSeen()
+				})
 			}
 		}
 	}()
@@ -656,6 +725,30 @@ func (a *App) setMobilePort(port int) error {
 	return a.startMobile()
 }
 
+// syncMobileLastSeen copies handshake times the listener recorded into the
+// persisted device list. A non-zero LastSeen marks the device as paired
+// rather than pending, which keeps it valid after the pairing TTL and across
+// desktop restarts.
+func (a *App) syncMobileLastSeen() {
+	if a.mobileServer == nil {
+		return
+	}
+	seen := make(map[string]int64)
+	for _, device := range a.mobileServer.Devices() {
+		seen[device.ID] = device.LastSeen
+	}
+	changed := false
+	for i := range a.mobile.Devices {
+		if last := seen[a.mobile.Devices[i].ID]; last > a.mobile.Devices[i].LastSeen {
+			a.mobile.Devices[i].LastSeen = last
+			changed = true
+		}
+	}
+	if changed {
+		_ = a.saveMobileConfig()
+	}
+}
+
 // mobileLastSeenLabel is the device list's quiet last-seen cell.
 func mobileLastSeenLabel(ms int64) string {
 	if ms <= 0 {
@@ -682,6 +775,7 @@ func (a *App) openMobilePairing() {
 	}
 	p.resetConfirm = false
 	p.err = ""
+	a.pruneExpiredMobileDevices()
 	if a.mobileServer == nil {
 		p.err = "先启用移动端连接"
 		p.uri = ""
@@ -692,6 +786,34 @@ func (a *App) openMobilePairing() {
 		p.deviceID = a.mobile.Devices[len(a.mobile.Devices)-1].ID
 	}
 	a.refreshMobilePairing()
+}
+
+// pendingPairingExpired reports a device created by a QR that never
+// completed a handshake within remote.PendingPairingTTL.
+func pendingPairingExpired(device remote.Device, now time.Time) bool {
+	return device.LastSeen == 0 && device.PairedAt > 0 &&
+		now.Sub(time.UnixMilli(device.PairedAt)) > remote.PendingPairingTTL
+}
+
+// pruneExpiredMobileDevices removes pending devices whose pairing link has
+// expired. Connected devices (LastSeen > 0) are never pruned here.
+func (a *App) pruneExpiredMobileDevices() {
+	now := time.Now()
+	kept := make([]remote.Device, 0, len(a.mobile.Devices))
+	for _, device := range a.mobile.Devices {
+		if pendingPairingExpired(device, now) {
+			continue
+		}
+		kept = append(kept, device)
+	}
+	if len(kept) == len(a.mobile.Devices) {
+		return
+	}
+	a.mobile.Devices = kept
+	if a.mobileServer != nil {
+		a.mobileServer.SetDevices(kept)
+	}
+	_ = a.saveMobileConfig()
 }
 
 // newMobileDevice creates the device that the current QR will pair. The
@@ -731,15 +853,12 @@ func (a *App) refreshMobilePairing() {
 	if a.mobileServer == nil {
 		return
 	}
-	var device remote.Device
-	found := false
-	for _, d := range a.mobile.Devices {
-		if d.ID == p.deviceID {
-			device, found = d, true
-			break
-		}
-	}
+	device, found := a.mobilePairingDevice(p.deviceID)
 	if !found {
+		return
+	}
+	if pendingPairingExpired(device, time.Now()) {
+		p.err = "配对已过期，请重新新建设备"
 		return
 	}
 	a.mobileHostAddrs = a.mobileHosts()
@@ -762,8 +881,30 @@ func (a *App) refreshMobilePairing() {
 	p.qr = src
 }
 
-// removeMobileDevice forgets one paired phone and closes its connections on
-// the next handshake; the server's device list is updated in place.
+// mobilePairingDevice resolves the selected device from the listener first:
+// its copy carries the LastSeen that a completed handshake sets, while the
+// persisted list may lag one publish tick behind.
+func (a *App) mobilePairingDevice(id string) (remote.Device, bool) {
+	if id == "" {
+		return remote.Device{}, false
+	}
+	if a.mobileServer != nil {
+		for _, device := range a.mobileServer.Devices() {
+			if device.ID == id {
+				return device, true
+			}
+		}
+	}
+	for _, device := range a.mobile.Devices {
+		if device.ID == id {
+			return device, true
+		}
+	}
+	return remote.Device{}, false
+}
+
+// removeMobileDevice forgets one paired phone; SetDevices closes its live
+// connections immediately.
 func (a *App) removeMobileDevice(id string) error {
 	kept := make([]remote.Device, 0, len(a.mobile.Devices))
 	for _, d := range a.mobile.Devices {

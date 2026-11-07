@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -20,7 +21,6 @@ import (
 
 const (
 	maxHandshakeLine     = 4 << 10
-	handshakeTimeout     = 5 * time.Second
 	uiCallTimeout        = 10 * time.Second
 	maxConnections       = 8
 	sendQueueSize        = 256
@@ -28,9 +28,14 @@ const (
 	handshakeWindow      = time.Minute
 )
 
-// terminalPushInterval is how often a subscribed run's cached terminal text
-// is compared and pushed. It is a variable so tests can shorten it.
-var terminalPushInterval = time.Second
+var (
+	// handshakeTimeout bounds the whole pre-auth phase: accepting the
+	// protocol stream, reading hello and writing welcome.
+	handshakeTimeout = 5 * time.Second
+	// terminalPushInterval is how often a subscribed run's cached terminal
+	// text is compared and pushed. It is a variable so tests can shorten it.
+	terminalPushInterval = time.Second
+)
 
 // Config configures the mobile listener.
 type Config struct {
@@ -76,6 +81,12 @@ type Server struct {
 	lastChats    listCache
 	lastRuns     listCache
 	lastProjects listCache
+
+	// sealFailures counts frames dropped when sealing returned nil, an
+	// oversize plaintext or an exhausted nonce. The projection's byte
+	// budgets keep normal traffic under the cap, so a nonzero value means
+	// a producer exceeded them.
+	sealFailures atomic.Uint64
 }
 
 type listCache struct {
@@ -223,6 +234,15 @@ func (s *Server) SetDevices(devices []Device) {
 	}
 }
 
+// SealFailures reports frames dropped because sealing returned nil. It is a
+// last-line diagnostic: the app's byte budgets should keep it at zero.
+func (s *Server) SealFailures() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.sealFailures.Load()
+}
+
 // Devices returns a copy of the paired device list.
 func (s *Server) Devices() []Device {
 	if s == nil {
@@ -294,6 +314,21 @@ func (s *Server) Publish() {
 	}
 	s.mu.Unlock()
 
+	// A connection inserted before its handshake has no codec yet. Skipping
+	// it leaves its resync flag set, so the first tick after readiness still
+	// delivers the full lists; computing and caching them here would consume
+	// the only resend it will ever ask for.
+	ready := conns[:0]
+	for _, c := range conns {
+		if c.ready() {
+			ready = append(ready, c)
+		}
+	}
+	conns = ready
+	if len(conns) == 0 {
+		return
+	}
+
 	snapshot := s.backend.Snapshot()
 	chatsFrame, chatsChanged := s.listFrame(&s.lastChats, "chats", chatsEvent{
 		Version: snapshot.Version, Chats: nonNilChats(snapshot.Chats),
@@ -345,10 +380,20 @@ func (s *Server) Notice(text string, isError bool) {
 	}
 }
 
+// maxListBodyBytes leaves room in one frame for the event envelope, the
+// AEAD tag and the frame header before Seal's 1 MiB cap.
+const maxListBodyBytes = MaxFrameSize - (64 << 10)
+
 func (s *Server) listFrame(cache *listCache, name string, data any) ([]byte, bool) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return nil, false
+	}
+	if len(raw) > maxListBodyBytes {
+		data = trimListData(data, maxListBodyBytes)
+		if raw, err = json.Marshal(data); err != nil {
+			return nil, false
+		}
 	}
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -362,6 +407,43 @@ func (s *Server) listFrame(cache *listCache, name string, data any) ([]byte, boo
 	cache.body = raw
 	cache.frame = frame
 	return frame, true
+}
+
+// trimListData drops the oldest entries of an oversize list event until its
+// body fits budget. Lists keep their newest entries; order is preserved.
+func trimListData(data any, budget int) any {
+	switch ev := data.(type) {
+	case chatsEvent:
+		ev.Chats = nonNilChats(trimOldest(ev.Chats, budget))
+		return ev
+	case runsEvent:
+		ev.Runs = nonNilRuns(trimOldest(ev.Runs, budget))
+		return ev
+	case projectsEvent:
+		ev.Projects = nonNilProjects(trimOldest(ev.Projects, budget))
+		return ev
+	}
+	return data
+}
+
+// trimOldest returns the longest suffix whose JSON fits budget, always
+// keeping at least the newest entry.
+func trimOldest[T any](items []T, budget int) []T {
+	total := 0
+	start := len(items)
+	for i := len(items) - 1; i >= 0; i-- {
+		raw, err := json.Marshal(items[i])
+		if err != nil {
+			continue
+		}
+		size := len(raw) + 1
+		if total+size > budget && start < len(items) {
+			break
+		}
+		total += size
+		start = i
+	}
+	return items[start:]
 }
 
 func (s *Server) acceptLoop(ln *quic.Listener) {
@@ -417,12 +499,21 @@ func (s *Server) allowHandshake(ip string, now time.Time) bool {
 }
 
 func (s *Server) device(id string) (Device, bool) {
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range s.devices {
-		if d.ID == id {
-			return d, true
+		if d.ID != id {
+			continue
 		}
+		// A pairing QR that never completed a handshake is temporary. Once
+		// the phone has connected, LastSeen is non-zero and the device stays
+		// valid across restarts.
+		if d.LastSeen == 0 && d.PairedAt > 0 &&
+			now.Sub(time.UnixMilli(d.PairedAt)) > PendingPairingTTL {
+			return Device{}, false
+		}
+		return d, true
 	}
 	return Device{}, false
 }
@@ -453,6 +544,12 @@ type conn struct {
 
 	deviceID   string
 	deviceName string
+
+	// sendMu covers the codec and the seal+enqueue pair. Publish runs on the
+	// UI thread while handleRequest runs on the socket goroutine; without
+	// one lock around both, two Seal calls can take nonces in one order and
+	// reach the queue in the other.
+	sendMu sync.Mutex
 
 	queue     chan []byte
 	done      chan struct{}
@@ -488,13 +585,19 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 		c.close()
 	}()
 
-	stream, err := qconn.AcceptStream(qconn.Context())
+	// The whole pre-auth phase shares one deadline. AcceptStream otherwise
+	// waits forever, letting a peer that never opens the stream hold one of
+	// the eight slots.
+	deadline := time.Now().Add(handshakeTimeout)
+	ctx, cancel := context.WithDeadline(qconn.Context(), deadline)
+	stream, err := qconn.AcceptStream(ctx)
+	cancel()
 	if err != nil {
 		return
 	}
 	c.stream = stream
 
-	_ = stream.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	_ = stream.SetReadDeadline(deadline)
 	line, err := readHandshakeLine(stream, maxHandshakeLine)
 	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
@@ -536,7 +639,7 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	if err != nil {
 		return
 	}
-	_ = stream.SetWriteDeadline(time.Now().Add(handshakeTimeout))
+	_ = stream.SetWriteDeadline(deadline)
 	_, err = stream.Write(append(welcome, '\n'))
 	_ = stream.SetWriteDeadline(time.Time{})
 	if err != nil {
@@ -544,7 +647,7 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	}
 
 	c2s, s2c := SessionKeys(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)
-	c.codec = NewFrameCodec(c2s, s2c)
+	c.setCodec(c2s, s2c)
 	c.deviceID = device.ID
 	c.deviceName = device.Name
 	if hello.DeviceName != "" {
@@ -631,7 +734,41 @@ func (c *conn) pushEvent(name string, data any) {
 
 // pushRaw seals one plaintext JSON message and queues it for the writer.
 func (c *conn) pushRaw(raw []byte) {
-	c.enqueue(c.codec.Seal(DirectionS2C, raw))
+	c.send(raw)
+}
+
+// setCodec installs the session keys. It runs under sendMu so Publish can
+// never observe a half-initialized codec.
+func (c *conn) setCodec(c2s, s2c []byte) {
+	c.sendMu.Lock()
+	c.codec = NewFrameCodec(c2s, s2c)
+	c.sendMu.Unlock()
+}
+
+// ready reports whether the handshake installed the codec.
+func (c *conn) ready() bool {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	return c.codec != nil
+}
+
+// send seals a plaintext message and queues the frame in one critical
+// section. Nonce order therefore equals queue order for every sender.
+func (c *conn) send(raw []byte) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	codec := c.codec
+	if codec == nil {
+		return
+	}
+	frame := codec.Seal(DirectionS2C, raw)
+	if frame == nil {
+		if c.srv != nil {
+			c.srv.sealFailures.Add(1)
+		}
+		return
+	}
+	c.enqueue(frame)
 }
 
 func (c *conn) respond(id int64, result any) {
@@ -639,7 +776,7 @@ func (c *conn) respond(id int64, result any) {
 	if err != nil {
 		return
 	}
-	c.enqueue(c.codec.Seal(DirectionS2C, raw))
+	c.send(raw)
 }
 
 func (c *conn) respondError(id int64, code, message string) {
@@ -647,7 +784,7 @@ func (c *conn) respondError(id int64, code, message string) {
 	if err != nil {
 		return
 	}
-	c.enqueue(c.codec.Seal(DirectionS2C, raw))
+	c.send(raw)
 }
 
 func (c *conn) takeResync() bool {

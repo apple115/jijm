@@ -238,9 +238,11 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 		msg := err.Error()
 		a.setWorkerLine(runID, msg, true)
 		a.notify("中断失败："+msg, true)
+		a.mobileNotice("中断失败："+msg, true)
 	case result.Outcome == "still_working":
 		a.setWorkerLine(runID, "中断结果："+result.Outcome, true)
 		a.notify("仍在运行", true)
+		a.mobileNotice("仍在运行", true)
 	default:
 		a.setWorkerLine(runID, "中断结果："+result.Outcome, false)
 		a.notify("中断结果："+result.Outcome, false)

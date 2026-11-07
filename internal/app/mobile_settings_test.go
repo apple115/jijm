@@ -23,6 +23,12 @@ type fakeMobileServer struct {
 	stopped   int
 	published int
 	startErr  error
+	notices   []fakeMobileNotice
+}
+
+type fakeMobileNotice struct {
+	text    string
+	isError bool
 }
 
 func (f *fakeMobileServer) Start() error {
@@ -48,6 +54,18 @@ func (f *fakeMobileServer) Publish() {
 }
 
 func (f *fakeMobileServer) Connected() int { return 0 }
+
+func (f *fakeMobileServer) Notice(text string, isError bool) {
+	f.mu.Lock()
+	f.notices = append(f.notices, fakeMobileNotice{text: text, isError: isError})
+	f.mu.Unlock()
+}
+
+func (f *fakeMobileServer) noticeCalls() []fakeMobileNotice {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeMobileNotice(nil), f.notices...)
+}
 
 func (f *fakeMobileServer) SetDevices(devices []remote.Device) {
 	f.mu.Lock()
