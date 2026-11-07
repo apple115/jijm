@@ -1,0 +1,185 @@
+import XCTest
+@testable import JijmMobile
+
+final class PairingTests: XCTestCase {
+    private let fingerprint = String(repeating: "ab", count: 32)
+    private let psk = Data((0..<32).map { UInt8($0) })
+
+    private func makePairing() -> JijmPairing {
+        JijmPairing(
+            version: 1,
+            deviceID: "6E03F35C-2A01-4D5B-A840-F3958C935A51",
+            deviceName: "iPhone",
+            certFingerprint: fingerprint,
+            psk: psk,
+            port: 47800,
+            hosts: ["192.168.1.10", "127.0.0.1"]
+        )
+    }
+
+    func testURIRoundTripWithTwoHostsAndPSK() throws {
+        let pairing = makePairing()
+        let uri = try pairing.uri()
+
+        XCTAssertTrue(uri.hasPrefix("jijm://pair?"))
+        XCTAssertTrue(uri.contains("v=1"))
+        XCTAssertTrue(uri.contains("device_id=6E03F35C-2A01-4D5B-A840-F3958C935A51"))
+        XCTAssertTrue(uri.contains("host=192.168.1.10"))
+        XCTAssertTrue(uri.contains("host=127.0.0.1"))
+        XCTAssertTrue(uri.contains("port=47800"))
+        XCTAssertTrue(uri.contains("fp=\(fingerprint)"))
+        // "iPhone" in unpadded base64url.
+        XCTAssertTrue(uri.contains("name=aVBob25l"))
+        // The PSK is base64url, never hex or the raw bytes.
+        XCTAssertEqual(
+            psk.base64URLEncodedString,
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        )
+        XCTAssertTrue(uri.contains("psk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"))
+
+        let parsed = try JijmPairing(string: uri)
+        XCTAssertEqual(parsed, pairing)
+    }
+
+    func testParsesGoGeneratedURI() throws {
+        // Shape produced by internal/remote.PairingURI: url.Values.Encode orders
+        // keys alphabetically and repeats host.
+        let uri = "jijm://pair?device_id=abc-123&fp=\(fingerprint)"
+            + "&host=10.0.0.2&host=127.0.0.1&name=aVBob25l&port=47800"
+            + "&psk=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&v=1"
+        let parsed = try JijmPairing(string: uri)
+
+        XCTAssertEqual(parsed.version, 1)
+        XCTAssertEqual(parsed.deviceID, "abc-123")
+        XCTAssertEqual(parsed.deviceName, "iPhone")
+        XCTAssertEqual(parsed.certFingerprint, fingerprint)
+        XCTAssertEqual(parsed.psk, psk)
+        XCTAssertEqual(parsed.port, 47800)
+        XCTAssertEqual(parsed.hosts, ["10.0.0.2", "127.0.0.1"])
+    }
+
+    func testURLAcceptsPairScheme() throws {
+        let pairing = makePairing()
+        let url = try XCTUnwrap(URL(string: pairing.uri()))
+        XCTAssertEqual(try JijmPairing(url: url), pairing)
+    }
+
+    func testRejectsWrongScheme() {
+        XCTAssertThrowsError(try JijmPairing(string: "https://pair?v=1")) { error in
+            XCTAssertEqual(error as? PairingError, .notAJijmPairingURI)
+        }
+        XCTAssertThrowsError(try JijmPairing(string: "jijm://connect?v=1")) { error in
+            XCTAssertEqual(error as? PairingError, .notAJijmPairingURI)
+        }
+    }
+
+    func testRejectsUnsupportedVersion() {
+        XCTAssertThrowsError(try JijmPairing(string: validURI(replacing: "v=1", with: "v=2"))) { error in
+            XCTAssertEqual(error as? PairingError, .unsupportedVersion)
+        }
+    }
+
+    func testRejectsBadPort() {
+        for port in ["80", "1023", "65536", "abc"] {
+            XCTAssertThrowsError(try JijmPairing(string: validURI(replacing: "port=47800", with: "port=\(port)"))) { error in
+                XCTAssertEqual(error as? PairingError, .invalidPort, "port \(port)")
+            }
+        }
+    }
+
+    func testRejectsShortPSK() {
+        // 16 bytes, base64url of 0x00..0x0f.
+        let short = Data((0..<16).map { UInt8($0) }).base64URLEncodedString
+        XCTAssertThrowsError(
+            try JijmPairing(string: validURI(replacing: shortPSK, with: short))
+        ) { error in
+            XCTAssertEqual(error as? PairingError, .invalidPSK)
+        }
+    }
+
+    func testRejectsMissingDeviceID() {
+        XCTAssertThrowsError(try JijmPairing(string: validURI(replacing: "device_id=abc-123", with: "device_id="))) { error in
+            XCTAssertEqual(error as? PairingError, .missingDeviceID)
+        }
+    }
+
+    func testRejectsBadFingerprint() {
+        for fp in ["abc", String(repeating: "zz", count: 32)] {
+            XCTAssertThrowsError(
+                try JijmPairing(string: validURI(replacing: fingerprint, with: fp))
+            ) { error in
+                XCTAssertEqual(error as? PairingError, .invalidFingerprint, "fingerprint \(fp)")
+            }
+        }
+    }
+
+    func testRejectsNoHosts() {
+        XCTAssertThrowsError(
+            try JijmPairing(string: validURI(replacing: "&host=10.0.0.2&host=127.0.0.1", with: ""))
+        ) { error in
+            XCTAssertEqual(error as? PairingError, .noHosts)
+        }
+    }
+
+    func testBuildRejectsInvalidPairing() {
+        var pairing = makePairing()
+        pairing.psk = Data(repeating: 1, count: 31)
+        XCTAssertThrowsError(try pairing.uri())
+    }
+
+    // MARK: - Keychain store (in-memory injection)
+
+    func testMemoryStoreRoundTrip() throws {
+        let store = MemoryPairingStore()
+        XCTAssertNil(try store.load())
+
+        let pairing = makePairing()
+        try store.save(pairing)
+        XCTAssertEqual(try store.load(), pairing)
+
+        try store.delete()
+        XCTAssertNil(try store.load())
+    }
+
+    func testKeychainStoreRoundTrip() throws {
+        // Use a unique service so the test never touches the app's real
+        // pairing entry. Unsigned simulator test hosts cannot use the
+        // keychain (errSecMissingEntitlement, -34018), so skip in that case;
+        // the injectable memory store above covers the pairing logic.
+        let store = KeychainPairingStore(
+            service: "dev.jijm.mobile.pairing.tests.\(UUID().uuidString)",
+            account: "default"
+        )
+        defer { try? store.delete() }
+        let initial: JijmPairing?
+        do {
+            initial = try store.load()
+        } catch let error as KeychainError where error.status == -34018 {
+            throw XCTSkip("Keychain requires a signed test host")
+        }
+        XCTAssertNil(initial)
+
+        let pairing = makePairing()
+        try store.save(pairing)
+        XCTAssertEqual(try store.load(), pairing)
+
+        try store.delete()
+        XCTAssertNil(try store.load())
+    }
+
+    // MARK: - Helpers
+
+    private var shortPSK: String {
+        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+    }
+
+    private var validURIString: String {
+        "jijm://pair?device_id=abc-123&fp=\(fingerprint)"
+            + "&host=10.0.0.2&host=127.0.0.1&name=aVBob25l&port=47800"
+            + "&psk=\(shortPSK)&v=1"
+    }
+
+    private func validURI(replacing needle: String, with replacement: String) -> String {
+        validURIString.replacingOccurrences(of: needle, with: replacement)
+    }
+}

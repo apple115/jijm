@@ -35,15 +35,33 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         ENABLE_USER_SCRIPT_SANDBOXING: YES
 
+  JijmMobileTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: JijmMobileTests
+    dependencies:
+      - target: JijmMobile
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.jijm.mobile.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/JijmMobile.app/JijmMobile"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
 schemes:
   JijmMobile:
     build:
       targets:
         JijmMobile: all
+        JijmMobileTests: [test]
     run:
       config: Debug
     test:
       config: Debug
+      targets:
+        - JijmMobileTests
     profile:
       config: Release
     analyze:
