@@ -146,13 +146,17 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 		// Choosing a font by name asks people to imagine it. The sample
 		// shows the decision already made, in the font it applies to.
 		if preview {
-			ui.Row(c).FillWidth().Height(32).Gap(8).AlignItems(ui.Center).Padding(0, 0, 0, 82).
-				Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Radius(6).Children(func() {
-				ui.Text(c, fontSample(target)).FontSize(12).Font(a.fontFamily(target)).
-					TextColor(t.Text).SingleLine().MinWidth(0).Grow(1).
-					Padding(0, 10)
-				ui.Text(c, "预览").FontSize(10).Font("monospace").TextColor(t.TextMuted).
-					Shrink(0).Padding(0, 10, 0, 0)
+			// The inset matches the label column, so the box starts at the
+			// select's left edge and still ends at the panel's content edge.
+			ui.Column(c).FillWidth().Padding(0, 0, 0, 82).Children(func() {
+				ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).
+					Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Radius(6).Children(func() {
+					ui.Text(c, fontSample(target)).FontSize(12).Font(a.fontFamily(target)).
+						TextColor(t.Text).SingleLine().MinWidth(0).Grow(1).
+						Padding(0, 10)
+					ui.Text(c, "预览").FontSize(10).Font("monospace").TextColor(t.TextMuted).
+						Shrink(0).Padding(0, 10, 0, 0)
+				})
 			})
 		}
 	})
