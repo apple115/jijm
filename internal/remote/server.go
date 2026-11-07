@@ -7,11 +7,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +52,9 @@ type Config struct {
 	// Hosts reports the addresses the phone should try on its next
 	// reconnect. It is called for each post-auth hello; nil omits the list.
 	Hosts func() []string
+	// SyncEpoch overrides the random per-process epoch reported in hello.
+	// Tests use it to compare epochs deterministically.
+	SyncEpoch string
 }
 
 // Backend is implemented by the desktop App. Its methods run on the UI thread
@@ -80,6 +85,13 @@ type Server struct {
 	handshakeTimes map[string][]time.Time
 	closed         bool
 
+	// seen keeps one chat projection per device so a reconnecting phone can
+	// receive a delta against the thread it already has. touched orders the
+	// map for eviction when more than maxChatSeenDevices devices connect.
+	seen      map[string]deviceChatSeen
+	seenSeq   uint64
+	syncEpoch string
+
 	publishMu    sync.Mutex
 	lastChats    listCache
 	lastRuns     listCache
@@ -97,6 +109,22 @@ type listCache struct {
 	frame []byte
 }
 
+// maxChatSeenDevices bounds the resume map. A phone normally reconnects from
+// the same device ID, so sixteen entries cover a household many times over
+// without letting stale devices pin memory forever.
+const maxChatSeenDevices = 16
+
+// deviceChatSeen is the last chat projection pushed to one device. delta is
+// true once the device has identified itself as delta-aware by sending a
+// non-empty sync_epoch; devices that never do keep receiving full snapshots.
+type deviceChatSeen struct {
+	chatID  string
+	version uint64
+	items   map[string]ChatItem
+	delta   bool
+	touched uint64
+}
+
 // New creates a server. Nothing is bound until Start.
 func New(cfg Config, backend Backend, post func(func())) *Server {
 	if cfg.ALPN == "" {
@@ -105,6 +133,10 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 	if post == nil {
 		post = func(fn func()) { fn() }
 	}
+	epoch := cfg.SyncEpoch
+	if epoch == "" {
+		epoch = newSyncEpoch()
+	}
 	return &Server{
 		cfg:            cfg,
 		backend:        backend,
@@ -112,7 +144,18 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 		conns:          map[*conn]struct{}{},
 		devices:        append([]Device(nil), cfg.Devices...),
 		handshakeTimes: map[string][]time.Time{},
+		seen:           map[string]deviceChatSeen{},
+		syncEpoch:      epoch,
 	}
+}
+
+// newSyncEpoch returns a random 8-byte hex token identifying this process.
+func newSyncEpoch() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(buf[:])
 }
 
 // Start binds the QUIC listener and begins accepting connections.
@@ -357,10 +400,7 @@ func (s *Server) Publish() {
 		if chatID, version := c.chatState(); chatID != "" {
 			if chat, err := s.backend.Chat(chatID); err == nil && (resync || chat.Version != version) {
 				c.setChat(chatID, chat.Version)
-				c.pushEvent("chat", chatEvent{
-					ChatID: chatID, Version: chat.Version,
-					Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
-				})
+				s.pushChatUpdate(c, chatID, chat)
 			}
 		}
 		c.publishTerminal(s.backend, now, resync)
@@ -659,7 +699,7 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	s.touchDevice(device.ID)
 
 	go c.writeLoop()
-	helloEv := helloEvent{ServerVersion: ServerVersion, DeviceName: c.deviceName}
+	helloEv := helloEvent{ServerVersion: ServerVersion, DeviceName: c.deviceName, SyncEpoch: s.syncEpoch}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
@@ -809,6 +849,155 @@ func (c *conn) chatState() (string, uint64) {
 	return c.chatID, c.chatVersion
 }
 
+// pushChatOpen answers a chat.open. A client that echoes the matching server
+// epoch and a version equal to the stored projection gets a delta; everyone
+// else gets the full snapshot exactly as before.
+func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVersion uint64, epoch string) {
+	prev, seen := s.chatSeen(c.deviceID, chatID)
+	capable := epoch != "" || (seen && prev.delta)
+	if haveVersion != 0 && epoch != "" && epoch == s.syncEpoch && seen && prev.version == haveVersion {
+		if s.pushChatDelta(c, chatID, prev, chat) {
+			s.rememberChat(c.deviceID, chatID, chat, true)
+			return
+		}
+	}
+	c.pushEvent("chat", chatEvent{
+		ChatID: chatID, Version: chat.Version,
+		Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
+	})
+	s.rememberChat(c.deviceID, chatID, chat, capable)
+}
+
+// pushChatUpdate is Publish's chat branch. Devices that have identified as
+// delta-aware receive a delta from their stored projection; clients that
+// never sent a sync epoch keep receiving full snapshots.
+func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
+	if prev, ok := s.chatSeen(c.deviceID, chatID); ok && prev.delta {
+		if s.pushChatDelta(c, chatID, prev, chat) {
+			s.rememberChat(c.deviceID, chatID, chat, true)
+			return
+		}
+	}
+	c.pushEvent("chat", chatEvent{
+		ChatID: chatID, Version: chat.Version,
+		Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
+	})
+	// The false capability is merged with the stored one, so a device that
+	// already proved it understands deltas stays eligible.
+	s.rememberChat(c.deviceID, chatID, chat, false)
+}
+
+// pushChatDelta sends an incremental update when it fits one frame, and
+// reports whether it did. An oversize delta falls back to the full event,
+// which is what the old protocol sent on every change.
+func (s *Server) pushChatDelta(c *conn, chatID string, prev deviceChatSeen, chat ChatSnapshot) bool {
+	delta := buildChatDelta(chatID, prev, chat)
+	raw, err := json.Marshal(delta)
+	if err != nil || len(raw) > maxListBodyBytes {
+		return false
+	}
+	c.pushEvent("chat.delta", delta)
+	return true
+}
+
+// buildChatDelta compares the stored projection with the current snapshot.
+// Missing IDs are only removals when the snapshot is complete: with a
+// truncated tail they simply fell out of the window.
+func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatDeltaEvent {
+	delta := chatDeltaEvent{
+		ChatID:      chatID,
+		BaseVersion: prev.version,
+		Version:     chat.Version,
+		Upsert:      []ChatItem{},
+	}
+	current := make(map[string]ChatItem, len(chat.Items))
+	overlap := 0
+	for _, item := range chat.Items {
+		current[item.ID] = item
+		if _, ok := prev.items[item.ID]; ok {
+			overlap++
+		}
+	}
+
+	// Fewer than half the current IDs were known: the client is looking at a
+	// different slice of history, so replace the thread rather than append.
+	reset := len(chat.Items) > 0 && overlap*2 < len(chat.Items)
+	if reset {
+		delta.Reset = true
+		delta.Upsert = nonNilItems(chat.Items)
+	} else {
+		for _, item := range chat.Items {
+			if old, ok := prev.items[item.ID]; !ok || old != item {
+				delta.Upsert = append(delta.Upsert, item)
+			}
+		}
+	}
+	if !chat.Truncated || reset {
+		for id := range prev.items {
+			if _, ok := current[id]; !ok {
+				delta.Remove = append(delta.Remove, id)
+			}
+		}
+		sort.Strings(delta.Remove)
+	}
+	return delta
+}
+
+// chatSeen returns the projection last pushed to a device for this chat.
+func (s *Server) chatSeen(deviceID, chatID string) (deviceChatSeen, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen, ok := s.seen[deviceID]
+	if !ok || seen.chatID != chatID {
+		return deviceChatSeen{}, false
+	}
+	return seen, true
+}
+
+// rememberChat stores the projection just sent. The map is capped so a long
+// tail of abandoned device IDs cannot grow it without bound.
+func (s *Server) rememberChat(deviceID, chatID string, chat ChatSnapshot, delta bool) {
+	items := make(map[string]ChatItem, len(chat.Items))
+	for _, item := range chat.Items {
+		items[item.ID] = item
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, exists := s.seen[deviceID]
+	if exists && old.chatID == chatID && old.version > chat.Version {
+		// A slower sender finished after a newer projection was stored.
+		return
+	}
+	delta = delta || old.delta
+	if !exists && len(s.seen) >= maxChatSeenDevices {
+		s.evictOldestSeenLocked()
+	}
+	s.seenSeq++
+	s.seen[deviceID] = deviceChatSeen{
+		chatID:  chatID,
+		version: chat.Version,
+		items:   items,
+		delta:   delta,
+		touched: s.seenSeq,
+	}
+}
+
+func (s *Server) evictOldestSeenLocked() {
+	var oldestID string
+	var oldest uint64
+	found := false
+	for id, seen := range s.seen {
+		if !found || seen.touched < oldest {
+			oldestID = id
+			oldest = seen.touched
+			found = true
+		}
+	}
+	if found {
+		delete(s.seen, oldestID)
+	}
+}
+
 func (c *conn) setRun(runID string, now time.Time) {
 	c.mu.Lock()
 	c.runID = runID
@@ -870,7 +1059,9 @@ func (c *conn) handleRequest(req request) {
 	switch req.Method {
 	case "chat.open":
 		var params struct {
-			ChatID string `json:"chat_id"`
+			ChatID      string `json:"chat_id"`
+			HaveVersion uint64 `json:"have_version"`
+			SyncEpoch   string `json:"sync_epoch"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
@@ -894,10 +1085,7 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.setChat(params.ChatID, snapshot.Version)
 		c.respond(req.ID, map[string]any{})
-		c.pushEvent("chat", chatEvent{
-			ChatID: params.ChatID, Version: snapshot.Version,
-			Items: nonNilItems(snapshot.Items), Truncated: snapshot.Truncated,
-		})
+		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
 
 	case "chat.close":
 		c.setChat("", 0)

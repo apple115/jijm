@@ -104,7 +104,7 @@ struct WelcomeMessage: Decodable, Sendable {
 
 // MARK: - Snapshots (spec §9.5)
 
-struct ChatSummaryPayload: Decodable, Equatable, Sendable {
+struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let id: String
     let title: String?
     let projectID: String?
@@ -209,7 +209,7 @@ struct RunSummaryPayload: Decodable, Equatable, Sendable {
     }
 }
 
-struct ProjectSummaryPayload: Decodable, Equatable, Sendable {
+struct ProjectSummaryPayload: Codable, Equatable, Sendable {
     let id: String
     let name: String?
     let machine: String?
@@ -223,7 +223,7 @@ struct ProjectSummaryPayload: Decodable, Equatable, Sendable {
     }
 }
 
-struct ChatItemPayload: Decodable, Equatable, Sendable {
+struct ChatItemPayload: Codable, Equatable, Sendable {
     let id: String
     let kind: String
     let text: String?
@@ -293,7 +293,7 @@ struct ChatItemPayload: Decodable, Equatable, Sendable {
 
 // MARK: - Event payloads
 
-struct ChatsEventPayload: Decodable, Equatable, Sendable {
+struct ChatsEventPayload: Codable, Equatable, Sendable {
     let version: UInt64?
     let chats: [ChatSummaryPayload]
 
@@ -313,7 +313,7 @@ struct RunsEventPayload: Decodable, Equatable, Sendable {
     }
 }
 
-struct ProjectsEventPayload: Decodable, Equatable, Sendable {
+struct ProjectsEventPayload: Codable, Equatable, Sendable {
     let version: UInt64?
     let projects: [ProjectSummaryPayload]
 
@@ -342,6 +342,51 @@ struct ChatEventPayload: Decodable, Equatable, Sendable {
     }
 }
 
+/// Incremental thread update. `upsert` replaces items with matching IDs and
+/// appends new ones in order; `remove` drops IDs; `reset` replaces the whole
+/// thread with `upsert`. `baseVersion` is the version the server believes the
+/// client holds.
+struct ChatDeltaPayload: Decodable, Equatable, Sendable {
+    let chatID: String
+    let baseVersion: UInt64
+    let version: UInt64
+    let upsert: [ChatItemPayload]
+    let remove: [String]
+    let reset: Bool
+
+    init(
+        chatID: String,
+        baseVersion: UInt64,
+        version: UInt64,
+        upsert: [ChatItemPayload] = [],
+        remove: [String] = [],
+        reset: Bool = false
+    ) {
+        self.chatID = chatID
+        self.baseVersion = baseVersion
+        self.version = version
+        self.upsert = upsert
+        self.remove = remove
+        self.reset = reset
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, upsert, remove, reset
+        case chatID = "chat_id"
+        case baseVersion = "base_version"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chatID = try container.decode(String.self, forKey: .chatID)
+        baseVersion = try container.decode(UInt64.self, forKey: .baseVersion)
+        version = try container.decode(UInt64.self, forKey: .version)
+        upsert = try container.decodeIfPresent([ChatItemPayload].self, forKey: .upsert) ?? []
+        remove = try container.decodeIfPresent([String].self, forKey: .remove) ?? []
+        reset = try container.decodeIfPresent(Bool.self, forKey: .reset) ?? false
+    }
+}
+
 struct TerminalEventPayload: Decodable, Equatable, Sendable {
     let runID: String
     let text: String
@@ -366,17 +411,27 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
     let serverVersion: String?
     let deviceName: String?
     let hosts: [String]?
+    /// Identifies the desktop process. Cached thread versions are only
+    /// resumable while this value matches.
+    let syncEpoch: String?
 
-    init(serverVersion: String? = nil, deviceName: String? = nil, hosts: [String]? = nil) {
+    init(
+        serverVersion: String? = nil,
+        deviceName: String? = nil,
+        hosts: [String]? = nil,
+        syncEpoch: String? = nil
+    ) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
         self.hosts = hosts
+        self.syncEpoch = syncEpoch
     }
 
     enum CodingKeys: String, CodingKey {
         case serverVersion = "server_version"
         case deviceName = "device_name"
         case hosts
+        case syncEpoch = "sync_epoch"
     }
 }
 

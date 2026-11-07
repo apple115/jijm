@@ -155,6 +155,19 @@ type chatEvent struct {
 	Truncated bool       `json:"truncated"`
 }
 
+// chatDeltaEvent is the incremental form of chatEvent. Upsert replaces items
+// with matching IDs and appends the rest in order; Remove drops IDs. Reset
+// says the client must replace the whole thread with Upsert. BaseVersion is
+// the version the client is expected to hold.
+type chatDeltaEvent struct {
+	ChatID      string     `json:"chat_id"`
+	BaseVersion uint64     `json:"base_version"`
+	Version     uint64     `json:"version"`
+	Upsert      []ChatItem `json:"upsert"`
+	Remove      []string   `json:"remove,omitempty"`
+	Reset       bool       `json:"reset,omitempty"`
+}
+
 type terminalEvent struct {
 	RunID string `json:"run_id"`
 	TerminalText
@@ -164,6 +177,10 @@ type helloEvent struct {
 	ServerVersion string   `json:"server_version"`
 	DeviceName    string   `json:"device_name"`
 	Hosts         []string `json:"hosts,omitempty"`
+	// SyncEpoch identifies this server process. A client echoes the epoch
+	// with its cached chat versions to resume with a delta; a different
+	// epoch means a restart and a full snapshot.
+	SyncEpoch string `json:"sync_epoch,omitempty"`
 }
 
 type noticeEvent struct {

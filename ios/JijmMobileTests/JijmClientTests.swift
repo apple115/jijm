@@ -329,15 +329,37 @@ final class JijmClientTests: XCTestCase {
 
     // MARK: - Host refresh
 
-    func testHelloPayloadDecodesHosts() throws {
-        let json = Data(#"{"server_version":"dev","device_name":"iPhone","hosts":["100.93.225.64","192.168.1.103","127.0.0.1"]}"#.utf8)
+    func testHelloPayloadDecodesHostsAndSyncEpoch() throws {
+        let json = Data(#"{"server_version":"dev","device_name":"iPhone","hosts":["100.93.225.64","192.168.1.103","127.0.0.1"],"sync_epoch":"0a1b2c3d4e5f6071"}"#.utf8)
         let payload = try JSONDecoder().decode(HelloEventPayload.self, from: json)
         XCTAssertEqual(payload.serverVersion, "dev")
         XCTAssertEqual(payload.deviceName, "iPhone")
         XCTAssertEqual(payload.hosts, ["100.93.225.64", "192.168.1.103", "127.0.0.1"])
+        XCTAssertEqual(payload.syncEpoch, "0a1b2c3d4e5f6071")
 
         let withoutHosts = Data(#"{"server_version":"dev"}"#.utf8)
-        XCTAssertNil(try JSONDecoder().decode(HelloEventPayload.self, from: withoutHosts).hosts)
+        let bare = try JSONDecoder().decode(HelloEventPayload.self, from: withoutHosts)
+        XCTAssertNil(bare.hosts)
+        XCTAssertNil(bare.syncEpoch)
+    }
+
+    func testChatDeltaPayloadDecodesWireShape() throws {
+        let json = Data(#"{"chat_id":"chat-a","base_version":4,"version":5,"upsert":[{"id":"i2","kind":"assistant","text":"two"}],"remove":["i1"],"reset":true}"#.utf8)
+        let payload = try JSONDecoder().decode(ChatDeltaPayload.self, from: json)
+        XCTAssertEqual(payload.chatID, "chat-a")
+        XCTAssertEqual(payload.baseVersion, 4)
+        XCTAssertEqual(payload.version, 5)
+        XCTAssertEqual(payload.upsert.map(\.id), ["i2"])
+        XCTAssertEqual(payload.upsert.first?.text, "two")
+        XCTAssertEqual(payload.remove, ["i1"])
+        XCTAssertTrue(payload.reset)
+
+        // The Go server omits remove and reset when they are empty/false.
+        let minimalJSON = Data(#"{"chat_id":"chat-b","base_version":1,"version":2,"upsert":[]}"#.utf8)
+        let minimal = try JSONDecoder().decode(ChatDeltaPayload.self, from: minimalJSON)
+        XCTAssertEqual(minimal.upsert, [])
+        XCTAssertEqual(minimal.remove, [])
+        XCTAssertFalse(minimal.reset)
     }
 
     func testHelloEventRefreshesStoredPairingHosts() async throws {

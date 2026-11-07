@@ -30,6 +30,7 @@ enum ClientEvent: Equatable, Sendable {
     case runs(RunsEventPayload)
     case projects(ProjectsEventPayload)
     case chat(ChatEventPayload)
+    case chatDelta(ChatDeltaPayload)
     case terminal(TerminalEventPayload)
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
@@ -65,7 +66,7 @@ protocol JijmClientProtocol: Sendable {
     func pair(with pairing: JijmPairing) async throws
     func unpair() async
 
-    func openChat(_ chatID: String) async throws
+    func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws
     func closeChat() async throws
     func send(text: String, chatID: String) async throws
     func newChat(projectID: String?) async throws -> String
@@ -74,6 +75,14 @@ protocol JijmClientProtocol: Sendable {
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
     func ping() async throws -> Int
+}
+
+extension JijmClientProtocol {
+    /// Opening without a cached version is the first-open path: the desktop
+    /// answers with the full thread.
+    func openChat(_ chatID: String) async throws {
+        try await openChat(chatID, haveVersion: nil, syncEpoch: nil)
+    }
 }
 
 // MARK: - Client
@@ -110,6 +119,12 @@ actor JijmClient: JijmClientProtocol {
 
     private(set) var openChatID: String?
     private(set) var watchedRunID: String?
+
+    /// Last thread version per chat, learned from chat and chat.delta events.
+    /// A reconnect replays chat.open with these so the desktop can diff.
+    private(set) var chatVersions: [String: UInt64] = [:]
+    /// Envelope key of the current desktop process, from hello.
+    private(set) var syncEpoch: String?
 
     private static let requestTimeout: TimeInterval = 10
     private static let connectTimeout: TimeInterval = 5
@@ -212,6 +227,8 @@ actor JijmClient: JijmClientProtocol {
         pairing = nil
         openChatID = nil
         watchedRunID = nil
+        chatVersions = [:]
+        syncEpoch = nil
         setState(.unpaired)
     }
 
@@ -472,11 +489,20 @@ actor JijmClient: JijmClientProtocol {
         case "projects":
             emit(.projects(try data.decode(ProjectsEventPayload.self)))
         case "chat":
-            emit(.chat(try data.decode(ChatEventPayload.self)))
+            let payload = try data.decode(ChatEventPayload.self)
+            if let version = payload.version {
+                chatVersions[payload.chatID] = version
+            }
+            emit(.chat(payload))
+        case "chat.delta":
+            let payload = try data.decode(ChatDeltaPayload.self)
+            chatVersions[payload.chatID] = payload.version
+            emit(.chatDelta(payload))
         case "terminal":
             emit(.terminal(try data.decode(TerminalEventPayload.self)))
         case "hello":
             let payload = try data.decode(HelloEventPayload.self)
+            syncEpoch = payload.syncEpoch
             applyPairingHosts(payload.hosts)
             emit(.hello(payload))
         case "notice":
@@ -563,7 +589,14 @@ actor JijmClient: JijmClientProtocol {
 
     private func resubscribe() async {
         if let openChatID {
-            _ = try? await request("chat.open", params: ["chat_id": .string(openChatID)])
+            _ = try? await request(
+                "chat.open",
+                params: Self.chatOpenParams(
+                    chatID: openChatID,
+                    haveVersion: chatVersions[openChatID],
+                    syncEpoch: syncEpoch
+                )
+            )
         }
         if let watchedRunID {
             _ = try? await request("terminal.watch", params: ["run_id": .string(watchedRunID)])
@@ -572,12 +605,36 @@ actor JijmClient: JijmClientProtocol {
 
     // MARK: Methods
 
-    func openChat(_ chatID: String) async throws {
+    func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws {
         // Record the desired subscription even while offline; resubscribe
-        // replays it once a connection is ready.
+        // replays it once a connection is ready. The cached version travels
+        // with the replay so a relaunch can still receive a delta.
         openChatID = chatID
+        let version = haveVersion ?? chatVersions[chatID]
+        if let version, version != 0 {
+            chatVersions[chatID] = version
+        }
+        let epoch = syncEpoch ?? self.syncEpoch
         guard stateValue == .ready else { return }
-        _ = try await request("chat.open", params: ["chat_id": .string(chatID)])
+        _ = try await request(
+            "chat.open",
+            params: Self.chatOpenParams(chatID: chatID, haveVersion: version, syncEpoch: epoch)
+        )
+    }
+
+    private static func chatOpenParams(
+        chatID: String,
+        haveVersion: UInt64?,
+        syncEpoch: String?
+    ) -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["chat_id": .string(chatID)]
+        if let haveVersion, haveVersion != 0, let version = Int(exactly: haveVersion) {
+            params["have_version"] = .int(version)
+        }
+        if let syncEpoch, !syncEpoch.isEmpty {
+            params["sync_epoch"] = .string(syncEpoch)
+        }
+        return params
     }
 
     func closeChat() async throws {

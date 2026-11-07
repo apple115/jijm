@@ -12,6 +12,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var state: ConnectionState = .unpaired
     var pairing: JijmPairing?
     var openedChats: [String] = []
+    var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String)] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
@@ -53,8 +54,9 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         state = .unpaired
     }
 
-    func openChat(_ chatID: String) async throws {
+    func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws {
         openedChats.append(chatID)
+        openChatRequests.append((chatID, haveVersion, syncEpoch))
         desiredChatID = chatID
     }
 
@@ -118,6 +120,7 @@ final class AppModelTests: XCTestCase {
     private var now: Date!
     private var fake: FakeJijmClient!
     private var model: AppModel!
+    private var cacheURL: URL!
 
     override func setUp() async throws {
         calendar = Calendar(identifier: .gregorian)
@@ -125,8 +128,20 @@ final class AppModelTests: XCTestCase {
         now = calendar.date(from: DateComponents(
             year: 2026, month: 11, day: 7, hour: 14, minute: 0, second: 0
         ))!
+        cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("cache.json")
         fake = FakeJijmClient()
-        model = AppModel(client: fake, now: { [unowned self] in self.now }, calendar: calendar)
+        model = AppModel(
+            client: fake,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            cache: LocalCache(url: cacheURL, debounce: 0.01)
+        )
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent())
     }
 
     private func date(hoursAgo: Double) -> Date {
@@ -304,6 +319,147 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(messages[5].kind, .system("远程连接已恢复"))
 
         XCTAssertEqual(model.currentChatID, "chat-a")
+    }
+
+    func testChatDeltaReplacesAppendsRemovesAndTracksVersion() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "one"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "two")
+        ])))
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 5,
+            upsert: [
+                ChatItemPayload(id: "i2", kind: "assistant", text: "two revised"),
+                ChatItemPayload(id: "i3", kind: "user", text: "three")
+            ],
+            remove: ["i1"]
+        )))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.id), ["i2", "i3"])
+        XCTAssertEqual(messages[0].kind, .orchestrator("two revised"))
+        XCTAssertEqual(messages[1].kind, .user("three"))
+        XCTAssertEqual(model.chatVersions["chat-a"], 5)
+        XCTAssertEqual(model.currentChatID, "chat-a")
+    }
+
+    func testChatDeltaResetReplacesThread() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "old"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "old reply")
+        ])))
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 9,
+            upsert: [
+                ChatItemPayload(id: "i9", kind: "user", text: "new"),
+                ChatItemPayload(id: "i10", kind: "assistant", text: "new reply")
+            ],
+            remove: ["i1", "i2"],
+            reset: true
+        )))
+
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.id), ["i9", "i10"])
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.kind), [
+            .user("new"),
+            .orchestrator("new reply")
+        ])
+        XCTAssertEqual(model.chatVersions["chat-a"], 9)
+    }
+
+    // MARK: - Local cache
+
+    /// Writes one chats event and one full thread through a debounced cache.
+    private func seedCache(at url: URL) async {
+        let client = FakeJijmClient()
+        let seeded = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            cache: LocalCache(url: url, debounce: 0.005)
+        )
+        seeded.handle(.hello(HelloEventPayload(serverVersion: "dev", syncEpoch: "epoch-1")))
+        seeded.handle(.chats(ChatsEventPayload(version: 2, chats: [
+            ChatSummaryPayload(
+                id: "chat-a",
+                title: "A",
+                projectID: "p1",
+                projectName: "jijm",
+                updatedMS: millis(now),
+                preview: "cached",
+                status: "idle"
+            )
+        ])))
+        seeded.handle(.projects(ProjectsEventPayload(version: 2, projects: [
+            ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm")
+        ])))
+        seeded.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "cached")
+        ])))
+        await seeded.openChat("chat-a")
+    }
+
+    private func waitForCachedThread(at url: URL) async -> LocalCacheState? {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: url),
+               let state = try? JSONDecoder().decode(LocalCacheState.self, from: data),
+               state.threads["chat-a"] != nil {
+                return state
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return nil
+    }
+
+    func testCacheRestoresChatsAndThreadBeforeAnyEvent() async throws {
+        await seedCache(at: cacheURL)
+        let cached = await waitForCachedThread(at: cacheURL)
+        let saved = try XCTUnwrap(cached)
+        XCTAssertEqual(saved.syncEpoch, "epoch-1")
+        XCTAssertEqual(saved.chatVersions["chat-a"], 4)
+
+        let secondClient = FakeJijmClient()
+        let restored = AppModel(
+            client: secondClient,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            cache: LocalCache(url: cacheURL, debounce: 0.01)
+        )
+
+        // Restored synchronously in init, before any event or connection.
+        XCTAssertEqual(restored.chats.map(\.id), ["chat-a"])
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.kind), [.user("cached")])
+        XCTAssertEqual(restored.projects.map(\.id), ["p1"])
+        XCTAssertEqual(restored.chatVersions["chat-a"], 4)
+        XCTAssertEqual(restored.syncEpoch, "epoch-1")
+    }
+
+    func testOpenChatSendsCachedVersionAndEpoch() async throws {
+        await seedCache(at: cacheURL)
+        let cached = await waitForCachedThread(at: cacheURL)
+        _ = try XCTUnwrap(cached)
+
+        let secondClient = FakeJijmClient()
+        let restored = AppModel(
+            client: secondClient,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            cache: LocalCache(url: cacheURL, debounce: 0.01)
+        )
+
+        await restored.openChat("chat-a")
+
+        XCTAssertEqual(secondClient.openChatRequests.count, 1)
+        let request = try XCTUnwrap(secondClient.openChatRequests.first)
+        XCTAssertEqual(request.chatID, "chat-a")
+        XCTAssertEqual(request.haveVersion, 4)
+        XCTAssertEqual(request.syncEpoch, "epoch-1")
     }
 
     // MARK: - Terminal

@@ -22,20 +22,38 @@ final class AppModel {
     private(set) var currentChatID: String?
     private(set) var terminalTexts: [String: String] = [:]
     private(set) var notice: String?
+    /// Last thread version per chat, so a relaunch or reconnect can ask the
+    /// desktop for a delta instead of the whole thread.
+    private(set) var chatVersions: [String: UInt64] = [:]
+    /// The desktop process epoch learned from hello.
+    private(set) var syncEpoch: String?
 
     private let client: any JijmClientProtocol
     private let now: () -> Date
     private let calendar: Calendar
+    private let cache: LocalCache
     private var eventsTask: Task<Void, Never>?
+
+    /// Raw item payloads behind `threads`, kept so the cache stores protocol
+    /// data and deltas can merge without re-projection loss.
+    private var threadItems: [String: [ChatItemPayload]] = [:]
+    private var cachedChats: ChatsEventPayload?
+    private var cachedProjects: ProjectsEventPayload?
+    private var recentChatIDs: [String] = []
 
     init(
         client: any JijmClientProtocol = JijmClient(),
         now: @escaping () -> Date = Date.init,
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        cache: LocalCache = LocalCache()
     ) {
         self.client = client
         self.now = now
         self.calendar = calendar
+        self.cache = cache
+        // Restore synchronously: the list and recent threads should exist on
+        // the first frame, before the event loop or the network does anything.
+        loadCache()
         startEventLoop()
         Task { [weak self] in
             guard let self else { return }
@@ -45,6 +63,23 @@ final class AppModel {
             }
             self.pairing = await self.client.currentPairing()
         }
+    }
+
+    private func loadCache() {
+        guard let state = cache.load() else { return }
+        if let chats = state.chats {
+            applyChats(chats, cacheRestore: true)
+        }
+        if let projects = state.projects {
+            applyProjects(projects, cacheRestore: true)
+        }
+        for (chatID, thread) in state.threads {
+            threadItems[chatID] = thread.items
+            threads[chatID] = thread.items.map(Self.message(from:))
+        }
+        chatVersions = state.chatVersions
+        syncEpoch = state.syncEpoch
+        recentChatIDs = state.recentChatIDs
     }
 
     private func startEventLoop() {
@@ -74,9 +109,15 @@ final class AppModel {
             applyProjects(payload)
         case .chat(let payload):
             applyChat(payload)
+        case .chatDelta(let payload):
+            applyChatDelta(payload)
         case .terminal(let payload):
             applyTerminal(payload)
-        case .hello:
+        case .hello(let payload):
+            if let epoch = payload.syncEpoch, epoch != syncEpoch {
+                syncEpoch = epoch
+                persistCache()
+            }
             lastSync = now()
         case .notice(let payload):
             notice = payload.text
@@ -85,7 +126,8 @@ final class AppModel {
         }
     }
 
-    private func applyChats(_ payload: ChatsEventPayload) {
+    private func applyChats(_ payload: ChatsEventPayload, cacheRestore: Bool = false) {
+        cachedChats = payload
         let current = now()
         let mapped = payload.chats.map { dto -> ChatSummary in
             let updated = dto.updatedMS.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? current
@@ -105,15 +147,24 @@ final class AppModel {
         }
         chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         rebuildFilters()
+        if cacheRestore {
+            return
+        }
         lastSync = current
+        persistCache()
     }
 
-    private func applyProjects(_ payload: ProjectsEventPayload) {
+    private func applyProjects(_ payload: ProjectsEventPayload, cacheRestore: Bool = false) {
+        cachedProjects = payload
         projects = payload.projects.map {
             ProjectSummary(id: $0.id, name: $0.name, machine: $0.machine, path: $0.path)
         }
         rebuildFilters()
+        if cacheRestore {
+            return
+        }
         lastSync = now()
+        persistCache()
     }
 
     private func applyRuns(_ payload: RunsEventPayload) {
@@ -138,9 +189,48 @@ final class AppModel {
     }
 
     private func applyChat(_ payload: ChatEventPayload) {
+        threadItems[payload.chatID] = payload.items
         threads[payload.chatID] = payload.items.map(Self.message(from:))
+        if let version = payload.version {
+            chatVersions[payload.chatID] = version
+        }
         currentChatID = payload.chatID
         lastSync = now()
+        persistCache()
+    }
+
+    /// Applies an incremental thread update. Items replace by ID, new IDs
+    /// append in payload order, and removed IDs disappear. A reset replaces
+    /// the thread with the payload's full snapshot.
+    private func applyChatDelta(_ payload: ChatDeltaPayload) {
+        let removed = Set(payload.remove)
+        var items: [ChatItemPayload]
+        if payload.reset {
+            items = payload.upsert.filter { !removed.contains($0.id) }
+        } else {
+            items = threadItems[payload.chatID] ?? []
+            var indexByID: [String: Int] = [:]
+            for (index, item) in items.enumerated() {
+                indexByID[item.id] = index
+            }
+            for item in payload.upsert {
+                if let index = indexByID[item.id] {
+                    items[index] = item
+                } else {
+                    indexByID[item.id] = items.count
+                    items.append(item)
+                }
+            }
+            if !removed.isEmpty {
+                items.removeAll { removed.contains($0.id) }
+            }
+        }
+        threadItems[payload.chatID] = items
+        threads[payload.chatID] = items.map(Self.message(from:))
+        chatVersions[payload.chatID] = payload.version
+        currentChatID = payload.chatID
+        lastSync = now()
+        persistCache()
     }
 
     private func applyTerminal(_ payload: TerminalEventPayload) {
@@ -281,15 +371,25 @@ final class AppModel {
             self.projects = []
             self.terminalTexts = [:]
             self.filters = [.all]
+            self.threadItems = [:]
+            self.chatVersions = [:]
+            self.syncEpoch = nil
+            self.recentChatIDs = []
+            self.cachedChats = nil
+            self.cachedProjects = nil
+            self.persistCache()
         }
     }
 
     func openChat(_ chatID: String) async {
         currentChatID = chatID
+        rememberRecentChat(chatID)
         // The client records the desired subscription even while offline and
         // replays it after reconnect; always tell it what the user is viewing.
+        // The cached version and epoch let the desktop answer with a delta.
+        let version = threadItems[chatID] != nil ? chatVersions[chatID] : nil
         do {
-            try await client.openChat(chatID)
+            try await client.openChat(chatID, haveVersion: version, syncEpoch: syncEpoch)
         } catch {
             setNotice(errorText(error))
         }
@@ -381,6 +481,41 @@ final class AppModel {
 
     private func setNotice(_ text: String) {
         notice = text
+    }
+
+    // MARK: - Cache
+
+    private func rememberRecentChat(_ chatID: String) {
+        recentChatIDs.removeAll { $0 == chatID }
+        recentChatIDs.insert(chatID, at: 0)
+        if recentChatIDs.count > LocalCache.chatLimit {
+            recentChatIDs.removeLast(recentChatIDs.count - LocalCache.chatLimit)
+        }
+        persistCache()
+    }
+
+    /// Snapshots the current state into the debounced writer. Only the most
+    /// recently opened threads are stored; other chats keep their list row
+    /// but not their transcript.
+    private func persistCache() {
+        let recent = Array(recentChatIDs.prefix(LocalCache.chatLimit))
+        var cachedThreads: [String: CachedThread] = [:]
+        var versions: [String: UInt64] = [:]
+        for chatID in recent {
+            guard let items = threadItems[chatID] else { continue }
+            cachedThreads[chatID] = CachedThread(items: items)
+            if let version = chatVersions[chatID] {
+                versions[chatID] = version
+            }
+        }
+        cache.scheduleSave(LocalCacheState(
+            chats: cachedChats,
+            projects: cachedProjects,
+            threads: cachedThreads,
+            chatVersions: versions,
+            recentChatIDs: recent,
+            syncEpoch: syncEpoch
+        ))
     }
 
     private func errorText(_ error: Error) -> String {
