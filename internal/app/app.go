@@ -1027,16 +1027,22 @@ func (a *App) send(text string) {
 		return
 	}
 	c.busyNotified = false
+	if c.orch == nil && a.runCtx == nil {
+		a.notify("Claude 编排器未就绪", true)
+		return
+	}
+	a.clearDraft(c)
+	a.sendTurn(c, text, images)
+}
 
+// sendTurn queues one turn on c. The caller has checked sending and
+// readiness; a nil c.orch means the turn waits in pending while the sidecar
+// starts.
+func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
+	if text != "" {
+		a.deriveChatTitle(c, text)
+	}
 	if c.orch == nil {
-		if a.runCtx == nil {
-			a.notify("Claude 编排器未就绪", true)
-			return
-		}
-		a.clearDraft(c)
-		if text != "" {
-			a.deriveChatTitle(c, text)
-		}
 		id := a.appendUserFor(c, text, images)
 		c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
 		c.resultErrorShown = false
@@ -1051,10 +1057,6 @@ func (a *App) send(text string) {
 		return
 	}
 
-	a.clearDraft(c)
-	if text != "" {
-		a.deriveChatTitle(c, text)
-	}
 	id := a.appendUserFor(c, text, images)
 	c.resultErrorShown = false
 	c.orchWorking = true
@@ -1122,6 +1124,7 @@ func (a *App) send(text string) {
 				a.startChatOrchestrator(c)
 				return
 			}
+			c.meta.Updated = time.Now().UnixMilli()
 			a.alignChatProject(c)
 			a.mirrorActive(c)
 		})

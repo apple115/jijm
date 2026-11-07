@@ -39,6 +39,10 @@ type Chat struct {
 	// build does not know) means dontAsk, the original behavior.
 	Mode    string `json:"mode,omitempty"`
 	Created int64  `json:"created"`
+	// Updated is the last time anything a chat list row shows changed,
+	// in unix milliseconds. It orders the mobile chat list; documents
+	// written before the field existed fall back to Created.
+	Updated int64 `json:"updated"`
 }
 
 // chatsDoc is the value stored under ChatsDoc.
@@ -157,11 +161,13 @@ type pendingTurn struct {
 
 // newChatState makes a chat with a fresh 8-hex id.
 func newChatState(title, projectID string) *chatState {
+	now := time.Now()
 	c := &chatState{meta: Chat{
 		ID:        newChatIDFunc(),
 		Title:     title,
 		ProjectID: projectID,
-		Created:   time.Now().Unix(),
+		Created:   now.Unix(),
+		Updated:   now.UnixMilli(),
 	}}
 	c.list.FollowEnd = true
 	c.list.FollowAnimation = &ui.Smooth
@@ -280,7 +286,11 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 			len(raw), chatsDocLimit)
 	}
 
-	var doc chatsDoc
+	// Keep each entry raw so a document written before Chat.Updated
+	// existed can be told apart from one that explicitly stores zero.
+	var doc struct {
+		Chats []json.RawMessage `json:"chats"`
+	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, version, fmt.Errorf("decode chats: %w", err)
 	}
@@ -290,7 +300,18 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 	// live chat's labels.
 	seen := make(map[string]bool, len(doc.Chats))
 	chats := make([]Chat, 0, len(doc.Chats))
-	for _, c := range doc.Chats {
+	for _, entry := range doc.Chats {
+		var c Chat
+		if err := json.Unmarshal(entry, &c); err != nil {
+			return nil, version, fmt.Errorf("decode chat: %w", err)
+		}
+		var presence struct {
+			Updated *int64 `json:"updated"`
+		}
+		_ = json.Unmarshal(entry, &presence)
+		if presence.Updated == nil && c.Updated == 0 && c.Created > 0 {
+			c.Updated = c.Created * 1000
+		}
 		c.ID = strings.ToLower(strings.TrimSpace(c.ID))
 		if !validChatID(c.ID) || seen[c.ID] {
 			continue

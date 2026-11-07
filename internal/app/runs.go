@@ -27,6 +27,7 @@ type Run struct {
 	Progress    *uint8 // 0..100 when the program reports one
 	Turn        uint64
 	CreatedMS   uint64
+	FinishedMS  uint64
 }
 
 // Title is what the sidebar calls the run.
@@ -69,6 +70,9 @@ func runsFrom(s hc.State) []Run {
 			StatusTitle: statusField(t, func(s *hc.Status) string { return s.Title }),
 			Turn:        t.Turn,
 			CreatedMS:   t.CreatedMS,
+		}
+		if t.FinishedMS != nil {
+			run.FinishedMS = *t.FinishedMS
 		}
 		if t.Status != nil {
 			run.Progress = t.Status.Progress

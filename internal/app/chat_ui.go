@@ -709,6 +709,8 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		}
 	}
 	c.items = append(c.items, item)
+	// The chat list orders by last activity, including mobile snapshots.
+	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
 }
@@ -751,6 +753,7 @@ func (a *App) deriveChatTitle(c *chatState, text string) {
 		return
 	}
 	c.meta.Title = title
+	c.meta.Updated = time.Now().UnixMilli()
 	a.saveChats()
 }
 
