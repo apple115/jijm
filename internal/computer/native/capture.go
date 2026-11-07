@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
+
+	"jijm/internal/computer/capturelog"
 )
 
 const (
@@ -62,6 +65,15 @@ var (
 	selStartCapture        = objc.RegisterName("startCaptureWithCompletionHandler:")
 	selStopCapture         = objc.RegisterName("stopCaptureWithCompletionHandler:")
 	selStreamDidOutput     = objc.RegisterName("stream:didOutputSampleBuffer:ofType:")
+
+	// Read-back selectors for SCStreamConfiguration plus the SCStreamDelegate
+	// callback, used only by the capture diagnostics.
+	selWidth                  = objc.RegisterName("width")
+	selHeight                 = objc.RegisterName("height")
+	selQueueDepth             = objc.RegisterName("queueDepth")
+	selPixelFormat            = objc.RegisterName("pixelFormat")
+	selDescription            = objc.RegisterName("description")
+	selStreamDidStopWithError = objc.RegisterName("stream:didStopWithError:")
 )
 
 type captureState struct {
@@ -73,7 +85,13 @@ type captureState struct {
 	interval time.Duration
 	last     time.Time
 	seq      uint64
+	// debugCalls counts handle calls for the diagnostic sampling cadence.
+	debugCalls atomic.Uint64
 }
+
+// streamOutputCalls counts streamOutputMethod calls for diagnostics. Reset
+// when a capture starts; there is at most one capture through the Manager.
+var streamOutputCalls atomic.Uint64
 
 func newCaptureState(onFrame func(Frame), fps int) *captureState {
 	if fps <= 0 {
@@ -92,6 +110,13 @@ func newCaptureState(onFrame func(Frame), fps int) *captureState {
 var captureRegistry sync.Map // objc.ID -> *captureState
 
 func streamOutputMethod(self objc.ID, _cmd objc.SEL, _stream objc.ID, sampleBuffer unsafe.Pointer, outputType int64) {
+	if capturelog.Enabled() {
+		if call := streamOutputCalls.Add(1); capturelog.Sampled(call) {
+			_, registered := captureRegistry.Load(self)
+			capturelog.Logf("native-output call=%d type=%d nil=%t registry=%s",
+				call, outputType, sampleBuffer == nil, yesNo(registered))
+		}
+	}
 	if outputType != scStreamOutputTypeScreen || sampleBuffer == nil {
 		return
 	}
@@ -106,20 +131,54 @@ func streamOutputMethod(self objc.ID, _cmd objc.SEL, _stream objc.ID, sampleBuff
 	state.handle(uintptr(sampleBuffer))
 }
 
+func yesNo(ok bool) string {
+	if ok {
+		return "ok"
+	}
+	return "miss"
+}
+
 func (s *captureState) handle(sampleBuffer uintptr) {
+	debug := capturelog.Enabled()
+	var call uint64
+	if debug {
+		call = s.debugCalls.Add(1)
+		debug = capturelog.Sampled(call)
+	}
+
 	// Idle, blank, suspended and stopped samples carry a placeholder picture,
 	// not the window. Letting one through would overwrite the last real frame.
-	if !frameStatusAllowed(sampleFrameStatus(sampleBuffer)) {
+	status := sampleFrameStatus(sampleBuffer)
+	allowed := frameStatusAllowed(status)
+	statusText := ""
+	if debug {
+		statusText = describeFrameStatus(status)
+	}
+	if !allowed {
+		if debug {
+			capturelog.Logf("native-handle call=%d status=%s allowed=false gate=status seq=- copy=-", call, statusText)
+		}
 		return
 	}
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
+		if debug {
+			capturelog.Logf("native-handle call=%d status=%s allowed=true gate=stopped seq=- copy=-", call, statusText)
+		}
 		return
 	}
-	if s.interval > 0 && !s.last.IsZero() && time.Since(s.last) < s.interval {
-		s.mu.Unlock()
-		return
+	if s.interval > 0 && !s.last.IsZero() {
+		elapsed := time.Since(s.last)
+		if elapsed < s.interval {
+			seq := s.seq
+			s.mu.Unlock()
+			if debug {
+				capturelog.Logf("native-handle call=%d status=%s allowed=true gate=fps elapsed_ms=%.3f interval_ms=%.3f seq=%d copy=-",
+					call, statusText, float64(elapsed)/float64(time.Millisecond), float64(s.interval)/float64(time.Millisecond), seq)
+			}
+			return
+		}
 	}
 	s.last = time.Now()
 	s.seq++
@@ -136,46 +195,70 @@ func (s *captureState) handle(sampleBuffer uintptr) {
 		s.mu.Unlock()
 	}()
 
-	if frame, ok := copyPixelBuffer(sampleBuffer, seq); ok {
+	frame, ok, reason := copyPixelBufferResult(sampleBuffer, seq)
+	if debug {
+		if ok {
+			capturelog.Logf("native-handle call=%d status=%s allowed=true gate=pass seq=%d copy=ok w=%d h=%d",
+				call, statusText, seq, frame.W, frame.H)
+		} else {
+			capturelog.Logf("native-handle call=%d status=%s allowed=true gate=pass seq=%d copy=fail reason=%s w=%d h=%d",
+				call, statusText, seq, reason, frame.W, frame.H)
+		}
+	}
+	if ok {
 		s.onFrame(frame)
 	}
 }
 
-// copyPixelBuffer converts one BGRA CVPixelBuffer into a fresh RGBA frame.
-func copyPixelBuffer(sampleBuffer uintptr, seq uint64) (Frame, bool) {
+// describeFrameStatus renders the SCFrameStatus attachment for diagnostics.
+func describeFrameStatus(values frameStatusValues) string {
+	if values == nil {
+		return "absent"
+	}
+	status, present := values.FrameStatus()
+	if !present {
+		return "present value=?"
+	}
+	return fmt.Sprintf("present value=%d", status)
+}
+
+// copyPixelBufferResult converts one BGRA CVPixelBuffer into a fresh RGBA
+// frame, or names the guard that rejected the sample. The reason is a static
+// string, so a successful copy allocates nothing extra.
+func copyPixelBufferResult(sampleBuffer uintptr, seq uint64) (Frame, bool, string) {
 	api, err := media()
 	if err != nil {
-		return Frame{}, false
+		return Frame{}, false, "media"
 	}
 	pixelBuffer := api.sampleBufferGetImageBuffer(sampleBuffer)
 	if pixelBuffer == 0 {
-		return Frame{}, false
+		return Frame{}, false, "imageBuffer"
 	}
 	if api.pixelBufferLockBaseAddress(pixelBuffer, pixelBufferLockReadOnly) != 0 {
-		return Frame{}, false
+		return Frame{}, false, "lock"
 	}
 	defer api.pixelBufferUnlockBaseAddress(pixelBuffer, pixelBufferLockReadOnly)
 
 	if api.pixelBufferGetPixelFormat(pixelBuffer) != pixelFormatBGRA {
-		return Frame{}, false
+		return Frame{}, false, "pixelFormat"
 	}
 	width := int(api.pixelBufferGetWidth(pixelBuffer))
 	height := int(api.pixelBufferGetHeight(pixelBuffer))
 	if width < minFrameSide || height < minFrameSide {
-		return Frame{}, false
+		return Frame{W: width, H: height}, false, "minSide"
 	}
 	stride := int(api.pixelBufferGetBytesPerRow(pixelBuffer))
 	base := api.pixelBufferGetBaseAddress(pixelBuffer)
 	if width <= 0 || height <= 0 || base == 0 || stride < width*4 {
-		return Frame{}, false
+		return Frame{W: width, H: height}, false, "layout"
 	}
 
 	src := goBytes(base, stride*height)
 	pix, ok := bgraToRGBA(src, width, height, stride)
 	if !ok {
-		return Frame{}, false
+		return Frame{W: width, H: height}, false, "convert"
 	}
-	return Frame{Pix: pix, W: width, H: height, Seq: seq}, true
+	return Frame{Pix: pix, W: width, H: height, Seq: seq}, true, ""
 }
 
 // frameStatusValues is the sample-attachment surface frame parsing needs. The
@@ -404,6 +487,100 @@ func captureOutputStreamClass() (objc.Class, error) {
 	return outputClass, outputClassErr
 }
 
+var (
+	delegateClassOnce sync.Once
+	delegateClass     objc.Class
+	delegateClassErr  error
+)
+
+// streamDelegateProtocol returns ScreenCaptureKit's SCStreamDelegate protocol,
+// synthesizing it when the Swift framework has not registered it in the ObjC
+// runtime (same reason as streamOutputProtocol).
+func streamDelegateProtocol() (*objc.Protocol, error) {
+	if protocol := objc.GetProtocol("SCStreamDelegate"); protocol != nil {
+		return protocol, nil
+	}
+	protocol := objc.AllocateProtocol("SCStreamDelegate")
+	if protocol == nil {
+		return nil, errors.New("could not allocate SCStreamDelegate protocol")
+	}
+	protocol.AddMethodDescription(
+		selStreamDidStopWithError,
+		"v@:@@",
+		false, // optional in SCStream.h
+		true,
+	)
+	protocol.Register()
+	if registered := objc.GetProtocol("SCStreamDelegate"); registered != nil {
+		return registered, nil
+	}
+	return protocol, nil
+}
+
+// captureStreamDelegateClass registers the SCStreamDelegate implementation.
+// The delegate receives stream:didStopWithError:, so a capture that stops on
+// its own leaves a trace instead of silently freezing the mirror.
+func captureStreamDelegateClass() (objc.Class, error) {
+	delegateClassOnce.Do(func() {
+		if _, err := screenCaptureKit(); err != nil {
+			delegateClassErr = err
+			return
+		}
+		protocol, err := streamDelegateProtocol()
+		if err != nil {
+			delegateClassErr = err
+			return
+		}
+		class, err := objc.RegisterClass(
+			"JijmNativeCaptureDelegate",
+			objc.GetClass("NSObject"),
+			[]*objc.Protocol{protocol},
+			nil,
+			[]objc.MethodDef{{Cmd: selStreamDidStopWithError, Fn: streamDidStopMethod}},
+		)
+		if err != nil {
+			if existing := objc.GetClass("JijmNativeCaptureDelegate"); existing != 0 {
+				delegateClass = existing
+				return
+			}
+			delegateClassErr = err
+			return
+		}
+		delegateClass = class
+	})
+	return delegateClass, delegateClassErr
+}
+
+// streamDidStopMethod logs why ScreenCaptureKit stopped delivering samples.
+// It must never panic: SCK calls it on its own queue.
+func streamDidStopMethod(_ objc.ID, _ objc.SEL, stream objc.ID, nsErr objc.ID) {
+	if !capturelog.Enabled() {
+		return
+	}
+	capturelog.Logf("native-delegate stream=%#x stopped err=%s", uintptr(stream), nsErrorDescription(nsErr))
+}
+
+// nsErrorDescription renders an NSError for diagnostics. When its description
+// selectors are unavailable it falls back to the raw pointer.
+func nsErrorDescription(id objc.ID) string {
+	if id == 0 {
+		return "<nil>"
+	}
+	var text string
+	withPool(func() {
+		if respondsTo(id, selLocalizedDescription) {
+			text = objcString(id.Send(selLocalizedDescription))
+		}
+		if text == "" && respondsTo(id, selDescription) {
+			text = objcString(id.Send(selDescription))
+		}
+	})
+	if text == "" {
+		return fmt.Sprintf("<raw %#x>", uintptr(id))
+	}
+	return text
+}
+
 // windowPixelScale reads SCWindow.pointPixelScale, the backing scale factor of
 // the display showing the window. SCShareableContent.h declares the property on
 // SCWindow as a 32-bit float; SCContentFilter does not implement it, so reading
@@ -506,18 +683,21 @@ func captureCompletion(call func(objc.Block)) error {
 	}
 }
 
-func releaseCaptureObjects(stream, filter, config, output, queue objc.ID) {
+func releaseCaptureObjects(stream, filter, config, output, queue, delegate objc.ID) {
 	releaseObject(stream)
 	releaseObject(filter)
 	releaseObject(config)
 	releaseObject(output)
 	releaseObject(queue)
+	releaseObject(delegate)
 }
 
 func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(Frame)) (func(), error) {
 	if onFrame == nil {
 		return nil, errors.New("onFrame callback is required")
 	}
+	capturelog.Check()
+	streamOutputCalls.Store(0)
 	window, err := b.lookupWindow(windowID)
 	if err != nil {
 		return nil, err
@@ -572,26 +752,43 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 		config.Send(selSetIgnoreShadows, true)
 	}
 
-	stream := objc.ID(streamClass).Send(selAlloc).Send(selStreamInit, filter, config, uintptr(0))
+	if capturelog.Enabled() {
+		readWidth := objc.Send[int64](config, selWidth)
+		readHeight := objc.Send[int64](config, selHeight)
+		readDepth := objc.Send[int64](config, selQueueDepth)
+		readFormat := objc.Send[uint32](config, selPixelFormat)
+		capturelog.Logf("native-start window=%d points=%.1fx%.1f scale=%.3f config=%dx%d readback=width:%d height:%d queueDepth:%d pixelFormat:%#x",
+			windowID, window.W, window.H, scale, configWidth, configHeight, readWidth, readHeight, readDepth, readFormat)
+	}
+
+	var delegate objc.ID
+	if class, err := captureStreamDelegateClass(); err == nil && class != 0 {
+		delegate = objc.ID(class).Send(selAlloc).Send(selInit)
+	} else if capturelog.Enabled() {
+		capturelog.Logf("native-delegate class unavailable: %v (passing nil delegate)", err)
+	}
+
+	stream := objc.ID(streamClass).Send(selAlloc).Send(selStreamInit, filter, config, delegate)
 	if stream == 0 {
 		releaseObject(filter)
 		releaseObject(config)
+		releaseObject(delegate)
 		return nil, errors.New("SCStream initWithFilter:configuration:delegate: failed")
 	}
 
 	outputClass, err := captureOutputStreamClass()
 	if err != nil {
-		releaseCaptureObjects(stream, filter, config, 0, 0)
+		releaseCaptureObjects(stream, filter, config, 0, 0, delegate)
 		return nil, err
 	}
 	output := objc.ID(outputClass).Send(selAlloc).Send(selInit)
 	if output == 0 {
-		releaseCaptureObjects(stream, filter, config, 0, 0)
+		releaseCaptureObjects(stream, filter, config, 0, 0, delegate)
 		return nil, errors.New("SCStreamOutput instance creation failed")
 	}
 	queue := createQueue("jijm.computer.native.capture", 0)
 	if queue == 0 {
-		releaseCaptureObjects(stream, filter, config, output, 0)
+		releaseCaptureObjects(stream, filter, config, output, 0, delegate)
 		return nil, errors.New("dispatch_queue_create failed")
 	}
 
@@ -602,7 +799,7 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 	if ok := objc.Send[bool](stream, selAddStreamOutput, output, scStreamOutputTypeScreen, queue, unsafe.Pointer(&outputError)); !ok {
 		captureRegistry.Delete(output)
 		message := objcError(outputError)
-		releaseCaptureObjects(stream, filter, config, output, objc.ID(queue))
+		releaseCaptureObjects(stream, filter, config, output, objc.ID(queue), delegate)
 		if message == nil {
 			message = errors.New("SCStream addStreamOutput failed")
 		}
@@ -616,7 +813,7 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 			// from under ScreenCaptureKit. Leaking beats crashing here.
 			return nil, fmt.Errorf("SCStream startCapture: %w", err)
 		}
-		releaseCaptureObjects(stream, filter, config, output, objc.ID(queue))
+		releaseCaptureObjects(stream, filter, config, output, objc.ID(queue), delegate)
 		return nil, fmt.Errorf("SCStream startCapture: %w", err)
 	}
 
@@ -639,7 +836,7 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 			// If stop never completed the stream may still call the output;
 			// leaking is safer than releasing objects out from under it.
 			if stopErr == nil {
-				releaseCaptureObjects(stream, filter, config, output, objc.ID(queue))
+				releaseCaptureObjects(stream, filter, config, output, objc.ID(queue), delegate)
 			}
 		})
 	}
