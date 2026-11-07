@@ -216,9 +216,9 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 		t.Fatal("a frame exists before one arrived")
 	}
 
-	f.emit(testFrame(2, 2, 4))
+	f.emit(testFrame(16, 9, 4))
 	pix, fw, fh, seq, ok := m.LatestFrame()
-	if !ok || fw != 2 || fh != 2 || len(pix) != 2*2*4 {
+	if !ok || fw != 16 || fh != 9 || len(pix) != 16*9*4 {
 		t.Fatalf("LatestFrame = %d bytes, %dx%d, %v", len(pix), fw, fh, ok)
 	}
 	if seq != 4 {
@@ -226,7 +226,7 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 	}
 
 	// A backend that leaves Seq zero gets the manager's count.
-	f.emit(testFrame(2, 2, 0))
+	f.emit(testFrame(16, 9, 0))
 	_, _, _, seq, _ = m.LatestFrame()
 	if seq != 5 {
 		t.Fatalf("seq = %d, want 5", seq)
@@ -234,8 +234,14 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 
 	// A frame with the wrong length is ignored, keeping the last good one.
 	f.emit(Frame{Pix: []byte{1, 2, 3}, W: 8, H: 8})
-	if _, fw, fh, _, _ := m.LatestFrame(); fw != 2 || fh != 2 {
+	if _, fw, fh, _, _ := m.LatestFrame(); fw != 16 || fh != 9 {
 		t.Fatalf("bad frame replaced the picture: %dx%d", fw, fh)
+	}
+
+	// Placeholder buffers below minFrameSize must not replace the picture.
+	f.emit(testFrame(2, 2, 11))
+	if _, fw, fh, _, _ := m.LatestFrame(); fw != 16 || fh != 9 {
+		t.Fatalf("placeholder frame replaced the picture: %dx%d", fw, fh)
 	}
 
 	m.ClearMirror()
@@ -252,7 +258,7 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 		t.Fatalf("stop calls = %d", stops)
 	}
 	// A callback that races past ClearMirror must not resurrect the frame.
-	f.emit(testFrame(2, 2, 9))
+	f.emit(testFrame(16, 9, 9))
 	if _, _, _, _, ok := m.LatestFrame(); ok {
 		t.Fatal("a late frame was installed")
 	}

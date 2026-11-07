@@ -419,8 +419,12 @@ func (m *Manager) inputWindow(ctx context.Context) (uint32, error) {
 	return m.mirror.ID, nil
 }
 
+// minFrameSize is the smallest width or height worth publishing. ScreenCaptureKit
+// sends tiny placeholder buffers for idle or blank streams.
+const minFrameSize = 8
+
 func (m *Manager) storeFrame(gen uint64, frame Frame) {
-	if frame.W <= 0 || frame.H <= 0 {
+	if frame.W < minFrameSize || frame.H < minFrameSize {
 		return
 	}
 	n := int64(frame.W) * int64(frame.H) * 4

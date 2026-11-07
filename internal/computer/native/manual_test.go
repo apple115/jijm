@@ -125,7 +125,7 @@ func TestManualLookupWindow(t *testing.T) {
 }
 
 func TestManualScreenCaptureKitSurface(t *testing.T) {
-	if err := screenCaptureKit(); err != nil {
+	if _, err := screenCaptureKit(); err != nil {
 		t.Fatalf("ScreenCaptureKit: %v", err)
 	}
 	for _, name := range []string{"SCShareableContent", "SCContentFilter", "SCStreamConfiguration", "SCStream"} {

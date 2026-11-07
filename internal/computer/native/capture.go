@@ -10,6 +10,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 )
 
@@ -20,6 +21,25 @@ const (
 	defaultMaxWidth                 = 1280
 	defaultFPS                      = 30
 	completionTimeout               = 15 * time.Second
+
+	// SCFrameStatus from SCStream.h: a sample carries one of these in its
+	// SCStreamFrameInfoStatus attachment.
+	scFrameStatusComplete  int64 = 0
+	scFrameStatusIdle      int64 = 1
+	scFrameStatusBlank     int64 = 2
+	scFrameStatusSuspended int64 = 3
+	scFrameStatusStarted   int64 = 4
+	scFrameStatusStopped   int64 = 5
+
+	// scFrameInfoStatusKey is the exported key's name, used to resolve the
+	// framework's CFString global and as the literal fallback.
+	scFrameInfoStatusKey = "SCStreamFrameInfoStatus"
+
+	// minFrameSide is the smallest accepted sample buffer side. ScreenCaptureKit
+	// sends 2x2 placeholder buffers for idle or blank streams.
+	minFrameSide = 8
+	// minStreamSide is the smallest stream configuration side.
+	minStreamSide = 16
 )
 
 var (
@@ -87,6 +107,11 @@ func streamOutputMethod(self objc.ID, _cmd objc.SEL, _stream objc.ID, sampleBuff
 }
 
 func (s *captureState) handle(sampleBuffer uintptr) {
+	// Idle, blank, suspended and stopped samples carry a placeholder picture,
+	// not the window. Letting one through would overwrite the last real frame.
+	if !frameStatusAllowed(sampleFrameStatus(sampleBuffer)) {
+		return
+	}
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -136,6 +161,9 @@ func copyPixelBuffer(sampleBuffer uintptr, seq uint64) (Frame, bool) {
 	}
 	width := int(api.pixelBufferGetWidth(pixelBuffer))
 	height := int(api.pixelBufferGetHeight(pixelBuffer))
+	if width < minFrameSide || height < minFrameSide {
+		return Frame{}, false
+	}
 	stride := int(api.pixelBufferGetBytesPerRow(pixelBuffer))
 	base := api.pixelBufferGetBaseAddress(pixelBuffer)
 	if width <= 0 || height <= 0 || base == 0 || stride < width*4 {
@@ -148,6 +176,148 @@ func copyPixelBuffer(sampleBuffer uintptr, seq uint64) (Frame, bool) {
 		return Frame{}, false
 	}
 	return Frame{Pix: pix, W: width, H: height, Seq: seq}, true
+}
+
+// frameStatusValues is the sample-attachment surface frame parsing needs. The
+// CF implementation reads a CFDictionary; tests use a map.
+type frameStatusValues interface {
+	FrameStatus() (int64, bool)
+}
+
+// sampleFrameStatus reads the SCFrameStatus attachment of one sample buffer.
+// nil means the sample has no attachment, which describes a regular frame
+// rather than a placeholder.
+func sampleFrameStatus(sampleBuffer uintptr) frameStatusValues {
+	api, err := media()
+	if err != nil {
+		return nil
+	}
+	cf, err := coreFoundation()
+	if err != nil {
+		return nil
+	}
+	attachments := api.sampleBufferGetAttachments(sampleBuffer, 0)
+	if attachments == 0 || cf.arrayGetCount(attachments) <= 0 {
+		return nil
+	}
+	dict := cf.arrayGetValueAtIndex(attachments, 0)
+	if dict == 0 {
+		return nil
+	}
+	return cfFrameStatusValues{cf: cf, key: scFrameStatusKey(), dict: dict}
+}
+
+// frameStatusAllowed reports whether a sample may reach onFrame. A sample with
+// no status attachment is a regular frame; of the known statuses only Complete
+// and Started carry a new picture.
+func frameStatusAllowed(values frameStatusValues) bool {
+	if values == nil {
+		return true
+	}
+	status, present := values.FrameStatus()
+	if !present {
+		return true
+	}
+	return status == scFrameStatusComplete || status == scFrameStatusStarted
+}
+
+// cfFrameStatusValues reads the status number out of one sample attachment
+// dictionary.
+type cfFrameStatusValues struct {
+	cf   *cfAPI
+	key  uintptr
+	dict uintptr
+}
+
+func (v cfFrameStatusValues) FrameStatus() (int64, bool) {
+	if v.cf == nil || v.key == 0 || v.dict == 0 {
+		return 0, false
+	}
+	ref := v.cf.dictionaryGetValue(v.dict, v.key)
+	if ref == 0 || v.cf.getTypeID(ref) != v.cf.numberGetTypeID() {
+		return 0, false
+	}
+	var value int64
+	if v.cf.numberGetValue(ref, kCFNumberSInt64Type, unsafe.Pointer(&value)) == 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+var (
+	frameStatusKeyOnce sync.Once
+	frameStatusKeyRef  uintptr
+)
+
+// scFrameStatusKey resolves ScreenCaptureKit's SCStreamFrameInfoStatus global,
+// a CFStringRef exported from the framework, and falls back to the literal key
+// name when the symbol is unavailable.
+func scFrameStatusKey() uintptr {
+	frameStatusKeyOnce.Do(func() {
+		if handle, err := screenCaptureKit(); err == nil {
+			if symbol, err := purego.Dlsym(handle, scFrameInfoStatusKey); err == nil {
+				frameStatusKeyRef = loadPointer(symbol)
+			}
+		}
+		if frameStatusKeyRef == 0 {
+			frameStatusKeyRef = cfKey(scFrameInfoStatusKey)
+		}
+	})
+	return frameStatusKeyRef
+}
+
+// loadPointer reads the pointer-sized value stored at addr. The uintptr ->
+// pointer conversion goes through a slot so go vet can see the deliberate
+// round trip, as goBytes does.
+func loadPointer(addr uintptr) uintptr {
+	if addr == 0 {
+		return 0
+	}
+	var p *uintptr
+	*(*uintptr)(unsafe.Pointer(&p)) = addr
+	return *p
+}
+
+// streamSize derives SCStreamConfiguration's pixel size from a window's point
+// size and its pointPixelScale. ScreenCaptureKit sizes sample buffers from the
+// configuration, so an implausible result must never be used: a bad scale or a
+// result below minStreamSide falls back to the point size, clamped to maxWidth
+// with the aspect ratio preserved.
+func streamSize(windowW, windowH, scale float64, maxWidth int) (int, int) {
+	if maxWidth <= 0 {
+		maxWidth = defaultMaxWidth
+	}
+	if !finitePositive(scale) {
+		scale = 1
+	}
+	width, height := clampStreamWidth(windowW*scale, windowH*scale, maxWidth)
+	if !usableStreamSize(width, height) {
+		width, height = clampStreamWidth(windowW, windowH, maxWidth)
+	}
+	if !finitePositive(width) || width < minStreamSide {
+		width = minStreamSide
+	}
+	if !finitePositive(height) || height < minStreamSide {
+		height = minStreamSide
+	}
+	return int(math.Round(width)), int(math.Round(height))
+}
+
+func clampStreamWidth(width, height float64, maxWidth int) (float64, float64) {
+	if width > float64(maxWidth) {
+		ratio := float64(maxWidth) / width
+		return width * ratio, height * ratio
+	}
+	return width, height
+}
+
+func usableStreamSize(width, height float64) bool {
+	return finitePositive(width) && finitePositive(height) &&
+		width >= minStreamSide && height >= minStreamSide
+}
+
+func finitePositive(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
 // bgraToRGBA converts a BGRA buffer to tightly packed RGBA, discarding any
@@ -204,7 +374,7 @@ func streamOutputProtocol() (*objc.Protocol, error) {
 
 func captureOutputStreamClass() (objc.Class, error) {
 	outputClassOnce.Do(func() {
-		if err := screenCaptureKit(); err != nil {
+		if _, err := screenCaptureKit(); err != nil {
 			outputClassErr = err
 			return
 		}
@@ -237,7 +407,7 @@ func captureOutputStreamClass() (objc.Class, error) {
 // shareableContentWindow finds the SCWindow for windowID. The returned object
 // is retained; the caller releases it.
 func shareableContentWindow(windowID uint32) (objc.ID, error) {
-	if err := screenCaptureKit(); err != nil {
+	if _, err := screenCaptureKit(); err != nil {
 		return 0, err
 	}
 	class := objc.GetClass("SCShareableContent")
@@ -327,7 +497,7 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 	if err != nil {
 		return nil, err
 	}
-	if err := screenCaptureKit(); err != nil {
+	if _, err := screenCaptureKit(); err != nil {
 		return nil, err
 	}
 	if _, err := media(); err != nil {
@@ -362,19 +532,9 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 
 	scale := 1.0
 	if respondsTo(filter, selPointPixelScale) {
-		if value := objc.Send[float64](filter, selPointPixelScale); value > 0 {
-			scale = value
-		}
+		scale = objc.Send[float64](filter, selPointPixelScale)
 	}
-	width := window.W * scale
-	height := window.H * scale
-	if width > float64(maxWidth) {
-		ratio := float64(maxWidth) / width
-		width *= ratio
-		height *= ratio
-	}
-	configWidth := max(2, int(math.Round(width)))
-	configHeight := max(2, int(math.Round(height)))
+	configWidth, configHeight := streamSize(window.W, window.H, scale, maxWidth)
 
 	config := objc.ID(configClass).Send(selAlloc).Send(selInit)
 	if config == 0 {

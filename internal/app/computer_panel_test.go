@@ -290,7 +290,7 @@ func TestComputerPanelSmoke(t *testing.T) {
 		t.Fatalf("waiting state missing: %v", tt.Texts())
 	}
 
-	fake.emit(computer.Frame{Pix: make([]byte, 2*2*4), W: 2, H: 2, Seq: 1})
+	fake.emit(computer.Frame{Pix: make([]byte, 8*8*4), W: 8, H: 8, Seq: 1})
 	tt.Frame()
 	if a.computer.bitmap == nil {
 		t.Fatal("the newest frame did not reach a bitmap")
