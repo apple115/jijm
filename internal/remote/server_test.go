@@ -1,0 +1,710 @@
+package remote
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+)
+
+type sendCall struct {
+	chatID string
+	text   string
+}
+
+type approvalCall struct {
+	chatID       string
+	permissionID int
+	allow        bool
+}
+
+type fakeBackend struct {
+	mu           sync.Mutex
+	snapshot     Snapshot
+	chats        map[string]ChatSnapshot
+	chatErr      error
+	sendErr      error
+	sends        []sendCall
+	newID        string
+	newErr       error
+	subscribed   []string
+	subscribeErr error
+	approvals    []approvalCall
+	approvalErr  error
+	interrupts   []string
+	interruptErr error
+	terminals    map[string]TerminalText
+	inFlight     map[string]bool
+	requested    []string
+}
+
+func newFakeBackend() *fakeBackend {
+	return &fakeBackend{
+		snapshot: Snapshot{
+			Version: 3,
+			Chats: []ChatSummary{{
+				ID: "chat-1", Title: "First chat", ProjectID: "proj-1", ProjectName: "jijm",
+				UpdatedMS: 1700000000000, Preview: "hello", Status: "idle",
+			}},
+			Runs: []RunSummary{{
+				ID: "run-1", Terminal: "term-1", Kind: "claude", ProjectID: "proj-1",
+				ChatID: "chat-1", Host: "local", Name: "worker", Cwd: "/tmp/jijm",
+				State: "live", Status: "working", CreatedMS: 1700000000000,
+			}},
+			Projects: []ProjectSummary{{ID: "proj-1", Name: "jijm", Machine: "local", Path: "/tmp/jijm"}},
+		},
+		chats: map[string]ChatSnapshot{
+			"chat-1": {
+				Version: 4,
+				Items: []ChatItem{
+					{ID: "item-1", Kind: "user", Text: "hello"},
+					{ID: "item-2", Kind: "tool", ToolName: "read", ToolDone: true, ToolOK: true},
+				},
+			},
+		},
+		newID:     "new-chat",
+		terminals: map[string]TerminalText{"run-1": {Text: "$ ls\nfile\n", Complete: true, AtMS: 42, Address: "addr-1"}},
+		inFlight:  map[string]bool{},
+	}
+}
+
+func (b *fakeBackend) Snapshot() Snapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.snapshot
+}
+
+func (b *fakeBackend) Chat(chatID string) (ChatSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.chatErr != nil {
+		return ChatSnapshot{}, b.chatErr
+	}
+	chat, ok := b.chats[chatID]
+	if !ok {
+		return ChatSnapshot{}, ErrUnknownChat
+	}
+	return chat, nil
+}
+
+func (b *fakeBackend) SubscribeChat(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.subscribeErr != nil {
+		return b.subscribeErr
+	}
+	if _, ok := b.chats[chatID]; !ok {
+		return ErrUnknownChat
+	}
+	b.subscribed = append(b.subscribed, chatID)
+	return nil
+}
+
+func (b *fakeBackend) Send(chatID, text string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sendErr != nil {
+		return b.sendErr
+	}
+	b.sends = append(b.sends, sendCall{chatID: chatID, text: text})
+	return nil
+}
+
+func (b *fakeBackend) NewChat(projectID string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.newID, b.newErr
+}
+
+func (b *fakeBackend) ResolveApproval(chatID string, permissionID int, allow bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.approvalErr != nil {
+		return b.approvalErr
+	}
+	b.approvals = append(b.approvals, approvalCall{chatID: chatID, permissionID: permissionID, allow: allow})
+	return nil
+}
+
+func (b *fakeBackend) Interrupt(runID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.interruptErr != nil {
+		return b.interruptErr
+	}
+	b.interrupts = append(b.interrupts, runID)
+	return nil
+}
+
+func (b *fakeBackend) Terminal(runID string) (TerminalText, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text, ok := b.terminals[runID]
+	if !ok {
+		return TerminalText{}, false
+	}
+	return text, b.inFlight[runID]
+}
+
+func (b *fakeBackend) RequestTerminal(runID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.requested = append(b.requested, runID)
+}
+
+func (b *fakeBackend) setSendErr(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sendErr = err
+}
+
+func (b *fakeBackend) setSnapshot(s Snapshot) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.snapshot = s
+}
+
+func (b *fakeBackend) calls() (subscribed []string, requested []string, sends []sendCall, approvals []approvalCall, interrupts []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.subscribed...), append([]string(nil), b.requested...),
+		append([]sendCall(nil), b.sends...), append([]approvalCall(nil), b.approvals...),
+		append([]string(nil), b.interrupts...)
+}
+
+func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
+	t.Helper()
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := newFakeBackend()
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+	}, backend, func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, backend, device, certPEM
+}
+
+type testClient struct {
+	t      *testing.T
+	conn   *quic.Conn
+	stream *quic.Stream
+	codec  *FrameCodec
+	nextID int64
+}
+
+func randomNonce() string {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf)
+}
+
+func dialTestClient(t *testing.T, addr string, certPEM []byte, device Device) *testClient {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, addr, pinningTLSConfig(t, certPEM), &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		conn.CloseWithError(0, "")
+		t.Fatalf("open stream: %v", err)
+	}
+	client := &testClient{t: t, conn: conn, stream: stream}
+	t.Cleanup(client.close)
+	nonce := randomNonce()
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce,
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(device.PSK, 1, device.ID, nonce)),
+	}
+	client.writeLine(t, hello)
+	var welcome struct {
+		T      string `json:"t"`
+		V      int    `json:"v"`
+		SNonce string `json:"s_nonce"`
+		Proof  string `json:"proof"`
+	}
+	if err := json.Unmarshal(client.readLine(t), &welcome); err != nil {
+		t.Fatalf("welcome: %v", err)
+	}
+	if welcome.T != "welcome" || welcome.V != 1 {
+		t.Fatalf("welcome = %+v", welcome)
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(welcome.Proof)
+	if err != nil {
+		t.Fatalf("welcome proof: %v", err)
+	}
+	if want := WelcomeProof(device.PSK, 1, device.ID, nonce, welcome.SNonce); !hmac.Equal(proof, want) {
+		t.Fatalf("welcome proof = %x, want %x", proof, want)
+	}
+	c2s, s2c := SessionKeys(device.PSK, 1, device.ID, nonce, welcome.SNonce)
+	client.codec = NewFrameCodec(c2s, s2c)
+	return client
+}
+
+func (c *testClient) close() {
+	c.conn.CloseWithError(0, "")
+}
+
+func (c *testClient) writeLine(t *testing.T, v any) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer c.stream.SetWriteDeadline(time.Time{})
+	if _, err := c.stream.Write(append(raw, '\n')); err != nil {
+		t.Fatalf("write handshake: %v", err)
+	}
+}
+
+func (c *testClient) readLine(t *testing.T) []byte {
+	t.Helper()
+	c.stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer c.stream.SetReadDeadline(time.Time{})
+	line, err := readHandshakeLine(c.stream, maxHandshakeLine)
+	if err != nil {
+		t.Fatalf("read handshake: %v", err)
+	}
+	return line
+}
+
+func (c *testClient) writeFrame(t *testing.T, plaintext []byte) {
+	t.Helper()
+	frame := c.codec.Seal(DirectionC2S, plaintext)
+	if frame == nil {
+		t.Fatal("client seal failed")
+	}
+	c.stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer c.stream.SetWriteDeadline(time.Time{})
+	if _, err := c.stream.Write(frame); err != nil {
+		t.Fatalf("write frame: %v", err)
+	}
+}
+
+func (c *testClient) readFrame(timeout time.Duration) ([]byte, error) {
+	c.stream.SetReadDeadline(time.Now().Add(timeout))
+	defer c.stream.SetReadDeadline(time.Time{})
+	var header [4]byte
+	if _, err := io.ReadFull(c.stream, header[:]); err != nil {
+		return nil, err
+	}
+	size := binary.LittleEndian.Uint32(header[:])
+	if size > MaxFrameSize {
+		return nil, ErrFrameTooLarge
+	}
+	frame := make([]byte, 4+size)
+	copy(frame, header[:])
+	if _, err := io.ReadFull(c.stream, frame[4:]); err != nil {
+		return nil, err
+	}
+	return c.codec.Open(DirectionS2C, frame)
+}
+
+type serverMessage struct {
+	ID     int64           `json:"id"`
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result"`
+	Error  *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+	Event string          `json:"event"`
+	Data  json.RawMessage `json:"data"`
+}
+
+func (c *testClient) readMessage(t *testing.T, timeout time.Duration) serverMessage {
+	t.Helper()
+	raw, err := c.readFrame(timeout)
+	if err != nil {
+		t.Fatalf("read message: %v", err)
+	}
+	var msg serverMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("decode message %q: %v", raw, err)
+	}
+	return msg
+}
+
+func (c *testClient) readEvent(t *testing.T, name string, timeout time.Duration) json.RawMessage {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		msg := c.readMessage(t, time.Until(deadline))
+		if msg.Event == name {
+			return msg.Data
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("event %q not received", name)
+		}
+	}
+}
+
+func (c *testClient) request(t *testing.T, method string, params any) serverMessage {
+	t.Helper()
+	c.nextID++
+	payload := map[string]any{"id": c.nextID, "method": method}
+	if params != nil {
+		payload["params"] = params
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.writeFrame(t, raw)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		msg := c.readMessage(t, time.Until(deadline))
+		if msg.Event == "" {
+			if msg.ID != c.nextID {
+				t.Fatalf("response id %d, want %d", msg.ID, c.nextID)
+			}
+			return msg
+		}
+	}
+}
+
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("condition not reached in time")
+}
+
+func TestServerHandshake(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	var hello struct {
+		ServerVersion string `json:"server_version"`
+		DeviceName    string `json:"device_name"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "hello", 2*time.Second), &hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello.ServerVersion != ServerVersion || hello.DeviceName != device.Name {
+		t.Fatalf("hello event = %+v", hello)
+	}
+	resp := client.request(t, "ping", nil)
+	if !resp.OK {
+		t.Fatalf("ping failed: %+v", resp.Error)
+	}
+	var pong struct {
+		ServerMS int64 `json:"server_ms"`
+	}
+	if err := json.Unmarshal(resp.Result, &pong); err != nil || pong.ServerMS == 0 {
+		t.Fatalf("ping result = %s (%v)", resp.Result, err)
+	}
+	if got := srv.Connected(); got != 1 {
+		t.Fatalf("connected = %d, want 1", got)
+	}
+	if devices := srv.Devices(); len(devices) != 1 || devices[0].LastSeen == 0 {
+		t.Fatalf("devices = %+v, want last_seen updated", devices)
+	}
+}
+
+func TestServerRejectsWrongPSK(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, srv.Addr().String(), pinningTLSConfig(t, certPEM), &quic.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := randomNonce()
+	wrongPSK := bytes.Repeat([]byte{0x42}, 32)
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce,
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(wrongPSK, 1, device.ID, nonce)),
+	}
+	raw, _ := json.Marshal(hello)
+	stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := stream.Write(append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 1)
+	if _, err := stream.Read(buf); err == nil {
+		t.Fatal("server answered a wrong-PSK hello")
+	}
+	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
+}
+
+func TestServerChatSendAndErrors(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "chat.send", map[string]any{"chat_id": "chat-1", "text": "hello"})
+	if !resp.OK {
+		t.Fatalf("chat.send failed: %+v", resp.Error)
+	}
+	_, _, sends, _, _ := backend.calls()
+	if len(sends) != 1 || sends[0] != (sendCall{chatID: "chat-1", text: "hello"}) {
+		t.Fatalf("sends = %+v", sends)
+	}
+	backend.setSendErr(ErrBusy)
+	resp = client.request(t, "chat.send", map[string]any{"chat_id": "chat-1", "text": "again"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "busy" {
+		t.Fatalf("busy response = %+v", resp)
+	}
+}
+
+func TestServerChatOpenPushesSnapshot(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "chat.open", map[string]any{"chat_id": "chat-1"})
+	if !resp.OK {
+		t.Fatalf("chat.open failed: %+v", resp.Error)
+	}
+	var data struct {
+		ChatID    string     `json:"chat_id"`
+		Version   uint64     `json:"version"`
+		Items     []ChatItem `json:"items"`
+		Truncated bool       `json:"truncated"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "chat", 2*time.Second), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.ChatID != "chat-1" || data.Version != 4 || len(data.Items) != 2 || data.Truncated {
+		t.Fatalf("chat event = %+v", data)
+	}
+	if subscribed, _, _, _, _ := backend.calls(); len(subscribed) != 1 || subscribed[0] != "chat-1" {
+		t.Fatalf("subscribed = %v", subscribed)
+	}
+
+	resp = client.request(t, "chat.open", map[string]any{"chat_id": "missing"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_chat" {
+		t.Fatalf("unknown chat response = %+v", resp)
+	}
+}
+
+func TestServerApprovalNewChatInterrupt(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "approval.resolve", map[string]any{"chat_id": "chat-1", "permission_id": 7, "allow": true})
+	if !resp.OK {
+		t.Fatalf("approval.resolve failed: %+v", resp.Error)
+	}
+	_, _, _, approvals, _ := backend.calls()
+	if len(approvals) != 1 || approvals[0] != (approvalCall{chatID: "chat-1", permissionID: 7, allow: true}) {
+		t.Fatalf("approvals = %+v", approvals)
+	}
+
+	resp = client.request(t, "chat.new", map[string]any{"project_id": "proj-1"})
+	if !resp.OK {
+		t.Fatalf("chat.new failed: %+v", resp.Error)
+	}
+	var created struct {
+		ChatID string `json:"chat_id"`
+	}
+	if err := json.Unmarshal(resp.Result, &created); err != nil || created.ChatID != "new-chat" {
+		t.Fatalf("chat.new result = %s (%v)", resp.Result, err)
+	}
+
+	resp = client.request(t, "run.interrupt", map[string]any{"run_id": "run-1"})
+	if !resp.OK {
+		t.Fatalf("run.interrupt failed: %+v", resp.Error)
+	}
+	_, _, _, _, interrupts := backend.calls()
+	if len(interrupts) != 1 || interrupts[0] != "run-1" {
+		t.Fatalf("interrupts = %v", interrupts)
+	}
+}
+
+func TestServerPublishSnapshots(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	srv.Publish()
+	var chats struct {
+		Version uint64        `json:"version"`
+		Chats   []ChatSummary `json:"chats"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "chats", 2*time.Second), &chats); err != nil {
+		t.Fatal(err)
+	}
+	if chats.Version != 3 || len(chats.Chats) != 1 || chats.Chats[0].ID != "chat-1" {
+		t.Fatalf("chats event = %+v", chats)
+	}
+	client.readEvent(t, "runs", 2*time.Second)
+	client.readEvent(t, "projects", 2*time.Second)
+
+	srv.Publish()
+	if _, err := client.readFrame(200 * time.Millisecond); err == nil {
+		t.Fatal("unchanged snapshot was pushed again")
+	}
+
+	backend.setSnapshot(Snapshot{
+		Version: 4,
+		Chats: []ChatSummary{{
+			ID: "chat-1", Title: "First chat", ProjectID: "proj-1", ProjectName: "jijm",
+			UpdatedMS: 1700000000000, Preview: "updated", Status: "idle",
+		}},
+		Runs:     []RunSummary{},
+		Projects: []ProjectSummary{{ID: "proj-1", Name: "jijm", Machine: "local", Path: "/tmp/jijm"}},
+	})
+	srv.Publish()
+	if err := json.Unmarshal(client.readEvent(t, "chats", 2*time.Second), &chats); err != nil {
+		t.Fatal(err)
+	}
+	if chats.Version != 4 || chats.Chats[0].Preview != "updated" {
+		t.Fatalf("updated chats event = %+v", chats)
+	}
+}
+
+func TestServerTerminalWatch(t *testing.T) {
+	oldInterval := terminalPushInterval
+	terminalPushInterval = time.Millisecond
+	defer func() { terminalPushInterval = oldInterval }()
+
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	resp := client.request(t, "terminal.watch", map[string]any{"run_id": "run-1"})
+	if !resp.OK {
+		t.Fatalf("terminal.watch failed: %+v", resp.Error)
+	}
+	var watched struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(resp.Result, &watched); err != nil || watched.Address != "addr-1" {
+		t.Fatalf("watch result = %s (%v)", resp.Result, err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	srv.Publish()
+	var term struct {
+		RunID    string `json:"run_id"`
+		Text     string `json:"text"`
+		Complete bool   `json:"complete"`
+		AtMS     int64  `json:"at_ms"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "terminal", 2*time.Second), &term); err != nil {
+		t.Fatal(err)
+	}
+	if term.RunID != "run-1" || term.Text != "$ ls\nfile\n" || !term.Complete || term.AtMS != 42 {
+		t.Fatalf("terminal event = %+v", term)
+	}
+	if _, requested, _, _, _ := backend.calls(); len(requested) == 0 || requested[0] != "run-1" {
+		t.Fatalf("requested = %v", requested)
+	}
+
+	resp = client.request(t, "terminal.watch", map[string]any{"run_id": "missing"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_run" {
+		t.Fatalf("missing run response = %+v", resp)
+	}
+	if resp = client.request(t, "terminal.unwatch", nil); !resp.OK {
+		t.Fatalf("terminal.unwatch failed: %+v", resp.Error)
+	}
+}
+
+func TestServerOversizedFrameCloses(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	var header [4]byte
+	binary.LittleEndian.PutUint32(header[:], MaxFrameSize+1)
+	client.stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := client.stream.Write(header[:]); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
+}
+
+func TestServerDisconnectClearsSubscription(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	if resp := client.request(t, "chat.open", map[string]any{"chat_id": "chat-1"}); !resp.OK {
+		t.Fatalf("chat.open failed: %+v", resp.Error)
+	}
+	if subscribed, _, _, _, _ := backend.calls(); len(subscribed) != 1 {
+		t.Fatalf("subscribed = %v", subscribed)
+	}
+	client.close()
+	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
+	srv.Publish() // must not panic or block on the dead connection
+}
+
+func TestServerPairingURI(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	uri, err := srv.PairingURI(device.ID, "iPhone", []string{"192.168.1.10", "{{SERIAL_jn9kx2md}}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse %q: %v", uri, err)
+	}
+	fingerprint, err := CertificateFingerprint(certPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pairing.DeviceID != device.ID || pairing.Port != DefaultPort || pairing.CertFingerprint != fingerprint {
+		t.Fatalf("pairing = %+v", pairing)
+	}
+	if !bytes.Equal(pairing.PSK, device.PSK) {
+		t.Fatal("pairing psk mismatch")
+	}
+	if _, err := srv.PairingURI("missing", "iPhone", []string{"127.0.0.1"}); err == nil {
+		t.Fatal("PairingURI accepted an unknown device")
+	}
+}
+
+func TestServerNotice(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+	srv.Notice("hc 不可用", true)
+	var notice struct {
+		Text    string `json:"text"`
+		IsError bool   `json:"is_error"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "notice", 2*time.Second), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if notice.Text != "hc 不可用" || !notice.IsError {
+		t.Fatalf("notice = %+v", notice)
+	}
+}
