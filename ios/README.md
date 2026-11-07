@@ -1,8 +1,13 @@
 # jijm iOS companion
 
-The first native iOS companion for jijm, built from the approved
+The native iOS companion for jijm, built from the approved
 `jijm-interface-refine` iOS artboards. It is a real SwiftUI app (no screenshot
 mockups), uses only Apple frameworks, and targets iOS 17.0 with Swift 5 mode.
+
+The app is a live client: it shows nothing until it is paired with a running
+desktop jijm (or the Go fixture below), then projects the desktop's chats, runs,
+projects and terminal output over QUIC. `SampleDataSource` remains in the
+project for SwiftUI previews only.
 
 - Display name: `jijm`
 - Bundle id: `dev.jijm.mobile`
@@ -14,6 +19,7 @@ mockups), uses only Apple frameworks, and targets iOS 17.0 with Swift 5 mode.
 
 - Xcode 26.5 or newer
 - XcodeGen at `/opt/homebrew/bin/xcodegen`
+- Go 1.27.3 for the fixture server (`go build ./cmd/jijm-remote-fixture`)
 - [sim-use](https://github.com/vercel-labs/sim-use) on `PATH` for the smoke test
 - An available iPhone simulator (the script discovers one automatically)
 
@@ -46,6 +52,56 @@ xcrun simctl launch <SIMULATOR_UDID> dev.jijm.mobile
 
 You can also open `ios/JijmMobile.xcodeproj` in Xcode after generating it.
 
+## Pairing
+
+### With a real desktop jijm
+
+1. In jijm's settings, open the mobile section, enable `允许移动端连接`, and
+   choose `配对设备…`.
+2. Scan the QR code with the iPhone's system camera, or copy the
+   `jijm://pair?...` link.
+3. The app stores the pairing in the Keychain, if available, and connects.
+   The link contains the device PSK: do not share or log it.
+
+The Mac and iPhone must be on the same LAN, or both on Tailscale.
+
+### With the simulator
+
+`xcrun simctl openurl <UDID> "<jijm://pair?...>"` delivers the pairing link to
+the running app. The smoke test uses this instead of the QR flow.
+
+**Simulator Keychain caveat:** an unsigned simulator host has no Keychain
+entitlement (`errSecMissingEntitlement`, -34018). `JijmClient.pair` then keeps
+the pairing in memory for that app launch and shows
+`Keychain 不可用，配对仅在本次运行有效`; signed device builds persist normally.
+Because the pairing is only in memory, re-inject the link after every simulator
+app launch.
+
+## Fixture server
+
+`cmd/jijm-remote-fixture` serves canned state through the real
+`internal/remote` QUIC server, pairing and end-to-end crypto. It never touches
+hc and is intended for development and the smoke test:
+
+```bash
+go run ./cmd/jijm-remote-fixture -state /tmp/jijm-fixture
+```
+
+It listens on `127.0.0.1:47800` (override with `-port`), prints one
+`jijm://pair?...` URI on stdout, and then serves:
+
+- the sample chats (`refine-workspace`, `review-the-git-split`,
+  `ship-preview-2`, `docs-pass`, `sidebar-counts`, `icon-audit`) with the
+  `jijm` and `design-system` projects;
+- runs `t7` (working), `t9` (blocked), `t5`/`t3` (finished) with terminal text;
+- one open chat with a tool row, a run card and a pending approval.
+
+`chat.send` appends the user row plus a canned reply, `approval.resolve` changes
+the card and appends a system line, and `run.interrupt` finishes the run. The
+`-state` directory persists the certificate and device PSK, so a restarted
+fixture keeps the same fingerprint and an already-paired phone reconnects
+without pairing again.
+
 ## Smoke test
 
 ```bash
@@ -70,75 +126,56 @@ The script:
 1. Discovers the first available iPhone simulator (or honors `SIM_USE_DEVICE`),
    boots it, and waits with `xcrun simctl bootstatus -b`. The Simulator GUI is
    not required.
-2. Regenerates the project, builds with XcodeBuild, installs a clean app
-   container, and launches `dev.jijm.mobile`.
-3. Re-runs `sim-use describe-ui` after every navigation or state change and
+2. Regenerates the project, builds the app, builds and starts
+   `cmd/jijm-remote-fixture` on `127.0.0.1:47800`, and captures its pairing URI
+   (never printed by the script).
+3. Installs a clean app container, launches `dev.jijm.mobile`, confirms the
+   unpaired state, then injects the URI with `xcrun simctl openurl` and waits
+   for the live chat list.
+4. Re-runs `sim-use describe-ui` after every navigation or state change and
    resolves elements by accessibility id or label, never by screenshot pixels
    or Chinese copy alone.
-4. Checks chats (title, real filter counts, filtering, rows), opens
-   `Refine the workspace`, checks the context strip/inspector/approval card,
-   approves the command, pastes and sends a reply, opens the run card, checks
-   metadata and terminal output, switches `变更`/`浏览器`, opens and closes the
-   full-screen terminal, and navigates back.
-5. Visits the `运行` and `设置` tabs, changes appearance to dark and back,
-   toggles notifications, and returns to `对话`.
-6. Fails loudly with the current visible outline on any mismatch and exits 0
+5. Checks chats (title, live filter counts, filtering, rows), opens
+   `Refine the workspace`, checks the live thread/tool row/run card/approval,
+   expands the tool detail, opens the inspector, approves the command, pastes
+   and sends a reply, and verifies both the sent bubble and the fixture reply.
+6. Opens the run card, checks metadata and the live terminal text, confirms the
+   dead change/browser segments are gone, opens and closes the full-screen
+   terminal, and navigates back through `运行` to `设置`.
+7. Stops the fixture and asserts the `未连接 · 正在重试` banner while cached
+   chats remain, restarts the fixture, waits for the banner to clear, and opens
+   the chat again to prove the reconnected QUIC session works.
+8. Fails loudly with the current visible outline on any mismatch and exits 0
    only when every check passed.
 
-Last verification: 2026-11-07, clean build (`rm -rf ios/build ios/.artifacts`)
-and `./ios/Scripts/sim-use-smoke.sh` on an iPhone 17 Pro simulator (iOS 26.5).
-The script exited 0 after all checks passed.
+Last verification: 2026-11-07, clean build and
+`./ios/Scripts/sim-use-smoke.sh` on an iPhone 17 Pro simulator (iOS 26.5).
+The script exited 0 after all live QUIC checks passed.
 
 Screenshots are written to `ios/.artifacts/`:
 
-- `chats.png`
-- `chat.png`
-- `run.png`
-- plus `chat-approved.png`, `chat-reply.png`, `run-changes.png`,
-  `run-browser.png`, `run-terminal-full.png`, `runs.png`, `settings.png`,
-  and `settings-dark.png`
+- `chats.png`, `chat.png`, `chat-approved.png`, `chat-reply.png`
+- `run.png`, `run-terminal-full.png`, `runs.png`
+- `settings.png`, `settings-dark.png`
+- `chats-offline.png`, `chats-recovered.png`
 
-## What is sample-backed vs real
+## Runtime behavior
 
-The screen layer reads an observable store, `AppModel`, which is initialised
-from `SampleDataSource` through the `JijmDataSource` protocol. Chats, runs,
-terminal output, changed-file counts, approval commands, branch/terminal names,
-and the browser URL are deterministic sample data; no Go process, sidecar,
-network, or persistence layer is bundled in this first pass.
-
-Real interactions implemented locally in this build:
-
-- Filter chips and search filter the sample chats using real counts.
-- New chat creates an in-memory chat and opens it.
-- Approving or denying updates the card to `已允许`/`已拒绝`, appends a system
-  line, and updates the chat row.
-- Sending a reply appends the user bubble and an immediate canned orchestrator
-  reply.
-- Run segments switch real content; the dark terminal can take over the screen.
-- `在 Safari 中打开` calls `UIApplication.open` with the run URL. Runs without a
-  URL show an honest empty state.
-- Appearance (`跟随系统`/`浅色`/`深色`) is persisted in `@AppStorage` and applied
-  to the whole app through `preferredColorScheme`.
-- The notification preference is persisted in `@AppStorage`. It is only a
-  stored preference: there is no notification permission flow or delivery yet,
-  and the copy says so.
-
-To replace the sample source with a live one, implement `JijmDataSource` and
-initialise the store with it at the app entry point:
-
-```swift
-struct LiveDataSource: JijmDataSource {
-    var chats: [ChatSummary] { ... }
-    var runs: [Run] { ... }
-    var threads: [String: [ChatMessage]] { ... }
-}
-
-@State private var model = AppModel(source: LiveDataSource())
-```
-
-The views do not know where the data comes from. Mutating actions
-(`resolveApproval`, `send`, `startNewChat`) would also be wired to the live
-source at that point; today they update the in-memory store.
+- **Live only.** `AppModel` starts empty and shows `尚未连接 Mac` until paired.
+  `SampleDataSource` is not used at runtime; it only backs SwiftUI previews.
+- **Server pushes.** `chats`, `runs`, `projects`, `chat` and `terminal` events
+  are versioned snapshots. Sending does not insert an optimistic row; the user
+  message arrives with the next `chat` snapshot (spec §10.2).
+- **Approvals go to the desktop.** Tapping `允许`/`拒绝` calls
+  `approval.resolve`; the card changes when the next chat snapshot returns.
+- **Terminal is read-only.** `terminal.watch` subscribes to the run; text is
+  capped at 200 KiB on the phone. The v1 run screen has no change or browser
+  segment because the mobile protocol carries no such data.
+- **Reconnect.** Dropped QUIC connections enter `reconnecting` with 0.5/1/2/4/8
+  second backoff plus jitter. Cached chats stay visible under the offline
+  banner; after reconnecting the client re-opens the chat and terminal.
+- **Keychain.** Signed builds persist the pairing; unsigned simulator builds
+  fall back to an in-memory pairing for the current launch only.
 
 ## Structure
 
@@ -147,27 +184,36 @@ ios/
   project.yml                  XcodeGen project definition
   JijmMobile/
     App/
-      JijmMobileApp.swift      App entry, appearance, native chrome appearance
+      JijmMobileApp.swift      App entry, jijm:// scheme, scenePhase reconnect
       RootTabView.swift        Native TabView + per-tab NavigationStacks
+    Net/
+      Pairing.swift            jijm:// pair URI + Keychain/in-memory store
+      QUICTransport.swift      NWConnection + NWProtocolQUIC, certificate pin
+      JijmCrypto.swift         ChaCha20-Poly1305, frame counters
+      JijmProtocol.swift       Codable wire messages and snapshots
+      JijmClient.swift         Connection state machine, requests, events
     Model/
-      Models.swift             Chat/run/thread/navigation/settings models
-      SampleData.swift         JijmDataSource + deterministic sample content
-      AppModel.swift           @Observable store and local actions
+      Models.swift             Chat/run/thread/settings models
+      SampleData.swift         Preview-only data source
+      AppModel.swift           @Observable live projection and actions
     Theme/
       Theme.swift              Semantic light/dark colour roles and type
     Views/
-      ChatsView.swift          Chats list, search, filters
+      ChatsView.swift          Chats list, search, project filters, offline bar
       ChatView.swift           Thread, tool activity, run card, approval, composer
       RunsView.swift           Status-grouped run list
-      RunView.swift            Metadata, terminal/changes/browser, full-screen terminal
-      SettingsView.swift       Connection, appearance, notifications, about
+      RunView.swift            Metadata, read-only terminal, full-screen terminal
+      SettingsView.swift       Live connection, appearance, notifications, about
+      ConnectionView.swift     Pairing instructions and link entry
       Components.swift         Cards, status dots, terminal renderer, toolbar chrome
   Scripts/
-    sim-use-smoke.sh           End-to-end sim-use UI test
+    sim-use-smoke.sh           End-to-end live QUIC UI test
   .gitignore                   build/, .artifacts/, generated project
 ```
 
-There are no third-party packages.
+The Go fixture lives at `cmd/jijm-remote-fixture/main.go`.
+
+There are no third-party iOS packages.
 
 ## Design notes
 
@@ -180,12 +226,10 @@ There are no third-party packages.
   system wraps bar buttons in glass capsules; the app opts those specific bar
   buttons out of the shared background so the artboard's flat back/title/panel
   chrome survives. The tab bar is the system's native iOS 26 presentation.
-- The Run screen uses a custom three-segment selector styled after the artboard
-  so each segment can expose a stable accessibility id
-  (`run.seg.terminal/changes/browser`).
-- The composer follows the correction from the desktop review: the model and
-  permission chips are omitted, and the plus button is omitted until it has a
-  real action. There are no dead icons.
+- The composer follows the desktop review: no model or permission chips, and no
+  plus button until it has a real action. There are no dead icons.
+- The offline banner is a single hairline row, not a modal: cached content stays
+  usable and reconnect happens in the background.
 
 ## Accessibility identifiers
 
@@ -193,10 +237,10 @@ Every interactive control and key text exposes a dotted lowercase identifier.
 The smoke test asserts these rather than relying on Chinese copy.
 
 - Chats: `chats.title`, `chats.search`, `chats.new`, `chats.search.field`,
-  `chats.search.cancel`, `chats.filter.all`, `chats.filter.jijm`,
-  `chats.filter.design-system`, `chats.date.today`, `chats.date.yesterday`,
+  `chats.search.cancel`, `chats.filter.all`, `chats.filter.<project-id>`,
+  `chats.date.today`, `chats.date.yesterday`, `chats.date.earlier`,
   `chats.row.<chat-id>` (for example `chats.row.refine-workspace`),
-  `chats.empty`
+  `chats.disconnected`, `chats.connect`, `chats.offline`, `chats.empty`
 - Tabs: `tab.chats`, `tab.runs`, `tab.settings`
 - Chat: `chat.back`, `chat.title`, `chat.panel`, `chat.panel.title`,
   `chat.panel.close`, `chat.panel.project`, `chat.panel.run`,
@@ -206,23 +250,29 @@ The smoke test asserts these rather than relying on Chinese copy.
   `chat.context.elapsed`, `chat.tool.row`, `chat.tool.detail`, `chat.run.card`,
   `chat.approval.title`, `chat.approval.question`, `chat.approval.command`,
   `chat.approval.hint`, `chat.approval.deny`, `chat.approval.allow`,
-  `chat.approval.state`, `chat.approval.note`, `chat.composer.field`,
-  `chat.composer.send`, `chat.message.initialUser`,
-  `chat.message.orchestrator`, `chat.message.sent`, `chat.message.canned`,
-  `chat.message.system`
+  `chat.approval.state`, `chat.approval.note`, `chat.approval.offline`,
+  `chat.composer.field`, `chat.composer.send`, `chat.message.user`,
+  `chat.message.orchestrator`, `chat.message.system`
 - Runs: `runs.title`, `runs.group.running`, `runs.group.awaitingApproval`,
-  `runs.group.completed`, `runs.row.terminal-7`, `runs.row.terminal-9`,
-  `runs.row.terminal-5`, `runs.row.terminal-3`
+  `runs.group.completed`, `runs.group.unknown`, `runs.row.terminal-<n>`
 - Run: `run.back`, `run.title`, `run.status`, `run.subtitle`, `run.elapsed`,
   `run.meta.machine`, `run.meta.terminal`, `run.meta.branch`,
-  `run.meta.project`, `run.seg.terminal`, `run.seg.changes`, `run.seg.browser`,
-  `run.terminal.card`, `run.terminal.output`, `run.changes.<file-id>`,
-  `run.browser.url`, `run.browser.open`, `run.browser.empty`,
-  `run.git.summary`, `run.openTerminal`, `run.terminal.fullscreen`,
+  `run.meta.project`, `run.terminal.card`, `run.terminal.output`,
+  `run.openTerminal`, `run.interrupt`, `run.terminal.fullscreen`,
   `run.terminal.close`, `run.missing`
-- Settings: `settings.title`, `settings.connection`, `settings.appearance`,
+- Settings: `settings.title`, `settings.connection.detail`,
+  `settings.connection.state`, `settings.connection.server`,
+  `settings.connection.sync`, `settings.connect`, `settings.pasteLink`,
+  `settings.reconnect`, `settings.unpair`, `settings.appearance`,
   `settings.appearance.current`, `settings.notifications`, `settings.version`,
   `settings.about`, `settings.section.<title>`
+- Connection: `connection.view`, `connection.title`, `connection.close`,
+  `connection.link.field`, `connection.pair`, `connection.hint`,
+  `connection.error`
+- Notice: `app.notice`
+
+`chats.filter.<project-id>` and `runs.row.terminal-<n>` are data-driven: the
+fixture (and the desktop) decide the ids, the app only formats them.
 
 All controls also carry human-readable accessibility labels (for example
 `允许`, `返回对话`, `打开终端`, `新建对话`).

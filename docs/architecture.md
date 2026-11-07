@@ -49,7 +49,7 @@
 - 不做完整自研终端模拟器：直接复用 mygo 的 `plugins/terminal`（Ghostty VT，自绘），数据来自 `terminal.attach` framed 流。
 - 面板只做 hc 的投影（见 10.5）：Git 只读，写操作交给 worker；Files 支持有界文本编辑与搜索；Browser 用 mygo 自带 WebView，不引第三方 WebView 内核、不引本地文件/Git 库。
 - 不做任务队列、cron、调度器：长任务由编排器的一个长 turn + hc 的持久终端完成。
-- 不做 Web/移动端。
+- 不做 Web 端；移动端只做 iOS 伴生应用（11.2），且只做投影，不复制业务状态。
 
 ---
 
@@ -1033,6 +1033,41 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 **Browser 的边界**：Browser 面板永远是**本地**的：内核是本机系统 WebView（mygo `ui.WebView`），不是远端浏览器。它能打开什么，取决于本机网络能到达什么；远端 dev server 要么由 Tailscale Serve / SSH 转发暴露，要么用远端 headless browser 做截图流。GUI 不接管端口转发，也不把 hc 当浏览器协议。
 
 **远程终端的边界**：`terminal.attach` 的地址就是 `box/t7`；本机 core 负责 relay，GUI 不写第二套 SSH/PTY。远端终端和本机终端在同一个 `terminal.list` / `events.subscribe` 里，接 attach 只是多一条 framed 流。
+
+### 11.2 iOS 伴生应用：QUIC + 端到端加密
+
+桌面 jijm 仍是唯一的状态所有者；iPhone 只是一块**活的投影**。桌面进程内嵌 `internal/remote` QUIC 服务端（默认关闭，端口 47800），手机通过 QUIC 连回桌面，看到并操作同一批聊天、审批、运行和终端。手机不缓存业务状态，也不重放 hc 逻辑。
+
+**组件**
+
+- `internal/remote`：监听、配对、TLS、`Backend` 接口、协议循环、版本化推送。
+- `internal/app/mobile.go`：`*App` 实现 `Backend`；所有方法经 `post` 在 UI 线程执行，只读内存或启动异步工作，绝不在 UI 线程做 hc/网络/文件 I/O。终端文本走 `RequestTerminal` + 缓存，慢速远端不冻结桌面 UI。
+- `ios/JijmMobile/Net/`：`NWProtocolQUIC` 传输、证书固定、PSK 握手、加密帧、请求/响应与事件流。
+
+**传输与安全**
+
+- QUIC，ALPN `jijm/1`，TLS 1.3；服务端用自签 ECDSA P-256 证书，手机固定证书 DER 的 SHA-256 指纹，不依赖系统信任链。每条连接一条双向流；最多 8 条并发连接，空闲 30s、keepalive 10s、握手 5s。
+- 配对链接 `jijm://pair?...` 携带设备 id、主机、端口、证书指纹和每设备 32 字节 PSK；桌面设置里显示二维码，也可复制链接。PSK 只存在于桌面 `mobile.json`（0600）和手机 Keychain，**从不上线**。
+- 握手：客户端 `hello` 带 nonce 和 HMAC-SHA256 证明；服务端 `welcome` 带回 nonce 和证明。双方用 HKDF-SHA256 派生 `c2s` / `s2c` 两把会话密钥。
+- 握手后每个帧是 `[u32 LE 长度][ChaCha20-Poly1305 密文+tag]`；nonce 由方向字节 + 11 字节大端计数器组成，AAD 是方向字节。乱序、重放、篡改、超长帧一律断开。这就是 TLS 之上的应用层端到端加密：即使将来加入中继或 TLS 终止点，内容仍不可读。
+- 已知限制：PSK 是静态的，不提供前向保密；v1 接受。握手失败立即关闭且不解释原因；每 IP 每分钟最多 10 次握手。
+
+**协议**
+
+- 手机 → 桌面：`chat.open/close/send/new`、`approval.resolve`、`run.interrupt`、`terminal.watch/unwatch`、`ping`。
+- 桌面 → 手机：`chats`、`runs`、`projects`、`chat`、`terminal`、`hello`、`notice`，均带版本；`chat.open` 后立即回一条聊天全量快照。
+- 快照上限：聊天最近 200 条、文本 16 KiB、工具摘要 2 KiB、终端 64 KiB、单帧 1 MiB。
+- 服务端每 100ms（最多 10Hz）比较 JSON 字节后只推变化；每连接 256 帧有界队列，溢出丢旧帧并置 `resync`，下一次推全量。
+
+**重连与生命周期**
+
+- 手机状态机 `unpaired → connecting → authenticating → ready → reconnecting → failed`；断线按 0.5/1/2/4/8s 指数退避加抖动，回到前台立即重试，成功后重新 `chat.open` / `terminal.watch`。
+- 断线期间保留缓存，顶部显示 `未连接 · 正在重试`；桌面退出或服务端重启后自动恢复，不重复消息。
+- 桌面设置开关关闭、App 退出或重置配对都会 `Stop` 服务端并断开旧连接；证书和设备列表持久化，重启桌面后手机可自动重连。
+
+**v1 边界**：终端只读；不含 Git / Files / Browser / 图片字节 / 推送；一次只订阅一个聊天；默认不监听公网，需要同一局域网或 Tailscale；桌面 App 必须在运行。iOS 端零第三方依赖，Go 端只新增 quic-go 与 go-qrcode。
+
+**测试夹具**：`cmd/jijm-remote-fixture` 用真实的 `internal/remote` 服务端、配对和加密提供固定的聊天/运行/终端/审批内容，打印一条配对 URI；`ios/Scripts/sim-use-smoke.sh` 启动它、用 `simctl openurl` 注入配对，断言真实 QUIC 路径上的聊天、发送、审批、终端、离线横幅和重连。它不依赖 hc，也不影响桌面状态。
 
 ---
 

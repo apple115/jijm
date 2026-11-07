@@ -1,0 +1,538 @@
+// Command jijm-remote-fixture serves canned mobile state through the real
+// internal/remote QUIC server, pairing and crypto. It is the test fixture for
+// the iOS companion (spec §13.3): it never touches hc, listens on loopback,
+// prints one jijm://pair URI on stdout, and answers chat.send and
+// approval.resolve so the sim-use smoke test sees live state changes.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"jijm/internal/remote"
+)
+
+const (
+	deviceName   = "iPhone"
+	stateFile    = "fixture.json"
+	publishEvery = 100 * time.Millisecond
+)
+
+func main() {
+	stateDir := flag.String("state", "", "directory that persists the fixture certificate and device across restarts")
+	port := flag.Int("port", remote.DefaultPort, "loopback UDP port")
+	flag.Parse()
+
+	certPEM, keyPEM, device, err := loadOrCreateState(*stateDir)
+	if err != nil {
+		log.Fatalf("jijm-remote-fixture: %v", err)
+	}
+
+	backend := newFixtureBackend()
+	server := remote.New(remote.Config{
+		Addr:    fmt.Sprintf("127.0.0.1:%d", *port),
+		Port:    *port,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []remote.Device{device},
+	}, backend, nil)
+	if err := server.Start(); err != nil {
+		log.Fatalf("jijm-remote-fixture: listen: %v", err)
+	}
+
+	uri, err := server.PairingURI(device.ID, device.Name, []string{"127.0.0.1"})
+	if err != nil {
+		server.Stop()
+		log.Fatalf("jijm-remote-fixture: pairing uri: %v", err)
+	}
+	// The smoke test captures exactly this line.
+	fmt.Println(uri)
+
+	stop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(publishEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				server.Publish()
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	<-signals
+	close(stop)
+	server.Stop()
+}
+
+// loadOrCreateState reuses the certificate and device recorded in stateDir so
+// a fixture restart keeps the same fingerprint and PSK; the phone reconnects
+// without pairing again. Without -state the identity is ephemeral.
+func loadOrCreateState(dir string) ([]byte, []byte, remote.Device, error) {
+	var path string
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, nil, remote.Device{}, err
+		}
+		path = filepath.Join(dir, stateFile)
+		if data, err := os.ReadFile(path); err == nil {
+			var saved fixtureState
+			if err := json.Unmarshal(data, &saved); err != nil {
+				return nil, nil, remote.Device{}, fmt.Errorf("read %s: %w", path, err)
+			}
+			if saved.CertPEM != "" && saved.KeyPEM != "" && saved.Device.ID != "" && len(saved.Device.PSK) == remote.PSKSize {
+				return []byte(saved.CertPEM), []byte(saved.KeyPEM), saved.Device, nil
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, remote.Device{}, fmt.Errorf("read %s: %w", path, err)
+		}
+	}
+
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		return nil, nil, remote.Device{}, err
+	}
+	device, err := remote.NewDevice(deviceName)
+	if err != nil {
+		return nil, nil, remote.Device{}, err
+	}
+	if path != "" {
+		data, err := json.MarshalIndent(fixtureState{
+			CertPEM: string(certPEM),
+			KeyPEM:  string(keyPEM),
+			Device:  device,
+		}, "", "  ")
+		if err != nil {
+			return nil, nil, remote.Device{}, err
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return nil, nil, remote.Device{}, fmt.Errorf("write %s: %w", path, err)
+		}
+	}
+	return certPEM, keyPEM, device, nil
+}
+
+type fixtureState struct {
+	CertPEM string        `json:"cert_pem"`
+	KeyPEM  string        `json:"key_pem"`
+	Device  remote.Device `json:"device"`
+}
+
+// fixtureBackend is an in-memory remote.Backend. Its content mirrors the iOS
+// sample data (ids, titles, previews) so the smoke test's existing ids keep
+// their meaning while every byte now travels over QUIC.
+type fixtureBackend struct {
+	mu sync.Mutex
+
+	version      uint64
+	nextID       int
+	chats        []remote.ChatSummary
+	runs         []remote.RunSummary
+	projects     []remote.ProjectSummary
+	items        map[string][]remote.ChatItem
+	chatVersions map[string]uint64
+	terminals    map[string]string
+}
+
+func newFixtureBackend() *fixtureBackend {
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	todayAt := func(hour, minute int) int64 {
+		return today.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute).UnixMilli()
+	}
+	yesterdayAt := func(hour, minute int) int64 {
+		return today.AddDate(0, 0, -1).Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute).UnixMilli()
+	}
+	ms := func(t time.Time) int64 { return t.UnixMilli() }
+
+	b := &fixtureBackend{
+		version: 1,
+		chats: []remote.ChatSummary{
+			{
+				ID: "refine-workspace", Title: "Refine the workspace",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: todayAt(14, 32), Preview: "正在检查小窗口布局…",
+				Status: "running", RunIDs: []string{"t7"},
+			},
+			{
+				ID: "review-the-git-split", Title: "Review the git split",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: todayAt(13, 10), Preview: "diff 已按文件分组，待合并",
+				Status: "done", RunIDs: []string{"t5"},
+			},
+			{
+				ID: "ship-preview-2", Title: "Ship preview.2",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: todayAt(11, 48), Preview: "git push origin master",
+				Status: "blocked", NeedsApproval: true, RunIDs: []string{"t9"},
+			},
+			{
+				ID: "docs-pass", Title: "Docs pass",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: yesterdayAt(18, 6), Preview: "已更新 architecture.md",
+				Status: "idle", RunIDs: []string{"t3"},
+			},
+			{
+				ID: "sidebar-counts", Title: "Sidebar counts",
+				ProjectID: "design-system", ProjectName: "design-system",
+				UpdatedMS: yesterdayAt(16, 20), Preview: "已合并到 master",
+				Status: "done",
+			},
+			{
+				ID: "icon-audit", Title: "Icon audit",
+				ProjectID: "design-system", ProjectName: "design-system",
+				UpdatedMS: yesterdayAt(10, 14), Preview: "26 个图标已对齐",
+				Status: "idle",
+			},
+		},
+		runs: []remote.RunSummary{
+			{
+				ID: "t7", Terminal: "t7", Kind: "claude",
+				ProjectID: "jijm", ChatID: "refine-workspace", Host: "local",
+				Name: "ui-refine", Cwd: "/Users/apple115/Develop/jijm",
+				State: "live", Status: "working",
+				StatusMsg: "正在检查小窗口布局", Turn: 2,
+				CreatedMS: ms(now.Add(-12 * time.Minute)),
+			},
+			{
+				ID: "t9", Terminal: "t9", Kind: "claude",
+				ProjectID: "jijm", ChatID: "ship-preview-2", Host: "local",
+				Name: "Ship preview.2", Cwd: "/Users/apple115/Develop/jijm",
+				State: "live", Status: "blocked", StatusKind: "permission",
+				StatusMsg: "等待审批 git push", Turn: 1,
+				CreatedMS: ms(now.Add(-3 * time.Minute)),
+			},
+			{
+				ID: "t5", Terminal: "t5", Kind: "claude",
+				ProjectID: "jijm", ChatID: "review-the-git-split", Host: "local",
+				Name: "Review the git split", Cwd: "/Users/apple115/Develop/jijm",
+				State: "finished", Status: "done",
+				StatusMsg: "diff 已按文件分组", Turn: 3,
+				CreatedMS:  ms(now.Add(-65 * time.Minute)),
+				FinishedMS: ms(now.Add(-55 * time.Minute)),
+			},
+			{
+				ID: "t3", Terminal: "t3", Kind: "claude",
+				ProjectID: "jijm", ChatID: "docs-pass", Host: "local",
+				Name: "Docs pass", Cwd: "/Users/apple115/Develop/jijm",
+				State: "finished", Status: "done",
+				StatusMsg: "architecture.md 已更新", Turn: 1,
+				CreatedMS:  ms(now.Add(-20 * time.Minute)),
+				FinishedMS: ms(now.Add(-2 * time.Minute)),
+			},
+		},
+		projects: []remote.ProjectSummary{
+			{ID: "jijm", Name: "jijm", Machine: "local", Path: "/Users/apple115/Develop/jijm"},
+			{ID: "design-system", Name: "design-system", Machine: "local", Path: "/Users/apple115/Develop/design-system"},
+		},
+		items:        map[string][]remote.ChatItem{},
+		chatVersions: map[string]uint64{},
+		terminals:    map[string]string{},
+	}
+
+	b.items["refine-workspace"] = []remote.ChatItem{
+		{ID: "refine-user", Kind: "user", Text: "让聊天成为主角，保留现有工具和项目工作流"},
+		{ID: "refine-orchestrator", Kind: "assistant", Text: "我先看一遍现有布局和检查器，再按同一套页头收口。改动集中在留白、行高和状态层级，不动三栏结构。"},
+		{
+			ID: "refine-tool", Kind: "tool",
+			ToolName:    "Bash",
+			ToolSummary: "读取 3 个文件 · 运行 go test",
+			ToolDetail:  "读取 internal/app/shell.go\n读取 internal/app/view.go\n读取 internal/app/git_panel.go\n$ go test ./...\nok   jijm/internal/app   0.42s",
+			ToolDone:    true, ToolOK: true,
+		},
+		{ID: "refine-run", Kind: "run", RunID: "t7"},
+		{
+			ID: "refine-approval", Kind: "permission",
+			Text:            "git push origin master",
+			PermissionID:    1,
+			PermissionState: "pending",
+			PermissionNote:  "将 2 个提交推送到 origin/master",
+		},
+	}
+	b.items["review-the-git-split"] = []remote.ChatItem{
+		{ID: "review-user", Kind: "user", Text: "检查 split 模式和窄窗口下的 diff"},
+		{ID: "review-orchestrator", Kind: "assistant", Text: "diff 已按文件分组，合计 4 个文件。左右分栏在窄窗口下会自动收起次要栏。"},
+		{ID: "review-run", Kind: "run", RunID: "t5"},
+	}
+	b.items["ship-preview-2"] = []remote.ChatItem{
+		{ID: "ship-user", Kind: "user", Text: "推送 preview.2 预览版"},
+		{ID: "ship-orchestrator", Kind: "assistant", Text: "改动已就绪，签名和发布检查都通过，等待推送审批。"},
+		{ID: "ship-run", Kind: "run", RunID: "t9"},
+		{
+			ID: "ship-approval", Kind: "permission",
+			Text:            "git push origin master",
+			PermissionID:    2,
+			PermissionState: "pending",
+			PermissionNote:  "将 2 个提交推送到 origin/master",
+		},
+	}
+	b.items["docs-pass"] = []remote.ChatItem{
+		{ID: "docs-user", Kind: "user", Text: "更新架构文档"},
+		{ID: "docs-orchestrator", Kind: "assistant", Text: "architecture.md 已更新，补充了 sidecar 与 capability manager 的边界。"},
+		{ID: "docs-run", Kind: "run", RunID: "t3"},
+	}
+	b.items["sidebar-counts"] = []remote.ChatItem{
+		{ID: "sidebar-user", Kind: "user", Text: "把侧栏的计数补上"},
+		{ID: "sidebar-orchestrator", Kind: "assistant", Text: "计数已经和项目过滤对齐，改动已合并到 master。"},
+	}
+	b.items["icon-audit"] = []remote.ChatItem{
+		{ID: "icon-user", Kind: "user", Text: "对齐图标和发丝线"},
+		{ID: "icon-orchestrator", Kind: "assistant", Text: "26 个图标已对齐到统一的 1.6px 描边和 24px 画布。"},
+	}
+	for _, chat := range b.chats {
+		b.chatVersions[chat.ID] = 1
+	}
+
+	b.terminals["t7"] = strings.Join([]string{
+		"✻ Welcome to Claude Code",
+		"  cwd: /Users/apple115/Develop/jijm",
+		"",
+		"> 让聊天成为主角，保留现有工具和项目工作流",
+		"",
+		"● 界面调整",
+		"  - 统一阅读宽度和留白",
+		"  - 工具活动收成一行",
+		"  - 检查器五页共用同一套页头",
+		"",
+		"✓ 布局检查通过",
+		"✻ 正在检查小窗口布局…",
+	}, "\n")
+	b.terminals["t9"] = strings.Join([]string{
+		"✻ Welcome to Claude Code",
+		"  cwd: /Users/apple115/Develop/jijm",
+		"",
+		"> 推送 preview.2 预览版",
+		"",
+		"✓ 发布检查通过",
+		"✻ 等待推送审批…",
+	}, "\n")
+	b.terminals["t5"] = strings.Join([]string{
+		"✻ Welcome to Claude Code",
+		"  cwd: /Users/apple115/Develop/jijm",
+		"",
+		"> 检查 git 分栏和窄窗口 diff",
+		"",
+		"✓ 检查完成",
+	}, "\n")
+	b.terminals["t3"] = strings.Join([]string{
+		"✻ Welcome to Claude Code",
+		"  cwd: /Users/apple115/Develop/jijm",
+		"",
+		"> 更新架构文档",
+		"",
+		"✓ docs/architecture.md 已更新",
+	}, "\n")
+	return b
+}
+
+// Snapshot implements remote.Backend.
+func (b *fixtureBackend) Snapshot() remote.Snapshot {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return remote.Snapshot{
+		Version:  b.version,
+		Chats:    append([]remote.ChatSummary(nil), b.chats...),
+		Runs:     append([]remote.RunSummary(nil), b.runs...),
+		Projects: append([]remote.ProjectSummary(nil), b.projects...),
+	}
+}
+
+// Chat implements remote.Backend.
+func (b *fixtureBackend) Chat(chatID string) (remote.ChatSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	items, ok := b.items[chatID]
+	if !ok {
+		return remote.ChatSnapshot{}, remote.ErrUnknownChat
+	}
+	return remote.ChatSnapshot{
+		Version: b.chatVersions[chatID],
+		Items:   append([]remote.ChatItem(nil), items...),
+	}, nil
+}
+
+// SubscribeChat implements remote.Backend.
+func (b *fixtureBackend) SubscribeChat(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	return nil
+}
+
+// Send implements remote.Backend: it appends the user row plus a canned
+// orchestrator reply so the phone sees the round trip in the next snapshot.
+func (b *fixtureBackend) Send(chatID, text string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	text = strings.TrimSpace(text)
+	item := remote.ChatItem{ID: b.itemID("sent"), Kind: "user", Text: text}
+	b.items[chatID] = append(b.items[chatID], item)
+	b.items[chatID] = append(b.items[chatID], remote.ChatItem{
+		ID:   b.itemID("reply"),
+		Kind: "assistant",
+		Text: "收到。我会继续盯着这次运行，有变化就同步。",
+	})
+	b.bumpChatLocked(chatID)
+	for i := range b.chats {
+		if b.chats[i].ID == chatID {
+			b.chats[i].Preview = text
+			b.chats[i].UpdatedMS = time.Now().UnixMilli()
+			if b.chats[i].Status == "idle" || b.chats[i].Status == "done" {
+				b.chats[i].Status = "running"
+			}
+		}
+	}
+	b.version++
+	return nil
+}
+
+// NewChat implements remote.Backend.
+func (b *fixtureBackend) NewChat(projectID string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.nextID++
+	chatID := fmt.Sprintf("fixture-chat-%d", b.nextID)
+	name := projectID
+	for _, project := range b.projects {
+		if project.ID == projectID {
+			name = project.Name
+			break
+		}
+	}
+	b.chats = append([]remote.ChatSummary{{
+		ID:          chatID,
+		Title:       "新对话",
+		ProjectID:   projectID,
+		ProjectName: name,
+		UpdatedMS:   time.Now().UnixMilli(),
+		Preview:     "新对话已就绪",
+		Status:      "idle",
+	}}, b.chats...)
+	b.items[chatID] = []remote.ChatItem{{
+		ID:   chatID + "-assistant",
+		Kind: "assistant",
+		Text: "新对话已就绪。",
+	}}
+	b.chatVersions[chatID] = 1
+	b.version++
+	return chatID, nil
+}
+
+// ResolveApproval implements remote.Backend. The pending item becomes
+// allowed/denied and a system line is appended, matching the desktop flow.
+func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	items, ok := b.items[chatID]
+	if !ok {
+		return remote.ErrUnknownChat
+	}
+	for i := range items {
+		if items[i].Kind != "permission" || items[i].PermissionID != permissionID {
+			continue
+		}
+		if items[i].PermissionState != "" && items[i].PermissionState != "pending" {
+			return remote.ErrStale
+		}
+		state, label := "denied", "已拒绝"
+		if allow {
+			state, label = "allowed", "已允许"
+		}
+		items[i].PermissionState = state
+		b.items[chatID] = append(items, remote.ChatItem{
+			ID:   b.itemID("decision"),
+			Kind: "notice",
+			Text: label,
+		})
+		b.bumpChatLocked(chatID)
+		now := time.Now().UnixMilli()
+		for i := range b.chats {
+			if b.chats[i].ID != chatID {
+				continue
+			}
+			b.chats[i].NeedsApproval = false
+			b.chats[i].UpdatedMS = now
+			if allow && b.chats[i].Status == "blocked" {
+				b.chats[i].Status = "running"
+			}
+		}
+		if allow {
+			for i := range b.runs {
+				if b.runs[i].ChatID == chatID && b.runs[i].Status == "blocked" {
+					b.runs[i].Status = "working"
+					b.runs[i].StatusKind = ""
+					b.runs[i].StatusMsg = "已允许，继续执行"
+				}
+			}
+		}
+		b.version++
+		return nil
+	}
+	return remote.ErrStale
+}
+
+// Interrupt implements remote.Backend.
+func (b *fixtureBackend) Interrupt(runID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.runs {
+		if b.runs[i].ID != runID {
+			continue
+		}
+		b.runs[i].State = "finished"
+		b.runs[i].Status = "done"
+		b.runs[i].StatusMsg = "已中断"
+		b.runs[i].FinishedMS = time.Now().UnixMilli()
+		b.version++
+		return nil
+	}
+	return remote.ErrUnknownRun
+}
+
+// Terminal implements remote.Backend.
+func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	text, ok := b.terminals[runID]
+	if !ok {
+		return remote.TerminalText{}, false
+	}
+	return remote.TerminalText{
+		Text:     text,
+		Complete: true,
+		AtMS:     time.Now().UnixMilli(),
+		Address:  runID,
+	}, true
+}
+
+// RequestTerminal implements remote.Backend; the fixture's text is already
+// in memory, so there is nothing to refresh.
+func (b *fixtureBackend) RequestTerminal(runID string) {}
+
+func (b *fixtureBackend) itemID(kind string) string {
+	b.nextID++
+	return fmt.Sprintf("fixture-%s-%d", kind, b.nextID)
+}
+
+func (b *fixtureBackend) bumpChatLocked(chatID string) {
+	b.chatVersions[chatID]++
+}

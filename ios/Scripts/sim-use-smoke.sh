@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end smoke test for the jijm iOS companion app.
 #
-# It discovers an available iPhone simulator, builds the app, installs it with
-# a clean data container, then drives the real UI through sim-use and checks
-# accessibility identifiers/labels after every navigation or state change.
+# It discovers an available iPhone simulator, builds the app and the Go fixture
+# server, starts the fixture on loopback, injects its jijm:// pairing URI with
+# simctl, then drives the real UI through sim-use. Every assertion therefore
+# exercises the live QUIC transport, PSK handshake and encrypted frames rather
+# than sample data.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -16,12 +18,71 @@ APP="$DERIVED/Build/Products/Debug-iphonesimulator/JijmMobile.app"
 ARTIFACTS="$IOS_DIR/.artifacts"
 SIM_USE_BIN="${SIM_USE_BIN:-sim-use}"
 XCODEGEN_BIN="${XCODEGEN_BIN:-/opt/homebrew/bin/xcodegen}"
+FIXTURE_PORT="${JIJM_FIXTURE_PORT:-47800}"
 REPLY_TEXT="继续检查窄屏下的运行页"
+FIXTURE_REPLY="收到。我会继续盯着这次运行，有变化就同步。"
 
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+FIXTURE_BIN="$TMP_DIR/jijm-remote-fixture"
+FIXTURE_STATE="$TMP_DIR/fixture-state"
+FIXTURE_OUT="$TMP_DIR/fixture.out"
+FIXTURE_ERR="$TMP_DIR/fixture.err"
+FIXTURE_PID=""
+FIXTURE_URI=""
 OUTLINE_FILE="$TMP_DIR/outline.json"
 mkdir -p "$ARTIFACTS"
+
+# MARK: - Fixture lifecycle
+
+stop_fixture() {
+    local pid="$FIXTURE_PID"
+    FIXTURE_PID=""
+    [[ -n "$pid" ]] || return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+    kill "$pid" 2>/dev/null || true
+    local i
+    for _ in $(seq 1 50); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    return 0
+}
+
+cleanup() {
+    stop_fixture
+    rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+start_fixture() {
+    : >"$FIXTURE_OUT"
+    "$FIXTURE_BIN" -state "$FIXTURE_STATE" -port "$FIXTURE_PORT" \
+        >"$FIXTURE_OUT" 2>>"$FIXTURE_ERR" &
+    FIXTURE_PID=$!
+
+    local deadline=$((SECONDS + 15))
+    local uri=""
+    while (( SECONDS < deadline )); do
+        if ! kill -0 "$FIXTURE_PID" 2>/dev/null; then
+            cat "$FIXTURE_ERR" >&2 || true
+            fail "fixture exited before printing a pairing URI"
+        fi
+        uri="$(head -n 1 "$FIXTURE_OUT" 2>/dev/null || true)"
+        if [[ "$uri" == jijm://pair?* ]]; then
+            FIXTURE_URI="$uri"
+            echo "    fixture ready on 127.0.0.1:$FIXTURE_PORT"
+            return 0
+        fi
+        sleep 0.1
+    done
+    cat "$FIXTURE_ERR" >&2 || true
+    fail "fixture did not print a pairing URI"
+}
 
 # MARK: - Simulator discovery
 
@@ -178,6 +239,38 @@ wait_for_id() {
     fail "timed out waiting for #$id"
 }
 
+wait_for_absent() {
+    local id="$1"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && ! has_id "$id"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id to disappear"
+}
+
+wait_for_label() {
+    local label="$1"
+    local deadline=$((SECONDS + 20))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_label "$label"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for label '$label'"
+}
+
+dismiss_notice() {
+    describe
+    if has_id "app.notice"; then
+        simu tap --id "app.notice" --wait-timeout 5 >/dev/null 2>&1 || true
+        sleep 0.4
+    fi
+}
+
 shot() {
     local name="$1"
     simu screenshot --output "$ARTIFACTS/$name" >/dev/null || fail "screenshot $name failed"
@@ -210,6 +303,12 @@ xcodebuild \
         fail "xcodebuild failed"
     }
 
+step "Building jijm-remote-fixture"
+(cd "$ROOT" && go build -o "$FIXTURE_BIN" ./cmd/jijm-remote-fixture) || fail "go build fixture failed"
+
+step "Starting the QUIC fixture"
+start_fixture
+
 step "Installing and launching"
 xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
 xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -218,6 +317,19 @@ xcrun simctl install "$UDID" "$APP"
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 wait_for_id "tab.chats"
 sleep 0.5
+describe
+assert_id "chats.disconnected"
+pass "fresh install starts unpaired"
+
+step "Pairing through jijm://"
+# The simulator has no Keychain entitlement, so the client keeps the pairing
+# in memory for this launch (Task 5 ruling); every launch must re-pair.
+xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
+wait_for_id "chats.row.refine-workspace"
+dismiss_notice
+describe
+assert_id "chats.title"
+pass "paired over QUIC and received the live chat list"
 
 # MARK: - Chats
 
@@ -234,7 +346,10 @@ assert_label "chats.filter.design-system" "2"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
 assert_id "chats.row.ship-preview-2"
-pass "title, tabs and real filter counts"
+assert_id "chats.row.docs-pass"
+assert_id "chats.row.sidebar-counts"
+assert_id "chats.row.icon-audit"
+pass "live chat list with project filter counts"
 shot "chats.png"
 
 tap_id "chats.filter.jijm"
@@ -268,15 +383,30 @@ assert_id "chat.title"
 assert_label "chat.title" "Refine the workspace"
 assert_label "chat.context.project" "jijm"
 assert_label "chat.context.terminal" "t7"
-assert_label "chat.context.branch" "master"
-assert_label "chat.context.elapsed" "12m"
+# The mobile run snapshot has no branch field, so the strip leaves it out.
+assert_absent "chat.context.branch"
+# Elapsed is computed from created_ms at render time, so it can tick over.
+assert_id "chat.context.elapsed"
 assert_id "chat.approval.allow"
 assert_id "chat.approval.deny"
 assert_label "chat.approval.command" "git push origin master"
 assert_absent "chat.approval.state"
 assert_id "chat.run.card"
-pass "context strip and pending approval"
+assert_any_label "让聊天成为主角，保留现有工具和项目工作流"
+assert_any_label "我先看一遍现有布局和检查器，再按同一套页头收口。改动集中在留白、行高和状态层级，不动三栏结构。"
+pass "thread, tool row, run card and pending approval arrived live"
 shot "chat.png"
+
+step "Tool activity"
+tap_id "chat.tool.row"
+describe
+assert_id "chat.tool.detail"
+assert_label "chat.tool.detail" "go test"
+pass "tool row expands to the live tool detail"
+tap_id "chat.tool.row"
+describe
+assert_absent "chat.tool.detail"
+pass "tool row collapsed"
 
 step "Inspector sheet"
 tap_id "chat.panel"
@@ -285,19 +415,24 @@ assert_id "chat.panel.title"
 assert_label "chat.panel.project" "jijm"
 assert_label "chat.panel.terminal" "t7"
 assert_label "chat.panel.status" "运行中"
+assert_label "chat.panel.machine" "local"
+# No branch in the live run snapshot; the row is empty and not exposed.
+assert_absent "chat.panel.branch"
+assert_label "chat.panel.elapsed" "12m"
 tap_id "chat.panel.close"
+wait_for_absent "chat.panel.title"
 describe
 assert_id "chat.title"
 pass "panel facts and close"
 
 step "Resolve approval"
 tap_id "chat.approval.allow"
+wait_for_id "chat.approval.state"
 describe
-assert_id "chat.approval.state"
 assert_label "chat.approval.state" "已允许"
 assert_absent "chat.approval.allow"
 assert_label "chat.message.system" "已允许"
-pass "approval card resolved and system line appended"
+pass "approval resolved through the server and the card changed"
 shot "chat-approved.png"
 
 step "Paste and send a reply"
@@ -318,10 +453,13 @@ if ! entry_field "chat.composer.field" value >/dev/null 2>&1 \
 fi
 assert_value_contains "chat.composer.field" "$REPLY_TEXT"
 tap_id "chat.composer.send"
+wait_for_label "$REPLY_TEXT"
 describe
-assert_label "chat.message.sent" "$REPLY_TEXT"
-assert_label "chat.message.canned" "收到"
-pass "sent bubble and canned orchestrator reply"
+assert_any_label "$REPLY_TEXT"
+wait_for_label "$FIXTURE_REPLY"
+describe
+assert_any_label "$FIXTURE_REPLY"
+pass "sent bubble and fixture reply arrived as chat snapshots"
 shot "chat-reply.png"
 
 # MARK: - Run
@@ -333,43 +471,22 @@ assert_id "run.title"
 assert_label "run.title" "ui-refine"
 assert_label "run.status" "运行中"
 assert_label "run.subtitle" "正在检查小窗口布局"
-assert_label "run.elapsed" "12m"
+assert_id "run.elapsed"
 assert_label "run.meta.machine" "local"
 assert_label "run.meta.terminal" "t7"
-assert_label "run.meta.branch" "master"
+assert_label "run.meta.branch" "—"
 assert_label "run.meta.project" "jijm"
+assert_id "run.terminal.card"
 assert_label "run.terminal.output" "Welcome to Claude Code"
+assert_label "run.terminal.output" "正在检查小窗口布局"
+assert_id "run.interrupt"
 assert_id "run.openTerminal"
-assert_id "run.seg.terminal"
-assert_id "run.seg.changes"
-assert_id "run.seg.browser"
-pass "metadata and terminal output"
+assert_absent "run.seg.changes"
+assert_absent "run.seg.browser"
+pass "live metadata and terminal projection; no dead change/browser segments"
 shot "run.png"
 
-step "Changes segment"
-tap_id "run.seg.changes"
-describe
-assert_id "run.changes.shell-go"
-assert_id "run.changes.inspector-go"
-assert_id "run.changes.view-go"
-assert_id "run.changes.git-panel-go"
-assert_label "run.git.summary" "变更 4 个文件"
-assert_label "run.git.summary" "112"
-assert_label "run.git.summary" "25"
-pass "four changed files and git totals"
-shot "run-changes.png"
-
-step "Browser segment"
-tap_id "run.seg.browser"
-describe
-assert_label "run.browser.url" "http://localhost:5173"
-assert_id "run.browser.open"
-pass "browser URL and Safari action"
-shot "run-browser.png"
-
 step "Full-screen terminal"
-tap_id "run.seg.terminal"
-describe
 tap_id "run.openTerminal"
 describe
 assert_id "run.terminal.fullscreen"
@@ -406,7 +523,7 @@ assert_id "runs.row.terminal-7"
 assert_id "runs.row.terminal-9"
 assert_id "runs.row.terminal-5"
 assert_id "runs.row.terminal-3"
-pass "status-grouped run list"
+pass "status-grouped run list from live run snapshots"
 shot "runs.png"
 
 tap_id "runs.row.terminal-7"
@@ -424,12 +541,15 @@ step "Settings tab"
 tap_id "tab.settings"
 describe
 assert_label "settings.title" "设置"
-assert_label "settings.connection" "本机"
-assert_label "settings.connection" "示例数据"
+assert_id "settings.connection.detail"
+assert_label "settings.connection.detail" "127.0.0.1:$FIXTURE_PORT"
+assert_label "settings.connection.state" "已连接"
+assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
+assert_id "settings.connection.sync"
 assert_label "settings.version" "0.1.0"
-assert_label "settings.about" "示例数据"
+assert_label "settings.about" "jijm 随身伴侣"
 assert_label "settings.appearance.current" "跟随系统"
-pass "connection, appearance, notifications and about"
+pass "live connection state, appearance, notifications and about"
 shot "settings.png"
 
 step "Appearance picker"
@@ -467,6 +587,34 @@ describe
 assert_label "chats.title" "对话"
 pass "returned to the chats tab"
 
+# MARK: - Offline and recovery
+
+step "Fixture stops: offline banner"
+stop_fixture
+wait_for_id "chats.offline"
+describe
+assert_label "chats.offline" "未连接"
+assert_id "chats.row.refine-workspace"
+assert_id "chats.row.ship-preview-2"
+pass "offline banner shown and cached chats kept"
+shot "chats-offline.png"
+
+step "Fixture restarts: reconnect"
+start_fixture
+wait_for_absent "chats.offline"
+wait_for_id "chats.row.refine-workspace"
+describe
+assert_label "chats.title" "对话"
+pass "offline banner cleared after reconnect"
+tap_id "chats.row.refine-workspace"
+describe
+assert_label "chat.title" "Refine the workspace"
+tap_id "chat.back"
+describe
+assert_label "chats.title" "对话"
+pass "live chat opens again on the restarted fixture"
+shot "chats-recovered.png"
+
 echo ""
-echo "PASS: all chats, chat, run, runs and settings checks succeeded."
+echo "PASS: all live QUIC chats, chat, send, approval, run, runs, settings, offline and reconnect checks succeeded."
 echo "Screenshots: $ARTIFACTS"
