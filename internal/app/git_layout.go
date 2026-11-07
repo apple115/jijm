@@ -64,7 +64,7 @@ func (a *App) gitNavDivider(c *ui.Context, nav float32) {
 	if held || d.Hovered() {
 		color = t.Accent
 	}
-	d.Background(t.Surface).Children(func() {
+	d.Background(t.Background).Children(func() {
 		hairline(c, color, true)
 	})
 }
@@ -76,19 +76,13 @@ func (a *App) gitWideBody(c *ui.Context) {
 	navWidth := gitNavWidth(a.inspectorWidth(c), a.git.navWidth)
 	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("git wide workspace").Children(func() {
 		ui.Column(c).Width(navWidth).Shrink(0).FillHeight().MinHeight(0).
-			Label("git navigation").Children(func() {
-			ui.Row(c).Gap(4).Padding(6, 8).Children(func() {
-				changes := ui.ButtonBase(c).Label("git changes").Tooltip("变更").Padding(5).Children(func() { ui.Icon(c, iconFile).FontSize(12) })
-				if !a.git.historyTab {
-					changes.Background(t.SurfaceHover)
-				}
+			Label("git navigation").Padding(8, 10, 0, 10).Children(func() {
+			ui.Row(c).Gap(2).Height(28).Padding(0, 0, 4, 0).AlignItems(ui.Center).Children(func() {
+				changes := gitNavButton(c, iconFile, "git changes", "变更", !a.git.historyTab)
 				if changes.Clicked() {
 					a.git.historyTab = false
 				}
-				history := ui.ButtonBase(c).Label("git history").Tooltip("历史").Padding(5).Children(func() { ui.Icon(c, iconGit).FontSize(12) })
-				if a.git.historyTab {
-					history.Background(t.SurfaceHover)
-				}
+				history := gitNavButton(c, iconGit, "git history", "历史", a.git.historyTab)
 				if history.Clicked() {
 					a.git.historyTab = true
 				}
@@ -97,8 +91,7 @@ func (a *App) gitWideBody(c *ui.Context) {
 			if a.git.historyTab {
 				a.gitLogView(c)
 			} else {
-				a.gitChangesView(c)
-				a.gitStatView(c)
+				a.gitChangesView(c, true)
 			}
 		})
 		a.gitNavDivider(c, navWidth)
@@ -113,6 +106,25 @@ func (a *App) gitWideBody(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// gitNavButton is one of the navigation's two views: a 26 DIP icon button,
+// soft while its view shows.
+func gitNavButton(c *ui.Context, ic *ui.SVG, label, tip string, selected bool) ui.Element {
+	t := c.Theme()
+	color := t.TextMuted
+	if selected {
+		color = t.Text
+	}
+	b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Tooltip(tip).
+		Children(func() { ui.Icon(c, ic).FontSize(12).TextColor(color) })
+	switch {
+	case selected:
+		b.Background(t.Surface)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	return b
 }
 
 // The graph cells are emitted by Git, including merge/fork connector rows.
