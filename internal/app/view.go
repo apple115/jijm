@@ -299,11 +299,15 @@ func (a *App) chatHeader(c *ui.Context) {
 	ui.Row(c).Label("chat header").Gap(8).Padding(0, 20).MinHeight(chatHeaderHeight).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.orchIcon(c)
-		if chat := a.active(); chat != nil {
+		chat := a.active()
+		if chat != nil {
 			ui.Text(c, chat.meta.Title).FontSize(13).FontWeight(600).TextColor(t.Text).
 				SingleLine().Grow(1).Tooltip(chat.meta.Title)
 		} else {
 			ui.Spacer(c)
+		}
+		if chat != nil {
+			a.chatPermissionControl(c, chat)
 		}
 		inspectorColor := t.TextMuted
 		if a.git.open {

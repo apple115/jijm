@@ -58,6 +58,17 @@ func permissionModeName(value string) string {
 	}
 }
 
+// permissionModeValue maps a selector label back to the stored choice.
+// Labels this build does not know are rejected.
+func permissionModeValue(label string) (string, bool) {
+	for _, choice := range permissionModeChoices {
+		if permissionModeName(choice) == label {
+			return choice, true
+		}
+	}
+	return "", false
+}
+
 // permissionModeDescription explains what a mode changes. Every description
 // keeps the same pre-approved tools; only the asking policy differs.
 func permissionModeDescription(value string) string {

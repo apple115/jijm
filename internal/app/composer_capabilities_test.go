@@ -228,8 +228,8 @@ func TestModelLoadingDoesNotChangeStoredSelection(t *testing.T) {
 }
 
 // The composer keeps only its input actions: the model, effort and permission
-// controls are gone even when the chat has a model, an effort and a mode that
-// used to label them.
+// controls are gone from it even when the chat has a model, an effort and a
+// mode that used to label them (permission mode now lives in the chat header).
 func TestComposerNoLongerShowsSettingChips(t *testing.T) {
 	_, chat, tt := composerFixture(t)
 	chat.models = []claude.ModelInfo{{Value: "default", DisplayName: "Default (recommended)"}}
@@ -247,8 +247,13 @@ func TestComposerNoLongerShowsSettingChips(t *testing.T) {
 		}
 	}
 	for _, text := range []string{"Default (recommended)", "max", "仅 hc"} {
-		if tt.HasText(text) {
-			t.Fatalf("%q still shown: %q", text, tt.Texts())
+		bounds, ok := tt.Find(text)
+		if !ok {
+			continue
+		}
+		if bounds.X >= composer.X && bounds.X+bounds.W <= composer.X+composer.W &&
+			bounds.Y >= composer.Y && bounds.Y+bounds.H <= composer.Y+composer.H {
+			t.Fatalf("%q still shown in the composer: %q", text, tt.Texts())
 		}
 	}
 	for _, label := range []string{"attach image", "paste image", "send"} {
