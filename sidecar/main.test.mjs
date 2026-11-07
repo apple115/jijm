@@ -87,6 +87,22 @@ export function query({prompt, options}) {
         const result = await open.handler({url:'https://example.com/'});
         push({type:'test_browser_result',result});
       }
+      else if (text === 'computer schema' || text === 'computer click') {
+        const server = mcp?.jijm_computer;
+        const click = server?.tools?.find(entry => entry.name === 'click');
+        const scroll = server?.tools?.find(entry => entry.name === 'scroll');
+        if (text === 'computer schema') {
+          // The SDK serves a raw zod shape as JSON Schema; mirror its
+          // draft-07 input conversion so the test sees the served form.
+          const { z } = await import('zod');
+          const json = entry => z.toJSONSchema(z.object(entry.schema), {target:'draft-7', io:'input'});
+          const parsed = z.object(click.schema).safeParse({x:0.5, y:0.25});
+          push({type:'test_computer_schema', click:json(click), scroll:json(scroll), parsed});
+        } else {
+          const result = await click.handler({x:0.5, y:0.25, button:'left'});
+          push({type:'test_computer_click', result});
+        }
+      }
       else if (text === 'computer call' || text === 'computer fail') {
         const server = mcp?.jijm_computer;
         const shot = server?.tools?.find(entry => entry.name === 'screenshot');
@@ -671,9 +687,12 @@ test("computer tools round-trip as computer_request and computer_result", async 
   assert.deepEqual(shot.args, {});
   c.send({type:'computer_result', request_id:shot.request_id, ok:true, payload:{media_type:'image/png', data:'AQI='}});
   const screenshot = await c.wait(f => f.event?.type === 'test_computer_screenshot');
+  // Tool results use the MCP image block; the Messages API source wrapper is
+  // only for user-turn images and fails MCP result validation.
   assert.deepEqual(screenshot.event.result.content, [
-    {type:'image', source:{type:'base64', media_type:'image/png', data:'AQI='}},
+    {type:'image', data:'AQI=', mimeType:'image/png'},
   ]);
+  assert.equal(Object.hasOwn(screenshot.event.result.content[0], 'source'), false);
 
   const mirrorRequest = await c.wait(f => f.type === 'computer_request' && f.op === 'mirror');
   assert.deepEqual(mirrorRequest.args, {window:'fixture-window'});
@@ -691,6 +710,37 @@ test("computer tools round-trip as computer_request and computer_result", async 
   assert.equal(failed.event.result.isError, true);
   assert.equal(failed.event.result.content[0].text, 'no mirrored window');
   assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("computer input schemas advertise numbers that accept normalized fractions", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === "models");
+  c.turn('computer schema');
+  const {click, scroll, parsed} = (await c.wait(f => f.event?.type === 'test_computer_schema')).event;
+  // A normalized fraction parses against the same shape the SDK serves.
+  assert.equal(parsed.success, true);
+  assert.deepEqual(parsed.data, {x:0.5, y:0.25});
+  assert.deepEqual(click.properties.x, {
+    description:"normalized x, 0 at the window's left edge and 1 at its right edge", type:"number",
+  });
+  assert.equal(click.properties.y.type, "number");
+  assert.ok(!('minimum' in click.properties.x) && !('maximum' in click.properties.x));
+  // clicks stays the one whole-number field.
+  assert.equal(click.properties.clicks.type, "integer");
+  // Scroll has no position of its own; Go scrolls at the last click point.
+  assert.equal(scroll.properties.x, undefined);
+  assert.equal(scroll.properties.y, undefined);
+  assert.equal(scroll.properties.delta_y.type, "number");
+
+  // The handler forwards the fraction to Go unchanged.
+  c.turn('computer click');
+  const request = await c.wait(f => f.type === 'computer_request' && f.op === 'click');
+  assert.deepEqual(request.args, {x:0.5, y:0.25, button:'left'});
+  c.send({type:'computer_result', request_id:request.request_id, ok:true, payload:{text:'clicked at 0.500, 0.250'}});
+  const clicked = await c.wait(f => f.event?.type === 'test_computer_click');
+  assert.equal(clicked.event.result.isError, undefined);
+  assert.equal(clicked.event.result.content[0].text, 'clicked at 0.500, 0.250');
 });
 
 test("an unanswered computer call times out and leaves the session usable", async t => {
@@ -752,5 +802,8 @@ test("turn images and queue frames retain the original protocol", async t => {
     { type: "image", source: { type: "base64", media_type: "image/png", data: "AQI=" } },
     { type: "text", text: "look" },
   ]);
+  // User turns keep the Messages API shape; mcpImageBlock is tool-result only.
+  assert.equal(turn.message.content[0].source.type, "base64");
+  assert.equal(Object.hasOwn(turn.message.content[0], "mimeType"), false);
   assert.ok(c.frames.some(f => f.type === "queued" && f.count === 0));
 });
