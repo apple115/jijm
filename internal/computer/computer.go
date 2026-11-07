@@ -16,6 +16,9 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
+
+	"jijm/internal/computer/capturelog"
 )
 
 var (
@@ -124,6 +127,10 @@ type Manager struct {
 	pointerX, pointerY float64
 
 	lastErr string
+
+	// Diagnostic counters for storeFrame, reset when a capture starts.
+	storeDrops    atomic.Uint64
+	storeAccepted atomic.Uint64
 }
 
 // NewManager returns a manager for backend. A nil backend means Unavailable.
@@ -259,6 +266,11 @@ func (m *Manager) Mirror(ctx context.Context, windowID uint32) error {
 	if oldStop != nil {
 		oldStop()
 	}
+
+	// Diagnostics are enabled by the sentinel file, checked once per capture.
+	capturelog.Check()
+	m.storeDrops.Store(0)
+	m.storeAccepted.Store(0)
 
 	stop, err := m.backend.StartCapture(windowID, 10, 1280, func(frame Frame) {
 		m.storeFrame(gen, frame)
@@ -424,17 +436,30 @@ func (m *Manager) inputWindow(ctx context.Context) (uint32, error) {
 const minFrameSize = 8
 
 func (m *Manager) storeFrame(gen uint64, frame Frame) {
+	debug := capturelog.Enabled()
 	if frame.W < minFrameSize || frame.H < minFrameSize {
+		if debug && capturelog.Sampled(m.storeDrops.Add(1)) {
+			capturelog.Logf("mgr-store drop=minSize frameGen=%d w=%d h=%d seq=%d", gen, frame.W, frame.H, frame.Seq)
+		}
 		return
 	}
 	n := int64(frame.W) * int64(frame.H) * 4
 	if n <= 0 || n > int64(len(frame.Pix)) {
+		if debug && capturelog.Sampled(m.storeDrops.Add(1)) {
+			capturelog.Logf("mgr-store drop=overflow frameGen=%d w=%d h=%d seq=%d need=%d have=%d",
+				gen, frame.W, frame.H, frame.Seq, n, len(frame.Pix))
+		}
 		return
 	}
 	pix := append([]byte(nil), frame.Pix[:int(n)]...)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if gen != m.gen {
+		mgrGen := m.gen
+		m.mu.Unlock()
+		if debug && capturelog.Sampled(m.storeDrops.Add(1)) {
+			capturelog.Logf("mgr-store drop=gen frameGen=%d mgrGen=%d w=%d h=%d seq=%d",
+				gen, mgrGen, frame.W, frame.H, frame.Seq)
+		}
 		return
 	}
 	m.pix, m.w, m.h = pix, frame.W, frame.H
@@ -442,6 +467,13 @@ func (m *Manager) storeFrame(gen uint64, frame Frame) {
 		m.seq = frame.Seq
 	} else {
 		m.seq++
+	}
+	seq := m.seq
+	m.mu.Unlock()
+	if debug {
+		if accepted := m.storeAccepted.Add(1); accepted%100 == 0 {
+			capturelog.Logf("mgr-store accepted mseq=%d w=%d h=%d seq=%d", seq, frame.W, frame.H, frame.Seq)
+		}
 	}
 }
 
