@@ -407,11 +407,9 @@ func TestComposerFileSearchPathsOnlyBoundedAndProjectSafe(t *testing.T) {
 	}
 }
 
-func TestComposerFileButtonAndMissingProject(t *testing.T) {
+func TestComposerMentionMissingProject(t *testing.T) {
 	a, _, tt := composerFixture(t)
-	if err := tt.Click("reference file"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Type("@")
 	if a.draft != "@" || !tt.Focused("message") || !tt.HasText("未选择聊天项目") {
 		t.Fatalf("picker entry: draft=%q texts=%q", a.draft, tt.Texts())
 	}

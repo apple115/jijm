@@ -86,7 +86,7 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 		}
 		for _, labels := range [][]string{
 			{"chat search", "previous match", "next match", "close search"},
-			{"attach image", "paste image", "send"},
+			{"chat model", "chat effort", "chat permission", "send"},
 		} {
 			end := chat.X
 			for _, label := range labels {

@@ -58,6 +58,16 @@ func permissionModeName(value string) string {
 	}
 }
 
+// permissionModeLabels is the permission palette's options, kept in
+// permissionModeChoices order.
+func permissionModeLabels() []string {
+	labels := make([]string, 0, len(permissionModeChoices))
+	for _, choice := range permissionModeChoices {
+		labels = append(labels, permissionModeName(choice))
+	}
+	return labels
+}
+
 // permissionModeValue maps a selector label back to the stored choice.
 // Labels this build does not know are rejected.
 func permissionModeValue(label string) (string, bool) {

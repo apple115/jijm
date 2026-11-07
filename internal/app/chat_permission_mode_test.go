@@ -11,6 +11,27 @@ import (
 	"jijm/internal/claude"
 )
 
+func TestPermissionModeLabelMapping(t *testing.T) {
+	labels := permissionModeLabels()
+	if len(labels) != len(permissionModeChoices) {
+		t.Fatalf("labels %q for %q", labels, permissionModeChoices)
+	}
+	for i, choice := range permissionModeChoices {
+		if labels[i] != permissionModeName(choice) {
+			t.Fatalf("label %d = %q, want %q", i, labels[i], permissionModeName(choice))
+		}
+		value, ok := permissionModeValue(labels[i])
+		if !ok || value != choice {
+			t.Fatalf("label %q resolved to %q, %v; want %q", labels[i], value, ok, choice)
+		}
+	}
+	for _, label := range []string{"", "bypassPermissions", "仅hc", "询问 ", "unknown"} {
+		if value, ok := permissionModeValue(label); ok {
+			t.Fatalf("unknown label %q resolved to %q", label, value)
+		}
+	}
+}
+
 type permissionModeCall struct {
 	mode string
 	seq  int

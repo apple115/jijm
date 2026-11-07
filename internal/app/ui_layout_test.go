@@ -22,7 +22,7 @@ func TestSidebarResizeKeepsComposerActionsWithinChat(t *testing.T) {
 				t.Fatalf("sidebar=%v composer=%+v", a.sidebarWidth, composer)
 			}
 			var previous ui.Rect
-			for _, label := range []string{"attach image", "paste image", "stop", "send"} {
+			for _, label := range []string{"chat model", "chat effort", "chat permission", "stop", "send"} {
 				bounds, ok := tt.Find(label)
 				if !ok || bounds.W <= 0 || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W || bounds.X < previous.X+previous.W {
 					t.Fatalf("%s overlaps or leaves composer: bounds=%+v previous=%+v composer=%+v", label, bounds, previous, composer)

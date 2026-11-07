@@ -306,9 +306,6 @@ func (a *App) chatHeader(c *ui.Context) {
 		} else {
 			ui.Spacer(c)
 		}
-		if chat != nil {
-			a.chatPermissionControl(c, chat)
-		}
 		inspectorColor := t.TextMuted
 		if a.git.open {
 			inspectorColor = t.Accent
@@ -701,15 +698,11 @@ func (a *App) composer(c *ui.Context) {
 			a.composerDiscoveryView(c, chat, in, box)
 		})
 		ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-			a.composerFileButton(c, chat)
+			a.composerModelView(c, chat, box)
+			a.composerEffortView(c, chat, box)
+			a.composerPermissionView(c, chat, box)
 			a.orchQueueBadge(c)
 			ui.Spacer(c)
-			iconButton(c, iconImage, "attach image", "添加图片",
-				a.orch == nil || a.sending, a.pickImages)
-			// A pasteboard picture can also be attached with a click, for
-			// when the composer does not hold the keyboard.
-			iconButton(c, iconClipboard, "paste image", "粘贴剪贴板图片",
-				a.orch == nil || a.sending, a.pasteClipboardImage)
 			if a.orchWorking {
 				iconButton(c, iconStop, "stop", "中断编排器当前任务", a.orchActing, a.stopOrchestrator)
 			}

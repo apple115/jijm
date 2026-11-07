@@ -126,7 +126,7 @@ func TestComposerSendIsThePrimaryAction(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
 	send, ok := tt.Find("send")
-	if !ok || send.W != 26 || send.H != 26 {
+	if !ok || math.Abs(float64(send.W-26)) > 0.01 || math.Abs(float64(send.H-26)) > 0.01 {
 		t.Fatalf("send = %+v, want 26x26: %q", send, tt.Texts())
 	}
 }

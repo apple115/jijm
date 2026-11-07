@@ -227,40 +227,193 @@ func TestModelLoadingDoesNotChangeStoredSelection(t *testing.T) {
 	}
 }
 
-// The composer keeps only its input actions: the model, effort and permission
-// controls are gone from it even when the chat has a model, an effort and a
-// mode that used to label them (permission mode now lives in the chat header).
-func TestComposerNoLongerShowsSettingChips(t *testing.T) {
+// The composer's bottom row carries the model, effort and permission chips;
+// the attachment actions that used to sit beside them are gone.
+func TestComposerShowsSettingChipsOnly(t *testing.T) {
 	_, chat, tt := composerFixture(t)
-	chat.models = []claude.ModelInfo{{Value: "default", DisplayName: "Default (recommended)"}}
-	chat.currentModel = "default"
 	chat.meta.Effort = "max"
-	chat.meta.Mode = "dontAsk"
+	chat.meta.Mode = "plan"
 	tt.Frame()
 	composer, ok := tt.Find("composer")
 	if !ok || composer.W <= 0 {
 		t.Fatalf("composer missing: %+v", composer)
 	}
 	for _, label := range []string{"chat model", "chat effort", "chat permission"} {
-		if bounds, ok := tt.Find(label); ok {
-			t.Fatalf("%q chip still rendered at %+v", label, bounds)
-		}
-	}
-	for _, text := range []string{"Default (recommended)", "max", "仅 hc"} {
-		bounds, ok := tt.Find(text)
-		if !ok {
-			continue
-		}
-		if bounds.X >= composer.X && bounds.X+bounds.W <= composer.X+composer.W &&
-			bounds.Y >= composer.Y && bounds.Y+bounds.H <= composer.Y+composer.H {
-			t.Fatalf("%q still shown in the composer: %q", text, tt.Texts())
-		}
-	}
-	for _, label := range []string{"attach image", "paste image", "send"} {
 		bounds, ok := tt.Find(label)
-		if !ok || bounds.W <= 0 || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W {
-			t.Fatalf("%q missing or outside composer: %+v composer=%+v", label, bounds, composer)
+		if !ok || bounds.W <= 0 || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W ||
+			bounds.Y < composer.Y || bounds.Y+bounds.H > composer.Y+composer.H {
+			t.Fatalf("%q chip missing or outside composer: %+v composer=%+v", label, bounds, composer)
 		}
+	}
+	for _, label := range []string{"attach image", "paste image", "reference file"} {
+		if bounds, ok := tt.Find(label); ok {
+			t.Fatalf("%q action still rendered at %+v", label, bounds)
+		}
+	}
+	if bounds, ok := tt.Find("send"); !ok || bounds.X < composer.X || bounds.X+bounds.W > composer.X+composer.W {
+		t.Fatalf("send missing or outside composer: %+v composer=%+v", bounds, composer)
+	}
+}
+
+func TestComposerModelNamesAndDefaultChoice(t *testing.T) {
+	a, chat, tt := composerFixture(t)
+	a.cfg.Model = "claude-sonnet-resolved"
+	tt.Frame()
+	if !tt.HasText("Sonnet") {
+		t.Fatalf("resolved model display missing: %q", tt.Texts())
+	}
+	a.cfg.Model = "configured-custom"
+	tt.Frame()
+	if !tt.HasText("configured-custom") {
+		t.Fatal("configured model fallback missing")
+	}
+	chat.meta.Model = "opus"
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	requireComposerPopup(t, tt, "model palette", true)
+	for _, label := range []string{"chat model ", "chat model sonnet", "chat model opus"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("model choice %q missing: %q", label, tt.Texts())
+		}
+	}
+	if !tt.HasText("默认") || !tt.HasText("Sonnet") || !tt.HasText("Opus") {
+		t.Fatalf("model labels missing: %q", tt.Texts())
+	}
+	if err := tt.Click("chat model "); err != nil {
+		t.Fatal(err)
+	}
+	if chat.meta.Model != "" || !tt.Focused("message") {
+		t.Fatal("default did not clear override and restore focus")
+	}
+	requireComposerPopup(t, tt, "model palette", false)
+}
+
+func TestComposerModelCurrentDisplayAndConfiguredFallback(t *testing.T) {
+	a, chat, tt := composerFixture(t)
+	a.cfg.Model = "configured-model"
+	chat.currentModel = "claude-sonnet-resolved"
+	tt.Frame()
+	if !tt.HasText("Sonnet") {
+		t.Fatal("SDK resolved model did not use supported display name")
+	}
+	chat.currentModel = "unknown-sdk-model"
+	tt.Frame()
+	if !tt.HasText("configured-model") {
+		t.Fatal("unsupported model did not fall back to configured model")
+	}
+}
+
+func TestComposerModelLoadingDoesNotSelect(t *testing.T) {
+	_, chat, tt := composerFixture(t)
+	chat.modelsLoaded = false
+	chat.meta.Model = "opus"
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	if chat.meta.Model != "opus" || len(chat.items) != 0 {
+		t.Fatal("model loading Enter selected or sent")
+	}
+	requireComposerPopup(t, tt, "model palette", true)
+}
+
+func TestComposerModelKeyboardAndEscapeRestoreFocus(t *testing.T) {
+	a, chat, tt := composerFixture(t)
+	a.draft = "kept draft"
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("message") {
+		t.Fatal("model chip took composer focus")
+	}
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	if chat.meta.Model != "opus" || a.draft != "kept draft" || len(chat.items) != 0 {
+		t.Fatalf("model keyboard selected=%q draft=%q items=%+v", chat.meta.Model, a.draft, chat.items)
+	}
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	requireComposerPopup(t, tt, "model palette", false)
+	if !tt.Focused("message") {
+		t.Fatal("model Escape lost composer focus")
+	}
+}
+
+func TestComposerModelClickPersistsAndControlsLiveSession(t *testing.T) {
+	a, chat, tt := composerFixture(t)
+	posted := make(chan func(), 2)
+	a.post = func(fn func()) { posted <- fn }
+	session := &capabilitySession{models: make(chan string, 1)}
+	chat.orch, chat.generation = session, 7
+	a.mirrorActive(chat)
+	tt.Frame()
+	if err := tt.Click("chat model"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("chat model opus"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case value := <-session.models:
+		if value != "opus" {
+			t.Fatalf("live model value %q", value)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("model click never reached live sidecar")
+	}
+	if chat.meta.Model != "opus" || !a.chatsDirty || chat.generation != 7 || chat.orch != session {
+		t.Fatalf("model click not persisted or replaced session: model=%q dirty=%v gen=%d", chat.meta.Model, a.chatsDirty, chat.generation)
+	}
+	if !tt.Focused("message") {
+		t.Fatal("model selection did not restore focus")
+	}
+}
+
+// The effort chip reads effortStatus and its palette offers every effort
+// choice; choosing one goes through setChatEffort, live session included.
+func TestComposerEffortChipPaletteAndSelection(t *testing.T) {
+	a, chat, tt := composerFixture(t)
+	chat.meta.Effort = "low"
+	tt.Frame()
+	label, _ := effortStatus(chat)
+	composer, _ := tt.Find("composer")
+	chip, ok := tt.Find("chat effort")
+	if !ok || chip.X < composer.X || chip.X+chip.W > composer.X+composer.W {
+		t.Fatalf("effort chip missing or outside composer: %+v composer=%+v", chip, composer)
+	}
+	if !tt.HasText(label) {
+		t.Fatalf("effort label %q missing: %q", label, tt.Texts())
+	}
+	session := &effortSession{calls: make(chan effortCall, 1)}
+	chat.orch, chat.generation = session, 2
+	a.mirrorActive(chat)
+	tt.Frame()
+	if err := tt.Click("chat effort"); err != nil {
+		t.Fatal(err)
+	}
+	requireComposerPopup(t, tt, "effort palette", true)
+	for _, value := range effortChoices {
+		if _, ok := tt.Find("chat effort " + effortName(value)); !ok {
+			t.Fatalf("effort choice %q missing: %q", value, tt.Texts())
+		}
+	}
+	if err := tt.Click("chat effort max"); err != nil {
+		t.Fatal(err)
+	}
+	call := waitEffort(t, session.calls)
+	if call.value != "max" || chat.meta.Effort != "max" {
+		t.Fatalf("effort selection call=%+v meta=%q", call, chat.meta.Effort)
+	}
+	requireComposerPopup(t, tt, "effort palette", false)
+	if !tt.Focused("message") {
+		t.Fatal("effort selection did not restore focus")
 	}
 }
 

@@ -71,9 +71,6 @@ func TestAddImagePathsLoadsAndRendersChips(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	if !tt.HasText("attach image") {
-		t.Fatalf("attach button missing: %q", tt.Texts())
-	}
 	if !tt.HasText("remove image attachment 1 shot.png") {
 		t.Fatalf("chip delete button missing: %q", tt.Texts())
 	}

@@ -321,60 +321,6 @@ func TestPasteFallbackTimesOut(t *testing.T) {
 	}
 }
 
-// TestPasteImageButtonAttaches: the composer's button is the entry that
-// does not need the input to have the keyboard.
-func TestPasteImageButtonAttaches(t *testing.T) {
-	a := New("")
-	c := activeChat(t, a)
-	a.orch = &fakeOrch{}
-	data := pngBytes(t)
-	stubClipboardImage(t, data, nil)
-	posted := pastePost(a)
-
-	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("paste image"); err != nil {
-		t.Fatalf("paste image button: %v", err)
-	}
-	nextPost(t, posted)
-	tt.Frame()
-
-	if len(a.draftImages) != 1 || len(c.images) != 1 {
-		t.Fatalf("draft images %d, chat mirror %d", len(a.draftImages), len(c.images))
-	}
-	if a.draft != "" || len(a.notices) != 0 {
-		t.Fatalf("draft %q notices %+v", a.draft, a.notices)
-	}
-	if !tt.HasText("attachment 1 剪贴板图片") {
-		t.Fatalf("chip missing: %q", tt.Texts())
-	}
-}
-
-// TestPasteImageButtonReportsEmptyClipboard: an explicit click says so when
-// there is no picture, with a quiet notice rather than an error.
-func TestPasteImageButtonReportsEmptyClipboard(t *testing.T) {
-	a := New("")
-	activeChat(t, a)
-	a.orch = &fakeOrch{}
-	stubClipboardImage(t, nil, nil)
-	stubClipboardCommand(t, func(context.Context, string, ...string) ([]byte, error) {
-		return nil, errors.New("no picture")
-	})
-	posted := pastePost(a)
-
-	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("paste image"); err != nil {
-		t.Fatalf("paste image button: %v", err)
-	}
-	nextPost(t, posted)
-
-	if len(a.draftImages) != 0 {
-		t.Fatalf("images %+v", a.draftImages)
-	}
-	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "没有图片") {
-		t.Fatalf("notices %+v", a.notices)
-	}
-}
-
 // TestCmdVPastesTextWhenComposerFocused: the window shortcut must leave the
 // key to a focused input, so plain text still pastes as it always did.
 func TestCmdVPastesTextWhenComposerFocused(t *testing.T) {
