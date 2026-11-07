@@ -361,6 +361,48 @@ func TestComputerPanelSmoke(t *testing.T) {
 	}
 }
 
+func TestComputerPickerListsOnlyMeaningfulWindows(t *testing.T) {
+	a, fake, _ := newComputerPanelHarness(t)
+	fake.windows = append(jijmPickerWindows(),
+		computer.Window{ID: 9001, PID: 777, Owner: "Emacs", Name: "scratch", X: 100, Y: 50, W: 1000, H: 700},
+		computer.Window{ID: 9100, PID: 888, Owner: "CursorUIViewService", X: 0, Y: 0, W: 64, H: 64},
+	)
+	a.computerRefresh()
+
+	tt := ui.NewTester(a.View, 1600, 900)
+	if err := tt.Click("computer window picker"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.Find("computer window 124327"); !ok {
+		t.Fatalf("the real jijm window is missing: %v", tt.Texts())
+	}
+	for _, hidden := range []string{"computer window 124328", "computer window 124336", "computer window 9100"} {
+		if _, ok := tt.Find(hidden); ok {
+			t.Fatalf("%s is a helper but the picker lists it", hidden)
+		}
+	}
+	if _, ok := tt.Find("computer window 9001"); !ok {
+		t.Fatalf("the off-screen named Emacs window is missing: %v", tt.Texts())
+	}
+	if !tt.HasText("Emacs · scratch") || !tt.HasText("· 不可见") {
+		t.Fatalf("the off-screen label lacks its quiet suffix: %v", tt.Texts())
+	}
+}
+
+func TestComputerPickerWithoutMeaningfulWindows(t *testing.T) {
+	a, fake, _ := newComputerPanelHarness(t)
+	fake.windows = jijmPickerWindows()[1:]
+	a.computerRefresh()
+
+	tt := ui.NewTester(a.View, 1600, 900)
+	if err := tt.Click("computer window picker"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("没有可镜像的窗口") {
+		t.Fatalf("empty picker line missing: %v", tt.Texts())
+	}
+}
+
 func TestComputerPanelLeavingTheTabStopsTheMirror(t *testing.T) {
 	a, fake, _ := newComputerPanelHarness(t)
 	tt := ui.NewTester(a.View, 1600, 900)
