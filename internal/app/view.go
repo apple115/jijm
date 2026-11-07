@@ -56,12 +56,16 @@ func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.filterPane(c)
-		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			a.projectPane(c)
-			a.projectChatsPane(c)
+		// One scroll owns the whole list: projects, runs and machines follow
+		// each other in normal flow, as the artboard lays the sidebar out.
+		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Label("sidebar scroll").Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 0, 8, 0).Children(func() {
+				a.projectPane(c)
+				a.projectChatsPane(c)
+				a.runsPane(c)
+				a.machinesPane(c)
+			})
 		})
-		a.runsPane(c)
-		a.machinesPane(c)
 		a.updatePane(c)
 		a.connPane(c)
 	})
@@ -78,8 +82,7 @@ func (a *App) runsPane(c *ui.Context) {
 			break
 		}
 	}
-	hairline(c, t.Border, false).Margin(0, 12)
-	ui.Row(c).FillWidth().Gap(6).Padding(6, 16, 2, 16).MinHeight(24).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c).FillWidth().Gap(6).Padding(12, 16, 2, 16).MinHeight(24).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, iconActivity).FontSize(13).TextColor(t.TextMuted).Label("runs section").Tooltip("运行")
 		ui.Text(c, fmt.Sprint(len(runs))).FontSize(11).TextColor(t.TextMuted).Font("monospace").Label("runs count")
 	})
@@ -91,16 +94,16 @@ func (a *App) runsPane(c *ui.Context) {
 		ui.Text(c, text).Label(label).FontSize(12).TextColor(t.TextMuted).Padding(4, 16, 8, 16).Shrink(0)
 		return
 	}
-	_, height := c.Size()
-	ui.Column(c).FillWidth().Height(min(float32(len(runs))*48, height*0.25)).MinHeight(48).Children(func() {
-		list := ui.List(c, &a.runsList, len(runs)).Label("sidebar runs").Grow(1)
-		list.Rows(func(row ui.ListRow) {
-			a.runRow(row.Context, runs[row.Index])
-		})
-		if list.Changed() {
-			a.chooseSelectedRun()
-		}
+	// The list is exactly its content: the sidebar scroll above owns
+	// overflow, so runs never scroll inside the scrolling sidebar.
+	list := ui.List(c, &a.runsList, len(runs)).Label("sidebar runs").FillWidth().
+		Height(float32(len(runs)) * 48)
+	list.Rows(func(row ui.ListRow) {
+		a.runRow(row.Context, runs[row.Index])
 	})
+	if list.Changed() {
+		a.chooseSelectedRun()
+	}
 }
 
 func (a *App) runRow(c *ui.Context, r Run) {
@@ -142,30 +145,28 @@ func (a *App) machinesPane(c *ui.Context) {
 	if len(a.machines) == 0 {
 		return
 	}
-	ui.Column(c).Gap(1).Padding(4, 0, 4, 0).
-		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().Gap(6).Padding(2, 12, 0, 12).MinHeight(24).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconChip).FontSize(13).TextColor(t.TextMuted).Label("machines section").Tooltip("机器")
-			ui.Text(c, fmt.Sprint(len(a.machines))).FontSize(11).TextColor(t.TextMuted).Font("monospace").Label("machines count")
-		})
-		list := ui.List(c, &a.machinesList, len(a.machines)).MaxHeight(128)
-		list.Rows(func(row ui.ListRow) {
-			m := a.machines[row.Index]
-			ic := iconServer
-			if m.Local {
-				ic = iconMonitor
-			}
-			ui.Row(row.Context).Gap(8).Padding(7, 12).Label("machine " + m.Name).Children(func() {
-				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, m.Name).FontSize(12).SingleLine()
-				issue, color, tip := a.machineTemplateButton(t, m)
-				iconButtonTinted(c, issue, "templates "+m.Name, tip, color, false, func() {
-					a.openTemplates(machineTemplateKey(m))
-				})
-				ui.Spacer(c)
-				ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).
-					Tooltip(machineTip(m))
+	ui.Row(c).FillWidth().Gap(6).Padding(12, 12, 2, 12).MinHeight(24).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Icon(c, iconChip).FontSize(13).TextColor(t.TextMuted).Label("machines section").Tooltip("机器")
+	})
+	// Same as runs: size to content, and let the sidebar scroll overflow.
+	list := ui.List(c, &a.machinesList, len(a.machines)).Label("sidebar machines").FillWidth().
+		Height(float32(len(a.machines)) * 40)
+	list.Rows(func(row ui.ListRow) {
+		m := a.machines[row.Index]
+		ic := iconServer
+		if m.Local {
+			ic = iconMonitor
+		}
+		ui.Row(row.Context).Gap(8).Padding(7, 12).Label("machine " + m.Name).Children(func() {
+			ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, m.Name).FontSize(12).SingleLine()
+			issue, color, tip := a.machineTemplateButton(t, m)
+			iconButtonTinted(c, issue, "templates "+m.Name, tip, color, false, func() {
+				a.openTemplates(machineTemplateKey(m))
 			})
+			ui.Spacer(c)
+			ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).
+				Tooltip(machineTip(m))
 		})
 	})
 }
@@ -778,7 +779,7 @@ func terminalChip(c *ui.Context, text string) {
 		BorderWidth(0.5).BorderColor(t.Border).SingleLine().Shrink(0)
 }
 
-func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) {
+func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).
 		Disabled(disabled).Children(func() {
@@ -792,6 +793,7 @@ func iconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn 
 	if b.Clicked() {
 		fn()
 	}
+	return b
 }
 
 // primaryIconButton is the composer's one filled action. A tinted glyph

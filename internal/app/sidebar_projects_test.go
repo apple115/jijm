@@ -217,6 +217,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	}
 	a.loadActiveMirror(a.chats[0])
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
+	a.machines = []Machine{{Name: "local", Local: true}}
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, label := range []string{"sidebar project Project p0", "new chat project p0", "chat row Conversation p0", "close chat Conversation p0"} {
 		r, ok := tt.Find(label)
@@ -230,12 +231,14 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	if chat.W < 400 || inspector.W != 840 || composer.X < chat.X || composer.X+composer.W > inspector.X {
 		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
 	}
-	tree, _ := tt.Find("project chats")
-	runs, _ := tt.Find("sidebar runs")
-	if tree.H <= 0 || tree.Y+tree.H > runs.Y {
-		t.Fatalf("project tree overlaps the separate runs: tree=%+v runs=%+v", tree, runs)
+	scroll, _ := tt.Find("sidebar scroll")
+	runsSection, _ := tt.Find("runs section")
+	machinesSection, _ := tt.Find("machines section")
+	if scroll.H <= 0 || runsSection.Y <= scroll.Y || machinesSection.Y <= runsSection.Y {
+		t.Fatalf("runs and machines do not follow the project tree in one scroll: scroll=%+v runs=%+v machines=%+v",
+			scroll, runsSection, machinesSection)
 	}
-	tt.Scroll(tree.X+tree.W/2, tree.Y+tree.H/2, 0, 5000)
+	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 5000)
 	if err := tt.Click("sidebar project Project p23"); err != nil {
 		t.Fatal(err)
 	}

@@ -162,10 +162,11 @@ func TestMachinesSectionIsIconLed(t *testing.T) {
 	if tt.HasText("机器") {
 		t.Fatalf("machines label is still visible text: %q", tt.Texts())
 	}
-	for _, label := range []string{"machines section", "machines count"} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("%s missing: %q", label, tt.Texts())
-		}
+	if _, ok := tt.Find("machines section"); !ok {
+		t.Fatalf("machines section missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("machines count"); ok {
+		t.Fatalf("machines count is still drawn: %q", tt.Texts())
 	}
 }
 

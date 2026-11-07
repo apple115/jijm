@@ -44,34 +44,34 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	return out
 }
 
+// projectChatsPane draws the project and chat rows; the sidebar's single
+// scroll owns their overflow.
 func (a *App) projectChatsPane(c *ui.Context) {
 	t := c.Theme()
 	groups := a.sidebarProjectGroups()
-	ui.Scroll(c).Label("project chats").FillWidth().Grow(1).MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Padding(0, 8, 8, 8).Children(func() {
-			if len(groups) == 0 {
-				ui.Text(c, "无匹配项目或聊天").Label("no matching chats").
-					FontSize(12).TextColor(t.TextMuted).Padding(6, 8)
-			}
-			for _, group := range groups {
-				ui.Column(c.Key("project-group:" + group.project.ID)).FillWidth().Gap(1).Children(func() {
-					if group.project.ID == "" {
-						ui.Row(c).FillWidth().Padding(2, 0, 2, 8).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, "未分组").FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
-							iconButton(c, iconPlus, "new chat sidebar", "新建未分组聊天", a.stopping,
-								func() { a.newChatForProject("") })
-						})
-					} else {
-						a.projectSidebarRow(c, group.project)
-					}
-					ui.Column(c).FillWidth().Padding(0, 0, 0, 12).Gap(1).Children(func() {
-						for _, chat := range group.chats {
-							a.chatSidebarRow(c.Key("sidebar-chat:"+chat.meta.ID), chat)
-						}
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 8, 8, 8).Children(func() {
+		if len(groups) == 0 {
+			ui.Text(c, "无匹配项目或聊天").Label("no matching chats").
+				FontSize(12).TextColor(t.TextMuted).Padding(6, 8)
+		}
+		for _, group := range groups {
+			ui.Column(c.Key("project-group:" + group.project.ID)).FillWidth().Gap(1).Children(func() {
+				if group.project.ID == "" {
+					ui.Row(c).FillWidth().Padding(2, 0, 2, 8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "未分组").FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
+						iconButton(c, iconPlus, "new chat sidebar", "新建未分组聊天", a.stopping,
+							func() { a.newChatForProject("") })
 					})
+				} else {
+					a.projectSidebarRow(c, group.project)
+				}
+				ui.Column(c).FillWidth().Padding(0, 0, 0, 12).Gap(1).Children(func() {
+					for _, chat := range group.chats {
+						a.chatSidebarRow(c.Key("sidebar-chat:"+chat.meta.ID), chat)
+					}
 				})
-			}
-		})
+			})
+		}
 	})
 }
 
