@@ -1,0 +1,198 @@
+// Package remote implements the desktop side of the jijm mobile connection:
+// pairing primitives, the QUIC transport, the encrypted frame protocol, and
+// the projection of desktop state onto a mobile client.
+package remote
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/hkdf"
+)
+
+// Wire constants shared with the iOS client. Directions are the first byte of
+// every AEAD nonce; counters start at zero and increase per direction.
+const (
+	DirectionC2S = 0
+	DirectionS2C = 1
+
+	// MaxFrameSize caps the ciphertext length of one encrypted frame. The
+	// length prefix counts ciphertext bytes, including the 16-byte tag.
+	MaxFrameSize = 1 << 20
+
+	frameHeaderSize = 4
+	aeadTagSize     = chacha20poly1305.Overhead
+	keySize         = chacha20poly1305.KeySize
+)
+
+var (
+	ErrFrameMalformed = errors.New("remote: malformed frame")
+	ErrFrameTooLarge  = errors.New("remote: frame exceeds 1 MiB")
+	ErrFrameAuth      = errors.New("remote: frame authentication failed")
+)
+
+// hmacSHA256 is HMAC-SHA256 over the literal UTF-8 concatenation of parts.
+func hmacSHA256(key []byte, parts ...string) []byte {
+	mac := hmac.New(sha256.New, key)
+	for _, part := range parts {
+		mac.Write([]byte(part))
+	}
+	return mac.Sum(nil)
+}
+
+// hkdfSHA256 derives n bytes of HKDF-SHA256 output.
+func hkdfSHA256(secret, salt []byte, info string, n int) ([]byte, error) {
+	out := make([]byte, n)
+	if _, err := io.ReadFull(hkdf.New(sha256.New, secret, salt, []byte(info)), out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// transcript concatenates the handshake fields exactly as they appear on the
+// wire: version rendered as a decimal string.
+func transcript(prefix string, version int, fields ...string) []string {
+	parts := []string{prefix, fmt.Sprintf("%d", version)}
+	return append(parts, fields...)
+}
+
+// HelloProof is HMAC-SHA256(psk, "jijm/1 hello" || v || device_id || c_nonce).
+func HelloProof(psk []byte, version int, deviceID, cNonce string) []byte {
+	return hmacSHA256(psk, transcript("jijm/1 hello", version, deviceID, cNonce)...)
+}
+
+// WelcomeProof is HMAC-SHA256(psk, "jijm/1 welcome" || v || device_id ||
+// c_nonce || s_nonce).
+func WelcomeProof(psk []byte, version int, deviceID, cNonce, sNonce string) []byte {
+	return hmacSHA256(psk, transcript("jijm/1 welcome", version, deviceID, cNonce, sNonce)...)
+}
+
+// SessionKeys derives the per-direction frame keys from the handshake:
+//
+//	salt   = SHA-256("jijm/1 key" || v || device_id || c_nonce || s_nonce)
+//	keyC2S = HKDF-SHA256(psk, salt, "jijm/1 c2s", 32)
+//	keyS2C = HKDF-SHA256(psk, salt, "jijm/1 s2c", 32)
+func SessionKeys(psk []byte, version int, deviceID, cNonce, sNonce string) (c2s, s2c []byte) {
+	saltInput := transcript("jijm/1 key", version, deviceID, cNonce, sNonce)
+	salt := sha256.Sum256([]byte(concat(saltInput)))
+	c2s, _ = hkdfSHA256(psk, salt[:], "jijm/1 c2s", keySize)
+	s2c, _ = hkdfSHA256(psk, salt[:], "jijm/1 s2c", keySize)
+	return c2s, s2c
+}
+
+func concat(parts []string) string {
+	total := 0
+	for _, part := range parts {
+		total += len(part)
+	}
+	buf := make([]byte, 0, total)
+	for _, part := range parts {
+		buf = append(buf, part...)
+	}
+	return string(buf)
+}
+
+// sealAEAD and openAEAD wrap ChaCha20-Poly1305 with an explicit nonce and AAD.
+func sealAEAD(key, nonce, aad, plaintext []byte) []byte {
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return nil
+	}
+	return aead.Seal(nil, nonce, plaintext, aad)
+}
+
+func openAEAD(key, nonce, aad, ciphertext []byte) ([]byte, error) {
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return nil, err
+	}
+	return aead.Open(nil, nonce, ciphertext, aad)
+}
+
+// nonceFor builds the 12-byte frame nonce: one direction byte followed by an
+// 11-byte big-endian counter (the high three counter bytes stay zero).
+func nonceFor(direction int, counter uint64) []byte {
+	var nonce [12]byte
+	nonce[0] = byte(direction)
+	binary.BigEndian.PutUint64(nonce[4:], counter)
+	return nonce[:]
+}
+
+func validDirection(direction int) bool {
+	return direction == DirectionC2S || direction == DirectionS2C
+}
+
+// FrameCodec seals and opens length-prefixed encrypted frames. Each codec owns
+// independent send and receive counters per direction, so peers must open
+// frames in the order they were sealed. A failed Open does not advance the
+// receive counter.
+type FrameCodec struct {
+	keys      [2][]byte
+	sendCount [2]uint64
+	recvCount [2]uint64
+}
+
+// NewFrameCodec returns a codec for the given direction keys.
+func NewFrameCodec(c2s, s2c []byte) *FrameCodec {
+	return &FrameCodec{keys: [2][]byte{c2s, s2c}}
+}
+
+// Seal encrypts plaintext for the given direction and returns the frame:
+// [u32 LE ciphertext length][ciphertext || tag]. It returns nil when the
+// direction is invalid or the plaintext would exceed MaxFrameSize.
+func (c *FrameCodec) Seal(direction int, plaintext []byte) []byte {
+	if c == nil || !validDirection(direction) {
+		return nil
+	}
+	if len(plaintext) > MaxFrameSize-aeadTagSize {
+		return nil
+	}
+	counter := c.sendCount[direction]
+	if counter == math.MaxUint64 {
+		return nil
+	}
+	sealed := sealAEAD(c.keys[direction], nonceFor(direction, counter), []byte{byte(direction)}, plaintext)
+	if sealed == nil {
+		return nil
+	}
+	c.sendCount[direction] = counter + 1
+	frame := make([]byte, frameHeaderSize+len(sealed))
+	binary.LittleEndian.PutUint32(frame[:frameHeaderSize], uint32(len(sealed)))
+	copy(frame[frameHeaderSize:], sealed)
+	return frame
+}
+
+// Open authenticates and decrypts one frame received for the given direction.
+// Frames must arrive in seal order; tampered, replayed, out-of-order, and
+// oversized frames are rejected.
+func (c *FrameCodec) Open(direction int, frame []byte) ([]byte, error) {
+	if c == nil || !validDirection(direction) {
+		return nil, fmt.Errorf("remote: invalid direction %d", direction)
+	}
+	if len(frame) < frameHeaderSize+aeadTagSize {
+		return nil, ErrFrameMalformed
+	}
+	size := binary.LittleEndian.Uint32(frame[:frameHeaderSize])
+	if size > MaxFrameSize {
+		return nil, ErrFrameTooLarge
+	}
+	if int(size) != len(frame)-frameHeaderSize || int(size) < aeadTagSize {
+		return nil, ErrFrameMalformed
+	}
+	counter := c.recvCount[direction]
+	if counter == math.MaxUint64 {
+		return nil, ErrFrameMalformed
+	}
+	plaintext, err := openAEAD(c.keys[direction], nonceFor(direction, counter), []byte{byte(direction)}, frame[frameHeaderSize:])
+	if err != nil {
+		return nil, ErrFrameAuth
+	}
+	c.recvCount[direction] = counter + 1
+	return plaintext, nil
+}
