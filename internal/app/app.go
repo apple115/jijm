@@ -366,6 +366,19 @@ type App struct {
 	settingsForm settingsFormState
 	capabilities capabilityManagerState
 
+	// mobile is the persisted mobile listener (mobile.go). The server is
+	// replaced through newMobileServer in tests, and the publish loop is
+	// cancelled by closing mobilePublishStop. UI thread only.
+	mobile            mobileConfig
+	mobileServer      mobileServerAPI
+	mobilePairing     mobilePairingState
+	mobileLastError   string
+	mobilePublishStop chan struct{}
+	// mobileHostAddrs is the interface list sampled when the listener last
+	// started or a pairing link was built; the status row must not walk the
+	// interfaces every frame.
+	mobileHostAddrs []string
+
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
 	windowActive  func() bool // fake foreground state in notification tests
@@ -486,7 +499,9 @@ func (a *App) Start(parent context.Context) {
 	a.runCtx = ctx
 
 	a.loadConfig()
+	a.loadMobileConfig()
 	a.startHCClient(ctx)
+	a.startMobileIfEnabled()
 	go a.reconcileLoop(ctx)
 	go a.pollLoop(ctx)
 }
@@ -577,6 +592,9 @@ func (a *App) startHCClient(ctx context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	// Quitting stops the listener without clearing mobile.json's enabled
+	// flag, so the phone reconnects on the next launch.
+	a.stopMobile()
 	a.stopTerminal()
 	a.stopBrowser()
 	a.stopComputer()

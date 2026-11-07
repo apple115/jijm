@@ -197,14 +197,30 @@ func (s *Server) Connected() int {
 	return len(s.conns)
 }
 
-// SetDevices replaces the paired device list.
+// SetDevices replaces the paired device list and closes the connections of
+// devices that are no longer paired. A removed phone must lose access at
+// once, not at its next handshake.
 func (s *Server) SetDevices(devices []Device) {
 	if s == nil {
 		return
 	}
+	next := append([]Device(nil), devices...)
+	keep := make(map[string]bool, len(next))
+	for _, d := range next {
+		keep[d.ID] = true
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.devices = append([]Device(nil), devices...)
+	s.devices = next
+	var dropped []*conn
+	for c := range s.conns {
+		if c.deviceID != "" && !keep[c.deviceID] {
+			dropped = append(dropped, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range dropped {
+		c.close()
+	}
 }
 
 // Devices returns a copy of the paired device list.

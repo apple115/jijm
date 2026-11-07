@@ -667,6 +667,26 @@ func TestServerDisconnectClearsSubscription(t *testing.T) {
 	srv.Publish() // must not panic or block on the dead connection
 }
 
+func TestServerSetDevicesClosesRemovedConnections(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	// Keeping the device in the list leaves its connection alone.
+	srv.SetDevices([]Device{device})
+	if got := srv.Connected(); got != 1 {
+		t.Fatalf("connected after keeping device = %d, want 1", got)
+	}
+
+	srv.SetDevices(nil)
+	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
+	client.stream.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var one [1]byte
+	if _, err := client.stream.Read(one[:]); err == nil {
+		t.Fatal("stream stayed readable after the device was removed")
+	}
+}
+
 func TestServerPairingURI(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	uri, err := srv.PairingURI(device.ID, "iPhone", []string{"192.168.1.10", "{{SERIAL_jn9kx2md}}"})

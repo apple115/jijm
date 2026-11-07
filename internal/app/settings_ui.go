@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -55,6 +56,10 @@ type settingsFormState struct {
 	theme         string
 	notifications bool
 	picker        filePickerState
+	// mobilePort is the port field's draft; mobileErr is the last listen or
+	// validation failure shown under the mobile section.
+	mobilePort string
+	mobileErr  string
 }
 
 // filePickerState is the local executable chooser. Every path is chosen
@@ -110,6 +115,8 @@ func (a *App) openSettings() {
 	f.theme = a.cfg.themePreference()
 	f.notifications = a.cfg.notificationsEnabled()
 	f.picker = filePickerState{}
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
+	f.mobileErr = ""
 	a.refreshNotificationStatus()
 }
 
@@ -237,7 +244,9 @@ func (a *App) settingsView(c *ui.Context) {
 	managementDialog(c, &a.settingsOpen, "settings dialog", func(width, height float32, panel ui.Element) {
 		dialogHeader(c, iconGear, "settings", "", "close settings", func() { a.settingsOpen = false })
 		ui.Scroll(c).FillWidth().MaxHeight(height - 48).MinHeight(0).Label("settings content").Children(func() {
-			ui.Column(c).FillWidth().Gap(16).Children(func() {
+			// Keep the rightmost buttons clear of the overlay scrollbar's
+			// press area once the sections overflow a short window.
+			ui.Column(c).FillWidth().Padding(0, 12, 0, 0).Gap(16).Children(func() {
 				ui.Column(c).FillWidth().Children(func() {
 					settingsSectionTitle(c, "模型与外观")
 					a.settingsChoices(c)
@@ -277,10 +286,209 @@ func (a *App) settingsView(c *ui.Context) {
 							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
 					})
 				})
+				dialogRule(c)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "移动端")
+					a.settingsMobile(c)
+				})
 			})
 		})
 	})
 	a.filePickerView(c)
+}
+
+// settingsMobile draws the mobile listener switch, status, port and the
+// entry to the pairing modal (spec 8.4).
+func (a *App) settingsMobile(c *ui.Context) {
+	t, f := c.Theme(), &a.settingsForm
+	locked := len(a.mobile.Devices) > 0
+	ui.Column(c).FillWidth().Gap(8).Label("mobile settings").Children(func() {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconPhone).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("移动端")
+			enabled := a.mobile.Enabled
+			if ui.Switch(c, &enabled).Label("mobile access").Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
+				f.mobileErr = ""
+				if err := a.setMobileEnabled(enabled); err != nil {
+					f.mobileErr = err.Error()
+				}
+				f.mobilePort = strconv.Itoa(a.mobile.Port)
+			}
+			label, color, glyph := a.mobileStatusText(t)
+			ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
+				ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().
+					MinWidth(0).Grow(1).Label("mobile status " + label)
+			})
+			iconButton(c, iconKey, "pair devices", "配对设备…", !a.mobileListening(), a.openMobilePairing)
+		})
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("监听端口")
+			ui.Text(c, "端口").FontSize(12).SingleLine().Shrink(0)
+			in := ui.TextInput(c, &f.mobilePort).Label("mobile port").FontSize(12).
+				BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
+			if locked {
+				in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
+			}
+			if in.Submitted() {
+				a.applyMobilePort()
+			}
+			iconButton(c, iconCheck, "apply mobile port", "应用端口",
+				locked, a.applyMobilePort)
+		})
+		if locked {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconLock).FontSize(11).TextColor(t.TextMuted).Width(18).Shrink(0)
+				ui.Text(c, "已配对设备时端口锁定；移除全部设备后可修改").
+					FontSize(12).TextColor(t.TextMuted).MinWidth(0).Grow(1)
+			})
+		}
+		ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
+			FontSize(12).TextColor(t.TextMuted)
+		if f.mobileErr != "" {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
+				ui.Text(c, f.mobileErr).FontSize(12).TextColor(t.Danger).
+					SingleLine().MinWidth(0).Grow(1).Tooltip(f.mobileErr)
+			})
+		}
+	})
+}
+
+// mobileStatusText is the settings row's one-line state: off, listening on
+// the first LAN address, or how many phones are connected.
+func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
+	if !a.mobileListening() {
+		if a.mobile.Enabled {
+			return "未监听", t.Warning, iconAlert
+		}
+		return "未启用", t.TextMuted, iconDot
+	}
+	if n := a.mobileConnectedCount(); n > 0 {
+		return fmt.Sprintf("已连接 %d 台", n), t.Success, iconDot
+	}
+	host := "127.0.0.1"
+	if len(a.mobileHostAddrs) > 1 {
+		host = a.mobileHostAddrs[0]
+	}
+	return fmt.Sprintf("监听中 · %s:%d", host, a.mobile.Port), t.Success, iconDot
+}
+
+// applyMobilePort parses the port field and applies it. The error stays in
+// the form so the settings row can explain a refusal.
+func (a *App) applyMobilePort() {
+	f := &a.settingsForm
+	port, err := strconv.Atoi(strings.TrimSpace(f.mobilePort))
+	if err != nil {
+		f.mobileErr = "端口必须是数字"
+		return
+	}
+	if err := a.setMobilePort(port); err != nil {
+		f.mobileErr = err.Error()
+		return
+	}
+	f.mobileErr = ""
+	f.mobilePort = strconv.Itoa(a.mobile.Port)
+}
+
+// mobilePairingView is the pairing modal: QR, URI with copy, device name,
+// paired device list and reset with a second confirmation (spec 8.4).
+func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
+	p := &a.mobilePairing
+	managementDialog(c, &p.open, "mobile pairing dialog", func(panelWidth, panelHeight float32, panel ui.Element) {
+		dialogHeader(c, iconPhone, "pair a phone", "", "close pairing", func() { p.open = false })
+		ui.Scroll(c).FillWidth().MaxHeight(panelHeight - 48).MinHeight(0).Label("pairing content").Children(func() {
+			ui.Column(c).FillWidth().Gap(12).Children(func() {
+				size := min(float32(220), max(float32(160), min(width, panelWidth)-90))
+				if p.qr != nil {
+					ui.Row(c).FillWidth().Children(func() {
+						ui.Spacer(c)
+						ui.Image(c, p.qr).Width(size).Height(size).Fit(ui.Contain).Radius(4).
+							Label("pairing QR code")
+						ui.Spacer(c)
+					})
+				} else {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, iconPhone).FontSize(36).TextColor(c.Theme().TextMuted)
+						ui.Text(c, "新建设备后显示二维码").FontSize(12).TextColor(c.Theme().TextMuted)
+					})
+				}
+
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.TextInputBase(c, &p.uri).Label("pairing link").ReadOnly(true).
+						FontSize(11).Font("monospace").TextColor(c.Theme().TextMuted).
+						MinWidth(0).Grow(1).Height(26).Placeholder("先启用移动端连接")
+					iconButton(c, iconClipboard, "copy pairing link", "复制配对链接", p.uri == "", func() {
+						c.WriteClipboard(p.uri)
+						c.Toast("已复制配对链接")
+					})
+				})
+
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconPhone).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
+					in := ui.TextInput(c, &p.deviceName).Label("device name").FontSize(12).
+						BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
+					if in.Submitted() {
+						_ = a.newMobileDevice()
+					}
+					iconButton(c, iconPlus, "new device", "新建设备", !a.mobileListening(), func() {
+						_ = a.newMobileDevice()
+					})
+				})
+
+				if p.err != "" {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, iconAlert).FontSize(12).TextColor(c.Theme().Danger).Width(18).Shrink(0)
+						ui.Text(c, p.err).FontSize(12).TextColor(c.Theme().Danger).
+							SingleLine().MinWidth(0).Grow(1).Tooltip(p.err)
+					})
+				}
+
+				if len(a.mobile.Devices) > 0 {
+					dialogRule(c)
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						for _, device := range a.mobile.Devices {
+							d := device
+							ui.Row(c).Key("mobile device " + d.ID).FillWidth().Gap(8).
+								AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, iconPhone).FontSize(12).
+									TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
+								ui.Text(c, d.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+								ui.Text(c, mobileLastSeenLabel(d.LastSeen)).FontSize(12).
+									TextColor(c.Theme().TextMuted).Shrink(0)
+								iconButton(c, iconTrash, "remove device "+d.Name,
+									"移除 "+d.Name, false, func() { _ = a.removeMobileDevice(d.ID) })
+							})
+						}
+					})
+				}
+
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Spacer(c)
+					label := "重置配对"
+					if p.resetConfirm {
+						label = "确认重置"
+					}
+					b := ui.Button(c, label).FontSize(12).Padding(4, 9).Radius(6).
+						Label("reset pairing").Disabled(len(a.mobile.Devices) == 0)
+					if p.resetConfirm {
+						b.Tooltip("再次点击移除全部配对设备")
+					} else {
+						b.Tooltip("移除全部配对设备，旧连接立即断开")
+					}
+					if b.Clicked() {
+						if p.resetConfirm {
+							a.resetMobilePairing()
+						} else {
+							p.resetConfirm = true
+						}
+					}
+					ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
+						FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().
+						MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
+				})
+			})
+		})
+	})
 }
 
 // settingsSectionTitle is the quiet heading above one group of settings.
