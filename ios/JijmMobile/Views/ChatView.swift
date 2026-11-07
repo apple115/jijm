@@ -1,4 +1,5 @@
 import SwiftUI
+import Textual
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
@@ -174,7 +175,9 @@ struct ChatView: View {
                     .font(Theme.text(11.5, weight: .semibold))
                     .foregroundStyle(Theme.faint)
 
-                Text(text)
+                StructuredText(markdown: text)
+                    .textual.structuredTextStyle(MarkdownStyle.structured)
+                    .textual.highlighterTheme(MarkdownStyle.codeTheme)
                     .font(Theme.text(15))
                     .lineSpacing(4)
                     .foregroundStyle(Theme.text)
@@ -229,7 +232,8 @@ struct ChatView: View {
         HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: 72)
 
-            Text(text)
+            InlineText(markdown: text)
+                .textual.inlineStyle(MarkdownStyle.inline)
                 .font(Theme.text(15))
                 .lineSpacing(4)
                 .foregroundStyle(Theme.text)

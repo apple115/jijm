@@ -267,6 +267,23 @@ func newFixtureBackend() *fixtureBackend {
 		{ID: "review-user", Kind: "user", Text: "检查 split 模式和窄窗口下的 diff"},
 		{ID: "review-orchestrator", Kind: "assistant", Text: "diff 已按文件分组，合计 4 个文件。左右分栏在窄窗口下会自动收起次要栏。"},
 		{ID: "review-run", Kind: "run", RunID: "t5"},
+		{
+			ID: "review-markdown", Kind: "assistant", Text: strings.Join([]string{
+				"## 审阅结论",
+				"",
+				"**split 模式**已经就绪，*窄窗口*会自动收起次要栏。",
+				"",
+				"- `internal/app/git_panel.go`：左右分栏状态",
+				"- `internal/app/view.go`：窄屏断点",
+				"- 细节见 [diff 说明](https://example.com/jijm/diff)",
+				"",
+				"```go",
+				"func split(diff string) []Hunk {",
+				"\treturn parseHunks(diff)",
+				"}",
+				"```",
+			}, "\n"),
+		},
 	}
 	b.items["ship-preview-2"] = []remote.ChatItem{
 		{ID: "ship-user", Kind: "user", Text: "推送 preview.2 预览版"},
@@ -507,6 +524,10 @@ func (b *fixtureBackend) Interrupt(runID string) error {
 	}
 	return remote.ErrUnknownRun
 }
+
+// SendRunKeys implements remote.Backend. The fixture's terminal text is
+// canned, so there is no live worker to type the named keys into.
+func (b *fixtureBackend) SendRunKeys(runID string, keys []string) error { return nil }
 
 // Terminal implements remote.Backend.
 func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
