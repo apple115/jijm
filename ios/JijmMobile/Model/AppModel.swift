@@ -286,7 +286,8 @@ final class AppModel {
 
     func openChat(_ chatID: String) async {
         currentChatID = chatID
-        guard connection.isReady else { return }
+        // The client records the desired subscription even while offline and
+        // replays it after reconnect; always tell it what the user is viewing.
         do {
             try await client.openChat(chatID)
         } catch {
@@ -296,7 +297,6 @@ final class AppModel {
 
     func closeChat() async {
         currentChatID = nil
-        guard connection.isReady else { return }
         try? await client.closeChat()
     }
 
@@ -364,7 +364,6 @@ final class AppModel {
     }
 
     func watchTerminal(runID: String) async {
-        guard connection.isReady else { return }
         do {
             _ = try await client.watchTerminal(runID: runID)
         } catch {
@@ -373,7 +372,6 @@ final class AppModel {
     }
 
     func unwatchTerminal() async {
-        guard connection.isReady else { return }
         try? await client.unwatchTerminal()
     }
 

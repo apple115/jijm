@@ -18,6 +18,8 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var interrupted: [String] = []
     var watched: [String] = []
     var unwatched = 0
+    var desiredChatID: String?
+    var desiredRunID: String?
     var newChatID = "new-chat"
     var nextError: JijmClientError?
 
@@ -53,10 +55,12 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func openChat(_ chatID: String) async throws {
         openedChats.append(chatID)
+        desiredChatID = chatID
     }
 
     func closeChat() async throws {
         closedChats += 1
+        desiredChatID = nil
     }
 
     func send(text: String, chatID: String) async throws {
@@ -85,11 +89,24 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func watchTerminal(runID: String) async throws -> String {
         watched.append(runID)
+        desiredRunID = runID
         return "tty-\(runID)"
     }
 
     func unwatchTerminal() async throws {
         unwatched += 1
+        desiredRunID = nil
+    }
+
+    /// Mirrors `JijmClient.resubscribe`: after reconnect the client re-opens
+    /// the desired chat and terminal.
+    func replayDesiredSubscriptions() async {
+        if let desiredChatID {
+            openedChats.append(desiredChatID)
+        }
+        if let desiredRunID {
+            watched.append(desiredRunID)
+        }
     }
 
     func ping() async throws -> Int { 1 }
@@ -412,6 +429,64 @@ final class AppModelTests: XCTestCase {
         let paired = await model.handlePairingURL(url)
         XCTAssertFalse(paired)
         XCTAssertNotNil(model.notice)
+    }
+
+    // MARK: - Offline subscriptions
+
+    func testOpenChatOfflineIsReplayedAfterReconnect() async {
+        model.handle(.state(.disconnected))
+        await model.openChat("chat-b")
+
+        XCTAssertEqual(model.currentChatID, "chat-b")
+        XCTAssertEqual(fake.openedChats, ["chat-b"])
+        XCTAssertEqual(fake.desiredChatID, "chat-b")
+
+        model.handle(.state(.ready))
+        await fake.replayDesiredSubscriptions()
+
+        XCTAssertEqual(fake.openedChats, ["chat-b", "chat-b"])
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-b", version: 2, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "B 聊天的消息")
+        ])))
+        XCTAssertEqual(model.currentChatID, "chat-b")
+        XCTAssertEqual(model.messages(for: "chat-b").map(\.kind), [.user("B 聊天的消息")])
+    }
+
+    func testWatchTerminalOfflineIsReplayedAfterReconnect() async {
+        model.handle(.state(.connecting))
+        await model.watchTerminal(runID: "t7")
+
+        XCTAssertEqual(fake.watched, ["t7"])
+        XCTAssertEqual(fake.desiredRunID, "t7")
+
+        model.handle(.state(.ready))
+        await fake.replayDesiredSubscriptions()
+
+        XCTAssertEqual(fake.watched, ["t7", "t7"])
+    }
+
+    func testCloseChatOfflineKeepsChatClosed() async {
+        model.handle(.state(.disconnected))
+        await model.openChat("chat-b")
+        await model.closeChat()
+
+        XCTAssertEqual(fake.closedChats, 1)
+        XCTAssertNil(fake.desiredChatID)
+
+        await fake.replayDesiredSubscriptions()
+        XCTAssertEqual(fake.openedChats, ["chat-b"], "a closed chat must not be replayed")
+    }
+
+    func testUnwatchTerminalOfflineClearsSubscription() async {
+        model.handle(.state(.ready))
+        await model.watchTerminal(runID: "t7")
+
+        model.handle(.state(.disconnected))
+        await model.unwatchTerminal()
+
+        XCTAssertEqual(fake.unwatched, 1)
+        XCTAssertNil(fake.desiredRunID)
     }
 
     func testEventStreamPathUpdatesModel() async {

@@ -3,6 +3,16 @@ import Foundation
 import Network
 import Security
 
+/// Transport surface used by `JijmClient`. Tests inject a fake transport so
+/// connection lifecycle behavior is verified without a network.
+protocol JijmTransport: AnyObject, Sendable {
+    var chunks: AsyncThrowingStream<Data, Error> { get }
+    func connect(timeout: TimeInterval) async throws
+    func sendLine(_ json: Data) async throws
+    func sendFrame(_ frame: Data) async throws
+    func close()
+}
+
 /// One `NWConnection` over `NWProtocolQUIC` is one bidirectional stream
 /// (spec §9.1, proven by `wt/quic-spike`). The transport delivers raw byte
 /// chunks; `JijmByteReader` turns them into handshake lines and encrypted
@@ -168,6 +178,8 @@ final class QUICTransport: @unchecked Sendable {
         }
     }
 }
+
+extension QUICTransport: JijmTransport {}
 
 // MARK: - Pinning state
 
