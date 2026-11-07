@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/remote"
 )
 
 // The run card's controls are the person's explicit actions on a worker:
@@ -252,18 +253,20 @@ func (a *App) finishInterruptRun(runID, address string, result hc.InterruptResul
 }
 
 // pressRunKeys types named keys into one run's terminal, as a person at
-// the keyboard would.
-func (a *App) pressRunKeys(r Run, keys ...string) {
+// the keyboard would. It returns why the press could not be scheduled;
+// the desktop buttons ignore the value because workerUnavailable already
+// reports the missing hc, while the mobile path answers the phone with it.
+func (a *App) pressRunKeys(r Run, keys ...string) error {
 	if r.State != "live" {
-		return
+		return remote.ErrUnknownRun
 	}
 	ops := a.workerRPC()
 	if ops == nil {
 		a.workerUnavailable(r.ID)
-		return
+		return remote.ErrNotReady
 	}
 	if !a.beginWorkerAction(r.ID) {
-		return
+		return remote.ErrBusy
 	}
 	runID, address := r.ID, r.Terminal
 	go func() {
@@ -272,6 +275,18 @@ func (a *App) pressRunKeys(r Run, keys ...string) {
 		_, err := ops.Keys(ctx, address, keys...)
 		a.submit(func() { a.finishRunKeys(runID, address, err) })
 	}()
+	return nil
+}
+
+// SendRunKeys is the phone's shortcut path: it types named keys into a live
+// run exactly like the run card's Enter and Esc buttons. The remote server
+// validates the names and the list length before this is called.
+func (a *App) SendRunKeys(runID string, keys []string) error {
+	r, ok := a.runByID(strings.TrimSpace(runID))
+	if !ok || r.State != "live" {
+		return remote.ErrUnknownRun
+	}
+	return a.pressRunKeys(r, keys...)
 }
 
 func (a *App) finishRunKeys(runID, address string, err error) {

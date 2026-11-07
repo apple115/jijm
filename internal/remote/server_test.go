@@ -28,6 +28,11 @@ type approvalCall struct {
 	allow        bool
 }
 
+type keyCall struct {
+	runID string
+	keys  []string
+}
+
 type fakeBackend struct {
 	mu           sync.Mutex
 	snapshot     Snapshot
@@ -43,6 +48,8 @@ type fakeBackend struct {
 	approvalErr  error
 	interrupts   []string
 	interruptErr error
+	keyCalls     []keyCall
+	keysErr      error
 	terminals    map[string]TerminalText
 	inFlight     map[string]bool
 	requested    []string
@@ -144,6 +151,22 @@ func (b *fakeBackend) Interrupt(runID string) error {
 	}
 	b.interrupts = append(b.interrupts, runID)
 	return nil
+}
+
+func (b *fakeBackend) SendRunKeys(runID string, keys []string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.keysErr != nil {
+		return b.keysErr
+	}
+	b.keyCalls = append(b.keyCalls, keyCall{runID: runID, keys: append([]string(nil), keys...)})
+	return nil
+}
+
+func (b *fakeBackend) terminalKeyCalls() []keyCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]keyCall(nil), b.keyCalls...)
 }
 
 func (b *fakeBackend) Terminal(runID string) (TerminalText, bool) {
@@ -593,6 +616,79 @@ func TestServerApprovalNewChatInterrupt(t *testing.T) {
 	_, _, _, _, interrupts := backend.calls()
 	if len(interrupts) != 1 || interrupts[0] != "run-1" {
 		t.Fatalf("interrupts = %v", interrupts)
+	}
+}
+
+func TestServerTerminalKeys(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "terminal.keys", map[string]any{
+		"run_id": "run-1",
+		"keys":   []string{"esc", "ctrl+c", "enter"},
+	})
+	if !resp.OK || resp.Error != nil {
+		t.Fatalf("terminal.keys failed: ok=%v error=%+v", resp.OK, resp.Error)
+	}
+	if string(resp.Result) != "{}" {
+		t.Fatalf("terminal.keys result = %s, want {}", resp.Result)
+	}
+	calls := backend.terminalKeyCalls()
+	if len(calls) != 1 {
+		t.Fatalf("backend key calls = %+v", calls)
+	}
+	if calls[0].runID != "run-1" {
+		t.Fatalf("run id = %q, want run-1", calls[0].runID)
+	}
+	if !reflect.DeepEqual(calls[0].keys, []string{"esc", "ctrl+c", "enter"}) {
+		t.Fatalf("keys = %v", calls[0].keys)
+	}
+}
+
+func TestServerTerminalKeysRejectsBadRequests(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	cases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"empty run id", map[string]any{"run_id": "", "keys": []string{"enter"}}},
+		{"missing run id", map[string]any{"keys": []string{"enter"}}},
+		{"no keys", map[string]any{"run_id": "run-1", "keys": []string{}}},
+		{"too many keys", map[string]any{
+			"run_id": "run-1",
+			"keys":   []string{"enter", "esc", "tab", "up", "down", "left", "right", "enter", "esc"},
+		}},
+		{"unknown key", map[string]any{"run_id": "run-1", "keys": []string{"enter", "rm -rf /"}}},
+		{"uppercase key", map[string]any{"run_id": "run-1", "keys": []string{"Enter"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := client.request(t, "terminal.keys", tc.params)
+			if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+				t.Fatalf("response = %+v, want bad_request", resp)
+			}
+		})
+	}
+	if calls := backend.terminalKeyCalls(); len(calls) != 0 {
+		t.Fatalf("an invalid request reached the backend: %+v", calls)
+	}
+}
+
+func TestServerTerminalKeysReturnsBackendError(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	backend.mu.Lock()
+	backend.keysErr = ErrUnknownRun
+	backend.mu.Unlock()
+
+	resp := client.request(t, "terminal.keys", map[string]any{
+		"run_id": "missing",
+		"keys":   []string{"enter"},
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_run" {
+		t.Fatalf("response = %+v, want unknown_run", resp)
 	}
 }
 

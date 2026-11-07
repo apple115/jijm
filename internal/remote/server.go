@@ -39,6 +39,48 @@ var (
 	terminalPushInterval = time.Second
 )
 
+// maxRunKeys bounds one terminal.keys request. The phone's shortcut bar
+// sends one key per tap, so a small cap keeps a malformed or hostile client
+// from flooding a worker's terminal through one request.
+const maxRunKeys = 8
+
+// runKeyAllowlist is the fixed set of named keys a phone may send. Names are
+// protocol tokens, never raw escape bytes, so the desktop alone decides what
+// each one types.
+var runKeyAllowlist = map[string]bool{
+	"enter":  true,
+	"esc":    true,
+	"tab":    true,
+	"up":     true,
+	"down":   true,
+	"left":   true,
+	"right":  true,
+	"ctrl+a": true,
+	"ctrl+c": true,
+	"ctrl+d": true,
+	"ctrl+e": true,
+	"ctrl+k": true,
+	"ctrl+l": true,
+	"ctrl+r": true,
+	"ctrl+u": true,
+	"ctrl+w": true,
+	"ctrl+z": true,
+}
+
+// validRunKeys reports whether keys is a non-empty, bounded list of names
+// the allowlist knows.
+func validRunKeys(keys []string) bool {
+	if len(keys) < 1 || len(keys) > maxRunKeys {
+		return false
+	}
+	for _, key := range keys {
+		if !runKeyAllowlist[key] {
+			return false
+		}
+	}
+	return true
+}
+
 // Config configures the mobile listener.
 type Config struct {
 	// Addr overrides the listen address (host:port). When empty the server
@@ -67,6 +109,7 @@ type Backend interface {
 	NewChat(projectID string) (string, error)
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	Interrupt(runID string) error
+	SendRunKeys(runID string, keys []string) error
 	Terminal(runID string) (TerminalText, bool)
 	RequestTerminal(runID string)
 }
@@ -1164,6 +1207,30 @@ func (c *conn) handleRequest(req request) {
 		}
 		var callErr error
 		if !s.callUI(func() { callErr = s.backend.Interrupt(params.RunID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.keys":
+		var params struct {
+			RunID string   `json:"run_id"`
+			Keys  []string `json:"keys"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if !validRunKeys(params.Keys) {
+			c.respondError(req.ID, "bad_request", "keys must be named terminal keys")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = s.backend.SendRunKeys(params.RunID, params.Keys) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}

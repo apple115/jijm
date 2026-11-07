@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/remote"
 )
 
 // fakeWorkerAPI records the run-card controls' hc calls. It is safe for
@@ -294,6 +296,52 @@ func TestInterruptRunShowsOutcome(t *testing.T) {
 		t.Fatalf("line %+v", line)
 	}
 	runWorkerPost(t, posted) // reconcile
+}
+
+// TestSendRunKeysForwardsShortcutToLiveRun covers the phone's shortcut
+// buttons: the live run's worker receives exactly the named keys.
+func TestSendRunKeysForwardsShortcutToLiveRun(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	a, fake, posted := workerTestApp(t, term)
+	runID := term.Labels["jijm.run"]
+
+	if err := a.SendRunKeys(runID, []string{"esc", "ctrl+c"}); err != nil {
+		t.Fatalf("SendRunKeys: %v", err)
+	}
+	runWorkerPost(t, posted) // the keys' outcome
+
+	fake.mu.Lock()
+	got := append([]string(nil), fake.keysCalls...)
+	fake.mu.Unlock()
+	if !reflect.DeepEqual(got, []string{"esc", "ctrl+c"}) {
+		t.Fatalf("worker keys = %v", got)
+	}
+	if line, ok := a.workerLine(runID); ok {
+		t.Fatalf("a successful press left a line: %+v", line)
+	}
+	runWorkerPost(t, posted) // reconcile
+}
+
+// TestSendRunKeysRejectsNonLiveAndUnknownRun covers runs the phone can no
+// longer type into: hc must not be called.
+func TestSendRunKeysRejectsNonLiveAndUnknownRun(t *testing.T) {
+	term := workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef")
+	term.State = "finished"
+	term.Status = nil
+	a, fake, _ := workerTestApp(t, term)
+
+	if err := a.SendRunKeys(term.Labels["jijm.run"], []string{"enter"}); !errors.Is(err, remote.ErrUnknownRun) {
+		t.Fatalf("finished run error = %v, want remote.ErrUnknownRun", err)
+	}
+	if err := a.SendRunKeys("missing", []string{"enter"}); !errors.Is(err, remote.ErrUnknownRun) {
+		t.Fatalf("unknown run error = %v, want remote.ErrUnknownRun", err)
+	}
+	fake.mu.Lock()
+	calls := len(fake.keysCalls)
+	fake.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("hc keys called %d times", calls)
+	}
 }
 
 func TestKillNeedsConfirmationAndCancelCallsNothing(t *testing.T) {
