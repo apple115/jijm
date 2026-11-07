@@ -365,15 +365,18 @@ struct TerminalEventPayload: Decodable, Equatable, Sendable {
 struct HelloEventPayload: Decodable, Equatable, Sendable {
     let serverVersion: String?
     let deviceName: String?
+    let hosts: [String]?
 
-    init(serverVersion: String? = nil, deviceName: String? = nil) {
+    init(serverVersion: String? = nil, deviceName: String? = nil, hosts: [String]? = nil) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
+        self.hosts = hosts
     }
 
     enum CodingKeys: String, CodingKey {
         case serverVersion = "server_version"
         case deviceName = "device_name"
+        case hosts
     }
 }
 

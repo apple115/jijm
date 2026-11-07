@@ -47,6 +47,9 @@ type Config struct {
 	CertPEM []byte
 	KeyPEM  []byte
 	Devices []Device
+	// Hosts reports the addresses the phone should try on its next
+	// reconnect. It is called for each post-auth hello; nil omits the list.
+	Hosts func() []string
 }
 
 // Backend is implemented by the desktop App. Its methods run on the UI thread
@@ -656,7 +659,11 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	s.touchDevice(device.ID)
 
 	go c.writeLoop()
-	c.pushEvent("hello", helloEvent{ServerVersion: ServerVersion, DeviceName: c.deviceName})
+	helloEv := helloEvent{ServerVersion: ServerVersion, DeviceName: c.deviceName}
+	if s.cfg.Hosts != nil {
+		helloEv.Hosts = s.cfg.Hosts()
+	}
+	c.pushEvent("hello", helloEv)
 
 	for {
 		frame, err := readWireFrame(stream)

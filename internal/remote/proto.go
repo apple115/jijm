@@ -161,8 +161,9 @@ type terminalEvent struct {
 }
 
 type helloEvent struct {
-	ServerVersion string `json:"server_version"`
-	DeviceName    string `json:"device_name"`
+	ServerVersion string   `json:"server_version"`
+	DeviceName    string   `json:"device_name"`
+	Hosts         []string `json:"hosts,omitempty"`
 }
 
 type noticeEvent struct {

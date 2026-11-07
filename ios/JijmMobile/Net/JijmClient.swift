@@ -476,7 +476,9 @@ actor JijmClient: JijmClientProtocol {
         case "terminal":
             emit(.terminal(try data.decode(TerminalEventPayload.self)))
         case "hello":
-            emit(.hello(try data.decode(HelloEventPayload.self)))
+            let payload = try data.decode(HelloEventPayload.self)
+            applyPairingHosts(payload.hosts)
+            emit(.hello(payload))
         case "notice":
             emit(.notice(try data.decode(NoticeEventPayload.self)))
         default:
@@ -486,6 +488,25 @@ actor JijmClient: JijmClientProtocol {
 
     private func emit(_ event: ClientEvent) {
         eventContinuation.yield(event)
+    }
+
+    /// The desktop includes its current addresses in every hello. Persisting
+    /// a changed list makes the next reconnect try Tailscale before the LAN.
+    private func applyPairingHosts(_ hosts: [String]?) {
+        guard var pairing, let hosts else { return }
+        var updated = hosts
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !updated.isEmpty else { return }
+        if pairing.hosts.contains("127.0.0.1"), !updated.contains("127.0.0.1") {
+            updated.append("127.0.0.1")
+        }
+        guard updated != pairing.hosts else { return }
+        pairing.hosts = updated
+        self.pairing = pairing
+        // A keychain failure leaves the in-memory pairing refreshed for this
+        // run, matching pair(with:)'s simulator fallback.
+        try? store.save(pairing)
     }
 
     // MARK: Requests

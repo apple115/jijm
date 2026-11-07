@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"io"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -408,14 +409,18 @@ func TestServerHandshake(t *testing.T) {
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
 
 	var hello struct {
-		ServerVersion string `json:"server_version"`
-		DeviceName    string `json:"device_name"`
+		ServerVersion string   `json:"server_version"`
+		DeviceName    string   `json:"device_name"`
+		Hosts         []string `json:"hosts"`
 	}
 	if err := json.Unmarshal(client.readEvent(t, "hello", 2*time.Second), &hello); err != nil {
 		t.Fatal(err)
 	}
 	if hello.ServerVersion != ServerVersion || hello.DeviceName != device.Name {
 		t.Fatalf("hello event = %+v", hello)
+	}
+	if len(hello.Hosts) != 0 {
+		t.Fatalf("hello event has hosts without a Hosts func: %v", hello.Hosts)
 	}
 	resp := client.request(t, "ping", nil)
 	if !resp.OK {
@@ -432,6 +437,46 @@ func TestServerHandshake(t *testing.T) {
 	}
 	if devices := srv.Devices(); len(devices) != 1 || devices[0].LastSeen == 0 {
 		t.Fatalf("devices = %+v, want last_seen updated", devices)
+	}
+}
+
+func TestServerReportsHostsInHello(t *testing.T) {
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := []string{"100.93.225.64", "192.168.1.103", "127.0.0.1"}
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+		Hosts:   func() []string { return append([]string(nil), hosts...) },
+	}, newFakeBackend(), func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	var hello struct {
+		ServerVersion string   `json:"server_version"`
+		DeviceName    string   `json:"device_name"`
+		Hosts         []string `json:"hosts"`
+	}
+	if err := json.Unmarshal(client.readEvent(t, "hello", 2*time.Second), &hello); err != nil {
+		t.Fatal(err)
+	}
+	if hello.ServerVersion != ServerVersion || hello.DeviceName != device.Name {
+		t.Fatalf("hello event = %+v", hello)
+	}
+	if !reflect.DeepEqual(hello.Hosts, hosts) {
+		t.Fatalf("hello hosts = %v, want %v", hello.Hosts, hosts)
 	}
 }
 

@@ -565,6 +565,7 @@ func (a *App) startMobile() error {
 		CertPEM: []byte(cfg.CertPEM),
 		KeyPEM:  []byte(cfg.KeyPEM),
 		Devices: append([]remote.Device(nil), cfg.Devices...),
+		Hosts:   a.mobileHosts,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false
@@ -681,27 +682,70 @@ func (a *App) mobileConnectedCount() int {
 	return a.mobileServer.Connected()
 }
 
-// mobileHosts lists the addresses the phone should try, LAN first and the
-// simulator's loopback last (spec 9.1).
+var (
+	tailscaleIPv4 = mobileHostCIDR("100.64.0.0/10")
+	tailscaleIPv6 = mobileHostCIDR("fd7a:115c:a1e0::/48")
+)
+
+func mobileHostCIDR(cidr string) *net.IPNet {
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic("invalid mobile host CIDR: " + cidr)
+	}
+	return network
+}
+
+// mobileHosts lists the current addresses the phone should try (spec 9.1).
 func (a *App) mobileHosts() []string {
+	addrs, _ := net.InterfaceAddrs()
+	return orderMobileHosts(addrs)
+}
+
+// orderMobileHosts sorts listener addresses into the order a phone should try
+// them. Tailscale comes first because it survives LAN changes, then the LAN,
+// and the simulator's loopback last. Loopback and IPv6 link-local addresses
+// are not candidates.
+func orderMobileHosts(addrs []net.Addr) []string {
+	var tailscale4, tailscale6, lan []string
 	seen := map[string]bool{}
-	hosts := make([]string, 0, 4)
-	if addrs, err := net.InterfaceAddrs(); err == nil {
-		for _, addr := range addrs {
-			ipNet, ok := addr.(*net.IPNet)
-			if !ok || ipNet.IP.IsLoopback() || ipNet.IP.To4() == nil {
-				continue
-			}
-			host := ipNet.IP.String()
-			if seen[host] {
-				continue
-			}
-			seen[host] = true
-			hosts = append(hosts, host)
+	add := func(bucket *[]string, host string) {
+		if seen[host] {
+			return
+		}
+		seen[host] = true
+		*bucket = append(*bucket, host)
+	}
+	for _, addr := range addrs {
+		ip := mobileHostIP(addr)
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		host := ip.String()
+		switch {
+		case ip.To4() != nil && tailscaleIPv4.Contains(ip):
+			add(&tailscale4, host)
+		case ip.To4() == nil && tailscaleIPv6.Contains(ip):
+			add(&tailscale6, host)
+		case ip.To4() != nil:
+			add(&lan, host)
 		}
 	}
-	hosts = append(hosts, "127.0.0.1")
-	return hosts
+	hosts := make([]string, 0, len(tailscale4)+len(tailscale6)+len(lan)+1)
+	hosts = append(hosts, tailscale4...)
+	hosts = append(hosts, tailscale6...)
+	hosts = append(hosts, lan...)
+	return append(hosts, "127.0.0.1")
+}
+
+func mobileHostIP(addr net.Addr) net.IP {
+	switch a := addr.(type) {
+	case *net.IPNet:
+		return a.IP
+	case *net.IPAddr:
+		return a.IP
+	default:
+		return nil
+	}
 }
 
 // setMobilePort validates and applies a new listen port. A paired phone

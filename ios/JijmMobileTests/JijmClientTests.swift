@@ -16,13 +16,15 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private let gate = AsyncGate()
     private let pairing: JijmPairing
     private let gated: Bool
+    private let helloHosts: [String]?
     private var connectCountValue = 0
     private var sendLineCountValue = 0
     private var closedValue = false
 
-    init(pairing: JijmPairing, gated: Bool = false) {
+    init(pairing: JijmPairing, gated: Bool = false, helloHosts: [String]? = nil) {
         self.pairing = pairing
         self.gated = gated
+        self.helloHosts = helloHosts
         let (chunks, chunkContinuation) = AsyncThrowingStream<Data, Error>.makeStream(of: Data.self)
         self.chunks = chunks
         self.chunkContinuation = chunkContinuation
@@ -103,6 +105,27 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         guard var data = try? JSONSerialization.data(withJSONObject: welcome) else { return }
         data.append(0x0A)
         chunkContinuation.yield(data)
+
+        guard let helloHosts else { return }
+        let event: [String: Any] = [
+            "event": "hello",
+            "data": [
+                "server_version": "dev",
+                "device_name": pairing.deviceName,
+                "hosts": helloHosts
+            ]
+        ]
+        guard let plaintext = try? JSONSerialization.data(withJSONObject: event) else { return }
+        let keys = JijmCrypto.sessionKeys(
+            psk: pairing.psk,
+            version: JijmPairing.protocolVersion,
+            deviceID: pairing.deviceID,
+            cNonce: cNonce,
+            sNonce: sNonce
+        )
+        let codec = JijmFrameCodec(c2s: keys.c2s, s2c: keys.s2c)
+        guard let frame = codec.seal(direction: .serverToClient, plaintext: plaintext) else { return }
+        chunkContinuation.yield(frame)
     }
 
     func sendFrame(_ frame: Data) async throws {}
@@ -125,17 +148,19 @@ final class TransportCounter: @unchecked Sendable {
     private let lock = NSLock()
     private let pairing: JijmPairing
     private let gated: Bool
+    private let helloHosts: [String]?
     private var transportsValue: [FakeJijmTransport] = []
 
-    init(pairing: JijmPairing, gated: Bool) {
+    init(pairing: JijmPairing, gated: Bool, helloHosts: [String]? = nil) {
         self.pairing = pairing
         self.gated = gated
+        self.helloHosts = helloHosts
     }
 
     func make(host: String, port: UInt16, fingerprint: String) throws -> any JijmTransport {
         lock.lock()
         defer { lock.unlock() }
-        let transport = FakeJijmTransport(pairing: pairing, gated: gated)
+        let transport = FakeJijmTransport(pairing: pairing, gated: gated, helloHosts: helloHosts)
         transportsValue.append(transport)
         return transport
     }
@@ -300,5 +325,53 @@ final class JijmClientTests: XCTestCase {
         XCTAssertNil(clearedRunID)
 
         XCTAssertEqual(counter.count, 0, "offline subscription changes must not open a connection")
+    }
+
+    // MARK: - Host refresh
+
+    func testHelloPayloadDecodesHosts() throws {
+        let json = Data(#"{"server_version":"dev","device_name":"iPhone","hosts":["100.93.225.64","192.168.1.103","127.0.0.1"]}"#.utf8)
+        let payload = try JSONDecoder().decode(HelloEventPayload.self, from: json)
+        XCTAssertEqual(payload.serverVersion, "dev")
+        XCTAssertEqual(payload.deviceName, "iPhone")
+        XCTAssertEqual(payload.hosts, ["100.93.225.64", "192.168.1.103", "127.0.0.1"])
+
+        let withoutHosts = Data(#"{"server_version":"dev"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(HelloEventPayload.self, from: withoutHosts).hosts)
+    }
+
+    func testHelloEventRefreshesStoredPairingHosts() async throws {
+        var pairing = makePairing()
+        pairing.hosts = ["192.168.1.103", "127.0.0.1"]
+        let store = MemoryPairingStore(initial: pairing)
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            helloHosts: ["100.93.225.64", "fd7a:115c:a1e0::1", "192.168.1.103"]
+        )
+        let client = JijmClient(pairing: pairing, store: store, makeTransport: counter.make)
+
+        await client.connect()
+
+        let expected = ["100.93.225.64", "fd7a:115c:a1e0::1", "192.168.1.103", "127.0.0.1"]
+        var stored = try store.load()
+        let deadline = Date().addingTimeInterval(2)
+        while stored?.hosts != expected, Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+            stored = try store.load()
+        }
+        XCTAssertEqual(
+            stored?.hosts,
+            expected,
+            "the refreshed list keeps the loopback fallback and puts Tailscale first"
+        )
+
+        let current = await client.currentPairing()
+        XCTAssertEqual(current?.hosts, expected)
+        XCTAssertEqual(current?.port, pairing.port)
+        XCTAssertEqual(current?.deviceID, pairing.deviceID)
+        XCTAssertEqual(current?.certFingerprint, pairing.certFingerprint)
+        XCTAssertEqual(current?.psk, pairing.psk)
+        await client.disconnect()
     }
 }
