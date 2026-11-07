@@ -101,12 +101,13 @@ function expireComputers(message) {
 }
 
 // computerContent maps Go's payload to MCP content. A screenshot payload is
-// the same {media_type, data} pair a turn image uses; everything else is
-// text, preferring an explicit text field over raw JSON.
+// the same {media_type, data} pair a turn image uses, but a tool result needs
+// an MCP image block rather than a Messages API one; everything else is text,
+// preferring an explicit text field over raw JSON.
 function computerContent(op, payload) {
   if (op === "screenshot" && payload && typeof payload === "object" &&
     typeof payload.media_type === "string" && typeof payload.data === "string") {
-    return { content: [imageBlock(payload)] };
+    return { content: [mcpImageBlock(payload)] };
   }
   const text = typeof payload === "string"
     ? payload
@@ -136,8 +137,11 @@ const computerServer = createSdkMcpServer({
     computerTool("screenshot", "Capture the currently mirrored window as an image.", {}, "screenshot"),
     computerTool("window_info", "Describe the currently mirrored window.", {}, "window_info"),
     computerTool("click", "Click inside the currently mirrored window.", {
-      x: z.number().min(0).max(1).describe("normalized x, 0 at the window's left edge and 1 at its right edge"),
-      y: z.number().min(0).max(1).describe("normalized y, 0 at the window's top edge and 1 at its bottom edge"),
+      // Plain numbers, not number().min(0).max(1): the served JSON Schema must
+      // stay {"type":"number"} so a normalized fraction such as 0.5 is accepted.
+      // Go enforces the 0..1 range in computerFractionArg.
+      x: z.number().describe("normalized x, 0 at the window's left edge and 1 at its right edge"),
+      y: z.number().describe("normalized y, 0 at the window's top edge and 1 at its bottom edge"),
       button: z.enum(["left", "right", "middle"]).optional().describe("mouse button, left by default"),
       clicks: z.number().int().min(1).max(3).optional().describe("click count, 1 by default"),
     }, "click"),
@@ -148,9 +152,7 @@ const computerServer = createSdkMcpServer({
     computerTool("keys", "Press a key combination in the currently mirrored window.", {
       keys: z.string().describe("one combination: enter, esc, tab, space, backspace, delete, home, end, pageup, pagedown, up, down, left, right, or a letter or digit with modifiers such as cmd+c or ctrl+shift+t"),
     }, "keys"),
-    computerTool("scroll", "Scroll the currently mirrored window.", {
-      x: z.number().min(0).max(1).optional().describe("normalized x, 0 at the window's left edge and 1 at its right edge"),
-      y: z.number().min(0).max(1).optional().describe("normalized y, 0 at the window's top edge and 1 at its bottom edge"),
+    computerTool("scroll", "Scroll the currently mirrored window at the last click point, or its center before one.", {
       delta_x: z.number().optional().describe("normalized horizontal scroll delta, 0 by default"),
       delta_y: z.number().optional().describe("normalized vertical scroll delta, positive scrolls down, 0 by default"),
     }, "scroll"),
@@ -211,6 +213,16 @@ function imageBlock(image) {
       media_type: image.media_type,
       data: image.data,
     },
+  };
+}
+
+// mcpImageBlock is the same image as an MCP tool result content block: MCP
+// carries data and mimeType directly, with no Messages API source wrapper.
+function mcpImageBlock(image) {
+  return {
+    type: "image",
+    data: image.data,
+    mimeType: image.media_type,
   };
 }
 
