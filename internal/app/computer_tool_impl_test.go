@@ -69,6 +69,34 @@ func TestComputerToolList(t *testing.T) {
 	}
 }
 
+func TestComputerToolListHidesHelpersButStillResolvesThemByID(t *testing.T) {
+	a, fake := newComputerToolHarness(t)
+	fake.windows = []computer.Window{
+		{ID: 124327, PID: 4000, Owner: "jijm", Name: "jijm", X: 0, Y: 30, W: 2560, H: 1410, OnScreen: true},
+		{ID: 124328, PID: 4000, Owner: "jijm", X: 545, Y: 701, W: 1470, H: 33},
+		{ID: 124336, PID: 4000, Owner: "jijm", X: 1000, Y: 900, W: 500, H: 500},
+	}
+	payload, err := a.computerTool(context.Background(), "list", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := payload["text"].(string)
+	if !strings.HasPrefix(text, "1 window(s):") || !strings.Contains(text, "id=124327") {
+		t.Fatalf("list text %q does not name only the real window", text)
+	}
+	for _, hidden := range []string{"id=124328", "id=124336"} {
+		if strings.Contains(text, hidden) {
+			t.Fatalf("list text %q kept helper %s", text, hidden)
+		}
+	}
+
+	// The agent may still address a window the picker hides by its id.
+	mirrorComputerTool(t, a, "124336")
+	if id, _, _, _ := fake.capture(); id != 124336 {
+		t.Fatalf("capture window = %d, want the hidden helper 124336", id)
+	}
+}
+
 func TestComputerToolMirrorResolvesWindows(t *testing.T) {
 	tests := []struct {
 		query string

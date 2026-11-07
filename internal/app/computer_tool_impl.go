@@ -65,6 +65,7 @@ func (a *App) computerToolList(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	windows = computerVisibleWindows(windows)
 	if len(windows) == 0 {
 		return map[string]any{"text": "no windows are available to mirror"}, nil
 	}

@@ -7,6 +7,7 @@ import (
 	"image"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -328,17 +329,21 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 	sel.Popup(func(panel ui.Element) {
 		panel.Padding(4).Background(raisedSurface(t)).Radius(7).
 			Border(0.5, t.Border).MaxHeight(320)
-		if len(p.windows) == 0 {
+		windows := computerVisibleWindows(p.windows)
+		if len(windows) == 0 {
 			ui.Text(c, "没有可镜像的窗口").FontSize(12).Padding(6, 8)
 			return
 		}
 		ui.Scroll(c).MaxHeight(300).Children(func() {
-			for _, w := range p.windows {
+			for _, w := range windows {
 				id := strconv.FormatUint(uint64(w.ID), 10)
-				sel.Item(id).Padding(4, 6).Label("computer window " + id).
+				sel.Item(id).Padding(4, 6).Gap(4).Label("computer window " + id).
 					Tooltip(fmt.Sprintf("%s · %d×%d", computerWindowLabel(w), int(w.W), int(w.H))).
 					Children(func() {
 						ui.Text(c, computerWindowLabel(w)).FontSize(12).SingleLine()
+						if !w.OnScreen {
+							ui.Text(c, "· 不可见").FontSize(12).TextColor(t.TextMuted).SingleLine()
+						}
 					})
 			}
 		})
@@ -614,6 +619,50 @@ func computerModNames(mods ui.Modifiers) []string {
 		names = append(names, "command")
 	}
 	return names
+}
+
+// computerVisibleWindows keeps the windows worth offering in the picker. The
+// window server lists every layer-0 window, including menu-bar and tab strips,
+// tiny helper panels and hidden untitled helpers, and sometimes the same
+// record twice; those are dropped so the picker and the agent see real
+// windows. On-screen windows come first, then owner, name and newest id.
+func computerVisibleWindows(windows []computer.Window) []computer.Window {
+	type record struct {
+		pid        int32
+		owner      string
+		name       string
+		x, y, w, h float64
+	}
+	visible := make([]computer.Window, 0, len(windows))
+	seen := make(map[record]bool, len(windows))
+	for _, window := range windows {
+		if window.W < 40 || window.H < 40 {
+			continue
+		}
+		if !window.OnScreen && strings.TrimSpace(window.Name) == "" {
+			continue
+		}
+		key := record{window.PID, window.Owner, window.Name, window.X, window.Y, window.W, window.H}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		visible = append(visible, window)
+	}
+	sort.SliceStable(visible, func(i, j int) bool {
+		a, b := visible[i], visible[j]
+		if a.OnScreen != b.OnScreen {
+			return a.OnScreen
+		}
+		if ownerA, ownerB := strings.ToLower(a.Owner), strings.ToLower(b.Owner); ownerA != ownerB {
+			return ownerA < ownerB
+		}
+		if nameA, nameB := strings.ToLower(a.Name), strings.ToLower(b.Name); nameA != nameB {
+			return nameA < nameB
+		}
+		return a.ID > b.ID
+	})
+	return visible
 }
 
 func computerWindowLabel(w computer.Window) string {
