@@ -53,6 +53,19 @@ type fakeBackend struct {
 	terminals    map[string]TerminalText
 	inFlight     map[string]bool
 	requested    []string
+
+	settings       map[string]ChatSettings
+	settingsErr    error
+	modelSets      []string
+	effortSets     []string
+	permissionSets []string
+
+	gitStatus     GitStatusResult
+	gitStatusErr  error
+	gitStatusGate chan struct{}
+	gitDiff       GitFileDiffResult
+	gitDiffErr    error
+	gitDiffCalls  []GitEntry
 }
 
 func newFakeBackend() *fakeBackend {
@@ -82,6 +95,28 @@ func newFakeBackend() *fakeBackend {
 		newID:     "new-chat",
 		terminals: map[string]TerminalText{"run-1": {Text: "$ ls\nfile\n", Complete: true, AtMS: 42, Address: "addr-1"}},
 		inFlight:  map[string]bool{},
+		settings: map[string]ChatSettings{
+			"chat-1": {
+				Model: "sonnet", ModelName: "Sonnet 4.5", ModelsLoaded: true,
+				Models: []ChatSettingsChoice{{Name: "默认"}, {Value: "sonnet", Name: "Sonnet 4.5"}},
+				Effort: "high", EffortName: "high",
+				Efforts: []ChatSettingsChoice{{Value: "", Name: "继承"}, {Value: "high", Name: "high"}},
+				Mode:    "default", ModeName: "询问",
+				Modes: []ChatSettingsMode{{Value: "default", Name: "询问", Description: "需要额外工具时在聊天里请求授权"}},
+			},
+		},
+		gitStatus: GitStatusResult{
+			ProjectID: "proj-1",
+			Branch:    "feat/mobile-delta",
+			Changed:   1,
+			Entries:   []GitEntry{{X: " ", Y: "M", Path: "internal/remote/server.go"}},
+			Stat:      GitText{Text: " internal/remote/server.go | 2 +-\n"},
+			Log:       []GitCommitSummary{{Hash: "abc1234", Short: "abc1234", Subject: "feat: x", Author: "Ada", TimeMS: 1700000000000}},
+		},
+		gitDiff: GitFileDiffResult{
+			Path: "internal/remote/server.go",
+			Work: GitText{Text: "@@ -1 +1 @@\n-old\n+new\n"},
+		},
 	}
 }
 
@@ -183,6 +218,104 @@ func (b *fakeBackend) RequestTerminal(runID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.requested = append(b.requested, runID)
+}
+
+func (b *fakeBackend) ChatSettings(chatID string) (ChatSettings, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.settingsErr != nil {
+		return ChatSettings{}, b.settingsErr
+	}
+	settings, ok := b.settings[chatID]
+	if !ok {
+		return ChatSettings{}, ErrUnknownChat
+	}
+	return settings, nil
+}
+
+// setSettings replaces one chat's projection, proving the next Publish
+// notices the change.
+func (b *fakeBackend) setSettings(chatID string, settings ChatSettings) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.settings[chatID] = settings
+}
+
+func (b *fakeBackend) SetChatModel(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	settings, ok := b.settings[chatID]
+	if !ok {
+		return ErrUnknownChat
+	}
+	settings.Model = value
+	// The write just started; the pending flag is exactly what the app's
+	// setter leaves behind, so the response must describe it.
+	settings.ModelPending = true
+	b.settings[chatID] = settings
+	b.modelSets = append(b.modelSets, value)
+	return nil
+}
+
+func (b *fakeBackend) SetChatEffort(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	settings, ok := b.settings[chatID]
+	if !ok {
+		return ErrUnknownChat
+	}
+	settings.Effort = value
+	settings.EffortPending = true
+	b.settings[chatID] = settings
+	b.effortSets = append(b.effortSets, value)
+	return nil
+}
+
+func (b *fakeBackend) SetChatPermission(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	settings, ok := b.settings[chatID]
+	if !ok {
+		return ErrUnknownChat
+	}
+	settings.Mode = value
+	settings.ModePending = true
+	b.settings[chatID] = settings
+	b.permissionSets = append(b.permissionSets, value)
+	return nil
+}
+
+func (b *fakeBackend) GitStatus(projectID string) (GitStatusResult, error) {
+	b.mu.Lock()
+	gate := b.gitStatusGate
+	err := b.gitStatusErr
+	status := b.gitStatus
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	if err != nil {
+		return GitStatusResult{}, err
+	}
+	return status, nil
+}
+
+func (b *fakeBackend) GitDiff(projectID string, entry GitEntry) (GitFileDiffResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitDiffCalls = append(b.gitDiffCalls, entry)
+	if b.gitDiffErr != nil {
+		return GitFileDiffResult{}, b.gitDiffErr
+	}
+	return b.gitDiff, nil
+}
+
+// settingsWrites reports the values each setter received.
+func (b *fakeBackend) settingsWrites() (models, efforts, permissions []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.modelSets...), append([]string(nil), b.effortSets...),
+		append([]string(nil), b.permissionSets...)
 }
 
 func (b *fakeBackend) setSendErr(err error) {

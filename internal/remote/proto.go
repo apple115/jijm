@@ -15,12 +15,13 @@ const (
 
 // Backend errors are translated to protocol error codes.
 var (
-	ErrUnknownChat = errors.New("unknown_chat")
-	ErrBusy        = errors.New("busy")
-	ErrNotReady    = errors.New("not_ready")
-	ErrStale       = errors.New("stale")
-	ErrUnknownRun  = errors.New("unknown_run")
-	ErrUnsupported = errors.New("unsupported")
+	ErrUnknownChat    = errors.New("unknown_chat")
+	ErrUnknownProject = errors.New("unknown_project")
+	ErrBusy           = errors.New("busy")
+	ErrNotReady       = errors.New("not_ready")
+	ErrStale          = errors.New("stale")
+	ErrUnknownRun     = errors.New("unknown_run")
+	ErrUnsupported    = errors.New("unsupported")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -98,6 +99,98 @@ type ChatItem struct {
 	HasImages       bool   `json:"has_images"`
 }
 
+// ChatSettingsChoice is one selectable value of a chat setting.
+type ChatSettingsChoice struct {
+	Value string `json:"value"`
+	Name  string `json:"name"`
+}
+
+// ChatSettingsMode is one permission mode with its one-line explanation.
+type ChatSettingsMode struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// ChatSettings is the projection of a chat's model, reasoning effort and
+// permission mode. It is cheap to build so Publish can compare one every
+// tick. Models always starts with the default choice whose value is empty.
+type ChatSettings struct {
+	Model         string               `json:"model"`
+	ModelName     string               `json:"model_name"`
+	ModelsLoaded  bool                 `json:"models_loaded"`
+	Models        []ChatSettingsChoice `json:"models"`
+	Effort        string               `json:"effort"`
+	EffortName    string               `json:"effort_name"`
+	Efforts       []ChatSettingsChoice `json:"efforts"`
+	Mode          string               `json:"mode"`
+	ModeName      string               `json:"mode_name"`
+	Modes         []ChatSettingsMode   `json:"modes"`
+	ModelPending  bool                 `json:"model_pending"`
+	ModelError    string               `json:"model_error"`
+	EffortPending bool                 `json:"effort_pending"`
+	EffortError   string               `json:"effort_error"`
+	ModePending   bool                 `json:"mode_pending"`
+	ModeError     string               `json:"mode_error"`
+}
+
+// GitEntry is one porcelain v1 status row. Orig is the previous path of a
+// rename or copy and is omitted otherwise.
+type GitEntry struct {
+	X    string `json:"x"`
+	Y    string `json:"y"`
+	Path string `json:"path"`
+	Orig string `json:"orig,omitempty"`
+}
+
+// GitText is one block of Git output. Truncated says the text was cut before
+// it could exceed one protocol frame; Note explains an empty text that still
+// has something to say, as an untracked directory.
+type GitText struct {
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"`
+	Note      string `json:"note,omitempty"`
+}
+
+// GitCommitSummary is one row of the recent history.
+type GitCommitSummary struct {
+	Hash    string `json:"hash"`
+	Short   string `json:"short"`
+	Subject string `json:"subject"`
+	Author  string `json:"author"`
+	TimeMS  int64  `json:"time_ms"`
+}
+
+// GitStatusResult is one project's working-tree state. Error carries the
+// first command failure's text; the other sections still fill.
+type GitStatusResult struct {
+	ProjectID    string             `json:"project_id"`
+	Branch       string             `json:"branch"`
+	Upstream     string             `json:"upstream,omitempty"`
+	UpstreamGone bool               `json:"upstream_gone,omitempty"`
+	Detached     bool               `json:"detached,omitempty"`
+	NoCommits    bool               `json:"no_commits,omitempty"`
+	Ahead        int                `json:"ahead"`
+	Behind       int                `json:"behind"`
+	Changed      int                `json:"changed"`
+	Untracked    int                `json:"untracked"`
+	Truncated    bool               `json:"truncated,omitempty"`
+	Entries      []GitEntry         `json:"entries"`
+	Stat         GitText            `json:"stat"`
+	Log          []GitCommitSummary `json:"log"`
+	Error        string             `json:"error,omitempty"`
+}
+
+// GitFileDiffResult is one status entry's patch, split by where the change
+// is, like git.FileDiff.
+type GitFileDiffResult struct {
+	Path      string  `json:"path"`
+	Untracked bool    `json:"untracked,omitempty"`
+	Staged    GitText `json:"staged"`
+	Work      GitText `json:"work"`
+	Error     string  `json:"error,omitempty"`
+}
+
 // TerminalText is the latest cached terminal projection for a run. Address is
 // the hc address used by the desktop app and is never sent in events; the
 // terminal.watch result reports it instead.
@@ -153,6 +246,13 @@ type chatEvent struct {
 	Version   uint64     `json:"version"`
 	Items     []ChatItem `json:"items"`
 	Truncated bool       `json:"truncated"`
+}
+
+// chatSettingsEvent is pushed whenever the open chat's settings differ from
+// what that connection last received.
+type chatSettingsEvent struct {
+	ChatID   string       `json:"chat_id"`
+	Settings ChatSettings `json:"settings"`
 }
 
 // chatDeltaEvent is the incremental form of chatEvent. Upsert replaces items
@@ -212,6 +312,8 @@ func errorCode(err error) string {
 		return ""
 	case errors.Is(err, ErrUnknownChat):
 		return "unknown_chat"
+	case errors.Is(err, ErrUnknownProject):
+		return "unknown_project"
 	case errors.Is(err, ErrBusy):
 		return "busy"
 	case errors.Is(err, ErrNotReady):

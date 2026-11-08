@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -161,6 +164,87 @@ func remoteChatItemsFor(items []ChatItem, start int, truncated bool) ([]remote.C
 		kept[i], kept[j] = kept[j], kept[i]
 	}
 	return kept, truncated
+}
+
+// ChatSettings projects one chat's model, reasoning effort and permission
+// mode for the phone's settings chips. It is called on the UI thread and
+// only reads in-memory state, so Publish can afford one call every tick.
+func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ChatSettings{}, remote.ErrUnknownChat
+	}
+	mode := permissionModeForChat(c.meta)
+	settings := remote.ChatSettings{
+		Model:         c.meta.Model,
+		ModelName:     a.composerModelName(c),
+		ModelsLoaded:  c.modelsLoaded,
+		Models:        make([]remote.ChatSettingsChoice, 0, len(c.models)+1),
+		Effort:        c.meta.Effort,
+		EffortName:    effortName(c.meta.Effort),
+		Efforts:       make([]remote.ChatSettingsChoice, 0, len(effortChoices)),
+		Mode:          mode,
+		ModeName:      permissionModeName(mode),
+		Modes:         make([]remote.ChatSettingsMode, 0, len(permissionModeChoices)),
+		ModelPending:  c.modelPending,
+		ModelError:    c.modelError,
+		EffortPending: c.effortPending,
+		EffortError:   c.effortError,
+		ModePending:   c.modePending,
+		ModeError:     c.modeError,
+	}
+	// The default choice is always present, so the chips can always return
+	// to the global preference with an empty value.
+	settings.Models = append(settings.Models, remote.ChatSettingsChoice{Name: "默认"})
+	for _, model := range c.models {
+		name := model.DisplayName
+		if name == "" {
+			name = model.Value
+		}
+		settings.Models = append(settings.Models, remote.ChatSettingsChoice{Value: model.Value, Name: name})
+	}
+	for _, choice := range effortChoices {
+		settings.Efforts = append(settings.Efforts, remote.ChatSettingsChoice{Value: choice, Name: effortName(choice)})
+	}
+	for _, choice := range permissionModeChoices {
+		settings.Modes = append(settings.Modes, remote.ChatSettingsMode{
+			Value:       choice,
+			Name:        permissionModeName(choice),
+			Description: permissionModeDescription(choice),
+		})
+	}
+	return settings, nil
+}
+
+// SetChatModel applies a model choice from the phone. The acknowledgement
+// arrives later, exactly like a desktop click.
+func (a *App) SetChatModel(chatID, value string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	a.setChatModel(c, value)
+	return nil
+}
+
+// SetChatEffort applies a reasoning-effort choice from the phone.
+func (a *App) SetChatEffort(chatID, value string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	a.setChatEffort(c, value)
+	return nil
+}
+
+// SetChatPermission applies a permission-mode choice from the phone.
+func (a *App) SetChatPermission(chatID, value string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	a.setChatPermissionMode(c, value)
+	return nil
 }
 
 // SubscribeChat replays a chat's transcript if this process has not tried
@@ -436,6 +520,32 @@ var newMobileServer = func(cfg remote.Config, backend remote.Backend, post func(
 	return remote.New(cfg, backend, post)
 }
 
+var (
+	mobileLogOnce   sync.Once
+	mobileLogHandle *log.Logger
+)
+
+// mobileLog returns the listener's diagnostic logger. It appends to
+// ~/Library/Logs/jijm/mobile.log and mirrors every line to stderr; log.Logger
+// serializes the concurrent callers. It is opened once on first use. The
+// listener never logs PSK or certificate material.
+func mobileLog() *log.Logger {
+	mobileLogOnce.Do(func() {
+		writers := []io.Writer{os.Stderr}
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, "Library", "Logs", "jijm")
+			if err := os.MkdirAll(dir, 0o755); err == nil {
+				path := filepath.Join(dir, "mobile.log")
+				if f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					writers = append(writers, f)
+				}
+			}
+		}
+		mobileLogHandle = log.New(io.MultiWriter(writers...), "jijm mobile: ", log.LstdFlags|log.Lmicroseconds)
+	})
+	return mobileLogHandle
+}
+
 // mobilePairingState is the pairing modal's state. The URI contains the
 // device PSK, so it is never logged, notified, or persisted anywhere but
 // mobile.json (spec 8.3).
@@ -566,6 +676,7 @@ func (a *App) startMobile() error {
 		KeyPEM:  []byte(cfg.KeyPEM),
 		Devices: append([]remote.Device(nil), cfg.Devices...),
 		Hosts:   a.mobileHosts,
+		Logf:    mobileLog().Printf,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false

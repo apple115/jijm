@@ -146,6 +146,15 @@ type fixtureBackend struct {
 	items        map[string][]remote.ChatItem
 	chatVersions map[string]uint64
 	terminals    map[string]string
+	settings     fixtureSettings
+}
+
+// fixtureSettings is the canned chat settings the setters change in memory,
+// so the smoke test sees a chip change on the next push.
+type fixtureSettings struct {
+	model  string
+	effort string
+	mode   string
 }
 
 func newFixtureBackend() *fixtureBackend {
@@ -242,6 +251,7 @@ func newFixtureBackend() *fixtureBackend {
 		items:        map[string][]remote.ChatItem{},
 		chatVersions: map[string]uint64{},
 		terminals:    map[string]string{},
+		settings:     fixtureSettings{model: "sonnet", effort: "high", mode: "default"},
 	}
 
 	b.items["refine-workspace"] = []remote.ChatItem{
@@ -548,6 +558,215 @@ func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 // RequestTerminal implements remote.Backend; the fixture's text is already
 // in memory, so there is nothing to refresh.
 func (b *fixtureBackend) RequestTerminal(runID string) {}
+
+// ChatSettings implements remote.Backend with canned choices, so the phone
+// shows all three chips loaded.
+func (b *fixtureBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ChatSettings{}, remote.ErrUnknownChat
+	}
+	return b.settingsLocked(), nil
+}
+
+// SetChatModel implements remote.Backend.
+func (b *fixtureBackend) SetChatModel(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	b.settings.model = value
+	return nil
+}
+
+// SetChatEffort implements remote.Backend.
+func (b *fixtureBackend) SetChatEffort(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	b.settings.effort = value
+	return nil
+}
+
+// SetChatPermission implements remote.Backend.
+func (b *fixtureBackend) SetChatPermission(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	b.settings.mode = value
+	return nil
+}
+
+func (b *fixtureBackend) settingsLocked() remote.ChatSettings {
+	return remote.ChatSettings{
+		Model:        b.settings.model,
+		ModelName:    fixtureModelName(b.settings.model),
+		ModelsLoaded: true,
+		Models: []remote.ChatSettingsChoice{
+			{Value: "", Name: "默认"},
+			{Value: "sonnet", Name: "Sonnet 4.5"},
+			{Value: "opus", Name: "Opus 5.5"},
+		},
+		Effort:     b.settings.effort,
+		EffortName: fixtureEffortName(b.settings.effort),
+		Efforts: []remote.ChatSettingsChoice{
+			{Value: "", Name: "继承"},
+			{Value: "low", Name: "low"},
+			{Value: "medium", Name: "medium"},
+			{Value: "high", Name: "high"},
+			{Value: "xhigh", Name: "xhigh"},
+			{Value: "max", Name: "max"},
+		},
+		Mode:     b.settings.mode,
+		ModeName: fixtureModeName(b.settings.mode),
+		Modes: []remote.ChatSettingsMode{
+			{Value: "dontAsk", Name: "仅 hc", Description: "未预授权的工具直接拒绝、不弹窗"},
+			{Value: "default", Name: "询问", Description: "需要额外工具时在聊天里请求授权"},
+			{Value: "acceptEdits", Name: "自动编辑", Description: "文件编辑自动允许、其他敏感操作仍请求授权"},
+			{Value: "plan", Name: "计划", Description: "只读规划、不执行修改"},
+			{Value: "auto", Name: "自动", Description: "分类器判断、无法判断时请求授权"},
+		},
+	}
+}
+
+func fixtureModelName(value string) string {
+	switch value {
+	case "":
+		return "默认"
+	case "sonnet":
+		return "Sonnet 4.5"
+	case "opus":
+		return "Opus 5.5"
+	default:
+		return value
+	}
+}
+
+func fixtureEffortName(value string) string {
+	if value == "" {
+		return "继承"
+	}
+	return value
+}
+
+func fixtureModeName(value string) string {
+	switch value {
+	case "default":
+		return "询问"
+	case "acceptEdits":
+		return "自动编辑"
+	case "plan":
+		return "计划"
+	case "auto":
+		return "自动"
+	default:
+		return "仅 hc"
+	}
+}
+
+// GitStatus implements remote.Backend with a canned working tree that
+// matches the design's mobile Git rows.
+func (b *fixtureBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasProjectLocked(projectID) {
+		return remote.GitStatusResult{}, remote.ErrUnknownProject
+	}
+	now := time.Now()
+	return remote.GitStatusResult{
+		ProjectID: projectID,
+		Branch:    "feat/mobile-delta",
+		Upstream:  "origin/feat/mobile-delta",
+		Ahead:     2,
+		Changed:   3,
+		Entries: []remote.GitEntry{
+			{X: " ", Y: "M", Path: "internal/remote/server.go"},
+			{X: " ", Y: "M", Path: "internal/remote/proto.go"},
+			{X: "A", Y: " ", Path: "ios/JijmMobile/Model/LocalCache.swift"},
+			{X: " ", Y: "M", Path: "ios/JijmMobile/Views/ChatView.swift"},
+		},
+		Stat: remote.GitText{Text: strings.Join([]string{
+			" internal/remote/proto.go              | 44 ++++++++++++++",
+			" internal/remote/server.go             | 98 ++++++++++++++++++++++++++--",
+			" ios/JijmMobile/Model/LocalCache.swift | 18 +++++",
+			" ios/JijmMobile/Views/ChatView.swift   | 11 ++--",
+			" 4 files changed, 158 insertions(+), 13 deletions(-)",
+		}, "\n") + "\n"},
+		Log: []remote.GitCommitSummary{
+			{
+				Hash: "9f2c1ab7d3e4f5061728394a5b6c7d8e9f0a1b2c", Short: "9f2c1ab",
+				Subject: "feat(mobile): sync open chats with deltas and a local cache",
+				Author:  "apple115", TimeMS: now.Add(-90 * time.Minute).UnixMilli(),
+			},
+			{
+				Hash: "07c7db21c3d4e5f60718293a4b5c6d7e8f901234", Short: "07c7db2",
+				Subject: "feat(ios): send shortcut keys from the full-screen terminal",
+				Author:  "apple115", TimeMS: now.Add(-4 * time.Hour).UnixMilli(),
+			},
+		},
+	}, nil
+}
+
+// GitDiff implements remote.Backend with a small plausible patch for the
+// requested path.
+func (b *fixtureBackend) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasProjectLocked(projectID) {
+		return remote.GitFileDiffResult{}, remote.ErrUnknownProject
+	}
+	path := entry.Path
+	result := remote.GitFileDiffResult{Path: path}
+	patch := strings.Join([]string{
+		"diff --git a/" + path + " b/" + path,
+		"--- a/" + path,
+		"+++ b/" + path,
+		"@@ -1,4 +1,6 @@",
+		" package fixture",
+		" ",
+		`-import "fmt"`,
+		"+import (",
+		`+	"fmt"`,
+		"+	\"strings\"",
+		"+)",
+	}, "\n") + "\n"
+	if entry.X == "?" && entry.Y == "?" {
+		result.Untracked = true
+		result.Staged = remote.GitText{Text: strings.Join([]string{
+			"diff --git a/" + path + " b/" + path,
+			"new file mode 100644",
+			"--- /dev/null",
+			"+++ b/" + path,
+			"@@ -0,0 +1,3 @@",
+			"+package fixture",
+			"+",
+			"+// new file",
+		}, "\n") + "\n"}
+		return result, nil
+	}
+	if entry.X != " " {
+		result.Staged = remote.GitText{Text: patch}
+	}
+	if entry.Y != " " {
+		result.Work = remote.GitText{Text: patch}
+	}
+	return result, nil
+}
+
+func (b *fixtureBackend) hasProjectLocked(projectID string) bool {
+	for _, project := range b.projects {
+		if project.ID == projectID {
+			return true
+		}
+	}
+	return false
+}
 
 func (b *fixtureBackend) itemID(kind string) string {
 	b.nextID++

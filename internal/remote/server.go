@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/quic-go/quic-go"
 )
@@ -97,13 +98,23 @@ type Config struct {
 	// SyncEpoch overrides the random per-process epoch reported in hello.
 	// Tests use it to compare epochs deterministically.
 	SyncEpoch string
+	// Logf receives connection diagnostics. It is optional; nil discards them.
+	// Callers must never pass PSK or certificate material.
+	Logf func(format string, args ...any)
 }
 
-// Backend is implemented by the desktop App. Its methods run on the UI thread
-// and must only read in-memory state or start asynchronous work.
+// Backend is implemented by the desktop App. Except for the two Git reads,
+// its methods run on the UI thread and must only read in-memory state or
+// start asynchronous work. GitStatus and GitDiff block for up to ~45s and
+// must be called from a background goroutine; their implementations post the
+// project lookup to the UI thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
+	ChatSettings(chatID string) (ChatSettings, error)
+	SetChatModel(chatID, value string) error
+	SetChatEffort(chatID, value string) error
+	SetChatPermission(chatID, value string) error
 	SubscribeChat(chatID string) error
 	Send(chatID, text string) error
 	NewChat(projectID string) (string, error)
@@ -112,6 +123,72 @@ type Backend interface {
 	SendRunKeys(runID string, keys []string) error
 	Terminal(runID string) (TerminalText, bool)
 	RequestTerminal(runID string)
+	GitStatus(projectID string) (GitStatusResult, error)
+	GitDiff(projectID string, entry GitEntry) (GitFileDiffResult, error)
+}
+
+// The fixed vocabularies the setters accept. They mirror the desktop app's
+// effortChoices and permissionModeChoices; the wire rejects anything else.
+var (
+	effortValues         = []string{"", "low", "medium", "high", "xhigh", "max"}
+	permissionModeValues = []string{"dontAsk", "default", "acceptEdits", "plan", "auto"}
+)
+
+func validEffortValue(value string) bool {
+	for _, choice := range effortValues {
+		if value == choice {
+			return true
+		}
+	}
+	return false
+}
+
+func validPermissionModeValue(value string) bool {
+	for _, choice := range permissionModeValues {
+		if value == choice {
+			return true
+		}
+	}
+	return false
+}
+
+// maxGitTextBytes caps one GitText so a status or diff response always fits
+// one encrypted frame. A diff result carries two sections, so even both at
+// the cap stay well under MaxFrameSize.
+const maxGitTextBytes = 300 << 10
+
+// clampGitText cuts text over the cap at a UTF-8 boundary and marks it.
+func clampGitText(t GitText) GitText {
+	if len(t.Text) <= maxGitTextBytes {
+		return t
+	}
+	cut := maxGitTextBytes
+	for cut > 0 && !utf8.RuneStart(t.Text[cut]) {
+		cut--
+	}
+	t.Text = t.Text[:cut]
+	t.Truncated = true
+	return t
+}
+
+// nonNilGitStatus makes the list fields arrays even for a backend that left
+// them nil, so the client never decodes null into a non-optional list.
+func nonNilGitStatus(result GitStatusResult) GitStatusResult {
+	if result.Entries == nil {
+		result.Entries = []GitEntry{}
+	}
+	if result.Log == nil {
+		result.Log = []GitCommitSummary{}
+	}
+	result.Stat = clampGitText(result.Stat)
+	return result
+}
+
+// clampGitDiffResult applies the per-section text cap to one file diff.
+func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
+	result.Staged = clampGitText(result.Staged)
+	result.Work = clampGitText(result.Work)
+	return result
 }
 
 // Server is the QUIC listener embedded in the desktop app.
@@ -145,6 +222,9 @@ type Server struct {
 	// budgets keep normal traffic under the cap, so a nonzero value means
 	// a producer exceeded them.
 	sealFailures atomic.Uint64
+
+	// connSeq gives each serveConn a short id for diagnostic logs.
+	connSeq atomic.Uint64
 }
 
 type listCache struct {
@@ -173,6 +253,9 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 	if cfg.ALPN == "" {
 		cfg.ALPN = ALPN
 	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
 	if post == nil {
 		post = func(fn func()) { fn() }
 	}
@@ -192,6 +275,15 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 	}
 }
 
+// logf writes one diagnostic line through the configured logger, or drops it
+// when none is configured. The logger owns serialization across goroutines.
+func (s *Server) logf(format string, args ...any) {
+	if s == nil || s.cfg.Logf == nil {
+		return
+	}
+	s.cfg.Logf(format, args...)
+}
+
 // newSyncEpoch returns a random 8-byte hex token identifying this process.
 func newSyncEpoch() string {
 	var buf [8]byte
@@ -209,6 +301,7 @@ func (s *Server) Start() error {
 	s.mu.Lock()
 	if s.ln != nil {
 		s.mu.Unlock()
+		s.logf("start failed: server already started")
 		return errors.New("remote: server already started")
 	}
 	port := s.cfg.Port
@@ -217,15 +310,18 @@ func (s *Server) Start() error {
 	}
 	if port < MinPort || port > MaxPort {
 		s.mu.Unlock()
+		s.logf("start failed: port %d out of range", port)
 		return fmt.Errorf("remote: port %d out of range", port)
 	}
 	if len(s.cfg.CertPEM) == 0 || len(s.cfg.KeyPEM) == 0 {
 		s.mu.Unlock()
+		s.logf("start failed: no certificate configured")
 		return errors.New("remote: server has no certificate")
 	}
 	tlsConfig, err := NewTLSConfig(s.cfg.CertPEM, s.cfg.KeyPEM)
 	if err != nil {
 		s.mu.Unlock()
+		s.logf("start failed: tls: %v", err)
 		return err
 	}
 	tlsConfig.NextProtos = []string{s.cfg.ALPN}
@@ -241,12 +337,16 @@ func (s *Server) Start() error {
 	})
 	if err != nil {
 		s.mu.Unlock()
+		s.logf("start failed: listen %s: %v", addr, err)
 		return err
 	}
 	s.ln = ln
 	s.addr = ln.Addr()
 	s.closed = false
+	boundAddr := s.addr
+	deviceCount := len(s.devices)
 	s.mu.Unlock()
+	s.logf("start: listening on %s devices=%d", boundAddr, deviceCount)
 	go s.acceptLoop(ln)
 	return nil
 }
@@ -269,6 +369,7 @@ func (s *Server) Stop() {
 		conns = append(conns, c)
 	}
 	s.mu.Unlock()
+	s.logf("stop: closing listener and %d connections", len(conns))
 	if ln != nil {
 		_ = ln.Close()
 	}
@@ -441,6 +542,13 @@ func (s *Server) Publish() {
 			c.pushRaw(projectsFrame)
 		}
 		if chatID, version := c.chatState(); chatID != "" {
+			// Settings are cheap enough to read every tick; only a change
+			// from what this connection last received becomes an event.
+			// They go before the chat projection so a resync's extra settings
+			// push never trails a chat.delta the client is merging.
+			if settings, err := s.backend.ChatSettings(chatID); err == nil {
+				c.pushSettings(chatID, settings, resync)
+			}
 			if chat, err := s.backend.Chat(chatID); err == nil && (resync || chat.Version != version) {
 				c.setChat(chatID, chat.Version)
 				s.pushChatUpdate(c, chatID, chat)
@@ -549,12 +657,22 @@ func (s *Server) acceptLoop(ln *quic.Listener) {
 func (s *Server) admit(qconn *quic.Conn) bool {
 	ip := connIPPString(qconn)
 	s.mu.Lock()
-	if s.closed || len(s.conns) >= maxConnections {
-		s.mu.Unlock()
+	closed := s.closed
+	count := len(s.conns)
+	s.mu.Unlock()
+	if closed {
+		s.logf("admit rejected: server closed ip=%s", ip)
 		return false
 	}
-	s.mu.Unlock()
-	return s.allowHandshake(ip, time.Now())
+	if count >= maxConnections {
+		s.logf("admit rejected: connection cap ip=%s conns=%d max=%d", ip, count, maxConnections)
+		return false
+	}
+	if !s.allowHandshake(ip, time.Now()) {
+		return false
+	}
+	s.logf("admitted ip=%s conns=%d", ip, count)
+	return true
 }
 
 func connIPPString(qconn *quic.Conn) string {
@@ -567,7 +685,6 @@ func connIPPString(qconn *quic.Conn) string {
 
 func (s *Server) allowHandshake(ip string, now time.Time) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cutoff := now.Add(-handshakeWindow)
 	times := s.handshakeTimes[ip]
 	kept := times[:0]
@@ -578,13 +695,19 @@ func (s *Server) allowHandshake(ip string, now time.Time) bool {
 	}
 	if len(kept) >= maxHandshakeAttempts {
 		s.handshakeTimes[ip] = kept
+		attempts := len(kept)
+		s.mu.Unlock()
+		s.logf("admit rejected: rate limit ip=%s attempts=%d window=%s", ip, attempts, handshakeWindow)
 		return false
 	}
 	s.handshakeTimes[ip] = append(kept, now)
+	s.mu.Unlock()
 	return true
 }
 
-func (s *Server) device(id string) (Device, bool) {
+// device resolves a hello's device id. When ok is false, reason names which
+// condition rejected it: an unknown id or an expired pending pairing.
+func (s *Server) device(id string) (Device, bool, string) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -597,11 +720,11 @@ func (s *Server) device(id string) (Device, bool) {
 		// valid across restarts.
 		if d.LastSeen == 0 && d.PairedAt > 0 &&
 			now.Sub(time.UnixMilli(d.PairedAt)) > PendingPairingTTL {
-			return Device{}, false
+			return Device{}, false, "expired pending pairing"
 		}
-		return d, true
+		return d, true, ""
 	}
-	return Device{}, false
+	return Device{}, false, "unknown device id"
 }
 
 func (s *Server) touchDevice(id string) {
@@ -644,6 +767,7 @@ type conn struct {
 	mu               sync.Mutex
 	chatID           string
 	chatVersion      uint64
+	settingsSig      string
 	runID            string
 	resync           bool
 	lastTerminalAt   time.Time
@@ -651,6 +775,9 @@ type conn struct {
 }
 
 func (s *Server) serveConn(qconn *quic.Conn) {
+	id := fmt.Sprintf("c%d", s.connSeq.Add(1))
+	ip := connIPPString(qconn)
+	s.logf("conn %s ip=%s: opened", id, ip)
 	c := &conn{
 		srv:    s,
 		qconn:  qconn,
@@ -661,11 +788,14 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		s.logf("conn %s ip=%s: rejected, server closed", id, ip)
 		_ = qconn.CloseWithError(0, "")
 		return
 	}
 	s.conns[c] = struct{}{}
+	count := len(s.conns)
 	s.mu.Unlock()
+	s.logf("conn %s ip=%s: registered conns=%d", id, ip, count)
 	defer func() {
 		s.removeConn(c)
 		c.close()
@@ -679,6 +809,7 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	stream, err := qconn.AcceptStream(ctx)
 	cancel()
 	if err != nil {
+		s.logf("conn %s ip=%s: accept stream: %v", id, ip, err)
 		return
 	}
 	c.stream = stream
@@ -687,33 +818,41 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	line, err := readHandshakeLine(stream, maxHandshakeLine)
 	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
+		s.logf("conn %s ip=%s: read hello: %v", id, ip, err)
 		return
 	}
 	var hello helloMessage
 	if err := json.Unmarshal(line, &hello); err != nil {
+		s.logf("conn %s ip=%s: decode hello: %v", id, ip, err)
 		return
 	}
 	if hello.T != "hello" || hello.V != ProtocolVersion {
+		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, ip, hello.T, hello.V)
 		return
 	}
-	device, ok := s.device(hello.DeviceID)
+	device, ok, reason := s.device(hello.DeviceID)
 	if !ok {
+		s.logf("conn %s ip=%s: device %q rejected: %s", id, ip, hello.DeviceID, reason)
 		return
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(hello.CNonce)
 	if err != nil || len(nonce) != 32 {
+		s.logf("conn %s ip=%s: bad nonce device=%q size=%d err=%v", id, ip, hello.DeviceID, len(nonce), err)
 		return
 	}
 	proof, err := base64.RawURLEncoding.DecodeString(hello.Proof)
 	if err != nil || len(proof) != 32 {
+		s.logf("conn %s ip=%s: bad proof device=%q size=%d err=%v", id, ip, hello.DeviceID, len(proof), err)
 		return
 	}
 	if !hmac.Equal(proof, HelloProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce)) {
+		s.logf("conn %s ip=%s: proof mismatch device=%q", id, ip, hello.DeviceID)
 		return
 	}
 
 	sNonce, err := randomToken(32)
 	if err != nil {
+		s.logf("conn %s ip=%s: server nonce: %v", id, ip, err)
 		return
 	}
 	welcome, err := json.Marshal(welcomeMessage{
@@ -723,12 +862,14 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 		Proof:  base64.RawURLEncoding.EncodeToString(WelcomeProof(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)),
 	})
 	if err != nil {
+		s.logf("conn %s ip=%s: encode welcome: %v", id, ip, err)
 		return
 	}
 	_ = stream.SetWriteDeadline(deadline)
 	_, err = stream.Write(append(welcome, '\n'))
 	_ = stream.SetWriteDeadline(time.Time{})
 	if err != nil {
+		s.logf("conn %s ip=%s: write welcome: %v", id, ip, err)
 		return
 	}
 
@@ -747,14 +888,17 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
 	c.pushEvent("hello", helloEv)
+	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, ip, c.deviceID, c.deviceName, s.Connected())
 
 	for {
 		frame, err := readWireFrame(stream)
 		if err != nil {
+			s.logf("conn %s ip=%s: read frame: %v", id, ip, err)
 			return
 		}
 		plaintext, err := c.codec.Open(DirectionC2S, frame)
 		if err != nil {
+			s.logf("conn %s ip=%s: frame authentication: %v", id, ip, err)
 			return
 		}
 		var req request
@@ -890,6 +1034,34 @@ func (c *conn) chatState() (string, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.chatID, c.chatVersion
+}
+
+// pushSettings sends chat.settings when the projection differs from the one
+// this connection last received, and stores the new signature. force pushes
+// on a resync, where the client is expected to rebuild its whole view.
+func (c *conn) pushSettings(chatID string, settings ChatSettings, force bool) {
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return
+	}
+	sig := string(raw)
+	c.mu.Lock()
+	changed := force || c.settingsSig != sig
+	if changed {
+		c.settingsSig = sig
+	}
+	c.mu.Unlock()
+	if changed {
+		c.pushEvent("chat.settings", chatSettingsEvent{ChatID: chatID, Settings: settings})
+	}
+}
+
+// clearSettings forgets the last settings projection, so a later open of the
+// same chat pushes even if the values happen to match.
+func (c *conn) clearSettings() {
+	c.mu.Lock()
+	c.settingsSig = ""
+	c.mu.Unlock()
 }
 
 // pushChatOpen answers a chat.open. A client that echoes the matching server
@@ -1111,6 +1283,8 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var snapshot ChatSnapshot
+		var settings ChatSettings
+		var settingsErr error
 		var callErr error
 		if !s.callUI(func() {
 			if err := s.backend.SubscribeChat(params.ChatID); err != nil {
@@ -1118,6 +1292,10 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			snapshot, callErr = s.backend.Chat(params.ChatID)
+			if callErr != nil {
+				return
+			}
+			settings, settingsErr = s.backend.ChatSettings(params.ChatID)
 		}) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
@@ -1127,11 +1305,16 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		c.setChat(params.ChatID, snapshot.Version)
+		c.clearSettings()
 		c.respond(req.ID, map[string]any{})
 		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
+		if settingsErr == nil {
+			c.pushSettings(params.ChatID, settings, true)
+		}
 
 	case "chat.close":
 		c.setChat("", 0)
+		c.clearSettings()
 		c.respond(req.ID, map[string]any{})
 
 	case "chat.send":
@@ -1153,6 +1336,70 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		c.respond(req.ID, map[string]any{})
+
+	case "chat.settings":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		var settings ChatSettings
+		var callErr error
+		if !s.callUI(func() { settings, callErr = s.backend.ChatSettings(params.ChatID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, settings)
+
+	case "chat.set_model", "chat.set_effort", "chat.set_permission":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Value  string `json:"value"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		var setter func(chatID, value string) error
+		switch req.Method {
+		case "chat.set_model":
+			setter = s.backend.SetChatModel
+		case "chat.set_effort":
+			if !validEffortValue(params.Value) {
+				c.respondError(req.ID, "bad_request", "unknown effort")
+				return
+			}
+			setter = s.backend.SetChatEffort
+		default:
+			if !validPermissionModeValue(params.Value) {
+				c.respondError(req.ID, "bad_request", "unknown permission mode")
+				return
+			}
+			setter = s.backend.SetChatPermission
+		}
+		var settings ChatSettings
+		var callErr error
+		if !s.callUI(func() {
+			if err := setter(params.ChatID, params.Value); err != nil {
+				callErr = err
+				return
+			}
+			settings, callErr = s.backend.ChatSettings(params.ChatID)
+		}) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, settings)
 
 	case "chat.new":
 		var params struct {
@@ -1281,6 +1528,44 @@ func (c *conn) handleRequest(req request) {
 	case "terminal.unwatch":
 		c.clearRun()
 		c.respond(req.ID, map[string]any{})
+
+	case "git.status":
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		// Git reads may block for tens of seconds. The goroutine keeps the
+		// read loop free to answer chat requests on this connection; sendMu
+		// serializes the response with every other push.
+		go func() {
+			result, err := s.backend.GitStatus(params.ProjectID)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, nonNilGitStatus(result))
+		}()
+
+	case "git.diff":
+		var params struct {
+			ProjectID string   `json:"project_id"`
+			Entry     GitEntry `json:"entry"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		go func() {
+			result, err := s.backend.GitDiff(params.ProjectID, params.Entry)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampGitDiffResult(result))
+		}()
 
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})
