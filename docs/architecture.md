@@ -1046,7 +1046,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 **传输与安全**
 
-- QUIC，ALPN `jijm/1`，TLS 1.3；服务端用自签 ECDSA P-256 证书，手机固定证书 DER 的 SHA-256 指纹，不依赖系统信任链。每条连接一条双向流；最多 8 条并发连接，空闲 30s、keepalive 10s、握手 5s。
+- QUIC，ALPN `jijm/1`，TLS 1.3；服务端用自签 ECDSA P-256 证书，手机固定证书 DER 的 SHA-256 指纹，不依赖系统信任链。每条连接一条双向流；最多 16 条并发连接，空闲 120s、keepalive 10s、握手 5s。
 - 配对链接 `jijm://pair?...` 携带设备 id、主机、端口、证书指纹和每设备 32 字节 PSK；桌面设置里显示二维码，也可复制链接。PSK 只存在于桌面 `mobile.json`（0600）和手机 Keychain，**从不上线**。
 - 握手：客户端 `hello` 带 nonce 和 HMAC-SHA256 证明；服务端 `welcome` 带回 nonce 和证明。双方用 HKDF-SHA256 派生 `c2s` / `s2c` 两把会话密钥。
 - 握手后每个帧是 `[u32 LE 长度][ChaCha20-Poly1305 密文+tag]`；nonce 由方向字节 + 11 字节大端计数器组成，AAD 是方向字节。乱序、重放、篡改、超长帧一律断开。这就是 TLS 之上的应用层端到端加密：即使将来加入中继或 TLS 终止点，内容仍不可读。

@@ -53,9 +53,9 @@ final class QUICTransport: @unchecked Sendable {
         chunkContinuation = continuation
 
         // Transport parameters accepted by quic-go in the spike:
-        // ALPN jijm/1, 30s idle timeout, up to 8 bidirectional streams.
+        // ALPN jijm/1, 120s idle timeout, up to 8 bidirectional streams.
         let quic = NWProtocolQUIC.Options(alpn: [JijmProtocol.alpn])
-        quic.idleTimeout = 30_000
+        quic.idleTimeout = 120_000
         quic.initialMaxStreamsBidirectional = 8
 
         let expected = certFingerprint.lowercased()

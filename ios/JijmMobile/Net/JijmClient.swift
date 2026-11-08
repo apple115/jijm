@@ -265,6 +265,15 @@ actor JijmClient: JijmClientProtocol {
 
     private var receiveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    /// One writer per committed connection. Requests enqueue sealed frames on
+    /// the actor; this task drains them one at a time so the transport sees
+    /// exactly the order the codec sealed them in.
+    private var sendTask: Task<Void, Never>?
+    private var sendContinuation: AsyncStream<Data>.Continuation?
+    /// Bumped on every commit and teardown. A writer or receive loop that
+    /// belongs to an older connection ignores its failure, so a stale
+    /// connection cannot schedule a second retry for the current one.
+    private var connectionID: UInt64 = 0
     private var attempt = 0
     private var intentionalDisconnect = false
     /// Set by `connect()` and cleared by `disconnect()`/`pair()`. A path
@@ -787,11 +796,11 @@ actor JijmClient: JijmClientProtocol {
         codec: JijmFrameCodec,
         host: String
     ) {
-        if let old = transport {
-            receiveTask?.cancel()
-            receiveTask = nil
-            old.close()
-        }
+        receiveTask?.cancel()
+        receiveTask = nil
+        stopSendLoop()
+        transport?.close()
+        connectionID &+= 1
         transport = candidate
         self.reader = reader
         self.codec = codec
@@ -799,7 +808,8 @@ actor JijmClient: JijmClientProtocol {
         wakeRequested = false
         setState(.ready)
         ConnectionLog.shared.info("commit host=\(host) state -> ready")
-        startReceiveLoop()
+        startReceiveLoop(connectionID: connectionID)
+        startSendLoop(transport: candidate, connectionID: connectionID)
     }
 
     private func authenticate(
@@ -876,10 +886,66 @@ actor JijmClient: JijmClientProtocol {
     private func closeTransport() {
         receiveTask?.cancel()
         receiveTask = nil
+        stopSendLoop()
+        connectionID &+= 1
         transport?.close()
         transport = nil
         reader = nil
         codec = nil
+    }
+
+    private func stopSendLoop() {
+        sendContinuation?.finish()
+        sendContinuation = nil
+        sendTask?.cancel()
+        sendTask = nil
+    }
+
+    /// One writer per committed connection. The actor yields sealed frames in
+    /// nonce order; this task sends them one at a time, so concurrent requests
+    /// cannot reorder the wire writes and trip the server's frame codec.
+    private func startSendLoop(transport: any JijmTransport, connectionID: UInt64) {
+        let (frames, continuation) = AsyncStream<Data>.makeStream(
+            of: Data.self,
+            bufferingPolicy: .unbounded
+        )
+        sendContinuation = continuation
+        sendTask = Task { [weak self] in
+            for await frame in frames {
+                guard !Task.isCancelled else { return }
+                do {
+                    try await transport.sendFrame(frame)
+                } catch {
+                    await self?.handleSendFailure(
+                        error,
+                        transport: transport,
+                        connectionID: connectionID
+                    )
+                    return
+                }
+            }
+        }
+    }
+
+    /// A failed write means the connection cannot carry frames any more.
+    /// Tear it down and schedule the retry exactly once. A failure reported
+    /// by a writer whose connection already ended is ignored, so the receive
+    /// loop and the writer cannot both schedule a retry for the same drop.
+    private func handleSendFailure(
+        _ error: Error,
+        transport failedTransport: any JijmTransport,
+        connectionID failedConnectionID: UInt64
+    ) {
+        guard failedConnectionID == connectionID,
+              let current = transport,
+              (current as AnyObject) === (failedTransport as AnyObject) else {
+            ConnectionLog.shared.debug("send loop failure ignored: stale connection")
+            return
+        }
+        ConnectionLog.shared.error("send loop error=\(String(describing: error))")
+        closeTransport()
+        failAllPending(JijmClientError.disconnected)
+        scheduleRetry(after: error)
     }
 
     private func scheduleRetry(after error: Error) {
@@ -942,14 +1008,18 @@ actor JijmClient: JijmClientProtocol {
 
     // MARK: Receive loop
 
-    private func startReceiveLoop() {
+    private func startReceiveLoop(connectionID: UInt64) {
         receiveTask?.cancel()
         receiveTask = Task { [weak self] in
-            await self?.runReceiveLoop()
+            await self?.runReceiveLoop(connectionID: connectionID)
         }
     }
 
-    private func runReceiveLoop() async {
+    private func runReceiveLoop(connectionID: UInt64) async {
+        guard connectionID == self.connectionID else {
+            ConnectionLog.shared.debug("receive loop start skipped: stale connection")
+            return
+        }
         guard let reader, let codec else {
             ConnectionLog.shared.error("receive loop start skipped: reader or codec missing")
             return
@@ -967,6 +1037,10 @@ actor JijmClient: JijmClientProtocol {
             let intentional = intentionalDisconnect
             ConnectionLog.shared.error("receive loop error=\(errorDescription) task_cancelled=\(Task.isCancelled) intentional_disconnect=\(intentional)")
             guard !Task.isCancelled, !intentionalDisconnect else { return }
+            guard connectionID == self.connectionID else {
+                ConnectionLog.shared.debug("receive loop failure ignored: stale connection")
+                return
+            }
             closeTransport()
             failAllPending(JijmClientError.disconnected)
             scheduleRetry(after: error)
@@ -1072,7 +1146,12 @@ actor JijmClient: JijmClientProtocol {
         params: [String: JSONValue]? = nil,
         timeout: TimeInterval = JijmClient.requestTimeout
     ) async throws -> JSONValue {
-        guard stateValue == .ready, let transport, let codec else {
+        // Sealing and enqueueing happen together on the actor, so the writer
+        // receives frames in nonce order even when requests overlap.
+        guard stateValue == .ready,
+              transport != nil,
+              let codec,
+              let sendContinuation else {
             throw JijmClientError.notConnected
         }
         let id = nextRequestID
@@ -1086,12 +1165,8 @@ actor JijmClient: JijmClientProtocol {
         scheduleTimeout(for: id, timeout: timeout)
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
-            Task { [weak self] in
-                do {
-                    try await transport.sendFrame(frame)
-                } catch {
-                    await self?.failRequest(id, error: error)
-                }
+            if case .terminated = sendContinuation.yield(frame) {
+                failRequest(id, error: JijmClientError.disconnected)
             }
         }
     }

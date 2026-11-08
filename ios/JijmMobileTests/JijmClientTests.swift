@@ -19,7 +19,11 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private let startedContinuation: AsyncStream<Void>.Continuation
 
     private let lock = NSLock()
+    private let decodeLock = NSLock()
     private let gate = AsyncGate()
+    private let sendGate = AsyncGate()
+    private let sendEntryStream: AsyncStream<Int>
+    private let sendEntryContinuation: AsyncStream<Int>.Continuation
     private let pairing: JijmPairing
     private let gated: Bool
     private let helloHosts: [String]?
@@ -32,6 +36,11 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private var requestsValue: [CapturedRequest] = []
     private var resultsValue: [String: Any] = [:]
     private var droppedMethodsValue: Set<String> = []
+    private var gateSendsValue = false
+    private var sendEntryCountValue = 0
+    private var sendsInFlightValue = 0
+    private var maxConcurrentSendsValue = 0
+    private var sendErrorValue: Error?
 
     init(
         pairing: JijmPairing,
@@ -51,6 +60,9 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         let (started, startedContinuation) = AsyncStream.makeStream(of: Void.self)
         self.startedStream = started
         self.startedContinuation = startedContinuation
+        let (sendEntries, sendEntryContinuation) = AsyncStream.makeStream(of: Int.self)
+        self.sendEntryStream = sendEntries
+        self.sendEntryContinuation = sendEntryContinuation
     }
 
     var connectCount: Int {
@@ -101,6 +113,56 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
 
     func release() {
         gate.open()
+    }
+
+    /// Parks the first `sendFrame` inside the transport until `releaseSends()`.
+    /// Later sends run normally; a test uses this to see whether the client
+    /// enters the transport again while the first write is still in flight.
+    func beginGatingSends() {
+        lock.lock()
+        gateSendsValue = true
+        lock.unlock()
+    }
+
+    func releaseSends() {
+        sendGate.open()
+    }
+
+    /// Makes every subsequent `sendFrame` throw, simulating a transport that
+    /// went away between the receive loop's last read and the next write.
+    func failSends(with error: Error) {
+        lock.lock()
+        sendErrorValue = error
+        lock.unlock()
+    }
+
+    /// Largest number of `sendFrame` calls observed in flight at once.
+    var maxConcurrentSends: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return maxConcurrentSendsValue
+    }
+
+    /// Waits for the next `sendFrame` entry numbered above `count`. Returns
+    /// nil when the timeout wins, which is the expected result while a
+    /// serialized writer's first frame is still parked inside the transport.
+    func waitForSendEntry(after count: Int, timeout: TimeInterval) async -> Int? {
+        let stream = sendEntryStream
+        return await withTaskGroup(of: Int?.self) { group in
+            group.addTask {
+                for await entry in stream where entry > count {
+                    return entry
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                return nil
+            }
+            let result = await group.next() ?? nil
+            group.cancelAll()
+            return result
+        }
     }
 
     func connect(timeout: TimeInterval) async throws {
@@ -185,6 +247,37 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     /// Decrypts one request, records it, and answers `ok` so a caller awaiting
     /// the response does not sit until the request timeout.
     func sendFrame(_ frame: Data) async throws {
+        lock.lock()
+        sendEntryCountValue += 1
+        let entry = sendEntryCountValue
+        sendsInFlightValue += 1
+        maxConcurrentSendsValue = max(maxConcurrentSendsValue, sendsInFlightValue)
+        let gated = gateSendsValue
+        lock.unlock()
+        sendEntryContinuation.yield(entry)
+
+        defer {
+            lock.lock()
+            sendsInFlightValue -= 1
+            lock.unlock()
+        }
+        // Only the first write parks, so the single-slot send gate cannot
+        // leak a second waiter when a broken client enters concurrently.
+        if gated, entry == 1 {
+            await sendGate.wait()
+        }
+
+        lock.lock()
+        let sendError = sendErrorValue
+        lock.unlock()
+        if let sendError {
+            throw sendError
+        }
+
+        // Codec state is per-connection; the decode lock mirrors the server's
+        // one-frame-at-a-time reader when a broken client writes concurrently.
+        decodeLock.lock()
+        defer { decodeLock.unlock() }
         lock.lock()
         let codec = codecValue
         lock.unlock()
@@ -704,6 +797,96 @@ final class JijmClientTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return await condition()
+    }
+
+    // MARK: - Send ordering
+
+    /// The server's frame codec requires client nonces in seal order and
+    /// closes the connection on the first mismatch. Sealing happens on the
+    /// actor, but the old per-frame `Task` let two writes reach the transport
+    /// out of order. Park the first write inside the transport and prove a
+    /// second one never enters until it returns.
+    func testOverlappingRequestsReachTransportInSealOrder() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.beginGatingSends()
+
+        let ping = Task { try await client.ping() }
+        let firstEntry = await transport.waitForSendEntry(after: 0, timeout: 1)
+        XCTAssertEqual(firstEntry, 1, "the ping frame should reach the transport")
+
+        // Overlaps with the ping write, which is parked inside the transport.
+        let interrupt = Task {
+            try await client.interrupt(runID: "run-1")
+        }
+        let concurrentEntry = await transport.waitForSendEntry(after: 1, timeout: 0.5)
+        let maxConcurrent = transport.maxConcurrentSends
+
+        transport.releaseSends()
+
+        XCTAssertNil(concurrentEntry, "sendFrame must not be entered concurrently")
+        XCTAssertEqual(maxConcurrent, 1, "only one writer may own the transport")
+
+        guard concurrentEntry == nil, maxConcurrent == 1 else {
+            // The assertions above already failed on a concurrent writer;
+            // unblock its parked requests instead of waiting for timeouts.
+            await client.disconnect()
+            _ = try? await ping.value
+            _ = try? await interrupt.value
+            return
+        }
+
+        _ = try await ping.value
+        _ = try await interrupt.value
+
+        XCTAssertEqual(
+            transport.capturedRequests.map(\.method),
+            ["ping", "run.interrupt"],
+            "both frames must decode in seal order"
+        )
+        await client.disconnect()
+    }
+
+    /// A failed write breaks the nonce sequence, so the connection cannot be
+    /// reused. The pending request fails immediately, the transport is
+    /// closed, and the reconnect ladder starts.
+    func testSendFailureClosesTransportFailsPendingAndRetries() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        counter.failFutureConnects()
+        transport.failSends(with: JijmClientError(code: "send_failed", message: "测试写入失败"))
+
+        let start = Date()
+        do {
+            _ = try await client.ping()
+            XCTFail("a failed write must fail the pending request")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(
+                error.code,
+                JijmClientError.disconnected.code,
+                "the connection drop, not the 10s request timeout, must fail the request"
+            )
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(start),
+            1,
+            "a write failure must fail the request immediately"
+        )
+        XCTAssertTrue(transport.isClosed, "a failed write must close the transport")
+
+        let retried = await waitUntil(timeout: 2) { counter.count >= 2 }
+        XCTAssertTrue(retried, "a failed write must schedule a reconnect")
+        await client.disconnect()
     }
 
     // MARK: - Shortcut keys

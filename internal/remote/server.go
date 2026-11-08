@@ -24,9 +24,13 @@ import (
 )
 
 const (
-	maxHandshakeLine     = 4 << 10
-	uiCallTimeout        = 10 * time.Second
-	maxConnections       = 8
+	maxHandshakeLine = 4 << 10
+	uiCallTimeout    = 10 * time.Second
+	// maxConnections leaves room for stale authenticated connections: after an
+	// app switch or kill the old connection lingers for the full idle window
+	// (up to two minutes), and the connect race opens one connection per
+	// candidate host, so 8 slots can fill up during rapid relaunches.
+	maxConnections       = 16
 	sendQueueSize        = 256
 	maxHandshakeAttempts = 10
 	handshakeWindow      = time.Minute
@@ -376,7 +380,7 @@ func (s *Server) Start() error {
 	}
 	ln, err := quic.ListenAddr(addr, tlsConfig, &quic.Config{
 		HandshakeIdleTimeout: handshakeTimeout,
-		MaxIdleTimeout:       30 * time.Second,
+		MaxIdleTimeout:       120 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
 		MaxIncomingStreams:   1,
 	})
