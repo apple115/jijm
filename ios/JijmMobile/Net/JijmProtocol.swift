@@ -291,6 +291,348 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Chat settings (remote protocol)
+
+/// One selectable value of a chat setting. The default choice always has an
+/// empty value.
+struct ChatSettingsChoicePayload: Codable, Equatable, Sendable {
+    let value: String
+    let name: String
+
+    init(value: String = "", name: String = "") {
+        self.value = value
+        self.name = name
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        value = try container.decodeIfPresent(String.self, forKey: .value) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case value, name
+    }
+}
+
+/// One permission mode with its one-line explanation.
+struct ChatSettingsModePayload: Codable, Equatable, Sendable {
+    let value: String
+    let name: String
+    let description: String
+
+    init(value: String = "", name: String = "", description: String = "") {
+        self.value = value
+        self.name = name
+        self.description = description
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        value = try container.decodeIfPresent(String.self, forKey: .value) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case value, name, description
+    }
+}
+
+/// Projection of a chat's model, reasoning effort and permission mode, as
+/// pushed by `chat.settings` and returned by the setters.
+struct ChatSettingsPayload: Codable, Equatable, Sendable {
+    let model: String
+    let modelName: String
+    let modelsLoaded: Bool
+    let models: [ChatSettingsChoicePayload]
+    let effort: String
+    let effortName: String
+    let efforts: [ChatSettingsChoicePayload]
+    let mode: String
+    let modeName: String
+    let modes: [ChatSettingsModePayload]
+    let modelPending: Bool
+    let modelError: String
+    let effortPending: Bool
+    let effortError: String
+    let modePending: Bool
+    let modeError: String
+
+    init(
+        model: String = "",
+        modelName: String = "",
+        modelsLoaded: Bool = false,
+        models: [ChatSettingsChoicePayload] = [],
+        effort: String = "",
+        effortName: String = "",
+        efforts: [ChatSettingsChoicePayload] = [],
+        mode: String = "",
+        modeName: String = "",
+        modes: [ChatSettingsModePayload] = [],
+        modelPending: Bool = false,
+        modelError: String = "",
+        effortPending: Bool = false,
+        effortError: String = "",
+        modePending: Bool = false,
+        modeError: String = ""
+    ) {
+        self.model = model
+        self.modelName = modelName
+        self.modelsLoaded = modelsLoaded
+        self.models = models
+        self.effort = effort
+        self.effortName = effortName
+        self.efforts = efforts
+        self.mode = mode
+        self.modeName = modeName
+        self.modes = modes
+        self.modelPending = modelPending
+        self.modelError = modelError
+        self.effortPending = effortPending
+        self.effortError = effortError
+        self.modePending = modePending
+        self.modeError = modeError
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model, models, effort, efforts, mode, modes
+        case modelName = "model_name"
+        case modelsLoaded = "models_loaded"
+        case effortName = "effort_name"
+        case modeName = "mode_name"
+        case modelPending = "model_pending"
+        case modelError = "model_error"
+        case effortPending = "effort_pending"
+        case effortError = "effort_error"
+        case modePending = "mode_pending"
+        case modeError = "mode_error"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
+        modelName = try container.decodeIfPresent(String.self, forKey: .modelName) ?? ""
+        modelsLoaded = try container.decodeIfPresent(Bool.self, forKey: .modelsLoaded) ?? false
+        models = try container.decodeIfPresent([ChatSettingsChoicePayload].self, forKey: .models) ?? []
+        effort = try container.decodeIfPresent(String.self, forKey: .effort) ?? ""
+        effortName = try container.decodeIfPresent(String.self, forKey: .effortName) ?? ""
+        efforts = try container.decodeIfPresent([ChatSettingsChoicePayload].self, forKey: .efforts) ?? []
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        modeName = try container.decodeIfPresent(String.self, forKey: .modeName) ?? ""
+        modes = try container.decodeIfPresent([ChatSettingsModePayload].self, forKey: .modes) ?? []
+        modelPending = try container.decodeIfPresent(Bool.self, forKey: .modelPending) ?? false
+        modelError = try container.decodeIfPresent(String.self, forKey: .modelError) ?? ""
+        effortPending = try container.decodeIfPresent(Bool.self, forKey: .effortPending) ?? false
+        effortError = try container.decodeIfPresent(String.self, forKey: .effortError) ?? ""
+        modePending = try container.decodeIfPresent(Bool.self, forKey: .modePending) ?? false
+        modeError = try container.decodeIfPresent(String.self, forKey: .modeError) ?? ""
+    }
+}
+
+// MARK: - Git (remote protocol)
+
+/// One porcelain v1 status row. `orig` is the previous path of a rename or
+/// copy and is omitted otherwise.
+struct GitEntryPayload: Codable, Equatable, Sendable {
+    let x: String
+    let y: String
+    let path: String
+    let orig: String?
+
+    init(x: String = " ", y: String = " ", path: String, orig: String? = nil) {
+        self.x = x
+        self.y = y
+        self.path = path
+        self.orig = orig
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        x = try container.decodeIfPresent(String.self, forKey: .x) ?? " "
+        y = try container.decodeIfPresent(String.self, forKey: .y) ?? " "
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        orig = try container.decodeIfPresent(String.self, forKey: .orig)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case x, y, path, orig
+    }
+}
+
+/// One block of Git output. `truncated` says the text was cut before it could
+/// exceed one protocol frame; `note` explains an empty text that still has
+/// something to say, such as an untracked directory.
+struct GitTextPayload: Codable, Equatable, Sendable {
+    let text: String
+    let truncated: Bool
+    let note: String?
+
+    init(text: String = "", truncated: Bool = false, note: String? = nil) {
+        self.text = text
+        self.truncated = truncated
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        note = try container.decodeIfPresent(String.self, forKey: .note)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text, truncated, note
+    }
+}
+
+/// One row of the recent history.
+struct GitCommitSummaryPayload: Codable, Equatable, Sendable {
+    let hash: String
+    let short: String
+    let subject: String
+    let author: String
+    let timeMS: Int64
+
+    init(hash: String = "", short: String = "", subject: String = "", author: String = "", timeMS: Int64 = 0) {
+        self.hash = hash
+        self.short = short
+        self.subject = subject
+        self.author = author
+        self.timeMS = timeMS
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hash = try container.decodeIfPresent(String.self, forKey: .hash) ?? ""
+        short = try container.decodeIfPresent(String.self, forKey: .short) ?? ""
+        subject = try container.decodeIfPresent(String.self, forKey: .subject) ?? ""
+        author = try container.decodeIfPresent(String.self, forKey: .author) ?? ""
+        timeMS = try container.decodeIfPresent(Int64.self, forKey: .timeMS) ?? 0
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hash, short, subject, author
+        case timeMS = "time_ms"
+    }
+}
+
+/// One project's working-tree state. `error` carries the first command
+/// failure's text; the other sections still fill.
+struct GitStatusPayload: Codable, Equatable, Sendable {
+    let projectID: String
+    let branch: String
+    let upstream: String?
+    let upstreamGone: Bool
+    let detached: Bool
+    let noCommits: Bool
+    let ahead: Int
+    let behind: Int
+    let changed: Int
+    let untracked: Int
+    let truncated: Bool
+    let entries: [GitEntryPayload]
+    let stat: GitTextPayload
+    let log: [GitCommitSummaryPayload]
+    let error: String?
+
+    init(
+        projectID: String = "",
+        branch: String = "",
+        upstream: String? = nil,
+        upstreamGone: Bool = false,
+        detached: Bool = false,
+        noCommits: Bool = false,
+        ahead: Int = 0,
+        behind: Int = 0,
+        changed: Int = 0,
+        untracked: Int = 0,
+        truncated: Bool = false,
+        entries: [GitEntryPayload] = [],
+        stat: GitTextPayload = GitTextPayload(),
+        log: [GitCommitSummaryPayload] = [],
+        error: String? = nil
+    ) {
+        self.projectID = projectID
+        self.branch = branch
+        self.upstream = upstream
+        self.upstreamGone = upstreamGone
+        self.detached = detached
+        self.noCommits = noCommits
+        self.ahead = ahead
+        self.behind = behind
+        self.changed = changed
+        self.untracked = untracked
+        self.truncated = truncated
+        self.entries = entries
+        self.stat = stat
+        self.log = log
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case branch, upstream, detached, ahead, behind, changed, untracked, truncated, entries, stat, log, error
+        case projectID = "project_id"
+        case upstreamGone = "upstream_gone"
+        case noCommits = "no_commits"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try container.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        branch = try container.decodeIfPresent(String.self, forKey: .branch) ?? ""
+        upstream = try container.decodeIfPresent(String.self, forKey: .upstream)
+        upstreamGone = try container.decodeIfPresent(Bool.self, forKey: .upstreamGone) ?? false
+        detached = try container.decodeIfPresent(Bool.self, forKey: .detached) ?? false
+        noCommits = try container.decodeIfPresent(Bool.self, forKey: .noCommits) ?? false
+        ahead = try container.decodeIfPresent(Int.self, forKey: .ahead) ?? 0
+        behind = try container.decodeIfPresent(Int.self, forKey: .behind) ?? 0
+        changed = try container.decodeIfPresent(Int.self, forKey: .changed) ?? 0
+        untracked = try container.decodeIfPresent(Int.self, forKey: .untracked) ?? 0
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        entries = try container.decodeIfPresent([GitEntryPayload].self, forKey: .entries) ?? []
+        stat = try container.decodeIfPresent(GitTextPayload.self, forKey: .stat) ?? GitTextPayload()
+        log = try container.decodeIfPresent([GitCommitSummaryPayload].self, forKey: .log) ?? []
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+/// One status entry's patch, split by where the change is.
+struct GitFileDiffPayload: Codable, Equatable, Sendable {
+    let path: String
+    let untracked: Bool
+    let staged: GitTextPayload
+    let work: GitTextPayload
+    let error: String?
+
+    init(
+        path: String = "",
+        untracked: Bool = false,
+        staged: GitTextPayload = GitTextPayload(),
+        work: GitTextPayload = GitTextPayload(),
+        error: String? = nil
+    ) {
+        self.path = path
+        self.untracked = untracked
+        self.staged = staged
+        self.work = work
+        self.error = error
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path, untracked, staged, work, error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        untracked = try container.decodeIfPresent(Bool.self, forKey: .untracked) ?? false
+        staged = try container.decodeIfPresent(GitTextPayload.self, forKey: .staged) ?? GitTextPayload()
+        work = try container.decodeIfPresent(GitTextPayload.self, forKey: .work) ?? GitTextPayload()
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
 // MARK: - Event payloads
 
 struct ChatsEventPayload: Codable, Equatable, Sendable {
@@ -447,6 +789,22 @@ struct NoticeEventPayload: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case text
         case isError = "is_error"
+    }
+}
+
+/// Pushed whenever the open chat's model, effort or permission mode changes.
+struct ChatSettingsEventPayload: Codable, Equatable, Sendable {
+    let chatID: String
+    let settings: ChatSettingsPayload
+
+    init(chatID: String, settings: ChatSettingsPayload) {
+        self.chatID = chatID
+        self.settings = settings
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case settings
+        case chatID = "chat_id"
     }
 }
 

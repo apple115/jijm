@@ -89,6 +89,7 @@ struct Run: Identifiable, Hashable {
     let id: String // terminal id, e.g. "t7"
     var name: String
     var project: String
+    var projectID: String = ""
     var branch: String
     var machine: String
     var status: RunStatus
@@ -104,6 +105,23 @@ struct Run: Identifiable, Hashable {
     var accessibilitySlug: String { "terminal-\(id.dropFirst())" }
     var additions: Int { changedFiles.reduce(0) { $0 + $1.additions } }
     var deletions: Int { changedFiles.reduce(0) { $0 + $1.deletions } }
+}
+
+// MARK: - Git
+
+/// One project's read-only Git projection plus the request state around it.
+struct GitProjectState: Equatable {
+    var status: GitStatusPayload?
+    var loading = false
+    var error: String?
+}
+
+/// One file's diff, keyed by project and path in `AppModel.gitDiffs`.
+struct GitDiffState: Equatable {
+    var entry: GitEntryPayload
+    var diff: GitFileDiffPayload?
+    var loading = false
+    var error: String?
 }
 
 // MARK: - Thread

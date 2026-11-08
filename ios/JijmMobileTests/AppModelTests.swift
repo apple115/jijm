@@ -24,6 +24,16 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var desiredRunID: String?
     var newChatID = "new-chat"
     var nextError: JijmClientError?
+    var chatSettingsPayload = ChatSettingsPayload()
+    var settingsRequests: [String] = []
+    var modelSets: [(chatID: String, value: String)] = []
+    var effortSets: [(chatID: String, value: String)] = []
+    var permissionSets: [(chatID: String, value: String)] = []
+    var gitStatusResult = GitStatusPayload()
+    var gitStatusRequests: [String] = []
+    var gitDiffResult = GitFileDiffPayload()
+    var gitDiffRequests: [(projectID: String, entry: GitEntryPayload)] = []
+    var nextGitError: JijmClientError?
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -107,6 +117,56 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func unwatchTerminal() async throws {
         unwatched += 1
         desiredRunID = nil
+    }
+
+    func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
+        settingsRequests.append(chatID)
+        return chatSettingsPayload
+    }
+
+    func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        modelSets.append((chatID, value))
+        return chatSettingsPayload
+    }
+
+    func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        effortSets.append((chatID, value))
+        return chatSettingsPayload
+    }
+
+    func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        permissionSets.append((chatID, value))
+        return chatSettingsPayload
+    }
+
+    func gitStatus(projectID: String) async throws -> GitStatusPayload {
+        if let nextGitError {
+            self.nextGitError = nil
+            throw nextGitError
+        }
+        gitStatusRequests.append(projectID)
+        return gitStatusResult
+    }
+
+    func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        if let nextGitError {
+            self.nextGitError = nil
+            throw nextGitError
+        }
+        gitDiffRequests.append((projectID, entry))
+        return gitDiffResult
     }
 
     /// Mirrors `JijmClient.resubscribe`: after reconnect the client re-opens
@@ -670,5 +730,187 @@ final class AppModelTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(model.connection, .ready)
+    }
+
+    // MARK: - Chat settings
+
+    private func makeSettings(model: String = "sonnet") -> ChatSettingsPayload {
+        ChatSettingsPayload(
+            model: model,
+            modelName: model == "opus" ? "Opus 5.5" : "Sonnet 4.5",
+            modelsLoaded: true,
+            models: [
+                ChatSettingsChoicePayload(value: "", name: "默认"),
+                ChatSettingsChoicePayload(value: "sonnet", name: "Sonnet 4.5"),
+                ChatSettingsChoicePayload(value: "opus", name: "Opus 5.5")
+            ],
+            effort: "high",
+            effortName: "高",
+            efforts: [
+                ChatSettingsChoicePayload(value: "", name: "继承"),
+                ChatSettingsChoicePayload(value: "high", name: "高")
+            ],
+            mode: "default",
+            modeName: "询问",
+            modes: [
+                ChatSettingsModePayload(
+                    value: "default",
+                    name: "询问",
+                    description: "需要额外工具时在聊天里请求授权"
+                )
+            ]
+        )
+    }
+
+    func testChatSettingsEventAppliesByChatID() {
+        let settings = makeSettings()
+
+        model.handle(.chatSettings(ChatSettingsEventPayload(
+            chatID: "chat-a",
+            settings: settings
+        )))
+
+        XCTAssertEqual(model.chatSettings["chat-a"], settings)
+        XCTAssertNil(model.chatSettings["chat-b"])
+    }
+
+    func testOpenChatFetchesSettingsOnce() async {
+        model.handle(.state(.ready))
+        let settings = makeSettings()
+        fake.chatSettingsPayload = settings
+
+        await model.openChat("chat-a")
+
+        XCTAssertEqual(fake.settingsRequests, ["chat-a"])
+        XCTAssertEqual(model.chatSettings["chat-a"], settings)
+    }
+
+    func testSetChatSettingsApplyReturnedSettings() async {
+        model.handle(.state(.ready))
+        let settings = makeSettings(model: "opus")
+        fake.chatSettingsPayload = settings
+
+        await model.setChatModel(chatID: "chat-a", value: "opus")
+        XCTAssertEqual(fake.modelSets.map(\.value), ["opus"])
+        XCTAssertEqual(fake.modelSets.first?.chatID, "chat-a")
+        XCTAssertEqual(model.chatSettings["chat-a"]?.model, "opus")
+
+        await model.setChatEffort(chatID: "chat-a", value: "high")
+        XCTAssertEqual(fake.effortSets.map(\.value), ["high"])
+        XCTAssertEqual(model.chatSettings["chat-a"]?.effort, "high")
+
+        await model.setChatPermission(chatID: "chat-a", value: "default")
+        XCTAssertEqual(fake.permissionSets.map(\.value), ["default"])
+        XCTAssertEqual(model.chatSettings["chat-a"]?.mode, "default")
+    }
+
+    func testSetChatSettingErrorSetsNotice() async {
+        model.handle(.state(.ready))
+        fake.nextError = JijmClientError(code: "unknown_chat", message: "no such chat")
+
+        await model.setChatEffort(chatID: "chat-a", value: "high")
+
+        XCTAssertEqual(model.notice, "找不到这个对话")
+        XCTAssertTrue(fake.effortSets.isEmpty)
+        XCTAssertNil(model.chatSettings["chat-a"])
+    }
+
+    func testSetChatSettingOfflineSetsNotice() async {
+        await model.setChatModel(chatID: "chat-a", value: "opus")
+
+        XCTAssertEqual(model.notice, "未连接 Mac，无法切换模型")
+        XCTAssertTrue(fake.modelSets.isEmpty)
+    }
+
+    // MARK: - Git
+
+    func testLoadGitAppliesProjectState() async {
+        model.handle(.state(.ready))
+        fake.gitStatusResult = GitStatusPayload(
+            projectID: "p1",
+            branch: "feat/mobile-delta",
+            upstream: "origin/feat/mobile-delta",
+            ahead: 2,
+            changed: 1,
+            entries: [
+                GitEntryPayload(x: " ", y: "M", path: "internal/remote/server.go")
+            ],
+            stat: GitTextPayload(text: " internal/remote/server.go | 4 ++--\n"),
+            log: [
+                GitCommitSummaryPayload(
+                    hash: "abc",
+                    short: "abc",
+                    subject: "feat: one",
+                    author: "apple115",
+                    timeMS: millis(now)
+                )
+            ]
+        )
+
+        await model.loadGit(projectID: "p1")
+
+        XCTAssertEqual(fake.gitStatusRequests, ["p1"])
+        let state = model.gitStates["p1"]
+        XCTAssertEqual(state?.loading, false)
+        XCTAssertNil(state?.error)
+        XCTAssertEqual(state?.status?.branch, "feat/mobile-delta")
+        XCTAssertEqual(state?.status?.entries.first?.path, "internal/remote/server.go")
+    }
+
+    func testLoadGitErrorKeepsHonestState() async {
+        model.handle(.state(.ready))
+        fake.nextGitError = JijmClientError(code: "not_ready", message: "desktop busy")
+
+        await model.loadGit(projectID: "p1")
+
+        let state = model.gitStates["p1"]
+        XCTAssertEqual(state?.loading, false)
+        XCTAssertEqual(state?.error, "编排器未就绪")
+        XCTAssertNil(state?.status)
+    }
+
+    func testLoadGitDiffAppliesEntryAndError() async {
+        model.handle(.state(.ready))
+        let entry = GitEntryPayload(x: " ", y: "M", path: "a.swift")
+        fake.gitDiffResult = GitFileDiffPayload(
+            path: "a.swift",
+            staged: GitTextPayload(text: "@@ -1 +1 @@\n-a\n+b\n"),
+            work: GitTextPayload(text: "@@ -2 +2 @@\n-c\n+d\n")
+        )
+
+        await model.loadGitDiff(projectID: "p1", entry: entry)
+
+        let key = AppModel.gitDiffKey(projectID: "p1", path: "a.swift")
+        XCTAssertEqual(fake.gitDiffRequests.count, 1)
+        XCTAssertEqual(fake.gitDiffRequests.first?.projectID, "p1")
+        XCTAssertEqual(model.gitDiffs[key]?.diff?.path, "a.swift")
+        XCTAssertEqual(model.gitDiffs[key]?.loading, false)
+        XCTAssertNil(model.gitDiffs[key]?.error)
+
+        fake.nextGitError = JijmClientError(code: "not_ready", message: "busy")
+        await model.loadGitDiff(
+            projectID: "p1",
+            entry: GitEntryPayload(path: "b.swift")
+        )
+        let failedKey = AppModel.gitDiffKey(projectID: "p1", path: "b.swift")
+        XCTAssertEqual(model.gitDiffs[failedKey]?.error, "编排器未就绪")
+    }
+
+    func testSettingsAndGitClearWhenConnectionLeavesReady() async {
+        model.handle(.state(.ready))
+        model.handle(.chatSettings(ChatSettingsEventPayload(
+            chatID: "chat-a",
+            settings: makeSettings()
+        )))
+        fake.gitStatusResult = GitStatusPayload(projectID: "p1", branch: "main")
+
+        await model.loadGit(projectID: "p1")
+        XCTAssertNotNil(model.gitStates["p1"])
+
+        model.handle(.state(.reconnecting(attempt: 1)))
+
+        XCTAssertTrue(model.chatSettings.isEmpty)
+        XCTAssertTrue(model.gitStates.isEmpty)
+        XCTAssertTrue(model.gitDiffs.isEmpty)
     }
 }

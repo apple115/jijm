@@ -10,6 +10,8 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var showPanel = false
     @State private var toolExpanded = false
+    @State private var activePicker: ComposerChipKind?
+    @State private var composerHeight: CGFloat = 0
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -108,6 +110,13 @@ struct ChatView: View {
             InspectorSheet(chat: chat, run: run)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
+        }
+        .overlay {
+            composerPickerOverlay
+        }
+        .onPreferenceChange(ComposerHeightPreferenceKey.self) { composerHeight = $0 }
+        .onChange(of: model.connection.isReady) { _, ready in
+            if !ready { activePicker = nil }
         }
         .task {
             await model.openChat(chatID)
@@ -262,6 +271,10 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Hairline()
 
+            chipsRow
+                .padding(.horizontal, 14)
+                .padding(.top, 7)
+
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(
                     model.connection.isReady ? "回复编排器…" : "未连接",
@@ -305,6 +318,118 @@ struct ChatView: View {
             .padding(.bottom, 7)
         }
         .background(Theme.background)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: ComposerHeightPreferenceKey.self,
+                    value: proxy.size.height
+                )
+            }
+        }
+    }
+
+    // MARK: - Composer settings chips
+
+    private var chipsRow: some View {
+        let settings = model.chatSettings[chatID]
+        return HStack(spacing: 6) {
+            ForEach(ComposerChipKind.allCases) { kind in
+                chip(kind, settings: settings)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ kind: ComposerChipKind, settings: ChatSettingsPayload?) -> some View {
+        let name = kind.name(in: settings)
+        let active = activePicker == kind
+        let error = kind.error(in: settings)
+        let pending = kind.pending(in: settings)
+        return Button {
+            guard model.connection.isReady else { return }
+            composerFocused = false
+            withAnimation(.easeOut(duration: 0.12)) {
+                activePicker = active ? nil : kind
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(name)
+                    .font(Theme.text(12))
+                    .foregroundStyle(active ? Theme.accent : Theme.muted)
+                    .lineLimit(1)
+
+                if let error {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.danger)
+                        .accessibilityLabel(error)
+                } else if pending {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Theme.muted)
+                } else {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(active ? Theme.accent : Theme.faint)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                active ? Theme.accentSoft : Theme.raise,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 0.5)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.connection.isReady)
+        .accessibilityIdentifier("chat.composer.\(kind.rawValue)")
+        .accessibilityLabel("\(kind.title)，\(name)")
+    }
+
+    @ViewBuilder
+    private var composerPickerOverlay: some View {
+        if let kind = activePicker {
+            ZStack(alignment: .bottom) {
+                Theme.scrim
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { closePicker() }
+
+                ComposerPickerPanel(
+                    kind: kind,
+                    settings: model.chatSettings[chatID],
+                    onSelect: { value in select(kind: kind, value: value) }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, composerHeight)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private func closePicker() {
+        withAnimation(.easeOut(duration: 0.12)) {
+            activePicker = nil
+        }
+    }
+
+    private func select(kind: ComposerChipKind, value: String) {
+        closePicker()
+        Task {
+            switch kind {
+            case .model:
+                await model.setChatModel(chatID: chatID, value: value)
+            case .effort:
+                await model.setChatEffort(chatID: chatID, value: value)
+            case .permission:
+                await model.setChatPermission(chatID: chatID, value: value)
+            }
+        }
     }
 
     private func sendDraft() {
@@ -609,6 +734,217 @@ private struct PrimaryActionStyle: ButtonStyle {
                     .strokeBorder(Theme.accent, lineWidth: 0.5)
             }
             .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
+// MARK: - Composer settings
+
+private enum ComposerChipKind: String, CaseIterable, Identifiable {
+    case model
+    case effort
+    case permission
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .model: return "模型"
+        case .effort: return "推理强度"
+        case .permission: return "权限模式"
+        }
+    }
+
+    var fallback: String {
+        switch self {
+        case .model: return "模型"
+        case .effort: return "继承"
+        case .permission: return "仅 hc"
+        }
+    }
+
+    func name(in settings: ChatSettingsPayload?) -> String {
+        guard let settings else { return fallback }
+        let value: String
+        switch self {
+        case .model: value = settings.modelName
+        case .effort: value = settings.effortName
+        case .permission: value = settings.modeName
+        }
+        return value.isEmpty ? fallback : value
+    }
+
+    func pending(in settings: ChatSettingsPayload?) -> Bool {
+        guard let settings else { return false }
+        switch self {
+        case .model: return settings.modelPending
+        case .effort: return settings.effortPending
+        case .permission: return settings.modePending
+        }
+    }
+
+    func error(in settings: ChatSettingsPayload?) -> String? {
+        guard let settings else { return nil }
+        let value: String
+        switch self {
+        case .model: value = settings.modelError
+        case .effort: value = settings.effortError
+        case .permission: value = settings.modeError
+        }
+        return value.isEmpty ? nil : value
+    }
+
+    func selectedValue(in settings: ChatSettingsPayload?) -> String {
+        guard let settings else { return "" }
+        switch self {
+        case .model: return settings.model
+        case .effort: return settings.effort
+        case .permission: return settings.mode
+        }
+    }
+
+    func options(in settings: ChatSettingsPayload?) -> [ComposerPickerOption] {
+        guard let settings else { return [] }
+        switch self {
+        case .model:
+            return settings.models.map {
+                ComposerPickerOption(
+                    value: $0.value,
+                    name: $0.name.isEmpty ? ($0.value.isEmpty ? "默认" : $0.value) : $0.name,
+                    description: nil
+                )
+            }
+        case .effort:
+            return settings.efforts.map {
+                ComposerPickerOption(
+                    value: $0.value,
+                    name: $0.name.isEmpty ? ($0.value.isEmpty ? "继承" : $0.value) : $0.name,
+                    description: nil
+                )
+            }
+        case .permission:
+            return settings.modes.map {
+                ComposerPickerOption(value: $0.value, name: $0.name, description: $0.description)
+            }
+        }
+    }
+}
+
+private struct ComposerPickerOption: Identifiable {
+    let value: String
+    let name: String
+    let description: String?
+
+    var id: String { value }
+}
+
+private struct ComposerPickerPanel: View {
+    let kind: ComposerChipKind
+    let settings: ChatSettingsPayload?
+    let onSelect: (String) -> Void
+
+    private var options: [ComposerPickerOption] {
+        kind.options(in: settings)
+    }
+
+    private var rowHeight: CGFloat {
+        kind == .permission ? 46 : 42
+    }
+
+    private var scrollHeight: CGFloat {
+        let separators = CGFloat(max(0, options.count - 1)) * 0.5
+        return min(320, CGFloat(options.count) * rowHeight + separators)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(kind.title)
+                .font(Theme.text(11.5, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .padding(.horizontal, 8)
+                .padding(.top, 2)
+                .padding(.bottom, 5)
+                .accessibilityIdentifier("chat.composer.picker")
+                .accessibilityLabel(kind.title)
+
+            if options.isEmpty {
+                Text("暂无选项")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.faint)
+                    .padding(.horizontal, 8)
+                    .frame(height: 42)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                            if index > 0 {
+                                Hairline().padding(.leading, 8)
+                            }
+                            Button {
+                                onSelect(option.value)
+                            } label: {
+                                row(option, selected: option.value == kind.selectedValue(in: settings))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("chat.composer.\(kind.rawValue).\(option.value)")
+                            .accessibilityLabel(option.name)
+                        }
+                    }
+                }
+                .frame(height: scrollHeight)
+            }
+        }
+        .padding(6)
+        .background(
+            Theme.surface,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 0.5)
+        }
+        .shadow(color: Theme.panelShadow, radius: 28, y: 10)
+    }
+
+    private func row(_ option: ComposerPickerOption, selected: Bool) -> some View {
+        HStack(spacing: 9) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(option.name)
+                    .font(Theme.text(13.5, weight: selected ? .medium : .regular))
+                    .foregroundStyle(selected ? Theme.accent : Theme.text)
+                    .lineLimit(1)
+
+                if let description = option.description, !description.isEmpty {
+                    Text(description)
+                        .font(Theme.text(11.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if selected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+        .background(
+            selected ? Theme.accentSoft : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .contentShape(Rectangle())
+    }
+}
+
+private struct ComposerHeightPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

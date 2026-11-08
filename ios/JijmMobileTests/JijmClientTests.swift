@@ -28,6 +28,7 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private var closedValue = false
     private var codecValue: JijmFrameCodec?
     private var requestsValue: [CapturedRequest] = []
+    private var resultsValue: [String: Any] = [:]
 
     init(pairing: JijmPairing, gated: Bool = false, helloHosts: [String]? = nil) {
         self.pairing = pairing
@@ -64,6 +65,14 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return requestsValue
+    }
+
+    /// Sets the `result` object a method's response carries. Without one the
+    /// fake answers `ok` with an empty object.
+    func setResult(_ result: [String: Any], for method: String) {
+        lock.lock()
+        resultsValue[method] = result
+        lock.unlock()
     }
 
     /// Waits until `connect` has been entered at least once.
@@ -167,9 +176,26 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
 
         guard let id = object["id"] as? Int else { return }
-        let response: [String: Any] = ["id": id, "ok": true, "result": [:]]
+        lock.lock()
+        let result = resultsValue[captured.method] ?? [:]
+        lock.unlock()
+        let response: [String: Any] = ["id": id, "ok": true, "result": result]
         guard let data = try? JSONSerialization.data(withJSONObject: response),
               let sealed = codec.seal(direction: .serverToClient, plaintext: data)
+        else { return }
+        chunkContinuation.yield(sealed)
+    }
+
+    /// Seals one server push frame onto the stream, like the Go server.
+    func emitEvent(_ event: String, data: [String: Any]) {
+        lock.lock()
+        let codec = codecValue
+        lock.unlock()
+        guard let codec,
+              let plaintext = try? JSONSerialization.data(
+                withJSONObject: ["event": event, "data": data]
+              ),
+              let sealed = codec.seal(direction: .serverToClient, plaintext: plaintext)
         else { return }
         chunkContinuation.yield(sealed)
     }
@@ -473,5 +499,315 @@ final class JijmClientTests: XCTestCase {
         XCTAssertEqual(current?.certFingerprint, pairing.certFingerprint)
         XCTAssertEqual(current?.psk, pairing.psk)
         await client.disconnect()
+    }
+
+    // MARK: - Chat settings wire shape
+
+    private func settingsJSON() -> [String: Any] {
+        [
+            "model": "sonnet",
+            "model_name": "Sonnet 4.5",
+            "models_loaded": true,
+            "models": [
+                ["value": "", "name": "默认"],
+                ["value": "sonnet", "name": "Sonnet 4.5"]
+            ],
+            "effort": "high",
+            "effort_name": "高",
+            "efforts": [
+                ["value": "", "name": "继承"],
+                ["value": "high", "name": "高"]
+            ],
+            "mode": "default",
+            "mode_name": "询问",
+            "modes": [
+                ["value": "default", "name": "询问",
+                 "description": "需要额外工具时在聊天里请求授权"]
+            ],
+            "model_pending": true,
+            "model_error": "模型列表加载失败",
+            "effort_pending": false,
+            "effort_error": "",
+            "mode_pending": false,
+            "mode_error": ""
+        ]
+    }
+
+    func testChatSettingsRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(settingsJSON(), for: "chat.settings")
+
+        let settings = try await client.chatSettings(chatID: "chat-a")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "chat.settings" }
+        )
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+
+        XCTAssertEqual(settings.model, "sonnet")
+        XCTAssertEqual(settings.modelName, "Sonnet 4.5")
+        XCTAssertTrue(settings.modelsLoaded)
+        XCTAssertEqual(settings.models.map(\.value), ["", "sonnet"])
+        XCTAssertEqual(settings.models.last?.name, "Sonnet 4.5")
+        XCTAssertEqual(settings.effort, "high")
+        XCTAssertEqual(settings.effortName, "高")
+        XCTAssertEqual(settings.efforts.last?.value, "high")
+        XCTAssertEqual(settings.mode, "default")
+        XCTAssertEqual(settings.modeName, "询问")
+        XCTAssertEqual(
+            settings.modes.first?.description,
+            "需要额外工具时在聊天里请求授权"
+        )
+        XCTAssertTrue(settings.modelPending)
+        XCTAssertEqual(settings.modelError, "模型列表加载失败")
+        XCTAssertFalse(settings.effortPending)
+        XCTAssertEqual(settings.effortError, "")
+        XCTAssertFalse(settings.modePending)
+        XCTAssertEqual(settings.modeError, "")
+        await client.disconnect()
+    }
+
+    func testSetChatSettingsSendMethodValueAndDecodeResponse() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let expected: [(String, String)] = [
+            ("chat.set_model", "opus"),
+            ("chat.set_effort", "max"),
+            ("chat.set_permission", "plan")
+        ]
+        for (method, value) in expected {
+            transport.setResult(settingsJSON(), for: method)
+        }
+
+        let model = try await client.setChatModel(chatID: "chat-a", value: "opus")
+        let effort = try await client.setChatEffort(chatID: "chat-a", value: "max")
+        let permission = try await client.setChatPermission(chatID: "chat-a", value: "plan")
+
+        for (method, value) in expected {
+            let request = try XCTUnwrap(
+                transport.capturedRequests.first { $0.method == method }
+            )
+            XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+            XCTAssertEqual(request.params?["value"] as? String, value)
+        }
+        XCTAssertEqual(model.model, "sonnet")
+        XCTAssertEqual(effort.modelName, "Sonnet 4.5")
+        XCTAssertEqual(permission.mode, "default")
+        await client.disconnect()
+    }
+
+    func testChatSettingsEventEmitsTypedPayload() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let expectation = expectation(description: "chat.settings event")
+        let capture = ChatSettingsCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .chatSettings(let payload) = event {
+                    capture.store(payload)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.emitEvent(
+            "chat.settings",
+            data: ["chat_id": "chat-a", "settings": settingsJSON()]
+        )
+
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+
+        XCTAssertEqual(capture.value?.chatID, "chat-a")
+        XCTAssertEqual(capture.value?.settings.model, "sonnet")
+        XCTAssertEqual(capture.value?.settings.modeName, "询问")
+        await client.disconnect()
+    }
+
+    // MARK: - Git wire shape
+
+    private func gitStatusJSON() -> [String: Any] {
+        [
+            "project_id": "p1",
+            "branch": "feat/mobile-delta",
+            "upstream": "origin/feat/mobile-delta",
+            "upstream_gone": true,
+            "detached": false,
+            "no_commits": false,
+            "ahead": 2,
+            "behind": 1,
+            "changed": 2,
+            "untracked": 1,
+            "truncated": true,
+            "entries": [
+                ["x": " ", "y": "M", "path": "internal/remote/server.go"],
+                ["x": "?", "y": "?", "path": "new-file.swift"]
+            ],
+            "stat": [
+                "text": " internal/remote/server.go | 4 ++--\n",
+                "truncated": false,
+                "note": "只统计已跟踪文件"
+            ],
+            "log": [
+                ["hash": "abcdef123456", "short": "abcdef1",
+                 "subject": "feat: one", "author": "apple115", "time_ms": 123456]
+            ],
+            "error": "warning text"
+        ]
+    }
+
+    func testGitStatusRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(gitStatusJSON(), for: "git.status")
+
+        let status = try await client.gitStatus(projectID: "p1")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.status" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+
+        XCTAssertEqual(status.projectID, "p1")
+        XCTAssertEqual(status.branch, "feat/mobile-delta")
+        XCTAssertEqual(status.upstream, "origin/feat/mobile-delta")
+        XCTAssertTrue(status.upstreamGone)
+        XCTAssertFalse(status.detached)
+        XCTAssertFalse(status.noCommits)
+        XCTAssertEqual(status.ahead, 2)
+        XCTAssertEqual(status.behind, 1)
+        XCTAssertEqual(status.changed, 2)
+        XCTAssertEqual(status.untracked, 1)
+        XCTAssertTrue(status.truncated)
+        XCTAssertEqual(status.entries.count, 2)
+        XCTAssertEqual(status.entries[0].y, "M")
+        XCTAssertEqual(status.entries[1].x, "?")
+        XCTAssertEqual(status.stat.note, "只统计已跟踪文件")
+        XCTAssertFalse(status.stat.truncated)
+        XCTAssertEqual(status.log.first?.short, "abcdef1")
+        XCTAssertEqual(status.log.first?.timeMS, 123456)
+        XCTAssertEqual(status.error, "warning text")
+        await client.disconnect()
+    }
+
+    func testGitDiffRequestSendsEntryObject() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "path": "internal/remote/server.go",
+            "untracked": false,
+            "staged": ["text": "@@ -1 +1 @@\n-old\n+new\n", "truncated": false],
+            "work": ["text": "@@ -2 +2 @@\n-a\n+b\n", "truncated": true,
+                     "note": "已截断"],
+            "error": "diff failed"
+        ], for: "git.diff")
+
+        let entry = GitEntryPayload(
+            x: " ",
+            y: "M",
+            path: "internal/remote/server.go",
+            orig: "internal/remote/old.go"
+        )
+        let diff = try await client.gitDiff(projectID: "p1", entry: entry)
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "git.diff" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        let sent = try XCTUnwrap(request.params?["entry"] as? [String: Any])
+        XCTAssertEqual(sent["x"] as? String, " ")
+        XCTAssertEqual(sent["y"] as? String, "M")
+        XCTAssertEqual(sent["path"] as? String, "internal/remote/server.go")
+        XCTAssertEqual(sent["orig"] as? String, "internal/remote/old.go")
+
+        XCTAssertEqual(diff.path, "internal/remote/server.go")
+        XCTAssertFalse(diff.untracked)
+        XCTAssertTrue(diff.staged.text.contains("+new"))
+        XCTAssertTrue(diff.work.truncated)
+        XCTAssertEqual(diff.work.note, "已截断")
+        XCTAssertEqual(diff.error, "diff failed")
+
+        // A missing orig is omitted, matching the Go struct's omitempty.
+        _ = try await client.gitDiff(
+            projectID: "p1",
+            entry: GitEntryPayload(x: "?", y: "?", path: "new.swift")
+        )
+        let plain = try XCTUnwrap(
+            transport.capturedRequests.last { $0.method == "git.diff" }
+        )
+        let plainEntry = try XCTUnwrap(plain.params?["entry"] as? [String: Any])
+        XCTAssertNil(plainEntry["orig"])
+        await client.disconnect()
+    }
+
+    func testGitStatusAndDiffWhileNotReadyThrowNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            _ = try await client.gitStatus(projectID: "p1")
+            XCTFail("git.status must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await client.gitDiff(
+                projectID: "p1",
+                entry: GitEntryPayload(path: "a.swift")
+            )
+            XCTFail("git.diff must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+}
+
+private final class ChatSettingsCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ChatSettingsEventPayload?
+
+    var value: ChatSettingsEventPayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ payload: ChatSettingsEventPayload) {
+        lock.lock()
+        stored = payload
+        lock.unlock()
     }
 }

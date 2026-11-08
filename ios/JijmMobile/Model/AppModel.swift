@@ -22,6 +22,13 @@ final class AppModel {
     private(set) var currentChatID: String?
     private(set) var terminalTexts: [String: String] = [:]
     private(set) var notice: String?
+    /// Latest settings projection per chat, applied from `chat.settings`
+    /// pushes and setter responses.
+    private(set) var chatSettings: [String: ChatSettingsPayload] = [:]
+    /// Read-only Git state per project, loaded on demand by the run page.
+    private(set) var gitStates: [String: GitProjectState] = [:]
+    /// File diffs keyed by project and path.
+    private(set) var gitDiffs: [String: GitDiffState] = [:]
     /// Last thread version per chat, so a relaunch or reconnect can ask the
     /// desktop for a delta instead of the whole thread.
     private(set) var chatVersions: [String: UInt64] = [:]
@@ -100,6 +107,12 @@ final class AppModel {
             connection = state
             if state.isReady {
                 lastSync = now()
+            } else {
+                // Both projections describe the live desktop; do not show
+                // them as current while the connection is down.
+                chatSettings.removeAll()
+                gitStates.removeAll()
+                gitDiffs.removeAll()
             }
         case .chats(let payload):
             applyChats(payload)
@@ -121,6 +134,8 @@ final class AppModel {
             lastSync = now()
         case .notice(let payload):
             notice = payload.text
+        case .chatSettings(let payload):
+            applyChatSettings(payload.settings, chatID: payload.chatID)
         case .unknown:
             break
         }
@@ -173,6 +188,7 @@ final class AppModel {
                 id: dto.id,
                 name: dto.name ?? dto.terminal ?? dto.id,
                 project: projectName(for: dto.projectID),
+                projectID: dto.projectID ?? "",
                 branch: "",
                 machine: dto.host ?? "",
                 status: Self.runStatus(state: dto.state, status: dto.status),
@@ -377,6 +393,9 @@ final class AppModel {
             self.recentChatIDs = []
             self.cachedChats = nil
             self.cachedProjects = nil
+            self.chatSettings = [:]
+            self.gitStates = [:]
+            self.gitDiffs = [:]
             self.persistCache()
         }
     }
@@ -392,6 +411,14 @@ final class AppModel {
             try await client.openChat(chatID, haveVersion: version, syncEpoch: syncEpoch)
         } catch {
             setNotice(errorText(error))
+            return
+        }
+        // The desktop also pushes settings after chat.open; fetching once
+        // here covers a connection that came up between open and the push.
+        if connection.isReady {
+            if let settings = try? await client.chatSettings(chatID: chatID) {
+                applyChatSettings(settings, chatID: chatID)
+            }
         }
     }
 
@@ -473,6 +500,118 @@ final class AppModel {
         } catch {
             setNotice(errorText(error))
         }
+    }
+
+    // MARK: - Chat settings
+
+    func setChatModel(chatID: String, value: String) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法切换模型")
+            return
+        }
+        do {
+            applyChatSettings(
+                try await client.setChatModel(chatID: chatID, value: value),
+                chatID: chatID
+            )
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func setChatEffort(chatID: String, value: String) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法调整推理强度")
+            return
+        }
+        do {
+            applyChatSettings(
+                try await client.setChatEffort(chatID: chatID, value: value),
+                chatID: chatID
+            )
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func setChatPermission(chatID: String, value: String) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法切换权限模式")
+            return
+        }
+        do {
+            applyChatSettings(
+                try await client.setChatPermission(chatID: chatID, value: value),
+                chatID: chatID
+            )
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    private func applyChatSettings(_ settings: ChatSettingsPayload, chatID: String) {
+        chatSettings[chatID] = settings
+    }
+
+    // MARK: - Git
+
+    /// Reads one project's working-tree state. A second call while a read is
+    /// in flight joins the first instead of queuing another git process.
+    func loadGit(projectID: String) async {
+        guard !projectID.isEmpty else { return }
+        if gitStates[projectID]?.loading == true { return }
+        var state = gitStates[projectID] ?? GitProjectState()
+        guard connection.isReady else {
+            state.loading = false
+            state.error = "未连接 Mac"
+            gitStates[projectID] = state
+            return
+        }
+        state.loading = true
+        state.error = nil
+        gitStates[projectID] = state
+        do {
+            let status = try await client.gitStatus(projectID: projectID)
+            state = gitStates[projectID] ?? state
+            state.status = status
+            state.error = nil
+            state.loading = false
+            gitStates[projectID] = state
+        } catch {
+            state = gitStates[projectID] ?? state
+            state.error = errorText(error)
+            state.loading = false
+            gitStates[projectID] = state
+        }
+    }
+
+    /// Reads one file's patch. The sheet calls this when it is presented.
+    func loadGitDiff(projectID: String, entry: GitEntryPayload) async {
+        guard !projectID.isEmpty else { return }
+        let key = Self.gitDiffKey(projectID: projectID, path: entry.path)
+        if gitDiffs[key]?.loading == true { return }
+        var state = gitDiffs[key] ?? GitDiffState(entry: entry)
+        state.entry = entry
+        state.error = nil
+        guard connection.isReady else {
+            state.loading = false
+            state.error = "未连接 Mac"
+            gitDiffs[key] = state
+            return
+        }
+        state.loading = true
+        gitDiffs[key] = state
+        do {
+            state.diff = try await client.gitDiff(projectID: projectID, entry: entry)
+        } catch {
+            state.error = errorText(error)
+        }
+        state.loading = false
+        gitDiffs[key] = state
+    }
+
+    nonisolated static func gitDiffKey(projectID: String, path: String) -> String {
+        "\(projectID)\u{1F}\(path)"
     }
 
     func watchTerminal(runID: String) async {

@@ -316,6 +316,9 @@ xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 wait_for_id "tab.chats"
+# A simulator that still holds old scene state can reopen on another tab;
+# start every run from the chat list.
+simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
 sleep 0.5
 describe
 assert_id "chats.disconnected"
@@ -396,6 +399,33 @@ assert_any_label "让聊天成为主角，保留现有工具和项目工作流"
 assert_any_label "我先看一遍现有布局和检查器，再按同一套页头收口。改动集中在留白、行高和状态层级，不动三栏结构。"
 pass "thread, tool row, run card and pending approval arrived live"
 shot "chat.png"
+
+step "Composer settings chips"
+describe
+assert_id "chat.composer.model"
+assert_id "chat.composer.effort"
+assert_id "chat.composer.permission"
+assert_label "chat.composer.model" "Sonnet 4.5"
+assert_label "chat.composer.effort" "high"
+assert_label "chat.composer.permission" "询问"
+pass "model, effort and permission chips show the live chat projection"
+shot "chat-composer-chips.png"
+
+step "Permission picker"
+tap_id "chat.composer.permission"
+describe
+assert_id "chat.composer.picker"
+assert_any_label "仅 hc"
+assert_any_label "询问"
+assert_any_label "自动编辑"
+assert_any_label "计划"
+assert_any_label "自动"
+shot "chat-composer-picker.png"
+tap_id "chat.composer.permission.plan"
+wait_for_label "权限模式，计划"
+describe
+assert_label "chat.composer.permission" "计划"
+pass "permission picked from the floating panel and acknowledged by the desktop"
 
 step "Tool activity"
 tap_id "chat.tool.row"
@@ -481,10 +511,43 @@ assert_label "run.terminal.output" "Welcome to Claude Code"
 assert_label "run.terminal.output" "正在检查小窗口布局"
 assert_id "run.interrupt"
 assert_id "run.openTerminal"
-assert_absent "run.seg.changes"
-assert_absent "run.seg.browser"
-pass "live metadata and terminal projection; no dead change/browser segments"
+assert_id "git.segment.terminal"
+assert_id "git.segment.changes"
+pass "live metadata and terminal projection with terminal/changes segments"
 shot "run.png"
+
+step "Read-only Git changes"
+tap_id "git.segment.changes"
+wait_for_id "git.row.internal/remote/server.go"
+describe
+assert_id "git.branch"
+assert_label "git.branch" "feat/mobile-delta"
+assert_label "git.branch.subtitle" "4 个文件"
+assert_id "git.row.internal/remote/proto.go"
+assert_id "git.row.ios/JijmMobile/Model/LocalCache.swift"
+assert_label "git.total" "全部改动"
+assert_any_label "历史"
+assert_any_label "只读视图 · 不会在手机上执行 git 命令"
+pass "branch, file rows, totals, history and the read-only note came from git.status"
+shot "run-git-changes.png"
+
+step "Per-file diff"
+tap_id "git.row.internal/remote/server.go"
+wait_for_id "git.diff.internal/remote/server.go"
+describe
+assert_id "git.diff.close"
+assert_any_label "+import ("
+pass "git.diff rendered the working-tree patch"
+shot "run-git-diff.png"
+tap_id "git.diff.close"
+wait_for_absent "git.diff.internal/remote/server.go"
+describe
+assert_id "git.row.internal/remote/server.go"
+pass "diff sheet closed back to the file list"
+tap_id "git.segment.terminal"
+describe
+assert_id "run.terminal.card"
+pass "terminal segment restored"
 
 step "Full-screen terminal"
 tap_id "run.openTerminal"
@@ -616,5 +679,5 @@ pass "live chat opens again on the restarted fixture"
 shot "chats-recovered.png"
 
 echo ""
-echo "PASS: all live QUIC chats, chat, send, approval, run, runs, settings, offline and reconnect checks succeeded."
+echo "PASS: all live QUIC chats, chat, composer settings, send, approval, run, git, runs, settings, offline and reconnect checks succeeded."
 echo "Screenshots: $ARTIFACTS"

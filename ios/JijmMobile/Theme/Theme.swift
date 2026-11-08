@@ -46,6 +46,10 @@ enum Theme {
     static let terminalHeaderText = Color(hex: 0x8F8F97)
 
     static let selectedShadow = Color.black.opacity(0.06)
+    static let panelShadow = Color.black.opacity(0.14)
+    /// Dimmer behind a floating composer picker; light enough to keep the
+    /// thread readable while it is open.
+    static let scrim = Color.black.opacity(0.08)
 
     static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .monospaced)

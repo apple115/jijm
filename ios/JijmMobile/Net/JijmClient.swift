@@ -34,6 +34,7 @@ enum ClientEvent: Equatable, Sendable {
     case terminal(TerminalEventPayload)
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
+    case chatSettings(ChatSettingsEventPayload)
     case unknown(String)
 }
 
@@ -75,6 +76,14 @@ protocol JijmClientProtocol: Sendable {
     func sendKeys(runID: String, keys: [String]) async throws
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
+
+    func chatSettings(chatID: String) async throws -> ChatSettingsPayload
+    func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload
+    func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload
+    func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload
+    func gitStatus(projectID: String) async throws -> GitStatusPayload
+    func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
+
     func ping() async throws -> Int
 }
 
@@ -508,6 +517,8 @@ actor JijmClient: JijmClientProtocol {
             emit(.hello(payload))
         case "notice":
             emit(.notice(try data.decode(NoticeEventPayload.self)))
+        case "chat.settings":
+            emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
         default:
             emit(.unknown(event))
         }
@@ -698,6 +709,83 @@ actor JijmClient: JijmClientProtocol {
         watchedRunID = nil
         guard stateValue == .ready else { return }
         _ = try await request("terminal.unwatch")
+    }
+
+    // MARK: Chat settings
+
+    func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
+        let result = try await request(
+            "chat.settings",
+            params: ["chat_id": .string(chatID)]
+        )
+        return try result.decode(ChatSettingsPayload.self)
+    }
+
+    func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        try await setChatSetting(
+            method: "chat.set_model",
+            chatID: chatID,
+            value: value
+        )
+    }
+
+    func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        try await setChatSetting(
+            method: "chat.set_effort",
+            chatID: chatID,
+            value: value
+        )
+    }
+
+    func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        try await setChatSetting(
+            method: "chat.set_permission",
+            chatID: chatID,
+            value: value
+        )
+    }
+
+    /// Every setter answers with the chat's full settings projection, so the
+    /// chips can show the acknowledged value rather than a guess.
+    private func setChatSetting(
+        method: String,
+        chatID: String,
+        value: String
+    ) async throws -> ChatSettingsPayload {
+        let result = try await request(
+            method,
+            params: ["chat_id": .string(chatID), "value": .string(value)]
+        )
+        return try result.decode(ChatSettingsPayload.self)
+    }
+
+    // MARK: Git
+
+    func gitStatus(projectID: String) async throws -> GitStatusPayload {
+        let result = try await request(
+            "git.status",
+            params: ["project_id": .string(projectID)]
+        )
+        return try result.decode(GitStatusPayload.self)
+    }
+
+    func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        var entryValue: [String: JSONValue] = [
+            "x": .string(entry.x),
+            "y": .string(entry.y),
+            "path": .string(entry.path)
+        ]
+        if let orig = entry.orig, !orig.isEmpty {
+            entryValue["orig"] = .string(orig)
+        }
+        let result = try await request(
+            "git.diff",
+            params: [
+                "project_id": .string(projectID),
+                "entry": .object(entryValue)
+            ]
+        )
+        return try result.decode(GitFileDiffPayload.self)
     }
 
     func ping() async throws -> Int {

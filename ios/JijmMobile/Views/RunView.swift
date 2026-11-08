@@ -12,6 +12,7 @@ struct RunView: View {
     @State private var showFullTerminal = false
     @State private var showInterruptConfirm = false
     @State private var followTerminal = true
+    @State private var segment: RunSegment = .terminal
 
     private var run: Run? { model.run(id: runID) }
 
@@ -88,6 +89,55 @@ struct RunView: View {
     }
 
     private func content(_ run: Run) -> some View {
+        VStack(spacing: 0) {
+            segmentControl
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            switch segment {
+            case .terminal:
+                terminalPane(run)
+            case .changes:
+                GitChangesView(projectID: run.projectID)
+            }
+        }
+    }
+
+    private var segmentControl: some View {
+        HStack(spacing: 2) {
+            ForEach(RunSegment.allCases) { item in
+                Button {
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        segment = item
+                    }
+                } label: {
+                    Text(item.title)
+                        .font(Theme.text(13, weight: segment == item ? .semibold : .regular))
+                        .foregroundStyle(segment == item ? Theme.text : Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background(
+                            segment == item ? Theme.surface : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .shadow(
+                            color: segment == item ? Theme.selectedShadow : .clear,
+                            radius: 2,
+                            y: 1
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(item.accessibilityID)
+                .accessibilityAddTraits(segment == item ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .frame(height: 34)
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func terminalPane(_ run: Run) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             statusRow(run)
             metaCard(run)
@@ -248,6 +298,27 @@ struct RunView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
+    }
+}
+
+private enum RunSegment: String, CaseIterable, Identifiable {
+    case terminal
+    case changes
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .terminal: return "终端"
+        case .changes: return "变更"
+        }
+    }
+
+    var accessibilityID: String {
+        switch self {
+        case .terminal: return "git.segment.terminal"
+        case .changes: return "git.segment.changes"
+        }
     }
 }
 
