@@ -4,9 +4,12 @@ import "github.com/egoist/mygo/ui"
 
 const (
 	chatContentWidth float32 = 720
+	// bandHeight is the window's own top band: the sidebar's first cell
+	// with the traffic lights and the wordmark, and the toolbar beside it.
+	bandHeight float32 = 52
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
-	chatHeaderHeight   float32 = 52
+	chatHeaderHeight           = bandHeight
 	chatMessageGap     float32 = 22
 	chatMessagePadding float32 = 28
 	// inspectorHeaderHeight is the one header row every inspector page

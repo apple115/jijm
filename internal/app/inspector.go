@@ -37,7 +37,6 @@ func (a *App) inspectorView(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
-			a.inspectorTabs(c)
 			switch a.inspector.tab {
 			case inspectorTerminal:
 				a.terminalPanelView(c)
@@ -56,12 +55,12 @@ func (a *App) inspectorView(c *ui.Context) {
 		})
 }
 
-// inspectorTabs groups the inspector's tabs. A selected tab is tinted and
-// filled; each tab keeps its own state while another is shown.
+// inspectorTabs is the toolbar's inspector zone, over the column it
+// controls. A selected tab is tinted and filled; each tab keeps its own
+// state while another is shown. The toolbar owns the bottom hairline.
 func (a *App) inspectorTabs(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Label("inspector toolbar").Gap(2).Height(48).Padding(0, 12).Shrink(0).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+	ui.Row(c).Label("inspector toolbar").Gap(2).Width(a.inspectorWidth(c)).Padding(0, 12).Shrink(0).
+		AlignItems(ui.Center).Children(func() {
 		a.inspectorTabButton(c, iconGit, "git tab", "Git", inspectorGit, false)
 		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
 		a.inspectorTabButton(c, iconFile, "files tab", "文件", inspectorFiles, false)

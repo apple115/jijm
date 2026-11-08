@@ -188,12 +188,70 @@ func TestInspectorTabsUseArtboardMetrics(t *testing.T) {
 	a.git.open = true
 	tt.Frame()
 	toolbar, ok := tt.Find("inspector toolbar")
-	if !ok || toolbar.H != 48 {
-		t.Fatalf("inspector toolbar = %+v, want 48 high: %q", toolbar, tt.Texts())
+	if !ok || toolbar.H != bandHeight {
+		t.Fatalf("inspector toolbar = %+v, want %v high: %q", toolbar, bandHeight, tt.Texts())
 	}
 	tab, ok := tt.Find("git tab")
 	if !ok || tab.W != 28 || tab.H != 28 {
 		t.Fatalf("git tab = %+v, want 28x28: %q", tab, tt.Texts())
+	}
+}
+
+// TestWindowBandHoldsLightsWordmarkAndTabs pins the window's own top
+// band: the sidebar's first cell clears the traffic lights, the chat
+// toolbar starts at the window's top edge, and the inspector's tabs sit
+// over the column they control.
+func TestWindowBandHoldsLightsWordmarkAndTabs(t *testing.T) {
+	a, tt := artboardSidebarFixture(t)
+	a.git.open = true
+	tt.SetTitleBar(ui.TitleBar{Height: bandHeight, Left: 62})
+	tt.Frame()
+
+	cell, ok := tt.Find("window cell")
+	if !ok || cell.Y != 0 || cell.H != bandHeight {
+		t.Fatalf("window cell = %+v, want the top %v: %q", cell, bandHeight, tt.Texts())
+	}
+	mark, ok := tt.Find("wordmark")
+	if !ok || mark.X < 62 {
+		t.Fatalf("wordmark = %+v, want right of the traffic lights at 62: %q", mark, tt.Texts())
+	}
+
+	header, ok := tt.Find("chat header")
+	if !ok || header.Y != 0 || header.H != bandHeight {
+		t.Fatalf("chat header = %+v, want the top %v: %q", header, bandHeight, tt.Texts())
+	}
+	pane, ok := tt.Find("inspector pane")
+	if !ok || pane.Y != bandHeight {
+		t.Fatalf("inspector pane = %+v, want to start below the band: %q", pane, tt.Texts())
+	}
+	for _, label := range []string{"git tab", "terminal tab", "files tab", "browser tab", "computer tab", "capabilities tab"} {
+		rect, ok := tt.Find(label)
+		if !ok || rect.Y < 0 || rect.Y+rect.H > bandHeight || rect.X < header.X+header.W {
+			t.Fatalf("%s = %+v, want inside the band right of the chat zone %+v: %q", label, rect, header, tt.Texts())
+		}
+	}
+	messages, ok := tt.Find("chat messages")
+	if !ok || messages.Y < bandHeight {
+		t.Fatalf("chat messages = %+v, want to start below the band: %q", messages, tt.Texts())
+	}
+
+	// At the smallest window the band still leaves the columns apart.
+	tt.SetSize(820, 520)
+	tt.Frame()
+	header, _ = tt.Find("chat header")
+	pane, _ = tt.Find("inspector pane")
+	composer, _ := tt.Find("composer")
+	if header.X+header.W > pane.X+1 || pane.X+pane.W > 821 ||
+		composer.X < header.X || composer.X+composer.W > pane.X {
+		t.Fatalf("band crowds the columns: header=%+v pane=%+v composer=%+v", header, pane, composer)
+	}
+
+	// A toolbar button inside the drag handle still takes its click.
+	if err := tt.Click("settings"); err != nil {
+		t.Fatalf("toolbar button is not clickable: %v", err)
+	}
+	if !a.settingsOpen {
+		t.Fatal("settings did not open from the toolbar")
 	}
 }
 

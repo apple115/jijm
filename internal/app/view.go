@@ -56,6 +56,7 @@ func (a *App) drainNotices(c *ui.Context) {
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
+		a.windowCell(c)
 		a.filterPane(c)
 		// One scroll owns the whole list: projects, runs and machines follow
 		// each other in normal flow, as the artboard lays the sidebar out.
@@ -69,6 +70,25 @@ func (a *App) sidebar(c *ui.Context) {
 		})
 		a.updatePane(c)
 		a.connPane(c)
+	})
+}
+
+// windowCell is the sidebar's first row, at the window's top edge: the
+// traffic lights float over its left end and the wordmark follows them.
+// The whole cell drags the window. There is no bottom border, so the
+// sidebar reads as one surface under the title bar.
+func (a *App) windowCell(c *ui.Context) {
+	t := c.Theme()
+	// Keep clear of the window controls. In full screen they hide and
+	// TitleBar is zero; the wordmark then takes the plain inset.
+	bar := c.TitleBar()
+	left := bar.Left + 10
+	if bar == (ui.TitleBar{}) {
+		left = 16
+	}
+	ui.Row(c).Label("window cell").Height(bandHeight).Padding(0, 0, 0, left).
+		Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
+		ui.Text(c, "jijm").Label("wordmark").FontSize(13).FontWeight(600).TextColor(t.Text)
 	})
 }
 
@@ -230,99 +250,138 @@ func (a *App) connHint() (label, hint string) {
 
 func (a *App) chatArea(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
-			a.chatHeader(c)
-			// Rows and keys are one memoized pass (chat_rows.go), reused
-			// until the active chat's items change, and the keys belong to
-			// this frame: the List asks Key again while it lays out and
-			// while it looks for its anchor, and those lookups must see
-			// the rows drawn here, not a later chat event's.
-			rows, keys := a.activeChatRowsAndKeys()
-			anchors := a.chatNavigationAnchors(rows)
-			rightPadding := chatMessagePadding
-			if len(anchors) > 1 {
-				rightPadding = 48
-			}
-			a.chatList.Key = func(i int) any { return keys[i] }
-			if a.chatSearch.open {
-				a.chatSearchBar(c, rows)
-			}
-			ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
-				ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).Children(func() {
-					row := rows[i]
-					if len(row.tools) > 0 {
-						a.toolGroup(c, row)
-						return
-					}
-					item := row.item
-					switch item.Kind {
-					case ChatUser:
-						a.userMessage(c, item)
-					case ChatAssistant:
-						a.assistantMessage(c, item)
-					case ChatTool:
-						a.toolMessage(c, item)
-					case ChatNotice:
-						a.noticeMessage(c, item)
-					case ChatPermission:
-						a.permissionMessage(c, item)
-					case ChatRun:
-						if r, ok := a.runByID(item.RunID); ok {
-							a.runCard(c, r)
-						}
-					}
-				})
-			}).Label("chat messages").Grow(1).FillWidth().
-				Padding(18, rightPadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
-				if len(rows) == 0 {
-					ui.Column(c).Fill().Center().Children(func() {
-						ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
-					})
+	ui.Column(c).Fill().Children(func() {
+		a.topBar(c)
+		ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
+				// Rows and keys are one memoized pass (chat_rows.go), reused
+				// until the active chat's items change, and the keys belong to
+				// this frame: the List asks Key again while it lays out and
+				// while it looks for its anchor, and those lookups must see
+				// the rows drawn here, not a later chat event's.
+				rows, keys := a.activeChatRowsAndKeys()
+				anchors := a.chatNavigationAnchors(rows)
+				rightPadding := chatMessagePadding
+				if len(anchors) > 1 {
+					rightPadding = 48
 				}
-				a.chatNavigationView(c, anchors)
+				a.chatList.Key = func(i int) any { return keys[i] }
+				if a.chatSearch.open {
+					a.chatSearchBar(c, rows)
+				}
+				ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
+					ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).Children(func() {
+						row := rows[i]
+						if len(row.tools) > 0 {
+							a.toolGroup(c, row)
+							return
+						}
+						item := row.item
+						switch item.Kind {
+						case ChatUser:
+							a.userMessage(c, item)
+						case ChatAssistant:
+							a.assistantMessage(c, item)
+						case ChatTool:
+							a.toolMessage(c, item)
+						case ChatNotice:
+							a.noticeMessage(c, item)
+						case ChatPermission:
+							a.permissionMessage(c, item)
+						case ChatRun:
+							if r, ok := a.runByID(item.RunID); ok {
+								a.runCard(c, r)
+							}
+						}
+					})
+				}).Label("chat messages").Grow(1).FillWidth().
+					Padding(18, rightPadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
+					if len(rows) == 0 {
+						ui.Column(c).Fill().Center().Children(func() {
+							ui.Icon(c, iconChat).FontSize(28).TextColor(t.TextMuted).Label("empty chat")
+						})
+					}
+					a.chatNavigationView(c, anchors)
+				})
+				a.composer(c)
+				a.shellEntry(c)
+				a.shellDrawerView(c)
 			})
-			a.composer(c)
-			a.shellEntry(c)
-			a.shellDrawerView(c)
+			if a.git.open {
+				a.inspectorDivider(c)
+				a.inspectorView(c)
+			}
 		})
-		if a.git.open {
-			a.inspectorDivider(c)
-			a.inspectorView(c)
-		}
 	})
 	a.newWorkerView(c)
 }
 
+// topBar is the window's own title bar: one 52px toolbar over the chat
+// and inspector columns, with the native traffic lights floating over
+// the sidebar beside it. Empty toolbar room drags the window; the
+// buttons inside keep their clicks.
+func (a *App) topBar(c *ui.Context) {
+	t := c.Theme()
+	bar := ui.Row(c).Label("window toolbar").Height(bandHeight).Shrink(0).FillWidth().AlignItems(ui.Stretch).
+		Background(raisedSurface(t)).DragWindow()
+	// The bottom hairline is painted, not laid out: as a border it would
+	// make the zones half a pixel shorter than the band.
+	bar.Draw(func(p *ui.Painter, r ui.Rect) {
+		var path ui.Path
+		path.MoveTo(r.X, r.Y+r.H-0.25).LineTo(r.X+r.W, r.Y+r.H-0.25)
+		p.StrokePath(&path, 0.5, t.Border)
+	})
+	bar.Children(func() {
+		a.chatHeader(c)
+		if a.git.open {
+			a.toolbarDivider(c)
+			a.inspectorTabs(c)
+		}
+	})
+}
+
+// toolbarDivider is the toolbar's cell over the inspector divider: the
+// same six pixels and the same hairline, so the two columns read as one
+// line from the window's top to its bottom.
+func (a *App) toolbarDivider(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).Width(inspectorDividerWidth).Shrink(0).Center().Children(func() {
+		hairline(c, t.Border, true)
+	})
+}
+
+// chatHeader is the toolbar's chat zone: the orchestrator's state, the
+// active chat, and the actions that belong to both columns. The toolbar
+// owns the bottom hairline; the zone only fills its share of the band.
 func (a *App) chatHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Label("chat header").Gap(8).Padding(0, 20).MinHeight(chatHeaderHeight).AlignItems(ui.Center).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		a.orchIcon(c)
-		chat := a.active()
-		if chat != nil {
-			ui.Text(c, chat.meta.Title).FontSize(13).FontWeight(600).TextColor(t.Text).
-				SingleLine().Grow(1).Tooltip(chat.meta.Title)
-		} else {
-			ui.Spacer(c)
-		}
-		inspectorColor := t.TextMuted
-		if a.git.open {
-			inspectorColor = t.Accent
-		}
-		// The inspector also holds the Browser, which needs no hc; Git and
-		// Files show their own error or empty state when it is absent.
-		iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
-			false, a.toggleGitPanel)
-		restartTip := "重启编排器"
-		if a.orch != nil {
-			restartTip = "强制重启编排器"
-		}
-		iconButton(c, iconRefresh, "restart orchestrator", restartTip,
-			a.runCtx == nil, a.forceRestartOrchestrator)
-		iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
-		iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
-	})
+	ui.Row(c).Label("chat header").Gap(8).Padding(0, 20).Grow(1).MinWidth(0).AlignItems(ui.Center).
+		Children(func() {
+			a.orchIcon(c)
+			chat := a.active()
+			if chat != nil {
+				ui.Text(c, chat.meta.Title).FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).Tooltip(chat.meta.Title)
+			} else {
+				ui.Spacer(c)
+			}
+			inspectorColor := t.TextMuted
+			if a.git.open {
+				inspectorColor = t.Accent
+			}
+			// The inspector also holds the Browser, which needs no hc; Git and
+			// Files show their own error or empty state when it is absent.
+			iconButtonTinted(c, iconPanelRight, "toggle inspector", "右侧检查器", inspectorColor,
+				false, a.toggleGitPanel)
+			restartTip := "重启编排器"
+			if a.orch != nil {
+				restartTip = "强制重启编排器"
+			}
+			iconButton(c, iconRefresh, "restart orchestrator", restartTip,
+				a.runCtx == nil, a.forceRestartOrchestrator)
+			iconButton(c, iconGear, "settings", "设置", false, a.openSettings)
+			iconButton(c, iconPlus, "new worker", "新建 worker", a.hc == nil, a.openNewWorker)
+		})
 }
 
 // assistantMessage is the orchestrator's Markdown. It is data, so it is
