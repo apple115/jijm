@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +39,11 @@ var (
 	// terminalPushInterval is how often a subscribed run's cached terminal
 	// text is compared and pushed. It is a variable so tests can shorten it.
 	terminalPushInterval = time.Second
+
+	// shellPushInterval bounds how often a watched personal shell is pushed.
+	// The screen changes at typing speed, so a few Hz is plenty and keeps a
+	// large scrollback from flooding the wire.
+	shellPushInterval = 500 * time.Millisecond
 )
 
 // maxRunKeys bounds one terminal.keys request. The phone's shortcut bar
@@ -103,11 +109,12 @@ type Config struct {
 	Logf func(format string, args ...any)
 }
 
-// Backend is implemented by the desktop App. Except for the two Git reads,
-// its methods run on the UI thread and must only read in-memory state or
-// start asynchronous work. GitStatus and GitDiff block for up to ~45s and
-// must be called from a background goroutine; their implementations post the
-// project lookup to the UI thread themselves.
+// Backend is implemented by the desktop App. Except for the Git reads and
+// ChatImage, its methods run on the UI thread and must only read in-memory
+// state or start asynchronous work. GitStatus and GitDiff block for up to
+// ~45s; ChatImage reads a file and may re-encode it. All three must be called
+// from a background goroutine; their implementations post the chat or project
+// lookup to the UI thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
@@ -116,7 +123,7 @@ type Backend interface {
 	SetChatEffort(chatID, value string) error
 	SetChatPermission(chatID, value string) error
 	SubscribeChat(chatID string) error
-	Send(chatID, text string) error
+	Send(chatID, text string, images []ChatImageUpload) error
 	NewChat(projectID string) (string, error)
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	Interrupt(runID string) error
@@ -125,6 +132,16 @@ type Backend interface {
 	RequestTerminal(runID string)
 	GitStatus(projectID string) (GitStatusResult, error)
 	GitDiff(projectID string, entry GitEntry) (GitFileDiffResult, error)
+	ChatImage(chatID, itemID string, index int) (ChatImageResult, error)
+	// The personal shell methods project the "open shell" drawer: its state,
+	// its plain-text screen, and writes to the same pty a desktop keystroke
+	// reaches. They are not an ANSI/attach terminal.
+	ShellState() ShellStatusResult
+	ShellStart() error
+	ShellRestart() error
+	ShellText() ShellTextResult
+	ShellInput(text string, enter bool) error
+	ShellKeys(keys []string) error
 }
 
 // The fixed vocabularies the setters accept. They mirror the desktop app's
@@ -150,6 +167,34 @@ func validPermissionModeValue(value string) bool {
 		}
 	}
 	return false
+}
+
+// chatSendError returns the bad_request message for a chat.send that the
+// desktop cannot accept, or "" when the turn is valid. The byte budget is
+// checked on decoded bytes so the base64 body still fits one encrypted frame.
+func chatSendError(text string, images []ChatImageUpload) string {
+	if len(images) > MaxChatImages {
+		return fmt.Sprintf("at most %d images per message", MaxChatImages)
+	}
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
+		return "text or images required"
+	}
+	total := 0
+	for i, img := range images {
+		switch img.MediaType {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+		default:
+			return fmt.Sprintf("image %d has unsupported media type", i+1)
+		}
+		if len(img.Data) == 0 {
+			return fmt.Sprintf("image %d has no data", i+1)
+		}
+		total += len(img.Data)
+	}
+	if total > MaxChatUploadBytes {
+		return fmt.Sprintf("images exceed %d KiB", MaxChatUploadBytes>>10)
+	}
+	return ""
 }
 
 // maxGitTextBytes caps one GitText so a status or diff response always fits
@@ -555,6 +600,7 @@ func (s *Server) Publish() {
 			}
 		}
 		c.publishTerminal(s.backend, now, resync)
+		c.publishShell(s.backend, now, resync)
 	}
 }
 
@@ -772,6 +818,14 @@ type conn struct {
 	resync           bool
 	lastTerminalAt   time.Time
 	lastTerminalText string
+
+	// shellWatched mirrors the personal shell rather than a run terminal.
+	// lastShellSig covers the status fields and lastShellText the screen, so
+	// Publish can push only a real change.
+	shellWatched  bool
+	lastShellAt   time.Time
+	lastShellSig  string
+	lastShellText string
 }
 
 func (s *Server) serveConn(qconn *quic.Conn) {
@@ -1142,7 +1196,7 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		delta.Upsert = nonNilItems(chat.Items)
 	} else {
 		for _, item := range chat.Items {
-			if old, ok := prev.items[item.ID]; !ok || old != item {
+			if old, ok := prev.items[item.ID]; !ok || !chatItemsEqual(old, item) {
 				delta.Upsert = append(delta.Upsert, item)
 			}
 		}
@@ -1156,6 +1210,28 @@ func buildChatDelta(chatID string, prev deviceChatSeen, chat ChatSnapshot) chatD
 		sort.Strings(delta.Remove)
 	}
 	return delta
+}
+
+// chatItemsEqual compares two projections. ChatItem holds a slice, so it is
+// no longer comparable as a whole; every scalar field is checked here.
+func chatItemsEqual(a, b ChatItem) bool {
+	if a.ID != b.ID || a.Kind != b.Kind || a.Text != b.Text || a.RunID != b.RunID ||
+		a.ToolName != b.ToolName || a.ToolDetail != b.ToolDetail || a.ToolSummary != b.ToolSummary ||
+		a.ToolDone != b.ToolDone || a.ToolOK != b.ToolOK || a.ToolUnknown != b.ToolUnknown ||
+		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||
+		a.PermissionNote != b.PermissionNote || a.PermissionError != b.PermissionError ||
+		a.HasImages != b.HasImages {
+		return false
+	}
+	if len(a.Images) != len(b.Images) {
+		return false
+	}
+	for i := range a.Images {
+		if a.Images[i] != b.Images[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // chatSeen returns the projection last pushed to a device for this chat.
@@ -1249,6 +1325,59 @@ func (c *conn) publishTerminal(backend Backend, now time.Time, resync bool) {
 	}
 }
 
+// shellStatusSig identifies the non-text part of a shell projection, so a
+// Publish tick can tell a real state change from a repeated reading.
+func shellStatusSig(status ShellStatusResult) string {
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%t",
+		status.State, status.Status, status.Host, status.Cwd, status.Running)
+}
+
+// setShellWatch marks this connection as mirroring the personal shell. The
+// watch response just carried the current projection, so a resync push right
+// after it would only repeat bytes the client already has.
+func (c *conn) setShellWatch(shell ShellTextResult) {
+	c.mu.Lock()
+	c.shellWatched = true
+	c.lastShellAt = time.Now()
+	c.lastShellSig = shellStatusSig(shell.ShellStatusResult)
+	c.lastShellText = shell.Text
+	c.mu.Unlock()
+}
+
+func (c *conn) clearShellWatch() {
+	c.mu.Lock()
+	c.shellWatched = false
+	c.lastShellSig = ""
+	c.lastShellText = ""
+	c.mu.Unlock()
+}
+
+// publishShell pushes the personal shell projection when it changed since
+// this connection's last event, at most once per shellPushInterval. It never
+// touches the run terminal subscription.
+func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
+	c.mu.Lock()
+	watched := c.shellWatched
+	due := resync || now.Sub(c.lastShellAt) >= shellPushInterval
+	c.mu.Unlock()
+	if !watched || !due {
+		return
+	}
+	shell := backend.ShellText()
+	sig := shellStatusSig(shell.ShellStatusResult)
+	c.mu.Lock()
+	changed := shell.Text != c.lastShellText || sig != c.lastShellSig
+	c.lastShellAt = now
+	if changed {
+		c.lastShellText = shell.Text
+		c.lastShellSig = sig
+	}
+	c.mu.Unlock()
+	if changed || resync {
+		c.pushEvent("shell", shell)
+	}
+}
+
 // callUI posts fn to the UI thread and waits for it. It reports false on
 // timeout; callers must not read captured results after a false return.
 func (s *Server) callUI(fn func()) bool {
@@ -1319,15 +1448,20 @@ func (c *conn) handleRequest(req request) {
 
 	case "chat.send":
 		var params struct {
-			ChatID string `json:"chat_id"`
-			Text   string `json:"text"`
+			ChatID string            `json:"chat_id"`
+			Text   string            `json:"text"`
+			Images []ChatImageUpload `json:"images"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
 			return
 		}
+		if msg := chatSendError(params.Text, params.Images); msg != "" {
+			c.respondError(req.ID, "bad_request", msg)
+			return
+		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text) }) {
+		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.Images) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -1529,6 +1663,92 @@ func (c *conn) handleRequest(req request) {
 		c.clearRun()
 		c.respond(req.ID, map[string]any{})
 
+	case "shell.status":
+		var status ShellStatusResult
+		if !s.callUI(func() { status = s.backend.ShellState() }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		c.respond(req.ID, status)
+
+	case "shell.start", "shell.restart":
+		var status ShellStatusResult
+		var callErr error
+		if !s.callUI(func() {
+			if req.Method == "shell.start" {
+				callErr = s.backend.ShellStart()
+			} else {
+				callErr = s.backend.ShellRestart()
+			}
+			if callErr == nil {
+				status = s.backend.ShellState()
+			}
+		}) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, status)
+
+	case "shell.watch":
+		var shell ShellTextResult
+		if !s.callUI(func() { shell = s.backend.ShellText() }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		c.setShellWatch(shell)
+		c.respond(req.ID, shell)
+
+	case "shell.unwatch":
+		c.clearShellWatch()
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.input":
+		var params struct {
+			Text  string `json:"text"`
+			Enter bool   `json:"enter"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		if len(params.Text) > MaxShellInputBytes {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("text exceeds %d KiB", MaxShellInputBytes>>10))
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = s.backend.ShellInput(params.Text, params.Enter) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.keys":
+		var params struct {
+			Keys []string `json:"keys"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !validRunKeys(params.Keys) {
+			c.respondError(req.ID, "bad_request", "keys must be named terminal keys")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = s.backend.ShellKeys(params.Keys) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "git.status":
 		var params struct {
 			ProjectID string `json:"project_id"`
@@ -1565,6 +1785,41 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			c.respond(req.ID, clampGitDiffResult(result))
+		}()
+
+	case "chat.image":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			ItemID string `json:"item_id"`
+			Index  int    `json:"index"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" ||
+			params.ItemID == "" || params.Index < 0 {
+			c.respondError(req.ID, "bad_request", "chat_id, item_id and index required")
+			return
+		}
+		// A file read and a possible re-encode can take a moment. The
+		// goroutine keeps the read loop answering chat requests, exactly
+		// like the Git reads; sendMu still serializes the response.
+		go func() {
+			result, err := s.backend.ChatImage(params.ChatID, params.ItemID, params.Index)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			// The backend owns the 600 KiB budget; this second guard keeps
+			// one misbehaving implementation from producing a frame Seal
+			// would silently drop.
+			if len(result.Data) > MaxChatImageBytes {
+				c.respondError(req.ID, errorCode(ErrUnsupported), "image exceeds the frame budget")
+				return
+			}
+			raw, err := json.Marshal(response{ID: req.ID, OK: true, Result: result})
+			if err != nil || len(raw)+aeadTagSize > MaxFrameSize {
+				c.respondError(req.ID, errorCode(ErrUnsupported), "image response exceeds one frame")
+				return
+			}
+			c.send(raw)
 		}()
 
 	case "ping":

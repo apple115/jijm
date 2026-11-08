@@ -183,7 +183,7 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 **能力与权限**
 
 - 每个 chat 有可切换的 `permissionMode`，随 `jijm.chats` 的 `mode` 持久化；空或未知值按 `dontAsk`，保持旧行为。只提供五种：`dontAsk`（仅 hc，默认；未预授权直接拒绝、不弹窗）、`default`（询问；需要额外工具时在聊天里请求授权）、`acceptEdits`（自动编辑；文件编辑自动允许，其他敏感操作仍请求授权）、`plan`（计划；只读规划、不执行修改）、`auto`（自动；分类器判断，无法判断时请求授权）。**不提供 `bypassPermissions`**：它会绕过 hc 边界，且需要 SDK 的危险开关。
-- 所有模式都固定 `allowedTools: ["Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open"]`：`hc` 的 Bash 规则加内置 `jijm_browser` 的 `open` 工具（在 Browser 标签页打开网页）。`disallowedTools` 始终按用户配置的 MCP 服务器生成 `mcp__<name>__*`，配置或连接服务器不增加工具权限；用户 MCP 工具在所有模式下都被硬拒绝。权限模式只扩大“可请求/可批准”的范围，从不移动这条边界。
+- 所有模式都固定 `allowedTools: ["Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open", "mcp__jijm_browser__read", "mcp__jijm_browser__screenshot", "mcp__jijm_browser__click", "mcp__jijm_browser__type", "mcp__jijm_browser__keys", "mcp__jijm_browser__scroll", "mcp__jijm_browser__wait", "mcp__jijm_browser__navigate", "mcp__jijm_browser__eval"]`：`hc` 的 Bash 规则加内置 `jijm_browser` 的 `open`、`read`、`screenshot`、`click`、`type`、`keys`、`scroll`、`wait`、`navigate`、`eval` 工具（在 Browser 标签页打开网页并读取、操作当前页面）。`disallowedTools` 始终按用户配置的 MCP 服务器生成 `mcp__<name>__*`，配置或连接服务器不增加工具权限；用户 MCP 工具在所有模式下都被硬拒绝。权限模式只扩大“可请求/可批准”的范围，从不移动这条边界。
 - sidecar 固定 `permissionPrompts: "host"` 并提供 `canUseTool`。会询问的模式把请求发成 `permission_request`（工具、输入、SDK prompt/理由、blocked_path），等 Go 回 `permission_decision` 后才放行或拒绝；`allow` 返回 `updatedInput` + `decisionClassification: "user_temporary"`，`deny` 返回 `user_reject`，**不返回 `updatedPermissions`**，因此批准只对当次调用生效、不写持久规则。abort、close、shutdown 把未决请求按拒绝结算并发 `permission_expired`。`set_permission_mode` 与模型/推理强度/输入串行，成功发 `permission_mode` 确认，失败发 scope 错误；改模式不重启 sidecar。若在 sidecar 启动期间改模式，就绪后补发最新值。
 - `review.mjs` 是独立的只读审查 sidecar，仍为 `dontAsk` + `permissionPrompts: "none"` + 无工具；审批通道只属于聊天编排器。
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
@@ -669,7 +669,7 @@ type Run struct {
 - **生效时机**：主题下一帧生效；模型会替换空闲的 sidecar，正在跑的 turn 保持到 `turn_end`，sidecar 队列非空时延后；通知开关同时约束编排器 turn 结束和 worker 状态通知，保存后立即按新值执行，App 在前台时仍不弹；hc 路径保存后立即重建连接，若在 Start 前或停止中则提示重启后生效；Node/sidecar 是已启动子进程的可执行文件，保存后总是提示「重启 jijm 后生效」，不做热替换。三条路径输入框只读，写入只来自文件选择器、自动检测或重置。
 - `active_chat` 是最近活动的 chat；`browser_tabs` / `browser_tab` 是 Browser 的标签页 URL 顺序与当前索引（最多 8 个），下次启动只填地址栏、不自动加载；`browser_url` 是当前标签页 URL，供旧文件回退。每个 chat 的 `session_id` / `project_id` 存在 `jijm.chats`（4.7）；settings 里的 `session_id` / `selected_project` 用于旧文件和 chat 文档到达前的回退。
 - **Skills/MCP 配置**：保存于 settings 所在目录的 `capabilities/<scopehash>.json`，按项目 id + machine + path 分作用域，无项目时按 chat id；原子替换、文件权限 0600，revision 冲突要求刷新重试。单配置最多 1 MiB，Skills/MCP 各最多 64 项。Skills 保存导入时的指令快照，MCP 保存显式连接配置；不写 hc doc。
-- **Skills/MCP 管理**：右侧检查器的「Skills 与 MCP」页打开原生管理器，作用域跟随当前聊天所属项目（无项目时为当前聊天），不跟随选中的 Run。Skills 从目录选择器选定的 `SKILL.md` 导入（≤128 KiB），只允许有限指令元数据，拒绝 hooks、工具授权、执行型元数据及内联 shell，不复制脚本或资源目录。导入、启停、删除会同步同作用域聊天；技能变更等 turn、发送与队列空闲后，以同一 session resume 重建 sidecar。MCP 支持 stdio/http/sse 配置、启停、状态及重连，但用户 MCP 工具调用仍禁止；唯一例外是内置 `jijm_browser` 的 `open` 工具，用于在 Browser 标签页打开网页；当前 SDK 0.3.312 没有公开 MCP OAuth 登录 API。
+- **Skills/MCP 管理**：右侧检查器的「Skills 与 MCP」页打开原生管理器，作用域跟随当前聊天所属项目（无项目时为当前聊天），不跟随选中的 Run。Skills 从目录选择器选定的 `SKILL.md` 导入（≤128 KiB），只允许有限指令元数据，拒绝 hooks、工具授权、执行型元数据及内联 shell，不复制脚本或资源目录。导入、启停、删除会同步同作用域聊天；技能变更等 turn、发送与队列空闲后，以同一 session resume 重建 sidecar。MCP 支持 stdio/http/sse 配置、启停、状态及重连，但用户 MCP 工具调用仍禁止；唯一例外是内置 `jijm_browser` 的工具（`open`、`read`、`screenshot`、`click`、`type`、`keys`、`scroll`、`wait`、`navigate`、`eval`），用于在 Browser 标签页打开网页并读取、操作当前页面；当前 SDK 0.3.312 没有公开 MCP OAuth 登录 API。
 
 ### 8.4 ChatItem（由 Claude SDK 事件映射）
 
@@ -1054,9 +1054,13 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 **协议**
 
-- 手机 → 桌面：`chat.open/close/send/new`、`approval.resolve`、`run.interrupt`、`terminal.watch/unwatch`、`ping`。
-- 桌面 → 手机：`chats`、`runs`、`projects`、`chat`、`terminal`、`hello`、`notice`，均带版本；`chat.open` 后立即回一条聊天全量快照。
-- 快照上限：聊天最近 200 条、文本 16 KiB、工具摘要 2 KiB、终端 64 KiB、单帧 1 MiB。
+- 手机 → 桌面：`chat.open/close/send/new`、`approval.resolve`、`run.interrupt`、`terminal.watch/unwatch`、`shell.status/start/restart/watch/unwatch/input/keys`、`ping`。
+- `chat.send` 可带 0–4 张图片（`images: [{name, media_type, data}]`，`data` 为 base64）；只接受 PNG/JPEG/GIF/WebP，单轮解码后总计 ≤600 KiB，base64 后仍装进一个加密帧。文字可为空，但文字与图片不能同时为空；桌面把字节留在内存，用户行再通过 `chat.image` 取回。
+- 桌面 → 手机：`chats`、`runs`、`projects`、`chat`、`terminal`、`shell`、`hello`、`notice`，均带版本；`chat.open` 后立即回一条聊天全量快照。
+- 快照上限：聊天最近 200 条、文本 16 KiB、工具摘要 2 KiB、终端 64 KiB、Shell 文本 64 KiB、单帧 1 MiB。
+- **个人 Shell（桌面“open shell”抽屉）**：`shell.status` 返回 `{state, status, host, cwd, running}`；`state` 为 `none|starting|connected|reconnecting|exited|failed`，`status` 是桌面原有的中文状态句，`running` 只在 `connected` 时为 true。`shell.start` / `shell.restart` 分别等同桌面启动和重启（`shell.start` 幂等），返回同一状态投影。`shell.watch` 返回同一投影再加 `text`、`at_ms`，并把这个连接标记为 Shell 镜像；之后服务端推送 `shell` 事件 `{state, status, host, cwd, running, text, at_ms}`，最多每 500ms 一次，只在文本或状态变化（或 resync）时发。`text` 来自桌面模拟器的纯文本 `Text()`，最多 64 KiB、保留尾部。
+- `shell.input {text, enter}` 把 UTF-8 文字写进 Shell 的 pty（`enter` 追加 `\r`），单次文字 ≤4 KiB；`shell.keys {keys}` 复用 `terminal.keys` 的具名键（≤8 个，`enter`/`esc`/`tab`/方向键/`ctrl+*`），由桌面映射成 ANSI 字节。Shell 不在 `connected` 时两者都返回 `not_ready`。
+- **Shell v1 边界**：手机只镜像纯文本屏幕，发送任意命令行文字和少量具名键；它不是 ANSI/attach 终端仿真器，没有光标、颜色、滚动回放、鼠标事件或尺寸协商，也不替代 `terminal.watch` 对 worker 终端的订阅。`shell.input` 等于以该机器登录 shell 的权限执行文字，只有已配对设备能调用，权限与桌面抽屉本身相同。
 - 服务端每 100ms（最多 10Hz）比较 JSON 字节后只推变化；每连接 256 帧有界队列，溢出丢旧帧并置 `resync`，下一次推全量。
 
 **重连与生命周期**
@@ -1065,9 +1069,9 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 - 断线期间保留缓存，顶部显示 `未连接 · 正在重试`；桌面退出或服务端重启后自动恢复，不重复消息。
 - 桌面设置开关关闭、App 退出或重置配对都会 `Stop` 服务端并断开旧连接；证书和设备列表持久化，重启桌面后手机可自动重连。
 
-**v1 边界**：终端只读；不含 Git / Files / Browser / 图片字节 / 推送；一次只订阅一个聊天；默认不监听公网，需要同一局域网或 Tailscale；桌面 App 必须在运行。iOS 端零第三方依赖，Go 端只新增 quic-go 与 go-qrcode。
+**v1 边界**：终端只读；不含 Git / Files / Browser / 推送；图片字节不进快照，只按需传输：`chat.image` 单张取回、`chat.send` 单轮最多 4 张且解码后总计 ≤600 KiB，两者都不经过版本化推送；一次只订阅一个聊天；默认不监听公网，需要同一局域网或 Tailscale；桌面 App 必须在运行。iOS 端零第三方依赖，Go 端只新增 quic-go 与 go-qrcode。
 
-**测试夹具**：`cmd/jijm-remote-fixture` 用真实的 `internal/remote` 服务端、配对和加密提供固定的聊天/运行/终端/审批内容，打印一条配对 URI；`ios/Scripts/sim-use-smoke.sh` 启动它、用 `simctl openurl` 注入配对，断言真实 QUIC 路径上的聊天、发送、审批、终端、离线横幅和重连。它不依赖 hc，也不影响桌面状态。
+**测试夹具**：`cmd/jijm-remote-fixture` 用真实的 `internal/remote` 服务端、配对和加密提供固定的聊天/运行/终端/审批/个人 Shell 内容，打印一条配对 URI；它的假 Shell 会回显输入并给出 `ran: <command>` 的固定输出，具名键留下 `^C` 一类可见标记。`ios/Scripts/sim-use-smoke.sh` 启动它、用 `simctl openurl` 注入配对，断言真实 QUIC 路径上的聊天、发送、审批、终端、Shell 输入、离线横幅和重连。它不依赖 hc，也不影响桌面状态。
 
 ---
 
@@ -1117,7 +1121,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 - **hc API 等于该账户的 shell 权限**（官方文档明确）。不要暴露 socket，不要把 `hc connect` 转发到不可信网络。
 - GUI 只连本机 core；远端走 hc 的 SSH machine 层。Tailscale 不替代 SSH 认证。
 - 编排器是最高权限组件：
-  - Claude：每个 chat 可选 `dontAsk` / `default` / `acceptEdits` / `plan` / `auto`；无论哪种模式，预授权集合都只有 `Bash(hc:*)`、`Bash(hc *)` 和 `mcp__jijm_browser__open`，其它能力只能通过聊天内的一次性审批获得，用户 MCP 工具始终硬拒绝。不提供 `bypassPermissions`。
+  - Claude：每个 chat 可选 `dontAsk` / `default` / `acceptEdits` / `plan` / `auto`；无论哪种模式，预授权集合都只有 `Bash(hc:*)`、`Bash(hc *)` 和 `jijm_browser` 的 `open`/`read`/`screenshot`/`click`/`type`/`keys`/`scroll`/`wait`/`navigate`/`eval` 工具，其它能力只能通过聊天内的一次性审批获得，用户 MCP 工具始终硬拒绝。不提供 `bypassPermissions`。
   - 审批由 `permissionPrompts: "host"` + `canUseTool` 实现；批准返回 `user_temporary` 且不写 `updatedPermissions`，拒绝返回 `user_reject`。GUI 不自动批准；只有人在卡片上明确点「允许一次」才放行当次调用。
   - 后续 `jijm mcp` 可把能力面收窄到固定工具集。
 - worker 的权限由 worker 自己决定（claude/codex/pi 的配置）。GUI **不自动审批**任何 `blocked`；只展示、只转发人的明确操作。

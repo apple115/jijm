@@ -173,12 +173,25 @@ type fakeTermScreen struct {
 	mu      sync.Mutex
 	size    [2]int
 	resizes [][2]int
+	text    string
 	closed  bool
 	done    chan struct{}
 }
 
 func newFakeTermScreen() *fakeTermScreen {
 	return &fakeTermScreen{done: make(chan struct{})}
+}
+
+func (s *fakeTermScreen) Text() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text
+}
+
+func (s *fakeTermScreen) setText(text string) {
+	s.mu.Lock()
+	s.text = text
+	s.mu.Unlock()
 }
 
 func (s *fakeTermScreen) Resize(cols, rows int) {

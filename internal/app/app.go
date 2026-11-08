@@ -181,6 +181,7 @@ type App struct {
 	chatList         ui.ListState
 	openCards        map[string]*bool
 	toolGroups       map[string]bool
+	fileMore         map[string]bool
 	sidebarWidth     float32
 
 	// chatSearch is the conversation's find bar (chat_search.go).
@@ -396,6 +397,7 @@ func New(hcPath string) *App {
 		selectedShownIdx: -1,
 		openCards:        make(map[string]*bool),
 		toolGroups:       make(map[string]bool),
+		fileMore:         make(map[string]bool),
 		sidebarWidth:     defaultSidebarWidth,
 		outputs:          make(map[string]*TerminalOutput),
 		reading:          make(map[string]bool),

@@ -219,7 +219,7 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 		{ID: "r2", ChatID: chats[1].meta.ID, State: "finished", Terminal: "t8"},
 	}
 
-	a.requestDeleteChat(chats[1].meta.ID)
+	a.requestDeleteChat(chats[1].meta.ID, nil)
 	if !a.confirmDialog.open || a.confirmDialog.name != "chat 2" {
 		t.Fatalf("dialog %+v", a.confirmDialog)
 	}
@@ -232,7 +232,7 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 		t.Fatalf("cancel deleted: %d chats", len(a.chats))
 	}
 
-	a.requestDeleteChat(chats[1].meta.ID)
+	a.requestDeleteChat(chats[1].meta.ID, nil)
 	a.confirmDelete()
 	if len(a.chats) != 1 || a.chats[0].meta.Title != "chat 1" {
 		t.Fatalf("chats after delete %+v", a.chats)
@@ -243,7 +243,7 @@ func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
 	a := New("")
 	chats := loadedChats(a, "chat 1", "chat 2")
 
-	a.requestDeleteChat(chats[1].meta.ID)
+	a.requestDeleteChat(chats[1].meta.ID, nil)
 	if a.confirmDialog.impact != "" {
 		t.Fatalf("impact %q, want none when nothing is running", a.confirmDialog.impact)
 	}
@@ -266,7 +266,7 @@ func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	a.terminal.address = "t9"
 	a.terminal.phase = terminalConnecting
 
-	a.requestDeleteChat(second.meta.ID)
+	a.requestDeleteChat(second.meta.ID, nil)
 	a.confirmDelete()
 
 	if a.toolGroups["tool:1"] {
@@ -508,6 +508,87 @@ func TestChatContextMenuDeletesWithConfirmation(t *testing.T) {
 	}
 	if len(a.chats) != 1 || a.chats[0].meta.Title != "alpha" {
 		t.Fatalf("chats after delete %+v", a.chats)
+	}
+}
+
+// The row's X opens the confirmation under the row: the panel hangs below
+// the button with its right edge on the button's, not centered over the
+// window, and outside clicks or Escape dismiss it without deleting.
+func TestChatRowCloseConfirmationAnchorsUnderTheButton(t *testing.T) {
+	a := New("")
+	loadedChats(a, "alpha", "beta")
+	tt := ui.NewTester(a.View, 1100, 720)
+
+	if err := tt.Click("close chat beta"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.confirmDialog.open {
+		t.Fatal("close did not ask first")
+	}
+	panel, ok := tt.Find("close chat confirmation")
+	if !ok {
+		t.Fatalf("no confirmation panel: %q", tt.Texts())
+	}
+	btn, ok := tt.Find("close chat beta")
+	if !ok {
+		t.Fatal("no close button")
+	}
+	t.Logf("confirmation panel %+v, close button %+v", panel, btn)
+	if panel.Y < btn.Y+btn.H {
+		t.Errorf("panel at %+v is not below the close button %+v", panel, btn)
+	}
+	if dx := panel.X + panel.W - (btn.X + btn.W); dx < -8 || dx > 8 {
+		t.Errorf("panel right edge is %.1f DIP off the button's", dx)
+	}
+	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "close chat confirmation"); got != 1 {
+		t.Fatalf("%d confirmation panels", got)
+	}
+
+	if err := tt.Click("cancel delete"); err != nil {
+		t.Fatal(err)
+	}
+	if a.confirmDialog.open || len(a.chats) != 2 {
+		t.Fatalf("cancel: open %v, chats %d", a.confirmDialog.open, len(a.chats))
+	}
+	if _, ok := tt.Find("close chat confirmation"); ok {
+		t.Fatal("panel stayed after cancel")
+	}
+
+	if err := tt.Click("close chat beta"); err != nil {
+		t.Fatal(err)
+	}
+	tt.ClickAt(900, 650)
+	if a.confirmDialog.open || len(a.chats) != 2 {
+		t.Fatalf("outside click: open %v, chats %d", a.confirmDialog.open, len(a.chats))
+	}
+
+	if err := tt.Click("close chat beta"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.confirmDialog.open || len(a.chats) != 2 {
+		t.Fatalf("escape: open %v, chats %d", a.confirmDialog.open, len(a.chats))
+	}
+
+	// A second click on the same X must not stack another panel.
+	if err := tt.Click("close chat beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("close chat beta"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "close chat confirmation"); got != 1 {
+		t.Fatalf("%d confirmation panels after a second click", got)
+	}
+
+	if err := tt.Click("confirm delete action"); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.chats) != 1 || a.chats[0].meta.Title != "alpha" {
+		t.Fatalf("chats after delete %+v", a.chats)
+	}
+	if _, ok := tt.Find("close chat confirmation"); ok {
+		t.Fatal("panel stayed after delete")
 	}
 }
 

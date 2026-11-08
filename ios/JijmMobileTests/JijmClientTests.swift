@@ -23,17 +23,28 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private let pairing: JijmPairing
     private let gated: Bool
     private let helloHosts: [String]?
+    private let rendezvous: ConnectRendezvous?
+    private let connectError: Error?
     private var connectCountValue = 0
     private var sendLineCountValue = 0
     private var closedValue = false
     private var codecValue: JijmFrameCodec?
     private var requestsValue: [CapturedRequest] = []
     private var resultsValue: [String: Any] = [:]
+    private var droppedMethodsValue: Set<String> = []
 
-    init(pairing: JijmPairing, gated: Bool = false, helloHosts: [String]? = nil) {
+    init(
+        pairing: JijmPairing,
+        gated: Bool = false,
+        helloHosts: [String]? = nil,
+        rendezvous: ConnectRendezvous? = nil,
+        connectError: Error? = nil
+    ) {
         self.pairing = pairing
         self.gated = gated
         self.helloHosts = helloHosts
+        self.rendezvous = rendezvous
+        self.connectError = connectError
         let (chunks, chunkContinuation) = AsyncThrowingStream<Data, Error>.makeStream(of: Data.self)
         self.chunks = chunks
         self.chunkContinuation = chunkContinuation
@@ -75,6 +86,14 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Drops requests for `method`, simulating a server that is gone while
+    /// the transport has not reported an error yet. The request times out.
+    func dropRequests(method: String) {
+        lock.lock()
+        droppedMethodsValue.insert(method)
+        lock.unlock()
+    }
+
     /// Waits until `connect` has been entered at least once.
     func waitUntilConnectStarted() async {
         for await _ in startedStream { return }
@@ -90,7 +109,14 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
         startedContinuation.yield()
 
-        if gated {
+        if let connectError {
+            throw connectError
+        }
+        if let rendezvous {
+            // Blocks until enough candidates arrived; a serial implementation
+            // only ever reaches one arrival, which the test detects.
+            await rendezvous.arriveAndWait()
+        } else if gated {
             // A test that never releases must not hang the suite: open the
             // gate by itself after half a second.
             let gate = self.gate
@@ -173,7 +199,9 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         )
         lock.lock()
         requestsValue.append(captured)
+        let shouldDrop = droppedMethodsValue.contains(captured.method)
         lock.unlock()
+        if shouldDrop { return }
 
         guard let id = object["id"] as? Int else { return }
         lock.lock()
@@ -219,19 +247,52 @@ final class TransportCounter: @unchecked Sendable {
     private let pairing: JijmPairing
     private let gated: Bool
     private let helloHosts: [String]?
+    private let rendezvous: ConnectRendezvous?
+    private var failConnectsValue = false
     private var transportsValue: [FakeJijmTransport] = []
+    private var hostsValue: [String] = []
 
-    init(pairing: JijmPairing, gated: Bool, helloHosts: [String]? = nil) {
+    init(
+        pairing: JijmPairing,
+        gated: Bool,
+        helloHosts: [String]? = nil,
+        rendezvous: ConnectRendezvous? = nil
+    ) {
         self.pairing = pairing
         self.gated = gated
         self.helloHosts = helloHosts
+        self.rendezvous = rendezvous
+    }
+
+    /// Makes every transport created from now on fail its connect, so a
+    /// foreground attempt can be observed without a live server.
+    func failFutureConnects() {
+        lock.lock()
+        failConnectsValue = true
+        lock.unlock()
+    }
+
+    /// Lets transports created from now on connect normally again.
+    func allowFutureConnects() {
+        lock.lock()
+        failConnectsValue = false
+        lock.unlock()
     }
 
     func make(host: String, port: UInt16, fingerprint: String) throws -> any JijmTransport {
         lock.lock()
         defer { lock.unlock() }
-        let transport = FakeJijmTransport(pairing: pairing, gated: gated, helloHosts: helloHosts)
+        let transport = FakeJijmTransport(
+            pairing: pairing,
+            gated: gated,
+            helloHosts: helloHosts,
+            rendezvous: rendezvous,
+            connectError: failConnectsValue
+                ? JijmClientError(code: "connect_refused", message: "测试连接被拒绝")
+                : nil
+        )
         transportsValue.append(transport)
+        hostsValue.append(host)
         return transport
     }
 
@@ -239,6 +300,18 @@ final class TransportCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return transportsValue.count
+    }
+
+    var transports: [FakeJijmTransport] {
+        lock.lock()
+        defer { lock.unlock() }
+        return transportsValue
+    }
+
+    var hosts: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return hostsValue
     }
 
     func firstTransport(timeout: TimeInterval = 1) async -> FakeJijmTransport? {
@@ -251,6 +324,51 @@ final class TransportCounter: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         return nil
+    }
+}
+
+/// Connect gate that opens only after a fixed number of transports entered
+/// `connect`. It proves candidates start concurrently: a serial host loop can
+/// never reach more than one arrival.
+final class ConnectRendezvous: @unchecked Sendable {
+    private let lock = NSLock()
+    private let expected: Int
+    private let gate = AsyncGate()
+    private var arrivalsValue = 0
+    private var arrivalHandler: (@Sendable (Int) -> Void)?
+
+    init(expected: Int) {
+        self.expected = expected
+    }
+
+    func setArrivalHandler(_ handler: @escaping @Sendable (Int) -> Void) {
+        lock.lock()
+        arrivalHandler = handler
+        lock.unlock()
+    }
+
+    var arrivals: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return arrivalsValue
+    }
+
+    func arriveAndWait() async {
+        lock.lock()
+        arrivalsValue += 1
+        let count = arrivalsValue
+        let handler = arrivalHandler
+        if count >= expected {
+            gate.open()
+        }
+        lock.unlock()
+        handler?(count)
+        await gate.wait()
+    }
+
+    /// Unblocks every waiter, including a serial implementation's single one.
+    func release() {
+        gate.open()
     }
 }
 
@@ -301,7 +419,8 @@ final class JijmClientTests: XCTestCase {
         JijmClient(
             pairing: pairing,
             store: MemoryPairingStore(initial: pairing),
-            makeTransport: counter.make
+            makeTransport: counter.make,
+            pathSource: FakeNetworkPathSource()
         )
     }
 
@@ -329,6 +448,82 @@ final class JijmClientTests: XCTestCase {
         let state = await client.currentState()
         XCTAssertEqual(state, .ready)
         await client.disconnect()
+    }
+
+    func testCandidatesConnectConcurrently() async throws {
+        var pairing = makePairing()
+        pairing.hosts = ["100.93.225.64", "192.168.1.103"]
+        let rendezvous = ConnectRendezvous(expected: 2)
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            rendezvous: rendezvous
+        )
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let bothStarted = expectation(description: "both hosts start connecting in one cycle")
+        rendezvous.setArrivalHandler { count in
+            if count == 2 {
+                bothStarted.fulfill()
+            }
+        }
+
+        let attempt = Task { await client.connect() }
+        await fulfillment(of: [bothStarted], timeout: 2)
+        rendezvous.release()
+        await attempt.value
+
+        let attemptedHosts = Set(counter.hosts)
+        XCTAssertTrue(
+            attemptedHosts.isSuperset(of: ["100.93.225.64", "192.168.1.103"]),
+            "both pairing hosts must start in the same cycle, saw \(counter.hosts)"
+        )
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(
+            attemptedHosts,
+            Set(["100.93.225.64", "192.168.1.103", "127.0.0.1"]),
+            "the simulator also races the loopback fallback"
+        )
+        #endif
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+
+        // The winner stays open; every losing candidate is closed.
+        var open = counter.transports.filter { !$0.isClosed }.count
+        let deadline = Date().addingTimeInterval(2)
+        while open != 1, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            open = counter.transports.filter { !$0.isClosed }.count
+        }
+        XCTAssertEqual(open, 1, "losing candidates must be closed after the race")
+        await client.disconnect()
+    }
+
+    func testLoopbackCandidateIsSimulatorOnly() {
+        let hosts = ["100.93.225.64", "127.0.0.1", "192.168.1.103", "100.93.225.64"]
+
+        XCTAssertEqual(
+            JijmClient.candidateHosts(from: hosts, includeLoopback: true),
+            ["100.93.225.64", "127.0.0.1", "192.168.1.103"],
+            "simulator candidates keep the paired loopback and drop duplicates"
+        )
+        XCTAssertEqual(
+            JijmClient.candidateHosts(from: hosts, includeLoopback: false),
+            ["100.93.225.64", "192.168.1.103"],
+            "a physical phone must never race its own loopback address"
+        )
+        XCTAssertEqual(
+            JijmClient.candidateHosts(from: ["192.168.1.103"], includeLoopback: true),
+            ["192.168.1.103", "127.0.0.1"],
+            "the simulator adds loopback when the pairing omitted it"
+        )
+
+        #if targetEnvironment(simulator)
+        XCTAssertTrue(JijmClient.loopbackCandidateEnabled)
+        #else
+        XCTAssertFalse(JijmClient.loopbackCandidateEnabled)
+        #endif
     }
 
     func testUnpairDuringInFlightConnectEndsUnpaired() async throws {
@@ -369,6 +564,148 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    // MARK: - Foreground wake
+
+    func testForegroundHealthCheckReplacesDeadReadyConnection() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let readyState = await client.currentState()
+        XCTAssertEqual(readyState, .ready)
+
+        // The QUIC stream stays open locally but the desktop never answers.
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.dropRequests(method: "ping")
+        counter.failFutureConnects()
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertGreaterThanOrEqual(
+            elapsed,
+            1.5,
+            "the health check must wait for the short ping timeout"
+        )
+        XCTAssertLessThan(
+            elapsed,
+            9,
+            "the foreground ping must not use the 10s request timeout"
+        )
+        XCTAssertGreaterThan(
+            counter.count,
+            1,
+            "a failed health check must start a new attempt immediately"
+        )
+        let state = await client.currentState()
+        if case .ready = state {
+            XCTFail("a failed health check must move state away from ready")
+        }
+        await client.disconnect()
+    }
+
+    func testForegroundHealthCheckKeepsLiveReadyConnection() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let transportCount = counter.count
+
+        await client.connect()
+
+        XCTAssertEqual(
+            counter.count,
+            transportCount,
+            "a successful ping must keep the existing connection"
+        )
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        await client.disconnect()
+    }
+
+    func testForegroundWakeSkipsRemainingRetryBackoffAndResetsAttempt() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        counter.failFutureConnects()
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let retrying = await client.currentState()
+        XCTAssertEqual(
+            retrying,
+            .reconnecting(attempt: 1),
+            "the first failed cycle schedules a sleeping retry"
+        )
+        let countBeforeWake = counter.count
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertLessThan(
+            elapsed,
+            0.45,
+            "foreground wake must skip the sleeping retry backoff"
+        )
+        XCTAssertGreaterThan(
+            counter.count,
+            countBeforeWake,
+            "foreground wake must start an attempt immediately"
+        )
+        let state = await client.currentState()
+        XCTAssertEqual(
+            state,
+            .reconnecting(attempt: 1),
+            "foreground wake resets the attempt counter before retrying"
+        )
+        await client.disconnect()
+    }
+
+    func testForegroundConnectJoinsInFlightRetryInsteadOfCancellingIt() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: true)
+        counter.failFutureConnects()
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let retrying = await client.currentState()
+        XCTAssertEqual(retrying, .reconnecting(attempt: 1))
+        let failedCount = counter.count
+
+        // Let the scheduled retry connect, but keep its handshake gated so
+        // the attempt is still in flight when the foreground wake arrives.
+        counter.allowFutureConnects()
+        let retryStarted = await waitUntil(timeout: 2) { counter.count > failedCount }
+        XCTAssertTrue(retryStarted, "the scheduled retry should have started")
+
+        await client.connect()
+
+        let becameReady = await waitUntil(timeout: 2) {
+            await client.currentState() == .ready
+        }
+        XCTAssertTrue(
+            becameReady,
+            "foreground wake must join the in-flight retry, not cancel it"
+        )
+        await client.disconnect()
+    }
+
+    private func waitUntil(
+        timeout: TimeInterval,
+        _ condition: @escaping () async -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return await condition()
+    }
+
     // MARK: - Shortcut keys
 
     func testSendKeysSendsTerminalKeysRequest() async throws {
@@ -385,6 +722,327 @@ final class JijmClientTests: XCTestCase {
         let request = try XCTUnwrap(captured)
         XCTAssertEqual(request.params?["run_id"] as? String, "t7")
         XCTAssertEqual(request.params?["keys"] as? [String], ["esc", "ctrl+c"])
+        await client.disconnect()
+    }
+
+    // MARK: - Personal shell
+
+    private func shellStatusJSON(
+        state: String = "connected",
+        running: Bool = true
+    ) -> [String: Any] {
+        [
+            "state": state,
+            "status": running ? "已连接" : "已断开，Shell 已退出",
+            "host": "local",
+            "cwd": "/tmp/jijm",
+            "running": running
+        ]
+    }
+
+    private func shellTextJSON(text: String = "$ ", atMS: Int64 = 42) -> [String: Any] {
+        var json = shellStatusJSON()
+        json["text"] = text
+        json["at_ms"] = atMS
+        return json
+    }
+
+    func testShellPayloadsDecodeWithResilientDefaults() throws {
+        let status = try JSONDecoder().decode(
+            ShellStatusPayload.self,
+            from: Data(#"{"state":"connected"}"#.utf8)
+        )
+        XCTAssertEqual(status.state, "connected")
+        XCTAssertEqual(status.status, "")
+        XCTAssertEqual(status.host, "")
+        XCTAssertEqual(status.cwd, "")
+        XCTAssertFalse(status.running)
+
+        let text = try JSONDecoder().decode(
+            ShellTextPayload.self,
+            from: Data(#"{"text":"$ "}"#.utf8)
+        )
+        XCTAssertEqual(text.text, "$ ")
+        XCTAssertEqual(text.atMS, 0)
+        XCTAssertEqual(text.statusPayload, ShellStatusPayload())
+    }
+
+    func testShellStatusStartRestartRequestsAndResponses() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(shellStatusJSON(), for: "shell.status")
+        transport.setResult(
+            shellStatusJSON(state: "starting", running: false),
+            for: "shell.start"
+        )
+        transport.setResult(
+            shellStatusJSON(state: "reconnecting", running: false),
+            for: "shell.restart"
+        )
+
+        let status = try await client.shellStatus()
+        let started = try await client.shellStart()
+        let restarted = try await client.shellRestart()
+
+        for method in ["shell.status", "shell.start", "shell.restart"] {
+            let request = try XCTUnwrap(
+                transport.capturedRequests.first { $0.method == method }
+            )
+            XCTAssertNil(request.params, "\(method) takes no params")
+        }
+
+        XCTAssertEqual(status.state, "connected")
+        XCTAssertEqual(status.status, "已连接")
+        XCTAssertEqual(status.host, "local")
+        XCTAssertEqual(status.cwd, "/tmp/jijm")
+        XCTAssertTrue(status.running)
+        XCTAssertEqual(started.state, "starting")
+        XCTAssertFalse(started.running)
+        XCTAssertEqual(restarted.state, "reconnecting")
+        await client.disconnect()
+    }
+
+    func testShellWatchDecodesTextAndUnwatchClearsTheSubscription() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(
+            shellTextJSON(text: "$ ls\nran: ls\n$ "),
+            for: "shell.watch"
+        )
+
+        let watched = try await client.shellWatch()
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "shell.watch" }
+        )
+        XCTAssertNil(request.params)
+        XCTAssertEqual(watched.state, "connected")
+        XCTAssertEqual(watched.status, "已连接")
+        XCTAssertEqual(watched.host, "local")
+        XCTAssertEqual(watched.cwd, "/tmp/jijm")
+        XCTAssertTrue(watched.running)
+        XCTAssertEqual(watched.text, "$ ls\nran: ls\n$ ")
+        XCTAssertEqual(watched.atMS, 42)
+        let watchedFlag = await client.shellWatched
+        XCTAssertTrue(watchedFlag)
+
+        try await client.shellUnwatch()
+
+        let clearedFlag = await client.shellWatched
+        XCTAssertFalse(clearedFlag)
+        let unwatch = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "shell.unwatch" }
+        )
+        XCTAssertNil(unwatch.params)
+        await client.disconnect()
+    }
+
+    func testOfflineShellWatchIsReplayedAfterConnect() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let offline = try await client.shellWatch()
+        XCTAssertEqual(offline, ShellTextPayload())
+        let watchedFlag = await client.shellWatched
+        XCTAssertTrue(watchedFlag)
+        XCTAssertEqual(counter.count, 0, "an offline watch must not open a connection")
+
+        await client.connect()
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        XCTAssertNotNil(
+            transport.capturedRequests.first { $0.method == "shell.watch" },
+            "resubscribe must replay shell.watch after connect"
+        )
+
+        try await client.shellUnwatch()
+        await client.disconnect()
+    }
+
+    func testShellWatchIsReplayedAfterReconnect() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let firstTransport = try XCTUnwrap(startedTransport)
+        firstTransport.setResult(shellTextJSON(), for: "shell.watch")
+        _ = try await client.shellWatch()
+        XCTAssertNotNil(
+            firstTransport.capturedRequests.first { $0.method == "shell.watch" }
+        )
+
+        // Dropping the stream makes the receive loop retry; the reconnect
+        // must re-arm shell.watch on the new transport.
+        firstTransport.close()
+
+        let deadline = Date().addingTimeInterval(4)
+        var replayed = false
+        while Date() < deadline {
+            let transports = counter.transports
+            if transports.count > 1,
+               transports[1].capturedRequests.contains(where: { $0.method == "shell.watch" }) {
+                replayed = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(replayed, "reconnect must re-arm shell.watch")
+        await client.disconnect()
+    }
+
+    func testShellEventEmitsTypedPayload() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let expectation = expectation(description: "shell event")
+        let capture = ShellTextCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .shell(let payload) = event {
+                    capture.store(payload)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.emitEvent(
+            "shell",
+            data: shellTextJSON(text: "$ pwd\n/tmp/jijm\n$ ", atMS: 77)
+        )
+
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+
+        XCTAssertEqual(capture.value?.state, "connected")
+        XCTAssertEqual(capture.value?.status, "已连接")
+        XCTAssertEqual(capture.value?.text, "$ pwd\n/tmp/jijm\n$ ")
+        XCTAssertEqual(capture.value?.atMS, 77)
+        await client.disconnect()
+    }
+
+    func testShellInputAndKeysRequestShapes() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.shellInput(text: "echo hi", enter: true)
+        try await client.shellKeys(keys: ["esc", "ctrl+c"])
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+
+        let input = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "shell.input" }
+        )
+        XCTAssertEqual(input.params?["text"] as? String, "echo hi")
+        XCTAssertEqual(input.params?["enter"] as? Bool, true)
+
+        let keys = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "shell.keys" }
+        )
+        XCTAssertEqual(keys.params?["keys"] as? [String], ["esc", "ctrl+c"])
+        await client.disconnect()
+    }
+
+    func testShellMethodsWhileNotReadyThrowNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let calls: [(String, () async throws -> Void)] = [
+            ("shell.status", { _ = try await client.shellStatus() }),
+            ("shell.start", { _ = try await client.shellStart() }),
+            ("shell.restart", { _ = try await client.shellRestart() }),
+            ("shell.input", { try await client.shellInput(text: "echo hi", enter: true) }),
+            ("shell.keys", { try await client.shellKeys(keys: ["esc"]) })
+        ]
+        for (name, call) in calls {
+            do {
+                try await call()
+                XCTFail("\(name) must not silently succeed while offline")
+            } catch let error as JijmClientError {
+                XCTAssertEqual(error, .notConnected, name)
+            } catch {
+                XCTFail("\(name) unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    // MARK: - Chat send
+
+    func testSendRequestCarriesTextAndImagesAsBase64() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let bytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00])
+        try await client.send(
+            text: "看图",
+            chatID: "chat-a",
+            images: [
+                ChatImageUpload(
+                    name: "图片 1.jpg",
+                    mediaType: "image/jpeg",
+                    data: bytes
+                )
+            ]
+        )
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.send" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        XCTAssertEqual(request.params?["text"] as? String, "看图")
+
+        let images = try XCTUnwrap(request.params?["images"] as? [[String: Any]])
+        XCTAssertEqual(images.count, 1)
+        XCTAssertEqual(images.first?["name"] as? String, "图片 1.jpg")
+        XCTAssertEqual(images.first?["media_type"] as? String, "image/jpeg")
+        XCTAssertEqual(images.first?["data"] as? String, bytes.base64EncodedString())
+        await client.disconnect()
+    }
+
+    func testTextOnlySendOmitsImagesKey() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.send(text: "你好", chatID: "chat-a")
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.send" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        XCTAssertEqual(request.params?["text"] as? String, "你好")
+        XCTAssertNil(
+            request.params?["images"],
+            "a text-only send must keep the original wire shape"
+        )
         await client.disconnect()
     }
 
@@ -466,6 +1124,40 @@ final class JijmClientTests: XCTestCase {
         XCTAssertFalse(minimal.reset)
     }
 
+    func testChatItemPayloadDecodesImageRefsAndStaysCompatible() throws {
+        let json = Data(#"{"id":"i1","kind":"user","text":"看图","has_images":true,"images":[{"index":0,"name":"shot.png","media_type":"image/png"},{"index":1,"name":"raw.jpg"}]}"#.utf8)
+        let item = try JSONDecoder().decode(ChatItemPayload.self, from: json)
+        XCTAssertEqual(item.hasImages, true)
+        XCTAssertEqual(item.images, [
+            ChatImageRefPayload(index: 0, name: "shot.png", mediaType: "image/png"),
+            ChatImageRefPayload(index: 1, name: "raw.jpg", mediaType: nil)
+        ])
+
+        // Threads pushed before images existed must still decode.
+        let plain = Data(#"{"id":"i2","kind":"assistant","text":"hi"}"#.utf8)
+        let withoutImages = try JSONDecoder().decode(ChatItemPayload.self, from: plain)
+        XCTAssertNil(withoutImages.images)
+        XCTAssertNil(withoutImages.hasImages)
+    }
+
+    func testChatImagePayloadDecodesBase64Data() throws {
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+        let base64 = bytes.base64EncodedString()
+        let json = Data(#"{"media_type":"image/png","width":12,"height":8,"data":"\#(base64)"}"#.utf8)
+
+        let payload = try JSONDecoder().decode(ChatImagePayload.self, from: json)
+        XCTAssertEqual(payload.mediaType, "image/png")
+        XCTAssertEqual(payload.width, 12)
+        XCTAssertEqual(payload.height, 8)
+        XCTAssertEqual(payload.data, bytes)
+
+        let bare = try JSONDecoder().decode(ChatImagePayload.self, from: Data(#"{}"#.utf8))
+        XCTAssertNil(bare.mediaType)
+        XCTAssertNil(bare.width)
+        XCTAssertNil(bare.height)
+        XCTAssertNil(bare.data)
+    }
+
     func testHelloEventRefreshesStoredPairingHosts() async throws {
         var pairing = makePairing()
         pairing.hosts = ["192.168.1.103", "127.0.0.1"]
@@ -475,7 +1167,12 @@ final class JijmClientTests: XCTestCase {
             gated: false,
             helloHosts: ["100.93.225.64", "fd7a:115c:a1e0::1", "192.168.1.103"]
         )
-        let client = JijmClient(pairing: pairing, store: store, makeTransport: counter.make)
+        let client = JijmClient(
+            pairing: pairing,
+            store: store,
+            makeTransport: counter.make,
+            pathSource: FakeNetworkPathSource()
+        )
 
         await client.connect()
 
@@ -767,6 +1464,53 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testChatImageRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        transport.setResult([
+            "media_type": "image/png",
+            "width": 12,
+            "height": 8,
+            "data": bytes.base64EncodedString()
+        ], for: "chat.image")
+
+        let image = try await client.chatImage(chatID: "chat-a", itemID: "i1", index: 2)
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "chat.image" }
+        )
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        XCTAssertEqual(request.params?["item_id"] as? String, "i1")
+        XCTAssertEqual(request.params?["index"] as? Int, 2)
+
+        XCTAssertEqual(image.mediaType, "image/png")
+        XCTAssertEqual(image.width, 12)
+        XCTAssertEqual(image.height, 8)
+        XCTAssertEqual(image.data, bytes)
+        await client.disconnect()
+    }
+
+    func testChatImageWhileNotReadyThrowsNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            _ = try await client.chatImage(chatID: "chat-a", itemID: "i1", index: 0)
+            XCTFail("chat.image must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
     func testGitStatusAndDiffWhileNotReadyThrowNotConnected() async {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
@@ -792,6 +1536,23 @@ final class JijmClientTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
+    }
+}
+
+private final class ShellTextCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ShellTextPayload?
+
+    var value: ShellTextPayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ payload: ShellTextPayload) {
+        lock.lock()
+        stored = payload
+        lock.unlock()
     }
 }
 

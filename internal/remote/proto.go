@@ -11,6 +11,30 @@ const (
 	ALPN = "jijm/1"
 	// ServerVersion is reported in the hello event.
 	ServerVersion = "dev"
+
+	// MaxChatImageBytes caps the raw bytes of one chat.image response. A
+	// frame's base64 form expands by 4/3, so 600 KiB becomes 800 KiB, which
+	// still fits MaxFrameSize after the response envelope and AEAD tag.
+	MaxChatImageBytes = 600 << 10
+
+	// MaxChatImages caps how many pictures one chat.send may attach. The
+	// phone's share sheet sends a handful at a time, and the desktop keeps
+	// only in-memory attachments anyway.
+	MaxChatImages = 4
+
+	// MaxChatUploadBytes caps the decoded bytes of every picture in one
+	// chat.send request. Base64 expands by 4/3, so 600 KiB becomes 800 KiB,
+	// which still fits MaxFrameSize after the request envelope and AEAD tag.
+	MaxChatUploadBytes = MaxChatImageBytes
+
+	// MaxShellInputBytes caps one shell.input's text. A command longer than
+	// this is not something a person types on a phone keyboard, and the cap
+	// keeps a hostile client from spraying a shell through one request.
+	MaxShellInputBytes = 4 << 10
+
+	// MaxShellTextBytes caps one shell event's text. The tail is kept: the
+	// prompt and the newest output are what the phone mirrors.
+	MaxShellTextBytes = 64 << 10
 )
 
 // Backend errors are translated to protocol error codes.
@@ -22,6 +46,7 @@ var (
 	ErrStale          = errors.New("stale")
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
+	ErrUnknownImage   = errors.New("unknown_image")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -97,6 +122,35 @@ type ChatItem struct {
 	PermissionNote  string `json:"permission_note"`
 	PermissionError string `json:"permission_error"`
 	HasImages       bool   `json:"has_images"`
+	// Images names the pictures this row can serve through chat.image. The
+	// bytes never travel in a snapshot or delta.
+	Images []ChatImageRef `json:"images,omitempty"`
+}
+
+// ChatImageRef is one fetchable picture of a chat row. Index is the position
+// the request must echo: a person's attachment index, or the row's
+// Markdown-image order for an assistant message.
+type ChatImageRef struct {
+	Index     int    `json:"index"`
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"`
+}
+
+// ChatImageResult is one picture fetched by chat.image. Data is raw image
+// bytes; encoding/json renders it as base64.
+type ChatImageResult struct {
+	MediaType string `json:"media_type"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	Data      []byte `json:"data"`
+}
+
+// ChatImageUpload is one picture a phone attaches to chat.send. Data is the
+// file as read; encoding/json renders it as base64.
+type ChatImageUpload struct {
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type"`
+	Data      []byte `json:"data"`
 }
 
 // ChatSettingsChoice is one selectable value of a chat setting.
@@ -199,6 +253,29 @@ type TerminalText struct {
 	Complete bool   `json:"complete"`
 	AtMS     int64  `json:"at_ms"`
 	Address  string `json:"-"`
+}
+
+// ShellStatusResult is the personal shell's state projection. State is one of
+// none, starting, connected, reconnecting, exited or failed. Status is the
+// desktop drawer's human-readable sentence, in its own language. Running is
+// true only when the shell accepts input, which is exactly the connected
+// phase.
+type ShellStatusResult struct {
+	State   string `json:"state"`
+	Status  string `json:"status"`
+	Host    string `json:"host"`
+	Cwd     string `json:"cwd"`
+	Running bool   `json:"running"`
+}
+
+// ShellTextResult is ShellStatusResult plus the shell screen's plain text and
+// the time it was read. Text comes from the desktop emulator's Text(), so it
+// carries no escape sequences; it is capped at MaxShellTextBytes, keeping the
+// tail.
+type ShellTextResult struct {
+	ShellStatusResult
+	Text string `json:"text"`
+	AtMS int64  `json:"at_ms"`
 }
 
 // Wire message envelopes.
@@ -324,6 +401,8 @@ func errorCode(err error) string {
 		return "unknown_run"
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
+	case errors.Is(err, ErrUnknownImage):
+		return "unknown_image"
 	default:
 		return "internal"
 	}

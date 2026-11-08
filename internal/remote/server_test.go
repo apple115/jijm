@@ -20,6 +20,7 @@ import (
 type sendCall struct {
 	chatID string
 	text   string
+	images []ChatImageUpload
 }
 
 type approvalCall struct {
@@ -66,6 +67,35 @@ type fakeBackend struct {
 	gitDiff       GitFileDiffResult
 	gitDiffErr    error
 	gitDiffCalls  []GitEntry
+
+	chatImage      ChatImageResult
+	chatImageErr   error
+	chatImageCalls []chatImageCall
+
+	shellStatus     ShellStatusResult
+	shellText       string
+	shellAtMS       int64
+	shellTextReads  int
+	shellStarts     int
+	shellRestarts   int
+	shellStartErr   error
+	shellRestartErr error
+	shellInputs     []shellInputCall
+	shellInputErr   error
+	shellKeyCalls   [][]string
+	shellKeysErr    error
+}
+
+// shellInputCall is one shell.input request as the backend saw it.
+type shellInputCall struct {
+	text  string
+	enter bool
+}
+
+type chatImageCall struct {
+	chatID string
+	itemID string
+	index  int
 }
 
 func newFakeBackend() *fakeBackend {
@@ -117,6 +147,12 @@ func newFakeBackend() *fakeBackend {
 			Path: "internal/remote/server.go",
 			Work: GitText{Text: "@@ -1 +1 @@\n-old\n+new\n"},
 		},
+		shellStatus: ShellStatusResult{
+			State: "connected", Status: "已连接", Host: "local",
+			Cwd: "/tmp/jijm", Running: true,
+		},
+		shellText: "$ ",
+		shellAtMS: 42,
 	}
 }
 
@@ -152,13 +188,21 @@ func (b *fakeBackend) SubscribeChat(chatID string) error {
 	return nil
 }
 
-func (b *fakeBackend) Send(chatID, text string) error {
+func (b *fakeBackend) Send(chatID, text string, images []ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sendErr != nil {
 		return b.sendErr
 	}
-	b.sends = append(b.sends, sendCall{chatID: chatID, text: text})
+	sent := sendCall{chatID: chatID, text: text}
+	for _, img := range images {
+		sent.images = append(sent.images, ChatImageUpload{
+			Name:      img.Name,
+			MediaType: img.MediaType,
+			Data:      append([]byte(nil), img.Data...),
+		})
+	}
+	b.sends = append(b.sends, sent)
 	return nil
 }
 
@@ -308,6 +352,16 @@ func (b *fakeBackend) GitDiff(projectID string, entry GitEntry) (GitFileDiffResu
 		return GitFileDiffResult{}, b.gitDiffErr
 	}
 	return b.gitDiff, nil
+}
+
+func (b *fakeBackend) ChatImage(chatID, itemID string, index int) (ChatImageResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chatImageCalls = append(b.chatImageCalls, chatImageCall{chatID: chatID, itemID: itemID, index: index})
+	if b.chatImageErr != nil {
+		return ChatImageResult{}, b.chatImageErr
+	}
+	return b.chatImage, nil
 }
 
 // settingsWrites reports the values each setter received.
@@ -678,7 +732,7 @@ func TestServerChatSendAndErrors(t *testing.T) {
 		t.Fatalf("chat.send failed: %+v", resp.Error)
 	}
 	_, _, sends, _, _ := backend.calls()
-	if len(sends) != 1 || sends[0] != (sendCall{chatID: "chat-1", text: "hello"}) {
+	if len(sends) != 1 || sends[0].chatID != "chat-1" || sends[0].text != "hello" || len(sends[0].images) != 0 {
 		t.Fatalf("sends = %+v", sends)
 	}
 	backend.setSendErr(ErrBusy)

@@ -49,6 +49,13 @@ func reviewFrame(t *testing.T, task review.Task, result review.Result) string {
 // It cannot import a real SDK, inspect credentials, or contact an AI service.
 func startFakeReview(t *testing.T, request ReviewRequest, body string, timeout time.Duration) *ReviewJob {
 	t.Helper()
+	return startFakeReviewWith(t, request, body, ReviewOptions{Timeout: timeout}, "")
+}
+
+// startFakeReviewWith additionally controls the review options and the
+// settings.json the sidecar environment is built from.
+func startFakeReviewWith(t *testing.T, request ReviewRequest, body string, opts ReviewOptions, settings string) *ReviewJob {
+	t.Helper()
 	directory := t.TempDir()
 	main := filepath.Join(directory, "main.mjs")
 	if err := os.WriteFile(main, nil, 0o600); err != nil {
@@ -57,10 +64,15 @@ func startFakeReview(t *testing.T, request ReviewRequest, body string, timeout t
 	if err := os.WriteFile(filepath.Join(directory, "review.mjs"), []byte("#!/bin/sh\n"+body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if settings != "" {
+		if err := os.WriteFile(filepath.Join(directory, "settings.json"), []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("JIJM_NODE", "/bin/sh")
 	t.Setenv("JIJM_SIDECAR", main)
 	t.Setenv("CLAUDE_CONFIG_DIR", directory)
-	job, err := StartReview(context.Background(), request, ReviewOptions{Timeout: timeout})
+	job, err := StartReview(context.Background(), request, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +114,47 @@ func finishFakeReview(t *testing.T, job *ReviewJob) ReviewEvent {
 
 func shellQuote(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", "'\"'\"'") + "'"
+}
+
+func TestReviewStartUsesInheritedEffort(t *testing.T) {
+	request, result := reviewFixture(t)
+	for _, test := range []struct {
+		name      string
+		explicit  string
+		inherited string
+		want      string
+	}{
+		{name: "inherited", inherited: "xhigh", want: "xhigh"},
+		{name: "explicit wins", explicit: "low", inherited: "xhigh", want: "low"},
+		{name: "none"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			capture := filepath.Join(t.TempDir(), "start.json")
+			settings := "{}"
+			if test.inherited != "" {
+				settings = `{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"` + test.inherited + `"}}`
+			}
+			body := "IFS= read -r input\nprintf '%s\\n' \"$input\" > " + shellQuote(capture) +
+				"\nprintf '%s\\n' " + shellQuote(reviewFrame(t, request.Task, result)) + "\n"
+			job := startFakeReviewWith(t, request, body, ReviewOptions{Timeout: 3 * time.Second, Effort: test.explicit}, settings)
+			if final := finishFakeReview(t, job); final.Status != "completed" {
+				t.Fatalf("review failed: %+v", final)
+			}
+			raw, err := os.ReadFile(capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var start struct {
+				Effort string `json:"effort"`
+			}
+			if err := json.Unmarshal(raw, &start); err != nil {
+				t.Fatalf("start frame %q: %v", raw, err)
+			}
+			if start.Effort != test.want {
+				t.Fatalf("start effort = %q, want %q", start.Effort, test.want)
+			}
+		})
+	}
 }
 
 func TestReviewJobFreezesInputAndValidatesSuccess(t *testing.T) {

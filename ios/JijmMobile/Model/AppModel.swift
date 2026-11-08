@@ -21,6 +21,11 @@ final class AppModel {
     private(set) var pairing: JijmPairing?
     private(set) var currentChatID: String?
     private(set) var terminalTexts: [String: String] = [:]
+    /// Latest personal-shell projection. The text is kept across transient
+    /// disconnects; the state only moves when the desktop reports one.
+    private(set) var shellStatus: ShellStatusPayload?
+    private(set) var shellText: String = ""
+    private(set) var shellWatched = false
     private(set) var notice: String?
     /// Latest settings projection per chat, applied from `chat.settings`
     /// pushes and setter responses.
@@ -29,6 +34,13 @@ final class AppModel {
     private(set) var gitStates: [String: GitProjectState] = [:]
     /// File diffs keyed by project and path.
     private(set) var gitDiffs: [String: GitDiffState] = [:]
+    /// Picture bytes keyed by chat, item and index. In-memory only, bounded to
+    /// the newest `chatImageLimit` entries so a long thread cannot grow it
+    /// without end; an evicted picture is fetched again when it reappears.
+    private(set) var chatImages: [String: Data] = [:]
+    /// Keys with a `chat.image` request in flight, so duplicate views join the
+    /// first fetch instead of issuing another.
+    private(set) var chatImagesLoading: Set<String> = []
     /// Last thread version per chat, so a relaunch or reconnect can ask the
     /// desktop for a delta instead of the whole thread.
     private(set) var chatVersions: [String: UInt64] = [:]
@@ -47,6 +59,10 @@ final class AppModel {
     private var cachedChats: ChatsEventPayload?
     private var cachedProjects: ProjectsEventPayload?
     private var recentChatIDs: [String] = []
+    /// Insertion order of `chatImages`, used to evict the oldest entry.
+    private var chatImageOrder: [String] = []
+
+    static let chatImageLimit = 32
 
     init(
         client: any JijmClientProtocol = JijmClient(),
@@ -126,6 +142,8 @@ final class AppModel {
             applyChatDelta(payload)
         case .terminal(let payload):
             applyTerminal(payload)
+        case .shell(let payload):
+            applyShell(payload)
         case .hello(let payload):
             if let epoch = payload.syncEpoch, epoch != syncEpoch {
                 syncEpoch = epoch
@@ -285,7 +303,8 @@ final class AppModel {
             id: item.id,
             kind: kind,
             permissionID: item.permissionID,
-            permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:))
+            permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
+            images: item.images ?? []
         )
     }
 
@@ -386,6 +405,9 @@ final class AppModel {
             self.threads = [:]
             self.projects = []
             self.terminalTexts = [:]
+            self.shellStatus = nil
+            self.shellText = ""
+            self.shellWatched = false
             self.filters = [.all]
             self.threadItems = [:]
             self.chatVersions = [:]
@@ -396,6 +418,9 @@ final class AppModel {
             self.chatSettings = [:]
             self.gitStates = [:]
             self.gitDiffs = [:]
+            self.chatImages = [:]
+            self.chatImagesLoading = []
+            self.chatImageOrder = []
             self.persistCache()
         }
     }
@@ -427,17 +452,22 @@ final class AppModel {
         try? await client.closeChat()
     }
 
-    /// Sends through the client. No optimistic row is inserted: the user
+    /// Sends through the client. Text, images, or both are accepted; a send
+    /// with neither is ignored. No optimistic row is inserted: the user
     /// message arrives with the next `chat` snapshot (spec §10.2).
-    func send(_ raw: String, chatID: String) async -> Bool {
+    func send(
+        _ raw: String,
+        chatID: String,
+        images: [ChatImageUpload] = []
+    ) async -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return false }
+        guard !text.isEmpty || !images.isEmpty else { return false }
         guard connection.isReady else {
             setNotice("未连接 Mac，无法发送")
             return false
         }
         do {
-            try await client.send(text: text, chatID: chatID)
+            try await client.send(text: text, chatID: chatID, images: images)
             lastSync = now()
             return true
         } catch {
@@ -614,6 +644,43 @@ final class AppModel {
         "\(projectID)\u{1F}\(path)"
     }
 
+    // MARK: - Images
+
+    nonisolated static func chatImageKey(chatID: String, itemID: String, index: Int) -> String {
+        "\(chatID)\u{1F}\(itemID)\u{1F}\(index)"
+    }
+
+    /// Fetches one picture lazily. A cached or in-flight key returns at once;
+    /// a failure stays quiet and leaves the placeholder in place, and the next
+    /// view appearance retries.
+    func loadChatImage(chatID: String, itemID: String, index: Int) async {
+        let key = Self.chatImageKey(chatID: chatID, itemID: itemID, index: index)
+        guard chatImages[key] == nil, !chatImagesLoading.contains(key) else { return }
+        // A request made while the connection is down would fail quietly and
+        // leave the placeholder forever; the tile's task re-runs on reconnect.
+        guard connection.isReady else { return }
+        chatImagesLoading.insert(key)
+        defer { chatImagesLoading.remove(key) }
+        do {
+            let image = try await client.chatImage(chatID: chatID, itemID: itemID, index: index)
+            guard let data = image.data, !data.isEmpty else { return }
+            storeChatImage(data, key: key)
+        } catch {
+            // The thumbnail placeholder already communicates the failure.
+        }
+    }
+
+    private func storeChatImage(_ data: Data, key: String) {
+        if chatImages[key] == nil {
+            chatImageOrder.append(key)
+        }
+        chatImages[key] = data
+        while chatImageOrder.count > Self.chatImageLimit {
+            let evicted = chatImageOrder.removeFirst()
+            chatImages.removeValue(forKey: evicted)
+        }
+    }
+
     func watchTerminal(runID: String) async {
         do {
             _ = try await client.watchTerminal(runID: runID)
@@ -625,6 +692,109 @@ final class AppModel {
     func unwatchTerminal() async {
         try? await client.unwatchTerminal()
     }
+
+    // MARK: - Personal shell
+
+    /// Quietly refreshes the entry row's projection. A failure leaves the
+    /// last known state in place and raises no notice.
+    func refreshShellStatus() async {
+        guard connection.isReady else { return }
+        guard let status = try? await client.shellStatus() else { return }
+        applyShellStatus(status)
+    }
+
+    /// `shell.watch` answers with both the state projection and the screen
+    /// text, so one call fills the whole view. Offline it records the
+    /// subscription; the client replays it after reconnect.
+    func watchShell() async {
+        shellWatched = true
+        do {
+            let payload = try await client.shellWatch()
+            // Offline the client answers with an empty projection; applying
+            // it would erase the last screen, so only a live answer lands.
+            guard connection.isReady else { return }
+            guard !payload.state.isEmpty || !payload.text.isEmpty else { return }
+            applyShell(payload)
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func unwatchShell() async {
+        shellWatched = false
+        try? await client.shellUnwatch()
+    }
+
+    func startShell() async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法启动 Shell")
+            return
+        }
+        do {
+            applyShellStatus(try await client.shellStart())
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func restartShell() async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法重启 Shell")
+            return
+        }
+        do {
+            applyShellStatus(try await client.shellRestart())
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    /// Sends one command. Whitespace-only input is ignored quietly; the raw
+    /// text is kept so leading spaces reach the shell unchanged.
+    @discardableResult
+    func sendShellInput(_ text: String, enter: Bool) async -> Bool {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法发送命令")
+            return false
+        }
+        do {
+            try await client.shellInput(text: text, enter: enter)
+            lastSync = now()
+            return true
+        } catch {
+            setNotice(errorText(error))
+            return false
+        }
+    }
+
+    func sendShellKeys(_ keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法发送按键")
+            return
+        }
+        do {
+            try await client.shellKeys(keys: keys)
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    private func applyShell(_ payload: ShellTextPayload) {
+        // The desktop caps the screen tail at 64 KiB; keep the same bound if
+        // a malformed frame ever carries more.
+        shellText = String(payload.text.suffix(Self.shellTextLimit))
+        applyShellStatus(payload.statusPayload)
+    }
+
+    private func applyShellStatus(_ status: ShellStatusPayload) {
+        shellStatus = status
+    }
+
+    static let shellTextLimit = 64 * 1024
 
     func dismissNotice() {
         notice = nil

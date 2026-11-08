@@ -309,6 +309,56 @@ func TestSettingsEnvMissingFileIsEmpty(t *testing.T) {
 	}
 }
 
+func TestSettingsEnvForSidecarExtractsAndValidatesEffort(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		effort     string // JSON fragment; empty leaves the key out
+		inherited  string
+		configured bool
+	}{
+		{name: "valid", effort: `"CLAUDE_CODE_EFFORT_LEVEL":"xhigh"`, inherited: "xhigh", configured: true},
+		{name: "invalid", effort: `"CLAUDE_CODE_EFFORT_LEVEL":"extreme"`, configured: true},
+		{name: "absent"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			env := `"ANTHROPIC_BASE_URL":"http://127.0.0.1:3425","ANTHROPIC_AUTH_TOKEN":"magpie"`
+			if test.effort != "" {
+				env += "," + test.effort
+			}
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"env":{`+env+`}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CLAUDE_CONFIG_DIR", dir)
+
+			overlay, inherited := settingsEnvForSidecar()
+			if inherited != test.inherited {
+				t.Fatalf("inherited = %q, want %q", inherited, test.inherited)
+			}
+			if _, ok := overlay["CLAUDE_CODE_EFFORT_LEVEL"]; ok {
+				t.Fatalf("effort env was left in the sidecar overlay: %v", overlay)
+			}
+			// Every other configured key still reaches the sidecar.
+			if overlay["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:3425" || overlay["ANTHROPIC_AUTH_TOKEN"] != "magpie" {
+				t.Fatalf("other env keys changed: %v", overlay)
+			}
+		})
+	}
+}
+
+func TestValidEffort(t *testing.T) {
+	for _, level := range []string{"low", "medium", "high", "xhigh", "max"} {
+		if !validEffort(level) {
+			t.Fatalf("validEffort(%q) = false", level)
+		}
+	}
+	for _, level := range []string{"", "extreme", "MAX", " high"} {
+		if validEffort(level) {
+			t.Fatalf("validEffort(%q) = true", level)
+		}
+	}
+}
+
 func TestWithSettingsEnvReplacesAndAppends(t *testing.T) {
 	got := withSettingsEnv(
 		[]string{"PATH=/bin", "ANTHROPIC_BASE_URL=http://old", "HC_ROLE=worker"},
@@ -360,7 +410,10 @@ func TestCleanEnvDropsHCAndChildSession(t *testing.T) {
 func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 	for _, want := range []string{
 		"Run only hc commands",
-		"jijm_browser's open tool",
+		"jijm_browser has open, read, screenshot",
+		"navigate and eval",
+		"acts on the current page of the active Browser tab",
+		"eval runs JavaScript in the page",
 		"jijm_computer's tools",
 		"mirror chooses one",
 		"opens the Computer tab",
@@ -387,6 +440,106 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		if strings.Contains(SupervisorPrompt, bad) {
 			t.Errorf("prompt claims a facility the orchestrator lacks: %q", bad)
 		}
+	}
+}
+
+// TestBrowserFramesDecode checks the wire shape the sidecar uses for one
+// built-in browser tool call and its answer.
+func TestBrowserFramesDecode(t *testing.T) {
+	var request Message
+	const requestFrame = `{"type":"browser_request","request_id":12,"op":"read","args":{"selector":"main"}}`
+	if err := json.Unmarshal([]byte(requestFrame), &request); err != nil {
+		t.Fatal(err)
+	}
+	if request.Type != "browser_request" || request.RequestID != 12 || request.Op != "read" {
+		t.Fatalf("request frame %+v", request)
+	}
+	var args struct {
+		Selector string `json:"selector"`
+	}
+	if err := json.Unmarshal(request.Args, &args); err != nil || args.Selector != "main" {
+		t.Fatalf("request args %s, err %v", request.Args, err)
+	}
+
+	var success Message
+	const successFrame = `{"type":"browser_result","request_id":12,"ok":true,"payload":{"url":"https://example.test/","title":"T","text":"body"}}`
+	if err := json.Unmarshal([]byte(successFrame), &success); err != nil {
+		t.Fatal(err)
+	}
+	var payload struct {
+		URL   string `json:"url"`
+		Title string `json:"title"`
+		Text  string `json:"text"`
+	}
+	if err := json.Unmarshal(success.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if success.Type != "browser_result" || success.RequestID != 12 || !success.OK ||
+		payload.URL != "https://example.test/" || payload.Text != "body" || success.Error != "" {
+		t.Fatalf("success frame %+v", success)
+	}
+
+	var failure Message
+	const failureFrame = `{"type":"browser_result","request_id":13,"ok":false,"error":"the Browser tab has no page open"}`
+	if err := json.Unmarshal([]byte(failureFrame), &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.OK || failure.RequestID != 13 || failure.Error != "the Browser tab has no page open" {
+		t.Fatalf("failure frame %+v", failure)
+	}
+}
+
+// TestBrowserResultEncodesThroughTheSession checks that an answer reaches
+// the sidecar with its request id, ok flag, payload and error text. A false
+// answer must still carry "ok":false rather than omitting it.
+func TestBrowserResultEncodesThroughTheSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "browser-sidecar.sh")
+	script := `#!/bin/sh
+printf '%s\n' '{"type":"ready"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"browser_result"'*) printf '{"type":"event","event":%s}\n' "$line" ;;
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := Start(ctx, Options{NodePath: "/bin/sh", SidecarPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	waitMessage(t, session.Events()) // ready
+
+	if err := session.BrowserResult(12, false, nil, "the Browser tab has no page open"); err != nil {
+		t.Fatal(err)
+	}
+	echo := waitMessage(t, session.Events())
+	var failed command
+	if err := json.Unmarshal(echo.Event, &failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed.Type != "browser_result" || failed.RequestID != 12 ||
+		failed.OK == nil || *failed.OK || failed.Error != "the Browser tab has no page open" || failed.Payload != nil {
+		t.Fatalf("failed result frame %+v", failed)
+	}
+
+	if err := session.BrowserResult(13, true, json.RawMessage(`{"url":"https://example.test/"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	echo = waitMessage(t, session.Events())
+	var succeeded command
+	if err := json.Unmarshal(echo.Event, &succeeded); err != nil {
+		t.Fatal(err)
+	}
+	if succeeded.Type != "browser_result" || succeeded.RequestID != 13 ||
+		succeeded.OK == nil || !*succeeded.OK || succeeded.Error != "" ||
+		string(succeeded.Payload) != `{"url":"https://example.test/"}` {
+		t.Fatalf("successful result frame %+v", succeeded)
 	}
 }
 

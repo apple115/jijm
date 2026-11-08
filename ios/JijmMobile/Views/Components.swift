@@ -129,6 +129,61 @@ struct ApprovalTag: View {
     }
 }
 
+/// Quiet “this chat is running” badge for list rows, in the same shape as
+/// `ApprovalTag` but in the accent role.
+struct RunningTag: View {
+    var body: some View {
+        Text("运行中")
+            .font(Theme.text(11, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .foregroundStyle(Theme.accent)
+            .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 0.5)
+            }
+            .accessibilityLabel("运行中")
+    }
+}
+
+// MARK: - Navigation
+
+/// Pops the screen on a rightward drag that begins near the left screen edge.
+///
+/// SwiftUI turns the navigation controller's interactive-pop gesture off
+/// together with the system back button, and on iOS 26 the system edge-pan no
+/// longer recognizes synthetic drags reliably. This explicit leading-edge
+/// gesture is attached simultaneously so the thread keeps its own scrolling
+/// and buttons; it only reacts to drags that start within 24pt of the left
+/// edge and are predominantly horizontal.
+private struct LeadingEdgeBackGestureModifier: ViewModifier {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
+                .onEnded { value in
+                    guard isEnabled else { return }
+                    guard value.startLocation.x <= 24 else { return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard dx > 90, abs(dy) <= dx * 0.6 else { return }
+                    action()
+                }
+        )
+    }
+}
+
+extension View {
+    /// See `LeadingEdgeBackGestureModifier`.
+    func leadingEdgeBackGesture(isEnabled: Bool = true, perform action: @escaping () -> Void) -> some View {
+        modifier(LeadingEdgeBackGestureModifier(isEnabled: isEnabled, action: action))
+    }
+}
+
 struct MonoChip: View {
     let text: String
     var body: some View {

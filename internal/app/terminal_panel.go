@@ -89,6 +89,9 @@ type terminalConn interface {
 type terminalScreen interface {
 	Resize(cols, rows int)
 	Size() (cols, rows int)
+	// Text is the screen's plain text, used only by the mobile Shell
+	// projection; the desktop view keeps using View.
+	Text() string
 	Done() <-chan struct{}
 	Close() error
 	View(c *ui.Context) ui.Element

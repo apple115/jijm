@@ -374,6 +374,89 @@ func TestChatFileWorkspaceDiffClickAndStaleReply(t *testing.T) {
 	}
 }
 
+func chatFileMarkdownRefs(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "[f%d](file%d.go) ", i, i)
+	}
+	return b.String()
+}
+
+func TestAssistantFileRowsWindow(t *testing.T) {
+	refs := make([]chatFileRef, 8)
+	for i := range refs {
+		refs[i] = chatFileRef{path: fmt.Sprintf("file%d.go", i+1)}
+	}
+	shown, hidden := chatFileRowWindow(refs, false)
+	if len(shown) != 6 || hidden != 2 || shown[0].path != "file1.go" || shown[5].path != "file6.go" {
+		t.Fatalf("folded window = %d shown, %d hidden: %+v", len(shown), hidden, shown)
+	}
+	shown, hidden = chatFileRowWindow(refs, true)
+	if len(shown) != 8 || hidden != 2 {
+		t.Fatalf("open window = %d shown, %d hidden", len(shown), hidden)
+	}
+	shown, hidden = chatFileRowWindow(refs[:6], false)
+	if len(shown) != 6 || hidden != 0 {
+		t.Fatalf("six-file window = %d shown, %d hidden", len(shown), hidden)
+	}
+}
+
+func TestAssistantFileRowsFoldAndExpand(t *testing.T) {
+	_, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(8))
+	for i := 1; i <= 6; i++ {
+		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
+			t.Fatalf("row %d missing before expanding: %q", i, tt.Texts())
+		}
+	}
+	for i := 7; i <= 8; i++ {
+		if tt.HasText(fmt.Sprintf("file%d.go", i)) {
+			t.Fatalf("row %d shown before expanding: %q", i, tt.Texts())
+		}
+	}
+	if !tt.HasText("更多 2 个") {
+		t.Fatalf("folded toggle missing: %q", tt.Texts())
+	}
+	if err := tt.Click("chat files more as:files"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for i := 1; i <= 8; i++ {
+		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
+			t.Fatalf("row %d hidden after expanding: %q", i, tt.Texts())
+		}
+	}
+	if !tt.HasText("收起") {
+		t.Fatalf("open toggle missing: %q", tt.Texts())
+	}
+	if err := tt.Click("chat files more as:files"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	for i := 7; i <= 8; i++ {
+		if tt.HasText(fmt.Sprintf("file%d.go", i)) {
+			t.Fatalf("row %d still shown after collapsing: %q", i, tt.Texts())
+		}
+	}
+	if !tt.HasText("更多 2 个") || tt.HasText("收起") {
+		t.Fatalf("collapse did not restore the folded toggle: %q", tt.Texts())
+	}
+}
+
+func TestAssistantFileRowsSixFilesNoToggle(t *testing.T) {
+	_, tt, _ := chatFileFixture(t, chatFileMarkdownRefs(6))
+	for i := 1; i <= 6; i++ {
+		if !tt.HasText(fmt.Sprintf("file%d.go", i)) {
+			t.Fatalf("row %d missing: %q", i, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("chat files more as:files"); ok {
+		t.Fatalf("toggle drawn for six files: %q", tt.Texts())
+	}
+	if tt.HasText("更多") || tt.HasText("收起") {
+		t.Fatalf("toggle text drawn for six files: %q", tt.Texts())
+	}
+}
+
 func TestChatFileActionsNativeToolDiff(t *testing.T) {
 	a, tt, _ := chatFileFixture(t, "[查看](main.go:2)")
 	ref, ok := chatStructuredPatch("main.go", []chatStructuredHunk{{1, 1, 1, 2, []string{"-old", "+new", "+extra"}}})

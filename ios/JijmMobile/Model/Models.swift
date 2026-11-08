@@ -142,19 +142,23 @@ struct ChatMessage: Identifiable, Hashable {
     var accessibilityID: String?
     var permissionID: Int?
     var permissionState: ApprovalState?
+    /// Pictures attached to this item, in the desktop's display order.
+    var images: [ChatImageRefPayload] = []
 
     init(
         id: String,
         kind: Kind,
         accessibilityID: String? = nil,
         permissionID: Int? = nil,
-        permissionState: ApprovalState? = nil
+        permissionState: ApprovalState? = nil,
+        images: [ChatImageRefPayload] = []
     ) {
         self.id = id
         self.kind = kind
         self.accessibilityID = accessibilityID
         self.permissionID = permissionID
         self.permissionState = permissionState
+        self.images = images
     }
 }
 

@@ -14,7 +14,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var openedChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
-    var sent: [(chatID: String, text: String)] = []
+    var sent: [(chatID: String, text: String, images: [ChatImageUpload])] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var interrupted: [String] = []
     var sentKeys: [(runID: String, keys: [String])] = []
@@ -22,6 +22,17 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var unwatched = 0
     var desiredChatID: String?
     var desiredRunID: String?
+    var shellStatusPayload = ShellStatusPayload()
+    var shellTextPayload = ShellTextPayload()
+    var shellStatusRequests = 0
+    var shellStarts = 0
+    var shellRestarts = 0
+    var shellWatches = 0
+    var shellUnwatches = 0
+    var desiredShellWatch = false
+    var shellInputs: [(text: String, enter: Bool)] = []
+    var shellKeyCalls: [[String]] = []
+    var nextShellError: JijmClientError?
     var newChatID = "new-chat"
     var nextError: JijmClientError?
     var chatSettingsPayload = ChatSettingsPayload()
@@ -34,6 +45,9 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var gitDiffResult = GitFileDiffPayload()
     var gitDiffRequests: [(projectID: String, entry: GitEntryPayload)] = []
     var nextGitError: JijmClientError?
+    var chatImageResult = ChatImagePayload()
+    var chatImageRequests: [(chatID: String, itemID: String, index: Int)] = []
+    var nextChatImageError: JijmClientError?
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -76,12 +90,12 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         desiredChatID = nil
     }
 
-    func send(text: String, chatID: String) async throws {
+    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws {
         if let nextError {
             self.nextError = nil
             throw nextError
         }
-        sent.append((chatID: chatID, text: text))
+        sent.append((chatID: chatID, text: text, images: images))
     }
 
     func newChat(projectID: String?) async throws -> String {
@@ -117,6 +131,64 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func unwatchTerminal() async throws {
         unwatched += 1
         desiredRunID = nil
+    }
+
+    func shellStatus() async throws -> ShellStatusPayload {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellStatusRequests += 1
+        return shellStatusPayload
+    }
+
+    func shellStart() async throws -> ShellStatusPayload {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellStarts += 1
+        return shellStatusPayload
+    }
+
+    func shellRestart() async throws -> ShellStatusPayload {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellRestarts += 1
+        return shellStatusPayload
+    }
+
+    func shellWatch() async throws -> ShellTextPayload {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellWatches += 1
+        desiredShellWatch = true
+        return shellTextPayload
+    }
+
+    func shellUnwatch() async throws {
+        shellUnwatches += 1
+        desiredShellWatch = false
+    }
+
+    func shellInput(text: String, enter: Bool) async throws {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellInputs.append((text: text, enter: enter))
+    }
+
+    func shellKeys(keys: [String]) async throws {
+        if let nextShellError {
+            self.nextShellError = nil
+            throw nextShellError
+        }
+        shellKeyCalls.append(keys)
     }
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
@@ -169,6 +241,15 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         return gitDiffResult
     }
 
+    func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload {
+        if let nextChatImageError {
+            self.nextChatImageError = nil
+            throw nextChatImageError
+        }
+        chatImageRequests.append((chatID: chatID, itemID: itemID, index: index))
+        return chatImageResult
+    }
+
     /// Mirrors `JijmClient.resubscribe`: after reconnect the client re-opens
     /// the desired chat and terminal.
     func replayDesiredSubscriptions() async {
@@ -177,6 +258,9 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         }
         if let desiredRunID {
             watched.append(desiredRunID)
+        }
+        if desiredShellWatch {
+            shellWatches += 1
         }
     }
 
@@ -547,6 +631,207 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.terminalText(for: "t7")?.count, 200 * 1024)
     }
 
+    // MARK: - Personal shell
+
+    private func makeShell(
+        state: String = "connected",
+        text: String = "$ "
+    ) -> ShellTextPayload {
+        ShellTextPayload(
+            state: state,
+            status: state == "connected" ? "已连接" : "已断开，Shell 已退出",
+            host: "local",
+            cwd: "/tmp/jijm",
+            running: state == "connected",
+            text: text,
+            atMS: 42
+        )
+    }
+
+    func testShellEventFillsStatusAndText() {
+        model.handle(.shell(makeShell(text: "$ ls\nran: ls\n$ ")))
+
+        XCTAssertEqual(model.shellStatus?.state, "connected")
+        XCTAssertEqual(model.shellStatus?.status, "已连接")
+        XCTAssertEqual(model.shellStatus?.host, "local")
+        XCTAssertEqual(model.shellStatus?.cwd, "/tmp/jijm")
+        XCTAssertEqual(model.shellStatus?.running, true)
+        XCTAssertEqual(model.shellText, "$ ls\nran: ls\n$ ")
+    }
+
+    func testShellTextSurvivesTransientDisconnectAndFollowsNewState() {
+        model.handle(.shell(makeShell(text: "$ echo hi\nran: echo hi\n$ ")))
+
+        model.handle(.state(.reconnecting(attempt: 2)))
+
+        XCTAssertEqual(model.shellText, "$ echo hi\nran: echo hi\n$ ")
+        XCTAssertEqual(model.shellStatus?.state, "connected")
+
+        model.handle(.shell(makeShell(state: "exited", text: "$ ")))
+        XCTAssertEqual(model.shellStatus?.state, "exited")
+        XCTAssertEqual(model.shellStatus?.status, "已断开，Shell 已退出")
+        XCTAssertFalse(model.shellStatus?.running == true)
+    }
+
+    func testShellTextKeepsTheTailAt64KiBLimit() {
+        let oversized = String(repeating: "x", count: AppModel.shellTextLimit + 10) + "tail"
+
+        model.handle(.shell(makeShell(text: oversized)))
+
+        XCTAssertEqual(model.shellText.count, AppModel.shellTextLimit)
+        XCTAssertTrue(model.shellText.hasSuffix("tail"))
+    }
+
+    func testWatchShellAppliesStatusAndTextThenUnwatch() async {
+        model.handle(.state(.ready))
+        fake.shellTextPayload = makeShell(text: "$ echo hi\nran: echo hi\n$ ")
+
+        await model.watchShell()
+
+        XCTAssertEqual(fake.shellWatches, 1)
+        XCTAssertTrue(fake.desiredShellWatch)
+        XCTAssertTrue(model.shellWatched)
+        XCTAssertEqual(model.shellStatus?.status, "已连接")
+        XCTAssertEqual(model.shellText, "$ echo hi\nran: echo hi\n$ ")
+
+        await model.unwatchShell()
+
+        XCTAssertEqual(fake.shellUnwatches, 1)
+        XCTAssertFalse(fake.desiredShellWatch)
+        XCTAssertFalse(model.shellWatched)
+    }
+
+    func testWatchShellEmptyAnswerDoesNotEraseCachedScreen() async {
+        model.handle(.state(.ready))
+        model.handle(.shell(makeShell(text: "$ old")))
+        fake.shellTextPayload = ShellTextPayload()
+
+        await model.watchShell()
+
+        XCTAssertEqual(model.shellText, "$ old")
+        XCTAssertEqual(model.shellStatus?.state, "connected")
+    }
+
+    func testWatchShellFailureSetsNotice() async {
+        model.handle(.state(.ready))
+        fake.nextShellError = JijmClientError(code: "not_ready", message: "desktop busy")
+
+        await model.watchShell()
+
+        XCTAssertEqual(model.notice, "编排器未就绪")
+        XCTAssertTrue(model.shellText.isEmpty)
+    }
+
+    func testWatchShellOfflineIsReplayedAfterReconnect() async {
+        model.handle(.state(.disconnected))
+        await model.watchShell()
+
+        XCTAssertEqual(fake.shellWatches, 1, "the client records the desired subscription offline")
+        XCTAssertTrue(fake.desiredShellWatch)
+        XCTAssertTrue(model.shellWatched)
+
+        model.handle(.state(.ready))
+        await fake.replayDesiredSubscriptions()
+
+        XCTAssertEqual(fake.shellWatches, 2)
+    }
+
+    func testRefreshShellStatusFillsTheEntryWithoutNotice() async {
+        model.handle(.state(.ready))
+        fake.shellStatusPayload = ShellStatusPayload(
+            state: "connected",
+            status: "已连接",
+            host: "local",
+            cwd: "/tmp/jijm",
+            running: true
+        )
+
+        await model.refreshShellStatus()
+
+        XCTAssertEqual(fake.shellStatusRequests, 1)
+        XCTAssertEqual(model.shellStatus?.host, "local")
+        XCTAssertNil(model.notice)
+
+        // A quiet refresh failure keeps the last projection and stays silent.
+        fake.nextShellError = JijmClientError(code: "not_ready", message: "busy")
+        await model.refreshShellStatus()
+
+        XCTAssertEqual(model.shellStatus?.host, "local")
+        XCTAssertNil(model.notice)
+    }
+
+    func testStartAndRestartShellApplyReturnedStatus() async {
+        model.handle(.state(.ready))
+        fake.shellStatusPayload = ShellStatusPayload(
+            state: "starting",
+            status: "正在启动",
+            host: "local",
+            cwd: "/tmp/jijm",
+            running: false
+        )
+
+        await model.startShell()
+
+        XCTAssertEqual(fake.shellStarts, 1)
+        XCTAssertEqual(model.shellStatus?.state, "starting")
+
+        fake.shellStatusPayload = ShellStatusPayload(
+            state: "connected",
+            status: "已连接",
+            host: "local",
+            cwd: "/tmp/jijm",
+            running: true
+        )
+        await model.restartShell()
+
+        XCTAssertEqual(fake.shellRestarts, 1)
+        XCTAssertEqual(model.shellStatus?.state, "connected")
+    }
+
+    func testStartShellOfflineKeepsNotice() async {
+        await model.startShell()
+
+        XCTAssertEqual(fake.shellStarts, 0)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法启动 Shell")
+    }
+
+    func testSendShellInputCallsClientAndIgnoresEmpty() async {
+        model.handle(.state(.ready))
+
+        let accepted = await model.sendShellInput("echo hi", enter: true)
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.shellInputs.count, 1)
+        XCTAssertEqual(fake.shellInputs.first?.text, "echo hi")
+        XCTAssertEqual(fake.shellInputs.first?.enter, true)
+
+        let ignored = await model.sendShellInput("  \n ", enter: true)
+        XCTAssertFalse(ignored)
+        XCTAssertEqual(fake.shellInputs.count, 1)
+        XCTAssertNil(model.notice)
+    }
+
+    func testSendShellInputOfflineKeepsNotice() async {
+        let accepted = await model.sendShellInput("echo hi", enter: true)
+
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(fake.shellInputs.isEmpty)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法发送命令")
+    }
+
+    func testSendShellKeysCallsClientAndOfflineKeepsNotice() async {
+        model.handle(.state(.ready))
+        await model.sendShellKeys(["ctrl+c"])
+
+        XCTAssertEqual(fake.shellKeyCalls, [["ctrl+c"]])
+
+        model.handle(.state(.disconnected))
+        await model.sendShellKeys(["esc"])
+
+        XCTAssertEqual(fake.shellKeyCalls, [["ctrl+c"]])
+        XCTAssertEqual(model.notice, "未连接 Mac，无法发送按键")
+    }
+
     // MARK: - Connection
 
     func testConnectionTransitionsUpdateConnection() {
@@ -596,6 +881,49 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(accepted)
         XCTAssertTrue(fake.sent.isEmpty)
         XCTAssertNotNil(model.notice)
+    }
+
+    func testSendWithImagesForwardsPayload() async {
+        model.handle(.state(.ready))
+        let upload = ChatImageUpload(
+            name: "图片 1.jpg",
+            mediaType: "image/jpeg",
+            data: Data([0xFF, 0xD8, 0xFF, 0xE0])
+        )
+
+        let accepted = await model.send("看图", chatID: "chat-a", images: [upload])
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.sent.count, 1)
+        XCTAssertEqual(fake.sent.first?.chatID, "chat-a")
+        XCTAssertEqual(fake.sent.first?.text, "看图")
+        XCTAssertEqual(fake.sent.first?.images ?? [], [upload])
+    }
+
+    func testImageOnlySendIsAllowed() async {
+        model.handle(.state(.ready))
+        let upload = ChatImageUpload(
+            name: "图片 1.jpg",
+            mediaType: "image/jpeg",
+            data: Data([0xFF, 0xD8, 0xFF, 0xE0])
+        )
+
+        let accepted = await model.send("   \n", chatID: "chat-a", images: [upload])
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(fake.sent.count, 1)
+        XCTAssertEqual(fake.sent.first?.text, "")
+        XCTAssertEqual(fake.sent.first?.images ?? [], [upload])
+    }
+
+    func testEmptyTextAndImagesIsRejected() async {
+        model.handle(.state(.ready))
+
+        let accepted = await model.send(" \n ", chatID: "chat-a")
+
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(fake.sent.isEmpty, "a send with neither text nor images must not reach the client")
+        XCTAssertNil(model.notice, "an empty draft is ignored quietly")
     }
 
     func testResolveApprovalCallsClient() async {
@@ -912,5 +1240,104 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.chatSettings.isEmpty)
         XCTAssertTrue(model.gitStates.isEmpty)
         XCTAssertTrue(model.gitDiffs.isEmpty)
+    }
+
+    // MARK: - Images
+
+    func testChatImagesMapFromPayloadAndDefaultToEmpty() {
+        let ref = ChatImageRefPayload(index: 1, name: "shot.png", mediaType: "image/png")
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(
+                id: "i1",
+                kind: "user",
+                text: "看看这张图",
+                hasImages: true,
+                images: [ref]
+            ),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "收到")
+        ])))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages[0].images, [ref])
+        XCTAssertEqual(messages[1].images, [])
+        XCTAssertEqual(messages[0].kind, .user("看看这张图"))
+    }
+
+    func testChatImageKeyIsStableAndScoped() {
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+
+        XCTAssertEqual(key, AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0))
+        XCTAssertNotEqual(key, AppModel.chatImageKey(chatID: "chat-b", itemID: "i1", index: 0))
+        XCTAssertNotEqual(key, AppModel.chatImageKey(chatID: "chat-a", itemID: "i2", index: 0))
+        XCTAssertNotEqual(key, AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 1))
+    }
+
+    func testLoadChatImageCachesBytesAndSkipsRefetch() async {
+        model.handle(.state(.ready))
+        let bytes = Data([0x89, 0x50, 0x4E, 0x47])
+        fake.chatImageResult = ChatImagePayload(
+            mediaType: "image/png",
+            width: 2,
+            height: 2,
+            data: bytes
+        )
+
+        await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(model.chatImages[key], bytes)
+        XCTAssertTrue(model.chatImagesLoading.isEmpty)
+        XCTAssertEqual(fake.chatImageRequests.count, 1)
+        XCTAssertEqual(fake.chatImageRequests.first?.chatID, "chat-a")
+        XCTAssertEqual(fake.chatImageRequests.first?.itemID, "i1")
+        XCTAssertEqual(fake.chatImageRequests.first?.index, 0)
+
+        await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(fake.chatImageRequests.count, 1, "a cached picture must not be fetched again")
+    }
+
+    func testLoadChatImageWaitsForReadyThenFetches() async {
+        fake.chatImageResult = ChatImagePayload(data: Data([1]))
+
+        // Not connected: no doomed request, no in-flight marker.
+        await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertTrue(fake.chatImageRequests.isEmpty)
+        XCTAssertTrue(model.chatImagesLoading.isEmpty)
+
+        model.handle(.state(.ready))
+        await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(fake.chatImageRequests.count, 1)
+        XCTAssertEqual(model.chatImages[key], Data([1]))
+    }
+
+    func testLoadChatImageFailureStaysQuietAndLeavesPlaceholder() async {
+        model.handle(.state(.ready))
+        fake.nextChatImageError = JijmClientError(code: "not_found", message: "missing")
+
+        await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertNil(model.chatImages[key])
+        XCTAssertTrue(model.chatImagesLoading.isEmpty)
+        XCTAssertNil(model.notice, "a failed thumbnail must not raise an alert")
+    }
+
+    func testChatImageCacheDropsOldestAtLimit() async {
+        model.handle(.state(.ready))
+        fake.chatImageResult = ChatImagePayload(data: Data([1]))
+
+        let total = AppModel.chatImageLimit + 1
+        for index in 0..<total {
+            await model.loadChatImage(chatID: "chat-a", itemID: "i1", index: index)
+        }
+
+        XCTAssertEqual(model.chatImages.count, AppModel.chatImageLimit)
+        XCTAssertNil(model.chatImages[AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)])
+        XCTAssertNotNil(
+            model.chatImages[AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: total - 1)]
+        )
     }
 }

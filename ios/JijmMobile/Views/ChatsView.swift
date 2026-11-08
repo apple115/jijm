@@ -282,6 +282,10 @@ struct ChatsView: View {
                         ApprovalTag()
                     }
 
+                    if chat.status == .running {
+                        RunningTag()
+                    }
+
                     Spacer(minLength: 4)
 
                     Text(chat.time)

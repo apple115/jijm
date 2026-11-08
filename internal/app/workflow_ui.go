@@ -35,13 +35,17 @@ type renameDialogState struct {
 }
 
 // confirmDialogState is a delete confirmation. It names the thing and says
-// what else it affects, so a delete is never a surprise click.
+// what else it affects, so a delete is never a surprise click. anchor is
+// the sidebar close button when the confirmation came from a chat row; a
+// confirmation with an anchor opens beside it, and one without (a context
+// menu) falls back to the window modal.
 type confirmDialogState struct {
 	open   bool
 	kind   string
 	id     string
 	name   string
 	impact string
+	anchor *ui.Handle
 }
 
 // docStore is the document storage: hc in production, and a test seam when
@@ -187,8 +191,9 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 						Label("chat error " + chat.meta.Title).Tooltip(tip)
 				}
 			})
-		iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天", false,
-			func() { a.requestDeleteChat(chat.meta.ID) })
+		closeBtn := iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天", false,
+			func() { a.requestDeleteChat(chat.meta.ID, &chat.closeHandle) })
+		closeBtn.Bind(&chat.closeHandle)
 	})
 	b.ContextMenu(func(m *ui.Menu) {
 		if m.Item("重命名").Chosen() {
@@ -196,7 +201,7 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 		}
 		m.Separator()
 		if m.Item("删除").Chosen() {
-			a.requestDeleteChat(chat.meta.ID)
+			a.requestDeleteChat(chat.meta.ID, nil)
 		}
 	})
 	if active {
@@ -456,8 +461,10 @@ func deleteImpact(workers int, what string) string {
 		workers, what)
 }
 
-// requestDeleteChat opens the confirmation for a chat.
-func (a *App) requestDeleteChat(id string) {
+// requestDeleteChat opens the confirmation for a chat. anchor is the
+// row's close button when the request came from it; a nil anchor, as from
+// the context menu, keeps the centered modal.
+func (a *App) requestDeleteChat(id string, anchor *ui.Handle) {
 	c := a.chatByID(id)
 	if c == nil {
 		return
@@ -469,6 +476,7 @@ func (a *App) requestDeleteChat(id string) {
 		id:     id,
 		name:   c.meta.Title,
 		impact: impact,
+		anchor: anchor,
 	}
 }
 
@@ -514,12 +522,53 @@ func (a *App) confirmDelete() {
 }
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and
-// two explicit glyph buttons.
+// two explicit glyph buttons. A chat row's close button anchors it as a
+// popover under that row, so the window stays usable; a delete without a
+// visible anchor (the context menu, a project) keeps the centered modal.
 func (a *App) confirmDeleteView(c *ui.Context) {
 	d := &a.confirmDialog
+	if d.kind == deleteChatKind && d.anchor != nil {
+		if anchor := c.Resolve(*d.anchor); anchor.Valid() {
+			a.chatDeletePopover(c, anchor)
+			return
+		}
+	}
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
 		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
+		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
+		if d.impact != "" {
+			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
+		}
+		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			iconButton(c, iconEsc, "cancel delete", "取消", false, a.cancelDelete)
+			iconButton(c, iconTrash, "confirm delete action", "删除", false,
+				a.confirmDelete)
+		})
+	})
+}
+
+// chatDeletePopover is the chat close confirmation as a compact panel
+// under the row's X. It is right-aligned to the button and shrinks to stay
+// inside the window when the sidebar is narrow.
+func (a *App) chatDeletePopover(c *ui.Context, anchor ui.Element) {
+	d := &a.confirmDialog
+	t := c.Theme()
+	width := float32(264)
+	// AttachTo keeps the right edges together, then clamps the panel into
+	// the window; shrinking first keeps that clamp from moving it off the X.
+	if b := anchor.Bounds(); b.W > 0 {
+		if room := b.X + b.W - 8; room < width {
+			width = max(room, 120)
+		}
+	}
+	ui.PopoverBase(c, anchor, &d.open, func(panel ui.Element) {
+		panel.Width(width).Padding(12).Gap(8).Radius(10).
+			Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
+			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18)).
+			AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
+			Margin(6, 0, 0, 0).
+			Label("close chat confirmation")
 		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
 		if d.impact != "" {
 			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
@@ -540,8 +589,11 @@ func (a *App) forgetChatPanels(c *chatState) {
 		return
 	}
 	for _, item := range c.items {
-		if item.Kind == ChatTool {
+		switch item.Kind {
+		case ChatTool:
 			delete(a.toolGroups, item.ID)
+		case ChatAssistant:
+			delete(a.fileMore, item.ID)
 		}
 	}
 	runIDs := make(map[string]bool)

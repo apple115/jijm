@@ -21,6 +21,9 @@ XCODEGEN_BIN="${XCODEGEN_BIN:-/opt/homebrew/bin/xcodegen}"
 FIXTURE_PORT="${JIJM_FIXTURE_PORT:-47800}"
 REPLY_TEXT="继续检查窄屏下的运行页"
 FIXTURE_REPLY="收到。我会继续盯着这次运行，有变化就同步。"
+# 96x64 solid orange PNG; added to the simulator library so the system photo
+# picker has one known-newest cell to select.
+SEED_PHOTO_B64="iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAYAAADlNHIOAAAAc0lEQVR42u3RMQEAAAjDMBRNKEpxATJ4ctRAU9NZ/VUmAAAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAAKHvhIeujb7+RaAAAAABJRU5ErkJggg=="
 
 TMP_DIR="$(mktemp -d)"
 FIXTURE_BIN="$TMP_DIR/jijm-remote-fixture"
@@ -194,10 +197,54 @@ assert_value() {
     [[ "$value" == "$2" ]] || fail "#$1 value is '$value', expected '$2'"
 }
 
+assert_label_matches() {
+    local label
+    label="$(entry_field "$1" label 2>/dev/null)" || fail "missing #$1"
+    [[ "$label" =~ $2 ]] || fail "#$1 label is '$label', expected to match '$2'"
+}
+
 assert_value_contains() {
     local value
     value="$(entry_field "$1" value 2>/dev/null)" || fail "missing #$1"
     [[ "$value" == *"$2"* ]] || fail "#$1 value is '$value', expected to contain '$2'"
+}
+
+# Waits until an element's accessibility label contains a substring. Used for
+# live text panes whose label carries the whole screen's plain text.
+wait_for_label_contains() {
+    local id="$1"
+    local expected="$2"
+    local deadline=$((SECONDS + 20))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local label
+            label="$(entry_field "$id" label 2>/dev/null)" || label=""
+            if [[ "$label" == *"$expected"* ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id to contain '$expected'"
+}
+
+# Same wait against the accessibility value, which is where the shell keeps
+# its plain-text screen while the label stays human-readable.
+wait_for_value_contains() {
+    local id="$1"
+    local expected="$2"
+    local deadline=$((SECONDS + 20))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local value
+            value="$(entry_field "$id" value 2>/dev/null)" || value=""
+            if [[ "$value" == *"$expected"* ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id value to contain '$expected'"
 }
 
 assert_any_label() {
@@ -263,6 +310,108 @@ wait_for_label() {
     fail "timed out waiting for label '$label'"
 }
 
+# A picture tile is a Button only after its bytes arrive and decode; while
+# loading (or after a failed fetch) it is a quiet placeholder element.
+wait_for_role() {
+    local id="$1"
+    local role="$2"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null \
+            && [[ "$(entry_field "$id" role 2>/dev/null)" == "$role" ]]; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id to become $role"
+}
+
+# The fixture names an uploaded user row `fixture-sent-<n>`, so the exact id
+# is not stable across runs. These find and wait on the id prefix instead.
+find_id_prefix() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" "$1" <<'PY'
+import json, sys
+path, prefix = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+for entry in data.get("data", {}).get("entries", []):
+    unique = entry.get("uniqueId") or ""
+    if unique.startswith(prefix):
+        print(unique)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+wait_for_id_prefix() {
+    local prefix="$1"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local found
+            found="$(find_id_prefix "$prefix" 2>/dev/null)" || found=""
+            if [[ -n "$found" ]]; then
+                PREFIX_ID="$found"
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for an id starting with $prefix"
+}
+
+wait_for_role_prefix() {
+    local prefix="$1"
+    local role="$2"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local found current
+            found="$(find_id_prefix "$prefix" 2>/dev/null)" || found=""
+            if [[ -n "$found" ]]; then
+                current="$(entry_field "$found" role 2>/dev/null)" || current=""
+                if [[ "$current" == "$role" ]]; then
+                    PREFIX_ID="$found"
+                    return 0
+                fi
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #${prefix}* to become $role"
+}
+
+# Prints "<photo-center> <done-center>" from the current outline. The system
+# photo picker lives in a remote view service that sim-use only exposes
+# reliably right after it opens, so both targets come from that one snapshot.
+picker_points() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+entries = data.get("data", {}).get("entries", [])
+
+def center(entry):
+    frame = entry.get("frame") or {}
+    return (
+        frame.get("x", 0) + frame.get("width", 0) / 2,
+        frame.get("y", 0) + frame.get("height", 0) / 2,
+    )
+
+photo = next(
+    (entry for entry in entries
+     if entry.get("role") == "Image" and entry.get("label") == "Photo"),
+    None,
+)
+done = next((entry for entry in entries if entry.get("label") == "Done"), None)
+if photo is None or done is None:
+    sys.exit(1)
+px, py = center(photo)
+dx, dy = center(done)
+print(f"{px:.0f},{py:.0f} {dx:.0f},{dy:.0f}")
+PY
+}
+
 dismiss_notice() {
     describe
     if has_id "app.notice"; then
@@ -308,6 +457,12 @@ step "Building jijm-remote-fixture"
 
 step "Starting the QUIC fixture"
 start_fixture
+
+step "Seeding a photo in the simulator library"
+PHOTO_FILE="$TMP_DIR/composer-seed.png"
+printf '%s' "$SEED_PHOTO_B64" | /usr/bin/base64 -D >"$PHOTO_FILE"
+xcrun simctl addmedia "$UDID" "$PHOTO_FILE" || fail "simctl addmedia failed"
+pass "seeded a 96x64 PNG for the composer picker"
 
 step "Installing and launching"
 xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
@@ -377,6 +532,50 @@ assert_id "chats.row.ship-preview-2"
 assert_id "chats.row.icon-audit"
 pass "all filter restored"
 
+# MARK: - Composer photo upload
+
+step "Photo upload in Docs pass"
+tap_id "chats.row.docs-pass"
+describe
+assert_label "chat.title" "Docs pass"
+if find_id_prefix "chat.message.image." >/dev/null 2>&1; then
+    fail "Docs pass should start without image rows"
+fi
+pass "opened a chat with no pictures"
+
+tap_id "chat.composer.attach"
+wait_for_label "Select up to 4 photos."
+picker="$(picker_points)" || fail "could not read the system photo picker geometry"
+photo_point="${picker% *}"
+done_point="${picker#* }"
+[[ -n "$photo_point" && -n "$done_point" && "$photo_point" != "$done_point" ]] \
+    || fail "photo picker targets missing from the outline"
+simu tap --point "$photo_point" >/dev/null || fail "could not select the seeded photo"
+sleep 0.8
+simu tap --point "$done_point" >/dev/null || fail "could not confirm the photo selection"
+
+wait_for_role "chat.composer.attachment.0" "Image"
+describe
+assert_id "chat.composer.attachment.0"
+assert_label "chat.composer.attachment.0" "图片 1.jpg"
+assert_id "chat.composer.attachment.remove.0"
+pass "picked photo compressed into one composer attachment"
+shot "chat-composer-attachment.png"
+
+tap_id "chat.composer.send"
+wait_for_id_prefix "chat.message.image.fixture-sent-"
+wait_for_role_prefix "chat.message.image.fixture-sent-" "Button"
+uploaded_image_id="$PREFIX_ID"
+describe
+assert_id "$uploaded_image_id"
+pass "image-only send uploaded and the new tile loaded through chat.image"
+shot "chat-uploaded-image.png"
+
+tap_id "chat.back"
+describe
+assert_label "chats.title" "对话"
+pass "returned to the chat list after the upload"
+
 # MARK: - Chat
 
 step "Open Refine the workspace"
@@ -390,6 +589,9 @@ assert_label "chat.context.terminal" "t7"
 assert_absent "chat.context.branch"
 # Elapsed is computed from created_ms at render time, so it can tick over.
 assert_id "chat.context.elapsed"
+# The running state is live in the context strip, next to the elapsed time.
+assert_id "chat.context.status"
+assert_label "chat.context.status" "运行中"
 assert_id "chat.approval.allow"
 assert_id "chat.approval.deny"
 assert_label "chat.approval.command" "git push origin master"
@@ -399,6 +601,107 @@ assert_any_label "让聊天成为主角，保留现有工具和项目工作流"
 assert_any_label "我先看一遍现有布局和检查器，再按同一套页头收口。改动集中在留白、行高和状态层级，不动三栏结构。"
 pass "thread, tool row, run card and pending approval arrived live"
 shot "chat.png"
+
+step "Personal shell"
+describe
+assert_id "chat.shell.entry"
+assert_label "chat.shell.entry" "个人 Shell"
+tap_id "chat.shell.entry"
+wait_for_id "shell.output"
+wait_for_id "shell.status"
+wait_for_label_contains "shell.status" "已连接"
+describe
+assert_id "shell.output"
+assert_label "shell.output" "个人 Shell 输出"
+assert_id "shell.input.field"
+assert_id "shell.input.send"
+assert_id "shell.key.ctrl-c"
+assert_id "shell.close"
+pass "personal shell opened with the live status and plain-text screen"
+shot "shell.png"
+
+simu tap --id "shell.input.field" --wait-timeout 5 >/dev/null
+sleep 0.7
+printf '%s' "echo hi" | simu paste --stdin >"$TMP_DIR/shell-paste.log" 2>&1 || true
+sleep 0.7
+describe
+if ! entry_field "shell.input.field" value >/dev/null 2>&1 \
+    || [[ "$(entry_field "shell.input.field" value 2>/dev/null)" != *"echo hi"* ]]; then
+    if has_label "Paste"; then
+        simu tap --label "Paste" --wait-timeout 5 >/dev/null || fail "could not tap the native Paste menu item"
+        sleep 0.7
+    fi
+fi
+assert_value_contains "shell.input.field" "echo hi"
+tap_id "shell.input.send"
+wait_for_value_contains "shell.output" "ran: echo hi"
+pass "echo hi ran in the personal shell"
+shot "shell-command.png"
+
+tap_id "shell.key.ctrl-c"
+wait_for_value_contains "shell.output" "^C"
+pass "ctrl+c reached the shell as a named key"
+shot "shell-ctrl-c.png"
+
+tap_id "shell.close"
+wait_for_absent "shell.output"
+describe
+assert_id "chat.title"
+assert_label "chat.title" "Refine the workspace"
+pass "shell closed back to the live chat"
+
+step "Chat images"
+# The fixture appends a user row with two 96x64 PNG refs. The tiles exist as
+# soon as the snapshot renders; each becomes a Button only after chat.image
+# returns bytes and the thumbnail decodes.
+wait_for_id "chat.message.image.refine-user-images.0"
+wait_for_id "chat.message.image.refine-user-images.1"
+wait_for_role "chat.message.image.refine-user-images.0" "Button"
+wait_for_role "chat.message.image.refine-user-images.1" "Button"
+describe
+assert_id "chat.message.image.refine-user-images.0"
+assert_id "chat.message.image.refine-user-images.1"
+pass "both image tiles loaded through chat.image"
+shot "chat-images.png"
+
+tap_id "chat.message.image.refine-user-images.0"
+# The viewer root is an accessibility container; sim-use exposes its close,
+# backdrop and image children, so those carry the presence assertions.
+wait_for_id "chat.image.viewer.close"
+wait_for_id "chat.image.viewer.backdrop"
+describe
+assert_id "chat.image.viewer.close"
+assert_id "chat.image.viewer.backdrop"
+assert_id "chat.image.viewer.image"
+pass "tapping a thumbnail opened the full-screen viewer"
+shot "chat-image-viewer.png"
+
+# Tap the black blank area in the top-left, well above the centred picture
+# (the fixture image is 96x64, drawn as a wide strip in the middle of the
+# screen; the outline reports it at y=325). Raw UI-space coordinates, not an
+# element: this proves the backdrop itself dismisses.
+simu tap --point 20,120 >/dev/null || fail "blank-area tap failed"
+wait_for_absent "chat.image.viewer.close"
+wait_for_absent "chat.image.viewer.backdrop"
+describe
+assert_absent "chat.image.viewer.close"
+assert_absent "chat.image.viewer.backdrop"
+assert_absent "chat.image.viewer.image"
+assert_id "chat.title"
+pass "blank backdrop tap dismissed the viewer"
+
+tap_id "chat.message.image.refine-user-images.0"
+wait_for_id "chat.image.viewer.close"
+pass "viewer reopened from the thumbnail"
+tap_id "chat.image.viewer.close"
+wait_for_absent "chat.image.viewer.close"
+wait_for_absent "chat.image.viewer.backdrop"
+describe
+assert_absent "chat.image.viewer.close"
+assert_absent "chat.image.viewer.backdrop"
+assert_absent "chat.image.viewer.image"
+assert_id "chat.title"
+pass "close button dismissed the viewer"
 
 step "Composer settings chips"
 describe
@@ -448,7 +751,9 @@ assert_label "chat.panel.status" "运行中"
 assert_label "chat.panel.machine" "local"
 # No branch in the live run snapshot; the row is empty and not exposed.
 assert_absent "chat.panel.branch"
-assert_label "chat.panel.elapsed" "12m"
+# Elapsed is computed from the fixture's creation time at render time, so it
+# may legitimately tick past 12m before the inspector opens.
+assert_label_matches "chat.panel.elapsed" '^[0-9]+(s|m|h|d)$'
 tap_id "chat.panel.close"
 wait_for_absent "chat.panel.title"
 describe
@@ -678,6 +983,22 @@ assert_label "chats.title" "对话"
 pass "live chat opens again on the restarted fixture"
 shot "chats-recovered.png"
 
+step "Left-edge swipe back to the chats list"
+tap_id "chats.row.refine-workspace"
+describe
+assert_id "chat.title"
+assert_label "chat.title" "Refine the workspace"
+# Raw UI-space touch from the very left edge of the screen to the right. This
+# exercises the shipped leading-edge back gesture, deliberately not chat.back.
+# y=600 stays clear of the run card so the drag cannot press a link on its way.
+simu swipe --from 2,600 --to 320,600 --duration 0.35 >/dev/null || fail "edge swipe failed"
+wait_for_id "chats.title"
+describe
+assert_id "chats.title"
+assert_label "chats.title" "对话"
+assert_absent "chat.title"
+pass "left-edge swipe popped the chat back to the list"
+
 echo ""
-echo "PASS: all live QUIC chats, chat, composer settings, send, approval, run, git, runs, settings, offline and reconnect checks succeeded."
+echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, run, git, runs, settings, offline, reconnect and edge-swipe checks succeeded."
 echo "Screenshots: $ARTIFACTS"

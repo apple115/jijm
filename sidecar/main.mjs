@@ -17,22 +17,141 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
-// jijm_browser is a built-in MCP server: its tool asks the Go side to show a
-// page in jijm's Browser tab. The name is reserved so a user MCP
-// configuration can never shadow it.
+// jijm_browser is a built-in MCP server: its tools ask the Go side to show
+// and drive a page in jijm's Browser tab. open is fire-and-forget; every other
+// tool is a browser_request/browser_result round trip because only Go's
+// Browser manager can see or operate the page. The name is reserved so a user
+// MCP configuration can never shadow it.
 const BROWSER_SERVER = "jijm_browser";
 const BROWSER_TOOL = "mcp__jijm_browser__open";
+// Each tool is pre-approved by its fully qualified name, never a server
+// wildcard, so canUseTool can keep denying every other mcp__ tool.
+const BROWSER_TOOLS = [
+  BROWSER_TOOL,
+  "mcp__jijm_browser__read",
+  "mcp__jijm_browser__screenshot",
+  "mcp__jijm_browser__click",
+  "mcp__jijm_browser__type",
+  "mcp__jijm_browser__keys",
+  "mcp__jijm_browser__scroll",
+  "mcp__jijm_browser__wait",
+  "mcp__jijm_browser__navigate",
+  "mcp__jijm_browser__eval",
+];
+const BROWSER_TOOL_SET = new Set(BROWSER_TOOLS);
+
+// A Go answer that never arrives must not leave the tool call hanging. The
+// caller still fails visibly when this expires.
+const browserTimeoutMs = Number(process.env.JIJM_BROWSER_TIMEOUT_MS) || 30000;
+// pendingBrowser maps a browser_request id to the tool call waiting for Go's
+// answer. It is separate from pendingComputer so neither family can settle
+// the other's calls.
+const pendingBrowser = new Map();
+let browserRequestSeq = 0;
+
+function requestBrowser(op, args) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++browserRequestSeq;
+    const timer = setTimeout(() => {
+      pendingBrowser.delete(requestId);
+      reject(new Error(`browser ${op} timed out`));
+    }, browserTimeoutMs);
+    timer.unref?.();
+    pendingBrowser.set(requestId, { resolve, reject, timer });
+    send({ type: "browser_request", request_id: requestId, op, args: args || {} });
+  });
+}
+
+// settleBrowser resolves one waiting call. A late answer for a timed-out or
+// closed request, or an id this side never issued, is ignored.
+function settleBrowser(cmd) {
+  const pending = pendingBrowser.get(cmd.request_id);
+  if (!pending) return;
+  pendingBrowser.delete(cmd.request_id);
+  clearTimeout(pending.timer);
+  if (cmd.ok) pending.resolve(cmd.payload);
+  else pending.reject(new Error(String(cmd.error || "browser request failed")));
+}
+
+// expireBrowsers rejects every waiting call on close or shutdown, so no tool
+// call outlives the conversation that issued it.
+function expireBrowsers(message) {
+  if (pendingBrowser.size === 0) return;
+  const pending = [...pendingBrowser.values()];
+  pendingBrowser.clear();
+  for (const entry of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error(message));
+  }
+}
+
+// browserContent maps Go's payload to MCP content the same way
+// computerContent does. A screenshot is an MCP image block; everything else is
+// text, preferring an explicit text field over raw JSON.
+function browserContent(op, payload) {
+  if (op === "screenshot" && payload && typeof payload === "object" &&
+    typeof payload.media_type === "string" && typeof payload.data === "string") {
+    return { content: [mcpImageBlock(payload)] };
+  }
+  const text = typeof payload === "string"
+    ? payload
+    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
+  return { content: [{ type: "text", text }] };
+}
+
+function browserTool(name, description, schema, op) {
+  return tool(name, description, schema, async (args) => {
+    try {
+      return browserContent(op, await requestBrowser(op, args && typeof args === "object" ? args : {}));
+    } catch (err) {
+      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
+    }
+  });
+}
 
 const browserServer = createSdkMcpServer({
   name: BROWSER_SERVER,
   version: "1.0.0",
-  instructions: "Open pages in jijm's built-in Browser tab.",
-  tools: [tool("open", "Open a URL in jijm's built-in Browser tab.", { url: z.string().describe("http(s) URL or host to open") }, async ({ url }) => {
-    const target = String(url || "").trim();
-    if (!target) return { content: [{ type: "text", text: "url is required" }], isError: true };
-    send({ type: "browser_open", url: target });
-    return { content: [{ type: "text", text: "Opening " + target + " in jijm's Browser tab." }] };
-  })],
+  instructions: "Open pages in jijm's built-in Browser tab and drive the current tab: read, screenshot, click, type, keys, scroll, wait, navigate and eval. open only shows a page; the other tools act on the current tab and return Go's answer.",
+  tools: [
+    tool("open", "Open a URL in jijm's built-in Browser tab.", { url: z.string().describe("http(s) URL or host to open") }, async ({ url }) => {
+      const target = String(url || "").trim();
+      if (!target) return { content: [{ type: "text", text: "url is required" }], isError: true };
+      send({ type: "browser_open", url: target });
+      return { content: [{ type: "text", text: "Opening " + target + " in jijm's Browser tab." }] };
+    }),
+    browserTool("read", "Read the current page URL, title and visible text. Waits for the page to finish loading.", {
+      selector: z.string().optional().describe("CSS selector to limit the read to"),
+    }, "read"),
+    browserTool("screenshot", "Capture the current Browser tab visible area as an image.", {}, "screenshot"),
+    browserTool("click", "Click an element in the current Browser tab by CSS selector or by its visible text.", {
+      selector: z.string().optional().describe("CSS selector of the element to click"),
+      text: z.string().optional().describe("visible text of the element to click"),
+    }, "click"),
+    browserTool("type", "Type text into an input or textarea in the current Browser tab.", {
+      selector: z.string().describe("CSS selector of the input or textarea"),
+      text: z.string().describe("text to type"),
+      submit: z.boolean().optional().describe("submit the form after typing, false by default"),
+    }, "type"),
+    browserTool("keys", "Press keys in the current Browser tab. Keys are dispatched to the focused element as synthetic keyboard events, so page-level handlers respond but native browser actions such as Tab focus do not.", {
+      keys: z.string().describe("keys to press, for example Meta+k or ArrowDown"),
+    }, "keys"),
+    browserTool("scroll", "Scroll the current Browser tab to a selector, or by dy pixels.", {
+      dy: z.number().optional().describe("vertical pixels to scroll, positive scrolls down"),
+      selector: z.string().optional().describe("CSS selector to scroll to"),
+    }, "scroll"),
+    browserTool("wait", "Wait for the current page to finish loading, for an element to appear, or for a number of milliseconds.", {
+      selector: z.string().optional().describe("CSS selector to wait for"),
+      ms: z.number().optional().describe("milliseconds to wait"),
+      timeout_ms: z.number().optional().describe("maximum time to wait, 30000 by default"),
+    }, "wait"),
+    browserTool("navigate", "Go back, forward, or reload the current Browser tab.", {
+      action: z.enum(["back", "forward", "reload"]).describe("navigation action"),
+    }, "navigate"),
+    browserTool("eval", "Evaluate JavaScript in the current Browser tab and return its JSON result. Promises are awaited; use return to produce a value.", {
+      code: z.string().describe("JavaScript source; use return to produce a value"),
+    }, "eval"),
+  ],
 });
 
 // jijm_computer is the second built-in MCP server: it inspects and drives the
@@ -265,6 +384,11 @@ const queue = new InputQueue();
 let session = null;
 let started = false;
 let closing = false;
+// inheritedEffort is the effort configured in Claude Code's settings env. Go
+// removes CLAUDE_CODE_EFFORT_LEVEL from the sidecar environment because the
+// SDK ranks that variable above the session flag; the value arrives with the
+// start command so an empty picker still inherits the configured level.
+let inheritedEffort = null;
 let commandsRevision = 0;
 let capabilitiesStarted = false;
 let capabilityRefresh = Promise.resolve();
@@ -355,7 +479,7 @@ function expireAllPermissions() {
 function canUseTool(toolName, input, options = {}) {
   return new Promise((resolve) => {
     const name = String(toolName || "");
-    if (name.startsWith("mcp__") && name !== BROWSER_TOOL && !COMPUTER_TOOL_SET.has(name)) {
+    if (name.startsWith("mcp__") && !BROWSER_TOOL_SET.has(name) && !COMPUTER_TOOL_SET.has(name)) {
       resolve(permissionDeny("MCP tools from configured servers are not available to the orchestrator."));
       return;
     }
@@ -440,9 +564,9 @@ async function setEffort(cmd) {
     if (cmd.effort !== "" && !effortLevels.includes(cmd.effort)) {
       throw new Error("invalid effort level");
     }
-    // null resets session effort to the model default. The inherited env stays
-    // intact; only project settings load, so ~/.claude never supplies one.
-    await session.applyFlagSettings({ effortLevel: cmd.effort || null });
+    // An explicit level wins; an empty one returns to the configured
+    // environment level from start, and null means the model default.
+    await session.applyFlagSettings({ effortLevel: cmd.effort || inheritedEffort || null });
     await reportEffort(cmd.request_id, cmd.effort);
   } catch (err) {
     if (!closing) send({ type: "error", scope: "set_effort", request_id: cmd.request_id, error: String(err?.message || err) });
@@ -618,11 +742,11 @@ async function start(cmd) {
     permissionMode: "dontAsk",
     permissionPrompts: "host",
     canUseTool,
-    // Every mode keeps the same pre-approved tools: the hc Bash rules, the
+    // Every mode keeps the same pre-approved tools: the hc Bash rules, each
     // built-in browser tool and each built-in computer tool. A mode that asks
     // broadens what may be requested/approved through canUseTool, never the
     // user MCP boundary.
-    allowedTools: ["Bash(hc:*)", "Bash(hc *)", BROWSER_TOOL, ...COMPUTER_TOOLS],
+    allowedTools: ["Bash(hc:*)", "Bash(hc *)", ...BROWSER_TOOLS, ...COMPUTER_TOOLS],
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
@@ -658,6 +782,9 @@ async function start(cmd) {
     }
     options.permissionMode = cmd.permission_mode;
   }
+  if (typeof cmd.inherited_effort === "string" && effortLevels.includes(cmd.inherited_effort)) {
+    inheritedEffort = cmd.inherited_effort;
+  }
   if (cmd.effort) {
     if (!effortLevels.includes(cmd.effort)) {
       send({ type: "error", error: "invalid startup effort level" });
@@ -665,6 +792,8 @@ async function start(cmd) {
       return;
     }
     options.effort = cmd.effort;
+  } else if (inheritedEffort) {
+    options.effort = inheritedEffort;
   }
 
   try {
@@ -690,6 +819,15 @@ async function start(cmd) {
   }
 
   send({ type: "ready", pid: process.pid });
+
+  // The SDK control plane answers capability lookups before the first turn;
+  // system/init only marks that turn. Fetch now so an idle chat gets its model
+  // palette without waiting for a message. The init handler below keeps its
+  // guard so this start-up fetch still happens exactly once.
+  if (!capabilitiesStarted) {
+    capabilitiesStarted = true;
+    capabilities();
+  }
 
   try {
     for await (const message of session) {
@@ -722,10 +860,12 @@ async function start(cmd) {
       }
     }
     expireAllPermissions();
+    expireBrowsers("The conversation ended.");
     expireComputers("The conversation ended.");
     if (!closing) send({ type: "closed" });
   } catch (err) {
     expireAllPermissions();
+    expireBrowsers("The conversation ended.");
     expireComputers("The conversation ended.");
     send({ type: "error", error: String(err?.stack || err) });
     if (!closing) send({ type: "closed" });
@@ -736,9 +876,10 @@ function shutdown() {
   if (closing) return;
   closing = true;
   // A pending approval can never be answered once the session is gone. Send
-  // the expiry before stdin closes so every card settles. The same goes for
-  // a computer tool call waiting on Go.
+  // the expiry before stdin closes so every card settles. The same goes for a
+  // browser or computer tool call waiting on Go.
   expireAllPermissions();
+  expireBrowsers("The conversation is closing.");
   expireComputers("The conversation is closing.");
   queue.end();
   try {
@@ -802,6 +943,9 @@ rl.on("line", (line) => {
       break;
     case "permission_decision":
       decidePermission(cmd);
+      break;
+    case "browser_result":
+      settleBrowser(cmd);
       break;
     case "computer_result":
       settleComputer(cmd);

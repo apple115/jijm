@@ -12,13 +12,14 @@ const commands = [{ name: "usage", description: "Usage", argumentHint: "<scope>"
 const models = [{ value: "sonnet", displayName: "Sonnet", description: "Model", resolvedModel: "claude-sonnet-test" }];
 const replacement = [{ name: "review", description: "Review", argumentHint: "<file>" }];
 // Every built-in tool is pre-approved by its fully qualified name. The
-// computer family is listed tool by tool, never as a server wildcard.
+// browser and computer families are listed tool by tool, never as a server
+// wildcard.
+const browserNames = ["open", "read", "screenshot", "click", "type", "keys", "scroll", "wait", "navigate", "eval"];
+const computerNames = ["list", "mirror", "screenshot", "window_info", "click", "type", "keys", "scroll"];
 const builtinTools = [
-  "Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open",
-  "mcp__jijm_computer__list", "mcp__jijm_computer__mirror",
-  "mcp__jijm_computer__screenshot", "mcp__jijm_computer__window_info",
-  "mcp__jijm_computer__click", "mcp__jijm_computer__type",
-  "mcp__jijm_computer__keys", "mcp__jijm_computer__scroll",
+  "Bash(hc:*)", "Bash(hc *)",
+  ...browserNames.map(name => `mcp__jijm_browser__${name}`),
+  ...computerNames.map(name => `mcp__jijm_computer__${name}`),
 ];
 
 // The loader always replaces the SDK import. Tests cannot start the real SDK,
@@ -36,7 +37,7 @@ export function tool(name, description, schema, handler) {
 export function query({prompt, options}) {
   const mode = process.env.JIJM_PROTOCOL_TEST;
   const items = [];
-  let waiting, ended = false, initialized = false, releaseCommands;
+  let waiting, ended = false, releaseCommands;
   let effort = options.effort || 'medium';
   let mcp = options.mcpServers || {}, refreshes = 0;
   const push = value => {
@@ -44,7 +45,6 @@ export function query({prompt, options}) {
     else items.push(value);
   };
   const init = () => {
-    initialized = true;
     push({type:'system', subtype:'init', session_id:'test-session', model:options.model || 'default'});
     push({type:'assistant', message:{role:'assistant',content:[{type:'text',text:'stream continues'}]}});
     push({type:'result', subtype:'success', session_id:'test-session'});
@@ -87,6 +87,47 @@ export function query({prompt, options}) {
         const result = await open.handler({url:'https://example.com/'});
         push({type:'test_browser_result',result});
       }
+      else if (text === 'browser tools') {
+        push({type:'test_browser_tools', tools:mcp?.jijm_browser?.tools?.map(entry => entry.name)});
+      }
+      else if (text === 'browser call') {
+        const call = async (name, args) => {
+          const entry = mcp?.jijm_browser?.tools?.find(item => item.name === name);
+          const result = await entry.handler(args);
+          push({type:'test_browser_call', name, result});
+        };
+        await call('read', {selector:'#main'});
+        await call('screenshot', {});
+        await call('click', {text:'Sign in'});
+        await call('type', {selector:'#q', text:'hello', submit:true});
+        await call('keys', {keys:'Meta+k'});
+        await call('scroll', {dy:400});
+        await call('wait', {selector:'.done', timeout_ms:5000});
+        await call('navigate', {action:'back'});
+        await call('eval', {code:'1+1'});
+      }
+      else if (text === 'browser read' || text === 'browser fail' || text === 'browser unknown id' || text === 'browser pending close') {
+        const read = mcp?.jijm_browser?.tools?.find(entry => entry.name === 'read');
+        const args = text === 'browser fail' || text === 'browser pending close' ? {} : {selector:'#main'};
+        const result = await read.handler(args);
+        if (text === 'browser pending close') {
+          // Shutdown closes the session iterator, so a tool result can no
+          // longer reach the test as an event frame. Report the settled call
+          // on stderr instead; the test asserts on it there.
+          process.stderr.write('browser-close-result:' + JSON.stringify(result) + '\\n');
+          continue;
+        }
+        const kind = text === 'browser read' ? 'test_browser_read'
+          : text === 'browser fail' ? 'test_browser_failure'
+          : 'test_browser_unknown';
+        push({type:kind, result});
+      }
+      else if (text === 'permission browser read') {
+        for (const name of ['read','screenshot','click','type','keys','scroll','wait','navigate','eval']) {
+          const result = await options.canUseTool('mcp__jijm_browser__' + name, {}, {title:'Browser ' + name});
+          push({type:'test_browser_permission', name, result});
+        }
+      }
       else if (text === 'computer schema' || text === 'computer click') {
         const server = mcp?.jijm_computer;
         const click = server?.tools?.find(entry => entry.name === 'click');
@@ -128,13 +169,11 @@ export function query({prompt, options}) {
       return new Promise(resolve => { waiting = resolve; });
     },
     supportedCommands() {
-      if (!initialized) throw new Error('commands requested before init');
       if (mode === 'errors') throw new Error('commands unavailable');
       if (mode === 'deferred') return new Promise(resolve => { releaseCommands = resolve; });
       return Promise.resolve(commands);
     },
     supportedModels() {
-      if (!initialized) throw new Error('models requested before init');
       if (mode === 'errors') return Promise.reject(new Error('models unavailable'));
       return Promise.resolve(models);
     },
@@ -230,7 +269,7 @@ async function launch(t, mode = "normal", extraEnv = {}) {
     return frames.find(predicate);
   }
   const turn = text => send({ type: "turn", text });
-  return { frames, send, wait, turn };
+  return { frames, send, wait, turn, stderr: () => stderr };
 }
 
 function start(client, extra = {}) {
@@ -261,20 +300,29 @@ test("init capabilities map SDK fields and preserve settings and normal events",
   assert.equal(options.permissionPrompts, "host");
   assert.equal(options.mcpServers.jijm_browser.type, "sdk");
   assert.equal(options.mcpServers.jijm_browser.name, "jijm_browser");
+  assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
   assert.equal(options.mcpServers.jijm_computer.type, "sdk");
   assert.equal(options.mcpServers.jijm_computer.tools.length, 8);
   assert.equal(options.systemPrompt.append, "append me");
 });
 
-test("capabilities start only after init", async t => {
+test("capabilities start with the session instead of waiting for a turn", async t => {
   const c = await launch(t, "delay-init");
   start(c);
-  c.turn("options");
-  await c.wait(f => f.event?.type === "test_options");
-  assert.ok(!c.frames.some(f => ["commands", "models", "error"].includes(f.type)));
+  // No turn is sent: an idle chat must still receive the model palette.
+  assert.deepEqual((await c.wait(f => f.type === "commands")).commands, [{
+    name: "usage", description: "Usage", argument_hint: "<scope>", aliases: ["cost", "stats"], builtin: true,
+  }]);
+  assert.deepEqual((await c.wait(f => f.type === "models")).models, [{
+    value: "sonnet", display_name: "Sonnet", description: "Model", resolved_model: "claude-sonnet-test",
+  }]);
+  // The later init event must not repeat the lookup for the same start.
   c.turn("init");
-  await c.wait(f => f.type === "commands");
-  await c.wait(f => f.type === "models");
+  await c.wait(f => f.event?.subtype === "init");
+  c.turn("barrier");
+  await c.wait(f => f.event?.message?.content === "barrier");
+  assert.equal(c.frames.filter(f => f.type === "models").length, 1);
+  assert.equal(c.frames.filter(f => f.type === "commands").length, 1);
   assert.ok(!c.frames.some(f => f.type === "error"));
 });
 
@@ -411,6 +459,46 @@ test("effort startup omission, explicit levels and resume preserve configuration
     assert.equal(state.effective, effort || 'medium');
     assert.equal(state.known, true);
     assert.ok(!JSON.stringify(state).includes('must not escape'));
+  }
+});
+
+test("inherited effort seeds an empty start and survives runtime changes", async t => {
+  const c = await launch(t);
+  start(c, {inherited_effort: 'max'});
+  c.turn('options');
+  const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.equal(options.effort, 'max');
+  const initial = await c.wait(f => f.type === 'effort');
+  assert.equal(initial.effective, 'max');
+  c.send({type:'set_effort', effort:'high', request_id:1});
+  const high = await c.wait(f => f.type === 'effort' && f.request_id === 1);
+  assert.deepEqual([high.selected, high.effective], ['high', 'high']);
+  c.send({type:'set_effort', effort:'', request_id:2});
+  const inherited = await c.wait(f => f.type === 'effort' && f.request_id === 2);
+  assert.deepEqual([inherited.selected, inherited.effective], ['', 'max']);
+});
+
+test("explicit start effort wins over inherited and empty reset returns to inherited", async t => {
+  const c = await launch(t);
+  start(c, {effort:'low', inherited_effort:'max'});
+  c.turn('options');
+  const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.equal(options.effort, 'low');
+  c.send({type:'set_effort', effort:'', request_id:1});
+  const reset = await c.wait(f => f.type === 'effort' && f.request_id === 1);
+  assert.deepEqual([reset.selected, reset.effective], ['', 'max']);
+});
+
+test("invalid inherited effort is ignored", async t => {
+  for (const inherited_effort of ['extreme', null, 42]) {
+    const c = await launch(t);
+    start(c, {inherited_effort});
+    c.turn('options');
+    const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
+    assert.equal(options.effort, undefined);
+    assert.equal((await c.wait(f => f.type === 'effort')).effective, 'medium');
+    c.send({type:'set_effort', effort:'', request_id:1});
+    assert.equal((await c.wait(f => f.type === 'effort' && f.request_id === 1)).effective, 'medium');
   }
 });
 
@@ -555,8 +643,9 @@ test("canUseTool hard-denies every MCP tool except the built-in tools without as
   assert.match(denied.message, /MCP tools from configured servers/);
   assert.ok(!c.frames.some(f => f.type === 'permission_request'));
 
-  // The built-in browser tool is exempt: if the SDK asks, it uses the normal
-  // host approval path rather than the hard deny.
+  // Every built-in browser tool is exempt: if the SDK asks, it uses the
+  // normal host approval path rather than the hard deny. open and read first,
+  // then the rest through the same path.
   c.turn('permission browser tool');
   const asked = await c.wait(f => f.type === 'permission_request');
   assert.equal(asked.tool_name, 'mcp__jijm_browser__open');
@@ -575,12 +664,24 @@ test("canUseTool hard-denies every MCP tool except the built-in tools without as
   const computerAllowed = c.frames.filter(f => f.event?.type === 'test_permission_result')[2].event.result;
   assert.equal(computerAllowed.behavior, 'allow');
 
-  // It also stays pre-approved on ordinary turns.
+  // The nine new browser tools are exempt too; none of them hits the hard deny.
+  const newBrowserNames = ['read','screenshot','click','type','keys','scroll','wait','navigate','eval'];
+  c.turn('permission browser read');
+  for (const name of newBrowserNames) {
+    const ask = await c.wait(f => f.type === 'permission_request' && f.tool_name === 'mcp__jijm_browser__' + name);
+    c.send({type:'permission_decision', request_id:ask.request_id, behavior:'allow'});
+  }
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_browser_permission').length === 9);
+  const browserPermissions = c.frames.filter(f => f.event?.type === 'test_browser_permission').map(f => f.event);
+  assert.deepEqual(browserPermissions.map(entry => entry.name), newBrowserNames);
+  assert.ok(browserPermissions.every(entry => entry.result.behavior === 'allow'));
+
+  // They also stay pre-approved on ordinary turns.
   c.turn('browser open');
   assert.equal((await c.wait(f => f.type === 'browser_open')).url, 'https://example.com/');
   c.turn('options');
   const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
-  assert.ok(options.allowedTools.includes('mcp__jijm_browser__open'));
+  for (const name of browserNames) assert.ok(options.allowedTools.includes('mcp__jijm_browser__' + name));
   assert.ok(options.allowedTools.includes('mcp__jijm_computer__screenshot'));
 });
 
@@ -663,7 +764,7 @@ test("a user MCP server cannot take a built-in server name", async t => {
   }
 });
 
-test("the browser tool opens a URL and is the only non-hc permission", async t => {
+test("browser open keeps its frame and every browser tool is pre-approved", async t => {
   const c = await launch(t);
   start(c);
   c.turn('browser open');
@@ -676,6 +777,132 @@ test("the browser tool opens a URL and is the only non-hc permission", async t =
   const {options} = (await c.wait(f => f.event?.type === 'test_options')).event;
   assert.deepEqual(options.allowedTools, builtinTools);
   assert.deepEqual(options.disallowedTools, []);
+});
+
+test("the browser server exposes open plus nine tools and open keeps its own frame", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('browser tools');
+  const { tools } = (await c.wait(f => f.event?.type === 'test_browser_tools')).event;
+  assert.deepEqual(tools, browserNames);
+  // open is unchanged: same tool, same fire-and-forget frame, no request id.
+  c.turn('browser open');
+  const opened = await c.wait(f => f.type === 'browser_open');
+  assert.equal(opened.url, 'https://example.com/');
+  assert.ok(!c.frames.some(f => f.type === 'browser_request'));
+  c.turn('options');
+  const { options } = (await c.wait(f => f.event?.type === 'test_options')).event;
+  assert.deepEqual(options.allowedTools, builtinTools);
+});
+
+test("browser tools round-trip as browser_request and browser_result", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('browser call');
+  const steps = [
+    {op:'read', args:{selector:'#main'}, payload:{text:'Example page text'}, text:'Example page text'},
+    {op:'screenshot', args:{}, payload:{media_type:'image/png', data:'AQI='}, image:true},
+    {op:'click', args:{text:'Sign in'}, payload:{text:'clicked Sign in'}, text:'clicked Sign in'},
+    {op:'type', args:{selector:'#q', text:'hello', submit:true}, payload:'typed hello', text:'typed hello'},
+    {op:'keys', args:{keys:'Meta+k'}, payload:{text:'pressed Meta+k'}, text:'pressed Meta+k'},
+    {op:'scroll', args:{dy:400}, payload:{text:'scrolled 400'}, text:'scrolled 400'},
+    {op:'wait', args:{selector:'.done', timeout_ms:5000}, payload:{text:'waited for .done'}, text:'waited for .done'},
+    {op:'navigate', args:{action:'back'}, payload:{text:'went back'}, text:'went back'},
+    {op:'eval', args:{code:'1+1'}, payload:{value:2}, text:'{"value":2}'},
+  ];
+  let lastId = 0;
+  for (const step of steps) {
+    const request = await c.wait(f => f.type === 'browser_request' && f.op === step.op);
+    assert.deepEqual(request.args, step.args);
+    assert.ok(request.request_id > lastId, `request ids increase for ${step.op}`);
+    lastId = request.request_id;
+    c.send({type:'browser_result', request_id:request.request_id, ok:true, payload:step.payload});
+  }
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_browser_call').length === steps.length);
+  const calls = c.frames.filter(f => f.event?.type === 'test_browser_call').map(f => f.event);
+  assert.deepEqual(calls.map(call => call.name), steps.map(step => step.op));
+  for (const [index, step] of steps.entries()) {
+    const result = calls[index].result;
+    assert.equal(result.isError, undefined, `${step.op} is not an error`);
+    if (step.image) {
+      // Screenshots use the MCP image block, like the computer screenshot.
+      assert.deepEqual(result.content, [{type:'image', data:'AQI=', mimeType:'image/png'}]);
+      assert.equal(Object.hasOwn(result.content[0], 'source'), false);
+    } else {
+      assert.deepEqual(result.content, [{type:'text', text:step.text}]);
+    }
+  }
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("a failed browser result becomes a tool error carrying the Go text", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('browser fail');
+  const request = await c.wait(f => f.type === 'browser_request' && f.op === 'read');
+  c.send({type:'browser_result', request_id:request.request_id, ok:false, error:'no page is open', payload:{text:'ignored'}});
+  const { result } = (await c.wait(f => f.event?.type === 'test_browser_failure')).event;
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content, [{type:'text', text:'no page is open'}]);
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("a browser result for an unknown request id is ignored", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  // A stray answer before any call is waiting changes nothing.
+  c.send({type:'browser_result', request_id:424242, ok:true, payload:{text:'stray'}});
+  c.turn('browser unknown id');
+  const request = await c.wait(f => f.type === 'browser_request' && f.op === 'read');
+  c.send({type:'browser_result', request_id:987654, ok:true, payload:{text:'wrong'}});
+  c.send({type:'browser_result', request_id:request.request_id, ok:true, payload:{text:'right'}});
+  const { result } = (await c.wait(f => f.event?.type === 'test_browser_unknown')).event;
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.content, [{type:'text', text:'right'}]);
+  // A late duplicate for the settled call stays ignored too.
+  c.send({type:'browser_result', request_id:request.request_id, ok:false, error:'late'});
+  c.turn('after duplicate');
+  await c.wait(f => f.event?.message?.content === 'after duplicate');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("closing rejects a pending browser call", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('browser pending close');
+  await c.wait(f => f.type === 'browser_request' && f.op === 'read');
+  c.send({type:'close'});
+  // The session iterator closes with the conversation, so the settled tool
+  // call reports through stderr; it must be the close rejection, not a wait
+  // for the 30s deadline.
+  const deadline = Date.now() + 5000;
+  while (!c.stderr().includes('browser-close-result:')) {
+    assert.ok(Date.now() < deadline, `pending browser call did not settle; stderr ${c.stderr()}`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const line = c.stderr().split('browser-close-result:')[1].split('\n')[0];
+  const result = JSON.parse(line);
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].text, 'The conversation is closing.');
+});
+
+test("an unanswered browser call times out and leaves the session usable", async t => {
+  const c = await launch(t, 'normal', {JIJM_BROWSER_TIMEOUT_MS:'80'});
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('browser read');
+  await c.wait(f => f.type === 'browser_request' && f.op === 'read');
+  const { result } = (await c.wait(f => f.event?.type === 'test_browser_read')).event;
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /timed out/);
+  c.turn('after browser timeout');
+  await c.wait(f => f.event?.message?.content === 'after browser timeout');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
 });
 
 test("computer tools round-trip as computer_request and computer_result", async t => {

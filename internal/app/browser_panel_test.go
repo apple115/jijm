@@ -65,6 +65,19 @@ type fakeBrowserPane struct {
 	navigate []func(string)
 	finish   []func()
 	fail     []func(*mygo.LoadError)
+
+	// The browser tool drives Eval, CapturePage and history; tests script
+	// their answers here and inspect the recorded calls.
+	evalFn     func(string) (any, error)
+	evalResult any
+	evalErr    error
+	evalCalls  []string
+	capture    []byte
+	captureErr error
+	captures   int
+	loading    bool
+	forwarded  int
+	canForward bool
 }
 
 func (f *fakeBrowserPane) LoadURL(url string) error {
@@ -90,6 +103,42 @@ func (f *fakeBrowserPane) CanGoBack() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.canBack
+}
+
+func (f *fakeBrowserPane) GoForward() {
+	f.mu.Lock()
+	f.forwarded++
+	f.mu.Unlock()
+}
+
+func (f *fakeBrowserPane) CanGoForward() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.canForward
+}
+
+func (f *fakeBrowserPane) Loading() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.loading
+}
+
+func (f *fakeBrowserPane) Eval(code string) (any, error) {
+	f.mu.Lock()
+	f.evalCalls = append(f.evalCalls, code)
+	fn, result, err := f.evalFn, f.evalResult, f.evalErr
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(code)
+	}
+	return result, err
+}
+
+func (f *fakeBrowserPane) CapturePage() ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.captures++
+	return append([]byte(nil), f.capture...), f.captureErr
 }
 
 func (f *fakeBrowserPane) URL() string {
@@ -157,6 +206,30 @@ func (f *fakeBrowserPane) counts() (reloads, backs int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.reloads, f.backs
+}
+
+func (f *fakeBrowserPane) forwardedCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.forwarded
+}
+
+func (f *fakeBrowserPane) evalScripts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.evalCalls...)
+}
+
+func (f *fakeBrowserPane) captureCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.captures
+}
+
+func (f *fakeBrowserPane) setLoading(loading bool) {
+	f.mu.Lock()
+	f.loading = loading
+	f.mu.Unlock()
 }
 
 func (f *fakeBrowserPane) didNavigate(url string) {

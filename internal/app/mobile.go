@@ -128,7 +128,7 @@ func (a *App) Chat(chatID string) (remote.ChatSnapshot, error) {
 		start = len(c.items) - remoteChatItems
 		truncated = true
 	}
-	items, truncated := remoteChatItemsFor(c.items, start, truncated)
+	items, truncated := remoteChatItemsFor(a, c.items, start, truncated)
 	return remote.ChatSnapshot{
 		Version:   uint64(c.itemsRev),
 		Items:     items,
@@ -140,14 +140,14 @@ func (a *App) Chat(chatID string) (remote.ChatSnapshot, error) {
 // one frame. A single item can be tens of KiB; without this aggregate
 // budget a full 200-item chat would exceed MaxFrameSize and Seal would drop
 // the whole event after chat.open had already reported success.
-func remoteChatItemsFor(items []ChatItem, start int, truncated bool) ([]remote.ChatItem, bool) {
+func remoteChatItemsFor(a *App, items []ChatItem, start int, truncated bool) ([]remote.ChatItem, bool) {
 	if start > 0 {
 		truncated = true
 	}
 	kept := make([]remote.ChatItem, 0, len(items)-start)
 	used := 0
 	for i := len(items) - 1; i >= start; i-- {
-		item := remoteChatItem(items[i])
+		item := remoteChatItem(a, items[i])
 		raw, err := json.Marshal(item)
 		if err != nil {
 			continue
@@ -260,24 +260,38 @@ func (a *App) SubscribeChat(chatID string) error {
 	return nil
 }
 
-// Send delivers a message from the phone. It never writes the desktop
-// draft.
-func (a *App) Send(chatID, text string) error {
+// Send delivers a message from the phone. Uploads become in-memory
+// attachments; their bytes stay in RAM and user-row chat.image serves them
+// back. It never writes the desktop draft.
+func (a *App) Send(chatID, text string, uploads []remote.ChatImageUpload) error {
 	c := a.chatByID(chatID)
 	if c == nil {
 		return remote.ErrUnknownChat
 	}
-	return a.sendToChat(c, text)
+	var images []ChatImage
+	if len(uploads) > 0 {
+		images = make([]ChatImage, 0, len(uploads))
+		for _, upload := range uploads {
+			// Source stays nil: decoding belongs off the UI thread, and a
+			// user-row chat.image decodes these bytes on the server goroutine.
+			images = append(images, ChatImage{
+				Name:      upload.Name,
+				MediaType: upload.MediaType,
+				Data:      upload.Data,
+			})
+		}
+	}
+	return a.sendToChat(c, text, images)
 }
 
-// sendToChat queues one text turn for a specific chat without touching the
-// composer draft.
-func (a *App) sendToChat(c *chatState, text string) error {
+// sendToChat queues one turn for a specific chat without touching the
+// composer draft. Text may be empty when the turn carries images.
+func (a *App) sendToChat(c *chatState, text string, images []ChatImage) error {
 	text = strings.TrimSpace(text)
 	if c == nil || a.chatByID(c.meta.ID) != c {
 		return remote.ErrUnknownChat
 	}
-	if text == "" {
+	if text == "" && len(images) == 0 {
 		return nil
 	}
 	a.adoptLegacyOrch(c)
@@ -288,7 +302,7 @@ func (a *App) sendToChat(c *chatState, text string) error {
 		return remote.ErrNotReady
 	}
 	c.busyNotified = false
-	a.sendTurn(c, text, nil)
+	a.sendTurn(c, text, images)
 	return nil
 }
 
@@ -456,8 +470,9 @@ func remoteChatPreview(items []ChatItem) string {
 	return ""
 }
 
-// remoteChatItem maps one row, applying the mobile field limits.
-func remoteChatItem(item ChatItem) remote.ChatItem {
+// remoteChatItem maps one row, applying the mobile field limits. Image refs
+// name the pictures chat.image can serve; their bytes stay on this machine.
+func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
 	return remote.ChatItem{
 		ID:              item.ID,
 		Kind:            string(item.Kind),
@@ -474,7 +489,51 @@ func remoteChatItem(item ChatItem) remote.ChatItem {
 		PermissionNote:  truncateUTF8(item.PermissionNote, remoteToolSummaryLimit),
 		PermissionError: truncateUTF8(item.PermissionError, remoteToolSummaryLimit),
 		HasImages:       len(item.Images) > 0,
+		Images:          remoteChatImageRefs(a, item),
 	}
+}
+
+// remoteChatImageRefs lists the pictures a phone may fetch for one row.
+// A person's row offers only attachments whose bytes are still in memory;
+// a replayed placeholder has none. An assistant row offers local Markdown
+// pictures that resolve against the message's own origin, matching the
+// desktop's assistantImages. A remote project's files are not read here.
+func remoteChatImageRefs(a *App, item ChatItem) []remote.ChatImageRef {
+	var refs []remote.ChatImageRef
+	switch item.Kind {
+	case ChatUser:
+		for i, img := range item.Images {
+			if len(img.Data) == 0 || img.MediaType == "" {
+				continue
+			}
+			refs = append(refs, remote.ChatImageRef{
+				Index:     i,
+				Name:      img.Name,
+				MediaType: img.MediaType,
+			})
+		}
+	case ChatAssistant:
+		origin := a.messageFileOrigin(item)
+		if origin.err != "" || origin.target.on != "" {
+			return nil
+		}
+		for i, dest := range markdownImageDest(item.Text) {
+			path, ok := resolveChatImagePath(dest, []string{origin.target.root})
+			if !ok {
+				continue
+			}
+			mime, ok := imageMime(path)
+			if !ok {
+				continue
+			}
+			refs = append(refs, remote.ChatImageRef{
+				Index:     i,
+				Name:      filepath.Base(path),
+				MediaType: mime,
+			})
+		}
+	}
+	return refs
 }
 
 // truncateUTF8 cuts s to at most limit bytes without splitting a rune.

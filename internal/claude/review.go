@@ -64,7 +64,7 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 	if err := validateReviewRequest(request); err != nil {
 		return nil, err
 	}
-	if opts.Effort != "" && opts.Effort != "low" && opts.Effort != "medium" && opts.Effort != "high" && opts.Effort != "xhigh" && opts.Effort != "max" {
+	if opts.Effort != "" && !validEffort(opts.Effort) {
 		return nil, fmt.Errorf("invalid review effort")
 	}
 	if opts.Timeout < 0 {
@@ -102,7 +102,8 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 	}
 	jobCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	cmd := exec.CommandContext(jobCtx, node, sidecar)
-	cmd.Env = reviewEnvironment(withSettingsEnv(cleanEnv(os.Environ()), settingsEnv()))
+	settings, inheritedEffort := settingsEnvForSidecar()
+	cmd.Env = reviewEnvironment(withSettingsEnv(cleanEnv(os.Environ()), settings))
 	cmd.Stderr = io.Discard // SDK diagnostics may contain credentials; errors use the bounded protocol
 	cmd.WaitDelay = 2 * time.Second
 	if err := configureReviewProcess(cmd); err != nil {
@@ -156,6 +157,13 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 		stdout.Close()
 		return nil, fmt.Errorf("%w: could not start review sidecar: %v", ErrUnavailable, err)
 	}
+	// A one-shot review has no picker, so an empty per-review effort inherits
+	// the configured environment level at startup. The environment variable
+	// itself must not reach the SDK: it would outrank an explicit effort.
+	effort := opts.Effort
+	if effort == "" {
+		effort = inheritedEffort
+	}
 	// Write asynchronously: a sidecar that never reads stdin must still be
 	// cancellable, even with the maximum-size frozen input.
 	go func() {
@@ -165,7 +173,7 @@ func StartReview(ctx context.Context, request ReviewRequest, opts ReviewOptions)
 			Model     string          `json:"model,omitempty"`
 			Effort    string          `json:"effort,omitempty"`
 			TimeoutMS int64           `json:"timeoutMS"`
-		}{"start", raw, opts.Model, opts.Effort, opts.Timeout.Milliseconds()})
+		}{"start", raw, opts.Model, effort, opts.Timeout.Milliseconds()})
 	}()
 	started = true
 	go job.read(stdout, frozen.Snapshot)
@@ -207,7 +215,7 @@ func reviewEnvironment(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "NODE_OPTIONS" || key == "NODE_PATH" || key == forcedPersistenceEnv || key == "CLAUDECODE" || strings.HasPrefix(key, "HC_") || strings.HasPrefix(key, "CLAUDE_CODE_RESUME") || key == "CLAUDE_CODE_CHILD_SESSION" || key == "CLAUDE_CODE_SESSION_ID" {
+		if key == "NODE_OPTIONS" || key == "NODE_PATH" || key == forcedPersistenceEnv || key == effortEnvKey || key == "CLAUDECODE" || strings.HasPrefix(key, "HC_") || strings.HasPrefix(key, "CLAUDE_CODE_RESUME") || key == "CLAUDE_CODE_CHILD_SESSION" || key == "CLAUDE_CODE_SESSION_ID" {
 			continue
 		}
 		out = append(out, entry)

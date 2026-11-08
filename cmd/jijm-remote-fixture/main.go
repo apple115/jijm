@@ -6,10 +6,17 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
 	"log"
 	"os"
 	"os/signal"
@@ -18,6 +25,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	_ "golang.org/x/image/webp"
 
 	"jijm/internal/remote"
 )
@@ -147,6 +156,20 @@ type fixtureBackend struct {
 	chatVersions map[string]uint64
 	terminals    map[string]string
 	settings     fixtureSettings
+	images       map[fixtureImageKey]remote.ChatImageResult
+	shellText    string
+}
+
+// fixtureShellPrompt is the prompt the canned personal shell shows and
+// returns to after a fixture restart.
+const fixtureShellPrompt = "$ "
+
+// fixtureImageKey identifies one servable picture, mirroring a chat.image
+// request.
+type fixtureImageKey struct {
+	chatID string
+	itemID string
+	index  int
 }
 
 // fixtureSettings is the canned chat settings the setters change in memory,
@@ -252,6 +275,8 @@ func newFixtureBackend() *fixtureBackend {
 		chatVersions: map[string]uint64{},
 		terminals:    map[string]string{},
 		settings:     fixtureSettings{model: "sonnet", effort: "high", mode: "default"},
+		images:       map[fixtureImageKey]remote.ChatImageResult{},
+		shellText:    fixtureShellPrompt,
 	}
 
 	b.items["refine-workspace"] = []remote.ChatItem{
@@ -272,6 +297,27 @@ func newFixtureBackend() *fixtureBackend {
 			PermissionState: "pending",
 			PermissionNote:  "将 2 个提交推送到 origin/master",
 		},
+	}
+	// One person message carries two pictures so the iOS smoke test can
+	// exercise chat.image: the refs travel in the snapshot and the bytes are
+	// served on demand.
+	workspacePNG := solidPNG(96, 64, color.RGBA{R: 0x2f, G: 0x81, B: 0xf7, A: 0xff})
+	diffPNG := solidPNG(96, 64, color.RGBA{R: 0xf5, G: 0x9e, B: 0x0b, A: 0xff})
+	b.items["refine-workspace"] = append(b.items["refine-workspace"], remote.ChatItem{
+		ID:   "refine-user-images",
+		Kind: "user",
+		Text: "两张界面截图",
+		Images: []remote.ChatImageRef{
+			{Index: 0, Name: "workspace.png", MediaType: "image/png"},
+			{Index: 1, Name: "diff.png", MediaType: "image/png"},
+		},
+		HasImages: true,
+	})
+	b.images[fixtureImageKey{"refine-workspace", "refine-user-images", 0}] = remote.ChatImageResult{
+		MediaType: "image/png", Width: 96, Height: 64, Data: workspacePNG,
+	}
+	b.images[fixtureImageKey{"refine-workspace", "refine-user-images", 1}] = remote.ChatImageResult{
+		MediaType: "image/png", Width: 96, Height: 64, Data: diffPNG,
 	}
 	b.items["review-the-git-split"] = []remote.ChatItem{
 		{ID: "review-user", Kind: "user", Text: "检查 split 模式和窄窗口下的 diff"},
@@ -404,7 +450,9 @@ func (b *fixtureBackend) SubscribeChat(chatID string) error {
 
 // Send implements remote.Backend: it appends the user row plus a canned
 // orchestrator reply so the phone sees the round trip in the next snapshot.
-func (b *fixtureBackend) Send(chatID, text string) error {
+// Uploaded pictures are kept in memory and served back through ChatImage,
+// exactly like the desktop serves a person's own attachments.
+func (b *fixtureBackend) Send(chatID, text string, uploads []remote.ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.items[chatID]; !ok {
@@ -412,6 +460,21 @@ func (b *fixtureBackend) Send(chatID, text string) error {
 	}
 	text = strings.TrimSpace(text)
 	item := remote.ChatItem{ID: b.itemID("sent"), Kind: "user", Text: text}
+	for i, upload := range uploads {
+		item.Images = append(item.Images, remote.ChatImageRef{
+			Index:     i,
+			Name:      upload.Name,
+			MediaType: upload.MediaType,
+		})
+		width, height := imageSize(upload.Data)
+		b.images[fixtureImageKey{chatID: chatID, itemID: item.ID, index: i}] = remote.ChatImageResult{
+			MediaType: upload.MediaType,
+			Width:     width,
+			Height:    height,
+			Data:      upload.Data,
+		}
+	}
+	item.HasImages = len(item.Images) > 0
 	b.items[chatID] = append(b.items[chatID], item)
 	b.items[chatID] = append(b.items[chatID], remote.ChatItem{
 		ID:   b.itemID("reply"),
@@ -419,9 +482,13 @@ func (b *fixtureBackend) Send(chatID, text string) error {
 		Text: "收到。我会继续盯着这次运行，有变化就同步。",
 	})
 	b.bumpChatLocked(chatID)
+	preview := text
+	if preview == "" {
+		preview = "图片"
+	}
 	for i := range b.chats {
 		if b.chats[i].ID == chatID {
-			b.chats[i].Preview = text
+			b.chats[i].Preview = preview
 			b.chats[i].UpdatedMS = time.Now().UnixMilli()
 			if b.chats[i].Status == "idle" || b.chats[i].Status == "done" {
 				b.chats[i].Status = "running"
@@ -558,6 +625,101 @@ func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 // RequestTerminal implements remote.Backend; the fixture's text is already
 // in memory, so there is nothing to refresh.
 func (b *fixtureBackend) RequestTerminal(runID string) {}
+
+// fixtureShellStatus is the fixture's constant personal-shell projection.
+// The fake shell is always connected, so the phone always has something to
+// type into.
+func fixtureShellStatus() remote.ShellStatusResult {
+	return remote.ShellStatusResult{
+		State:   "connected",
+		Status:  "已连接",
+		Host:    "local",
+		Cwd:     "/Users/apple115/Develop/jijm",
+		Running: true,
+	}
+}
+
+// ShellState implements remote.Backend.
+func (b *fixtureBackend) ShellState() remote.ShellStatusResult {
+	return fixtureShellStatus()
+}
+
+// ShellText implements remote.Backend with the fixture's plain-text screen.
+func (b *fixtureBackend) ShellText() remote.ShellTextResult {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return remote.ShellTextResult{
+		ShellStatusResult: fixtureShellStatus(),
+		Text:              b.shellText,
+		AtMS:              time.Now().UnixMilli(),
+	}
+}
+
+// ShellStart implements remote.Backend. There is nothing to start in the
+// fixture, so it is always ready.
+func (b *fixtureBackend) ShellStart() error { return nil }
+
+// ShellRestart implements remote.Backend: the fake screen goes back to a
+// fresh prompt so the smoke test can see the restart landed.
+func (b *fixtureBackend) ShellRestart() error {
+	b.mu.Lock()
+	b.shellText = fixtureShellPrompt
+	b.mu.Unlock()
+	return nil
+}
+
+// ShellInput implements remote.Backend. Typing is appended as-is; enter
+// runs a deterministic canned reply so the smoke test proves input reached
+// the shell and output came back.
+func (b *fixtureBackend) ShellInput(text string, enter bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.shellText += text
+	if !enter {
+		return nil
+	}
+	b.shellText += "\n"
+	if cmd := strings.TrimSpace(text); cmd != "" {
+		b.shellText += "ran: " + cmd + "\n"
+	}
+	b.shellText += fixtureShellPrompt
+	return nil
+}
+
+// ShellKeys implements remote.Backend. Each named key leaves a visible
+// marker in the fake screen, so a shortcut from the phone is observable.
+func (b *fixtureBackend) ShellKeys(keys []string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, key := range keys {
+		b.shellText += fixtureShellKeyMarker(key)
+	}
+	return nil
+}
+
+// fixtureShellKeyMarker renders one named key into the fixture screen.
+func fixtureShellKeyMarker(key string) string {
+	switch key {
+	case "enter":
+		return "\n" + fixtureShellPrompt
+	case "esc":
+		return "^["
+	case "tab":
+		return "^I"
+	case "up":
+		return "↑"
+	case "down":
+		return "↓"
+	case "left":
+		return "←"
+	case "right":
+		return "→"
+	}
+	if strings.HasPrefix(key, "ctrl+") && len(key) == len("ctrl+")+1 {
+		return "^" + strings.ToUpper(key[len("ctrl+"):])
+	}
+	return "<" + key + ">"
+}
 
 // ChatSettings implements remote.Backend with canned choices, so the phone
 // shows all three chips loaded.
@@ -757,6 +919,43 @@ func (b *fixtureBackend) GitDiff(projectID string, entry remote.GitEntry) (remot
 		result.Work = remote.GitText{Text: patch}
 	}
 	return result, nil
+}
+
+// ChatImage implements remote.Backend: the fixture's pictures are generated
+// in memory, so there is no file to read or re-encode.
+func (b *fixtureBackend) ChatImage(chatID, itemID string, index int) (remote.ChatImageResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ChatImageResult{}, remote.ErrUnknownChat
+	}
+	result, ok := b.images[fixtureImageKey{chatID: chatID, itemID: itemID, index: index}]
+	if !ok {
+		return remote.ChatImageResult{}, remote.ErrUnknownImage
+	}
+	return result, nil
+}
+
+// imageSize reads an uploaded picture's dimensions. The fixture accepts any
+// bytes the protocol validated; an undecodable file still serves back with
+// zero dimensions, which the phone treats as unknown.
+func imageSize(data []byte) (int, int) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+// solidPNG returns a small valid PNG of one color.
+func solidPNG(w, h int, c color.Color) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), &image.Uniform{C: c}, image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
 func (b *fixtureBackend) hasProjectLocked(projectID string) bool {

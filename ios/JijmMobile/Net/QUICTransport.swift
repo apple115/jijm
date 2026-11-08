@@ -21,6 +21,10 @@ final class QUICTransport: @unchecked Sendable {
     enum TransportError: Error, Equatable {
         case invalidPort
         case connectTimeout
+        case connectionRefused
+        /// The local network path is gone (ENETDOWN, ENETUNREACH,
+        /// EHOSTUNREACH); retrying on the same path cannot succeed.
+        case connectionUnavailable
         case pinMismatch(expected: String, actual: String)
         case certificateMissing
         case connectionFailed(String)
@@ -42,6 +46,7 @@ final class QUICTransport: @unchecked Sendable {
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else {
             throw TransportError.invalidPort
         }
+        ConnectionLog.shared.debug("QUIC transport create host=\(host) port=\(Int(port))")
 
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream(of: Data.self)
         chunks = stream
@@ -89,16 +94,31 @@ final class QUICTransport: @unchecked Sendable {
             connection.stateUpdateHandler = { [weak self] state in
                 switch state {
                 case .ready:
+                    ConnectionLog.shared.debug("QUIC state ready")
                     self?.pin.markReady()
                     gate.finish(.success(()))
                 case .failed(let error):
+                    ConnectionLog.shared.error("QUIC state failed error=\(String(describing: error))")
                     gate.finish(.failure(TransportError.connectionFailed("\(error)")))
                 case .cancelled:
+                    ConnectionLog.shared.debug("QUIC state cancelled")
                     gate.finish(.failure(TransportError.closed))
-                case .setup, .preparing, .waiting:
-                    // `.waiting` may mean "local network permission" or a pin
-                    // mismatch; the timeout decides.
-                    break
+                case .setup:
+                    ConnectionLog.shared.debug("QUIC state setup")
+                case .preparing:
+                    ConnectionLog.shared.debug("QUIC state preparing")
+                case .waiting(let error):
+                    // `.waiting` is often transient (local network
+                    // permission), but a refused connection or a recorded
+                    // pin mismatch will never resolve; do not spend the
+                    // whole timeout on them.
+                    if let failure = self?.definitiveFailure(for: error) {
+                        ConnectionLog.shared.error("QUIC state waiting definitive error=\(String(describing: error)) failure=\(String(describing: failure))")
+                        gate.finish(.failure(failure))
+                        self?.connection.cancel()
+                    } else {
+                        ConnectionLog.shared.debug("QUIC state waiting error=\(String(describing: error))")
+                    }
                 @unknown default:
                     break
                 }
@@ -109,13 +129,16 @@ final class QUICTransport: @unchecked Sendable {
                 guard let self, !self.pin.isReady, !gate.isFinished else { return }
                 self.connection.cancel()
                 if let mismatch = self.pin.mismatch {
+                    ConnectionLog.shared.error("QUIC connect timeout: pin mismatch expected=\(mismatch.expected) actual=\(mismatch.actual)")
                     gate.finish(.failure(TransportError.pinMismatch(
                         expected: mismatch.expected,
                         actual: mismatch.actual
                     )))
                 } else if self.pin.sawMissingCertificate {
+                    ConnectionLog.shared.error("QUIC connect timeout: peer certificate missing")
                     gate.finish(.failure(TransportError.certificateMissing))
                 } else {
+                    ConnectionLog.shared.error("QUIC connect timeout after \(timeout)s")
                     gate.finish(.failure(TransportError.connectTimeout))
                 }
             }
@@ -146,7 +169,36 @@ final class QUICTransport: @unchecked Sendable {
         try await send(frame)
     }
 
+    /// A `.waiting` state that cannot recover. A recorded pin mismatch is
+    /// definitive even when the reported error is transient-looking; so is
+    /// POSIX ECONNREFUSED (61), where the host is up but nothing listens, and
+    /// the unreachable-network codes, where the current path is dead.
+    /// Everything else keeps the 5s timeout.
+    private func definitiveFailure(for error: NWError) -> TransportError? {
+        Self.definitiveFailure(for: error, pinMismatch: pin.mismatch)
+    }
+
+    /// Pure mapping split out for the transport tests.
+    static func definitiveFailure(
+        for error: NWError,
+        pinMismatch: (expected: String, actual: String)?
+    ) -> TransportError? {
+        if let mismatch = pinMismatch {
+            return .pinMismatch(expected: mismatch.expected, actual: mismatch.actual)
+        }
+        guard case .posix(let code) = error else { return nil }
+        switch code {
+        case .ECONNREFUSED:
+            return .connectionRefused
+        case .ENETDOWN, .ENETUNREACH, .EHOSTUNREACH:
+            return .connectionUnavailable
+        default:
+            return nil
+        }
+    }
+
     func close() {
+        ConnectionLog.shared.debug("QUIC transport close")
         connection.cancel()
         chunkContinuation.finish()
     }
@@ -167,10 +219,12 @@ final class QUICTransport: @unchecked Sendable {
                 self.chunkContinuation.yield(data)
             }
             if let error {
+                ConnectionLog.shared.error("QUIC receive failed error=\(String(describing: error))")
                 self.chunkContinuation.finish(throwing: TransportError.connectionFailed("\(error)"))
                 return
             }
             if isComplete {
+                ConnectionLog.shared.debug("QUIC receive complete: peer closed the stream")
                 self.chunkContinuation.finish()
                 return
             }

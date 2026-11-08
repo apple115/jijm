@@ -223,6 +223,32 @@ struct ProjectSummaryPayload: Codable, Equatable, Sendable {
     }
 }
 
+/// One picture attached to a chat item. `index` identifies it for
+/// `chat.image`; `name` is the display name the desktop shows.
+struct ChatImageRefPayload: Codable, Hashable, Equatable, Sendable {
+    let index: Int
+    let name: String
+    let mediaType: String?
+
+    init(index: Int = 0, name: String = "", mediaType: String? = nil) {
+        self.index = index
+        self.name = name
+        self.mediaType = mediaType
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case index, name
+        case mediaType = "media_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType)
+    }
+}
+
 struct ChatItemPayload: Codable, Equatable, Sendable {
     let id: String
     let kind: String
@@ -239,6 +265,7 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     let permissionNote: String?
     let permissionError: String?
     let hasImages: Bool?
+    let images: [ChatImageRefPayload]?
 
     init(
         id: String,
@@ -255,7 +282,8 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         permissionState: String? = nil,
         permissionNote: String? = nil,
         permissionError: String? = nil,
-        hasImages: Bool? = nil
+        hasImages: Bool? = nil,
+        images: [ChatImageRefPayload]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -272,10 +300,11 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         self.permissionNote = permissionNote
         self.permissionError = permissionError
         self.hasImages = hasImages
+        self.images = images
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, text
+        case id, kind, text, images
         case runID = "run_id"
         case toolName = "tool_name"
         case toolDetail = "tool_detail"
@@ -288,6 +317,26 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         case permissionNote = "permission_note"
         case permissionError = "permission_error"
         case hasImages = "has_images"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decode(String.self, forKey: .kind)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        runID = try container.decodeIfPresent(String.self, forKey: .runID)
+        toolName = try container.decodeIfPresent(String.self, forKey: .toolName)
+        toolDetail = try container.decodeIfPresent(String.self, forKey: .toolDetail)
+        toolSummary = try container.decodeIfPresent(String.self, forKey: .toolSummary)
+        toolDone = try container.decodeIfPresent(Bool.self, forKey: .toolDone)
+        toolOK = try container.decodeIfPresent(Bool.self, forKey: .toolOK)
+        toolUnknown = try container.decodeIfPresent(Bool.self, forKey: .toolUnknown)
+        permissionID = try container.decodeIfPresent(Int.self, forKey: .permissionID)
+        permissionState = try container.decodeIfPresent(String.self, forKey: .permissionState)
+        permissionNote = try container.decodeIfPresent(String.self, forKey: .permissionNote)
+        permissionError = try container.decodeIfPresent(String.self, forKey: .permissionError)
+        hasImages = try container.decodeIfPresent(Bool.self, forKey: .hasImages)
+        images = try container.decodeIfPresent([ChatImageRefPayload].self, forKey: .images)
     }
 }
 
@@ -633,6 +682,98 @@ struct GitFileDiffPayload: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Personal shell (remote protocol)
+
+/// The personal shell's state projection. `state` is one of none, starting,
+/// connected, reconnecting, exited or failed; `status` is the desktop
+/// drawer's own sentence, so it is shown verbatim. `running` is true only
+/// while the shell accepts input.
+struct ShellStatusPayload: Codable, Equatable, Sendable {
+    let state: String
+    let status: String
+    let host: String
+    let cwd: String
+    let running: Bool
+
+    init(
+        state: String = "",
+        status: String = "",
+        host: String = "",
+        cwd: String = "",
+        running: Bool = false
+    ) {
+        self.state = state
+        self.status = status
+        self.host = host
+        self.cwd = cwd
+        self.running = running
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state, status, host, cwd, running
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
+    }
+}
+
+/// `shell.watch`'s answer and every `shell` push: the state projection plus
+/// the screen's plain text and the time the desktop read it.
+struct ShellTextPayload: Codable, Equatable, Sendable {
+    let state: String
+    let status: String
+    let host: String
+    let cwd: String
+    let running: Bool
+    let text: String
+    let atMS: Int64
+
+    init(
+        state: String = "",
+        status: String = "",
+        host: String = "",
+        cwd: String = "",
+        running: Bool = false,
+        text: String = "",
+        atMS: Int64 = 0
+    ) {
+        self.state = state
+        self.status = status
+        self.host = host
+        self.cwd = cwd
+        self.running = running
+        self.text = text
+        self.atMS = atMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state, status, host, cwd, running, text
+        case atMS = "at_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        atMS = try container.decodeIfPresent(Int64.self, forKey: .atMS) ?? 0
+    }
+
+    /// The non-text half, for stores that keep status and text apart.
+    var statusPayload: ShellStatusPayload {
+        ShellStatusPayload(state: state, status: status, host: host, cwd: cwd, running: running)
+    }
+}
+
 // MARK: - Event payloads
 
 struct ChatsEventPayload: Codable, Equatable, Sendable {
@@ -809,6 +950,60 @@ struct ChatSettingsEventPayload: Codable, Equatable, Sendable {
 }
 
 // MARK: - Response results
+
+/// One picture a phone attaches to `chat.send`. The Go server decodes `data`
+/// as standard base64 and re-serves the bytes through `chat.image`.
+struct ChatImageUpload: Codable, Equatable, Sendable {
+    let name: String
+    let mediaType: String
+    let data: Data
+
+    init(name: String = "", mediaType: String, data: Data) {
+        self.name = name
+        self.mediaType = mediaType
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, data
+        case mediaType = "media_type"
+    }
+}
+
+/// One picture's bytes. The server caps `data` at 600 KiB; `width` and
+/// `height` describe the decoded picture when the desktop knows them.
+struct ChatImagePayload: Codable, Equatable, Sendable {
+    let mediaType: String?
+    let width: Int?
+    let height: Int?
+    let data: Data?
+
+    init(
+        mediaType: String? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        data: Data? = nil
+    ) {
+        self.mediaType = mediaType
+        self.width = width
+        self.height = height
+        self.data = data
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case width, height, data
+        case mediaType = "media_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType)
+        width = try container.decodeIfPresent(Int.self, forKey: .width)
+        height = try container.decodeIfPresent(Int.self, forKey: .height)
+        // JSONDecoder turns the wire's base64 string into raw bytes.
+        data = try container.decodeIfPresent(Data.self, forKey: .data)
+    }
+}
 
 struct ChatNewResult: Decodable, Sendable {
     let chatID: String

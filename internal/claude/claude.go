@@ -51,7 +51,7 @@ type ModelInfo struct {
 // Message is one frame from the sidecar. Commands and Models frames replace
 // the previous capability lists, including when their lists are empty.
 type Message struct {
-	Type      string          `json:"type"` // ready / queued / commands / models / model / permission_mode / permission_request / permission_expired / browser_open / computer_request / event / turn_end / error / closed
+	Type      string          `json:"type"` // ready / queued / commands / models / model / permission_mode / permission_request / permission_expired / browser_open / browser_request / browser_result / computer_request / computer_result / event / turn_end / error / closed
 	PID       int             `json:"pid,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
@@ -88,9 +88,10 @@ type Message struct {
 	// URL is the page the built-in browser tool asked to open in the
 	// Browser tab.
 	URL string `json:"url,omitempty"`
-	// A computer_request carries one call to the built-in jijm_computer MCP
-	// server: the operation, its JSON arguments, and the request id the
-	// answer must echo. A computer_result carries the Go side's answer.
+	// A computer_request or browser_request carries one call to a built-in
+	// MCP server: the operation, its JSON arguments, and the request id the
+	// answer must echo. A computer_result or browser_result carries the Go
+	// side's answer.
 	Op      string          `json:"op,omitempty"`
 	Args    json.RawMessage `json:"args,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
@@ -106,13 +107,18 @@ type Image struct {
 }
 
 type command struct {
-	Type           string `json:"type"`
-	Cwd            string `json:"cwd,omitempty"`
-	Resume         string `json:"resume,omitempty"`
-	SystemPrompt   string `json:"system_prompt,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	PermissionMode string `json:"permission_mode,omitempty"`
+	Type         string `json:"type"`
+	Cwd          string `json:"cwd,omitempty"`
+	Resume       string `json:"resume,omitempty"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	// InheritedEffort is the configured environment effort for a chat with no
+	// per-chat override. It travels here instead of the environment because
+	// the SDK ranks CLAUDE_CODE_EFFORT_LEVEL above the session flag, which
+	// would freeze every later effort change.
+	InheritedEffort string `json:"inherited_effort,omitempty"`
+	PermissionMode  string `json:"permission_mode,omitempty"`
 	// Mode is the set_permission_mode argument. PermissionMode is the startup
 	// value; keeping them separate stops a runtime change from starting a new
 	// conversation with the old mode.
@@ -124,8 +130,9 @@ type command struct {
 	MCPServers    map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	ManagedSkills []ManagedSkill             `json:"managed_skills,omitempty"`
 	Server        string                     `json:"server,omitempty"`
-	// OK, Payload and Error answer one computer_request. OK is a pointer so
-	// a false answer is still written; every other command omits it.
+	// OK, Payload and Error answer one computer_request or browser_request.
+	// OK is a pointer so a false answer is still written; every other
+	// command omits it.
 	OK      *bool           `json:"ok,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 	Error   string          `json:"error,omitempty"`
@@ -398,8 +405,9 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
+	settings, inheritedEffort := settingsEnvForSidecar()
 	cmd.Env = withHCPath(
-		withForcedPersistence(withSettingsEnv(cleanEnv(os.Environ()), settingsEnv())),
+		withForcedPersistence(withSettingsEnv(cleanEnv(os.Environ()), settings)),
 		opts.HCPath,
 	)
 	cmd.Stderr = opts.Stderr
@@ -429,15 +437,16 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 	go s.read(stdout)
 
 	if err := s.write(command{
-		Type:           "start",
-		Cwd:            opts.Cwd,
-		Resume:         opts.Resume,
-		SystemPrompt:   opts.SystemPrompt,
-		Model:          opts.Model,
-		Effort:         opts.Effort,
-		PermissionMode: opts.PermissionMode,
-		MCPServers:     opts.MCPServers,
-		ManagedSkills:  opts.ManagedSkills,
+		Type:            "start",
+		Cwd:             opts.Cwd,
+		Resume:          opts.Resume,
+		SystemPrompt:    opts.SystemPrompt,
+		Model:           opts.Model,
+		Effort:          opts.Effort,
+		InheritedEffort: inheritedEffort,
+		PermissionMode:  opts.PermissionMode,
+		MCPServers:      opts.MCPServers,
+		ManagedSkills:   opts.ManagedSkills,
 	}); err != nil {
 		s.Close()
 		return nil, err
@@ -528,6 +537,38 @@ func settingsEnv() map[string]string {
 		}
 	}
 	return out
+}
+
+// effortEnvKey is the settings env key whose value the Agent SDK ranks above
+// the session's effort flag.
+const effortEnvKey = "CLAUDE_CODE_EFFORT_LEVEL"
+
+// validEffort reports whether level is one of the SDK's effort levels.
+func validEffort(level string) bool {
+	switch level {
+	case "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
+// settingsEnvForSidecar returns the settings overlay without
+// CLAUDE_CODE_EFFORT_LEVEL, plus that key's value when it is a valid effort.
+// The SDK gives the environment variable precedence over the session flag, so
+// passing it through would pin the effort: every set_effort would report the
+// configured value. The value travels in the start command instead, where the
+// sidecar applies it as an ordinary session effort. Other keys pass through.
+func settingsEnvForSidecar() (map[string]string, string) {
+	env := settingsEnv()
+	value, ok := env[effortEnvKey]
+	if !ok {
+		return env, ""
+	}
+	delete(env, effortEnvKey)
+	if validEffort(value) {
+		return env, value
+	}
+	return env, ""
 }
 
 // claudeConfigDir is ~/.claude unless CLAUDE_CONFIG_DIR relocates it.
@@ -658,6 +699,13 @@ func (s *Session) DecidePermission(requestID int, allow bool) error {
 // the request id.
 func (s *Session) ComputerResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
 	return s.write(command{Type: "computer_result", RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
+}
+
+// BrowserResult answers one browser_request. ok reports whether the operation
+// succeeded, payload is its JSON result and errText explains a failure. Like
+// ComputerResult, the answer is single-use and correlated by the request id.
+func (s *Session) BrowserResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
+	return s.write(command{Type: "browser_result", RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
 }
 
 // Interrupt stops the current turn. The session and live workers remain.

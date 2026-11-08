@@ -552,8 +552,8 @@ func (a *App) applyChatHistory(req *historyItem, items []ChatItem, err error) {
 	c.items = mergeHistoryRows(items, withoutHistoryNotice(c.items))
 	c.touchItems()
 	a.syncChats()
-	// A replay replaces a chat's rows; drop group states it no longer owns.
-	a.pruneToolGroups()
+	// A replay replaces a chat's rows; drop row states it no longer owns.
+	a.pruneChatRowState()
 }
 
 // mergeHistoryRows puts replayed rows in front of the live rows created

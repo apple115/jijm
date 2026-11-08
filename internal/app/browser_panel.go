@@ -58,7 +58,12 @@ type browserPane interface {
 	Reload()
 	GoBack()
 	CanGoBack() bool
+	GoForward()
+	CanGoForward() bool
 	URL() string
+	Loading() bool
+	Eval(code string) (any, error)
+	CapturePage() ([]byte, error)
 	OnDidNavigate(fn func(url string)) func()
 	OnDidFinishLoad(fn func()) func()
 	OnDidFailLoad(fn func(err *mygo.LoadError)) func()
@@ -74,7 +79,12 @@ func (v browserView) LoadURL(url string) error             { return v.Page().Loa
 func (v browserView) Reload()                              { v.Page().Reload() }
 func (v browserView) GoBack()                              { v.Page().GoBack() }
 func (v browserView) CanGoBack() bool                      { return v.Page().CanGoBack() }
+func (v browserView) GoForward()                           { v.Page().GoForward() }
+func (v browserView) CanGoForward() bool                   { return v.Page().CanGoForward() }
 func (v browserView) URL() string                          { return v.Page().URL() }
+func (v browserView) Loading() bool                        { return v.Page().IsLoading() }
+func (v browserView) Eval(code string) (any, error)        { return v.Page().Eval(code) }
+func (v browserView) CapturePage() ([]byte, error)         { return v.WebView.CapturePage() }
 func (v browserView) OnDidNavigate(fn func(string)) func() { return v.Page().OnDidNavigate(fn) }
 func (v browserView) OnDidFinishLoad(fn func()) func()     { return v.Page().OnDidFinishLoad(fn) }
 func (v browserView) OnDidFailLoad(fn func(*mygo.LoadError)) func() {
@@ -434,6 +444,17 @@ func (a *App) browserBack() {
 	a.browser.pick.last = nil
 	tab.loading = true
 	tab.pane.GoBack()
+}
+
+func (a *App) browserForward() {
+	tab := a.browserActiveTab()
+	if tab.pane == nil || !tab.pane.CanGoForward() {
+		return
+	}
+	a.cancelBrowserPick()
+	a.browser.pick.last = nil
+	tab.loading = true
+	tab.pane.GoForward()
 }
 
 // browserTabsKey identifies the persisted tab snapshot, so redundant writes

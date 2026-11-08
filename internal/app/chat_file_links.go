@@ -15,6 +15,10 @@ import (
 const chatFileLimit = 64
 const chatFileTextLimit = 128 * 1024
 
+// chatFileRowLimit is how many file rows an assistant message shows before
+// folding the rest behind one toggle row.
+const chatFileRowLimit = 6
+
 // Captured when a message arrives, including messages of an inactive chat.
 // An unresolved project stays unresolved instead of falling back to local disk.
 type chatFileOrigin struct {
@@ -266,7 +270,27 @@ func (a *App) assistantFileRows(c *ui.Context, item ChatItem) {
 		references = chatTextFiles(item.Text)
 	}
 	refs = mergeChatFileRefs(refs, references, origin.target.root)
-	a.chatFileRows(c, origin, refs)
+	open := a.fileMore[item.ID]
+	shown, hidden := chatFileRowWindow(refs, open)
+	a.chatFileRows(c, origin, shown)
+	if hidden > 0 {
+		a.chatFileRowsMore(c, item.ID, hidden, open)
+	}
+}
+
+// chatFileRowWindow is the rows an assistant message's file list draws. Up
+// to chatFileRowLimit rows always show; beyond that the rest wait behind the
+// toggle unless it is open. hidden is the number folded away, whether or not
+// the list is open, so the toggle can still name it while the list is open.
+func chatFileRowWindow(refs []chatFileRef, open bool) (shown []chatFileRef, hidden int) {
+	if len(refs) <= chatFileRowLimit {
+		return refs, 0
+	}
+	hidden = len(refs) - chatFileRowLimit
+	if open {
+		return refs, hidden
+	}
+	return refs[:chatFileRowLimit], hidden
 }
 
 var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3h10l4 4v14H5zM8 9h6M11 6v6M8 16h6"/></svg>`)
@@ -313,6 +337,32 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 				})
 			}
 		})
+	}
+}
+
+// chatFileRowsMore is the assistant file list's fold toggle. It is keyed by
+// the message ID so its state survives a chat switch and a history replay.
+func (a *App) chatFileRowsMore(c *ui.Context, id string, hidden int, open bool) {
+	t := c.Theme()
+	tip := fmt.Sprintf("展开其余 %d 个文件", hidden)
+	if open {
+		tip = "收起文件列表"
+	}
+	b := ui.ButtonBase(c).FillWidth().Gap(6).Padding(3, 4).Radius(4).
+		Label("chat files more " + id).Tooltip(tip).Children(func() {
+		if open {
+			ui.Icon(c, iconUp).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "收起").FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, fmt.Sprintf("更多 %d 个", hidden)).FontSize(12).TextColor(t.TextMuted)
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.fileMore[id] = !open
 	}
 }
 

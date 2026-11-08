@@ -1,0 +1,134 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import XCTest
+@testable import JijmMobile
+
+final class ComposerImageTests: XCTestCase {
+    func testPrepareDownscalesLongEdgeAndPreservesAspectRatio() throws {
+        let prepared = try ComposerImage.prepare(pngData(width: 2000, height: 800))
+
+        XCTAssertEqual(prepared.width, 1600)
+        XCTAssertEqual(prepared.height, 640)
+        XCTAssertLessThanOrEqual(prepared.data.count, ComposerImage.maxTotalBytes)
+        XCTAssertEqual(prepared.mediaType, "image/jpeg")
+        assertJPEG(prepared.data, width: 1600, height: 640)
+    }
+
+    func testSmallPhotoKeepsItsSizeAndIsReencodedAsJPEG() throws {
+        let prepared = try ComposerImage.prepare(pngData(width: 320, height: 200))
+
+        XCTAssertEqual(prepared.width, 320)
+        XCTAssertEqual(prepared.height, 200)
+        XCTAssertEqual(prepared.mediaType, "image/jpeg")
+        assertJPEG(prepared.data, width: 320, height: 200)
+    }
+
+    func testSequentialAttachmentsStayInsideTheSendBudget() throws {
+        var remaining = ComposerImage.maxTotalBytes
+        var total = 0
+
+        for _ in 0..<ComposerImage.maxCount {
+            let prepared = try ComposerImage.prepare(
+                pngData(width: 1200, height: 900),
+                maxBytes: remaining
+            )
+            XCTAssertGreaterThan(prepared.data.count, 0)
+            XCTAssertLessThanOrEqual(prepared.data.count, remaining)
+            remaining -= prepared.data.count
+            total += prepared.data.count
+        }
+
+        XCTAssertLessThanOrEqual(total, ComposerImage.maxTotalBytes)
+    }
+
+    func testPrepareRejectsBytesThatAreNotAPicture() {
+        XCTAssertThrowsError(try ComposerImage.prepare(Data("not a picture".utf8))) { error in
+            XCTAssertEqual(error as? ComposerImage.Failure, .undecodable)
+        }
+    }
+
+    func testPrepareReportsAnImpossibleBudget() {
+        XCTAssertThrowsError(
+            try ComposerImage.prepare(pngData(width: 320, height: 200), maxBytes: 0)
+        ) { error in
+            XCTAssertEqual(error as? ComposerImage.Failure, .tooLarge)
+        }
+    }
+
+    func testDisplayNameIsStable() {
+        XCTAssertEqual(ComposerImage.displayName(1), "图片 1.jpg")
+        XCTAssertEqual(ComposerImage.displayName(4), "图片 4.jpg")
+    }
+
+    // MARK: - Helpers
+
+    private func assertJPEG(_ data: Data, width: Int, height: Int) {
+        XCTAssertEqual(Array(data.prefix(3)), [0xFF, 0xD8, 0xFF], "JPEG SOI marker")
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
+                as? [CFString: Any],
+              let decodedWidth = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let decodedHeight = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue
+        else {
+            XCTFail("prepared bytes are not a JPEG ImageIO can read")
+            return
+        }
+        XCTAssertEqual(decodedWidth, width)
+        XCTAssertEqual(decodedHeight, height)
+    }
+
+    /// A smooth two-axis gradient: cheap to encode, but detailed enough that
+    /// JPEG quality and dimension changes are observable through the size.
+    private func pngData(width: Int, height: Int) -> Data {
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+        let maxX = max(width - 1, 1)
+        let maxY = max(height - 1, 1)
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * bytesPerRow + x * 4
+                pixels[offset] = UInt8((x * 255) / maxX)
+                pixels[offset + 1] = UInt8((y * 255) / maxY)
+                pixels[offset + 2] = 0x80
+                pixels[offset + 3] = 0xFF
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 32,
+                  bytesPerRow: bytesPerRow,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(
+                      rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
+                  ),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: false,
+                  intent: .defaultIntent
+              )
+        else {
+            fatalError("could not create a test picture")
+        }
+
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            fatalError("could not create a PNG destination")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else {
+            fatalError("could not encode the test picture")
+        }
+        return output as Data
+    }
+}

@@ -23,7 +23,8 @@ struct JijmMobileApp: App {
                     guard url.scheme?.lowercased() == "jijm" else { return }
                     Task { _ = await model.handlePairingURL(url) }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { oldPhase, phase in
+                    ConnectionLog.shared.info("scenePhase \(String(describing: oldPhase)) -> \(String(describing: phase))")
                     if phase == .active {
                         model.connect()
                     }

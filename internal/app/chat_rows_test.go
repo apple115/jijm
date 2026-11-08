@@ -368,11 +368,13 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 	first.items = []ChatItem{
 		toolItem("tool:1", "ls", true, true),
 		toolItem("tool:2", "pwd", true, true),
+		{ID: "as:1", Kind: ChatAssistant, Text: "one"},
 	}
 	second := newChatState("chat 2", "")
 	second.items = []ChatItem{
 		toolItem("tool:3", "id", true, true),
 		toolItem("tool:4", "whoami", true, true),
+		{ID: "as:2", Kind: ChatAssistant, Text: "two"},
 	}
 	a.chats = []*chatState{first, second}
 	a.activeChatID = first.meta.ID
@@ -380,6 +382,9 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 	a.toolGroups["tool:1"] = true
 	a.toolGroups["tool:3"] = true
 	a.toolGroups["gone:1"] = true
+	a.fileMore["as:1"] = true
+	a.fileMore["as:2"] = true
+	a.fileMore["gone:as"] = true
 
 	// Switching chats keeps every live group's state but drops a dead key.
 	a.loadActiveMirror(second)
@@ -388,6 +393,12 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 	}
 	if !a.toolGroups["tool:1"] || !a.toolGroups["tool:3"] {
 		t.Fatalf("a live group lost its state: %+v", a.toolGroups)
+	}
+	if a.fileMore["gone:as"] {
+		t.Fatalf("a dead file toggle survived the switch: %+v", a.fileMore)
+	}
+	if !a.fileMore["as:1"] || !a.fileMore["as:2"] {
+		t.Fatalf("a live file toggle lost its state: %+v", a.fileMore)
 	}
 
 	// A replay that replaces the rows drops the old group's state.
@@ -400,11 +411,20 @@ func TestToolGroupsPruneDeletedAndReplayedKeys(t *testing.T) {
 	if !a.toolGroups["tool:3"] {
 		t.Fatalf("another chat's group lost its state: %+v", a.toolGroups)
 	}
+	if a.fileMore["as:1"] {
+		t.Fatalf("a replayed-away file toggle kept its state: %+v", a.fileMore)
+	}
+	if !a.fileMore["as:2"] {
+		t.Fatalf("another chat's file toggle lost its state: %+v", a.fileMore)
+	}
 
 	// Deleting a chat drops only that chat's group state.
 	a.deleteChat(second.meta.ID)
 	if a.toolGroups["tool:3"] {
 		t.Fatalf("a deleted chat's group kept its state: %+v", a.toolGroups)
+	}
+	if a.fileMore["as:2"] {
+		t.Fatalf("a deleted chat's file toggle kept its state: %+v", a.fileMore)
 	}
 }
 

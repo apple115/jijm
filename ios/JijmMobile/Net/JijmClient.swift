@@ -1,4 +1,102 @@
 import Foundation
+import os
+
+// MARK: - Diagnostics
+
+/// Connection diagnostics go to os_log and to `Documents/connection.log`, so
+/// they can be pulled off a paired device with `devicectl device copy` (device
+/// log collection otherwise requires root). File writes are serialized on a
+/// private queue and capped at 2 MB; a full file rotates to
+/// `connection.previous.log`.
+final class ConnectionLog: @unchecked Sendable {
+    static let shared = ConnectionLog()
+
+    private static let maxBytes = 2 * 1024 * 1024
+
+    private let log = Logger(subsystem: "dev.jijm.mobile", category: "connection")
+    private let queue = DispatchQueue(label: "dev.jijm.mobile.connection.log")
+    private let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
+    private var fileURL: URL?
+    private var handle: FileHandle?
+
+    private init() {}
+
+    func debug(_ message: String) {
+        log.debug("\(message, privacy: .public)")
+        append(level: "DEBUG", message)
+    }
+
+    func info(_ message: String) {
+        log.info("\(message, privacy: .public)")
+        append(level: "INFO", message)
+    }
+
+    func error(_ message: String) {
+        log.error("\(message, privacy: .public)")
+        append(level: "ERROR", message)
+    }
+
+    private func append(level: String, _ message: String) {
+        queue.async { [self] in
+            do {
+                let url = try ensureFile()
+                let line = "[\(formatter.string(from: Date()))] \(level) \(message)\n"
+                guard let data = line.data(using: .utf8) else { return }
+                if try fileSize(at: url) + data.count > Self.maxBytes {
+                    try rotate(url)
+                }
+                let handle = try writer(for: url)
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } catch {
+                log.error("connection log file write failed error=\(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    private func ensureFile() throws -> URL {
+        if let fileURL { return fileURL }
+        guard let documents = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask
+        ).first else {
+            throw NSError(domain: "dev.jijm.mobile.connection.log", code: 1)
+        }
+        let url = documents.appendingPathComponent("connection.log")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        fileURL = url
+        return url
+    }
+
+    private func fileSize(at url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes[.size] as? NSNumber)?.intValue ?? 0
+    }
+
+    private func writer(for url: URL) throws -> FileHandle {
+        if let handle { return handle }
+        let newHandle = try FileHandle(forWritingTo: url)
+        handle = newHandle
+        return newHandle
+    }
+
+    private func rotate(_ url: URL) throws {
+        try? handle?.close()
+        handle = nil
+        let previous = url.deletingLastPathComponent()
+            .appendingPathComponent("connection.previous.log")
+        try? FileManager.default.removeItem(at: previous)
+        try FileManager.default.moveItem(at: url, to: previous)
+        _ = FileManager.default.createFile(atPath: url.path, contents: nil)
+    }
+}
 
 // MARK: - State and events
 
@@ -32,6 +130,7 @@ enum ClientEvent: Equatable, Sendable {
     case chat(ChatEventPayload)
     case chatDelta(ChatDeltaPayload)
     case terminal(TerminalEventPayload)
+    case shell(ShellTextPayload)
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
     case chatSettings(ChatSettingsEventPayload)
@@ -69,7 +168,7 @@ protocol JijmClientProtocol: Sendable {
 
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws
     func closeChat() async throws
-    func send(text: String, chatID: String) async throws
+    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws
     func newChat(projectID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func interrupt(runID: String) async throws
@@ -77,12 +176,21 @@ protocol JijmClientProtocol: Sendable {
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
 
+    func shellStatus() async throws -> ShellStatusPayload
+    func shellStart() async throws -> ShellStatusPayload
+    func shellRestart() async throws -> ShellStatusPayload
+    func shellWatch() async throws -> ShellTextPayload
+    func shellUnwatch() async throws
+    func shellInput(text: String, enter: Bool) async throws
+    func shellKeys(keys: [String]) async throws
+
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload
     func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload
     func gitStatus(projectID: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
+    func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
 
     func ping() async throws -> Int
 }
@@ -93,9 +201,50 @@ extension JijmClientProtocol {
     func openChat(_ chatID: String) async throws {
         try await openChat(chatID, haveVersion: nil, syncEpoch: nil)
     }
+
+    /// Text-only sends keep the original call shape; the wire request carries
+    /// no `images` key at all.
+    func send(text: String, chatID: String) async throws {
+        try await send(text: text, chatID: chatID, images: [])
+    }
 }
 
 // MARK: - Client
+
+/// A candidate that completed the QUIC handshake and the PSK hello exchange,
+/// but has not committed yet. `JijmFrameCodec` is not Sendable, so the value
+/// waits in a locked store between its racing child task and the actor.
+private struct AuthenticatedCandidate {
+    let host: String
+    let transport: any JijmTransport
+    let reader: JijmByteReader
+    let codec: JijmFrameCodec
+}
+
+/// Sendable outcome handed back through the task group.
+private struct CandidateResult: Sendable {
+    let host: String
+    let errorDescription: String?
+}
+
+/// Holds authenticated candidates until the client actor accepts or closes
+/// them. Every stored entry is taken exactly once by the parent drain loop.
+private final class CandidateStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String: AuthenticatedCandidate] = [:]
+
+    func store(_ candidate: AuthenticatedCandidate, host: String) {
+        lock.lock()
+        entries[host] = candidate
+        lock.unlock()
+    }
+
+    func take(host: String) -> AuthenticatedCandidate? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.removeValue(forKey: host)
+    }
+}
 
 /// QUIC client with PSK handshake, encrypted frames, request/response pairing
 /// and an event stream (spec §9, §10.1, §12).
@@ -105,6 +254,7 @@ actor JijmClient: JijmClientProtocol {
     private let eventContinuation: AsyncStream<ClientEvent>.Continuation
     private let store: any PairingStore
     private let makeTransport: @Sendable (String, UInt16, String) throws -> any JijmTransport
+    private let pathSource: any NetworkPathSource
 
     private var pairing: JijmPairing?
     private var stateValue: ConnectionState
@@ -117,18 +267,34 @@ actor JijmClient: JijmClientProtocol {
     private var retryTask: Task<Void, Never>?
     private var attempt = 0
     private var intentionalDisconnect = false
+    /// Set by `connect()` and cleared by `disconnect()`/`pair()`. A path
+    /// change only reconnects while the user still wants a connection.
+    private var wantsConnection = false
+
+    /// Last path the client acted on. Internal so tests can wait for the
+    /// monitor callback to be processed deterministically.
+    private(set) var lastPathSignature: NetworkPathSignature?
+    private(set) var pathSatisfied = true
+    /// A path change arrived while an attempt was in flight. The next
+    /// `scheduleRetry` skips the backoff so the reconnection is immediate.
+    private var wakeRequested = false
 
     /// Bumped whenever the pairing or connection intent is revoked. Each
     /// attempt captures the generation it started under and drops its
     /// candidate if the value moved while an await was suspended.
     private var generation: UInt64 = 0
     private var attemptInFlight = false
+    /// Coalesces overlapping scene-activation probes into one ping.
+    private var healthCheckInFlight = false
 
     private var nextRequestID = 1
     private var pending: [Int: CheckedContinuation<JSONValue, Error>] = [:]
 
     private(set) var openChatID: String?
     private(set) var watchedRunID: String?
+    /// Whether this client asked to mirror the personal shell. A reconnect
+    /// replays shell.watch, mirroring the terminal subscription.
+    private(set) var shellWatched = false
 
     /// Last thread version per chat, learned from chat and chat.delta events.
     /// A reconnect replays chat.open with these so the desktop can diff.
@@ -137,6 +303,7 @@ actor JijmClient: JijmClientProtocol {
     private(set) var syncEpoch: String?
 
     private static let requestTimeout: TimeInterval = 10
+    private static let foregroundPingTimeout: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 5
     private static let backoff: [TimeInterval] = [0.5, 1, 2, 4, 8]
 
@@ -145,17 +312,24 @@ actor JijmClient: JijmClientProtocol {
         store: any PairingStore = KeychainPairingStore(),
         makeTransport: @escaping @Sendable (String, UInt16, String) throws -> any JijmTransport = { host, port, fingerprint in
             try QUICTransport(host: host, port: port, certFingerprint: fingerprint)
-        }
+        },
+        pathSource: any NetworkPathSource = NWPathMonitorSource()
     ) {
         let loaded: JijmPairing?
         if let pairing {
             loaded = pairing
         } else {
-            loaded = try? store.load()
+            do {
+                loaded = try store.load()
+            } catch {
+                ConnectionLog.shared.error("keychain pairing load failed error=\(String(describing: error))")
+                loaded = nil
+            }
         }
         self.pairing = loaded
         self.store = store
         self.makeTransport = makeTransport
+        self.pathSource = pathSource
         self.stateValue = loaded == nil ? .unpaired : .disconnected
 
         let (stream, continuation) = AsyncStream.makeStream(
@@ -164,6 +338,22 @@ actor JijmClient: JijmClientProtocol {
         )
         self.events = stream
         self.eventContinuation = continuation
+
+        // The observer is unstructured and not owned: `deinit` stops the
+        // source, which finishes the stream and ends the loop. The weak self
+        // keeps the client free to deallocate in the meantime.
+        pathSource.start()
+        let updates = pathSource.signatures
+        Task { [weak self] in
+            for await signature in updates {
+                guard !Task.isCancelled else { return }
+                await self?.handlePathUpdate(signature)
+            }
+        }
+    }
+
+    deinit {
+        pathSource.stop()
     }
 
     // MARK: State
@@ -178,6 +368,9 @@ actor JijmClient: JijmClientProtocol {
 
     private func setState(_ new: ConnectionState) {
         guard stateValue != new else { return }
+        let oldState = String(describing: stateValue)
+        let newState = String(describing: new)
+        ConnectionLog.shared.info("state \(oldState) -> \(newState)")
         stateValue = new
         eventContinuation.yield(.state(new))
     }
@@ -185,14 +378,132 @@ actor JijmClient: JijmClientProtocol {
     // MARK: Lifecycle
 
     func connect() async {
+        let stateDescription = String(describing: stateValue)
+        let hostCount = pairing?.hosts.count ?? 0
+        ConnectionLog.shared.info("connect entry state=\(stateDescription) hosts=\(hostCount)")
         intentionalDisconnect = false
         retryTask?.cancel()
         retryTask = nil
         guard pairing != nil else {
+            ConnectionLog.shared.info("connect early return: no pairing")
             setState(.unpaired)
             return
         }
-        guard stateValue != .ready else { return }
+        wantsConnection = true
+        if stateValue == .ready {
+            // A backgrounded app can come back with a dead QUIC connection
+            // that the receive loop has not noticed yet. Probe it before
+            // trusting the ready state.
+            await verifyReadyConnection()
+            return
+        }
+        // Foreground wake-up resets the backoff ladder so the first retry is
+        // not delayed by attempts that failed before the app was suspended.
+        attempt = 0
+        await performAttempt()
+    }
+
+    /// Foreground health check for a `.ready` connection. A live ping keeps
+    /// the connection; a failure closes the zombie and starts a fresh race
+    /// with the retry counter reset.
+    private func verifyReadyConnection() async {
+        guard !healthCheckInFlight else {
+            ConnectionLog.shared.debug("foreground health check already in flight")
+            return
+        }
+        healthCheckInFlight = true
+        defer { healthCheckInFlight = false }
+
+        let start = Date()
+        do {
+            _ = try await request("ping", timeout: Self.foregroundPingTimeout)
+            let elapsedMS = Int(Date().timeIntervalSince(start) * 1000)
+            ConnectionLog.shared.info("foreground health check ok elapsed_ms=\(elapsedMS)")
+            return
+        } catch {
+            ConnectionLog.shared.error("foreground health check failed error=\(String(describing: error))")
+        }
+
+        guard !intentionalDisconnect else {
+            ConnectionLog.shared.info("foreground health check superseded by disconnect")
+            setState(pairing == nil ? .unpaired : .disconnected)
+            return
+        }
+
+        ConnectionLog.shared.info("foreground health check replacing dead connection")
+        retryTask?.cancel()
+        retryTask = nil
+        closeTransport()
+        failAllPending(JijmClientError.disconnected)
+        attempt = 0
+        setState(.reconnecting(attempt: 0))
+        await performAttempt()
+    }
+
+    // MARK: Network path
+
+    /// Coalesced `NWPathMonitor` update. A dead path cancels the sleeping
+    /// retry and keeps the client from re-arming the backoff until the path
+    /// returns; a changed or restored path wakes the reconnect loop without
+    /// waiting for the timer.
+    private func handlePathUpdate(_ signature: NetworkPathSignature) async {
+        guard signature != lastPathSignature else {
+            ConnectionLog.shared.debug("path update ignored: duplicate status=\(signature.status.rawValue) interfaces=\(signature.interfaceDescription)")
+            return
+        }
+        let previous = lastPathSignature
+        lastPathSignature = signature
+        pathSatisfied = signature.isSatisfied
+        let previousDescription = previous.map {
+            "\($0.status.rawValue)[\($0.interfaceDescription)]"
+        } ?? "none"
+        ConnectionLog.shared.info("path change previous=\(previousDescription) status=\(signature.status.rawValue) interfaces=\(signature.interfaceDescription) expensive=\(signature.isExpensive)")
+
+        guard signature.isSatisfied else {
+            wakeRequested = false
+            if retryTask != nil {
+                retryTask?.cancel()
+                retryTask = nil
+                ConnectionLog.shared.info("path unsatisfied: cancelled sleeping retry")
+            }
+            if attemptInFlight {
+                ConnectionLog.shared.info("path unsatisfied: in-flight attempt may finish")
+            } else if wantsConnection, pairing != nil, !intentionalDisconnect, !stateValue.isReady {
+                setState(.reconnecting(attempt: attempt))
+                ConnectionLog.shared.info("path unsatisfied: retries suppressed")
+            } else {
+                ConnectionLog.shared.info("path unsatisfied: no retry scheduled")
+            }
+            return
+        }
+
+        // The first update only establishes the baseline; `connect()` owns
+        // the initial attempt.
+        guard previous != nil else {
+            ConnectionLog.shared.info("path baseline recorded; waiting for connect")
+            return
+        }
+        guard wantsConnection, !intentionalDisconnect, pairing != nil else {
+            ConnectionLog.shared.info("path satisfied: no connection intent, recorded only")
+            return
+        }
+
+        retryTask?.cancel()
+        retryTask = nil
+        attempt = 0
+        if attemptInFlight {
+            wakeRequested = true
+            ConnectionLog.shared.info("path change during in-flight attempt: next retry will be immediate")
+            return
+        }
+        wakeRequested = false
+        if stateValue.isReady {
+            ConnectionLog.shared.info("path change while ready: running health check")
+            await verifyReadyConnection()
+            return
+        }
+        setState(.reconnecting(attempt: 0))
+        ConnectionLog.shared.info("path change: starting attempt immediately")
         await performAttempt()
     }
 
@@ -200,6 +511,8 @@ actor JijmClient: JijmClientProtocol {
         generation &+= 1
         attemptInFlight = false
         intentionalDisconnect = true
+        wantsConnection = false
+        wakeRequested = false
         retryTask?.cancel()
         retryTask = nil
         closeTransport()
@@ -237,6 +550,7 @@ actor JijmClient: JijmClientProtocol {
         pairing = nil
         openChatID = nil
         watchedRunID = nil
+        shellWatched = false
         chatVersions = [:]
         syncEpoch = nil
         setState(.unpaired)
@@ -248,7 +562,13 @@ actor JijmClient: JijmClientProtocol {
     /// running instead of opening a second transport.
     private func performAttempt(generation expected: UInt64? = nil) async {
         let gen = expected ?? generation
-        guard gen == generation, !intentionalDisconnect, !attemptInFlight else { return }
+        guard gen == generation, !intentionalDisconnect, !attemptInFlight else {
+            let currentGeneration = generation
+            let intentional = intentionalDisconnect
+            let inFlight = attemptInFlight
+            ConnectionLog.shared.debug("performAttempt skipped generation=\(gen) current_generation=\(currentGeneration) intentional_disconnect=\(intentional) attempt_in_flight=\(inFlight)")
+            return
+        }
         attemptInFlight = true
         defer {
             if gen == generation {
@@ -258,69 +578,205 @@ actor JijmClient: JijmClientProtocol {
         await attemptConnection(generation: gen)
     }
 
+    /// The loopback address is the Mac when running in the simulator, but the
+    /// phone itself on a device, so it only joins the race there.
+    static var loopbackCandidateEnabled: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Preserves pairing order, drops duplicate hosts, and appends the
+    /// loopback fallback only when the platform can use it.
+    static func candidateHosts(from hosts: [String], includeLoopback: Bool) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for host in hosts {
+            if host == "127.0.0.1", !includeLoopback { continue }
+            if seen.insert(host).inserted {
+                result.append(host)
+            }
+        }
+        if includeLoopback, seen.insert("127.0.0.1").inserted {
+            result.append("127.0.0.1")
+        }
+        return result
+    }
+
     private func attemptConnection(generation gen: UInt64) async {
         guard gen == generation, !intentionalDisconnect else { return }
         guard let pairing else {
+            ConnectionLog.shared.info("attempt skipped: pairing cleared")
             setState(.unpaired)
             return
         }
         setState(.connecting)
 
-        // Pairing hosts are tried in order; 127.0.0.1 is the simulator
-        // fallback (spec §9.1).
-        var candidates = pairing.hosts
-        if !candidates.contains("127.0.0.1") {
-            candidates.append("127.0.0.1")
+        guard let port = UInt16(exactly: pairing.port) else {
+            ConnectionLog.shared.error("attempt failed: invalid port \(pairing.port)")
+            scheduleRetry(after: QUICTransport.TransportError.invalidPort)
+            return
         }
 
-        var lastError: Error = JijmClientError(code: "connect_failed", message: "无法连接")
+        let candidates = Self.candidateHosts(
+            from: pairing.hosts,
+            includeLoopback: Self.loopbackCandidateEnabled
+        )
+        let attemptNumber = attempt
+        ConnectionLog.shared.info("attempt cycle \(attemptNumber) candidates=\(candidates.joined(separator: ","))")
 
-        for host in candidates {
-            guard gen == generation, !intentionalDisconnect else { return }
+        // Every candidate connects and authenticates at the same time. The
+        // first fully authenticated one commits and the rest are cancelled
+        // and closed; a serial walk cost up to 5s per dead host.
+        let raceStart = Date()
+        let store = CandidateStore()
+        var winnerHost: String?
+        var lastErrorDescription: String?
 
-            guard let port = UInt16(exactly: pairing.port) else {
-                lastError = QUICTransport.TransportError.invalidPort
-                continue
+        await withTaskGroup(of: CandidateResult.self) { group in
+            for host in candidates {
+                group.addTask { [self] in
+                    await raceCandidate(
+                        host: host,
+                        port: port,
+                        pairing: pairing,
+                        generation: gen,
+                        store: store
+                    )
+                }
             }
 
-            let candidate: any JijmTransport
-            do {
-                candidate = try makeTransport(host, port, pairing.certFingerprint)
-            } catch {
-                lastError = error
-                continue
+            while let result = await group.next() {
+                if let errorDescription = result.errorDescription {
+                    lastErrorDescription = errorDescription
+                    continue
+                }
+                guard let candidate = store.take(host: result.host) else { continue }
+                if winnerHost == nil,
+                   gen == generation,
+                   !intentionalDisconnect,
+                   !Task.isCancelled {
+                    winnerHost = result.host
+                    let elapsedMS = Int(Date().timeIntervalSince(raceStart) * 1000)
+                    ConnectionLog.shared.info("race winner host=\(result.host) elapsed_ms=\(elapsedMS)")
+                    commit(
+                        candidate: candidate.transport,
+                        reader: candidate.reader,
+                        codec: candidate.codec,
+                        host: candidate.host
+                    )
+                    group.cancelAll()
+                } else {
+                    ConnectionLog.shared.info("candidate closed host=\(result.host): race already decided or attempt superseded")
+                    candidate.transport.close()
+                }
             }
+        }
 
+        guard gen == generation, !intentionalDisconnect, !Task.isCancelled else { return }
+        if winnerHost != nil {
+            await resubscribe()
+            return
+        }
+
+        let aggregate = JijmClientError(
+            code: "connect_failed",
+            message: lastErrorDescription.map { "无法连接：\($0)" } ?? "无法连接"
+        )
+        scheduleRetry(after: aggregate)
+    }
+
+    /// Runs one candidate's connect + authenticate and parks the result in
+    /// `store`. Cancellation (a loser lost the race or the attempt was
+    /// superseded) closes the transport immediately instead of waiting for
+    /// the connect timeout.
+    private func raceCandidate(
+        host: String,
+        port: UInt16,
+        pairing: JijmPairing,
+        generation gen: UInt64,
+        store: CandidateStore
+    ) async -> CandidateResult {
+        let candidate: any JijmTransport
+        do {
+            candidate = try makeTransport(host, port, pairing.certFingerprint)
+        } catch {
+            ConnectionLog.shared.error("candidate create failed host=\(host) error=\(String(describing: error))")
+            return CandidateResult(host: host, errorDescription: "\(host): \(error)")
+        }
+
+        return await withTaskCancellationHandler {
+            ConnectionLog.shared.info("candidate connect start host=\(host) port=\(Int(port))")
+            let connectStart = Date()
             do {
                 try await candidate.connect(timeout: Self.connectTimeout)
-                // The pairing may have been revoked while connect was
-                // suspended: drop the candidate without touching state.
-                guard gen == generation, !intentionalDisconnect else {
-                    candidate.close()
-                    return
-                }
-                let reader = JijmByteReader(chunks: candidate.chunks)
-                let newCodec = try await authenticate(
+            } catch {
+                ConnectionLog.shared.error("candidate connect failed host=\(host) error=\(String(describing: error))")
+                candidate.close()
+                return CandidateResult(host: host, errorDescription: "\(host): \(error)")
+            }
+            let elapsedMS = Int(Date().timeIntervalSince(connectStart) * 1000)
+            ConnectionLog.shared.info("candidate connect success host=\(host) elapsed_ms=\(elapsedMS)")
+
+            // The pairing may have been revoked or another candidate may
+            // have won while connect was suspended.
+            guard await beginAuthenticating(generation: gen) else {
+                ConnectionLog.shared.info("candidate closed host=\(host): generation changed or race already decided")
+                candidate.close()
+                return CandidateResult(host: host, errorDescription: "\(host): superseded")
+            }
+
+            let reader = JijmByteReader(chunks: candidate.chunks)
+            ConnectionLog.shared.info("authenticate start host=\(host)")
+            do {
+                let codec = try await authenticate(
                     over: candidate,
                     reader: reader,
                     pairing: pairing,
                     generation: gen
                 )
-                guard gen == generation, !intentionalDisconnect else {
+                ConnectionLog.shared.info("authenticate success host=\(host)")
+                guard await isAttemptCurrent(generation: gen) else {
+                    ConnectionLog.shared.info("candidate closed host=\(host): generation changed or race already decided after authenticate")
                     candidate.close()
-                    return
+                    return CandidateResult(host: host, errorDescription: "\(host): superseded")
                 }
-                commit(candidate: candidate, reader: reader, codec: newCodec)
-                await resubscribe()
-                return
+                store.store(
+                    AuthenticatedCandidate(
+                        host: host,
+                        transport: candidate,
+                        reader: reader,
+                        codec: codec
+                    ),
+                    host: host
+                )
+                return CandidateResult(host: host, errorDescription: nil)
             } catch {
+                ConnectionLog.shared.error("authenticate failed host=\(host) error=\(String(describing: error))")
                 candidate.close()
-                lastError = error
+                return CandidateResult(host: host, errorDescription: "\(host): \(error)")
             }
+        } onCancel: {
+            ConnectionLog.shared.debug("candidate cancelled host=\(host)")
+            candidate.close()
         }
+    }
 
-        guard gen == generation, !intentionalDisconnect else { return }
-        scheduleRetry(after: lastError)
+    /// True while the attempt that owns this candidate is still current.
+    private func isAttemptCurrent(generation gen: UInt64) -> Bool {
+        gen == generation && !intentionalDisconnect
+    }
+
+    /// Publishes the authenticating state only before a winner commits, so a
+    /// late loser cannot drag a ready connection back to `.authenticating`.
+    private func beginAuthenticating(generation gen: UInt64) -> Bool {
+        guard gen == generation, !intentionalDisconnect, !stateValue.isReady else {
+            return false
+        }
+        setState(.authenticating)
+        return true
     }
 
     /// Publishes a fully authenticated candidate and replaces any previous
@@ -328,7 +784,8 @@ actor JijmClient: JijmClientProtocol {
     private func commit(
         candidate: any JijmTransport,
         reader: JijmByteReader,
-        codec: JijmFrameCodec
+        codec: JijmFrameCodec,
+        host: String
     ) {
         if let old = transport {
             receiveTask?.cancel()
@@ -339,7 +796,9 @@ actor JijmClient: JijmClientProtocol {
         self.reader = reader
         self.codec = codec
         attempt = 0
+        wakeRequested = false
         setState(.ready)
+        ConnectionLog.shared.info("commit host=\(host) state -> ready")
         startReceiveLoop()
     }
 
@@ -352,7 +811,6 @@ actor JijmClient: JijmClientProtocol {
         guard gen == generation, !intentionalDisconnect else {
             throw JijmClientError.disconnected
         }
-        setState(.authenticating)
 
         let cNonce = JijmCrypto.randomBytes(32).base64URLEncodedString
         let proof = JijmCrypto.helloProof(
@@ -426,13 +884,43 @@ actor JijmClient: JijmClientProtocol {
 
     private func scheduleRetry(after error: Error) {
         if intentionalDisconnect {
+            ConnectionLog.shared.info("scheduleRetry skipped: intentional disconnect")
             setState(.disconnected)
             return
         }
+        let errorDescription = String(describing: error)
+
+        // A dead path cannot carry a connection; parking here avoids a
+        // pointless 5s-cycle spin. `handlePathUpdate` restarts the loop.
+        guard pathSatisfied else {
+            attempt += 1
+            ConnectionLog.shared.info("scheduleRetry suppressed: network path unsatisfied attempt=\(attempt) error=\(errorDescription)")
+            setState(.reconnecting(attempt: attempt))
+            return
+        }
+
+        // A path change landed while this attempt was running; the new path
+        // deserves a fresh ladder without the old backoff delay.
+        if wakeRequested {
+            wakeRequested = false
+            attempt = 0
+            ConnectionLog.shared.info("scheduleRetry immediate: network path changed during attempt error=\(errorDescription)")
+            setState(.reconnecting(attempt: 0))
+            retryTask?.cancel()
+            let scheduledGeneration = generation
+            retryTask = Task { [weak self] in
+                await self?.runScheduledAttempt(generation: scheduledGeneration)
+            }
+            return
+        }
+
         attempt += 1
         let index = min(attempt, Self.backoff.count) - 1
         let base = Self.backoff[index]
         let jitter = Double.random(in: 0...(base * 0.25))
+        let attemptNumber = attempt
+        let delay = base + jitter
+        ConnectionLog.shared.info("scheduleRetry attempt=\(attemptNumber) delay_s=\(delay) error=\(errorDescription)")
         setState(.reconnecting(attempt: attempt))
 
         retryTask?.cancel()
@@ -440,8 +928,16 @@ actor JijmClient: JijmClientProtocol {
         retryTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((base + jitter) * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            await self?.performAttempt(generation: scheduledGeneration)
+            await self?.runScheduledAttempt(generation: scheduledGeneration)
         }
+    }
+
+    /// Once the timer fires, it is no longer cancellable from the outside:
+    /// a foreground `connect()` must only cancel a sleeping retry, never
+    /// abort the attempt that the timer just started.
+    private func runScheduledAttempt(generation scheduledGeneration: UInt64) async {
+        retryTask = nil
+        await performAttempt(generation: scheduledGeneration)
     }
 
     // MARK: Receive loop
@@ -454,14 +950,22 @@ actor JijmClient: JijmClientProtocol {
     }
 
     private func runReceiveLoop() async {
-        guard let reader, let codec else { return }
+        guard let reader, let codec else {
+            ConnectionLog.shared.error("receive loop start skipped: reader or codec missing")
+            return
+        }
+        ConnectionLog.shared.info("receive loop start")
         do {
             while !Task.isCancelled {
                 let frame = try await reader.readFrame()
                 let plaintext = try codec.open(direction: .serverToClient, frame: frame)
                 try handleInbound(plaintext)
             }
+            ConnectionLog.shared.info("receive loop exit task_cancelled=\(Task.isCancelled)")
         } catch {
+            let errorDescription = String(describing: error)
+            let intentional = intentionalDisconnect
+            ConnectionLog.shared.error("receive loop error=\(errorDescription) task_cancelled=\(Task.isCancelled) intentional_disconnect=\(intentional)")
             guard !Task.isCancelled, !intentionalDisconnect else { return }
             closeTransport()
             failAllPending(JijmClientError.disconnected)
@@ -474,6 +978,7 @@ actor JijmClient: JijmClientProtocol {
         do {
             envelope = try JSONDecoder().decode(InboundEnvelope.self, from: plaintext)
         } catch {
+            ConnectionLog.shared.error("handleInbound envelope decode failed error=\(String(describing: error))")
             throw JijmClientError.malformed
         }
 
@@ -491,36 +996,44 @@ actor JijmClient: JijmClientProtocol {
         }
 
         guard let event = envelope.event, let data = envelope.data else { return }
-        switch event {
-        case "chats":
-            emit(.chats(try data.decode(ChatsEventPayload.self)))
-        case "runs":
-            emit(.runs(try data.decode(RunsEventPayload.self)))
-        case "projects":
-            emit(.projects(try data.decode(ProjectsEventPayload.self)))
-        case "chat":
-            let payload = try data.decode(ChatEventPayload.self)
-            if let version = payload.version {
-                chatVersions[payload.chatID] = version
+        ConnectionLog.shared.debug("inbound event=\(event)")
+        do {
+            switch event {
+            case "chats":
+                emit(.chats(try data.decode(ChatsEventPayload.self)))
+            case "runs":
+                emit(.runs(try data.decode(RunsEventPayload.self)))
+            case "projects":
+                emit(.projects(try data.decode(ProjectsEventPayload.self)))
+            case "chat":
+                let payload = try data.decode(ChatEventPayload.self)
+                if let version = payload.version {
+                    chatVersions[payload.chatID] = version
+                }
+                emit(.chat(payload))
+            case "chat.delta":
+                let payload = try data.decode(ChatDeltaPayload.self)
+                chatVersions[payload.chatID] = payload.version
+                emit(.chatDelta(payload))
+            case "terminal":
+                emit(.terminal(try data.decode(TerminalEventPayload.self)))
+            case "shell":
+                emit(.shell(try data.decode(ShellTextPayload.self)))
+            case "hello":
+                let payload = try data.decode(HelloEventPayload.self)
+                syncEpoch = payload.syncEpoch
+                applyPairingHosts(payload.hosts)
+                emit(.hello(payload))
+            case "notice":
+                emit(.notice(try data.decode(NoticeEventPayload.self)))
+            case "chat.settings":
+                emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
+            default:
+                emit(.unknown(event))
             }
-            emit(.chat(payload))
-        case "chat.delta":
-            let payload = try data.decode(ChatDeltaPayload.self)
-            chatVersions[payload.chatID] = payload.version
-            emit(.chatDelta(payload))
-        case "terminal":
-            emit(.terminal(try data.decode(TerminalEventPayload.self)))
-        case "hello":
-            let payload = try data.decode(HelloEventPayload.self)
-            syncEpoch = payload.syncEpoch
-            applyPairingHosts(payload.hosts)
-            emit(.hello(payload))
-        case "notice":
-            emit(.notice(try data.decode(NoticeEventPayload.self)))
-        case "chat.settings":
-            emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
-        default:
-            emit(.unknown(event))
+        } catch {
+            ConnectionLog.shared.error("handleInbound payload decode failed event=\(event) error=\(String(describing: error))")
+            throw error
         }
     }
 
@@ -540,16 +1053,25 @@ actor JijmClient: JijmClientProtocol {
             updated.append("127.0.0.1")
         }
         guard updated != pairing.hosts else { return }
+        ConnectionLog.shared.info("applyPairingHosts old=\(pairing.hosts.joined(separator: ",")) new=\(updated.joined(separator: ","))")
         pairing.hosts = updated
         self.pairing = pairing
         // A keychain failure leaves the in-memory pairing refreshed for this
         // run, matching pair(with:)'s simulator fallback.
-        try? store.save(pairing)
+        do {
+            try store.save(pairing)
+        } catch {
+            ConnectionLog.shared.error("applyPairingHosts keychain save failed error=\(String(describing: error))")
+        }
     }
 
     // MARK: Requests
 
-    private func request(_ method: String, params: [String: JSONValue]? = nil) async throws -> JSONValue {
+    private func request(
+        _ method: String,
+        params: [String: JSONValue]? = nil,
+        timeout: TimeInterval = JijmClient.requestTimeout
+    ) async throws -> JSONValue {
         guard stateValue == .ready, let transport, let codec else {
             throw JijmClientError.notConnected
         }
@@ -561,7 +1083,7 @@ actor JijmClient: JijmClientProtocol {
             throw JijmClientError(code: "frame_rejected", message: "消息过大")
         }
 
-        scheduleTimeout(for: id)
+        scheduleTimeout(for: id, timeout: timeout)
         return try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             Task { [weak self] in
@@ -574,10 +1096,10 @@ actor JijmClient: JijmClientProtocol {
         }
     }
 
-    private func scheduleTimeout(for id: Int) {
+    private func scheduleTimeout(for id: Int, timeout: TimeInterval) {
         Task { [weak self] in
             try? await Task.sleep(
-                nanoseconds: UInt64(Self.requestTimeout * 1_000_000_000)
+                nanoseconds: UInt64(timeout * 1_000_000_000)
             )
             await self?.timeoutRequest(id)
         }
@@ -601,17 +1123,35 @@ actor JijmClient: JijmClientProtocol {
 
     private func resubscribe() async {
         if let openChatID {
-            _ = try? await request(
-                "chat.open",
-                params: Self.chatOpenParams(
-                    chatID: openChatID,
-                    haveVersion: chatVersions[openChatID],
-                    syncEpoch: syncEpoch
+            do {
+                _ = try await request(
+                    "chat.open",
+                    params: Self.chatOpenParams(
+                        chatID: openChatID,
+                        haveVersion: chatVersions[openChatID],
+                        syncEpoch: syncEpoch
+                    )
                 )
-            )
+                ConnectionLog.shared.info("resubscribe chat.open ok chat=\(openChatID)")
+            } catch {
+                ConnectionLog.shared.error("resubscribe chat.open failed chat=\(openChatID) error=\(String(describing: error))")
+            }
         }
         if let watchedRunID {
-            _ = try? await request("terminal.watch", params: ["run_id": .string(watchedRunID)])
+            do {
+                _ = try await request("terminal.watch", params: ["run_id": .string(watchedRunID)])
+                ConnectionLog.shared.info("resubscribe terminal.watch ok run=\(watchedRunID)")
+            } catch {
+                ConnectionLog.shared.error("resubscribe terminal.watch failed run=\(watchedRunID) error=\(String(describing: error))")
+            }
+        }
+        if shellWatched {
+            do {
+                _ = try await request("shell.watch")
+                ConnectionLog.shared.info("resubscribe shell.watch ok")
+            } catch {
+                ConnectionLog.shared.error("resubscribe shell.watch failed error=\(String(describing: error))")
+            }
         }
     }
 
@@ -655,11 +1195,23 @@ actor JijmClient: JijmClientProtocol {
         _ = try await request("chat.close")
     }
 
-    func send(text: String, chatID: String) async throws {
-        _ = try await request(
-            "chat.send",
-            params: ["chat_id": .string(chatID), "text": .string(text)]
-        )
+    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws {
+        var params: [String: JSONValue] = [
+            "chat_id": .string(chatID),
+            "text": .string(text)
+        ]
+        if !images.isEmpty {
+            params["images"] = .array(images.map { image in
+                .object([
+                    "name": .string(image.name),
+                    "media_type": .string(image.mediaType),
+                    // Data's Codable form is standard base64, matching the
+                    // Go server's []byte decoding.
+                    "data": .string(image.data.base64EncodedString())
+                ])
+            })
+        }
+        _ = try await request("chat.send", params: params)
     }
 
     func newChat(projectID: String?) async throws -> String {
@@ -711,6 +1263,56 @@ actor JijmClient: JijmClientProtocol {
         _ = try await request("terminal.unwatch")
     }
 
+    // MARK: Personal shell
+
+    func shellStatus() async throws -> ShellStatusPayload {
+        let result = try await request("shell.status")
+        return try result.decode(ShellStatusPayload.self)
+    }
+
+    func shellStart() async throws -> ShellStatusPayload {
+        let result = try await request("shell.start")
+        return try result.decode(ShellStatusPayload.self)
+    }
+
+    func shellRestart() async throws -> ShellStatusPayload {
+        let result = try await request("shell.restart")
+        return try result.decode(ShellStatusPayload.self)
+    }
+
+    /// Records the desired subscription even while offline; `resubscribe`
+    /// replays it after reconnect. The desktop's answer already carries the
+    /// current status and text, so no separate status call is needed.
+    func shellWatch() async throws -> ShellTextPayload {
+        shellWatched = true
+        guard stateValue == .ready else { return ShellTextPayload() }
+        let result = try await request("shell.watch")
+        return try result.decode(ShellTextPayload.self)
+    }
+
+    func shellUnwatch() async throws {
+        shellWatched = false
+        guard stateValue == .ready else { return }
+        _ = try await request("shell.unwatch")
+    }
+
+    func shellInput(text: String, enter: Bool) async throws {
+        _ = try await request(
+            "shell.input",
+            params: [
+                "text": .string(text),
+                "enter": .bool(enter)
+            ]
+        )
+    }
+
+    func shellKeys(keys: [String]) async throws {
+        _ = try await request(
+            "shell.keys",
+            params: ["keys": .array(keys.map(JSONValue.string))]
+        )
+    }
+
     // MARK: Chat settings
 
     func chatSettings(chatID: String) async throws -> ChatSettingsPayload {
@@ -757,6 +1359,22 @@ actor JijmClient: JijmClientProtocol {
             params: ["chat_id": .string(chatID), "value": .string(value)]
         )
         return try result.decode(ChatSettingsPayload.self)
+    }
+
+    // MARK: Images
+
+    /// Fetches one picture's bytes on demand. The client keeps no image cache;
+    /// `AppModel` owns it so views can drop and re-request entries.
+    func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload {
+        let result = try await request(
+            "chat.image",
+            params: [
+                "chat_id": .string(chatID),
+                "item_id": .string(itemID),
+                "index": .int(index)
+            ]
+        )
+        return try result.decode(ChatImagePayload.self)
     }
 
     // MARK: Git

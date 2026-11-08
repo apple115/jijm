@@ -92,7 +92,7 @@ func (a *App) loadActiveMirror(c *chatState) {
 	// scope's terminal stays alive in hc.
 	a.syncShellScope()
 	// Switching chat may leave open states for rows that no longer exist.
-	a.pruneToolGroups()
+	a.pruneChatRowState()
 }
 
 // resetChatList points the conversation list at the active chat's items
@@ -662,7 +662,7 @@ func (a *App) deleteChat(id string) {
 	// can reach. Project shells are shared with the project's other chats
 	// and stay parked.
 	a.closeParkedShells(shellScopePrefix("chat:" + id))
-	a.pruneToolGroups()
+	a.pruneChatRowState()
 	a.saveChats()
 }
 

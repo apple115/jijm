@@ -744,6 +744,8 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.setPermissionCardState(c, m.RequestID, "expired", "")
 	case "browser_open":
 		a.openBrowserURL(m.URL)
+	case "browser_request":
+		a.onBrowserRequest(c, m)
 	case "computer_request":
 		a.onComputerRequest(c, m)
 	case "commands":

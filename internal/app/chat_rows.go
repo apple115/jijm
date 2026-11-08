@@ -222,21 +222,43 @@ func toolGroupKeys(items []ChatItem) map[string]bool {
 	return keys
 }
 
-// pruneToolGroups drops open states for keys no chat's rows own any more.
-// It looks across every chat so switching tabs keeps each group's state.
-func (a *App) pruneToolGroups() {
-	if len(a.toolGroups) == 0 {
+// assistantItemKeys returns the IDs of items' assistant rows. It is used to
+// drop expanded file-list states for rows that no longer exist.
+func assistantItemKeys(items []ChatItem) map[string]bool {
+	keys := make(map[string]bool)
+	for _, item := range items {
+		if item.Kind == ChatAssistant {
+			keys[item.ID] = true
+		}
+	}
+	return keys
+}
+
+// pruneChatRowState drops row state for keys no chat's rows own any more:
+// folded tool groups and expanded assistant file lists. It looks across
+// every chat so switching tabs keeps each row's state.
+func (a *App) pruneChatRowState() {
+	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 {
 		return
 	}
-	live := toolGroupKeys(a.chat)
+	liveTools := toolGroupKeys(a.chat)
+	liveAssistant := assistantItemKeys(a.chat)
 	for _, c := range a.chats {
 		for key := range toolGroupKeys(c.items) {
-			live[key] = true
+			liveTools[key] = true
+		}
+		for key := range assistantItemKeys(c.items) {
+			liveAssistant[key] = true
 		}
 	}
 	for key := range a.toolGroups {
-		if !live[key] {
+		if !liveTools[key] {
 			delete(a.toolGroups, key)
+		}
+	}
+	for key := range a.fileMore {
+		if !liveAssistant[key] {
+			delete(a.fileMore, key)
 		}
 	}
 }
