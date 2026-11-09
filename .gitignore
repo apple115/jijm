@@ -10,3 +10,7 @@
 wt/
 RESULT.md
 ios/RESULT.md
+
+# Local build and smoke outputs
+ios/build-*/
+ios/.artifacts/
