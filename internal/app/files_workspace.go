@@ -64,6 +64,10 @@ type filesWorkspace struct {
 	navSelected                           int
 	jumpPath                              string
 	jumpLine                              int
+	// treeOpen keeps the navigation column while viewing a file. Browsing
+	// a directory always shows it; a file preview keeps it away until the
+	// person asks for it, and the choice lasts for the session.
+	treeOpen bool
 	// editor is the code view of the open document; focusSearch asks the
 	// next frame to put the keyboard in the search field, and searchWide
 	// says whether this frame laid the search row out.
@@ -199,6 +203,9 @@ func (a *App) searchFiles() {
 	if strings.TrimSpace(w.query) == "" {
 		return
 	}
+	// Results live in the navigation column; a query asks for that column
+	// rather than searching into a hidden pane.
+	w.treeOpen = true
 	w.searchSeq++
 	seq, target, client := w.searchSeq, a.files.req.target, a.filesClient()
 	op := filesOperation{Op: "search", Query: w.query, Content: w.content}
@@ -369,6 +376,25 @@ func (a *App) filesSearchRow(c *ui.Context) {
 				Padding(1, 4).Radius(4).Background(t.Surface).
 				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 		})
+		// A file preview keeps the tree away; this control brings it back
+		// for this and every later file in the session.
+		if a.files.req.file != "" {
+			a.filesTreeToggle(c)
+		}
+	})
+}
+
+// filesTreeToggle shows or hides the navigation column beside a document.
+// Browsing a directory always keeps the column, so the control appears only
+// while a file is in view.
+func (a *App) filesTreeToggle(c *ui.Context) {
+	w := &a.files.workspace
+	tip := "显示文件树"
+	if w.treeOpen {
+		tip = "隐藏文件树"
+	}
+	filesIconButton(c, iconPanelRight, "files tree toggle", tip, false, func() {
+		w.treeOpen = !w.treeOpen
 	})
 }
 
@@ -379,17 +405,25 @@ func filesSearchModeLabel(content bool) string {
 	return "文件名"
 }
 
+// filesTreeVisible says whether this frame shows the navigation column:
+// browsing a directory does, viewing a file only once the person asked.
+func (a *App) filesTreeVisible() bool {
+	return a.files.req.file == "" || a.files.workspace.treeOpen
+}
+
 func (a *App) filesWorkspaceView(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
 	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("files workspace").Children(func() {
-		ui.Column(c).Width(232).Shrink(0).FillHeight().Padding(8).
-			BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("files navigation").Children(func() {
-			if w.searched {
-				a.filesSearchResults(c)
-			} else {
-				a.filesNavigation(c)
-			}
-		})
+		if a.filesTreeVisible() {
+			ui.Column(c).Width(232).Shrink(0).FillHeight().Padding(8).
+				BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("files navigation").Children(func() {
+				if w.searched {
+					a.filesSearchResults(c)
+				} else {
+					a.filesNavigation(c)
+				}
+			})
+		}
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("files document").Children(func() {
 			a.filesDocumentBar(c)
 			a.filesNotices(c)

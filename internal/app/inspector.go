@@ -244,3 +244,11 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	}
 	return max(0, width)
 }
+
+// chatColumnWidth is the message column's width. The list insets the column
+// by chatMessagePadding on both sides, and the composer and its strips share
+// that same guide, so their edges line up with the rows above them instead
+// of floating a little wider when the pane is narrow.
+func (a *App) chatColumnWidth(c *ui.Context) float32 {
+	return max(0, min(chatContentWidth, a.chatPaneWidth(c)-2*chatMessagePadding))
+}

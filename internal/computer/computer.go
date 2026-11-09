@@ -21,6 +21,13 @@ import (
 	"jijm/internal/computer/capturelog"
 )
 
+// MaxCaptureWidth is the widest capture Mirror asks for, in pixels. The
+// backend samples the window at its native backing pixels (pointPixelScale)
+// and only shrinks a window wider than this ceiling, so a Retina window keeps
+// enough detail for the panel's zoom instead of being resampled from a
+// 1280-wide frame.
+const MaxCaptureWidth = 2560
+
 var (
 	// ErrUnavailable means this build has no backend that can capture or
 	// control windows, as on a machine or platform without the native one.
@@ -206,8 +213,8 @@ func (m *Manager) List(ctx context.Context) ([]Window, error) {
 	return append([]Window(nil), copied...), nil
 }
 
-// Mirror starts capturing windowID at 10 fps, scaled to at most 1280
-// pixels wide, and makes it the window input acts on.
+// Mirror starts capturing windowID at 10 fps, at its native backing size up
+// to MaxCaptureWidth pixels wide, and makes it the window input acts on.
 func (m *Manager) Mirror(ctx context.Context, windowID uint32) error {
 	ctx = contextOrBackground(ctx)
 	if err := ctx.Err(); err != nil {
@@ -278,7 +285,7 @@ func (m *Manager) Mirror(ctx context.Context, windowID uint32) error {
 	m.storeDrops.Store(0)
 	m.storeAccepted.Store(0)
 
-	stop, err := m.backend.StartCapture(windowID, 10, 1280, func(frame Frame) {
+	stop, err := m.backend.StartCapture(windowID, 10, MaxCaptureWidth, func(frame Frame) {
 		m.storeFrame(gen, frame)
 	})
 	if err != nil {

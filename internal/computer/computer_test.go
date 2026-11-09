@@ -174,7 +174,7 @@ func TestUnavailableBackend(t *testing.T) {
 	if _, err := b.List(); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("List error = %v", err)
 	}
-	if _, err := b.StartCapture(1, 10, 1280, func(Frame) {}); !errors.Is(err, ErrUnavailable) {
+	if _, err := b.StartCapture(1, 10, MaxCaptureWidth, func(Frame) {}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("StartCapture error = %v", err)
 	}
 	for name, err := range map[string]error{
@@ -210,7 +210,7 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 	f.mu.Lock()
 	id, fps, maxWidth := f.captureID, f.captureFPS, f.captureMax
 	f.mu.Unlock()
-	if id != 7 || fps != 10 || maxWidth != 1280 {
+	if id != 7 || fps != 10 || maxWidth != MaxCaptureWidth {
 		t.Fatalf("capture = window %d, %d fps, max %d", id, fps, maxWidth)
 	}
 	w, ok := m.Window()

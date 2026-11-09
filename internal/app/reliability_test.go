@@ -100,12 +100,13 @@ func TestChatTabMarksALostSidecar(t *testing.T) {
 		t.Fatalf("the failed tab has no marker: %q", tt.Texts())
 	}
 
-	// A chat with messages but no sidecar and no recorded error is lost
-	// just the same.
-	unstarted := newChatState("chat 2", "")
-	unstarted.items = []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "hello"}}
-	if tt := render(unstarted); !tt.HasText("chat error chat 2") {
-		t.Fatalf("a nil sidecar left no marker: %q", tt.Texts())
+	// A chat with messages but no sidecar and no recorded error is at rest:
+	// its sidecar starts with the next message, so a restored conversation
+	// must not wear the lost marker.
+	resting := newChatState("chat 2", "")
+	resting.items = []ChatItem{{ID: "msg:1", Kind: ChatUser, Text: "hello"}}
+	if tt := render(resting); tt.HasText("chat error chat 2") {
+		t.Fatalf("a resting chat wore the lost-sidecar marker: %q", tt.Texts())
 	}
 }
 

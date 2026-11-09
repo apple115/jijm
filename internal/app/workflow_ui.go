@@ -39,17 +39,13 @@ type renameDialogState struct {
 }
 
 // confirmDialogState is a delete confirmation. It names the thing and says
-// what else it affects, so a delete is never a surprise click. anchor is
-// the sidebar close button when the confirmation came from a chat row; a
-// confirmation with an anchor opens beside it, and one without (a context
-// menu) falls back to the window modal.
+// what else it affects, so a delete is never a surprise click.
 type confirmDialogState struct {
 	open   bool
 	kind   string
 	id     string
 	name   string
 	impact string
-	anchor *ui.Handle
 }
 
 // docStore is the document storage: hc in production, and a test seam when
@@ -138,90 +134,7 @@ func (a *App) filteredRuns() []Run {
 	return out
 }
 
-// filterPane is the sidebar search box. Esc clears it, and a non-empty
-// query narrows the chats, runs and project list.
-func (a *App) filterPane(c *ui.Context) {
-	t := c.Theme()
-	row := ui.Row(c).Label("filter field").Height(30).Gap(7).
-		Margin(10, 10, 2, 10).Padding(0, 8).Radius(7).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
-		AlignItems(ui.Center)
-	var in ui.Element
-	row.Children(func() {
-		ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Tooltip("过滤")
-		in = ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
-			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).FontSize(12).
-			Placeholder("过滤项目、聊天、运行")
-		in.OnTextKey(func(k ui.TextKey) bool {
-			if k.Key != ui.KeyEscape {
-				return false
-			}
-			k.SetText("")
-			a.sidebarFilter = ""
-			return true
-		})
-		if a.sidebarFilter != "" {
-			iconButton(c, iconEsc, "clear filter", "清空过滤", false,
-				func() { a.sidebarFilter = "" })
-		}
-	})
-	if in.Focused() {
-		row.BorderColor(t.Accent)
-	}
-}
-
-// chatSidebarRow is one chat: a click switches to it, a double click or
-// the context menu renames it.
-func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
-	t := c.Theme()
-	active := chat.meta.ID == a.activeChatID
-	var b ui.Element
-	row := ui.Row(c).FillWidth().Radius(6).AlignItems(ui.Center)
-	row.Children(func() {
-		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(8, 8, 8, 20).Radius(6).Gap(8).
-			Label("chat row " + chat.meta.Title).Tooltip(chat.meta.Title).
-			Children(func() {
-				ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-				title := ui.Text(c, chat.meta.Title).FontSize(13).TextColor(t.Text).
-					SingleLine().MinWidth(0).Grow(1)
-				if active {
-					title.FontWeight(500)
-				}
-				a.chatRowActivityIcon(c, chat)
-				if tip, lost := chatOrchAlert(chat); lost {
-					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger).
-						Label("chat error " + chat.meta.Title).Tooltip(tip)
-				}
-			})
-		closeBtn := iconButton(c, iconEsc, "close chat "+chat.meta.Title, "关闭聊天", false,
-			func() { a.requestDeleteChat(chat.meta.ID, &chat.closeHandle) })
-		closeBtn.Bind(&chat.closeHandle)
-	})
-	b.ContextMenu(func(m *ui.Menu) {
-		if m.Item("重命名").Chosen() {
-			a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
-		}
-		m.Separator()
-		if m.Item("删除").Chosen() {
-			a.requestDeleteChat(chat.meta.ID, nil)
-		}
-	})
-	if active {
-		row.Background(t.SurfacePressed)
-	} else if b.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	if b.DoubleClicked() {
-		a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
-		return
-	}
-	if b.Clicked() {
-		a.selectChat(chat.meta.ID)
-	}
-}
-
-// chatRowActivity is what a chat row says about its workers, beside the
-// orchestrator's own spinner.
+// chatRowActivity is what a chat row says about its workers.
 type chatRowActivity int
 
 const (
@@ -265,40 +178,6 @@ func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
 		return chatRowBlocked, Run{}
 	}
 	return chatRowIdle, Run{}
-}
-
-// chatRowActivityIcon draws the per-chat run state. A chat waiting on a
-// person is a warning glyph with the reason in its tooltip; a working
-// worker is a quiet spinner, dropped while the orchestrator already spins
-// so one state never shows two spinners.
-func (a *App) chatRowActivityIcon(c *ui.Context, chat *chatState) {
-	t := c.Theme()
-	activity, run := a.chatActivityFor(chat)
-	switch activity {
-	case chatRowQuestion:
-		ui.Icon(c, iconHelp).FontSize(11).TextColor(t.Warning).Shrink(0).
-			Label("chat needs answer " + chat.meta.Title).Tooltip("需要你回答")
-	case chatRowApproval:
-		ui.Icon(c, iconLock).FontSize(11).TextColor(t.Warning).Shrink(0).
-			Label("chat needs approval " + chat.meta.Title).Tooltip("需要你回答")
-	case chatRowBlocked:
-		tip := runDetail(run)
-		if tip == "" {
-			tip = "worker 被阻塞"
-		}
-		ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
-			Label("chat blocked " + chat.meta.Title).Tooltip(tip)
-	case chatRowWorking:
-		ui.Row(c).Shrink(0).Label("chat working " + chat.meta.Title).Tooltip("worker 正在运行").
-			Children(func() { a.spinner(c, "chat:"+chat.meta.ID, t.TextMuted) })
-	case chatRowIdle:
-		// No worker state: the orchestrator may still be working on a turn.
-		// It is the row's only spinner then, and a waiting prompt above
-		// outranks it.
-		if chat.orchWorking {
-			a.spinner(c, "side:"+chat.meta.ID, t.TextMuted)
-		}
-	}
 }
 
 // newWorkerView keeps configuration beside the task, stacking in small windows.
@@ -592,10 +471,9 @@ func deleteImpact(workers int, what string) string {
 		workers, what)
 }
 
-// requestDeleteChat opens the confirmation for a chat. anchor is the
-// row's close button when the request came from it; a nil anchor, as from
-// the context menu, keeps the centered modal.
-func (a *App) requestDeleteChat(id string, anchor *ui.Handle) {
+// requestDeleteChat opens the confirmation for a chat. Deletion is reached
+// from the row's context menu, so the confirmation is the centered modal.
+func (a *App) requestDeleteChat(id string) {
 	c := a.chatByID(id)
 	if c == nil {
 		return
@@ -607,7 +485,6 @@ func (a *App) requestDeleteChat(id string, anchor *ui.Handle) {
 		id:     id,
 		name:   c.meta.Title,
 		impact: impact,
-		anchor: anchor,
 	}
 }
 
@@ -652,59 +529,19 @@ func (a *App) confirmDelete() {
 	a.confirmDialog = confirmDialogState{}
 	switch d.kind {
 	case deleteChatKind:
-		a.deleteChat(d.id)
+		a.beginDeleteChat(d.id)
 	case deleteProjectKind:
 		a.deleteProject(d.id)
 	}
 }
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and
-// the shared destructive footer, whose cancel takes the initial focus. A
-// chat row's close button anchors it as a popover under that row, so the
-// window stays usable; a delete without a visible anchor (the context
-// menu, a project) keeps the centered modal.
+// the shared destructive footer, whose cancel takes the initial focus.
 func (a *App) confirmDeleteView(c *ui.Context) {
 	d := &a.confirmDialog
-	if d.kind == deleteChatKind && d.anchor != nil {
-		if anchor := c.Resolve(*d.anchor); anchor.Valid() {
-			a.chatDeletePopover(c, anchor)
-			return
-		}
-	}
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
 		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
-		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
-		if d.impact != "" {
-			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
-		}
-		reason, refused := a.deleteRefusal()
-		destructiveFooter(c, "cancel delete", "删除", "confirm delete action",
-			"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
-	})
-}
-
-// chatDeletePopover is the chat close confirmation as a compact panel
-// under the row's X. It is right-aligned to the button and shrinks to stay
-// inside the window when the sidebar is narrow.
-func (a *App) chatDeletePopover(c *ui.Context, anchor ui.Element) {
-	d := &a.confirmDialog
-	t := c.Theme()
-	width := float32(264)
-	// AttachTo keeps the right edges together, then clamps the panel into
-	// the window; shrinking first keeps that clamp from moving it off the X.
-	if b := anchor.Bounds(); b.W > 0 {
-		if room := b.X + b.W - 8; room < width {
-			width = max(room, 120)
-		}
-	}
-	ui.PopoverBase(c, anchor, &d.open, func(panel ui.Element) {
-		panel.Width(width).Padding(12).Gap(8).Radius(10).
-			Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
-			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18)).
-			AttachTo(anchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).
-			Margin(6, 0, 0, 0).
-			Label("close chat confirmation")
 		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
 		if d.impact != "" {
 			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)

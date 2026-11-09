@@ -35,6 +35,9 @@ func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 		CreatedMS: uint64(time.Now().Add(-5 * time.Minute).UnixMilli()),
 	}}
 	a.machines = []Machine{{Name: "local", Local: true, State: "connected"}}
+	// These tests exercise the opened Runs section; its folded default is
+	// covered by sidebar_runs_collapse_test.go.
+	a.sidebarView().runsOpen = true
 	tt := ui.NewTester(a.View, 1100, 720)
 	return a, tt, alpha, beta
 }
@@ -191,19 +194,34 @@ func TestSidebarUXMachineRowsActAndExplain(t *testing.T) {
 	}
 }
 
-func TestSidebarUXProjectDisclosureAndIndent(t *testing.T) {
-	a, tt, alpha, _ := sidebarUXFixture(t)
+func TestSidebarUXProjectFoldsFromContextMenuAndAlignsChats(t *testing.T) {
+	a, tt, alpha, beta := sidebarUXFixture(t)
 	tt.Frame()
 	if !tt.HasText("chat row alpha") {
 		t.Fatalf("projects start folded: %q", tt.Texts())
 	}
 	selected := a.selectedProjectID
-	if err := tt.Click("toggle project jijm"); err != nil {
+	if err := tt.RightClick("sidebar project jijm"); err != nil {
+		t.Fatal(err)
+	}
+	menu := tt.Menu()
+	for _, item := range []string{"折叠项目", "删除"} {
+		found := false
+		for _, label := range menu {
+			if label == item {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("project context menu lacks %q: %v", item, menu)
+		}
+	}
+	if err := tt.ChooseMenuItem("折叠项目"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if tt.HasText("chat row alpha") {
-		t.Fatal("the chevron did not fold the project")
+		t.Fatal("the context menu did not fold the project")
 	}
 	if a.selectedProjectID != selected {
 		t.Fatal("folding a project changed the selection")
@@ -215,6 +233,12 @@ func TestSidebarUXProjectDisclosureAndIndent(t *testing.T) {
 	if tt.HasText("chat row alpha") {
 		t.Fatal("folded state did not persist across frames")
 	}
+	if _, ok := tt.Find("toggle project jijm"); ok {
+		t.Fatal("the project row regained a chevron")
+	}
+	if _, ok := tt.Find("project icon p1"); ok {
+		t.Fatal("the project row regained a folder glyph")
+	}
 
 	if err := tt.Click("sidebar project jijm"); err != nil {
 		t.Fatal(err)
@@ -223,10 +247,13 @@ func TestSidebarUXProjectDisclosureAndIndent(t *testing.T) {
 	if !tt.HasText("chat row alpha") || a.selectedProjectID != "p1" {
 		t.Fatal("clicking the project row did not select and expand it")
 	}
-	projectIcon := requireSidebarRect(t, tt, "project icon p1")
-	chatIcon := requireSidebarRect(t, tt, "chat icon "+alpha.meta.ID)
-	if chatIcon.X <= projectIcon.X {
-		t.Fatalf("chat is not indented under its project: project=%+v chat=%+v", projectIcon, chatIcon)
+	if _, ok := tt.Find("chat icon " + alpha.meta.ID); ok {
+		t.Fatal("the chat row regained its conversation glyph")
+	}
+	status := requireSidebarRect(t, tt, "chat status "+beta.meta.ID)
+	run := requireSidebarRect(t, tt, "run icon run-1")
+	if math.Abs(float64(status.X-run.X)) > 0.01 {
+		t.Fatalf("chat status at %.1f is not in the run icon column at %.1f", status.X, run.X)
 	}
 }
 
@@ -294,7 +321,7 @@ func TestSidebarUXStatusWordsAreChinese(t *testing.T) {
 }
 
 func TestSidebarUXRowsShareGeometry(t *testing.T) {
-	_, tt, alpha, _ := sidebarUXFixture(t)
+	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
 	for _, label := range []string{
 		"project section row", "chats section row", "runs section row", "machines section row",
@@ -307,7 +334,7 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 	}
 	for _, label := range []string{
 		"project section icon", "chats section", "runs section", "machines section",
-		"project icon p1", "chat icon " + alpha.meta.ID, "run icon run-1", "machine icon local",
+		"chat working alpha", "run icon run-1", "machine icon local",
 	} {
 		r := requireSidebarRect(t, tt, label)
 		if r.W != sidebarIconCell || r.H != sidebarIconCell {
@@ -315,7 +342,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		}
 	}
 	base := requireSidebarRect(t, tt, "project section icon").X
-	for _, label := range []string{"chats section", "runs section", "machines section"} {
+	for _, label := range []string{"chats section", "runs section", "machines section",
+		"chat working alpha", "run icon run-1", "machine icon local"} {
 		if x := requireSidebarRect(t, tt, label).X; x != base {
 			t.Fatalf("%s starts at %.1f, project section at %.1f", label, x, base)
 		}

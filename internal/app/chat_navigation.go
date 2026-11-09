@@ -174,7 +174,7 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	current := currentNavigationAnchor(anchors, first, last, a.chatList.AtEnd())
 	chatID := a.activeChatID
 	ui.Column(c.Key("chat-navigation:" + chatID)).Label("chat navigation").
-		Absolute().Right(10).Top(16).Bottom(16).Width(28).MaxHeight(480).
+		Absolute().Right(0).Top(16).Bottom(16).Width(28).MaxHeight(480).
 		MarginY(ui.Auto).Center().Children(func() {
 		for _, index := range navigationWindow(len(anchors), current) {
 			anchor := anchors[index]

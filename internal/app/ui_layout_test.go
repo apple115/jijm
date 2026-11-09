@@ -18,7 +18,7 @@ func TestSidebarResizeKeepsComposerActionsWithinChat(t *testing.T) {
 			tt.SetSize(820, 520)
 			tt.Frame()
 			composer, ok := tt.Find("composer")
-			if !ok || composer.W < minChatPaneWidth-32 || composer.X < a.sidebarWidth {
+			if !ok || composer.W < minChatPaneWidth-2*chatMessagePadding || composer.X < a.sidebarWidth {
 				t.Fatalf("sidebar=%v composer=%+v", a.sidebarWidth, composer)
 			}
 			var previous ui.Rect

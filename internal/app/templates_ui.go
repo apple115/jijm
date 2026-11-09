@@ -390,9 +390,9 @@ func (a *App) machineTemplateButton(t *ui.Theme, m Machine) (ic *ui.SVG, color u
 	summary := summarizePrecheck(state.precheck, state.homeErr)
 	switch templateButtonStateFor(summary, state.checked) {
 	case templateButtonDanger:
-		return iconAlert, t.Danger, templateIssueTip(summary)
+		return sbError.rest, t.Danger, templateIssueTip(summary)
 	case templateButtonWarning:
-		return iconAlert, t.Warning, templateIssueTip(summary)
+		return sbError.rest, t.Warning, templateIssueTip(summary)
 	default:
 		return iconTemplate, t.TextMuted, "模板"
 	}

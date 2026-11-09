@@ -172,11 +172,13 @@ func TestSidebarProjectFilterKeepsParentsAndLegacyRuns(t *testing.T) {
 	a.chats = []*chatState{first, second, legacy}
 	a.loadActiveMirror(first)
 	a.runs = []Run{{ID: "legacy-run", Name: "old worker", Terminal: "t7", State: "live"}}
+	// The run row is the subject after the filter clears.
+	a.sidebarView().runsOpen = true
 	tt := ui.NewTester(a.View, 1100, 720)
 	project, _ := tt.Find("sidebar project jijm")
 	child, _ := tt.Find("chat row alpha")
 	next, _ := tt.Find("sidebar project Work")
-	if child.X <= project.X || child.Y < project.Y+project.H || child.Y+child.H > next.Y {
+	if child.Y < project.Y+project.H || child.Y+child.H > next.Y {
 		t.Fatalf("chat is not visibly below its own project: parent=%+v child=%+v next=%+v", project, child, next)
 	}
 	for _, sample := range []struct {
@@ -231,7 +233,8 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	a.machines = []Machine{{Name: "local", Local: true}}
 	tt := ui.NewTester(a.View, 1400, 800)
-	for _, label := range []string{"sidebar project Project p0", "new chat project p0", "chat row Conversation p0", "close chat Conversation p0"} {
+	for _, label := range []string{"sidebar project Project p0", "new chat project p0", "chat row Conversation p0",
+		"chat status " + a.chats[0].meta.ID} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > minSidebarWidth+1 {
 			t.Fatalf("minimum sidebar cannot fit %q: %+v", label, r)

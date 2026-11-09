@@ -114,7 +114,7 @@ func TestComputerToolMirrorResolvesWindows(t *testing.T) {
 		t.Run(tc.query, func(t *testing.T) {
 			a, fake := newComputerToolHarness(t)
 			payload := mirrorComputerTool(t, a, tc.query)
-			if id, fps, maxWidth, _ := fake.capture(); id != tc.id || fps != 10 || maxWidth != 1280 {
+			if id, fps, maxWidth, _ := fake.capture(); id != tc.id || fps != 10 || maxWidth != computer.MaxCaptureWidth {
 				t.Fatalf("capture = %d, %d fps, max %d", id, fps, maxWidth)
 			}
 			if !a.git.open || a.inspector.tab != inspectorComputer || !a.computer.mirroring {
@@ -330,6 +330,44 @@ func TestComputerToolScreenshot(t *testing.T) {
 
 	if _, err := computerScreenshotPayload(make([]byte, 8*8*4), 8, 8, 16); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("oversized payload err = %v", err)
+	}
+}
+
+func TestComputerScreenshotPayloadScalesDownToItsBudget(t *testing.T) {
+	const width, height, limit = 256, 144, 16 << 10
+	pix := make([]byte, 4*width*height)
+	seed := uint32(0x9e3779b9)
+	for i := range pix {
+		// A deterministic xorshift keeps the picture noisy, so a full-size
+		// PNG cannot compress under the budget.
+		seed ^= seed << 13
+		seed ^= seed >> 17
+		seed ^= seed << 5
+		pix[i] = byte(seed)
+	}
+	payload, err := computerScreenshotPayload(pix, width, height, limit)
+	if err != nil {
+		t.Fatalf("a large screenshot did not fit its budget: %v", err)
+	}
+	data, _ := payload["data"].(string)
+	if len(data) > limit {
+		t.Fatalf("payload = %d base64 bytes, over the %d-byte budget", len(data), limit)
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		t.Fatalf("data is not base64: %v", err)
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("data is not a PNG: %v", err)
+	}
+	if config.Width >= width || config.Height >= height {
+		t.Fatalf("picture = %dx%d, want a smaller one", config.Width, config.Height)
+	}
+	wantRatio := float64(width) / float64(height)
+	gotRatio := float64(config.Width) / float64(config.Height)
+	if ratioError := gotRatio/wantRatio - 1; ratioError < -0.02 || ratioError > 0.02 {
+		t.Fatalf("aspect = %v, want %v", gotRatio, wantRatio)
 	}
 }
 

@@ -103,11 +103,11 @@ func TestNativeComputerBackendConversions(t *testing.T) {
 	}
 
 	var frame computer.Frame
-	stop, err := backend.StartCapture(7, 10, 1280, func(f computer.Frame) { frame = f })
+	stop, err := backend.StartCapture(7, 10, computer.MaxCaptureWidth, func(f computer.Frame) { frame = f })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.startID != 7 || fake.startFPS != 10 || fake.startMax != 1280 {
+	if fake.startID != 7 || fake.startFPS != 10 || fake.startMax != computer.MaxCaptureWidth {
 		t.Fatalf("capture = %d, %d fps, max %d", fake.startID, fake.startFPS, fake.startMax)
 	}
 	fake.onFrame(native.Frame{

@@ -17,6 +17,10 @@ import (
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
 	a.applyTheme(c)
+	// Deletions confirmed earlier leave once their sidecar closed and the
+	// row has been visible long enough; this frame must already draw the
+	// list without them.
+	a.tickDeletingChats(time.Now())
 	a.drainNotices(c)
 	// Cmd+V normally reaches the focused composer's OnPaste. With the focus
 	// elsewhere the Edit menu's Paste is disabled, so a copied picture went
@@ -101,40 +105,57 @@ func (a *App) windowCell(c *ui.Context) {
 		// The one always-present way to start a conversation. Cmd+Shift+N
 		// carries the same action; newChatForProject hands the composer the
 		// keyboard once the row exists.
-		iconButton(c, iconPlus, "new session sidebar", "新建会话（⌘⇧N）", a.stopping, a.newChat)
+		sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘⇧N）", a.stopping, a.newChat)
 	})
 }
 
 func (a *App) runsPane(c *ui.Context) {
 	t := c.Theme()
-	runs := sidebarRuns(a.filteredRuns())
+	state := a.sidebarView()
+	all := sidebarRuns(a.filteredRuns())
+	// The section starts folded. A search forces the matching runs into
+	// view without overwriting the person's own fold choice.
+	forced := cleanName(a.sidebarFilter) != ""
+	open := forced || state.runsOpen
+	runs := all
+	if !open {
+		runs = nil
+	}
 	a.runsShown = runs
 	a.selectedShownIdx = -1
 	blocked := 0
-	for i := range runs {
-		if runs[i].ID == a.selectedRun {
+	for i := range all {
+		if open && all[i].ID == a.selectedRun {
 			a.selectedShownIdx = i
 		}
-		if runs[i].Status == "blocked" {
+		if all[i].Status == "blocked" {
 			blocked++
 		}
 	}
-	countTip := fmt.Sprintf("共 %d 个运行", len(runs))
+	countTip := fmt.Sprintf("共 %d 个运行", len(all))
 	if blocked > 0 {
 		countTip += fmt.Sprintf("，阻塞 %d 个", blocked)
 	}
-	a.sidebarSectionHeader(c, "runs section", "运行", iconActivity, len(runs), countTip,
+	foldTip := "点击展开运行"
+	if open {
+		foldTip = "点击折叠运行"
+	}
+	a.sidebarSectionHeader(c, "runs section", "运行", sbSectionRuns, len(all), countTip,
 		func() {
 			if blocked == 0 {
 				return
 			}
 			// The second number is a warning count, not another total: the
-			// alert glyph is what keeps "4 1" from reading as forty-one.
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning)
-			ui.Text(c, fmt.Sprint(blocked)).FontSize(11).TextColor(t.Warning).Font("monospace").
+			// blocked glyph is what keeps "4 1" from reading as forty-one.
+			// It stays in the one ink, not an orange warning triangle.
+			sidebarStaticGlyph(c, sbBlocked, 10, 10, t.TextMuted, "", "")
+			ui.Text(c, fmt.Sprint(blocked)).FontSize(11).TextColor(t.TextMuted).Font("monospace").
 				Label("blocked runs count").Tooltip("阻塞中的运行")
-		}, nil)
-	state := a.sidebarView()
+		}, nil, func() { state.runsOpen = !state.runsOpen }, foldTip)
+	if !open {
+		state.clampNav()
+		return
+	}
 	if len(runs) == 0 {
 		label, text := "no runs", "暂无运行"
 		if cleanName(a.sidebarFilter) != "" {
@@ -168,13 +189,24 @@ func (a *App) runRow(c *ui.Context, r Run) {
 	selected := r.ID == a.selectedRun
 	navCursor := state.navAt(sidebarNavItem{runID: r.ID})
 	_, weight := sidebarRowLook(t, selected, false)
-	b := ui.ButtonBase(c).FillWidth().Height(sidebarRowHeight).Padding(1, 8).Radius(6).
+	var status sidebarGlyphLayers
+	statusFade := true
+	b := ui.ButtonBase(c).FillWidth().Height(sidebarRowHeight).Padding(1, 16).Radius(6).
 		Gap(8).AlignItems(ui.Center).Label("run row " + r.Title()).Tooltip(statusTip(r)).
 		Children(func() {
-			ui.Box(c).Width(sidebarIconCell).Height(sidebarIconCell).Shrink(0).Center().
-				Label("run icon " + r.ID).Tooltip(statusTip(r)).Children(func() {
-				a.statusIconWith(c, r, "row:"+r.ID, statusColor(t, r.Status))
-			})
+			if r.Status == "working" {
+				sidebarWorkingGlyph(c, sbWorking, sidebarIconCell, sidebarIconCell,
+					t.TextMuted, "run icon "+r.ID, statusTip(r), "row:"+r.ID)
+				statusFade = false
+			} else if frames, show := sidebarRunStatusMark(r); show {
+				status = sidebarGlyph(c, frames, sidebarIconCell, sidebarIconCell,
+					t.TextMuted, "run icon "+r.ID, statusTip(r))
+			} else {
+				// A finished or idle run reports nothing; the empty cell keeps
+				// the title aligned with rows that do have something to say.
+				ui.Box(c).Width(sidebarIconCell).Height(sidebarIconCell).Shrink(0).
+					Label("run status " + r.ID)
+			}
 			ui.Column(c).Gap(0).Grow(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, r.Title()).FontSize(12).FontWeight(weight).TextColor(t.Text).
@@ -189,10 +221,13 @@ func (a *App) runRow(c *ui.Context, r Run) {
 				}
 			})
 			if p, mismatch := a.projectMismatch(r); mismatch {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
+				ui.Icon(c, sbError.rest).FontSize(11).TextColor(t.TextMuted).
 					Tooltip("不属于项目 " + p.Name)
 			}
 		})
+	if statusFade {
+		status.fade(b, "run-status", b.Hovered())
+	}
 	bg, _ := sidebarRowLook(t, selected, b.Hovered())
 	if bg != ui.Transparent {
 		b.Background(bg)
@@ -207,8 +242,8 @@ func (a *App) runRow(c *ui.Context, r Run) {
 
 func (a *App) machinesPane(c *ui.Context) {
 	t := c.Theme()
-	a.sidebarSectionHeader(c, "machines section", "机器", iconChip, len(a.machines),
-		fmt.Sprintf("共 %d 台机器", len(a.machines)), nil, nil)
+	a.sidebarSectionHeader(c, "machines section", "机器", sbSectionMachines, len(a.machines),
+		fmt.Sprintf("共 %d 台机器", len(a.machines)), nil, nil, nil, "")
 	if len(a.machines) == 0 {
 		// An empty section says why: a dead heading leaves the person
 		// guessing whether hc is down or nothing was ever configured.
@@ -233,17 +268,19 @@ func (a *App) machinesPane(c *ui.Context) {
 // state word say why an unavailable machine cannot be reached.
 func (a *App) machineRow(c *ui.Context, m Machine) {
 	t := c.Theme()
-	ic := iconServer
+	frames, size := sbSectionMachines, float32(14)
 	if m.Local {
-		ic = iconMonitor
+		frames, size = sbPlugIcon, 12
 	}
 	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).AlignItems(ui.Center)
 	var b ui.Element
+	var mark sidebarGlyphLayers
 	row.Children(func() {
-		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarRowHeight).Padding(0, 12).
+		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarRowHeight).Padding(0, 16).
 			Radius(6).Gap(8).Label("machine " + m.Name).Tooltip(machineTip(m)).
 			Children(func() {
-				sidebarIconSlot(c, ic, "machine icon "+m.Name, machineStateLabel(m.State), t.TextMuted)
+				mark = sidebarGlyph(c, frames, size, sidebarIconCell, t.TextMuted,
+					"machine icon "+m.Name, machineStateLabel(m.State))
 				ui.Text(c, m.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1)
 				if a.sidebarWidth >= defaultSidebarWidth {
 					ui.Text(c, machineStateLabel(m.State)).FontSize(10).
@@ -257,6 +294,7 @@ func (a *App) machineRow(c *ui.Context, m Machine) {
 				ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).Tooltip(machineTip(m))
 			})
 	})
+	mark.fade(b, "machine-mark", b.Hovered())
 	if b.Hovered() {
 		row.Background(t.SurfaceHover)
 	}
@@ -283,9 +321,9 @@ func (a *App) connPane(c *ui.Context) {
 		if a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting {
 			a.spinner(c, "conn", color)
 		} else if a.conn.Connected() {
-			ui.Icon(c, iconPlug).FontSize(12).TextColor(color)
+			ui.Icon(c, sbPlugIcon.rest).FontSize(12).TextColor(color)
 		} else {
-			ui.Icon(c, iconPlugOff).FontSize(12).TextColor(color)
+			ui.Icon(c, sbPlugOffIcon.rest).FontSize(12).TextColor(color)
 		}
 		ui.Spacer(c)
 		ui.Icon(c, iconDot).FontSize(5).TextColor(color)
@@ -347,10 +385,6 @@ func (a *App) chatArea(c *ui.Context) {
 				// the rows drawn here, not a later chat event's.
 				rows, keys := a.activeChatRowsAndKeys()
 				anchors := a.chatNavigationAnchors(rows)
-				rightPadding := chatMessagePadding
-				if len(anchors) > 1 {
-					rightPadding = 48
-				}
 				a.chatList.Key = func(i int) any { return keys[i] }
 				if a.chatSearch.open {
 					a.chatSearchBar(c, rows)
@@ -393,7 +427,7 @@ func (a *App) chatArea(c *ui.Context) {
 							}
 						})
 					}).Label("chat messages").Grow(1).FillWidth().
-						Padding(18, rightPadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
+						Padding(18, chatMessagePadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
 						a.chatNavigationView(c, anchors)
 					})
 				}
@@ -844,7 +878,7 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 		summary = promptQuestionSummary(item)
 		tip = promptQuestionText(item)
 	}
-	ui.Row(c).Label("pending prompt").Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
+	ui.Row(c).Label("pending prompt").Width(a.chatColumnWidth(c)).
 		Margin(0, ui.Auto, 6, ui.Auto).Padding(7, 10).Radius(10).Gap(8).Shrink(0).
 		AlignItems(ui.Center).Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Warning).
 		Children(func() {
@@ -929,7 +963,7 @@ func (a *App) outboxStrip(c *ui.Context) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c).Label("composer outbox").Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
+	ui.Row(c).Label("composer outbox").Width(a.chatColumnWidth(c)).
 		Margin(0, ui.Auto, 4, ui.Auto).Shrink(0).Children(func() {
 		ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
 	})
@@ -941,7 +975,7 @@ func (a *App) outboxStrip(c *ui.Context) {
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
-	box := ui.Column(c).Label("composer").Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
+	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
 		Margin(0, ui.Auto).Padding(8).Radius(12).Shrink(0).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 	box.Children(func() {
@@ -1061,7 +1095,10 @@ func (a *App) statusIcon(c *ui.Context, r Run, key string) {
 
 func (a *App) statusIconWith(c *ui.Context, r Run, key string, color ui.Color) {
 	if r.Status == "working" {
-		a.spinner(c, key, color)
+		ic := ui.Icon(c, sbWorking.rest).FontSize(13).TextColor(color)
+		if !c.Preferences().ReduceMotion {
+			ic.Rotate(ic.Loop(key, sidebarWorkingPeriod, ui.Linear) * 360)
+		}
 		return
 	}
 	ui.Icon(c, statusIcon(r)).FontSize(13).TextColor(color).Tooltip(statusTip(r))
@@ -1122,27 +1159,11 @@ func primaryIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bo
 	}
 }
 
-// statusIcon returns the glyph for a run's state, without drawing it.
+// statusIcon returns the glyph for a run's state, without drawing it. The
+// state word stays in the tooltip; a blocked run is the same roadblock
+// whichever kind of answer it waits for.
 func statusIcon(r Run) *ui.SVG {
-	switch r.Status {
-	case "blocked":
-		switch r.StatusKind {
-		case "permission":
-			return iconLock
-		case "question":
-			return iconHelp
-		case "auth":
-			return iconKey
-		default:
-			return iconHelp
-		}
-	case "done":
-		return iconCheck
-	case "error", "lost", "removed":
-		return iconAlert
-	default:
-		return iconDot
-	}
+	return sidebarRunStatusIcon(r).rest
 }
 
 // runStatusLabel is what the sidebar says for a run's state. The wire

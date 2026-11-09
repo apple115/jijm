@@ -22,8 +22,18 @@ const (
 	// ('420v'): two planes, luma and interleaved Cb/Cr, video range.
 	pixelFormatNV12         uint32 = 0x34323076 // '420v'
 	pixelBufferLockReadOnly uint64 = 1
-	defaultMaxWidth                = 1280
-	completionTimeout              = 15 * time.Second
+	// defaultMaxWidth matches computer.MaxCaptureWidth: a Retina window keeps
+	// its native backing pixels up to this ceiling, and a caller that passes
+	// no width gets the same quality.
+	defaultMaxWidth   = 2560
+	completionTimeout = 15 * time.Second
+
+	// sizeCheckInterval is how often a polled capture re-reads the window's
+	// bounds. A resized window would otherwise keep the old configuration
+	// pixel size and stretch its picture; a quarter second keeps a drag
+	// resize responsive without querying the window server on all 10 fps
+	// ticks.
+	sizeCheckInterval = 250 * time.Millisecond
 
 	// defaultPollFPS is the fallback sampling rate when the caller does not ask
 	// for a positive one.
@@ -96,6 +106,12 @@ type captureState struct {
 	onFrame  func(Frame)
 	interval time.Duration
 
+	// resize returns the stream size the window needs now, or zero sizes
+	// when the bounds cannot be read. configWidth and configHeight are the
+	// size the configuration currently carries.
+	resize                    func() (int, int)
+	configWidth, configHeight int
+
 	done    chan struct{}
 	loop    sync.WaitGroup
 	pending sync.WaitGroup
@@ -147,13 +163,49 @@ func (s *captureState) run(filter, config objc.ID) {
 	s.capture(filter, config)
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
+	nextSizeCheck := time.Now().Add(sizeCheckInterval)
 	for {
 		select {
 		case <-s.done:
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			if !now.Before(nextSizeCheck) {
+				nextSizeCheck = now.Add(sizeCheckInterval)
+				s.refreshSize(config)
+			}
 			s.capture(filter, config)
 		}
+	}
+}
+
+// nextSize reports a new configuration size when the window changed and no
+// capture is reading the configuration. It records the size so the next
+// check does not rewrite the same values.
+func (s *captureState) nextSize() (width, height int, changed bool) {
+	if s.resize == nil || s.stopped.Load() || s.inFlight.Load() {
+		return 0, 0, false
+	}
+	width, height = s.resize()
+	if width <= 0 || height <= 0 ||
+		(width == s.configWidth && height == s.configHeight) {
+		return 0, 0, false
+	}
+	s.configWidth, s.configHeight = width, height
+	return width, height, true
+}
+
+// refreshSize updates the configuration when the mirrored window changed
+// size. It runs only between captures, so no screenshot is reading the
+// configuration while its width and height change.
+func (s *captureState) refreshSize(config objc.ID) {
+	width, height, changed := s.nextSize()
+	if !changed {
+		return
+	}
+	config.Send(selSetWidth, int64(width))
+	config.Send(selSetHeight, int64(height))
+	if capturelog.Enabled() {
+		capturelog.Logf("native-resize config=%dx%d", width, height)
 	}
 }
 
@@ -644,6 +696,20 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 	}
 
 	state := newCaptureState(onFrame, fps)
+	state.configWidth, state.configHeight = configWidth, configHeight
+	// A window resize changes its point size without changing the display
+	// scale, so the configuration follows the live bounds while the capture
+	// runs. The read happens on the capture goroutine, never concurrently
+	// with a configured screenshot.
+	state.resize = func() (int, int) {
+		current, err := b.lookupWindow(windowID)
+		if err != nil || current.W < minStreamSide || current.H < minStreamSide {
+			// A minimized or closing window has no usable bounds; keep the
+			// last configuration instead of shrinking to placeholders.
+			return 0, 0
+		}
+		return streamSize(current.W, current.H, scale, maxWidth)
+	}
 	if capturelog.Enabled() {
 		readWidth := objc.Send[int64](config, selWidth)
 		readHeight := objc.Send[int64](config, selHeight)

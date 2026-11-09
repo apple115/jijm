@@ -73,7 +73,7 @@ func (a *App) shellEntry(c *ui.Context) {
 	if disabled {
 		tip += "\nhc 不可用"
 	}
-	ui.Row(c).Width(min(chatContentWidth, a.chatPaneWidth(c)-32)).
+	ui.Row(c).Width(a.chatColumnWidth(c)).
 		Margin(4, ui.Auto, 10, ui.Auto).Shrink(0).Children(func() {
 		b := ui.ButtonBase(c).Label("open shell").Tooltip(tip).
 			Disabled(disabled).Padding(4, 6).Radius(6).MaxWidthPercent(100).Children(func() {

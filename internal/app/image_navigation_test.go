@@ -82,6 +82,37 @@ func TestPreviewWheelAndDragChangeRenderedPicture(t *testing.T) {
 	}
 }
 
+// The canvas around a fitted picture is blank: clicking it closes the
+// preview, while clicking the picture itself never does.
+func TestPreviewBlankClickDismisses(t *testing.T) {
+	a, tt := navigationTester(t)
+	r, ok := tt.Find("navigation picture")
+	if !ok {
+		t.Fatal("viewport absent")
+	}
+	fw, _ := a.imagePreview.fitted(r.W, r.H)
+	if fw >= r.W {
+		t.Fatalf("fixture has no blank gutter: picture %v viewport %v", fw, r.W)
+	}
+	src := a.imagePreview.src
+	tt.ClickAt(r.X+4, r.Y+r.H/2)
+	tt.Frame()
+	if a.imagePreview.open {
+		t.Fatal("clicking the blank canvas kept the preview open")
+	}
+
+	a.openImagePreview(src, "navigation picture")
+	tt.Frame()
+	if r, ok = tt.Find("navigation picture"); !ok {
+		t.Fatal("preview did not reopen")
+	}
+	tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.Frame()
+	if !a.imagePreview.open {
+		t.Fatal("clicking the picture itself closed the preview")
+	}
+}
+
 func TestPreviewZoomLimitsDragEdgesAndResize(t *testing.T) {
 	a, tt := navigationTester(t)
 	r, _ := tt.Find("navigation picture")

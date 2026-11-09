@@ -215,6 +215,15 @@ type App struct {
 	// each frame, so it lives here rather than in a document.
 	sidebarState sidebarViewState
 
+	// deleteDwell is the shortest time a confirmed chat deletion keeps its
+	// row on screen. The sidecar closes in the background; the row leaves
+	// at the later of that close and this dwell. Tests shorten it.
+	deleteDwell time.Duration
+	// deleting holds chats whose deletion is confirmed but not yet applied
+	// to a.chats. Their rows stay visible and inert until the sidecar has
+	// closed and the dwell passed. UI thread only.
+	deleting map[string]*chatDeleteState
+
 	// chatSearch is the conversation's find bar (chat_search.go).
 	chatSearch     chatSearchState
 	chatNavigation chatNavigationState
@@ -447,6 +456,8 @@ func New(hcPath string) *App {
 		chatImageLoading: make(map[string]bool),
 		browser:          browserPanelState{tabs: []*browserTab{{}}},
 		cwd:              cwd,
+		deleteDwell:      260 * time.Millisecond,
+		deleting:         make(map[string]*chatDeleteState),
 	}
 
 	a.runsList.Selected = &a.selectedShownIdx
@@ -638,6 +649,9 @@ func (a *App) Stop() {
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
 		a.chatsSaveTimer = nil
+	}
+	for _, st := range a.deleting {
+		stopChatDeleteTimer(st)
 	}
 	if a.cancel != nil {
 		a.cancel()

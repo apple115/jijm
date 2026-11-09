@@ -8,6 +8,10 @@ import (
 
 const imagePreviewMaxZoom = 16
 
+// A press that travels further than imagePreviewClickSlop is a pan, not a
+// click on the canvas.
+const imagePreviewClickSlop = 3
+
 // imagePreviewState holds only decoded pixels and navigation state. Link
 // loads use request to discard late answers after closing or opening another.
 type imagePreviewState struct {
@@ -20,6 +24,9 @@ type imagePreviewState struct {
 	x, y         float32
 	drag         bool
 	lastX, lastY float32
+	downX, downY float32
+	moved        bool
+	dismiss      bool
 }
 
 // openImagePreview shares the already decoded thumbnail with the overlay.
@@ -42,6 +49,15 @@ func (p *imagePreviewState) constrain(w, h float32) {
 	bx, by := max(0, (fw*p.zoom-w)/2), max(0, (fh*p.zoom-h)/2)
 	p.x = min(bx, max(-bx, p.x))
 	p.y = min(by, max(-by, p.y))
+}
+
+// onImage reports whether a point in the viewport's local coordinates lands
+// on the drawn picture rather than on the canvas beside it.
+func (p *imagePreviewState) onImage(w, h, x, y float32) bool {
+	fw, fh := p.fitted(w, h)
+	iw, ih := fw*p.zoom, fh*p.zoom
+	left, top := (w-iw)/2+p.x, (h-ih)/2+p.y
+	return x >= left && x <= left+iw && y >= top && y <= top+ih
 }
 
 func (p *imagePreviewState) zoomAt(w, h, x, y, factor float32) {
@@ -78,10 +94,15 @@ func (p *imagePreviewState) input(ev ui.InputEvent, w, h float32) bool {
 			return false
 		}
 		p.drag, p.lastX, p.lastY = true, ev.X, ev.Y
+		p.downX, p.downY, p.moved = ev.X, ev.Y, false
 		return true
 	case ui.InputPointerMove:
 		if !p.drag {
 			return false
+		}
+		if !p.moved && (max(ev.X-p.downX, p.downX-ev.X) > imagePreviewClickSlop ||
+			max(ev.Y-p.downY, p.downY-ev.Y) > imagePreviewClickSlop) {
+			p.moved = true
 		}
 		p.x += ev.X - p.lastX
 		p.y += ev.Y - p.lastY
@@ -93,13 +114,20 @@ func (p *imagePreviewState) input(ev ui.InputEvent, w, h float32) bool {
 			return false
 		}
 		p.drag = false
+		// A press that never moved is a click. On the picture it still only
+		// takes focus; the letterboxed blank beside a fitted picture closes,
+		// like the margin and the X.
+		if !p.moved && !p.onImage(w, h, ev.X, ev.Y) {
+			p.dismiss = true
+		}
 		return true
 	}
 	return false
 }
 
 // DialogBase owns Escape and focus restoration. The image viewport captures
-// drags, including releases outside it; only the margin and X close by click.
+// drags, including releases outside it; a click on the canvas beside a fitted
+// picture closes, as do the margin and the X.
 func (a *App) imagePreviewView(c *ui.Context) {
 	p := &a.imagePreview
 	if !p.open {
@@ -119,6 +147,9 @@ func (a *App) imagePreviewView(c *ui.Context) {
 			p.constrain(vw, vh)
 			viewport := ui.Box(c).Fill().Clip().Focusable().Label(p.label)
 			viewport.HandleInput(func(ev ui.InputEvent) bool { return p.input(ev, vw, vh) })
+			if p.dismiss {
+				p.dismiss, p.open = false, false
+			}
 			if p.zoom > 1 {
 				if p.drag {
 					viewport.Cursor(ui.CursorGrabbing)

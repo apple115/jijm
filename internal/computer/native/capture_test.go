@@ -50,6 +50,46 @@ func TestCaptureStateSingleFlight(t *testing.T) {
 	state.endCapture()
 }
 
+func TestCaptureStateFollowsWindowResize(t *testing.T) {
+	state := newCaptureState(func(Frame) {}, 10)
+	state.configWidth, state.configHeight = 1280, 720
+
+	// A resized window produces one configuration change.
+	state.resize = func() (int, int) { return 2560, 1440 }
+	if width, height, changed := state.nextSize(); !changed || width != 2560 || height != 1440 {
+		t.Fatalf("resize = %dx%d changed=%v, want 2560x1440", width, height, changed)
+	}
+	if _, _, changed := state.nextSize(); changed {
+		t.Fatal("the same size was applied twice")
+	}
+
+	// Unreadable bounds leave the configuration alone.
+	state.resize = func() (int, int) { return 0, 0 }
+	if _, _, changed := state.nextSize(); changed {
+		t.Fatal("unreadable bounds changed the configuration")
+	}
+
+	// A capture in flight owns the configuration until it completes.
+	state.resize = func() (int, int) { return 800, 600 }
+	if !state.beginCapture() {
+		t.Fatal("capture slot was busy")
+	}
+	if _, _, changed := state.nextSize(); changed {
+		t.Fatal("the configuration changed while a capture was in flight")
+	}
+	state.endCapture()
+	if width, height, changed := state.nextSize(); !changed || width != 800 || height != 600 {
+		t.Fatalf("resize after the capture = %dx%d changed=%v, want 800x600", width, height, changed)
+	}
+
+	// A stopped capture never reconfigures again.
+	state.stopped.Store(true)
+	state.resize = func() (int, int) { return 1920, 1080 }
+	if _, _, changed := state.nextSize(); changed {
+		t.Fatal("a stopped capture reconfigured")
+	}
+}
+
 func TestCopyPlane(t *testing.T) {
 	// 2 rows of 3 bytes with two bytes of row padding.
 	src := []byte{
@@ -158,24 +198,30 @@ func TestStreamSize(t *testing.T) {
 		maxWidth         int
 		wantW, wantH     int
 	}{
-		{"retina width capped", 2560, 1410, 2, 1280, 1280, 705},
-		{"retina window at point size capped", 924, 650, 2, 1280, 1280, 900},
-		{"already within max width", 800, 600, 1, 1280, 800, 600},
-		{"point size capped", 2560, 1410, 1, 1280, 1280, 705},
-		{"fractional aspect kept", 3000, 1000, 1, 1280, 1280, 427},
-		{"zero scale falls back", 800, 600, 0, 1280, 800, 600},
-		{"negative scale falls back", 800, 600, -2, 1280, 800, 600},
-		{"NaN scale falls back", 800, 600, math.NaN(), 1280, 800, 600},
-		{"positive infinity scale falls back", 800, 600, math.Inf(1), 1280, 800, 600},
-		{"negative infinity scale falls back", 800, 600, math.Inf(-1), 1280, 800, 600},
-		{"tiny scale falls back", 100, 50, 0.01, 1280, 100, 50},
-		{"fallback clamped to max width", 2560, 1410, math.NaN(), 1280, 1280, 705},
-		{"fallback height floored", 4000, 20, 0.001, 1280, 1280, 16},
-		{"degenerate window", 0, 0, 1, 1280, 16, 16},
-		{"2x2 window never yields 2x2", 2, 2, 1, 1280, 16, 16},
-		{"small window below stream minimum", 8, 8, 1, 1280, 16, 16},
-		{"minimum stream side kept", 16, 16, 1, 1280, 16, 16},
-		{"default max width", 2000, 1000, 1, 0, 1280, 640},
+		{"retina width capped at the ceiling", 2560, 1410, 2, 2560, 2560, 1410},
+		{"retina window below the ceiling", 924, 650, 2, 2560, 1848, 1300},
+		{"retina 1280 point window hits the ceiling", 1280, 720, 2, 2560, 2560, 1440},
+		{"already within max width", 800, 600, 1, 2560, 800, 600},
+		{"native width below the ceiling", 1920, 1080, 1, 2560, 1920, 1080},
+		{"point size at the ceiling", 2560, 1410, 1, 2560, 2560, 1410},
+		{"point size above the ceiling", 3000, 1500, 1, 2560, 2560, 1280},
+		{"fractional aspect kept", 3000, 1000, 1, 2560, 2560, 853},
+		{"fractional scale kept", 1440, 900, 1.5, 2560, 2160, 1350},
+		{"half scale kept", 1600, 1000, 0.5, 2560, 800, 500},
+		{"zero scale falls back", 800, 600, 0, 2560, 800, 600},
+		{"negative scale falls back", 800, 600, -2, 2560, 800, 600},
+		{"NaN scale falls back", 800, 600, math.NaN(), 2560, 800, 600},
+		{"positive infinity scale falls back", 800, 600, math.Inf(1), 2560, 800, 600},
+		{"negative infinity scale falls back", 800, 600, math.Inf(-1), 2560, 800, 600},
+		{"tiny scale falls back", 100, 50, 0.01, 2560, 100, 50},
+		{"fallback clamped to max width", 3000, 1500, math.NaN(), 2560, 2560, 1280},
+		{"fallback height floored", 4000, 20, 0.001, 2560, 2560, 16},
+		{"degenerate window", 0, 0, 1, 2560, 16, 16},
+		{"2x2 window never yields 2x2", 2, 2, 1, 2560, 16, 16},
+		{"small window below stream minimum", 8, 8, 1, 2560, 16, 16},
+		{"minimum stream side kept", 16, 16, 1, 2560, 16, 16},
+		{"default max width keeps a window below the ceiling", 2000, 1000, 1, 0, 2000, 1000},
+		{"default max width caps a wide window", 3000, 1500, 1, 0, 2560, 1280},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -184,6 +230,29 @@ func TestStreamSize(t *testing.T) {
 				t.Fatalf("streamSize(%v, %v, %v, %d) = %dx%d, want %dx%d",
 					test.windowW, test.windowH, test.scale, test.maxWidth,
 					gotW, gotH, test.wantW, test.wantH)
+			}
+		})
+	}
+}
+
+func TestClampStreamWidth(t *testing.T) {
+	tests := []struct {
+		name          string
+		width, height float64
+		maxWidth      int
+		wantW, wantH  float64
+	}{
+		{"below the cap unchanged", 1280, 720, 2560, 1280, 720},
+		{"at the cap unchanged", 2560, 1440, 2560, 2560, 1440},
+		{"above the cap keeps the aspect", 5120, 2880, 2560, 2560, 1440},
+		{"fractional aspect kept", 3000, 1000, 2560, 2560, 1000.0 * 2560.0 / 3000.0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotW, gotH := clampStreamWidth(test.width, test.height, test.maxWidth)
+			if math.Abs(gotW-test.wantW) > 1e-9 || math.Abs(gotH-test.wantH) > 1e-9 {
+				t.Fatalf("clampStreamWidth(%v, %v, %d) = %vx%v, want %vx%v",
+					test.width, test.height, test.maxWidth, gotW, gotH, test.wantW, test.wantH)
 			}
 		})
 	}

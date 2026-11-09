@@ -17,6 +17,9 @@ func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.runs = []Run{{ID: "r1", Terminal: "t7", State: "working", Project: "p1", ChatID: chat.meta.ID}}
+	// The artboard tests draw the opened Runs section; the folded default
+	// has its own tests.
+	a.sidebarView().runsOpen = true
 	return a, tt
 }
 

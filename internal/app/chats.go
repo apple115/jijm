@@ -78,10 +78,6 @@ type chatState struct {
 	draft       string
 	images      []ChatImage // attached to this chat's composer
 	list        ui.ListState
-	// closeHandle is the sidebar row's close button, so the delete
-	// confirmation can open as a popover under that row instead of a
-	// window modal.
-	closeHandle ui.Handle
 	seq         int
 	generation  int
 

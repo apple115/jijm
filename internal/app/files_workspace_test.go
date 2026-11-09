@@ -252,12 +252,19 @@ func TestFilesSearchDropsOldTargetAndOldQuery(t *testing.T) {
 func TestFilesWorkspaceWideNarrowAndEditing(t *testing.T) {
 	a := filesWorkspaceFixture()
 	tt := ui.NewTester(a.View, 1280, 800)
-	if !tt.HasText("files editor") || !tt.HasText("files navigation") || !tt.HasText("files saved") {
+	if !tt.HasText("files editor") || !tt.HasText("files saved") || !tt.HasText("files tree toggle") {
 		t.Fatalf("wide missing: %q", tt.Texts())
 	}
-	nav, _ := tt.Find("files navigation")
-	doc, _ := tt.Find("files document")
-	if doc.X < nav.X+nav.W-1 || doc.W < 200 {
+	if tt.HasText("files navigation") {
+		t.Fatalf("file preview showed the tree unasked: %q", tt.Texts())
+	}
+	if err := tt.Click("files tree toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	nav, navOK := tt.Find("files navigation")
+	doc, docOK := tt.Find("files document")
+	if !navOK || !docOK || doc.X < nav.X+nav.W-1 || doc.W < 200 {
 		t.Fatalf("bad split nav=%+v doc=%+v", nav, doc)
 	}
 	if err := tt.Click("files editor"); err != nil {
@@ -285,6 +292,112 @@ func TestFilesWorkspaceWideNarrowAndEditing(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("files editor") || a.files.workspace.document.text != draft {
 		t.Fatal("480px did not restore editor/draft")
+	}
+}
+
+// A file opened from chat or the terminal is being read, not browsed: the
+// tree stays out of the way until the search row's control asks for it.
+func TestFilesPreviewHidesNavigationUntilAsked(t *testing.T) {
+	a := filesWorkspaceFixture()
+	tt := ui.NewTester(a.View, 1280, 800)
+	if tt.HasText("files navigation") {
+		t.Fatalf("preview showed the tree unasked: %q", tt.Texts())
+	}
+	doc, ok := tt.Find("files document")
+	if !ok {
+		t.Fatal("missing files document")
+	}
+	ws, ok := tt.Find("files workspace")
+	if !ok {
+		t.Fatal("missing files workspace")
+	}
+	if int(doc.X) != int(ws.X) || int(doc.W) != int(ws.W) {
+		t.Fatalf("document does not fill the workspace: doc=%+v workspace=%+v", doc, ws)
+	}
+	if !tt.HasText("files tree toggle") {
+		t.Fatalf("missing tree toggle: %q", tt.Texts())
+	}
+	if err := tt.Click("files tree toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	nav, ok := tt.Find("files navigation")
+	if !ok {
+		t.Fatalf("toggle did not show the tree: %q", tt.Texts())
+	}
+	doc, _ = tt.Find("files document")
+	if doc.X < nav.X+nav.W-1 {
+		t.Fatalf("tree overlaps the document: nav=%+v doc=%+v", nav, doc)
+	}
+	if err := tt.Click("files tree toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("files navigation") {
+		t.Fatalf("toggle did not hide the tree: %q", tt.Texts())
+	}
+}
+
+// Browsing a directory is the tree's purpose, so it keeps its column and
+// offers no control that would hide it.
+func TestFilesDirectoryBrowseKeepsTree(t *testing.T) {
+	a := filesWorkspaceFixture()
+	a.files.req = filesRequest{target: a.files.req.target, dir: a.files.req.target.root}
+	a.files.workspace.document = filesDocument{}
+	a.files.data = filesData{dir: a.files.req.target.root, entries: []pathEntry{{Name: "main.go", Dir: false}, {Name: "internal", Dir: true}}}
+	tt := ui.NewTester(a.View, 1280, 800)
+	if !tt.HasText("files navigation") {
+		t.Fatalf("directory browse lost the tree: %q", tt.Texts())
+	}
+	if tt.HasText("files tree toggle") {
+		t.Fatalf("directory browse offered a tree toggle: %q", tt.Texts())
+	}
+}
+
+// Opening the tree is a choice for the whole session: the next file shown
+// in the workspace keeps it, until the same control hides it again.
+func TestFilesTreeStaysOpenAcrossFiles(t *testing.T) {
+	a := filesWorkspaceFixture()
+	tt := ui.NewTester(a.View, 1280, 800)
+	if err := tt.Click("files tree toggle"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.files.workspace.treeOpen {
+		t.Fatal("toggle did not keep the tree open")
+	}
+	fake := &fakeFilesRPC{execRes: okExec(`{"text":"package other\n","revision":"rev-2"}`)}
+	a.files.rpc = fake
+	posted := make(chan func(), 1)
+	a.post = func(fn func()) { posted <- fn }
+	a.beginFilesNavigation(filesRequest{target: a.files.req.target, file: "/srv/workspace/other.go"})
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("file read did not complete")
+	}
+	tt.Frame()
+	if a.files.workspace.document.path != "/srv/workspace/other.go" {
+		t.Fatalf("document = %q", a.files.workspace.document.path)
+	}
+	if !tt.HasText("files navigation") {
+		t.Fatalf("another file closed the tree: %q", tt.Texts())
+	}
+}
+
+// Search results live in the tree's column, so submitting a query brings
+// the column back rather than searching into a hidden pane.
+func TestFilesSearchRevealsTree(t *testing.T) {
+	a := filesWorkspaceFixture()
+	w := &a.files.workspace
+	if w.treeOpen {
+		t.Fatal("preview started with the tree open")
+	}
+	w.query = "main"
+	a.searchFiles()
+	if !w.treeOpen {
+		t.Fatal("search left the results column hidden")
 	}
 }
 

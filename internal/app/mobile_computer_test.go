@@ -283,6 +283,157 @@ func TestMobileComputerFallsBackToJPEGAndSaysSo(t *testing.T) {
 	}
 }
 
+// frameRecordingEncoder keeps every picture the loop hands it, so a test can
+// see the size the mobile stream prepares before encoding.
+type frameRecordingEncoder struct {
+	mu     sync.Mutex
+	frames []computer.Frame
+}
+
+func (e *frameRecordingEncoder) Encode(frame computer.Frame) (mobileEncodedVideo, error) {
+	e.mu.Lock()
+	e.frames = append(e.frames, frame)
+	e.mu.Unlock()
+	return mobileEncodedVideo{
+		data:      []byte{1},
+		mediaType: remote.ComputerMediaH264,
+		keyframe:  true,
+		width:     frame.W,
+		height:    frame.H,
+	}, nil
+}
+
+func (e *frameRecordingEncoder) SetBitrate(int) {}
+func (e *frameRecordingEncoder) ForceKeyframe() {}
+func (e *frameRecordingEncoder) Close()         {}
+
+func (e *frameRecordingEncoder) last() (computer.Frame, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.frames) == 0 {
+		return computer.Frame{}, false
+	}
+	return e.frames[len(e.frames)-1], true
+}
+
+func TestMobileComputerScalesWideCaptureBeforeEncoding(t *testing.T) {
+	backend := &fakeComputerBackend{
+		perms:   computer.Permissions{ScreenCapture: true, Accessibility: true},
+		windows: []computer.Window{{ID: 42, PID: 7, Owner: "Safari", Name: "Docs", W: 2560, H: 1440, OnScreen: true}},
+	}
+	manager := computer.NewManager(backend)
+	manager.Start()
+	t.Cleanup(manager.Stop)
+	ctx := context.Background()
+	if _, err := manager.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Mirror(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	// The capture is now native-width; the phone must still receive the old
+	// 1280-wide maximum.
+	backend.emit(mobileTestNoise(2560, 1440))
+
+	encoder := &frameRecordingEncoder{}
+	m := &mobileComputer{newEncoder: func(mobileEncoderConfig) (mobileVideoEncoder, error) {
+		return encoder, nil
+	}}
+	m.watch(manager, "sharp")
+	t.Cleanup(func() { m.unwatch() })
+
+	waitMobile(t, 5*time.Second, func() bool {
+		return m.pending.Load() != nil
+	})
+	frame, ok := m.take()
+	if !ok {
+		t.Fatal("no encoded frame")
+	}
+	input, ok := encoder.last()
+	if !ok {
+		t.Fatal("the encoder saw no frame")
+	}
+	if input.W != 1280 || input.H != 720 {
+		t.Fatalf("encoder input = %dx%d, want 1280x720", input.W, input.H)
+	}
+	if frame.width != input.W || frame.height != input.H {
+		t.Fatalf("frame header = %dx%d, encoded input %dx%d", frame.width, frame.height, input.W, input.H)
+	}
+	if len(frame.data) > remote.MaxComputerFrameBytes {
+		t.Fatalf("published %d bytes, over the %d-byte budget", len(frame.data), remote.MaxComputerFrameBytes)
+	}
+}
+
+// oversizedMobileVideoEncoder returns an over-budget picture once, then a
+// small one, so a test can see the loop refuse the first.
+type oversizedMobileVideoEncoder struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (e *oversizedMobileVideoEncoder) Encode(frame computer.Frame) (mobileEncodedVideo, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.calls++
+	size := 1
+	if e.calls == 1 {
+		size = remote.MaxComputerFrameBytes + 1
+	}
+	return mobileEncodedVideo{
+		data:      make([]byte, size),
+		mediaType: remote.ComputerMediaH264,
+		keyframe:  true,
+		width:     frame.W,
+		height:    frame.H,
+	}, nil
+}
+
+func (e *oversizedMobileVideoEncoder) SetBitrate(int) {}
+func (e *oversizedMobileVideoEncoder) ForceKeyframe() {}
+func (e *oversizedMobileVideoEncoder) Close()         {}
+
+func TestMobileComputerNeverPublishesAnOversizedFrame(t *testing.T) {
+	backend := &fakeComputerBackend{
+		perms:   computer.Permissions{ScreenCapture: true, Accessibility: true},
+		windows: []computer.Window{{ID: 42, W: 640, H: 360}},
+	}
+	manager := computer.NewManager(backend)
+	manager.Start()
+	t.Cleanup(manager.Stop)
+	ctx := context.Background()
+	if _, err := manager.List(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Mirror(ctx, 42); err != nil {
+		t.Fatal(err)
+	}
+	backend.emit(computerTestFrame(640, 360, 1))
+
+	encoder := &oversizedMobileVideoEncoder{}
+	m := &mobileComputer{newEncoder: func(mobileEncoderConfig) (mobileVideoEncoder, error) {
+		return encoder, nil
+	}}
+	m.watch(manager, "auto")
+	t.Cleanup(func() { m.unwatch() })
+
+	waitMobile(t, 5*time.Second, func() bool {
+		return m.pending.Load() != nil
+	})
+	frame, ok := m.take()
+	if !ok {
+		t.Fatal("no encoded frame")
+	}
+	if len(frame.data) != 1 {
+		t.Fatalf("published %d bytes, want the replacement picture", len(frame.data))
+	}
+	encoder.mu.Lock()
+	calls := encoder.calls
+	encoder.mu.Unlock()
+	if calls < 2 {
+		t.Fatalf("encoder ran %d time(s), want the oversized picture retried", calls)
+	}
+}
+
 func waitMobile(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

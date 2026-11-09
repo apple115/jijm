@@ -21,6 +21,7 @@ func TestSidebarRunClickRevealsItsOwnChatAndCard(t *testing.T) {
 	a.runs = []Run{{ID: "r1", ChatID: second.meta.ID, Terminal: "t7", Name: "worker",
 		State: "live", Status: "done", Turn: 1}}
 	a.syncChats()
+	a.sidebarView().runsOpen = true
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	if a.activeChatID != first.meta.ID {

@@ -300,7 +300,7 @@ func TestComputerPanelSmoke(t *testing.T) {
 	if !a.computer.mirroring {
 		t.Fatalf("not mirroring after choosing a window: %+v", &a.computer)
 	}
-	if id, fps, maxWidth, _ := fake.capture(); id != 42 || fps != 10 || maxWidth != 1280 {
+	if id, fps, maxWidth, _ := fake.capture(); id != 42 || fps != 10 || maxWidth != computer.MaxCaptureWidth {
 		t.Fatalf("capture = %d, %d fps, max %d", id, fps, maxWidth)
 	}
 	if !tt.HasText("等待画面") {

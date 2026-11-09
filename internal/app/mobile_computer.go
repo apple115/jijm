@@ -45,9 +45,15 @@ const (
 	computerBitratePeriod = 2 * time.Second
 )
 
+// mobileComputerMaxWidth is the widest picture the phone's encoder takes.
+// The capture can now be up to computer.MaxCaptureWidth (2560) wide, but the
+// phone stream keeps its old ceiling: encoding a wider picture would multiply
+// H.264 memory copies and bandwidth without a visible gain on a phone.
+const mobileComputerMaxWidth = 1280
+
 // mobileComputerProfile maps a protocol profile to picture width, frame
-// cadence and bitrate range. Widths are targets, never upscales; the capture
-// itself is capped at 1280 px.
+// cadence and bitrate range. Widths are targets, never upscales, and never
+// exceed mobileComputerMaxWidth.
 type mobileComputerProfile struct {
 	name           string
 	width          int
@@ -393,7 +399,10 @@ func (m *mobileComputer) run(gen uint64, stop chan struct{}, manager *computer.M
 		}
 		lastCRC, haveCRC = crc, true
 
-		targetWidth := min(profile.width, frame.W)
+		// The desktop capture may be much wider than the phone needs. Scale
+		// it down here, once, so the encoder and the wire keep their old
+		// size and byte budget.
+		targetWidth := min(profile.width, mobileComputerMaxWidth, frame.W)
 		if targetWidth < 2 {
 			lastEncode = time.Now()
 			continue

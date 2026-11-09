@@ -180,7 +180,7 @@ func TestDestructiveConfirmationFocusAndRefusal(t *testing.T) {
 		if b == nil {
 			t.Fatal("no chat")
 		}
-		a.requestDeleteChat(b.meta.ID, nil)
+		a.requestDeleteChat(b.meta.ID)
 		tt.Frame()
 		if !tt.Focused("cancel delete") {
 			t.Fatalf("cancel does not take the initial focus: %q", tt.Texts())

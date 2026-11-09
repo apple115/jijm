@@ -213,13 +213,14 @@ func TestRenameProjectPersistsToTheProjectsDocument(t *testing.T) {
 
 func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 	a := New("")
+	a.deleteDwell = 0
 	chats := loadedChats(a, "chat 1", "chat 2")
 	a.runs = []Run{
 		{ID: "r1", ChatID: chats[1].meta.ID, State: "live", Terminal: "t7"},
 		{ID: "r2", ChatID: chats[1].meta.ID, State: "finished", Terminal: "t8"},
 	}
 
-	a.requestDeleteChat(chats[1].meta.ID, nil)
+	a.requestDeleteChat(chats[1].meta.ID)
 	if !a.confirmDialog.open || a.confirmDialog.name != "chat 2" {
 		t.Fatalf("dialog %+v", a.confirmDialog)
 	}
@@ -232,10 +233,17 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 		t.Fatalf("cancel deleted: %d chats", len(a.chats))
 	}
 
-	a.requestDeleteChat(chats[1].meta.ID, nil)
+	a.requestDeleteChat(chats[1].meta.ID)
 	a.confirmDelete()
+	if len(a.chats) != 2 || !a.chatDeleting(chats[1].meta.ID) {
+		t.Fatalf("confirm removed the chat before its sidecar closed: %+v", a.chats)
+	}
+	finishPendingChatDeletes(a)
 	if len(a.chats) != 1 || a.chats[0].meta.Title != "chat 1" {
 		t.Fatalf("chats after delete %+v", a.chats)
+	}
+	if a.chatDeleting(chats[1].meta.ID) || len(a.deleting) != 0 {
+		t.Fatalf("delete state survived: %+v", a.deleting)
 	}
 }
 
@@ -243,7 +251,7 @@ func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
 	a := New("")
 	chats := loadedChats(a, "chat 1", "chat 2")
 
-	a.requestDeleteChat(chats[1].meta.ID, nil)
+	a.requestDeleteChat(chats[1].meta.ID)
 	if a.confirmDialog.impact != "" {
 		t.Fatalf("impact %q, want none when nothing is running", a.confirmDialog.impact)
 	}
@@ -251,6 +259,7 @@ func TestDeleteChatWithNoWorkersHasNoImpactSentence(t *testing.T) {
 
 func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	a := New("")
+	a.deleteDwell = 0
 	chats := loadedChats(a, "chat 1", "chat 2")
 	second := chats[1]
 	a.selectChat(second.meta.ID)
@@ -266,8 +275,14 @@ func TestDeleteChatClearsItsPanelsAndDraft(t *testing.T) {
 	a.terminal.address = "t9"
 	a.terminal.phase = terminalConnecting
 
-	a.requestDeleteChat(second.meta.ID, nil)
+	a.requestDeleteChat(second.meta.ID)
 	a.confirmDelete()
+	// The row and its panels stay while the sidecar closes; the removal
+	// applies the cleanup.
+	if len(a.chats) != 2 || !a.chatDeleting(second.meta.ID) {
+		t.Fatalf("the confirmed delete removed the chat early: %+v", a.chats)
+	}
+	finishPendingChatDeletes(a)
 
 	if a.toolGroups["tool:1"] {
 		t.Fatal("the deleted chat's tool group survived")
@@ -472,6 +487,7 @@ func TestChatDoubleClickRenamesAndWritesTheDocument(t *testing.T) {
 
 func TestChatContextMenuDeletesWithConfirmation(t *testing.T) {
 	a := New("")
+	a.deleteDwell = 0
 	chats := loadedChats(a, "alpha", "beta")
 	a.runs = []Run{{ID: "r1", ChatID: chats[1].meta.ID, State: "live", Terminal: "t7"}}
 	tt := ui.NewTester(a.View, 1100, 720)
@@ -500,48 +516,53 @@ func TestChatContextMenuDeletesWithConfirmation(t *testing.T) {
 		t.Fatalf("cancel deleted: %d chats", len(a.chats))
 	}
 
-	if err := tt.Click("close chat beta"); err != nil {
+	if err := tt.RightClick("chat row beta"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("删除"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.Click("confirm delete action"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame() // the row leaves on the removal tick, not in the click
 	if len(a.chats) != 1 || a.chats[0].meta.Title != "alpha" {
 		t.Fatalf("chats after delete %+v", a.chats)
 	}
 }
 
-// The row's X opens the confirmation under the row: the panel hangs below
-// the button with its right edge on the button's, not centered over the
-// window, and outside clicks or Escape dismiss it without deleting.
-func TestChatRowCloseConfirmationAnchorsUnderTheButton(t *testing.T) {
+// A chat row has no close button: deleting is reached from its context
+// menu, and the confirmation is the centered modal. Cancel, an outside
+// click and Escape all leave the conversation in place.
+func TestChatDeleteConfirmationFromContextMenu(t *testing.T) {
 	a := New("")
+	a.deleteDwell = 0
 	loadedChats(a, "alpha", "beta")
 	tt := ui.NewTester(a.View, 1100, 720)
 
-	if err := tt.Click("close chat beta"); err != nil {
-		t.Fatal(err)
+	for _, label := range []string{"close chat alpha", "close chat beta"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("chat row still carries %q", label)
+		}
 	}
+	open := func() {
+		t.Helper()
+		if err := tt.RightClick("chat row beta"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem("删除"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
 	if !a.confirmDialog.open {
-		t.Fatal("close did not ask first")
+		t.Fatal("delete did not ask first")
 	}
-	panel, ok := tt.Find("close chat confirmation")
-	if !ok {
-		t.Fatalf("no confirmation panel: %q", tt.Texts())
+	if _, ok := tt.Find("close chat confirmation"); ok {
+		t.Fatal("the removed row-button popover is still used")
 	}
-	btn, ok := tt.Find("close chat beta")
-	if !ok {
-		t.Fatal("no close button")
-	}
-	t.Logf("confirmation panel %+v, close button %+v", panel, btn)
-	if panel.Y < btn.Y+btn.H {
-		t.Errorf("panel at %+v is not below the close button %+v", panel, btn)
-	}
-	if dx := panel.X + panel.W - (btn.X + btn.W); dx < -8 || dx > 8 {
-		t.Errorf("panel right edge is %.1f DIP off the button's", dx)
-	}
-	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "close chat confirmation"); got != 1 {
-		t.Fatalf("%d confirmation panels", got)
+	if !tt.HasText("beta") {
+		t.Fatalf("confirmation missing the chat name: %q", tt.Texts())
 	}
 
 	if err := tt.Click("cancel delete"); err != nil {
@@ -550,45 +571,26 @@ func TestChatRowCloseConfirmationAnchorsUnderTheButton(t *testing.T) {
 	if a.confirmDialog.open || len(a.chats) != 2 {
 		t.Fatalf("cancel: open %v, chats %d", a.confirmDialog.open, len(a.chats))
 	}
-	if _, ok := tt.Find("close chat confirmation"); ok {
-		t.Fatal("panel stayed after cancel")
-	}
 
-	if err := tt.Click("close chat beta"); err != nil {
-		t.Fatal(err)
-	}
+	open()
 	tt.ClickAt(900, 650)
 	if a.confirmDialog.open || len(a.chats) != 2 {
 		t.Fatalf("outside click: open %v, chats %d", a.confirmDialog.open, len(a.chats))
 	}
 
-	if err := tt.Click("close chat beta"); err != nil {
-		t.Fatal(err)
-	}
+	open()
 	tt.Key(0, ui.KeyEscape)
 	if a.confirmDialog.open || len(a.chats) != 2 {
 		t.Fatalf("escape: open %v, chats %d", a.confirmDialog.open, len(a.chats))
 	}
 
-	// A second click on the same X must not stack another panel.
-	if err := tt.Click("close chat beta"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("close chat beta"); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "close chat confirmation"); got != 1 {
-		t.Fatalf("%d confirmation panels after a second click", got)
-	}
-
+	open()
 	if err := tt.Click("confirm delete action"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Frame() // the removal tick follows the confirm in its own frame
 	if len(a.chats) != 1 || a.chats[0].meta.Title != "alpha" {
 		t.Fatalf("chats after delete %+v", a.chats)
-	}
-	if _, ok := tt.Find("close chat confirmation"); ok {
-		t.Fatal("panel stayed after delete")
 	}
 }
 

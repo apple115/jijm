@@ -80,7 +80,7 @@ func TestManualCaptureOneFrame(t *testing.T) {
 	t.Logf("capturing window id=%d owner=%q bounds=%.0fx%.0f", target.ID, target.Owner, target.W, target.H)
 
 	frames := make(chan Frame, 1)
-	stop, err := backend.StartCapture(target.ID, 5, 1280, func(frame Frame) {
+	stop, err := backend.StartCapture(target.ID, 5, defaultMaxWidth, func(frame Frame) {
 		select {
 		case frames <- frame:
 		default:

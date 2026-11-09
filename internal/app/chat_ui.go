@@ -562,7 +562,7 @@ func (a *App) saveChats() {
 // only the view switches. A chat whose sidecar never started gets one now.
 func (a *App) selectChat(id string) {
 	c := a.chatByID(id)
-	if c == nil || c.meta.ID == a.activeChatID {
+	if c == nil || c.meta.ID == a.activeChatID || a.chatDeleting(id) {
 		return
 	}
 	a.stashActiveMirror()
@@ -623,6 +623,13 @@ func (a *App) newChatForProject(projectID string) {
 // stay alive in hc. Deleting the active chat selects a neighbour, and an
 // empty list grows a fresh default chat.
 func (a *App) deleteChat(id string) {
+	// A direct call (a merge removed the chat, a test, or the tick that
+	// applies a confirmed delete) owns the removal; pending state for this
+	// id must not outlive it.
+	if st := a.deleting[id]; st != nil {
+		stopChatDeleteTimer(st)
+		delete(a.deleting, id)
+	}
 	idx := -1
 	for i, c := range a.chats {
 		if c.meta.ID == id {
@@ -675,8 +682,19 @@ func (a *App) deleteChat(id string) {
 // stopChat closes a chat's sidecar without touching its workers. The
 // generation bump makes the closing session's late callbacks harmless.
 func (a *App) stopChat(c *chatState) {
+	old := a.detachChatUI(c)
+	if old != nil {
+		go func() { _ = old.Close() }()
+	}
+}
+
+// detachChatUI makes a chat's current sidecar harmless and detaches it
+// from the view, returning it so the caller can close it off the UI
+// thread. A delete that waits for that close calls this directly instead
+// of stopChat, which fires the close and forgets it.
+func (a *App) detachChatUI(c *chatState) claudeSession {
 	if c == nil {
-		return
+		return nil
 	}
 	c.generation++
 	// A stopped sidecar can never answer an approval or question card.
@@ -700,9 +718,7 @@ func (a *App) stopChat(c *chatState) {
 	c.orchQueued = 0
 	c.orchProjectID = ""
 	a.mirrorActive(c)
-	if old != nil {
-		go func() { _ = old.Close() }()
-	}
+	return old
 }
 
 // appendChatItem appends one row and mirrors an active chat.
@@ -768,20 +784,15 @@ func (a *App) deriveChatTitle(c *chatState, text string) {
 	a.saveChats()
 }
 
-// chatOrchAlert reports whether a chat's sidecar is missing or failed, and
-// the tooltip that explains it. A chat that never started anything has no
-// error to show.
+// chatOrchAlert reports a sidecar that failed to start or stopped with an
+// error, and the tooltip that explains it. A chat with no live sidecar is at
+// rest — the sidecar starts with the next message — so restored conversations
+// must not all paint themselves as failed.
 func chatOrchAlert(c *chatState) (string, bool) {
-	if c == nil || c.orch != nil || c.orchStarting {
+	if c == nil || c.orch != nil || c.orchStarting || c.orchErr == "" {
 		return "", false
 	}
-	if c.orchErr != "" {
-		return c.orchErr, true
-	}
-	if len(c.items) > 0 || len(c.pending) > 0 {
-		return "Claude 编排器未运行", true
-	}
-	return "", false
+	return c.orchErr, true
 }
 
 // chatProject returns the active chat's project, tolerating the legacy

@@ -119,19 +119,59 @@ func (a *App) computerToolScreenshot(ctx context.Context) (map[string]any, error
 	return computerScreenshotPayload(pix, frame.W, frame.H, computerToolMaxImageBytes)
 }
 
-// computerScreenshotPayload encodes one RGBA frame as the MCP image payload,
-// refusing anything whose base64 form would exceed limit bytes.
+// computerScreenshotMaxShrinks bounds the retry loop after a PNG overruns
+// the payload budget. Every pass shrinks the picture, so even a 5K frame
+// reaches a small thumbnail within this many attempts.
+const computerScreenshotMaxShrinks = 8
+
+// computerScreenshotPayload encodes one RGBA frame as the MCP image payload.
+// The capture may be 2560 pixels wide now, so a detailed picture can exceed
+// limit bytes; it is scaled down until the base64 form fits rather than
+// leaving the agent without a screenshot. Only a picture that cannot fit
+// even as a tiny PNG is an error.
 func computerScreenshotPayload(pix []byte, width, height, limit int) (map[string]any, error) {
-	picture := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}
-	var buffer bytes.Buffer
-	if err := png.Encode(&buffer, picture); err != nil {
-		return nil, fmt.Errorf("encode screenshot: %w", err)
+	if width <= 0 || height <= 0 {
+		return nil, errors.New("screenshot has no pixels")
 	}
-	data := base64.StdEncoding.EncodeToString(buffer.Bytes())
-	if len(data) > limit {
-		return nil, fmt.Errorf("screenshot is too large: %d encoded bytes, limit %d", len(data), limit)
+	picture := image.Image(&image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)})
+	encoded := 0
+	for attempt := 0; attempt <= computerScreenshotMaxShrinks; attempt++ {
+		var buffer bytes.Buffer
+		if err := png.Encode(&buffer, picture); err != nil {
+			return nil, fmt.Errorf("encode screenshot: %w", err)
+		}
+		data := base64.StdEncoding.EncodeToString(buffer.Bytes())
+		encoded = len(data)
+		if encoded <= limit {
+			return map[string]any{"media_type": "image/png", "data": data}, nil
+		}
+		bounds := picture.Bounds()
+		if bounds.Dx() <= 1 && bounds.Dy() <= 1 {
+			break
+		}
+		nextWidth, nextHeight := computerScreenshotSize(bounds.Dx(), bounds.Dy(), encoded, limit)
+		picture = scaleChatImage(picture, nextWidth, nextHeight)
 	}
-	return map[string]any{"media_type": "image/png", "data": data}, nil
+	return nil, fmt.Errorf("screenshot is too large: %d encoded bytes, limit %d", encoded, limit)
+}
+
+// computerScreenshotSize picks the next picture size after a PNG overran
+// limit bytes. PNG size tracks area closely, so the square root of the budget
+// ratio is the first estimate; 0.9 leaves headroom for PNG's per-row
+// overhead, and the bounds guarantee every pass shrinks the picture.
+func computerScreenshotSize(width, height, encoded, limit int) (int, int) {
+	if width <= 0 || height <= 0 || encoded <= 0 || limit <= 0 {
+		return width, height
+	}
+	ratio := math.Sqrt(float64(limit)/float64(encoded)) * 0.9
+	ratio = min(0.9, max(0.2, ratio))
+	nextWidth := min(width, max(1, int(math.Round(float64(width)*ratio))))
+	nextHeight := min(height, max(1, int(math.Round(float64(height)*ratio))))
+	if nextWidth == width && nextHeight == height {
+		nextWidth = max(1, width-1)
+		nextHeight = max(1, height-1)
+	}
+	return nextWidth, nextHeight
 }
 
 func (a *App) computerToolWindowInfo(ctx context.Context) (map[string]any, error) {
