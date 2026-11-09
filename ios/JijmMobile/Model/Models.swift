@@ -36,6 +36,9 @@ struct ChatSummary: Identifiable, Hashable {
     var status: ChatStatus
     var day: DayGroup
     var needsApproval: Bool
+    /// A pending permission row that asks questions. It also sets
+    /// `needsApproval`; this flag only changes the wording to “需要你回答”.
+    var needsAnswer: Bool = false
     var runID: String?
     var projectID: String = ""
     var updatedMS: Int64 = 0
@@ -92,6 +95,9 @@ struct Run: Identifiable, Hashable {
     var projectID: String = ""
     var branch: String
     var machine: String
+    /// Working directory reported by the run snapshot, when the desktop
+    /// carries it. Approval cards show it so the command has its context.
+    var cwd: String = ""
     var status: RunStatus
     var subtitle: String
     var elapsed: String
@@ -134,6 +140,9 @@ struct ChatMessage: Identifiable, Hashable {
         case tool(summary: String, detail: String)
         case runCard(runID: String)
         case approval(command: String, hint: String)
+        /// A permission item that asks structured questions. Its payload
+        /// lives in `ChatMessage.questions`, not in the kind.
+        case question
         case system(String)
     }
 
@@ -144,6 +153,10 @@ struct ChatMessage: Identifiable, Hashable {
     var permissionState: ApprovalState?
     /// Pictures attached to this item, in the desktop's display order.
     var images: [ChatImageRefPayload] = []
+    /// Questions of a `.question` item, in display order.
+    var questions: [ChatQuestionPayload] = []
+    /// Answers of a settled `.question` item, keyed by question text.
+    var questionAnswers: [String: String] = [:]
 
     init(
         id: String,
@@ -151,7 +164,9 @@ struct ChatMessage: Identifiable, Hashable {
         accessibilityID: String? = nil,
         permissionID: Int? = nil,
         permissionState: ApprovalState? = nil,
-        images: [ChatImageRefPayload] = []
+        images: [ChatImageRefPayload] = [],
+        questions: [ChatQuestionPayload] = [],
+        questionAnswers: [String: String] = [:]
     ) {
         self.id = id
         self.kind = kind
@@ -159,6 +174,8 @@ struct ChatMessage: Identifiable, Hashable {
         self.permissionID = permissionID
         self.permissionState = permissionState
         self.images = images
+        self.questions = questions
+        self.questionAnswers = questionAnswers
     }
 }
 
@@ -168,12 +185,13 @@ enum ApprovalState: String, Hashable {
     case allowed
     case denied
     case expired
+    case answered
 
     var decision: ApprovalDecision? {
         switch self {
         case .allowed: return .allowed
         case .denied: return .denied
-        case .pending, .expired: return nil
+        case .pending, .expired, .answered: return nil
         }
     }
 }

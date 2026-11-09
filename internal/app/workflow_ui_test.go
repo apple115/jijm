@@ -605,16 +605,16 @@ func TestProjectRenameButtonWritesTheDocument(t *testing.T) {
 	if err := tt.Click("rename project docs"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.renameDialog.open || a.renameDialog.kind != renameProjectKind {
-		t.Fatalf("rename did not open: %+v", a.renameDialog)
+	if !a.projectPathEdit.renameOpen || a.projectPathEdit.renameID != a.projects[1].ID {
+		t.Fatalf("rename did not open inline: %+v", a.projectPathEdit)
 	}
-	if err := tt.Click("rename name"); err != nil {
+	if err := tt.Click("rename project name"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Command("selectAll")
 	tt.Type("documentation")
 	tt.Frame()
-	if err := tt.Click("confirm rename"); err != nil {
+	if err := tt.Click("save project rename"); err != nil {
 		t.Fatal(err)
 	}
 

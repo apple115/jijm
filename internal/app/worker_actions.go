@@ -546,23 +546,24 @@ func (a *App) runActionLine(c *ui.Context, line workerLine) {
 	})
 }
 
-// runConfirmRow is the inline confirmation for kill/rm: the warning
-// glyph says which action, the address is the data, and the two buttons
-// are confirm and cancel.
+// runConfirmRow is the inline confirmation for kill/rm in the shared
+// destructive treatment: the warning glyph says which action, the address
+// is the data, and a neutral cancel takes the initial focus before the
+// filled danger action.
 func (a *App) runConfirmRow(c *ui.Context, r Run) {
 	t := c.Theme()
 	kind := a.worker.confirm.kind
-	ic, tip := iconPower, "确认结束 worker"
+	ic, tip, action := iconPower, "结束 worker 的当前进程", "结束"
 	if kind == "rm" {
-		ic, tip = iconTrash, "确认移除 worker"
+		ic, tip, action = iconTrash, "移除已结束 worker 的终端记录", "移除"
 	}
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Padding(4, 0, 0, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(11).TextColor(t.Warning).Tooltip(tip)
 		ui.Text(c, r.Terminal).FontSize(12).TextColor(t.TextMuted).
-			Font("monospace").SingleLine()
-		iconButton(c, iconCheck, "confirm worker action", tip, false,
+			Font("monospace").SingleLine().Grow(1).MinWidth(0)
+		actionButton(c, actionNeutral, "取消", "cancel worker action", "保留 worker", false,
+			a.cancelRunConfirm).AutoFocus()
+		actionButton(c, actionDanger, action, "confirm worker action", tip, false,
 			a.confirmRunAction)
-		iconButton(c, iconEsc, "cancel worker action", "取消", false,
-			a.cancelRunConfirm)
 	})
 }

@@ -3,14 +3,39 @@ import SwiftUI
 /// Pairing guidance and link entry. The primary path is the system camera
 /// scanning the QR code shown in jijm's desktop settings; pasting the link is
 /// the fallback (spec §10.3).
+///
+/// The view itself owns no pairing result: it watches the model's pairing,
+/// connection and notice state, so a link delivered by the system camera and a
+/// pasted link show the same progress, success and failure.
 struct ConnectionView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
     @State private var link = ""
-    @State private var isPairing = false
+    @State private var isPairingRequested = false
+    @State private var succeeded = false
+    /// A sheet opened while already connected stays open (the person may be
+    /// re-pairing); only a connection that comes up now closes it.
+    @State private var connectedAtAppear = false
     @State private var errorText: String?
+    @State private var dismissTask: Task<Void, Never>?
     @FocusState private var linkFocused: Bool
+
+    private var isPairing: Bool {
+        isPairingRequested || model.pairingInFlight
+    }
+
+    private var isConnected: Bool {
+        model.pairing != nil && model.connection.isReady
+    }
+
+    private var isConnecting: Bool {
+        guard model.pairing != nil else { return false }
+        switch model.connection {
+        case .connecting, .authenticating: return true
+        default: return false
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,14 +45,6 @@ struct ConnectionView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     instructionsCard
                     linkCard
-
-                    if let errorText {
-                        Text(errorText)
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.danger)
-                            .padding(.horizontal, 2)
-                            .accessibilityIdentifier("connection.error")
-                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -36,6 +53,25 @@ struct ConnectionView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .accessibilityIdentifier("connection.view")
+        .onAppear {
+            connectedAtAppear = isConnected
+            evaluateState()
+        }
+        .onChange(of: model.connection) { _, _ in evaluateState() }
+        .onChange(of: model.pairing) { _, _ in evaluateState() }
+        .onChange(of: model.pairingInFlight) { _, _ in evaluateState() }
+        .onChange(of: model.notice) { _, notice in
+            guard let notice, !isConnected else { return }
+            // Only pairing notices belong to this sheet; other operations'
+            // notices must keep reaching the app-level bar.
+            guard notice.contains("配对") || notice.contains("Keychain") else { return }
+            errorText = notice
+            model.dismissNotice()
+        }
+        .onDisappear {
+            dismissTask?.cancel()
+            dismissTask = nil
+        }
     }
 
     private var header: some View {
@@ -97,6 +133,8 @@ struct ConnectionView: View {
                     .font(Theme.text(11.5, weight: .semibold))
                     .foregroundStyle(Theme.faint)
 
+                statusRow
+
                 TextField("jijm://pair?...", text: $link, axis: .vertical)
                     .font(Theme.mono(12))
                     .foregroundStyle(Theme.text)
@@ -130,7 +168,7 @@ struct ConnectionView: View {
                     }
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 42)
+                    .frame(height: 44)
                     .background(Theme.accent.opacity(canPair ? 1 : 0.4), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .contentShape(Rectangle())
                 }
@@ -149,6 +187,49 @@ struct ConnectionView: View {
         }
     }
 
+    /// Success, progress and failure all render directly above the field, so
+    /// a scanned link behaves like a pasted one and no error is hidden behind
+    /// the sheet.
+    @ViewBuilder
+    private var statusRow: some View {
+        if succeeded {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                Text("已连接")
+                    .font(Theme.text(12, weight: .medium))
+            }
+            .foregroundStyle(Theme.ok)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("connection.connected")
+            .accessibilityLabel("已连接")
+        } else if isPairing || isConnecting {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(isPairing ? "正在配对…" : "正在连接…")
+                    .font(Theme.text(12))
+            }
+            .foregroundStyle(Theme.muted)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("connection.progress")
+            .accessibilityLabel(isPairing ? "正在配对" : "正在连接")
+        } else if let errorText {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 11))
+                    .padding(.top, 1)
+                Text(errorText)
+                    .font(Theme.text(12))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(Theme.danger)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("connection.error")
+            .accessibilityLabel(errorText)
+        }
+    }
+
     private var canPair: Bool {
         !isPairing && !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -159,17 +240,40 @@ struct ConnectionView: View {
             errorText = "配对链接无效"
             return
         }
-        isPairing = true
         errorText = nil
+        isPairingRequested = true
         Task {
-            let paired = await model.handlePairingURL(url)
-            isPairing = false
-            if paired {
+            _ = await model.handlePairingURL(url)
+            isPairingRequested = false
+            evaluateState()
+        }
+    }
+
+    /// Reflects the shared model state. A scan and a pasted link both land
+    /// here: connected shows 已连接 and closes the sheet; a saved pairing that
+    /// cannot reach the Mac explains itself inline.
+    private func evaluateState() {
+        if isConnected {
+            errorText = nil
+            guard !succeeded else { return }
+            succeeded = true
+            guard !connectedAtAppear else { return }
+            dismissTask?.cancel()
+            dismissTask = Task {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard !Task.isCancelled else { return }
                 dismiss()
-            } else {
-                errorText = model.notice ?? "配对失败"
-                model.dismissNotice()
             }
+            return
+        }
+        guard model.pairing != nil, !isPairing else { return }
+        switch model.connection {
+        case .reconnecting, .disconnected:
+            errorText = "配对已保存，但未能连接 Mac，稍后会自动重试。"
+        case .failed(let message):
+            errorText = "配对已保存，但未能连接 Mac：\(message)"
+        default:
+            break
         }
     }
 }

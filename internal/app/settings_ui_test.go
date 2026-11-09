@@ -514,7 +514,7 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 
-	for _, want := range []string{"settings", "model", "theme", "notifications", "hc path"} {
+	for _, want := range []string{"设置", "model", "theme", "notifications", "hc path"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
 		}

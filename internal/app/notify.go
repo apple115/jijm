@@ -87,6 +87,31 @@ func (a *App) deliverNotification(opts mygo.NotificationOptions) {
 	a.notificationOperation(notificationSend, opts)
 }
 
+// notifyChatPrompt alerts a person that a chat is waiting for an answer. A
+// background chat gets the four-second toast, which names the chat so a
+// person with several conversations knows where to look. When jijm is not
+// the front app the same prompt becomes a system notification carrying the
+// chat's title. The card itself stays in its chat; these only point to it.
+func (a *App) notifyChatPrompt(c *chatState, text string) {
+	if c == nil || a.stopping {
+		return
+	}
+	label := text
+	if title := strings.TrimSpace(c.meta.Title); title != "" {
+		label = title + "：" + text
+	}
+	if c.meta.ID != a.activeChatID {
+		a.notify(label, false)
+	}
+	if a.windowInFront() {
+		return
+	}
+	a.deliverNotification(mygo.NotificationOptions{
+		ID:    notificationID(notificationTarget{Chat: c.meta.ID, Project: c.meta.ProjectID}),
+		Title: "需要你回答", Body: label, Group: "chat:" + c.meta.ID,
+	})
+}
+
 // windowInFront reports whether jijm is already the active app, in which
 // case a notification would only interrupt the person looking at it.
 func (a *App) windowInFront() bool {

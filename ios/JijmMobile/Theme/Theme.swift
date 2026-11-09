@@ -35,6 +35,11 @@ enum Theme {
     static let commandBorder = Color(light: 0xF0E4D3, dark: 0x4F3D25)
     static let commandText = Color(light: 0x5A4A33, dark: 0xE7C795)
 
+    /// The mirror stays dark in both appearances, like the terminal, so the
+    /// captured window is the brightest thing on screen.
+    static let mirrorBackground = Color(hex: 0x0C0C0E)
+    static let mirrorDim = Color(hex: 0x8F8F97)
+
     static let terminalBackground = Color(hex: 0x1B1B1E)
     static let terminalHeaderLine = Color(hex: 0x2C2C30)
     static let terminalText = Color(hex: 0xE7E7EA)

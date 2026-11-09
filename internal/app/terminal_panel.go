@@ -711,24 +711,39 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 		}
 		a.applyTerminalFont(t.screen, &t.fontFamily)
 		theme := c.Theme()
+		screen := t.screen
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-			view := t.screen.View(c).Fill()
-			if a.terminalWorkspace.focus == t {
-				view.Focus()
-				a.terminalWorkspace.focus = nil
+			if t.phase == terminalExited {
+				a.terminalExitedBanner(c, t)
+				if t.screen == nil {
+					// The banner's reconnect ran during this build and dropped
+					// the old screen; the connecting head is the whole state now.
+					return
+				}
+				screen = t.screen
 			}
-			// The board's quiet status line: the address and the grid the
-			// stream is actually laid out at.
-			if cols, rows := t.screen.Size(); cols > 0 && rows > 0 && t.address != "" {
-				ui.Text(c, fmt.Sprintf("%s · %d×%d", t.address, cols, rows)).
-					Font("monospace").FontSize(10.5).TextColor(theme.TextMuted).
-					SingleLine().Absolute().Top(10).Right(12).Shrink(0)
-			}
+			ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+				view := screen.View(c).Fill()
+				if t.phase == terminalExited {
+					// The screen is a record now: it takes no focus and no keys.
+					view.IgnoreInput(true)
+				} else if a.terminalWorkspace.focus == t {
+					view.Focus()
+					a.terminalWorkspace.focus = nil
+				}
+				// The board's quiet status line: the address and the grid the
+				// stream is actually laid out at.
+				if cols, rows := screen.Size(); cols > 0 && rows > 0 && t.address != "" {
+					ui.Text(c, fmt.Sprintf("%s · %d×%d", t.address, cols, rows)).
+						Font("monospace").FontSize(10.5).TextColor(theme.TextMuted).
+						SingleLine().Absolute().Top(10).Right(12).Shrink(0)
+				}
+			})
 		})
-		if !t.observe {
+		if !t.observe && t.screen == screen {
 			// The view laid the terminal out in the last frame; keep that
 			// size for the next attach.
-			if cols, rows := t.screen.Size(); cols > 0 && rows > 0 {
+			if cols, rows := screen.Size(); cols > 0 && rows > 0 {
 				t.cols, t.rows = cols, rows
 			}
 		}
@@ -780,6 +795,49 @@ func terminalExitIcon(t *ui.Theme, err error) (*ui.SVG, ui.Color, string) {
 	return iconAlert, t.Danger, err.Error()
 }
 
+// terminalExitText names why the stream ended, including the exit code the
+// header glyph could only keep in its tooltip.
+func terminalExitText(err error) string {
+	if err == nil {
+		return "终端已结束"
+	}
+	var closeErr *hc.AttachCloseError
+	if errors.As(err, &closeErr) {
+		switch {
+		case closeErr.ExitCode != nil:
+			return fmt.Sprintf("终端已结束 · 退出码 %d", *closeErr.ExitCode)
+		case closeErr.Signal != nil:
+			return fmt.Sprintf("终端已结束 · 信号 %d", *closeErr.Signal)
+		}
+	}
+	return "终端已结束"
+}
+
+// terminalExitedBanner puts the exit visible in the body, where the last
+// screen stays readable, and offers the reconnect that a finished stream
+// needs before typing means anything again.
+func (a *App) terminalExitedBanner(c *ui.Context, t *terminalPanelState) {
+	theme := c.Theme()
+	ic, color, tip := terminalExitIcon(theme, t.exitErr)
+	ui.Row(c).Gap(8).Padding(6, 12).FillWidth().Shrink(0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(color).Shrink(0)
+		ui.Text(c, terminalExitText(t.exitErr)).FontSize(12).TextColor(theme.Text).
+			SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
+		b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("reconnect terminal").
+			Tooltip("重新连接这个终端").Children(func() {
+			ui.Text(c, "重新连接").FontSize(12).TextColor(theme.Accent)
+		})
+		b.BorderWidth(0.5).BorderColor(theme.Border).Shrink(0)
+		if b.Hovered() {
+			b.Background(theme.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.retryTerminalFor(t)
+		}
+	})
+}
+
 // terminalRetryingState shows the automatic reconnect without losing the
 // reason it is needed; the tooltip carries the transport error.
 func (a *App) terminalRetryingStateFor(t *terminalPanelState, c *ui.Context) {
@@ -803,8 +861,10 @@ func (a *App) terminalFailedStateFor(t *terminalPanelState, c *ui.Context) {
 
 func (a *App) terminalEmptyStateFor(t *terminalPanelState, c *ui.Context) {
 	theme := c.Theme()
-	ui.Column(c).Grow(1).Center().Children(func() {
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(26).TextColor(theme.TextMuted).
-			Label("no terminal target").Tooltip("没有选中的 run")
+			Label("no terminal target").Tooltip("选择一个运行")
+		ui.Text(c, "终端").FontSize(13).TextColor(theme.Text).Tooltip("选择一个运行")
+		ui.Text(c, "选择一个运行").FontSize(12).TextColor(theme.TextMuted)
 	})
 }

@@ -57,9 +57,14 @@ type settingsFormState struct {
 	notifications bool
 	picker        filePickerState
 	// mobilePort is the port field's draft; mobileErr is the last listen or
-	// validation failure shown under the mobile section.
-	mobilePort string
-	mobileErr  string
+	// validation failure shown under the mobile section. mobilePortFocused
+	// tells the frame the field lost the focus, which commits the draft
+	// like every other field; openLastFrame lets the frame after a close
+	// commit a draft the close button did not see.
+	mobilePort        string
+	mobileErr         string
+	mobilePortFocused bool
+	openLastFrame     bool
 }
 
 // filePickerState is the local executable chooser. Every path is chosen
@@ -67,8 +72,13 @@ type settingsFormState struct {
 type filePickerState struct {
 	// target is the settings field the chosen file writes: hc, node or
 	// sidecar.
-	target   string
-	open     bool
+	target string
+	open   bool
+	// linked means the shared path picker is drawing this choice; the
+	// fields below mirror its state for callers that still read the old
+	// local chooser's state. An unlinked picker is the local fallback the
+	// tests drive directly.
+	linked   bool
 	dir      string
 	entries  []pathEntry
 	selected string
@@ -117,6 +127,8 @@ func (a *App) openSettings() {
 	f.picker = filePickerState{}
 	f.mobilePort = strconv.Itoa(a.mobile.Port)
 	f.mobileErr = ""
+	f.mobilePortFocused = false
+	f.openLastFrame = true
 	a.refreshNotificationStatus()
 }
 
@@ -239,10 +251,41 @@ func (a *App) applySettingsNotifications() {
 	a.notificationPreferenceChanged()
 }
 
+// closeSettings closes the modal after committing the port draft. An
+// invalid draft keeps the form open with its reason instead of losing the
+// change.
+func (a *App) closeSettings() {
+	if a.commitMobilePortDraft() {
+		a.settingsOpen = false
+		return
+	}
+	a.notify(a.settingsForm.mobileErr, true)
+}
+
+// commitMobilePortDraft applies the port field when it differs from the
+// live port. It reports whether nothing is left to apply.
+func (a *App) commitMobilePortDraft() bool {
+	f := &a.settingsForm
+	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
+		return true
+	}
+	a.applyMobilePort()
+	return f.mobileErr == ""
+}
+
 // settingsView groups choices, notification access and program locations.
 func (a *App) settingsView(c *ui.Context) {
+	f := &a.settingsForm
+	a.syncSettingsPickerMirror()
+	// A close the header did not see (the backdrop, Escape) still commits
+	// the port: the draft is a setting like every other field, never
+	// silently discarded.
+	if f.openLastFrame && !a.settingsOpen && !a.commitMobilePortDraft() {
+		a.notify(f.mobileErr, true)
+	}
+	f.openLastFrame = a.settingsOpen
 	managementDialog(c, &a.settingsOpen, "settings dialog", func(width, height float32, panel ui.Element) {
-		dialogHeader(c, iconGear, "settings", "", "close settings", func() { a.settingsOpen = false })
+		dialogHeader(c, iconGear, "设置", "", "close settings", a.closeSettings)
 		ui.Scroll(c).FillWidth().MaxHeight(height - 48).MinHeight(0).Label("settings content").Children(func() {
 			// Keep the rightmost buttons clear of the overlay scrollbar's
 			// press area once the sections overflow a short window.
@@ -267,19 +310,17 @@ func (a *App) settingsView(c *ui.Context) {
 					ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
 						ui.Text(c, "路径只通过文件选择器修改").
 							FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 0, 4, 0)
-						a.settingsPathRow(c, iconServer, "hc", "hc path", "选择 hc 可执行文件",
-							&a.cfg.HCPath, a.openHCFilePicker, a.detectHCPath, a.resetHCPath,
+						a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
+							&a.cfg.HCPath, a.detectHCPath, a.resetHCPath,
 							a.runCtx == nil)
 						dialogRule(c)
-						a.settingsPathRow(c, iconTerminal, "node", "node path", "选择 Node 可执行文件",
+						a.settingsPathRow(c, iconTerminal, "node", pathTargetNode, "node path", "选择 Node 可执行文件",
 							&a.cfg.NodePath,
-							func() { a.openFilePicker(pathTargetNode) },
 							func() { a.detectPath(pathTargetNode) },
 							func() { a.resetPath(pathTargetNode) }, true)
 						dialogRule(c)
-						a.settingsPathRow(c, iconFile, "sidecar", "sidecar path", "选择 sidecar/main.mjs",
+						a.settingsPathRow(c, iconFile, "sidecar", pathTargetSidecar, "sidecar path", "选择 sidecar/main.mjs",
 							&a.cfg.SidecarPath,
-							func() { a.openFilePicker(pathTargetSidecar) },
 							func() { a.detectPath(pathTargetSidecar) },
 							func() { a.resetPath(pathTargetSidecar) }, true)
 						ui.Text(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效").
@@ -291,10 +332,25 @@ func (a *App) settingsView(c *ui.Context) {
 					settingsSectionTitle(c, "移动端")
 					a.settingsMobile(c)
 				})
+				dialogRule(c)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "关于")
+					version := a.runningVersion()
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
+						Label("settings version " + version).Children(func() {
+						ui.Icon(c, iconHelp).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
+						ui.Text(c, "版本").FontSize(12).SingleLine().Shrink(0)
+						ui.Text(c, version).FontSize(12).TextColor(c.Theme().TextMuted).
+							SingleLine().MinWidth(0).Grow(1)
+					})
+				})
 			})
 		})
 	})
 	a.filePickerView(c)
+	// The settings dialog is drawn after the window's global picker call,
+	// so its file chooser is drawn here to stay on top.
+	a.pathPickerInSettings(c)
 }
 
 // settingsMobile draws the mobile listener switch, status, port and the
@@ -319,7 +375,13 @@ func (a *App) settingsMobile(c *ui.Context) {
 				ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().
 					MinWidth(0).Grow(1).Label("mobile status " + label)
 			})
-			iconButton(c, iconKey, "pair devices", "配对设备…", !a.mobileListening(), a.openMobilePairing)
+			pairTip := "配对设备…"
+			if !a.mobileListening() {
+				// The button stays usable: the modal still shows paired
+				// devices and explains that the listener must be enabled.
+				pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
+			}
+			iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
 		})
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("监听端口")
@@ -329,9 +391,14 @@ func (a *App) settingsMobile(c *ui.Context) {
 			if locked {
 				in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
 			}
-			if in.Submitted() {
+			switch {
+			case in.Submitted():
 				a.applyMobilePort()
+			case f.mobilePortFocused && !in.Focused():
+				// Leaving the field commits it, like every other setting.
+				a.commitMobilePortDraft()
 			}
+			f.mobilePortFocused = in.Focused() && !locked
 			iconButton(c, iconCheck, "apply mobile port", "应用端口",
 				locked, a.applyMobilePort)
 		})
@@ -374,9 +441,14 @@ func (a *App) mobileStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
 }
 
 // applyMobilePort parses the port field and applies it. The error stays in
-// the form so the settings row can explain a refusal.
+// the form so the settings row can explain a refusal. A draft equal to the
+// live port is already applied and does not restart the listener.
 func (a *App) applyMobilePort() {
 	f := &a.settingsForm
+	if strings.TrimSpace(f.mobilePort) == strconv.Itoa(a.mobile.Port) {
+		f.mobileErr = ""
+		return
+	}
 	port, err := strconv.Atoi(strings.TrimSpace(f.mobilePort))
 	if err != nil {
 		f.mobileErr = "端口必须是数字"
@@ -395,7 +467,7 @@ func (a *App) applyMobilePort() {
 func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 	p := &a.mobilePairing
 	managementDialog(c, &p.open, "mobile pairing dialog", func(panelWidth, panelHeight float32, panel ui.Element) {
-		dialogHeader(c, iconPhone, "pair a phone", "", "close pairing", func() { p.open = false })
+		dialogHeader(c, iconPhone, "配对设备", "", "close pairing", func() { p.open = false })
 		ui.Scroll(c).FillWidth().MaxHeight(panelHeight - 48).MinHeight(0).Label("pairing content").Children(func() {
 			ui.Column(c).FillWidth().Gap(12).Children(func() {
 				size := min(float32(220), max(float32(160), min(width, panelWidth)-90))
@@ -426,13 +498,14 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconPhone).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
 					in := ui.TextInput(c, &p.deviceName).Label("device name").FontSize(12).
-						BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
+						Placeholder("设备名称").BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
 					if in.Submitted() {
 						_ = a.newMobileDevice()
 					}
-					iconButton(c, iconPlus, "new device", "新建设备", !a.mobileListening(), func() {
-						_ = a.newMobileDevice()
-					})
+					actionButton(c, actionPrimary, "新建设备", "new device",
+						"创建配对链接与二维码", !a.mobileListening(), func() {
+							_ = a.newMobileDevice()
+						})
 				})
 
 				if p.err != "" {
@@ -462,30 +535,31 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 					})
 				}
 
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					ui.Spacer(c)
-					label := "重置配对"
-					if p.resetConfirm {
-						label = "确认重置"
-					}
-					b := ui.Button(c, label).FontSize(12).Padding(4, 9).Radius(6).
-						Label("reset pairing").Disabled(len(a.mobile.Devices) == 0)
-					if p.resetConfirm {
-						b.Tooltip("再次点击移除全部配对设备")
-					} else {
-						b.Tooltip("移除全部配对设备，旧连接立即断开")
-					}
-					if b.Clicked() {
-						if p.resetConfirm {
-							a.resetMobilePairing()
-						} else {
-							p.resetConfirm = true
+				ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
+					FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().
+					MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
+				if p.resetOpen && len(a.mobile.Devices) > 0 {
+					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
+						Background(c.Theme().Surface).BorderWidth(0.5).
+						BorderColor(c.Theme().Border).Children(func() {
+						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobile.Devices))).
+							FontSize(13).Bold().FillWidth()
+						destructiveFooter(c, "cancel reset pairing", "重置", "confirm reset pairing",
+							"移除全部配对设备，旧连接立即断开",
+							"旧连接会立即断开，需要重新扫码配对", false,
+							func() { p.resetOpen = false }, a.resetMobilePairing)
+					})
+				} else {
+					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Spacer(c)
+						b := ui.Button(c, "重置配对").FontSize(12).Padding(4, 9).Radius(6).
+							Label("reset pairing").Disabled(len(a.mobile.Devices) == 0).
+							Tooltip("移除全部配对设备，旧连接立即断开")
+						if b.Clicked() {
+							p.resetOpen = true
 						}
-					}
-					ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
-						FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().
-						MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
-				})
+					})
+				}
 			})
 		})
 	})
@@ -502,6 +576,7 @@ func (a *App) settingsChoices(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(10).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("模型")
+			ui.Text(c, "模型").FontSize(12).TextColor(t.TextMuted).Width(32).Shrink(0)
 			label := settingsModelLabel(f.modelChoice)
 			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("模型").
 				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
@@ -537,6 +612,7 @@ func (a *App) settingsChoices(c *ui.Context) {
 		}
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconMonitor).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("外观")
+			ui.Text(c, "外观").FontSize(12).TextColor(t.TextMuted).Width(32).Shrink(0)
 			label := settingsThemeLabel(f.theme)
 			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("外观").
 				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
@@ -548,7 +624,9 @@ func (a *App) settingsChoices(c *ui.Context) {
 }
 
 var (
-	settingsModelLabels = []string{"默认", "Haiku", "Sonnet", "Opus", "自定义"}
+	// The default option names what it defers to, so "默认" is not mistaken
+	// for a jijm-chosen model.
+	settingsModelLabels = []string{"默认（CLI 默认模型）", "Haiku", "Sonnet", "Opus", "自定义"}
 	settingsThemeLabels = []string{"跟随系统", "浅色", "深色"}
 )
 
@@ -608,16 +686,109 @@ func settingsThemeValue(label string) string {
 	return label
 }
 
+// settingsActionInk is the glyph ink of a settings row action. TextMuted
+// alone is too faint for a lone 13px stroke on the dialog surface, so idle
+// icons sit closer to body text and hover reaches it outright.
+func settingsActionInk(t *ui.Theme, hovered bool) ui.Color {
+	if hovered {
+		return t.Text
+	}
+	return t.TextMuted.Mix(t.Text, 0.55)
+}
+
+// settingsIconButton is the settings rows' high-contrast glyph action, so
+// reset and detect stay legible without turning the row into a button bar.
+func settingsIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip).Disabled(disabled)
+	ink := settingsActionInk(t, b.Hovered())
+	b.Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(ink)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		fn()
+	}
+	return b
+}
+
+// validatePathTarget checks one settings file before it is written. The
+// path picker uses it to keep a refused choice in place with a reason
+// instead of a toast that outlives the row.
+func validatePathTarget(target, path string) error {
+	switch target {
+	case pathTargetSidecar:
+		return validateSidecarPath(path)
+	case pathTargetNode:
+		return validateExecutablePath("Node", path)
+	default:
+		return validateHCPath(path)
+	}
+}
+
+// openSettingsFilePicker opens the one path picker in file mode for a
+// settings target. The old local chooser's state is mirrored so callers
+// that inspect it see the same open, target and directory.
+func (a *App) openSettingsFilePicker(target string) {
+	a.openPathPicker(pathPickerField(target), "")
+	m := &a.settingsForm.picker
+	m.target = target
+	m.open = true
+	m.linked = true
+	m.dir = a.pathPicker.path
+	m.selected = a.pathPicker.picked
+	m.err = ""
+	m.selectedRow = -1
+	m.list = ui.ListState{}
+	m.scrollTop = true
+}
+
+// syncSettingsPickerMirror keeps the linked local chooser state in step
+// with the shared picker, including a close from Escape or the backdrop.
+func (a *App) syncSettingsPickerMirror() {
+	m := &a.settingsForm.picker
+	if !m.linked {
+		return
+	}
+	if !a.settingsOpen || !a.pathPicker.open {
+		m.open = false
+		m.linked = false
+		m.selected = ""
+		m.err = ""
+		return
+	}
+	m.open = true
+	m.dir = a.pathPicker.path
+	m.selected = a.pathPicker.picked
+	m.err = a.pathPicker.fieldErr
+}
+
+// clearSettingsPickerMirror closes the old chooser state after the shared
+// picker applied a settings file.
+func (a *App) clearSettingsPickerMirror() {
+	m := &a.settingsForm.picker
+	if !m.linked {
+		return
+	}
+	m.open = false
+	m.linked = false
+	m.selected = ""
+	m.err = ""
+}
+
 // Paths remain read-only and copyable, with the program and its actions
 // above the value so long locations have the same room on every row.
-func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, fieldLabel, browseTip string, value *string, browse, detect, reset func(), restart bool) {
+func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabel, browseTip string, value *string, detect, reset func(), restart bool) {
 	t := c.Theme()
 	configured := strings.TrimSpace(*value) != ""
 	// The path shares the project form's row: name, one read-only field,
 	// then its actions. Keeping the value in the field is what makes the
-	// two screens read as the same control. The field stays untipped: the
-	// value or placeholder already explains it, and a second tip here
-	// competes with the actions' hints.
+	// two screens read as the same control. A clipped value keeps its
+	// whole path in a tooltip.
 	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Label(name + " path row").Children(func() {
 		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
 		ui.Text(c, pathName(name)).FontSize(12).SingleLine().Width(50).Shrink(0)
@@ -625,12 +796,17 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, fieldLabel, brows
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
 				Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
 		}
-		ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
+		field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
 			FontSize(12).Font("monospace").TextColor(t.TextMuted).
 			MinWidth(0).Grow(1).Height(26)
-		iconButton(c, iconFolder, "browse "+name, browseTip, false, browse)
-		iconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-		iconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
+		if path := strings.TrimSpace(*value); path != "" {
+			field.Tooltip(path)
+		}
+		settingsIconButton(c, iconFolder, "browse "+name, browseTip, false, func() {
+			a.openSettingsFilePicker(target)
+		})
+		settingsIconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
+		settingsIconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
 	})
 }
 
@@ -657,6 +833,7 @@ func (a *App) openFilePicker(target string) {
 	p := &a.settingsForm.picker
 	p.target = target
 	p.open = true
+	p.linked = false
 	p.dir = start
 	p.entries = nil
 	p.selected = ""
@@ -1071,6 +1248,11 @@ func (a *App) pickerName() string {
 // selected with one click, and the check writes it to the target's path.
 func (a *App) filePickerView(c *ui.Context) {
 	p := &a.settingsForm.picker
+	// The shared picker draws every settings browse now; this local chooser
+	// remains the fallback the direct openFilePicker calls and tests drive.
+	if p.linked {
+		return
+	}
 	name := a.pickerName()
 	ui.Modal(c, &p.open, func() {
 		t := c.Theme()

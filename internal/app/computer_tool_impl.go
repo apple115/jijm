@@ -108,11 +108,15 @@ func (a *App) computerToolScreenshot(ctx context.Context) (map[string]any, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	pix, width, height, _, ok := a.computerManager().LatestFrame()
+	frame, ok := a.computerManager().LatestFrame()
 	if !ok {
 		return nil, errors.New("no frame is available yet; mirror a window and try again")
 	}
-	return computerScreenshotPayload(pix, width, height, computerToolMaxImageBytes)
+	pix := frame.RGBA()
+	if pix == nil {
+		return nil, errors.New("the newest frame's planes are incomplete")
+	}
+	return computerScreenshotPayload(pix, frame.W, frame.H, computerToolMaxImageBytes)
 }
 
 // computerScreenshotPayload encodes one RGBA frame as the MCP image payload,
@@ -144,8 +148,8 @@ func (a *App) computerToolWindowInfo(ctx context.Context) (map[string]any, error
 		status = "ok"
 	}
 	frame := "none"
-	if _, width, height, seq, ok := manager.LatestFrame(); ok {
-		frame = fmt.Sprintf("%dx%d seq %d", width, height, seq)
+	if latest, ok := manager.LatestFrame(); ok {
+		frame = fmt.Sprintf("%dx%d seq %d", latest.W, latest.H, latest.Seq)
 	}
 	lines := []string{
 		fmt.Sprintf("id: %d", window.ID),

@@ -3,6 +3,7 @@ package computer
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 )
@@ -147,7 +148,11 @@ func (f *fakeBackend) snapshot() (focus []uint32, clicks []clickCall, scrolls []
 }
 
 func testFrame(w, h int, seq uint64) Frame {
-	return Frame{Pix: make([]byte, w*h*4), W: w, H: h, Seq: seq}
+	cw, ch := (w+1)/2, (h+1)/2
+	return Frame{
+		Y: make([]byte, w*h), UV: make([]byte, 2*cw*ch),
+		YStride: w, UVStride: 2 * cw, W: w, H: h, Seq: seq,
+	}
 }
 
 func testManager(t *testing.T, f *fakeBackend) *Manager {
@@ -212,43 +217,76 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 	if !ok || w.ID != 7 || w.Name != "Docs" {
 		t.Fatalf("Window = %+v, %v", w, ok)
 	}
-	if _, _, _, _, ok := m.LatestFrame(); ok {
+	if _, ok := m.LatestFrame(); ok {
 		t.Fatal("a frame exists before one arrived")
 	}
 
 	f.emit(testFrame(16, 9, 4))
-	pix, fw, fh, seq, ok := m.LatestFrame()
-	if !ok || fw != 16 || fh != 9 || len(pix) != 16*9*4 {
-		t.Fatalf("LatestFrame = %d bytes, %dx%d, %v", len(pix), fw, fh, ok)
+	frame, ok := m.LatestFrame()
+	if !ok || frame.W != 16 || frame.H != 9 || len(frame.Y) != 16*9 || len(frame.UV) != 2*8*5 {
+		t.Fatalf("LatestFrame = %+v, %v", frame, ok)
 	}
-	if seq != 4 {
-		t.Fatalf("seq = %d, want the backend's 4", seq)
+	if frame.Seq != 4 {
+		t.Fatalf("seq = %d, want the backend's 4", frame.Seq)
 	}
 
 	// A backend that leaves Seq zero gets the manager's count.
 	f.emit(testFrame(16, 9, 0))
-	_, _, _, seq, _ = m.LatestFrame()
-	if seq != 5 {
-		t.Fatalf("seq = %d, want 5", seq)
+	if frame, _ = m.LatestFrame(); frame.Seq != 5 {
+		t.Fatalf("seq = %d, want 5", frame.Seq)
 	}
 
-	// A frame with the wrong length is ignored, keeping the last good one.
-	f.emit(Frame{Pix: []byte{1, 2, 3}, W: 8, H: 8})
-	if _, fw, fh, _, _ := m.LatestFrame(); fw != 16 || fh != 9 {
-		t.Fatalf("bad frame replaced the picture: %dx%d", fw, fh)
+	// A frame whose planes do not hold its picture is ignored, keeping the
+	// last good one.
+	f.emit(Frame{Y: []byte{1, 2, 3}, UV: []byte{4}, YStride: 8, UVStride: 8, W: 8, H: 8})
+	if frame, _ = m.LatestFrame(); frame.W != 16 || frame.H != 9 {
+		t.Fatalf("bad frame replaced the picture: %dx%d", frame.W, frame.H)
+	}
+
+	// A frame with an odd chroma stride cannot be shown as NV12.
+	odd := testFrame(16, 9, 9)
+	odd.UVStride = 15
+	f.emit(odd)
+	if frame, _ = m.LatestFrame(); frame.W != 16 || frame.H != 9 {
+		t.Fatalf("odd chroma stride replaced the picture: %dx%d", frame.W, frame.H)
 	}
 
 	// Placeholder buffers below minFrameSize must not replace the picture.
 	f.emit(testFrame(2, 2, 11))
-	if _, fw, fh, _, _ := m.LatestFrame(); fw != 16 || fh != 9 {
-		t.Fatalf("placeholder frame replaced the picture: %dx%d", fw, fh)
+	if frame, _ = m.LatestFrame(); frame.W != 16 || frame.H != 9 {
+		t.Fatalf("placeholder frame replaced the picture: %dx%d", frame.W, frame.H)
+	}
+
+	// A published frame's planes are its own: the next frame must not
+	// overwrite them, as the GPU may borrow them until the next update.
+	first := testFrame(16, 9, 12)
+	for i := range first.Y {
+		first.Y[i] = 1
+	}
+	f.emit(first)
+	published, ok := m.LatestFrame()
+	if !ok {
+		t.Fatal("the first frame was not published")
+	}
+	second := testFrame(16, 9, 13)
+	for i := range second.Y {
+		second.Y[i] = 2
+	}
+	f.emit(second)
+	if got, _ := m.LatestFrame(); got.Seq != 13 {
+		t.Fatalf("newest seq = %d, want 13", got.Seq)
+	}
+	for i, value := range published.Y {
+		if value != 1 {
+			t.Fatalf("published luma byte %d = %d, want 1", i, value)
+		}
 	}
 
 	m.ClearMirror()
 	if _, ok := m.Window(); ok {
 		t.Fatal("ClearMirror kept the window")
 	}
-	if _, _, _, _, ok := m.LatestFrame(); ok {
+	if _, ok := m.LatestFrame(); ok {
 		t.Fatal("ClearMirror kept the frame")
 	}
 	f.mu.Lock()
@@ -259,7 +297,7 @@ func TestManagerMirrorStartsCaptureAndPublishesFrames(t *testing.T) {
 	}
 	// A callback that races past ClearMirror must not resurrect the frame.
 	f.emit(testFrame(16, 9, 9))
-	if _, _, _, _, ok := m.LatestFrame(); ok {
+	if _, ok := m.LatestFrame(); ok {
 		t.Fatal("a late frame was installed")
 	}
 }
@@ -376,6 +414,48 @@ func TestManagerInputRequiresAndTargetsTheMirror(t *testing.T) {
 	m.ClearMirror()
 	if err := m.Click(ctx, 0.5, 0.5, "left", 1); !errors.Is(err, ErrNoWindow) {
 		t.Fatalf("click after ClearMirror = %v", err)
+	}
+}
+
+func TestManagerScrollAtTargetsItsPointAndRemembersIt(t *testing.T) {
+	f := &fakeBackend{
+		perms:   Permissions{ScreenCapture: true, Accessibility: true},
+		windows: []Window{{ID: 5, Name: "Editor", W: 200, H: 100}},
+	}
+	m := testManager(t, f)
+	ctx := context.Background()
+
+	if err := m.ScrollAt(ctx, 0.5, 0.5, 0.1, 0.1); !errors.Is(err, ErrNoWindow) {
+		t.Fatalf("ScrollAt without a mirror = %v, want ErrNoWindow", err)
+	}
+	if err := m.Mirror(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	// The dragged point and deltas reach the backend, not the last click.
+	if err := m.ScrollAt(ctx, 0.75, 0.25, -0.5, 0.25); err != nil {
+		t.Fatal(err)
+	}
+	// Plain Scroll reuses ScrollAt's point.
+	if err := m.Scroll(ctx, 0.1, 0.1); err != nil {
+		t.Fatal(err)
+	}
+	// x and y clamp; non-finite deltas become zero.
+	if err := m.ScrollAt(ctx, 2, -1, math.NaN(), math.Inf(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, scrolls, _, _ := f.snapshot()
+	if len(scrolls) != 3 {
+		t.Fatalf("scrolls = %+v", scrolls)
+	}
+	if want := (scrollCall{id: 5, x: 0.75, y: 0.25, dx: -100, dy: 25}); scrolls[0] != want {
+		t.Fatalf("ScrollAt = %+v, want %+v", scrolls[0], want)
+	}
+	if want := (scrollCall{id: 5, x: 0.75, y: 0.25, dx: 20, dy: 10}); scrolls[1] != want {
+		t.Fatalf("Scroll = %+v, want %+v", scrolls[1], want)
+	}
+	if want := (scrollCall{id: 5, x: 1, y: 0, dx: 0, dy: 0}); scrolls[2] != want {
+		t.Fatalf("clamped ScrollAt = %+v, want %+v", scrolls[2], want)
 	}
 }
 

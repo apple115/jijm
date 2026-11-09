@@ -110,8 +110,14 @@ func TestNativeComputerBackendConversions(t *testing.T) {
 	if fake.startID != 7 || fake.startFPS != 10 || fake.startMax != 1280 {
 		t.Fatalf("capture = %d, %d fps, max %d", fake.startID, fake.startFPS, fake.startMax)
 	}
-	fake.onFrame(native.Frame{Pix: []byte{1, 2, 3, 4}, W: 1, H: 1, Seq: 9})
-	if frame.W != 1 || frame.H != 1 || frame.Seq != 9 || len(frame.Pix) != 4 || frame.Pix[2] != 3 {
+	fake.onFrame(native.Frame{
+		Y: []byte{1, 2, 3, 4}, UV: []byte{5, 6},
+		YStride: 4, UVStride: 2, W: 2, H: 2, Seq: 9,
+	})
+	if frame.W != 2 || frame.H != 2 || frame.Seq != 9 ||
+		len(frame.Y) != 4 || frame.Y[2] != 3 ||
+		len(frame.UV) != 2 || frame.UV[1] != 6 ||
+		frame.YStride != 4 || frame.UVStride != 2 {
 		t.Fatalf("frame = %+v", frame)
 	}
 	stop()

@@ -3,6 +3,9 @@ package app
 import (
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
 )
@@ -36,6 +39,33 @@ func (r Run) Title() string {
 		return r.Name
 	}
 	return r.ID
+}
+
+// sidebarRunRank puts the runs that need a person first, then the ones
+// still working, then everything else.
+func sidebarRunRank(r Run) int {
+	switch r.Status {
+	case "blocked":
+		return 0
+	case "working":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// sidebarRuns is the Runs section's order: blocked first, working next,
+// then the rest, newest first within each rank. The caller's list is not
+// reordered.
+func sidebarRuns(runs []Run) []Run {
+	out := append([]Run(nil), runs...)
+	sort.SliceStable(out, func(i, j int) bool {
+		if left, right := sidebarRunRank(out[i]), sidebarRunRank(out[j]); left != right {
+			return left < right
+		}
+		return out[i].CreatedMS > out[j].CreatedMS
+	})
+	return out
 }
 
 // runsFrom projects the terminal state into runs: only terminals with a
@@ -148,4 +178,147 @@ func statusField(t hc.Terminal, fn func(*hc.Status) string) string {
 		return ""
 	}
 	return strings.TrimSpace(fn(t.Status))
+}
+
+// age is the run card's relative timestamp: the compact age of the run,
+// empty when the terminal reported no creation time.
+func (r Run) age(now time.Time) string {
+	if r.CreatedMS == 0 {
+		return ""
+	}
+	return relativeTime(int64(r.CreatedMS/1000), now)
+}
+
+// ageTip is the absolute time behind age, so resting on the timestamp
+// shows when the run started and, once finished, when it ended.
+func (r Run) ageTip() string {
+	if r.CreatedMS == 0 {
+		return ""
+	}
+	tip := "创建于 " + formatRunTime(r.CreatedMS)
+	if r.FinishedMS != 0 {
+		tip += " · 结束于 " + formatRunTime(r.FinishedMS)
+	}
+	return tip
+}
+
+func formatRunTime(ms uint64) string {
+	return time.UnixMilli(int64(ms)).Local().Format("2006-01-02 15:04:05")
+}
+
+// runAgeLabel draws the run card's relative age, with the absolute time in
+// its tooltip. A run whose terminal reported no creation time draws
+// nothing rather than inventing a date.
+func runAgeLabel(c *ui.Context, r Run, now time.Time) {
+	age := r.age(now)
+	if age == "" {
+		return
+	}
+	ui.Text(c, age).FontSize(11).TextColor(c.Theme().TextMuted).Shrink(0).
+		Label("run age " + r.ID).Tooltip(r.ageTip())
+}
+
+// runActionButton is a run control as a quiet glyph. The tooltip sits on
+// an enabled wrapper, so it stays readable while the button is disabled.
+func runActionButton(c *ui.Context, ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
+	t := c.Theme()
+	shown := tip
+	if disabled && reason != "" {
+		shown = tip + "：" + reason
+	}
+	var row ui.Element
+	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(shown).Children(func() {
+		b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Children(func() {
+			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+		})
+		if disabled {
+			b.Disabled(true).Opacity(0.35)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !disabled {
+			fn()
+		}
+	})
+	return row
+}
+
+// runActionRow draws the run card's person controls: the three frequent
+// actions stay visible as icons, and the rest wait in a More menu. Kill
+// and remove are the menu's last group, after a separator, and still open
+// the existing confirmation row before anything happens. runActions in
+// view.go is the call site.
+func (a *App) runActionRow(c *ui.Context, r Run) {
+	t := c.Theme()
+	ops := a.workerRPC()
+	live := r.State == "live" && ops != nil
+	busy := a.workerBusy(r.ID)
+
+	reason := ""
+	switch {
+	case ops == nil:
+		reason = "hc 未连接"
+	case busy:
+		reason = "上一个操作还在进行"
+	case !live:
+		reason = "worker 不在运行"
+	}
+
+	ui.Row(c).Gap(4).Padding(2, 0, 0, 0).Children(func() {
+		runActionButton(c, iconRefresh, "refresh worker screen", "读取屏幕", reason, ops == nil, func() {
+			delete(a.readKeys, r.ID)
+			a.readLater(r.Terminal, readLines(r))
+		})
+		runActionButton(c, iconSend, "send worker message", "发送消息", reason, !live || busy,
+			func() { a.openWorkerSend(r) })
+		runActionButton(c, iconStop, "interrupt worker", "中断 worker 当前任务", reason, !live || busy,
+			func() { a.interruptRun(r) })
+
+		more := ui.ButtonBase(c).Padding(5).Radius(6).
+			Label("more worker actions").Tooltip("更多操作")
+		more.Children(func() {
+			ui.Text(c, "…").FontSize(14).TextColor(t.TextMuted)
+		})
+		if more.Hovered() {
+			more.Background(t.SurfaceHover)
+		}
+		more.Menu(func(m *ui.Menu) {
+			if m.Item("读取屏幕").Disabled(ops == nil).Chosen() {
+				delete(a.readKeys, r.ID)
+				a.readLater(r.Terminal, readLines(r))
+			}
+			if m.Item("打开终端").Disabled(ops == nil).Chosen() {
+				a.openRunTerminal(r)
+			}
+			if m.Item("发送 Enter").Disabled(!live || busy).Chosen() {
+				a.pressRunKeys(r, "enter")
+			}
+			if m.Item("发送 Esc").Disabled(!live || busy).Chosen() {
+				a.pressRunKeys(r, "esc")
+			}
+			m.Separator()
+			if m.Item("结束 worker…").Disabled(!live || busy).Chosen() {
+				a.requestRunKill(r)
+			}
+			// A native menu cannot show a tooltip, so the label says why
+			// remove is unavailable before the item is chosen.
+			rmLabel := "移除 worker…"
+			switch {
+			case live:
+				rmLabel = "移除 worker（先结束）"
+			case ops == nil:
+				rmLabel = "移除 worker（hc 未连接）"
+			}
+			if m.Item(rmLabel).Disabled(live || ops == nil || busy).Chosen() {
+				a.requestRunRm(r)
+			}
+		})
+	})
+
+	if a.worker.confirm.runID == r.ID {
+		a.runConfirmRow(c, r)
+	}
+	if line, ok := a.workerLine(r.ID); ok {
+		a.runActionLine(c, line)
+	}
 }

@@ -229,7 +229,12 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 	}
 	a.files.seq++
 	a.files.loading = true
-	a.files.data = filesData{}
+	// Keep the previous listing while the next one is in flight, so a slow
+	// remote read does not empty the panel. Another target has nothing in
+	// common with this one and is cleared.
+	if a.files.req.target != target {
+		a.files.data = filesData{}
+	}
 	req.seq = a.files.seq
 	a.files.req = req
 	a.files.workspace.jumpPath, a.files.workspace.jumpLine = file, req.line
@@ -631,8 +636,7 @@ func (a *App) filesPanelView(c *ui.Context) {
 		}
 		switch {
 		case a.files.loading:
-			// The header's spinner is the whole state; a second one here would
-			// only repeat it.
+			a.filesLoadingView(c)
 		case a.files.data.err != "":
 			a.filesErrorState(c)
 		case a.files.req.file != "":
@@ -667,20 +671,38 @@ func (a *App) filesHeader(c *ui.Context) {
 		}
 		if a.files.data.truncated {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
-				Tooltip("只读预览：超过 128 KiB")
+				Tooltip(filesTruncationTip())
 		}
-		filesIconButton(c, iconUp, "files up", "上级目录",
+		upReason := ""
+		refreshReason := ""
+		switch {
+		case target.root == "":
+			upReason, refreshReason = "选择一个运行或项目", "选择一个运行或项目"
+		case a.files.loading:
+			upReason, refreshReason = "正在加载", "正在加载"
+		case !a.filesCanGoUp():
+			upReason = "已在根目录"
+		}
+		filesIconButtonReason(c, iconUp, "files up", "上级目录", upReason,
 			target.root == "" || !a.filesCanGoUp() || a.files.loading, a.filesUp)
-		filesIconButton(c, iconRefresh, "refresh files", "刷新",
+		filesIconButtonReason(c, iconRefresh, "refresh files", "刷新", refreshReason,
 			target.root == "" || a.files.loading, a.retryFiles)
 	})
 }
 
+// filesTruncationTip derives the preview limit from the constant that
+// actually truncates the read.
+func filesTruncationTip() string {
+	return fmt.Sprintf("只读预览：超过 %d KiB", filesPreviewLimit/1024)
+}
+
 func (a *App) filesEmptyState(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Children(func() {
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
-			Label("no files target").Tooltip("没有选中的 run 或项目")
+			Label("no files target").Tooltip("选择一个运行或项目")
+		ui.Text(c, "文件").FontSize(13).TextColor(t.Text).Tooltip("选择一个运行或项目")
+		ui.Text(c, "选择一个运行或项目").FontSize(12).TextColor(t.TextMuted)
 	})
 }
 
@@ -715,10 +737,16 @@ func (a *App) filesRows() []filesListRow {
 	}
 	entries := f.data.entries
 	rows := make([]filesListRow, 0, len(entries)+1)
-	if up, ok := filesUpPath(f.req.target.root, a.filesCurrentPath()); ok {
+	// The listing's own directory names its rows. During a reload data is
+	// the previous listing while req already names the next one, so the
+	// rows stay joined to the directory they came from.
+	dir := f.data.dir
+	if dir == "" {
+		dir = a.filesCurrentDir()
+	}
+	if up, ok := filesUpPath(f.req.target.root, dir); ok {
 		rows = append(rows, filesListRow{name: "..", dir: true, up: true, path: up})
 	}
-	dir := a.filesCurrentDir()
 	for _, entry := range entries {
 		rows = append(rows, filesListRow{
 			name: entry.Name,
@@ -744,16 +772,23 @@ func (a *App) activateFilesRow(row filesListRow) {
 }
 
 func (a *App) filesListView(c *ui.Context) {
+	a.filesListBody(c, false)
+}
+
+// filesListBody draws the navigation head and the listing. While loading
+// the rows stay visible but submits are ignored, so a slow read cannot be
+// raced by a click on the old directory.
+func (a *App) filesListBody(c *ui.Context, loading bool) {
 	t := c.Theme()
 	rows := a.filesRows()
 	if len(rows) == 0 {
-		ui.Column(c).Grow(1).Center().Children(func() {
-			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).
-				Tooltip("空目录")
+		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
+			ui.Text(c, "空目录").FontSize(12).TextColor(t.TextMuted)
 		})
 		return
 	}
-	filesNavHead(c, a.files.req.target.root, a.filesCurrentDir(), len(a.files.data.entries))
+	filesNavHead(c, a.files.req.target.root, a.files.data.dir, len(a.files.data.entries))
 	a.files.list.Key = func(i int) any { return rows[i].path }
 	if a.files.list.Selected == nil {
 		a.files.selected = -1
@@ -772,11 +807,37 @@ func (a *App) filesListView(c *ui.Context) {
 			filesRow(c, rows[i], i == selected, t)
 		}).Grow(1).FillWidth().Gap(1)
 	})
-	if list.Submitted() {
+	if !loading && list.Submitted() {
 		if i := a.files.selected; i >= 0 && i < len(rows) {
 			a.activateFilesRow(rows[i])
 		}
 	}
+}
+
+// filesLoadingView keeps the previous listing visible under a loading row.
+// A first read, or a file preview, has no listing to keep and shows only
+// the loading sentence.
+func (a *App) filesLoadingView(c *ui.Context) {
+	t := c.Theme()
+	if data := a.files.data; data.file == "" && data.dir != "" && data.err == "" {
+		label, path := "正在读取目录…", a.files.req.dir
+		if a.files.req.file != "" {
+			label, path = "正在读取文件…", a.files.req.file
+		}
+		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
+			ui.Row(c).Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+				a.spinner(c, "files loading", t.TextMuted)
+				ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).
+					SingleLine().Tooltip(a.files.req.target.on + ":" + path)
+			})
+			a.filesListBody(c, true)
+		})
+		return
+	}
+	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+		a.spinner(c, "files loading", t.TextMuted)
+		ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted)
+	})
 }
 
 func (a *App) filesPreviewView(c *ui.Context) {
@@ -807,8 +868,9 @@ func (a *App) filesPreviewView(c *ui.Context) {
 		text = a.files.workspace.document.text
 	}
 	if text == "" {
-		ui.Column(c).Grow(1).Center().Children(func() {
+		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
+			ui.Text(c, "空文件").FontSize(12).TextColor(t.TextMuted)
 		})
 		return
 	}

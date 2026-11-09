@@ -753,6 +753,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ToolDetail:  toolCommand(it.ToolName, []byte(it.ToolInput)),
 				Files:       chatToolFiles(it.ToolName, []byte(it.ToolInput)),
 				ToolUnknown: true, // until a result says otherwise
+				Time:        it.Time,
 			})
 			row := len(out) - 1
 			openTools = append(openTools, row)
@@ -777,6 +778,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ID:     fmt.Sprintf("%s%s:%d", historyUserPrefix, it.UUID, seq),
 				Kind:   ChatUser,
 				Images: images,
+				Time:   it.Time,
 			})
 			lastUser, lastUserUUID = len(out)-1, it.UUID
 		case it.Text != "" && it.Role == "user":
@@ -793,6 +795,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ID:   fmt.Sprintf("%s%s:%d", historyUserPrefix, it.UUID, seq),
 				Kind: ChatUser,
 				Text: it.Text,
+				Time: it.Time,
 			})
 			lastUser, lastUserUUID = len(out)-1, it.UUID
 		case it.Text != "" && it.Role == "assistant":
@@ -804,6 +807,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Kind:  ChatAssistant,
 				Text:  it.Text,
 				Files: chatTextFiles(it.Text),
+				Time:  it.Time,
 			})
 		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
 			lastUser = -1

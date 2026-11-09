@@ -18,10 +18,11 @@ var permissionModeChoices = []string{"dontAsk", "default", "acceptEdits", "plan"
 
 // Permission card states. They are in-memory only and never persisted.
 const (
-	permissionPending = "pending"
-	permissionAllowed = "allowed"
-	permissionDenied  = "denied"
-	permissionExpired = "expired"
+	permissionPending  = "pending"
+	permissionAllowed  = "allowed"
+	permissionDenied   = "denied"
+	permissionExpired  = "expired"
+	permissionAnswered = "answered"
 )
 
 func validPermissionMode(value string) bool {
@@ -184,10 +185,12 @@ func (a *App) onPermissionMode(c *chatState, m claude.Message) {
 	}
 }
 
-// permissionInputDetail is the one line a card shows for a tool call: the
-// command for Bash, the path for file tools, pattern/path for search, url for
-// WebFetch, and otherwise compact JSON. It stays a single line of about 400
-// runes and is never logged.
+// permissionInputDetail is what a card shows of a tool call: the command for
+// Bash, the path for file tools, pattern/path for search, url for WebFetch,
+// and otherwise compact JSON. Line breaks are kept so a multi-line command
+// stays readable; the card bounds the block it draws and its tooltip carries
+// the whole value, because a decision must be possible on the full input. It
+// is never logged.
 func permissionInputDetail(tool string, input json.RawMessage) string {
 	if len(input) == 0 {
 		return ""
@@ -237,8 +240,61 @@ func permissionInputDetail(tool string, input json.RawMessage) string {
 			detail = buf.String()
 		}
 	}
-	detail = strings.Join(strings.Fields(detail), " ")
-	return truncate(detail, 400)
+	detail = strings.ReplaceAll(detail, "\r\n", "\n")
+	detail = strings.ReplaceAll(detail, "\r", "\n")
+	return strings.TrimSpace(detail)
+}
+
+// permissionInputSummary collapses a permission input to one line for the
+// composer strip, where there is room for a pointer, not the block.
+func permissionInputSummary(detail string) string {
+	return truncate(strings.Join(strings.Fields(detail), " "), 120)
+}
+
+// firstPendingPrompt returns the oldest approval or question card in c that
+// still waits for a person. The header state, the composer strip and the
+// shortcuts read this one list, so they agree on which prompt is first.
+func firstPendingPrompt(c *chatState) (ChatItem, bool) {
+	if c == nil {
+		return ChatItem{}, false
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatPermission && item.PermissionState == permissionPending {
+			return item, true
+		}
+	}
+	return ChatItem{}, false
+}
+
+// firstPendingPermission returns the oldest approval card (never a question
+// card) still waiting for a person. Questions have their own shortcut and
+// submit path.
+func firstPendingPermission(c *chatState) (ChatItem, bool) {
+	if c == nil {
+		return ChatItem{}, false
+	}
+	for _, item := range c.items {
+		if item.Kind == ChatPermission && item.PermissionState == permissionPending &&
+			len(item.Questions) == 0 {
+			return item, true
+		}
+	}
+	return ChatItem{}, false
+}
+
+// answerPendingPermission answers exactly one card, the oldest approval in
+// the active chat. A key repeat therefore walks the cards one press at a
+// time instead of settling every waiting request at once.
+func (a *App) answerPendingPermission(allow bool) {
+	c := a.active()
+	if c == nil || c.composer.questionComposing {
+		return
+	}
+	item, ok := firstPendingPermission(c)
+	if !ok {
+		return
+	}
+	a.decidePermission(c, item, allow)
 }
 
 // permissionNote keeps the SDK's own explanation when it adds context to the
@@ -284,10 +340,8 @@ func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
 		PermissionNote:  permissionNote(m),
 	})
 	// A background chat would otherwise wait unseen. The card stays in that
-	// chat; the toast only points to it.
-	if c.meta.ID != a.activeChatID && !a.stopping {
-		a.notify("Claude 请求权限："+name, false)
-	}
+	// chat; the toast and the system notification only point to it.
+	a.notifyChatPrompt(c, "Claude 请求权限："+name)
 }
 
 func permissionCardID(generation, requestID int) string {
@@ -363,6 +417,9 @@ func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 		state = permissionAllowed
 	}
 	a.setPermissionCardStateByID(c, item.ID, state, "")
+	// The keyboard belongs to the composer as soon as the prompt settles;
+	// the answer was a detour, not a move to another input.
+	c.composer.restoreFocus = true
 	gen := c.generation
 	go func() {
 		err := session.DecidePermission(item.PermissionID, allow)
@@ -393,6 +450,8 @@ func permissionStateName(state string) string {
 		return "已拒绝"
 	case permissionExpired:
 		return "已失效"
+	case permissionAnswered:
+		return "已回答"
 	default:
 		return "等待回答"
 	}
@@ -401,6 +460,10 @@ func permissionStateName(state string) string {
 // permissionMessage is the in-chat approval card: no modal, no persistent
 // rule, one decision for this call.
 func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
+	if len(item.Questions) > 0 {
+		a.questionMessage(c, item)
+		return
+	}
 	t := c.Theme()
 	state := item.PermissionState
 	if state == "" {
@@ -424,8 +487,11 @@ func (a *App) permissionMessage(c *ui.Context, item ChatItem) {
 			})
 			ui.Text(c, item.ToolName).FontSize(12).Font("monospace").TextColor(t.TextMuted).SingleLine()
 			if item.ToolDetail != "" {
+				// The whole input is what gets approved. Six lines fit a real
+				// command without turning the card into a wall; the tooltip
+				// and selection carry the rest.
 				ui.Text(c, item.ToolDetail).FontSize(12).Font("monospace").TextColor(t.Text).
-					SingleLine().Tooltip(item.ToolDetail)
+					MaxLines(6).Selectable().Label("permission input").Tooltip(item.ToolDetail)
 			}
 			if item.PermissionNote != "" {
 				ui.Text(c, item.PermissionNote).FontSize(12).TextColor(t.TextMuted).

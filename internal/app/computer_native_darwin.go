@@ -69,5 +69,8 @@ func computerWindow(w native.Window) computer.Window {
 }
 
 func computerFrame(f native.Frame) computer.Frame {
-	return computer.Frame{Pix: f.Pix, W: f.W, H: f.H, Seq: f.Seq}
+	return computer.Frame{
+		Y: f.Y, UV: f.UV, YStride: f.YStride, UVStride: f.UVStride,
+		W: f.W, H: f.H, Seq: f.Seq,
+	}
 }

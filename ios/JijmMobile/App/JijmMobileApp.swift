@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct JijmMobileApp: App {
+    @UIApplicationDelegateAdaptor(NotificationAppDelegate.self) private var notificationDelegate
     @State private var model = AppModel()
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +18,7 @@ struct JijmMobileApp: App {
                 .environment(model)
                 .preferredColorScheme(appearance.colorScheme)
                 .task {
+                    model.setAppActive(scenePhase == .active)
                     model.connect()
                 }
                 .onOpenURL { url in
@@ -25,6 +27,7 @@ struct JijmMobileApp: App {
                 }
                 .onChange(of: scenePhase) { oldPhase, phase in
                     ConnectionLog.shared.info("scenePhase \(String(describing: oldPhase)) -> \(String(describing: phase))")
+                    model.setAppActive(phase == .active)
                     if phase == .active {
                         model.connect()
                     }

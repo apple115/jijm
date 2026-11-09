@@ -295,7 +295,12 @@ func (a *App) loadGit() {
 	a.syncGitReview()
 	a.checkGitReview()
 	a.git.seq++
-	a.git.data = gitData{}
+	// A refresh of the same target keeps its data on screen while the new
+	// read runs; another target must not show the previous repository.
+	if current, currentOK := a.gitTarget(); !currentOK || current.runID != a.git.req.runID ||
+		current.on != a.git.req.on || current.cwd != a.git.req.cwd {
+		a.git.data = gitData{}
+	}
 	a.git.loading = true
 
 	// A worktree choice belongs to the project or run it was made for.
@@ -1168,12 +1173,47 @@ func (a *App) gitPanelBody(c *ui.Context) {
 				a.gitReviewView(c)
 				return
 			}
+			if a.git.req.runID == "" {
+				a.gitEmptyState(c, "选择一个运行或项目", "在左侧选择运行或项目后查看变更")
+				return
+			}
+			if a.git.loading && gitDataEmpty(a.git.data) {
+				a.gitLoadingState(c)
+				return
+			}
 			if a.inspectorWide(c) {
 				a.gitWideBody(c)
 				return
 			}
 			a.gitNarrowBody(c)
 		})
+}
+
+// gitDataEmpty reports whether a load has nothing worth drawing. It is used
+// only while a read is in flight, when a blank body would otherwise say
+// nothing at all.
+func gitDataEmpty(d gitData) bool {
+	return d.Err == "" && d.Status.Branch == "" && len(d.Status.Entries) == 0 &&
+		d.Stat.Text == "" && d.Stat.Note == "" && len(d.Log.Commits) == 0
+}
+
+func (a *App) gitEmptyState(c *ui.Context, title, hint string) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
+		ui.Icon(c, iconGit).FontSize(26).TextColor(t.TextMuted).Label("git empty").Tooltip(hint)
+		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
+		if hint != "" {
+			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
+		}
+	})
+}
+
+func (a *App) gitLoadingState(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+		a.spinner(c, "git loading", t.TextMuted)
+		ui.Text(c, "正在读取 Git…").FontSize(12).TextColor(t.TextMuted)
+	})
 }
 
 func (a *App) gitNarrowBody(c *ui.Context) {
@@ -1193,6 +1233,7 @@ func (a *App) gitChangesView(c *ui.Context, withStat bool) {
 	t := c.Theme()
 	entries := a.git.data.Status.Entries
 	if len(entries) == 0 {
+		ui.Text(c, "没有变更").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
 		return
 	}
 	// Row 0 is the whole working tree; a status entry follows it, so

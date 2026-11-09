@@ -461,18 +461,21 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, label := range []string{
-		"send worker message", "interrupt worker", "kill worker",
-		"remove worker", "remove needs kill", "open worker terminal",
-		"enter worker", "escape worker",
+		"refresh worker screen", "send worker message", "interrupt worker", "more worker actions",
 	} {
 		if _, ok := tt.Find(label); !ok {
 			t.Errorf("missing control %q in %q", label, tt.Texts())
 		}
 	}
-	// The disabled rm button cannot show its own tip, so the lock glyph
-	// beside it carries the reason.
-	if _, ok := tt.Find("remove needs kill"); !ok {
-		t.Fatal("missing the rm-disabled explanation")
+	// Destructive and terminal actions live in the More menu now, not on
+	// the card's action row.
+	for _, gone := range []string{
+		"kill worker", "remove worker", "remove needs kill", "open worker terminal",
+		"enter worker", "escape worker",
+	} {
+		if _, ok := tt.Find(gone); ok {
+			t.Errorf("control %q is still drawn outside the menu", gone)
+		}
 	}
 
 	tip := func(label, want string) {
@@ -489,7 +492,7 @@ func TestRunCardRendersWorkerControlsAndTooltips(t *testing.T) {
 		}
 	}
 	tip("send worker message", "发送消息")
-	tip("kill worker", "结束 worker")
+	tip("more worker actions", "更多操作")
 }
 
 // TestReconcileRunsDropsStaleSnapshot covers the control's run-list

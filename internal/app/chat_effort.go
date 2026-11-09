@@ -96,7 +96,9 @@ func effortStatus(c *chatState) (string, string) {
 		label = actual
 		tip += "；SDK 当前值：" + actual
 	} else {
-		label = "?"
+		// The SDK has not reported the effective level yet. Keep the chosen
+		// value on the chip: a bare "?" reads as help or an error, and the
+		// tooltip already says the live value is unknown.
 		tip += "；实际值未报告"
 	}
 	if c.effortPending {

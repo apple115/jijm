@@ -1,12 +1,17 @@
 import SwiftUI
+import UIKit
+import UserNotifications
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
-    @AppStorage("jijm.notificationsEnabled") private var notificationsEnabled = true
+    @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false
 
     @State private var showConnection = false
     @State private var showUnpairConfirm = false
+    @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
+    @State private var notificationRequestInFlight = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,8 +38,17 @@ struct SettingsView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .task {
+            await refreshNotificationAuthorization()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            // The person may have changed permission in the system settings.
+            Task { await refreshNotificationAuthorization() }
+        }
         .sheet(isPresented: $showConnection) {
             ConnectionView()
+                .jijmNoticeBanner()
         }
         .confirmationDialog(
             "取消与这台 Mac 的配对？",
@@ -51,14 +65,13 @@ struct SettingsView: View {
     private var header: some View {
         HStack {
             Text("设置")
-                .font(Theme.text(30, weight: .bold))
-                .tracking(-0.6)
+                .font(Theme.text(15, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("settings.title")
             Spacer()
         }
         .padding(.horizontal, 16)
-        .frame(height: 52)
+        .frame(height: 44)
     }
 
     private func section(_ title: String) -> some View {
@@ -133,6 +146,16 @@ struct SettingsView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 11)
                         .accessibilityIdentifier("settings.connection.hint")
+                }
+
+                if let serverVersion = model.serverVersion {
+                    Hairline().padding(.leading, 14)
+                    infoRow(
+                        "电脑版本",
+                        serverVersion,
+                        mono: true,
+                        identifier: "settings.connection.desktopVersion"
+                    )
                 }
 
                 Hairline().padding(.leading, 14)
@@ -272,46 +295,130 @@ struct SettingsView: View {
         }
     }
 
+    /// Local notifications are real, but best effort: a backgrounded app is
+    /// suspended after a while, so a card that arrives later cannot alert.
+    /// The copy says that plainly instead of promising push delivery.
     private var notificationCard: some View {
         PanelCard {
-            Toggle(isOn: $notificationsEnabled) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 11) {
                     ZStack {
                         Circle()
                             .fill(Theme.raise)
                             .frame(width: 32, height: 32)
-                        Image(systemName: "bell")
+                        Image(systemName: notificationsEnabled ? "bell" : "bell.slash")
                             .font(.system(size: 15))
-                            .foregroundStyle(Theme.muted)
+                            .foregroundStyle(notificationsEnabled ? Theme.accent : Theme.faint)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text("通知")
                             .font(Theme.text(15, weight: .medium))
                             .foregroundStyle(Theme.text)
-                        Text("偏好保存在本机")
+                        Text(notificationDetail)
                             .font(Theme.text(12))
-                            .foregroundStyle(Theme.faint)
+                            .foregroundStyle(notificationAuthorization == .denied ? Theme.warn : Theme.faint)
+                            // The container identifier is not exposed through
+                            // the contain-group, so the smoke reads the honest
+                            // copy from this row instead.
+                            .accessibilityIdentifier("settings.notifications.detail")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+
+                    Spacer(minLength: 8)
+
+                    if notificationRequestInFlight {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(Theme.muted)
+                    }
+
+                    Toggle("", isOn: $notificationsEnabled)
+                        .labelsHidden()
+                        .tint(Theme.accent)
+                        .disabled(notificationRequestInFlight)
+                        .onChange(of: notificationsEnabled) { _, enabled in
+                            guard enabled else { return }
+                            Task { await enableNotifications() }
+                        }
+                        .accessibilityIdentifier("settings.notifications.toggle")
+                        .accessibilityLabel("通知")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    notificationsEnabled.toggle()
+
+                if notificationAuthorization == .denied {
+                    Hairline()
+                    Button {
+                        openNotificationSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("打开系统设置")
+                                .font(Theme.text(13, weight: .medium))
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.notifications.settings")
+                    .accessibilityLabel("打开系统设置")
                 }
             }
-            .tint(Theme.accent)
             .padding(.horizontal, 14)
-            .frame(minHeight: 58)
+            .padding(.vertical, 10)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.notifications")
-            .accessibilityLabel("通知")
+            .accessibilityLabel("通知，\(notificationDetail)")
+            .accessibilityValue(notificationsEnabled ? "已开启" : "已关闭")
         }
+    }
+
+    private var notificationDetail: String {
+        if notificationAuthorization == .denied {
+            return "系统通知未授权，提醒不会送达"
+        }
+        if notificationRequestInFlight {
+            return "正在请求系统通知权限…"
+        }
+        guard notificationsEnabled else {
+            return "开启后在应用后台提醒待审批与待回答问题"
+        }
+        switch notificationAuthorization {
+        case .authorized, .provisional, .ephemeral:
+            return "应用在后台时提醒；被系统挂起后无法送达"
+        case .notDetermined:
+            return "已开启，等待系统授权"
+        default:
+            return "提醒可能不会送达"
+        }
+    }
+
+    private func refreshNotificationAuthorization() async {
+        await AttentionNotifications.shared.refreshAuthorization()
+        notificationAuthorization = AttentionNotifications.shared.authorization
+    }
+
+    private func enableNotifications() async {
+        notificationRequestInFlight = true
+        defer { notificationRequestInFlight = false }
+        let granted = await AttentionNotifications.shared.requestAuthorization()
+        notificationAuthorization = AttentionNotifications.shared.authorization
+        if !granted {
+            // Never leave the switch on while the system refuses delivery.
+            notificationsEnabled = false
+        }
+    }
+
+    private func openNotificationSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     private var aboutCard: some View {
         PanelCard {
             VStack(spacing: 0) {
-                infoRow("版本", "0.1.0 (1)", identifier: "settings.version")
+                infoRow("版本", model.appVersionText, identifier: "settings.version")
                 Hairline()
                     .padding(.leading, 14)
                 infoRow("关于", "jijm 随身伴侣", identifier: "settings.about")

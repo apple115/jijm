@@ -8,6 +8,7 @@ struct ChatsView: View {
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showConnection = false
+    @State private var isCreatingChat = false
     @FocusState private var searchFocused: Bool
 
     private var effectiveFilter: ChatFilter {
@@ -52,7 +53,11 @@ struct ChatsView: View {
 
                     if visibleChats.isEmpty {
                         if model.chats.isEmpty {
-                            disconnectedState
+                            if model.connection.isReady {
+                                noChatsState
+                            } else {
+                                disconnectedState
+                            }
                         } else {
                             emptyState
                         }
@@ -65,6 +70,7 @@ struct ChatsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showConnection) {
             ConnectionView()
+                .jijmNoticeBanner()
         }
     }
 
@@ -76,23 +82,34 @@ struct ChatsView: View {
         }
     }
 
+    /// The banner is the retry affordance: tapping it kicks the connection
+    /// loop instead of sending people back through the full pairing sheet.
     private var offlineBanner: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "wifi.slash")
-                .font(.system(size: 11))
-            Text(offlineText)
-                .font(Theme.text(11.5))
-                .lineLimit(1)
-            Spacer(minLength: 0)
+        Button {
+            model.connect()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 11))
+                Text(offlineText)
+                    .font(Theme.text(11.5))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Text("重试")
+                    .font(Theme.text(11, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .foregroundStyle(Theme.faint)
+            .padding(.horizontal, 16)
+            .frame(height: 26)
+            .background(Theme.contextBackground)
+            .overlay(alignment: .bottom) { Hairline() }
+            .contentShape(Rectangle())
         }
-        .foregroundStyle(Theme.faint)
-        .padding(.horizontal, 16)
-        .frame(height: 26)
-        .background(Theme.contextBackground)
-        .overlay(alignment: .bottom) { Hairline() }
-        .accessibilityElement(children: .combine)
+        .buttonStyle(.plain)
         .accessibilityIdentifier("chats.offline")
         .accessibilityLabel(offlineText)
+        .accessibilityHint("点按重新连接")
     }
 
     private var offlineText: String {
@@ -100,7 +117,7 @@ struct ChatsView: View {
         case .reconnecting(let attempt):
             return "未连接 · 正在重试（第 \(attempt) 次）"
         default:
-            return "未连接 · 显示上次同步的内容"
+            return model.pairing == nil ? "未连接 · 显示上次同步的内容" : "未连接 Mac"
         }
     }
 
@@ -109,8 +126,7 @@ struct ChatsView: View {
     private var header: some View {
         HStack(spacing: 4) {
             Text("对话")
-                .font(Theme.text(30, weight: .bold))
-                .tracking(-0.6)
+                .font(Theme.text(15, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("chats.title")
 
@@ -128,7 +144,7 @@ struct ChatsView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(Theme.accent)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -136,26 +152,30 @@ struct ChatsView: View {
             .accessibilityLabel("搜索对话")
 
             Button {
-                Task {
-                    if let chatID = await model.startNewChat(projectID: effectiveFilter.project) {
-                        onNewChat(chatID)
+                createChat()
+            } label: {
+                Group {
+                    if isCreatingChat {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Theme.accent)
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 20, weight: .regular))
+                            .foregroundStyle(model.connection.isReady ? Theme.accent : Theme.faint)
                     }
                 }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(model.connection.isReady ? Theme.accent : Theme.faint)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!model.connection.isReady)
+            .disabled(!model.connection.isReady || isCreatingChat)
             .accessibilityIdentifier("chats.new")
-            .accessibilityLabel("新建对话")
+            .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
         }
         .padding(.leading, 16)
         .padding(.trailing, 12)
-        .frame(height: 52)
+        .frame(height: 44)
     }
 
     private var searchBar: some View {
@@ -235,7 +255,8 @@ struct ChatsView: View {
                 Capsule()
                     .strokeBorder(isOn ? Theme.text : Theme.lineStrong, lineWidth: 0.5)
             }
-            .contentShape(Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(candidate.accessibilityID)
@@ -278,7 +299,9 @@ struct ChatsView: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
 
-                    if chat.needsApproval {
+                    if chat.needsAnswer {
+                        NeedsAnswerTag()
+                    } else if chat.needsApproval {
                         ApprovalTag()
                     }
 
@@ -317,13 +340,17 @@ struct ChatsView: View {
 
     private func rowLabel(for chat: ChatSummary) -> String {
         let status: String
-        switch chat.status {
-        case .running: status = "运行中"
-        case .done: status = "已完成"
-        case .blocked: status = "待审批"
-        case .idle: status = "空闲"
+        if chat.needsAnswer {
+            status = "需要你回答"
+        } else {
+            switch chat.status {
+            case .running: status = "运行中"
+            case .done: status = "已完成"
+            case .blocked: status = "待审批"
+            case .idle: status = "空闲"
+            }
         }
-        let approval = chat.needsApproval && chat.status != .blocked ? "，待审批" : ""
+        let approval = chat.needsApproval && !chat.needsAnswer && chat.status != .blocked ? "，待审批" : ""
         return "\(chat.title)，\(chat.project)，\(chat.preview)，\(chat.time)，\(status)\(approval)"
     }
 
@@ -343,16 +370,77 @@ struct ChatsView: View {
     }
 
     private var disconnectedState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "desktopcomputer")
+        let paired = model.pairing != nil
+        return VStack(spacing: 10) {
+            Image(systemName: paired ? "wifi.slash" : "desktopcomputer")
                 .font(.system(size: 24, weight: .light))
                 .foregroundStyle(Theme.faint)
 
-            Text(model.pairing == nil ? "尚未连接 Mac" : "未连接 Mac")
+            Text(paired ? "未连接 Mac" : "尚未连接 Mac")
                 .font(Theme.text(15, weight: .medium))
                 .foregroundStyle(Theme.text)
 
-            Text("在 Mac 的 jijm 设置里打开移动端连接，然后扫码或粘贴配对链接。")
+            Text(
+                paired
+                    ? "已保存与这台 Mac 的配对，重新连接后即可同步对话。"
+                    : "在 Mac 的 jijm 设置里打开移动端连接，然后扫码或粘贴配对链接。"
+            )
+            .font(Theme.text(12.5))
+            .foregroundStyle(Theme.faint)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 32)
+
+            Button {
+                if paired {
+                    model.connect()
+                } else {
+                    showConnection = true
+                }
+            } label: {
+                Text(paired ? "重试连接" : "连接到 Mac")
+                    .font(Theme.text(14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+            .accessibilityIdentifier("chats.connect")
+            .accessibilityLabel(paired ? "重试连接" : "连接到 Mac")
+
+            if paired {
+                Button("重新配对") {
+                    showConnection = true
+                }
+                .font(Theme.text(12.5, weight: .medium))
+                .foregroundStyle(Theme.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("chats.repair")
+                .accessibilityLabel("重新配对")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 48)
+        .accessibilityIdentifier("chats.disconnected")
+    }
+
+    /// Reached only when the connection is live and the desktop really has no
+    /// chats; this is a normal empty list, not a disconnected Mac.
+    private var noChatsState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(Theme.faint)
+
+            Text("还没有对话")
+                .font(Theme.text(15, weight: .medium))
+                .foregroundStyle(Theme.text)
+
+            Text("新建一个对话，让编排器开始处理任务。")
                 .font(Theme.text(12.5))
                 .foregroundStyle(Theme.faint)
                 .multilineTextAlignment(.center)
@@ -360,23 +448,42 @@ struct ChatsView: View {
                 .padding(.horizontal, 32)
 
             Button {
-                showConnection = true
+                createChat()
             } label: {
-                Text(model.pairing == nil ? "连接到 Mac" : "重新配对")
-                    .font(Theme.text(14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .frame(height: 40)
-                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .contentShape(Rectangle())
+                HStack(spacing: 7) {
+                    if isCreatingChat {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    }
+                    Text(isCreatingChat ? "正在新建…" : "新建对话")
+                        .font(Theme.text(14, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 44)
+                .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isCreatingChat)
             .padding(.top, 4)
-            .accessibilityIdentifier("chats.connect")
-            .accessibilityLabel("连接到 Mac")
+            .accessibilityIdentifier("chats.create")
+            .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 48)
-        .accessibilityIdentifier("chats.disconnected")
+        .accessibilityIdentifier("chats.none")
+    }
+
+    private func createChat() {
+        guard !isCreatingChat, model.connection.isReady else { return }
+        isCreatingChat = true
+        Task {
+            defer { isCreatingChat = false }
+            if let chatID = await model.startNewChat(projectID: effectiveFilter.project) {
+                onNewChat(chatID)
+            }
+        }
     }
 }

@@ -188,7 +188,7 @@ func TestInspectorCapabilityTabTooltipAndKeyboard(t *testing.T) {
 	tt.Move(capabilities.X+capabilities.W/2, capabilities.Y+capabilities.H/2)
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("Skills 与 MCP（当前聊天或项目）") {
+	if !tt.HasText("技能与 MCP（当前聊天或项目）") {
 		t.Fatalf("missing capabilities tooltip: %q", tt.Texts())
 	}
 	// Browser and Computer precede Capabilities, so two Tabs reach it.

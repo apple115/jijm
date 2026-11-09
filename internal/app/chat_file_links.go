@@ -35,6 +35,10 @@ type chatFileRef struct {
 	counted        bool
 	added, deleted int
 	patch          string
+	// truncated marks a tool diff too large to keep. Silently dropping the
+	// chip would leave the file looking like a plain read, so the row says
+	// the diff was not kept.
+	truncated bool
 }
 
 type chatFileBinding struct {
@@ -226,10 +230,13 @@ func mergeChatFileRefs(dst, src []chatFileRef, root string) []chatFileRef {
 		old.counted = old.counted && ref.counted
 		old.added += ref.added
 		old.deleted += ref.deleted
-		if len(old.patch)+len(ref.patch) <= chatFileTextLimit {
-			old.patch += ref.patch
+		if old.truncated || len(old.patch)+len(ref.patch) > chatFileTextLimit {
+			// Once the combined patch is over the limit it cannot come
+			// back under it by adding more; keep the fact so the row can
+			// explain the missing diff.
+			old.patch, old.counted, old.truncated = "", false, true
 		} else {
-			old.patch, old.counted = "", false
+			old.patch += ref.patch
 		}
 	}
 	return dst
@@ -239,7 +246,7 @@ func completedChatFiles(item ChatItem) []chatFileRef {
 	refs := append([]chatFileRef(nil), item.Files...)
 	if !item.ToolDone || !item.ToolOK {
 		for i := range refs {
-			refs[i].counted, refs[i].patch, refs[i].tool = false, "", false
+			refs[i].counted, refs[i].patch, refs[i].tool, refs[i].truncated = false, "", false, false
 		}
 	}
 	return refs
@@ -331,6 +338,13 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 					a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
 				}
 			}
+			if ref.truncated {
+				// The diff chip is gone because the combined patch passed
+				// the limit. Without this word the file row would look like
+				// a read and hide that an edit happened.
+				ui.Text(c, "差异过大").FontSize(12).TextColor(t.TextMuted).Shrink(0).
+					Tooltip("本次工具改动超过显示上限，未保留完整差异；可在检查器中查看工作区差异")
+			}
 			if !ref.dir {
 				iconButton(c, iconGit, "chat workspace diff "+ref.path, "当前工作区差异：暂存区 + 未暂存 + 未跟踪；不归属于本次工具", false, func() {
 					a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
@@ -342,27 +356,34 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 
 // chatFileRowsMore is the assistant file list's fold toggle. It is keyed by
 // the message ID so its state survives a chat switch and a history replay.
+// It is a CollapsibleBase, as the tool groups are: the header toggles with
+// Enter or Space while focused, assistive technology sees a disclosure
+// with its expanded state, and the arrow it draws turns from right to down
+// in the same leading position every chat fold uses.
 func (a *App) chatFileRowsMore(c *ui.Context, id string, hidden int, open bool) {
 	t := c.Theme()
 	tip := fmt.Sprintf("展开其余 %d 个文件", hidden)
 	if open {
 		tip = "收起文件列表"
 	}
-	b := ui.ButtonBase(c).FillWidth().Gap(6).Padding(3, 4).Radius(4).
-		Label("chat files more " + id).Tooltip(tip).Children(func() {
+	key := "chat files more " + id
+	parts := ui.CollapsibleBase(c.Key(key), &open)
+	trigger := parts.Trigger.FillWidth().Gap(6).Padding(3, 4).Radius(4).
+		Label(key).Tooltip(tip)
+	trigger.Children(func() {
+		label := fmt.Sprintf("更多 %d 个", hidden)
 		if open {
-			ui.Icon(c, iconUp).FontSize(11).TextColor(t.TextMuted)
-			ui.Text(c, "收起").FontSize(12).TextColor(t.TextMuted)
-			return
+			label = "收起"
 		}
-		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
-		ui.Text(c, fmt.Sprintf("更多 %d 个", hidden)).FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).
+			Rotate(chatDisclosureAngle(open)).Shrink(0)
+		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
 	})
-	if b.Hovered() {
-		b.Background(t.SurfaceHover)
+	if trigger.Hovered() {
+		trigger.Background(t.SurfaceHover)
 	}
-	if b.Clicked() {
-		a.fileMore[id] = !open
+	if trigger.Changed() {
+		a.fileMore[id] = open
 	}
 }
 

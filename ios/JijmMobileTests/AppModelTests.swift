@@ -10,12 +10,16 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     private let continuation: AsyncStream<ClientEvent>.Continuation
 
     var state: ConnectionState = .unpaired
+    /// What `connect()` settles on. Defaults to success; a test can make the
+    /// first attempt fail to exercise the pairing result.
+    var connectState: ConnectionState = .ready
     var pairing: JijmPairing?
     var openedChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
     var sent: [(chatID: String, text: String, images: [ChatImageUpload])] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
+    var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
     var sentKeys: [(runID: String, keys: [String])] = []
     var watched: [String] = []
@@ -48,6 +52,18 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var chatImageResult = ChatImagePayload()
     var chatImageRequests: [(chatID: String, itemID: String, index: Int)] = []
     var nextChatImageError: JijmClientError?
+    var computerWindowsResult = ComputerWindowsResultPayload()
+    var computerWindowRequests = 0
+    var computerWatches: [(windowID: UInt32, profile: String)] = []
+    var computerWatchDelays: [UInt32: UInt64] = [:]
+    var computerUnwatches = 0
+    var computerCalls: [String] = []
+    var computerClicks: [(x: Double, y: Double, button: String, clicks: Int)] = []
+    var computerScrolls: [(x: Double, y: Double, dx: Double, dy: Double)] = []
+    var computerTypes: [(text: String, enter: Bool)] = []
+    var computerKeyCalls: [[String]] = []
+    var computerNetworkExpensive = false
+    var nextComputerError: JijmClientError?
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -59,10 +75,11 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func currentState() async -> ConnectionState { state }
     func currentPairing() async -> JijmPairing? { pairing }
+    func currentNetworkIsExpensive() async -> Bool { computerNetworkExpensive }
 
     func connect() async {
-        state = .ready
-        continuation.yield(.state(.ready))
+        state = connectState
+        continuation.yield(.state(connectState))
     }
 
     func disconnect() async {
@@ -108,6 +125,18 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
             throw nextError
         }
         approvals.append((chatID: chatID, permissionID: permissionID, allow: allow))
+    }
+
+    func answerQuestion(
+        chatID: String,
+        permissionID: Int,
+        answers: [String: String]
+    ) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        answeredQuestions.append((chatID: chatID, permissionID: permissionID, answers: answers))
     }
 
     func interrupt(runID: String) async throws {
@@ -250,6 +279,73 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         return chatImageResult
     }
 
+    func computerWindows() async throws -> ComputerWindowsResultPayload {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        computerWindowRequests += 1
+        computerCalls.append("windows")
+        return computerWindowsResult
+    }
+
+    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        if let delay = computerWatchDelays[windowID], delay > 0 {
+            try? await Task.sleep(nanoseconds: delay)
+        }
+        computerWatches.append((windowID: windowID, profile: profile))
+        computerCalls.append("watch:\(windowID)")
+        let window = computerWindowsResult.windows.first { $0.id == windowID }
+        return ComputerStatePayload(
+            watching: true,
+            mirrored: true,
+            window: window,
+            permissions: computerWindowsResult.permissions,
+            status: computerWindowsResult.status
+        )
+    }
+
+    func computerUnwatch() async throws {
+        computerUnwatches += 1
+        computerCalls.append("unwatch")
+    }
+
+    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        computerClicks.append((x: x, y: y, button: button, clicks: clicks))
+    }
+
+    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        computerScrolls.append((x: x, y: y, dx: dx, dy: dy))
+    }
+
+    func computerType(text: String, enter: Bool) async throws {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        computerTypes.append((text: text, enter: enter))
+    }
+
+    func computerKeys(_ keys: [String]) async throws {
+        if let nextComputerError {
+            self.nextComputerError = nil
+            throw nextComputerError
+        }
+        computerKeyCalls.append(keys)
+    }
+
     /// Mirrors `JijmClient.resubscribe`: after reconnect the client re-opens
     /// the desired chat and terminal.
     func replayDesiredSubscriptions() async {
@@ -364,6 +460,27 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(second.project, "design-system")
     }
 
+    func testChatsEventMapsNeedsAnswer() {
+        model.handle(.chats(ChatsEventPayload(version: 1, chats: [
+            ChatSummaryPayload(
+                id: "question",
+                title: "Ask",
+                status: "blocked",
+                needsApproval: true,
+                needsAnswer: true
+            ),
+            ChatSummaryPayload(
+                id: "approval",
+                title: "Approve",
+                status: "blocked",
+                needsApproval: true
+            )
+        ])))
+
+        XCTAssertTrue(model.chats.first { $0.id == "question" }?.needsAnswer ?? false)
+        XCTAssertFalse(model.chats.first { $0.id == "approval" }?.needsAnswer ?? true)
+    }
+
     func testProjectsEventDrivesFilters() {
         model.handle(.projects(ProjectsEventPayload(version: 1, projects: [
             ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm"),
@@ -474,6 +591,50 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.currentChatID, "chat-a")
     }
 
+    func testPermissionWithQuestionsMapsToQuestionCard() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 5, items: [
+            ChatItemPayload(
+                id: "q1",
+                kind: "permission",
+                permissionID: 9,
+                permissionState: "answered",
+                questions: [
+                    ChatQuestionPayload(
+                        header: "范围",
+                        question: "先改哪一部分？",
+                        multiSelect: false,
+                        options: [
+                            ChatQuestionOptionPayload(label: "布局", description: "先调整卡片"),
+                            ChatQuestionOptionPayload(label: "文字")
+                        ]
+                    ),
+                    ChatQuestionPayload(
+                        header: "",
+                        question: "需要包含哪些步骤？",
+                        multiSelect: true,
+                        options: [ChatQuestionOptionPayload(label: "测试")]
+                    )
+                ],
+                questionAnswers: [
+                    "先改哪一部分？": "布局",
+                    "需要包含哪些步骤？": "测试, 文档"
+                ]
+            )
+        ])))
+
+        let message = model.messages(for: "chat-a").first
+        XCTAssertEqual(message?.kind, .question)
+        XCTAssertEqual(message?.permissionID, 9)
+        XCTAssertEqual(message?.permissionState, .answered)
+        XCTAssertNil(message?.permissionState?.decision)
+        XCTAssertEqual(message?.questions.count, 2)
+        XCTAssertEqual(message?.questions.first?.header, "范围")
+        XCTAssertEqual(message?.questions.first?.multiSelect, false)
+        XCTAssertEqual(message?.questions.first?.options.first?.description, "先调整卡片")
+        XCTAssertEqual(message?.questionAnswers["先改哪一部分？"], "布局")
+        XCTAssertEqual(message?.questionAnswers["需要包含哪些步骤？"], "测试, 文档")
+    }
+
     func testChatDeltaReplacesAppendsRemovesAndTracksVersion() {
         model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
             ChatItemPayload(id: "i1", kind: "user", text: "one"),
@@ -537,6 +698,7 @@ final class AppModelTests: XCTestCase {
             cache: LocalCache(url: url, debounce: 0.005)
         )
         seeded.handle(.hello(HelloEventPayload(serverVersion: "dev", syncEpoch: "epoch-1")))
+        XCTAssertEqual(seeded.serverVersion, "dev")
         seeded.handle(.chats(ChatsEventPayload(version: 2, chats: [
             ChatSummaryPayload(
                 id: "chat-a",
@@ -863,6 +1025,31 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.connection, .unpaired)
     }
 
+    // MARK: - Version
+
+    func testHelloEventRecordsDesktopServerVersion() {
+        model.handle(.hello(HelloEventPayload(serverVersion: "dev", syncEpoch: "epoch-1")))
+
+        XCTAssertEqual(model.serverVersion, "dev")
+    }
+
+    func testHelloWithoutServerVersionLeavesItNil() {
+        model.handle(.hello(HelloEventPayload(syncEpoch: "epoch-1")))
+
+        XCTAssertNil(model.serverVersion)
+    }
+
+    func testAppVersionTextMatchesBundleAndIncludesBuild() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+
+        XCTAssertNotNil(version, "the app bundle must carry CFBundleShortVersionString")
+        XCTAssertNotNil(build, "the app bundle must carry CFBundleVersion")
+        XCTAssertEqual(model.appVersionText, "\(version ?? "—") (\(build ?? "—"))")
+        XCTAssertFalse(model.appVersionText.isEmpty)
+        XCTAssertTrue(model.appVersionText.contains(build ?? "\u{0}"))
+    }
+
     // MARK: - Actions
 
     func testSendUsesClientAndDoesNotAddOptimisticMessage() async {
@@ -935,6 +1122,46 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(fake.approvals.first?.allow, true)
     }
 
+    func testAnswerQuestionCallsClientWithExactAnswers() async {
+        model.handle(.state(.ready))
+        let answers = [
+            "先改哪一部分？": "布局",
+            "需要包含哪些步骤？": "测试, 文档"
+        ]
+
+        await model.answerQuestion(chatID: "chat-a", permissionID: 9, answers: answers)
+
+        XCTAssertEqual(fake.answeredQuestions.count, 1)
+        XCTAssertEqual(fake.answeredQuestions.first?.chatID, "chat-a")
+        XCTAssertEqual(fake.answeredQuestions.first?.permissionID, 9)
+        XCTAssertEqual(fake.answeredQuestions.first?.answers, answers)
+        XCTAssertNil(model.notice)
+    }
+
+    func testAnswerQuestionFailureSetsNotice() async {
+        model.handle(.state(.ready))
+        fake.nextError = JijmClientError(code: "stale", message: "提问已失效")
+
+        await model.answerQuestion(
+            chatID: "chat-a",
+            permissionID: 9,
+            answers: ["先改哪一部分？": "布局"]
+        )
+
+        XCTAssertEqual(model.notice, "审批已失效")
+    }
+
+    func testAnswerQuestionOfflineSetsNotice() async {
+        await model.answerQuestion(
+            chatID: "chat-a",
+            permissionID: 9,
+            answers: ["先改哪一部分？": "布局"]
+        )
+
+        XCTAssertTrue(fake.answeredQuestions.isEmpty)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法回答")
+    }
+
     func testStartNewChatOpensReturnedID() async {
         model.handle(.state(.ready))
         let id = await model.startNewChat(projectID: "p1")
@@ -989,6 +1216,43 @@ final class AppModelTests: XCTestCase {
         let paired = await model.handlePairingURL(url)
         XCTAssertFalse(paired)
         XCTAssertNotNil(model.notice)
+    }
+
+    func testPairReturnsFalseWhenTheFirstConnectionDoesNotComeUp() async {
+        let pairing = JijmPairing(
+            deviceID: "device-2",
+            deviceName: "iPhone",
+            certFingerprint: String(repeating: "cd", count: 32),
+            psk: Data(repeating: 0x22, count: 32),
+            port: 47800,
+            hosts: ["127.0.0.1"]
+        )
+        fake.connectState = .reconnecting(attempt: 1)
+
+        let paired = await model.pair(with: pairing)
+
+        XCTAssertFalse(paired, "saving the link is not the same as connecting")
+        XCTAssertEqual(fake.pairing, pairing)
+        XCTAssertEqual(model.pairing, pairing)
+        XCTAssertEqual(model.connection, .reconnecting(attempt: 1))
+        XCTAssertFalse(model.pairingInFlight)
+    }
+
+    func testPairResetsInFlightAfterSuccess() async {
+        let pairing = JijmPairing(
+            deviceID: "device-3",
+            deviceName: "iPhone",
+            certFingerprint: String(repeating: "ef", count: 32),
+            psk: Data(repeating: 0x33, count: 32),
+            port: 47800,
+            hosts: ["127.0.0.1"]
+        )
+
+        let paired = await model.pair(with: pairing)
+
+        XCTAssertTrue(paired)
+        XCTAssertTrue(model.connection.isReady)
+        XCTAssertFalse(model.pairingInFlight)
     }
 
     // MARK: - Offline subscriptions
@@ -1339,5 +1603,23 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(
             model.chatImages[AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: total - 1)]
         )
+    }
+}
+
+/// The chat view only follows an incoming thread while the reader is already
+/// near the bottom or has just sent; otherwise it offers the new-message pill.
+final class ThreadScrollTests: XCTestCase {
+    func testFollowsWhenNearTheBottom() {
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 0, justSent: false))
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 79, justSent: false))
+    }
+
+    func testDoesNotFollowWhileReadingHistory() {
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 80, justSent: false))
+        XCTAssertFalse(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: false))
+    }
+
+    func testAlwaysFollowsAfterSending() {
+        XCTAssertTrue(ThreadScroll.shouldFollow(distanceFromBottom: 1200, justSent: true))
     }
 }

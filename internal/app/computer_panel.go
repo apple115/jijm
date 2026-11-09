@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"os/exec"
 	"runtime"
 	"sort"
@@ -36,6 +37,16 @@ var computerOpenSettings = func(pane string) error {
 const (
 	computerFramePoll      = 100 * time.Millisecond // the mirror's 10 fps
 	computerPermissionPoll = time.Second
+	// computerStaleAfter is how long a mirror may show its last frame
+	// before the panel says the picture stopped.
+	computerStaleAfter = 3 * time.Second
+
+	// computerMaxZoom is how far the mirror's picture enlarges; 1 is the
+	// fitted view it starts at.
+	computerMaxZoom = 8
+	// computerPanSlop is how far the pointer moves with the primary button
+	// held before the press becomes a pan instead of a click.
+	computerPanSlop float32 = 3
 )
 
 // computerPanelState is the Computer tab's data and the destination of its
@@ -59,6 +70,11 @@ type computerPanelState struct {
 	mirrorErr string
 	inputErr  string
 	mirrorReq int
+	// mobileMirror says a phone is watching the shared mirror. Leaving the
+	// computer tab then only clears this panel's drawing; the capture (and
+	// the phone's picture) continues. The last phone to leave releases the
+	// capture when this panel is not showing it.
+	mobileMirror bool
 	// wantID is the window the panel asked to mirror last, or zero. A
 	// late Mirror answer clears its capture only when it is no longer the
 	// wanted one, so an older answer cannot stop a newer mirror.
@@ -66,10 +82,34 @@ type computerPanelState struct {
 
 	frameSeq       uint64
 	frameW, frameH int
-	bitmap         *ui.Bitmap
-	// view is the letterboxed picture in the mirror box's own
-	// coordinates, recorded by the last draw and used to map input.
+	// lastFrame is when a new picture last arrived, so the panel can tell
+	// a quiet window from a stopped capture.
+	lastFrame time.Time
+	bitmap    *ui.Bitmap
+	// view is the picture in the mirror box's own coordinates, recorded
+	// by the last draw and used to map input: the letterboxed fit at zoom
+	// 1, and the zoomed, panned picture after.
 	view ui.Rect
+	// viewBox is the mirror box's own size, recorded by the last draw so
+	// input can zoom and clamp before the next draw.
+	viewBox ui.Rect
+
+	// zoom is 1 for the fitted view, up to computerMaxZoom; panX and panY
+	// shift the zoomed picture from centered, in the box's DIPs.
+	zoom float32
+	panX float32
+	panY float32
+	// A primary press at zoom > 1 becomes a pan once the pointer passes
+	// computerPanSlop; before that it is still a click, forwarded on
+	// release from where it pressed.
+	drag       bool
+	dragMoved  bool
+	dragButton int
+	dragClicks int
+	downX      float32
+	downY      float32
+	lastX      float32
+	lastY      float32
 
 	// goAsync and post are test seams. Production leaves them nil and uses
 	// a goroutine and App.submit.
@@ -159,7 +199,11 @@ func (a *App) computerSelectWindow(windowID uint32) {
 	p.inputErr = ""
 	p.frameSeq = 0
 	p.frameW, p.frameH = 0, 0
+	p.lastFrame = time.Time{}
 	p.bitmap = nil
+	p.view = ui.Rect{}
+	p.viewBox = ui.Rect{}
+	a.computerResetView()
 	manager := a.computerManager()
 	ctx := a.computerContext()
 	a.computerRun(func() {
@@ -188,6 +232,50 @@ func (a *App) computerSelectWindow(windowID uint32) {
 	})
 }
 
+// clearComputerPicture drops this panel's copy of the picture. It never
+// touches the manager, so a phone's stream is unaffected.
+func (a *App) clearComputerPicture() {
+	p := &a.computer
+	p.frameSeq = 0
+	p.frameW, p.frameH = 0, 0
+	p.lastFrame = time.Time{}
+	p.bitmap = nil
+	p.view = ui.Rect{}
+	p.viewBox = ui.Rect{}
+	a.computerResetView()
+}
+
+// computerResetView returns the mirror to the fitted view: 1x, centered,
+// with no press in flight.
+func (a *App) computerResetView() {
+	p := &a.computer
+	p.zoom = 1
+	p.panX, p.panY = 0, 0
+	p.drag, p.dragMoved = false, false
+	p.dragButton, p.dragClicks = 0, 0
+	p.downX, p.downY = 0, 0
+	p.lastX, p.lastY = 0, 0
+}
+
+// computerPanelShowingMirror reports whether the inspector is open on the
+// Computer tab and displaying the shared mirror. While it is true, a phone
+// leaving must not release the capture.
+func (a *App) computerPanelShowingMirror() bool {
+	return a.git.open && a.inspector.tab == inspectorComputer && a.computer.mirroring
+}
+
+// hideComputerPanel is called when the inspector closes or leaves the
+// Computer tab. A phone's watch keeps the capture alive; without one the
+// panel releases it exactly as before.
+func (a *App) hideComputerPanel() {
+	if a.computer.mobileMirror {
+		a.computer.mirroring = false
+		a.clearComputerPicture()
+		return
+	}
+	a.stopComputerMirror()
+}
+
 // stopComputerMirror stops capture and clears the picture. Leaving the tab
 // or pressing Stop uses it.
 func (a *App) stopComputerMirror() {
@@ -197,10 +285,7 @@ func (a *App) stopComputerMirror() {
 	p.mirroring = false
 	p.mirrorErr = ""
 	p.inputErr = ""
-	p.frameSeq = 0
-	p.frameW, p.frameH = 0, 0
-	p.bitmap = nil
-	p.view = ui.Rect{}
+	a.clearComputerPicture()
 	if manager := a.computerManagerIfAny(); manager != nil {
 		manager.ClearMirror()
 	}
@@ -208,7 +293,7 @@ func (a *App) stopComputerMirror() {
 
 // resetComputer drops everything the tab holds when the inspector closes.
 func (a *App) resetComputer() {
-	a.stopComputerMirror()
+	a.hideComputerPanel()
 	p := &a.computer
 	p.listReq++
 	p.windows = nil
@@ -219,6 +304,7 @@ func (a *App) resetComputer() {
 
 // stopComputer ends the manager's lifetime when the app exits.
 func (a *App) stopComputer() {
+	a.mobileComputer.stopStream()
 	a.resetComputer()
 	if manager := a.computerManagerIfAny(); manager != nil {
 		manager.Stop()
@@ -226,6 +312,7 @@ func (a *App) stopComputer() {
 }
 
 func (a *App) computerPanelView(c *ui.Context) {
+	a.computerAdoptSharedMirror()
 	a.computerSyncFrame()
 	perms, _ := a.computerManager().Status()
 	a.computerPanelHeader(c)
@@ -240,25 +327,90 @@ func (a *App) computerPanelView(c *ui.Context) {
 	}
 }
 
+// computerAdoptSharedMirror shows the manager's mirror when the tab opens on
+// one a phone or the MCP tool started, or one that kept running while the
+// tab was elsewhere. The manager is the one owner of the capture; the panel
+// only displays it.
+func (a *App) computerAdoptSharedMirror() {
+	p := &a.computer
+	if p.mirroring {
+		return
+	}
+	manager := a.computerManagerIfAny()
+	if manager == nil {
+		return
+	}
+	if window, ok := manager.Window(); ok {
+		p.mirroring = true
+		p.wantID = window.ID
+	}
+}
+
 // computerSyncFrame hands the newest captured picture to the GPU. A new
-// Bitmap is made once and updated in place, so frames reuse one texture.
+// Bitmap is made once and updated in place, so frames reuse one texture, and
+// the NV12 planes upload as they are.
 func (a *App) computerSyncFrame() {
 	p := &a.computer
 	manager := a.computerManagerIfAny()
 	if !p.mirroring || manager == nil {
 		return
 	}
-	pix, w, h, seq, ok := manager.LatestFrame()
-	if !ok || seq == p.frameSeq {
+	if _, ok := manager.Window(); !ok {
+		// The window closed (or the manager released it): the last picture
+		// would otherwise stay under a dead mirror.
+		p.mirroring = false
+		p.wantID = 0
+		p.mirrorErr = "窗口已关闭，镜像已停止"
+		a.clearComputerPicture()
 		return
 	}
-	picture := &image.RGBA{Pix: pix, Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
-	if p.bitmap == nil {
-		p.bitmap = ui.NewBitmap(picture)
-	} else {
-		p.bitmap.Update(picture)
+	frame, ok := manager.LatestFrame()
+	if !ok || frame.Seq == p.frameSeq {
+		return
 	}
-	p.frameSeq, p.frameW, p.frameH = seq, w, h
+	picture := &ui.YUVImage{
+		Format:  ui.NV12,
+		Width:   frame.W,
+		Height:  frame.H,
+		Planes:  [3][]byte{frame.Y, frame.UV},
+		Strides: [3]int{frame.YStride, frame.UVStride},
+		Matrix:  ui.BT709,
+	}
+	if p.bitmap == nil {
+		// UpdateYUV needs a bitmap to update, and NewBitmap takes a picture;
+		// this placeholder is replaced by the first frame.
+		p.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1, 1)))
+	}
+	p.bitmap.UpdateYUV(picture)
+	p.frameSeq, p.frameW, p.frameH = frame.Seq, frame.W, frame.H
+	p.lastFrame = time.Now()
+}
+
+// computerMirrorStale reports that the mirror has a picture but no new
+// frame arrived for computerStaleAfter.
+func (a *App) computerMirrorStale() bool {
+	p := &a.computer
+	return p.mirroring && p.bitmap != nil && !p.lastFrame.IsZero() &&
+		time.Since(p.lastFrame) > computerStaleAfter
+}
+
+// restartComputerMirror asks for the same window again, or lists windows
+// when the capture no longer holds one.
+func (a *App) restartComputerMirror() {
+	p := &a.computer
+	id := p.wantID
+	if id == 0 {
+		if manager := a.computerManagerIfAny(); manager != nil {
+			if window, ok := manager.Window(); ok {
+				id = window.ID
+			}
+		}
+	}
+	if id == 0 {
+		a.computerRefresh()
+		return
+	}
+	a.computerSelectWindow(id)
 }
 
 // computerPanelHeader is the tab's calm toolbar: the window picker reads as
@@ -435,61 +587,245 @@ func computerPermissionLink(c *ui.Context, label, text, tip string, open func())
 
 // computerMirror frames the captured picture on black: the picture keeps its
 // aspect ratio and the black around it is the letterbox that swallows input.
+// The zoom capsule sits over the picture's lower right corner.
 func (a *App) computerMirror(c *ui.Context) {
 	p := &a.computer
 	t := c.Theme()
 	ui.Column(c).Grow(1).MinHeight(0).Padding(8).Children(func() {
-		view := ui.Box(c).Fill().Clip().Radius(6).Background(ui.RGBA(0, 0, 0, 1)).
-			BorderWidth(0.5).BorderColor(t.Border).Focusable().Label("computer mirror")
-		view.HandleInput(func(ev ui.InputEvent) bool { return a.computerInput(ev) })
-		if p.bitmap == nil {
-			view.Children(func() {
-				ui.Column(c).Fill().Center().Gap(8).Children(func() {
-					ink := ui.RGBA(235, 235, 238, 0.7)
-					a.spinner(c, "computer mirror", ink)
-					ui.Text(c, "等待画面…").FontSize(12).TextColor(ink)
+		area := ui.Box(c).Fill()
+		area.Children(func() {
+			view := ui.Box(c).Fill().Clip().Radius(6).Background(ui.RGBA(0, 0, 0, 1)).
+				BorderWidth(0.5).BorderColor(t.Border).Focusable().Label("computer mirror")
+			view.HandleInput(func(ev ui.InputEvent) bool { return a.computerInput(ev) })
+			if p.zoom > 1 {
+				if p.drag {
+					view.Cursor(ui.CursorGrabbing)
+				} else {
+					view.Cursor(ui.CursorGrab)
+				}
+			}
+			if p.bitmap == nil {
+				view.Children(func() {
+					ui.Column(c).Fill().Center().Gap(8).Children(func() {
+						ink := ui.RGBA(235, 235, 238, 0.7)
+						a.spinner(c, "computer mirror", ink)
+						ui.Text(c, "等待画面…").FontSize(12).TextColor(ink)
+					})
+				})
+				return
+			}
+			if p.zoom <= 0 {
+				p.zoom = 1
+			}
+			view.Draw(func(painter *ui.Painter, r ui.Rect) {
+				p.viewBox = ui.Rect{W: r.W, H: r.H}
+				p.computerConstrain(r.W, r.H)
+				picture := p.computerPictureRect(r.W, r.H)
+				p.view = picture
+				painter.Clip(r, 6, func() {
+					painter.Image(p.bitmap, ui.Rect{X: r.X + picture.X, Y: r.Y + picture.Y,
+						W: picture.W, H: picture.H}, ui.Contain)
 				})
 			})
-			return
-		}
-		view.Draw(func(painter *ui.Painter, r ui.Rect) {
-			fit := computerFitRect(r.W, r.H, p.frameW, p.frameH)
-			p.view = fit
-			painter.Image(p.bitmap, ui.Rect{X: r.X + fit.X, Y: r.Y + fit.Y, W: fit.W, H: fit.H}, ui.Contain)
+			if a.computerMirrorStale() {
+				a.computerStoppedOverlay(c)
+			} else {
+				a.computerLiveBadge(c)
+				a.computerZoomControl(c)
+			}
 		})
 	})
 }
 
-// computerInput maps pointer events through the letterboxed picture and
-// keys to their macOS key codes.
+// computerLiveBadge is the small "实时" mark over the picture, so a still
+// window is never mistaken for a frozen capture.
+func (a *App) computerLiveBadge(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Absolute().Top(9).Left(9).Height(20).Padding(0, 7).Gap(5).Radius(10).
+		AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).
+		BorderWidth(0.5).BorderColor(ui.RGBA(255, 255, 255, 0.18)).IgnoreInput(true).
+		Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Success)
+			ui.Text(c, "实时").FontSize(11).TextColor(ui.RGBA(235, 235, 238, 0.9))
+		})
+}
+
+// computerStoppedOverlay covers a mirror whose frames stopped and offers a
+// restart, instead of leaving the last frame looking live.
+func (a *App) computerStoppedOverlay(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).
+		Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(22).TextColor(t.Warning)
+		ui.Text(c, "画面已停止").FontSize(13).TextColor(ui.RGBA(235, 235, 238, 0.95))
+		b := ui.ButtonBase(c).Padding(4, 12).Radius(6).Label("restart computer mirror").
+			Tooltip("重新连接这个窗口").Children(func() {
+			ui.Text(c, "重新开始").FontSize(12).TextColor(t.Text)
+		})
+		b.Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+		if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.restartComputerMirror()
+		}
+	})
+}
+
+// computerZoomControl is the quiet capsule over the picture's lower right
+// corner: zoom out, the percentage, which resets to the fitted view, and
+// zoom in. It is not built inside the mirror view, so its clicks never
+// reach the mirrored window.
+func (a *App) computerZoomControl(c *ui.Context) {
+	p := &a.computer
+	t := c.Theme()
+	ui.Row(c).Absolute().Bottom(9).Right(9).Gap(1).Padding(2).Radius(11).
+		AlignItems(ui.Center).Height(22).Background(raisedSurface(t)).
+		BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+		computerZoomButton(c, iconMinus, "computer zoom out", "缩小", func() {
+			a.computerZoomBy(1 / 1.25)
+		})
+		percent := ui.ButtonBase(c).Height(18).MinWidth(38).Padding(0, 2).Radius(6).
+			Label("computer zoom reset").Tooltip("适应窗口").Children(func() {
+			ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(p.zoom)*100)))).
+				FontSize(12).TextColor(t.TextMuted)
+		})
+		if percent.Hovered() {
+			percent.Background(t.SurfaceHover)
+		}
+		if percent.Clicked() {
+			a.computerResetView()
+		}
+		computerZoomButton(c, iconPlus, "computer zoom in", "放大", func() {
+			a.computerZoomBy(1.25)
+		})
+	})
+}
+
+// computerZoomButton is one quiet glyph of the zoom capsule.
+func computerZoomButton(c *ui.Context, ic *ui.SVG, label, tip string, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(18).Height(18).Radius(5).Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(c, ic).FontSize(10).TextColor(t.TextMuted)
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		fn()
+	}
+}
+
+// computerZoomBy zooms about the picture's center, as the capsule's + and −
+// do, clamps the pan to the edges, and leaves the fitted view exactly when
+// the factor takes it back to 1.
+func (a *App) computerZoomBy(factor float32) {
+	p := &a.computer
+	if p.viewBox.W <= 0 || p.viewBox.H <= 0 {
+		return
+	}
+	w, h := p.viewBox.W, p.viewBox.H
+	p.computerZoomAt(w, h, w/2, h/2, factor)
+	if p.zoom <= 1 {
+		p.zoom, p.panX, p.panY = 1, 0, 0
+	}
+}
+
+// computerInput maps pointer events through the zoomed, panned picture and
+// keys to their macOS key codes. Pinches and Command scrolls zoom here,
+// without reaching the mirrored window; a plain scroll and a click inside
+// the picture go through.
 func (a *App) computerInput(ev ui.InputEvent) bool {
 	p := &a.computer
 	manager := a.computerManagerIfAny()
 	if !p.mirroring || manager == nil {
 		return false
 	}
+	// A stopped picture would send input to a window the panel can no
+	// longer see; the overlay's restart is the only action then.
+	if a.computerMirrorStale() {
+		return true
+	}
 	ctx := a.computerContext()
 	switch ev.Kind {
+	case ui.InputZoom:
+		if p.viewBox.W <= 0 || p.viewBox.H <= 0 {
+			return false
+		}
+		p.computerZoomAt(p.viewBox.W, p.viewBox.H, ev.X, ev.Y, ev.Scale)
+		return true
+	case ui.InputScroll:
+		if ev.Mods&ui.Super != 0 {
+			if p.viewBox.W <= 0 || p.viewBox.H <= 0 {
+				return false
+			}
+			factor := float32(1)
+			if ev.Precise {
+				factor = float32(math.Exp(float64(min(120, max(-120, -ev.DY))) * 0.01))
+			} else if ev.DY < 0 {
+				factor = 1.25
+			} else if ev.DY > 0 {
+				factor = 0.8
+			}
+			p.computerZoomAt(p.viewBox.W, p.viewBox.H, ev.X, ev.Y, factor)
+			return true
+		}
+		if !computerPointInBox(p.viewBox, ev.X, ev.Y) {
+			return false
+		}
+		picture := p.computerInputPicture()
+		if _, _, ok := computerNormalizedPoint(picture, ev.X, ev.Y); !ok {
+			return false
+		}
+		dx := float64(ev.DX) / float64(picture.W)
+		dy := float64(ev.DY) / float64(picture.H)
+		return a.computerInputDone(manager.Scroll(ctx, dx, dy))
 	case ui.InputPointerDown:
-		x, y, ok := computerNormalizedPoint(p.view, ev.X, ev.Y)
+		if ev.Button == 0 && p.zoom > 1 && p.viewBox.W > 0 && p.viewBox.H > 0 {
+			p.drag, p.dragMoved = true, false
+			p.dragButton, p.dragClicks = ev.Button, max(1, ev.Clicks)
+			p.downX, p.downY = ev.X, ev.Y
+			p.lastX, p.lastY = ev.X, ev.Y
+			return true
+		}
+		x, y, ok := computerNormalizedPoint(p.computerInputPicture(), ev.X, ev.Y)
 		if !ok {
 			return false
 		}
-		button := "left"
-		switch ev.Button {
-		case 1:
-			button = "right"
-		case 2:
-			button = "middle"
-		}
-		return a.computerInputDone(manager.Click(ctx, x, y, button, max(1, ev.Clicks)))
-	case ui.InputScroll:
-		if _, _, ok := computerNormalizedPoint(p.view, ev.X, ev.Y); !ok {
+		return a.computerInputDone(manager.Click(ctx, x, y, computerButtonName(ev.Button), max(1, ev.Clicks)))
+	case ui.InputPointerMove:
+		if !p.drag {
 			return false
 		}
-		dx := float64(ev.DX) / float64(p.view.W)
-		dy := float64(ev.DY) / float64(p.view.H)
-		return a.computerInputDone(manager.Scroll(ctx, dx, dy))
+		if !p.dragMoved {
+			if max(ev.X-p.downX, p.downX-ev.X) <= computerPanSlop &&
+				max(ev.Y-p.downY, p.downY-ev.Y) <= computerPanSlop {
+				return true
+			}
+			p.dragMoved = true
+			p.lastX, p.lastY = p.downX, p.downY
+		}
+		p.panX += ev.X - p.lastX
+		p.panY += ev.Y - p.lastY
+		p.lastX, p.lastY = ev.X, ev.Y
+		p.computerConstrain(p.viewBox.W, p.viewBox.H)
+		return true
+	case ui.InputPointerUp:
+		if !p.drag || ev.Button != p.dragButton {
+			return false
+		}
+		moved := p.dragMoved
+		button, clicks := p.dragButton, p.dragClicks
+		p.drag, p.dragMoved = false, false
+		p.dragButton, p.dragClicks = 0, 0
+		if ev.Canceled || moved {
+			return true
+		}
+		x, y, ok := computerNormalizedPoint(p.computerInputPicture(), p.downX, p.downY)
+		if !ok {
+			return true
+		}
+		return a.computerInputDone(manager.Click(ctx, x, y, computerButtonName(button), clicks))
 	case ui.InputKeyDown:
 		code, ok := computerKeyCode(ev.Key)
 		if !ok {
@@ -503,6 +839,16 @@ func (a *App) computerInput(ev ui.InputEvent) bool {
 		return a.computerInputDone(manager.Type(ctx, ev.Text, false))
 	}
 	return false
+}
+
+func computerButtonName(button int) string {
+	switch button {
+	case 1:
+		return "right"
+	case 2:
+		return "middle"
+	}
+	return "left"
 }
 
 func (a *App) computerInputDone(err error) bool {
@@ -566,15 +912,73 @@ func computerFitRect(width, height float32, frameW, frameH int) ui.Rect {
 }
 
 // computerNormalizedPoint maps a point in the mirror box to the captured
-// window, or reports that the point is on the letterbox.
-func computerNormalizedPoint(view ui.Rect, x, y float32) (float64, float64, bool) {
-	if view.W <= 0 || view.H <= 0 {
+// window through the picture rect, or reports that the point is outside
+// the picture: the letterbox at fit, or beyond the edge when zoomed.
+func computerNormalizedPoint(picture ui.Rect, x, y float32) (float64, float64, bool) {
+	if picture.W <= 0 || picture.H <= 0 {
 		return 0, 0, false
 	}
-	if x < view.X || y < view.Y || x >= view.X+view.W || y >= view.Y+view.H {
+	if x < picture.X || y < picture.Y || x >= picture.X+picture.W || y >= picture.Y+picture.H {
 		return 0, 0, false
 	}
-	return float64((x - view.X) / view.W), float64((y - view.Y) / view.H), true
+	return float64((x - picture.X) / picture.W), float64((y - picture.Y) / picture.H), true
+}
+
+// computerPointInBox reports whether a point in the mirror's own
+// coordinates is inside the mirror box.
+func computerPointInBox(box ui.Rect, x, y float32) bool {
+	return box.W > 0 && box.H > 0 && x >= 0 && y >= 0 && x < box.W && y < box.H
+}
+
+// computerConstrain clamps the pan so no edge of the picture is dragged
+// inside the viewport; an axis with no overflow stays centered.
+func (p *computerPanelState) computerConstrain(w, h float32) {
+	if p.zoom <= 0 {
+		p.zoom = 1
+	}
+	fit := computerFitRect(w, h, p.frameW, p.frameH)
+	bx, by := max(0, (fit.W*p.zoom-w)/2), max(0, (fit.H*p.zoom-h)/2)
+	p.panX = min(bx, max(-bx, p.panX))
+	p.panY = min(by, max(-by, p.panY))
+}
+
+// computerZoomAt zooms the picture about the pointer, as image_preview's
+// zoomAt does, keeping the pixel beneath it fixed until an edge is reached.
+func (p *computerPanelState) computerZoomAt(w, h, x, y, factor float32) {
+	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
+		return
+	}
+	before := p.zoom
+	if before < 1 {
+		before = 1
+	}
+	p.zoom = min(computerMaxZoom, max(1, before*factor))
+	ratio := p.zoom / before
+	p.panX = (p.panX-(x-w/2))*ratio + x - w/2
+	p.panY = (p.panY-(y-h/2))*ratio + y - h/2
+	p.computerConstrain(w, h)
+}
+
+// computerInputPicture is the picture input maps through now, computed
+// from the box's last drawn size so a pan made between frames never maps
+// through the previous view.
+func (p *computerPanelState) computerInputPicture() ui.Rect {
+	if p.viewBox.W > 0 && p.viewBox.H > 0 {
+		return p.computerPictureRect(p.viewBox.W, p.viewBox.H)
+	}
+	return p.view
+}
+
+// computerPictureRect is the captured picture in the mirror box's own
+// coordinates, zoomed about its center and panned.
+func (p *computerPanelState) computerPictureRect(w, h float32) ui.Rect {
+	fit := computerFitRect(w, h, p.frameW, p.frameH)
+	zoom := p.zoom
+	if zoom < 1 {
+		zoom = 1
+	}
+	iw, ih := fit.W*zoom, fit.H*zoom
+	return ui.Rect{X: (w-iw)/2 + p.panX, Y: (h-ih)/2 + p.panY, W: iw, H: ih}
 }
 
 // computerKeyCode translates the keys the mirror forwards to macOS virtual

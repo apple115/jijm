@@ -34,6 +34,10 @@ type composerState struct {
 	permissionReveal bool
 	restoreFocus     bool
 	caretEnd         bool
+	// questionComposing is set for the frame in which a question card's
+	// free-text field holds the keyboard while an input method composes.
+	// The window shortcuts refuse to answer under an in-flight composition.
+	questionComposing bool
 }
 
 func slashQuery(draft string) (string, bool) {

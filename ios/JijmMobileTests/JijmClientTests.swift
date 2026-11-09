@@ -307,6 +307,24 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         chunkContinuation.yield(sealed)
     }
 
+    /// Seals one binary `computer.frame` (0x00 + big-endian header length +
+    /// JSON envelope + payload), like the Go server's pushBinary.
+    func emitBinary(header: [String: Any], payload: Data) {
+        lock.lock()
+        let codec = codecValue
+        lock.unlock()
+        guard let codec else { return }
+        let envelope: [String: Any] = ["event": "computer.frame", "data": header]
+        guard let json = try? JSONSerialization.data(withJSONObject: envelope) else { return }
+        var frame = Data([JijmBinaryFrame.marker])
+        var length = UInt32(json.count).bigEndian
+        withUnsafeBytes(of: &length) { frame.append(contentsOf: $0) }
+        frame.append(json)
+        frame.append(payload)
+        guard let sealed = codec.seal(direction: .serverToClient, plaintext: frame) else { return }
+        chunkContinuation.yield(sealed)
+    }
+
     /// Seals one server push frame onto the stream, like the Go server.
     func emitEvent(_ event: String, data: [String: Any]) {
         lock.lock()
@@ -1122,6 +1140,190 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    // MARK: - Computer events
+
+    func testComputerStateEventEmitsTypedPayload() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let expectation = expectation(description: "computer state")
+        let capture = ComputerStateCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .computerState(let payload) = event {
+                    capture.store(payload)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.emitEvent(
+            "computer.state",
+            data: [
+                "watching": true,
+                "mirrored": true,
+                "window": [
+                    "id": 7,
+                    "pid": 123,
+                    "owner": "Finder",
+                    "name": "Documents",
+                    "x": 0,
+                    "y": 25,
+                    "w": 800,
+                    "h": 600,
+                    "on_screen": true
+                ],
+                "permissions": [
+                    "screen_capture": true,
+                    "accessibility": false,
+                    "post_event": true
+                ],
+                "status": "正在镜像 Finder · Documents"
+            ]
+        )
+
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+
+        XCTAssertTrue(capture.value?.watching == true)
+        XCTAssertTrue(capture.value?.mirrored == true)
+        XCTAssertEqual(capture.value?.window?.id, 7)
+        XCTAssertEqual(capture.value?.window?.displayName, "Finder · Documents")
+        XCTAssertTrue(capture.value?.permissions.screenCapture == true)
+        XCTAssertFalse(capture.value?.permissions.accessibility ?? true)
+        XCTAssertEqual(capture.value?.status, "正在镜像 Finder · Documents")
+        await client.disconnect()
+    }
+
+    func testComputerFrameBinaryEventCarriesRawPayload() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let payload = Data([0x00, 0x00, 0x00, 0x04, 0x67, 0x42, 0x00, 0x1E])
+        let expectation = expectation(description: "computer frame")
+        let capture = ComputerFrameCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .computerFrame(let frame) = event {
+                    capture.store(frame)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.emitBinary(
+            header: [
+                "seq": 12,
+                "width": 1000,
+                "height": 625,
+                "at_ms": 1762500000000,
+                "media_type": "video/h264",
+                "keyframe": true
+            ],
+            payload: payload
+        )
+
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+
+        XCTAssertEqual(capture.value?.header.seq, 12)
+        XCTAssertEqual(capture.value?.header.width, 1000)
+        XCTAssertEqual(capture.value?.header.height, 625)
+        XCTAssertEqual(capture.value?.header.mediaType, "video/h264")
+        XCTAssertTrue(capture.value?.header.keyframe == true)
+        XCTAssertEqual(capture.value?.data, payload)
+        await client.disconnect()
+    }
+
+    func testComputerMethodRequestShapes() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+
+        transport.setResult(
+            [
+                "windows": [
+                    ["id": 3, "owner": "Safari", "name": "Start Page"]
+                ],
+                "permissions": [
+                    "screen_capture": true,
+                    "accessibility": true,
+                    "post_event": true
+                ],
+                "status": "正在镜像 Safari · Start Page"
+            ],
+            for: "computer.windows"
+        )
+        let windows = try await client.computerWindows()
+        XCTAssertEqual(windows.windows.first?.id, 3)
+        XCTAssertEqual(windows.status, "正在镜像 Safari · Start Page")
+
+        transport.setResult(
+            [
+                "watching": true,
+                "mirrored": true,
+                "window": ["id": 3, "owner": "Safari", "name": "Start Page"],
+                "status": "正在镜像 Safari · Start Page"
+            ],
+            for: "computer.watch"
+        )
+        let state = try await client.computerWatch(windowID: 3, profile: "saver")
+        XCTAssertTrue(state.watching)
+        XCTAssertEqual(state.window?.id, 3)
+
+        try await client.computerUnwatch()
+        try await client.computerClick(x: 0.25, y: 0.75, button: "right", clicks: 2)
+        try await client.computerScroll(x: 0.5, y: 0.4, dx: -0.1, dy: 0.2)
+        try await client.computerType(text: "hi", enter: false)
+        try await client.computerKeys(["cmd+c", "enter"])
+
+        let watch = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "computer.watch" }
+        )
+        XCTAssertEqual(watch.params?["window_id"] as? Int, 3)
+        XCTAssertEqual(watch.params?["profile"] as? String, "saver")
+
+        let click = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "computer.click" }
+        )
+        XCTAssertEqual(click.params?["x"] as? Double, 0.25)
+        XCTAssertEqual(click.params?["y"] as? Double, 0.75)
+        XCTAssertEqual(click.params?["button"] as? String, "right")
+        XCTAssertEqual(click.params?["clicks"] as? Int, 2)
+
+        let scroll = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "computer.scroll" }
+        )
+        XCTAssertEqual(scroll.params?["dx"] as? Double, -0.1)
+        XCTAssertEqual(scroll.params?["dy"] as? Double, 0.2)
+
+        let type = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "computer.type" }
+        )
+        XCTAssertEqual(type.params?["text"] as? String, "hi")
+        XCTAssertEqual(type.params?["enter"] as? Bool, false)
+
+        let keys = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "computer.keys" }
+        )
+        XCTAssertEqual(keys.params?["keys"] as? [String], ["cmd+c", "enter"])
+        await client.disconnect()
+    }
+
     func testShellInputAndKeysRequestShapes() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)
@@ -1227,6 +1429,147 @@ final class JijmClientTests: XCTestCase {
             "a text-only send must keep the original wire shape"
         )
         await client.disconnect()
+    }
+
+    // MARK: - Chat summaries
+
+    func testChatSummaryDecodesNeedsAnswerAndStaysCompatible() throws {
+        let json = #"""
+        {
+          "version": 3,
+          "chats": [
+            {"id": "q", "title": "Question", "needs_approval": true, "needs_answer": true},
+            {"id": "p", "title": "Approval", "needs_approval": true}
+          ]
+        }
+        """#
+
+        let payload = try JSONDecoder().decode(
+            ChatsEventPayload.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(payload.chats[0].needsApproval, true)
+        XCTAssertEqual(payload.chats[0].needsAnswer, true)
+        // Older servers omit the key entirely; that must stay decodable and
+        // must not be mistaken for a question.
+        XCTAssertEqual(payload.chats[1].needsApproval, true)
+        XCTAssertNil(payload.chats[1].needsAnswer)
+    }
+
+    // MARK: - Chat questions
+
+    func testChatItemDecodesQuestionsAndQuestionAnswers() throws {
+        let json = #"""
+        {
+          "id": "q1",
+          "kind": "permission",
+          "permission_id": 9,
+          "permission_state": "answered",
+          "questions": [
+            {
+              "header": "范围",
+              "question": "先改哪一部分？",
+              "multi_select": false,
+              "options": [
+                {"label": "布局", "description": "先调整卡片"},
+                {"label": "文字"}
+              ]
+            },
+            {
+              "header": "",
+              "question": "需要包含哪些步骤？",
+              "multi_select": true,
+              "options": [{"label": "测试", "description": "跑单元测试"}]
+            }
+          ],
+          "question_answers": {
+            "先改哪一部分？": "布局",
+            "需要包含哪些步骤？": "测试, 文档"
+          }
+        }
+        """#
+
+        let item = try JSONDecoder().decode(
+            ChatItemPayload.self,
+            from: Data(json.utf8)
+        )
+
+        XCTAssertEqual(item.permissionID, 9)
+        XCTAssertEqual(item.permissionState, "answered")
+        let questions = try XCTUnwrap(item.questions)
+        XCTAssertEqual(questions.count, 2)
+        XCTAssertEqual(questions[0].header, "范围")
+        XCTAssertEqual(questions[0].question, "先改哪一部分？")
+        XCTAssertFalse(questions[0].multiSelect)
+        XCTAssertEqual(questions[0].options.count, 2)
+        XCTAssertEqual(questions[0].options[0].label, "布局")
+        XCTAssertEqual(questions[0].options[0].description, "先调整卡片")
+        XCTAssertNil(questions[0].options[1].description)
+        XCTAssertEqual(questions[1].header, "")
+        XCTAssertTrue(questions[1].multiSelect)
+        XCTAssertEqual(
+            item.questionAnswers,
+            ["先改哪一部分？": "布局", "需要包含哪些步骤？": "测试, 文档"]
+        )
+    }
+
+    func testChatItemWithoutQuestionsKeepsPlainPermissionShape() throws {
+        let json = #"{"id":"p1","kind":"permission","permission_id":7,"text":"git push"}"#
+
+        let item = try JSONDecoder().decode(
+            ChatItemPayload.self,
+            from: Data(json.utf8)
+        )
+
+        XCTAssertNil(item.questions)
+        XCTAssertNil(item.questionAnswers)
+    }
+
+    func testAnswerQuestionRequestCarriesAnswers() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        let answers = [
+            "先改哪一部分？": "布局",
+            "需要包含哪些步骤？": "测试, 文档"
+        ]
+
+        await client.connect()
+        try await client.answerQuestion(
+            chatID: "chat-a",
+            permissionID: 9,
+            answers: answers
+        )
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.answer_question" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        XCTAssertEqual(request.params?["permission_id"] as? Int, 9)
+        let sent = try XCTUnwrap(request.params?["answers"] as? [String: Any])
+        XCTAssertEqual(sent["先改哪一部分？"] as? String, "布局")
+        XCTAssertEqual(sent["需要包含哪些步骤？"] as? String, "测试, 文档")
+        await client.disconnect()
+    }
+
+    func testAnswerQuestionWhileNotReadyThrowsNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            try await client.answerQuestion(
+                chatID: "chat-a",
+                permissionID: 9,
+                answers: ["先改哪一部分？": "布局"]
+            )
+            XCTFail("answerQuestion must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
     }
 
     func testSendKeysWhileNotReadyThrowsNotConnected() async {
@@ -1735,6 +2078,40 @@ private final class ShellTextCapture: @unchecked Sendable {
     func store(_ payload: ShellTextPayload) {
         lock.lock()
         stored = payload
+        lock.unlock()
+    }
+}
+
+private final class ComputerStateCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ComputerStatePayload?
+
+    var value: ComputerStatePayload? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ payload: ComputerStatePayload) {
+        lock.lock()
+        stored = payload
+        lock.unlock()
+    }
+}
+
+private final class ComputerFrameCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: ComputerFrameEvent?
+
+    var value: ComputerFrameEvent? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func store(_ frame: ComputerFrameEvent) {
+        lock.lock()
+        stored = frame
         lock.unlock()
     }
 }

@@ -93,12 +93,19 @@ func TestManualCaptureOneFrame(t *testing.T) {
 
 	select {
 	case frame := <-frames:
-		t.Logf("FRAME width=%d height=%d seq=%d bytes=%d", frame.W, frame.H, frame.Seq, len(frame.Pix))
+		t.Logf("FRAME width=%d height=%d seq=%d yStride=%d uvStride=%d yLen=%d uvLen=%d",
+			frame.W, frame.H, frame.Seq, frame.YStride, frame.UVStride, len(frame.Y), len(frame.UV))
 		if frame.W <= 0 || frame.H <= 0 {
 			t.Fatalf("bad frame dimensions %dx%d", frame.W, frame.H)
 		}
-		if len(frame.Pix) != frame.W*frame.H*4 {
-			t.Fatalf("pixel length = %d, want %d", len(frame.Pix), frame.W*frame.H*4)
+		cw, ch := (frame.W+1)/2, (frame.H+1)/2
+		if frame.YStride < frame.W || len(frame.Y) != frame.YStride*frame.H {
+			t.Fatalf("luma plane = %d bytes at stride %d, want %d rows of %d",
+				len(frame.Y), frame.YStride, frame.H, frame.W)
+		}
+		if frame.UVStride < 2*cw || frame.UVStride%2 != 0 || len(frame.UV) != frame.UVStride*ch {
+			t.Fatalf("chroma plane = %d bytes at stride %d, want %d rows of %d",
+				len(frame.UV), frame.UVStride, ch, 2*cw)
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("no frame within 20s")
@@ -166,7 +173,10 @@ func TestManualScreenshotCaptureSurface(t *testing.T) {
 	config.Send(selSetHeight, int64(720))
 	config.Send(selSetQueueDepth, int64(1))
 	config.Send(selSetShowsCursor, false)
-	config.Send(selSetPixelFormat, pixelFormatBGRA)
+	config.Send(selSetPixelFormat, pixelFormatNV12)
+	if respondsTo(config, selSetColorMatrix) {
+		config.Send(selSetColorMatrix, cfKey(yuvMatrixBT709))
+	}
 	config.Send(selSetCapturesAudio, false)
 
 	if got := objc.Send[int64](config, selWidth); got != 1280 {
@@ -181,8 +191,11 @@ func TestManualScreenshotCaptureSurface(t *testing.T) {
 	if got := objc.Send[bool](config, objc.RegisterName("showsCursor")); got {
 		t.Fatal("showsCursor = true")
 	}
-	if got := objc.Send[uint32](config, selPixelFormat); got != pixelFormatBGRA {
+	if got := objc.Send[uint32](config, selPixelFormat); got != pixelFormatNV12 {
 		t.Fatalf("pixelFormat = %#x", got)
+	}
+	if got := objc.Send[uintptr](config, objc.RegisterName("colorMatrix")); objcString(objc.ID(got)) != yuvMatrixBT709 {
+		t.Fatalf("colorMatrix = %q, want %q", objcString(objc.ID(got)), yuvMatrixBT709)
 	}
 
 	// Verify the SDK class method encoding matches the ABI the poller

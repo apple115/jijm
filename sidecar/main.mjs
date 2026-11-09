@@ -465,6 +465,52 @@ function expireAllPermissions() {
   }
 }
 
+// questionRows parses AskUserQuestion's input into the shape Go renders. The
+// tool schema allows 1-4 questions with 2-4 options each; malformed entries
+// are dropped, and an input with no valid question falls back to the generic
+// permission card rather than showing an empty one.
+function questionRows(input) {
+  const raw = Array.isArray(input?.questions) ? input.questions : [];
+  const rows = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const question = typeof item.question === "string" ? item.question.trim() : "";
+    if (!question) continue;
+    const options = (Array.isArray(item.options) ? item.options : [])
+      .filter(option => option && typeof option === "object" && typeof option.label === "string" && option.label.trim() !== "")
+      .map(option => ({
+        label: option.label.trim(),
+        description: typeof option.description === "string" ? option.description.trim() : "",
+      }));
+    if (options.length === 0) continue;
+    rows.push({
+      header: typeof item.header === "string" ? item.header.trim() : "",
+      question,
+      multiSelect: item.multiSelect === true,
+      options,
+    });
+  }
+  return rows;
+}
+
+// waitForPermission records one canUseTool call and arms its abort signal. It
+// returns 0 when the call was already cancelled; the caller then sends no
+// request.
+function waitForPermission(resolve, input, options) {
+  const requestId = ++permissionRequestSeq;
+  const clean = input && typeof input === "object" ? input : {};
+  pendingPermissions.set(requestId, { resolve, input: clean });
+  const signal = options.signal;
+  if (signal) {
+    if (signal.aborted) {
+      expirePermission(requestId);
+      return 0;
+    }
+    signal.addEventListener("abort", () => expirePermission(requestId), { once: true });
+  }
+  return requestId;
+}
+
 // canUseTool is the SDK's approval surface. Instead of printing a terminal
 // prompt it forwards the request to Go and waits for the person's answer in
 // the chat. Only permissionModes that ask reach this callback; dontAsk denies
@@ -487,25 +533,60 @@ function canUseTool(toolName, input, options = {}) {
       resolve(permissionDeny("The conversation is closing."));
       return;
     }
-    const requestId = ++permissionRequestSeq;
-    pendingPermissions.set(requestId, { resolve, input: input && typeof input === "object" ? input : {} });
-    const signal = options.signal;
-    if (signal) {
-      if (signal.aborted) {
-        expirePermission(requestId);
+    const requestId = waitForPermission(resolve, input, options);
+    if (!requestId) return;
+    const clean = input && typeof input === "object" ? input : {};
+    // AskUserQuestion is a question, not an approval: forward its structured
+    // questions so Go renders a question card, and resolve the tool call with
+    // the chosen answers folded into updatedInput (the verified SDK shape).
+    if (name === "AskUserQuestion") {
+      const questions = questionRows(clean);
+      if (questions.length > 0) {
+        send({
+          type: "question_request",
+          request_id: requestId,
+          tool_name: name,
+          questions,
+          input: clean,
+        });
         return;
       }
-      signal.addEventListener("abort", () => expirePermission(requestId), { once: true });
     }
     send({
       type: "permission_request",
       request_id: requestId,
       tool_name: name,
-      input: input && typeof input === "object" ? input : {},
+      input: clean,
       prompt: typeof options.title === "string" ? options.title : (typeof options.description === "string" ? options.description : ""),
       decision_reason: typeof options.decisionReason === "string" ? options.decisionReason : "",
       blocked_path: typeof options.blockedPath === "string" ? options.blockedPath : "",
     });
+  });
+}
+
+// answerQuestion resolves one AskUserQuestion call with the person's answers.
+// updatedInput is the original tool input plus answers, which is the shape
+// the CLI's permission component consumes; the tool result then reads
+// `Your questions have been answered: "…"="…"`. An empty or malformed answer
+// frame settles nothing, so the card stays answerable.
+function answerQuestion(cmd) {
+  const pending = pendingPermissions.get(cmd.request_id);
+  if (!pending) return; // a late answer for an expired or already-answered call
+  const answers = {};
+  if (cmd.answers && typeof cmd.answers === "object") {
+    for (const [question, answer] of Object.entries(cmd.answers)) {
+      if (typeof question === "string" && question !== "" && typeof answer === "string" && answer.trim() !== "") {
+        answers[question] = answer;
+      }
+    }
+  }
+  if (Object.keys(answers).length === 0) return;
+  pendingPermissions.delete(cmd.request_id);
+  // Exactly the shape verified against the live CLI: updatedInput carries
+  // the original questions plus the answers.
+  pending.resolve({
+    behavior: "allow",
+    updatedInput: { ...pending.input, answers },
   });
 }
 
@@ -943,6 +1024,9 @@ rl.on("line", (line) => {
       break;
     case "permission_decision":
       decidePermission(cmd);
+      break;
+    case "question_answer":
+      answerQuestion(cmd);
       break;
     case "browser_result":
       settleBrowser(cmd);

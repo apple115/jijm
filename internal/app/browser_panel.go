@@ -14,6 +14,9 @@ import (
 // jijm with an unbounded number of live pages.
 const browserMaxTabs = 8
 
+// iconArrowRight mirrors iconArrowLeft for the history's forward action.
+var iconArrowRight = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 5 7 7-7 7"/><path d="M5 12h14"/></svg>`)
+
 // The Browser tab shows native WebViews. Each tab owns one page, made lazily
 // on its first navigation — never while the view builds — and kept while the
 // tab is hidden. The address bar is the only data entry: typed URLs are the
@@ -388,6 +391,13 @@ func (a *App) browserCanGoBack() bool {
 	return false
 }
 
+func (a *App) browserCanGoForward() bool {
+	if pane := a.browserActivePane(); pane != nil {
+		return pane.CanGoForward()
+	}
+	return false
+}
+
 // browserCanGo reports whether the active tab can load the address bar's
 // text: a blank tab gets its pane on first navigation, so a missing pane is
 // fine while the window has a factory.
@@ -635,6 +645,56 @@ func browserTabTip(tab *browserTab) string {
 	return tab.url
 }
 
+// browserTabLabels names every tab in the strip. A host shared by more than
+// one tab gains a trimmed path or query, so several localhost pages stay
+// distinguishable; the tooltip keeps the full URL either way.
+func browserTabLabels(tabs []*browserTab) []string {
+	labels := make([]string, len(tabs))
+	counts := make(map[string]int, len(tabs))
+	for _, tab := range tabs {
+		counts[strings.ToLower(browserTabLabel(tab))]++
+	}
+	for i, tab := range tabs {
+		label := browserTabLabel(tab)
+		if counts[strings.ToLower(label)] > 1 {
+			if suffix := browserTabPathSuffix(tab); suffix != "" {
+				label += suffix
+			}
+		}
+		labels[i] = label
+	}
+	return labels
+}
+
+// browserTabPathSuffix is the short path or query that tells one page of a
+// repeated host from another. A bare root has no suffix.
+func browserTabPathSuffix(tab *browserTab) string {
+	if tab == nil || tab.url == "" {
+		return ""
+	}
+	u, err := url.Parse(tab.url)
+	if err != nil {
+		return ""
+	}
+	path := strings.Trim(u.Path, "/")
+	if path == "" {
+		if u.RawQuery == "" {
+			return ""
+		}
+		path = "?" + u.RawQuery
+	} else if u.RawQuery != "" {
+		path += "?" + u.RawQuery
+	}
+	runes := []rune(path)
+	if len(runes) > 18 {
+		path = string(runes[:17]) + "…"
+	}
+	if strings.HasPrefix(path, "?") {
+		return path
+	}
+	return "/" + path
+}
+
 // browserPanelView is the Browser tab: the tab strip, the address row, then
 // the active tab's page or the state that stands in for it.
 func (a *App) browserPanelView(c *ui.Context) {
@@ -648,17 +708,17 @@ func (a *App) browserPanelView(c *ui.Context) {
 			return
 		}
 		if tab.url == "" && a.browser.newPane != nil {
-			a.browserEmptyState(c, "输入地址后按回车")
+			a.browserEmptyState(c, "浏览器", "输入地址后按回车")
 			return
 		}
-		a.browserEmptyState(c, "浏览器不可用")
+		a.browserEmptyState(c, "浏览器不可用", "此构建无法创建页面")
 		return
 	}
 	if tab.err != "" {
 		a.browserErrorState(c)
 	}
 	if tab.url == "" {
-		a.browserEmptyState(c, "输入地址后按回车")
+		a.browserEmptyState(c, "浏览器", "输入地址后按回车")
 		return
 	}
 	ui.Column(c).Grow(1).Children(func() {
@@ -675,6 +735,7 @@ func (a *App) browserTabStrip(c *ui.Context) {
 	switchTo, closeTab := -1, -1
 	ui.Row(c).Label("browser tab strip").Gap(2).Padding(3, 8).MinHeight(32).Shrink(0).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		labels := browserTabLabels(b.tabs)
 		ui.ScrollHorizontal(c).Label("browser tabs").Grow(1).MinWidth(0).Height(30).Children(func() {
 			for i, tab := range b.tabs {
 				active := i == b.active
@@ -685,7 +746,7 @@ func (a *App) browserTabStrip(c *ui.Context) {
 					}
 					label := ui.ButtonBase(c).Padding(4, 6).Label("browser tab " + strconv.Itoa(i)).
 						Tooltip(browserTabTip(tab)).Children(func() {
-						ui.Text(c, browserTabLabel(tab)).FontSize(12).SingleLine().TextColor(color)
+						ui.Text(c, labels[i]).FontSize(12).SingleLine().TextColor(color)
 					})
 					if active {
 						label.BorderWidth(0, 0, 1, 0).BorderColor(t.Accent)
@@ -708,7 +769,8 @@ func (a *App) browserTabStrip(c *ui.Context) {
 				})
 			}
 		})
-		iconButton(c, iconPlus, "new browser tab", "新建标签页",
+		browserIconButton(c, iconPlus, "new browser tab", "新建标签页",
+			"已达标签页上限（"+strconv.Itoa(browserMaxTabs)+"）",
 			len(b.tabs) >= browserMaxTabs, func() { a.addBrowserTab() })
 	})
 	// Apply after the strip is built, so a click cannot mutate the slice
@@ -720,6 +782,33 @@ func (a *App) browserTabStrip(c *ui.Context) {
 	}
 }
 
+// browserIconButton is the header's quiet glyph control with the reason it
+// is unavailable now. A disabled button hides its own tooltip, so the tip
+// sits on an enabled wrapper and the reason joins it while the button is
+// dimmed.
+func browserIconButton(c *ui.Context, ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
+	t := c.Theme()
+	shown := tip
+	if disabled && reason != "" {
+		shown = tip + "：" + reason
+	}
+	var row ui.Element
+	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(shown).Children(func() {
+		b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Children(func() {
+			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+		})
+		if disabled {
+			b.Disabled(true).Opacity(0.35)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !disabled {
+			fn()
+		}
+	})
+	return row
+}
+
 func (a *App) browserHeader(c *ui.Context) {
 	t := c.Theme()
 	b := &a.browser
@@ -728,7 +817,7 @@ func (a *App) browserHeader(c *ui.Context) {
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted)
 		in := ui.TextInput(c, &b.address).Label("browser url").Width(0).MinWidth(0).Grow(1).
-			Tooltip("地址")
+			Placeholder("输入地址后按回车").Tooltip("地址")
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key == ui.KeyEnter && k.Mods == 0 {
 				b.address = k.Text()
@@ -741,12 +830,33 @@ func (a *App) browserHeader(c *ui.Context) {
 			a.spinner(c, "browser", t.TextMuted)
 		}
 		a.browserPickButton(c)
-		iconButton(c, iconArrowLeft, "browser back", "后退",
-			!a.browserCanGoBack(), a.browserBack)
-		iconButton(c, iconRefresh, "browser reload", "刷新",
-			tab.pane == nil || tab.url == "", a.browserReload)
-		iconButton(c, iconEnter, "browser go", "前往",
-			!a.browserCanGo(), a.browserGo)
+		canBack, canForward := a.browserCanGoBack(), a.browserCanGoForward()
+		backReason := "页面尚未打开"
+		if tab.pane != nil && !canBack {
+			backReason = "已在首页"
+		}
+		forwardReason := "页面尚未打开"
+		if tab.pane != nil && !canForward {
+			forwardReason = "没有可前进的页面"
+		}
+		reloadReason := "页面尚未打开"
+		if tab.pane != nil && tab.url != "" && tab.loading {
+			// Reload stays available as the way out of a slow page.
+			reloadReason = "正在加载"
+		}
+		reloadDisabled := tab.pane == nil || tab.url == ""
+		goReason := "浏览器不可用"
+		if strings.TrimSpace(b.address) == "" {
+			goReason = "请输入地址"
+		}
+		browserIconButton(c, iconArrowLeft, "browser back", "后退",
+			backReason, !canBack, a.browserBack)
+		browserIconButton(c, iconArrowRight, "browser forward", "前进",
+			forwardReason, !canForward, a.browserForward)
+		browserIconButton(c, iconRefresh, "browser reload", "刷新",
+			reloadReason, reloadDisabled, a.browserReload)
+		browserIconButton(c, iconEnter, "browser go", "前往",
+			goReason, !a.browserCanGo(), a.browserGo)
 		if a.inspectorWide(c) {
 			if dev, ok := tab.pane.(browserDevTools); ok {
 				color := t.TextMuted
@@ -766,20 +876,48 @@ func (a *App) browserHeader(c *ui.Context) {
 	})
 }
 
+// browserRetry loads the active tab again: a page that failed to load
+// reloads, while a tab that never made its page retries the address.
+func (a *App) browserRetry() {
+	tab := a.browserActiveTab()
+	if tab.pane != nil && tab.url != "" {
+		a.browserReload()
+		return
+	}
+	a.browserGo()
+}
+
 func (a *App) browserErrorState(c *ui.Context) {
 	t := c.Theme()
 	err := a.browserActiveTab().err
-	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
+	ui.Row(c).Gap(8).Padding(8, 12).FillWidth().AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 		ui.Text(c, err).FontSize(12).TextColor(t.Danger).
-			SingleLine().Grow(1).Tooltip(err)
+			SingleLine().Grow(1).MinWidth(0).Tooltip(err)
+		b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("retry browser").
+			Tooltip("重新加载此页").Children(func() {
+			ui.Text(c, "重试").FontSize(12).TextColor(t.Danger)
+		})
+		b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+		if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.browserRetry()
+		}
 	})
 }
 
-func (a *App) browserEmptyState(c *ui.Context, tip string) {
+// browserEmptyState names the tab's state in visible text rather than in
+// the lone glyph's tooltip.
+func (a *App) browserEmptyState(c *ui.Context, title, hint string) {
 	t := c.Theme()
-	ui.Column(c).Grow(1).Center().Children(func() {
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(26).TextColor(t.TextMuted).
-			Label("no browser page").Tooltip(tip)
+			Label("no browser page").Tooltip(hint)
+		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
+		if hint != "" {
+			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
+		}
 	})
 }

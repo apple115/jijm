@@ -209,6 +209,7 @@ struct GitChangesView: View {
         }
         .sheet(item: $diffTarget) { target in
             GitDiffSheet(projectID: target.projectID, entry: target.entry)
+                .jijmNoticeBanner()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
         }

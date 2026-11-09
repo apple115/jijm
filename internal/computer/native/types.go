@@ -4,7 +4,7 @@
 // purego. It lists windows with CoreGraphics, captures one window at a time
 // with ScreenCaptureKit, and posts input through CGEventPostToPid.
 //
-// Frames are RGBA. Window coordinates accepted by Click and Scroll are
+// Frames are NV12. Window coordinates accepted by Click and Scroll are
 // normalized to 0..1 of the captured window frame.
 package native
 
@@ -30,12 +30,18 @@ type Window struct {
 	OnScreen bool
 }
 
-// Frame is one decoded capture frame. Pix is RGBA with len(Pix) == W*H*4.
-// Seq increases with every delivered frame.
+// Frame is one captured picture in NV12
+// (kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange): Y is the luma plane
+// and UV the interleaved Cb and Cr plane, both in video range with BT.709
+// coefficients. Strides are the planes' row lengths in bytes, padding
+// included. The slices are fresh for every frame and belong to the frame
+// once it is delivered, so a receiver may keep them after the callback
+// returns. Seq increases with every delivered frame.
 type Frame struct {
-	Pix  []byte
-	W, H int
-	Seq  uint64
+	Y, UV             []byte
+	YStride, UVStride int
+	W, H              int
+	Seq               uint64
 }
 
 // Backend is the macOS computer-control surface. Implementations are safe for

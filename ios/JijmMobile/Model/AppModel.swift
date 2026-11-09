@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// Observable application store. It is a pure projection of the desktop state
 /// delivered by `JijmClient`: views read it, mutate it only through the action
@@ -19,6 +20,10 @@ final class AppModel {
     private(set) var connection: ConnectionState = .unpaired
     private(set) var lastSync: Date?
     private(set) var pairing: JijmPairing?
+    /// True while a pairing link is being saved and the first connection
+    /// attempt runs. The pairing sheet reads it so a link delivered by the
+    /// system camera and a pasted link show the same progress state.
+    private(set) var pairingInFlight = false
     private(set) var currentChatID: String?
     private(set) var terminalTexts: [String: String] = [:]
     /// Latest personal-shell projection. The text is kept across transient
@@ -27,6 +32,8 @@ final class AppModel {
     private(set) var shellText: String = ""
     private(set) var shellWatched = false
     private(set) var notice: String?
+    /// Preferences key shared by the Settings toggle and the notifier.
+    static let notificationsKey = "jijm.notifications"
     /// Latest settings projection per chat, applied from `chat.settings`
     /// pushes and setter responses.
     private(set) var chatSettings: [String: ChatSettingsPayload] = [:]
@@ -46,11 +53,53 @@ final class AppModel {
     private(set) var chatVersions: [String: UInt64] = [:]
     /// The desktop process epoch learned from hello.
     private(set) var syncEpoch: String?
+    /// The desktop application version reported by hello.
+    private(set) var serverVersion: String?
+
+    // MARK: Computer
+    /// Windows from the last `computer.windows` answer.
+    private(set) var computerWindows: [ComputerWindowPayload] = []
+    /// The shared mirror's desktop projection, or nil while disconnected.
+    private(set) var computerState: ComputerStatePayload?
+    /// The newest frame. JPEG frames carry a decoded image; H.264 frames carry
+    /// the access unit for `ComputerVideoView` to decode on its own.
+    private(set) var computerFrame: ComputerDisplayFrame?
+    private(set) var computerFrameSeq: UInt64 = 0
+    /// When the newest frame was applied. The page compares it against the
+    /// wall clock to tell a paused mirror from a live one.
+    private(set) var computerFrameAt: Date?
+    /// When the current watch began. The page measures a missing first frame
+    /// against this so a stream that never starts cannot spin forever.
+    private(set) var computerWatchStartedAt: Date?
+    private(set) var computerSelectedWindowID: UInt32?
+    private(set) var computerProfile: String
+    private(set) var computerProfileManual: Bool
+    /// The profile actually sent with watch; cellular `auto` falls back to
+    /// `saver` and the status row says so.
+    private(set) var computerEffectiveProfile: String
+    /// True while this page wants frames. A connection drop does not clear it;
+    /// leaving the page or a failed watch does.
+    private(set) var computerWatchDesired = false
+    private(set) var computerWatching = false
+    private(set) var computerWindowsLoading = false
+    /// Set when the page leaves while it was watching, so returning (or
+    /// foregrounding) resumes the remembered window even after the desktop
+    /// released the shared mirror. Cleared on the next watch.
+    private var computerResumeWindowID: UInt32?
+    /// Bumped on every watch and teardown. A response that lands after a newer
+    /// intent must not overwrite the state that intent produced.
+    private var computerWatchGeneration = 0
+
+    static let computerProfiles = ["auto", "sharp", "saver"]
+
+    private static let computerProfileKey = "jijm.computer.profile"
+    private static let computerProfileManualKey = "jijm.computer.profileManual"
 
     private let client: any JijmClientProtocol
     private let now: () -> Date
     private let calendar: Calendar
     private let cache: LocalCache
+    private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
 
     /// Raw item payloads behind `threads`, kept so the cache stores protocol
@@ -59,6 +108,17 @@ final class AppModel {
     private var cachedChats: ChatsEventPayload?
     private var cachedProjects: ProjectsEventPayload?
     private var recentChatIDs: [String] = []
+    /// Whether the app is in the foreground. A pending card that arrives while
+    /// the app is active is already on screen; only background arrivals alert.
+    private var appIsActive = true
+    /// The last attention state per chat, so a repeated chats event does not
+    /// post the same local notification twice.
+    private var seenAttention: [String: ChatAttention] = [:]
+
+    private enum ChatAttention: Equatable {
+        case approval
+        case answer
+    }
     /// Insertion order of `chatImages`, used to evict the oldest entry.
     private var chatImageOrder: [String] = []
 
@@ -68,12 +128,21 @@ final class AppModel {
         client: any JijmClientProtocol = JijmClient(),
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current,
-        cache: LocalCache = LocalCache()
+        cache: LocalCache = LocalCache(),
+        defaults: UserDefaults = .standard
     ) {
         self.client = client
         self.now = now
         self.calendar = calendar
         self.cache = cache
+        self.defaults = defaults
+        let storedProfile = defaults.string(forKey: Self.computerProfileKey)
+        let profile = storedProfile.flatMap {
+            Self.computerProfiles.contains($0) ? $0 : nil
+        } ?? "auto"
+        self.computerProfile = profile
+        self.computerProfileManual = defaults.bool(forKey: Self.computerProfileManualKey)
+        self.computerEffectiveProfile = profile
         // Restore synchronously: the list and recent threads should exist on
         // the first frame, before the event loop or the network does anything.
         loadCache()
@@ -125,10 +194,13 @@ final class AppModel {
                 lastSync = now()
             } else {
                 // Both projections describe the live desktop; do not show
-                // them as current while the connection is down.
+                // them as current while the connection is down. The last
+                // computer frame and the chosen window stay for offline use.
                 chatSettings.removeAll()
                 gitStates.removeAll()
                 gitDiffs.removeAll()
+                computerState = nil
+                computerWatching = false
             }
         case .chats(let payload):
             applyChats(payload)
@@ -145,6 +217,9 @@ final class AppModel {
         case .shell(let payload):
             applyShell(payload)
         case .hello(let payload):
+            if let version = payload.serverVersion {
+                serverVersion = version
+            }
             if let epoch = payload.syncEpoch, epoch != syncEpoch {
                 syncEpoch = epoch
                 persistCache()
@@ -154,6 +229,10 @@ final class AppModel {
             notice = payload.text
         case .chatSettings(let payload):
             applyChatSettings(payload.settings, chatID: payload.chatID)
+        case .computerState(let payload):
+            applyComputerState(payload)
+        case .computerFrame(let frame):
+            applyComputerFrame(frame)
         case .unknown:
             break
         }
@@ -173,11 +252,13 @@ final class AppModel {
                 status: ChatStatus(rawValue: dto.status ?? "") ?? .idle,
                 day: dayGroup(for: updated),
                 needsApproval: dto.needsApproval ?? false,
+                needsAnswer: dto.needsAnswer ?? false,
                 runID: dto.runIDs?.first,
                 projectID: dto.projectID ?? "",
                 updatedMS: dto.updatedMS ?? 0
             )
         }
+        notifyNewAttention(mapped, cacheRestore: cacheRestore)
         chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         rebuildFilters()
         if cacheRestore {
@@ -185,6 +266,30 @@ final class AppModel {
         }
         lastSync = current
         persistCache()
+    }
+
+    /// Posts a local notification only when a chat moves from “nothing to do”
+    /// (or a different kind of card) to a pending approval/question while the
+    /// app is in the background. iOS may suspend the app after a short while;
+    /// the Settings copy says so instead of promising push delivery.
+    private func notifyNewAttention(_ mapped: [ChatSummary], cacheRestore: Bool) {
+        var current: [String: ChatAttention] = [:]
+        for chat in mapped where chat.needsApproval {
+            current[chat.id] = chat.needsAnswer ? .answer : .approval
+        }
+        let previous = seenAttention
+        seenAttention = current
+        guard !cacheRestore,
+              !appIsActive,
+              defaults.bool(forKey: Self.notificationsKey) else { return }
+        for chat in mapped {
+            guard let kind = current[chat.id], previous[chat.id] != kind else { continue }
+            AttentionNotifications.shared.post(
+                chatID: chat.id,
+                title: chat.title,
+                needsAnswer: kind == .answer
+            )
+        }
     }
 
     private func applyProjects(_ payload: ProjectsEventPayload, cacheRestore: Bool = false) {
@@ -209,6 +314,7 @@ final class AppModel {
                 projectID: dto.projectID ?? "",
                 branch: "",
                 machine: dto.host ?? "",
+                cwd: dto.cwd ?? "",
                 status: Self.runStatus(state: dto.state, status: dto.status),
                 subtitle: dto.statusMessage ?? dto.status ?? "",
                 elapsed: elapsedText(createdMS: dto.createdMS, finishedMS: dto.finishedMS),
@@ -292,10 +398,14 @@ final class AppModel {
         case "run":
             kind = .runCard(runID: item.runID ?? "")
         case "permission":
-            kind = .approval(
-                command: item.text ?? "",
-                hint: item.permissionNote ?? item.permissionError ?? ""
-            )
+            if let questions = item.questions, !questions.isEmpty {
+                kind = .question
+            } else {
+                kind = .approval(
+                    command: item.text ?? "",
+                    hint: item.permissionNote ?? item.permissionError ?? ""
+                )
+            }
         default:
             kind = .system(item.text ?? "")
         }
@@ -304,7 +414,9 @@ final class AppModel {
             kind: kind,
             permissionID: item.permissionID,
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
-            images: item.images ?? []
+            images: item.images ?? [],
+            questions: item.questions ?? [],
+            questionAnswers: item.questionAnswers ?? [:]
         )
     }
 
@@ -358,11 +470,26 @@ final class AppModel {
 
     func connect() {
         Task { [weak self] in
-            guard let self else { return }
-            self.pairing = await self.client.currentPairing()
-            await self.client.connect()
-            self.connection = await self.client.currentState()
+            await self?.refresh()
         }
+    }
+
+    /// Re-reads the pairing, asks the client to connect or verify the live
+    /// connection, and applies the settled state. Pull-to-refresh on the runs
+    /// page awaits this; `connect()` is the fire-and-forget form.
+    func refresh() async {
+        pairing = await client.currentPairing()
+        await client.connect()
+        connection = await client.currentState()
+        if connection.isReady {
+            lastSync = now()
+        }
+    }
+
+    /// Tracks foreground/background so attention arrivals only raise a local
+    /// notification while the person is not already looking at the app.
+    func setAppActive(_ active: Bool) {
+        appIsActive = active
     }
 
     func disconnect() {
@@ -374,12 +501,16 @@ final class AppModel {
     }
 
     func pair(with pairing: JijmPairing) async -> Bool {
+        pairingInFlight = true
+        defer { pairingInFlight = false }
         do {
             try await client.pair(with: pairing)
             self.pairing = pairing
             await client.connect()
             connection = await client.currentState()
-            return true
+            // Saving the link can succeed while the first connection attempt
+            // still fails; the caller needs the real result, not the save.
+            return connection.isReady
         } catch {
             setNotice("配对失败：\(errorText(error))")
             return false
@@ -415,12 +546,24 @@ final class AppModel {
             self.recentChatIDs = []
             self.cachedChats = nil
             self.cachedProjects = nil
+            self.seenAttention = [:]
             self.chatSettings = [:]
             self.gitStates = [:]
             self.gitDiffs = [:]
             self.chatImages = [:]
             self.chatImagesLoading = []
             self.chatImageOrder = []
+            self.computerWindows = []
+            self.computerState = nil
+            self.computerFrame = nil
+            self.computerFrameSeq = 0
+            self.computerFrameAt = nil
+            self.computerWatchStartedAt = nil
+            self.computerSelectedWindowID = nil
+            self.computerWatchDesired = false
+            self.computerWatching = false
+            self.computerResumeWindowID = nil
+            self.computerEffectiveProfile = self.computerProfile
             self.persistCache()
         }
     }
@@ -486,6 +629,29 @@ final class AppModel {
                 chatID: chatID,
                 permissionID: permissionID,
                 allow: allow
+            )
+            lastSync = now()
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    /// Submits a question card's answers. The card is not settled locally:
+    /// the next chat delta carries the desktop's authoritative state.
+    func answerQuestion(
+        chatID: String,
+        permissionID: Int,
+        answers: [String: String]
+    ) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法回答")
+            return
+        }
+        do {
+            try await client.answerQuestion(
+                chatID: chatID,
+                permissionID: permissionID,
+                answers: answers
             )
             lastSync = now()
         } catch {
@@ -796,6 +962,340 @@ final class AppModel {
 
     static let shellTextLimit = 64 * 1024
 
+    // MARK: - Computer
+
+    /// The window row and picker show this. It prefers the freshest window
+    /// list, then the desktop's mirrored window.
+    var computerSelection: ComputerWindowPayload? {
+        if let id = computerSelectedWindowID {
+            if let window = computerWindows.first(where: { $0.id == id }) {
+                return window
+            }
+            if let window = computerState?.window, window.id == id {
+                return window
+            }
+        }
+        return computerState?.window
+    }
+
+    /// True when `auto` was silently downgraded for a metered network.
+    var computerShowsCellularSaver: Bool {
+        computerProfile == "auto"
+            && !computerProfileManual
+            && computerEffectiveProfile == "saver"
+    }
+
+    /// Reads the window list. Also folds its permissions/status into the state
+    /// when no live state push has arrived yet, and adopts the desktop's
+    /// mirrored window without starting a stream.
+    func refreshComputerWindows() async {
+        guard connection.isReady else { return }
+        if computerWindowsLoading { return }
+        computerWindowsLoading = true
+        defer { computerWindowsLoading = false }
+        do {
+            let result = try await client.computerWindows()
+            computerWindows = result.windows
+            let watching = computerState?.watching ?? computerWatching
+            computerState = ComputerStatePayload(
+                watching: watching,
+                mirrored: result.mirrored != nil,
+                window: result.mirrored,
+                permissions: result.permissions,
+                status: result.status
+            )
+            if computerSelectedWindowID == nil, let mirrored = result.mirrored {
+                // Show the desktop's current mirror; the user still taps to
+                // start watching, so opening the tab costs no bandwidth.
+                computerSelectedWindowID = mirrored.id
+            }
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    /// Watches one window through this phone connection. The desktop keeps
+    /// the shared mirror and re-encodes with the profile sent here.
+    func watchComputer(windowID: UInt32) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法观看窗口")
+            return
+        }
+        computerWatchGeneration += 1
+        let generation = computerWatchGeneration
+        computerSelectedWindowID = windowID
+        computerWatchDesired = true
+        computerResumeWindowID = nil
+        // A new watch re-arms the encoder: the old picture belongs to the
+        // previous stream, and seq may restart at 1.
+        computerFrame = nil
+        computerFrameAt = nil
+        computerWatchStartedAt = now()
+        computerFrameSeq = 0
+        let effective = await effectiveComputerProfile()
+        guard generation == computerWatchGeneration else { return }
+        do {
+            let state = try await client.computerWatch(
+                windowID: windowID,
+                profile: effective
+            )
+            // A newer watch (or a teardown) already owns the stream; this
+            // response describes intent that is no longer current.
+            guard generation == computerWatchGeneration else { return }
+            computerEffectiveProfile = effective
+            applyComputerState(state)
+        } catch {
+            guard generation == computerWatchGeneration else { return }
+            computerWatchDesired = false
+            computerWatching = false
+            setNotice(errorText(error))
+        }
+    }
+
+    /// Re-lists the windows and re-arms the selected window's stream. The
+    /// refresh button uses this: re-listing alone leaves a stalled mirror
+    /// stalled. A real teardown before the new watch matters: a re-watch keeps
+    /// the desktop's shared encoder alive, and an encoder that is already
+    /// running may not start the new watcher on an IDR, leaving a fresh
+    /// watcher gated out. Unwatching first lets the last watcher close that
+    /// encoder, so the following watch builds a new one whose first frame is
+    /// always an IDR. Deliberately bypasses `unwatchComputer()` so the page
+    /// keeps its watch intent and resume state.
+    func refreshComputer() async {
+        guard connection.isReady, !computerWindowsLoading else { return }
+        await refreshComputerWindows()
+        guard connection.isReady, let windowID = computerSelectedWindowID else {
+            return
+        }
+        // Any watch response still in flight belongs to the stream being torn
+        // down; it must not restore that stream after the teardown.
+        computerWatchGeneration += 1
+        try? await client.computerUnwatch()
+        await watchComputer(windowID: windowID)
+    }
+
+    /// Stops this connection's stream. The desktop keeps the shared mirror
+    /// when its own panel is showing it; the server owns that lease.
+    func unwatchComputer() async {
+        if computerWatchDesired || computerWatching {
+            computerResumeWindowID = computerSelectedWindowID
+        }
+        computerWatchDesired = false
+        computerWatching = false
+        computerState = computerState?.notWatching
+        // A watch response still in flight was for the stream being torn
+        // down; it must not restore `watching` after this.
+        computerWatchGeneration += 1
+        // A page that came back while this delayed leave was queued has
+        // already started a newer watch. Yield once so that watch can claim
+        // the flags, then skip the request instead of killing it.
+        await Task.yield()
+        guard !computerWatchDesired, !computerWatching else {
+            computerResumeWindowID = nil
+            return
+        }
+        try? await client.computerUnwatch()
+    }
+
+    /// Re-arms a watch after reconnect while the page is still visible and
+    /// the user had asked to watch before the drop.
+    func resumeComputerWatch() async {
+        guard connection.isReady,
+              computerWatchDesired,
+              let windowID = computerSelectedWindowID else {
+            return
+        }
+        await watchComputer(windowID: windowID)
+    }
+
+    /// Page appearance: refresh the list, then resume the window this page was
+    /// watching (or one the desktop is still mirroring) per spec §11.1.
+    func computerPageAppeared() async {
+        await refreshComputerWindows()
+        guard connection.isReady else { return }
+        if computerWatchDesired, let windowID = computerSelectedWindowID {
+            await watchComputer(windowID: windowID)
+            return
+        }
+        if let windowID = computerResumeWindowID {
+            // Returning after leaving/backgrounding: resume the window the
+            // user had been watching. The desktop already dropped the shared
+            // mirror on unwatch, so `mirrored` alone cannot identify it.
+            await watchComputer(windowID: windowID)
+            return
+        }
+        if let selected = computerSelectedWindowID,
+           let mirrored = computerState?.window,
+           mirrored.id == selected,
+           computerState?.mirrored == true {
+            await watchComputer(windowID: selected)
+        }
+    }
+
+    /// Persists the quality choice. Choosing `auto` re-enables the cellular
+    /// saver fallback; `sharp` and `saver` count as manual choices.
+    func setComputerProfile(_ value: String) {
+        guard Self.computerProfiles.contains(value) else { return }
+        computerProfile = value
+        computerProfileManual = value != "auto"
+        computerEffectiveProfile = value
+        defaults.set(value, forKey: Self.computerProfileKey)
+        defaults.set(computerProfileManual, forKey: Self.computerProfileManualKey)
+        guard computerWatchDesired,
+              connection.isReady,
+              let windowID = computerSelectedWindowID else {
+            return
+        }
+        Task { [weak self] in
+            await self?.watchComputer(windowID: windowID)
+        }
+    }
+
+    func sendComputerClick(
+        x: Double,
+        y: Double,
+        button: String = "left",
+        clicks: Int = 1
+    ) async {
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法发送点击")
+            return
+        }
+        do {
+            try await client.computerClick(
+                x: x,
+                y: y,
+                button: button,
+                clicks: clicks
+            )
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    func sendComputerScroll(
+        x: Double,
+        y: Double,
+        dx: Double,
+        dy: Double
+    ) async {
+        guard connection.isReady else { return }
+        do {
+            try await client.computerScroll(x: x, y: y, dx: dx, dy: dy)
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    /// Sends typed text. The caller has already trimmed empty input; Enter is
+    /// a separate key-bar action.
+    @discardableResult
+    func sendComputerText(_ text: String) async -> Bool {
+        guard !text.isEmpty else { return false }
+        guard text.utf8.count <= Self.computerTypeLimit else {
+            setNotice("一次最多输入 \(Self.computerTypeLimit) 字节")
+            return false
+        }
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法输入文字")
+            return false
+        }
+        do {
+            try await client.computerType(text: text, enter: false)
+            return true
+        } catch {
+            setNotice(errorText(error))
+            return false
+        }
+    }
+
+    func sendComputerKeys(_ keys: [String]) async {
+        guard !keys.isEmpty else { return }
+        guard connection.isReady else {
+            setNotice("未连接 Mac，无法发送按键")
+            return
+        }
+        do {
+            try await client.computerKeys(keys)
+        } catch {
+            setNotice(errorText(error))
+        }
+    }
+
+    static let computerTypeLimit = 512
+
+    private func applyComputerState(_ payload: ComputerStatePayload) {
+        if let window = payload.window,
+           let selected = computerSelectedWindowID,
+           selected != window.id {
+            // The desktop or an MCP call switched the shared mirror; follow
+            // it and wait for the new window's first frame.
+            computerFrame = nil
+            computerFrameSeq = 0
+        }
+        computerState = payload
+        computerWatching = payload.watching
+        switch (payload.watching, payload.mirrored) {
+        case (true, true):
+            // The server confirms this connection is streaming, so keep the
+            // intent even if a stale push raced the watch response.
+            computerWatchDesired = true
+        case (false, false):
+            // Idle, or the state push that follows our own unwatch. Keep
+            // `computerResumeWindowID`: it tells a returning page which
+            // window to resume.
+            computerWatchDesired = false
+        case (true, false):
+            // Watching, but the desktop (or MCP) stopped the shared mirror.
+            // Follow it instead of quietly starting the old window later.
+            computerWatchDesired = false
+            computerResumeWindowID = nil
+            computerWatching = false
+        case (false, true):
+            // The desktop is mirroring for its own panel. Do not treat that
+            // as this phone's watch.
+            computerWatchDesired = false
+        }
+        if let window = payload.window {
+            computerSelectedWindowID = window.id
+        }
+    }
+
+    private func applyComputerFrame(_ event: ComputerFrameEvent) {
+        let header = event.header
+        guard header.seq > computerFrameSeq else { return }
+        computerFrameSeq = header.seq
+        computerFrameAt = now()
+        guard !header.isVideo else {
+            computerFrame = ComputerDisplayFrame(
+                header: header,
+                image: nil,
+                data: event.data
+            )
+            return
+        }
+        let seq = header.seq
+        let data = event.data
+        Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+            guard let self, self.computerFrameSeq == seq, let image else { return }
+            self.computerFrame = ComputerDisplayFrame(
+                header: header,
+                image: image,
+                data: data
+            )
+        }
+    }
+
+    private func effectiveComputerProfile() async -> String {
+        guard computerProfile == "auto", !computerProfileManual else {
+            return computerProfile
+        }
+        return await client.currentNetworkIsExpensive() ? "saver" : "auto"
+    }
+
     func dismissNotice() {
         notice = nil
     }
@@ -848,6 +1348,8 @@ final class AppModel {
             case "stale": return "审批已失效"
             case "unsupported": return "此操作不受支持"
             case "unknown_run": return "找不到这次运行"
+            case "no_window": return "没有镜像窗口"
+            case "permission": return error.message ?? "缺少 Mac 权限"
             case "not_connected": return "未连接 Mac"
             default: return error.message ?? "操作失败（\(error.code)）"
             }
@@ -863,6 +1365,15 @@ final class AppModel {
     }
 
     // MARK: - Formatting
+
+    /// Marketing version and build from the app bundle, e.g. "0.1.1 (4)".
+    /// A missing bundle value keeps the UI's placeholder instead of an
+    /// empty string.
+    var appVersionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "\(version) (\(build))"
+    }
 
     private func projectName(for projectID: String?) -> String {
         guard let projectID, !projectID.isEmpty else { return "" }
@@ -953,4 +1464,15 @@ struct ProjectSummary: Identifiable, Hashable {
     var name: String?
     var machine: String?
     var path: String?
+}
+
+/// The latest computer frame. JPEG frames arrive decoded; H.264 frames keep
+/// the raw access unit for `ComputerVideoView` to decode with VideoToolbox.
+struct ComputerDisplayFrame {
+    let header: ComputerFrameHeaderPayload
+    let image: UIImage?
+    let data: Data
+
+    var isVideo: Bool { header.isVideo }
+    var size: CGSize { header.pixelSize }
 }

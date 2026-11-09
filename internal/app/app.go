@@ -95,6 +95,10 @@ type ChatItem struct {
 	Kind  ChatKind
 	Text  string
 	RunID string // only for ChatRun
+	// Time is when the transcript recorded the row. A live row is stamped
+	// as it is appended; a replayed one keeps the session's timestamp. It
+	// is zero for rows that predate the field or were assembled in memory.
+	Time time.Time
 
 	// Images are the pictures attached to a person's message. They live in
 	// memory only: never in settings, the chats document or the transcript.
@@ -124,11 +128,34 @@ type ChatItem struct {
 	// A permission card is the in-chat approval channel. PermissionID is the
 	// sidecar request id, PermissionState is pending / allowed / denied /
 	// expired, and PermissionNote carries the SDK's prompt or decision reason.
-	// The tool name and concise input summary live in ToolName / ToolDetail.
+	// The tool name and the full input live in ToolName / ToolDetail so the
+	// card can be read before it is approved.
 	PermissionID    int
 	PermissionState string
 	PermissionNote  string
 	PermissionError string
+
+	// Questions turns the permission row into an AskUserQuestion card. The
+	// draft holds the in-memory selections and free text; Answers is kept
+	// once submitted so the settled card shows what was chosen. All three
+	// live only in memory.
+	Questions       []ChatQuestion
+	QuestionDraft   chatQuestionDraft
+	QuestionAnswers map[string]string
+}
+
+// ChatQuestion is one AskUserQuestion question as the UI renders it.
+type ChatQuestion struct {
+	Header      string
+	Question    string
+	MultiSelect bool
+	Options     []ChatQuestionOption
+}
+
+// ChatQuestionOption is one choice in a ChatQuestion.
+type ChatQuestionOption struct {
+	Label       string
+	Description string
 }
 
 // App is the window's state. All fields except win and hc are read and
@@ -183,6 +210,10 @@ type App struct {
 	toolGroups       map[string]bool
 	fileMore         map[string]bool
 	sidebarWidth     float32
+	// sidebarState is the tree's transient state: folded projects, the
+	// filter's keyboard handoff and its arrow-key choice. It is rebuilt
+	// each frame, so it lives here rather than in a document.
+	sidebarState sidebarViewState
 
 	// chatSearch is the conversation's find bar (chat_search.go).
 	chatSearch     chatSearchState
@@ -232,7 +263,10 @@ type App struct {
 	files             filesPanelState
 	browser           browserPanelState
 	computer          computerPanelState
-	shell             shellPanelState
+	// mobileComputer is the phone's frame encoder and pending-frame handoff
+	// (mobile_computer.go). It shares computer's Manager.
+	mobileComputer mobileComputer
+	shell          shellPanelState
 
 	draft       string
 	draftImages []ChatImage // attached to the active chat's composer
@@ -892,7 +926,27 @@ func (a *App) chooseSelectedRun() {
 	if a.selectedShownIdx < 0 || a.selectedShownIdx >= len(a.runsShown) {
 		return
 	}
-	a.selectRun(a.runsShown[a.selectedShownIdx].ID)
+	a.revealRunInChat(a.runsShown[a.selectedShownIdx].ID)
+}
+
+// revealRunInChat shows a run where it belongs: the run's own chat becomes
+// active and its card opens. A sidebar click used to select the run behind
+// an unrelated conversation, where its card was neither visible nor open.
+func (a *App) revealRunInChat(id string) {
+	r, ok := a.runByID(id)
+	if !ok {
+		return
+	}
+	if r.ChatID != "" && a.chatByID(r.ChatID) != nil {
+		a.selectChat(r.ChatID)
+	}
+	open := a.openCards[id]
+	if open == nil {
+		open = new(bool)
+		a.openCards[id] = open
+	}
+	*open = true
+	a.selectRun(id)
 }
 
 // selectRun points the chat and the composer at one run and reads its
@@ -1037,22 +1091,105 @@ func (a *App) send(text string) {
 		return
 	}
 	a.adoptLegacyOrch(c)
-	if c.sending {
-		// The composer disables its send glyph, but Enter still reaches
-		// here. Say why once instead of swallowing the message silently.
+	// The send button and Enter share this one answer, so they cannot
+	// disagree about whether a turn can leave.
+	if ready, note := a.composerSendReady(c); !ready {
+		if c.sending {
+			// Say why once instead of swallowing the message silently.
+			if !c.busyNotified {
+				c.busyNotified = true
+				a.notify(note, true)
+			}
+			return
+		}
+		a.notify(note, true)
+		return
+	}
+	c.busyNotified = false
+	a.clearDraft(c)
+	a.sendTurn(c, text, images)
+}
+
+// composerSendReady is the single readiness predicate behind the send
+// button and the Enter key. A live sidecar takes the turn at once. A chat
+// whose sidecar is down can still send while this App has a run context to
+// start one, and the note says the send will start it. Without either, no
+// control may pretend a turn can leave; the note is the reason to show.
+func (a *App) composerSendReady(chat *chatState) (bool, string) {
+	if chat == nil {
+		return false, "没有打开的聊天"
+	}
+	if chat.sending {
+		return false, "上一条消息还在处理，稍后再发送"
+	}
+	if chat.orch != nil || a.orch != nil {
+		return true, ""
+	}
+	if a.runCtx == nil || a.stopping {
+		return false, "编排器未就绪"
+	}
+	return true, "将启动编排器"
+}
+
+// composerStopReady says whether the stop control has a live sidecar to
+// interrupt. While one is starting there is nothing to cancel, so the
+// control is disabled rather than silently doing nothing.
+func (a *App) composerStopReady(chat *chatState) (bool, string) {
+	if chat == nil || (chat.orch == nil && a.orch == nil) {
+		return false, "编排器启动中，无法中断"
+	}
+	if chat.orchActing {
+		return false, "正在中断"
+	}
+	return true, "中断编排器当前任务"
+}
+
+// resendUndelivered queues a user row's exact text and images again. It
+// reuses the row id, so the existing delivery callbacks clear the
+// undelivered mark when the turn finally reaches a sidecar; a second
+// failure marks that same row again and leaves it re-sendable.
+func (a *App) resendUndelivered(c *chatState, item ChatItem) {
+	if c == nil || item.Kind != ChatUser || !item.Undelivered {
+		return
+	}
+	if c.sending || c.flushing {
 		if !c.busyNotified {
 			c.busyNotified = true
 			a.notify("上一条消息还在处理，稍后再发送", true)
 		}
 		return
 	}
-	c.busyNotified = false
-	if c.orch == nil && a.runCtx == nil {
+	if strings.TrimSpace(item.Text) == "" && len(item.Images) == 0 {
+		return
+	}
+	if c.orch == nil && (a.runCtx == nil || a.stopping) {
 		a.notify("Claude 编排器未就绪", true)
 		return
 	}
-	a.clearDraft(c)
-	a.sendTurn(c, text, images)
+	// A failed send keeps its turn in pending. Replace that copy instead of
+	// adding another, so a retry cannot deliver the same message twice.
+	kept := c.pending[:0]
+	for _, turn := range c.pending {
+		if turn.id != item.ID {
+			kept = append(kept, turn)
+		}
+	}
+	c.pending = append(kept, pendingTurn{text: item.Text, images: item.Images, id: item.ID})
+	a.deriveChatTitle(c, item.Text)
+	if c.orch != nil {
+		a.mirrorActive(c)
+		a.flushChatPending(c, c.orch, c.generation)
+		return
+	}
+	c.resultErrorShown = false
+	c.orchWorking = true
+	c.orchErr = ""
+	c.sending = true
+	a.mirrorActive(c)
+	a.startChatOrchestrator(c)
+	// startChatOrchestrator bumps the generation; the flush that delivers
+	// this turn runs under the new one.
+	c.sendingGen = c.generation
 }
 
 // sendTurn queues one turn on c. The caller has checked sending and

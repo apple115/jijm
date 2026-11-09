@@ -125,6 +125,9 @@ struct RunView: View {
                             radius: 2,
                             y: 1
                         )
+                        // Visual stays 30 pt; the row gives every segment a
+                        // full 44 pt touch target.
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

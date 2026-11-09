@@ -50,26 +50,31 @@ func TestCaptureStateSingleFlight(t *testing.T) {
 	state.endCapture()
 }
 
-func TestBgraToRGBA(t *testing.T) {
-	// 2x2 BGRA with four bytes of row padding.
+func TestCopyPlane(t *testing.T) {
+	// 2 rows of 3 bytes with two bytes of row padding.
 	src := []byte{
-		1, 2, 3, 4, 5, 6, 7, 8, 0xEE, 0xEE, 0xEE, 0xEE,
-		9, 10, 11, 12, 13, 14, 15, 16, 0xEE, 0xEE, 0xEE, 0xEE,
+		1, 2, 3, 0xEE, 0xEE,
+		4, 5, 6, 0xEE, 0xEE,
 	}
-	want := []byte{
-		3, 2, 1, 4, 7, 6, 5, 8,
-		11, 10, 9, 12, 15, 14, 13, 16,
-	}
-	got, ok := bgraToRGBA(src, 2, 2, 12)
+	got, ok := copyPlane(src, 5, 2, 3)
 	if !ok {
-		t.Fatal("conversion failed")
+		t.Fatal("copy failed")
 	}
-	if len(got) != 16 {
-		t.Fatalf("length = %d, want 16", len(got))
+	if len(got) != 10 {
+		t.Fatalf("length = %d, want 10", len(got))
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("byte %d = %d, want %d (got % x)", i, got[i], want[i], got)
+	for y, want := range [][]byte{{1, 2, 3}, {4, 5, 6}} {
+		row := got[y*5 : y*5+3]
+		for i := range want {
+			if row[i] != want[i] {
+				t.Fatalf("row %d byte %d = %d, want %d (got % x)", y, i, row[i], want[i], got)
+			}
+		}
+	}
+	// The fresh buffer starts zeroed, so padding carries nothing from src.
+	for _, i := range []int{3, 4, 8, 9} {
+		if got[i] != 0 {
+			t.Fatalf("padding byte %d = %d, want 0", i, got[i])
 		}
 	}
 }
@@ -184,21 +189,22 @@ func TestStreamSize(t *testing.T) {
 	}
 }
 
-func TestBgraToRGBARejectsBadGeometry(t *testing.T) {
+func TestCopyPlaneRejectsBadGeometry(t *testing.T) {
 	valid := make([]byte, 16)
 	tests := []struct {
-		name                  string
-		width, height, stride int
-		src                   []byte
+		name                   string
+		rows, rowBytes, stride int
+		src                    []byte
 	}{
-		{"zero width", 0, 2, 8, valid},
-		{"zero height", 2, 0, 8, valid},
-		{"short stride", 2, 2, 4, valid},
-		{"short buffer", 2, 2, 8, valid[:15]},
+		{"zero rows", 0, 4, 8, valid},
+		{"zero row bytes", 2, 0, 8, valid},
+		{"zero stride", 2, 4, 0, valid},
+		{"short stride", 2, 4, 2, valid},
+		{"short buffer", 2, 4, 8, valid[:15]},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, ok := bgraToRGBA(test.src, test.width, test.height, test.stride); ok {
+			if _, ok := copyPlane(test.src, test.stride, test.rows, test.rowBytes); ok {
 				t.Fatal("invalid geometry was accepted")
 			}
 		})

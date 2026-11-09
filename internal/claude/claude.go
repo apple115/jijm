@@ -51,7 +51,7 @@ type ModelInfo struct {
 // Message is one frame from the sidecar. Commands and Models frames replace
 // the previous capability lists, including when their lists are empty.
 type Message struct {
-	Type      string          `json:"type"` // ready / queued / commands / models / model / permission_mode / permission_request / permission_expired / browser_open / browser_request / browser_result / computer_request / computer_result / event / turn_end / error / closed
+	Type      string          `json:"type"` // ready / queued / commands / models / model / permission_mode / permission_request / question_request / permission_expired / browser_open / browser_request / browser_result / computer_request / computer_result / event / turn_end / error / closed
 	PID       int             `json:"pid,omitempty"`
 	SessionID string          `json:"session_id,omitempty"`
 	Event     json.RawMessage `json:"event,omitempty"`
@@ -85,6 +85,9 @@ type Message struct {
 	Prompt         string          `json:"prompt,omitempty"`
 	DecisionReason string          `json:"decision_reason,omitempty"`
 	BlockedPath    string          `json:"blocked_path,omitempty"`
+	// Questions is the parsed AskUserQuestion input on a question_request.
+	// The person's answers go back through AnswerQuestion.
+	Questions []Question `json:"questions,omitempty"`
 	// URL is the page the built-in browser tool asked to open in the
 	// Browser tab.
 	URL string `json:"url,omitempty"`
@@ -96,6 +99,21 @@ type Message struct {
 	Args    json.RawMessage `json:"args,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
 	OK      bool            `json:"ok,omitempty"`
+}
+
+// Question is one AskUserQuestion question forwarded by the sidecar. The
+// tool's own input carries these fields; answers are filled by the host.
+type Question struct {
+	Header      string           `json:"header"`
+	Question    string           `json:"question"`
+	MultiSelect bool             `json:"multiSelect"`
+	Options     []QuestionOption `json:"options"`
+}
+
+// QuestionOption is one choice in a Question.
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
 }
 
 // Image is one image attached to a user turn. Data is the file's bytes;
@@ -122,8 +140,12 @@ type command struct {
 	// Mode is the set_permission_mode argument. PermissionMode is the startup
 	// value; keeping them separate stops a runtime change from starting a new
 	// conversation with the old mode.
-	Mode          string                     `json:"mode,omitempty"`
-	Behavior      string                     `json:"behavior,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Behavior string `json:"behavior,omitempty"`
+	// Answers answers one question_request, keyed by question text. Each
+	// value is one option label, a comma-separated multi-select list, or
+	// the person's free text.
+	Answers       map[string]string          `json:"answers,omitempty"`
 	RequestID     int                        `json:"request_id,omitempty"`
 	Text          string                     `json:"text,omitempty"`
 	Images        []Image                    `json:"images,omitempty"`
@@ -691,6 +713,13 @@ func (s *Session) DecidePermission(requestID int, allow bool) error {
 		behavior = "allow"
 	}
 	return s.write(command{Type: "permission_decision", RequestID: requestID, Behavior: behavior})
+}
+
+// AnswerQuestion answers one AskUserQuestion request. The answers map is
+// keyed by question text; the sidecar folds it into the tool's updatedInput.
+// Like DecidePermission, the answer is single-use and correlated by id.
+func (s *Session) AnswerQuestion(requestID int, answers map[string]string) error {
+	return s.write(command{Type: "question_answer", RequestID: requestID, Answers: answers})
 }
 
 // ComputerResult answers one computer_request. ok reports whether the

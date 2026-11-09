@@ -27,12 +27,47 @@ type inspectorState struct {
 	width float32 // requested width; a small window only clamps the displayed width
 }
 
+// inspectorShortcutTabs is the order Cmd+1 through Cmd+6 selects.
+var inspectorShortcutTabs = [...]inspectorTab{
+	inspectorGit,
+	inspectorTerminal,
+	inspectorFiles,
+	inspectorBrowser,
+	inspectorComputer,
+	inspectorCapabilities,
+}
+
+// registerInspectorShortcuts gives the inspector its window chords:
+// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+6 select a tab and
+// open the column when it is closed. The inspector's own view is built
+// only while it is open, so the chords ride the chat side's width helper,
+// which the window builds every frame. The chords carry Cmd: they never
+// type into a field, and text an input method composes keeps its keys.
+func (a *App) registerInspectorShortcuts(c *ui.Context) {
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
+	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6}
+	for i, key := range keys {
+		tab := inspectorShortcutTabs[i]
+		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
+	}
+}
+
+// showInspectorTab selects a tab, opening the inspector first when it is
+// closed. Opening goes through toggleGitPanel, so the Git and Files reads
+// start exactly as the toolbar's own open does.
+func (a *App) showInspectorTab(tab inspectorTab) {
+	if !a.git.open {
+		a.toggleGitPanel()
+	}
+	a.selectInspectorTab(tab)
+}
+
 func (a *App) inspectorView(c *ui.Context) {
 	// A tab switch that did not go through selectInspectorTab (a chat
 	// link, or the capabilities shortcut) must not leave the Computer tab
-	// capturing under another panel.
+	// drawing under another panel. A phone's watch keeps the capture alive.
 	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
-		a.stopComputerMirror()
+		a.hideComputerPanel()
 	}
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
@@ -61,9 +96,11 @@ func (a *App) inspectorView(c *ui.Context) {
 func (a *App) inspectorTabs(c *ui.Context) {
 	ui.Row(c).Label("inspector toolbar").Gap(2).Width(a.inspectorWidth(c)).Padding(0, 12).Shrink(0).
 		AlignItems(ui.Center).Children(func() {
-		a.inspectorTabButton(c, iconGit, "git tab", "Git", inspectorGit, false)
+		a.inspectorTabButton(c, iconGit, "git tab", "Git 变更", inspectorGit, false)
 		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
-		a.inspectorTabButton(c, iconFile, "files tab", "文件", inspectorFiles, false)
+		// The folder glyph keeps Files distinct from the capabilities
+		// template at 13px, where the two were nearly the same shape.
+		a.inspectorTabButton(c, iconFolder, "files tab", "文件", inspectorFiles, false)
 		browserTip := "浏览器"
 		browserErr := a.browserActiveTab().err
 		if browserErr != "" {
@@ -71,7 +108,7 @@ func (a *App) inspectorTabs(c *ui.Context) {
 		}
 		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, browserErr != "")
 		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
-		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "Skills 与 MCP（当前聊天或项目）", inspectorCapabilities, false)
+		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "技能与 MCP（当前聊天或项目）", inspectorCapabilities, false)
 		ui.Spacer(c)
 		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
@@ -87,12 +124,16 @@ func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, t
 	case alert:
 		color = t.Danger
 	}
-	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Label(label).Tooltip(tip).Children(func() {
+	b := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Label(label).Tooltip(tip).Children(func() {
 		ui.Icon(c, ic).FontSize(13).TextColor(color)
 	})
-	if selected {
+	switch {
+	case selected:
 		b.Background(t.Accent.Alpha(0.10))
-	} else if b.Hovered() {
+		// The tint alone is easy to miss; a 2px accent underline names the
+		// active tab even when the pointer is elsewhere.
+		b.BorderWidth(0, 0, 2, 0).BorderColor(t.Accent)
+	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() {
@@ -111,7 +152,7 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.cancelBrowserPick()
 	}
 	if a.inspector.tab == inspectorComputer {
-		a.stopComputerMirror()
+		a.hideComputerPanel()
 	}
 	a.inspector.tab = tab
 	switch tab {
@@ -193,6 +234,9 @@ func (a *App) inspectorDivider(c *ui.Context) {
 }
 
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
+	// The chat side is built whether the inspector shows or not, so its
+	// width helper is where the inspector's window chords stay live.
+	a.registerInspectorShortcuts(c)
 	width, _ := c.Size()
 	width -= a.sidebarWidth + 1
 	if a.git.open {

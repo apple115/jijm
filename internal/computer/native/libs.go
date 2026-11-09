@@ -228,15 +228,15 @@ func applicationServices() (*appServicesAPI, error) {
 // CoreMedia / CoreVideo
 
 type mediaAPI struct {
-	sampleBufferGetImageBuffer   func(uintptr) uintptr
-	sampleBufferGetAttachments   func(uintptr, uint8) uintptr
-	pixelBufferLockBaseAddress   func(uintptr, uint64) int32
-	pixelBufferUnlockBaseAddress func(uintptr, uint64) int32
-	pixelBufferGetBaseAddress    func(uintptr) uintptr
-	pixelBufferGetWidth          func(uintptr) uintptr
-	pixelBufferGetHeight         func(uintptr) uintptr
-	pixelBufferGetBytesPerRow    func(uintptr) uintptr
-	pixelBufferGetPixelFormat    func(uintptr) uint32
+	sampleBufferGetImageBuffer       func(uintptr) uintptr
+	sampleBufferGetAttachments       func(uintptr, uint8) uintptr
+	pixelBufferLockBaseAddress       func(uintptr, uint64) int32
+	pixelBufferUnlockBaseAddress     func(uintptr, uint64) int32
+	pixelBufferGetBaseAddressOfPlane func(uintptr, uintptr) uintptr
+	pixelBufferGetWidth              func(uintptr) uintptr
+	pixelBufferGetHeight             func(uintptr) uintptr
+	pixelBufferGetBytesPerRowOfPlane func(uintptr, uintptr) uintptr
+	pixelBufferGetPixelFormat        func(uintptr) uint32
 }
 
 var (
@@ -266,10 +266,10 @@ func media() (*mediaAPI, error) {
 			{cmHandle, "CMSampleBufferGetSampleAttachmentsArray", &mediaVal.sampleBufferGetAttachments},
 			{cvHandle, "CVPixelBufferLockBaseAddress", &mediaVal.pixelBufferLockBaseAddress},
 			{cvHandle, "CVPixelBufferUnlockBaseAddress", &mediaVal.pixelBufferUnlockBaseAddress},
-			{cvHandle, "CVPixelBufferGetBaseAddress", &mediaVal.pixelBufferGetBaseAddress},
+			{cvHandle, "CVPixelBufferGetBaseAddressOfPlane", &mediaVal.pixelBufferGetBaseAddressOfPlane},
 			{cvHandle, "CVPixelBufferGetWidth", &mediaVal.pixelBufferGetWidth},
 			{cvHandle, "CVPixelBufferGetHeight", &mediaVal.pixelBufferGetHeight},
-			{cvHandle, "CVPixelBufferGetBytesPerRow", &mediaVal.pixelBufferGetBytesPerRow},
+			{cvHandle, "CVPixelBufferGetBytesPerRowOfPlane", &mediaVal.pixelBufferGetBytesPerRowOfPlane},
 			{cvHandle, "CVPixelBufferGetPixelFormatType", &mediaVal.pixelBufferGetPixelFormat},
 		}
 		for _, b := range binds {

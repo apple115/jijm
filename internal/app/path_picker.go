@@ -16,10 +16,69 @@ import (
 
 // Path fields the picker can write back. The picker never edits a field
 // directly: it names its target, and only confirm applies the result.
+//
+// The settings fields are local files, not directories: the picker starts
+// in the file's directory, lists it from this process's filesystem (hc is
+// not needed to correct the hc path) and lets one file be chosen. Every
+// field still goes through the one picker, its one footer and its one set
+// of errors.
 const (
 	pathPickerNewWorkerCwd = "new-worker.cwd"
 	pathPickerProjectPath  = "project.path"
+	pathPickerHCPath       = "settings.hc"
+	pathPickerNodePath     = "settings.node"
+	pathPickerSidecarPath  = "settings.sidecar"
 )
+
+// pathPickerMode is what confirming writes: a directory or one file.
+type pathPickerMode int
+
+const (
+	pathPickerModeDir pathPickerMode = iota
+	pathPickerModeFile
+)
+
+// pathPickerRecent is one remembered directory. Paths are absolute on
+// their own machine, so the machine is part of the identity: the same
+// path can name different places on two hosts.
+type pathPickerRecent struct {
+	on   string
+	path string
+}
+
+// pathPickerModeFor is the mode a field confirms in.
+func pathPickerModeFor(field string) pathPickerMode {
+	if pathPickerTarget(field) != "" {
+		return pathPickerModeFile
+	}
+	return pathPickerModeDir
+}
+
+// pathPickerTarget maps a settings field to the settings path target, or
+// "" for the directory fields.
+func pathPickerTarget(field string) string {
+	switch field {
+	case pathPickerHCPath:
+		return pathTargetHC
+	case pathPickerNodePath:
+		return pathTargetNode
+	case pathPickerSidecarPath:
+		return pathTargetSidecar
+	}
+	return ""
+}
+
+// pathPickerField maps a settings target to its picker field.
+func pathPickerField(target string) string {
+	switch target {
+	case pathTargetNode:
+		return pathPickerNodePath
+	case pathTargetSidecar:
+		return pathPickerSidecarPath
+	default:
+		return pathPickerHCPath
+	}
+}
 
 // pathEntry is one child of the directory the picker shows. Name is the
 // base name without the trailing slash ls adds for a directory.
@@ -40,6 +99,18 @@ type pathPickerState struct {
 	loading bool
 	err     string
 	seq     uint64
+
+	// mode says what confirm writes. picked is the file a file-mode picker
+	// will write; fieldErr is a refused confirm's reason, shown in place
+	// without replacing the listing.
+	mode     pathPickerMode
+	picked   string
+	fieldErr string
+
+	// recent keeps directories this picker used, newest first, across
+	// opens. Entries carry their machine so a remote path never appears as
+	// a local location.
+	recent []pathPickerRecent
 
 	// rows caches the List's rows for this listing, and rowsSeq is the
 	// listing's seq, so a frame does not join every child path again.
@@ -248,6 +319,60 @@ func pickerMachineLabel(on string) string {
 	return on
 }
 
+// localPickerStart is where a local file picker opens: the configured
+// file's directory, or this process's home when there is no absolute
+// value. It never requires hc, so a wrong hc path can still be corrected.
+func localPickerStart(value string) string {
+	value = strings.TrimSpace(value)
+	if value != "" && filepath.IsAbs(value) {
+		clean := filepath.Clean(value)
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+		return filepath.Dir(clean)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if clean, cerr := cleanHome(home); cerr == nil {
+			return clean
+		}
+	}
+	return string(filepath.Separator)
+}
+
+// rememberRecent records a used directory for its machine. The newest use
+// moves to the front, and the list stays small enough to read at a glance.
+func (p *pathPickerState) rememberRecent(on, path string) {
+	path = strings.TrimSpace(path)
+	if path == "" || !filepath.IsAbs(path) {
+		return
+	}
+	path = filepath.Clean(path)
+	next := make([]pathPickerRecent, 0, len(p.recent)+1)
+	next = append(next, pathPickerRecent{on: on, path: path})
+	for _, recent := range p.recent {
+		if recent.on == on && recent.path == path {
+			continue
+		}
+		next = append(next, recent)
+	}
+	if len(next) > 6 {
+		next = next[:6]
+	}
+	p.recent = next
+}
+
+// seedRecents teaches the picker the project directories on this machine,
+// so the first open already offers somewhere useful without waiting for a
+// confirm.
+func (a *App) seedRecents(on string) {
+	for _, project := range a.projects {
+		if pathPickerOn(project.Machine) != on || project.Path == "" {
+			continue
+		}
+		a.pathPicker.rememberRecent(on, project.Path)
+	}
+}
+
 // pickerOpenPath decides what the picker starts with. An absolute field
 // value is listed first; when the target machine cannot list it (a path
 // from another machine, for instance), the machine's home is listed
@@ -298,6 +423,12 @@ func (a *App) pathPickerValue(field string) string {
 		return a.newWorker.Cwd
 	case pathPickerProjectPath:
 		return a.projectForm.Path
+	case pathPickerHCPath:
+		return a.cfg.HCPath
+	case pathPickerNodePath:
+		return a.cfg.NodePath
+	case pathPickerSidecarPath:
+		return a.cfg.SidecarPath
 	}
 	return ""
 }
@@ -308,6 +439,12 @@ func (a *App) setPathPickerValue(field, value string) {
 		a.newWorker.Cwd = value
 	case pathPickerProjectPath:
 		a.projectForm.Path = value
+		a.projectPathEdit.createErr = ""
+		a.projectPathEdit.createPathSeen = ""
+		if a.projectCreating && !a.projectPathEdit.open && !a.projectPathEdit.createNameTouched {
+			a.projectForm.Name = projectNameFromPath(value)
+			a.projectPathEdit.createNameErr = ""
+		}
 	}
 }
 
@@ -318,17 +455,26 @@ func (a *App) openPathPicker(field, on string) {
 	p := &a.pathPicker
 	p.open = true
 	p.field = field
+	p.mode = pathPickerModeFor(field)
 	p.on = on
 	p.seq++
 	p.path = ""
 	p.start = ""
 	p.entries = nil
 	p.err = ""
+	p.fieldErr = ""
+	p.picked = ""
 	p.loading = true
 	p.selected = -1
 	p.scrollTop = true
+	a.pathPickerRowsReset()
 
 	value := strings.TrimSpace(a.pathPickerValue(field))
+	if p.mode == pathPickerModeFile {
+		a.openLocalFilePicker(value)
+		return
+	}
+	a.seedRecents(on)
 	if value != "" && !filepath.IsAbs(value) {
 		p.loading = false
 		p.err = fmt.Sprintf("路径 %q 不是绝对路径", value)
@@ -372,6 +518,33 @@ func (a *App) openPathPicker(field, on string) {
 	}()
 }
 
+// openLocalFilePicker is the settings targets' open: this process lists
+// the configured file's directory, with no hc round trip. The configured
+// file is selected up front, so confirming an unchanged value stays one
+// click.
+func (a *App) openLocalFilePicker(value string) {
+	p := &a.pathPicker
+	p.on = ""
+	a.seedRecents("")
+	p.path = localPickerStart(value)
+	if value != "" && !filepath.IsAbs(value) {
+		p.fieldErr = fmt.Sprintf("路径 %q 不是绝对路径", value)
+	} else if value != "" {
+		p.picked = filepath.Clean(value)
+	}
+	seq, dir := p.seq, p.path
+	go func() {
+		entries, err := readLocalDir(dir)
+		a.submit(func() { a.applyPathListing(seq, dir, entries, err) })
+	}()
+}
+
+// pathPickerRowsReset forgets the rows joined for the previous listing, so
+// a reused picker state never paints another directory for one frame.
+func (a *App) pathPickerRowsReset() {
+	a.pathPicker.rows = nil
+}
+
 // enterPathPickerDir moves into one child and lists it. The path changes
 // at once so the header shows where the person is going.
 func (a *App) enterPathPickerDir(name string) {
@@ -380,6 +553,8 @@ func (a *App) enterPathPickerDir(name string) {
 	}
 	a.pathPicker.path = pickerChildPath(a.pathPicker.path, name)
 	a.pathPicker.selected = -1
+	a.pathPicker.picked = ""
+	a.pathPicker.fieldErr = ""
 	a.pathPicker.scrollTop = true
 	a.loadPathPicker()
 }
@@ -391,6 +566,8 @@ func (a *App) pathPickerUp() {
 	}
 	a.pathPicker.path = pickerParentPath(a.pathPicker.path)
 	a.pathPicker.selected = -1
+	a.pathPicker.picked = ""
+	a.pathPicker.fieldErr = ""
 	a.pathPicker.scrollTop = true
 	a.loadPathPicker()
 }
@@ -406,12 +583,20 @@ func (a *App) loadPathPicker() {
 	seq := p.seq
 	p.loading = true
 	p.err = ""
+	p.fieldErr = ""
 	p.entries = nil
 
 	path := strings.TrimSpace(p.path)
 	if path == "" || !filepath.IsAbs(path) {
 		p.loading = false
 		p.err = fmt.Sprintf("路径 %q 不是绝对路径", path)
+		return
+	}
+	if p.mode == pathPickerModeFile {
+		go func() {
+			entries, err := readLocalDir(path)
+			a.submit(func() { a.applyPathListing(seq, path, entries, err) })
+		}()
 		return
 	}
 	client := a.hc
@@ -463,24 +648,68 @@ func (a *App) applyPathListing(seq uint64, path string, entries []pathEntry, err
 	p.entries = entries
 }
 
+// pathPickerConfirmReason says why the confirm glyph is disabled. The
+// reason is drawn beside it, so a disabled control never leaves the why
+// to a tooltip.
+func (a *App) pathPickerConfirmReason() string {
+	p := &a.pathPicker
+	switch {
+	case p.loading:
+		return "正在读取目录"
+	case p.fieldErr != "":
+		return "先修正所选的路径"
+	case p.err != "":
+		return "路径不可用，先重试读取"
+	case p.mode == pathPickerModeFile && p.picked == "":
+		return "选择一个文件后可确认"
+	case p.path == "":
+		return "路径不能为空"
+	case !filepath.IsAbs(p.path):
+		return "路径必须是绝对路径"
+	}
+	return ""
+}
+
 // confirmPathPicker writes the current absolute path back to the field
 // and closes. A failed listing or a path that is not absolute is never
-// confirmed.
+// confirmed. A settings file is validated first; a refused file leaves
+// the picker open with the reason in place instead of a toast.
 func (a *App) confirmPathPicker() {
 	p := &a.pathPicker
-	if !p.open || p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path) {
+	if !p.open || p.loading || p.err != "" {
+		return
+	}
+	if p.mode == pathPickerModeFile {
+		target := pathPickerTarget(p.field)
+		if err := validatePathTarget(target, p.picked); err != nil {
+			p.fieldErr = err.Error()
+			return
+		}
+		if !a.applyPath(target, p.picked) {
+			p.fieldErr = "路径不可用"
+			return
+		}
+		p.fieldErr = ""
+		p.rememberRecent(p.on, filepath.Dir(p.picked))
+		p.open = false
+		a.clearSettingsPickerMirror()
+		return
+	}
+	if p.path == "" || !filepath.IsAbs(p.path) {
 		return
 	}
 	a.setPathPickerValue(p.field, p.path)
+	p.rememberRecent(p.on, p.path)
 	p.open = false
 }
 
 // pathField draws a path the person may not type: a leading glyph, a
 // read-only display whose tooltip carries the whole path, and the browse
 // button that opens the chooser.
-func (a *App) pathField(c *ui.Context, field, label, machine string, value *string) {
+func (a *App) pathField(c *ui.Context, field, label, machine string, value *string) ui.Element {
 	t := c.Theme()
-	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c).Gap(6).AlignItems(ui.Center)
+	row.Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Width(16)
 		input := ui.TextInput(c, value).Label(label).ReadOnly(true).FontSize(12).MinWidth(0).Grow(1)
 		if path := strings.TrimSpace(*value); path != "" {
@@ -490,13 +719,38 @@ func (a *App) pathField(c *ui.Context, field, label, machine string, value *stri
 			a.openPathPicker(field, pathPickerOn(machine))
 		})
 	})
+	return row
+}
+
+// pathPickerIsSettingsField reports whether the picker is serving the
+// settings modal. That modal is drawn after the global picker call, so a
+// settings picker is drawn at the end of settingsView instead; otherwise
+// the settings dialog would cover its own chooser.
+func (a *App) pathPickerIsSettingsField() bool {
+	return a.settingsOpen && pathPickerTarget(a.pathPicker.field) != ""
 }
 
 // pathPickerView keeps locations and navigation on the same target machine.
 func (a *App) pathPickerView(c *ui.Context) {
+	if a.pathPickerIsSettingsField() {
+		return
+	}
+	a.drawPathPicker(c)
+}
+
+// pathPickerInSettings draws the settings file chooser after the settings
+// dialog, so it is the modal on top.
+func (a *App) pathPickerInSettings(c *ui.Context) {
+	if !a.pathPickerIsSettingsField() {
+		return
+	}
+	a.drawPathPicker(c)
+}
+
+func (a *App) drawPathPicker(c *ui.Context) {
 	dialogPanel(c, &a.pathPicker.open, "path picker dialog", 420, func(width, height float32) {
 		t, p := c.Theme(), &a.pathPicker
-		dialogHeader(c, iconFolder, "path picker", pickerMachineLabel(p.on), "close path picker",
+		dialogHeader(c, iconFolder, "选择路径", a.machineSummary(p.on), "close path picker",
 			func() { p.open = false })
 		if width < 560 {
 			ui.ScrollHorizontal(c).Height(34).FillWidth().Shrink(0).Children(func() {
@@ -519,15 +773,42 @@ func (a *App) pathPickerView(c *ui.Context) {
 			})
 		}
 		dialogRule(c)
+		if p.mode == pathPickerModeFile && p.picked != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, "已选择").FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, p.picked).FontSize(12).Font("monospace").TextColor(t.Text).
+					SingleLine().MinWidth(0).Grow(1).Label("picker selected file").Tooltip(p.picked)
+			})
+		}
+		errText := p.fieldErr
+		if errText == "" {
+			errText = p.err
+		}
+		inlineFieldError(c, "path picker error", errText)
+		reason := a.pathPickerConfirmReason()
+		refreshDisabled := p.loading || (p.mode != pathPickerModeFile && a.hc == nil)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().MinWidth(0).Grow(1).
-				Label("confirm path value").Tooltip(pickerMachineLabel(p.on) + ":" + p.path)
-			iconButton(c, iconRefresh, "refresh path picker", "刷新", p.loading || a.hc == nil, a.retryPathPicker)
-			iconButton(c, iconCheck, "choose path", "选择 "+pickerMachineLabel(p.on)+":"+p.path,
-				p.loading || p.err != "" || p.path == "" || !filepath.IsAbs(p.path), a.confirmPathPicker)
+				Label("confirm path value").Tooltip(a.machineSummary(p.on) + ":" + p.path)
+			if reason != "" {
+				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(0).
+					Label("path picker reason").Tooltip(reason)
+			}
+			iconButton(c, iconRefresh, "refresh path picker", "刷新", refreshDisabled, a.retryPathPicker)
+			iconButton(c, iconCheck, "choose path", "选择 "+a.machineSummary(p.on)+":"+p.pickedOrPath(),
+				reason != "", a.confirmPathPicker)
 		})
 	})
+}
+
+// pickedOrPath is what confirm will write, for the button's tooltip.
+func (p *pathPickerState) pickedOrPath() string {
+	if p.mode == pathPickerModeFile && p.picked != "" {
+		return p.picked
+	}
+	return p.path
 }
 
 func (a *App) navigatePathPicker(path string) {
@@ -536,6 +817,7 @@ func (a *App) navigatePathPicker(path string) {
 	}
 	p := &a.pathPicker
 	p.path, p.selected, p.scrollTop = filepath.Clean(path), -1, true
+	p.fieldErr = ""
 	a.loadPathPicker()
 }
 
@@ -553,18 +835,43 @@ func (a *App) pathPickerLocations(c *ui.Context) {
 		}
 		locations = append(locations, start)
 	}
+	seen := make(map[string]bool, len(locations))
 	for _, path := range locations {
-		b := ui.ButtonBase(c.Key(path)).FillWidth().MinWidth(0).Justify(ui.Start).Padding(8).Gap(8).Radius(5).
-			Label("location " + path).Tooltip(pickerMachineLabel(p.on) + ":" + path).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
-			ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
-		})
-		if path == p.path || b.Hovered() {
-			b.Background(c.Theme().SurfaceHover)
+		if seen[path] {
+			continue
 		}
-		if b.Clicked() {
-			a.navigatePathPicker(path)
+		seen[path] = true
+		a.pathPickerLocationRow(c, path, "location ")
+	}
+	recent := 0
+	for _, entry := range p.recent {
+		if entry.on != p.on || seen[entry.path] {
+			continue
 		}
+		if recent == 0 {
+			ui.Text(c, "最近").FontSize(11).FontWeight(600).TextColor(c.Theme().TextMuted).
+				Padding(8, 4, 2, 4).Label("recent paths")
+		}
+		seen[entry.path] = true
+		recent++
+		a.pathPickerLocationRow(c, entry.path, "recent location ")
+	}
+}
+
+// pathPickerLocationRow is one shortcut in the picker's location rail.
+func (a *App) pathPickerLocationRow(c *ui.Context, path, label string) {
+	p := &a.pathPicker
+	b := ui.ButtonBase(c.Key(label + path)).FillWidth().MinWidth(0).Justify(ui.Start).
+		Padding(8).Gap(8).Radius(5).Label(label + path).
+		Tooltip(a.machineSummary(p.on) + ":" + path).Children(func() {
+		ui.Icon(c, iconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+	})
+	if path == p.path || b.Hovered() {
+		b.Background(c.Theme().SurfaceHover)
+	}
+	if b.Clicked() {
+		a.navigatePathPicker(path)
 	}
 }
 
@@ -605,7 +912,8 @@ func (a *App) pathPickerDirectory(c *ui.Context) {
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).Gap(8).FillWidth().Children(func() {
 					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-					ui.Text(c, p.err).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+					ui.Text(c, "目录不可读取").FontSize(12).TextColor(t.Danger).
+						FillWidth().Label("path picker listing failed")
 					iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
 				})
 			})
@@ -627,10 +935,25 @@ func (a *App) pathPickerDirectory(c *ui.Context) {
 				list := ui.List(c, &p.list, len(rows), func(i int) {
 					p.builtRows++
 					row := rows[i]
+					selected := p.mode == pathPickerModeFile && i == p.selected && !row.dir && !row.up
 					ui.Themed(c, &rowTheme).FillWidth().Background(ui.Transparent).Children(func() {
-						pathEntryRow(c, row.name, row.dir, row.enabled)
+						pathEntryRow(c, row.name, row.dir, row.enabled, selected)
 					})
 				}).Grow(1).MinHeight(0).FillWidth().Gap(5)
+				if p.mode == pathPickerModeFile {
+					// The List owns the choice; a selected file is what the
+					// footer confirms. A directory row clears it, because the
+					// next listing shows another place.
+					if i := p.selected; i >= 0 && i < len(rows) {
+						if row := rows[i]; row.up || row.dir {
+							if p.picked != "" {
+								p.picked, p.fieldErr = "", ""
+							}
+						} else if p.picked != row.path {
+							p.picked, p.fieldErr = row.path, ""
+						}
+					}
+				}
 				if list.Submitted() {
 					if i := p.selected; i >= 0 && i < len(rows) {
 						switch row := rows[i]; {
@@ -638,6 +961,9 @@ func (a *App) pathPickerDirectory(c *ui.Context) {
 							a.pathPickerUp()
 						case row.dir:
 							a.enterPathPickerDir(row.name)
+						case p.mode == pathPickerModeFile:
+							p.picked = row.path
+							p.fieldErr = ""
 						}
 					}
 				}
@@ -682,7 +1008,7 @@ func (a *App) pathPickerRows() []pathPickerRow {
 		rows = append(rows, pathPickerRow{
 			name:    entry.Name,
 			dir:     entry.Dir,
-			enabled: entry.Dir,
+			enabled: entry.Dir || p.mode == pathPickerModeFile,
 			path:    pickerChildPath(p.path, entry.Name),
 		})
 	}
@@ -693,7 +1019,7 @@ func (a *App) pathPickerRows() []pathPickerRow {
 // pathEntryRow draws one entry of the Files list or the path picker. The
 // List chooses the row and reports the submit; the row only shows the
 // entry, so a click selects it and a double click or Enter acts on it.
-func pathEntryRow(c *ui.Context, name string, dir, enabled bool) {
+func pathEntryRow(c *ui.Context, name string, dir, enabled, selected bool) {
 	t := c.Theme()
 	ic := iconFile
 	color := t.TextMuted
@@ -704,7 +1030,10 @@ func pathEntryRow(c *ui.Context, name string, dir, enabled bool) {
 	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).
 		Padding(3, 6).Gap(8).Label("path entry " + name).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
-		ui.Text(c, name).FontSize(12).SingleLine()
+		text := ui.Text(c, name).FontSize(12).SingleLine()
+		if selected {
+			text.TextColor(t.Accent)
+		}
 	})
 	if !enabled {
 		row.Opacity(0.45)

@@ -13,6 +13,10 @@ import (
 
 var gitReviewViews = []string{"Diff", "讲解", "问题", "关系"}
 
+// gitReviewRefreshConfirm is shown when replacing a snapshot would cancel
+// a running analysis or discard an existing result.
+const gitReviewRefreshConfirm = "刷新会取消当前分析并替换现有结果。再次点击“刷新快照”确认。"
+
 func gitReviewText(c *ui.Context, text string) {
 	ui.Text(c, text).FontSize(13).FillWidth().Selectable()
 }
@@ -41,8 +45,19 @@ func (a *App) gitReviewView(c *ui.Context) {
 			a.gitReviewStatus(c)
 			ui.Row(c).FillWidth().Gap(4).Padding(4, 12).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 				for _, name := range gitReviewViews {
-					b := ui.Button(c, name).FontSize(13).Padding(5, 8).Label("review view " + name)
-					if s.view == name {
+					selected := s.view == name
+					color := t.TextMuted
+					if selected {
+						color = t.Accent
+					}
+					b := ui.ButtonBase(c).Padding(5, 8).Label("review view " + name).Children(func() {
+						ui.Text(c, name).FontSize(13).TextColor(color)
+					})
+					switch {
+					case selected:
+						// Accent text plus a 2px underline, not color alone.
+						b.BorderWidth(0, 0, 2, 0).BorderColor(t.Accent)
+					case b.Hovered():
 						b.Background(t.SurfaceHover)
 					}
 					if b.Clicked() {
@@ -221,9 +236,26 @@ func (a *App) gitReviewStatus(c *ui.Context) {
 			if gitReviewButton(c, "检查变化", "check review freshness", s.checking || s.loading) {
 				a.checkGitReview()
 			}
-			if gitReviewButton(c, "刷新快照", "refresh review snapshot", s.loading) {
-				s.request = snap.Request
-				a.captureGitReview()
+			if s.notice == gitReviewRefreshConfirm {
+				if gitReviewButton(c, "确认刷新", "confirm review refresh", s.loading) {
+					s.notice = ""
+					s.request = snap.Request
+					hadJob := s.job != nil
+					a.captureGitReview()
+					if hadJob && s.loading {
+						s.notice = "已取消当前分析，正在重新采集快照"
+					}
+				}
+				if gitReviewButton(c, "取消", "cancel review refresh", false) {
+					s.notice = ""
+				}
+			} else if gitReviewButton(c, "刷新快照", "refresh review snapshot", s.loading) {
+				if s.job != nil || s.result != nil {
+					s.notice = gitReviewRefreshConfirm
+				} else {
+					s.request = snap.Request
+					a.captureGitReview()
+				}
 			}
 			if s.job != nil {
 				label := "取消分析"

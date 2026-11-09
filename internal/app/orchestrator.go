@@ -740,6 +740,8 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.onPermissionMode(c, m)
 	case "permission_request":
 		a.onPermissionRequest(c, m)
+	case "question_request":
+		a.onQuestionRequest(c, m)
 	case "permission_expired":
 		a.setPermissionCardState(c, m.RequestID, "expired", "")
 	case "browser_open":

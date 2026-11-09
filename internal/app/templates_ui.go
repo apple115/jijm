@@ -39,6 +39,10 @@ type templateCheckState struct {
 	checked    bool
 	at         time.Time
 	selected   TemplateKind
+	// installErr is an install failure kept in the details pane. It stays
+	// until the next explicit install or refresh, not for a toast's four
+	// seconds.
+	installErr string
 }
 
 // templateSummary is a precheck sorted into the three states the UI draws.
@@ -333,6 +337,7 @@ func (a *App) precheckTemplates(key string) {
 func (a *App) openTemplates(key string) {
 	a.templateModalOn = key
 	a.templateModalOpen = true
+	a.templateState(key).installErr = ""
 	a.precheckTemplates(key)
 }
 
@@ -353,6 +358,7 @@ func (a *App) installTemplates(key string) {
 
 	on, home := templateOn(key), state.home
 	state.installing = true
+	state.installErr = ""
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
@@ -363,6 +369,9 @@ func (a *App) installTemplates(key string) {
 				state.installing = false
 			}
 			text, isErr := installResultText(installed, err)
+			if state := a.templates[key]; state != nil && isErr {
+				state.installErr = text
+			}
 			a.notify(text, isErr)
 			a.precheckTemplates(key)
 		})
@@ -394,16 +403,29 @@ func (a *App) templatesView(c *ui.Context) {
 	key := a.templateModalOn
 	dialogPanel(c, &a.templateModalOpen, "templates dialog", 450, func(width, height float32) {
 		t := c.Theme()
-		dialogHeader(c, iconTemplate, "templates", a.templateMachineLabel(key), "close",
+		dialogHeader(c, iconTemplate, "模板", a.machineSummary(templateOn(key)), "close",
 			func() { a.templateModalOpen = false })
 		state := a.templateState(key)
 		if len(state.precheck.Statuses) == 0 {
 			ui.Column(c).Grow(1).MinHeight(0).Children(func() {
-				if state.loading {
+				switch {
+				case state.loading:
 					a.spinner(c, "templates:"+key, t.TextMuted)
-				} else if state.homeErr != "" {
+				case state.homeErr != "":
 					ui.Scroll(c).Grow(1).FillWidth().Children(func() {
 						ui.Text(c, state.homeErr).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+					})
+				case a.hc == nil:
+					// Without hc the precheck never runs, so the body would be
+					// blank with no clue why.
+					ui.Column(c).Grow(1).Center().Children(func() {
+						ui.Text(c, "hc 未连接，无法读取模板").FontSize(12).
+							TextColor(t.TextMuted).Label("templates need hc")
+					})
+				default:
+					ui.Column(c).Grow(1).Center().Children(func() {
+						ui.Text(c, "没有可安装的模板").FontSize(12).
+							TextColor(t.TextMuted).Label("no templates")
 					})
 				}
 			})
@@ -411,15 +433,15 @@ func (a *App) templatesView(c *ui.Context) {
 			selected := selectedTemplateStatus(state)
 			if width < 560 || height < 300 {
 				ui.Column(c).Grow(1).MinHeight(0).Gap(12).Children(func() {
-					ui.Scroll(c).Height(112).Shrink(0).FillWidth().Children(func() { a.templateChoices(c, state) })
+					ui.Scroll(c).Height(132).Shrink(0).FillWidth().Children(func() { a.templateChoices(c, state) })
 					dialogRule(c)
-					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { templateDetails(c, selected, state) })
+					ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { a.templateDetails(c, selected, state) })
 				})
 			} else {
 				ui.Row(c).Grow(1).MinHeight(0).Gap(20).Children(func() {
 					ui.Scroll(c).Width(210).Shrink(0).FillHeight().Padding(0, 14, 0, 0).
 						BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() { a.templateChoices(c, state) })
-					ui.Scroll(c).Grow(1).MinWidth(0).FillHeight().Children(func() { templateDetails(c, selected, state) })
+					ui.Scroll(c).Grow(1).MinWidth(0).FillHeight().Children(func() { a.templateDetails(c, selected, state) })
 				})
 			}
 		}
@@ -433,7 +455,10 @@ func (a *App) templatesView(c *ui.Context) {
 			}
 			ui.Spacer(c)
 			iconButton(c, iconRefresh, "refresh templates", "重新预检", state.loading || state.installing,
-				func() { a.precheckTemplates(key) })
+				func() {
+					state.installErr = ""
+					a.precheckTemplates(key)
+				})
 			iconButton(c, iconDownload, "install templates", installTip(summary, state.loading, state.installing),
 				!installEnabled(summary, state.loading, state.installing), func() { a.installTemplates(key) })
 		})
@@ -457,6 +482,20 @@ func selectedTemplateStatus(state *templateCheckState) TemplateStatus {
 	return selected
 }
 
+// templateKindDescription is the one line that says what a template is
+// for, so its file name is not the whole story.
+func templateKindDescription(kind TemplateKind) string {
+	switch kind {
+	case TemplateClaude:
+		return "Claude Code 的启动模板"
+	case TemplateCodex:
+		return "Codex 的启动模板"
+	case TemplatePi:
+		return "pi 的启动模板"
+	}
+	return ""
+}
+
 func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
 	ui.Column(c).FillWidth().Gap(3).Label("template choices").Children(func() {
 		for _, status := range state.precheck.Statuses {
@@ -464,7 +503,11 @@ func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
 			b := ui.ButtonBase(c.Key(string(status.Kind))).FillWidth().Justify(ui.Start).Gap(8).Padding(10, 8).
 				Radius(6).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
 				ui.Icon(c, glyph).FontSize(12).TextColor(color)
-				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+				ui.Column(c).Gap(1).MinWidth(0).Grow(1).Children(func() {
+					ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine()
+					ui.Text(c, templateKindDescription(status.Kind)).FontSize(12).
+						TextColor(c.Theme().TextMuted).SingleLine()
+				})
 			})
 			if state.selected == status.Kind || b.Hovered() {
 				b.Background(c.Theme().SurfaceHover)
@@ -476,14 +519,24 @@ func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
 	})
 }
 
-func templateDetails(c *ui.Context, status TemplateStatus, state *templateCheckState) {
+func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templateCheckState) {
 	t := c.Theme()
 	glyph, color, tip := templateStatusAppearance(t, status, state.homeErr)
+	summary := summarizePrecheck(state.precheck, state.homeErr)
 	ui.Column(c).FillWidth().Gap(16).Label("template details").Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip).Label("template status")
-			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+		ui.Column(c).Gap(2).FillWidth().Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip).Label("template status")
+				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+			})
+			ui.Text(c, templateKindDescription(status.Kind)).FontSize(12).TextColor(t.TextMuted)
 		})
+		if state.installErr != "" {
+			ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+				ui.Text(c, state.installErr).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+			})
+		}
 		if status.Path != "" {
 			ui.Text(c, status.Path).FontSize(12).Font("monospace").TextColor(t.TextMuted).
 				FillWidth().Tooltip(status.Path).Selectable()
@@ -496,7 +549,13 @@ func templateDetails(c *ui.Context, status TemplateStatus, state *templateCheckS
 		case errText != "":
 			ui.Text(c, errText).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
 		case status.Missing:
-			ui.Text(c, "未安装").FontSize(12).TextColor(t.TextMuted).FillWidth()
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "未安装").FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				actionButton(c, actionPrimary, "安装缺失模板", "install missing templates",
+					installTip(summary, state.loading, state.installing),
+					!installEnabled(summary, state.loading, state.installing),
+					func() { a.installTemplates(a.templateModalOn) })
+			})
 		case status.Content == "":
 			ui.Text(c, "模板文件为空").FontSize(12).TextColor(t.TextMuted).FillWidth()
 		default:

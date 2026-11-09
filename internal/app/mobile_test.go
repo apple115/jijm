@@ -87,7 +87,7 @@ func TestMobileSnapshotMapsState(t *testing.T) {
 		t.Fatalf("run ids = %v", first.RunIDs)
 	}
 	blocked := snapshot.Chats[1]
-	if !blocked.NeedsApproval || blocked.Status != "blocked" {
+	if !blocked.NeedsApproval || blocked.NeedsAnswer || blocked.Status != "blocked" {
 		t.Fatalf("blocked chat summary = %+v", blocked)
 	}
 	if len(snapshot.Runs) != 2 {
@@ -107,6 +107,28 @@ func TestMobileSnapshotMapsState(t *testing.T) {
 		snapshot.Projects[0].Name != "jijm" || snapshot.Projects[0].Machine != "local" ||
 		snapshot.Projects[0].Path != "/tmp/jijm" {
 		t.Fatalf("projects = %+v", snapshot.Projects)
+	}
+}
+
+func TestMobileSnapshotDistinguishesNeedsAnswer(t *testing.T) {
+	a, c := mobileTestApp(t)
+	a.appendChatItem(c, ChatItem{
+		ID: "q-1", Kind: ChatPermission, PermissionID: 4,
+		PermissionState: permissionPending,
+		Questions:       []ChatQuestion{{Header: "范围", Question: "先改哪一块？"}},
+	})
+
+	chat := a.Snapshot().Chats[0]
+	if !chat.NeedsApproval || !chat.NeedsAnswer || chat.Status != "blocked" {
+		t.Fatalf("question chat summary = %+v", chat)
+	}
+
+	// Settling the card clears both attention flags.
+	c.items[0].PermissionState = permissionAnswered
+	c.items[0].QuestionAnswers = map[string]string{"先改哪一块？": "聊天布局"}
+	chat = a.Snapshot().Chats[0]
+	if chat.NeedsApproval || chat.NeedsAnswer || chat.Status != "idle" {
+		t.Fatalf("settled question summary = %+v", chat)
 	}
 }
 
@@ -287,6 +309,165 @@ func TestChatUpdated(t *testing.T) {
 	}
 	if len(loaded) != 1 || loaded[0].Updated != 1700000000*1000 {
 		t.Fatalf("old document did not fall back to created: %+v", loaded)
+	}
+}
+
+func TestMobileChatProjectsQuestionsAndAnswers(t *testing.T) {
+	a, c := mobileTestApp(t)
+	a.appendChatItem(c, ChatItem{
+		ID: "q-1", Kind: ChatPermission, PermissionID: 4, PermissionState: permissionAnswered,
+		Questions: []ChatQuestion{{
+			Header: "范围", Question: "这次先改哪一块？", MultiSelect: true,
+			Options: []ChatQuestionOption{
+				{Label: "聊天布局", Description: "留白和行高"},
+				{Label: "检查器", Description: "共用页头"},
+			},
+		}},
+		QuestionAnswers: map[string]string{"这次先改哪一块？": "聊天布局"},
+	})
+	a.appendChatItem(c, ChatItem{
+		ID: "perm-1", Kind: ChatPermission, PermissionID: 5, PermissionState: permissionPending,
+	})
+
+	snapshot, err := a.Chat(c.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := snapshot.Items[0]
+	if len(card.Questions) != 1 {
+		t.Fatalf("questions = %+v", card.Questions)
+	}
+	question := card.Questions[0]
+	if question.Header != "范围" || question.Question != "这次先改哪一块？" || !question.MultiSelect {
+		t.Fatalf("question = %+v", question)
+	}
+	if len(question.Options) != 2 || question.Options[0] != (remote.ChatQuestionOption{Label: "聊天布局", Description: "留白和行高"}) {
+		t.Fatalf("options = %+v", question.Options)
+	}
+	if card.Questions[0].Options[1].Label != "检查器" {
+		t.Fatalf("second option = %+v", card.Questions[0].Options[1])
+	}
+	if card.QuestionAnswers["这次先改哪一块？"] != "聊天布局" {
+		t.Fatalf("answers = %+v", card.QuestionAnswers)
+	}
+	// An ordinary approval row carries neither field.
+	plain := snapshot.Items[1]
+	if len(plain.Questions) != 0 || len(plain.QuestionAnswers) != 0 {
+		t.Fatalf("plain card = %+v", plain)
+	}
+}
+
+func TestMobileAnswerQuestionSettlesThePendingCard(t *testing.T) {
+	a, c := mobileTestApp(t)
+	session := &questionSession{answers: make(chan questionAnswerCall, 1)}
+	c.orch = session
+	a.appendChatItem(c, ChatItem{
+		ID: "q-1", Kind: ChatPermission, PermissionID: 4, PermissionState: permissionPending,
+		Questions: []ChatQuestion{
+			{Header: "范围", Question: "这次先改哪一块？"},
+			{Header: "验证", Question: "还需要补哪些验证？", MultiSelect: true},
+		},
+	})
+
+	err := a.AnswerQuestion(c.meta.ID, 4, map[string]string{
+		"这次先改哪一块？":  " 聊天布局 ",
+		"还需要补哪些验证？": "窄窗口截图, 单元测试",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := waitQuestionAnswer(t, session.answers)
+	if call.requestID != 4 || call.answers["这次先改哪一块？"] != "聊天布局" ||
+		call.answers["还需要补哪些验证？"] != "窄窗口截图, 单元测试" {
+		t.Fatalf("answer call = %+v", call)
+	}
+	if c.items[0].PermissionState != permissionAnswered ||
+		c.items[0].QuestionAnswers["这次先改哪一块？"] != "聊天布局" {
+		t.Fatalf("settled card = %+v", c.items[0])
+	}
+
+	// A settled card is stale, not answerable twice.
+	if err := a.AnswerQuestion(c.meta.ID, 4, map[string]string{
+		"这次先改哪一块？": "聊天布局", "还需要补哪些验证？": "键盘导航",
+	}); !errors.Is(err, remote.ErrStale) {
+		t.Fatalf("settled answer error = %v", err)
+	}
+}
+
+func TestMobileAnswerQuestionRejectsIncompleteAnswers(t *testing.T) {
+	a, c := mobileTestApp(t)
+	session := &questionSession{answers: make(chan questionAnswerCall, 1)}
+	c.orch = session
+	a.appendChatItem(c, ChatItem{
+		ID: "q-1", Kind: ChatPermission, PermissionID: 4, PermissionState: permissionPending,
+		Questions: []ChatQuestion{
+			{Question: "这次先改哪一块？"},
+			{Question: "还需要补哪些验证？"},
+		},
+	})
+
+	// A missing answer, a blank answer and an unknown key all leave the card
+	// pending and never reach the sidecar.
+	for _, answers := range []map[string]string{
+		{"这次先改哪一块？": "聊天布局"},
+		{"这次先改哪一块？": "聊天布局", "还需要补哪些验证？": "   "},
+		{"这次先改哪一块？": "聊天布局", "还需要补哪些验证？": "单元测试", "多余的键": "x"},
+		{},
+	} {
+		if err := a.AnswerQuestion(c.meta.ID, 4, answers); !errors.Is(err, remote.ErrStale) {
+			t.Fatalf("answers %+v error = %v", answers, err)
+		}
+	}
+	select {
+	case call := <-session.answers:
+		t.Fatalf("an incomplete answer reached the session: %+v", call)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if c.items[0].PermissionState != permissionPending || len(c.items[0].QuestionAnswers) != 0 {
+		t.Fatalf("card settled on a rejected answer: %+v", c.items[0])
+	}
+
+	// Unknown chat and unknown permission id are stale.
+	valid := map[string]string{"这次先改哪一块？": "聊天布局", "还需要补哪些验证？": "单元测试"}
+	if err := a.AnswerQuestion("missing", 4, valid); !errors.Is(err, remote.ErrStale) {
+		t.Fatalf("missing chat error = %v", err)
+	}
+	if err := a.AnswerQuestion(c.meta.ID, 99, valid); !errors.Is(err, remote.ErrStale) {
+		t.Fatalf("missing permission error = %v", err)
+	}
+
+	// A non-question approval row and a chat without a sidecar are unsupported.
+	a.appendChatItem(c, ChatItem{
+		ID: "perm-1", Kind: ChatPermission, PermissionID: 6, PermissionState: permissionPending,
+	})
+	if err := a.AnswerQuestion(c.meta.ID, 6, valid); !errors.Is(err, remote.ErrUnsupported) {
+		t.Fatalf("non-question row error = %v", err)
+	}
+	c.orch = nil
+	if err := a.AnswerQuestion(c.meta.ID, 4, valid); !errors.Is(err, remote.ErrUnsupported) {
+		t.Fatalf("missing session error = %v", err)
+	}
+}
+
+func TestMobileResolveApprovalRejectsQuestionCard(t *testing.T) {
+	a, c := mobileTestApp(t)
+	session := &mobileDecideSession{decisions: make(chan mobileDecision, 1)}
+	c.orch = session
+	a.appendChatItem(c, ChatItem{
+		ID: "q-1", Kind: ChatPermission, PermissionID: 4, PermissionState: permissionPending,
+		Questions: []ChatQuestion{{Question: "这次先改哪一块？"}},
+	})
+
+	if err := a.ResolveApproval(c.meta.ID, 4, true); !errors.Is(err, remote.ErrUnsupported) {
+		t.Fatalf("question approval error = %v", err)
+	}
+	select {
+	case decision := <-session.decisions:
+		t.Fatalf("approval.resolve allowed a question card: %+v", decision)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if c.items[0].PermissionState != permissionPending {
+		t.Fatalf("question card settled by approval: %+v", c.items[0])
 	}
 }
 

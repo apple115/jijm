@@ -133,6 +133,23 @@ func (f *fakeComputerBackend) emit(frame computer.Frame) {
 	}
 }
 
+// computerTestFrame returns an NV12 frame of one picture, video black until
+// a test fills its planes.
+func computerTestFrame(w, h int, seq uint64) computer.Frame {
+	cw, ch := (w+1)/2, (h+1)/2
+	frame := computer.Frame{
+		Y: make([]byte, w*h), UV: make([]byte, 2*cw*ch),
+		YStride: w, UVStride: 2 * cw, W: w, H: h, Seq: seq,
+	}
+	for i := range frame.Y {
+		frame.Y[i] = 16
+	}
+	for i := range frame.UV {
+		frame.UV[i] = 128
+	}
+	return frame
+}
+
 func (f *fakeComputerBackend) capture() (id uint32, fps, maxWidth int, stops int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -290,7 +307,7 @@ func TestComputerPanelSmoke(t *testing.T) {
 		t.Fatalf("waiting state missing: %v", tt.Texts())
 	}
 
-	fake.emit(computer.Frame{Pix: make([]byte, 8*8*4), W: 8, H: 8, Seq: 1})
+	fake.emit(computerTestFrame(8, 8, 1))
 	tt.Frame()
 	if a.computer.bitmap == nil {
 		t.Fatal("the newest frame did not reach a bitmap")

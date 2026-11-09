@@ -113,6 +113,9 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     let preview: String?
     let status: String?
     let needsApproval: Bool?
+    /// Additive server field: a pending question card. Older servers omit it,
+    /// so a missing key means “no answer card” rather than an error.
+    let needsAnswer: Bool?
     let runIDs: [String]?
 
     init(
@@ -124,6 +127,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         preview: String? = nil,
         status: String? = nil,
         needsApproval: Bool? = nil,
+        needsAnswer: Bool? = nil,
         runIDs: [String]? = nil
     ) {
         self.id = id
@@ -134,6 +138,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.preview = preview
         self.status = status
         self.needsApproval = needsApproval
+        self.needsAnswer = needsAnswer
         self.runIDs = runIDs
     }
 
@@ -143,6 +148,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         case projectName = "project_name"
         case updatedMS = "updated_ms"
         case needsApproval = "needs_approval"
+        case needsAnswer = "needs_answer"
         case runIDs = "run_ids"
     }
 }
@@ -249,6 +255,65 @@ struct ChatImageRefPayload: Codable, Hashable, Equatable, Sendable {
     }
 }
 
+/// One selectable answer of a chat question. `description` is the desktop's
+/// one-line explanation and may be absent.
+struct ChatQuestionOptionPayload: Codable, Hashable, Equatable, Sendable {
+    let label: String
+    let description: String?
+
+    init(label: String = "", description: String? = nil) {
+        self.label = label
+        self.description = description
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case label, description
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+    }
+}
+
+/// One AskUserQuestion question carried by a permission item. The question
+/// text doubles as the key of the answer map on the wire.
+struct ChatQuestionPayload: Codable, Hashable, Equatable, Sendable {
+    let header: String
+    let question: String
+    let multiSelect: Bool
+    let options: [ChatQuestionOptionPayload]
+
+    init(
+        header: String = "",
+        question: String = "",
+        multiSelect: Bool = false,
+        options: [ChatQuestionOptionPayload] = []
+    ) {
+        self.header = header
+        self.question = question
+        self.multiSelect = multiSelect
+        self.options = options
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case header, question, options
+        case multiSelect = "multi_select"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        header = try container.decodeIfPresent(String.self, forKey: .header) ?? ""
+        question = try container.decodeIfPresent(String.self, forKey: .question) ?? ""
+        multiSelect = try container.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+        options = try container.decodeIfPresent(
+            [ChatQuestionOptionPayload].self,
+            forKey: .options
+        ) ?? []
+    }
+}
+
 struct ChatItemPayload: Codable, Equatable, Sendable {
     let id: String
     let kind: String
@@ -266,6 +331,11 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     let permissionError: String?
     let hasImages: Bool?
     let images: [ChatImageRefPayload]?
+    /// Non-empty on a permission item that asks structured questions; such a
+    /// row is answered through `chat.answer_question`, not `approval.resolve`.
+    let questions: [ChatQuestionPayload]?
+    /// What the person chose once the card settled, keyed by question text.
+    let questionAnswers: [String: String]?
 
     init(
         id: String,
@@ -283,7 +353,9 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         permissionNote: String? = nil,
         permissionError: String? = nil,
         hasImages: Bool? = nil,
-        images: [ChatImageRefPayload]? = nil
+        images: [ChatImageRefPayload]? = nil,
+        questions: [ChatQuestionPayload]? = nil,
+        questionAnswers: [String: String]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -301,10 +373,12 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         self.permissionError = permissionError
         self.hasImages = hasImages
         self.images = images
+        self.questions = questions
+        self.questionAnswers = questionAnswers
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, text, images
+        case id, kind, text, images, questions
         case runID = "run_id"
         case toolName = "tool_name"
         case toolDetail = "tool_detail"
@@ -317,6 +391,7 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         case permissionNote = "permission_note"
         case permissionError = "permission_error"
         case hasImages = "has_images"
+        case questionAnswers = "question_answers"
     }
 
     init(from decoder: Decoder) throws {
@@ -337,6 +412,14 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         permissionError = try container.decodeIfPresent(String.self, forKey: .permissionError)
         hasImages = try container.decodeIfPresent(Bool.self, forKey: .hasImages)
         images = try container.decodeIfPresent([ChatImageRefPayload].self, forKey: .images)
+        questions = try container.decodeIfPresent(
+            [ChatQuestionPayload].self,
+            forKey: .questions
+        )
+        questionAnswers = try container.decodeIfPresent(
+            [String: String].self,
+            forKey: .questionAnswers
+        )
     }
 }
 
@@ -771,6 +854,315 @@ struct ShellTextPayload: Codable, Equatable, Sendable {
     /// The non-text half, for stores that keep status and text apart.
     var statusPayload: ShellStatusPayload {
         ShellStatusPayload(state: state, status: status, host: host, cwd: cwd, running: running)
+    }
+}
+
+// MARK: - Computer (remote protocol)
+
+/// One mirrorable macOS window. Bounds are in points; `onScreen` is false for
+/// windows the desktop lists but currently hides.
+struct ComputerWindowPayload: Codable, Hashable, Sendable {
+    let id: UInt32
+    let pid: Int32
+    let owner: String
+    let name: String
+    let x: Double
+    let y: Double
+    let w: Double
+    let h: Double
+    let onScreen: Bool
+
+    init(
+        id: UInt32 = 0,
+        pid: Int32 = 0,
+        owner: String = "",
+        name: String = "",
+        x: Double = 0,
+        y: Double = 0,
+        w: Double = 0,
+        h: Double = 0,
+        onScreen: Bool = false
+    ) {
+        self.id = id
+        self.pid = pid
+        self.owner = owner
+        self.name = name
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+        self.onScreen = onScreen
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, pid, owner, name, x, y, w, h
+        case onScreen = "on_screen"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UInt32.self, forKey: .id) ?? 0
+        pid = try container.decodeIfPresent(Int32.self, forKey: .pid) ?? 0
+        owner = try container.decodeIfPresent(String.self, forKey: .owner) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        x = try container.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try container.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        w = try container.decodeIfPresent(Double.self, forKey: .w) ?? 0
+        h = try container.decodeIfPresent(Double.self, forKey: .h) ?? 0
+        onScreen = try container.decodeIfPresent(Bool.self, forKey: .onScreen) ?? false
+    }
+
+    /// "Owner · Name" with the owner omitted when the desktop has none.
+    var displayName: String {
+        owner.isEmpty ? name : "\(owner) · \(name)"
+    }
+
+    var sizeText: String {
+        "\(Int(w.rounded())) × \(Int(h.rounded()))"
+    }
+}
+
+struct ComputerPermissionsPayload: Codable, Equatable, Sendable {
+    let screenCapture: Bool
+    let accessibility: Bool
+    let postEvent: Bool
+
+    init(
+        screenCapture: Bool = false,
+        accessibility: Bool = false,
+        postEvent: Bool = false
+    ) {
+        self.screenCapture = screenCapture
+        self.accessibility = accessibility
+        self.postEvent = postEvent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case accessibility
+        case screenCapture = "screen_capture"
+        case postEvent = "post_event"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        screenCapture = try container.decodeIfPresent(Bool.self, forKey: .screenCapture) ?? false
+        accessibility = try container.decodeIfPresent(Bool.self, forKey: .accessibility) ?? false
+        postEvent = try container.decodeIfPresent(Bool.self, forKey: .postEvent) ?? false
+    }
+
+    var isComplete: Bool {
+        screenCapture && accessibility && postEvent
+    }
+}
+
+/// `computer.watch`'s answer and every `computer.state` push. `watching` is
+/// filled per connection by the server; the rest describes the shared mirror.
+struct ComputerStatePayload: Codable, Equatable, Sendable {
+    let watching: Bool
+    let mirrored: Bool
+    let window: ComputerWindowPayload?
+    let permissions: ComputerPermissionsPayload
+    let status: String
+
+    init(
+        watching: Bool = false,
+        mirrored: Bool = false,
+        window: ComputerWindowPayload? = nil,
+        permissions: ComputerPermissionsPayload = ComputerPermissionsPayload(),
+        status: String = ""
+    ) {
+        self.watching = watching
+        self.mirrored = mirrored
+        self.window = window
+        self.permissions = permissions
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case watching, mirrored, window, permissions, status
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        watching = try container.decodeIfPresent(Bool.self, forKey: .watching) ?? false
+        mirrored = try container.decodeIfPresent(Bool.self, forKey: .mirrored) ?? false
+        window = try container.decodeIfPresent(ComputerWindowPayload.self, forKey: .window)
+        permissions = try container.decodeIfPresent(
+            ComputerPermissionsPayload.self,
+            forKey: .permissions
+        ) ?? ComputerPermissionsPayload()
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+    }
+
+    /// The local projection after this connection stops watching; the shared
+    /// mirror and desktop status stay as last reported.
+    var notWatching: ComputerStatePayload {
+        ComputerStatePayload(
+            watching: false,
+            mirrored: mirrored,
+            window: window,
+            permissions: permissions,
+            status: status
+        )
+    }
+}
+
+struct ComputerWindowsResultPayload: Codable, Equatable, Sendable {
+    let windows: [ComputerWindowPayload]
+    let permissions: ComputerPermissionsPayload
+    let status: String
+    let mirrored: ComputerWindowPayload?
+
+    init(
+        windows: [ComputerWindowPayload] = [],
+        permissions: ComputerPermissionsPayload = ComputerPermissionsPayload(),
+        status: String = "",
+        mirrored: ComputerWindowPayload? = nil
+    ) {
+        self.windows = windows
+        self.permissions = permissions
+        self.status = status
+        self.mirrored = mirrored
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case windows, permissions, status, mirrored
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        windows = try container.decodeIfPresent(
+            [ComputerWindowPayload].self,
+            forKey: .windows
+        ) ?? []
+        permissions = try container.decodeIfPresent(
+            ComputerPermissionsPayload.self,
+            forKey: .permissions
+        ) ?? ComputerPermissionsPayload()
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        mirrored = try container.decodeIfPresent(ComputerWindowPayload.self, forKey: .mirrored)
+    }
+}
+
+/// JSON header of one binary `computer.frame`. The raw payload follows the
+/// header in the same encrypted frame.
+struct ComputerFrameHeaderPayload: Codable, Equatable, Sendable {
+    let seq: UInt64
+    let width: Int
+    let height: Int
+    let atMS: Int64
+    let mediaType: String
+    let keyframe: Bool
+
+    init(
+        seq: UInt64 = 0,
+        width: Int = 0,
+        height: Int = 0,
+        atMS: Int64 = 0,
+        mediaType: String = "image/jpeg",
+        keyframe: Bool = true
+    ) {
+        self.seq = seq
+        self.width = width
+        self.height = height
+        self.atMS = atMS
+        self.mediaType = mediaType
+        self.keyframe = keyframe
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case seq, width, height, keyframe
+        case atMS = "at_ms"
+        case mediaType = "media_type"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decodeIfPresent(UInt64.self, forKey: .seq) ?? 0
+        width = try container.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try container.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        atMS = try container.decodeIfPresent(Int64.self, forKey: .atMS) ?? 0
+        mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType) ?? "image/jpeg"
+        keyframe = try container.decodeIfPresent(Bool.self, forKey: .keyframe) ?? true
+    }
+
+    var isVideo: Bool {
+        mediaType == "video/h264"
+    }
+
+    var pixelSize: CGSize {
+        CGSize(width: CGFloat(width), height: CGFloat(height))
+    }
+}
+
+/// One decoded binary event: the JSON header plus the untouched payload bytes.
+struct ComputerFrameEvent: Equatable, Sendable {
+    let header: ComputerFrameHeaderPayload
+    let data: Data
+
+    init(header: ComputerFrameHeaderPayload, data: Data) {
+        self.header = header
+        self.data = data
+    }
+}
+
+/// Binary frame layout (spec §9.4):
+///
+///     0   0x00 marker
+///     1   uint32 big-endian header length N
+///     5   N bytes of UTF-8 JSON event envelope
+///     5+N payload bytes
+///
+/// `parse` returns nil for a JSON frame or for a binary frame that carries
+/// some other event, so the receive loop can ignore both without treating
+/// them as malformed.
+enum JijmBinaryFrame {
+    static let marker: UInt8 = 0x00
+    static let prefixBytes = 5
+
+    static func parse(_ data: Data) throws -> ComputerFrameEvent? {
+        guard let first = data.first else {
+            throw JijmClientError.malformed
+        }
+        guard first == marker else { return nil }
+        guard data.count >= prefixBytes else {
+            throw JijmClientError.malformed
+        }
+
+        var headerLength: UInt32 = 0
+        for offset in 1..<prefixBytes {
+            headerLength = (headerLength << 8) | UInt32(data[data.startIndex + offset])
+        }
+        let available = data.count - prefixBytes
+        guard headerLength > 0, Int(headerLength) <= available else {
+            throw JijmClientError.malformed
+        }
+
+        let headerStart = data.startIndex + prefixBytes
+        let headerEnd = headerStart + Int(headerLength)
+        let envelope: InboundEnvelope
+        do {
+            envelope = try JSONDecoder().decode(
+                InboundEnvelope.self,
+                from: Data(data[headerStart..<headerEnd])
+            )
+        } catch {
+            throw JijmClientError.malformed
+        }
+        guard envelope.event == "computer.frame" else { return nil }
+        guard let value = envelope.data else {
+            throw JijmClientError.malformed
+        }
+        let header: ComputerFrameHeaderPayload
+        do {
+            header = try value.decode(ComputerFrameHeaderPayload.self)
+        } catch {
+            throw JijmClientError.malformed
+        }
+        return ComputerFrameEvent(
+            header: header,
+            data: Data(data[headerEnd..<data.endIndex])
+        )
     }
 }
 

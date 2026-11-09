@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -568,6 +569,9 @@ func (a *App) selectChat(id string) {
 	a.restoreChatID = ""
 
 	a.loadActiveMirror(c)
+	// A switch is how a person arrives to type: the composer takes the
+	// keyboard on the next frame rather than leaving it nowhere.
+	c.composer.restoreFocus = true
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
 	a.persistActiveProject()
@@ -598,6 +602,8 @@ func (a *App) newChatForProject(projectID string) {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	// A new chat exists to be typed into; hand it the keyboard directly.
+	c.composer.restoreFocus = true
 	a.sidebarFilter = ""
 	a.restoreChatID = ""
 	a.stashActiveMirror()
@@ -673,6 +679,8 @@ func (a *App) stopChat(c *chatState) {
 		return
 	}
 	c.generation++
+	// A stopped sidecar can never answer an approval or question card.
+	a.expirePermissionCardsFor(c)
 	c.commands = nil
 	c.models = nil
 	c.commandsLoaded = false
@@ -701,6 +709,9 @@ func (a *App) stopChat(c *chatState) {
 func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if c == nil {
 		return
+	}
+	if item.Time.IsZero() {
+		item.Time = time.Now()
 	}
 	if item.Kind == ChatAssistant || item.Kind == ChatTool {
 		item.FileOrigin = a.chatFileOriginFor(c)
@@ -781,4 +792,178 @@ func (a *App) chatProject() (Project, bool) {
 		return a.projectByID(c.meta.ProjectID)
 	}
 	return a.selectedProject()
+}
+
+// chatDisclosureAngle turns the down chevron into the chat's one
+// disclosure arrow: right while closed, down while open. A collapsible row
+// that draws its own arrow passes iconDown and this angle, so expanding
+// rotates the same glyph instead of swapping it and the arrow keeps one
+// position in the row.
+func chatDisclosureAngle(open bool) float32 {
+	if open {
+		return 0
+	}
+	return -90
+}
+
+// chatHeaderAge is the age a message or run group header shows: 刚刚 under
+// a minute, N 分钟前 under an hour, the clock time later the same day,
+// 昨天 14:32 for the day before, and a date before that. The absolute time
+// stays in chatAgeTip, so the header gains a few characters rather than a
+// second timestamp column. A zero time means the row recorded none.
+func chatHeaderAge(at, now time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	// A clock that jumped backwards must not read as a negative age; the
+	// row is still "just now".
+	at, now = at.Local(), now.Local()
+	if at.After(now) {
+		at = now
+	}
+	age := now.Sub(at)
+	switch {
+	case age < time.Minute:
+		return "刚刚"
+	case age < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(age/time.Minute))
+	}
+	ay, am, ad := at.Date()
+	ny, nm, nd := now.Date()
+	if ay == ny && am == nm && ad == nd {
+		return at.Format("15:04")
+	}
+	// Yesterday is the calendar day before, not twenty-four hours ago: a
+	// message at 23:50 is still yesterday's at 00:10.
+	yy, ym, yd := now.AddDate(0, 0, -1).Date()
+	if ay == yy && am == ym && ad == yd {
+		return "昨天 " + at.Format("15:04")
+	}
+	if ay == ny {
+		return fmt.Sprintf("%d月%d日", int(am), ad)
+	}
+	return at.Format("2006-01-02")
+}
+
+// chatAgeTip is the hover text behind chatHeaderAge: the absolute local
+// time with its year, so the relative label is never the only copy.
+func chatAgeTip(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.Local().Format("2006-01-02 15:04")
+}
+
+// chatToolGroupCounts counts what a folded tool group's header has to say
+// without opening it: calls that failed, are still running, or were
+// replayed with no recorded result. chat_rows.go's boolean status cannot
+// answer "2 个失败", and a collapse must not hide how many calls failed.
+func chatToolGroupCounts(tools []ChatItem) (running, failed, unknown int) {
+	for _, tool := range tools {
+		switch {
+		case tool.ToolDone && !tool.ToolOK:
+			failed++
+		case tool.ToolDone:
+		case tool.ToolUnknown:
+			unknown++
+		default:
+			running++
+		}
+	}
+	return running, failed, unknown
+}
+
+// chatToolGroupFailureLabel names a collapsed group's failures, or "" when
+// every call succeeded. The number is the point: one failure and five do
+// not deserve the same glyph.
+func chatToolGroupFailureLabel(failed int) string {
+	if failed <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d 个失败", failed)
+}
+
+// chatToolGroupFailureTip lists the failed calls, one per line, so the
+// pointer can tell which ones they were without opening the group. Each
+// line is the tool and its command, the same pair its opened row shows.
+func chatToolGroupFailureTip(tools []ChatItem) string {
+	var lines []string
+	for _, tool := range tools {
+		if !tool.ToolDone || tool.ToolOK {
+			continue
+		}
+		line := strings.TrimSpace(tool.ToolName)
+		if detail := chatOutboxFirstLine(tool.ToolDetail); detail != "" {
+			if line != "" {
+				line += " "
+			}
+			line += detail
+		}
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// chatOutboxStatus is what the composer's outbox chip says: 发送中 while a
+// turn is being handed to the sidecar, and 排队中 N 条 while turns wait in
+// the local pending list or in the sidecar's own queue. The count covers
+// both waiting places, because a message that has not left yet is exactly
+// the one the person is asking about.
+func chatOutboxStatus(chat *chatState) (label, tip string) {
+	if chat == nil {
+		return "", ""
+	}
+	waiting := len(chat.pending) + chat.orchQueued
+	var parts []string
+	if chat.sending {
+		parts = append(parts, "发送中")
+	}
+	if waiting > 0 {
+		parts = append(parts, fmt.Sprintf("排队中 %d 条", waiting))
+	}
+	if len(parts) == 0 {
+		return "", ""
+	}
+	label = strings.Join(parts, " · ")
+
+	var lines []string
+	for _, turn := range chat.pending {
+		if line := chatOutboxFirstLine(turn.text); line != "" {
+			lines = append(lines, line)
+			continue
+		}
+		if len(turn.images) > 0 {
+			lines = append(lines, "[图片] "+turn.images[0].Name)
+		}
+	}
+	// The sidecar reports a depth, not the turns themselves. Say how many
+	// wait there instead of implying the listed lines are all of them.
+	if chat.orchQueued > 0 {
+		lines = append(lines, fmt.Sprintf("%d 条已送达，等待处理", chat.orchQueued))
+	}
+	if len(lines) == 0 {
+		lines = []string{"正在发送最新一条消息"}
+	}
+	return label, strings.Join(lines, "\n")
+}
+
+// chatOutboxFirstLine is the one line a queue tooltip shows for a message:
+// its first non-empty line, with runs of spaces folded and a long line cut
+// at 72 runes so the tooltip stays readable.
+func chatOutboxFirstLine(text string) string {
+	text = strings.TrimSpace(text)
+	if i := strings.IndexByte(text, '\n'); i >= 0 {
+		text = strings.TrimSpace(text[:i])
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		return ""
+	}
+	r := []rune(text)
+	if len(r) > 72 {
+		return string(r[:72]) + "…"
+	}
+	return text
 }

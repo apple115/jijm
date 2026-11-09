@@ -85,6 +85,7 @@ func main() {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	<-signals
 	close(stop)
+	backend.computer.close()
 	server.Stop()
 }
 
@@ -158,6 +159,10 @@ type fixtureBackend struct {
 	settings     fixtureSettings
 	images       map[fixtureImageKey]remote.ChatImageResult
 	shellText    string
+
+	// computer is the fake Mac behind computer.windows/watch and the frame
+	// stream (computer.go).
+	computer *fixtureComputer
 }
 
 // fixtureShellPrompt is the prompt the canned personal shell shows and
@@ -194,6 +199,12 @@ func newFixtureBackend() *fixtureBackend {
 	b := &fixtureBackend{
 		version: 1,
 		chats: []remote.ChatSummary{
+			{
+				ID: "answer-question", Title: "Answer the question",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: todayAt(15, 5), Preview: "Claude 想确认两个问题",
+				Status: "running",
+			},
 			{
 				ID: "refine-workspace", Title: "Refine the workspace",
 				ProjectID: "jijm", ProjectName: "jijm",
@@ -277,6 +288,7 @@ func newFixtureBackend() *fixtureBackend {
 		settings:     fixtureSettings{model: "sonnet", effort: "high", mode: "default"},
 		images:       map[fixtureImageKey]remote.ChatImageResult{},
 		shellText:    fixtureShellPrompt,
+		computer:     newFixtureComputer(),
 	}
 
 	b.items["refine-workspace"] = []remote.ChatItem{
@@ -318,6 +330,39 @@ func newFixtureBackend() *fixtureBackend {
 	}
 	b.images[fixtureImageKey{"refine-workspace", "refine-user-images", 1}] = remote.ChatImageResult{
 		MediaType: "image/png", Width: 96, Height: 64, Data: diffPNG,
+	}
+	// A dedicated thread whose only card is the pending AskUserQuestion, so
+	// the phone can open it without competing with the approval and image
+	// cards for scroll position.
+	b.items["answer-question"] = []remote.ChatItem{
+		{ID: "question-user", Kind: "user", Text: "先确认两个问题再动手。"},
+		{
+			ID:              "question-card",
+			Kind:            "permission",
+			PermissionID:    1,
+			PermissionState: "pending",
+			Questions: []remote.ChatQuestion{
+				{
+					Header:   "范围",
+					Question: "这次先改哪一块？",
+					Options: []remote.ChatQuestionOption{
+						{Label: "聊天布局", Description: "留白、行高和消息宽度"},
+						{Label: "检查器", Description: "五页共用同一套页头"},
+						{Label: "两者都改", Description: "一起收口，改动更大"},
+					},
+				},
+				{
+					Header:      "验证",
+					Question:    "还需要补哪些验证？",
+					MultiSelect: true,
+					Options: []remote.ChatQuestionOption{
+						{Label: "窄窗口截图", Description: "确认断点处不塌"},
+						{Label: "键盘导航", Description: "焦点顺序和快捷键"},
+						{Label: "单元测试", Description: "补布局投影的用例"},
+					},
+				},
+			},
+		},
 	}
 	b.items["review-the-git-split"] = []remote.ChatItem{
 		{ID: "review-user", Kind: "user", Text: "检查 split 模式和窄窗口下的 diff"},
@@ -547,6 +592,11 @@ func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow 
 		if items[i].PermissionState != "" && items[i].PermissionState != "pending" {
 			return remote.ErrStale
 		}
+		// A question card is answered through chat.answer_question; allowing
+		// or denying it would drop the answers the tool waits for.
+		if len(items[i].Questions) > 0 {
+			return remote.ErrUnsupported
+		}
 		state, label := "denied", "已拒绝"
 		if allow {
 			state, label = "allowed", "已允许"
@@ -582,6 +632,66 @@ func (b *fixtureBackend) ResolveApproval(chatID string, permissionID int, allow 
 		return nil
 	}
 	return remote.ErrStale
+}
+
+// AnswerQuestion implements remote.Backend. Like the desktop, a question card
+// never takes the approval path: the row becomes answered with its answers
+// kept, a notice records the decision, and the chat version moves so the next
+// publish pushes a delta. An incomplete or unknown-keyed map is rejected
+// whole.
+func (b *fixtureBackend) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	items, ok := b.items[chatID]
+	if !ok {
+		return remote.ErrUnknownChat
+	}
+	for i := range items {
+		if items[i].Kind != "permission" || items[i].PermissionID != permissionID {
+			continue
+		}
+		if len(items[i].Questions) == 0 {
+			return remote.ErrUnsupported
+		}
+		if items[i].PermissionState != "" && items[i].PermissionState != "pending" {
+			return remote.ErrStale
+		}
+		valid, ok := fixtureQuestionAnswers(items[i].Questions, answers)
+		if !ok {
+			return remote.ErrStale
+		}
+		items[i].PermissionState = "answered"
+		items[i].QuestionAnswers = valid
+		b.items[chatID] = append(items, remote.ChatItem{
+			ID:   b.itemID("answer"),
+			Kind: "notice",
+			Text: "已回答提问",
+		})
+		b.bumpChatLocked(chatID)
+		b.version++
+		return nil
+	}
+	return remote.ErrStale
+}
+
+// fixtureQuestionAnswers validates answers keyed by question text, trimming
+// each value. Every question must be answered and no unknown key may remain.
+func fixtureQuestionAnswers(questions []remote.ChatQuestion, answers map[string]string) (map[string]string, bool) {
+	if len(questions) == 0 || len(answers) == 0 {
+		return nil, false
+	}
+	out := make(map[string]string, len(questions))
+	for _, question := range questions {
+		answer := strings.TrimSpace(answers[question.Question])
+		if answer == "" {
+			return nil, false
+		}
+		out[question.Question] = answer
+	}
+	if len(out) != len(answers) {
+		return nil, false
+	}
+	return out, true
 }
 
 // Interrupt implements remote.Backend.

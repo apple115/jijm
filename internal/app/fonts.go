@@ -139,7 +139,7 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
 				a.applySettingsFont(target, choice)
 			}
-			iconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
+			settingsIconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
 				a.applySettingsFont(target, "")
 			})
 		})

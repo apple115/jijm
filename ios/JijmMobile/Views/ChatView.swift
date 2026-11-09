@@ -17,11 +17,19 @@ struct ChatView: View {
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var showPanel = false
     @State private var showShell = false
-    @State private var toolExpanded = false
+    /// Expansion is per message, so one tool row never opens another.
+    @State private var expandedTools: Set<String> = []
     @State private var activePicker: ComposerChipKind?
     @State private var composerHeight: CGFloat = 0
     @State private var viewerImage: ChatImageSelection?
     @State private var didLandOnThread = false
+    @State private var isSending = false
+    @State private var resolvingApprovals: Set<Int> = []
+    @State private var submittingQuestions: Set<Int> = []
+    @State private var distanceFromBottom: CGFloat = 0
+    @State private var showNewMessages = false
+    @State private var justSent = false
+    @State private var lastMessageCount = 0
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -31,8 +39,22 @@ struct ChatView: View {
         return model.run(id: runID)
     }
 
+    /// True while this thread holds an unanswered question card. The
+    /// summary's `needsAnswer` covers the list; the thread itself is
+    /// authoritative once open.
+    private var needsAnswer: Bool {
+        // The list projection paints first; the thread confirms it as soon as
+        // the snapshot or delta lands.
+        if chat?.needsAnswer == true { return true }
+        return messages.contains { message in
+            guard case .question = message.kind else { return false }
+            return message.permissionState == nil || message.permissionState == .pending
+        }
+    }
+
     private var canSend: Bool {
         model.connection.isReady
+            && !isSending
             && (
                 !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     || !attachments.isEmpty
@@ -60,6 +82,10 @@ struct ChatView: View {
                             messageView(message)
                         }
 
+                        if isSending {
+                            sendingRow
+                        }
+
                         Color.clear
                             .frame(height: 1)
                             .id("thread.bottom")
@@ -70,12 +96,43 @@ struct ChatView: View {
                 }
                 // The cached thread paints before `messages.count` can change,
                 // so a listener alone never lands on the latest message. Anchor
-                // the initial offset and the growing image tiles at the bottom,
-                // and still do one explicit landing after the first layout.
+                // the initial offset only: growing image tiles must not pull a
+                // reader who is browsing history (sizeChanges stays off).
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
                 .scrollDismissesKeyboard(.interactively)
+                .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
+                    ThreadGeometry(
+                        distanceFromBottom: max(
+                            0,
+                            geometry.contentSize.height - geometry.visibleRect.maxY
+                        ),
+                        contentHeight: geometry.contentSize.height
+                    )
+                } action: { old, new in
+                    distanceFromBottom = new.distanceFromBottom
+                    if new.distanceFromBottom < 32, showNewMessages {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            showNewMessages = false
+                        }
+                    }
+                    // Content can grow without a new message (images decode,
+                    // a run snapshot fills in the approval card). Follow that
+                    // growth only when the reader was already near the
+                    // bottom; history readers are left where they are.
+                    if new.contentHeight > old.contentHeight + 1,
+                       old.distanceFromBottom < ThreadScroll.nearBottom {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("thread.bottom", anchor: .bottom)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if showNewMessages {
+                        newMessagesPill(proxy)
+                    }
+                }
                 .onAppear {
+                    lastMessageCount = messages.count
                     landOnThreadBottom(proxy)
                 }
                 .onDisappear {
@@ -86,9 +143,30 @@ struct ChatView: View {
                         landOnThreadBottom(proxy)
                     }
                 }
-                .onChange(of: messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("thread.bottom", anchor: .bottom)
+                .onChange(of: messages) { _, newMessages in
+                    let grew = newMessages.count > lastMessageCount
+                    lastMessageCount = newMessages.count
+                    guard !newMessages.isEmpty else { return }
+                    if ThreadScroll.shouldFollow(
+                        distanceFromBottom: distanceFromBottom,
+                        justSent: justSent
+                    ) {
+                        justSent = false
+                        showNewMessages = false
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("thread.bottom", anchor: .bottom)
+                        }
+                    } else if grew {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            showNewMessages = true
+                        }
+                    }
+                }
+                .onChange(of: isSending) { _, sending in
+                    if sending {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("thread.bottom", anchor: .bottom)
+                        }
                     }
                 }
             }
@@ -153,6 +231,7 @@ struct ChatView: View {
         .toolbar(.hidden, for: .tabBar)
         .sheet(isPresented: $showPanel) {
             InspectorSheet(chat: chat, run: run)
+                .jijmNoticeBanner()
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
@@ -165,6 +244,7 @@ struct ChatView: View {
         }
         .fullScreenCover(isPresented: $showShell) {
             ShellView()
+                .jijmNoticeBanner()
         }
         .overlay {
             composerPickerOverlay
@@ -215,6 +295,11 @@ struct ChatView: View {
                 .truncationMode(.tail)
                 .accessibilityIdentifier("chat.context.branch")
 
+            if needsAnswer {
+                NeedsAnswerTag()
+                    .accessibilityIdentifier("chat.context.needsAnswer")
+            }
+
             Spacer(minLength: 4)
 
             if let chat {
@@ -262,7 +347,8 @@ struct ChatView: View {
     private func statusColor(_ status: ChatStatus) -> Color {
         switch status {
         case .running: return Theme.accent
-        case .blocked: return Theme.danger
+        // Pending is a warning role; danger belongs to rejection and errors.
+        case .blocked: return Theme.warn
         case .done: return Theme.ok
         case .idle: return Theme.faint
         }
@@ -353,6 +439,54 @@ struct ChatView: View {
         }
     }
 
+    /// An in-flight send has no server echo yet, so a quiet row makes the
+    /// action visible without faking a message bubble.
+    private var sendingRow: some View {
+        HStack(spacing: 6) {
+            Spacer(minLength: 72)
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.faint)
+            Text("正在发送…")
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.faint)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.sending")
+        .accessibilityLabel("正在发送")
+    }
+
+    private func newMessagesPill(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            justSent = false
+            showNewMessages = false
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo("thread.bottom", anchor: .bottom)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("新消息")
+                Image(systemName: "arrow.down")
+            }
+            .font(Theme.text(11.5, weight: .medium))
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Theme.accentSoft, in: Capsule())
+            .overlay {
+                Capsule()
+                    .strokeBorder(Theme.accent.opacity(0.24), lineWidth: 0.5)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("chat.newMessages")
+        .accessibilityLabel("新消息，跳到最新")
+    }
+
     @ViewBuilder
     private func messageView(_ message: ChatMessage) -> some View {
         switch message.kind {
@@ -400,10 +534,19 @@ struct ChatView: View {
 
         case .tool(let summary, let detail):
             ToolActivityRow(
+                messageID: message.id,
                 summary: summary,
                 detail: detail,
-                expanded: $toolExpanded
-            )
+                expanded: expandedTools.contains(message.id)
+            ) {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    if expandedTools.contains(message.id) {
+                        expandedTools.remove(message.id)
+                    } else {
+                        expandedTools.insert(message.id)
+                    }
+                }
+            }
 
         case .runCard(let runID):
             if let cardRun = model.run(id: runID) {
@@ -420,9 +563,21 @@ struct ChatView: View {
                 state: message.permissionState,
                 command: command,
                 hint: hint,
+                workingDirectory: run?.cwd,
                 isConnected: model.connection.isReady,
+                isResolving: message.permissionID.map { resolvingApprovals.contains($0) } ?? false,
                 onDeny: { resolve(message, allow: false) },
                 onAllow: { resolve(message, allow: true) }
+            )
+
+        case .question:
+            QuestionCard(
+                questions: message.questions,
+                state: message.permissionState,
+                answers: message.questionAnswers,
+                isConnected: model.connection.isReady,
+                isSubmitting: message.permissionID.map { submittingQuestions.contains($0) } ?? false,
+                onSubmit: { answers in submitAnswers(message, answers: answers) }
             )
 
         case .system(let text):
@@ -529,6 +684,8 @@ struct ChatView: View {
                         .overlay {
                             Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
                         }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(!canAttach)
                 .accessibilityIdentifier("chat.composer.attach")
@@ -560,16 +717,28 @@ struct ChatView: View {
                     .accessibilityLabel("回复编排器")
 
                 Button(action: sendDraft) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(Theme.accent.opacity(canSend ? 1 : 0.38), in: Circle())
+                    ZStack {
+                        Circle()
+                            .fill(Theme.accent.opacity(canSend ? 1 : 0.38))
+                            .frame(width: 30, height: 30)
+
+                        if isSending {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
                 .accessibilityIdentifier("chat.composer.send")
-                .accessibilityLabel("发送")
+                .accessibilityLabel(isSending ? "正在发送" : "发送")
                 .padding(.bottom, 6)
             }
             .padding(.horizontal, 12)
@@ -673,6 +842,9 @@ struct ChatView: View {
                     .overlay {
                         Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
                     }
+                    // Visual stays 16 pt; the tappable area meets 44 pt.
+                    .frame(width: 44, height: 44, alignment: .topTrailing)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .offset(x: 2, y: -2)
@@ -802,6 +974,7 @@ struct ChatView: View {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 0.5)
             }
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -854,6 +1027,7 @@ struct ChatView: View {
     private func sendDraft() {
         // A pick still being compressed must not be silently dropped from a
         // text send; keep the draft and say why.
+        guard !isSending else { return }
         guard preparingCount == 0 else {
             attachmentError = "图片还在处理中"
             return
@@ -862,25 +1036,71 @@ struct ChatView: View {
         let images = attachments.map {
             ChatImageUpload(name: $0.name, mediaType: ComposerImage.mediaType, data: $0.data)
         }
+        isSending = true
+        justSent = true
         Task {
-            if await model.send(text, chatID: chatID, images: images) {
+            let sent = await model.send(text, chatID: chatID, images: images)
+            isSending = false
+            if sent {
                 draft = ""
                 attachments = []
                 attachmentError = nil
                 composerFocused = false
+            } else {
+                justSent = false
             }
         }
     }
 
     private func resolve(_ message: ChatMessage, allow: Bool) {
-        guard let permissionID = message.permissionID else { return }
+        guard let permissionID = message.permissionID,
+              !resolvingApprovals.contains(permissionID) else {
+            return
+        }
+        resolvingApprovals.insert(permissionID)
         Task {
             await model.resolveApproval(
                 chatID: chatID,
                 permissionID: permissionID,
                 allow: allow
             )
+            resolvingApprovals.remove(permissionID)
         }
+    }
+
+    private func submitAnswers(_ message: ChatMessage, answers: [String: String]) {
+        guard let permissionID = message.permissionID,
+              !submittingQuestions.contains(permissionID) else {
+            return
+        }
+        submittingQuestions.insert(permissionID)
+        Task {
+            await model.answerQuestion(
+                chatID: chatID,
+                permissionID: permissionID,
+                answers: answers
+            )
+            submittingQuestions.remove(permissionID)
+        }
+    }
+}
+
+/// Decides whether an incoming thread update should follow the bottom. Kept
+/// outside the view so the near-bottom rule is unit-testable.
+private struct ThreadGeometry: Equatable {
+    var distanceFromBottom: CGFloat
+    var contentHeight: CGFloat
+}
+
+enum ThreadScroll {
+    static let nearBottom: CGFloat = 80
+
+    static func shouldFollow(
+        distanceFromBottom: CGFloat,
+        justSent: Bool,
+        nearBottom: CGFloat = ThreadScroll.nearBottom
+    ) -> Bool {
+        justSent || distanceFromBottom < nearBottom
     }
 }
 
@@ -1105,17 +1325,17 @@ private struct ChatImageViewer: View {
 }
 
 private struct ToolActivityRow: View {
+    let messageID: String
     let summary: String
     let detail: String
-    @Binding var expanded: Bool
+    let expanded: Bool
+    let onToggle: () -> Void
+
+    @State private var detailHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    expanded.toggle()
-                }
-            } label: {
+            Button(action: onToggle) {
                 HStack(spacing: 7) {
                     Image(systemName: "wrench.and.screwdriver")
                         .font(.system(size: 13))
@@ -1133,28 +1353,51 @@ private struct ToolActivityRow: View {
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.horizontal, 11)
-                .frame(minHeight: 34)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.tool.row")
+            .accessibilityIdentifier("chat.tool.row.\(messageID)")
             .accessibilityLabel("工具活动，\(summary)")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
 
             if expanded {
                 Hairline()
                     .padding(.horizontal, 11)
 
-                Text(detail)
-                    .font(Theme.mono(11.5))
-                    .foregroundStyle(Theme.muted)
-                    .lineSpacing(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 9)
-                    .accessibilityIdentifier("chat.tool.detail")
+                // Detail is capped around 280 pt and scrolls on its own, so a
+                // long tool log can never bury the conversation.
+                ScrollView(.vertical) {
+                    Text(detail)
+                        .font(Theme.mono(11.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineSpacing(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                        .accessibilityIdentifier("chat.tool.detail.\(messageID)")
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(
+                                    key: ToolDetailHeightKey.self,
+                                    value: proxy.size.height
+                                )
+                            }
+                        }
+                }
+                .frame(height: min(max(detailHeight, 1), 280))
+                .onPreferenceChange(ToolDetailHeightKey.self) { detailHeight = $0 }
             }
         }
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+private struct ToolDetailHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -1239,13 +1482,22 @@ private struct ApprovalCard: View {
     let state: ApprovalState?
     let command: String
     let hint: String
+    let workingDirectory: String?
     let isConnected: Bool
+    let isResolving: Bool
     let onDeny: () -> Void
     let onAllow: () -> Void
 
+    @State private var commandExpanded = false
+    @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
+
     private var decision: ApprovalDecision? { state?.decision }
-    private var isPending: Bool { state == nil || state == .pending }
     private var isExpired: Bool { state == .expired }
+    private var isLongCommand: Bool {
+        command.count > 180 || command.filter { $0 == "\n" }.count > 3
+    }
+    private var actionsDisabled: Bool { !isConnected || isResolving }
 
     private var headerIcon: String {
         if isExpired { return "clock.badge.exclamationmark" }
@@ -1280,10 +1532,13 @@ private struct ApprovalCard: View {
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("chat.approval.question")
 
+            // An approval surface must never hide the command it is asking
+            // about: wrap it over as many lines as it needs and let a long
+            // command expand on demand.
             Text(command)
                 .font(Theme.mono(12))
                 .foregroundStyle(Theme.commandText)
-                .lineLimit(1)
+                .lineLimit(isLongCommand && !commandExpanded ? 5 : nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
@@ -1292,8 +1547,66 @@ private struct ApprovalCard: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(Theme.commandBorder, lineWidth: 0.5)
                 }
+                .textSelection(.enabled)
                 .accessibilityIdentifier("chat.approval.command")
                 .accessibilityLabel(command)
+
+            HStack(spacing: 8) {
+                if let workingDirectory, !workingDirectory.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 9))
+                        Text(workingDirectory)
+                            .font(Theme.mono(10.5))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .foregroundStyle(Theme.faint)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("chat.approval.cwd")
+                    .accessibilityLabel("工作目录，\(workingDirectory)")
+                }
+
+                Spacer(minLength: 0)
+
+                if isLongCommand {
+                    Button(commandExpanded ? "收起" : "展开") {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            commandExpanded.toggle()
+                        }
+                    }
+                    .font(Theme.text(11, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("chat.approval.expand")
+                    .accessibilityLabel(commandExpanded ? "收起命令" : "展开完整命令")
+                }
+
+                Button {
+                    UIPasteboard.general.string = command
+                    copied = true
+                    copyResetTask?.cancel()
+                    copyResetTask = Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        guard !Task.isCancelled else { return }
+                        copied = false
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10))
+                        Text(copied ? "已复制" : "复制")
+                            .font(Theme.text(11, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? Theme.ok : Theme.accent)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.approval.copy")
+                .accessibilityLabel(copied ? "已复制命令" : "复制命令")
+            }
 
             Text(hint)
                 .font(Theme.text(11.5))
@@ -1325,19 +1638,28 @@ private struct ApprovalCard: View {
                 }
 
                 HStack(spacing: 8) {
+                    if isResolving {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(Theme.muted)
+                        Text("正在处理…")
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.faint)
+                    }
+
                     Spacer(minLength: 0)
 
                     Button("拒绝", action: onDeny)
-                        .buttonStyle(SecondaryActionStyle())
-                        .disabled(!isConnected)
-                        .opacity(isConnected ? 1 : 0.5)
+                        .buttonStyle(SecondaryActionStyle(danger: true))
+                        .disabled(actionsDisabled)
+                        .opacity(actionsDisabled ? 0.5 : 1)
                         .accessibilityIdentifier("chat.approval.deny")
                         .accessibilityLabel("拒绝")
 
                     Button("允许", action: onAllow)
                         .buttonStyle(PrimaryActionStyle())
-                        .disabled(!isConnected)
-                        .opacity(isConnected ? 1 : 0.5)
+                        .disabled(actionsDisabled)
+                        .opacity(actionsDisabled ? 0.5 : 1)
                         .accessibilityIdentifier("chat.approval.allow")
                         .accessibilityLabel("允许")
                 }
@@ -1350,20 +1672,412 @@ private struct ApprovalCard: View {
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .strokeBorder(Theme.approvalBorder, lineWidth: 0.5)
         }
+        .onDisappear {
+            copyResetTask?.cancel()
+        }
     }
 }
 
+/// An AskUserQuestion permission card. It shares the approval card's surface,
+/// hairline separators and quiet type, and shows one block per question while
+/// the card is pending. The selection lives only in this view; submitting
+/// sends the answers and the desktop's next delta settles the card.
+private struct QuestionCard: View {
+    let questions: [ChatQuestionPayload]
+    let state: ApprovalState?
+    let answers: [String: String]
+    let isConnected: Bool
+    let isSubmitting: Bool
+    let onSubmit: ([String: String]) -> Void
+
+    @State private var selections: [Int: Set<Int>] = [:]
+    @State private var freeTexts: [Int: String] = [:]
+
+    private var isExpired: Bool { state == .expired }
+
+    /// Anything but pending means the desktop already settled the row; no
+    /// option can be changed then.
+    private var isSettled: Bool {
+        switch state {
+        case .answered, .expired, .allowed, .denied: return true
+        case .pending, nil: return false
+        }
+    }
+
+    private var stateText: String? {
+        if state == .answered { return "已回答" }
+        if isExpired { return "已失效" }
+        return nil
+    }
+
+    private var allAnswered: Bool {
+        !questions.isEmpty && questions.indices.allSatisfy {
+            !answerText(for: $0, question: questions[$0]).isEmpty
+        }
+    }
+
+    private var canSubmit: Bool { isConnected && allAnswered && !isSubmitting }
+
+    private var builtAnswers: [String: String] {
+        var result: [String: String] = [:]
+        for (index, question) in questions.enumerated() {
+            let answer = answerText(for: index, question: question)
+            if !answer.isEmpty {
+                result[question.question] = answer
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            header
+
+            Hairline()
+
+            ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
+                if index > 0 {
+                    Hairline()
+                }
+                questionBlock(index: index, question: question)
+            }
+
+            footer
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 0.5)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 14))
+
+            Text("Claude 提问")
+                .font(Theme.text(13, weight: .semibold))
+                .accessibilityIdentifier("chat.question.title")
+
+            Spacer(minLength: 0)
+
+            if let stateText {
+                Text(stateText)
+                    .font(Theme.text(12))
+                    .foregroundStyle(isExpired ? Theme.faint : Theme.ok)
+                    .accessibilityIdentifier("chat.question.state")
+            }
+        }
+        .foregroundStyle(Theme.accent)
+    }
+
+    @ViewBuilder
+    private func questionBlock(index: Int, question: ChatQuestionPayload) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !question.header.isEmpty {
+                Text(question.header)
+                    .font(Theme.text(11, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Theme.raise,
+                        in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Theme.line, lineWidth: 0.5)
+                    }
+                    .accessibilityIdentifier("chat.question.\(index).header")
+            }
+
+            Text(question.question)
+                .font(Theme.text(13))
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat.question.\(index).text")
+                .accessibilityLabel(question.question)
+                // Each question is a Rotor heading, so VoiceOver can jump
+                // between questions instead of walking every option.
+                .accessibilityHeading(.h3)
+
+            if isSettled {
+                Text(settledAnswer(for: question))
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("chat.question.\(index).answer")
+            } else {
+                ForEach(Array(question.options.enumerated()), id: \.offset) { optionIndex, option in
+                    optionRow(
+                        index: index,
+                        optionIndex: optionIndex,
+                        question: question,
+                        option: option
+                    )
+                }
+
+                otherRow(index: index, question: question)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.question.\(index).block")
+    }
+
+    private func optionRow(
+        index: Int,
+        optionIndex: Int,
+        question: ChatQuestionPayload,
+        option: ChatQuestionOptionPayload
+    ) -> some View {
+        let selected = selections[index]?.contains(optionIndex) == true
+        return Button {
+            withAnimation(.easeOut(duration: 0.12)) {
+                toggle(index: index, optionIndex: optionIndex, question: question)
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                indicator(selected: selected, multiSelect: question.multiSelect)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(option.label)
+                        .font(Theme.text(12.5))
+                        .foregroundStyle(selected ? Theme.accent : Theme.text)
+                        .multilineTextAlignment(.leading)
+
+                    if let description = option.description, !description.isEmpty {
+                        Text(description)
+                            .font(Theme.text(11.5))
+                            .foregroundStyle(Theme.faint)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                selected ? Theme.accentSoft : Theme.raise,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? Theme.accent : Theme.line, lineWidth: 0.5)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.question.\(index).option.\(optionIndex)")
+        .accessibilityLabel(optionLabel(option))
+        .accessibilityValue(selected ? "已选择" : "未选择")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func optionLabel(_ option: ChatQuestionOptionPayload) -> String {
+        guard let description = option.description, !description.isEmpty else {
+            return option.label
+        }
+        return "\(option.label)，\(description)"
+    }
+
+    /// A 14pt radio for single-select questions and a rounded checkbox for
+    /// multi-select ones.
+    @ViewBuilder
+    private func indicator(selected: Bool, multiSelect: Bool) -> some View {
+        if multiSelect {
+            ZStack {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(selected ? Theme.accent : Color.clear)
+
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(width: 14, height: 14)
+            .overlay {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .strokeBorder(selected ? Theme.accent : Theme.lineStrong, lineWidth: 0.8)
+            }
+        } else {
+            ZStack {
+                Circle()
+                    .fill(selected ? Theme.accent : Color.clear)
+
+                if selected {
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 5, height: 5)
+                }
+            }
+            .frame(width: 14, height: 14)
+            .overlay {
+                Circle()
+                    .strokeBorder(selected ? Theme.accent : Theme.lineStrong, lineWidth: 0.8)
+            }
+        }
+    }
+
+    private func otherRow(index: Int, question: ChatQuestionPayload) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "pencil")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.faint)
+
+            Text("其他")
+                .font(Theme.text(12.5))
+                .foregroundStyle(Theme.muted)
+
+            TextField(
+                "输入自定义回答",
+                text: freeTextBinding(index: index, multiSelect: question.multiSelect)
+            )
+            .font(Theme.text(12.5))
+            .foregroundStyle(Theme.text)
+            .tint(Theme.accent)
+            .textFieldStyle(.plain)
+            .submitLabel(.done)
+            .accessibilityIdentifier("chat.question.\(index).other")
+            .accessibilityLabel("其他，为「\(question.question)」输入自定义回答")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minHeight: 44)
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        if isSettled {
+            Text(isExpired ? "已失效，这条提问不再等待回答。" : "已回答，Claude 会继续处理。")
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.faint)
+                .accessibilityIdentifier("chat.question.explanation")
+        } else {
+            if !isConnected {
+                Text("未连接 Mac，无法回答")
+                    .font(Theme.text(11.5))
+                    .foregroundStyle(Theme.faint)
+                    .accessibilityIdentifier("chat.question.offline")
+            } else if !allAnswered {
+                Text("回答全部问题后提交")
+                    .font(Theme.text(11.5))
+                    .foregroundStyle(Theme.faint)
+                    .accessibilityIdentifier("chat.question.hint")
+            }
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+
+                Button {
+                    onSubmit(builtAnswers)
+                } label: {
+                    HStack(spacing: 7) {
+                        if isSubmitting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        }
+                        Text(isSubmitting ? "提交中…" : "提交")
+                    }
+                }
+                .buttonStyle(PrimaryActionStyle())
+                .disabled(!canSubmit)
+                .opacity(canSubmit ? 1 : 0.5)
+                .accessibilityIdentifier("chat.question.submit")
+                .accessibilityLabel(isSubmitting ? "正在提交" : "提交")
+            }
+        }
+    }
+
+    private func settledAnswer(for question: ChatQuestionPayload) -> String {
+        let value = answers[question.question] ?? ""
+        return value.isEmpty ? "—" : value
+    }
+
+    private func freeTextBinding(index: Int, multiSelect: Bool) -> Binding<String> {
+        Binding(
+            get: { freeTexts[index] ?? "" },
+            set: { value in
+                freeTexts[index] = value
+                // Typed text is the single-select answer, so an earlier choice
+                // must not silently win the merge.
+                if !multiSelect,
+                   !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    selections[index] = []
+                }
+            }
+        )
+    }
+
+    private func toggle(index: Int, optionIndex: Int, question: ChatQuestionPayload) {
+        if question.multiSelect {
+            var current = selections[index] ?? []
+            if current.contains(optionIndex) {
+                current.remove(optionIndex)
+            } else {
+                current.insert(optionIndex)
+            }
+            selections[index] = current
+        } else {
+            selections[index] = [optionIndex]
+            freeTexts[index] = ""
+        }
+    }
+
+    /// Mirrors the desktop's answer merge: for a single-select question the
+    /// trimmed free text wins; for multi-select it is appended to the chosen
+    /// labels; labels join with a comma and a space.
+    private func answerText(for index: Int, question: ChatQuestionPayload) -> String {
+        let free = (freeTexts[index] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let labels = question.options.enumerated()
+            .filter { selections[index]?.contains($0.offset) == true }
+            .map { $0.element.label }
+
+        if question.multiSelect {
+            var parts = labels
+            if !free.isEmpty {
+                parts.append(free)
+            }
+            return parts.joined(separator: ", ")
+        }
+        return free.isEmpty ? (labels.first ?? "") : free
+    }
+}
+
+/// A quiet outlined action. Destructive approvals use the danger outline
+/// instead of relying on tint alone.
 private struct SecondaryActionStyle: ButtonStyle {
+    var danger = false
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.text(14, weight: .medium))
-            .foregroundStyle(Theme.text)
+            .foregroundStyle(danger ? Theme.danger : Theme.text)
             .padding(.horizontal, 15)
-            .frame(minWidth: 68, minHeight: 38)
+            .frame(minWidth: 68, minHeight: 44)
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+                    .strokeBorder(
+                        danger ? Theme.danger.opacity(0.45) : Theme.lineStrong,
+                        lineWidth: danger ? 1 : 0.5
+                    )
             }
             .opacity(configuration.isPressed ? 0.6 : 1)
     }
@@ -1375,7 +2089,7 @@ private struct PrimaryActionStyle: ButtonStyle {
             .font(Theme.text(14, weight: .medium))
             .foregroundStyle(.white)
             .padding(.horizontal, 15)
-            .frame(minWidth: 68, minHeight: 38)
+            .frame(minWidth: 68, minHeight: 44)
             .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)

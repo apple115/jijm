@@ -134,6 +134,8 @@ enum ClientEvent: Equatable, Sendable {
     case hello(HelloEventPayload)
     case notice(NoticeEventPayload)
     case chatSettings(ChatSettingsEventPayload)
+    case computerState(ComputerStatePayload)
+    case computerFrame(ComputerFrameEvent)
     case unknown(String)
 }
 
@@ -160,6 +162,9 @@ protocol JijmClientProtocol: Sendable {
 
     func currentState() async -> ConnectionState
     func currentPairing() async -> JijmPairing?
+    /// Whether the current network path reports metered cost (for the
+    /// computer quality fallback). Offline or unknown paths answer false.
+    func currentNetworkIsExpensive() async -> Bool
 
     func connect() async
     func disconnect() async
@@ -171,6 +176,7 @@ protocol JijmClientProtocol: Sendable {
     func send(text: String, chatID: String, images: [ChatImageUpload]) async throws
     func newChat(projectID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
+    func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws
     func interrupt(runID: String) async throws
     func sendKeys(runID: String, keys: [String]) async throws
     func watchTerminal(runID: String) async throws -> String
@@ -191,6 +197,14 @@ protocol JijmClientProtocol: Sendable {
     func gitStatus(projectID: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
+
+    func computerWindows() async throws -> ComputerWindowsResultPayload
+    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
+    func computerUnwatch() async throws
+    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws
+    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws
+    func computerType(text: String, enter: Bool) async throws
+    func computerKeys(_ keys: [String]) async throws
 
     func ping() async throws -> Int
 }
@@ -373,6 +387,10 @@ actor JijmClient: JijmClientProtocol {
 
     func currentPairing() async -> JijmPairing? {
         pairing
+    }
+
+    func currentNetworkIsExpensive() async -> Bool {
+        lastPathSignature?.isExpensive ?? false
     }
 
     private func setState(_ new: ConnectionState) {
@@ -1048,6 +1066,15 @@ actor JijmClient: JijmClientProtocol {
     }
 
     private func handleInbound(_ plaintext: Data) throws {
+        if plaintext.first == JijmBinaryFrame.marker {
+            if let frame = try JijmBinaryFrame.parse(plaintext) {
+                emit(.computerFrame(frame))
+                return
+            }
+            ConnectionLog.shared.debug("binary frame ignored: not computer.frame")
+            return
+        }
+
         let envelope: InboundEnvelope
         do {
             envelope = try JSONDecoder().decode(InboundEnvelope.self, from: plaintext)
@@ -1102,6 +1129,8 @@ actor JijmClient: JijmClientProtocol {
                 emit(.notice(try data.decode(NoticeEventPayload.self)))
             case "chat.settings":
                 emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
+            case "computer.state":
+                emit(.computerState(try data.decode(ComputerStatePayload.self)))
             default:
                 emit(.unknown(event))
             }
@@ -1309,6 +1338,27 @@ actor JijmClient: JijmClientProtocol {
         )
     }
 
+    /// Submits one structured question card, keyed by question text like the
+    /// desktop. The server answers with the settled row through a chat delta.
+    func answerQuestion(
+        chatID: String,
+        permissionID: Int,
+        answers: [String: String]
+    ) async throws {
+        var encoded: [String: JSONValue] = [:]
+        for (question, answer) in answers {
+            encoded[question] = .string(answer)
+        }
+        _ = try await request(
+            "chat.answer_question",
+            params: [
+                "chat_id": .string(chatID),
+                "permission_id": .int(permissionID),
+                "answers": .object(encoded)
+            ]
+        )
+    }
+
     func interrupt(runID: String) async throws {
         _ = try await request("run.interrupt", params: ["run_id": .string(runID)])
     }
@@ -1479,6 +1529,72 @@ actor JijmClient: JijmClientProtocol {
             ]
         )
         return try result.decode(GitFileDiffPayload.self)
+    }
+
+    // MARK: Computer
+
+    func computerWindows() async throws -> ComputerWindowsResultPayload {
+        let result = try await request("computer.windows")
+        return try result.decode(ComputerWindowsResultPayload.self)
+    }
+
+    /// The first mirror can wait on a macOS permission prompt, so watch gets a
+    /// longer timeout than the other computer calls.
+    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
+        let result = try await request(
+            "computer.watch",
+            params: [
+                "window_id": .int(Int(windowID)),
+                "profile": .string(profile)
+            ],
+            timeout: 15
+        )
+        return try result.decode(ComputerStatePayload.self)
+    }
+
+    func computerUnwatch() async throws {
+        _ = try await request("computer.unwatch")
+    }
+
+    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {
+        _ = try await request(
+            "computer.click",
+            params: [
+                "x": .double(x),
+                "y": .double(y),
+                "button": .string(button),
+                "clicks": .int(clicks)
+            ]
+        )
+    }
+
+    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {
+        _ = try await request(
+            "computer.scroll",
+            params: [
+                "x": .double(x),
+                "y": .double(y),
+                "dx": .double(dx),
+                "dy": .double(dy)
+            ]
+        )
+    }
+
+    func computerType(text: String, enter: Bool) async throws {
+        _ = try await request(
+            "computer.type",
+            params: [
+                "text": .string(text),
+                "enter": .bool(enter)
+            ]
+        )
+    }
+
+    func computerKeys(_ keys: [String]) async throws {
+        _ = try await request(
+            "computer.keys",
+            params: ["keys": .array(keys.map(JSONValue.string))]
+        )
     }
 
     func ping() async throws -> Int {

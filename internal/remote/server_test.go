@@ -29,6 +29,12 @@ type approvalCall struct {
 	allow        bool
 }
 
+type answerCall struct {
+	chatID       string
+	permissionID int
+	answers      map[string]string
+}
+
 type keyCall struct {
 	runID string
 	keys  []string
@@ -47,6 +53,8 @@ type fakeBackend struct {
 	subscribeErr error
 	approvals    []approvalCall
 	approvalErr  error
+	answerCalls  []answerCall
+	answerErr    error
 	interrupts   []string
 	interruptErr error
 	keyCalls     []keyCall
@@ -222,6 +230,20 @@ func (b *fakeBackend) ResolveApproval(chatID string, permissionID int, allow boo
 	return nil
 }
 
+func (b *fakeBackend) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.answerErr != nil {
+		return b.answerErr
+	}
+	copied := make(map[string]string, len(answers))
+	for question, answer := range answers {
+		copied[question] = answer
+	}
+	b.answerCalls = append(b.answerCalls, answerCall{chatID: chatID, permissionID: permissionID, answers: copied})
+	return nil
+}
+
 func (b *fakeBackend) Interrupt(runID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -376,6 +398,19 @@ func (b *fakeBackend) setSendErr(err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sendErr = err
+}
+
+func (b *fakeBackend) setAnswerErr(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answerErr = err
+}
+
+// answerWrites reports every chat.answer_question the backend received.
+func (b *fakeBackend) answerWrites() []answerCall {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]answerCall(nil), b.answerCalls...)
 }
 
 func (b *fakeBackend) setSnapshot(s Snapshot) {
@@ -690,6 +725,51 @@ func TestServerReportsHostsInHello(t *testing.T) {
 	}
 }
 
+func TestServerReportsConfiguredVersionInHello(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{name: "configured", version: "1.2.3", want: "1.2.3"},
+		{name: "unset", version: "", want: ServerVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certPEM, keyPEM, err := GenerateCertificate()
+			if err != nil {
+				t.Fatal(err)
+			}
+			device, err := NewDevice("iPhone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := New(Config{
+				Addr:    "127.0.0.1:0",
+				Port:    DefaultPort,
+				CertPEM: certPEM,
+				KeyPEM:  keyPEM,
+				Devices: []Device{device},
+				Version: tc.version,
+			}, newFakeBackend(), func(fn func()) { fn() })
+			if err := srv.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(srv.Stop)
+
+			client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+			var hello struct {
+				ServerVersion string `json:"server_version"`
+			}
+			if err := json.Unmarshal(client.readEvent(t, "hello", 2*time.Second), &hello); err != nil {
+				t.Fatal(err)
+			}
+			if hello.ServerVersion != tc.want {
+				t.Fatalf("hello server_version = %q, want %q", hello.ServerVersion, tc.want)
+			}
+		})
+	}
+}
+
 func TestServerRejectsWrongPSK(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -806,6 +886,55 @@ func TestServerApprovalNewChatInterrupt(t *testing.T) {
 	}
 }
 
+func TestServerAnswerQuestion(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	answers := map[string]string{"这次先改哪一块？": "聊天布局"}
+	resp := client.request(t, "chat.answer_question", map[string]any{
+		"chat_id": "chat-1", "permission_id": 3, "answers": answers,
+	})
+	if !resp.OK || resp.Error != nil {
+		t.Fatalf("chat.answer_question failed: ok=%v error=%+v", resp.OK, resp.Error)
+	}
+	calls := backend.answerWrites()
+	if len(calls) != 1 || calls[0].chatID != "chat-1" || calls[0].permissionID != 3 ||
+		!reflect.DeepEqual(calls[0].answers, answers) {
+		t.Fatalf("answer calls = %+v", calls)
+	}
+
+	// An empty map and a missing chat id are bad requests and never reach the
+	// backend.
+	for _, params := range []map[string]any{
+		{"chat_id": "chat-1", "permission_id": 3, "answers": map[string]string{}},
+		{"chat_id": "", "permission_id": 3, "answers": answers},
+	} {
+		resp = client.request(t, "chat.answer_question", params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("params %+v response = %+v", params, resp)
+		}
+	}
+	if calls := backend.answerWrites(); len(calls) != 1 {
+		t.Fatalf("rejected answers reached the backend: %+v", calls)
+	}
+
+	// Backend errors map onto the protocol codes exactly like approval.resolve.
+	backend.setAnswerErr(ErrUnsupported)
+	resp = client.request(t, "chat.answer_question", map[string]any{
+		"chat_id": "chat-1", "permission_id": 3, "answers": answers,
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("unsupported response = %+v", resp)
+	}
+	backend.setAnswerErr(ErrStale)
+	resp = client.request(t, "chat.answer_question", map[string]any{
+		"chat_id": "chat-1", "permission_id": 3, "answers": answers,
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "stale" {
+		t.Fatalf("stale response = %+v", resp)
+	}
+}
+
 func TestServerTerminalKeys(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -907,7 +1036,8 @@ func TestServerPublishSnapshots(t *testing.T) {
 		Version: 4,
 		Chats: []ChatSummary{{
 			ID: "chat-1", Title: "First chat", ProjectID: "proj-1", ProjectName: "jijm",
-			UpdatedMS: 1700000000000, Preview: "updated", Status: "idle",
+			UpdatedMS: 1700000000000, Preview: "updated", Status: "blocked",
+			NeedsApproval: true, NeedsAnswer: true,
 		}},
 		Runs:     []RunSummary{},
 		Projects: []ProjectSummary{{ID: "proj-1", Name: "jijm", Machine: "local", Path: "/tmp/jijm"}},
@@ -916,7 +1046,8 @@ func TestServerPublishSnapshots(t *testing.T) {
 	if err := json.Unmarshal(client.readEvent(t, "chats", 2*time.Second), &chats); err != nil {
 		t.Fatal(err)
 	}
-	if chats.Version != 4 || chats.Chats[0].Preview != "updated" {
+	if chats.Version != 4 || chats.Chats[0].Preview != "updated" ||
+		!chats.Chats[0].NeedsApproval || !chats.Chats[0].NeedsAnswer {
 		t.Fatalf("updated chats event = %+v", chats)
 	}
 }

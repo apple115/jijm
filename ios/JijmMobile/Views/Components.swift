@@ -88,7 +88,9 @@ struct StatusDot: View {
         switch kind {
         case .running: return Theme.accent
         case .done: return Theme.ok
-        case .blocked: return Theme.danger
+        // Waiting on a person is a warning state, not an error. The danger
+        // role stays reserved for rejection and failure.
+        case .blocked: return Theme.warn
         case .idle: return Theme.idleDot
         }
     }
@@ -123,9 +125,29 @@ struct ApprovalTag: View {
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .foregroundStyle(Theme.danger)
-            .background(Theme.dangerSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .foregroundStyle(Theme.warn)
+            .background(Theme.warnSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .accessibilityLabel("待审批")
+    }
+}
+
+/// A pending permission row that asks questions reads differently from a
+/// plain approval. It uses the accent role so it cannot be mistaken for an
+/// error or a rejection.
+struct NeedsAnswerTag: View {
+    var body: some View {
+        Text("需要你回答")
+            .font(Theme.text(11, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .foregroundStyle(Theme.accent)
+            .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 0.5)
+            }
+            .accessibilityLabel("需要你回答")
     }
 }
 

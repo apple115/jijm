@@ -38,12 +38,26 @@ func TestSidebarUsesCalmWidth(t *testing.T) {
 func TestSidebarSectionsAreIconLed(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
-	for _, text := range []string{"项目", "运行"} {
-		if tt.HasText(text) {
-			t.Fatalf("section label %q is still visible text: %q", text, tt.Texts())
+	for _, section := range []struct{ icon, label string }{
+		{"project section icon", "项目"},
+		{"runs section", "运行"},
+	} {
+		icon, ok := tt.Find(section.icon)
+		if !ok {
+			t.Fatalf("%s missing: %q", section.icon, tt.Texts())
+		}
+		label, ok := tt.Find(section.label)
+		if !ok || !tt.HasText(section.label) {
+			t.Fatalf("section label %q is not visible: %q", section.label, tt.Texts())
+		}
+		if icon.X+icon.W > label.X {
+			t.Fatalf("%s at %.1f is not left of %q at %.1f", section.icon, icon.X, section.label, label.X)
+		}
+		if math.Abs(float64(icon.Y+icon.H/2-(label.Y+label.H/2))) > 1 {
+			t.Fatalf("%s and %q are not on one row", section.icon, section.label)
 		}
 	}
-	for _, label := range []string{"project section", "runs section", "runs count"} {
+	for _, label := range []string{"project section row", "runs section row"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
@@ -132,14 +146,14 @@ func TestComposerSendIsThePrimaryAction(t *testing.T) {
 }
 
 func TestChatUsesCalmRhythm(t *testing.T) {
-	if chatHeaderHeight != 52 || chatMessageGap != 22 || chatMessagePadding != 28 {
+	if chatHeaderHeight != bandHeight || chatMessageGap != 22 || chatMessagePadding != 28 {
 		t.Fatalf("chat rhythm = header %v, gap %v, padding %v", chatHeaderHeight, chatMessageGap, chatMessagePadding)
 	}
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
 	header, ok := tt.Find("chat header")
-	if !ok || header.H != 52 {
-		t.Fatalf("chat header = %+v, want 52 high: %q", header, tt.Texts())
+	if !ok || header.H != bandHeight {
+		t.Fatalf("chat header = %+v, want %v high: %q", header, bandHeight, tt.Texts())
 	}
 }
 
@@ -159,14 +173,19 @@ func TestMachinesSectionIsIconLed(t *testing.T) {
 	a, tt := artboardSidebarFixture(t)
 	a.machines = []Machine{{Name: "local", Local: true}}
 	tt.Frame()
-	if tt.HasText("机器") {
-		t.Fatalf("machines label is still visible text: %q", tt.Texts())
+	icon, ok := tt.Find("machines section")
+	if !ok {
+		t.Fatalf("machines icon missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("machines section"); !ok {
+	label, ok := tt.Find("机器")
+	if !ok || !tt.HasText("机器") {
+		t.Fatalf("machines label is not visible: %q", tt.Texts())
+	}
+	if icon.X+icon.W > label.X {
+		t.Fatalf("machines icon at %.1f is not left of the label at %.1f", icon.X, label.X)
+	}
+	if _, ok := tt.Find("machines section row"); !ok {
 		t.Fatalf("machines section missing: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("machines count"); ok {
-		t.Fatalf("machines count is still drawn: %q", tt.Texts())
 	}
 }
 
@@ -192,8 +211,8 @@ func TestInspectorTabsUseArtboardMetrics(t *testing.T) {
 		t.Fatalf("inspector toolbar = %+v, want %v high: %q", toolbar, bandHeight, tt.Texts())
 	}
 	tab, ok := tt.Find("git tab")
-	if !ok || tab.W != 28 || tab.H != 28 {
-		t.Fatalf("git tab = %+v, want 28x28: %q", tab, tt.Texts())
+	if !ok || tab.W != 24 || tab.H != 24 {
+		t.Fatalf("git tab = %+v, want 24x24: %q", tab, tt.Texts())
 	}
 }
 

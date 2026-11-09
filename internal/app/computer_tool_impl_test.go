@@ -295,12 +295,15 @@ func TestComputerToolScreenshot(t *testing.T) {
 		t.Fatalf("screenshot before a frame err = %v", err)
 	}
 
-	pix := make([]byte, 8*8*4)
-	copy(pix, []byte{
-		255, 0, 0, 255, 0, 255, 0, 255,
-		0, 0, 255, 255, 255, 255, 255, 255,
-	})
-	fake.emit(computer.Frame{Pix: pix, W: 8, H: 8, Seq: 3})
+	// BT.709 video-range samples for pure red.
+	frame := computerTestFrame(8, 8, 3)
+	for i := range frame.Y {
+		frame.Y[i] = 63
+	}
+	for i := 0; i < len(frame.UV); i += 2 {
+		frame.UV[i], frame.UV[i+1] = 102, 240
+	}
+	fake.emit(frame)
 	payload, err := a.computerTool(ctx, "screenshot", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -321,11 +324,11 @@ func TestComputerToolScreenshot(t *testing.T) {
 		t.Fatalf("PNG bounds = %v", picture.Bounds())
 	}
 	r, g, b, alpha := picture.At(0, 0).RGBA()
-	if r != 0xffff || g != 0 || b != 0 || alpha != 0xffff {
+	if r>>8 < 253 || g>>8 > 2 || b>>8 > 2 || alpha != 0xffff {
 		t.Fatalf("first pixel = %x %x %x %x, want red", r, g, b, alpha)
 	}
 
-	if _, err := computerScreenshotPayload(pix, 8, 8, 16); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := computerScreenshotPayload(make([]byte, 8*8*4), 8, 8, 16); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("oversized payload err = %v", err)
 	}
 }
@@ -354,7 +357,7 @@ func TestComputerToolWindowInfo(t *testing.T) {
 		}
 	}
 
-	fake.emit(computer.Frame{Pix: make([]byte, 8*9*4), W: 8, H: 9, Seq: 5})
+	fake.emit(computerTestFrame(8, 9, 5))
 	payload, err = a.computerTool(ctx, "window_info", nil)
 	if err != nil {
 		t.Fatal(err)

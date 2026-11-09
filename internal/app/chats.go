@@ -237,6 +237,15 @@ func isDefaultChatTitle(title string) bool {
 	return true
 }
 
+// sidebarChatTitle is what a sidebar row shows. An automatic "chat N"
+// reads as 新会话; a title a person or first message chose stays as saved.
+func sidebarChatTitle(title string) string {
+	if isDefaultChatTitle(title) {
+		return "新会话"
+	}
+	return strings.TrimSpace(title)
+}
+
 // shortChatTitle turns a message into a tab title: one line, trimmed, at
 // most chatTitleRunes runes.
 func shortChatTitle(text string) string {
@@ -593,8 +602,26 @@ func (a *App) active() *chatState {
 	return a.chats[0]
 }
 
-// selectProjectChat selects a chat already owned by the project, or creates
-// an empty one. A project switch never rebinds the source chat or its sidecar.
+// chatUpdatedMS is when a chat row last changed, in unix milliseconds. A
+// document written before Chat.Updated existed falls back to Created.
+func chatUpdatedMS(c *chatState) int64 {
+	if c.meta.Updated != 0 {
+		return c.meta.Updated
+	}
+	return c.meta.Created * 1000
+}
+
+// newerChat orders two chats for a recent-first list. The id breaks ties so
+// the order never depends on the document's own order.
+func newerChat(left, right *chatState) bool {
+	if l, r := chatUpdatedMS(left), chatUpdatedMS(right); l != r {
+		return l > r
+	}
+	return left.meta.ID < right.meta.ID
+}
+
+// selectProjectChat selects the project's most recent chat, or creates an
+// empty one. A project switch never rebinds the source chat or its sidecar.
 func (a *App) selectProjectChat(id string) {
 	if a.stopping {
 		return
@@ -610,11 +637,15 @@ func (a *App) selectProjectChat(id string) {
 		// chat document has not arrived yet.
 		c.placeholder = false
 	}
+	var newest *chatState
 	for _, c := range a.chats {
-		if c.meta.ProjectID == id {
-			a.selectChat(c.meta.ID)
-			return
+		if c.meta.ProjectID == id && (newest == nil || newerChat(c, newest)) {
+			newest = c
 		}
+	}
+	if newest != nil {
+		a.selectChat(newest.meta.ID)
+		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), id)
 	a.chats = append(a.chats, c)

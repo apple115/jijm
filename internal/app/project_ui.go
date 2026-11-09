@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,6 +27,215 @@ func (a *App) projectByID(id string) (Project, bool) {
 // selectedProject is the active project, if one is both chosen and loaded.
 func (a *App) selectedProject() (Project, bool) {
 	return a.projectByID(a.selectedProjectID)
+}
+
+// inlineFieldError draws one field's failure directly under the field, so
+// a refused submit explains itself where the value lives. An empty text
+// draws nothing.
+func inlineFieldError(c *ui.Context, label, text string) {
+	if text == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Label(label).Children(func() {
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+		ui.Text(c, text).FontSize(12).TextColor(t.Danger).SingleLine().
+			MinWidth(0).Grow(1).Tooltip(text)
+	})
+}
+
+// machineStatusWord is a machine's wire state in words. The sidebar and
+// every dialog read the same table, so one host never reads as connected
+// in one place and something else in another.
+func machineStatusWord(state string) string {
+	switch state {
+	case "connected":
+		return "已连接"
+	case "connecting":
+		return "连接中"
+	case "needs_login":
+		return "需要登录"
+	case "unreachable":
+		return "不可达"
+	case "disconnected":
+		return "未连接"
+	case "unknown", "":
+		return "状态未知"
+	}
+	return "未知"
+}
+
+// machineStateLabel is the name the sidebar's machine row uses. It stays a
+// separate declaration while view.go owns that row, so this file never
+// guesses which spelling the row will settle on.
+func machineStateLabel(state string) string { return machineStatusWord(state) }
+
+// machineStatus is the state shown beside a machine name. This machine is
+// always reachable through jijm itself, so it says 本机 rather than
+// borrowing hc's local connection state.
+func (a *App) machineStatus(machine string) (label, tip string) {
+	name := formMachine(machine)
+	if name == "local" {
+		return "本机", "local · 本机"
+	}
+	for _, m := range a.machines {
+		if m.Name == name {
+			return machineStatusWord(m.State), machineTip(m)
+		}
+	}
+	return "未知", name + "\n未在机器列表中找到"
+}
+
+// machineSummary is the one line both the project form and the path
+// picker show: the same machine name followed by the same state.
+func (a *App) machineSummary(machine string) string {
+	name := formMachine(machine)
+	label, _ := a.machineStatus(machine)
+	return name + " · " + label
+}
+
+// machineStatusColor gives the state the same weight the sidebar uses.
+func (a *App) machineStatusColor(t *ui.Theme, machine string) ui.Color {
+	name := formMachine(machine)
+	if name == "local" {
+		return t.TextMuted
+	}
+	for _, m := range a.machines {
+		if m.Name == name {
+			return machineColor(t, m)
+		}
+	}
+	return t.TextMuted
+}
+
+// projectNameFromPath is the name a directory suggests: its base name. An
+// unusable base (the root) suggests nothing.
+func projectNameFromPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	base := filepath.Base(filepath.Clean(path))
+	if base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return cleanName(base)
+}
+
+// projectNameTaken reports a loaded project with the same name, ignoring
+// case and the project being renamed.
+func projectNameTaken(projects []Project, name, exceptID string) bool {
+	name = cleanName(name)
+	if name == "" {
+		return false
+	}
+	for _, p := range projects {
+		if p.ID == exceptID {
+			continue
+		}
+		if strings.EqualFold(cleanName(p.Name), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// projectCreateNameError is the create form's live name validation. The
+// name is required; the form fills it from the directory when possible,
+// but an empty field is still refused.
+func (a *App) projectCreateNameError() string {
+	name := cleanName(a.projectForm.Name)
+	switch {
+	case name == "":
+		return "名称不能为空"
+	case len([]rune(name)) > maxProjectNameRunes:
+		return fmt.Sprintf("名称最多 %d 个字符", maxProjectNameRunes)
+	case projectNameTaken(a.projects, name, ""):
+		return "项目名称已存在"
+	}
+	return a.projectPathEdit.createNameErr
+}
+
+// projectCreatePathError is the create form's live path validation. Path
+// existence is checked on the target machine only when create is chosen;
+// that answer is createErr.
+func (a *App) projectCreatePathError() string {
+	path := strings.TrimSpace(a.projectForm.Path)
+	switch {
+	case path == "":
+		return "路径不能为空"
+	case !filepath.IsAbs(path):
+		return "路径必须是绝对路径"
+	}
+	return a.projectPathEdit.createErr
+}
+
+// projectCreateReason is why 新建项目 is disabled, in the order the form
+// fills. It is drawn beside the button, so the reason is never only a
+// tooltip.
+func (a *App) projectCreateReason() string {
+	switch {
+	case !a.projectsLoaded:
+		return "项目列表尚未加载"
+	case a.projectsLoading:
+		return "正在读取项目列表"
+	case a.projectSaving:
+		return "正在创建项目"
+	case a.hc == nil:
+		return "hc 未连接"
+	}
+	if err := a.projectCreateNameError(); err != "" {
+		return err
+	}
+	return a.projectCreatePathError()
+}
+
+// prefillProjectCreateName suggests the directory's base name until the
+// person edits the field. It is skipped while the focused field is empty,
+// so clearing the name is an edit, not a value to overwrite on the next
+// frame.
+func (a *App) prefillProjectCreateName() {
+	st := &a.projectPathEdit
+	path := strings.TrimSpace(a.projectForm.Path)
+	if st.createNameTouched || path == "" || strings.TrimSpace(a.projectForm.Name) != "" {
+		st.createPathSeen = path
+		return
+	}
+	if path != st.createPathSeen || !st.createNameFocused {
+		a.projectForm.Name = projectNameFromPath(path)
+		st.createNameErr = ""
+	}
+	st.createPathSeen = path
+}
+
+// projectRenameError is the inline name check for renaming one project.
+func (a *App) projectRenameError() string {
+	st := &a.projectPathEdit
+	name := cleanName(st.renameName)
+	switch {
+	case name == "":
+		return "名称不能为空"
+	case len([]rune(name)) > maxProjectNameRunes:
+		return fmt.Sprintf("名称最多 %d 个字符", maxProjectNameRunes)
+	case projectNameTaken(a.projects, name, st.renameID):
+		return "项目名称已存在"
+	}
+	return ""
+}
+
+// projectRenameReason is why 保存 is disabled while renaming.
+func (a *App) projectRenameReason() string {
+	switch {
+	case !a.projectsLoaded:
+		return "项目列表尚未加载"
+	case a.projectsLoading:
+		return "正在读取项目列表"
+	case a.projectSaving:
+		return "正在保存"
+	case a.docStore() == nil:
+		return "hc 未连接"
+	}
+	return a.projectRenameError()
 }
 
 // docLoadMode says when a document read should replace the loaded state.
@@ -215,6 +425,14 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 // connection did not deliver it yet.
 func (a *App) openProjectModal() {
 	a.closeProjectPathEdit()
+	a.closeProjectRename()
+	a.projectPathEdit.createErr = ""
+	a.projectPathEdit.createNameErr = ""
+	a.projectPathEdit.createPathSeen = ""
+	// The dialog lists what the sidebar filter shows, but the filter itself
+	// is not visible here: a query left in the sidebar looked like deleted
+	// projects. Opening the manager starts from the full list.
+	a.sidebarFilter = ""
 	a.projectCreating = false
 	if a.projectForm.Machine == "" {
 		a.projectForm.Machine = "local"
@@ -232,6 +450,29 @@ type projectPathEditState struct {
 	machine string
 	err     string
 	stash   projectForm
+
+	// createErr is the create form's inline path-check failure, and
+	// createNameErr is a name refusal that only the submit path can find.
+	// The create form and the path editor never show at once, so one dialog
+	// state can hold both.
+	createErr     string
+	createNameErr string
+	// createNameTouched is set once the person edits the name, so a path
+	// change never replaces typed text. createNameFocused remembers the
+	// last frame so clearing the field while focused is not read as an
+	// empty name waiting to be filled from the directory. createPathSeen
+	// is the path the name was last derived from.
+	createNameTouched bool
+	createNameFocused bool
+	createPathSeen    string
+
+	// renameOpen edits one project's name in the projects modal itself,
+	// with its own inline error rather than the shared rename dialog
+	// (workflow_ui.go), whose name check cannot know about duplicates.
+	renameOpen bool
+	renameID   string
+	renameName string
+	renameErr  string
 }
 
 // openProjectPathEdit starts editing one project's path. The project's
@@ -244,6 +485,7 @@ func (a *App) openProjectPathEdit(p Project) {
 	if a.projectPathEdit.open {
 		a.closeProjectPathEdit()
 	}
+	a.closeProjectRename()
 	machine := formMachine(p.Machine)
 	stash := a.projectForm
 	a.projectForm = projectForm{Name: p.Name, Machine: machine, Path: p.Path}
@@ -262,6 +504,73 @@ func (a *App) closeProjectPathEdit() {
 	}
 	a.projectForm = a.projectPathEdit.stash
 	a.projectPathEdit = projectPathEditState{}
+}
+
+// openProjectRename edits a project's name in the projects modal. The
+// machine and path are untouched; only the name is checked here.
+func (a *App) openProjectRename(p Project) {
+	if a.projectSaving {
+		return
+	}
+	a.closeProjectPathEdit()
+	st := &a.projectPathEdit
+	st.renameOpen = true
+	st.renameID = p.ID
+	st.renameName = p.Name
+	st.renameErr = ""
+}
+
+// closeProjectRename drops the inline rename and leaves the list in place.
+func (a *App) closeProjectRename() {
+	st := &a.projectPathEdit
+	if !st.renameOpen {
+		return
+	}
+	st.renameOpen = false
+	st.renameID = ""
+	st.renameName = ""
+	st.renameErr = ""
+}
+
+// saveProjectRename writes the checked name through the project list.
+func (a *App) saveProjectRename() {
+	st := &a.projectPathEdit
+	if !st.renameOpen || a.projectSaving || a.projectsLoading {
+		return
+	}
+	if !a.projectsLoaded {
+		st.renameErr = "项目列表尚未加载"
+		return
+	}
+	if reason := a.projectRenameReason(); reason != "" {
+		st.renameErr = reason
+		return
+	}
+	name := cleanName(st.renameName)
+	index := -1
+	for i := range a.projects {
+		if a.projects[i].ID == st.renameID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		st.renameErr = "项目已不存在"
+		return
+	}
+	if cleanName(a.projects[index].Name) == name {
+		a.closeProjectRename()
+		return
+	}
+	id := st.renameID
+	next := append([]Project(nil), a.projects...)
+	next[index].Name = name
+	st.renameErr = ""
+	a.saveProjectsList(next, func() {
+		if cur := &a.projectPathEdit; cur.renameOpen && cur.renameID == id {
+			a.closeProjectRename()
+		}
+	})
 }
 
 // openProjectPathPicker browses the edited project's machine, never this
@@ -416,8 +725,9 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 			ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
 			ui.Text(c, p.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
 			ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
-			ui.Text(c, d.machine).FontSize(12).TextColor(t.TextMuted).
-				SingleLine().MaxWidth(100).Tooltip(d.machine)
+			ui.Text(c, a.machineSummary(d.machine)).FontSize(12).TextColor(t.TextMuted).
+				SingleLine().MaxWidth(160).Label("project path machine").
+				Tooltip(a.machineSummary(d.machine))
 		})
 		a.projectDirectoryRow(c, "project edit path", "browse project edit path", d.machine, a.openProjectPathPicker)
 		if d.err != "" {
@@ -447,6 +757,7 @@ func (a *App) selectProject(id string) {
 		a.selectProjectChat(id)
 	}
 	a.closeProjectPathEdit()
+	a.closeProjectRename()
 	a.projectModalOpen = false
 	a.syncGitPanel()
 	a.syncFilesPanel()
@@ -519,12 +830,31 @@ func (a *App) createProject() {
 	f := &a.projectForm
 	path := strings.TrimSpace(f.Path)
 	if path == "" {
-		a.notify("项目路径不能为空", true)
+		a.projectPathEdit.createErr = "路径不能为空"
 		return
 	}
-	name := strings.TrimSpace(f.Name)
+	if !filepath.IsAbs(path) {
+		a.projectPathEdit.createErr = "路径必须是绝对路径"
+		return
+	}
+	name := cleanName(f.Name)
 	if name == "" {
-		name = filepath.Base(filepath.Clean(path))
+		// A direct caller may leave the field empty; the directory's base
+		// name is the same suggestion the form pre-fills. The form itself
+		// never submits an empty name.
+		name = projectNameFromPath(path)
+	}
+	if name == "" {
+		a.projectPathEdit.createNameErr = "名称不能为空"
+		return
+	}
+	if len([]rune(name)) > maxProjectNameRunes {
+		a.projectPathEdit.createNameErr = fmt.Sprintf("名称最多 %d 个字符", maxProjectNameRunes)
+		return
+	}
+	if projectNameTaken(a.projects, name, "") {
+		a.projectPathEdit.createNameErr = "项目名称已存在"
+		return
 	}
 	machine := strings.TrimSpace(f.Machine)
 	if machine == "local" {
@@ -555,7 +885,9 @@ func (a *App) createProject() {
 					return
 				}
 				a.projectSaving = false
-				a.notify("项目验证失败："+err.Error(), true)
+				// The path row carries the machine's answer; a toast would
+				// hide which field to fix.
+				a.projectPathEdit.createErr = "路径验证失败：" + err.Error()
 			})
 			return
 		}
@@ -575,6 +907,10 @@ func (a *App) createProject() {
 			next := append(append([]Project{}, a.projects...), p)
 			a.saveProjectsList(next, func() {
 				a.projectForm = projectForm{Machine: "local"}
+				a.projectPathEdit.createErr = ""
+				a.projectPathEdit.createNameErr = ""
+				a.projectPathEdit.createNameTouched = false
+				a.projectPathEdit.createPathSeen = ""
 			})
 		})
 	}()
@@ -639,9 +975,9 @@ func formMachine(machine string) string {
 func (a *App) projectPane(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Padding(4, 8).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(5, 8).Radius(6).
+		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Justify(ui.Start).Padding(5, 8).Radius(6).
 			Label("project section").Tooltip("管理项目").Children(func() {
-			ui.Icon(c, iconProjects).FontSize(13).TextColor(t.TextMuted)
+			ui.Icon(c, iconProjects).FontSize(13).TextColor(t.TextMuted).Label("project section icon")
 		})
 		if b.Hovered() {
 			b.Background(t.SurfaceHover)
@@ -667,16 +1003,18 @@ func (a *App) projectsView(c *ui.Context) {
 		}
 		*wasSaving = a.projectSaving
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(17).TextColor(t.TextMuted).Label("projects").Tooltip("项目")
+			ui.Icon(c, iconFolder).FontSize(17).TextColor(t.TextMuted).Label("projects")
+			ui.Text(c, "项目").FontSize(13).FontWeight(600).TextColor(t.Text)
 			ui.Spacer(c)
-			iconButton(c, iconPlus, "new project", "新建项目", a.projectSaving || *creating || a.projectPathEdit.open,
+			iconButton(c, iconPlus, "new project", "新建项目",
+				a.projectSaving || *creating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
 				func() { *creating = true })
 			iconButton(c, iconEsc, "close projects", "关闭", false,
 				func() { a.projectModalOpen = false })
 		})
 		dialogRule(c)
 
-		editing := a.projectPathEdit.open || *creating
+		editing := a.projectPathEdit.open || a.projectPathEdit.renameOpen || *creating
 		listHeight := min(float32(300), height-48)
 		if editing {
 			listHeight = min(listHeight, max(float32(56), height-232))
@@ -685,14 +1023,20 @@ func (a *App) projectsView(c *ui.Context) {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				projects := a.filteredProjects()
 				if len(projects) == 0 {
-					ui.Column(c).Height(64).Center().Children(func() {
+					ui.Column(c).Height(96).Center().Gap(6).Children(func() {
 						switch {
 						case a.projectsLoading:
 							a.spinner(c, "projects", t.TextMuted)
 						case cleanName(a.sidebarFilter) != "":
 							ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
+							ui.Text(c, "没有匹配的项目").FontSize(12).TextColor(t.TextMuted)
+							if ui.Button(c, "清空过滤").Label("clear project filter").
+								FontSize(12).Padding(3, 8).Radius(6).Clicked() {
+								a.sidebarFilter = ""
+							}
 						default:
 							ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
+							ui.Text(c, "还没有项目").FontSize(12).TextColor(t.TextMuted)
 						}
 					})
 				}
@@ -702,42 +1046,134 @@ func (a *App) projectsView(c *ui.Context) {
 			})
 		})
 
-		if a.projectPathEdit.open {
+		switch {
+		case a.projectPathEdit.open:
 			dialogRule(c)
 			a.projectPathEditPanel(c)
-		} else if *creating {
+		case a.projectPathEdit.renameOpen:
 			dialogRule(c)
-			ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("new project form").Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
-					ui.TextInput(c, &a.projectForm.Name).Label("project name").Tooltip("名称；留空使用目录名").
-						FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
-					// A directory is only valid on the machine it was chosen on.
-					if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
-						Label("machine").Tooltip("机器").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
-						Disabled(a.projectSaving).Changed() {
-						a.projectForm.Path = ""
-					}
-				})
-				a.projectDirectoryRow(c, "project path", "browse project path", a.projectForm.Machine, func() {
-					a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectForm.Machine))
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					if a.projectSaving {
-						a.spinner(c, "saving-project", t.TextMuted)
-					}
-					ui.Spacer(c)
-					iconButton(c, iconEsc, "cancel new project", "取消新建", a.projectSaving,
-						func() { *creating = false })
-					iconButton(c, iconCheck, "create project", "新建项目",
-						a.hc == nil || a.projectSaving || a.projectsLoading || strings.TrimSpace(a.projectForm.Path) == "",
-						a.createProject)
-				})
-			})
+			a.projectRenamePanel(c)
+		case *creating:
+			dialogRule(c)
+			a.projectCreateForm(c, t)
 		}
+	})
+}
+
+// projectCreateForm is the create body: name, machine, directory, then the
+// one submit that explains itself. Every refusal is under its field; the
+// footer repeats the first reason beside the disabled action.
+func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
+	a.prefillProjectCreateName()
+	ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("new project form").Children(func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
+				nameInput := ui.TextInput(c, &a.projectForm.Name).Label("project name").
+					Tooltip("名称；留空时使用目录名").Placeholder("目录名").
+					FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
+				if nameInput.Changed() {
+					a.projectPathEdit.createNameTouched = true
+					a.projectPathEdit.createNameErr = ""
+				}
+				a.projectPathEdit.createNameFocused = nameInput.Focused()
+			})
+			inlineFieldError(c, "project name error", a.projectCreateNameError())
+		})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
+			// A directory is only valid on the machine it was chosen on.
+			if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
+				Label("machine").Tooltip("机器").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
+				Disabled(a.projectSaving).Changed() {
+				a.projectForm.Path = ""
+				a.projectPathEdit.createErr = ""
+				a.projectPathEdit.createNameErr = ""
+				a.projectPathEdit.createPathSeen = ""
+				if !a.projectPathEdit.createNameTouched {
+					a.projectForm.Name = ""
+				}
+			}
+			status, statusTip := a.machineStatus(a.projectForm.Machine)
+			ui.Text(c, status).FontSize(12).TextColor(a.machineStatusColor(t, a.projectForm.Machine)).
+				Shrink(0).SingleLine().Label("machine status").Tooltip(statusTip)
+		})
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			a.projectDirectoryRow(c, "project path", "browse project path", a.projectForm.Machine, func() {
+				a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectForm.Machine))
+			})
+			inlineFieldError(c, "project path error", a.projectCreatePathError())
+		})
+		reason := a.projectCreateReason()
+		if reason == "" && a.projectSaving {
+			reason = "正在创建项目"
+		}
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if a.projectSaving {
+				a.spinner(c, "saving-project", t.TextMuted)
+			}
+			if reason != "" {
+				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().
+					MinWidth(0).Grow(1).Label("create project reason").Tooltip(reason)
+			} else {
+				ui.Spacer(c)
+			}
+			iconButton(c, iconEsc, "cancel new project", "取消新建", a.projectSaving,
+				func() { a.projectCreating = false })
+			tip := "新建项目"
+			if reason != "" {
+				tip += "\n" + reason
+			}
+			iconButton(c, iconCheck, "create project", tip, reason != "", a.createProject)
+		})
+	})
+}
+
+// projectRenamePanel renames one project in place. The name is the only
+// field, and its error is drawn under it; the save stays disabled with the
+// reason beside it until the name is usable.
+func (a *App) projectRenamePanel(c *ui.Context) {
+	t := c.Theme()
+	st := &a.projectPathEdit
+	ui.Column(c).Gap(10).FillWidth().Shrink(0).Label("rename project form").Children(func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("重命名")
+				in := ui.TextInput(c, &st.renameName).Label("rename project name").
+					Tooltip("项目名称").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
+					AutoFocus().Disabled(a.projectSaving)
+				if in.Changed() {
+					st.renameErr = ""
+				}
+				if in.Submitted() {
+					a.saveProjectRename()
+				}
+			})
+			errText := a.projectRenameError()
+			if errText == "" {
+				errText = st.renameErr
+			}
+			inlineFieldError(c, "rename project error", errText)
+		})
+		reason := a.projectRenameReason()
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if a.projectSaving {
+				a.spinner(c, "saving-project", t.TextMuted)
+			}
+			if reason != "" {
+				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().
+					MinWidth(0).Grow(1).Label("rename project reason").Tooltip(reason)
+			} else {
+				ui.Spacer(c)
+			}
+			iconButton(c, iconEsc, "cancel project rename", "取消重命名", a.projectSaving,
+				a.closeProjectRename)
+			tip := "保存名称"
+			if reason != "" {
+				tip += "\n" + reason
+			}
+			iconButton(c, iconCheck, "save project rename", tip, reason != "", a.saveProjectRename)
+		})
 	})
 }
 
@@ -746,14 +1182,15 @@ func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine str
 	t := c.Theme()
 	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0)
+		summary := a.machineSummary(machine)
 		tip := strings.TrimSpace(a.projectForm.Path)
 		if tip == "" {
-			tip = "选择目录\n" + formMachine(machine)
+			tip = "选择目录\n" + summary
 		}
 		ui.TextInputBase(c, &a.projectForm.Path).Label(label).ReadOnly(true).
 			FontSize(12).Font("monospace").TextColor(t.TextMuted).Padding(5, 0).
 			MinWidth(0).Grow(1).Tooltip(tip)
-		iconButton(c, iconFolder, browseLabel, "选择目录\n"+formMachine(machine),
+		iconButton(c, iconFolder, browseLabel, "选择目录\n"+summary,
 			a.projectSaving || a.hc == nil, browse)
 	})
 }
@@ -793,7 +1230,7 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 				a.openProjectPathEdit(p)
 			}
 			if m.Item("重命名").Chosen() {
-				a.openRename(renameProjectKind, p.ID, p.Name)
+				a.openProjectRename(p)
 			}
 			m.Separator()
 			if m.Item("删除").Chosen() {
@@ -809,7 +1246,7 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 		iconButton(c, iconFolder, "edit path project "+p.Name, "编辑路径",
 			a.projectSaving, func() { a.openProjectPathEdit(p) })
 		iconButton(c, iconPencil, "rename project "+p.Name, "重命名项目",
-			a.projectSaving, func() { a.openRename(renameProjectKind, p.ID, p.Name) })
+			a.projectSaving, func() { a.openProjectRename(p) })
 		iconButton(c, iconTrash, "delete project "+p.Name, "删除项目",
 			a.projectSaving, func() { a.requestDeleteProject(p.ID) })
 	})

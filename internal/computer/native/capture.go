@@ -18,7 +18,9 @@ import (
 )
 
 const (
-	pixelFormatBGRA         uint32 = 0x42475241 // 'BGRA'
+	// pixelFormatNV12 is kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+	// ('420v'): two planes, luma and interleaved Cb/Cr, video range.
+	pixelFormatNV12         uint32 = 0x34323076 // '420v'
 	pixelBufferLockReadOnly uint64 = 1
 	defaultMaxWidth                = 1280
 	completionTimeout              = 15 * time.Second
@@ -49,6 +51,10 @@ const (
 	minFrameSide = 8
 	// minStreamSide is the smallest stream configuration side.
 	minStreamSide = 16
+
+	// yuvMatrixBT709 names BT.709 among the YCbCr matrices ScreenCaptureKit
+	// applies to 420v output; the strings have CoreVideo's values.
+	yuvMatrixBT709 = "ITU_R_709_2"
 )
 
 var (
@@ -64,6 +70,7 @@ var (
 	selSetQueueDepth       = objc.RegisterName("setQueueDepth:")
 	selSetShowsCursor      = objc.RegisterName("setShowsCursor:")
 	selSetPixelFormat      = objc.RegisterName("setPixelFormat:")
+	selSetColorMatrix      = objc.RegisterName("setColorMatrix:")
 	selSetCapturesAudio    = objc.RegisterName("setCapturesAudio:")
 	selSetIgnoreShadows    = objc.RegisterName("setIgnoreShadowsSingleWindow:")
 
@@ -269,9 +276,9 @@ func describeFrameStatus(values frameStatusValues) string {
 	return fmt.Sprintf("present value=%d", status)
 }
 
-// copyPixelBufferResult converts one BGRA CVPixelBuffer into a fresh RGBA
-// frame, or names the guard that rejected the sample. The reason is a static
-// string, so a successful copy allocates nothing extra.
+// copyPixelBufferResult copies one NV12 CVPixelBuffer into a fresh frame, or
+// names the guard that rejected the sample. The reason is a static string, so
+// a successful copy allocates nothing extra.
 func copyPixelBufferResult(sampleBuffer uintptr) (Frame, bool, string) {
 	api, err := media()
 	if err != nil {
@@ -286,7 +293,7 @@ func copyPixelBufferResult(sampleBuffer uintptr) (Frame, bool, string) {
 	}
 	defer api.pixelBufferUnlockBaseAddress(pixelBuffer, pixelBufferLockReadOnly)
 
-	if api.pixelBufferGetPixelFormat(pixelBuffer) != pixelFormatBGRA {
+	if api.pixelBufferGetPixelFormat(pixelBuffer) != pixelFormatNV12 {
 		return Frame{}, false, "pixelFormat"
 	}
 	width := int(api.pixelBufferGetWidth(pixelBuffer))
@@ -294,18 +301,29 @@ func copyPixelBufferResult(sampleBuffer uintptr) (Frame, bool, string) {
 	if width < minFrameSide || height < minFrameSide {
 		return Frame{W: width, H: height}, false, "minSide"
 	}
-	stride := int(api.pixelBufferGetBytesPerRow(pixelBuffer))
-	base := api.pixelBufferGetBaseAddress(pixelBuffer)
-	if width <= 0 || height <= 0 || base == 0 || stride < width*4 {
+
+	yStride := int(api.pixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0))
+	uvStride := int(api.pixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1))
+	yBase := api.pixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
+	uvBase := api.pixelBufferGetBaseAddressOfPlane(pixelBuffer, 1)
+	cw, ch := (width+1)/2, (height+1)/2
+	if width <= 0 || height <= 0 || yBase == 0 || uvBase == 0 ||
+		yStride < width || uvStride < 2*cw || uvStride%2 != 0 {
+		return Frame{W: width, H: height}, false, "layout"
+	}
+	if yStride > math.MaxInt/height || uvStride > math.MaxInt/ch {
 		return Frame{W: width, H: height}, false, "layout"
 	}
 
-	src := goBytes(base, stride*height)
-	pix, ok := bgraToRGBA(src, width, height, stride)
+	y, ok := copyPlane(goBytes(yBase, yStride*height), yStride, height, width)
 	if !ok {
-		return Frame{W: width, H: height}, false, "convert"
+		return Frame{W: width, H: height}, false, "yPlane"
 	}
-	return Frame{Pix: pix, W: width, H: height}, true, ""
+	uv, ok := copyPlane(goBytes(uvBase, uvStride*ch), uvStride, ch, 2*cw)
+	if !ok {
+		return Frame{W: width, H: height}, false, "uvPlane"
+	}
+	return Frame{Y: y, UV: uv, YStride: yStride, UVStride: uvStride, W: width, H: height}, true, ""
 }
 
 // frameStatusValues is the sample-attachment surface frame parsing needs. The
@@ -450,24 +468,19 @@ func finitePositive(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
-// bgraToRGBA converts a BGRA buffer to tightly packed RGBA, discarding any
-// row padding. src must contain stride*height bytes.
-func bgraToRGBA(src []byte, width, height, stride int) ([]byte, bool) {
-	if width <= 0 || height <= 0 || stride < width*4 || len(src) < stride*height {
+// copyPlane copies one plane of rows rows, rowBytes of them each, into a
+// fresh Go buffer that keeps the row stride. src must contain stride*rows
+// bytes.
+func copyPlane(src []byte, stride, rows, rowBytes int) ([]byte, bool) {
+	if rows <= 0 || rowBytes <= 0 || stride < rowBytes || stride <= 0 ||
+		rows > math.MaxInt/stride || len(src) < stride*rows {
 		return nil, false
 	}
-	pix := make([]byte, width*height*4)
-	for y := 0; y < height; y++ {
-		row := src[y*stride : y*stride+width*4]
-		dst := pix[y*width*4 : (y+1)*width*4]
-		for x := 0; x < width*4; x += 4 {
-			dst[x+0] = row[x+2] // R
-			dst[x+1] = row[x+1] // G
-			dst[x+2] = row[x+0] // B
-			dst[x+3] = row[x+3] // A
-		}
+	dst := make([]byte, stride*rows)
+	for y := range rows {
+		copy(dst[y*stride:y*stride+rowBytes], src[y*stride:y*stride+rowBytes])
 	}
-	return pix, true
+	return dst, true
 }
 
 // nsErrorDescription renders an NSError for diagnostics. When its description
@@ -618,7 +631,13 @@ func (b *backend) StartCapture(windowID uint32, fps, maxWidth int, onFrame func(
 	config.Send(selSetHeight, int64(configHeight))
 	config.Send(selSetQueueDepth, int64(1))
 	config.Send(selSetShowsCursor, false)
-	config.Send(selSetPixelFormat, pixelFormatBGRA)
+	config.Send(selSetPixelFormat, pixelFormatNV12)
+	// 420v carries no matrix of its own; screen content is BT.709.
+	if respondsTo(config, selSetColorMatrix) {
+		if matrix := cfKey(yuvMatrixBT709); matrix != 0 {
+			config.Send(selSetColorMatrix, matrix)
+		}
+	}
 	config.Send(selSetCapturesAudio, false)
 	if respondsTo(config, selSetIgnoreShadows) {
 		config.Send(selSetIgnoreShadows, true)

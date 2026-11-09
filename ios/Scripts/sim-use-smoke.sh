@@ -13,12 +13,16 @@ IOS_DIR="$ROOT/ios"
 PROJECT="$IOS_DIR/JijmMobile.xcodeproj"
 SCHEME="JijmMobile"
 BUNDLE_ID="dev.jijm.mobile"
-DERIVED="$IOS_DIR/build"
+# A second concurrent smoke run must not share DerivedData with the first;
+# JIJM_IOS_DERIVED points it at a private directory.
+DERIVED="${JIJM_IOS_DERIVED:-$IOS_DIR/build}"
 APP="$DERIVED/Build/Products/Debug-iphonesimulator/JijmMobile.app"
 ARTIFACTS="$IOS_DIR/.artifacts"
 SIM_USE_BIN="${SIM_USE_BIN:-sim-use}"
 XCODEGEN_BIN="${XCODEGEN_BIN:-/opt/homebrew/bin/xcodegen}"
 FIXTURE_PORT="${JIJM_FIXTURE_PORT:-47800}"
+APP_VERSION="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' "$IOS_DIR/project.yml" | head -n 1)"
+APP_VERSION="${APP_VERSION:-0.1.0}"
 REPLY_TEXT="继续检查窄屏下的运行页"
 FIXTURE_REPLY="收到。我会继续盯着这次运行，有变化就同步。"
 # 96x64 solid orange PNG; added to the simulator library so the system photo
@@ -209,6 +213,12 @@ assert_value_contains() {
     [[ "$value" == *"$2"* ]] || fail "#$1 value is '$value', expected to contain '$2'"
 }
 
+assert_value_matches() {
+    local value
+    value="$(entry_field "$1" value 2>/dev/null)" || fail "missing #$1"
+    [[ "$value" =~ $2 ]] || fail "#$1 value is '$value', expected to match '$2'"
+}
+
 # Waits until an element's accessibility label contains a substring. Used for
 # live text panes whose label carries the whole screen's plain text.
 wait_for_label_contains() {
@@ -251,6 +261,103 @@ assert_any_label() {
     if ! has_label "$1"; then
         fail "no element labelled '$1'"
     fi
+}
+
+# Waits for an element's value to match a regular expression. The mirror's
+# value is "frame <w>x<h> seq <n> <h264|jpeg>", the evidence that a binary
+# frame arrived and which transport path produced it.
+wait_for_value_matches() {
+    local id="$1"
+    local pattern="$2"
+    local deadline=$((SECONDS + 25))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local value
+            value="$(entry_field "$id" value 2>/dev/null)" || value=""
+            if [[ "$value" =~ $pattern ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id value to match '$pattern'"
+}
+
+# True while the fixture has no computer backend: the app maps the server's
+# `unsupported` error to this visible notice. It lets the rest of the smoke
+# run today and turns into the full computer checks automatically once
+# cmd/jijm-remote-fixture implements remote.ComputerBackend.
+wait_for_computer_unsupported() {
+    local deadline=$((SECONDS + 8))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null \
+            && has_id "app.notice"; then
+            local label
+            label="$(entry_field "app.notice" label 2>/dev/null)" || label=""
+            if [[ "$label" == *"此操作不受支持"* ]]; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# The seq inside the mirror's "frame <w>x<h> seq <n> <h264|jpeg>" value.
+mirror_seq() {
+    local value
+    value="$(entry_field "computer.mirror" value 2>/dev/null)" || return 1
+    [[ "$value" =~ ^frame\ [0-9]+x[0-9]+\ seq\ ([0-9]+)\ (h264|jpeg)$ ]] || return 1
+    echo "${BASH_REMATCH[1]}"
+}
+
+# Which transport produced the current frame: h264 or jpeg.
+mirror_media() {
+    local value
+    value="$(entry_field "computer.mirror" value 2>/dev/null)" || return 1
+    [[ "$value" =~ ^frame\ [0-9]+x[0-9]+\ seq\ [0-9]+\ (h264|jpeg)$ ]] || return 1
+    echo "${BASH_REMATCH[1]}"
+}
+
+# Waits for a frame with a newer seq within `timeout` seconds.
+wait_for_mirror_seq_after() {
+    local before="$1"
+    local timeout="${2:-10}"
+    local deadline=$((SECONDS + timeout))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local seq
+            seq="$(mirror_seq 2>/dev/null)" || seq=""
+            if [[ -n "$seq" ]] && (( seq > before )); then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+# Waits for a frame with a newer seq. Returns 0 on success, 2 when the
+# client's watch request timed out (the fixture server currently refuses a
+# second watch on the same connection), 1 when neither happened in time.
+wait_for_mirror_seq_after_or_timeout() {
+    local before="$1"
+    local deadline=$((SECONDS + 25))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local seq notice
+            seq="$(mirror_seq 2>/dev/null)" || seq=""
+            if [[ -n "$seq" ]] && (( seq > before )); then
+                return 0
+            fi
+            notice="$(entry_field "app.notice" label 2>/dev/null)" || notice=""
+            if [[ "$notice" == *"请求超时"* ]]; then
+                return 2
+            fi
+        fi
+        sleep 0.5
+    done
+    return 1
 }
 
 tap_id() {
@@ -470,6 +577,10 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
+# A previous interrupted run can leave the system "Open in jijm?" alert on
+# screen; it keeps the launch behind SpringBoard. Discard it if present.
+sleep 0.5
+simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
 wait_for_id "tab.chats"
 # A simulator that still holds old scene state can reopen on another tab;
 # start every run from the chat list.
@@ -483,6 +594,11 @@ step "Pairing through jijm://"
 # The simulator has no Keychain entitlement, so the client keeps the pairing
 # in memory for this launch (Task 5 ruling); every launch must re-pair.
 xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
+# A freshly booted simulator asks whether to open the jijm:// link. Accept the
+# system alert; on a simulator that already knows the scheme this tap finds
+# nothing and is ignored.
+sleep 0.6
+simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
 wait_for_id "chats.row.refine-workspace"
 dismiss_notice
 describe
@@ -498,8 +614,8 @@ assert_label "chats.title" "对话"
 assert_id "tab.chats"
 assert_id "tab.runs"
 assert_id "tab.settings"
-assert_label "chats.filter.all" "6"
-assert_label "chats.filter.jijm" "4"
+assert_label "chats.filter.all" "7"
+assert_label "chats.filter.jijm" "5"
 assert_label "chats.filter.design-system" "2"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
@@ -512,12 +628,12 @@ shot "chats.png"
 
 tap_id "chats.filter.jijm"
 describe
-assert_label "chats.filter.jijm" "4"
+assert_label "chats.filter.jijm" "5"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.docs-pass"
 assert_absent "chats.row.sidebar-counts"
 assert_absent "chats.row.icon-audit"
-pass "jijm filter shows four jijm chats"
+pass "jijm filter shows five jijm chats"
 
 tap_id "chats.filter.design-system"
 describe
@@ -632,7 +748,10 @@ if ! entry_field "shell.input.field" value >/dev/null 2>&1 \
         sleep 0.7
     fi
 fi
-assert_value_contains "shell.input.field" "echo hi"
+# Re-snapshot instead of trusting one describe: the keyboard/paste transition
+# can briefly omit the field from a single accessibility dump even though the
+# text landed (observed twice on 2026-11-09).
+wait_for_value_contains "shell.input.field" "echo hi"
 tap_id "shell.input.send"
 wait_for_value_contains "shell.output" "ran: echo hi"
 pass "echo hi ran in the personal shell"
@@ -731,14 +850,18 @@ assert_label "chat.composer.permission" "计划"
 pass "permission picked from the floating panel and acknowledged by the desktop"
 
 step "Tool activity"
-tap_id "chat.tool.row"
+# The full approval command and its working-directory row push the tool row
+# above the fold; bring it into view before tapping it.
+simu swipe --from 200,240 --to 200,390 --duration 0.25 >/dev/null || fail "could not scroll the thread to the tool row"
+sleep 0.6
+tap_id "chat.tool.row.refine-tool"
 describe
-assert_id "chat.tool.detail"
-assert_label "chat.tool.detail" "go test"
+assert_id "chat.tool.detail.refine-tool"
+assert_label "chat.tool.detail.refine-tool" "go test"
 pass "tool row expands to the live tool detail"
-tap_id "chat.tool.row"
+tap_id "chat.tool.row.refine-tool"
 describe
-assert_absent "chat.tool.detail"
+assert_absent "chat.tool.detail.refine-tool"
 pass "tool row collapsed"
 
 step "Inspector sheet"
@@ -770,13 +893,66 @@ assert_label "chat.message.system" "已允许"
 pass "approval resolved through the server and the card changed"
 shot "chat-approved.png"
 
+step "Answer a question"
+# The fixture's dedicated chat holds one pending AskUserQuestion card. It is
+# settled through chat.answer_question, never approval.resolve.
+tap_id "chat.back"
+describe
+assert_label "chats.title" "对话"
+tap_id "chats.row.answer-question"
+wait_for_id "chat.question.title"
+describe
+assert_label "chat.title" "Answer the question"
+assert_label "chat.question.title" "Claude 提问"
+assert_label "chat.question.0.text" "这次先改哪一块？"
+assert_label "chat.question.1.text" "还需要补哪些验证？"
+assert_label "chat.question.0.option.0" "聊天布局"
+assert_label "chat.question.0.option.1" "检查器"
+assert_label "chat.question.0.option.2" "两者都改"
+assert_label "chat.question.1.option.0" "窄窗口截图"
+assert_label "chat.question.1.option.1" "键盘导航"
+assert_label "chat.question.1.option.2" "单元测试"
+assert_absent "chat.approval.allow"
+pass "question card shows both questions and their options"
+
+tap_id "chat.question.0.option.0"
+tap_id "chat.question.1.option.1"
+tap_id "chat.question.submit"
+wait_for_id "chat.question.0.answer"
+wait_for_id "chat.question.1.answer"
+describe
+assert_label "chat.question.0.answer" "聊天布局"
+assert_label "chat.question.1.answer" "键盘导航"
+assert_absent "chat.question.submit"
+wait_for_id "chat.message.system"
+assert_label "chat.message.system" "已回答提问"
+pass "answers submitted through chat.answer_question and the card settled"
+shot "chat-question-answered.png"
+
+# The following steps run in the Refine the workspace thread.
+tap_id "chat.back"
+describe
+assert_label "chats.title" "对话"
+tap_id "chats.row.refine-workspace"
+describe
+assert_label "chat.title" "Refine the workspace"
+
 step "Paste and send a reply"
 describe
 assert_id "chat.composer.field"
 simu tap --id "chat.composer.field" --wait-timeout 5 >/dev/null
 sleep 0.7
-printf '%s' "$REPLY_TEXT" | simu paste --stdin >"$TMP_DIR/paste.log" 2>&1 || true
-sleep 0.7
+# The field must be focused before a plain paste. Tap the top half of the
+# capsule explicitly: the composer's lower half sits in the region the tab
+# bar occupies while hidden, so a center tap can miss the field.
+simu tap --x 200 --y 788 >/dev/null 2>&1 || true
+sleep 0.5
+# Clipboard staging can fail transiently, so try twice.
+paste_reply() {
+    printf '%s' "$REPLY_TEXT" | simu paste --stdin >"$TMP_DIR/paste.log" 2>&1 || true
+    sleep 0.7
+}
+paste_reply
 describe
 if ! entry_field "chat.composer.field" value >/dev/null 2>&1 \
     || [[ "$(entry_field "chat.composer.field" value 2>/dev/null)" != *"$REPLY_TEXT"* ]]; then
@@ -785,6 +961,16 @@ if ! entry_field "chat.composer.field" value >/dev/null 2>&1 \
         sleep 0.7
         describe
     fi
+fi
+if [[ "$(entry_field "chat.composer.field" value 2>/dev/null)" != *"$REPLY_TEXT"* ]]; then
+    paste_reply
+    describe
+fi
+if [[ "$(entry_field "chat.composer.field" value 2>/dev/null)" != *"$REPLY_TEXT"* ]]; then
+    # Leave evidence for a failed paste instead of only the value mismatch.
+    shot "paste-failed.png"
+    echo "    keyboard: $(simu keyboard-state 2>&1 | tr '\n' ' ')"
+    echo "    paste log: $(cat "$TMP_DIR/paste.log" 2>/dev/null | tr '\n' ' ')"
 fi
 assert_value_contains "chat.composer.field" "$REPLY_TEXT"
 tap_id "chat.composer.send"
@@ -903,6 +1089,116 @@ describe
 assert_label "runs.title" "运行"
 pass "run list navigation and back"
 
+# MARK: - Computer
+
+COMPUTER_ACTIVE=0
+
+step "Computer tab"
+tap_id "tab.computer"
+describe
+assert_label "computer.title" "电脑"
+assert_id "computer.quality"
+assert_id "computer.refresh"
+assert_absent "computer.offline"
+assert_id "computer.mirror"
+# Input is opt-in: only the floating toggle is on screen at first.
+assert_id "computer.input.toggle"
+assert_absent "computer.input.field"
+assert_absent "computer.key.enter"
+pass "computer tab chrome while connected, input off by default"
+
+# The desktop worker's remote.ComputerBackend may not be wired into the
+# fixture yet. It answers `unsupported`, which the app shows as this notice;
+# skip only the live mirror flow and keep the rest of the smoke green. Once
+# the fixture implements computer.windows, the probe falls through and every
+# step below runs.
+if wait_for_computer_unsupported; then
+    echo "    SKIP: fixture has no computer backend yet (app.notice: 此操作不受支持)"
+    dismiss_notice
+    shot "computer-unavailable.png"
+else
+    COMPUTER_ACTIVE=1
+
+    step "Computer windows"
+    tap_id "computer.picker"
+    sleep 0.8
+    describe
+    assert_id "computer.windows"
+    assert_id "computer.window.1"
+    assert_id "computer.window.2"
+    pass "window picker listed the fixture windows"
+    shot "computer-picker.png"
+
+    tap_id "computer.window.1"
+    wait_for_value_contains "computer.status" "镜像"
+    wait_for_value_matches "computer.mirror" '^frame [0-9]+x[0-9]+ seq [1-9][0-9]* (h264|jpeg)$'
+    media="$(mirror_media)" || fail "mirror value is not a frame"
+    if [[ "$media" == "h264" ]]; then
+        pass "H.264 frame decoded and presented in the mirror"
+    else
+        echo "    WARN: fixture produced JPEG, not H.264. Its VideoToolbox session rejects MaxFrameDelayCount (-12900) and falls back; the app's H.264 decode path is not exercised by this run."
+        pass "JPEG fallback frame decoded and presented in the mirror"
+    fi
+    shot "computer.png"
+
+    step "Computer refresh re-arms the mirror"
+    describe
+    refresh_before="$(mirror_seq)" || fail "mirror is not showing frames"
+    tap_id "computer.refresh"
+    if wait_for_mirror_seq_after "$refresh_before" 10; then
+        pass "refresh re-listed the windows and re-armed the stream (seq $refresh_before -> $(mirror_seq))"
+    else
+        fail "refresh did not produce a new frame within 10 s (seq was $refresh_before)"
+    fi
+
+    step "Computer input"
+    # The tray does not exist until the floating toggle opens it.
+    tap_id "computer.input.toggle"
+    describe
+    assert_id "computer.input.field"
+    assert_id "computer.input.send"
+    assert_id "computer.key.enter"
+    pass "input tray opened from the floating toggle"
+
+    simu tap --id "computer.mirror" --wait-timeout 5 >/dev/null \
+        || fail "tapping the mirror failed"
+    wait_for_value_contains "computer.status" "已点击"
+    tap_id "computer.key.enter"
+    wait_for_value_contains "computer.status" "按键 enter"
+    pass "click and key reached the Mac"
+    shot "computer-input.png"
+
+    tap_id "computer.input.toggle"
+    wait_for_absent "computer.input.field"
+    wait_for_absent "computer.key.enter"
+    describe
+    assert_absent "computer.input.field"
+    assert_absent "computer.input.send"
+    assert_absent "computer.key.enter"
+    pass "input tray closed and its controls left the hierarchy"
+
+    step "Computer re-watch on tab return"
+    describe
+    before_seq="$(mirror_seq)" || fail "mirror is not showing frames"
+    tap_id "tab.chats"
+    sleep 0.6
+    tap_id "tab.computer"
+    if wait_for_mirror_seq_after_or_timeout "$before_seq"; then
+        pass "leaving and returning to the tab re-armed watch and produced a new frame"
+    else
+        rc=$?
+        if (( rc == 2 )); then
+            fail "re-watch request timed out: the app sent computer.watch but the server did not answer a second watch on the same connection (seq was $before_seq)"
+        else
+            fail "timed out waiting for a new computer frame (seq was $before_seq)"
+        fi
+    fi
+
+    # Landscape is part of the app's supported orientations, but neither
+    # simctl nor sim-use can rotate the simulator. It stays a manual check;
+    # see ios/README.md.
+fi
+
 # MARK: - Settings
 
 step "Settings tab"
@@ -914,7 +1210,7 @@ assert_label "settings.connection.detail" "127.0.0.1:$FIXTURE_PORT"
 assert_label "settings.connection.state" "已连接"
 assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
 assert_id "settings.connection.sync"
-assert_label "settings.version" "0.1.0"
+assert_label "settings.version" "$APP_VERSION"
 assert_label "settings.about" "jijm 随身伴侣"
 assert_label "settings.appearance.current" "跟随系统"
 pass "live connection state, appearance, notifications and about"
@@ -941,13 +1237,18 @@ describe
 assert_label "settings.appearance.current" "跟随系统"
 pass "appearance restored to system"
 
-step "Notifications toggle"
+step "Notifications row is honest"
 describe
-assert_value "settings.notifications" "1"
-tap_id "settings.notifications" 0.05
-describe
-assert_value "settings.notifications" "0"
-pass "notification preference toggled and saved"
+# The card's contain-group does not expose its container identifier, so the
+# toggle and its explanatory row are the stable hooks.
+assert_id "settings.notifications.toggle"
+assert_label "settings.notifications.toggle" "通知"
+# The row tells the truth in all three states: off, on while foreground
+# delivery is the only promise, and system-denied. Which one this run shows
+# depends on the simulator's saved permission, so accept each honest copy.
+assert_label_matches "settings.notifications.detail" \
+    "开启后在应用后台提醒|应用在后台时提醒|系统通知未授权"
+pass "notification row states when alerts are delivered"
 
 step "Return to chats"
 tap_id "tab.chats"
@@ -966,6 +1267,19 @@ assert_id "chats.row.refine-workspace"
 assert_id "chats.row.ship-preview-2"
 pass "offline banner shown and cached chats kept"
 shot "chats-offline.png"
+
+if (( COMPUTER_ACTIVE )); then
+    step "Computer keeps the last frame while offline"
+    tap_id "tab.computer"
+    wait_for_id "computer.offline"
+    describe
+    assert_label "computer.offline" "未连接"
+    assert_id "computer.mirror"
+    assert_value_matches "computer.mirror" '^frame [0-9]+x[0-9]+ seq [0-9]+ (h264|jpeg)$'
+    pass "computer offline banner shown and the last frame kept"
+    shot "computer-offline.png"
+    tap_id "tab.chats"
+fi
 
 step "Fixture restarts: reconnect"
 start_fixture
@@ -1000,5 +1314,10 @@ assert_absent "chat.title"
 pass "left-edge swipe popped the chat back to the list"
 
 echo ""
-echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, run, git, runs, settings, offline, reconnect and edge-swipe checks succeeded."
+if (( COMPUTER_ACTIVE )); then
+    echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
+else
+    echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
+    echo "SKIP: computer live mirror/input/re-watch/offline (fixture has no computer backend yet)."
+fi
 echo "Screenshots: $ARTIFACTS"

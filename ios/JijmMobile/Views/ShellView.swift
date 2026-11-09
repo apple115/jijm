@@ -174,7 +174,7 @@ struct ShellView: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 38)
+        .frame(height: 44)
     }
 
     private var stateColor: Color {
@@ -213,6 +213,8 @@ struct ShellView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Theme.terminalHeaderLine, lineWidth: 0.5)
                 }
+                // Visual stays 25 pt; the touch target reaches 44 pt.
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

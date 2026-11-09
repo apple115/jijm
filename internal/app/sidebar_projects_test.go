@@ -18,6 +18,9 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 	second := newChatState("release", "p2")
 	legacy := newChatState("legacy", "")
 	missing := newChatState("retained", "missing")
+	// Group chats are ordered recent-first, so pin the timestamps the
+	// expectation below uses instead of relying on when the test ran.
+	legacy.meta.Updated, missing.meta.Updated = 2_000, 1_000
 	// The document order is deliberately interleaved. Neither title nor active
 	// project may be used to infer ownership.
 	a.chats = []*chatState{second, legacy, first, missing}
@@ -51,8 +54,17 @@ func TestSidebarProjectGroupsKeepSavedOwnershipAndMissingProjects(t *testing.T) 
 	for _, loaded := range []bool{false, true} {
 		a.projectsLoaded = loaded
 		groups := a.sidebarProjectGroups()
-		if len(groups) != 1 || groups[0].project.ID != "" || !reflect.DeepEqual(groups[0].chats, a.chats) {
+		shown := make(map[*chatState]bool, len(groups[0].chats))
+		for _, chat := range groups[0].chats {
+			shown[chat] = true
+		}
+		if len(groups) != 1 || groups[0].project.ID != "" || len(shown) != len(a.chats) {
 			t.Fatalf("loaded=%v: unavailable projects hid chats: %+v", loaded, groups)
+		}
+		for _, chat := range a.chats {
+			if !shown[chat] {
+				t.Fatalf("loaded=%v: unavailable projects hid chat %q", loaded, chat.meta.Title)
+			}
 		}
 	}
 	if !reflect.DeepEqual(a.chatMetas(), before) {

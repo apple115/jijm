@@ -46,6 +46,20 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 	}
 	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, dy)
 	tt.Frame()
+	// Sections after the program paths grow the content, so a long downward
+	// scroll lands past the rows these tests act on. Nudge back until the
+	// last path row is fully on screen, which is what the callers need.
+	if dy > 0 {
+		for range 40 {
+			side, ok := tt.Find("sidecar path")
+			if ok && side.W > 0 && side.H >= 25 {
+				return
+			}
+			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, -16)
+			tt.Frame()
+		}
+		t.Fatalf("could not bring the program paths into view")
+	}
 }
 
 func TestManagementDialogLayouts(t *testing.T) {
@@ -187,6 +201,25 @@ func TestManagementProjectCreateSaveAndValidation(t *testing.T) {
 				t.Fatal("creating a project must not automatically select it")
 			}
 		})
+	}
+}
+
+func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
+	a := managementFixture("settings", "light")
+	a.appVersion = func() string { return "1.2.3-test" }
+	a.post = func(func()) {}
+	tt := ui.NewTester(a.View, 600, 520)
+	tt.Frame()
+	// The About section is last: scroll the settings content to its end.
+	r, ok := tt.Find("settings content")
+	if !ok {
+		t.Fatal("missing settings scroll container")
+	}
+	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
+	tt.Frame()
+	requireDialogBounds(t, tt, "settings dialog", "settings version 1.2.3-test")
+	if !tt.HasText("版本") || !tt.HasText("1.2.3-test") {
+		t.Fatalf("version row missing: %q", tt.Texts())
 	}
 }
 

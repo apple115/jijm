@@ -12,20 +12,34 @@ import (
 // filesIconButton is the inspector's quiet glyph control: a 26px square,
 // smaller than the window's main controls, so a header row stays calm.
 func filesIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	return filesIconButtonReason(c, ic, label, tip, "", disabled, fn)
+}
+
+// filesIconButtonReason is filesIconButton with the reason the control is
+// unavailable now. A disabled button hides its own tooltip, so the tip
+// lives on an enabled wrapper around it and the reason joins it while the
+// button is dimmed.
+func filesIconButtonReason(c *ui.Context, ic *ui.SVG, label, tip, reason string, disabled bool, fn func()) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Tooltip(tip).
-		Disabled(disabled).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+	shown := tip
+	if disabled && reason != "" {
+		shown = tip + "：" + reason
+	}
+	var row ui.Element
+	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(shown).Children(func() {
+		b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Children(func() {
+			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
+		})
+		if disabled {
+			b.Disabled(true).Opacity(0.35)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !disabled {
+			fn()
+		}
 	})
-	if disabled {
-		b.Opacity(0.35)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		fn()
-	}
-	return b
+	return row
 }
 
 // filesListAppearance tints a chosen row with the accent's soft wash rather

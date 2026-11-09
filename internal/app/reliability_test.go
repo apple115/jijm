@@ -400,8 +400,18 @@ func TestQueueDepthIsVisibleNextToTheOrchestratorIcon(t *testing.T) {
 	a.onClaudeFor(a.active(), queuedFrame(2))
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	if !tt.HasText("+2") {
+	if !tt.HasText("排队中 2 条") {
 		t.Fatalf("queue depth is invisible: %q", tt.Texts())
+	}
+	// The strip is its own line above the composer, not a chip squeezed
+	// into the composer's action row.
+	strip, ok := tt.Find("composer outbox")
+	if !ok {
+		t.Fatalf("outbox strip missing: %q", tt.Texts())
+	}
+	composer, ok := tt.Find("composer")
+	if !ok || strip.Y+strip.H > composer.Y {
+		t.Fatalf("outbox strip is not above the composer: strip=%+v composer=%+v", strip, composer)
 	}
 
 	// The count is what still waits in the sidecar queue: when the SDK
@@ -410,8 +420,11 @@ func TestQueueDepthIsVisibleNextToTheOrchestratorIcon(t *testing.T) {
 	b.onClaudeFor(b.active(), queuedFrame(2))
 	b.onClaudeFor(b.active(), queuedFrame(0))
 	tt = ui.NewTester(b.View, 1100, 720)
-	if tt.HasText("+2") || tt.HasText("+0") {
+	if tt.HasText("排队中") {
 		t.Fatalf("a consumed turn still shows as queued: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("composer outbox"); ok {
+		t.Fatalf("an empty queue still draws the outbox strip: %q", tt.Texts())
 	}
 }
 

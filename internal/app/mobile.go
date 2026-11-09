@@ -57,6 +57,7 @@ func (a *App) Snapshot() remote.Snapshot {
 			Preview:       remoteChatPreview(c.items),
 			Status:        status,
 			NeedsApproval: needsApproval,
+			NeedsAnswer:   remoteChatNeedsAnswer(c),
 			RunIDs:        remoteChatRunIDs(c.meta.ID, a.runs),
 		})
 	}
@@ -321,7 +322,9 @@ func (a *App) NewChat(projectID string) (string, error) {
 	return c.meta.ID, nil
 }
 
-// ResolveApproval answers a pending permission card.
+// ResolveApproval answers a pending permission card. A question card never
+// takes this path: allowing or denying it would drop the answers the tool
+// waits for, so it is answered through AnswerQuestion instead.
 func (a *App) ResolveApproval(chatID string, permissionID int, allow bool) error {
 	c := a.chatByID(chatID)
 	if c == nil {
@@ -332,10 +335,48 @@ func (a *App) ResolveApproval(chatID string, permissionID int, allow bool) error
 			item.PermissionState != permissionPending {
 			continue
 		}
+		if len(item.Questions) > 0 {
+			return remote.ErrUnsupported
+		}
 		if _, ok := c.orch.(interface{ DecidePermission(int, bool) error }); !ok {
 			return remote.ErrUnsupported
 		}
 		a.decidePermission(c, item, allow)
+		return nil
+	}
+	return remote.ErrStale
+}
+
+// AnswerQuestion answers a pending AskUserQuestion card from the phone. The
+// answers are keyed by question text, exactly like the sidecar expects. Every
+// question must have an answer and no unknown key may appear; an incomplete
+// map is rejected whole so the card never settles with a partial answer.
+func (a *App) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.ErrStale
+	}
+	for _, item := range c.items {
+		if item.Kind != ChatPermission || item.PermissionID != permissionID {
+			continue
+		}
+		if len(item.Questions) == 0 {
+			return remote.ErrUnsupported
+		}
+		if item.PermissionState != permissionPending {
+			return remote.ErrStale
+		}
+		session, ok := c.orch.(interface {
+			AnswerQuestion(int, map[string]string) error
+		})
+		if !ok {
+			return remote.ErrUnsupported
+		}
+		valid, ok := questionAnswersFor(item.Questions, answers)
+		if !ok {
+			return remote.ErrStale
+		}
+		a.answerQuestionCard(c, item, session, valid)
 		return nil
 	}
 	return remote.ErrStale
@@ -401,6 +442,19 @@ func (a *App) remoteProjectName(projectID string) string {
 
 // remoteChatStatus maps a chat's runs and pending permissions onto the
 // mobile status vocabulary.
+// remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion
+// card rather than a plain approval. Such a row is still a pending
+// permission; the question payload is the distinguishing part.
+func remoteChatNeedsAnswer(c *chatState) bool {
+	for _, item := range c.items {
+		if item.Kind == ChatPermission && item.PermissionState == permissionPending &&
+			len(item.Questions) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
 	needsApproval := false
 	for _, item := range c.items {
@@ -488,9 +542,49 @@ func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
 		PermissionState: item.PermissionState,
 		PermissionNote:  truncateUTF8(item.PermissionNote, remoteToolSummaryLimit),
 		PermissionError: truncateUTF8(item.PermissionError, remoteToolSummaryLimit),
+		Questions:       remoteChatQuestions(item.Questions),
+		QuestionAnswers: remoteChatQuestionAnswers(item.QuestionAnswers),
 		HasImages:       len(item.Images) > 0,
 		Images:          remoteChatImageRefs(a, item),
 	}
+}
+
+// remoteChatQuestions projects an AskUserQuestion card's questions. The card
+// is still a permission row, so kind and permission_id stay authoritative.
+func remoteChatQuestions(questions []ChatQuestion) []remote.ChatQuestion {
+	if len(questions) == 0 {
+		return nil
+	}
+	out := make([]remote.ChatQuestion, 0, len(questions))
+	for _, question := range questions {
+		options := make([]remote.ChatQuestionOption, 0, len(question.Options))
+		for _, option := range question.Options {
+			options = append(options, remote.ChatQuestionOption{
+				Label:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, remote.ChatQuestion{
+			Header:      question.Header,
+			Question:    question.Question,
+			MultiSelect: question.MultiSelect,
+			Options:     options,
+		})
+	}
+	return out
+}
+
+// remoteChatQuestionAnswers copies the settled answers, keyed by question
+// text. An unanswered card sends none at all.
+func remoteChatQuestionAnswers(answers map[string]string) map[string]string {
+	if len(answers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(answers))
+	for question, answer := range answers {
+		out[question] = answer
+	}
+	return out
 }
 
 // remoteChatImageRefs lists the pictures a phone may fetch for one row.
@@ -609,13 +703,15 @@ func mobileLog() *log.Logger {
 // device PSK, so it is never logged, notified, or persisted anywhere but
 // mobile.json (spec 8.3).
 type mobilePairingState struct {
-	open         bool
-	deviceName   string
-	deviceID     string
-	uri          string
-	qr           ui.ImageSource
-	resetConfirm bool
-	err          string
+	open       bool
+	deviceName string
+	deviceID   string
+	uri        string
+	qr         ui.ImageSource
+	// resetOpen shows the destructive confirmation for removing every
+	// device; the old two-click label was too easy to miss.
+	resetOpen bool
+	err       string
 }
 
 const mobilePublishEvery = 100 * time.Millisecond
@@ -735,6 +831,7 @@ func (a *App) startMobile() error {
 		KeyPEM:  []byte(cfg.KeyPEM),
 		Devices: append([]remote.Device(nil), cfg.Devices...),
 		Hosts:   a.mobileHosts,
+		Version: a.runningVersion(),
 		Logf:    mobileLog().Printf,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
@@ -987,7 +1084,7 @@ func (a *App) openMobilePairing() {
 	if strings.TrimSpace(p.deviceName) == "" {
 		p.deviceName = "iPhone"
 	}
-	p.resetConfirm = false
+	p.resetOpen = false
 	p.err = ""
 	a.pruneExpiredMobileDevices()
 	if a.mobileServer == nil {
@@ -1045,7 +1142,7 @@ func (a *App) newMobileDevice() error {
 	}
 	a.mobile.Devices = append(a.mobile.Devices, device)
 	a.mobilePairing.deviceID = device.ID
-	a.mobilePairing.resetConfirm = false
+	a.mobilePairing.resetOpen = false
 	if a.mobileServer != nil {
 		a.mobileServer.SetDevices(a.mobile.Devices)
 	}
@@ -1150,7 +1247,7 @@ func (a *App) resetMobilePairing() {
 	a.mobilePairing.deviceID = ""
 	a.mobilePairing.uri = ""
 	a.mobilePairing.qr = nil
-	a.mobilePairing.resetConfirm = false
+	a.mobilePairing.resetOpen = false
 	a.mobilePairing.err = ""
 	_ = a.saveMobileConfig()
 }

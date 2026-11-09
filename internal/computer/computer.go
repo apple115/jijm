@@ -29,6 +29,9 @@ var (
 	ErrNoWindow = errors.New("computer: no mirrored window")
 	// ErrPermission means a permission the action needs is not granted.
 	ErrPermission = errors.New("computer: permission not granted")
+	// ErrUnknownWindow means Mirror named a window the latest list does not
+	// contain, for example because it closed since the phone refreshed.
+	ErrUnknownWindow = errors.New("computer: unknown window")
 )
 
 // Permissions is what the system lets the app do.
@@ -49,11 +52,16 @@ type Window struct {
 	OnScreen   bool
 }
 
-// Frame is one captured picture: Pix holds W×H RGBA pixels, row-major.
+// Frame is one captured picture in NV12: Y is the luma plane and UV the
+// interleaved Cb and Cr plane, both in video range with BT.709 coefficients.
+// Strides are the planes' row lengths in bytes, padding included. The slices
+// belong to the frame once it is delivered and must not be modified after
+// that.
 type Frame struct {
-	Pix  []byte
-	W, H int
-	Seq  uint64
+	Y, UV             []byte
+	YStride, UVStride int
+	W, H              int
+	Seq               uint64
 }
 
 // Backend is the platform's capture and input implementation.
@@ -117,10 +125,8 @@ type Manager struct {
 	// after ClearMirror or Stop is dropped.
 	gen uint64
 
-	pix []byte
-	w   int
-	h   int
-	seq uint64
+	frame Frame
+	seq   uint64
 
 	// pointer is where the last click landed, in normalized coordinates.
 	// Scroll uses it because its API has no position of its own.
@@ -157,7 +163,7 @@ func (m *Manager) Stop() {
 	stop := m.stop
 	m.stop = nil
 	m.mirror = nil
-	m.pix, m.w, m.h = nil, 0, 0
+	m.frame = Frame{}
 	m.gen++
 	m.stopped = true
 	m.windows = nil
@@ -237,7 +243,7 @@ func (m *Manager) Mirror(ctx context.Context, windowID uint32) error {
 		m.mu.Unlock()
 		window, found = findWindow(copied, windowID)
 		if !found {
-			err := fmt.Errorf("computer: window %d not found", windowID)
+			err := fmt.Errorf("%w: %d", ErrUnknownWindow, windowID)
 			m.setErr(err)
 			return err
 		}
@@ -259,7 +265,7 @@ func (m *Manager) Mirror(ctx context.Context, windowID uint32) error {
 	oldStop := m.stop
 	m.stop = nil
 	m.mirror = nil
-	m.pix, m.w, m.h = nil, 0, 0
+	m.frame = Frame{}
 	m.gen++
 	gen := m.gen
 	m.mu.Unlock()
@@ -303,7 +309,7 @@ func (m *Manager) ClearMirror() {
 	stop := m.stop
 	m.stop = nil
 	m.mirror = nil
-	m.pix, m.w, m.h = nil, 0, 0
+	m.frame = Frame{}
 	m.gen++
 	m.mu.Unlock()
 	if stop != nil {
@@ -367,12 +373,23 @@ func (m *Manager) Click(ctx context.Context, x, y float64, button string, clicks
 // the last click, or its center before one. The deltas reach the backend in
 // window points.
 func (m *Manager) Scroll(ctx context.Context, dx, dy float64) error {
+	m.mu.Lock()
+	x, y := m.pointerX, m.pointerY
+	m.mu.Unlock()
+	return m.ScrollAt(ctx, x, y, dx, dy)
+}
+
+// ScrollAt scrolls the mirrored window by normalized deltas at the given
+// normalized point, and remembers the point for later Scroll calls. The
+// phone drags at the place it wants to scroll, so it passes the position
+// with every gesture; the MCP tool keeps the click-then-scroll behavior.
+func (m *Manager) ScrollAt(ctx context.Context, x, y, dx, dy float64) error {
 	id, err := m.inputWindow(ctx)
 	if err != nil {
 		return err
 	}
+	x, y = clamp01(x), clamp01(y)
 	m.mu.Lock()
-	x, y := m.pointerX, m.pointerY
 	var width, height float64
 	if m.mirror != nil {
 		width, height = m.mirror.W, m.mirror.H
@@ -381,7 +398,13 @@ func (m *Manager) Scroll(ctx context.Context, dx, dy float64) error {
 	if err := m.backend.Focus(id); err != nil {
 		return err
 	}
-	return m.backend.Scroll(id, x, y, finite(dx)*width, finite(dy)*height)
+	if err := m.backend.Scroll(id, x, y, finite(dx)*width, finite(dy)*height); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.pointerX, m.pointerY = x, y
+	m.mu.Unlock()
+	return nil
 }
 
 // Type types text into the mirrored window, then Enter when enter is set.
@@ -408,15 +431,15 @@ func (m *Manager) Keys(ctx context.Context, keyCode int, mods []string, text str
 	return m.backend.Key(id, keyCode, append([]string(nil), mods...), text)
 }
 
-// LatestFrame returns the newest frame's RGBA pixels and size, and whether
-// there is one. The slice is read-only and stays valid after later frames.
-func (m *Manager) LatestFrame() (pix []byte, w, h int, seq uint64, ok bool) {
+// LatestFrame returns the newest frame, and whether there is one. Its planes
+// are read-only and stay valid after later frames.
+func (m *Manager) LatestFrame() (Frame, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.pix == nil || m.w <= 0 || m.h <= 0 {
-		return nil, 0, 0, 0, false
+	if m.frame.W <= 0 || m.frame.H <= 0 {
+		return Frame{}, false
 	}
-	return m.pix, m.w, m.h, m.seq, true
+	return m.frame, true
 }
 
 func (m *Manager) inputWindow(ctx context.Context) (uint32, error) {
@@ -443,15 +466,13 @@ func (m *Manager) storeFrame(gen uint64, frame Frame) {
 		}
 		return
 	}
-	n := int64(frame.W) * int64(frame.H) * 4
-	if n <= 0 || n > int64(len(frame.Pix)) {
+	if !frame.valid() {
 		if debug && capturelog.Sampled(m.storeDrops.Add(1)) {
-			capturelog.Logf("mgr-store drop=overflow frameGen=%d w=%d h=%d seq=%d need=%d have=%d",
-				gen, frame.W, frame.H, frame.Seq, n, len(frame.Pix))
+			capturelog.Logf("mgr-store drop=planes frameGen=%d w=%d h=%d seq=%d yStride=%d uvStride=%d yLen=%d uvLen=%d",
+				gen, frame.W, frame.H, frame.Seq, frame.YStride, frame.UVStride, len(frame.Y), len(frame.UV))
 		}
 		return
 	}
-	pix := append([]byte(nil), frame.Pix[:int(n)]...)
 	m.mu.Lock()
 	if gen != m.gen {
 		mgrGen := m.gen
@@ -462,12 +483,13 @@ func (m *Manager) storeFrame(gen uint64, frame Frame) {
 		}
 		return
 	}
-	m.pix, m.w, m.h = pix, frame.W, frame.H
 	if frame.Seq > m.seq {
 		m.seq = frame.Seq
 	} else {
 		m.seq++
 	}
+	frame.Seq = m.seq
+	m.frame = frame
 	seq := m.seq
 	m.mu.Unlock()
 	if debug {

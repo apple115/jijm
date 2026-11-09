@@ -68,6 +68,25 @@ export function query({prompt, options}) {
         });
         push({type:'test_permission_result',result});
       }
+      else if (text === 'question ask' || text === 'question abort') {
+        const controller = new AbortController();
+        if (text === 'question abort') setTimeout(() => controller.abort(), 30);
+        // Matches the verified CLI request: AskUserQuestion reaches
+        // canUseTool with the questions input and a toolUseID, and no
+        // permission title.
+        const result = await options.canUseTool('AskUserQuestion', {
+          questions: [{
+            header: 'Test',
+            question: 'Pick one?',
+            options: [
+              {label: 'A', description: 'Choose option A'},
+              {label: 'B', description: 'Choose option B'},
+            ],
+            multiSelect: false,
+          }],
+        }, {signal: controller.signal, toolUseID: 'call_question'});
+        push({type:'test_question_result',result});
+      }
       else if (text === 'permission mcp' || text === 'permission browser tool') {
         const browser = text === 'permission browser tool';
         const result = await options.canUseTool(
@@ -626,6 +645,69 @@ test("canUseTool forwards permission_request and resolves one-time allow and den
   assert.deepEqual(denied, {
     behavior:'deny', message:'The person denied this tool call.', decisionClassification:'user_reject',
   });
+});
+
+test("AskUserQuestion forwards structured questions and resolves the chosen answers", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('question ask');
+  const asked = await c.wait(f => f.type === 'question_request');
+  assert.equal(asked.tool_name, 'AskUserQuestion');
+  assert.deepEqual(asked.questions, [{
+    header: 'Test',
+    question: 'Pick one?',
+    multiSelect: false,
+    options: [
+      {label: 'A', description: 'Choose option A'},
+      {label: 'B', description: 'Choose option B'},
+    ],
+  }]);
+  // A question is never also a generic approval card.
+  assert.ok(!c.frames.some(f => f.type === 'permission_request'));
+
+  c.send({type:'question_answer', request_id:asked.request_id, answers:{'Pick one?':'B'}});
+  const result = (await c.wait(f => f.event?.type === 'test_question_result')).event.result;
+  assert.deepEqual(result, {
+    behavior: 'allow',
+    updatedInput: {
+      questions: [{
+        header: 'Test',
+        question: 'Pick one?',
+        options: [
+          {label: 'A', description: 'Choose option A'},
+          {label: 'B', description: 'Choose option B'},
+        ],
+        multiSelect: false,
+      }],
+      answers: {'Pick one?': 'B'},
+    },
+  });
+
+  // The answer is single-use: a duplicate frame resolves nothing.
+  c.send({type:'question_answer', request_id:asked.request_id, answers:{'Pick one?':'A'}});
+  c.turn('barrier');
+  await c.wait(f => f.event?.message?.content === 'barrier');
+  assert.equal(c.frames.filter(f => f.event?.type === 'test_question_result').length, 1);
+});
+
+test("an unanswered question expires on abort and leaves the approval path unchanged", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('question abort');
+  const asked = await c.wait(f => f.type === 'question_request');
+  await c.wait(f => f.type === 'permission_expired' && f.request_id === asked.request_id);
+  const expired = (await c.wait(f => f.event?.type === 'test_question_result')).event.result;
+  assert.equal(expired.behavior, 'deny');
+  assert.match(expired.message, /expired/);
+
+  // The next ordinary tool ask still uses the generic approval frame.
+  c.turn('permission ask');
+  const permission = await c.wait(f => f.type === 'permission_request');
+  assert.equal(permission.tool_name, 'Bash');
+  c.send({type:'permission_decision', request_id:permission.request_id, behavior:'allow'});
+  await c.wait(f => f.event?.type === 'test_permission_result');
 });
 
 test("canUseTool hard-denies every MCP tool except the built-in tools without asking", async t => {

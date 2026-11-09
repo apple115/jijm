@@ -99,9 +99,12 @@ func (a *App) gitWideBody(c *ui.Context) {
 			if detailOpen {
 				a.gitDiffView(c)
 			} else {
-				ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
+				ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Padding(0, 24).Children(func() {
 					ui.Icon(c, iconGit).FontSize(26).TextColor(t.TextMuted).
 						Label("git detail empty").Tooltip("选择变更或提交查看 diff")
+					ui.Text(c, "选择变更或提交").FontSize(13).TextColor(t.Text).
+						Tooltip("选择变更或提交查看 diff")
+					ui.Text(c, "在左侧选择一项查看 diff").FontSize(12).TextColor(t.TextMuted)
 				})
 			}
 		})

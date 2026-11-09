@@ -34,10 +34,24 @@ type filesEditor struct {
 	version uint64
 }
 
+// filesDiscardPrompt is a dirty discard waiting for its confirmation. It
+// names the document it was asked about, so a save, a reload, or another
+// file retires a question that no longer applies.
+type filesDiscardPrompt struct {
+	target   filesTarget
+	path     string
+	revision string
+}
+
+func (p *filesDiscardPrompt) matches(doc filesDocument) bool {
+	return p != nil && p.target == doc.target && p.path == doc.path && p.revision == doc.revision
+}
+
 type filesWorkspace struct {
 	document                              filesDocument
 	saving                                bool
 	saveErr                               string
+	discardPrompt                         *filesDiscardPrompt
 	next                                  *filesRequest
 	query                                 string
 	content, searching, searched, limited bool
@@ -59,6 +73,30 @@ type filesWorkspace struct {
 }
 
 func (w *filesWorkspace) dirty() bool { return w.document.text != w.document.original }
+
+// filesSaveReason says why Save cannot run now. A disabled glyph hides its
+// own tooltip, so the document bar carries this reason instead.
+func filesSaveReason(w *filesWorkspace) string {
+	switch {
+	case w.saving:
+		return "正在保存"
+	case w.document.revision == "":
+		return "只读文件"
+	case !w.dirty():
+		return "没有未保存的修改"
+	}
+	return ""
+}
+
+func filesDiscardReason(w *filesWorkspace) string {
+	switch {
+	case w.saving:
+		return "正在保存"
+	case !w.dirty():
+		return "没有可丢弃的修改"
+	}
+	return ""
+}
 
 func (a *App) saveFilesDocument() {
 	w := &a.files.workspace
@@ -94,6 +132,7 @@ func (a *App) applyFilesSave(doc filesDocument, reply filesReply, err error) {
 	w.document.original, w.document.revision = doc.text, reply.Revision
 	a.files.data.text, a.files.data.revision = doc.text, reply.Revision
 	w.saveErr = ""
+	w.discardPrompt = nil
 	if !w.dirty() {
 		a.continueFilesNavigation()
 	}
@@ -113,11 +152,39 @@ func (a *App) continueFilesNavigation() {
 	a.beginFilesNavigation(next)
 }
 
+// requestFilesDiscard is the document bar's trash control: a dirty buffer
+// asks before it loses work, a clean one has nothing to ask about.
+func (a *App) requestFilesDiscard() {
+	w := &a.files.workspace
+	if w.saving || w.discardPrompt.matches(w.document) {
+		return
+	}
+	if !w.dirty() {
+		a.discardFilesDocument()
+		return
+	}
+	w.discardPrompt = &filesDiscardPrompt{
+		target:   w.document.target,
+		path:     w.document.path,
+		revision: w.document.revision,
+	}
+}
+
+func (a *App) cancelFilesDiscard() {
+	a.files.workspace.discardPrompt = nil
+}
+
+func (a *App) confirmFilesDiscard() {
+	a.files.workspace.discardPrompt = nil
+	a.discardFilesDocument()
+}
+
 func (a *App) discardFilesDocument() {
 	w := &a.files.workspace
 	if w.saving {
 		return
 	}
+	w.discardPrompt = nil
 	w.document.text = w.document.original
 	w.saveErr = ""
 	if w.next != nil {
@@ -203,10 +270,10 @@ func (a *App) filesDocumentBar(c *ui.Context) {
 			ui.Text(c, state+" · "+host).FontSize(12).TextColor(t.TextMuted).SingleLine().
 				Grow(1).MinWidth(0).Tooltip(w.document.path)
 		})
-		filesIconButton(c, iconFilesSave, "save file", "保存到打开时的机器与路径",
-			!w.dirty() || w.saving || w.document.revision == "", a.saveFilesDocument)
-		filesIconButton(c, iconTrash, "discard file", "丢弃草稿并重新加载；随后继续待完成的切换",
-			!w.dirty() || w.saving, a.discardFilesDocument)
+		filesIconButtonReason(c, iconFilesSave, "save file", "保存到打开时的机器与路径",
+			filesSaveReason(w), !w.dirty() || w.saving || w.document.revision == "", a.saveFilesDocument)
+		filesIconButtonReason(c, iconTrash, "discard file", "丢弃草稿并重新加载；随后继续待完成的切换",
+			filesDiscardReason(w), !w.dirty() || w.saving, a.requestFilesDiscard)
 	})
 }
 
@@ -229,6 +296,29 @@ func (a *App) filesNotices(c *ui.Context) {
 		ui.Text(c, w.saveErr).FontSize(12).TextColor(t.Danger).Padding(5, 12).
 			Tooltip(w.saveErr).Label("files save error")
 	}
+	if w.discardPrompt != nil && (!w.discardPrompt.matches(w.document) || !w.dirty() || w.saving) {
+		// The document was saved, reloaded, or replaced under the
+		// question; it no longer applies.
+		w.discardPrompt = nil
+	}
+	if w.discardPrompt != nil {
+		a.filesDiscardConfirm(c)
+	}
+}
+
+// filesDiscardConfirm is the dirty buffer's discard question in the shared
+// destructive treatment: a neutral cancel that takes the initial focus,
+// then the filled danger action.
+func (a *App) filesDiscardConfirm(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Padding(5, 12).Gap(6).AlignItems(ui.Center).
+		Label("files discard confirm").Children(func() {
+		ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("未保存的修改将被丢弃")
+		ui.Text(c, "丢弃未保存的修改？").FontSize(12).TextColor(t.Text).
+			SingleLine().Grow(1).MinWidth(0)
+		actionButton(c, actionNeutral, "取消", "cancel file discard", "保留草稿", false, a.cancelFilesDiscard).AutoFocus()
+		actionButton(c, actionDanger, "丢弃", "confirm file discard", "丢弃草稿并重新加载", false, a.confirmFilesDiscard)
+	})
 }
 
 // filesSearchRow is the artboard's search band: a mode chip, the field, and
@@ -305,12 +395,16 @@ func (a *App) filesWorkspaceView(c *ui.Context) {
 			a.filesNotices(c)
 			switch {
 			case a.files.loading:
-				a.spinner(c, "files document loading", t.TextMuted)
+				ui.Row(c).Padding(8, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+					a.spinner(c, "files document loading", t.TextMuted)
+					ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted)
+				})
 			case a.files.data.err != "":
 				a.filesErrorState(c)
 			case a.files.req.file == "":
-				ui.Column(c).Grow(1).Center().Children(func() {
+				ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 					ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted)
+					ui.Text(c, "选择一个文件").FontSize(12).TextColor(t.TextMuted)
 				})
 			case w.document.revision == "":
 				a.filesPreviewView(c)
@@ -414,6 +508,9 @@ func (a *App) filesNavigation(c *ui.Context) {
 		data = a.files.data
 	}
 	if data.dir == "" {
+		if a.files.loading {
+			ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
+		}
 		return
 	}
 	filesNavHead(c, a.files.req.target.root, data.dir, len(data.entries))

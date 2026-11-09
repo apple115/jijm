@@ -35,7 +35,39 @@ const (
 	// MaxShellTextBytes caps one shell event's text. The tail is kept: the
 	// prompt and the newest output are what the phone mirrors.
 	MaxShellTextBytes = 64 << 10
+
+	// MaxComputerFrameBytes caps one computer.frame payload. The binary
+	// envelope, the AEAD tag and the wire length prefix still fit
+	// MaxFrameSize with room to spare, so an encoded picture never hits the
+	// codec's silent drop path.
+	MaxComputerFrameBytes = 700 << 10
+	// MaxComputerTypeBytes caps one computer.type's text. A person's phone
+	// keyboard does not produce more than a few sentences at a time, and the
+	// native implementation spends about 12 ms per character.
+	MaxComputerTypeBytes = 512
+	// MaxComputerKeys caps one computer.keys' combinations.
+	MaxComputerKeys = 8
 )
+
+// Computer frame media types. H.264 is the primary stream; JPEG is the
+// fallback when VideoToolbox is unavailable or a frame cannot be encoded.
+const (
+	ComputerMediaH264 = "video/h264"
+	ComputerMediaJPEG = "image/jpeg"
+)
+
+// computerProfiles are the quality profiles computer.watch accepts. An empty
+// profile means auto.
+var computerProfiles = []string{"", "auto", "sharp", "saver"}
+
+func validComputerProfile(profile string) bool {
+	for _, value := range computerProfiles {
+		if profile == value {
+			return true
+		}
+	}
+	return false
+}
 
 // Backend errors are translated to protocol error codes.
 var (
@@ -47,6 +79,11 @@ var (
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
 	ErrUnknownImage   = errors.New("unknown_image")
+	ErrNoWindow       = errors.New("no_window")
+	ErrPermission     = errors.New("permission")
+	// ErrUnknownWindow means a computer.watch named a window that is not in
+	// the latest list. It travels as bad_request.
+	ErrUnknownWindow = errors.New("unknown_window")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -59,15 +96,19 @@ type Snapshot struct {
 
 // ChatSummary is one row in the mobile chat list.
 type ChatSummary struct {
-	ID            string   `json:"id"`
-	Title         string   `json:"title"`
-	ProjectID     string   `json:"project_id"`
-	ProjectName   string   `json:"project_name"`
-	UpdatedMS     int64    `json:"updated_ms"`
-	Preview       string   `json:"preview"`
-	Status        string   `json:"status"`
-	NeedsApproval bool     `json:"needs_approval"`
-	RunIDs        []string `json:"run_ids"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	ProjectID     string `json:"project_id"`
+	ProjectName   string `json:"project_name"`
+	UpdatedMS     int64  `json:"updated_ms"`
+	Preview       string `json:"preview"`
+	Status        string `json:"status"`
+	NeedsApproval bool   `json:"needs_approval"`
+	// NeedsAnswer marks a pending permission row that asks structured
+	// questions, so the phone can say “需要你回答” instead of “待审批”.
+	// It is additive: older clients ignore it and older servers omit it.
+	NeedsAnswer bool     `json:"needs_answer,omitempty"`
+	RunIDs      []string `json:"run_ids"`
 }
 
 // RunSummary is one hc worker run.
@@ -121,10 +162,31 @@ type ChatItem struct {
 	PermissionState string `json:"permission_state"`
 	PermissionNote  string `json:"permission_note"`
 	PermissionError string `json:"permission_error"`
-	HasImages       bool   `json:"has_images"`
+	// Questions turns a permission row into an AskUserQuestion card. Such a
+	// row is answered through chat.answer_question, never approval.resolve.
+	Questions []ChatQuestion `json:"questions,omitempty"`
+	// QuestionAnswers carries what the person chose once the card settled,
+	// keyed by the question text.
+	QuestionAnswers map[string]string `json:"question_answers,omitempty"`
+	HasImages       bool              `json:"has_images"`
 	// Images names the pictures this row can serve through chat.image. The
 	// bytes never travel in a snapshot or delta.
 	Images []ChatImageRef `json:"images,omitempty"`
+}
+
+// ChatQuestion is one AskUserQuestion question as the phone renders it.
+// Question is both the prompt and the key of the answer map.
+type ChatQuestion struct {
+	Header      string               `json:"header"`
+	Question    string               `json:"question"`
+	MultiSelect bool                 `json:"multi_select"`
+	Options     []ChatQuestionOption `json:"options"`
+}
+
+// ChatQuestionOption is one choice in a ChatQuestion.
+type ChatQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description"`
 }
 
 // ChatImageRef is one fetchable picture of a chat row. Index is the position
@@ -243,6 +305,70 @@ type GitFileDiffResult struct {
 	Staged    GitText `json:"staged"`
 	Work      GitText `json:"work"`
 	Error     string  `json:"error,omitempty"`
+}
+
+// ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
+// window's frame in display points.
+type ComputerWindow struct {
+	ID       uint32  `json:"id"`
+	PID      int32   `json:"pid"`
+	Owner    string  `json:"owner"`
+	Name     string  `json:"name"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
+	W        float64 `json:"w"`
+	H        float64 `json:"h"`
+	OnScreen bool    `json:"on_screen"`
+}
+
+// ComputerPermissions is what macOS lets the desktop do right now.
+type ComputerPermissions struct {
+	ScreenCapture bool `json:"screen_capture"`
+	Accessibility bool `json:"accessibility"`
+	PostEvent     bool `json:"post_event"`
+}
+
+// ComputerWindowsResult is computer.windows' result.
+type ComputerWindowsResult struct {
+	Windows     []ComputerWindow    `json:"windows"`
+	Permissions ComputerPermissions `json:"permissions"`
+	Status      string              `json:"status"`
+	Mirrored    *ComputerWindow     `json:"mirrored,omitempty"`
+}
+
+// ComputerStateResult is both computer.watch's result and computer.state's
+// payload. The server fills Watching per connection: true means that
+// connection is receiving the frame stream.
+type ComputerStateResult struct {
+	Watching    bool                `json:"watching"`
+	Mirrored    bool                `json:"mirrored"`
+	Window      *ComputerWindow     `json:"window,omitempty"`
+	Permissions ComputerPermissions `json:"permissions"`
+	Status      string              `json:"status"`
+}
+
+// ComputerFrame is one encoded picture inside the Go process. It is never
+// JSON-encoded as a whole: the binary frame carries only the header fields
+// and the payload bytes. Data is H.264 (AVCC; a keyframe starts with
+// length-prefixed SPS and PPS) or JPEG, per MediaType.
+type ComputerFrame struct {
+	Seq       uint64
+	Width     int
+	Height    int
+	AtMS      int64
+	MediaType string
+	Keyframe  bool
+	Data      []byte
+}
+
+// computerFrameHeader is the JSON data of a computer.frame binary event.
+type computerFrameHeader struct {
+	Seq       uint64 `json:"seq"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	AtMS      int64  `json:"at_ms"`
+	MediaType string `json:"media_type"`
+	Keyframe  bool   `json:"keyframe"`
 }
 
 // TerminalText is the latest cached terminal projection for a run. Address is
@@ -403,6 +529,12 @@ func errorCode(err error) string {
 		return "unsupported"
 	case errors.Is(err, ErrUnknownImage):
 		return "unknown_image"
+	case errors.Is(err, ErrNoWindow):
+		return "no_window"
+	case errors.Is(err, ErrPermission):
+		return "permission"
+	case errors.Is(err, ErrUnknownWindow):
+		return "bad_request"
 	default:
 		return "internal"
 	}

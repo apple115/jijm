@@ -13,8 +13,9 @@ import (
 // the app uses (jijm.chats, jijm.projects).
 
 const (
-	// maxChatTitleRunes is how much of a typed chat name is kept. A name
-	// past it is truncated rather than refused, so a paste cannot fail.
+	// maxChatTitleRunes is the longest chat name the rename form accepts.
+	// The form refuses a longer one with the limit in view; the write
+	// helpers truncate as a last data guard.
 	maxChatTitleRunes = 64
 	// maxProjectNameRunes is the same limit for a project name.
 	maxProjectNameRunes = 64
@@ -32,6 +33,9 @@ type renameDialogState struct {
 	kind string
 	id   string
 	name string
+	// err is the validation message shown under the field. The form stays
+	// open while it shows.
+	err string
 }
 
 // confirmDialogState is a delete confirmation. It names the thing and says
@@ -183,9 +187,7 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 				if active {
 					title.FontWeight(500)
 				}
-				if chat.orchWorking {
-					a.spinner(c, "side:"+chat.meta.ID, t.TextMuted)
-				}
+				a.chatRowActivityIcon(c, chat)
 				if tip, lost := chatOrchAlert(chat); lost {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger).
 						Label("chat error " + chat.meta.Title).Tooltip(tip)
@@ -218,11 +220,92 @@ func (a *App) chatSidebarRow(c *ui.Context, chat *chatState) {
 	}
 }
 
+// chatRowActivity is what a chat row says about its workers, beside the
+// orchestrator's own spinner.
+type chatRowActivity int
+
+const (
+	chatRowIdle chatRowActivity = iota
+	chatRowWorking
+	chatRowBlocked
+	chatRowApproval
+	chatRowQuestion
+)
+
+// chatActivityFor reuses the phone's vocabulary (remoteChatStatus), so a
+// chat that waits on a person reads the same in the sidebar and on the
+// phone. A pending card is more specific than the run's generic blocked
+// status: a question asks for an answer, an approval for a decision.
+func (a *App) chatActivityFor(chat *chatState) (chatRowActivity, Run) {
+	question, approval := false, false
+	for _, item := range chat.items {
+		if item.Kind != ChatPermission || item.PermissionState != permissionPending {
+			continue
+		}
+		if len(item.Questions) > 0 {
+			question = true
+		} else {
+			approval = true
+		}
+	}
+	status, _ := remoteChatStatus(chat, a.runs)
+	switch {
+	case question:
+		return chatRowQuestion, Run{}
+	case approval:
+		return chatRowApproval, Run{}
+	case status == "running":
+		return chatRowWorking, Run{}
+	case status == "blocked":
+		for _, r := range a.runs {
+			if r.ChatID == chat.meta.ID && r.State == "live" && r.Status == "blocked" {
+				return chatRowBlocked, r
+			}
+		}
+		return chatRowBlocked, Run{}
+	}
+	return chatRowIdle, Run{}
+}
+
+// chatRowActivityIcon draws the per-chat run state. A chat waiting on a
+// person is a warning glyph with the reason in its tooltip; a working
+// worker is a quiet spinner, dropped while the orchestrator already spins
+// so one state never shows two spinners.
+func (a *App) chatRowActivityIcon(c *ui.Context, chat *chatState) {
+	t := c.Theme()
+	activity, run := a.chatActivityFor(chat)
+	switch activity {
+	case chatRowQuestion:
+		ui.Icon(c, iconHelp).FontSize(11).TextColor(t.Warning).Shrink(0).
+			Label("chat needs answer " + chat.meta.Title).Tooltip("需要你回答")
+	case chatRowApproval:
+		ui.Icon(c, iconLock).FontSize(11).TextColor(t.Warning).Shrink(0).
+			Label("chat needs approval " + chat.meta.Title).Tooltip("需要你回答")
+	case chatRowBlocked:
+		tip := runDetail(run)
+		if tip == "" {
+			tip = "worker 被阻塞"
+		}
+		ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
+			Label("chat blocked " + chat.meta.Title).Tooltip(tip)
+	case chatRowWorking:
+		ui.Row(c).Shrink(0).Label("chat working " + chat.meta.Title).Tooltip("worker 正在运行").
+			Children(func() { a.spinner(c, "chat:"+chat.meta.ID, t.TextMuted) })
+	case chatRowIdle:
+		// No worker state: the orchestrator may still be working on a turn.
+		// It is the row's only spinner then, and a waiting prompt above
+		// outranks it.
+		if chat.orchWorking {
+			a.spinner(c, "side:"+chat.meta.ID, t.TextMuted)
+		}
+	}
+}
+
 // newWorkerView keeps configuration beside the task, stacking in small windows.
 func (a *App) newWorkerView(c *ui.Context) {
 	dialogPanel(c, &a.newWorkerOpen, "new worker dialog", 500, func(width, height float32) {
 		f := &a.newWorker
-		dialogHeader(c, iconBot, "new worker", "", "cancel", func() { a.newWorkerOpen = false })
+		dialogHeader(c, iconBot, "新建 worker", "", "cancel", func() { a.newWorkerOpen = false })
 		if width < 560 || height < 340 {
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).Gap(12).FillWidth().Children(func() {
@@ -244,37 +327,56 @@ func (a *App) newWorkerView(c *ui.Context) {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			a.newWorkerTemplateStatus(c)
 			ui.Spacer(c)
-			iconButton(c, iconSend, "start", "启动",
+			actionButton(c, actionPrimary, "创建", "start", "启动 worker",
 				strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Task) == "" || a.sending,
 				a.startWorker)
 		})
 	})
 }
 
+// newWorkerConfig labels every field in words, so the form reads without
+// guessing what a glyph means; the layout keeps configuration in one
+// compact column beside the task.
 func (a *App) newWorkerConfig(c *ui.Context) {
 	t, f := c.Theme(), &a.newWorker
-	ui.Column(c).Gap(12).FillWidth().Label("worker configuration").Children(func() {
+	fieldLabel := func(text string) {
+		ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Width(52).Shrink(0)
+	}
+	ui.Column(c).Gap(10).FillWidth().Label("worker configuration").Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+			fieldLabel("名称")
 			ui.TextInput(c, &f.Name).Label("name").FontSize(12).MinWidth(0).Grow(1).AutoFocus()
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconTemplate).FontSize(12).TextColor(t.TextMuted).Tooltip("kind")
+			fieldLabel("类型")
 			ui.Select(c, &f.Kind, []string{"claude", "codex", "pi"}).Label("kind").MinWidth(0).Grow(1)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
+			fieldLabel("机器")
 			if ui.Select(c, &f.On, a.workerMachineOptions()).Label("host").MinWidth(0).Grow(1).Changed() {
 				f.Cwd = ""
 			}
 		})
-		a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd)
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			fieldLabel("工作目录")
+			a.pathField(c, pathPickerNewWorkerCwd, "cwd", f.On, &f.Cwd).Grow(1)
+		})
 	})
 }
 
+// newWorkerTask is the first message: a labeled area with a placeholder
+// that says what belongs in it, sized by its caller.
 func (a *App) newWorkerTask(c *ui.Context) ui.Element {
-	return ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(13).Lines(4, 8).
-		MinWidth(0).MinHeight(0).FillWidth().Padding(12).Background(c.Theme().Surface).BorderWidth(0).Radius(7)
+	t := c.Theme()
+	task := ui.Column(c).FillWidth().MinHeight(0).Gap(4).Label("worker task")
+	task.Children(func() {
+		ui.Text(c, "任务").FontSize(12).TextColor(t.TextMuted)
+		ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(13).Lines(4, 8).
+			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").
+			MinWidth(0).MinHeight(0).Grow(1).FillWidth().Padding(12).
+			Background(t.Surface).BorderWidth(0).Radius(7)
+	})
+	return task
 }
 
 func (a *App) newWorkerTemplateStatus(c *ui.Context) {
@@ -313,28 +415,41 @@ func (a *App) openRename(kind, id, name string) {
 	}
 }
 
+// renameLimit is the longest name the open form accepts.
+func (a *App) renameLimit() int {
+	if a.renameDialog.kind == renameProjectKind {
+		return maxProjectNameRunes
+	}
+	return maxChatTitleRunes
+}
+
 // cancelRename closes the form without changing anything.
 func (a *App) cancelRename() {
 	a.renameDialog = renameDialogState{}
 }
 
-// confirmRename validates the typed name and applies it. An empty name is
-// refused and the form stays open; a long one is truncated.
+// confirmRename validates the typed name and applies it. An empty or too
+// long name is refused with the reason under the field, and the form stays
+// open; nothing is silently cut.
 func (a *App) confirmRename() {
 	d := &a.renameDialog
 	name := cleanName(d.name)
-	if name == "" {
-		a.notify("名称不能为空", true)
+	limit := a.renameLimit()
+	switch {
+	case name == "":
+		d.err = "名称不能为空"
+		return
+	case len([]rune(name)) > limit:
+		d.err = fmt.Sprintf("名称最多 %d 个字符", limit)
 		return
 	}
+	d.err = ""
 	switch d.kind {
 	case renameChatKind:
-		name = truncateRunes(name, maxChatTitleRunes)
 		if !a.renameChat(d.id, name) {
 			return
 		}
 	case renameProjectKind:
-		name = truncateRunes(name, maxProjectNameRunes)
 		if !a.renameProject(d.id, name) {
 			return
 		}
@@ -404,12 +519,15 @@ func (a *App) renameProject(id, name string) bool {
 	return true
 }
 
-// renameView is the rename modal, shared by chats and projects.
+// renameView is the rename modal, shared by chats and projects. The title
+// is visible, the limit is counted under the field, and an invalid name
+// explains itself in place.
 func (a *App) renameView(c *ui.Context) {
 	d := &a.renameDialog
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
-		ui.Icon(c, iconPencil).FontSize(18).TextColor(t.Accent).Label("rename")
+		limit := a.renameLimit()
+		dialogHeader(c, iconPencil, "重命名", "", "cancel rename", a.cancelRename)
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
 			in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
@@ -421,9 +539,22 @@ func (a *App) renameView(c *ui.Context) {
 				return false
 			})
 		})
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel rename", "取消", false, a.cancelRename)
-			iconButton(c, iconCheck, "confirm rename", "保存", false, a.confirmRename)
+		count := len([]rune(cleanName(d.name)))
+		if d.err != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+				ui.Text(c, d.err).FontSize(12).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
+			})
+		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+			color := t.TextMuted
+			if count > limit || d.err != "" {
+				color = t.Danger
+			}
+			ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(12).TextColor(color).
+				SingleLine().Shrink(0).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
+			actionButton(c, actionNeutral, "取消", "cancel rename", "取消并关闭", false, a.cancelRename)
+			actionButton(c, actionPrimary, "保存", "confirm rename", "保存名称", false, a.confirmRename)
 		})
 	})
 }
@@ -481,26 +612,32 @@ func (a *App) requestDeleteChat(id string, anchor *ui.Handle) {
 }
 
 // requestDeleteProject opens the confirmation for a project, naming its
-// running workers and the busy orchestrator when there is one.
+// running workers. A busy orchestrator is not predicted in prose here: the
+// confirmation disables the delete and states the reason beside it.
 func (a *App) requestDeleteProject(id string) {
 	p, ok := a.projectByID(id)
 	if !ok {
 		return
-	}
-	impact := deleteImpact(a.liveWorkersForProject(p), "项目")
-	if id == a.selectedProjectID && (a.orchWorking || a.orchStarting) {
-		if impact != "" {
-			impact += "；"
-		}
-		impact += "当前项目的编排器正在运行，删除会被拒绝"
 	}
 	a.confirmDialog = confirmDialogState{
 		open:   true,
 		kind:   deleteProjectKind,
 		id:     id,
 		name:   p.Name,
-		impact: impact,
+		impact: deleteImpact(a.liveWorkersForProject(p), "项目"),
 	}
+}
+
+// deleteRefusal is why the confirmed delete cannot run right now: the
+// active project's orchestrator would keep working under a project that is
+// gone, and the write refuses that.
+func (a *App) deleteRefusal() (string, bool) {
+	d := &a.confirmDialog
+	if d.kind == deleteProjectKind && d.id == a.selectedProjectID &&
+		(a.orchWorking || a.orchStarting) {
+		return "编排器运行中，先结束它再删除当前项目", true
+	}
+	return "", false
 }
 
 // cancelDelete closes the confirmation and changes nothing.
@@ -522,9 +659,10 @@ func (a *App) confirmDelete() {
 }
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and
-// two explicit glyph buttons. A chat row's close button anchors it as a
-// popover under that row, so the window stays usable; a delete without a
-// visible anchor (the context menu, a project) keeps the centered modal.
+// the shared destructive footer, whose cancel takes the initial focus. A
+// chat row's close button anchors it as a popover under that row, so the
+// window stays usable; a delete without a visible anchor (the context
+// menu, a project) keeps the centered modal.
 func (a *App) confirmDeleteView(c *ui.Context) {
 	d := &a.confirmDialog
 	if d.kind == deleteChatKind && d.anchor != nil {
@@ -540,11 +678,9 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 		if d.impact != "" {
 			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
 		}
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel delete", "取消", false, a.cancelDelete)
-			iconButton(c, iconTrash, "confirm delete action", "删除", false,
-				a.confirmDelete)
-		})
+		reason, refused := a.deleteRefusal()
+		destructiveFooter(c, "cancel delete", "删除", "confirm delete action",
+			"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
 	})
 }
 
@@ -573,11 +709,9 @@ func (a *App) chatDeletePopover(c *ui.Context, anchor ui.Element) {
 		if d.impact != "" {
 			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
 		}
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel delete", "取消", false, a.cancelDelete)
-			iconButton(c, iconTrash, "confirm delete action", "删除", false,
-				a.confirmDelete)
-		})
+		reason, refused := a.deleteRefusal()
+		destructiveFooter(c, "cancel delete", "删除", "confirm delete action",
+			"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
 	})
 }
 
