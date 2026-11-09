@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -689,8 +690,8 @@ func TestReplayReadsOnlyTheTailOfALargeTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Size() <= remoteTailBytes {
-		t.Fatalf("fixture is %d bytes, want more than the %d-byte window", info.Size(), remoteTailBytes)
+	if info.Size() <= historyTailBytes {
+		t.Fatalf("fixture is %d bytes, want more than the %d-byte window", info.Size(), historyTailBytes)
 	}
 
 	start := time.Now()
@@ -722,12 +723,12 @@ func TestReplayReadsOnlyTheTailOfALargeTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	tail, err := readLocalTail(f, remoteTailBytes)
+	tail, err := readLocalTail(f, historyTailBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(tail)) > remoteTailBytes {
-		t.Fatalf("tail is %d bytes, above the %d-byte cap", len(tail), remoteTailBytes)
+	if int64(len(tail)) > historyTailBytes {
+		t.Fatalf("tail is %d bytes, above the %d-byte cap", len(tail), historyTailBytes)
 	}
 	first, _, ok := strings.Cut(string(tail), "\n")
 	if !ok || !json.Valid([]byte(first)) {
@@ -735,14 +736,40 @@ func TestReplayReadsOnlyTheTailOfALargeTranscript(t *testing.T) {
 	}
 }
 
-func TestReplayAcceptsRemoteProjects(t *testing.T) {
+// writeHistorySession writes one transcript under config. Tests pass
+// dirName explicitly so the fixture cannot inherit a bug in
+// encodeProjectDir.
+func writeHistorySession(t *testing.T, config, dirName, sessionID, body string) string {
+	t.Helper()
+	dir := filepath.Join(config, "projects", dirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sessionID+".jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A chat bound to a remote-machine project runs its sidecar on this machine
+// in the app cwd, so its transcript is the local project directory encoded
+// from that cwd, not from the remote path.
+func TestRemoteProjectReplayReadsLocalTranscriptForAppCwd(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := strings.Join([]string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"remote hello"}}`,
+		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"remote hi"}]}}`,
+	}, "\n")
+	writeHistorySession(t, config, fixtureDirName, "sess-remote", body)
+
 	a := New("")
+	a.cwd = fixtureCWD
 	a.projects = []Project{{ID: "p1", Name: "remote", Machine: "box", Path: "/srv/app"}}
 	a.projectsLoaded = true
+	a.chatsLoaded = true
 	c := newChatState("chat 1", "p1")
-	c.meta.SessionID = "sess-1"
+	c.meta.SessionID = "sess-remote"
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
 	a.loadActiveMirror(c)
@@ -751,228 +778,208 @@ func TestReplayAcceptsRemoteProjects(t *testing.T) {
 	if req == nil {
 		t.Fatal("a remote project with a session must replay")
 	}
-	if req.machine != "box" || req.projectPath != "/srv/app" {
-		t.Fatalf("remote request = %+v", req)
+	want := filepath.Join(config, "projects", fixtureDirName)
+	if req.projectDir != want {
+		t.Fatalf("project dir %q, want the app cwd's local directory %q", req.projectDir, want)
 	}
-	if req.projectDir != "" {
-		t.Fatalf("remote request used the local config dir %q", req.projectDir)
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !a.historyTried[c.meta.ID] {
-		t.Fatal("the remote attempt was not marked")
-	}
-	if again := a.beginChatHistory(c); again != nil {
-		t.Fatal("remote history was started twice")
+	a.applyChatHistory(req, items, nil)
+	if len(c.items) != 2 || c.items[0].Text != "remote hello" || c.items[1].Text != "remote hi" {
+		t.Fatalf("replayed items %+v", c.items)
 	}
 }
 
-// historyExecStub is one fake hc client for the remote replay tests. Its
-// function sees every machine.exec spec, so the home lookup and the tail
-// read can answer differently without a connection.
-type historyExecStub struct {
-	calls []hc.ExecSpec
-	fn    func(hc.ExecSpec) (hc.ExecResult, error)
+// A local project's transcript always comes from the project path, even
+// when the app itself was launched from another directory.
+func TestLocalProjectReplayUsesProjectPathNotAppCwd(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"local hello"}}`
+	writeHistorySession(t, config, fixtureDirName, "sess-local", body)
+
+	a, c := historyFixture(t, config, fixtureCWD, fixtureDirName, "sess-local", "")
+	a.cwd = "/Users/example/launched-elsewhere"
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	want := filepath.Join(config, "projects", fixtureDirName)
+	if req.projectDir != want {
+		t.Fatalf("project dir %q, want the project path's local directory %q", req.projectDir, want)
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Text != "local hello" {
+		t.Fatalf("items %+v", items)
+	}
 }
 
-func (s *historyExecStub) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
-	s.calls = append(s.calls, spec)
-	return s.fn(spec)
+// A chat with no project runs its sidecar in the app cwd, so that is the
+// directory its transcript is resolved from.
+func TestProjectlessReplayUsesAppCwd(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"no project"}}`
+	writeHistorySession(t, config, fixtureDirName, "sess-plain", body)
+
+	a := New("")
+	a.cwd = fixtureCWD
+	a.chatsLoaded = true
+	c := newChatState("chat 1", "")
+	c.meta.SessionID = "sess-plain"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	req := a.beginChatHistory(c)
+	if req == nil {
+		t.Fatal("an empty chat with a session must replay")
+	}
+	want := filepath.Join(config, "projects", fixtureDirName)
+	if req.projectDir != want {
+		t.Fatalf("project dir %q, want the app cwd's local directory %q", req.projectDir, want)
+	}
+	items, err := loadChatHistory(req.projectDir, req.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Text != "no project" {
+		t.Fatalf("items %+v", items)
+	}
 }
 
+// exitResult is one machine.exec result with an exit code. Path picker
+// tests use it to describe a remote directory listing.
 func exitResult(code int32, stdout, stderr string) hc.ExecResult {
 	return hc.ExecResult{Stdout: stdout, Stderr: stderr, Code: &code}
 }
 
-func TestRemoteReplayReadsTail(t *testing.T) {
-	const (
-		machine = "box"
-		project = "/srv/app"
-		session = "sess-1"
-		config  = "/opt/claude" // CLAUDE_CONFIG_DIR on the remote
-	)
-	tail := `"role":"user","content":"cut mid-line"}}` + "\n" + // partial first line
-		`{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}` + "\n" +
-		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n"
+// historyCallTransport is a minimal hc core that records every RPC method
+// and fails machine.exec, so a replay that reaches for a remote machine is
+// visible in the calls it makes.
+type historyCallTransport struct {
+	mu    sync.Mutex
+	calls []string
+}
 
-	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
-		if spec.Line != "" {
-			if spec.Line != remoteConfigLine || spec.On != machine {
-				t.Errorf("home call = %+v", spec)
-			}
-			return exitResult(0, config, ""), nil
+func (t *historyCallTransport) Connect(context.Context) (io.ReadWriteCloser, error) {
+	client, server := net.Pipe()
+	go t.serve(server)
+	return client, nil
+}
+
+func (t *historyCallTransport) serve(conn net.Conn) {
+	defer conn.Close()
+	dec := json.NewDecoder(conn)
+	for {
+		var req struct {
+			ID     *uint64 `json:"id"`
+			Method string  `json:"method"`
 		}
-		return exitResult(0, tail, ""), nil
-	}}
-
-	items, err := loadRemoteChatHistory(context.Background(), stub, machine, project, session)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
-	if len(items) != 2 || items[0].Text != "hello" || items[1].Text != "hi" {
-		t.Fatalf("items = %+v", items)
-	}
-	if len(stub.calls) != 2 {
-		t.Fatalf("calls = %d, want home then tail", len(stub.calls))
-	}
-
-	home, read := stub.calls[0], stub.calls[1]
-	if home.On != machine || home.Line != remoteConfigLine || home.Timeout != remoteHomeTimeout {
-		t.Errorf("home call = %+v", home)
-	}
-	wantPath := filepath.Join(config, "projects", "-srv-app", session+".jsonl")
-	wantArgv := []string{"tail", "-c", strconv.Itoa(remoteTailBytes), wantPath}
-	if read.On != machine || !slices.Equal(read.Argv, wantArgv) ||
-		read.Timeout != remoteReadTimeout || read.Line != "" {
-		t.Errorf("tail call = %+v, want argv %q", read, wantArgv)
-	}
-}
-
-func TestRemoteReplayHomeFailure(t *testing.T) {
-	cases := []struct {
-		name string
-		res  hc.ExecResult
-		err  error
-	}{
-		{name: "transport", err: errors.New("dial")},
-		{name: "timeout", res: hc.ExecResult{TimedOut: true}},
-		{name: "nonzero exit", res: exitResult(1, "", "no home")},
-		{name: "relative path", res: exitResult(0, "home/user", "")},
-		{name: "empty", res: exitResult(0, "", "")},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			stub := &historyExecStub{fn: func(hc.ExecSpec) (hc.ExecResult, error) {
-				return tc.res, tc.err
-			}}
-			_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
-			if err == nil {
-				t.Fatal("expected a home lookup failure")
-			}
-			if errors.Is(err, errHistoryMissing) {
-				t.Fatalf("a home failure is retryable, not permanent: %v", err)
-			}
-			if len(stub.calls) != 1 {
-				t.Fatalf("calls = %d, want only the home lookup", len(stub.calls))
-			}
-		})
-	}
-}
-
-func TestRemoteReplayMissingFile(t *testing.T) {
-	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
-		if spec.Line != "" {
-			return exitResult(0, "/home/box", ""), nil
+		if err := dec.Decode(&req); err != nil {
+			return
 		}
-		return exitResult(1, "", "tail: No such file or directory"), nil
-	}}
-
-	_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "missing")
-	if err == nil || !strings.Contains(err.Error(), "No such file") {
-		t.Fatalf("err = %v", err)
-	}
-	if !errors.Is(err, errHistoryMissing) {
-		t.Fatalf("a missing transcript must be permanent: %v", err)
-	}
-	if len(stub.calls) != 2 {
-		t.Fatalf("calls = %d, want home then tail", len(stub.calls))
-	}
-}
-
-func TestRemoteReplayMissingTail(t *testing.T) {
-	cases := []struct {
-		name string
-		res  hc.ExecResult
-		err  error
-	}{
-		{name: "exit 127", res: exitResult(127, "", "tail: command not found")},
-		{name: "spawn failure", err: &hc.RPCError{
-			Code:    -32000,
-			Message: "cannot start tail: No such file or directory (os error 2)",
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
-				if spec.Line != "" {
-					return exitResult(0, "/home/box", ""), nil
-				}
-				return tc.res, tc.err
-			}}
-
-			_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
-			if !errors.Is(err, errHistoryMissing) {
-				t.Fatalf("a missing tail must be permanent: %v", err)
-			}
-		})
-	}
-}
-
-func TestRemoteReplayTruncatedOutput(t *testing.T) {
-	res := exitResult(0, "partial tail", "")
-	res.Truncated = true
-	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
-		if spec.Line != "" {
-			return exitResult(0, "/home/box", ""), nil
+		t.record(req.Method)
+		if req.ID == nil {
+			continue
 		}
-		return res, nil
-	}}
-
-	_, err := loadRemoteChatHistory(context.Background(), stub, "box", "/srv/app", "sess-1")
-	if err == nil {
-		t.Fatal("truncated output must be an error")
-	}
-	if !strings.Contains(err.Error(), "truncated") || !strings.Contains(err.Error(), "newest") {
-		t.Fatalf("err = %v, want it to name truncation and the newest history", err)
-	}
-	if errors.Is(err, errHistoryMissing) {
-		t.Fatal("a truncated read is retryable, not permanent")
-	}
-}
-
-// blockingHistoryExec simulates an hc call that ignores its own timeout and
-// waits for the client context, as a half-open connection can.
-type blockingHistoryExec struct {
-	started chan struct{}
-}
-
-func (b *blockingHistoryExec) Exec(ctx context.Context, _ hc.ExecSpec) (hc.ExecResult, error) {
-	b.started <- struct{}{}
-	<-ctx.Done()
-	return hc.ExecResult{}, ctx.Err()
-}
-
-func TestRemoteReplayDeadlineReleasesSlot(t *testing.T) {
-	req := &historyItem{machine: "box", projectPath: "/srv/app", sessionID: "sess-1"}
-	blocking := &blockingHistoryExec{started: make(chan struct{}, 1)}
-
-	start := time.Now()
-	_, err := loadRemoteWithSlot(context.Background(), 40*time.Millisecond, blocking, req)
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want context deadline exceeded", err)
-	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("load took %v, want the 40ms budget", elapsed)
-	}
-
-	// If the timed-out load leaked the slot, this attempt would wait for its
-	// own budget and fail instead of succeeding.
-	stub := &historyExecStub{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
-		if spec.Line != "" {
-			return exitResult(0, "/home/box", ""), nil
+		var line []byte
+		if req.Method == hc.MethodMachineExec {
+			line, _ = json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": *req.ID,
+				"error": map[string]any{"code": -32000, "message": "no machine exec in a replay"},
+			})
+		} else {
+			line, _ = json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": *req.ID, "result": map[string]any{},
+			})
 		}
-		return exitResult(0, `{"type":"user","uuid":"u1","message":{"role":"user","content":"ok"}}`+"\n", ""), nil
-	}}
-	items, err := loadRemoteWithSlot(context.Background(), time.Second, stub, req)
-	if err != nil {
-		t.Fatalf("the slot was not released: %v", err)
+		if _, err := conn.Write(append(line, '\n')); err != nil {
+			return
+		}
 	}
-	if len(items) != 1 || items[0].Text != "ok" {
-		t.Fatalf("items after the timed-out load = %+v", items)
+}
+
+func (t *historyCallTransport) record(method string) {
+	t.mu.Lock()
+	t.calls = append(t.calls, method)
+	t.mu.Unlock()
+}
+
+func (t *historyCallTransport) reset() {
+	t.mu.Lock()
+	t.calls = nil
+	t.mu.Unlock()
+}
+
+func (t *historyCallTransport) methods() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]string(nil), t.calls...)
+}
+
+// Replaying history is a local file read. Even with a connected hc client,
+// a chat bound to a remote-machine project must not issue machine.exec: the
+// sidecar and its transcript both live on this machine.
+func TestHistoryReplayMakesNoMachineExecCall(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	body := `{"type":"user","uuid":"u1","message":{"role":"user","content":"local only"}}`
+	writeHistorySession(t, config, fixtureDirName, "sess-noremote", body)
+
+	a := New("")
+	a.cwd = fixtureCWD
+	a.projects = []Project{{ID: "p1", Name: "remote", Machine: "box", Path: "/srv/app"}}
+	a.projectsLoaded = true
+	a.chatsLoaded = true
+	a.runCtx = context.Background()
+	posted := make(chan func(), 8)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "p1")
+	c.meta.SessionID = "sess-noremote"
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	transport := &historyCallTransport{}
+	client := hc.New(hc.Options{Transport: transport})
+	client.Start(context.Background())
+	t.Cleanup(client.Close)
+	a.hc = client
+	waitHCConnected(t, client)
+	transport.reset()
+
+	a.replayChatHistory(c)
+	deadline := time.After(2 * time.Second)
+	for !hasHistoryRows(c) {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatalf("the local transcript was not replayed: %+v", c.items)
+		}
+	}
+	if c.items[0].Kind != ChatUser || c.items[0].Text != "local only" {
+		t.Fatalf("history rows %+v", c.items)
+	}
+	for _, method := range transport.methods() {
+		if method == hc.MethodMachineExec {
+			t.Fatalf("history replay called %s: %v", method, transport.methods())
+		}
 	}
 }
 
 func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
 	a := New("")
-	a.projects = []Project{{ID: "p1", Name: "remote", Machine: "box", Path: "/srv/app"}}
+	a.projects = []Project{{ID: "p1", Name: "app", Path: fixtureCWD}}
 	a.projectsLoaded = true
 	c := newChatState("chat 1", "p1")
 	c.meta.SessionID = "sess-1"
@@ -984,7 +991,7 @@ func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
 	if req == nil {
 		t.Fatal("the first attempt did not start")
 	}
-	a.applyChatHistory(req, nil, errors.New("box: connection reset"))
+	a.applyChatHistory(req, nil, errors.New("read transcript: permission denied"))
 	if a.historyTried[c.meta.ID] {
 		t.Fatal("a transient failure must clear historyTried")
 	}
@@ -996,7 +1003,7 @@ func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
 	if req == nil {
 		t.Fatal("the notice-only chat must be retryable")
 	}
-	a.applyChatHistory(req, nil, errors.New("box: still down"))
+	a.applyChatHistory(req, nil, errors.New("read transcript: still busy"))
 	if len(c.items) != 1 {
 		t.Fatalf("retries stacked notices: %+v", c.items)
 	}
@@ -1015,43 +1022,5 @@ func TestTransientHistoryErrorAllowsRetry(t *testing.T) {
 	}
 	if !a.historyTried[c.meta.ID] {
 		t.Fatal("a successful replay must stay marked as tried")
-	}
-}
-
-func TestRemoteReplayWithoutHC(t *testing.T) {
-	if _, err := loadRemoteChatHistory(context.Background(), nil, "box", "/srv/app", "sess-1"); err == nil {
-		t.Fatal("a nil client must fail instead of panicking")
-	}
-}
-
-func TestWithRemoteSlotSerializes(t *testing.T) {
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	go func() {
-		_, _ = withRemoteSlot(context.Background(), func() ([]ChatItem, error) {
-			close(entered)
-			<-release
-			return nil, nil
-		})
-	}()
-	<-entered
-
-	second := make(chan struct{})
-	go func() {
-		_, _ = withRemoteSlot(context.Background(), func() ([]ChatItem, error) {
-			close(second)
-			return nil, nil
-		})
-	}()
-	select {
-	case <-second:
-		t.Fatal("two remote loads entered at once")
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case <-second:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the waiting remote load never entered")
 	}
 }

@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,10 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf16"
 
-	"jijm/internal/hc"
 	"jijm/internal/transcript"
 )
 
@@ -28,20 +25,10 @@ const (
 	historyToolPrefix      = "hist:tool:"
 )
 
-// Remote replay reads the transcript on the machine that owns the project.
-// hc does not expand ~, so the config directory is asked for over the shell.
-const (
-	remoteConfigLine  = `printf %s "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"`
-	remoteHomeTimeout = 10 * time.Second
-	remoteReadTimeout = 30 * time.Second
-	// remoteTailBytes reads only the newest part of a session. It stays within
-	// hc's 8 MB machine.exec stdout cap; the parser discards a partial first
-	// line left by cutting the file mid-line.
-	remoteTailBytes = 8 << 20
-	// remoteHistoryBudget bounds one remote load end to end: the slot wait and
-	// both RPCs. A half-open hc connection cannot hold the slot forever.
-	remoteHistoryBudget = remoteHomeTimeout + remoteReadTimeout + 30*time.Second
-)
+// historyTailBytes reads only the newest part of a session, keeping a very
+// long transcript cheap in memory and time. The parser discards a partial
+// first line left by cutting the file mid-line.
+const historyTailBytes = 8 << 20
 
 // historyNotice is the one row a failed replay leaves behind. It is not
 // conversation content, so a retryable failure may try again later.
@@ -57,11 +44,6 @@ var errHistoryMissing = errors.New("transcript not found")
 func missingHistory(err error) error {
 	return fmt.Errorf("%w: %v", errHistoryMissing, err)
 }
-
-// remoteHistorySlots bounds concurrent remote transcript reads. A project
-// list restored with many chats must not issue a burst of machine.exec calls;
-// one slot serializes them without blocking the UI thread.
-var remoteHistorySlots = make(chan struct{}, 1)
 
 // claudeConfigDir is where Claude Code keeps its projects and session
 // files. CLAUDE_CONFIG_DIR wins, matching the CLI.
@@ -150,14 +132,12 @@ func localProjectDir(config, cwd string) string {
 // historyItem is one replay request resolved on the UI thread before the
 // file read. The fields are plain data; the goroutine never touches App.
 type historyItem struct {
-	chatID      string
-	sessionID   string
-	projectID   string
-	projectDir  string // local config directory, resolved on the UI thread
-	machine     string // empty means this machine
-	projectPath string // remote project cwd; the transcript dir is encoded from it
-	generation  int
-	seq         int
+	chatID     string
+	sessionID  string
+	projectID  string
+	projectDir string // local config directory, resolved on the UI thread
+	generation int
+	seq        int
 	// retry is set when the chat already showed the failure notice before
 	// this read. A successful retry replaces that notice; a notice that
 	// appeared after the request instead means the chat was resolved
@@ -191,7 +171,7 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 		seq:        c.seq,
 		retry:      hasHistoryNotice(c),
 	}
-	cwd := a.cwd
+	var project *Project
 	if c.meta.ProjectID != "" {
 		p, ok := a.projectByID(c.meta.ProjectID)
 		if !ok {
@@ -202,84 +182,48 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 			c.historyPending = true
 			return nil
 		}
-		cwd = p.Path
-		req.machine = strings.TrimSpace(p.Machine)
-		req.projectPath = p.Path
+		project = &p
 	}
+	// The transcript is always local, in the directory Claude Code named
+	// after the very cwd the sidecar runs in.
+	cwd := chatSidecarCwd(a.cwd, project)
 	if cwd == "" {
 		return nil
 	}
-	if req.machine == "" {
-		config := claudeConfigDir()
-		if config == "" {
-			return nil
-		}
-		req.projectDir = localProjectDir(config, cwd)
+	config := claudeConfigDir()
+	if config == "" {
+		return nil
 	}
+	req.projectDir = localProjectDir(config, cwd)
 
 	a.historyTried[c.meta.ID] = true
 	return req
 }
 
-// replayChatHistory starts the background read for one chat. Local files and
-// remote machine.exec calls run off the UI thread; the result comes back
-// through submit.
+// replayChatHistory starts the background read for one chat. The file read
+// runs off the UI thread; the result comes back through submit.
 func (a *App) replayChatHistory(c *chatState) {
 	req := a.beginChatHistory(c)
 	if req == nil {
 		return
 	}
-	ctx := a.runCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var exec execCaller
-	if a.hc != nil {
-		exec = a.hc
-	}
 	go func() {
-		items, err := loadHistoryItem(ctx, exec, req)
+		items, err := loadHistoryItem(req)
 		a.submit(func() { a.applyChatHistory(req, items, err) })
 	}()
 }
 
-// loadHistoryItem reads one chat's transcript from this machine or from the
-// project's machine. Remote loads share one slot so a restored list cannot
-// flood hc with concurrent RPCs.
-func loadHistoryItem(ctx context.Context, exec execCaller, req *historyItem) ([]ChatItem, error) {
-	if req.machine == "" {
-		return loadChatHistory(req.projectDir, req.sessionID)
-	}
-	return loadRemoteWithSlot(ctx, remoteHistoryBudget, exec, req)
-}
-
-// loadRemoteWithSlot bounds the slot wait and both RPCs with one deadline.
-// The slot is released by withRemoteSlot's defer, so even an hc call that
-// ignores its own timeout cannot keep later chats waiting forever.
-func loadRemoteWithSlot(ctx context.Context, budget time.Duration, exec execCaller, req *historyItem) ([]ChatItem, error) {
-	loadCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	return withRemoteSlot(loadCtx, func() ([]ChatItem, error) {
-		return loadRemoteChatHistory(loadCtx, exec, req.machine, req.projectPath, req.sessionID)
-	})
-}
-
-// withRemoteSlot runs load while holding the single remote-history slot.
-func withRemoteSlot(ctx context.Context, load func() ([]ChatItem, error)) ([]ChatItem, error) {
-	select {
-	case remoteHistorySlots <- struct{}{}:
-		defer func() { <-remoteHistorySlots }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return load()
+// loadHistoryItem reads one chat's transcript from this machine. The
+// orchestrator sidecar always runs here, so the transcript is local no
+// matter which machine owns the project.
+func loadHistoryItem(req *historyItem) ([]ChatItem, error) {
+	return loadChatHistory(req.projectDir, req.sessionID)
 }
 
 // loadChatHistory resolves and parses <projects>/<encoded>/<session>.jsonl.
-// It reads only the file's newest part, the same window the remote tail read
-// uses, so a very long session costs bounded memory and time. A file that
-// yields a partial result keeps it: history is better than nothing even when
-// a late line failed.
+// It reads only the file's newest part, so a very long session costs bounded
+// memory and time. A file that yields a partial result keeps it: history is
+// better than nothing even when a late line failed.
 func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	path, err := transcript.FindSession(projectDir, sessionID)
 	if err != nil {
@@ -297,7 +241,7 @@ func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 	}
 	defer f.Close()
 
-	tail, err := readLocalTail(f, remoteTailBytes)
+	tail, err := readLocalTail(f, historyTailBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -310,9 +254,8 @@ func loadChatHistory(projectDir, sessionID string) ([]ChatItem, error) {
 
 // readLocalTail returns at most limit bytes from the end of f. When the file
 // is longer, the cut may run through a line; that incomplete first line is
-// dropped so the result starts on a record boundary, mirroring the remote
-// tail read, where the parser skips the fragment. A single line longer than
-// the window has no complete record and yields nothing.
+// dropped so the result starts on a record boundary. A single line longer
+// than the window has no complete record and yields nothing.
 func readLocalTail(f *os.File, limit int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
@@ -345,148 +288,6 @@ func readLocalTail(f *os.File, limit int64) ([]byte, error) {
 		return buf[i+1:], nil
 	}
 	return nil, nil
-}
-
-// loadRemoteChatHistory reads a session from the machine that owns the
-// project. hc's file.read is not used: it starts at line 1, caps a read at
-// 8 MB (and rejects a single line over 8 MB), and reports no truncation flag
-// through this client. A long session would therefore replay only its oldest
-// part. machine.exec with tail -c returns the newest bytes instead.
-func loadRemoteChatHistory(ctx context.Context, exec execCaller, machine, projectPath, sessionID string) ([]ChatItem, error) {
-	if exec == nil {
-		return nil, errors.New("transcript: hc is not connected")
-	}
-	config, err := remoteClaudeConfigDir(ctx, exec, machine)
-	if err != nil {
-		return nil, err
-	}
-	path, err := remoteSessionPath(config, projectPath, sessionID)
-	if err != nil {
-		// An invalid session or project path cannot improve on retry.
-		return nil, missingHistory(err)
-	}
-	text, err := readRemoteTail(ctx, exec, machine, path)
-	if err != nil {
-		return nil, err
-	}
-	items, parseErr := transcript.Parse(strings.NewReader(text))
-	if parseErr != nil && len(items) == 0 {
-		return nil, parseErr
-	}
-	return historyItems(items), nil
-}
-
-// remoteClaudeConfigDir asks the remote shell for Claude Code's config
-// directory. CLAUDE_CONFIG_DIR may be set there; otherwise $HOME/.claude is
-// the CLI's default. The answer must be an absolute path; it is never
-// guessed from this machine's home.
-func remoteClaudeConfigDir(ctx context.Context, exec execCaller, machine string) (string, error) {
-	result, err := exec.Exec(ctx, hc.ExecSpec{
-		On:      machine,
-		Line:    remoteConfigLine,
-		Timeout: remoteHomeTimeout,
-	})
-	if err != nil {
-		return "", fmt.Errorf("remote claude dir: %w", err)
-	}
-	dir, err := homeFromExec(result, nil)
-	if err != nil {
-		return "", fmt.Errorf("remote claude dir: %w", err)
-	}
-	return dir, nil
-}
-
-// remoteSessionPath mirrors transcript.FindSession without a local stat:
-// <config>/projects/<encoded project path>/<session>.jsonl. The path is
-// encoded exactly as the document gives it: it names the remote machine's
-// directory, and resolving symlinks here would consult this machine's
-// filesystem instead of the remote one.
-func remoteSessionPath(config, projectPath, sessionID string) (string, error) {
-	if sessionID == "" {
-		return "", errors.New("transcript: empty session ID")
-	}
-	name := sessionID
-	if !strings.HasSuffix(name, ".jsonl") {
-		name += ".jsonl"
-	}
-	if filepath.Base(name) != name || name == "." || name == ".." {
-		return "", fmt.Errorf("transcript: session ID %q is not a base name", sessionID)
-	}
-	if !filepath.IsAbs(projectPath) {
-		return "", fmt.Errorf("transcript: project path %q is not absolute", projectPath)
-	}
-	encoded := encodeProjectDir(projectPath)
-	if encoded == "" {
-		return "", fmt.Errorf("transcript: project path %q has no directory name", projectPath)
-	}
-	return filepath.Join(config, "projects", encoded, name), nil
-}
-
-// readRemoteTail runs tail -c on the project's machine. Argv is used, not a
-// shell line, so the path needs no quoting. A nonzero exit and a timeout are
-// read failures; hc's first-8-MB stdout cap matches remoteTailBytes.
-// Truncated output is an error: hc keeps the first bytes it saw, so the
-// newest part of the tail (the most recent history) would be missing.
-func readRemoteTail(ctx context.Context, exec execCaller, machine, path string) (string, error) {
-	result, err := exec.Exec(ctx, hc.ExecSpec{
-		On:      machine,
-		Argv:    []string{"tail", "-c", strconv.Itoa(remoteTailBytes), path},
-		Timeout: remoteReadTimeout,
-	})
-	if err != nil {
-		if spawnMissing(err) {
-			return "", missingHistory(err)
-		}
-		return "", fmt.Errorf("read transcript: %w", err)
-	}
-	if result.TimedOut {
-		return "", errors.New("read transcript: timed out")
-	}
-	if result.Code == nil {
-		return "", errors.New("read transcript: ended without an exit code")
-	}
-	if *result.Code != 0 {
-		msg := strings.TrimSpace(result.Stderr)
-		if tailUnavailable(*result.Code, msg) {
-			if msg == "" {
-				msg = fmt.Sprintf("exited %d", *result.Code)
-			}
-			return "", missingHistory(fmt.Errorf("read transcript: %s", msg))
-		}
-		if msg != "" {
-			return "", fmt.Errorf("read transcript: %s", msg)
-		}
-		return "", fmt.Errorf("read transcript exited %d", *result.Code)
-	}
-	if result.Truncated {
-		return "", errors.New("read transcript: remote output was truncated; newest history may be missing")
-	}
-	return result.Stdout, nil
-}
-
-// tailUnavailable recognizes the permanent cases: the session file does not
-// exist, or the remote has no tail. Everything else (permission, transport,
-// timeout) may be transient.
-func tailUnavailable(code int32, stderr string) bool {
-	if code == 127 { // shell convention for "command not found"
-		return true
-	}
-	msg := strings.ToLower(stderr)
-	return strings.Contains(msg, "no such file or directory") ||
-		strings.Contains(msg, "not found")
-}
-
-// spawnMissing recognizes hc's spawn_failed for a program the machine does
-// not have, as when a minimal remote lacks tail. That is permanent, unlike a
-// transport error.
-func spawnMissing(err error) bool {
-	var rpc *hc.RPCError
-	if !errors.As(err, &rpc) {
-		return false
-	}
-	msg := strings.ToLower(rpc.Message)
-	return strings.Contains(msg, "cannot start") &&
-		(strings.Contains(msg, "no such file") || strings.Contains(msg, "not found"))
 }
 
 // applyChatHistory installs a finished replay. Nothing is written if the

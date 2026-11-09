@@ -58,22 +58,28 @@ func (a *App) adoptLegacyOrch(c *chatState) {
 	c.orch = a.orch
 }
 
+// chatSidecarCwd is the working directory a chat's orchestrator sidecar
+// runs in. The sidecar always runs on this machine, so only a local project
+// can supply it: a remote project's path (say /srv/app) does not exist here
+// and would make exec chdir fail. A chat with no project, or with a remote
+// project, runs in the app cwd. The transcript replay resolves its directory
+// from this same cwd, so history and sidecar cannot drift apart.
+func chatSidecarCwd(appCwd string, project *Project) string {
+	if project != nil && project.Path != "" && project.Machine == "" {
+		return project.Path
+	}
+	return appCwd
+}
+
 // chatPrompt composes one chat's system prompt and cwd. The supervisor
 // rules always come with the runtime facts, so the orchestrator knows its
 // own cwd and machine even when the chat has no project. The project and
 // chat sections then scope every worker it starts.
 func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
-	cwd = a.cwd
 	if p, ok := a.projectByID(c.meta.ProjectID); ok {
 		project = &p
-		// The sidecar runs on this machine. Only a local project's path can
-		// be its working directory; a remote path (say /srv/app) does not
-		// exist here and would make exec chdir fail. Remote work goes
-		// through hc, which the project contract in the prompt describes.
-		if p.Path != "" && p.Machine == "" {
-			cwd = p.Path
-		}
 	}
+	cwd = chatSidecarCwd(a.cwd, project)
 	prompt = claude.SupervisorPrompt + claude.EnvironmentPrompt(cwd)
 	if project != nil {
 		prompt += ProjectPrompt(*project)

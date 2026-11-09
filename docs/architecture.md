@@ -341,10 +341,10 @@ type Chat struct {
   - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
   - 权限模式：composer 的模型、推理强度、权限模式三个选择 chip 已移除；按 chat 保存的 `model`/`effort`/`mode` 仍在启动时使用，有 live sidecar 时 `set_permission_mode` 仍可热更新（不重启），等匹配的 `permission_mode` 确认才结束 pending；写失败或 scope 错误保留旧状态并提示。sidecar 启动期间的选择在就绪后补发；存储或默认模式产生请求时仍追加下面的内联审批卡片。
   - 审批：`permission_request` 在所属 chat 追加一张 `ChatPermission` 内联卡片（按 request id 去重；工具、输入摘要、SDK prompt/理由、允许一次 / 拒绝）。决定经 `permission_decision` 发给侧车；写失败把卡片恢复为 pending 并追加错误行。sidecar 重启、退出、启动失败或收到 `permission_expired` 时，未决卡片标记「已失效」。非活动 chat 的请求走通知。
-- **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。每个 chat 的 sidecar 以自己项目的 path 为 cwd，并在 system prompt 中追加该项目的 `ProjectPrompt`。
+- **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。编排器始终在本机，所以本机项目的 sidecar 以项目 path 为 cwd；远端项目的 path 在本机不存在，sidecar 改用 jijm 的 cwd。system prompt 中追加该项目的 `ProjectPrompt`。
 - **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
-- **消息**：只在内存，不写 doc（同 8.4）。重启后从该 chat 项目（没有项目时用默认 cwd）所在机器的 Claude transcript 回放；本机与远端都只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
+- **消息**：只在内存，不写 doc（同 8.4）。编排器及其 transcript 始终在本机，重启后从本机 Claude transcript 回放：目录按该 chat 的 sidecar cwd 编码（本机项目用项目 path，远端项目或无项目用 jijm 的 cwd），只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
 - **管理**：侧栏 chat 列表、Runs 和项目共用顶部过滤框；空白分词，所有词都命中才显示，Esc 清空。chat 双击或右键菜单重命名，名称折叠空白、最多 64 字符，空名拒绝。关闭图标或右键删除先弹确认，确认框写明仍在运行的 worker 数量和「消息、草稿和面板将移除」；删除只关闭该 chat 的 sidecar 并从 `jijm.chats` 移除元数据，worker 继续留在 hc。删除活动 chat 后选相邻 chat；列表为空时新建默认 chat。项目删除同理；删除当前项目时若有编排器 turn 在跑则拒绝。
 - **并行**：tab 切走只换视图，后台 chat 的 sidecar、事件流和 working 状态继续；每个 chat 的 sidecar 只关自己的会话，不触碰其它 chat 或 worker。
 
@@ -381,12 +381,12 @@ Shell 从 composer 下方独立紧凑行展开内嵌抽屉，参与聊天列布�
 
 ### 4.10 历史回放（transcript）
 
-消息不持久化；重启或新 chat 选中后，从项目所在机器的 Claude Code transcript 回放（4.7）。
+消息不持久化；重启或新 chat 选中后，从本机 Claude Code transcript 回放（4.7）。编排器及其 transcript 始终在本机；远端项目的编排器在 jijm 的 cwd 运行，transcript 也记在该 cwd 的目录下。
 
 - **项目目录编码**：与 Claude Code 一致。每个 UTF-16 code unit 中非 `[A-Za-z0-9]` 的字符都变成 `-`；emoji 在 JavaScript 里是代理对，因此变成两个 `-`。编码名超过 200 个 code unit 时截断为 200 个，再追加 `-` 和完整路径的 base36 hash（31 哈希、32 位回绕）。
-- **符号链接**：本机先 `filepath.EvalSymlinks` 取物理路径再编码（CLI 用物理 cwd；macOS 的 `/tmp` 指向 `/private/tmp`），无法解析时用原路径。远端不做符号链接解析，直接用存储的绝对路径编码；远端项目路径本身是符号链接时可能对不上 transcript 目录。
-- **读取窗口**：本机与远端都只读尾部 8 MiB。本机 `ReadAt` 从文件尾读取，切在行中间的第一行丢弃；远端用 `machine.exec tail -c 8388608`。hc 的 `machine.exec` stdout 上限也是 8 MB，输出被 `Truncated` 时按失败处理，因为留下的是头部、最新历史会缺。
-- **失败分类**：transcript/session 不存在、session 路径非法、远端没有 `tail` 是永久失败，标记为已尝试并只留一条提示；传输、超时、截断是瞬时失败，清除 `historyTried`，下次选中 chat 或 hc 重连时重试。
+- **符号链接**：编码前先 `filepath.EvalSymlinks` 取物理路径（CLI 用物理 cwd；macOS 的 `/tmp` 指向 `/private/tmp`），无法解析时用原路径。
+- **读取窗口**：只读本机文件尾部 8 MiB。`ReadAt` 从文件尾读取，切在行中间的第一行丢弃；单行超过窗口时没有完整记录，回放为空。
+- **失败分类**：transcript/session 不存在、session 路径非法是永久失败，标记为已尝试并只留一条提示；读取错误（权限、I/O、解析）是瞬时失败，清除 `historyTried`，下次选中 chat 时重试。回放从不调用 hc，也不访问远端文件。
 - **live run 不阻塞回放**：run 卡片不算对话行。回放只要求该 chat 还没有 `hist:` 行和失败提示；有 live run 卡片时仍会回放，完成后由 `syncChats` 把卡片重新加回。
 - **晚到的回放不丢**：读进行中输入的 live 行不会让结果作废；回放行排在它们之前，transcript 与 live 都有的同 Kind+Text 行只保留 live 一份（保留其 id、图片和未送达标记），默认标题取 transcript 的第一条用户消息。结果仍在 chat 已删除、generation 变化、session/project 已变或已有 `hist:`/失败提示时丢弃。
 - **项目列表未到的重试**：跳过回放时记住 `historyPending`；`jijm.projects` 到达后重试，即使期间已经输入。成功或永久失败后清除该标记。
@@ -705,7 +705,7 @@ type ChatItem struct {
 - `permission_request` 不是 SDK 事件，而是 sidecar 的 `canUseTool` 审批帧；Go 为每个 request id 建一张 `ChatPermission` 卡片，`permission_expired` 或 sidecar 生命周期结束把它标记为已失效。输入摘要只保留命令行、文件路径、pattern/path、url 或紧凑 JSON 的单行版本（约 400 rune），不写日志。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
 - **图片**：用户附件在内存里保留字节和解码结果；写进 `settings`、`jijm.chats` 或 transcript 的只有会话文本。回放时 transcript 只告诉「这里有一张图」，所以按数量生成 `Placeholder`，不重新读 base64。assistant 文本里的本地 Markdown 图片另行按路径加载（10.7）。
-- **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从项目（或默认 cwd）所在机器的 Claude transcript 回放（本机与远端都只读尾部 8 MiB，编码与失败规则见 4.10）；只回放还没有消息的 chat，run 卡片不阻塞回放，失败留一条提示。
+- **历史归属**：聊天历史不另存。重启后用各 chat 的 session id 从本机 Claude transcript 回放（编排器始终在本机；目录按本机项目 path 或 jijm 的 cwd 编码，只读尾部 8 MiB，编码与失败规则见 4.10）；只回放还没有消息的 chat，run 卡片不阻塞回放，失败留一条提示。
 
 ---
 
@@ -1024,7 +1024,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 | 文件浏览（列目录） | v1 面板 | `machine.exec --on box ls -1Ap -- <dir>` | 只读；不能越过 Run 的 cwd / 项目根 |
 | 文本文件显示 | v1 面板 | `file.read --on box <path>` | 只读；预览 512 KB，含 NUL 视为二进制 |
 | 文本文件编辑 | 已实现 | 目标机器 Python 3 helper | UTF-8、≤128 KiB；内存草稿，版本检查后保存；不同步，外部不守锁写入仍可能竞争 |
-| Claude transcript 回放 | v1 | 本机与远端都只读尾部 8 MiB（本机 `ReadAt`，远端 `machine.exec tail -c`） | 失败留一条提示；瞬时错误可重试；远端符号链接路径可能对不上 |
+| Claude transcript 回放 | v1 | 本机只读尾部 8 MiB（`ReadAt`）；目录按 sidecar cwd 编码 | 失败留一条提示；瞬时错误可重试 |
 | Browser（外部网站） | v1 面板 | mygo `ui.WebView`（本机内核） | 与远端无关；页面只在真实窗口渲染 |
 | Browser（远端 dev server） | 需额外通路 | Tailscale Serve / `ssh -L` 转发，或远端 headless + CDP | hc 不做端口转发；GUI 不管 Tailscale |
 | 远程投屏 / 远程桌面 | M6 | VNC / OS 屏幕共享 / CDP | 独立认证与加密，不塞进 hc |
@@ -1090,8 +1090,8 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - 图片字节只在内存和发往编排器的消息里，不写 settings、`jijm.chats` 或 transcript。
 - **Chat**
   - 消息不持久化，只有 `jijm.chats` 元数据；删除 chat 会丢掉内存消息与草稿。
-  - 历史回放只对还没有 `hist:` 行和失败提示的 chat 生效，run 卡片不算行；读期间输入的 live 行不阻塞回放，回放行排在它们之前并去重。本机与远端都只读尾部 8 MiB，被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
-  - 项目目录名按 Claude Code 的 UTF-16 code unit 规则编码；本机先解析符号链接，远端不解析，远端项目路径本身是符号链接时可能找不到 transcript。
+  - 历史回放只对还没有 `hist:` 行和失败提示的 chat 生效，run 卡片不算行；读期间输入的 live 行不阻塞回放，回放行排在它们之前并去重。只读本机文件尾部 8 MiB，被切掉的第一行丢弃。瞬时失败可重试，transcript 缺失不再重试。
+  - 编排器及其 transcript 始终在本机；项目目录名按 Claude Code 的 UTF-16 code unit 规则编码，编码前先解析符号链接。远端项目的 sidecar 用 jijm 的 cwd，transcript 也记在该 cwd 的目录下，不从远端读取。
   - 有 turn 在跑时发送会被拒绝（一次 toast），不会排队成下一 turn。
   - chat/项目名称最多 64 字符；空名拒绝。
   - 聊天内搜索只搜活动 chat 已渲染的行，纯子串、大小写不敏感，不搜图片、不跨 chat；查询不写 settings，关闭后只保留查询、不保留匹配。
