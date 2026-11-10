@@ -246,6 +246,59 @@ final class LocalDocsTests: XCTestCase {
         XCTAssertEqual(loaded.textChunks.count, 2)
     }
 
+    func testChatItemExistsReportsStoredItems() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 10_000 })
+
+        XCTAssertFalse(try docs.chatItemExists("c1", itemID: "missing"))
+        let id = try docs.appendChatItem("c1", id: "i1", kind: "user", text: "hi")
+        XCTAssertEqual(id, "i1")
+        XCTAssertTrue(try docs.chatItemExists("c1", itemID: id))
+        XCTAssertFalse(try docs.chatItemExists("c1", itemID: "other"))
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 20_000 })
+        defer { try? reopened.close() }
+        XCTAssertTrue(try reopened.chatItemExists("c1", itemID: "i1"))
+    }
+
+    func testSetChatItemFieldsSkipsUnchangedValues() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 10_000 })
+        let itemID = try docs.appendChatItem("c1", kind: "tool", fields: [
+            "tool_name": .string("Bash"),
+            "tool_done": .bool(false),
+        ])
+        let store = try DocStore(directory: directory.path)
+        let before = try store.readChatOps("c1").count
+        XCTAssertEqual(before, 3, "item.add plus two initial fields")
+
+        try docs.setChatItemFields("c1", itemID: itemID, fields: [
+            "tool_name": .string("Bash"),
+            "tool_done": .bool(false),
+            "tool_ok": .bool(true),
+        ])
+        XCTAssertEqual(try store.readChatOps("c1").count, before + 1, "only tool_ok changed")
+
+        try docs.setChatItemFields("c1", itemID: itemID, fields: [
+            "tool_name": .string("Bash"),
+            "tool_done": .bool(false),
+            "tool_ok": .bool(true),
+        ])
+        XCTAssertEqual(
+            try store.readChatOps("c1").count, before + 1,
+            "a repeated snapshot must not append duplicate field ops"
+        )
+
+        let item = try XCTUnwrap(try docs.loadChatItems("c1").first)
+        XCTAssertEqual(item.string("tool_name"), "Bash")
+        XCTAssertEqual(item.bool("tool_done"), false)
+        XCTAssertEqual(item.bool("tool_ok"), true)
+        try docs.close()
+    }
+
     // MARK: - Clock
 
     func testClockRollbackStillWinsAgainstOlderStamp() throws {

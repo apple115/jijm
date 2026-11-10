@@ -376,6 +376,16 @@ final class LocalDocs: @unchecked Sendable {
 
     // MARK: - Chat items
 
+    /// Whether the chat document holds an item. A missing document reads as
+    /// empty rather than an error.
+    func chatItemExists(_ chatID: String, itemID: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard Self.validChatID(chatID) else { throw LocalDocsError.invalidChatID(chatID) }
+        return try chatDocument(chatID).items[itemID] != nil
+    }
+
     /// Loads one chat's transcript ordered by `(hlc, author, item id)` with
     /// materialized text and the effective permission state.
     func loadChatItems(_ chatID: String) throws -> [LocalChatItem] {
@@ -497,10 +507,15 @@ final class LocalDocs: @unchecked Sendable {
         try ensureOpen()
         try ensureWritableChat(chatID)
         let chat = try chatDocument(chatID)
-        guard chat.items[itemID] != nil else {
+        guard let item = chat.items[itemID] else {
             throw LocalDocsError.unknownItem(chatID: chatID, itemID: itemID)
         }
         for name in fields.keys.sorted() {
+            // Full chat snapshots repeat every field. Writing an equal value
+            // would append an op per field on every snapshot; skip it.
+            if let current = item.fields?[name]?.value, current == fields[name] {
+                continue
+            }
             var payload = Payload()
             payload.id = itemID
             payload.field = name

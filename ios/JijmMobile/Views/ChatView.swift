@@ -600,44 +600,76 @@ struct ChatView: View {
         return HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: 72)
 
-            VStack(alignment: .trailing, spacing: hasImages && !text.isEmpty ? 2 : 0) {
-                if hasImages {
-                    ChatImageStrip(
-                        chatID: chatID,
-                        itemID: message.id,
-                        images: message.images,
-                        onOpen: { openViewer(itemID: message.id, image: $0) }
-                    )
-                }
+            VStack(alignment: .trailing, spacing: 3) {
+                VStack(alignment: .trailing, spacing: hasImages && !text.isEmpty ? 2 : 0) {
+                    if hasImages {
+                        ChatImageStrip(
+                            chatID: chatID,
+                            itemID: message.id,
+                            images: message.images,
+                            onOpen: { openViewer(itemID: message.id, image: $0) }
+                        )
+                    }
 
-                if !text.isEmpty {
-                    InlineText(markdown: text)
-                        .textual.inlineStyle(MarkdownStyle.inline)
-                        .font(Theme.text(15))
-                        .lineSpacing(4)
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        // With pictures the bubble's own inset supplies most of
-                        // the gap; text-only bubbles keep the original padding.
-                        .padding(.horizontal, hasImages ? 7 : 13)
-                        .padding(.vertical, hasImages ? 4 : 10)
-                        .accessibilityIdentifier(identifier)
-                        .accessibilityLabel(text)
+                    if !text.isEmpty {
+                        InlineText(markdown: text)
+                            .textual.inlineStyle(MarkdownStyle.inline)
+                            .font(Theme.text(15))
+                            .lineSpacing(4)
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // With pictures the bubble's own inset supplies most of
+                            // the gap; text-only bubbles keep the original padding.
+                            .padding(.horizontal, hasImages ? 7 : 13)
+                            .padding(.vertical, hasImages ? 4 : 10)
+                            .accessibilityIdentifier(identifier)
+                            .accessibilityLabel(text)
+                    }
+                }
+                .padding(hasImages ? 6 : 0)
+                .background(
+                    Theme.bubble,
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 16,
+                        bottomLeadingRadius: 16,
+                        bottomTrailingRadius: 6,
+                        topTrailingRadius: 16,
+                        style: .continuous
+                    )
+                )
+
+                if let status = message.itemStatus {
+                    statusRow(status, messageID: message.id)
                 }
             }
-            .padding(hasImages ? 6 : 0)
-            .background(
-                Theme.bubble,
-                in: UnevenRoundedRectangle(
-                    topLeadingRadius: 16,
-                    bottomLeadingRadius: 16,
-                    bottomTrailingRadius: 6,
-                    topTrailingRadius: 16,
-                    style: .continuous
-                )
-            )
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// The phone's honest progress under a sent bubble. Only a failed or
+    /// interrupted host execution offers retry; nothing animates.
+    private func statusRow(_ status: ItemSyncStatus, messageID: String) -> some View {
+        HStack(spacing: 2) {
+            Text(status.label)
+                .accessibilityIdentifier("chat.message.status")
+
+            if status.canRetry {
+                Button {
+                    model.retryMessage(chatID: chatID, itemID: messageID)
+                } label: {
+                    Text("重试")
+                        .font(Theme.text(11, weight: .medium))
+                        .foregroundStyle(Theme.faint)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.message.retry")
+                .accessibilityLabel("重试")
+            }
+        }
+        .font(Theme.text(11))
+        .foregroundStyle(Theme.faint)
     }
 
     private func openViewer(itemID: String, image: ChatImageRefPayload) {

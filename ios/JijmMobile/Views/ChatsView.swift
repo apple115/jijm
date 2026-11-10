@@ -117,7 +117,11 @@ struct ChatsView: View {
         case .reconnecting(let attempt):
             return "未连接 · 正在重试（第 \(attempt) 次）"
         default:
-            return model.pairing == nil ? "未连接 · 显示上次同步的内容" : "未连接 Mac"
+            if model.pairing == nil {
+                return "未连接 · 显示上次同步的内容"
+            }
+            // A paired phone with a restored list can read and write locally.
+            return model.chats.isEmpty ? "未连接 Mac" : "离线 · 本地可用"
         }
     }
 

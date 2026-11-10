@@ -35,6 +35,9 @@ final class AppModel {
     private(set) var shellText: String = ""
     private(set) var shellWatched = false
     private(set) var notice: String?
+    /// True when the local document directory could not be opened. Live
+    /// events still project, but nothing is stored for offline use.
+    private(set) var localDocsUnavailable = false
     /// Preferences key shared by the Settings toggle and the notifier.
     static let notificationsKey = "jijm.notifications"
     /// Latest settings projection per chat, applied from `chat.settings`
@@ -101,16 +104,13 @@ final class AppModel {
     private let client: any JijmClientProtocol
     private let now: () -> Date
     private let calendar: Calendar
-    private let cache: LocalCache
+    /// The phone's durable document store; nil when it could not be opened.
+    private let docs: LocalDocs?
     private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
-
-    /// Raw item payloads behind `threads`, kept so the cache stores protocol
-    /// data and deltas can merge without re-projection loss.
-    private var threadItems: [String: [ChatItemPayload]] = [:]
-    private var cachedChats: ChatsEventPayload?
-    private var cachedProjects: ProjectsEventPayload?
-    private var recentChatIDs: [String] = []
+    /// Threads already hydrated from `docs`, so repeated view calls do not
+    /// re-read and re-sort a document they have seen.
+    private var loadedThreadIDs: Set<String> = []
     /// Whether the app is in the foreground. A pending card that arrives while
     /// the app is active is already on screen; only background arrivals alert.
     private var appIsActive = true
@@ -131,13 +131,13 @@ final class AppModel {
         client: any JijmClientProtocol = JijmClient(),
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current,
-        cache: LocalCache = LocalCache(),
+        docs: LocalDocs? = nil,
+        docsDirectory: URL? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.client = client
         self.now = now
         self.calendar = calendar
-        self.cache = cache
         self.defaults = defaults
         let storedProfile = defaults.string(forKey: Self.computerProfileKey)
         let profile = storedProfile.flatMap {
@@ -146,9 +146,29 @@ final class AppModel {
         self.computerProfile = profile
         self.computerProfileManual = defaults.bool(forKey: Self.computerProfileManualKey)
         self.computerEffectiveProfile = profile
-        // Restore synchronously: the list and recent threads should exist on
+        // `docsDirectory` is a test seam: production opens the default
+        // Application Support directory. A failed open leaves the model
+        // usable for live events and says offline storage is unavailable.
+        let localDocs: LocalDocs?
+        if let docs {
+            localDocs = docs
+        } else if let docsDirectory {
+            localDocs = try? LocalDocs(directory: docsDirectory)
+        } else {
+            localDocs = try? LocalDocs()
+        }
+        self.docs = localDocs
+        if let localDocs {
+            if let warning = localDocs.loadWarning {
+                self.notice = warning
+            }
+        } else {
+            self.localDocsUnavailable = true
+            self.notice = "本地文档不可用，离线内容不会保存"
+        }
+        // Restore synchronously: the chat list and projects should exist on
         // the first frame, before the event loop or the network does anything.
-        loadCache()
+        restoreFromDocs()
         startEventLoop()
         Task { [weak self] in
             guard let self else { return }
@@ -160,21 +180,79 @@ final class AppModel {
         }
     }
 
-    private func loadCache() {
-        guard let state = cache.load() else { return }
-        if let chats = state.chats {
-            applyChats(chats, cacheRestore: true)
+    /// Projects the workspace document into the list and project rows.
+    /// Threads hydrate lazily through `messages(for:)`; both happen before any
+    /// event arrives.
+    private func restoreFromDocs() {
+        guard let docs else { return }
+        let snapshot = docs.workspaceSnapshot()
+
+        projects = snapshot.projects
+            .filter { !$0.value.deleted }
+            .sorted { left, right in
+                if left.value.createdAt != right.value.createdAt {
+                    return left.value.createdAt < right.value.createdAt
+                }
+                return left.key < right.key
+            }
+            .map { (id, project) in
+                let hostName = snapshot.hosts[project.hostId]?.name
+                let machine: String?
+                if let hostName, !hostName.isEmpty {
+                    machine = hostName
+                } else {
+                    machine = project.hostId.isEmpty ? nil : project.hostId
+                }
+                return ProjectSummary(
+                    id: id,
+                    name: project.name,
+                    machine: machine,
+                    path: project.path
+                )
+            }
+
+        let mapped = snapshot.chats
+            .filter { !$0.value.deleted }
+            .map { (id, chat) -> ChatSummary in
+                let updated = Date(timeIntervalSince1970: Double(chat.updatedAt) / 1000)
+                let projectName: String
+                if let project = snapshot.projects[chat.projectId], !project.name.isEmpty {
+                    projectName = project.name
+                } else {
+                    projectName = chat.projectId
+                }
+                return ChatSummary(
+                    id: id,
+                    title: chat.title.isEmpty ? "未命名对话" : chat.title,
+                    project: projectName,
+                    time: timeText(for: updated),
+                    preview: Self.preview(chatID: id, docs: docs),
+                    status: .idle,
+                    day: dayGroup(for: updated),
+                    needsApproval: false,
+                    runID: nil,
+                    projectID: chat.projectId,
+                    updatedMS: chat.updatedAt
+                )
+            }
+        chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
+        rebuildFilters()
+    }
+
+    /// The last non-empty item text, first line only, for the list row.
+    private static func preview(chatID: String, docs: LocalDocs) -> String {
+        guard let items = try? docs.loadChatItems(chatID) else { return "" }
+        for item in items.reversed() {
+            guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            let firstLine = item.text
+                .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                .first
+                .map(String.init) ?? ""
+            return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(80))
         }
-        if let projects = state.projects {
-            applyProjects(projects, cacheRestore: true)
-        }
-        for (chatID, thread) in state.threads {
-            threadItems[chatID] = thread.items
-            threads[chatID] = thread.items.map(Self.message(from:))
-        }
-        chatVersions = state.chatVersions
-        syncEpoch = state.syncEpoch
-        recentChatIDs = state.recentChatIDs
+        return ""
     }
 
     private func startEventLoop() {
@@ -227,7 +305,6 @@ final class AppModel {
             }
             if let epoch = payload.syncEpoch, epoch != syncEpoch {
                 syncEpoch = epoch
-                persistCache()
             }
             lastSync = now()
         case .notice(let payload):
@@ -254,8 +331,19 @@ final class AppModel {
         }
     }
 
-    private func applyChats(_ payload: ChatsEventPayload, cacheRestore: Bool = false) {
-        cachedChats = payload
+    private func applyChats(_ payload: ChatsEventPayload) {
+        // A payload from one host must not tombstone rows another host owns,
+        // so an omitted chat simply stays as it is.
+        if let docs {
+            for dto in payload.chats {
+                try? docs.upsertChat(
+                    id: dto.id,
+                    title: dto.title,
+                    projectID: dto.projectID,
+                    updatedAt: dto.updatedMS
+                )
+            }
+        }
         let current = now()
         let mapped = payload.chats.map { dto -> ChatSummary in
             let updated = dto.updatedMS.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? current
@@ -274,29 +362,24 @@ final class AppModel {
                 updatedMS: dto.updatedMS ?? 0
             )
         }
-        notifyNewAttention(mapped, cacheRestore: cacheRestore)
+        notifyNewAttention(mapped)
         chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         rebuildFilters()
-        if cacheRestore {
-            return
-        }
         lastSync = current
-        persistCache()
     }
 
     /// Posts a local notification only when a chat moves from “nothing to do”
     /// (or a different kind of card) to a pending approval/question while the
     /// app is in the background. iOS may suspend the app after a short while;
     /// the Settings copy says so instead of promising push delivery.
-    private func notifyNewAttention(_ mapped: [ChatSummary], cacheRestore: Bool) {
+    private func notifyNewAttention(_ mapped: [ChatSummary]) {
         var current: [String: ChatAttention] = [:]
         for chat in mapped where chat.needsApproval {
             current[chat.id] = chat.needsAnswer ? .answer : .approval
         }
         let previous = seenAttention
         seenAttention = current
-        guard !cacheRestore,
-              !appIsActive,
+        guard !appIsActive,
               defaults.bool(forKey: Self.notificationsKey) else { return }
         for chat in mapped {
             guard let kind = current[chat.id], previous[chat.id] != kind else { continue }
@@ -308,17 +391,17 @@ final class AppModel {
         }
     }
 
-    private func applyProjects(_ payload: ProjectsEventPayload, cacheRestore: Bool = false) {
-        cachedProjects = payload
+    private func applyProjects(_ payload: ProjectsEventPayload) {
+        if let docs {
+            for dto in payload.projects {
+                try? docs.upsertProject(id: dto.id, name: dto.name, path: dto.path)
+            }
+        }
         projects = payload.projects.map {
             ProjectSummary(id: $0.id, name: $0.name, machine: $0.machine, path: $0.path)
         }
         rebuildFilters()
-        if cacheRestore {
-            return
-        }
         lastSync = now()
-        persistCache()
     }
 
     private func applyRuns(_ payload: RunsEventPayload) {
@@ -345,48 +428,283 @@ final class AppModel {
     }
 
     private func applyChat(_ payload: ChatEventPayload) {
-        threadItems[payload.chatID] = payload.items
+        persist(items: payload.items, chatID: payload.chatID)
         threads[payload.chatID] = payload.items.map(Self.message(from:))
+        loadedThreadIDs.insert(payload.chatID)
         if let version = payload.version {
             chatVersions[payload.chatID] = version
         }
         currentChatID = payload.chatID
         lastSync = now()
-        persistCache()
     }
 
     /// Applies an incremental thread update. Items replace by ID, new IDs
-    /// append in payload order, and removed IDs disappear. A reset replaces
-    /// the thread with the payload's full snapshot.
+    /// append in payload order, and removed IDs disappear from the projection
+    /// only: the document model is grow-only, so stored history keeps them.
+    /// A reset replaces the thread with the payload's full snapshot.
     private func applyChatDelta(_ payload: ChatDeltaPayload) {
+        persist(items: payload.upsert, chatID: payload.chatID)
         let removed = Set(payload.remove)
-        var items: [ChatItemPayload]
+        var items: [ChatMessage]
         if payload.reset {
-            items = payload.upsert.filter { !removed.contains($0.id) }
+            items = payload.upsert
+                .filter { !removed.contains($0.id) }
+                .map(Self.message(from:))
         } else {
-            items = threadItems[payload.chatID] ?? []
+            if !loadedThreadIDs.contains(payload.chatID) {
+                loadThread(payload.chatID)
+            }
+            items = threads[payload.chatID] ?? []
             var indexByID: [String: Int] = [:]
             for (index, item) in items.enumerated() {
                 indexByID[item.id] = index
             }
             for item in payload.upsert {
+                let message = Self.message(from: item)
                 if let index = indexByID[item.id] {
-                    items[index] = item
+                    items[index] = message
                 } else {
                     indexByID[item.id] = items.count
-                    items.append(item)
+                    items.append(message)
                 }
             }
             if !removed.isEmpty {
                 items.removeAll { removed.contains($0.id) }
             }
         }
-        threadItems[payload.chatID] = items
-        threads[payload.chatID] = items.map(Self.message(from:))
+        threads[payload.chatID] = items
+        loadedThreadIDs.insert(payload.chatID)
         chatVersions[payload.chatID] = payload.version
         currentChatID = payload.chatID
         lastSync = now()
-        persistCache()
+    }
+
+    /// Writes the upserted rows into the chat document. New rows append;
+    /// existing rows update their text and only changed LWW fields, so a full
+    /// snapshot does not grow the op log with duplicate values.
+    private func persist(items: [ChatItemPayload], chatID: String) {
+        guard let docs else { return }
+        let author = itemAuthor(chatID: chatID, docs: docs)
+        let createdMs = Int64(now().timeIntervalSince1970 * 1000)
+        for item in items {
+            let fields = Self.fields(from: item)
+            do {
+                if try docs.chatItemExists(chatID, itemID: item.id) {
+                    if let text = item.text {
+                        try docs.setChatItemText(chatID, itemID: item.id, text: text)
+                    }
+                    if !fields.isEmpty {
+                        try docs.setChatItemFields(chatID, itemID: item.id, fields: fields)
+                    }
+                } else {
+                    try docs.appendChatItem(
+                        chatID,
+                        id: item.id,
+                        kind: item.kind,
+                        author: author,
+                        createdMs: createdMs,
+                        text: item.text,
+                        fields: fields
+                    )
+                }
+            } catch {
+                // The document is the offline copy; a failed write must not
+                // break the live projection.
+            }
+        }
+    }
+
+    /// The chat row's host, or "host" when the row only carries this phone's
+    /// placeholder id (a phone-created row defaults to the device id).
+    private func itemAuthor(chatID: String, docs: LocalDocs) -> String {
+        let hostID = docs.workspaceSnapshot().chats[chatID]?.hostId ?? ""
+        if !hostID.isEmpty, hostID != docs.deviceID {
+            return hostID
+        }
+        return "host"
+    }
+
+    /// Rebuilds a row from its chat document, with the same kind mapping as
+    /// the wire payload path and the host-owned execution status.
+    private func message(fromStored item: LocalChatItem) -> ChatMessage {
+        let questions = Self.questions(from: item.fields["questions"])
+        let kind: ChatMessage.Kind
+        switch item.kind {
+        case "user":
+            kind = .user(item.text)
+        case "assistant":
+            kind = .orchestrator(item.text)
+        case "tool":
+            kind = .tool(
+                summary: item.string("tool_summary") ?? item.string("tool_name") ?? "工具",
+                detail: item.string("tool_detail") ?? ""
+            )
+        case "run":
+            kind = .runCard(runID: item.string("run_id") ?? "")
+        case "permission":
+            if !questions.isEmpty {
+                kind = .question
+            } else {
+                kind = .approval(
+                    command: item.text,
+                    hint: item.string("permission_note")
+                        ?? item.string("permission_error")
+                        ?? ""
+                )
+            }
+        default:
+            kind = .system(item.text)
+        }
+        return ChatMessage(
+            id: item.id,
+            kind: kind,
+            permissionID: item.int("permission_id"),
+            permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
+            images: Self.images(from: item.fields["images"]),
+            questions: questions,
+            questionAnswers: Self.answers(from: item.fields["question_answers"]),
+            itemStatus: status(for: item)
+        )
+    }
+
+    private func status(for item: LocalChatItem) -> ItemSyncStatus? {
+        if let exec = item.exec {
+            switch exec.state {
+            case "queued": return .queued
+            case "waiting_attachment": return .waitingAttachment
+            case "running": return .running
+            case "done": return .done
+            case "error", "failed": return .failed
+            case "interrupted": return .interrupted
+            default: return nil
+            }
+        }
+        if item.kind == "user", item.author == docs?.deviceID {
+            return .pendingSync
+        }
+        return nil
+    }
+
+    /// Wire payload fields stored as LWW item fields, so a relaunch can
+    /// rebuild the row without the desktop.
+    private static func fields(from item: ChatItemPayload) -> [String: JSONValue] {
+        var fields: [String: JSONValue] = [:]
+        if let value = item.runID { fields["run_id"] = .string(value) }
+        if let value = item.toolName { fields["tool_name"] = .string(value) }
+        if let value = item.toolDetail { fields["tool_detail"] = .string(value) }
+        if let value = item.toolSummary { fields["tool_summary"] = .string(value) }
+        if let value = item.toolDone { fields["tool_done"] = .bool(value) }
+        if let value = item.toolOK { fields["tool_ok"] = .bool(value) }
+        if let value = item.toolUnknown { fields["tool_unknown"] = .bool(value) }
+        if let value = item.permissionID { fields["permission_id"] = .int(value) }
+        if let value = item.permissionState { fields["permission_state"] = .string(value) }
+        if let value = item.permissionNote { fields["permission_note"] = .string(value) }
+        if let value = item.permissionError { fields["permission_error"] = .string(value) }
+        if let value = item.hasImages { fields["has_images"] = .bool(value) }
+        if let images = item.images {
+            fields["images"] = .array(images.map { image in
+                var object: [String: JSONValue] = [
+                    "index": .int(image.index),
+                    "name": .string(image.name),
+                ]
+                if let mediaType = image.mediaType {
+                    object["media_type"] = .string(mediaType)
+                }
+                return .object(object)
+            })
+        }
+        if let questions = item.questions {
+            fields["questions"] = .array(questions.map { question in
+                .object([
+                    "header": .string(question.header),
+                    "question": .string(question.question),
+                    "multi_select": .bool(question.multiSelect),
+                    "options": .array(question.options.map { option in
+                        var object: [String: JSONValue] = ["label": .string(option.label)]
+                        if let description = option.description {
+                            object["description"] = .string(description)
+                        }
+                        return .object(object)
+                    }),
+                ])
+            })
+        }
+        if let answers = item.questionAnswers {
+            fields["question_answers"] = .object(answers.mapValues { .string($0) })
+        }
+        return fields
+    }
+
+    private static func images(from value: JSONValue?) -> [ChatImageRefPayload] {
+        guard case .array(let entries)? = value else { return [] }
+        return entries.compactMap { entry in
+            guard case .object(let object) = entry else { return nil }
+            return ChatImageRefPayload(
+                index: intValue(object["index"]) ?? 0,
+                name: stringValue(object["name"]) ?? "",
+                mediaType: stringValue(object["media_type"])
+            )
+        }
+    }
+
+    private static func questions(from value: JSONValue?) -> [ChatQuestionPayload] {
+        guard case .array(let entries)? = value else { return [] }
+        return entries.compactMap { entry in
+            guard case .object(let object) = entry else { return nil }
+            let options: [ChatQuestionOptionPayload]
+            if case .array(let entries)? = object["options"] {
+                options = entries.compactMap { entry in
+                    guard case .object(let option) = entry else { return nil }
+                    return ChatQuestionOptionPayload(
+                        label: stringValue(option["label"]) ?? "",
+                        description: stringValue(option["description"])
+                    )
+                }
+            } else {
+                options = []
+            }
+            return ChatQuestionPayload(
+                header: stringValue(object["header"]) ?? "",
+                question: stringValue(object["question"]) ?? "",
+                multiSelect: boolValue(object["multi_select"]) ?? false,
+                options: options
+            )
+        }
+    }
+
+    private static func answers(from value: JSONValue?) -> [String: String] {
+        guard case .object(let object)? = value else { return [:] }
+        var answers: [String: String] = [:]
+        for (key, entry) in object {
+            if let text = stringValue(entry) {
+                answers[key] = text
+            }
+        }
+        return answers
+    }
+
+    private static func stringValue(_ value: JSONValue?) -> String? {
+        guard let value, case .string(let text) = value else { return nil }
+        return text
+    }
+
+    private static func intValue(_ value: JSONValue?) -> Int? {
+        guard let value else { return nil }
+        switch value {
+        case .int(let number):
+            return number
+        case .double(let number):
+            return Int(number)
+        case .string(let text):
+            return Int(text)
+        default:
+            return nil
+        }
+    }
+
+    private static func boolValue(_ value: JSONValue?) -> Bool? {
+        guard let value, case .bool(let flag) = value else { return nil }
+        return flag
     }
 
     private func applyTerminal(_ payload: TerminalEventPayload) {
@@ -446,8 +764,20 @@ final class AppModel {
         runs.first { $0.id == id }
     }
 
+    /// The thread, hydrated from the chat document on first access so stored
+    /// history is visible before any event. Later events update `threads`
+    /// incrementally and mark the thread loaded.
     func messages(for chatID: String) -> [ChatMessage] {
-        threads[chatID] ?? []
+        if !loadedThreadIDs.contains(chatID) {
+            loadThread(chatID)
+        }
+        return threads[chatID] ?? []
+    }
+
+    private func loadThread(_ chatID: String) {
+        loadedThreadIDs.insert(chatID)
+        guard let docs, let items = try? docs.loadChatItems(chatID) else { return }
+        threads[chatID] = items.map { message(fromStored: $0) }
     }
 
     func terminalText(for runID: String) -> String? {
@@ -556,12 +886,9 @@ final class AppModel {
             self.shellText = ""
             self.shellWatched = false
             self.filters = [.all]
-            self.threadItems = [:]
+            self.loadedThreadIDs = []
             self.chatVersions = [:]
             self.syncEpoch = nil
-            self.recentChatIDs = []
-            self.cachedChats = nil
-            self.cachedProjects = nil
             self.seenAttention = [:]
             self.chatSettings = [:]
             self.gitStates = [:]
@@ -580,17 +907,17 @@ final class AppModel {
             self.computerWatching = false
             self.computerResumeWindowID = nil
             self.computerEffectiveProfile = self.computerProfile
-            self.persistCache()
         }
     }
 
     func openChat(_ chatID: String) async {
         currentChatID = chatID
-        rememberRecentChat(chatID)
         // The client records the desired subscription even while offline and
         // replays it after reconnect; always tell it what the user is viewing.
-        // The cached version and epoch let the desktop answer with a delta.
-        let version = threadItems[chatID] != nil ? chatVersions[chatID] : nil
+        // A version learned this session lets the desktop answer with a delta;
+        // a restored thread has no desktop version, so the nil version and nil
+        // epoch correctly request the full thread.
+        let version = chatVersions[chatID]
         do {
             try await client.openChat(chatID, haveVersion: version, syncEpoch: syncEpoch)
         } catch {
@@ -611,9 +938,10 @@ final class AppModel {
         try? await client.closeChat()
     }
 
-    /// Sends through the client. Text, images, or both are accepted; a send
-    /// with neither is ignored. No optimistic row is inserted: the user
-    /// message arrives with the next `chat` snapshot (spec §10.2).
+    /// Sends through the client while connected. Offline, a text-only send is
+    /// written to the chat document and shown immediately as pending sync; it
+    /// never reaches the client. Pictures need a connection until the phone
+    /// has a blob store.
     func send(
         _ raw: String,
         chatID: String,
@@ -622,8 +950,7 @@ final class AppModel {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !images.isEmpty else { return false }
         guard connection.isReady else {
-            setNotice("未连接 Mac，无法发送")
-            return false
+            return sendOffline(text, chatID: chatID, images: images)
         }
         do {
             try await client.send(text: text, chatID: chatID, images: images)
@@ -633,6 +960,57 @@ final class AppModel {
             setNotice(errorText(error))
             return false
         }
+    }
+
+    /// A queued local write. Only a chat with a live local row can queue;
+    /// everything else keeps the honest disconnected refusal.
+    private func sendOffline(
+        _ text: String,
+        chatID: String,
+        images: [ChatImageUpload]
+    ) -> Bool {
+        guard images.isEmpty else {
+            setNotice("未连接 Mac，图片需要连接后发送")
+            return false
+        }
+        guard let docs,
+              docs.workspaceSnapshot().chats[chatID]?.deleted == false else {
+            setNotice("未连接 Mac，无法发送")
+            return false
+        }
+        do {
+            // Hydrate first: the append below must not be read back twice.
+            if !loadedThreadIDs.contains(chatID) {
+                loadThread(chatID)
+            }
+            let itemID = try docs.appendChatItem(
+                chatID,
+                kind: "user",
+                author: docs.deviceID,
+                text: text
+            )
+            threads[chatID, default: []].append(
+                ChatMessage(id: itemID, kind: .user(text), itemStatus: .pendingSync)
+            )
+            loadedThreadIDs.insert(chatID)
+            setNotice("已保存在本地，等待 host")
+            return true
+        } catch {
+            setNotice("未连接 Mac，无法发送")
+            return false
+        }
+    }
+
+    /// Re-queues a failed or interrupted message. The retry is a document op
+    /// for the host to consume; the local projection keeps its status until a
+    /// host writes a new exec state (M5).
+    func retryMessage(chatID: String, itemID: String) {
+        guard let docs else { return }
+        guard let item = try? docs.loadChatItems(chatID).first(where: { $0.id == itemID }) else {
+            return
+        }
+        let attempt = (item.exec?.attempt ?? 0) + 1
+        try? docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
     }
 
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async {
@@ -1318,41 +1696,6 @@ final class AppModel {
 
     private func setNotice(_ text: String) {
         notice = text
-    }
-
-    // MARK: - Cache
-
-    private func rememberRecentChat(_ chatID: String) {
-        recentChatIDs.removeAll { $0 == chatID }
-        recentChatIDs.insert(chatID, at: 0)
-        if recentChatIDs.count > LocalCache.chatLimit {
-            recentChatIDs.removeLast(recentChatIDs.count - LocalCache.chatLimit)
-        }
-        persistCache()
-    }
-
-    /// Snapshots the current state into the debounced writer. Only the most
-    /// recently opened threads are stored; other chats keep their list row
-    /// but not their transcript.
-    private func persistCache() {
-        let recent = Array(recentChatIDs.prefix(LocalCache.chatLimit))
-        var cachedThreads: [String: CachedThread] = [:]
-        var versions: [String: UInt64] = [:]
-        for chatID in recent {
-            guard let items = threadItems[chatID] else { continue }
-            cachedThreads[chatID] = CachedThread(items: items)
-            if let version = chatVersions[chatID] {
-                versions[chatID] = version
-            }
-        }
-        cache.scheduleSave(LocalCacheState(
-            chats: cachedChats,
-            projects: cachedProjects,
-            threads: cachedThreads,
-            chatVersions: versions,
-            recentChatIDs: recent,
-            syncEpoch: syncEpoch
-        ))
     }
 
     private func errorText(_ error: Error) -> String {
