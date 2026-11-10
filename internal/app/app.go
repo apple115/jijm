@@ -378,6 +378,9 @@ type App struct {
 	chatsLoadSeq int
 	chatsSaveSeq int
 
+	// localDocs is the private workspace document service. Start opens it
+	// before hc; a test leaves it nil and injects docsOverride instead.
+	localDocs *localDocsService
 	// docsOverride is the document store a test injects instead of hc.
 	docsOverride DocStore
 	// execOverride is the machine.exec caller a test injects instead of hc,
@@ -552,6 +555,13 @@ func (a *App) Start(parent context.Context) {
 
 	a.loadConfig()
 	a.loadMobileConfig()
+	// The workspace document is the metadata source; open and read it
+	// before hc starts so the UI has projects and chats without waiting
+	// for a connection. A service that fails to open leaves the legacy hc
+	// document path in place.
+	a.openLocalDocuments()
+	a.loadProjects()
+	a.loadChats()
 	a.startHCClient(ctx)
 	a.startMobileIfEnabled()
 	go a.reconcileLoop(ctx)
@@ -630,6 +640,10 @@ func (a *App) startHCClient(ctx context.Context) {
 					if !a.machinesLoaded {
 						a.loadMachines()
 					}
+					// With local docs open these read the private workspace
+					// document, not hc. The one-time hc-document read belongs
+					// to the legacy migration, so a connection must not start
+					// a second hc document path here.
 					a.loadProjects()
 					a.loadChats()
 				}
@@ -673,6 +687,9 @@ func (a *App) Stop() {
 	}
 	if a.hc != nil {
 		a.hc.Close()
+	}
+	if a.localDocs != nil {
+		_ = a.localDocs.Close()
 	}
 }
 

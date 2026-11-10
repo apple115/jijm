@@ -48,11 +48,15 @@ type confirmDialogState struct {
 	impact string
 }
 
-// docStore is the document storage: hc in production, and a test seam when
-// docsOverride is set.
+// docStore is the document storage: the private workspace document once
+// Start has opened it, hc only as the legacy fallback before that (and for
+// the one-time migration), and a test seam when docsOverride is set.
 func (a *App) docStore() DocStore {
 	if a.docsOverride != nil {
 		return a.docsOverride
+	}
+	if a.localDocs != nil {
+		return a.localDocs
 	}
 	if a.hc == nil {
 		return nil

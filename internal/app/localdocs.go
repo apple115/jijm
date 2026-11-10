@@ -1,0 +1,988 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"jijm/internal/doc"
+	"jijm/internal/hc"
+)
+
+// The desktop's private document directory. The workspace document is the
+// source of project and chat metadata; the hc documents named by
+// ProjectsDoc / ChatsDoc are only read by the one-time legacy migration
+// (docs/ryugi/specs/2026-11-10-local-first-sync-design.md 7, 10).
+const (
+	// localDocsDeviceFile holds this install's stable 16-hex device id.
+	localDocsDeviceFile = "device"
+	// localDocsMigrationMarker is written by the legacy migration. Its
+	// absence means the hc documents have not been imported yet.
+	localDocsMigrationMarker = "migration.done"
+	// localDocsCompactBytes and localDocsCompactOps bound one op log before
+	// its snapshot is rewritten and the applied ops are dropped.
+	localDocsCompactBytes = 4 << 20
+	localDocsCompactOps   = 4096
+	// localDocsLocalHostKind is the host kind for this macOS desktop.
+	localDocsLocalHostKind = "macos"
+	// localDocsRemoteHostKind is the host kind for an hc machine named by a
+	// project. The workspace does not know its OS yet.
+	localDocsRemoteHostKind = "remote"
+)
+
+// errLocalDocsClosed is returned by a method called after Close.
+var errLocalDocsClosed = errors.New("app: local docs service is closed")
+
+// localDocsService owns the desktop's workspace document and every loaded
+// chat document. It is the single writer: UI code submits through DocGet and
+// DocSet, and every method is safe for concurrent use. It never talks to hc.
+type localDocsService struct {
+	mu        sync.Mutex
+	store     *doc.Store
+	dir       string
+	deviceID  string
+	workspace *doc.Workspace
+	chats     map[string]*doc.ChatDoc
+	// revisions are the CAS tokens DocGet hands out for the two document
+	// names the UI still uses. They are process-local because the UI reads
+	// before it writes on every start.
+	revisions map[string]uint64
+	// hlc is the local hybrid logical clock. It starts above every HLC in
+	// the loaded snapshots and op logs, so a wall-clock rollback cannot
+	// make a new op lose an LWW comparison.
+	hlc doc.HLC
+	// workspaceOps/workspaceBytes and the per-chat maps track the op log
+	// size that triggers compaction.
+	workspaceOps   int
+	workspaceBytes int64
+	chatOps        map[string]int
+	chatBytes      map[string]int64
+	closed         bool
+}
+
+// openLocalDocs opens (creating on first use) the document directory, loads
+// the workspace and every chat snapshot, and makes sure this device is in
+// the host list.
+func openLocalDocs(dir string) (*localDocsService, error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, errors.New("app: empty local docs directory")
+	}
+	store, err := doc.OpenStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	deviceID, err := loadOrCreateDeviceID(dir)
+	if err != nil {
+		return nil, err
+	}
+	s := &localDocsService{
+		store:     store,
+		dir:       dir,
+		deviceID:  deviceID,
+		chats:     make(map[string]*doc.ChatDoc),
+		revisions: map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
+		chatOps:   make(map[string]int),
+		chatBytes: make(map[string]int64),
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// load reads the workspace and chat documents and initialises the clock and
+// the compaction counters from them.
+func (s *localDocsService) load() error {
+	workspace, err := s.store.LoadWorkspace()
+	if err != nil {
+		return fmt.Errorf("app: load workspace: %w", err)
+	}
+	newWorkspace := workspace.WorkspaceID == ""
+	if newWorkspace {
+		// First open, or a crash before the first snapshot. Keep any ops
+		// that were replayed and give the document its identity now.
+		workspace.WorkspaceID = newLocalHexID()
+		if workspace.CreatedAt == 0 {
+			workspace.CreatedAt = time.Now().UnixMilli()
+		}
+	}
+	s.workspace = workspace
+	s.observeWorkspace(workspace)
+
+	workspaceOps, err := s.store.ReadWorkspaceOps()
+	if err != nil {
+		return fmt.Errorf("app: read workspace ops: %w", err)
+	}
+	s.workspaceOps = len(workspaceOps)
+	s.workspaceBytes = localOpsBytes(workspaceOps)
+	for _, op := range workspaceOps {
+		s.observeHLC(op.HLC)
+	}
+
+	chatIDs, err := localChatDocIDs(s.dir)
+	if err != nil {
+		return err
+	}
+	for _, id := range chatIDs {
+		chat, err := s.store.LoadChat(id)
+		if err != nil {
+			return fmt.Errorf("app: load chat %s: %w", id, err)
+		}
+		s.chats[id] = chat
+		s.observeChat(chat)
+		ops, err := s.store.ReadChatOps(id)
+		if err != nil {
+			return fmt.Errorf("app: read chat %s ops: %w", id, err)
+		}
+		s.chatOps[id] = len(ops)
+		s.chatBytes[id] = localOpsBytes(ops)
+		for _, op := range ops {
+			s.observeHLC(op.HLC)
+		}
+	}
+
+	if s.workspace.Hosts[s.deviceID] == nil {
+		if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+			ID:         s.deviceID,
+			Name:       localHostname(),
+			Kind:       localDocsLocalHostKind,
+			LastSeenMS: time.Now().UnixMilli(),
+		}); err != nil {
+			return fmt.Errorf("app: record local host: %w", err)
+		}
+	}
+	if newWorkspace {
+		// Persist the identity now, not only at Close: a crash before the
+		// first clean quit must not make the next open mint a new
+		// workspace id.
+		if err := s.store.SaveWorkspace(s.workspace); err != nil {
+			return fmt.Errorf("app: save new workspace: %w", err)
+		}
+	}
+	return nil
+}
+
+// localChatDocIDs lists the chat documents present in dir. Both files of a
+// document are considered so an ops-only document (a crash before its first
+// snapshot) is not skipped.
+func localChatDocIDs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("app: list docs directory: %w", err)
+	}
+	ids := make(map[string]bool)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "chat-") {
+			continue
+		}
+		for _, suffix := range []string{".snapshot.json", ".ops.jsonl"} {
+			if id, ok := strings.CutSuffix(name, suffix); ok {
+				ids[strings.TrimPrefix(id, "chat-")] = true
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Close saves the workspace and every loaded chat snapshot. It is
+// idempotent.
+func (s *localDocsService) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	var firstErr error
+	if err := s.store.SaveWorkspace(s.workspace); err != nil {
+		firstErr = fmt.Errorf("app: save workspace: %w", err)
+	}
+	ids := make([]string, 0, len(s.chats))
+	for id := range s.chats {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := s.store.SaveChat(s.chats[id]); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("app: save chat %s: %w", id, err)
+		}
+	}
+	return firstErr
+}
+
+// DocGet returns the materialized project or chat list and its CAS version.
+// An unknown name is hc's not_found so the existing loaders keep treating a
+// missing document as empty.
+func (s *localDocsService) DocGet(ctx context.Context, name string) (json.RawMessage, uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, 0, errLocalDocsClosed
+	}
+	var value any
+	switch name {
+	case ProjectsDoc:
+		value = projectsDoc{Projects: s.projectListLocked()}
+	case ChatsDoc:
+		value = chatsDoc{Chats: s.chatListLocked()}
+	default:
+		return nil, 0, localNotFound(name)
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, 0, fmt.Errorf("app: marshal %s: %w", name, err)
+	}
+	return raw, s.revisions[name], nil
+}
+
+// DocSet applies a project or chat list as field-level ops against the
+// current projection. A stale CAS version is hc's version-conflict error so
+// SaveProjects / SaveChats merge and retry unchanged.
+func (s *localDocsService) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, errLocalDocsClosed
+	}
+	switch name {
+	case ProjectsDoc, ChatsDoc:
+	default:
+		return 0, localNotFound(name)
+	}
+	if s.revisions[name] != version {
+		return 0, &hc.RPCError{
+			Code: -32000,
+			Message: fmt.Sprintf("version conflict: %s is at %d, write carried %d",
+				name, s.revisions[name], version),
+		}
+	}
+
+	var err error
+	switch name {
+	case ProjectsDoc:
+		var projects []Project
+		switch v := value.(type) {
+		case projectsDoc:
+			projects = v.Projects
+		case *projectsDoc:
+			if v != nil {
+				projects = v.Projects
+			}
+		default:
+			return 0, fmt.Errorf("app: %s value is %T, want projectsDoc", name, value)
+		}
+		err = s.setProjectsLocked(projects)
+	case ChatsDoc:
+		var chats []Chat
+		switch v := value.(type) {
+		case chatsDoc:
+			chats = v.Chats
+		case *chatsDoc:
+			if v != nil {
+				chats = v.Chats
+			}
+		default:
+			return 0, fmt.Errorf("app: %s value is %T, want chatsDoc", name, value)
+		}
+		err = s.setChatsLocked(chats)
+	default:
+		return 0, localNotFound(name)
+	}
+	if err != nil {
+		return 0, err
+	}
+	s.revisions[name]++
+	return s.revisions[name], nil
+}
+
+// WorkspaceID is the id of the workspace document this service owns.
+func (s *localDocsService) WorkspaceID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspace.WorkspaceID
+}
+
+// DeviceID is this install's stable 16-hex document author id.
+func (s *localDocsService) DeviceID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deviceID
+}
+
+// MigrationDone reports whether the legacy migration marker exists.
+func (s *localDocsService) MigrationDone() bool {
+	_, err := os.Stat(s.migrationMarkerPath())
+	return err == nil
+}
+
+func (s *localDocsService) migrationMarkerPath() string {
+	return filepath.Join(s.dir, localDocsMigrationMarker)
+}
+
+// ImportWorkspaceOps appends and applies ops built by the legacy migration.
+// Applying the same batch twice is a no-op at the document layer.
+func (s *localDocsService) ImportWorkspaceOps(ops []doc.Op) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	for _, op := range ops {
+		// Apply before logging: an op the core rejects must not be left in
+		// the log to poison every later load. A failed append after a
+		// successful apply is retryable because applying again is a no-op.
+		if err := s.workspace.Apply(op); err != nil {
+			return fmt.Errorf("app: apply workspace op: %w", err)
+		}
+		if err := s.store.AppendWorkspaceOp(op); err != nil {
+			return fmt.Errorf("app: append workspace op: %w", err)
+		}
+		s.observeHLC(op.HLC)
+		s.noteWorkspaceOpLocked(op)
+	}
+	s.maybeCompactWorkspaceLocked()
+	return nil
+}
+
+// ImportChatOps appends and applies ops built by the legacy migration for
+// one chat document.
+func (s *localDocsService) ImportChatOps(chatID string, ops []doc.Op) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		if err := chat.Apply(op); err != nil {
+			return fmt.Errorf("app: apply chat %s op: %w", chatID, err)
+		}
+		if err := s.store.AppendChatOp(chatID, op); err != nil {
+			return fmt.Errorf("app: append chat %s op: %w", chatID, err)
+		}
+		s.observeHLC(op.HLC)
+		s.noteChatOpLocked(chatID, op)
+	}
+	s.maybeCompactChatLocked(chatID)
+	return nil
+}
+
+// ProjectList is the workspace projection the UI reads.
+func (s *localDocsService) ProjectList() []Project {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.projectListLocked()
+}
+
+// ChatList is the workspace projection the UI reads.
+func (s *localDocsService) ChatList() []Chat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.chatListLocked()
+}
+
+func (s *localDocsService) projectListLocked() []Project {
+	out := make([]Project, 0, len(s.workspace.Projects))
+	for id, project := range s.workspace.Projects {
+		if project.Deleted {
+			continue
+		}
+		out = append(out, Project{
+			ID:      id,
+			Name:    project.Name,
+			Machine: s.machineForHostLocked(project.HostID),
+			Path:    project.Path,
+			Created: project.CreatedAt / 1000,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created != out[j].Created {
+			return out[i].Created < out[j].Created
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (s *localDocsService) chatListLocked() []Chat {
+	out := make([]Chat, 0, len(s.workspace.Chats))
+	for id, chat := range s.workspace.Chats {
+		if chat.Deleted {
+			continue
+		}
+		out = append(out, Chat{
+			ID:        id,
+			Title:     chat.Title,
+			SessionID: chat.SessionID,
+			ProjectID: chat.ProjectID,
+			Model:     chat.Model,
+			Effort:    chat.Effort,
+			Mode:      chat.Mode,
+			Created:   chat.CreatedAt / 1000,
+			Updated:   chat.UpdatedAt,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Created != out[j].Created {
+			return out[i].Created < out[j].Created
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// machineForHostLocked maps a host id back to the app's Machine value. The
+// local host is the empty machine; another host is its name.
+func (s *localDocsService) machineForHostLocked(hostID string) string {
+	if hostID == "" || hostID == s.deviceID {
+		return ""
+	}
+	if host := s.workspace.Hosts[hostID]; host != nil && strings.TrimSpace(host.Name) != "" {
+		return host.Name
+	}
+	return hostID
+}
+
+// setProjectsLocked diffs the incoming list against the projection and
+// writes only changed fields. Deletions are grow-only tombstones.
+func (s *localDocsService) setProjectsLocked(projects []Project) error {
+	for _, project := range projects {
+		if project.ID == "" {
+			return errors.New("app: project has an empty id")
+		}
+	}
+
+	incoming := make(map[string]bool, len(projects))
+	for _, project := range projects {
+		incoming[project.ID] = true
+	}
+	var deletes []string
+	for id, project := range s.workspace.Projects {
+		if !project.Deleted && !incoming[id] {
+			deletes = append(deletes, id)
+		}
+	}
+	sort.Strings(deletes)
+	for _, id := range deletes {
+		if err := s.appendWorkspaceOpLocked("project.delete", localDelete{ID: id}); err != nil {
+			return err
+		}
+	}
+
+	for _, project := range projects {
+		existing := s.workspace.Projects[project.ID]
+		if existing != nil && existing.Deleted {
+			// A tombstone never revives.
+			continue
+		}
+		if existing == nil {
+			hostID, err := s.ensureHostLocked(project.Machine)
+			if err != nil {
+				return err
+			}
+			name, path := project.Name, project.Path
+			createdAt := project.Created * 1000
+			if err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+				ID:        project.ID,
+				Name:      &name,
+				HostID:    &hostID,
+				Path:      &path,
+				CreatedAt: &createdAt,
+			}); err != nil {
+				return err
+			}
+			continue
+		}
+		payload := localProjectUpsert{ID: project.ID}
+		changed := false
+		if project.Name != existing.Name {
+			name := project.Name
+			payload.Name = &name
+			changed = true
+		}
+		if project.Path != existing.Path {
+			path := project.Path
+			payload.Path = &path
+			changed = true
+		}
+		// host_id is written once, at creation (spec 7.3/7.7); an edit that
+		// names another machine cannot move an existing project.
+		if changed {
+			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// setChatsLocked diffs the incoming list against the projection and writes
+// only changed fields. Session ids travel as chat.session, the host-owned
+// field the workspace core does not accept through chat.upsert.
+func (s *localDocsService) setChatsLocked(chats []Chat) error {
+	for _, chat := range chats {
+		if chat.ID == "" {
+			return errors.New("app: chat has an empty id")
+		}
+	}
+
+	incoming := make(map[string]bool, len(chats))
+	for _, chat := range chats {
+		incoming[chat.ID] = true
+	}
+	var deletes []string
+	for id, chat := range s.workspace.Chats {
+		if !chat.Deleted && !incoming[id] {
+			deletes = append(deletes, id)
+		}
+	}
+	sort.Strings(deletes)
+	for _, id := range deletes {
+		if err := s.appendWorkspaceOpLocked("chat.delete", localDelete{ID: id}); err != nil {
+			return err
+		}
+	}
+
+	for _, chat := range chats {
+		existing := s.workspace.Chats[chat.ID]
+		if existing != nil && existing.Deleted {
+			continue
+		}
+		if existing == nil {
+			hostID := s.chatHostLocked(chat.ProjectID)
+			title, projectID := chat.Title, chat.ProjectID
+			model, effort, mode := chat.Model, chat.Effort, chat.Mode
+			createdAt, updatedAt := chat.Created*1000, chat.Updated
+			if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+				ID:        chat.ID,
+				Title:     &title,
+				ProjectID: &projectID,
+				HostID:    &hostID,
+				Model:     &model,
+				Effort:    &effort,
+				Mode:      &mode,
+				CreatedAt: &createdAt,
+				UpdatedAt: &updatedAt,
+			}); err != nil {
+				return err
+			}
+			if chat.SessionID != "" {
+				if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+					ID: chat.ID, SessionID: chat.SessionID,
+				}); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+
+		payload := localChatUpsert{ID: chat.ID}
+		changed := false
+		if chat.Title != existing.Title {
+			title := chat.Title
+			payload.Title = &title
+			changed = true
+		}
+		if chat.ProjectID != existing.ProjectID {
+			projectID := chat.ProjectID
+			payload.ProjectID = &projectID
+			changed = true
+		}
+		if chat.Model != existing.Model {
+			model := chat.Model
+			payload.Model = &model
+			changed = true
+		}
+		if chat.Effort != existing.Effort {
+			effort := chat.Effort
+			payload.Effort = &effort
+			changed = true
+		}
+		if chat.Mode != existing.Mode {
+			mode := chat.Mode
+			payload.Mode = &mode
+			changed = true
+		}
+		if chat.Updated != existing.UpdatedAt {
+			updatedAt := chat.Updated
+			payload.UpdatedAt = &updatedAt
+			changed = true
+		}
+		if changed {
+			if err := s.appendWorkspaceOpLocked("chat.upsert", payload); err != nil {
+				return err
+			}
+		}
+		if chat.SessionID != existing.SessionID {
+			if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+				ID: chat.ID, SessionID: chat.SessionID,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ensureHostLocked maps a project's Machine to a host id and records a
+// remote machine the workspace has not seen yet.
+func (s *localDocsService) ensureHostLocked(machine string) (string, error) {
+	machine = strings.TrimSpace(machine)
+	if machine == "" {
+		return s.deviceID, nil
+	}
+	hostID := localHostID(machine)
+	if s.workspace.Hosts[hostID] != nil {
+		return hostID, nil
+	}
+	if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+		ID:         hostID,
+		Name:       machine,
+		Kind:       localDocsRemoteHostKind,
+		LastSeenMS: time.Now().UnixMilli(),
+	}); err != nil {
+		return "", err
+	}
+	return hostID, nil
+}
+
+// chatHostLocked is the host a new chat is bound to: its project's host, or
+// this device when the chat has no project yet.
+func (s *localDocsService) chatHostLocked(projectID string) string {
+	if projectID != "" {
+		if project := s.workspace.Projects[projectID]; project != nil &&
+			!project.Deleted && project.HostID != "" {
+			return project.HostID
+		}
+	}
+	return s.deviceID
+}
+
+// chatDocLocked loads a chat document on first use.
+func (s *localDocsService) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
+	if chat := s.chats[chatID]; chat != nil {
+		return chat, nil
+	}
+	chat, err := s.store.LoadChat(chatID)
+	if err != nil {
+		return nil, fmt.Errorf("app: load chat %s: %w", chatID, err)
+	}
+	s.chats[chatID] = chat
+	s.observeChat(chat)
+	ops, err := s.store.ReadChatOps(chatID)
+	if err != nil {
+		return nil, fmt.Errorf("app: read chat %s ops: %w", chatID, err)
+	}
+	s.chatOps[chatID] = len(ops)
+	s.chatBytes[chatID] = localOpsBytes(ops)
+	for _, op := range ops {
+		s.observeHLC(op.HLC)
+	}
+	return chat, nil
+}
+
+// appendWorkspaceOpLocked builds, logs and applies one op. Logging first
+// keeps an apply bug from making an unlogged change visible.
+func (s *localDocsService) appendWorkspaceOpLocked(typ string, payload any) error {
+	seq := s.workspace.VV[s.deviceID] + 1
+	op, err := doc.NewOp("workspace", s.deviceID, seq, s.nextHLC(), typ, payload)
+	if err != nil {
+		return err
+	}
+	if err := s.store.AppendWorkspaceOp(op); err != nil {
+		return fmt.Errorf("app: append workspace op: %w", err)
+	}
+	if err := s.workspace.Apply(op); err != nil {
+		return fmt.Errorf("app: apply workspace op: %w", err)
+	}
+	s.noteWorkspaceOpLocked(op)
+	s.maybeCompactWorkspaceLocked()
+	return nil
+}
+
+// nextHLC advances the local clock. It never returns a stamp at or below
+// one already observed, even when the wall clock moved backwards.
+func (s *localDocsService) nextHLC() doc.HLC {
+	now := time.Now().UnixMilli()
+	if now > s.hlc.MS {
+		s.hlc = doc.HLC{MS: now}
+	} else {
+		s.hlc = doc.HLC{MS: s.hlc.MS, Counter: s.hlc.Counter + 1}
+	}
+	return s.hlc
+}
+
+func (s *localDocsService) observeHLC(hlc doc.HLC) {
+	if hlc.Compare(s.hlc) > 0 {
+		s.hlc = hlc
+	}
+}
+
+func (s *localDocsService) observeWorkspace(workspace *doc.Workspace) {
+	for _, project := range workspace.Projects {
+		for _, stamp := range project.Fields {
+			s.observeHLC(stamp.HLC)
+		}
+	}
+	for _, chat := range workspace.Chats {
+		for _, stamp := range chat.Fields {
+			s.observeHLC(stamp.HLC)
+		}
+	}
+	for _, host := range workspace.Hosts {
+		for _, stamp := range host.Fields {
+			s.observeHLC(stamp.HLC)
+		}
+	}
+	for _, op := range workspace.PendingOps() {
+		s.observeHLC(op.HLC)
+	}
+}
+
+func (s *localDocsService) observeChat(chat *doc.ChatDoc) {
+	for _, item := range chat.Items {
+		s.observeHLC(item.HLC)
+		for _, chunk := range item.Text {
+			s.observeHLC(chunk.HLC)
+		}
+		for _, field := range item.Fields {
+			s.observeHLC(field.Stamp.HLC)
+		}
+		if item.Exec != nil {
+			s.observeHLC(item.Exec.Stamp.HLC)
+		}
+	}
+	for _, op := range chat.PendingOps() {
+		s.observeHLC(op.HLC)
+	}
+}
+
+func (s *localDocsService) noteWorkspaceOpLocked(op doc.Op) {
+	s.workspaceOps++
+	s.workspaceBytes += localOpBytes(op)
+}
+
+func (s *localDocsService) noteChatOpLocked(chatID string, op doc.Op) {
+	s.chatOps[chatID]++
+	s.chatBytes[chatID] += localOpBytes(op)
+}
+
+func (s *localDocsService) maybeCompactWorkspaceLocked() {
+	if s.workspaceOps < localDocsCompactOps && s.workspaceBytes <= localDocsCompactBytes {
+		return
+	}
+	if err := s.store.CompactWorkspace(s.workspace); err != nil {
+		// The op is already durable; a later write retries the snapshot.
+		return
+	}
+	pending := s.workspace.PendingOps()
+	s.workspaceOps = len(pending)
+	s.workspaceBytes = localOpsBytes(pending)
+}
+
+func (s *localDocsService) maybeCompactChatLocked(chatID string) {
+	if s.chatOps[chatID] < localDocsCompactOps && s.chatBytes[chatID] <= localDocsCompactBytes {
+		return
+	}
+	chat := s.chats[chatID]
+	if chat == nil {
+		return
+	}
+	if err := s.store.CompactChat(chat); err != nil {
+		return
+	}
+	pending := chat.PendingOps()
+	s.chatOps[chatID] = len(pending)
+	s.chatBytes[chatID] = localOpsBytes(pending)
+}
+
+// localDocsDir is the private document directory: $JIJM_DOCS when set,
+// otherwise <settings dir>/docs.
+func localDocsDir() string {
+	if dir := strings.TrimSpace(os.Getenv("JIJM_DOCS")); dir != "" {
+		return dir
+	}
+	if path := settingsPath(); path != "" {
+		return filepath.Join(filepath.Dir(path), "docs")
+	}
+	return ""
+}
+
+// openLocalDocuments opens the service for Start. A failure is reported and
+// leaves the legacy hc document path in place rather than blocking startup.
+func (a *App) openLocalDocuments() {
+	if a.localDocs != nil || a.docsOverride != nil {
+		return
+	}
+	dir := localDocsDir()
+	if dir == "" {
+		a.notify("本地文档目录不可用", true)
+		return
+	}
+	service, err := openLocalDocs(dir)
+	if err != nil {
+		a.notify("打开本地文档失败："+err.Error(), true)
+		return
+	}
+	a.localDocs = service
+}
+
+// loadOrCreateDeviceID reads the stable device id, creating it on first
+// open. A damaged file is an error: silently rotating the id would make the
+// device look new to every peer.
+func loadOrCreateDeviceID(dir string) (string, error) {
+	path := filepath.Join(dir, localDocsDeviceFile)
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		id := strings.TrimSpace(string(raw))
+		if !isLocalHexID(id) {
+			return "", fmt.Errorf("app: device file %s does not hold 16 lowercase hex", path)
+		}
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("app: read device file: %w", err)
+	}
+	id := newLocalHexID()
+	if err := writeLocalFileAtomic(path, []byte(id)); err != nil {
+		return "", fmt.Errorf("app: write device file: %w", err)
+	}
+	return id, nil
+}
+
+// writeLocalFileAtomic writes a small file through a temporary sibling so a
+// crash cannot leave a half-written device id.
+func writeLocalFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// newLocalHexID returns 8 bytes of crypto randomness as 16 lowercase hex.
+func newLocalHexID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// The fallback only needs to be unique enough for one install.
+		return fmt.Sprintf("%016x", uint64(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// isLocalHexID reports whether id is exactly 16 lowercase hex characters.
+func isLocalHexID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// localHostID derives a stable 16-hex id from an hc machine name.
+func localHostID(machine string) string {
+	sum := sha256.Sum256([]byte("jijm.host\x00" + machine))
+	return hex.EncodeToString(sum[:8])
+}
+
+func localHostname() string {
+	name, err := os.Hostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		return "local"
+	}
+	return name
+}
+
+// localNotFound is hc's missing-document error shape, which isNotFound
+// recognizes.
+func localNotFound(name string) error {
+	return &hc.RPCError{Code: -32000, Message: "not_found: " + name}
+}
+
+func localOpBytes(op doc.Op) int64 {
+	data, err := json.Marshal(op)
+	if err != nil {
+		return 0
+	}
+	return int64(len(data) + 1)
+}
+
+func localOpsBytes(ops []doc.Op) int64 {
+	var n int64
+	for _, op := range ops {
+		n += localOpBytes(op)
+	}
+	return n
+}
+
+// The payloads below are the workspace op shapes in doc/workspace.go. The
+// pointers make "only changed fields" explicit in the JSON.
+type localProjectUpsert struct {
+	ID        string  `json:"id"`
+	Name      *string `json:"name,omitempty"`
+	HostID    *string `json:"host_id,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	CreatedAt *int64  `json:"created_at,omitempty"`
+}
+
+type localChatUpsert struct {
+	ID        string  `json:"id"`
+	Title     *string `json:"title,omitempty"`
+	ProjectID *string `json:"project_id,omitempty"`
+	HostID    *string `json:"host_id,omitempty"`
+	Model     *string `json:"model,omitempty"`
+	Effort    *string `json:"effort,omitempty"`
+	Mode      *string `json:"mode,omitempty"`
+	CreatedAt *int64  `json:"created_at,omitempty"`
+	UpdatedAt *int64  `json:"updated_at,omitempty"`
+}
+
+type localChatSession struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+}
+
+type localDelete struct {
+	ID string `json:"id"`
+}
+
+type localHostUpsert struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	LastSeenMS int64  `json:"last_seen_ms"`
+}

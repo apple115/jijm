@@ -1,0 +1,487 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"jijm/internal/doc"
+)
+
+// mustOpenLocalDocs opens a service on dir and closes it at test cleanup.
+// A test that closes and reopens explicitly can call Close twice; the
+// second close is a no-op.
+func mustOpenLocalDocs(t *testing.T, dir string) *localDocsService {
+	t.Helper()
+	svc, err := openLocalDocs(dir)
+	if err != nil {
+		t.Fatalf("openLocalDocs(%q): %v", dir, err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
+}
+
+func localProjectsVersion(t *testing.T, svc *localDocsService) uint64 {
+	t.Helper()
+	_, version, err := svc.DocGet(context.Background(), ProjectsDoc)
+	if err != nil {
+		t.Fatalf("DocGet(%s): %v", ProjectsDoc, err)
+	}
+	return version
+}
+
+func localChatsVersion(t *testing.T, svc *localDocsService) uint64 {
+	t.Helper()
+	_, version, err := svc.DocGet(context.Background(), ChatsDoc)
+	if err != nil {
+		t.Fatalf("DocGet(%s): %v", ChatsDoc, err)
+	}
+	return version
+}
+
+func writeLocalProjects(t *testing.T, svc *localDocsService, projects []Project) uint64 {
+	t.Helper()
+	version, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{Projects: projects}, localProjectsVersion(t, svc))
+	if err != nil {
+		t.Fatalf("DocSet(%s): %v", ProjectsDoc, err)
+	}
+	return version
+}
+
+func writeLocalChats(t *testing.T, svc *localDocsService, chats []Chat) uint64 {
+	t.Helper()
+	version, err := svc.DocSet(context.Background(), ChatsDoc, chatsDoc{Chats: chats}, localChatsVersion(t, svc))
+	if err != nil {
+		t.Fatalf("DocSet(%s): %v", ChatsDoc, err)
+	}
+	return version
+}
+
+func readWorkspaceOpsFile(t *testing.T, dir string) []doc.Op {
+	t.Helper()
+	store, err := doc.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	ops, err := store.ReadWorkspaceOps()
+	if err != nil {
+		t.Fatalf("ReadWorkspaceOps: %v", err)
+	}
+	return ops
+}
+
+func isLowerHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// TestLocalDocsWorkspaceRoundTrip is the task's failing test: projects and
+// chats written through the DocStore seam survive a close and reopen, the
+// device and workspace ids stay stable, and the hc document names are
+// never used as local files.
+func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	device := svc.DeviceID()
+	workspace := svc.WorkspaceID()
+	if !isLowerHex(device, 16) {
+		t.Fatalf("device id %q is not 16 lowercase hex", device)
+	}
+	if !isLowerHex(workspace, 16) {
+		t.Fatalf("workspace id %q is not 16 lowercase hex", workspace)
+	}
+
+	projects := []Project{
+		{ID: "1a2b3c4d", Name: "jijm", Path: "/Users/apple115/Develop/jijm", Created: 1762764000},
+		{ID: "5e6f7a8b", Name: "site", Machine: "vps", Path: "/srv/site", Created: 1762764001},
+	}
+	writeLocalProjects(t, svc, projects)
+
+	chats := []Chat{
+		{
+			ID: "9f8e7d6c", Title: "refine workspace", ProjectID: "1a2b3c4d",
+			SessionID: "session-1", Model: "opus", Effort: "high", Mode: "dontAsk",
+			Created: 1762764002, Updated: 1762764002999,
+		},
+		{
+			ID: "0a1b2c3d", Title: "site fix", ProjectID: "5e6f7a8b",
+			Created: 1762764003, Updated: 1762764003000,
+		},
+	}
+	writeLocalChats(t, svc, chats)
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened := mustOpenLocalDocs(t, dir)
+	if got := reopened.DeviceID(); got != device {
+		t.Fatalf("device id after reopen = %q, want %q", got, device)
+	}
+	if got := reopened.WorkspaceID(); got != workspace {
+		t.Fatalf("workspace id after reopen = %q, want %q", got, workspace)
+	}
+	if got := reopened.ProjectList(); !reflect.DeepEqual(got, projects) {
+		t.Fatalf("projects after reopen = %+v, want %+v", got, projects)
+	}
+	if got := reopened.ChatList(); !reflect.DeepEqual(got, chats) {
+		t.Fatalf("chats after reopen = %+v, want %+v", got, chats)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == ProjectsDoc || entry.Name() == ChatsDoc {
+			t.Fatalf("the local service wrote the hc document name %q", entry.Name())
+		}
+	}
+}
+
+func TestLocalDocsFirstOpenCreatesDeviceAndHost(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	device := svc.DeviceID()
+	workspace := svc.WorkspaceID()
+	if !isLowerHex(device, 16) {
+		t.Fatalf("device id %q is not 16 lowercase hex", device)
+	}
+	if !isLowerHex(workspace, 16) {
+		t.Fatalf("workspace id %q is not 16 lowercase hex", workspace)
+	}
+
+	devicePath := filepath.Join(dir, "device")
+	raw, err := os.ReadFile(devicePath)
+	if err != nil {
+		t.Fatalf("read device file: %v", err)
+	}
+	if string(raw) != device {
+		t.Fatalf("device file = %q, want %q", raw, device)
+	}
+	info, err := os.Stat(devicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Fatalf("device file mode = %o, want 600", perm)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	snapshot, err := os.ReadFile(filepath.Join(dir, "workspace.snapshot.json"))
+	if err != nil {
+		t.Fatalf("read workspace snapshot: %v", err)
+	}
+	var workspaceDoc doc.Workspace
+	if err := json.Unmarshal(snapshot, &workspaceDoc); err != nil {
+		t.Fatalf("decode workspace snapshot: %v", err)
+	}
+	if workspaceDoc.WorkspaceID != workspace {
+		t.Fatalf("snapshot workspace id = %q, want %q", workspaceDoc.WorkspaceID, workspace)
+	}
+	if workspaceDoc.CreatedAt == 0 {
+		t.Fatal("snapshot created_at is zero")
+	}
+	host := workspaceDoc.Hosts[device]
+	if host == nil {
+		t.Fatalf("local host %q missing from %+v", device, workspaceDoc.Hosts)
+	}
+	hostname, _ := os.Hostname()
+	if host.Name != hostname {
+		t.Fatalf("local host name = %q, want %q", host.Name, hostname)
+	}
+	if host.Kind != "macos" {
+		t.Fatalf("local host kind = %q, want macos", host.Kind)
+	}
+}
+
+func TestLocalDocsRenameWritesOnlyChangedFields(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	project := Project{ID: "1a2b3c4d", Name: "old", Path: "/p", Created: 1762764000}
+	writeLocalProjects(t, svc, []Project{project})
+
+	project.Name = "new"
+	writeLocalProjects(t, svc, []Project{project})
+
+	var rename doc.Op
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type == "project.upsert" {
+			rename = op
+		}
+	}
+	if rename.Type != "project.upsert" {
+		t.Fatal("no project.upsert op was written")
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(rename.Payload, &payload); err != nil {
+		t.Fatalf("decode rename payload: %v", err)
+	}
+	if len(payload) != 2 {
+		t.Fatalf("rename payload = %s, want only id and name", rename.Payload)
+	}
+	for _, key := range []string{"id", "name"} {
+		if _, ok := payload[key]; !ok {
+			t.Fatalf("rename payload = %s, missing %q", rename.Payload, key)
+		}
+	}
+	for _, key := range []string{"path", "host_id", "created_at"} {
+		if _, ok := payload[key]; ok {
+			t.Fatalf("rename payload = %s, carries unchanged field %q", rename.Payload, key)
+		}
+	}
+
+	got := svc.ProjectList()
+	if len(got) != 1 || got[0].Name != "new" {
+		t.Fatalf("projects after rename = %+v", got)
+	}
+}
+
+func TestLocalDocsDeleteWritesTombstone(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	keep := Project{ID: "1a2b3c4d", Name: "keep", Path: "/k", Created: 1762764000}
+	gone := Project{ID: "5e6f7a8b", Name: "gone", Path: "/g", Created: 1762764001}
+	writeLocalProjects(t, svc, []Project{keep, gone})
+	writeLocalProjects(t, svc, []Project{keep})
+
+	found := false
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type != "project.delete" {
+			continue
+		}
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			t.Fatalf("decode project.delete payload: %v", err)
+		}
+		if payload.ID == gone.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no project.delete tombstone for %q", gone.ID)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != keep.ID {
+		t.Fatalf("projects after delete = %+v", got)
+	}
+
+	// A later list that names the deleted id again must not resurrect it.
+	writeLocalProjects(t, svc, []Project{keep, gone})
+	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != keep.ID {
+		t.Fatalf("projects after resurrect attempt = %+v", got)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened := mustOpenLocalDocs(t, dir)
+	if got := reopened.ProjectList(); len(got) != 1 || got[0].ID != keep.ID {
+		t.Fatalf("projects after reopen = %+v", got)
+	}
+}
+
+func TestLocalDocsVersionConflict(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	version := localProjectsVersion(t, svc)
+	project := Project{ID: "1a2b3c4d", Name: "one", Path: "/p", Created: 1762764000}
+	next, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{Projects: []Project{project}}, version)
+	if err != nil {
+		t.Fatalf("first DocSet: %v", err)
+	}
+	if next == version {
+		t.Fatalf("version did not advance from %d", version)
+	}
+
+	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, version); err == nil {
+		t.Fatal("a stale write was accepted")
+	} else if !isVersionConflict(err) {
+		t.Fatalf("stale write error %v is not a version conflict", err)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != project.ID {
+		t.Fatalf("stale write changed the list: %+v", got)
+	}
+
+	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, next); err != nil {
+		t.Fatalf("write with the current version: %v", err)
+	}
+	if got := svc.ProjectList(); len(got) != 0 {
+		t.Fatalf("projects after delete = %+v", got)
+	}
+}
+
+func TestLocalDocsClockRollback(t *testing.T) {
+	dir := t.TempDir()
+
+	// Seed a workspace and a chat document whose stamps are in the future,
+	// as a wall-clock rollback would leave them.
+	store, err := doc.OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := doc.NewWorkspace("0123456789abcdef", 1700000000000)
+	futureWorkspace := doc.HLC{MS: time.Now().Add(time.Hour).UnixMilli(), Counter: 7}
+	op, err := doc.NewOp("workspace", "aaaaaaaaaaaaaaaa", 1, futureWorkspace,
+		"host.upsert", map[string]any{"id": "aaaaaaaaaaaaaaaa", "name": "old", "kind": "macos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendWorkspaceOp(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveWorkspace(workspace); err != nil {
+		t.Fatal(err)
+	}
+
+	chat := doc.NewChatDoc("abcdef01")
+	futureChat := doc.HLC{MS: futureWorkspace.MS + 1000, Counter: 0}
+	chatOp, err := doc.NewOp("chat-abcdef01", "aaaaaaaaaaaaaaaa", 1, futureChat,
+		"item.add", map[string]any{"id": "item-1", "kind": "user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendChatOp("abcdef01", chatOp); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveChat(chat); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := mustOpenLocalDocs(t, dir)
+	writeLocalProjects(t, svc, []Project{
+		{ID: "1a2b3c4d", Name: "after rollback", Path: "/p", Created: 1762764000},
+	})
+
+	var latest doc.Op
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type == "project.upsert" {
+			latest = op
+		}
+	}
+	if latest.Type != "project.upsert" {
+		t.Fatal("no project.upsert op was written")
+	}
+	if latest.HLC.Compare(futureChat) <= 0 {
+		t.Fatalf("project op HLC %+v did not advance past the loaded chat HLC %+v", latest.HLC, futureChat)
+	}
+}
+
+func TestLocalDocsImportsOps(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	legacy := "aaaaaaaaaaaaaaaa"
+	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
+
+	hostOp, err := doc.NewOp("workspace", legacy, 1, hlc, "host.upsert",
+		map[string]any{"id": legacy, "name": "old-mac", "kind": "macos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectOp, err := doc.NewOp("workspace", legacy, 2, hlc, "project.upsert", map[string]any{
+		"id": "1a2b3c4d", "name": "legacy", "path": "/legacy", "host_id": legacy,
+		"created_at": int64(1762764000000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatOp, err := doc.NewOp("workspace", legacy, 3, hlc, "chat.upsert", map[string]any{
+		"id": "9f8e7d6c", "title": "legacy chat", "project_id": "1a2b3c4d",
+		"host_id": legacy, "created_at": int64(1762764001000), "updated_at": int64(1762764001999),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionOp, err := doc.NewOp("workspace", legacy, 4, hlc, "chat.session",
+		map[string]any{"id": "9f8e7d6c", "session_id": "sess-legacy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportWorkspaceOps([]doc.Op{hostOp, projectOp, chatOp, sessionOp}); err != nil {
+		t.Fatalf("ImportWorkspaceOps: %v", err)
+	}
+
+	projects := svc.ProjectList()
+	if len(projects) != 1 || projects[0].Name != "legacy" || projects[0].Machine != "old-mac" {
+		t.Fatalf("imported projects = %+v", projects)
+	}
+	chats := svc.ChatList()
+	if len(chats) != 1 || chats[0].Title != "legacy chat" || chats[0].SessionID != "sess-legacy" {
+		t.Fatalf("imported chats = %+v", chats)
+	}
+
+	itemOp, err := doc.NewOp("chat-9f8e7d6c", legacy, 1, hlc, "item.add",
+		map[string]any{"id": "item-1", "kind": "user", "author": legacy, "created_ms": int64(1762764001000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportChatOps("9f8e7d6c", []doc.Op{itemOp}); err != nil {
+		t.Fatalf("ImportChatOps: %v", err)
+	}
+
+	// A local write after the import keeps its own device id and sequence
+	// space, and its HLC follows the imported stamps.
+	renamed := projects[0]
+	renamed.Name = "legacy renamed"
+	writeLocalProjects(t, svc, []Project{renamed})
+	var latest doc.Op
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type == "project.upsert" && op.Device == svc.DeviceID() {
+			latest = op
+		}
+	}
+	if latest.Device != svc.DeviceID() || latest.Seq == 0 {
+		t.Fatalf("local op envelope = %+v", latest)
+	}
+	if latest.HLC.Compare(hlc) <= 0 {
+		t.Fatalf("local op HLC %+v did not advance past imported HLC %+v", latest.HLC, hlc)
+	}
+}
+
+func TestLocalDocsUnknownDocumentIsNotFound(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	if _, _, err := svc.DocGet(context.Background(), "jijm.unknown"); !isNotFound(err) {
+		t.Fatalf("DocGet of an unknown document = %v, want not_found", err)
+	}
+}
+
+func TestLocalDocsDocStoreSeam(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	a := New("")
+	if a.docStore() != nil {
+		t.Fatal("docStore is not nil before local docs open and without hc")
+	}
+	a.localDocs = svc
+	if a.docStore() != svc {
+		t.Fatal("docStore does not return the local service")
+	}
+	override := newMemDocStore()
+	a.docsOverride = override
+	if a.docStore() != override {
+		t.Fatal("docStore ignored docsOverride")
+	}
+}
