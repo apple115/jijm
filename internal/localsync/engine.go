@@ -15,6 +15,11 @@ var (
 	// ErrDocNotFound is returned by a Store when a document does not exist.
 	ErrDocNotFound = errors.New("localsync: document not found")
 
+	// ErrDocDeleted is returned by a Store when a document exists only as a
+	// tombstone. It is not an error in the session: the peer is acknowledged
+	// with an empty vector and the workspace delete propagates separately.
+	ErrDocDeleted = errors.New("localsync: document is deleted")
+
 	// ErrSnapshotUnsupported is returned when a snapshot must be imported but
 	// the Store does not implement SnapshotImporter.
 	ErrSnapshotUnsupported = errors.New("localsync: store does not support snapshot import")
@@ -307,6 +312,9 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 		return nil, errors.New("localsync: pull missing document id")
 	}
 	data, localVV, err := e.store.Snapshot(pull.Doc)
+	if docGone(err) {
+		return ackEmpty(pull.Doc)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +379,7 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 	}
 
 	_, localVV, err := e.store.Snapshot(snap.Doc)
-	if errors.Is(err, ErrDocNotFound) {
+	if docGone(err) {
 		localVV = doc.VV{}
 	} else if err != nil {
 		return nil, err
@@ -410,13 +418,16 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 		return nil, ErrSnapshotUnsupported
 	}
 	if err := importer.ImportSnapshot(snap.Doc, snap.Data); err != nil {
+		if docGone(err) {
+			return ackEmpty(snap.Doc)
+		}
 		if errors.Is(err, doc.ErrSnapshotNotCovered) {
 			// A local write landed between the coverage check above and the
 			// store's import. The store rejected the snapshot and left state
 			// untouched; reject it like any stale snapshot so the sender
 			// pushes the ops the current vector lacks.
 			_, currentVV, readErr := e.store.Snapshot(snap.Doc)
-			if errors.Is(readErr, ErrDocNotFound) {
+			if docGone(readErr) {
 				currentVV = doc.VV{}
 			} else if readErr != nil {
 				return nil, readErr
@@ -464,17 +475,37 @@ func (e *Engine) applyAndAck(docID string, ops []doc.Op) ([]Message, error) {
 		}
 	}
 	if err := e.store.Apply(docID, ops); err != nil {
+		if docGone(err) {
+			return ackEmpty(docID)
+		}
 		return nil, err
 	}
 	e.track(docID)
 
 	_, vv, err := e.store.Snapshot(docID)
-	if errors.Is(err, ErrDocNotFound) {
+	if docGone(err) {
 		vv = doc.VV{}
 	} else if err != nil {
 		return nil, err
 	}
 	response, err := NewMessage(TypeAck, Ack{Doc: docID, VV: cloneVV(vv)})
+	if err != nil {
+		return nil, err
+	}
+	return []Message{response}, nil
+}
+
+// docGone reports a document this store cannot read because it is absent
+// (ErrDocNotFound) or exists only as a tombstone (ErrDocDeleted). Neither is a
+// session failure: the chat delete travels in the workspace document, and the
+// peer is acknowledged with an empty vector.
+func docGone(err error) bool {
+	return errors.Is(err, ErrDocNotFound) || errors.Is(err, ErrDocDeleted)
+}
+
+// ackEmpty tells a peer this device holds nothing for the document.
+func ackEmpty(docID string) ([]Message, error) {
+	response, err := NewMessage(TypeAck, Ack{Doc: docID, VV: doc.VV{}})
 	if err != nil {
 		return nil, err
 	}

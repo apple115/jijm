@@ -26,8 +26,9 @@ var ErrSyncUnknownDocument = errors.New("app: sync document is not \"workspace\"
 
 // ErrSyncDeletedDocument is returned when a sync document's workspace row is
 // tombstoned. The chat document is history the person asked to delete; sync
-// must not read it or recreate it.
-var ErrSyncDeletedDocument = errors.New("app: sync document is deleted")
+// must not read it or recreate it. It wraps localsync.ErrDocDeleted so the
+// engine acknowledges the peer instead of failing the session.
+var ErrSyncDeletedDocument = fmt.Errorf("app: sync document is deleted: %w", localsync.ErrDocDeleted)
 
 // syncWorkspaceDoc is the workspace document's sync id. Chat documents are
 // addressed as "chat-" + chat id.

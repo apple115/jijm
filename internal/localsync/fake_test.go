@@ -18,6 +18,9 @@ const testWorkspaceID = "ws-test"
 // model an op log that no longer reaches an old version vector.
 type fakeStore struct {
 	docs map[string]*fakeDoc
+	// gone models a document that exists only as a tombstone: every access
+	// reports localsync.ErrDocDeleted.
+	gone map[string]bool
 	// importErr, when set, is returned by ImportSnapshot. It models a store
 	// that rejects a snapshot after the engine's coverage check, for example
 	// because a local write landed in between.
@@ -64,6 +67,9 @@ func (s *fakeStore) apply(t *testing.T, ops ...doc.Op) {
 }
 
 func (s *fakeStore) Snapshot(docID string) (json.RawMessage, doc.VV, error) {
+	if s.gone[docID] {
+		return nil, nil, fmt.Errorf("fake: %w: %s", localsync.ErrDocDeleted, docID)
+	}
 	d := s.docs[docID]
 	if d == nil {
 		return nil, nil, localsync.ErrDocNotFound
@@ -87,6 +93,9 @@ func (s *fakeStore) Snapshot(docID string) (json.RawMessage, doc.VV, error) {
 }
 
 func (s *fakeStore) OpsSince(docID string, vv doc.VV) ([]doc.Op, bool, error) {
+	if s.gone[docID] {
+		return nil, false, fmt.Errorf("fake: %w: %s", localsync.ErrDocDeleted, docID)
+	}
 	d := s.docs[docID]
 	if d == nil {
 		return nil, true, nil
@@ -112,6 +121,9 @@ func (s *fakeStore) OpsSince(docID string, vv doc.VV) ([]doc.Op, bool, error) {
 }
 
 func (s *fakeStore) Apply(docID string, ops []doc.Op) error {
+	if s.gone[docID] {
+		return fmt.Errorf("fake: %w: %s", localsync.ErrDocDeleted, docID)
+	}
 	d := s.docs[docID]
 	if d == nil {
 		created, err := newFakeDoc(docID)
@@ -143,6 +155,9 @@ func (s *fakeStore) Apply(docID string, ops []doc.Op) error {
 }
 
 func (s *fakeStore) ImportSnapshot(docID string, data json.RawMessage) error {
+	if s.gone[docID] {
+		return fmt.Errorf("fake: %w: %s", localsync.ErrDocDeleted, docID)
+	}
 	if s.importErr != nil {
 		return s.importErr
 	}

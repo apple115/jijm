@@ -1,6 +1,7 @@
 package localsync_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -678,5 +679,43 @@ func TestBothCompactedDivergenceIsTyped(t *testing.T) {
 	}
 	if bStore.workspace().Projects["pb"].Name != "beta two" {
 		t.Fatal("divergent snapshot changed the receiver's own project")
+	}
+}
+
+// TestDeletedDocumentIsAcked covers a chat tombstoned on this device while a
+// peer still plans to sync it: pull, push and snapshot must acknowledge with
+// an empty vector instead of failing the session.
+func TestDeletedDocumentIsAcked(t *testing.T) {
+	store := newFakeStore()
+	store.gone = map[string]bool{"chat-gone": true}
+	e := newEngine(store, "dev-a")
+
+	out := handle(t, e, message(t, localsync.TypePull, localsync.Pull{Doc: "chat-gone"}))
+	if len(out) != 1 || out[0].Type != localsync.TypeAck {
+		t.Fatalf("pull of a deleted document = %v, want one ack", messageTypes(out))
+	}
+	if ack := decode[localsync.Ack](t, out[0]); len(ack.VV) != 0 {
+		t.Fatalf("pull ack vv = %v, want empty", ack.VV)
+	}
+
+	op := chatOp(t, "gone", "dev-b", 1, 3000, "item.add", map[string]any{
+		"id": "m1", "kind": "user", "author": "dev-b", "created_ms": int64(3000),
+	})
+	if ack := pushOps(t, e, "chat-gone", []doc.Op{op}); len(ack.VV) != 0 {
+		t.Fatalf("push ack vv = %v, want empty", ack.VV)
+	}
+
+	raw, err := json.Marshal(doc.NewChatDoc("gone").Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = handle(t, e, message(t, localsync.TypeSnapshot, localsync.Snapshot{
+		Doc: "chat-gone", VV: doc.VV{}, Data: raw,
+	}))
+	if len(out) != 1 || out[0].Type != localsync.TypeAck {
+		t.Fatalf("snapshot for a deleted document = %v, want one ack", messageTypes(out))
+	}
+	if ack := decode[localsync.Ack](t, out[0]); len(ack.VV) != 0 {
+		t.Fatalf("snapshot ack vv = %v, want empty", ack.VV)
 	}
 }

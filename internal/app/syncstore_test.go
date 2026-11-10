@@ -785,6 +785,28 @@ func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
 	if err := svc.SyncImportSnapshot("chat-"+chatID, mustSyncJSON(t, chat)); !errors.Is(err, ErrSyncDeletedDocument) {
 		t.Fatalf("SyncImportSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
 	}
+
+	// A peer that still plans the tombstoned chat must not kill the session:
+	// the engine acknowledges with an empty vector.
+	engine := localsync.New(newLocalSyncStore(svc), svc.WorkspaceID(), svc.DeviceID())
+	msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: "chat-" + chatID})
+	if err != nil {
+		t.Fatalf("build pull: %v", err)
+	}
+	out, err := engine.Handle(msg)
+	if err != nil {
+		t.Fatalf("pull of a deleted chat failed the session: %v", err)
+	}
+	if len(out) != 1 || out[0].Type != localsync.TypeAck {
+		t.Fatalf("pull of a deleted chat = %v, want one ack", out)
+	}
+	var ack localsync.Ack
+	if err := out[0].Decode(&ack); err != nil {
+		t.Fatalf("decode ack: %v", err)
+	}
+	if len(ack.VV) != 0 {
+		t.Fatalf("deleted chat ack vv = %v, want empty", ack.VV)
+	}
 }
 
 // TestSyncHelloAnnouncingUnknownChatCreatesNothing covers a peer that
