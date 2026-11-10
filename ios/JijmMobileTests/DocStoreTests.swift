@@ -9,7 +9,10 @@ final class DocStoreTests: XCTestCase {
         try backup()
         try appendAfterPartialTail()
         try compactPreservesPending()
-        try rebuildFromOps()
+        try missingSnapshotRebuildsFromOps()
+        try corruptSnapshotWithoutBackupIsRefused()
+        try corruptSnapshotAndBackupAreRefused()
+        try corruptChatSnapshotAndBackupIsRefused()
         try backupFallback()
         try unreadableFilesThrow()
     }
@@ -208,7 +211,22 @@ final class DocStoreTests: XCTestCase {
         XCTAssertEqual(loadedChat.vv["a"], UInt64(2))
     }
 
-    private func rebuildFromOps() throws {
+    private func missingSnapshotRebuildsFromOps() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+        let op = makeOp(
+            doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "one", path: "/p", createdAt: 1000)
+        )
+        try store.appendWorkspaceOp(op)
+
+        let loaded = try store.loadWorkspace()
+        XCTAssertEqual(loaded.projects["p1"]?.name, "one")
+    }
+
+    private func corruptSnapshotWithoutBackupIsRefused() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try DocStore(directory: directory.path)
@@ -224,24 +242,55 @@ final class DocStoreTests: XCTestCase {
 
         let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
         try Data("{bad}".utf8).write(to: snapshotURL, options: .atomic)
-        let loaded = try store.loadWorkspace()
-        XCTAssertEqual(loaded.projects["p1"]?.name, "one")
+        XCTAssertThrowsError(try store.loadWorkspace()) { error in
+            guard case DocStoreError.corruptSnapshot(let path) = error else {
+                return XCTFail("load with corrupt snapshot = \(error), want corruptSnapshot")
+            }
+            XCTAssertEqual(path, snapshotURL.path)
+        }
+        XCTAssertEqual(try Data(contentsOf: snapshotURL), Data("{bad}".utf8))
+    }
 
-        let bothDirectory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: bothDirectory) }
-        let bothStore = try DocStore(directory: bothDirectory.path)
-        var bothWorkspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
-        try bothWorkspace.apply(op)
-        try bothStore.saveWorkspace(bothWorkspace)
-        try bothStore.saveWorkspace(bothWorkspace)
-        try bothStore.appendWorkspaceOp(op)
+    private func corruptSnapshotAndBackupAreRefused() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+        let workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        try store.saveWorkspace(workspace)
+        try store.saveWorkspace(workspace)
 
-        let bothSnapshotURL = bothDirectory.appendingPathComponent("workspace.snapshot.json")
-        for url in [bothSnapshotURL, URL(fileURLWithPath: bothSnapshotURL.path + ".bak")] {
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        let backupURL = URL(fileURLWithPath: snapshotURL.path + ".bak")
+        for url in [snapshotURL, backupURL] {
             try Data("{bad}".utf8).write(to: url, options: .atomic)
         }
-        let rebuilt = try bothStore.loadWorkspace()
-        XCTAssertEqual(rebuilt.projects["p1"]?.name, "one")
+        XCTAssertThrowsError(try store.loadWorkspace()) { error in
+            guard case DocStoreError.corruptSnapshot = error else {
+                return XCTFail("load with both snapshots corrupt = \(error)")
+            }
+        }
+        for url in [snapshotURL, backupURL] {
+            XCTAssertEqual(try Data(contentsOf: url), Data("{bad}".utf8))
+        }
+    }
+
+    private func corruptChatSnapshotAndBackupIsRefused() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+        let chat = ChatDoc(chatId: "c1")
+        try store.saveChat(chat)
+        try store.saveChat(chat)
+
+        let snapshotURL = directory.appendingPathComponent("chat-c1.snapshot.json")
+        for url in [snapshotURL, URL(fileURLWithPath: snapshotURL.path + ".bak")] {
+            try Data("{bad}".utf8).write(to: url, options: .atomic)
+        }
+        XCTAssertThrowsError(try store.loadChat("c1")) { error in
+            guard case DocStoreError.corruptSnapshot = error else {
+                return XCTFail("load with both chat snapshots corrupt = \(error)")
+            }
+        }
     }
 
     private func backupFallback() throws {
@@ -264,6 +313,20 @@ final class DocStoreTests: XCTestCase {
         try Data("{bad}".utf8).write(to: snapshotURL, options: .atomic)
         let loaded = try store.loadWorkspace()
         XCTAssertEqual(loaded.projects["p1"]?.name, "one")
+
+        let corruptURL = URL(fileURLWithPath: snapshotURL.path + ".corrupt")
+        XCTAssertEqual(try Data(contentsOf: corruptURL), Data("{bad}".utf8))
+        try store.saveWorkspace(loaded)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let backupURL = URL(fileURLWithPath: snapshotURL.path + ".bak")
+        let fromBackup = try decoder.decode(
+            WorkspaceDoc.self, from: Data(contentsOf: backupURL)
+        )
+        XCTAssertEqual(
+            fromBackup.projects["p1"]?.name, "one",
+            "the next save must keep the good backup, not copy the corrupt primary over it"
+        )
     }
 
     private func unreadableFilesThrow() throws {

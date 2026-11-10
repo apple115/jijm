@@ -44,6 +44,44 @@ final class LocalDocsTests: XCTestCase {
         XCTAssertEqual(reopened.workspaceSnapshot().hosts[deviceID]?.lastSeenMs, now)
     }
 
+    func testCorruptWorkspaceRefusesToOpenAndKeepsFiles() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        let backupURL = URL(fileURLWithPath: snapshotURL.path + ".bak")
+        for url in [snapshotURL, backupURL] {
+            try Data("{bad}".utf8).write(to: url, options: .atomic)
+        }
+
+        XCTAssertThrowsError(try LocalDocs(directory: directory, now: { 1 }))
+        for url in [snapshotURL, backupURL] {
+            XCTAssertEqual(try Data(contentsOf: url), Data("{bad}".utf8))
+        }
+    }
+
+    func testUnreadableChatDocumentStaysOnDisk() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try LocalDocs(directory: directory, now: { 1 })
+        try seed.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "kept")
+        try seed.close()
+
+        let snapshotURL = directory.appendingPathComponent("chat-c1.snapshot.json")
+        let backupURL = URL(fileURLWithPath: snapshotURL.path + ".bak")
+        for url in [snapshotURL, backupURL] {
+            try Data("{bad}".utf8).write(to: url, options: .atomic)
+        }
+
+        let docs = try LocalDocs(directory: directory, now: { 2 })
+        XCTAssertNotNil(docs.loadWarning)
+        XCTAssertThrowsError(try docs.loadChatItems("c1"))
+        try docs.close()
+        for url in [snapshotURL, backupURL] {
+            XCTAssertEqual(try Data(contentsOf: url), Data("{bad}".utf8))
+        }
+    }
+
     // MARK: - Project and chat metadata
 
     func testProjectAndChatMetadataRoundTripAndDelete() throws {

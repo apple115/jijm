@@ -5,8 +5,7 @@ enum DocStoreError: Error, LocalizedError {
     case emptyDirectory
     case invalidChatID(String)
     case wrongDocument(expected: String, got: String)
-    case decodeSnapshot(String, Error)
-    case decodeSnapshotAndBackup(String, Error)
+    case corruptSnapshot(String)
     case corruptOpLog(path: String, line: Int, underlying: Error)
 
     var errorDescription: String? {
@@ -17,10 +16,8 @@ enum DocStoreError: Error, LocalizedError {
             return "doc: invalid chat id \(id)"
         case .wrongDocument(let expected, let got):
             return "doc: expected document \(expected), got \(got)"
-        case .decodeSnapshot(let name, let error):
-            return "doc: decode \(name) snapshot: \(error)"
-        case .decodeSnapshotAndBackup(let name, let error):
-            return "doc: decode \(name) snapshot and backup: \(error)"
+        case .corruptSnapshot(let path):
+            return "doc: \(path) and its backup are unreadable"
         case .corruptOpLog(let path, let line, let error):
             return "doc: read \(path) line \(line): \(error)"
         }
@@ -53,18 +50,9 @@ struct DocStore {
 
     func loadWorkspace() throws -> WorkspaceDoc {
         let path = workspaceSnapshotPath
-        var workspace = WorkspaceDoc(workspaceId: "", createdAt: 0)
-        if let data = try readFileOrBackup(path) {
-            do {
-                workspace = try makeDecoder().decode(WorkspaceDoc.self, from: data)
-            } catch {
-                workspace = WorkspaceDoc(workspaceId: "", createdAt: 0)
-                if let backup = readBackup(path),
-                   let decoded = try? makeDecoder().decode(WorkspaceDoc.self, from: backup) {
-                    workspace = decoded
-                }
-            }
-        }
+        var workspace = try loadSnapshot(path) {
+            try makeDecoder().decode(WorkspaceDoc.self, from: $0)
+        } ?? WorkspaceDoc(workspaceId: "", createdAt: 0)
         for op in try readWorkspaceOps() {
             try workspace.apply(op)
         }
@@ -100,18 +88,9 @@ struct DocStore {
     func loadChat(_ id: String) throws -> ChatDoc {
         guard validChatID(id) else { throw DocStoreError.invalidChatID(id) }
         let path = chatSnapshotPath(id)
-        var chat = ChatDoc(chatId: id)
-        if let data = try readFileOrBackup(path) {
-            do {
-                chat = try makeDecoder().decode(ChatDoc.self, from: data)
-            } catch {
-                chat = ChatDoc(chatId: id)
-                if let backup = readBackup(path),
-                   let decoded = try? makeDecoder().decode(ChatDoc.self, from: backup) {
-                    chat = decoded
-                }
-            }
-        }
+        var chat = try loadSnapshot(path) {
+            try makeDecoder().decode(ChatDoc.self, from: $0)
+        } ?? ChatDoc(chatId: id)
         for op in try readChatOps(id) {
             try chat.apply(op)
         }
@@ -188,21 +167,40 @@ struct DocStore {
 
     // MARK: - Files
 
-    private func readFileOrBackup(_ path: String) throws -> Data? {
-        if FileManager.default.fileExists(atPath: path) {
-            return try Data(contentsOf: URL(fileURLWithPath: path))
+    /// Decodes `path`, falling back to its `.bak` copy. Returns nil only when
+    /// neither file exists (a fresh document). A corrupt primary with a
+    /// readable backup is moved to `.corrupt` before the backup is used, so
+    /// the next save cannot copy it over the good backup.
+    private func loadSnapshot<T>(
+        _ path: String, decode: (Data) throws -> T
+    ) throws -> T? {
+        if let primary = try readData(path) {
+            if let value = try? decode(primary) { return value }
+            if let backup = try readData(path + ".bak"),
+               let value = try? decode(backup) {
+                try preserveCorrupt(path)
+                return value
+            }
+            throw DocStoreError.corruptSnapshot(path)
         }
-        let backupPath = path + ".bak"
-        if FileManager.default.fileExists(atPath: backupPath) {
-            return try Data(contentsOf: URL(fileURLWithPath: backupPath))
+        if let backup = try readData(path + ".bak") {
+            if let value = try? decode(backup) { return value }
+            throw DocStoreError.corruptSnapshot(path)
         }
         return nil
     }
 
-    private func readBackup(_ path: String) -> Data? {
-        let backupPath = path + ".bak"
-        guard FileManager.default.fileExists(atPath: backupPath) else { return nil }
-        return try? Data(contentsOf: URL(fileURLWithPath: backupPath))
+    private func readData(_ path: String) throws -> Data? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        return try Data(contentsOf: URL(fileURLWithPath: path))
+    }
+
+    private func preserveCorrupt(_ path: String) throws {
+        let corrupt = path + ".corrupt"
+        if FileManager.default.fileExists(atPath: corrupt) {
+            try FileManager.default.removeItem(atPath: corrupt)
+        }
+        try FileManager.default.moveItem(atPath: path, toPath: corrupt)
     }
 
     private func backupFile(_ path: String) throws {
