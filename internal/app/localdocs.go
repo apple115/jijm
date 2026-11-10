@@ -1007,6 +1007,9 @@ func (a *App) openLocalDocuments() {
 	if err := service.LoadWarning(); err != nil {
 		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
 	}
+	if err := service.MarkRunningItemsInterrupted(); err != nil {
+		a.notify("标记中断消息失败："+err.Error(), true)
+	}
 	// The marker decides whether the startup chat may be saved: before the
 	// migration runs it must stay in memory so it cannot become a phantom
 	// chat beside the imported ones.

@@ -178,6 +178,9 @@ type pendingTurn struct {
 	// id is the user row this turn came from, so a failed delivery can be
 	// marked in the conversation and cleared when it finally goes through.
 	id string
+	// phone marks a row the phone queued under its document id (id is then
+	// the document item id). Only these rows carry item.exec state.
+	phone bool
 }
 
 // newChatState makes a chat with a fresh 8-hex id.

@@ -98,6 +98,11 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 	if value, ok := docBoolField(item, "undelivered"); ok {
 		out.Undelivered = value
 	}
+	if item.Exec != nil {
+		out.ExecState = item.Exec.State
+		out.ExecAttempt = item.Exec.Attempt
+		out.ExecError = item.Exec.Error
+	}
 	if value, ok := docStringField(item, "permission_state"); ok {
 		out.PermissionState = value
 	}
@@ -251,6 +256,85 @@ func (s *localDocsService) SetChatItemFields(chatID, itemID string, fields map[s
 		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
 	}
 	return s.appendChatItemFieldsLocked(chatID, itemID, fields)
+}
+
+// chatExecPayload is the item.exec payload the document core decodes.
+type chatExecPayload struct {
+	ItemID  string `json:"item_id"`
+	State   string `json:"state"`
+	HostID  string `json:"host_id,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// SetChatItemExec writes the host-owned execution state of one item. This
+// desktop is the bound host for its chats, so it is the only writer of
+// item.exec; the phone projects the state onto the row.
+func (s *localDocsService) SetChatItemExec(chatID, itemID, state, hostID string, attempt int, errText string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	if chat.Items[itemID] == nil {
+		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
+	}
+	return s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
+		ItemID: itemID, State: state, HostID: hostID, Attempt: attempt, Error: errText,
+	})
+}
+
+// MarkRunningItemsInterrupted turns every running item into interrupted at
+// startup: the sidecar generation that owned it is gone, and the person must
+// press retry instead of the host silently running it twice (spec 9).
+func (s *localDocsService) MarkRunningItemsInterrupted() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	var firstErr error
+	for chatID, chat := range s.chats {
+		for itemID, item := range chat.Items {
+			if item.Exec == nil || item.Exec.State != "running" {
+				continue
+			}
+			err := s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
+				ItemID: itemID, State: "interrupted", HostID: s.deviceID,
+				Attempt: item.Exec.Attempt,
+			})
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// ChatItemExec reports whether a chat document holds an item and its exec
+// state ("" when it was never queued).
+func (s *localDocsService) ChatItemExec(chatID, itemID string) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", false, errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return "", false, err
+	}
+	item := chat.Items[itemID]
+	if item == nil {
+		return "", false, nil
+	}
+	if item.Exec == nil {
+		return "", true, nil
+	}
+	return item.Exec.State, true, nil
 }
 
 func (s *localDocsService) appendChatItemFieldsLocked(chatID, itemID string, fields map[string]any) error {

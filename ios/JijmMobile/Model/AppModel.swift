@@ -111,6 +111,13 @@ final class AppModel {
     private let docs: LocalDocs?
     private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
+    /// The in-flight flush of queued local writes. One at a time keeps the
+    /// host's chat order and avoids two sends racing on the same row.
+    private var flushTask: Task<Void, Never>?
+    /// Items this phone already sent during the current connection. The host
+    /// dedupes by item id anyway; the set keeps a chat event from re-sending
+    /// a row whose exec state has not reached this phone yet.
+    private var flushedItemIDs: Set<String> = []
     /// Threads already hydrated from `docs`, so repeated view calls do not
     /// re-read and re-sort a document they have seen.
     private var loadedThreadIDs: Set<String> = []
@@ -284,7 +291,11 @@ final class AppModel {
             if state.isReady {
                 lastSync = now()
                 refreshConnectionPath()
+                startQueuedFlush()
             } else {
+                // A new connection is a new chance to deliver a row whose
+                // earlier reply was lost.
+                flushedItemIDs.removeAll()
                 connectionPath = nil
                 // Both projections describe the live desktop; do not show
                 // them as current while the connection is down. The last
@@ -467,6 +478,7 @@ final class AppModel {
         }
         currentChatID = payload.chatID
         lastSync = now()
+        startQueuedFlush()
     }
 
     /// A truncated chat event carries only the host's newest window, not the
@@ -542,6 +554,7 @@ final class AppModel {
         chatVersions[payload.chatID] = payload.version
         currentChatID = payload.chatID
         lastSync = now()
+        startQueuedFlush()
     }
 
     /// Writes the upserted rows into the chat document. New rows append;
@@ -551,6 +564,16 @@ final class AppModel {
         guard let docs else { return }
         let author = itemAuthor(chatID: chatID, docs: docs)
         let createdMs = Int64(now().timeIntervalSince1970 * 1000)
+        // Executions change far less often than the row list itself; reading
+        // the stored states once keeps an unchanged snapshot from growing the
+        // op log with a duplicate item.exec on every event.
+        var storedExec: [String: Exec] = [:]
+        if items.contains(where: { $0.execState != nil }),
+           let stored = try? docs.loadChatItems(chatID) {
+            for item in stored {
+                if let exec = item.exec { storedExec[item.id] = exec }
+            }
+        }
         for item in items {
             let fields = Self.fields(from: item)
             do {
@@ -571,6 +594,21 @@ final class AppModel {
                         text: item.text,
                         fields: fields
                     )
+                }
+                if let state = item.execState {
+                    let current = storedExec[item.id]
+                    if current?.state != state
+                        || current?.attempt != item.execAttempt
+                        || current?.error != item.execError {
+                        try docs.setChatItemExec(
+                            chatID,
+                            itemID: item.id,
+                            state: state,
+                            hostID: author,
+                            attempt: item.execAttempt,
+                            error: item.execError
+                        )
+                    }
                 }
                 localDocsWriteFailed = false
             } catch {
@@ -665,20 +703,25 @@ final class AppModel {
 
     private func status(for item: LocalChatItem) -> ItemSyncStatus? {
         if let exec = item.exec {
-            switch exec.state {
-            case "queued": return .queued
-            case "waiting_attachment": return .waitingAttachment
-            case "running": return .running
-            case "done": return .done
-            case "error", "failed": return .failed
-            case "interrupted": return .interrupted
-            default: return nil
-            }
+            return Self.status(execState: exec.state)
         }
         if item.kind == "user", item.author == docs?.deviceID {
             return .pendingSync
         }
         return nil
+    }
+
+    /// Host execution state from either the wire payload or the stored item.
+    private static func status(execState: String?) -> ItemSyncStatus? {
+        switch execState {
+        case "queued": return .queued
+        case "waiting_attachment": return .waitingAttachment
+        case "running": return .running
+        case "done": return .done
+        case "error", "failed": return .failed
+        case "interrupted": return .interrupted
+        default: return nil
+        }
     }
 
     /// Wire payload fields stored as LWW item fields, so a relaunch can
@@ -846,7 +889,8 @@ final class AppModel {
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
             images: item.images ?? [],
             questions: item.questions ?? [],
-            questionAnswers: item.questionAnswers ?? [:]
+            questionAnswers: item.questionAnswers ?? [:],
+            itemStatus: Self.status(execState: item.execState)
         )
     }
 
@@ -1093,7 +1137,7 @@ final class AppModel {
             return sendOffline(text, chatID: chatID, images: images)
         }
         do {
-            try await client.send(text: text, chatID: chatID, images: images)
+            try await client.send(text: text, chatID: chatID, itemID: nil, images: images)
             lastSync = now()
             return true
         } catch {
@@ -1155,6 +1199,59 @@ final class AppModel {
             // refusal would hide a disk problem behind the connection state.
             setNotice("保存到本地失败，消息未发送")
             return false
+        }
+    }
+
+    /// Starts one flush of queued local writes if one is not already running.
+    /// Called when the connection comes up and after every chat event: the
+    /// host writes `item.exec` for the rows it consumed, so a row still
+    /// without exec state is still waiting to be delivered.
+    private func startQueuedFlush() {
+        guard connection.isReady, docs != nil, flushTask == nil else { return }
+        flushTask = Task { [weak self] in
+            guard let self else { return }
+            await self.flushQueuedMessages()
+            self.flushTask = nil
+        }
+    }
+
+    /// Test hook: waits for the flush started by an event.
+    func awaitPendingFlush() async {
+        await flushTask?.value
+    }
+
+    /// Delivers every queued local user row, oldest first, with its document
+    /// id. The host is idempotent by that id, so a retry after a lost reply
+    /// never duplicates the message. A failed send stops the pass and leaves
+    /// the row queued for the next ready state or chat event.
+    func flushQueuedMessages() async {
+        guard let docs else { return }
+        let chatIDs = docs.workspaceSnapshot().chats
+            .filter { !$0.value.deleted }
+            .keys
+            .sorted()
+        for chatID in chatIDs {
+            guard connection.isReady else { return }
+            guard let stored = try? docs.loadChatItems(chatID) else { continue }
+            for item in stored {
+                guard item.kind == "user",
+                      item.author == docs.deviceID,
+                      item.exec == nil,
+                      !flushedItemIDs.contains(item.id) else { continue }
+                guard connection.isReady else { return }
+                do {
+                    try await client.send(
+                        text: item.text,
+                        chatID: chatID,
+                        itemID: item.id,
+                        images: []
+                    )
+                    flushedItemIDs.insert(item.id)
+                    lastSync = now()
+                } catch {
+                    return
+                }
+            }
         }
     }
 

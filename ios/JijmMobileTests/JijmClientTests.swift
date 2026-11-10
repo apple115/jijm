@@ -1607,6 +1607,7 @@ final class JijmClientTests: XCTestCase {
         try await client.send(
             text: "看图",
             chatID: "chat-a",
+            itemID: nil,
             images: [
                 ChatImageUpload(
                     name: "图片 1.jpg",
@@ -1649,6 +1650,29 @@ final class JijmClientTests: XCTestCase {
             request.params?["images"],
             "a text-only send must keep the original wire shape"
         )
+        XCTAssertNil(request.params?["item_id"])
+        await client.disconnect()
+    }
+
+    func testQueuedSendCarriesTheDocumentItemID() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.send(
+            text: "离线时写的",
+            chatID: "chat-a",
+            itemID: "0123456789abcdef",
+            images: []
+        )
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.send" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["item_id"] as? String, "0123456789abcdef")
+        XCTAssertEqual(request.params?["text"] as? String, "离线时写的")
         await client.disconnect()
     }
 

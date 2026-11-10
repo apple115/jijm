@@ -483,6 +483,24 @@ assert_any_label "待同步"
 pass "queued message and 待同步 restored from the local document"
 shot "chat-offline-after-relaunch.png"
 
+# MARK: - Delivery on reconnect
+
+step "Restart the fixture: the queued message reaches the host"
+start_fixture
+# This launch is unpaired again (the simulator has no Keychain), so reopen
+# the link; the client connects, flushes the queued row under its document
+# id, and the fixture answers with the host's exec state and a reply.
+xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
+sleep 0.6
+simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
+wait_for_label "完成"
+describe
+assert_any_label "$OFFLINE_TEXT"
+assert_any_label "完成"
+assert_any_label "收到。我会继续盯着这次运行，有变化就同步。"
+pass "reconnect delivered the queued item and the host's exec state came back"
+shot "chat-offline-delivered.png"
+
 echo ""
-echo "PASS: offline chat list, banner, stored thread, composer input, queued send and relaunch persistence all checked."
+echo "PASS: offline chat list, banner, stored thread, composer input, queued send, relaunch persistence and reconnect delivery all checked."
 echo "Screenshots: $ARTIFACTS"

@@ -817,15 +817,30 @@ func (a *App) appendUser(text string) {
 	a.appendUserFor(c, text, nil)
 }
 
+// appendUserFor appends one person's row typed on this desktop.
 func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) string {
-	c.seq++
-	id := fmt.Sprintf("msg:%d", c.seq)
-	a.appendChatItem(c, ChatItem{
+	return a.appendUserDocFor(c, text, images, "")
+}
+
+// appendUserDocFor appends one person's row. itemID, when set, is the phone's
+// document item id and becomes both the row id and its document id, so a
+// re-sent queued message maps to the row the host already holds.
+func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, itemID string) string {
+	id := itemID
+	if id == "" {
+		c.seq++
+		id = fmt.Sprintf("msg:%d", c.seq)
+	}
+	item := ChatItem{
 		ID:     id,
 		Kind:   ChatUser,
 		Text:   text,
 		Images: images,
-	})
+	}
+	if itemID != "" {
+		item.DocID = itemID
+	}
+	a.appendChatItem(c, item)
 	return id
 }
 

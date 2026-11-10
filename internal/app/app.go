@@ -128,6 +128,13 @@ type ChatItem struct {
 	// Action is an optional control on a notice row: new-session or
 	// open-log (orchestrator.go).
 	Action string
+	// ExecState is the host-owned execution state of a person's row
+	// (M5 item.exec): queued, waiting_blob, running, done, error or
+	// interrupted. Empty means the row was never queued. The phone renders
+	// it as 排队中/等待附件/运行中/完成/失败/已中断.
+	ExecState   string
+	ExecAttempt int
+	ExecError   string
 	// Undelivered marks a person's message the sidecar never accepted. It
 	// stays visible and can be sent again.
 	Undelivered bool
@@ -1228,7 +1235,11 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 			kept = append(kept, turn)
 		}
 	}
-	c.pending = append(kept, pendingTurn{text: item.Text, images: item.Images, id: item.ID})
+	c.pending = append(kept, pendingTurn{
+		text: item.Text, images: item.Images, id: item.ID,
+		phone: item.DocID != "" && item.ID == item.DocID,
+	})
+	a.markPhoneItemQueued(c, item.ID)
 	a.deriveChatTitle(c, item.Text)
 	if c.orch != nil {
 		a.mirrorActive(c)
@@ -1246,10 +1257,15 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	c.sendingGen = c.generation
 }
 
-// sendTurn queues one turn on c. The caller has checked sending and
-// readiness; a nil c.orch means the turn waits in pending while the sidecar
-// starts.
+// sendTurn queues one turn typed on this desktop.
 func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
+	a.sendTurnFor(c, text, images, "")
+}
+
+// sendTurnFor queues one turn on c. The caller has checked sending and
+// readiness; a nil c.orch means the turn waits in pending while the sidecar
+// starts. itemID carries the phone's document item id for a queued message.
+func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID string) {
 	// A turn makes the chat real, so the legacy migration must no longer
 	// keep it out of the workspace document.
 	c.noteUsed()
@@ -1257,8 +1273,13 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 		a.deriveChatTitle(c, text)
 	}
 	if c.orch == nil {
-		id := a.appendUserFor(c, text, images)
-		c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+		id := a.appendUserDocFor(c, text, images, itemID)
+		if itemID != "" {
+			a.markPhoneItemQueued(c, id)
+		}
+		c.pending = append(c.pending, pendingTurn{
+			text: text, images: images, id: id, phone: itemID != "",
+		})
 		c.resultErrorShown = false
 		c.orchWorking = true
 		c.orchErr = ""
@@ -1271,7 +1292,10 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 		return
 	}
 
-	id := a.appendUserFor(c, text, images)
+	id := a.appendUserDocFor(c, text, images, itemID)
+	if itemID != "" {
+		a.markPhoneItemQueued(c, id)
+	}
 	c.resultErrorShown = false
 	c.orchWorking = true
 	c.orchErr = ""
@@ -1285,6 +1309,9 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 	// acknowledgement, and the turn write must not overtake its command.
 	modelWrite, effortWrite := c.modelWriteDone, c.effortWriteDone
 	a.mirrorActive(c)
+	if itemID != "" {
+		a.markPhoneItemRunning(c, id)
+	}
 	go func() {
 		if modelWrite != nil {
 			<-modelWrite
@@ -1304,12 +1331,13 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 			if c.generation != gen {
 				if err != nil {
 					a.restorePendingFor(c, gen, []pendingTurn{{
-						text: text, images: images, id: id,
+						text: text, images: images, id: id, phone: itemID != "",
 					}})
 					return
 				}
 				a.clearSendingFor(c, gen)
 				a.markDeliveredFor(c, id)
+				a.markPhoneItemDone(c, id)
 				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失", chatActionOpenLog)
 				a.mirrorActive(c)
 				return
@@ -1323,8 +1351,11 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 				// still see. A rejected stdin also means this sidecar is
 				// unusable; drop it so the retry starts a fresh one.
 				c.orchWorking = false
-				c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+				c.pending = append(c.pending, pendingTurn{
+					text: text, images: images, id: id, phone: itemID != "",
+				})
 				a.markUndeliveredFor(c, id)
+				a.markPhoneItemFailed(c, id, err)
 				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 				if c.orch == session {
 					c.generation++
@@ -1339,6 +1370,7 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 				return
 			}
 			c.meta.Updated = time.Now().UnixMilli()
+			a.markPhoneItemDone(c, id)
 			a.alignChatProject(c)
 			a.mirrorActive(c)
 		})

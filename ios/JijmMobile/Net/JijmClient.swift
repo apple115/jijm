@@ -188,7 +188,15 @@ protocol JijmClientProtocol: Sendable {
 
     func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws
     func closeChat() async throws
-    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws
+    /// `itemID` is the document item id of a queued phone write. The host
+    /// stores its row under that id, so the phone's copy and the host's copy
+    /// merge instead of duplicating the message; a nil id is a normal send.
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload]
+    ) async throws
     func newChat(projectID: String?) async throws -> String
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws
@@ -237,7 +245,7 @@ extension JijmClientProtocol {
     /// Text-only sends keep the original call shape; the wire request carries
     /// no `images` key at all.
     func send(text: String, chatID: String) async throws {
-        try await send(text: text, chatID: chatID, images: [])
+        try await send(text: text, chatID: chatID, itemID: nil, images: [])
     }
 }
 
@@ -1474,11 +1482,19 @@ actor JijmClient: JijmClientProtocol {
         _ = try await request("chat.close")
     }
 
-    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws {
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload]
+    ) async throws {
         var params: [String: JSONValue] = [
             "chat_id": .string(chatID),
             "text": .string(text)
         ]
+        if let itemID, !itemID.isEmpty {
+            params["item_id"] = .string(itemID)
+        }
         if !images.isEmpty {
             params["images"] = .array(images.map { image in
                 .object([

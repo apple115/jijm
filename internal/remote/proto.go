@@ -172,6 +172,11 @@ type ChatItem struct {
 	// Images names the pictures this row can serve through chat.image. The
 	// bytes never travel in a snapshot or delta.
 	Images []ChatImageRef `json:"images,omitempty"`
+	// ExecState is the host-owned item.exec state for a person's row. The
+	// phone shows it as 排队中/等待附件/运行中/完成/失败/已中断.
+	ExecState   string `json:"exec_state,omitempty"`
+	ExecAttempt int    `json:"exec_attempt,omitempty"`
+	ExecError   string `json:"exec_error,omitempty"`
 }
 
 // ChatQuestion is one AskUserQuestion question as the phone renders it.

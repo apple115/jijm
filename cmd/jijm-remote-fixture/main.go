@@ -506,14 +506,18 @@ func (b *fixtureBackend) SubscribeChat(chatID string) error {
 // orchestrator reply so the phone sees the round trip in the next snapshot.
 // Uploaded pictures are kept in memory and served back through ChatImage,
 // exactly like the desktop serves a person's own attachments.
-func (b *fixtureBackend) Send(chatID, text string, uploads []remote.ChatImageUpload) error {
+func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, ok := b.items[chatID]; !ok {
 		return remote.ErrUnknownChat
 	}
 	text = strings.TrimSpace(text)
-	item := remote.ChatItem{ID: b.itemID("sent"), Kind: "user", Text: text}
+	id := itemID
+	if id == "" {
+		id = b.itemID("sent")
+	}
+	item := remote.ChatItem{ID: id, Kind: "user", Text: text, ExecState: "done", ExecAttempt: 1}
 	for i, upload := range uploads {
 		item.Images = append(item.Images, remote.ChatImageRef{
 			Index:     i,

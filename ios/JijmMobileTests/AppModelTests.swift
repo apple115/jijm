@@ -17,7 +17,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var openedChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
-    var sent: [(chatID: String, text: String, images: [ChatImageUpload])] = []
+    var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
@@ -109,12 +109,17 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         desiredChatID = nil
     }
 
-    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws {
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload]
+    ) async throws {
         if let nextError {
             self.nextError = nil
             throw nextError
         }
-        sent.append((chatID: chatID, text: text, images: images))
+        sent.append((chatID: chatID, text: text, itemID: itemID, images: images))
     }
 
     func newChat(projectID: String?) async throws -> String {
@@ -1302,6 +1307,104 @@ final class AppModelTests: XCTestCase {
             docs: docs
         )
         XCTAssertEqual(restored.notice, warning)
+    }
+
+    func testChatEventStoresHostExecState() throws {
+        let docs = try openDocs()
+        let model = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(
+                id: "i1", kind: "user", text: "hi",
+                execState: "running", execAttempt: 1
+            )
+        ])))
+        var stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.exec?.state, "running")
+        XCTAssertEqual(stored.exec?.attempt, 1)
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .running)
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a", baseVersion: 1, version: 2, upsert: [
+                ChatItemPayload(
+                    id: "i1", kind: "user", text: "hi",
+                    execState: "done", execAttempt: 1
+                )
+            ]
+        )))
+        stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.exec?.state, "done")
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .done)
+    }
+
+    func testQueuedLocalItemIsSentWithItsDocumentIDOnReconnect() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "offline ping"
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.text, "offline ping")
+        XCTAssertEqual(
+            client.sent.first?.itemID, itemID,
+            "the host writes the row under the phone's document id"
+        )
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+    }
+
+    func testQueuedFlushSkipsExecutedItemsAndKeepsThemAfterFailure() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let doneID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "already done"
+        )
+        try docs.setChatItemExec(
+            "chat-a", itemID: doneID, state: "done", hostID: "hhhhhhhhhhhhhhhh", attempt: 1
+        )
+        let queuedID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "still queued"
+        )
+        let client = FakeJijmClient()
+        client.nextError = .timeout
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        XCTAssertTrue(client.sent.isEmpty, "a failed send must not be reported as delivered")
+
+        client.nextError = nil
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.itemID, queuedID)
     }
 
     func testRetryMessageWritesNextAttemptAndLeavesTheStatus() throws {

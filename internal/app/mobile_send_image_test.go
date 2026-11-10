@@ -23,7 +23,7 @@ func TestSendWithImagesReachesOrchestrator(t *testing.T) {
 		MediaType: "image/png",
 		Data:      data,
 	}}
-	if err := a.Send(c.meta.ID, "from phone", uploads); err != nil {
+	if err := a.Send(c.meta.ID, "from phone", "", uploads); err != nil {
 		t.Fatal(err)
 	}
 
@@ -75,7 +75,7 @@ func TestMobileSendImageOnly(t *testing.T) {
 		MediaType: "image/png",
 		Data:      data,
 	}}
-	if err := a.Send(c.meta.ID, "", uploads); err != nil {
+	if err := a.Send(c.meta.ID, "", "", uploads); err != nil {
 		t.Fatal(err)
 	}
 

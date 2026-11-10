@@ -20,6 +20,7 @@ import (
 type sendCall struct {
 	chatID string
 	text   string
+	itemID string
 	images []ChatImageUpload
 }
 
@@ -196,13 +197,13 @@ func (b *fakeBackend) SubscribeChat(chatID string) error {
 	return nil
 }
 
-func (b *fakeBackend) Send(chatID, text string, images []ChatImageUpload) error {
+func (b *fakeBackend) Send(chatID, text, itemID string, images []ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sendErr != nil {
 		return b.sendErr
 	}
-	sent := sendCall{chatID: chatID, text: text}
+	sent := sendCall{chatID: chatID, text: text, itemID: itemID}
 	for _, img := range images {
 		sent.images = append(sent.images, ChatImageUpload{
 			Name:      img.Name,
@@ -814,6 +815,22 @@ func TestServerChatSendAndErrors(t *testing.T) {
 	_, _, sends, _, _ := backend.calls()
 	if len(sends) != 1 || sends[0].chatID != "chat-1" || sends[0].text != "hello" || len(sends[0].images) != 0 {
 		t.Fatalf("sends = %+v", sends)
+	}
+	resp = client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1", "text": "queued", "item_id": "abc123",
+	})
+	if !resp.OK {
+		t.Fatalf("chat.send with item_id failed: %+v", resp.Error)
+	}
+	_, _, sends, _, _ = backend.calls()
+	if len(sends) != 2 || sends[1].itemID != "abc123" {
+		t.Fatalf("sends = %+v", sends)
+	}
+	resp = client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1", "text": "bad", "item_id": "../escape",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("invalid item_id response = %+v", resp)
 	}
 	backend.setSendErr(ErrBusy)
 	resp = client.request(t, "chat.send", map[string]any{"chat_id": "chat-1", "text": "again"})

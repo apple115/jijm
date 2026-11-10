@@ -264,8 +264,12 @@ func (a *App) SubscribeChat(chatID string) error {
 
 // Send delivers a message from the phone. Uploads become in-memory
 // attachments; their bytes stay in RAM and user-row chat.image serves them
-// back. It never writes the desktop draft.
-func (a *App) Send(chatID, text string, uploads []remote.ChatImageUpload) error {
+// back. It never writes the desktop draft. itemID, when set, is the phone's
+// document item id: the host writes the row under that id so the phone can
+// merge it with the copy it queued offline instead of showing it twice. A
+// repeated send of an item the host already accepted is acknowledged without
+// executing it again.
+func (a *App) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
 	c := a.chatByID(chatID)
 	if c == nil {
 		return remote.ErrUnknownChat
@@ -283,18 +287,46 @@ func (a *App) Send(chatID, text string, uploads []remote.ChatImageUpload) error 
 			})
 		}
 	}
-	return a.sendToChat(c, text, images)
+	return a.sendToChat(c, text, images, itemID)
 }
 
 // sendToChat queues one turn for a specific chat without touching the
 // composer draft. Text may be empty when the turn carries images.
-func (a *App) sendToChat(c *chatState, text string, images []ChatImage) error {
+func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID string) error {
 	text = strings.TrimSpace(text)
 	if c == nil || a.chatByID(c.meta.ID) != c {
 		return remote.ErrUnknownChat
 	}
 	if text == "" && len(images) == 0 {
 		return nil
+	}
+	if itemID != "" {
+		// The phone re-sends its queued item after a reconnect. Never append
+		// a second copy of a row the host already holds, and never run a turn
+		// the host already accepted.
+		state, exists, err := a.localDocs.ChatItemExec(c.meta.ID, itemID)
+		if err != nil {
+			return err
+		}
+		if exists {
+			switch state {
+			case "queued", "waiting_blob", "running", "done":
+				return nil
+			}
+			// The row exists but never ran (for example the host stopped
+			// between writing it and starting the turn): execute in place.
+			if !c.sending && (c.orch != nil || a.runCtx != nil) {
+				c.pending = append(c.pending, pendingTurn{
+					text: text, images: images, id: itemID, phone: true,
+				})
+				a.beginPhoneTurn(c)
+				return nil
+			}
+			if c.sending {
+				return remote.ErrBusy
+			}
+			return remote.ErrNotReady
+		}
 	}
 	a.adoptLegacyOrch(c)
 	if c.sending {
@@ -304,7 +336,7 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage) error {
 		return remote.ErrNotReady
 	}
 	c.busyNotified = false
-	a.sendTurn(c, text, images)
+	a.sendTurnFor(c, text, images, itemID)
 	return nil
 }
 
@@ -528,8 +560,16 @@ func remoteChatPreview(items []ChatItem) string {
 // remoteChatItem maps one row, applying the mobile field limits. Image refs
 // name the pictures chat.image can serve; their bytes stay on this machine.
 func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
+	// The document id is the row's cross-device identity. A live row's own
+	// id (msg:12) is local to this process; a replayed row uses doc:<id>.
+	// Sending the document id lets the phone store the same item the host
+	// wrote, so the two documents merge instead of duplicating rows.
+	id := item.DocID
+	if id == "" {
+		id = item.ID
+	}
 	return remote.ChatItem{
-		ID:              item.ID,
+		ID:              id,
 		Kind:            string(item.Kind),
 		Text:            truncateUTF8(item.Text, remoteChatTextLimit),
 		RunID:           item.RunID,
@@ -547,6 +587,9 @@ func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
 		QuestionAnswers: remoteChatQuestionAnswers(item.QuestionAnswers),
 		HasImages:       len(item.Images) > 0,
 		Images:          remoteChatImageRefs(a, item),
+		ExecState:       item.ExecState,
+		ExecAttempt:     item.ExecAttempt,
+		ExecError:       truncateUTF8(item.ExecError, remoteToolSummaryLimit),
 	}
 }
 

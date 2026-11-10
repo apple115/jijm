@@ -393,6 +393,9 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 		var delivered []string
 		sent := 0
 		for i, turn := range turns {
+			if turn.phone {
+				a.notePhoneItemRunning(c, turn.id)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
 			cancel()
@@ -410,6 +413,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 						// looking unsent in the replaced chat.
 						for _, id := range delivered {
 							a.markDeliveredFor(c, id)
+							a.markPhoneItemDone(c, id)
 						}
 						a.clearFlushingFor(c, gen)
 						a.restorePendingFor(c, gen, rest)
@@ -421,6 +425,10 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					for _, kept := range rest {
 						a.markUndeliveredFor(c, kept.id)
 					}
+					for _, id := range delivered {
+						a.markPhoneItemDone(c, id)
+					}
+					a.markPhoneItemFailed(c, turns[failedAt].id, err)
 					a.clearSendingFor(c, gen)
 					a.clearFlushingFor(c, gen)
 					c.orchWorking = false
@@ -442,6 +450,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 				// the ones it did take are delivered even in the old chat.
 				for _, id := range delivered {
 					a.markDeliveredFor(c, id)
+					a.markPhoneItemDone(c, id)
 				}
 				a.clearFlushingFor(c, gen)
 				a.restorePendingFor(c, gen, turns[sent:])
@@ -449,6 +458,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 			}
 			for _, id := range delivered {
 				a.markDeliveredFor(c, id)
+				a.markPhoneItemDone(c, id)
 			}
 			a.clearSendingFor(c, gen)
 			a.mirrorActive(c)

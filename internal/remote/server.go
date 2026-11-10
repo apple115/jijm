@@ -158,7 +158,7 @@ type Backend interface {
 	SetChatEffort(chatID, value string) error
 	SetChatPermission(chatID, value string) error
 	SubscribeChat(chatID string) error
-	Send(chatID, text string, images []ChatImageUpload) error
+	Send(chatID, text, itemID string, images []ChatImageUpload) error
 	NewChat(projectID string) (string, error)
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	AnswerQuestion(chatID string, permissionID int, answers map[string]string) error
@@ -225,6 +225,24 @@ func validPermissionModeValue(value string) bool {
 		}
 	}
 	return false
+}
+
+// validChatItemID accepts a phone's document item id: a bounded, printable
+// token the chat document can store as a key. The phone mints 16 lowercase
+// hex characters today; the wider set keeps room for other client ids.
+func validChatItemID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == ':', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // chatSendError returns the bad_request message for a chat.send that the
@@ -2016,10 +2034,15 @@ func (c *conn) handleRequest(req request) {
 		var params struct {
 			ChatID string            `json:"chat_id"`
 			Text   string            `json:"text"`
+			ItemID string            `json:"item_id"`
 			Images []ChatImageUpload `json:"images"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		if params.ItemID != "" && !validChatItemID(params.ItemID) {
+			c.respondError(req.ID, "bad_request", "invalid item_id")
 			return
 		}
 		if msg := chatSendError(params.Text, params.Images); msg != "" {
@@ -2027,7 +2050,7 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.Images) }) {
+		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
