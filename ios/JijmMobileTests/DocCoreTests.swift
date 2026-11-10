@@ -1,0 +1,160 @@
+import Foundation
+import XCTest
+@testable import JijmMobile
+
+final class DocCoreTests: XCTestCase {
+    func testConformanceVectors() throws {
+        let directory = try conformanceDirectory()
+        let files = try FileManager.default
+            .contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertGreaterThanOrEqual(files.count, 6, "expected at least six shared vectors in \(directory.path)")
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.sortedKeys]
+
+        for file in files {
+            let data = try Data(contentsOf: file)
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                XCTFail("\(file.lastPathComponent): vector is not a JSON object")
+                continue
+            }
+            let name = root["name"] as? String ?? file.lastPathComponent
+            guard let doc = root["doc"] as? String,
+                  let initial = root["initial"],
+                  let expected = root["expected"] else {
+                XCTFail("\(name): vector is missing doc, initial or expected")
+                continue
+            }
+
+            let initialData = try JSONSerialization.data(withJSONObject: initial)
+            let opsData = try JSONSerialization.data(withJSONObject: root["ops"] ?? [])
+            let ops = try decoder.decode([Op].self, from: opsData)
+            let got: Any
+
+            switch doc {
+            case "workspace":
+                var workspace = try decoder.decode(WorkspaceDoc.self, from: initialData)
+                for (index, op) in ops.enumerated() {
+                    do {
+                        try workspace.apply(op)
+                    } catch {
+                        XCTFail("\(name): op \(index) \(op.type): \(error)")
+                        throw error
+                    }
+                }
+                got = try JSONSerialization.jsonObject(with: encoder.encode(workspace.snapshot()))
+            case "chat":
+                var chat = try decoder.decode(ChatDoc.self, from: initialData)
+                for (index, op) in ops.enumerated() {
+                    do {
+                        try chat.apply(op)
+                    } catch {
+                        XCTFail("\(name): op \(index) \(op.type): \(error)")
+                        throw error
+                    }
+                }
+                got = try JSONSerialization.jsonObject(with: encoder.encode(chat.snapshot()))
+            default:
+                XCTFail("\(name): unknown doc \(doc)")
+                continue
+            }
+
+            guard let gotObject = got as? NSObject, let wantObject = expected as? NSObject else {
+                XCTFail("\(name): snapshot is not a JSON object")
+                continue
+            }
+            XCTAssertTrue(
+                gotObject.isEqual(wantObject),
+                "\(name): snapshot mismatch\n got: \(pretty(got))\nwant: \(pretty(expected))"
+            )
+        }
+    }
+
+    func testWorkspaceTombstone() throws {
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "one", path: "/p", createdAt: 1000)
+        ))
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "project.delete",
+            payload: Payload(id: "p1")
+        ))
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "b", seq: 1, hlc: HLC(ms: 102, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", name: "late")
+        ))
+
+        XCTAssertEqual(workspace.projects["p1"]?.name, "one")
+        XCTAssertTrue(workspace.projects["p1"]?.deleted == true)
+        XCTAssertEqual(workspace.vv, ["a": UInt64(2), "b": UInt64(1)])
+    }
+
+    func testChatTextOrder() throws {
+        var chat = ChatDoc(chatId: "c1")
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "item.add",
+            payload: Payload(id: "i1", kind: "user", author: "a", createdMs: 1000)
+        ))
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 2, hlc: HLC(ms: 102, counter: 0),
+            type: "item.text",
+            payload: Payload(id: "i1", hlc: HLC(ms: 102, counter: 0), device: "a", seq: 2, text: "world")
+        ))
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 3, hlc: HLC(ms: 101, counter: 0),
+            type: "item.text",
+            payload: Payload(id: "i1", hlc: HLC(ms: 101, counter: 0), device: "a", seq: 1, text: "hello ")
+        ))
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 4, hlc: HLC(ms: 103, counter: 0),
+            type: "item.text",
+            payload: Payload(id: "i1", hlc: HLC(ms: 102, counter: 0), device: "a", seq: 2, text: "world")
+        ))
+
+        XCTAssertEqual(chat.items["i1"]?.materializedText(), "hello world")
+        XCTAssertEqual(chat.vv, ["a": UInt64(4)])
+    }
+
+    private func conformanceDirectory() throws -> URL {
+        let bundle = Bundle(for: DocCoreTests.self)
+        if let url = bundle.url(forResource: "conformance", withExtension: nil) {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                return url
+            }
+        }
+        if let root = bundle.resourceURL {
+            let direct = root.appendingPathComponent("conformance")
+            if FileManager.default.fileExists(atPath: direct.path) {
+                return direct
+            }
+            let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            if files.contains(where: { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix("0") }) {
+                return root
+            }
+        }
+        throw NSError(
+            domain: "DocCoreTests", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "conformance vectors not found in the test bundle"]
+        )
+    }
+
+    private func pretty(_ value: Any) -> String {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .prettyPrinted]),
+              let text = String(data: data, encoding: .utf8) else {
+            return String(describing: value)
+        }
+        return text
+    }
+}
