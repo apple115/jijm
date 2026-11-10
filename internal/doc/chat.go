@@ -1,0 +1,330 @@
+package doc
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// ChatDoc is one chat's document: items, append-only text chunks, tool fields,
+// blob references, exec state, and the document version vector.
+type ChatDoc struct {
+	Schema int              `json:"schema"`
+	ChatID string           `json:"chat_id"`
+	VV     VV               `json:"vv"`
+	Items  map[string]*Item `json:"items"`
+	pending pendingOps      `json:"-"`
+}
+
+// Item is one transcript row. The map key is its id.
+type Item struct {
+	ID        string           `json:"-"`
+	Kind      string           `json:"kind"`
+	Author    string           `json:"author"`
+	HLC       HLC              `json:"hlc"`
+	CreatedMS int64            `json:"created_ms"`
+	Text      []TextChunk      `json:"text,omitempty"`
+	Fields    map[string]Field `json:"fields,omitempty"`
+	Blobs     []BlobRef        `json:"blobs,omitempty"`
+	Exec      *Exec            `json:"exec,omitempty"`
+}
+
+// TextChunk is one append-only piece of an item's text. Device and Seq make
+// it idempotent; HLC is its sort key.
+type TextChunk struct {
+	Device string `json:"device"`
+	Seq    uint64 `json:"seq"`
+	HLC    HLC    `json:"hlc"`
+	Text   string `json:"text"`
+}
+
+// Field is one LWW item field. Value is raw JSON so a tool row can carry a
+// string, bool or number without a second schema.
+type Field struct {
+	Value json.RawMessage `json:"value"`
+	Stamp Stamp           `json:"stamp"`
+}
+
+// BlobRef is one attachment reference. The bytes live in the blob store.
+type BlobRef struct {
+	BlobID    string `json:"blob_id"`
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	W         int    `json:"w,omitempty"`
+	H         int    `json:"h,omitempty"`
+}
+
+// Exec is the host-owned execution state of one item.
+type Exec struct {
+	State   string `json:"state"`
+	HostID  string `json:"host_id,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Stamp   Stamp  `json:"stamp"`
+}
+
+// NewChatDoc returns an empty chat document.
+func NewChatDoc(id string) *ChatDoc {
+	return &ChatDoc{
+		Schema: Schema,
+		ChatID: id,
+		VV:     VV{},
+		Items:  make(map[string]*Item),
+	}
+}
+
+// Snapshot returns a copy of the materialized state without the pending
+// out-of-order buffer.
+func (c *ChatDoc) Snapshot() ChatDoc {
+	cp := *c
+	cp.pending = nil
+	return cp
+}
+
+// Apply applies one chat op. Duplicates are ignored, and an op with a
+// sequence gap is buffered until the gap fills.
+func (c *ChatDoc) Apply(op Op) error {
+	if err := op.validate(); err != nil {
+		return err
+	}
+	if op.Doc != "chat-"+c.ChatID {
+		return fmt.Errorf("doc: chat op names document %q, want chat-%s", op.Doc, c.ChatID)
+	}
+	return applySequenced(c.VV, &c.pending, op, c.applyOne)
+}
+
+// MaterializedText returns the item's chunks sorted by (HLC, device, seq).
+func (i *Item) MaterializedText() string {
+	chunks := append([]TextChunk(nil), i.Text...)
+	sort.SliceStable(chunks, func(a, b int) bool {
+		left, right := chunks[a], chunks[b]
+		if cmp := left.HLC.Compare(right.HLC); cmp != 0 {
+			return cmp < 0
+		}
+		if left.Device != right.Device {
+			return left.Device < right.Device
+		}
+		return left.Seq < right.Seq
+	})
+	var out strings.Builder
+	for _, chunk := range chunks {
+		out.WriteString(chunk.Text)
+	}
+	return out.String()
+}
+
+type itemPayload struct {
+	ID        *string         `json:"id"`
+	ItemID    *string         `json:"item_id"`
+	Kind      *string         `json:"kind"`
+	Author    *string         `json:"author"`
+	HLC       *HLC            `json:"hlc"`
+	CreatedMS *int64          `json:"created_ms"`
+	Device    *string         `json:"device"`
+	Seq       *uint64         `json:"seq"`
+	Text      *string         `json:"text"`
+	Field     *string         `json:"field"`
+	Value     json.RawMessage `json:"value"`
+	BlobID    *string         `json:"blob_id"`
+	Name      *string         `json:"name"`
+	MediaType *string         `json:"media_type"`
+	W         *int            `json:"w"`
+	H         *int            `json:"h"`
+	State     *string         `json:"state"`
+	HostID    *string         `json:"host_id"`
+	Attempt   *int            `json:"attempt"`
+	Error     *string         `json:"error"`
+}
+
+func decodeItem(op Op) (itemPayload, error) {
+	var p itemPayload
+	if err := json.Unmarshal(op.Payload, &p); err != nil {
+		return p, fmt.Errorf("doc: decode %s payload: %w", op.Type, err)
+	}
+	return p, nil
+}
+
+func (c *ChatDoc) applyOne(op Op) error {
+	switch op.Type {
+	case "item.add":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ID == nil || *p.ID == "" {
+			return errors.New("doc: item.add payload missing id")
+		}
+		c.applyItemAdd(*p.ID, op, p)
+	case "item.text":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ID == nil || *p.ID == "" || p.Text == nil {
+			return errors.New("doc: item.text payload missing id or text")
+		}
+		c.applyItemText(*p.ID, op, p)
+	case "item.field":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ID == nil || *p.ID == "" || p.Field == nil || p.Value == nil {
+			return errors.New("doc: item.field payload missing id, field or value")
+		}
+		c.applyItemField(*p.ID, op, p)
+	case "item.blob":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ID == nil || *p.ID == "" || p.BlobID == nil || *p.BlobID == "" {
+			return errors.New("doc: item.blob payload missing id or blob_id")
+		}
+		c.applyItemBlob(*p.ID, p)
+	case "item.exec":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ItemID == nil || *p.ItemID == "" || p.State == nil {
+			return errors.New("doc: item.exec payload missing item_id or state")
+		}
+		c.applyItemExec(*p.ItemID, op, p)
+	case "item.retry":
+		p, err := decodeItem(op)
+		if err != nil {
+			return err
+		}
+		if p.ItemID == nil || *p.ItemID == "" || p.Attempt == nil {
+			return errors.New("doc: item.retry payload missing item_id or attempt")
+		}
+		c.applyItemRetry(*p.ItemID, op, p)
+	default:
+		return fmt.Errorf("doc: unsupported chat op %q", op.Type)
+	}
+	return nil
+}
+
+func (c *ChatDoc) item(id string) *Item {
+	item := c.Items[id]
+	if item == nil {
+		item = &Item{ID: id, Fields: make(map[string]Field)}
+		c.Items[id] = item
+	}
+	if item.Fields == nil {
+		item.Fields = make(map[string]Field)
+	}
+	return item
+}
+
+func (c *ChatDoc) applyItemAdd(id string, op Op, p itemPayload) {
+	item := c.item(id)
+	if p.Kind != nil && item.Kind == "" {
+		item.Kind = *p.Kind
+	}
+	if p.Author != nil && item.Author == "" {
+		item.Author = *p.Author
+	}
+	if item.HLC == (HLC{}) {
+		item.HLC = op.HLC
+	}
+	if item.CreatedMS == 0 && p.CreatedMS != nil {
+		item.CreatedMS = *p.CreatedMS
+	}
+}
+
+func (c *ChatDoc) applyItemText(id string, op Op, p itemPayload) {
+	item := c.item(id)
+	device := op.Device
+	if p.Device != nil && *p.Device != "" {
+		device = *p.Device
+	}
+	seq := op.Seq
+	if p.Seq != nil {
+		seq = *p.Seq
+	}
+	hlc := op.HLC
+	if p.HLC != nil {
+		hlc = *p.HLC
+	}
+	for _, chunk := range item.Text {
+		if chunk.Device == device && chunk.Seq == seq {
+			return
+		}
+	}
+	item.Text = append(item.Text, TextChunk{Device: device, Seq: seq, HLC: hlc, Text: *p.Text})
+}
+
+func (c *ChatDoc) applyItemField(id string, op Op, p itemPayload) {
+	item := c.item(id)
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if p.HLC != nil {
+		stamp.HLC = *p.HLC
+	}
+	if old, ok := item.Fields[*p.Field]; ok && !stamp.After(old.Stamp) {
+		return
+	}
+	item.Fields[*p.Field] = Field{
+		Value: append(json.RawMessage(nil), p.Value...),
+		Stamp: stamp,
+	}
+}
+
+func (c *ChatDoc) applyItemBlob(id string, p itemPayload) {
+	item := c.item(id)
+	for _, blob := range item.Blobs {
+		if blob.BlobID == *p.BlobID {
+			return
+		}
+	}
+	ref := BlobRef{BlobID: *p.BlobID}
+	if p.Name != nil {
+		ref.Name = *p.Name
+	}
+	if p.MediaType != nil {
+		ref.MediaType = *p.MediaType
+	}
+	if p.W != nil {
+		ref.W = *p.W
+	}
+	if p.H != nil {
+		ref.H = *p.H
+	}
+	item.Blobs = append(item.Blobs, ref)
+}
+
+func (c *ChatDoc) applyItemExec(id string, op Op, p itemPayload) {
+	item := c.item(id)
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if item.Exec != nil && !stamp.After(item.Exec.Stamp) {
+		return
+	}
+	exec := &Exec{State: *p.State, Stamp: stamp}
+	if p.HostID != nil {
+		exec.HostID = *p.HostID
+	}
+	if p.Attempt != nil {
+		exec.Attempt = *p.Attempt
+	}
+	if p.Error != nil {
+		exec.Error = *p.Error
+	}
+	item.Exec = exec
+}
+
+func (c *ChatDoc) applyItemRetry(id string, op Op, p itemPayload) {
+	item := c.item(id)
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if item.Exec != nil && !stamp.After(item.Exec.Stamp) {
+		return
+	}
+	exec := &Exec{State: "queued", Attempt: *p.Attempt, Stamp: stamp}
+	if item.Exec != nil {
+		exec.HostID = item.Exec.HostID
+		exec.Error = item.Exec.Error
+	}
+	item.Exec = exec
+}
