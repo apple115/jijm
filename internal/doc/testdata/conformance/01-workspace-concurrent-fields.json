@@ -1,0 +1,65 @@
+{
+  "name": "workspace concurrent fields",
+  "doc": "workspace",
+  "initial": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {},
+    "chats": {},
+    "hosts": {},
+    "vv": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "a",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 0},
+      "type": "project.upsert",
+      "payload": {"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": 1000}
+    },
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "b",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 1},
+      "type": "project.upsert",
+      "payload": {"id": "p1", "name": "two"}
+    },
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "a",
+      "seq": 2,
+      "hlc": {"ms": 101, "counter": 0},
+      "type": "project.upsert",
+      "payload": {"id": "p1", "path": "/q"}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {
+      "p1": {
+        "name": "two",
+        "host_id": "h1",
+        "path": "/q",
+        "created_at": 1000,
+        "deleted": false,
+        "fields": {
+          "host_id": {"hlc": {"ms": 100, "counter": 0}, "device": "a"},
+          "name": {"hlc": {"ms": 100, "counter": 1}, "device": "b"},
+          "path": {"hlc": {"ms": 101, "counter": 0}, "device": "a"},
+          "created_at": {"hlc": {"ms": 100, "counter": 0}, "device": "a"}
+        }
+      }
+    },
+    "chats": {},
+    "hosts": {},
+    "vv": {"a": 2, "b": 1}
+  }
+}

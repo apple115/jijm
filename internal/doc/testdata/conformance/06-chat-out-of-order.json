@@ -1,0 +1,46 @@
+{
+  "name": "chat text before item add",
+  "doc": "chat",
+  "initial": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {},
+    "items": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "b",
+      "seq": 2,
+      "hlc": {"ms": 200, "counter": 0},
+      "type": "item.text",
+      "payload": {"id": "i2", "device": "b", "seq": 1, "hlc": {"ms": 200, "counter": 0}, "text": "later"}
+    },
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "b",
+      "seq": 1,
+      "hlc": {"ms": 199, "counter": 0},
+      "type": "item.add",
+      "payload": {"id": "i2", "kind": "user", "author": "b", "created_ms": 2000}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {"b": 2},
+    "items": {
+      "i2": {
+        "kind": "user",
+        "author": "b",
+        "hlc": {"ms": 199, "counter": 0},
+        "created_ms": 2000,
+        "text": [
+          {"device": "b", "seq": 1, "hlc": {"ms": 200, "counter": 0}, "text": "later"}
+        ]
+      }
+    }
+  }
+}
