@@ -18,7 +18,18 @@ var (
 	// ErrSnapshotUnsupported is returned when a snapshot must be imported but
 	// the Store does not implement SnapshotImporter.
 	ErrSnapshotUnsupported = errors.New("localsync: store does not support snapshot import")
+
+	// ErrSnapshotDiverged is returned when a snapshot does not cover the local
+	// vector and the local op log cannot produce the ops the sender lacks:
+	// both sides compacted the ops needed to merge. M3 does not merge
+	// divergent snapshots; the workspace must be reset or re-paired.
+	ErrSnapshotDiverged = errors.New("localsync: snapshots diverged; both sides compacted the ops needed to merge, reset or re-pair the workspace")
 )
+
+// WorkspaceDoc is the document id of the workspace document. Hello and plan
+// messages list it before chat documents so a peer applies new chat metadata
+// before it can accept that chat's own document.
+const WorkspaceDoc = "workspace"
 
 // SchemaError reports a schema mismatch between peers. Schema currently has
 // no minor component, so any difference is a major mismatch. Sync is refused
@@ -131,11 +142,10 @@ func (e *Engine) buildHello() (Hello, error) {
 	docs := make(map[string]doc.VV, len(ids))
 	for _, id := range ids {
 		_, vv, err := e.store.Snapshot(id)
-		if errors.Is(err, ErrDocNotFound) {
-			continue
-		}
 		if err != nil {
-			return Hello{}, err
+			// A document this store cannot read must not block the rest of
+			// the session. It stays out of the hello until it is readable.
+			continue
 		}
 		docs[id] = cloneVV(vv)
 	}
@@ -239,7 +249,7 @@ func (e *Engine) buildPlan(peer Hello) (Plan, error) {
 	for id := range set {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sortDocIDs(ids)
 
 	plan := Plan{Docs: make([]PlanDoc, 0, len(ids))}
 	for _, id := range ids {
@@ -249,7 +259,10 @@ func (e *Engine) buildPlan(peer Hello) (Plan, error) {
 		if errors.Is(err, ErrDocNotFound) {
 			localHas = false
 		} else if err != nil {
-			return Plan{}, err
+			// Skip a document this store cannot read (a damaged chat op log,
+			// an out-of-scope chat id). The workspace and the healthy
+			// documents still sync.
+			continue
 		}
 
 		pd := PlanDoc{Doc: id}
@@ -303,12 +316,14 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 
 	// A requester with an empty vector has no state for this document, so a
 	// snapshot is both cheaper and safer than replaying the whole log.
-	if len(pull.VV) > 0 && localVV.Covers(pull.VV) {
+	senderComplete := false
+	if len(pull.VV) > 0 {
 		ops, complete, err := e.store.OpsSince(pull.Doc, pull.VV)
 		if err != nil {
 			return nil, err
 		}
-		if complete {
+		senderComplete = complete
+		if localVV.Covers(pull.VV) && complete {
 			response, err := NewMessage(TypeOps, Ops{Doc: pull.Doc, Ops: normalizeOps(ops)})
 			if err != nil {
 				return nil, err
@@ -318,9 +333,10 @@ func (e *Engine) handlePull(msg Message) ([]Message, error) {
 	}
 
 	response, err := NewMessage(TypeSnapshot, Snapshot{
-		Doc:  pull.Doc,
-		VV:   cloneVV(localVV),
-		Data: data,
+		Doc:            pull.Doc,
+		VV:             cloneVV(localVV),
+		Data:           data,
+		SenderComplete: senderComplete,
 	})
 	if err != nil {
 		return nil, err
@@ -362,6 +378,24 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 	}
 
 	if !snap.VV.Covers(localVV) {
+		// The local vector covering the snapshot means the receiver's own
+		// snapshot carries the sender forward; the rejection handshake can
+		// still merge. Otherwise check whether the op log can serve the
+		// sender's missing ops.
+		if !localVV.Covers(snap.VV) {
+			_, complete, err := e.store.OpsSince(snap.Doc, snap.VV)
+			if err != nil {
+				return nil, err
+			}
+			// The sender reports whether its log can still serve the ops we
+			// hold above its snapshot. When both sides compacted, neither can
+			// push the delta the other needs and no snapshot exchange can
+			// merge them.
+			if !complete && !snap.SenderComplete {
+				return nil, fmt.Errorf("%w: document %s snapshot %v, local %v",
+					ErrSnapshotDiverged, snap.Doc, snap.VV, localVV)
+			}
+		}
 		// Reject without touching local state. The ack tells the sender which
 		// ops to push before a snapshot can be accepted.
 		response, err := NewMessage(TypeAck, Ack{Doc: snap.Doc, VV: cloneVV(localVV)})
@@ -376,6 +410,23 @@ func (e *Engine) handleSnapshot(msg Message) ([]Message, error) {
 		return nil, ErrSnapshotUnsupported
 	}
 	if err := importer.ImportSnapshot(snap.Doc, snap.Data); err != nil {
+		if errors.Is(err, doc.ErrSnapshotNotCovered) {
+			// A local write landed between the coverage check above and the
+			// store's import. The store rejected the snapshot and left state
+			// untouched; reject it like any stale snapshot so the sender
+			// pushes the ops the current vector lacks.
+			_, currentVV, readErr := e.store.Snapshot(snap.Doc)
+			if errors.Is(readErr, ErrDocNotFound) {
+				currentVV = doc.VV{}
+			} else if readErr != nil {
+				return nil, readErr
+			}
+			response, msgErr := NewMessage(TypeAck, Ack{Doc: snap.Doc, VV: cloneVV(currentVV)})
+			if msgErr != nil {
+				return nil, msgErr
+			}
+			return []Message{response}, nil
+		}
 		return nil, err
 	}
 	e.track(snap.Doc)
@@ -498,8 +549,18 @@ func (e *Engine) docIDs() ([]string, error) {
 	for id := range set {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sortDocIDs(ids)
 	return ids, nil
+}
+
+// sortDocIDs orders the workspace first, then the remaining document ids.
+func sortDocIDs(ids []string) {
+	sort.Slice(ids, func(i, j int) bool {
+		if (ids[i] == WorkspaceDoc) != (ids[j] == WorkspaceDoc) {
+			return ids[i] == WorkspaceDoc
+		}
+		return ids[i] < ids[j]
+	})
 }
 
 func (e *Engine) track(docID string) {

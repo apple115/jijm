@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"jijm/internal/doc"
+	"jijm/internal/localsync"
 )
 
 // seedSyncWorkspaceID gives a second service the same workspace identity a
@@ -305,8 +306,15 @@ func TestSyncStoreDuplicateAndOutOfOrderApply(t *testing.T) {
 		t.Fatalf("duplicate batch grew the log to %d ops from A, want 4", got)
 	}
 
-	// The same guarantees hold for a chat document.
+	// The same guarantees hold for a chat document. Both services need the
+	// live workspace row that authorizes the chat in sync scope.
 	const chatID = "9f8e7d6c"
+	writeLocalChats(t, a, []Chat{{
+		ID: chatID, Title: "dup", Created: 1762764001, Updated: 1762764001000,
+	}})
+	writeLocalChats(t, b, []Chat{{
+		ID: chatID, Title: "dup", Created: 1762764001, Updated: 1762764001000,
+	}})
 	for _, item := range []ChatItem{
 		{DocID: "aaaaaaaaaaaaaaaa", Kind: ChatUser, Text: "one", Time: time.UnixMilli(1762764002000)},
 		{DocID: "bbbbbbbbbbbbbbbb", Kind: ChatAssistant, Text: "two", Time: time.UnixMilli(1762764003000)},
@@ -421,8 +429,15 @@ func TestSyncStoreCompactionRequiresSnapshot(t *testing.T) {
 	mustSyncApply(t, b, "workspace", increment)
 	assertSyncWorkspaceConverged(t, a, b)
 
-	// The chat document has the same compaction contract.
+	// The chat document has the same compaction contract. Both services need
+	// the live workspace row that authorizes the chat in sync scope.
 	const chatID = "9f8e7d6c"
+	writeLocalChats(t, a, []Chat{{
+		ID: chatID, Title: "compact", Created: 1762764001, Updated: 1762764001000,
+	}})
+	writeLocalChats(t, b, []Chat{{
+		ID: chatID, Title: "compact", Created: 1762764001, Updated: 1762764001000,
+	}})
 	if _, err := a.AppendChatItem(chatID, ChatItem{
 		DocID: "aaaaaaaaaaaaaaaa", Kind: ChatUser, Text: "before", Time: time.UnixMilli(1762764002000),
 	}); err != nil {
@@ -477,6 +492,9 @@ func TestSyncStoreSnapshotImportRejectsUncoveredVV(t *testing.T) {
 	if !errors.Is(err, ErrSyncSnapshotStale) {
 		t.Fatalf("uncovered snapshot import = %v, want ErrSyncSnapshotStale", err)
 	}
+	if !errors.Is(err, doc.ErrSnapshotNotCovered) {
+		t.Fatalf("uncovered snapshot import = %v, want doc.ErrSnapshotNotCovered so the engine can ack it", err)
+	}
 	if got := b.ProjectList(); !reflect.DeepEqual(got, beforeProjects) {
 		t.Fatalf("rejected import changed the projects: %+v -> %+v", beforeProjects, got)
 	}
@@ -512,6 +530,12 @@ func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {
 		ID: "1a2b3c4d", Name: "p", Path: "/p", Created: 1762764000,
 	}})
 	const chatID = "9f8e7d6c"
+	writeLocalChats(t, a, []Chat{{
+		ID: chatID, Title: "envelope", Created: 1762764001, Updated: 1762764001000,
+	}})
+	writeLocalChats(t, b, []Chat{{
+		ID: chatID, Title: "envelope", Created: 1762764001, Updated: 1762764001000,
+	}})
 	if _, err := a.AppendChatItem(chatID, ChatItem{
 		DocID: "aaaaaaaaaaaaaaaa", Kind: ChatUser, Text: "hi", Time: time.UnixMilli(1762764002000),
 	}); err != nil {
@@ -564,5 +588,484 @@ func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {
 	}
 	if err := b.SyncImportSnapshot("bogus", snap); !errors.Is(err, ErrSyncUnknownDocument) {
 		t.Fatalf("SyncImportSnapshot(bogus) = %v, want ErrSyncUnknownDocument", err)
+	}
+}
+
+// TestSelectSyncOpsRequiresContiguousRange covers a log hole above the peer's
+// next sequence: checking only peerVV+1 reports complete and silently drops an
+// applied op, so every sequence through the local vv must be present.
+func TestSelectSyncOpsRequiresContiguousRange(t *testing.T) {
+	logOps := []doc.Op{
+		{Device: "dev-a", Seq: 1},
+		{Device: "dev-a", Seq: 2},
+		{Device: "dev-a", Seq: 4},
+		{Device: "dev-a", Seq: 5},
+	}
+	localVV := doc.VV{"dev-a": 5}
+
+	ops, complete := selectSyncOps(logOps, localVV, doc.VV{})
+	if complete {
+		t.Fatal("a log with seq 3 missing was reported complete")
+	}
+	if len(ops) != 4 {
+		t.Fatalf("selected ops = %d, want all 4 log ops", len(ops))
+	}
+
+	// peerVV+1 (seq 2) is present, but seq 3 is not: the peer would skip it.
+	ops, complete = selectSyncOps(logOps, localVV, doc.VV{"dev-a": 1})
+	if complete {
+		t.Fatal("a hole above peerVV+1 was reported complete")
+	}
+	if len(ops) != 3 {
+		t.Fatalf("selected ops = %d, want seq 2, 4 and 5", len(ops))
+	}
+
+	// Once the peer is past the hole the remaining range is contiguous.
+	ops, complete = selectSyncOps(logOps, localVV, doc.VV{"dev-a": 3})
+	if !complete {
+		t.Fatal("a contiguous tail was reported incomplete")
+	}
+	if len(ops) != 2 || ops[0].Seq != 4 || ops[1].Seq != 5 {
+		t.Fatalf("selected ops = %+v, want seq 4 and 5", ops)
+	}
+}
+
+// TestSyncOpsSinceDetectsLogHole simulates an op that applied but whose append
+// failed: the document's vv is ahead of a log with a hole. OpsSince must report
+// incomplete so the caller sends a snapshot instead of silently skipping the
+// applied op.
+func TestSyncOpsSinceDetectsLogHole(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	project := Project{ID: "1a2b3c4d", Name: "one", Path: "/p", Created: 1762764000}
+	writeLocalProjects(t, svc, []Project{project})
+	project.Name = "two"
+	writeLocalProjects(t, svc, []Project{project})
+
+	ops := readWorkspaceOpsFile(t, dir)
+	if len(ops) != 3 {
+		t.Fatalf("workspace log holds %d ops, want 3", len(ops))
+	}
+	// Drop the middle op from the log, as a failed append after a successful
+	// apply would leave it.
+	hole := ops[1]
+	var buf bytes.Buffer
+	for _, op := range ops {
+		if op.Device == hole.Device && op.Seq == hole.Seq {
+			continue
+		}
+		data, err := json.Marshal(op)
+		if err != nil {
+			t.Fatalf("marshal op: %v", err)
+		}
+		buf.Write(data)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workspace.ops.jsonl"), buf.Bytes(), 0600); err != nil {
+		t.Fatalf("rewrite workspace log: %v", err)
+	}
+
+	selected, complete, err := svc.SyncOpsSince("workspace", doc.VV{})
+	if err != nil {
+		t.Fatalf("SyncOpsSince: %v", err)
+	}
+	if complete {
+		t.Fatalf("SyncOpsSince reported complete with seq %d missing (selected %d ops)",
+			hole.Seq, len(selected))
+	}
+
+	// The engine must plan a snapshot, not a delta, for a peer that has only
+	// the first op.
+	store := newLocalSyncStore(svc)
+	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
+	hello := localsync.Hello{
+		Schema:      doc.Schema,
+		WorkspaceID: svc.WorkspaceID(),
+		DeviceID:    "peer-device",
+		Docs:        map[string]doc.VV{"workspace": {svc.DeviceID(): 1}},
+	}
+	msg, err := localsync.NewMessage(localsync.TypeHello, hello)
+	if err != nil {
+		t.Fatalf("build hello: %v", err)
+	}
+	out, err := engine.Handle(msg)
+	if err != nil {
+		t.Fatalf("handle hello: %v", err)
+	}
+	if len(out) != 1 || out[0].Type != localsync.TypePlan {
+		t.Fatalf("hello response = %v, want one plan", out)
+	}
+	var plan localsync.Plan
+	if err := out[0].Decode(&plan); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	for _, pd := range plan.Docs {
+		if pd.Doc != "workspace" {
+			continue
+		}
+		if pd.Mode != localsync.ModeSnapshot {
+			t.Fatalf("workspace plan mode = %q, want %q for a log hole",
+				pd.Mode, localsync.ModeSnapshot)
+		}
+		return
+	}
+	t.Fatal("plan does not name the workspace document")
+}
+
+// TestSyncStoreUnknownChatIsNotMaterialized covers the scope rule: a chat
+// document id without a live workspace row must never be loaded, snapshotted
+// or written by the sync seam.
+func TestSyncStoreUnknownChatIsNotMaterialized(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const chatID = "bogus1"
+	docID := "chat-" + chatID
+
+	if _, _, err := svc.SyncSnapshot(docID); !errors.Is(err, ErrSyncUnknownDocument) {
+		t.Fatalf("SyncSnapshot(%s) = %v, want ErrSyncUnknownDocument", docID, err)
+	}
+	if _, _, err := svc.SyncOpsSince(docID, doc.VV{}); !errors.Is(err, ErrSyncUnknownDocument) {
+		t.Fatalf("SyncOpsSince(%s) = %v, want ErrSyncUnknownDocument", docID, err)
+	}
+	op, err := doc.NewOp(docID, "peer-device", 1, doc.HLC{MS: 1}, "item.add", map[string]any{
+		"id": "1111111111111111", "kind": "user", "author": "peer-device", "created_ms": int64(1),
+	})
+	if err != nil {
+		t.Fatalf("build op: %v", err)
+	}
+	if err := svc.SyncApply(docID, []doc.Op{op}); !errors.Is(err, ErrSyncUnknownDocument) {
+		t.Fatalf("SyncApply(%s) = %v, want ErrSyncUnknownDocument", docID, err)
+	}
+	chat := doc.NewChatDoc(chatID)
+	if err := svc.SyncImportSnapshot(docID, mustSyncJSON(t, chat)); !errors.Is(err, ErrSyncUnknownDocument) {
+		t.Fatalf("SyncImportSnapshot(%s) = %v, want ErrSyncUnknownDocument", docID, err)
+	}
+
+	svc.mu.Lock()
+	_, loaded := svc.chats[chatID]
+	svc.mu.Unlock()
+	if loaded {
+		t.Fatal("an unknown chat id was materialized in memory")
+	}
+	for _, suffix := range []string{".snapshot.json", ".snapshot.json.bak", ".ops.jsonl"} {
+		if _, err := os.Stat(filepath.Join(dir, "chat-"+chatID+suffix)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("an unknown chat id created chat-%s%s", chatID, suffix)
+		}
+	}
+}
+
+// TestSyncStoreKnownChatNeedsLiveWorkspaceRow covers the positive side: a chat
+// with a live workspace row syncs, and a tombstoned row makes reads report the
+// typed deleted error.
+func TestSyncStoreKnownChatNeedsLiveWorkspaceRow(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const chatID = "9f8e7d6c"
+	writeLocalChats(t, svc, []Chat{{
+		ID: chatID, Title: "known", Created: 1762764000, Updated: 1762764001000,
+	}})
+	appendChatText(t, svc, chatID, "1111111111111111", ChatUser, "hello")
+
+	if _, _, err := svc.SyncSnapshot("chat-" + chatID); err != nil {
+		t.Fatalf("SyncSnapshot of a known chat: %v", err)
+	}
+	if _, _, err := svc.SyncOpsSince("chat-"+chatID, doc.VV{}); err != nil {
+		t.Fatalf("SyncOpsSince of a known chat: %v", err)
+	}
+
+	writeLocalChats(t, svc, nil) // chat.delete
+	if _, _, err := svc.SyncSnapshot("chat-" + chatID); !errors.Is(err, ErrSyncDeletedDocument) {
+		t.Fatalf("SyncSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
+	}
+	if _, _, err := svc.SyncOpsSince("chat-"+chatID, doc.VV{}); !errors.Is(err, ErrSyncDeletedDocument) {
+		t.Fatalf("SyncOpsSince of a deleted chat = %v, want ErrSyncDeletedDocument", err)
+	}
+	chat := doc.NewChatDoc(chatID)
+	if err := svc.SyncImportSnapshot("chat-"+chatID, mustSyncJSON(t, chat)); !errors.Is(err, ErrSyncDeletedDocument) {
+		t.Fatalf("SyncImportSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
+	}
+}
+
+// TestSyncHelloAnnouncingUnknownChatCreatesNothing covers a peer that
+// announces a chat this workspace has no row for: the plan must leave it out
+// (workspace first, healthy chats included) and nothing may be materialized.
+func TestSyncHelloAnnouncingUnknownChatCreatesNothing(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const knownChat = "9f8e7d6c"
+	writeLocalChats(t, svc, []Chat{{
+		ID: knownChat, Title: "known", Created: 1762764000, Updated: 1762764001000,
+	}})
+	appendChatText(t, svc, knownChat, "1111111111111111", ChatUser, "hello")
+
+	engine := localsync.New(newLocalSyncStore(svc), svc.WorkspaceID(), svc.DeviceID())
+	hello := localsync.Hello{
+		Schema:      doc.Schema,
+		WorkspaceID: svc.WorkspaceID(),
+		DeviceID:    "peer-device",
+		Docs: map[string]doc.VV{
+			"workspace":         {},
+			"chat-bogus1":       {"peer-device": 1},
+			"chat-" + knownChat: {},
+		},
+	}
+	msg, err := localsync.NewMessage(localsync.TypeHello, hello)
+	if err != nil {
+		t.Fatalf("build hello: %v", err)
+	}
+	out, err := engine.Handle(msg)
+	if err != nil {
+		t.Fatalf("hello with an unknown chat: %v", err)
+	}
+	if len(out) != 1 || out[0].Type != localsync.TypePlan {
+		t.Fatalf("hello response = %v, want one plan", out)
+	}
+	var plan localsync.Plan
+	if err := out[0].Decode(&plan); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	if len(plan.Docs) == 0 || plan.Docs[0].Doc != "workspace" {
+		t.Fatalf("plan docs = %+v, want workspace first", plan.Docs)
+	}
+	seen := make(map[string]bool, len(plan.Docs))
+	bogusIndex := -1
+	for i, pd := range plan.Docs {
+		seen[pd.Doc] = true
+		if pd.Doc == "chat-bogus1" {
+			bogusIndex = i
+			if pd.Mode != localsync.ModeSnapshot {
+				t.Fatalf("unknown chat plan mode = %q, want a snapshot", pd.Mode)
+			}
+		}
+	}
+	if !seen["chat-"+knownChat] {
+		t.Fatalf("the plan left out the known chat: %+v", plan.Docs)
+	}
+	if bogusIndex == 0 {
+		t.Fatalf("plan docs = %+v, want the workspace before any chat", plan.Docs)
+	}
+
+	svc.mu.Lock()
+	_, loaded := svc.chats["bogus1"]
+	svc.mu.Unlock()
+	if loaded {
+		t.Fatal("the hello materialized an unknown chat")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "chat-bogus1.snapshot.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the hello created a file for an unknown chat")
+	}
+}
+
+// TestSyncUnreadableChatDoesNotBlockSession covers one damaged chat document:
+// the adapter must not announce it, and hello/plan must still serve the
+// workspace and the healthy chats.
+func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const (
+		healthyChat = "aaaaaaaa"
+		corruptChat = "bbbbbbbb"
+	)
+	writeLocalChats(t, svc, []Chat{
+		{ID: healthyChat, Title: "healthy", Created: 1762764000, Updated: 1762764000000},
+		{ID: corruptChat, Title: "corrupt", Created: 1762764001, Updated: 1762764001000},
+	})
+	appendChatText(t, svc, healthyChat, "1111111111111111", ChatUser, "healthy")
+	appendChatText(t, svc, corruptChat, "2222222222222222", ChatUser, "corrupt")
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// A malformed line in the middle of the op log makes the document
+	// unreadable at open.
+	if err := os.WriteFile(filepath.Join(dir, "chat-"+corruptChat+".ops.jsonl"),
+		[]byte("{not json}\n"), 0600); err != nil {
+		t.Fatalf("corrupt chat log: %v", err)
+	}
+
+	reopened := mustOpenLocalDocs(t, dir)
+	if reopened.LoadWarning() == nil {
+		t.Fatal("the corrupt chat did not produce a load warning")
+	}
+	store := newLocalSyncStore(reopened)
+	ids, err := store.Docs()
+	if err != nil {
+		t.Fatalf("Docs: %v", err)
+	}
+	want := []string{"workspace", "chat-" + healthyChat}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("Docs = %v, want %v", ids, want)
+	}
+
+	engine := localsync.New(store, reopened.WorkspaceID(), reopened.DeviceID())
+	msg, err := engine.HelloMessage()
+	if err != nil {
+		t.Fatalf("hello with an unreadable chat: %v", err)
+	}
+	var hello localsync.Hello
+	if err := msg.Decode(&hello); err != nil {
+		t.Fatalf("decode hello: %v", err)
+	}
+	if _, ok := hello.Docs["chat-"+corruptChat]; ok {
+		t.Fatal("the hello announced an unreadable chat")
+	}
+	if _, ok := hello.Docs["chat-"+healthyChat]; !ok {
+		t.Fatal("the hello left out the healthy chat")
+	}
+	if _, ok := hello.Docs["workspace"]; !ok {
+		t.Fatal("the hello left out the workspace")
+	}
+
+	peerHello := localsync.Hello{
+		Schema:      doc.Schema,
+		WorkspaceID: reopened.WorkspaceID(),
+		DeviceID:    "peer-device",
+		Docs: map[string]doc.VV{
+			"workspace":           {},
+			"chat-" + corruptChat: {"peer-device": 1},
+			"chat-" + healthyChat: {},
+		},
+	}
+	planMsg, err := localsync.NewMessage(localsync.TypeHello, peerHello)
+	if err != nil {
+		t.Fatalf("build peer hello: %v", err)
+	}
+	out, err := engine.Handle(planMsg)
+	if err != nil {
+		t.Fatalf("plan with an unreadable chat: %v", err)
+	}
+	var plan localsync.Plan
+	if err := out[0].Decode(&plan); err != nil {
+		t.Fatalf("decode plan: %v", err)
+	}
+	seen := make(map[string]bool, len(plan.Docs))
+	for _, pd := range plan.Docs {
+		seen[pd.Doc] = true
+	}
+	if seen["chat-"+corruptChat] {
+		t.Fatal("the plan requested an unreadable chat")
+	}
+	if !seen["workspace"] || !seen["chat-"+healthyChat] {
+		t.Fatalf("the plan dropped a healthy document: %+v", plan.Docs)
+	}
+}
+
+// TestSyncDeletedChatPrunesDocument covers spec 8.3 on the receiving side: a
+// remote chat.delete removes the chat document, its backup and its op log, and
+// late item ops for the deleted chat are ignored rather than recreating it.
+func TestSyncDeletedChatPrunesDocument(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	a := mustOpenLocalDocs(t, dirA)
+	seedSyncWorkspaceID(t, dirB, a.WorkspaceID())
+	b := mustOpenLocalDocs(t, dirB)
+
+	// Let A's first workspace snapshot cover B's own host op.
+	bOps, _ := mustSyncOpsSince(t, b, "workspace", doc.VV{})
+	mustSyncApply(t, a, "workspace", bOps)
+
+	const chatID = "9f8e7d6c"
+	writeLocalChats(t, a, []Chat{{
+		ID: chatID, Title: "doomed", Created: 1762764001, Updated: 1762764001000,
+	}})
+	appendChatText(t, a, chatID, "1111111111111111", ChatUser, "before delete")
+
+	snap, snapVV := mustSyncSnapshot(t, a, "workspace")
+	mustSyncImportSnapshot(t, b, "workspace", snap)
+	chatSnap, _ := mustSyncSnapshot(t, a, "chat-"+chatID)
+	mustSyncImportSnapshot(t, b, "chat-"+chatID, chatSnap)
+	// Importing a second time rewrites the snapshot through its .bak, so the
+	// delete must remove a real backup too.
+	mustSyncImportSnapshot(t, b, "chat-"+chatID, chatSnap)
+	assertSyncChatItemsEqual(t, a, b, chatID)
+
+	chatFiles := []string{
+		filepath.Join(dirB, "chat-"+chatID+".snapshot.json"),
+		filepath.Join(dirB, "chat-"+chatID+".snapshot.json.bak"),
+		filepath.Join(dirB, "chat-"+chatID+".ops.jsonl"),
+	}
+	for _, path := range chatFiles {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("expected %s before the delete: %v", filepath.Base(path), err)
+		}
+	}
+
+	// A deletes the chat. The tombstone travels as a workspace op.
+	writeLocalChats(t, a, nil)
+	ops, complete := mustSyncOpsSince(t, a, "workspace", snapVV)
+	if !complete {
+		t.Fatal("the workspace delete increment was reported incomplete")
+	}
+	mustSyncApply(t, b, "workspace", ops)
+
+	b.mu.Lock()
+	_, loaded := b.chats[chatID]
+	b.mu.Unlock()
+	if loaded {
+		t.Fatal("the deleted chat stayed loaded in memory")
+	}
+	for _, path := range chatFiles {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("chat delete left %s behind", filepath.Base(path))
+		}
+	}
+	if _, _, err := b.SyncSnapshot("chat-" + chatID); !errors.Is(err, ErrSyncDeletedDocument) {
+		t.Fatalf("SyncSnapshot of a deleted chat = %v, want ErrSyncDeletedDocument", err)
+	}
+
+	// Late item ops for the deleted chat are ignored: no file, no items.
+	lateAdd, err := doc.NewOp("chat-"+chatID, "late-device", 1, doc.HLC{MS: 5},
+		"item.add", map[string]any{
+			"id": "2222222222222222", "kind": "user", "author": "late-device", "created_ms": int64(5),
+		})
+	if err != nil {
+		t.Fatalf("build late item.add: %v", err)
+	}
+	lateText, err := doc.NewOp("chat-"+chatID, "late-device", 2, doc.HLC{MS: 6},
+		"item.text", map[string]any{"id": "2222222222222222", "text": "late"})
+	if err != nil {
+		t.Fatalf("build late item.text: %v", err)
+	}
+	if err := b.SyncApply("chat-"+chatID, []doc.Op{lateAdd, lateText}); err != nil {
+		t.Fatalf("late ops for a deleted chat = %v, want nil", err)
+	}
+	for _, path := range chatFiles {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("late ops recreated %s", filepath.Base(path))
+		}
+	}
+	items, err := b.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatalf("LoadChatItems(%s): %v", chatID, err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("late ops appeared in LoadChatItems: %+v", items)
+	}
+
+	// The same pruning runs after a workspace snapshot import. Create a second
+	// chat, sync it, delete it, and catch B up with a snapshot instead of ops.
+	const chat2ID = "8e7d6c5b"
+	writeLocalChats(t, a, []Chat{{
+		ID: chat2ID, Title: "doomed too", Created: 1762764002, Updated: 1762764002000,
+	}})
+	_, bVV := mustSyncSnapshot(t, b, "workspace")
+	increment, complete := mustSyncOpsSince(t, a, "workspace", bVV)
+	if !complete {
+		t.Fatal("the second chat's workspace increment was reported incomplete")
+	}
+	mustSyncApply(t, b, "workspace", increment)
+	chat2Snap, _ := mustSyncSnapshot(t, a, "chat-"+chat2ID)
+	mustSyncImportSnapshot(t, b, "chat-"+chat2ID, chat2Snap)
+
+	writeLocalChats(t, a, nil) // delete chat2
+	snap2, _ := mustSyncSnapshot(t, a, "workspace")
+	mustSyncImportSnapshot(t, b, "workspace", snap2)
+
+	for _, suffix := range []string{".snapshot.json", ".snapshot.json.bak", ".ops.jsonl"} {
+		if _, err := os.Stat(filepath.Join(dirB, "chat-"+chat2ID+suffix)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("workspace snapshot import left chat-%s%s behind", chat2ID, suffix)
+		}
+	}
+	if _, _, err := b.SyncSnapshot("chat-" + chat2ID); !errors.Is(err, ErrSyncDeletedDocument) {
+		t.Fatalf("SyncSnapshot of the snapshot-deleted chat = %v, want ErrSyncDeletedDocument", err)
 	}
 }

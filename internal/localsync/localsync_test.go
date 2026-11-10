@@ -2,6 +2,7 @@ package localsync_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -555,5 +556,127 @@ func TestLocalOpsChunksLargeBatch(t *testing.T) {
 	}
 	if got := peerStore.chat("c1").Items["m1"].MaterializedText(); got != big {
 		t.Fatalf("reassembled text length = %d, want %d", len(got), len(big))
+	}
+}
+
+// TestPlanListsWorkspaceBeforeChats pins the plan order: the workspace carries
+// chat metadata, so it must arrive before the chat documents that depend on a
+// workspace row.
+func TestPlanListsWorkspaceBeforeChats(t *testing.T) {
+	aStore := newFakeStore()
+	aStore.apply(t,
+		workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
+			"id": "p1", "name": "alpha", "created_at": int64(1),
+		}),
+		chatOp(t, "c1", "dev-a", 1, 1001, "item.add", map[string]any{
+			"id": "m1", "kind": "user", "author": "dev-a", "created_ms": int64(1001),
+		}),
+	)
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(newFakeStore(), "dev-b")
+
+	plan := planFor(t, a, b)
+	if len(plan.Docs) != 2 {
+		t.Fatalf("plan docs = %+v, want workspace and chat-c1", plan.Docs)
+	}
+	if plan.Docs[0].Doc != localsync.WorkspaceDoc {
+		t.Fatalf("plan docs = %+v, want %q first", plan.Docs, localsync.WorkspaceDoc)
+	}
+	if plan.Docs[1].Doc != "chat-c1" {
+		t.Fatalf("plan docs = %+v, want chat-c1 second", plan.Docs)
+	}
+}
+
+// TestSnapshotImportRaceReturnsAck covers a local write landing between the
+// engine's coverage check and the store's import: the store reports
+// doc.ErrSnapshotNotCovered, and the engine must reject the snapshot with an
+// Ack carrying the current vector instead of failing the session.
+func TestSnapshotImportRaceReturnsAck(t *testing.T) {
+	senderStore := newFakeStore()
+	senderStore.apply(t, workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
+		"id": "p1", "name": "shared", "created_at": int64(1),
+	}))
+	receiverStore := newFakeStore()
+	receiverStore.apply(t, workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
+		"id": "p1", "name": "shared", "created_at": int64(1),
+	}))
+	receiverStore.importErr = fmt.Errorf("fake import race: %w", doc.ErrSnapshotNotCovered)
+
+	data, vv, err := senderStore.Snapshot("workspace")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	receiver := newEngine(receiverStore, "dev-b")
+	out, err := receiver.Handle(message(t, localsync.TypeSnapshot, localsync.Snapshot{
+		Doc: "workspace", VV: vv, Data: data,
+	}))
+	if err != nil {
+		t.Fatalf("import race returned an error: %v", err)
+	}
+	if len(out) != 1 || out[0].Type != localsync.TypeAck {
+		t.Fatalf("import race response = %v, want one ack", messageTypes(out))
+	}
+	ack := decode[localsync.Ack](t, out[0])
+	if !sameVV(ack.VV, doc.VV{"dev-a": 1}) {
+		t.Fatalf("ack vv = %v, want the receiver's current dev-a:1", ack.VV)
+	}
+	if !sameVV(receiverStore.vv("workspace"), doc.VV{"dev-a": 1}) {
+		t.Fatalf("import race changed the receiver vv to %v", receiverStore.vv("workspace"))
+	}
+	if got := receiverStore.workspace().Projects["p1"].Name; got != "shared" {
+		t.Fatalf("import race changed the receiver state: p1 name = %q", got)
+	}
+}
+
+// TestBothCompactedDivergenceIsTyped covers the recovery limit: when both
+// peers compacted after divergent writes, neither snapshot covers the other
+// and neither op log can serve the missing delta. The attempt must return the
+// typed divergence error immediately instead of acking forever.
+func TestBothCompactedDivergenceIsTyped(t *testing.T) {
+	aStore := newFakeStore()
+	aStore.apply(t,
+		workspaceOp(t, "dev-a", 1, 1000, "project.upsert", map[string]any{
+			"id": "pa", "name": "alpha", "created_at": int64(1),
+		}),
+		workspaceOp(t, "dev-a", 2, 1001, "project.upsert", map[string]any{
+			"id": "pa", "name": "alpha two",
+		}),
+	)
+	aStore.compact("workspace", doc.VV{"dev-a": 2})
+
+	bStore := newFakeStore()
+	bStore.apply(t,
+		workspaceOp(t, "dev-b", 1, 2000, "project.upsert", map[string]any{
+			"id": "pb", "name": "beta", "created_at": int64(2),
+		}),
+		workspaceOp(t, "dev-b", 2, 2001, "project.upsert", map[string]any{
+			"id": "pb", "name": "beta two",
+		}),
+	)
+	bStore.compact("workspace", doc.VV{"dev-b": 2})
+
+	a := newEngine(aStore, "dev-a")
+	b := newEngine(bStore, "dev-b")
+
+	// A serves its snapshot for B's vector. One handling step must report the
+	// divergence; there is no op either side can still send.
+	out := handle(t, a, message(t, localsync.TypePull, localsync.Pull{
+		Doc: "workspace", VV: bStore.vv("workspace"),
+	}))
+	if len(out) != 1 || out[0].Type != localsync.TypeSnapshot {
+		t.Fatalf("pull response = %v, want one snapshot", messageTypes(out))
+	}
+	_, err := b.Handle(out[0])
+	if !errors.Is(err, localsync.ErrSnapshotDiverged) {
+		t.Fatalf("divergent snapshot = %v, want ErrSnapshotDiverged", err)
+	}
+	if !sameVV(bStore.vv("workspace"), doc.VV{"dev-b": 2}) {
+		t.Fatalf("divergent snapshot changed the receiver vv to %v", bStore.vv("workspace"))
+	}
+	if bStore.workspace().Projects["pa"] != nil {
+		t.Fatal("divergent snapshot applied the sender's project")
+	}
+	if bStore.workspace().Projects["pb"].Name != "beta two" {
+		t.Fatal("divergent snapshot changed the receiver's own project")
 	}
 }

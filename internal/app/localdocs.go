@@ -828,12 +828,14 @@ func (s *localDocsService) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: load chat %s: %w", chatID, err)
 	}
-	s.chats[chatID] = chat
-	s.observeChat(chat)
 	ops, err := s.store.ReadChatOps(chatID)
 	if err != nil {
 		return nil, fmt.Errorf("app: read chat %s ops: %w", chatID, err)
 	}
+	// Cache only after both reads succeed: a half-loaded document must keep
+	// failing on access instead of looking like an empty chat.
+	s.chats[chatID] = chat
+	s.observeChat(chat)
 	s.chatOps[chatID] = len(ops)
 	s.chatBytes[chatID] = localOpsBytes(ops)
 	for _, op := range ops {

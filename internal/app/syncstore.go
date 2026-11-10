@@ -8,20 +8,49 @@ import (
 	"strings"
 
 	"jijm/internal/doc"
+	"jijm/internal/localsync"
 )
 
 // ErrSyncSnapshotStale is returned by SyncImportSnapshot when the snapshot's
 // version vector does not cover the local one. The caller must push its local
 // ops first and pull a fresh snapshot (spec 8.3); the document is untouched.
-var ErrSyncSnapshotStale = errors.New("app: sync snapshot does not cover the local version vector")
+// It wraps doc.ErrSnapshotNotCovered so the sync engine can turn the race
+// between its coverage check and the import into a rejection Ack.
+var ErrSyncSnapshotStale = fmt.Errorf("app: sync snapshot does not cover the local version vector: %w", doc.ErrSnapshotNotCovered)
 
 // ErrSyncUnknownDocument is returned when a sync document id is neither the
-// workspace document nor a chat document.
+// workspace document nor a chat document, or when a chat document has no live
+// workspace row. An unknown chat is out of sync scope and is never loaded or
+// written.
 var ErrSyncUnknownDocument = errors.New("app: sync document is not \"workspace\" or \"chat-<id>\"")
+
+// ErrSyncDeletedDocument is returned when a sync document's workspace row is
+// tombstoned. The chat document is history the person asked to delete; sync
+// must not read it or recreate it.
+var ErrSyncDeletedDocument = errors.New("app: sync document is deleted")
 
 // syncWorkspaceDoc is the workspace document's sync id. Chat documents are
 // addressed as "chat-" + chat id.
 const syncWorkspaceDoc = "workspace"
+
+// syncChatMetaLocked requires a live workspace row before a sync operation may
+// touch a chat document. A chat id without a row is unknown; a tombstoned row
+// is deleted. Both are out of sync scope: the document must not be loaded,
+// snapshotted, announced or written.
+func (s *localDocsService) syncChatMetaLocked(chatID string) error {
+	meta := s.workspace.Chats[chatID]
+	if meta == nil {
+		// Also ErrDocNotFound: the document is absent from this store's sync
+		// scope, so a planner may request it from a peer. Writes still check
+		// the row, which the peer's workspace carries first.
+		return fmt.Errorf("%w: %w: chat %s has no workspace row",
+			ErrSyncUnknownDocument, localsync.ErrDocNotFound, chatID)
+	}
+	if meta.Deleted {
+		return fmt.Errorf("%w: chat %s", ErrSyncDeletedDocument, chatID)
+	}
+	return nil
+}
 
 // syncChatID splits a chat document id and rejects names the store would
 // refuse anyway, so an unknown id is reported as ErrSyncUnknownDocument.
@@ -55,6 +84,9 @@ func (s *localDocsService) SyncSnapshot(docID string) (json.RawMessage, doc.VV, 
 	chatID, ok := syncChatID(docID)
 	if !ok {
 		return nil, nil, fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
+	}
+	if err := s.syncChatMetaLocked(chatID); err != nil {
+		return nil, nil, err
 	}
 	chat, err := s.chatDocLocked(chatID)
 	if err != nil {
@@ -93,6 +125,9 @@ func (s *localDocsService) SyncOpsSince(docID string, vv doc.VV) ([]doc.Op, bool
 		if !ok {
 			return nil, false, fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 		}
+		if err := s.syncChatMetaLocked(chatID); err != nil {
+			return nil, false, err
+		}
 		chat, err := s.chatDocLocked(chatID)
 		if err != nil {
 			return nil, false, err
@@ -108,9 +143,9 @@ func (s *localDocsService) SyncOpsSince(docID string, vv doc.VV) ([]doc.Op, bool
 }
 
 // selectSyncOps picks the ops above peerVV and proves continuity per device.
-// Applied ops are appended to the log in sequence order, and compaction only
-// removes them from the front, so the presence of peer+1 proves the whole run
-// through the local vv is still in the log.
+// Every sequence from peerVV+1 through the local vv must still be in the log:
+// compaction drops runs from the front, and a failed append can leave a hole
+// above peerVV+1, either of which makes a delta insufficient.
 func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 	ordered := append([]doc.Op(nil), logOps...)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -140,10 +175,14 @@ func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 			// The peer already has every applied op this device produced.
 			continue
 		}
-		if !present[device][peerVV[device]+1] {
-			// Compaction dropped the next op the peer needs, or this device's
-			// vv is ahead with no log to prove continuity.
-			return selected, false
+		// Every applied sequence the peer lacks must still be in the log, not
+		// only the next one. An op that applied but whose append failed leaves
+		// a hole; checking peerVV+1 alone would call that log complete and the
+		// peer would silently skip the missing op.
+		for seq := peerVV[device] + 1; seq <= local; seq++ {
+			if !present[device][seq] {
+				return selected, false
+			}
 		}
 	}
 	return selected, true
@@ -216,10 +255,24 @@ func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
 		s.noteWorkspaceOpLocked(op)
 	}
 	s.maybeCompactWorkspaceLocked()
+	// A remote chat.delete must remove the chat document, its backup and its
+	// op log, not only the workspace row (spec 8.3).
+	s.pruneDeletedChatsLocked()
 	return nil
 }
 
 func (s *localDocsService) syncApplyChatLocked(chatID, docID string, ops []doc.Op) error {
+	meta := s.workspace.Chats[chatID]
+	if meta == nil {
+		return fmt.Errorf("%w: %w: chat %s has no workspace row",
+			ErrSyncUnknownDocument, localsync.ErrDocNotFound, chatID)
+	}
+	if meta.Deleted {
+		// The workspace tombstone is authoritative (spec 8.3). Late item ops
+		// for a deleted chat are ignored: never applied, logged or
+		// materialized, so they cannot recreate the document.
+		return nil
+	}
 	if len(ops) == 0 {
 		return nil
 	}
@@ -324,6 +377,9 @@ func (s *localDocsService) SyncImportSnapshot(docID string, data json.RawMessage
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
+	if err := s.syncChatMetaLocked(chatID); err != nil {
+		return err
+	}
 	return s.syncImportChatLocked(chatID, data)
 }
 
@@ -359,6 +415,10 @@ func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) error
 	s.workspaceBytes = localOpsBytes(pending)
 	s.revisions[ProjectsDoc]++
 	s.revisions[ChatsDoc]++
+	// The imported snapshot may carry chat.delete tombstones. Apply the same
+	// pruning a local chat-list write does so the deleted documents and their
+	// logs do not outlive the workspace row.
+	s.pruneDeletedChatsLocked()
 	return nil
 }
 

@@ -18,6 +18,10 @@ const testWorkspaceID = "ws-test"
 // model an op log that no longer reaches an old version vector.
 type fakeStore struct {
 	docs map[string]*fakeDoc
+	// importErr, when set, is returned by ImportSnapshot. It models a store
+	// that rejects a snapshot after the engine's coverage check, for example
+	// because a local write landed in between.
+	importErr error
 }
 
 type fakeDoc struct {
@@ -139,6 +143,9 @@ func (s *fakeStore) Apply(docID string, ops []doc.Op) error {
 }
 
 func (s *fakeStore) ImportSnapshot(docID string, data json.RawMessage) error {
+	if s.importErr != nil {
+		return s.importErr
+	}
 	d, err := newFakeDoc(docID)
 	if err != nil {
 		return err

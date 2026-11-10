@@ -18,6 +18,12 @@ import (
 // Schema is the document and operation schema version.
 const Schema = 1
 
+// ErrSnapshotNotCovered reports that a snapshot's version vector does not
+// cover the receiver's current vector. A store returns it when an import races
+// a local write; sync treats it as a stale snapshot rejection rather than a
+// protocol failure.
+var ErrSnapshotNotCovered = errors.New("doc: snapshot does not cover the receiver version vector")
+
 // HLC is a hybrid logical clock. Ordering is (MS, Counter); the device id is
 // the final tie-breaker in Stamp.
 type HLC struct {

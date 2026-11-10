@@ -16,6 +16,12 @@
 // current vector; otherwise it leaves local state untouched and returns an
 // ack carrying its own vector so the sender can push the missing ops first.
 //
+// M3 does not merge divergent snapshots. When a snapshot does not cover the
+// local vector and neither peer can still serve the ops the other lacks
+// (both compacted them), Handle returns ErrSnapshotDiverged; the workspace
+// must be reset or re-paired. Real sync users stay off this path until a
+// merge is implemented.
+//
 // The package is pure: it performs no I/O. Storage is behind Store; transport
 // is the caller's business. Engine.Handle is synchronous and is not safe for
 // concurrent use.
@@ -110,11 +116,16 @@ type Pull struct {
 }
 
 // Snapshot is a complete materialized document at VV. Data is the document's
-// snapshot JSON, including its per-field metadata.
+// snapshot JSON, including its per-field metadata. SenderComplete reports
+// whether the sender's op log can still serve every op above the requester's
+// vector. A receiver combines it with its own log state to tell a recoverable
+// rejection from a divergent one: if neither side can serve the ops the other
+// lacks, no snapshot exchange can merge them.
 type Snapshot struct {
-	Doc  string          `json:"doc"`
-	VV   doc.VV          `json:"vv"`
-	Data json.RawMessage `json:"data"`
+	Doc            string          `json:"doc"`
+	VV             doc.VV          `json:"vv"`
+	Data           json.RawMessage `json:"data"`
+	SenderComplete bool            `json:"sender_complete,omitempty"`
 }
 
 // Push carries ops for one document. Applying it is idempotent; duplicate and

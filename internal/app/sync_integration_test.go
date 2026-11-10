@@ -2,12 +2,14 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,20 +47,25 @@ type pushedSnapshot struct {
 // frame and picks the next frame at random from the queue, which reorders
 // independent messages while preserving request/response causality.
 type syncFixture struct {
-	t           *testing.T
-	peers       [2]*syncPeer
-	queue       []syncFrame
-	steps       int
-	maxSteps    int
-	faulty      bool
-	rng         *rand.Rand
-	planned     bool
-	pending     map[string]bool
-	awaiting    map[string]bool
-	pushed      map[string]pushedSnapshot
-	resend      map[string]int
-	attempts    map[string]int
-	maxAttempts int
+	t             *testing.T
+	peers         [2]*syncPeer
+	queue         []syncFrame
+	steps         int
+	maxSteps      int
+	faulty        bool
+	rng           *rand.Rand
+	planned       bool
+	pending       map[string]bool
+	awaiting      map[string]bool
+	pushed        map[string]pushedSnapshot
+	resend        map[string]int
+	attempts      map[string]int
+	maxAttempts   int
+	deferred      []localsync.PlanDoc
+	planRequester int
+	pullMaxBytes  int
+	chunks        int
+	reassemblers  [2]*localsync.Reassembler
 }
 
 // newSyncFixture opens two independent document services and pairs them by
@@ -85,10 +92,11 @@ func newSyncFixture(t *testing.T) *syncFixture {
 	}
 
 	f := &syncFixture{
-		t:           t,
-		maxSteps:    4000,
-		maxAttempts: 12,
-		rng:         rand.New(rand.NewSource(1)),
+		t:            t,
+		maxSteps:     4000,
+		maxAttempts:  12,
+		rng:          rand.New(rand.NewSource(1)),
+		reassemblers: [2]*localsync.Reassembler{{}, {}},
 	}
 	for i, svc := range [2]*localDocsService{a, b} {
 		store := newLocalSyncStore(svc)
@@ -139,6 +147,8 @@ func (f *syncFixture) exchange(requester, responder int) {
 	f.pushed = make(map[string]pushedSnapshot)
 	f.resend = make(map[string]int)
 	f.attempts = make(map[string]int)
+	f.deferred = nil
+	f.planRequester = requester
 
 	hello, err := f.peers[requester].engine.HelloMessage()
 	if err != nil {
@@ -174,10 +184,34 @@ func (f *syncFixture) pump() {
 		if err != nil {
 			f.t.Fatalf("%s handle %s: %v", f.peers[frame.to].name, frame.msg.Type, err)
 		}
+		handled := frame.msg
+		if frame.msg.Type == localsync.TypeChunk {
+			// Track the transfer at the driver level so a chunked response is
+			// serviced like the message it reassembles into.
+			f.chunks++
+			var chunk localsync.Chunk
+			if err := frame.msg.Decode(&chunk); err != nil {
+				f.t.Fatalf("decode chunk: %v", err)
+			}
+			payload, complete, err := f.reassemblers[frame.to].Add(chunk)
+			if err != nil {
+				f.t.Fatalf("%s reassemble chunk: %v", f.peers[frame.to].name, err)
+			}
+			if complete {
+				var inner localsync.Message
+				if err := json.Unmarshal(payload, &inner); err != nil {
+					f.t.Fatalf("decode reassembled message: %v", err)
+				}
+				handled = inner
+			}
+		}
 		for _, msg := range out {
 			f.enqueue(1-frame.to, msg)
 		}
-		f.after(frame.to, frame.msg, out)
+		f.after(frame.to, handled, out)
+		if len(f.queue) == 0 && len(f.deferred) > 0 {
+			f.startNextDoc()
+		}
 	}
 }
 
@@ -217,16 +251,35 @@ func (f *syncFixture) after(peer int, msg localsync.Message, out []localsync.Mes
 	}
 }
 
+// startExchange queues the plan and starts its first document. Documents are
+// driven one at a time to quiescence, in plan order: the engine lists the
+// workspace first, so its chat metadata rows reach the peer before the chat
+// documents that depend on them.
 func (f *syncFixture) startExchange(requester int, plan localsync.Plan) {
-	responder := 1 - requester
-	for _, pd := range plan.Docs {
+	f.planRequester = requester
+	f.deferred = append(f.deferred[:0], plan.Docs...)
+	f.startNextDoc()
+}
+
+// startNextDoc starts the first document that still exists on either side.
+// A document can disappear between the hello and its turn (a chat deleted by
+// the workspace exchange), and there is nothing left to move.
+func (f *syncFixture) startNextDoc() {
+	requester, responder := f.planRequester, 1-f.planRequester
+	for len(f.deferred) > 0 {
+		pd := f.deferred[0]
+		f.deferred = f.deferred[1:]
+		if !f.hasDoc(requester, pd.Doc) && !f.hasDoc(responder, pd.Doc) {
+			continue
+		}
 		if f.hasDoc(responder, pd.Doc) {
 			f.pull(requester, pd.Doc)
-			continue
+			return
 		}
 		if !f.pushOps(requester, responder, pd.Doc) {
 			f.sendSnapshot(requester, responder, pd.Doc, false)
 		}
+		return
 	}
 }
 
@@ -243,12 +296,24 @@ func (f *syncFixture) hasDoc(peer int, docID string) bool {
 	return false
 }
 
+// missingSyncDoc reports whether a document is absent or out of sync scope
+// for a peer. The driver treats that as an empty version vector.
+func missingSyncDoc(err error) bool {
+	return errors.Is(err, localsync.ErrDocNotFound) ||
+		errors.Is(err, ErrSyncUnknownDocument) ||
+		errors.Is(err, ErrSyncDeletedDocument)
+}
+
 func (f *syncFixture) pull(requester int, docID string) {
-	_, vv, err := f.peers[requester].store.Snapshot(docID)
-	if err != nil {
+	vv := doc.VV{}
+	if _, current, err := f.peers[requester].store.Snapshot(docID); err == nil {
+		vv = current
+	} else if !missingSyncDoc(err) {
 		f.t.Fatalf("%s snapshot %s: %v", f.peers[requester].name, docID, err)
 	}
-	msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: docID, VV: vv})
+	msg, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{
+		Doc: docID, VV: vv, MaxBytes: f.pullMaxBytes,
+	})
 	if err != nil {
 		f.t.Fatalf("build pull for %s: %v", docID, err)
 	}
@@ -330,13 +395,24 @@ func (f *syncFixture) finishAck(peer int, ack localsync.Ack) {
 			}
 			return
 		}
-		// The receiver of the snapshot has ops the sender lacks. Push them,
-		// then have the sender produce a fresh snapshot.
-		if !f.pushOps(pushed.to, peer, ack.Doc) {
-			f.t.Fatalf("snapshot for %s rejected but %s has no complete ops to push",
-				ack.Doc, f.peers[pushed.to].name)
+		ops, complete := f.opsSince(pushed.to, peer, ack.Doc)
+		if complete && len(ops) > 0 {
+			// The receiver of the snapshot has ops the sender lacks. Push
+			// them, then have the sender produce a fresh snapshot.
+			f.sendOps(peer, ack.Doc, ops)
+			f.resend[frameKey(pushed.to, ack.Doc)] = peer
+			return
 		}
-		f.resend[frameKey(pushed.to, ack.Doc)] = peer
+		if !complete {
+			// The receiver's log was compacted, so its complete snapshot is
+			// the only delta it can offer. Send it, then pull a merged one.
+			f.sendSnapshot(pushed.to, peer, ack.Doc, true)
+			return
+		}
+		// A stale duplicate can arrive after the receiver already merged the
+		// sender's ops; it has nothing to push. Pull a fresh snapshot that
+		// covers its current vector.
+		f.pull(peer, ack.Doc)
 		return
 	}
 	if sender, ok := f.resend[key]; ok {
@@ -346,8 +422,10 @@ func (f *syncFixture) finishAck(peer int, ack localsync.Ack) {
 }
 
 func (f *syncFixture) opsSince(from, to int, docID string) ([]doc.Op, bool) {
-	_, peerVV, err := f.peers[to].store.Snapshot(docID)
-	if err != nil {
+	peerVV := doc.VV{}
+	if _, current, err := f.peers[to].store.Snapshot(docID); err == nil {
+		peerVV = current
+	} else if !missingSyncDoc(err) {
 		f.t.Fatalf("%s snapshot %s: %v", f.peers[to].name, docID, err)
 	}
 	ops, complete, err := f.peers[from].store.OpsSince(docID, peerVV)
@@ -379,8 +457,22 @@ func (f *syncFixture) sendSnapshot(from, to int, docID string, thenPull bool) {
 	if err != nil {
 		f.t.Fatalf("%s snapshot %s: %v", f.peers[from].name, docID, err)
 	}
+	// Mirror what a pull response carries: whether the sender's log can still
+	// serve the ops the receiver lacks.
+	senderComplete := false
+	receiverVV := doc.VV{}
+	if _, current, err := f.peers[to].store.Snapshot(docID); err == nil {
+		receiverVV = current
+	} else if !missingSyncDoc(err) {
+		f.t.Fatalf("%s snapshot %s: %v", f.peers[to].name, docID, err)
+	}
+	if _, complete, err := f.peers[from].store.OpsSince(docID, receiverVV); err == nil {
+		senderComplete = complete
+	} else if !missingSyncDoc(err) {
+		f.t.Fatalf("%s ops since %s: %v", f.peers[from].name, docID, err)
+	}
 	msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
-		Doc: docID, VV: vv, Data: data,
+		Doc: docID, VV: vv, Data: data, SenderComplete: senderComplete,
 	})
 	if err != nil {
 		f.t.Fatalf("build snapshot for %s: %v", docID, err)
@@ -512,6 +604,7 @@ func TestSyncConvergenceFirstSync(t *testing.T) {
 			t.Fatalf("%s item texts after the reply = %v, want %v", peer.DeviceID(), got, want)
 		}
 	}
+	assertSyncVVsEqual(t, a, b)
 }
 
 // TestSyncConvergenceOfflineWrites covers both peers writing projects, chats
@@ -558,6 +651,7 @@ func TestSyncConvergenceOfflineWrites(t *testing.T) {
 	if got := chatTextCounts(t, b.svc, "bbbbbbbb"); !reflect.DeepEqual(got, map[string]int{"offline from b": 1}) {
 		t.Fatalf("B chat bbbbbbbb texts = %v", got)
 	}
+	assertSyncVVsEqual(t, a, b)
 }
 
 // TestSyncConvergenceDuplicateAndShuffledFrames delivers every frame twice
@@ -612,6 +706,7 @@ func TestSyncConvergenceDuplicateAndShuffledFrames(t *testing.T) {
 		t.Fatalf("a repeated faulty sync changed the state:\n before %+v\n after  %+v", before, after)
 	}
 	assertSyncWorkspaceConverged(t, a.svc, b.svc)
+	assertSyncVVsEqual(t, a, b)
 }
 
 // TestSyncConvergenceAfterCompaction drops one side's applied ops, syncs an
@@ -670,6 +765,7 @@ func TestSyncConvergenceAfterCompaction(t *testing.T) {
 	if got := a.svc.ProjectList(); len(got) != 1 || got[0].Name != "renamed after compaction" {
 		t.Fatalf("A projects after the compaction handshake = %+v", got)
 	}
+	assertSyncVVsEqual(t, a, b)
 }
 
 // TestSyncConvergenceRejectsWorkspaceAndSchemaMismatch checks that the engine
@@ -751,8 +847,9 @@ func TestSyncConvergenceRejectsWorkspaceAndSchemaMismatch(t *testing.T) {
 }
 
 // TestSyncStoreAdapterDocsList pins the adapter's announcement scope: the
-// workspace plus non-deleted chat documents, whether they come from the
-// workspace projection or are only loaded on disk, sorted.
+// workspace first, then non-deleted chat documents that have a live workspace
+// row and can be snapshotted. An orphan document without a row is not
+// announced; the workspace row is what authorizes a chat document.
 func TestSyncStoreAdapterDocsList(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -777,8 +874,186 @@ func TestSyncStoreAdapterDocsList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Docs: %v", err)
 	}
-	want := []string{"chat-" + keptChat, "chat-" + orphanChat, "workspace"}
+	want := []string{"workspace", "chat-" + keptChat}
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("Docs = %v, want %v", ids, want)
 	}
+}
+
+// assertSyncVVsEqual asserts that every announced document has the same
+// version vector on both peers. Equal projections alone can hide an op that
+// only one side still holds.
+func assertSyncVVsEqual(t *testing.T, a, b *syncPeer) {
+	t.Helper()
+	ids := make(map[string]bool)
+	for _, peer := range []*syncPeer{a, b} {
+		list, err := peer.store.Docs()
+		if err != nil {
+			t.Fatalf("%s list documents: %v", peer.name, err)
+		}
+		for _, id := range list {
+			ids[id] = true
+		}
+	}
+	for id := range ids {
+		_, vvA, err := a.store.Snapshot(id)
+		if err != nil {
+			t.Fatalf("%s snapshot %s: %v", a.name, id, err)
+		}
+		_, vvB, err := b.store.Snapshot(id)
+		if err != nil {
+			t.Fatalf("%s snapshot %s: %v", b.name, id, err)
+		}
+		if !reflect.DeepEqual(vvA, vvB) {
+			t.Fatalf("%s version vectors diverged: %v vs %v", id, vvA, vvB)
+		}
+	}
+}
+
+// TestSyncConvergenceChunkedPull drives a response through sync.chunk with a
+// small pull cap. The driver must reassemble the inner message so the final
+// ack is routed like an unchunked response.
+func TestSyncConvergenceChunkedPull(t *testing.T) {
+	f := newSyncFixture(t)
+	a, b := f.peers[0], f.peers[1]
+
+	const projectID = "1a2b3c4d"
+	const chatID = "9f8e7d6c"
+	writeLocalProjects(t, a.svc, []Project{{
+		ID: projectID, Name: "chunked", Path: "/chunked", Created: 1762764000,
+	}})
+	writeLocalChats(t, a.svc, []Chat{{
+		ID: chatID, Title: "chunked", ProjectID: projectID,
+		Created: 1762764001, Updated: 1762764001000,
+	}})
+	appendChatText(t, a.svc, chatID, "1111111111111111", ChatUser,
+		strings.Repeat("chunked response ", 40))
+
+	// B also writes offline, so routing the final ack of a chunked response
+	// back into a push of B's own ops is required for convergence.
+	writeLocalProjects(t, b.svc, []Project{{
+		ID: "5e6f7a8b", Name: "offline", Path: "/offline", Created: 1762764002,
+	}})
+	appendChatText(t, b.svc, chatID, "2222222222222222", ChatAssistant, "offline from b")
+
+	f.pullMaxBytes = 64
+	f.sync()
+
+	assertSyncWorkspaceConverged(t, a.svc, b.svc)
+	assertSyncChatItemsEqual(t, a.svc, b.svc, chatID)
+	assertSyncVVsEqual(t, a, b)
+	if f.chunks == 0 {
+		t.Fatal("the exchange never exercised sync.chunk")
+	}
+	want := map[string]int{
+		strings.Repeat("chunked response ", 40): 1,
+		"offline from b":                        1,
+	}
+	for _, peer := range []*localDocsService{a.svc, b.svc} {
+		if got := chatTextCounts(t, peer, chatID); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s item texts after the chunked pull = %v, want %v", peer.DeviceID(), got, want)
+		}
+	}
+	if got := len(b.svc.ProjectList()); got != 2 {
+		t.Fatalf("B has %d projects after the chunked pull, want 2", got)
+	}
+}
+
+// TestSyncConvergenceFaultyAfterCompaction compacts both peers after a
+// converged sync, then writes on one side and replays every frame twice in a
+// shuffled order. One-sided divergence must still settle through the snapshot
+// rejection handshake.
+func TestSyncConvergenceFaultyAfterCompaction(t *testing.T) {
+	f := newSyncFixture(t)
+	a, b := f.peers[0], f.peers[1]
+
+	const projectID = "1a2b3c4d"
+	const chatID = "9f8e7d6c"
+	writeLocalProjects(t, a.svc, []Project{{
+		ID: projectID, Name: "compacted", Path: "/compacted", Created: 1762764000,
+	}})
+	writeLocalChats(t, a.svc, []Chat{{
+		ID: chatID, Title: "compacted", ProjectID: projectID,
+		Created: 1762764001, Updated: 1762764001000,
+	}})
+	appendChatText(t, a.svc, chatID, "1111111111111111", ChatUser, "before")
+	f.sync()
+	assertSyncVVsEqual(t, a, b)
+
+	compactLocalDocForTest(t, a.svc, "workspace")
+	compactLocalDocForTest(t, a.svc, "chat-"+chatID)
+	compactLocalDocForTest(t, b.svc, "workspace")
+	compactLocalDocForTest(t, b.svc, "chat-"+chatID)
+
+	aProjects := normalizedSyncProjects(a.svc.ProjectList())
+	aProjects[0].Name = "after compaction"
+	writeLocalProjects(t, a.svc, aProjects)
+	appendChatText(t, a.svc, chatID, "2222222222222222", ChatAssistant, "after")
+
+	f.faulty = true
+	f.sync()
+
+	assertSyncWorkspaceConverged(t, a.svc, b.svc)
+	assertSyncChatItemsEqual(t, a.svc, b.svc, chatID)
+	assertSyncVVsEqual(t, a, b)
+	want := map[string]int{"before": 1, "after": 1}
+	for _, peer := range []*localDocsService{a.svc, b.svc} {
+		if got := chatTextCounts(t, peer, chatID); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s item texts after the faulty compaction sync = %v, want %v",
+				peer.DeviceID(), got, want)
+		}
+	}
+}
+
+// TestSyncFixtureStaleSnapshotRejectionRecovers drives finishAck's recovery
+// path directly: a snapshot sent outside a pull is rejected by a receiver
+// whose log was cleared by a newer snapshot import, so it has no ops to push.
+// The driver must send the receiver's snapshot back instead of failing.
+func TestSyncFixtureStaleSnapshotRejectionRecovers(t *testing.T) {
+	f := newSyncFixture(t)
+	a, b := f.peers[0], f.peers[1]
+
+	writeLocalProjects(t, a.svc, []Project{{
+		ID: "1a2b3c4d", Name: "stale", Path: "/stale", Created: 1762764000,
+	}})
+	f.sync()
+
+	staleData, staleVV, err := a.store.Snapshot("workspace")
+	if err != nil {
+		t.Fatalf("capture stale snapshot: %v", err)
+	}
+	projects := normalizedSyncProjects(a.svc.ProjectList())
+	projects[0].Name = "newer"
+	writeLocalProjects(t, a.svc, projects)
+	newerData, newerVV, err := a.store.Snapshot("workspace")
+	if err != nil {
+		t.Fatalf("capture newer snapshot: %v", err)
+	}
+	// B imports the newer snapshot, which clears its log: its vector is ahead
+	// of the stale snapshot but it has no ops to serve the sender.
+	if err := b.store.ImportSnapshot("workspace", newerData); err != nil {
+		t.Fatalf("import newer snapshot on B: %v", err)
+	}
+	if !reflect.DeepEqual(b.svc.workspace.VV, newerVV) {
+		t.Fatalf("B vv = %v, want %v", b.svc.workspace.VV, newerVV)
+	}
+
+	f.pending = make(map[string]bool)
+	f.awaiting = make(map[string]bool)
+	f.pushed = make(map[string]pushedSnapshot)
+	f.resend = make(map[string]int)
+	f.attempts = make(map[string]int)
+
+	msg, err := localsync.NewMessage(localsync.TypeSnapshot, localsync.Snapshot{
+		Doc: "workspace", VV: staleVV, Data: staleData, SenderComplete: true,
+	})
+	if err != nil {
+		t.Fatalf("build stale snapshot: %v", err)
+	}
+	f.pushed[frameKey(0, "workspace")] = pushedSnapshot{to: 1, vv: staleVV}
+	f.enqueue(1, msg)
+	f.pump()
+
+	assertSyncWorkspaceConverged(t, a.svc, b.svc)
+	assertSyncVVsEqual(t, a, b)
 }

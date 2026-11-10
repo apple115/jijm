@@ -49,35 +49,34 @@ func (s *localSyncStore) ImportSnapshot(docID string, data json.RawMessage) erro
 	return s.svc.SyncImportSnapshot(docID, data)
 }
 
-// Docs lists the documents this store announces: the workspace plus every
-// non-deleted chat document. Chats come from the workspace projection and
-// from documents already loaded on disk, so a chat written just before a
-// crash can still sync before its workspace row arrives. Tombstoned chats are
-// never announced. The result is sorted.
+// Docs lists the documents this store announces: the workspace first, then
+// every non-deleted chat document that has a live workspace row and can be
+// snapshotted. A chat document without a row is out of sync scope and is not
+// announced; an unreadable chat is skipped so one damaged document cannot take
+// the whole session down. The workspace leads because it carries the chat
+// metadata a peer needs before it can accept a chat document.
 func (s *localSyncStore) Docs() ([]string, error) {
 	s.svc.mu.Lock()
 	defer s.svc.mu.Unlock()
 	if s.svc.closed {
 		return nil, errLocalDocsClosed
 	}
-	ids := make(map[string]struct{}, len(s.svc.chats)+1)
-	ids[syncWorkspaceDoc] = struct{}{}
+	ids := make([]string, 0, len(s.svc.workspace.Chats)+1)
+	ids = append(ids, syncWorkspaceDoc)
 	for id, meta := range s.svc.workspace.Chats {
 		if meta == nil || meta.Deleted {
 			continue
 		}
-		ids["chat-"+id] = struct{}{}
-	}
-	for id := range s.svc.chats {
-		if meta := s.svc.workspace.Chats[id]; meta != nil && meta.Deleted {
+		if _, err := s.svc.chatDocLocked(id); err != nil {
 			continue
 		}
-		ids["chat-"+id] = struct{}{}
+		ids = append(ids, "chat-"+id)
 	}
-	out := make([]string, 0, len(ids))
-	for id := range ids {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out, nil
+	sort.Slice(ids, func(i, j int) bool {
+		if (ids[i] == syncWorkspaceDoc) != (ids[j] == syncWorkspaceDoc) {
+			return ids[i] == syncWorkspaceDoc
+		}
+		return ids[i] < ids[j]
+	})
+	return ids, nil
 }
