@@ -596,6 +596,13 @@ xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 # screen; it keeps the launch behind SpringBoard. Discard it if present.
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
+# The first launch after an install can build the tab bar before SwiftUI
+# attaches its accessibility identifiers, which the smoke drives by id.
+# A second launch always exposes them.
+xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
+sleep 0.5
+simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
 wait_for_id "tab.chats"
 # A simulator that still holds old scene state can reopen on another tab;
 # start every run from the chat list.
@@ -850,6 +857,9 @@ shot "chat-composer-chips.png"
 
 step "Permission picker"
 tap_id "chat.composer.permission"
+# The floating panel animates in; wait for its first option so the snapshot
+# cannot catch the header before the choices exist.
+wait_for_id "chat.composer.permission.dontAsk"
 describe
 assert_id "chat.composer.picker"
 assert_any_label "仅 hc"
@@ -1231,7 +1241,10 @@ tap_id "tab.settings"
 describe
 assert_label "settings.title" "设置"
 assert_id "settings.connection.detail"
-assert_label "settings.connection.detail" "127.0.0.1:$FIXTURE_PORT"
+# Once the client knows its transport the card names it (直连 / 中转); the
+# server row below still carries the endpoint, so accept either form here.
+assert_label_matches "settings.connection.detail" "直连|127\\.0\\.0\\.1:$FIXTURE_PORT"
+assert_label "settings.connection.path" "直连"
 assert_label "settings.connection.state" "已连接"
 assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
 assert_id "settings.connection.sync"

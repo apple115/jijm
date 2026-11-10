@@ -102,7 +102,34 @@ func (f *fakeMobileServer) PairingURI(deviceID, deviceName string, hosts []strin
 		PSK:             device.PSK,
 		Port:            cfg.Port,
 		Hosts:           hosts,
+		Relay:           cfg.RelayURL,
+		Room:            cfg.Room,
 	})
+}
+
+// ServeStream is never used: the fake relay records the callback instead of
+// running the real handshake.
+func (f *fakeMobileServer) ServeStream(stream remote.StreamConn, remoteAddr string, closeFn func()) {
+	if closeFn != nil {
+		closeFn()
+	}
+}
+
+// SetRelay mirrors remote.Server.SetRelay so config changes reach pairing
+// links and hello events without restarting the listener.
+func (f *fakeMobileServer) SetRelay(relayURL, room string) {
+	f.mu.Lock()
+	f.cfg.RelayURL = relayURL
+	f.cfg.Room = room
+	f.mu.Unlock()
+}
+
+// SetRelayComputerAllowed mirrors remote.Server's live Computer-over-relay
+// setting, so the snapshot shows what the listener would enforce.
+func (f *fakeMobileServer) SetRelayComputerAllowed(allow bool) {
+	f.mu.Lock()
+	f.cfg.AllowComputerOverRelay = allow
+	f.mu.Unlock()
 }
 
 func installFakeMobileServer(t *testing.T, f *fakeMobileServer) {

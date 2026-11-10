@@ -107,6 +107,10 @@ func (p PendingPairing) Expired(now time.Time) bool {
 }
 
 // Pairing is the content of a jijm://pair URI.
+//
+// Relay and Room name an optional WSS relay endpoint. When Relay is set the
+// phone may connect through it, and Hosts may be empty; when both are empty
+// the URI is exactly the direct-only link it has always been.
 type Pairing struct {
 	Version         int
 	DeviceID        string
@@ -115,6 +119,8 @@ type Pairing struct {
 	PSK             []byte
 	Port            int
 	Hosts           []string
+	Relay           string
+	Room            string
 }
 
 func validatePairing(p Pairing) error {
@@ -133,7 +139,18 @@ func validatePairing(p Pairing) error {
 	if !validFingerprint(p.CertFingerprint) {
 		return errors.New("remote: pairing fingerprint is not a sha-256 hex digest")
 	}
-	if len(p.Hosts) == 0 {
+	if p.Relay == "" && p.Room != "" {
+		return errors.New("remote: pairing has a relay room without a relay")
+	}
+	if p.Relay != "" {
+		if err := validateRelayBase(p.Relay); err != nil {
+			return err
+		}
+		if !ValidRelayRoom(p.Room) {
+			return errors.New("remote: pairing relay room must be 32 lowercase hex characters")
+		}
+	}
+	if len(p.Hosts) == 0 && p.Relay == "" {
 		return errors.New("remote: pairing has no hosts")
 	}
 	for _, host := range p.Hosts {
@@ -149,8 +166,60 @@ func validFingerprint(fp string) bool {
 	return err == nil && len(b) == sha256.Size
 }
 
+// ValidRelayRoom reports whether room is the 32-character lowercase hex id
+// the relay protocol uses (16 random bytes).
+func ValidRelayRoom(room string) bool {
+	if len(room) != 32 || room != strings.ToLower(room) {
+		return false
+	}
+	b, err := hex.DecodeString(room)
+	return err == nil && len(b) == 16
+}
+
+// canonicalRelayBase renders a relay base in the form a pairing link
+// carries: the phone's transport is a WebSocket, so https becomes wss and
+// http becomes ws (the loopback fixture). The desktop setting stays https;
+// only the link and the parsed pairing model are canonical. A value that
+// does not parse is returned unchanged for validation to reject.
+func canonicalRelayBase(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		u.Scheme = "wss"
+	case "http", "ws":
+		u.Scheme = "ws"
+	default:
+		return trimmed
+	}
+	return u.String()
+}
+
+// validateRelayBase accepts the URL forms a pairing may carry for a relay.
+// Production settings only allow https (see mobileRelayConfig); ws:// and
+// http:// exist for the loopback fixture the iOS smoke drives.
+func validateRelayBase(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return errors.New("remote: pairing relay is not a valid URL")
+	}
+	switch u.Scheme {
+	case "https", "wss", "http", "ws":
+		return nil
+	default:
+		return fmt.Errorf("remote: pairing relay scheme %q is not supported", u.Scheme)
+	}
+}
+
 // PairingURI renders the pairing as jijm://pair?v=1&device_id=...&host=...
 func PairingURI(p Pairing) (string, error) {
+	p.Relay = canonicalRelayBase(p.Relay)
 	if err := validatePairing(p); err != nil {
 		return "", err
 	}
@@ -163,6 +232,10 @@ func PairingURI(p Pairing) (string, error) {
 	q.Set("psk", base64.RawURLEncoding.EncodeToString(p.PSK))
 	for _, host := range p.Hosts {
 		q.Add("host", host)
+	}
+	if p.Relay != "" {
+		q.Set("relay", p.Relay)
+		q.Set("room", p.Room)
 	}
 	u := url.URL{Scheme: "jijm", Host: "pair", RawQuery: q.Encode()}
 	return u.String(), nil
@@ -207,6 +280,8 @@ func ParsePairingURI(raw string) (Pairing, error) {
 		PSK:             psk,
 		Port:            port,
 		Hosts:           hosts,
+		Relay:           canonicalRelayBase(q.Get("relay")),
+		Room:            q.Get("room"),
 	}
 	if err := validatePairing(p); err != nil {
 		return Pairing{}, err

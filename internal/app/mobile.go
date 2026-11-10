@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -642,16 +643,31 @@ func truncateUTF8(s string, limit int) string {
 	return s[:cut]
 }
 
+// mobileRelayConfig is the persisted Cloudflare relay configuration. Room is
+// 32 lowercase hex and HostKey is 32 random bytes in raw base64url; both are
+// generated on first enable and never placed in a pairing link (spec §9.3).
+type mobileRelayConfig struct {
+	Enabled bool   `json:"enabled"`
+	URL     string `json:"url"`
+	Room    string `json:"room"`
+	HostKey string `json:"host_key"`
+	// AllowComputer permits computer mirroring over the relay. Off by
+	// default: each frame is one relay request and metered bandwidth
+	// (spec §12.5).
+	AllowComputer bool `json:"allow_computer"`
+}
+
 // mobileConfig is the persisted mobile listener configuration (spec 8.3).
 // The certificate and each device's PSK are only generated on first enable
 // or pairing and then kept in this file, so the phone can reconnect after
 // a desktop restart without pairing again.
 type mobileConfig struct {
-	Enabled bool            `json:"enabled"`
-	Port    int             `json:"port"`
-	CertPEM string          `json:"cert_pem"`
-	KeyPEM  string          `json:"key_pem"`
-	Devices []remote.Device `json:"devices"`
+	Enabled bool              `json:"enabled"`
+	Port    int               `json:"port"`
+	CertPEM string            `json:"cert_pem"`
+	KeyPEM  string            `json:"key_pem"`
+	Devices []remote.Device   `json:"devices"`
+	Relay   mobileRelayConfig `json:"relay"`
 }
 
 // mobileServerAPI is the listener surface the app drives. The real
@@ -666,11 +682,33 @@ type mobileServerAPI interface {
 	SetDevices([]remote.Device)
 	Devices() []remote.Device
 	PairingURI(deviceID, deviceName string, hosts []string) (string, error)
+	// SetRelay updates the endpoint pairing links and hello report without
+	// restarting the listener, so live QUIC connections are untouched.
+	SetRelay(relayURL, room string)
+	// SetRelayComputerAllowed applies the Computer-over-relay setting to the
+	// running listener without restarting it.
+	SetRelayComputerAllowed(allow bool)
+	// ServeStream runs the mobile protocol over one relay virtual stream.
+	ServeStream(stream remote.StreamConn, remoteAddr string, closeFn func())
 }
 
 // newMobileServer is the test seam for the listener.
 var newMobileServer = func(cfg remote.Config, backend remote.Backend, post func(func())) mobileServerAPI {
 	return remote.New(cfg, backend, post)
+}
+
+// mobileRelayAPI is the relay surface the app drives. Tests replace it
+// through newMobileRelay so they never dial a worker.
+type mobileRelayAPI interface {
+	Start(serve func(stream remote.StreamConn, remoteAddr string, closeFn func())) error
+	Stop()
+	Connected() bool
+	LastError() string
+}
+
+// newMobileRelay is the test seam for the relay client.
+var newMobileRelay = func(cfg remote.RelayConfig, logf func(string, ...any)) mobileRelayAPI {
+	return remote.NewRelay(cfg, logf)
 }
 
 var (
@@ -825,14 +863,21 @@ func (a *App) startMobile() error {
 		}
 		cfg.CertPEM, cfg.KeyPEM = string(certPEM), string(keyPEM)
 	}
+	relayURL, room := "", ""
+	if cfg.Relay.Enabled && cfg.Relay.URL != "" && cfg.Relay.Room != "" {
+		relayURL, room = cfg.Relay.URL, cfg.Relay.Room
+	}
 	srv := newMobileServer(remote.Config{
-		Port:    cfg.Port,
-		CertPEM: []byte(cfg.CertPEM),
-		KeyPEM:  []byte(cfg.KeyPEM),
-		Devices: append([]remote.Device(nil), cfg.Devices...),
-		Hosts:   a.mobileHosts,
-		Version: a.runningVersion(),
-		Logf:    mobileLog().Printf,
+		Port:                   cfg.Port,
+		CertPEM:                []byte(cfg.CertPEM),
+		KeyPEM:                 []byte(cfg.KeyPEM),
+		Devices:                append([]remote.Device(nil), cfg.Devices...),
+		Hosts:                  a.mobileHosts,
+		Version:                a.runningVersion(),
+		Logf:                   mobileLog().Printf,
+		RelayURL:               relayURL,
+		Room:                   room,
+		AllowComputerOverRelay: cfg.Relay.AllowComputer,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false
@@ -853,6 +898,11 @@ func (a *App) startMobile() error {
 		a.mobileLastError = err.Error()
 		return err
 	}
+	if err := a.startMobileRelay(); err != nil {
+		// A relay failure never disables the direct listener: the phone can
+		// still reach this Mac over LAN or Tailscale.
+		a.notify("中转连接失败："+err.Error(), true)
+	}
 	a.startMobilePublish()
 	a.refreshMobilePairing()
 	return nil
@@ -862,6 +912,7 @@ func (a *App) startMobile() error {
 // quitting jijm must not disable the phone's automatic reconnect. Disabling
 // goes through setMobileEnabled, which clears the flag and saves.
 func (a *App) stopMobile() {
+	a.stopMobileRelay()
 	if a.mobilePublishStop != nil {
 		close(a.mobilePublishStop)
 		a.mobilePublishStop = nil
@@ -886,6 +937,181 @@ func (a *App) setMobileEnabled(on bool) error {
 	a.mobile.Enabled = false
 	a.mobileLastError = ""
 	return a.saveMobileConfig()
+}
+
+var (
+	errMobileRelayURLRequired = errors.New("请先填写中转地址")
+	errMobileRelayHTTPS       = errors.New("中转地址必须是 https:// 开头")
+)
+
+// validateMobileRelayURL accepts only an https worker base. The relay itself
+// also accepts http for the loopback fixture, but this setting is the real
+// remote path and must never silently downgrade to plaintext.
+func validateMobileRelayURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return errMobileRelayHTTPS
+	}
+	return nil
+}
+
+// setMobileRelayURL applies a new worker base. Enabling requires a URL; a
+// running relay restarts so the change takes effect, while the QUIC listener
+// and its connections are untouched.
+func (a *App) setMobileRelayURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if a.mobile.Relay.Enabled {
+			return errMobileRelayURLRequired
+		}
+	} else if err := validateMobileRelayURL(raw); err != nil {
+		return err
+	}
+	next := a.mobile.Relay
+	if raw == next.URL {
+		return nil
+	}
+	next.URL = raw
+	return a.applyMobileRelayConfig(next)
+}
+
+// setMobileRelayEnabled flips the relay switch. The first enable generates
+// the room and host key; the host key never leaves mobile.json.
+func (a *App) setMobileRelayEnabled(on bool) error {
+	next := a.mobile.Relay
+	if on {
+		raw := strings.TrimSpace(next.URL)
+		if raw == "" {
+			return errMobileRelayURLRequired
+		}
+		if err := validateMobileRelayURL(raw); err != nil {
+			return err
+		}
+		next.URL = raw
+		if next.Room == "" || next.HostKey == "" {
+			room, err := remote.GenerateRelayRoom()
+			if err != nil {
+				return err
+			}
+			key, err := remote.GenerateRelayHostKey()
+			if err != nil {
+				return err
+			}
+			next.Room, next.HostKey = room, key
+		}
+	}
+	next.Enabled = on
+	return a.applyMobileRelayConfig(next)
+}
+
+// setMobileRelayAllowComputer stores the Computer-over-relay setting and
+// hands it to the running listener. It never restarts the relay: that would
+// drop every phone that is currently connected through it.
+func (a *App) setMobileRelayAllowComputer(on bool) error {
+	if a.mobile.Relay.AllowComputer == on {
+		return nil
+	}
+	old := a.mobile.Relay
+	a.mobile.Relay.AllowComputer = on
+	if err := a.saveMobileConfig(); err != nil {
+		a.mobile.Relay = old
+		return err
+	}
+	a.syncMobileRelayServer()
+	return nil
+}
+
+// regenerateMobileRelayRoom rotates the room and host key. Old pairing
+// links lose access; the caller asks for confirmation first (spec §9.5).
+func (a *App) regenerateMobileRelayRoom() error {
+	room, err := remote.GenerateRelayRoom()
+	if err != nil {
+		return err
+	}
+	key, err := remote.GenerateRelayHostKey()
+	if err != nil {
+		return err
+	}
+	next := a.mobile.Relay
+	next.Room, next.HostKey = room, key
+	return a.applyMobileRelayConfig(next)
+}
+
+// applyMobileRelayConfig saves next, restarts the relay client when needed,
+// and updates what the listener reports. A failed start restores the old
+// config, matching the spec's "keep the old config and show the error".
+func (a *App) applyMobileRelayConfig(next mobileRelayConfig) error {
+	old := a.mobile.Relay
+	a.mobile.Relay = next
+	if err := a.saveMobileConfig(); err != nil {
+		a.mobile.Relay = old
+		return err
+	}
+	if next.Enabled {
+		if err := a.startMobileRelay(); err != nil {
+			a.mobile.Relay = old
+			_ = a.saveMobileConfig()
+			_ = a.startMobileRelay()
+			return err
+		}
+	} else {
+		a.stopMobileRelay()
+	}
+	a.syncMobileRelayServer()
+	a.refreshMobilePairing()
+	return nil
+}
+
+// startMobileRelay runs the relay client alongside the QUIC listener. It is
+// a no-op unless the relay is enabled and the listener is up.
+func (a *App) startMobileRelay() error {
+	a.stopMobileRelay()
+	cfg := a.mobile.Relay
+	srv := a.mobileServer
+	if !cfg.Enabled || srv == nil || strings.TrimSpace(cfg.URL) == "" || cfg.Room == "" || cfg.HostKey == "" {
+		return nil
+	}
+	if err := validateMobileRelayURL(cfg.URL); err != nil {
+		a.mobileRelayErr = err.Error()
+		return err
+	}
+	relay := newMobileRelay(remote.RelayConfig{
+		URL: cfg.URL, Room: cfg.Room, HostKey: cfg.HostKey,
+	}, mobileLog().Printf)
+	if relay == nil {
+		a.mobileRelayErr = "中转客户端不可用"
+		return errors.New(a.mobileRelayErr)
+	}
+	if err := relay.Start(srv.ServeStream); err != nil {
+		a.mobileRelayErr = err.Error()
+		return err
+	}
+	a.mobileRelay = relay
+	a.mobileRelayErr = ""
+	return nil
+}
+
+// stopMobileRelay ends the relay client and every virtual stream it carried.
+func (a *App) stopMobileRelay() {
+	if a.mobileRelay != nil {
+		a.mobileRelay.Stop()
+		a.mobileRelay = nil
+	}
+	a.mobileRelayErr = ""
+}
+
+// syncMobileRelayServer tells the running listener which endpoint to put in
+// pairing links and hello events. It deliberately does not restart QUIC.
+func (a *App) syncMobileRelayServer() {
+	if a.mobileServer == nil {
+		return
+	}
+	relayURL, room := "", ""
+	if cfg := a.mobile.Relay; cfg.Enabled && cfg.URL != "" && cfg.Room != "" {
+		relayURL, room = cfg.URL, cfg.Room
+	}
+	a.mobileServer.SetRelay(relayURL, room)
+	a.mobileServer.SetRelayComputerAllowed(a.mobile.Relay.AllowComputer)
 }
 
 // mobileNotice tells connected phones about an outcome that will not appear

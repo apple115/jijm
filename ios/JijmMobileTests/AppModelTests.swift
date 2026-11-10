@@ -64,6 +64,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var computerKeyCalls: [[String]] = []
     var computerNetworkExpensive = false
     var nextComputerError: JijmClientError?
+    var connectionPath: ConnectionPath?
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -75,6 +76,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func currentState() async -> ConnectionState { state }
     func currentPairing() async -> JijmPairing? { pairing }
+    func currentConnectionPath() async -> ConnectionPath? { connectionPath }
     func currentNetworkIsExpensive() async -> Bool { computerNetworkExpensive }
 
     func connect() async {
@@ -1016,6 +1018,20 @@ final class AppModelTests: XCTestCase {
 
         model.handle(.state(.failed("端口占用")))
         XCTAssertEqual(model.connection, .failed("端口占用"))
+    }
+
+    func testReadyStateProjectsTheCurrentPath() async {
+        fake.connectionPath = .relay(host: "relay.example.workers.dev")
+        model.handle(.state(.ready))
+
+        let deadline = Date().addingTimeInterval(1)
+        while model.connectionPath == nil, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(model.connectionPath, .relay(host: "relay.example.workers.dev"))
+
+        model.handle(.state(.disconnected))
+        XCTAssertNil(model.connectionPath)
     }
 
     func testUnpairedModelHasNoSampleChats() {

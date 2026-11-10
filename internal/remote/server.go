@@ -38,6 +38,12 @@ const (
 	maxHandshakeAttempts = 10
 	handshakeWindow      = time.Minute
 
+	// nonceReplayLimit and nonceReplayTTL bound the per-device c_nonce
+	// cache. A phone draws a fresh 32-byte nonce for every connect, so this
+	// only rejects a hello the relay replayed.
+	nonceReplayLimit = 64
+	nonceReplayTTL   = 10 * time.Minute
+
 	// computerQueueLimit is how deep a connection's send queue may be
 	// before the frame stream pauses. Leaving most of the 256 slots free
 	// means a state event racing with a frame can never fill the queue and
@@ -125,6 +131,14 @@ type Config struct {
 	// hello reports ServerVersion, the constant used by callers that do not
 	// run a packaged app.
 	Version string
+	// RelayURL and Room report the WSS relay in the hello event and in
+	// pairing links. Both empty means direct connections only.
+	RelayURL string
+	Room     string
+	// AllowComputerOverRelay permits computer mirroring on relayed
+	// connections. It is off by default: every frame is one relay request,
+	// and a phone on a metered path pays for each one (spec §12.5).
+	AllowComputerOverRelay bool
 	// Logf receives connection diagnostics. It is optional; nil discards them.
 	// Callers must never pass PSK or certificate material.
 	Logf func(format string, args ...any)
@@ -292,6 +306,7 @@ type Server struct {
 	conns          map[*conn]struct{}
 	devices        []Device
 	handshakeTimes map[string][]time.Time
+	nonces         map[string][]nonceRecord
 	closed         bool
 
 	// seen keeps one chat projection per device so a reconnecting phone can
@@ -368,6 +383,7 @@ func New(cfg Config, backend Backend, post func(func())) *Server {
 		conns:          map[*conn]struct{}{},
 		devices:        append([]Device(nil), cfg.Devices...),
 		handshakeTimes: map[string][]time.Time{},
+		nonces:         map[string][]nonceRecord{},
 		seen:           map[string]deviceChatSeen{},
 		syncEpoch:      epoch,
 	}
@@ -510,6 +526,11 @@ func (s *Server) SetDevices(devices []Device) {
 	}
 	s.mu.Lock()
 	s.devices = next
+	for id := range s.nonces {
+		if !keep[id] {
+			delete(s.nonces, id)
+		}
+	}
 	var dropped []*conn
 	for c := range s.conns {
 		if c.deviceID != "" && !keep[c.deviceID] {
@@ -539,6 +560,62 @@ func (s *Server) ComputerFrameDrops() uint64 {
 		return 0
 	}
 	return s.computerFrameDrops.Load()
+}
+
+// SetRelay updates the relay endpoint reported in pairing links and in the
+// hello event. Existing connections are untouched; only new handshakes and
+// new links see the change.
+func (s *Server) SetRelay(relayURL, room string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.RelayURL = relayURL
+	s.cfg.Room = room
+	s.mu.Unlock()
+}
+
+// SetRelayComputerAllowed applies the Computer-over-relay setting. Turning it
+// off releases the watcher slot of every relayed connection, so the shared
+// encoder stops even if the phone never leaves the watch. Existing direct
+// connections are untouched.
+func (s *Server) SetRelayComputerAllowed(allow bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.cfg.AllowComputerOverRelay != allow
+	s.cfg.AllowComputerOverRelay = allow
+	var relayed []*conn
+	if changed && !allow {
+		for c := range s.conns {
+			if c.relayed {
+				relayed = append(relayed, c)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range relayed {
+		s.releaseComputerWatcher(c)
+	}
+}
+
+// computerOverRelayAllowed reports the Computer-over-relay setting.
+func (s *Server) computerOverRelayAllowed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.AllowComputerOverRelay
+}
+
+// relayEndpoint returns the current relay URL and room under the lock that
+// guards SetRelay.
+func (s *Server) relayEndpoint() (relayURL, room string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.RelayURL, s.cfg.Room
 }
 
 // Devices returns a copy of the paired device list.
@@ -576,6 +653,7 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 		port = DefaultPort
 	}
 	certPEM := s.cfg.CertPEM
+	relayURL, room := s.cfg.RelayURL, s.cfg.Room
 	s.mu.Unlock()
 	if !found {
 		return "", fmt.Errorf("remote: unknown device %q", deviceID)
@@ -592,6 +670,8 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 		PSK:             device.PSK,
 		Port:            port,
 		Hosts:           hosts,
+		Relay:           relayURL,
+		Room:            room,
 	})
 }
 
@@ -761,32 +841,56 @@ func (s *Server) acceptLoop(ln *quic.Listener) {
 		if err != nil {
 			return
 		}
-		if !s.admit(qconn) {
-			_ = qconn.CloseWithError(0, "rejected")
-			continue
-		}
-		go s.serveConn(qconn)
+		go s.serveQUICConn(qconn)
 	}
 }
 
-func (s *Server) admit(qconn *quic.Conn) bool {
+// serveQUICConn admits one QUIC connection, takes its single protocol stream
+// and hands it to the shared stream path. The connection is registered before
+// AcceptStream so a peer that never opens the stream still occupies a slot
+// until the pre-auth deadline closes it.
+func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	ip := connIPPString(qconn)
+	if !s.admit(ip) {
+		_ = qconn.CloseWithError(0, "rejected")
+		return
+	}
+	c := s.newConn(nil, ip, func() { _ = qconn.CloseWithError(0, "") }, false)
+	if !s.registerConn(c) {
+		c.close()
+		return
+	}
+	defer s.finishConn(c)
+
+	deadline := time.Now().Add(handshakeTimeout)
+	ctx, cancel := context.WithDeadline(qconn.Context(), deadline)
+	stream, err := qconn.AcceptStream(ctx)
+	cancel()
+	if err != nil {
+		s.logf("conn %s ip=%s: accept stream: %v", c.id, ip, err)
+		return
+	}
+	c.stream = stream
+	s.serveStream(c, deadline)
+}
+
+func (s *Server) admit(remoteAddr string) bool {
 	s.mu.Lock()
 	closed := s.closed
 	count := len(s.conns)
 	s.mu.Unlock()
 	if closed {
-		s.logf("admit rejected: server closed ip=%s", ip)
+		s.logf("admit rejected: server closed ip=%s", remoteAddr)
 		return false
 	}
 	if count >= maxConnections {
-		s.logf("admit rejected: connection cap ip=%s conns=%d max=%d", ip, count, maxConnections)
+		s.logf("admit rejected: connection cap ip=%s conns=%d max=%d", remoteAddr, count, maxConnections)
 		return false
 	}
-	if !s.allowHandshake(ip, time.Now()) {
+	if !s.allowHandshake(remoteAddr, time.Now()) {
 		return false
 	}
-	s.logf("admitted ip=%s conns=%d", ip, count)
+	s.logf("admitted ip=%s conns=%d", remoteAddr, count)
 	return true
 }
 
@@ -817,6 +921,41 @@ func (s *Server) allowHandshake(ip string, now time.Time) bool {
 	}
 	s.handshakeTimes[ip] = append(kept, now)
 	s.mu.Unlock()
+	return true
+}
+
+// nonceRecord is one accepted c_nonce and when it was seen.
+type nonceRecord struct {
+	nonce string
+	at    time.Time
+}
+
+// acceptNonce records a device's c_nonce and reports whether it is fresh.
+// A replay of a nonce seen within nonceReplayTTL is refused; the cache keeps
+// only the newest nonceReplayLimit nonces per device. It is the actual
+// defence against a relay replaying a captured hello (spec §12.3).
+func (s *Server) acceptNonce(deviceID, nonce string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cutoff := now.Add(-nonceReplayTTL)
+	records := s.nonces[deviceID]
+	kept := records[:0]
+	for _, rec := range records {
+		if rec.at.After(cutoff) {
+			kept = append(kept, rec)
+		}
+	}
+	for _, rec := range kept {
+		if rec.nonce == nonce {
+			s.nonces[deviceID] = kept
+			return false
+		}
+	}
+	kept = append(kept, nonceRecord{nonce: nonce, at: now})
+	if len(kept) > nonceReplayLimit {
+		kept = kept[len(kept)-nonceReplayLimit:]
+	}
+	s.nonces[deviceID] = kept
 	return true
 }
 
@@ -859,12 +998,29 @@ func (s *Server) removeConn(c *conn) {
 	s.mu.Unlock()
 }
 
-// conn is one authenticated QUIC connection.
+// streamConn is the byte stream serveConn needs, independent of QUIC. The
+// QUIC stream and a relay virtual stream both satisfy it.
+type streamConn interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
+
+// StreamConn names the byte stream ServeStream accepts, so packages outside
+// remote (the app and its test seams) can pass the method along.
+type StreamConn = streamConn
+
+// conn is one authenticated connection over either transport.
 type conn struct {
-	srv    *Server
-	qconn  *quic.Conn
-	stream *quic.Stream
-	codec  *FrameCodec
+	srv        *Server
+	id         string
+	stream     streamConn
+	remoteAddr string
+	closeFn    func()
+	// relayed marks a connection that arrived over the WSS relay. It gates
+	// Computer mirroring, which is off by default there (spec §12.5).
+	relayed bool
+	codec   *FrameCodec
 
 	deviceID   string
 	deviceName string
@@ -920,92 +1076,128 @@ type computerInput struct {
 	run func() error
 }
 
-func (s *Server) serveConn(qconn *quic.Conn) {
-	id := fmt.Sprintf("c%d", s.connSeq.Add(1))
-	ip := connIPPString(qconn)
-	s.logf("conn %s ip=%s: opened", id, ip)
-	c := &conn{
+// ServeStream runs the mobile handshake and frame loop over an arbitrary byte
+// stream. The relay client calls it once per virtual stream; QUIC connections
+// reach the same path through serveQUICConn. closeFn tears the underlying
+// transport down when the connection ends; it may be nil.
+func (s *Server) ServeStream(stream streamConn, remoteAddr string, closeFn func()) {
+	if stream == nil {
+		return
+	}
+	if remoteAddr == "" {
+		remoteAddr = "relay"
+	}
+	if !s.admit(remoteAddr) {
+		if closeFn != nil {
+			closeFn()
+		}
+		return
+	}
+	c := s.newConn(stream, remoteAddr, closeFn, true)
+	if !s.registerConn(c) {
+		c.close()
+		return
+	}
+	defer s.finishConn(c)
+	s.serveStream(c, time.Now().Add(handshakeTimeout))
+}
+
+// newConn builds the per-connection state shared by both transports.
+func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), relayed bool) *conn {
+	return &conn{
 		srv:            s,
-		qconn:          qconn,
+		id:             fmt.Sprintf("c%d", s.connSeq.Add(1)),
+		stream:         stream,
+		remoteAddr:     remoteAddr,
+		closeFn:        closeFn,
+		relayed:        relayed,
 		queue:          make(chan []byte, sendQueueSize),
 		done:           make(chan struct{}),
 		resync:         true,
 		computerInputs: make(chan computerInput, computerInputQueueSize),
 	}
+}
+
+// registerConn inserts a connection into the live set. It reports false when
+// the server is already closed, in which case the caller closes the stream.
+func (s *Server) registerConn(c *conn) bool {
+	s.logf("conn %s ip=%s: opened", c.id, c.remoteAddr)
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		s.logf("conn %s ip=%s: rejected, server closed", id, ip)
-		_ = qconn.CloseWithError(0, "")
-		return
+		s.logf("conn %s ip=%s: rejected, server closed", c.id, c.remoteAddr)
+		return false
 	}
 	s.conns[c] = struct{}{}
 	count := len(s.conns)
 	s.mu.Unlock()
-	s.logf("conn %s ip=%s: registered conns=%d", id, ip, count)
-	defer func() {
-		s.removeConn(c)
-		// Close before releasing: markComputerWatcher uses done to tell a
-		// torn-down connection from an explicit unwatch. The other order
-		// would let a watch that finished in between revive a slot that no
-		// later release would hand back.
-		c.close()
-		s.releaseComputerWatcher(c)
-	}()
-	go c.computerInputLoop()
+	s.logf("conn %s ip=%s: registered conns=%d", c.id, c.remoteAddr, count)
+	return true
+}
 
-	// The whole pre-auth phase shares one deadline. AcceptStream otherwise
-	// waits forever, letting a peer that never opens the stream hold one of
-	// the eight slots.
-	deadline := time.Now().Add(handshakeTimeout)
-	ctx, cancel := context.WithDeadline(qconn.Context(), deadline)
-	stream, err := qconn.AcceptStream(ctx)
-	cancel()
-	if err != nil {
-		s.logf("conn %s ip=%s: accept stream: %v", id, ip, err)
-		return
-	}
-	c.stream = stream
+// finishConn removes a connection and tears its transport down. Close comes
+// before releasing the computer watcher: markComputerWatcher uses done to
+// tell a torn-down connection from an explicit unwatch, and the other order
+// would let a watch that finished in between revive a slot that no later
+// release would hand back.
+func (s *Server) finishConn(c *conn) {
+	s.removeConn(c)
+	c.close()
+	s.releaseComputerWatcher(c)
+}
+
+// serveStream runs the pre-auth handshake and the authenticated frame loop on
+// a registered connection whose stream is set.
+func (s *Server) serveStream(c *conn, deadline time.Time) {
+	id, remoteAddr := c.id, c.remoteAddr
+	stream := c.stream
+	go c.computerInputLoop()
 
 	_ = stream.SetReadDeadline(deadline)
 	line, err := readHandshakeLine(stream, maxHandshakeLine)
 	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
-		s.logf("conn %s ip=%s: read hello: %v", id, ip, err)
+		s.logf("conn %s ip=%s: read hello: %v", id, remoteAddr, err)
 		return
 	}
 	var hello helloMessage
 	if err := json.Unmarshal(line, &hello); err != nil {
-		s.logf("conn %s ip=%s: decode hello: %v", id, ip, err)
+		s.logf("conn %s ip=%s: decode hello: %v", id, remoteAddr, err)
 		return
 	}
 	if hello.T != "hello" || hello.V != ProtocolVersion {
-		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, ip, hello.T, hello.V)
+		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, remoteAddr, hello.T, hello.V)
 		return
 	}
 	device, ok, reason := s.device(hello.DeviceID)
 	if !ok {
-		s.logf("conn %s ip=%s: device %q rejected: %s", id, ip, hello.DeviceID, reason)
+		s.logf("conn %s ip=%s: device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
 		return
 	}
 	nonce, err := base64.RawURLEncoding.DecodeString(hello.CNonce)
 	if err != nil || len(nonce) != 32 {
-		s.logf("conn %s ip=%s: bad nonce device=%q size=%d err=%v", id, ip, hello.DeviceID, len(nonce), err)
+		s.logf("conn %s ip=%s: bad nonce device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(nonce), err)
 		return
 	}
 	proof, err := base64.RawURLEncoding.DecodeString(hello.Proof)
 	if err != nil || len(proof) != 32 {
-		s.logf("conn %s ip=%s: bad proof device=%q size=%d err=%v", id, ip, hello.DeviceID, len(proof), err)
+		s.logf("conn %s ip=%s: bad proof device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(proof), err)
 		return
 	}
 	if !hmac.Equal(proof, HelloProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce)) {
-		s.logf("conn %s ip=%s: proof mismatch device=%q", id, ip, hello.DeviceID)
+		s.logf("conn %s ip=%s: proof mismatch device=%q", id, remoteAddr, hello.DeviceID)
+		return
+	}
+	// The proof is verified before the cache is touched, so an
+	// unauthenticated peer can neither fill it nor poison a later hello.
+	if !s.acceptNonce(device.ID, hello.CNonce, time.Now()) {
+		s.logf("conn %s ip=%s: replayed hello nonce device=%q", id, remoteAddr, hello.DeviceID)
 		return
 	}
 
 	sNonce, err := randomToken(32)
 	if err != nil {
-		s.logf("conn %s ip=%s: server nonce: %v", id, ip, err)
+		s.logf("conn %s ip=%s: server nonce: %v", id, remoteAddr, err)
 		return
 	}
 	welcome, err := json.Marshal(welcomeMessage{
@@ -1015,14 +1207,14 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 		Proof:  base64.RawURLEncoding.EncodeToString(WelcomeProof(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)),
 	})
 	if err != nil {
-		s.logf("conn %s ip=%s: encode welcome: %v", id, ip, err)
+		s.logf("conn %s ip=%s: encode welcome: %v", id, remoteAddr, err)
 		return
 	}
 	_ = stream.SetWriteDeadline(deadline)
 	_, err = stream.Write(append(welcome, '\n'))
 	_ = stream.SetWriteDeadline(time.Time{})
 	if err != nil {
-		s.logf("conn %s ip=%s: write welcome: %v", id, ip, err)
+		s.logf("conn %s ip=%s: write welcome: %v", id, remoteAddr, err)
 		return
 	}
 
@@ -1040,22 +1232,26 @@ func (s *Server) serveConn(qconn *quic.Conn) {
 	if version == "" {
 		version = ServerVersion
 	}
-	helloEv := helloEvent{ServerVersion: version, DeviceName: c.deviceName, SyncEpoch: s.syncEpoch}
+	relayURL, room := s.relayEndpoint()
+	helloEv := helloEvent{
+		ServerVersion: version, DeviceName: c.deviceName, SyncEpoch: s.syncEpoch,
+		Relay: relayURL, Room: room,
+	}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
 	c.pushEvent("hello", helloEv)
-	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, ip, c.deviceID, c.deviceName, s.Connected())
+	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, remoteAddr, c.deviceID, c.deviceName, s.Connected())
 
 	for {
 		frame, err := readWireFrame(stream)
 		if err != nil {
-			s.logf("conn %s ip=%s: read frame: %v", id, ip, err)
+			s.logf("conn %s ip=%s: read frame: %v", id, remoteAddr, err)
 			return
 		}
 		plaintext, err := c.codec.Open(DirectionC2S, frame)
 		if err != nil {
-			s.logf("conn %s ip=%s: frame authentication: %v", id, ip, err)
+			s.logf("conn %s ip=%s: frame authentication: %v", id, remoteAddr, err)
 			return
 		}
 		var req request
@@ -1085,8 +1281,8 @@ func (c *conn) writeLoop() {
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		if c.qconn != nil {
-			_ = c.qconn.CloseWithError(0, "")
+		if c.closeFn != nil {
+			c.closeFn()
 		}
 	})
 }
@@ -1545,8 +1741,12 @@ func (c *conn) publishComputerState(backend ComputerBackend, force bool) {
 // forcing the server to drop a frame another watcher could use. v1 accepts
 // that the slowest watcher sets the pace for everyone.
 func (s *Server) publishComputerFrames(conns []*conn, backend ComputerBackend) {
+	allowRelayed := s.computerOverRelayAllowed()
 	watching := make([]*conn, 0, len(conns))
 	for _, c := range conns {
+		if c.relayed && !allowRelayed {
+			continue
+		}
 		c.mu.Lock()
 		watched := c.computerWatched
 		c.mu.Unlock()
@@ -2163,6 +2363,14 @@ func (c *conn) handleRequest(req request) {
 		}()
 
 	case "computer.watch":
+		// Mirroring is off by default on relayed connections: each frame is
+		// one relay request and a metered phone pays for every byte (spec
+		// §12.5). The Mac setting can turn it on.
+		if c.relayed && !s.computerOverRelayAllowed() {
+			c.respondError(req.ID, "relay_computer_off",
+				"computer mirroring is disabled over relay; enable it on the Mac")
+			return
+		}
 		backend, ok := s.backend.(ComputerBackend)
 		if !ok {
 			c.respondError(req.ID, "unsupported", "computer control is unavailable")
@@ -2188,6 +2396,19 @@ func (c *conn) handleRequest(req request) {
 			state, err := backend.ComputerWatch(params.WindowID, params.Profile)
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			// The setting may have been turned off while the backend was
+			// starting; release what it started instead of watching.
+			if c.relayed && !s.computerOverRelayAllowed() {
+				s.mu.Lock()
+				idle := s.computerWatchers == 0
+				s.mu.Unlock()
+				if idle {
+					backend.ComputerUnwatch()
+				}
+				c.respondError(req.ID, "relay_computer_off",
+					"computer mirroring is disabled over relay; enable it on the Mac")
 				return
 			}
 			if !s.markComputerWatcher(c) {

@@ -735,6 +735,17 @@ final class ComputerAppModelTests: XCTestCase {
         XCTAssertEqual(model.notice, "没有镜像窗口")
         XCTAssertNotNil(model.computerFrame)
     }
+
+    /// Spec §12.5: the Mac refuses mirroring over a relay unless its setting
+    /// is on; the phone names the reason instead of showing the raw code.
+    func testRelayComputerOffRaisesAUserFacingNotice() async {
+        ready()
+        fake.nextComputerError = JijmClientError(code: "relay_computer_off")
+
+        await model.sendComputerClick(x: 0.5, y: 0.5)
+
+        XCTAssertEqual(model.notice, "中转模式下未开启电脑画面")
+    }
 }
 
 final class ComputerGestureTests: XCTestCase {

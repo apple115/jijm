@@ -128,13 +128,23 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.connection")
 
                 if let pairing = model.pairing {
-                    Hairline().padding(.leading, 14)
-                    infoRow(
-                        "服务器",
-                        "\(pairing.hosts.first ?? "—"):\(pairing.port)",
-                        mono: true,
-                        identifier: "settings.connection.server"
-                    )
+                    if let host = pairing.hosts.first {
+                        Hairline().padding(.leading, 14)
+                        infoRow(
+                            "服务器",
+                            "\(host):\(pairing.port)",
+                            mono: true,
+                            identifier: "settings.connection.server"
+                        )
+                    }
+                    if let path = model.connectionPath {
+                        Hairline().padding(.leading, 14)
+                        infoRow(
+                            "路径",
+                            pathLabel(path),
+                            identifier: "settings.connection.path"
+                        )
+                    }
                     Hairline().padding(.leading, 14)
                     infoRow("最近同步", lastSyncText, identifier: "settings.connection.sync")
                 } else {
@@ -219,6 +229,13 @@ struct SettingsView: View {
         }
     }
 
+    private func pathLabel(_ path: ConnectionPath) -> String {
+        switch path {
+        case .direct: return "直连"
+        case .relay(let host): return "中转：\(host)"
+        }
+    }
+
     private var connectionDetail: String {
         guard let pairing = model.pairing else {
             return "未连接 Mac"
@@ -226,6 +243,9 @@ struct SettingsView: View {
         let host = pairing.hosts.first ?? "—"
         switch model.connection {
         case .ready:
+            if let path = model.connectionPath {
+                return pathLabel(path)
+            }
             return "\(host):\(pairing.port)"
         case .reconnecting(let attempt):
             return "未连接 · 正在重试（第 \(attempt) 次）"

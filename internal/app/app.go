@@ -418,6 +418,8 @@ type App struct {
 	// cancelled by closing mobilePublishStop. UI thread only.
 	mobile            mobileConfig
 	mobileServer      mobileServerAPI
+	mobileRelay       mobileRelayAPI
+	mobileRelayErr    string
 	mobilePairing     mobilePairingState
 	mobileLastError   string
 	mobilePublishStop chan struct{}

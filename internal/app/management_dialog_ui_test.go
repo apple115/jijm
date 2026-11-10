@@ -48,11 +48,12 @@ func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 	tt.Frame()
 	// Sections after the program paths grow the content, so a long downward
 	// scroll lands past the rows these tests act on. Nudge back until the
-	// last path row is fully on screen, which is what the callers need.
+	// last path row is fully on screen, which is what the callers need. The
+	// range covers every section that has been added after the paths.
 	if dy > 0 {
-		for range 40 {
-			side, ok := tt.Find("sidecar path")
-			if ok && side.W > 0 && side.H >= 25 {
+		for range 240 {
+			top, ok := tt.Find("hc path")
+			if ok && top.W > 0 && top.H >= 25 {
 				return
 			}
 			tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, -16)

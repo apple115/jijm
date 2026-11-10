@@ -61,10 +61,14 @@ type settingsFormState struct {
 	// tells the frame the field lost the focus, which commits the draft
 	// like every other field; openLastFrame lets the frame after a close
 	// commit a draft the close button did not see.
-	mobilePort        string
-	mobileErr         string
-	mobilePortFocused bool
-	openLastFrame     bool
+	mobilePort         string
+	mobileErr          string
+	mobilePortFocused  bool
+	mobileRelayURL     string
+	mobileRelayErr     string
+	mobileRelayFocused bool
+	relayResetOpen     bool
+	openLastFrame      bool
 }
 
 // filePickerState is the local executable chooser. Every path is chosen
@@ -128,6 +132,10 @@ func (a *App) openSettings() {
 	f.mobilePort = strconv.Itoa(a.mobile.Port)
 	f.mobileErr = ""
 	f.mobilePortFocused = false
+	f.mobileRelayURL = a.mobile.Relay.URL
+	f.mobileRelayErr = ""
+	f.mobileRelayFocused = false
+	f.relayResetOpen = false
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
 }
@@ -255,11 +263,15 @@ func (a *App) applySettingsNotifications() {
 // invalid draft keeps the form open with its reason instead of losing the
 // change.
 func (a *App) closeSettings() {
-	if a.commitMobilePortDraft() {
+	if a.commitMobilePortDraft() && a.commitMobileRelayURLDraft() {
 		a.settingsOpen = false
 		return
 	}
-	a.notify(a.settingsForm.mobileErr, true)
+	err := a.settingsForm.mobileErr
+	if err == "" {
+		err = a.settingsForm.mobileRelayErr
+	}
+	a.notify(err, true)
 }
 
 // commitMobilePortDraft applies the port field when it differs from the
@@ -273,6 +285,16 @@ func (a *App) commitMobilePortDraft() bool {
 	return f.mobileErr == ""
 }
 
+// commitMobileRelayURLDraft applies the relay URL field on close or blur.
+func (a *App) commitMobileRelayURLDraft() bool {
+	f := &a.settingsForm
+	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
+		return true
+	}
+	a.applyMobileRelayURL()
+	return f.mobileRelayErr == ""
+}
+
 // settingsView groups choices, notification access and program locations.
 func (a *App) settingsView(c *ui.Context) {
 	f := &a.settingsForm
@@ -280,8 +302,12 @@ func (a *App) settingsView(c *ui.Context) {
 	// A close the header did not see (the backdrop, Escape) still commits
 	// the port: the draft is a setting like every other field, never
 	// silently discarded.
-	if f.openLastFrame && !a.settingsOpen && !a.commitMobilePortDraft() {
-		a.notify(f.mobileErr, true)
+	if f.openLastFrame && !a.settingsOpen && !(a.commitMobilePortDraft() && a.commitMobileRelayURLDraft()) {
+		err := f.mobileErr
+		if err == "" {
+			err = f.mobileRelayErr
+		}
+		a.notify(err, true)
 	}
 	f.openLastFrame = a.settingsOpen
 	managementDialog(c, &a.settingsOpen, "settings dialog", func(width, height float32, panel ui.Element) {
@@ -418,7 +444,133 @@ func (a *App) settingsMobile(c *ui.Context) {
 					SingleLine().MinWidth(0).Grow(1).Tooltip(f.mobileErr)
 			})
 		}
+
+		dialogRule(c)
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconCloud).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("Cloudflare 中转")
+			ui.Text(c, "Cloudflare 中转").FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			enabled := a.mobile.Relay.Enabled
+			if ui.Switch(c, &enabled).Label("relay enabled").
+				Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
+				f.mobileRelayErr = ""
+				if err := a.setMobileRelayEnabled(enabled); err != nil {
+					f.mobileRelayErr = err.Error()
+				}
+				f.mobileRelayURL = a.mobile.Relay.URL
+			}
+			label, color, glyph := a.mobileRelayStatusText(t)
+			ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
+				status := ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().
+					MinWidth(0).Grow(1).Label("relay status " + label)
+				if msg := a.mobileRelayError(); msg != "" {
+					status.Tooltip(msg)
+				}
+			})
+		})
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("中转地址")
+			in := ui.TextInput(c, &f.mobileRelayURL).Label("relay url").FontSize(12).
+				Placeholder("https://<name>.workers.dev").BorderWidth(0.5).
+				MinWidth(0).Grow(1).Height(26)
+			if in.Changed() {
+				f.mobileRelayErr = ""
+			}
+			switch {
+			case in.Submitted():
+				a.applyMobileRelayURL()
+			case f.mobileRelayFocused && !in.Focused():
+				a.commitMobileRelayURLDraft()
+			}
+			f.mobileRelayFocused = in.Focused()
+			iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
+		})
+		if room := a.mobile.Relay.Room; room != "" {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconKey).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("房间")
+				ui.Text(c, "房间").FontSize(12).SingleLine().Shrink(0)
+				ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).FontSize(11).
+					Font("monospace").TextColor(t.TextMuted).BorderWidth(0.5).
+					MinWidth(0).Grow(1).Height(26)
+				iconButton(c, iconClipboard, "copy relay room", "复制房间号", false, func() {
+					c.WriteClipboard(room)
+					c.Toast("已复制房间号")
+				})
+				iconButton(c, iconRefresh, "regenerate relay room", "重新生成房间", false, func() {
+					f.relayResetOpen = true
+				})
+			})
+			if f.relayResetOpen {
+				ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
+					Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+					ui.Text(c, "重新生成房间？").FontSize(13).Bold().FillWidth()
+					destructiveFooter(c, "cancel regenerate room", "重新生成", "confirm regenerate relay room",
+						"旧配对链接与已配对手机将无法再通过中转连接",
+						"房间与主机密钥都会轮换；直连配对不受影响", false,
+						func() { f.relayResetOpen = false },
+						func() {
+							f.relayResetOpen = false
+							if err := a.regenerateMobileRelayRoom(); err != nil {
+								f.mobileRelayErr = err.Error()
+							}
+						})
+				})
+			}
+		}
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconMonitor).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).
+				Tooltip("中转时允许电脑画面")
+			ui.Text(c, "中转时允许电脑画面").FontSize(12).SingleLine().Shrink(0)
+			allow := a.mobile.Relay.AllowComputer
+			if ui.Switch(c, &allow).Label("allow computer over relay").
+				Tooltip("每帧消耗一次中转额度，默认关闭").Changed() {
+				f.mobileRelayErr = ""
+				if err := a.setMobileRelayAllowComputer(allow); err != nil {
+					f.mobileRelayErr = err.Error()
+				}
+			}
+		})
+		if f.mobileRelayErr != "" {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
+				ui.Text(c, f.mobileRelayErr).FontSize(12).TextColor(t.Danger).
+					SingleLine().MinWidth(0).Grow(1).Tooltip(f.mobileRelayErr)
+			})
+		}
 	})
+}
+
+// mobileRelayStatusText is the relay row's one-line state. A relay that was
+// enabled but has no live client (the mobile listener is off) reads 未启用,
+// which is what the person can act on.
+func (a *App) mobileRelayStatusText(t *ui.Theme) (string, ui.Color, *ui.SVG) {
+	if !a.mobile.Relay.Enabled {
+		return "未启用", t.TextMuted, iconDot
+	}
+	if a.mobileRelay == nil {
+		if a.mobileRelayErr != "" {
+			return "连接失败", t.Danger, iconAlert
+		}
+		return "未启用", t.TextMuted, iconDot
+	}
+	if a.mobileRelay.Connected() {
+		return "已连接", t.Success, iconDot
+	}
+	if a.mobileRelay.LastError() != "" || a.mobileRelayErr != "" {
+		return "连接失败", t.Danger, iconAlert
+	}
+	return "连接中", t.Warning, iconDot
+}
+
+// mobileRelayError is the tooltip behind a failed relay row.
+func (a *App) mobileRelayError() string {
+	if a.mobileRelayErr != "" {
+		return a.mobileRelayErr
+	}
+	if a.mobileRelay != nil {
+		return a.mobileRelay.LastError()
+	}
+	return ""
 }
 
 // mobileStatusText is the settings row's one-line state: off, listening on
@@ -460,6 +612,22 @@ func (a *App) applyMobilePort() {
 	}
 	f.mobileErr = ""
 	f.mobilePort = strconv.Itoa(a.mobile.Port)
+}
+
+// applyMobileRelayURL parses the relay URL field and saves it. An invalid
+// draft stays in the form so the row can explain the refusal.
+func (a *App) applyMobileRelayURL() {
+	f := &a.settingsForm
+	if strings.TrimSpace(f.mobileRelayURL) == a.mobile.Relay.URL {
+		f.mobileRelayErr = ""
+		return
+	}
+	if err := a.setMobileRelayURL(f.mobileRelayURL); err != nil {
+		f.mobileRelayErr = err.Error()
+		return
+	}
+	f.mobileRelayErr = ""
+	f.mobileRelayURL = a.mobile.Relay.URL
 }
 
 // mobilePairingView is the pairing modal: QR, URI with copy, device name,

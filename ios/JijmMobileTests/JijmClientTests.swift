@@ -27,8 +27,12 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private let pairing: JijmPairing
     private let gated: Bool
     private let helloHosts: [String]?
+    private let helloRelay: String?
+    private let helloRoom: String?
+    private let helloEpoch: String?
     private let rendezvous: ConnectRendezvous?
     private let connectError: Error?
+    private let connectDelay: TimeInterval
     private var connectCountValue = 0
     private var sendLineCountValue = 0
     private var closedValue = false
@@ -46,14 +50,22 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         pairing: JijmPairing,
         gated: Bool = false,
         helloHosts: [String]? = nil,
+        helloRelay: String? = nil,
+        helloRoom: String? = nil,
+        helloEpoch: String? = nil,
         rendezvous: ConnectRendezvous? = nil,
-        connectError: Error? = nil
+        connectError: Error? = nil,
+        connectDelay: TimeInterval = 0
     ) {
         self.pairing = pairing
         self.gated = gated
         self.helloHosts = helloHosts
+        self.helloRelay = helloRelay
+        self.helloRoom = helloRoom
+        self.helloEpoch = helloEpoch
         self.rendezvous = rendezvous
         self.connectError = connectError
+        self.connectDelay = connectDelay
         let (chunks, chunkContinuation) = AsyncThrowingStream<Data, Error>.makeStream(of: Data.self)
         self.chunks = chunks
         self.chunkContinuation = chunkContinuation
@@ -171,6 +183,9 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         lock.unlock()
         startedContinuation.yield()
 
+        if connectDelay > 0 {
+            try await Task.sleep(nanoseconds: UInt64(connectDelay * 1_000_000_000))
+        }
         if let connectError {
             throw connectError
         }
@@ -230,15 +245,24 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         codecValue = codec
         lock.unlock()
 
-        guard let helloHosts else { return }
-        let event: [String: Any] = [
-            "event": "hello",
-            "data": [
-                "server_version": "dev",
-                "device_name": pairing.deviceName,
-                "hosts": helloHosts
-            ]
+        guard helloHosts != nil || helloRelay != nil || helloRoom != nil || helloEpoch != nil else { return }
+        var hello: [String: Any] = [
+            "server_version": "dev",
+            "device_name": pairing.deviceName
         ]
+        if let helloHosts {
+            hello["hosts"] = helloHosts
+        }
+        if let helloRelay {
+            hello["relay"] = helloRelay
+        }
+        if let helloRoom {
+            hello["room"] = helloRoom
+        }
+        if let helloEpoch {
+            hello["sync_epoch"] = helloEpoch
+        }
+        let event: [String: Any] = ["event": "hello", "data": hello]
         guard let plaintext = try? JSONSerialization.data(withJSONObject: event) else { return }
         guard let frame = codec.seal(direction: .serverToClient, plaintext: plaintext) else { return }
         chunkContinuation.yield(frame)
@@ -358,21 +382,39 @@ final class TransportCounter: @unchecked Sendable {
     private let pairing: JijmPairing
     private let gated: Bool
     private let helloHosts: [String]?
+    private let helloRelay: String?
+    private let helloRoom: String?
+    private let helloEpoch: String?
     private let rendezvous: ConnectRendezvous?
+    private let relayFails: Bool
+    private let connectDelay: TimeInterval
     private var failConnectsValue = false
     private var transportsValue: [FakeJijmTransport] = []
     private var hostsValue: [String] = []
+    private var relayTransportsValue: [FakeJijmTransport] = []
+    private var relayHostsValue: [String] = []
+    private var roomsValue: [String] = []
 
     init(
         pairing: JijmPairing,
         gated: Bool,
         helloHosts: [String]? = nil,
-        rendezvous: ConnectRendezvous? = nil
+        helloRelay: String? = nil,
+        helloRoom: String? = nil,
+        helloEpoch: String? = nil,
+        rendezvous: ConnectRendezvous? = nil,
+        relayFails: Bool = false,
+        connectDelay: TimeInterval = 0
     ) {
         self.pairing = pairing
         self.gated = gated
         self.helloHosts = helloHosts
+        self.helloRelay = helloRelay
+        self.helloRoom = helloRoom
+        self.helloEpoch = helloEpoch
         self.rendezvous = rendezvous
+        self.relayFails = relayFails
+        self.connectDelay = connectDelay
     }
 
     /// Makes every transport created from now on fail its connect, so a
@@ -397,13 +439,37 @@ final class TransportCounter: @unchecked Sendable {
             pairing: pairing,
             gated: gated,
             helloHosts: helloHosts,
+            helloRelay: helloRelay,
+            helloRoom: helloRoom,
+            helloEpoch: helloEpoch,
             rendezvous: rendezvous,
             connectError: failConnectsValue
                 ? JijmClientError(code: "connect_refused", message: "测试连接被拒绝")
-                : nil
+                : nil,
+            connectDelay: connectDelay
         )
         transportsValue.append(transport)
         hostsValue.append(host)
+        return transport
+    }
+
+    func makeRelay(relay: String, room: String) throws -> any JijmTransport {
+        lock.lock()
+        defer { lock.unlock() }
+        let transport = FakeJijmTransport(
+            pairing: pairing,
+            gated: false,
+            helloHosts: helloHosts,
+            helloRelay: helloRelay,
+            helloRoom: helloRoom,
+            helloEpoch: helloEpoch,
+            connectError: relayFails
+                ? JijmClientError(code: "relay_refused", message: "测试中继被拒绝")
+                : nil
+        )
+        relayTransportsValue.append(transport)
+        relayHostsValue.append(relay)
+        roomsValue.append(room)
         return transport
     }
 
@@ -423,6 +489,30 @@ final class TransportCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return hostsValue
+    }
+
+    var relayCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return relayTransportsValue.count
+    }
+
+    var relayHosts: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return relayHostsValue
+    }
+
+    var rooms: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return roomsValue
+    }
+
+    var relayTransports: [FakeJijmTransport] {
+        lock.lock()
+        defer { lock.unlock() }
+        return relayTransportsValue
     }
 
     func firstTransport(timeout: TimeInterval = 1) async -> FakeJijmTransport? {
@@ -512,6 +602,9 @@ private final class AsyncGate: @unchecked Sendable {
 }
 
 final class JijmClientTests: XCTestCase {
+    private let relayBase = "wss://jijm-relay.example.workers.dev"
+    private let relayRoom = "0123456789abcdef0123456789abcdef"
+
     private func makePairing() -> JijmPairing {
         JijmPairing(
             deviceID: "device-1",
@@ -523,15 +616,26 @@ final class JijmClientTests: XCTestCase {
         )
     }
 
+    private func makeRelayPairing(hosts: [String]) -> JijmPairing {
+        var pairing = makePairing()
+        pairing.hosts = hosts
+        pairing.relay = relayBase
+        pairing.room = relayRoom
+        return pairing
+    }
+
     private func makeClient(
         pairing: JijmPairing,
-        counter: TransportCounter
+        counter: TransportCounter,
+        store: (any PairingStore)? = nil,
+        pathSource: (any NetworkPathSource)? = nil
     ) -> JijmClient {
         JijmClient(
             pairing: pairing,
-            store: MemoryPairingStore(initial: pairing),
+            store: store ?? MemoryPairingStore(initial: pairing),
             makeTransport: counter.make,
-            pathSource: FakeNetworkPathSource()
+            makeRelayTransport: counter.makeRelay,
+            pathSource: pathSource ?? FakeNetworkPathSource()
         )
     }
 
@@ -609,6 +713,123 @@ final class JijmClientTests: XCTestCase {
         }
         XCTAssertEqual(open, 1, "losing candidates must be closed after the race")
         await client.disconnect()
+    }
+
+    // MARK: - Relay candidates
+
+    func testRelayOnlyPairingConnectsWithoutWaitingForDirectCandidates() async throws {
+        let pairing = makeRelayPairing(hosts: [])
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        XCTAssertLessThan(elapsed, 1, "a relay-only pairing must not wait for the direct grace period")
+        XCTAssertEqual(counter.hosts, [], "a relay-only pairing must not invent a direct candidate")
+        XCTAssertEqual(counter.relayCount, 1)
+        XCTAssertEqual(counter.relayHosts, [relayBase])
+        XCTAssertEqual(counter.rooms, [relayRoom])
+        let path = await client.currentConnectionPath()
+        XCTAssertEqual(path, .relay(host: "jijm-relay.example.workers.dev"))
+        await client.disconnect()
+    }
+
+    func testRelayJoinsAfterDirectCandidatesFail() async throws {
+        let pairing = makeRelayPairing(hosts: ["192.168.1.50"])
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        counter.failFutureConnects()
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        XCTAssertGreaterThanOrEqual(elapsed, 1.05, "the relay candidate joins after the 1.2s grace period")
+        XCTAssertEqual(counter.relayCount, 1)
+        let path = await client.currentConnectionPath()
+        XCTAssertEqual(path, .relay(host: "jijm-relay.example.workers.dev"))
+        await client.disconnect()
+    }
+
+    func testDirectWinnerSkipsRelayCandidate() async throws {
+        let pairing = makeRelayPairing(hosts: ["192.168.1.50"])
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        XCTAssertEqual(counter.relayCount, 0, "a direct winner must not start the relay")
+
+        try await Task.sleep(nanoseconds: 1_400_000_000)
+        XCTAssertEqual(counter.relayCount, 0, "the cancelled grace timer must never start the relay")
+        let path = await client.currentConnectionPath()
+        XCTAssertEqual(path, .direct)
+        await client.disconnect()
+    }
+
+    func testExpensivePathJoinsRelayImmediately() async throws {
+        let pairing = makeRelayPairing(hosts: ["192.168.1.50"])
+        let counter = TransportCounter(pairing: pairing, gated: false, connectDelay: 2)
+        let path = FakeNetworkPathSource()
+        let client = makeClient(pairing: pairing, counter: counter, pathSource: path)
+        let expensive = path.emit(status: .satisfied, interfaces: [.cellular], isExpensive: true)
+        let baselineArrived = await waitForPath(expensive, client: client)
+        XCTAssertTrue(baselineArrived)
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready)
+        XCTAssertLessThan(elapsed, 1, "an expensive path must join the relay without the direct grace period")
+        XCTAssertEqual(counter.relayCount, 1)
+        let currentPath = await client.currentConnectionPath()
+        XCTAssertEqual(currentPath, .relay(host: "jijm-relay.example.workers.dev"))
+        await client.disconnect()
+    }
+
+    func testRelayFailureLeavesDirectCandidateRacing() async throws {
+        let pairing = makeRelayPairing(hosts: ["192.168.1.50"])
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            relayFails: true,
+            connectDelay: 1.6
+        )
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        let start = Date()
+        await client.connect()
+        let elapsed = Date().timeIntervalSince(start)
+
+        let state = await client.currentState()
+        XCTAssertEqual(state, .ready, "a failed relay must not cancel the direct candidates")
+        XCTAssertGreaterThanOrEqual(elapsed, 1.5)
+        XCTAssertEqual(counter.relayCount, 1, "the relay joined and failed while the direct candidate was connecting")
+        let path = await client.currentConnectionPath()
+        XCTAssertEqual(path, .direct)
+        await client.disconnect()
+    }
+
+    private func waitForPath(
+        _ signature: NetworkPathSignature,
+        client: JijmClient,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await client.lastPathSignature == signature { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
     }
 
     func testLoopbackCandidateIsSimulatorOnly() {
@@ -1629,6 +1850,13 @@ final class JijmClientTests: XCTestCase {
         let bare = try JSONDecoder().decode(HelloEventPayload.self, from: withoutHosts)
         XCTAssertNil(bare.hosts)
         XCTAssertNil(bare.syncEpoch)
+        XCTAssertNil(bare.relay)
+        XCTAssertNil(bare.room)
+
+        let withRelay = Data(#"{"relay":"wss://relay.example.workers.dev","room":"0123456789abcdef0123456789abcdef"}"#.utf8)
+        let relayPayload = try JSONDecoder().decode(HelloEventPayload.self, from: withRelay)
+        XCTAssertEqual(relayPayload.relay, "wss://relay.example.workers.dev")
+        XCTAssertEqual(relayPayload.room, "0123456789abcdef0123456789abcdef")
     }
 
     func testChatDeltaPayloadDecodesWireShape() throws {
@@ -1722,6 +1950,113 @@ final class JijmClientTests: XCTestCase {
         XCTAssertEqual(current?.certFingerprint, pairing.certFingerprint)
         XCTAssertEqual(current?.psk, pairing.psk)
         await client.disconnect()
+    }
+
+    func testHelloEventDoesNotRewriteUnchangedRelay() async throws {
+        var pairing = makePairing()
+        pairing.relay = relayBase
+        pairing.room = relayRoom
+        let store = CountingPairingStore(initial: pairing)
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            helloRelay: relayBase,
+            helloRoom: relayRoom,
+            helloEpoch: "epoch-unchanged"
+        )
+        let client = JijmClient(
+            pairing: pairing,
+            store: store,
+            makeTransport: counter.make,
+            makeRelayTransport: counter.makeRelay,
+            pathSource: FakeNetworkPathSource()
+        )
+
+        await client.connect()
+        let sawHello = await waitForEpoch("epoch-unchanged", client: client)
+        XCTAssertTrue(sawHello)
+        XCTAssertEqual(store.saveCount, 0, "an unchanged relay pairing must not be written again")
+
+        let current = await client.currentPairing()
+        XCTAssertEqual(current?.relay, relayBase)
+        XCTAssertEqual(current?.room, relayRoom)
+        await client.disconnect()
+    }
+
+    func testHelloEventUpdatesChangedRelayAndRoom() async throws {
+        var pairing = makePairing()
+        pairing.relay = "wss://old-relay.example.workers.dev"
+        pairing.room = relayRoom
+        let newRoom = "fedcba9876543210fedcba9876543210"
+        let store = CountingPairingStore(initial: pairing)
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            helloRelay: relayBase,
+            helloRoom: newRoom,
+            helloEpoch: "epoch-changed"
+        )
+        let client = JijmClient(
+            pairing: pairing,
+            store: store,
+            makeTransport: counter.make,
+            makeRelayTransport: counter.makeRelay,
+            pathSource: FakeNetworkPathSource()
+        )
+
+        await client.connect()
+        let sawHello = await waitForEpoch("epoch-changed", client: client)
+        XCTAssertTrue(sawHello)
+        XCTAssertEqual(store.saveCount, 1, "a changed relay must be persisted exactly once")
+        let stored = try store.load()
+        XCTAssertEqual(stored?.relay, relayBase)
+        XCTAssertEqual(stored?.room, newRoom)
+
+        let current = await client.currentPairing()
+        XCTAssertEqual(current?.relay, relayBase)
+        XCTAssertEqual(current?.room, newRoom)
+        await client.disconnect()
+    }
+
+    func testHelloWithoutRelayKeepsStoredRelay() async throws {
+        var pairing = makePairing()
+        pairing.relay = relayBase
+        pairing.room = relayRoom
+        let store = CountingPairingStore(initial: pairing)
+        let counter = TransportCounter(
+            pairing: pairing,
+            gated: false,
+            helloEpoch: "epoch-legacy"
+        )
+        let client = JijmClient(
+            pairing: pairing,
+            store: store,
+            makeTransport: counter.make,
+            makeRelayTransport: counter.makeRelay,
+            pathSource: FakeNetworkPathSource()
+        )
+
+        await client.connect()
+        let sawHello = await waitForEpoch("epoch-legacy", client: client)
+        XCTAssertTrue(sawHello)
+        XCTAssertEqual(store.saveCount, 0, "a legacy hello must not clear the stored relay")
+        let current = await client.currentPairing()
+        XCTAssertEqual(current?.relay, relayBase)
+        XCTAssertEqual(current?.room, relayRoom)
+        await client.disconnect()
+    }
+
+    private func waitForEpoch(
+        _ epoch: String,
+        client: JijmClient,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await client.syncEpoch == epoch { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
     }
 
     // MARK: - Chat settings wire shape
@@ -2130,5 +2465,38 @@ private final class ChatSettingsCapture: @unchecked Sendable {
         lock.lock()
         stored = payload
         lock.unlock()
+    }
+}
+
+/// Pairing store that counts writes, used to prove hello refreshes only when
+/// the relay/room values actually changed.
+final class CountingPairingStore: PairingStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private let inner: MemoryPairingStore
+    private var savesValue = 0
+
+    init(initial: JijmPairing?) {
+        inner = MemoryPairingStore(initial: initial)
+    }
+
+    var saveCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return savesValue
+    }
+
+    func load() throws -> JijmPairing? {
+        try inner.load()
+    }
+
+    func save(_ pairing: JijmPairing) throws {
+        lock.lock()
+        savesValue += 1
+        lock.unlock()
+        try inner.save(pairing)
+    }
+
+    func delete() throws {
+        try inner.delete()
     }
 }

@@ -127,18 +127,152 @@ final class PairingTests: XCTestCase {
         XCTAssertThrowsError(try pairing.uri())
     }
 
+    // MARK: - Relay
+
+    private let room = "0123456789abcdef0123456789abcdef"
+    private let relayBase = "wss://jijm-relay.example.workers.dev"
+
+    private func makeRelayPairing(hosts: [String] = ["192.168.1.10"]) -> JijmPairing {
+        var pairing = makePairing()
+        pairing.hosts = hosts
+        pairing.relay = relayBase
+        pairing.room = room
+        return pairing
+    }
+
+    func testRelayURIRoundTrip() throws {
+        let pairing = makeRelayPairing()
+        let uri = try pairing.uri()
+
+        XCTAssertTrue(uri.contains("relay=wss%3A%2F%2Fjijm-relay.example.workers.dev")
+            || uri.contains("relay=wss://jijm-relay.example.workers.dev"))
+        XCTAssertTrue(uri.contains("room=\(room)"))
+
+        let parsed = try JijmPairing(string: uri)
+        XCTAssertEqual(parsed, pairing)
+        XCTAssertEqual(parsed.relay, relayBase)
+        XCTAssertEqual(parsed.room, room)
+    }
+
+    func testRelayOnlyURIRoundTripWithoutHosts() throws {
+        let pairing = makeRelayPairing(hosts: [])
+        let uri = try pairing.uri()
+
+        XCTAssertFalse(uri.contains("host="))
+
+        let parsed = try JijmPairing(string: uri)
+        XCTAssertEqual(parsed, pairing)
+        XCTAssertTrue(parsed.hosts.isEmpty)
+        XCTAssertEqual(parsed.relay, relayBase)
+        XCTAssertEqual(parsed.room, room)
+    }
+
+    func testLegacyLinkWithoutRelayStillParses() throws {
+        let pairing = makePairing()
+        XCTAssertNil(pairing.relay)
+        XCTAssertNil(pairing.room)
+        let parsed = try JijmPairing(string: try pairing.uri())
+        XCTAssertEqual(parsed, pairing)
+        XCTAssertNil(parsed.relay)
+        XCTAssertNil(parsed.room)
+    }
+
+    func testRelayWithoutRoomIsRejected() throws {
+        var pairing = makePairing()
+        pairing.relay = relayBase
+        XCTAssertThrowsError(try pairing.validate()) { error in
+            XCTAssertEqual(error as? PairingError, .invalidRelay)
+        }
+
+        let encoded = relayBase.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? relayBase
+        XCTAssertThrowsError(
+            try JijmPairing(string: try makePairing().uri() + "&relay=\(encoded)")
+        ) { error in
+            XCTAssertEqual(error as? PairingError, .invalidRelay)
+        }
+    }
+
+    func testRoomWithoutRelayIsRejected() {
+        var pairing = makePairing()
+        pairing.room = room
+        XCTAssertThrowsError(try pairing.validate()) { error in
+            XCTAssertEqual(error as? PairingError, .invalidRelay)
+        }
+    }
+
+    func testRelayMustUseWSSExceptForLoopback() {
+        var pairing = makeRelayPairing()
+        for relay in [
+            "https://jijm-relay.example.workers.dev",
+            "ws://jijm-relay.example.workers.dev",
+            "wss://",
+            "not-a-url"
+        ] {
+            pairing.relay = relay
+            XCTAssertThrowsError(try pairing.validate(), "relay \(relay)") { error in
+                XCTAssertEqual(error as? PairingError, .invalidRelay, "relay \(relay)")
+            }
+        }
+
+        for relay in ["ws://127.0.0.1:8787", "ws://localhost:8787", "ws://[::1]:8787"] {
+            pairing.relay = relay
+            XCTAssertNoThrow(try pairing.validate(), "loopback relay \(relay)")
+        }
+    }
+
+    func testRelayBaseIsCanonicalizedWithoutTrailingSlash() throws {
+        let parsed = try JijmPairing(string: validURIWithRelay(
+            relay: "wss://jijm-relay.example.workers.dev/",
+            room: room
+        ))
+        XCTAssertEqual(parsed.relay, "wss://jijm-relay.example.workers.dev")
+    }
+
+    /// The desktop may render its stored https setting into a link; parsing
+    /// canonicalizes it to wss instead of rejecting the link.
+    func testPairingStringAcceptsHTTPSRelayAndCanonicalizesToWSS() throws {
+        let parsed = try JijmPairing(string: validURIWithRelay(
+            relay: "https://jijm-relay.example.workers.dev",
+            room: room
+        ))
+        XCTAssertEqual(parsed.relay, "wss://jijm-relay.example.workers.dev")
+    }
+
+    func testRoomMustBeThirtyTwoLowercaseHexCharacters() {
+        var pairing = makeRelayPairing()
+        for bad in [
+            String(repeating: "A", count: 32),
+            String(repeating: "a", count: 31),
+            String(repeating: "a", count: 33),
+            String(repeating: "g", count: 32),
+            ""
+        ] {
+            pairing.room = bad
+            XCTAssertThrowsError(try pairing.validate(), "room \(bad)") { error in
+                XCTAssertEqual(error as? PairingError, .invalidRoom, "room \(bad)")
+            }
+        }
+    }
+
+    private func validURIWithRelay(relay: String, room: String) throws -> String {
+        let base = try makePairing().uri()
+        let encoded = relay.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? relay
+        return base + "&relay=\(encoded)&room=\(room)"
+    }
+
     // MARK: - Keychain store (in-memory injection)
 
     func testMemoryStoreRoundTrip() throws {
         let store = MemoryPairingStore()
         XCTAssertNil(try store.load())
 
-        let pairing = makePairing()
-        try store.save(pairing)
-        XCTAssertEqual(try store.load(), pairing)
+        for pairing in [makePairing(), makeRelayPairing(hosts: [])] {
+            try store.save(pairing)
+            XCTAssertEqual(try store.load(), pairing)
 
-        try store.delete()
-        XCTAssertNil(try store.load())
+            try store.delete()
+            XCTAssertNil(try store.load())
+        }
     }
 
     func testKeychainStoreRoundTrip() throws {
@@ -159,9 +293,10 @@ final class PairingTests: XCTestCase {
         }
         XCTAssertNil(initial)
 
-        let pairing = makePairing()
-        try store.save(pairing)
-        XCTAssertEqual(try store.load(), pairing)
+        for pairing in [makePairing(), makeRelayPairing(hosts: [])] {
+            try store.save(pairing)
+            XCTAssertEqual(try store.load(), pairing)
+        }
 
         try store.delete()
         XCTAssertNil(try store.load())

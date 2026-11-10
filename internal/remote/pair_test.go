@@ -102,6 +102,152 @@ func TestPairingURIRejectsMalformed(t *testing.T) {
 	}
 }
 
+// relayTestRoom is a valid 32-character lowercase hex room id.
+const relayTestRoom = "0123456789abcdef0123456789abcdef"
+
+func TestPairingRelayRoundTrip(t *testing.T) {
+	p := testPairing()
+	p.Relay = "https://jijm-relay.example.workers.dev"
+	p.Room = relayTestRoom
+	uri, err := PairingURI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The link carries the canonical wss base the phone accepts (spec §9.3);
+	// the stored setting stays https.
+	const wantRelay = "wss://jijm-relay.example.workers.dev"
+	if got := relayQuery(t, uri); got != wantRelay {
+		t.Fatalf("link relay = %q, want %q", got, wantRelay)
+	}
+	got, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse %q: %v", uri, err)
+	}
+	if got.Relay != wantRelay || got.Room != p.Room {
+		t.Fatalf("round trip relay = %q room = %q, want %q / %q", got.Relay, got.Room, wantRelay, p.Room)
+	}
+	if len(got.Hosts) != len(p.Hosts) {
+		t.Fatalf("round trip hosts = %v, want %v", got.Hosts, p.Hosts)
+	}
+}
+
+// relayQuery returns the relay parameter of a pairing URI, failing the test
+// when the URI does not parse.
+func relayQuery(t *testing.T, uri string) string {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("parse uri %q: %v", uri, err)
+	}
+	return u.Query().Get("relay")
+}
+
+func TestPairingRelayLinkSchemeFollowsWebSocket(t *testing.T) {
+	cases := map[string]string{
+		"https://relay.example.workers.dev": "wss://relay.example.workers.dev",
+		"http://127.0.0.1:8787":             "ws://127.0.0.1:8787",
+		"wss://relay.example.workers.dev":   "wss://relay.example.workers.dev",
+	}
+	for base, want := range cases {
+		p := testPairing()
+		p.Relay, p.Room = base, relayTestRoom
+		uri, err := PairingURI(p)
+		if err != nil {
+			t.Fatalf("%s: render pairing: %v", base, err)
+		}
+		if got := relayQuery(t, uri); got != want {
+			t.Errorf("%s: link relay = %q, want %q", base, got, want)
+		}
+		parsed, err := ParsePairingURI(uri)
+		if err != nil {
+			t.Fatalf("%s: parse pairing: %v", base, err)
+		}
+		if parsed.Relay != want {
+			t.Errorf("%s: parsed relay = %q, want %q", base, parsed.Relay, want)
+		}
+	}
+}
+
+func TestPairingRelayOnlyNeedsNoHosts(t *testing.T) {
+	p := testPairing()
+	p.Hosts = nil
+	p.Relay = "wss://relay.example.workers.dev"
+	p.Room = relayTestRoom
+	uri, err := PairingURI(p)
+	if err != nil {
+		t.Fatalf("relay-only pairing rejected: %v", err)
+	}
+	got, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse relay-only uri: %v", err)
+	}
+	if got.Relay != p.Relay || got.Room != p.Room || len(got.Hosts) != 0 {
+		t.Fatalf("relay-only round trip = %+v", got)
+	}
+}
+
+func TestPairingRelayValidation(t *testing.T) {
+	cases := map[string]Pairing{
+		"relay without room": func() Pairing { p := testPairing(); p.Relay = "https://relay.example"; return p }(),
+		"room without relay": func() Pairing { p := testPairing(); p.Room = relayTestRoom; return p }(),
+		"relay with no host": func() Pairing { p := testPairing(); p.Relay = "https://"; p.Room = relayTestRoom; return p }(),
+		"relay bad scheme":   func() Pairing { p := testPairing(); p.Relay = "ftp://relay.example"; p.Room = relayTestRoom; return p }(),
+		"relay file scheme":  func() Pairing { p := testPairing(); p.Relay = "file:///tmp/relay"; p.Room = relayTestRoom; return p }(),
+		"room short":         func() Pairing { p := testPairing(); p.Relay = "https://relay.example"; p.Room = "abcd"; return p }(),
+		"room uppercase": func() Pairing {
+			p := testPairing()
+			p.Relay = "https://relay.example"
+			p.Room = "0123456789ABCDEF0123456789abcdef"
+			return p
+		}(),
+		"room non-hex": func() Pairing {
+			p := testPairing()
+			p.Relay = "https://relay.example"
+			p.Room = "0123456789abcdef0123456789abcdeg"
+			return p
+		}(),
+		"empty hosts no relay": func() Pairing { p := testPairing(); p.Hosts = nil; return p }(),
+	}
+	for name, p := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := PairingURI(p); err == nil {
+				t.Fatalf("%s: pairing accepted", name)
+			}
+		})
+	}
+}
+
+func TestPairingRelayParseRejectsMismatched(t *testing.T) {
+	p := testPairing()
+	p.Relay = "https://relay.example.workers.dev"
+	p.Room = relayTestRoom
+	valid, err := PairingURI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(fn func(url.Values)) string {
+		u, err := url.Parse(valid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		fn(q)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	cases := map[string]string{
+		"missing relay": mutate(func(q url.Values) { q.Del("relay") }),
+		"missing room":  mutate(func(q url.Values) { q.Del("room") }),
+		"bad scheme":    mutate(func(q url.Values) { q.Set("relay", "ftp://relay.example") }),
+		"bad room":      mutate(func(q url.Values) { q.Set("room", "not-hex") }),
+	}
+	for name, uri := range cases {
+		if _, err := ParsePairingURI(uri); err == nil {
+			t.Errorf("%s: %q parsed without error", name, uri)
+		}
+	}
+}
+
 func TestPairingNewDevice(t *testing.T) {
 	d, err := NewDevice("iPhone")
 	if err != nil {

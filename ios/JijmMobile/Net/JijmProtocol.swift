@@ -1286,6 +1286,10 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
     let serverVersion: String?
     let deviceName: String?
     let hosts: [String]?
+    /// Optional relay base and room for already-paired phones. A legacy
+    /// desktop omits both.
+    let relay: String?
+    let room: String?
     /// Identifies the desktop process. Cached thread versions are only
     /// resumable while this value matches.
     let syncEpoch: String?
@@ -1294,11 +1298,15 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         serverVersion: String? = nil,
         deviceName: String? = nil,
         hosts: [String]? = nil,
+        relay: String? = nil,
+        room: String? = nil,
         syncEpoch: String? = nil
     ) {
         self.serverVersion = serverVersion
         self.deviceName = deviceName
         self.hosts = hosts
+        self.relay = relay
+        self.room = room
         self.syncEpoch = syncEpoch
     }
 
@@ -1306,6 +1314,8 @@ struct HelloEventPayload: Decodable, Equatable, Sendable {
         case serverVersion = "server_version"
         case deviceName = "device_name"
         case hosts
+        case relay
+        case room
         case syncEpoch = "sync_epoch"
     }
 }

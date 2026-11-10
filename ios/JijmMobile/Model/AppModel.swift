@@ -18,6 +18,9 @@ final class AppModel {
     private(set) var filters: [ChatFilter] = [.all]
 
     private(set) var connection: ConnectionState = .unpaired
+    /// Direct or relay transport behind the ready connection; nil while not
+    /// connected.
+    private(set) var connectionPath: ConnectionPath?
     private(set) var lastSync: Date?
     private(set) var pairing: JijmPairing?
     /// True while a pairing link is being saved and the first connection
@@ -192,7 +195,9 @@ final class AppModel {
             connection = state
             if state.isReady {
                 lastSync = now()
+                refreshConnectionPath()
             } else {
+                connectionPath = nil
                 // Both projections describe the live desktop; do not show
                 // them as current while the connection is down. The last
                 // computer frame and the chosen window stay for offline use.
@@ -235,6 +240,17 @@ final class AppModel {
             applyComputerFrame(frame)
         case .unknown:
             break
+        }
+    }
+
+    /// The client knows which candidate won; read it once per ready state so
+    /// Settings can label the path without a second event type.
+    private func refreshConnectionPath() {
+        Task { [weak self] in
+            guard let self else { return }
+            let path = await self.client.currentConnectionPath()
+            guard self.connection.isReady else { return }
+            self.connectionPath = path
         }
     }
 
@@ -1349,6 +1365,7 @@ final class AppModel {
             case "unsupported": return "此操作不受支持"
             case "unknown_run": return "找不到这次运行"
             case "no_window": return "没有镜像窗口"
+            case "relay_computer_off": return "中转模式下未开启电脑画面"
             case "permission": return error.message ?? "缺少 Mac 权限"
             case "not_connected": return "未连接 Mac"
             default: return error.message ?? "操作失败（\(error.code)）"

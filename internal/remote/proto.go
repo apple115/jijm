@@ -484,6 +484,10 @@ type helloEvent struct {
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.
 	SyncEpoch string `json:"sync_epoch,omitempty"`
+	// Relay and Room let an already-paired phone follow a relay address
+	// change without scanning a new code. Older phones ignore them.
+	Relay string `json:"relay,omitempty"`
+	Room  string `json:"room,omitempty"`
 }
 
 type noticeEvent struct {

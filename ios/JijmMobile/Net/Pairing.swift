@@ -9,6 +9,8 @@ enum PairingError: Error, Equatable {
     case invalidPort
     case invalidFingerprint
     case noHosts
+    case invalidRelay
+    case invalidRoom
     case encodingFailed
 }
 
@@ -27,6 +29,12 @@ struct JijmPairing: Codable, Equatable, Sendable {
     var psk: Data
     var port: Int
     var hosts: [String]
+    /// Optional WSS base for a user-deployed Cloudflare relay. Relay and room
+    /// are either both present or both absent; old links leave them absent.
+    var relay: String?
+    /// 16 random bytes as 32 lowercase hex characters, shared only through the
+    /// pairing link and Keychain.
+    var room: String?
 
     init(
         version: Int = JijmPairing.protocolVersion,
@@ -35,7 +43,9 @@ struct JijmPairing: Codable, Equatable, Sendable {
         certFingerprint: String,
         psk: Data,
         port: Int,
-        hosts: [String]
+        hosts: [String],
+        relay: String? = nil,
+        room: String? = nil
     ) {
         self.version = version
         self.deviceID = deviceID
@@ -44,6 +54,8 @@ struct JijmPairing: Codable, Equatable, Sendable {
         self.psk = psk
         self.port = port
         self.hosts = hosts
+        self.relay = relay
+        self.room = room
     }
 
     init(string raw: String) throws {
@@ -78,7 +90,29 @@ struct JijmPairing: Codable, Equatable, Sendable {
             throw PairingError.invalidFingerprint
         }
         let hosts = items.filter { $0.name == "host" }.compactMap(\.value)
-        guard !hosts.isEmpty, hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+        guard hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            throw PairingError.noHosts
+        }
+
+        let relayText = (first("relay") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let roomText = (first("room") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let relay: String?
+        let room: String?
+        if relayText.isEmpty && roomText.isEmpty {
+            relay = nil
+            room = nil
+        } else {
+            guard !relayText.isEmpty, !roomText.isEmpty,
+                  let canonicalRelay = Self.canonicalRelay(relayText, allowHTTPS: true) else {
+                throw PairingError.invalidRelay
+            }
+            guard Self.isValidRoom(roomText) else {
+                throw PairingError.invalidRoom
+            }
+            relay = canonicalRelay
+            room = roomText
+        }
+        guard !hosts.isEmpty || relay != nil else {
             throw PairingError.noHosts
         }
 
@@ -92,7 +126,9 @@ struct JijmPairing: Codable, Equatable, Sendable {
             certFingerprint: fingerprint.lowercased(),
             psk: psk,
             port: port,
-            hosts: hosts
+            hosts: hosts,
+            relay: relay,
+            room: room
         )
     }
 
@@ -110,14 +146,20 @@ struct JijmPairing: Codable, Equatable, Sendable {
         var components = URLComponents()
         components.scheme = "jijm"
         components.host = "pair"
-        components.queryItems = [
+        var queryItems = [
             URLQueryItem(name: "v", value: String(version)),
             URLQueryItem(name: "device_id", value: deviceID),
             URLQueryItem(name: "name", value: nameData.base64URLEncodedString),
             URLQueryItem(name: "port", value: String(port)),
             URLQueryItem(name: "fp", value: certFingerprint.lowercased()),
             URLQueryItem(name: "psk", value: psk.base64URLEncodedString)
-        ] + hosts.map { URLQueryItem(name: "host", value: $0) }
+        ]
+        if let relay, let room {
+            queryItems.append(URLQueryItem(name: "relay", value: relay))
+            queryItems.append(URLQueryItem(name: "room", value: room))
+        }
+        queryItems += hosts.map { URLQueryItem(name: "host", value: $0) }
+        components.queryItems = queryItems
         guard let uri = components.string else {
             throw PairingError.encodingFailed
         }
@@ -130,15 +172,89 @@ struct JijmPairing: Codable, Equatable, Sendable {
         guard (Self.minPort...Self.maxPort).contains(port) else { throw PairingError.invalidPort }
         guard psk.count == Self.pskSize else { throw PairingError.invalidPSK }
         guard Self.isValidFingerprint(certFingerprint) else { throw PairingError.invalidFingerprint }
-        guard !hosts.isEmpty,
-              hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
-            throw PairingError.noHosts
+
+        guard (relay == nil) == (room == nil) else {
+            throw PairingError.invalidRelay
+        }
+        if relay == nil, room == nil {
+            guard !hosts.isEmpty,
+                  hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+                throw PairingError.noHosts
+            }
+        } else {
+            guard let relay, let canonical = Self.canonicalRelay(relay), canonical == relay else {
+                throw PairingError.invalidRelay
+            }
+            guard let room, Self.isValidRoom(room) else {
+                throw PairingError.invalidRoom
+            }
+            guard hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+                throw PairingError.noHosts
+            }
         }
     }
 
     private static func isValidFingerprint(_ fingerprint: String) -> Bool {
         guard fingerprint.count == 64 else { return false }
         return fingerprint.allSatisfy(\.isHexDigit)
+    }
+
+    static func isValidRoom(_ room: String) -> Bool {
+        guard room.count == 32 else { return false }
+        return room.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    /// Canonicalizes a relay base: `wss` everywhere, `ws` only for loopback
+    /// (the simulator's local fixture), no trailing slash. Both `hello` and
+    /// pairing links may deliver the desktop's configured `https` URL, which
+    /// becomes `wss`.
+    static func canonicalRelay(_ raw: String, allowHTTPS: Bool = false) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed),
+              var scheme = components.scheme?.lowercased() else {
+            return nil
+        }
+        if allowHTTPS {
+            switch scheme {
+            case "https": scheme = "wss"
+            case "http": scheme = "ws"
+            default: break
+            }
+        }
+        guard let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
+            return nil
+        }
+        switch scheme {
+        case "wss":
+            break
+        case "ws":
+            guard isLoopbackHost(host) else { return nil }
+        default:
+            return nil
+        }
+        components.scheme = scheme
+        var path = components.percentEncodedPath
+        while path.hasSuffix("/") {
+            path.removeLast()
+        }
+        components.percentEncodedPath = path
+        return components.string
+    }
+
+    static func relayHost(_ relay: String) -> String? {
+        URLComponents(string: relay)?.host
+    }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        let normalized = host.lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        switch normalized {
+        case "127.0.0.1", "::1", "localhost": return true
+        default: return false
+        }
     }
 }
 

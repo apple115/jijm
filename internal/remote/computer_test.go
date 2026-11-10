@@ -1071,3 +1071,98 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+// newComputerStreamServer builds an unbound server with a computer backend so
+// ServeStream (the relay path) can be driven by an in-memory client.
+func newComputerStreamServer(t *testing.T, cfg Config, backend *fakeComputerBackend) (*Server, Device) {
+	t.Helper()
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Port = DefaultPort
+	cfg.Devices = []Device{device}
+	srv := New(cfg, backend, func(fn func()) { fn() })
+	t.Cleanup(srv.Stop)
+	return srv, device
+}
+
+// TestRelayComputerWatchRequiresOptIn is spec §12.5: computer mirroring is
+// off by default on relayed connections and only a setting turns it on.
+func TestRelayComputerWatchRequiresOptIn(t *testing.T) {
+	backend := newFakeComputerBackend()
+	srv, device := newComputerStreamServer(t, Config{}, backend)
+	client, _ := dialStream(t, srv, device, randomNonce())
+
+	resp := client.request("computer.watch", map[string]any{"window_id": 1, "profile": "auto"})
+	if resp.OK {
+		t.Fatal("computer.watch succeeded over relay with the opt-in off")
+	}
+	if resp.Error == nil || resp.Error.Code != "relay_computer_off" {
+		t.Fatalf("error = %+v, want relay_computer_off", resp.Error)
+	}
+	backend.mu.Lock()
+	calls := len(backend.watchCalls)
+	backend.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("backend watch calls = %d, want 0 before the opt-in", calls)
+	}
+
+	srv.SetRelayComputerAllowed(true)
+	resp = client.request("computer.watch", map[string]any{"window_id": 1, "profile": "auto"})
+	if !resp.OK {
+		t.Fatalf("watch after opt-in failed: %+v", resp.Error)
+	}
+}
+
+// TestRelayComputerOptOutReleasesWatcher turns the setting off while a
+// relayed phone is watching: the slot is handed back so the encoder stops.
+func TestRelayComputerOptOutReleasesWatcher(t *testing.T) {
+	backend := newFakeComputerBackend()
+	srv, device := newComputerStreamServer(t, Config{AllowComputerOverRelay: true}, backend)
+	client, _ := dialStream(t, srv, device, randomNonce())
+
+	resp := client.request("computer.watch", map[string]any{"window_id": 1, "profile": "auto"})
+	if !resp.OK {
+		t.Fatalf("watch with opt-in failed: %+v", resp.Error)
+	}
+
+	srv.SetRelayComputerAllowed(false)
+	waitFor(t, 2*time.Second, func() bool {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.computerWatchers == 0
+	})
+	backend.mu.Lock()
+	unwatches := backend.unwatches
+	backend.mu.Unlock()
+	if unwatches != 1 {
+		t.Fatalf("backend unwatches = %d, want 1", unwatches)
+	}
+}
+
+// TestRelayComputerFramesSkippedWhenDisallowed covers the narrow window where
+// a watch finishes after the setting was turned off: no frame may be taken.
+func TestRelayComputerFramesSkippedWhenDisallowed(t *testing.T) {
+	backend := newFakeComputerBackend()
+	srv, _ := newComputerStreamServer(t, Config{}, backend)
+	c := srv.newConn(nil, "relay", nil, true)
+	c.computerWatched = true
+
+	srv.publishComputerFrames([]*conn{c}, backend)
+	backend.mu.Lock()
+	calls := backend.frameCalls
+	backend.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("frame calls = %d with relay computer off, want 0", calls)
+	}
+
+	srv.SetRelayComputerAllowed(true)
+	srv.publishComputerFrames([]*conn{c}, backend)
+	backend.mu.Lock()
+	calls = backend.frameCalls
+	backend.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("frame calls = %d with relay computer on, want 1", calls)
+	}
+}

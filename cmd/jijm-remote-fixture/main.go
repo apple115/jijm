@@ -58,6 +58,14 @@ func main() {
 	if err := server.Start(); err != nil {
 		log.Fatalf("jijm-remote-fixture: listen: %v", err)
 	}
+	// The loopback WS relay stands in for the Cloudflare Worker so the smoke
+	// test exercises the relay handshake without a deployment.
+	relayServer, err := startFixtureRelay(server)
+	if err != nil {
+		server.Stop()
+		log.Fatalf("jijm-remote-fixture: relay: %v", err)
+	}
+	server.SetRelay(relayServer.Base, relayServer.Room)
 
 	uri, err := server.PairingURI(device.ID, device.Name, []string{"127.0.0.1"})
 	if err != nil {
@@ -85,6 +93,7 @@ func main() {
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	<-signals
 	close(stop)
+	relayServer.close()
 	backend.computer.close()
 	server.Stop()
 }

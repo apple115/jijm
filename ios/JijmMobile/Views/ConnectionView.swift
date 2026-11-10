@@ -177,7 +177,7 @@ struct ConnectionView: View {
                 .accessibilityIdentifier("connection.pair")
                 .accessibilityLabel("配对")
 
-                Text("链接包含配对密钥，请勿分享。手机与 Mac 需在同一局域网，或都安装 Tailscale。")
+                Text("链接包含配对密钥，请勿分享。手机与 Mac 需在同一局域网、都安装 Tailscale，或配对链接包含中转地址。")
                     .font(Theme.text(11.5))
                     .foregroundStyle(Theme.faint)
                     .fixedSize(horizontal: false, vertical: true)
@@ -198,6 +198,14 @@ struct ConnectionView: View {
                     .font(.system(size: 12))
                 Text("已连接")
                     .font(Theme.text(12, weight: .medium))
+                Spacer(minLength: 4)
+                if let pathLabel = connectionPathLabel {
+                    Text(pathLabel)
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.faint)
+                        .accessibilityIdentifier("connection.path")
+                        .accessibilityLabel(pathLabel)
+                }
             }
             .foregroundStyle(Theme.ok)
             .accessibilityElement(children: .combine)
@@ -227,6 +235,14 @@ struct ConnectionView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection.error")
             .accessibilityLabel(errorText)
+        }
+    }
+
+    private var connectionPathLabel: String? {
+        guard let path = model.connectionPath else { return nil }
+        switch path {
+        case .direct: return "直连"
+        case .relay(let host): return "中转：\(host)"
         }
     }
 

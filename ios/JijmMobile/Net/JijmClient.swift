@@ -122,6 +122,18 @@ enum ConnectionState: Equatable, Sendable {
     }
 }
 
+/// The transport carrying the current connection. The UI shows this while
+/// ready; a relay-only pairing has no direct address at all.
+enum ConnectionPath: Equatable, Sendable {
+    case direct
+    case relay(host: String)
+
+    var isRelay: Bool {
+        if case .relay = self { return true }
+        return false
+    }
+}
+
 enum ClientEvent: Equatable, Sendable {
     case state(ConnectionState)
     case chats(ChatsEventPayload)
@@ -162,6 +174,9 @@ protocol JijmClientProtocol: Sendable {
 
     func currentState() async -> ConnectionState
     func currentPairing() async -> JijmPairing?
+    /// The transport behind the current ready connection, or nil when not
+    /// connected.
+    func currentConnectionPath() async -> ConnectionPath?
     /// Whether the current network path reports metered cost (for the
     /// computer quality fallback). Offline or unknown paths answer false.
     func currentNetworkIsExpensive() async -> Bool
@@ -210,6 +225,9 @@ protocol JijmClientProtocol: Sendable {
 }
 
 extension JijmClientProtocol {
+    /// Test doubles that never dial a transport answer nil.
+    func currentConnectionPath() async -> ConnectionPath? { nil }
+
     /// Opening without a cached version is the first-open path: the desktop
     /// answers with the full thread.
     func openChat(_ chatID: String) async throws {
@@ -230,9 +248,29 @@ extension JijmClientProtocol {
 /// waits in a locked store between its racing child task and the actor.
 private struct AuthenticatedCandidate {
     let host: String
+    let path: ConnectionPath
     let transport: any JijmTransport
     let reader: JijmByteReader
     let codec: JijmFrameCodec
+}
+
+/// One transport to dial in a connection attempt. Direct candidates carry a
+/// host and port; the relay candidate carries the Worker base and room.
+private struct TransportCandidateSpec: Sendable {
+    enum Kind: Sendable {
+        case direct(host: String, port: UInt16)
+        case relay(relay: String, room: String)
+    }
+
+    let label: String
+    let kind: Kind
+}
+
+/// Results racing through the attempt task group. The grace timer is a task
+/// so a direct winner can cancel it before the relay ever dials.
+private enum RaceEvent: Sendable {
+    case candidate(CandidateResult)
+    case relayDelayElapsed
 }
 
 /// Sendable outcome handed back through the task group.
@@ -268,10 +306,12 @@ actor JijmClient: JijmClientProtocol {
     private let eventContinuation: AsyncStream<ClientEvent>.Continuation
     private let store: any PairingStore
     private let makeTransport: @Sendable (String, UInt16, String) throws -> any JijmTransport
+    private let makeRelayTransport: @Sendable (String, String) throws -> any JijmTransport
     private let pathSource: any NetworkPathSource
 
     private var pairing: JijmPairing?
     private var stateValue: ConnectionState
+    private var connectionPathValue: ConnectionPath?
 
     private var transport: (any JijmTransport)?
     private var reader: JijmByteReader?
@@ -329,12 +369,18 @@ actor JijmClient: JijmClientProtocol {
     private static let foregroundPingTimeout: TimeInterval = 2
     private static let connectTimeout: TimeInterval = 5
     private static let backoff: [TimeInterval] = [0.5, 1, 2, 4, 8]
+    /// The relay dials after the direct candidates had a head start, so a
+    /// working LAN or Tailscale path always wins.
+    static let relayGracePeriod: TimeInterval = 1.2
 
     init(
         pairing: JijmPairing? = nil,
         store: any PairingStore = KeychainPairingStore(),
         makeTransport: @escaping @Sendable (String, UInt16, String) throws -> any JijmTransport = { host, port, fingerprint in
             try QUICTransport(host: host, port: port, certFingerprint: fingerprint)
+        },
+        makeRelayTransport: @escaping @Sendable (String, String) throws -> any JijmTransport = { relay, room in
+            try RelayTransport(relay: relay, room: room)
         },
         pathSource: any NetworkPathSource = NWPathMonitorSource()
     ) {
@@ -352,6 +398,7 @@ actor JijmClient: JijmClientProtocol {
         self.pairing = loaded
         self.store = store
         self.makeTransport = makeTransport
+        self.makeRelayTransport = makeRelayTransport
         self.pathSource = pathSource
         self.stateValue = loaded == nil ? .unpaired : .disconnected
 
@@ -387,6 +434,10 @@ actor JijmClient: JijmClientProtocol {
 
     func currentPairing() async -> JijmPairing? {
         pairing
+    }
+
+    func currentConnectionPath() async -> ConnectionPath? {
+        connectionPathValue
     }
 
     func currentNetworkIsExpensive() async -> Bool {
@@ -632,6 +683,16 @@ actor JijmClient: JijmClientProtocol {
         return result
     }
 
+    /// The relay credentials to dial, or nil when the pairing has none.
+    static func relayTarget(from pairing: JijmPairing) -> (relay: String, room: String)? {
+        guard let relay = pairing.relay, let room = pairing.room,
+              let canonical = JijmPairing.canonicalRelay(relay),
+              JijmPairing.isValidRoom(room) else {
+            return nil
+        }
+        return (canonical, room)
+    }
+
     private func attemptConnection(generation gen: UInt64) async {
         guard gen == generation, !intentionalDisconnect else { return }
         guard let pairing else {
@@ -647,57 +708,118 @@ actor JijmClient: JijmClientProtocol {
             return
         }
 
-        let candidates = Self.candidateHosts(
+        let relayTarget = Self.relayTarget(from: pairing)
+        if pairing.relay != nil, relayTarget == nil {
+            ConnectionLog.shared.error("attempt ignored unusable relay/room")
+        }
+        // A relay-only pairing must not invent a simulator loopback candidate:
+        // the relay is the only intended path.
+        let includeLoopback = Self.loopbackCandidateEnabled
+            && !(pairing.hosts.isEmpty && relayTarget != nil)
+        let directSpecs = Self.candidateHosts(
             from: pairing.hosts,
-            includeLoopback: Self.loopbackCandidateEnabled
-        )
+            includeLoopback: includeLoopback
+        ).map { host in
+            TransportCandidateSpec(
+                label: host,
+                kind: .direct(host: host, port: port)
+            )
+        }
+        let relaySpec = relayTarget.map { target in
+            TransportCandidateSpec(
+                label: "relay:\(JijmPairing.relayHost(target.relay) ?? target.relay)",
+                kind: .relay(relay: target.relay, room: target.room)
+            )
+        }
         let attemptNumber = attempt
-        ConnectionLog.shared.info("attempt cycle \(attemptNumber) candidates=\(candidates.joined(separator: ","))")
+        let labels = directSpecs.map(\.label) + (relaySpec.map { [$0.label] } ?? [])
+        ConnectionLog.shared.info("attempt cycle \(attemptNumber) candidates=\(labels.joined(separator: ","))")
 
-        // Every candidate connects and authenticates at the same time. The
-        // first fully authenticated one commits and the rest are cancelled
-        // and closed; a serial walk cost up to 5s per dead host.
+        // Direct candidates connect and authenticate at the same time. The
+        // relay candidate joins after a short grace period (immediately on a
+        // metered path or when there is no direct candidate), and only if no
+        // direct candidate has won yet.
         let raceStart = Date()
         let store = CandidateStore()
         var winnerHost: String?
         var lastErrorDescription: String?
+        var delayedRelay = relaySpec
 
-        await withTaskGroup(of: CandidateResult.self) { group in
-            for host in candidates {
+        await withTaskGroup(of: RaceEvent.self) { group in
+            for spec in directSpecs {
                 group.addTask { [self] in
-                    await raceCandidate(
-                        host: host,
-                        port: port,
+                    .candidate(await raceCandidate(
+                        spec: spec,
                         pairing: pairing,
                         generation: gen,
                         store: store
-                    )
+                    ))
                 }
             }
 
-            while let result = await group.next() {
-                if let errorDescription = result.errorDescription {
-                    lastErrorDescription = errorDescription
-                    continue
-                }
-                guard let candidate = store.take(host: result.host) else { continue }
-                if winnerHost == nil,
-                   gen == generation,
-                   !intentionalDisconnect,
-                   !Task.isCancelled {
-                    winnerHost = result.host
-                    let elapsedMS = Int(Date().timeIntervalSince(raceStart) * 1000)
-                    ConnectionLog.shared.info("race winner host=\(result.host) elapsed_ms=\(elapsedMS)")
-                    commit(
-                        candidate: candidate.transport,
-                        reader: candidate.reader,
-                        codec: candidate.codec,
-                        host: candidate.host
-                    )
-                    group.cancelAll()
+            if let relaySpec {
+                if directSpecs.isEmpty || (lastPathSignature?.isExpensive ?? false) {
+                    group.addTask { [self] in
+                        .candidate(await raceCandidate(
+                            spec: relaySpec,
+                            pairing: pairing,
+                            generation: gen,
+                            store: store
+                        ))
+                    }
+                    delayedRelay = nil
                 } else {
-                    ConnectionLog.shared.info("candidate closed host=\(result.host): race already decided or attempt superseded")
-                    candidate.transport.close()
+                    group.addTask {
+                        try? await Task.sleep(
+                            nanoseconds: UInt64(Self.relayGracePeriod * 1_000_000_000)
+                        )
+                        return .relayDelayElapsed
+                    }
+                }
+            }
+
+            while let event = await group.next() {
+                switch event {
+                case .relayDelayElapsed:
+                    guard let spec = delayedRelay,
+                          winnerHost == nil,
+                          gen == generation,
+                          !intentionalDisconnect else { continue }
+                    delayedRelay = nil
+                    ConnectionLog.shared.info("relay candidate joins after grace period")
+                    group.addTask { [self] in
+                        .candidate(await raceCandidate(
+                            spec: spec,
+                            pairing: pairing,
+                            generation: gen,
+                            store: store
+                        ))
+                    }
+                case .candidate(let result):
+                    if let errorDescription = result.errorDescription {
+                        lastErrorDescription = errorDescription
+                        continue
+                    }
+                    guard let candidate = store.take(host: result.host) else { continue }
+                    if winnerHost == nil,
+                       gen == generation,
+                       !intentionalDisconnect,
+                       !Task.isCancelled {
+                        winnerHost = result.host
+                        let elapsedMS = Int(Date().timeIntervalSince(raceStart) * 1000)
+                        ConnectionLog.shared.info("race winner host=\(result.host) elapsed_ms=\(elapsedMS)")
+                        commit(
+                            candidate: candidate.transport,
+                            reader: candidate.reader,
+                            codec: candidate.codec,
+                            host: candidate.host,
+                            path: candidate.path
+                        )
+                        group.cancelAll()
+                    } else {
+                        ConnectionLog.shared.info("candidate closed host=\(result.host): race already decided or attempt superseded")
+                        candidate.transport.close()
+                    }
                 }
             }
         }
@@ -715,27 +837,48 @@ actor JijmClient: JijmClientProtocol {
         scheduleRetry(after: aggregate)
     }
 
+    private func createTransport(
+        for spec: TransportCandidateSpec,
+        pairing: JijmPairing
+    ) throws -> any JijmTransport {
+        switch spec.kind {
+        case .direct(let host, let port):
+            return try makeTransport(host, port, pairing.certFingerprint)
+        case .relay(let relay, let room):
+            return try makeRelayTransport(relay, room)
+        }
+    }
+
+    private func path(for spec: TransportCandidateSpec) -> ConnectionPath {
+        switch spec.kind {
+        case .direct:
+            return .direct
+        case .relay(let relay, _):
+            return .relay(host: JijmPairing.relayHost(relay) ?? relay)
+        }
+    }
+
     /// Runs one candidate's connect + authenticate and parks the result in
     /// `store`. Cancellation (a loser lost the race or the attempt was
     /// superseded) closes the transport immediately instead of waiting for
     /// the connect timeout.
     private func raceCandidate(
-        host: String,
-        port: UInt16,
+        spec: TransportCandidateSpec,
         pairing: JijmPairing,
         generation gen: UInt64,
         store: CandidateStore
     ) async -> CandidateResult {
+        let host = spec.label
         let candidate: any JijmTransport
         do {
-            candidate = try makeTransport(host, port, pairing.certFingerprint)
+            candidate = try createTransport(for: spec, pairing: pairing)
         } catch {
             ConnectionLog.shared.error("candidate create failed host=\(host) error=\(String(describing: error))")
             return CandidateResult(host: host, errorDescription: "\(host): \(error)")
         }
 
         return await withTaskCancellationHandler {
-            ConnectionLog.shared.info("candidate connect start host=\(host) port=\(Int(port))")
+            ConnectionLog.shared.info("candidate connect start host=\(host)")
             let connectStart = Date()
             do {
                 try await candidate.connect(timeout: Self.connectTimeout)
@@ -773,6 +916,7 @@ actor JijmClient: JijmClientProtocol {
                 store.store(
                     AuthenticatedCandidate(
                         host: host,
+                        path: path(for: spec),
                         transport: candidate,
                         reader: reader,
                         codec: codec
@@ -812,7 +956,8 @@ actor JijmClient: JijmClientProtocol {
         candidate: any JijmTransport,
         reader: JijmByteReader,
         codec: JijmFrameCodec,
-        host: String
+        host: String,
+        path: ConnectionPath
     ) {
         receiveTask?.cancel()
         receiveTask = nil
@@ -822,10 +967,11 @@ actor JijmClient: JijmClientProtocol {
         transport = candidate
         self.reader = reader
         self.codec = codec
+        connectionPathValue = path
         attempt = 0
         wakeRequested = false
         setState(.ready)
-        ConnectionLog.shared.info("commit host=\(host) state -> ready")
+        ConnectionLog.shared.info("commit host=\(host) path=\(String(describing: path)) state -> ready")
         startReceiveLoop(connectionID: connectionID)
         startSendLoop(transport: candidate, connectionID: connectionID)
     }
@@ -910,6 +1056,7 @@ actor JijmClient: JijmClientProtocol {
         transport = nil
         reader = nil
         codec = nil
+        connectionPathValue = nil
     }
 
     private func stopSendLoop() {
@@ -1123,7 +1270,11 @@ actor JijmClient: JijmClientProtocol {
             case "hello":
                 let payload = try data.decode(HelloEventPayload.self)
                 syncEpoch = payload.syncEpoch
-                applyPairingHosts(payload.hosts)
+                applyPairingUpdate(
+                    hosts: payload.hosts,
+                    relay: payload.relay,
+                    room: payload.room
+                )
                 emit(.hello(payload))
             case "notice":
                 emit(.notice(try data.decode(NoticeEventPayload.self)))
@@ -1144,27 +1295,51 @@ actor JijmClient: JijmClientProtocol {
         eventContinuation.yield(event)
     }
 
-    /// The desktop includes its current addresses in every hello. Persisting
-    /// a changed list makes the next reconnect try Tailscale before the LAN.
-    private func applyPairingHosts(_ hosts: [String]?) {
-        guard var pairing, let hosts else { return }
-        var updated = hosts
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard !updated.isEmpty else { return }
-        if pairing.hosts.contains("127.0.0.1"), !updated.contains("127.0.0.1") {
-            updated.append("127.0.0.1")
+    /// The desktop includes its current addresses and relay in every hello.
+    /// Persisting a changed pairing makes the next reconnect try the new
+    /// Tailscale address or Worker without re-pairing. Nothing is written
+    /// when the values did not change.
+    private func applyPairingUpdate(hosts: [String]?, relay: String?, room: String?) {
+        guard var pairing else { return }
+        var changed = false
+
+        if let hosts {
+            var updated = hosts
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if !updated.isEmpty {
+                if pairing.hosts.contains("127.0.0.1"), !updated.contains("127.0.0.1") {
+                    updated.append("127.0.0.1")
+                }
+                if updated != pairing.hosts {
+                    ConnectionLog.shared.info("applyPairingHosts old=\(pairing.hosts.joined(separator: ",")) new=\(updated.joined(separator: ","))")
+                    pairing.hosts = updated
+                    changed = true
+                }
+            }
         }
-        guard updated != pairing.hosts else { return }
-        ConnectionLog.shared.info("applyPairingHosts old=\(pairing.hosts.joined(separator: ",")) new=\(updated.joined(separator: ","))")
-        pairing.hosts = updated
+
+        // A desktop may publish its configured https Worker URL; the phone
+        // dials the same origin over wss. An unusable pair is ignored, so a
+        // bad hello cannot clear a working relay.
+        if let relay, let room,
+           let canonical = JijmPairing.canonicalRelay(relay, allowHTTPS: true),
+           JijmPairing.isValidRoom(room),
+           pairing.relay != canonical || pairing.room != room {
+            ConnectionLog.shared.info("applyPairingRelay relay changed room_prefix=\(String(room.prefix(8)))")
+            pairing.relay = canonical
+            pairing.room = room
+            changed = true
+        }
+
+        guard changed else { return }
         self.pairing = pairing
         // A keychain failure leaves the in-memory pairing refreshed for this
         // run, matching pair(with:)'s simulator fallback.
         do {
             try store.save(pairing)
         } catch {
-            ConnectionLog.shared.error("applyPairingHosts keychain save failed error=\(String(describing: error))")
+            ConnectionLog.shared.error("applyPairingUpdate keychain save failed error=\(String(describing: error))")
         }
     }
 
