@@ -83,7 +83,7 @@ func (a *App) setChatModel(c *chatState, value string) {
 	}
 	value = strings.TrimSpace(value)
 	c.meta.Model = value
-	c.placeholder = false
+	c.noteUsed()
 	c.modelError = ""
 	c.modelRestarts = 0
 	a.saveChats()

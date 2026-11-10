@@ -470,6 +470,23 @@ func (a *App) saveChats() {
 		return
 	}
 	chats := a.chatMetas()
+	// While the legacy migration has not run, the untouched startup chat
+	// stays out of the workspace document. A chat the person used (typed
+	// into, renamed, or configured) is no longer a placeholder and is saved
+	// normally, so a message sent before migration is never lost.
+	held := false
+	kept := chats[:0]
+	for _, meta := range chats {
+		if c := a.chatByID(meta.ID); c != nil && c.migrationHold && c.isPlaceholderChat() {
+			held = true
+			continue
+		}
+		kept = append(kept, meta)
+	}
+	chats = kept
+	if held && len(chats) == 0 && len(a.chatsBaseline) == 0 {
+		return
+	}
 	version := a.chatsVersion
 	baseline := cloneChats(a.chatsBaseline)
 	a.chatsSaving = true

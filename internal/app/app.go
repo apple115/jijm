@@ -388,6 +388,12 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// legacyMigrationRunning is set while one legacy migration attempt is in
+	// flight, so a reconnect cannot start a second one. UI thread only.
+	legacyMigrationRunning bool
+	// legacyDocs is the read-only hc document store the migration reads.
+	// Production leaves it nil and uses a.hc; tests install a fake.
+	legacyDocs DocStore
 	// docsOverride is the document store a test injects instead of hc.
 	docsOverride DocStore
 	// execOverride is the machine.exec caller a test injects instead of hc,
@@ -653,6 +659,7 @@ func (a *App) startHCClient(ctx context.Context) {
 					// a second hc document path here.
 					a.loadProjects()
 					a.loadChats()
+					a.maybeMigrateLegacy()
 				}
 			})
 		},
@@ -1239,6 +1246,9 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 // readiness; a nil c.orch means the turn waits in pending while the sidecar
 // starts.
 func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
+	// A turn makes the chat real, so the legacy migration must no longer
+	// keep it out of the workspace document.
+	c.noteUsed()
 	if text != "" {
 		a.deriveChatTitle(c, text)
 	}

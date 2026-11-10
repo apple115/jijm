@@ -136,8 +136,22 @@ type chatState struct {
 	// arrived. A loaded document with chats of its own drops it; any other
 	// in-memory chat is merged into the list and kept.
 	placeholder bool
+	// migrationHold marks the untouched startup chat while the legacy
+	// migration has not run. It stays out of the workspace document until
+	// the person uses the chat or the migration finishes, so a phantom chat
+	// cannot appear beside the imported ones.
+	migrationHold bool
 	// busyNotified dedupes the toast shown when a turn is already sending.
 	busyNotified bool
+}
+
+// noteUsed marks the chat as no longer the untouched startup chat. A
+// message, a rename, a model/effort/mode change, a project choice or a
+// pasted draft all make it real, so the legacy migration must let it into
+// the workspace document and a loaded document must keep it.
+func (c *chatState) noteUsed() {
+	c.placeholder = false
+	c.migrationHold = false
 }
 
 // isPlaceholderChat reports whether c is the untouched chat New made
@@ -634,7 +648,7 @@ func (a *App) selectProjectChat(id string) {
 		}
 		// An explicit project choice keeps the source even if the initial
 		// chat document has not arrived yet.
-		c.placeholder = false
+		c.noteUsed()
 	}
 	var newest *chatState
 	for _, c := range a.chats {

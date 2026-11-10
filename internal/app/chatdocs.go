@@ -112,6 +112,17 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 	}
 	out.ToolInput = docRawField(item, "tool_input")
 	out.Files = docFilesField(item, "files")
+	if out.Kind == ChatTool {
+		// A migrated tool row stores only the transcript's raw input; the
+		// detail line and file chips are recomputed from it exactly as the
+		// live path derived them.
+		if out.ToolDetail == "" && len(out.ToolInput) > 0 {
+			out.ToolDetail = toolCommand(out.ToolName, out.ToolInput)
+		}
+		if len(out.Files) == 0 && len(out.ToolInput) > 0 {
+			out.Files = chatToolFiles(out.ToolName, out.ToolInput)
+		}
+	}
 	if len(out.Files) == 0 && out.Kind == ChatAssistant {
 		// Assistant file chips derive from the text; a document written
 		// before the files field existed still gets them.
@@ -423,6 +434,19 @@ func docRawField(item *doc.Item, name string) json.RawMessage {
 	if !ok {
 		return nil
 	}
+	// A live write stores the decoded value; a migrated transcript stores
+	// the raw JSON text as a string. Both must come back as JSON bytes or a
+	// migrated tool row loses its detail and file chips.
+	if text, ok := field.Value.(string); ok {
+		if raw := json.RawMessage(strings.TrimSpace(text)); json.Valid(raw) {
+			return raw
+		}
+		raw, err := json.Marshal(text)
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
 	raw, err := json.Marshal(field.Value)
 	if err != nil {
 		return nil
@@ -662,9 +686,9 @@ type chatFileRefJSON struct {
 
 // chatQuestionJSON is the persisted form of one AskUserQuestion question.
 type chatQuestionJSON struct {
-	Header      string                  `json:"header"`
-	Question    string                  `json:"question"`
-	MultiSelect bool                    `json:"multi_select,omitempty"`
+	Header      string                   `json:"header"`
+	Question    string                   `json:"question"`
+	MultiSelect bool                     `json:"multi_select,omitempty"`
 	Options     []chatQuestionOptionJSON `json:"options,omitempty"`
 }
 

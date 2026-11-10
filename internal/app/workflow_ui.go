@@ -362,6 +362,9 @@ func (a *App) renameChat(id, name string) bool {
 		return true
 	}
 	c.meta.Title = name
+	// A chosen name makes the chat real, so a held startup chat is written
+	// and a loaded document keeps it.
+	c.noteUsed()
 	a.saveChats()
 	return true
 }

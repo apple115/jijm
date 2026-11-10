@@ -17,6 +17,7 @@ import (
 
 	"jijm/internal/doc"
 	"jijm/internal/hc"
+	"jijm/internal/migrate"
 )
 
 // The desktop's private document directory. The workspace document is the
@@ -342,6 +343,41 @@ func (s *localDocsService) migrationMarkerPath() string {
 	return filepath.Join(s.dir, localDocsMigrationMarker)
 }
 
+// MarkMigrationDone records a completed legacy migration. The marker is
+// written through a temporary sibling so a crash cannot leave it half
+// written; its absence is what makes the next connection retry.
+func (s *localDocsService) MarkMigrationDone(stats migrate.Stats) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	raw, err := json.Marshal(localMigrationMarker{
+		Projects:      stats.Projects,
+		Chats:         stats.Chats,
+		Items:         stats.Items,
+		Truncated:     stats.Truncated,
+		CompletedAtMS: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		return fmt.Errorf("app: marshal migration marker: %w", err)
+	}
+	if err := writeLocalFileAtomic(s.migrationMarkerPath(), raw); err != nil {
+		return fmt.Errorf("app: write migration marker: %w", err)
+	}
+	return nil
+}
+
+// localMigrationMarker is the marker file's content. It records what the
+// one-time import did; only the file's presence matters to the app.
+type localMigrationMarker struct {
+	Projects      int   `json:"projects"`
+	Chats         int   `json:"chats"`
+	Items         int   `json:"items"`
+	Truncated     int   `json:"truncated"`
+	CompletedAtMS int64 `json:"completed_at_ms"`
+}
+
 // ImportWorkspaceOps appends and applies ops built by the legacy migration.
 // Applying the same batch twice is a no-op at the document layer.
 func (s *localDocsService) ImportWorkspaceOps(ops []doc.Op) error {
@@ -363,6 +399,11 @@ func (s *localDocsService) ImportWorkspaceOps(ops []doc.Op) error {
 		s.observeHLC(op.HLC)
 		s.noteWorkspaceOpLocked(op)
 	}
+	// The import changed the project and chat projections. Move both CAS
+	// tokens so a list write captured before the import fails and merges
+	// instead of replacing the migrated rows.
+	s.revisions[ProjectsDoc]++
+	s.revisions[ChatsDoc]++
 	s.maybeCompactWorkspaceLocked()
 	return nil
 }
@@ -851,6 +892,10 @@ func (a *App) openLocalDocuments() {
 		return
 	}
 	a.localDocs = service
+	// The marker decides whether the startup chat may be saved: before the
+	// migration runs it must stay in memory so it cannot become a phantom
+	// chat beside the imported ones.
+	a.holdStartupChatForMigration()
 }
 
 // loadOrCreateDeviceID reads the stable device id, creating it on first

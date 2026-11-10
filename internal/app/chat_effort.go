@@ -28,7 +28,7 @@ func (a *App) setChatEffort(c *chatState, value string) {
 		return
 	}
 	c.meta.Effort = value
-	c.placeholder = false
+	c.noteUsed()
 	c.effortError = ""
 	a.saveChats()
 	if c.orch == nil {

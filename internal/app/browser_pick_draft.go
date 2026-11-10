@@ -58,7 +58,7 @@ func (a *App) appendBrowserPickDraft(chatID string, element browserPickedElement
 	}
 	a.draft += quote + "\n"
 	chat.draft = a.draft
-	chat.placeholder = false
+	chat.noteUsed()
 	if s := &a.browser.pick.selection; s.chatID == chatID {
 		s.restore = true
 	}

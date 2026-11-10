@@ -129,7 +129,7 @@ func (a *App) setChatPermissionMode(c *chatState, value string) {
 		return
 	}
 	c.meta.Mode = value
-	c.placeholder = false
+	c.noteUsed()
 	c.modeError = ""
 	a.saveChats()
 	if c.orch == nil {
