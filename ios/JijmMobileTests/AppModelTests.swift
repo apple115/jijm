@@ -905,6 +905,37 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(restored.chat(id: "chat-a")?.preview, "离线消息")
     }
 
+    func testLocalDocsWriteFailureSurfacesOnce() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500], ofItemAtPath: docsURL.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: docsURL.path
+            )
+        }
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "live")
+        ])))
+
+        XCTAssertEqual(model.notice, "本地文档写入失败，离线内容可能丢失")
+        XCTAssertEqual(
+            model.messages(for: "chat-a").map(\.kind), [.orchestrator("live")],
+            "a failed disk write must not break the live projection"
+        )
+
+        let accepted = await model.send("失败", chatID: "chat-a")
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(model.notice, "保存到本地失败，消息未发送")
+    }
+
     func testOfflineSendWithImagesIsRefusedAndWritesNothing() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(

@@ -38,6 +38,9 @@ final class AppModel {
     /// True when the local document directory could not be opened. Live
     /// events still project, but nothing is stored for offline use.
     private(set) var localDocsUnavailable = false
+    /// Set after the first failed document write, so a full disk or a damaged
+    /// store is reported once instead of failing silently on every event.
+    private var localDocsWriteFailed = false
     /// Preferences key shared by the Settings toggle and the notifier.
     static let notificationsKey = "jijm.notifications"
     /// Latest settings projection per chat, applied from `chat.settings`
@@ -529,7 +532,12 @@ final class AppModel {
                 }
             } catch {
                 // The document is the offline copy; a failed write must not
-                // break the live projection.
+                // break the live projection, but it must not be silent either:
+                // this row will not survive a relaunch.
+                if !localDocsWriteFailed {
+                    localDocsWriteFailed = true
+                    setNotice("本地文档写入失败，离线内容可能丢失")
+                }
             }
         }
     }
@@ -1085,7 +1093,9 @@ final class AppModel {
             setNotice("已保存在本地，等待 host")
             return true
         } catch {
-            setNotice("未连接 Mac，无法发送")
+            // The append failed, so nothing was stored; the old disconnected
+            // refusal would hide a disk problem behind the connection state.
+            setNotice("保存到本地失败，消息未发送")
             return false
         }
     }
