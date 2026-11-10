@@ -7,6 +7,11 @@ final class DocStoreTests: XCTestCase {
         try workspaceRoundTrip()
         try chatRoundTrip()
         try backup()
+        try appendAfterPartialTail()
+        try compactPreservesPending()
+        try rebuildFromOps()
+        try backupFallback()
+        try unreadableFilesThrow()
     }
 
     private func workspaceRoundTrip() throws {
@@ -118,6 +123,162 @@ final class DocStoreTests: XCTestCase {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let old = try decoder.decode(WorkspaceDoc.self, from: Data(contentsOf: backupURL))
         XCTAssertEqual(old.projects["p1"]?.name, "one")
+    }
+
+    private func appendAfterPartialTail() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+
+        let op1 = makeOp(
+            doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "one", path: "/p", createdAt: 1000)
+        )
+        let op2 = makeOp(
+            doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "project.upsert", payload: Payload(id: "p1", name: "two")
+        )
+        try store.appendWorkspaceOp(op1)
+        try store.appendWorkspaceOp(op2)
+
+        let opsURL = directory.appendingPathComponent("workspace.ops.jsonl")
+        let data = try Data(contentsOf: opsURL)
+        try Data(data.dropLast(5)).write(to: opsURL, options: .atomic)
+        XCTAssertEqual(try store.readWorkspaceOps().count, 1)
+
+        let op3 = makeOp(
+            doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 102, counter: 0),
+            type: "project.upsert", payload: Payload(id: "p1", name: "three")
+        )
+        try store.appendWorkspaceOp(op3)
+        let ops = try store.readWorkspaceOps()
+        XCTAssertEqual(ops.count, 2)
+        XCTAssertEqual(ops.last?.seq, UInt64(2))
+        let loaded = try store.loadWorkspace()
+        XCTAssertEqual(loaded.projects["p1"]?.name, "three")
+
+        let bad = try encodeOp(op1) + "\n{bad}\n"
+        try Data(bad.utf8).write(to: opsURL, options: .atomic)
+        XCTAssertThrowsError(try store.readWorkspaceOps())
+    }
+
+    private func compactPreservesPending() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        let late = makeOp(
+            doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "project.upsert", payload: Payload(id: "p1", name: "late")
+        )
+        try workspace.apply(late)
+        try store.compactWorkspace(workspace)
+
+        var loaded = try store.loadWorkspace()
+        let first = makeOp(
+            doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "first")
+        )
+        try loaded.apply(first)
+        XCTAssertEqual(loaded.projects["p1"]?.name, "late")
+        XCTAssertEqual(loaded.vv["a"], UInt64(2))
+
+        let chatDirectory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: chatDirectory) }
+        let chatStore = try DocStore(directory: chatDirectory.path)
+        var chat = ChatDoc(chatId: "c1")
+        let lateText = makeOp(
+            doc: "chat-c1", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "item.text",
+            payload: Payload(id: "i1", hlc: HLC(ms: 101, counter: 0), device: "a", seq: 1, text: "later")
+        )
+        try chat.apply(lateText)
+        try chatStore.compactChat(chat)
+
+        var loadedChat = try chatStore.loadChat("c1")
+        let add = makeOp(
+            doc: "chat-c1", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "item.add", payload: Payload(id: "i1", kind: "user", author: "a", createdMs: 1000)
+        )
+        try loadedChat.apply(add)
+        XCTAssertEqual(loadedChat.items["i1"]?.materializedText(), "later")
+        XCTAssertEqual(loadedChat.vv["a"], UInt64(2))
+    }
+
+    private func rebuildFromOps() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        let op = makeOp(
+            doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "one", path: "/p", createdAt: 1000)
+        )
+        try workspace.apply(op)
+        try store.saveWorkspace(workspace)
+        try store.appendWorkspaceOp(op)
+
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        try Data("{bad}".utf8).write(to: snapshotURL, options: .atomic)
+        let loaded = try store.loadWorkspace()
+        XCTAssertEqual(loaded.projects["p1"]?.name, "one")
+
+        let bothDirectory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: bothDirectory) }
+        let bothStore = try DocStore(directory: bothDirectory.path)
+        var bothWorkspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        try bothWorkspace.apply(op)
+        try bothStore.saveWorkspace(bothWorkspace)
+        try bothStore.saveWorkspace(bothWorkspace)
+        try bothStore.appendWorkspaceOp(op)
+
+        let bothSnapshotURL = bothDirectory.appendingPathComponent("workspace.snapshot.json")
+        for url in [bothSnapshotURL, URL(fileURLWithPath: bothSnapshotURL.path + ".bak")] {
+            try Data("{bad}".utf8).write(to: url, options: .atomic)
+        }
+        let rebuilt = try bothStore.loadWorkspace()
+        XCTAssertEqual(rebuilt.projects["p1"]?.name, "one")
+    }
+
+    private func backupFallback() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        let op = makeOp(
+            doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "project.upsert",
+            payload: Payload(id: "p1", hostId: "h1", name: "one", path: "/p", createdAt: 1000)
+        )
+        try workspace.apply(op)
+        try store.saveWorkspace(workspace)
+        var updated = workspace.snapshot()
+        updated.projects["p1"]?.name = "two"
+        try store.saveWorkspace(updated)
+
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        try Data("{bad}".utf8).write(to: snapshotURL, options: .atomic)
+        let loaded = try store.loadWorkspace()
+        XCTAssertEqual(loaded.projects["p1"]?.name, "one")
+    }
+
+    private func unreadableFilesThrow() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try DocStore(directory: directory.path)
+
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        try FileManager.default.createDirectory(at: snapshotURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.loadWorkspace())
+        try FileManager.default.removeItem(at: snapshotURL)
+
+        let opsURL = directory.appendingPathComponent("workspace.ops.jsonl")
+        try FileManager.default.createDirectory(at: opsURL, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try store.readWorkspaceOps())
     }
 
     private func makeDirectory() throws -> URL {

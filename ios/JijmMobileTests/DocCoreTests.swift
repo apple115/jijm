@@ -125,6 +125,26 @@ final class DocCoreTests: XCTestCase {
         XCTAssertEqual(chat.vv, ["a": UInt64(4)])
     }
 
+    func testFieldNumberCanonicalization() throws {
+        var chat = ChatDoc(chatId: "c1")
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "item.add",
+            payload: Payload(id: "i1", kind: "tool", author: "a", createdMs: 1000)
+        ))
+        try chat.apply(Op(
+            v: 1, doc: "chat-c1", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "item.field",
+            payload: Payload(id: "i1", field: "n", value: .double(1.0))
+        ))
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.sortedKeys]
+        let text = String(decoding: try encoder.encode(chat.snapshot()), as: UTF8.self)
+        XCTAssertTrue(text.contains("\"value\":1"), text)
+        XCTAssertFalse(text.contains("\"value\":1.0"), text)
+    }
+
     private func conformanceDirectory() throws -> URL {
         let bundle = Bundle(for: DocCoreTests.self)
         if let url = bundle.url(forResource: "conformance", withExtension: nil) {

@@ -1,6 +1,10 @@
 package doc
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestChatApplyItemsTextAndExec(t *testing.T) {
 	c := NewChatDoc("c1")
@@ -42,8 +46,8 @@ func TestChatApplyItemsTextAndExec(t *testing.T) {
 	apply("a", 7, HLC{MS: 99}, "item.field", map[string]any{
 		"id": "i1", "field": "done", "value": false,
 	})
-	if got := string(c.Items["i1"].Fields["done"].Value); got != "true" {
-		t.Fatalf("done = %s, want true", got)
+	if got, ok := c.Items["i1"].Fields["done"].Value.(bool); !ok || !got {
+		t.Fatalf("done = %#v, want true", c.Items["i1"].Fields["done"].Value)
 	}
 
 	apply("a", 8, HLC{MS: 106}, "item.blob", map[string]any{
@@ -88,5 +92,31 @@ func TestChatApplyItemsTextAndExec(t *testing.T) {
 
 	if c.VV["a"] != 12 || c.VV["b"] != 2 {
 		t.Fatalf("vv = %+v, want a:12 b:2", c.VV)
+	}
+}
+
+func TestChatFieldNumberCanonicalization(t *testing.T) {
+	c := NewChatDoc("c1")
+	add := mustOp(t, "chat-c1", "a", 1, HLC{MS: 100}, "item.add", map[string]any{
+		"id": "i1", "kind": "tool", "author": "a", "created_ms": int64(1000),
+	})
+	if err := c.Apply(add); err != nil {
+		t.Fatal(err)
+	}
+	field := Op{
+		V: 1, Doc: "chat-c1", Device: "a", Seq: 2, HLC: HLC{MS: 101},
+		Type:    "item.field",
+		Payload: json.RawMessage(`{"id":"i1","field":"n","value":1.0}`),
+	}
+	if err := c.Apply(field); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(c.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, `"value":1`) || strings.Contains(got, `"value":1.0`) {
+		t.Fatalf("snapshot = %s, want canonical value 1", got)
 	}
 }

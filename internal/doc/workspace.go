@@ -76,6 +76,12 @@ func (w *Workspace) Snapshot() Workspace {
 	return cp
 }
 
+// PendingOps returns the buffered out-of-order ops in deterministic order.
+// Compaction writes them back to the log so a gap is not lost.
+func (w *Workspace) PendingOps() []Op {
+	return w.pending.sorted()
+}
+
 // Apply applies one workspace op. Duplicates are ignored, and an op with a
 // sequence gap is buffered until the gap fills.
 func (w *Workspace) Apply(op Op) error {

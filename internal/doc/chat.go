@@ -40,11 +40,12 @@ type TextChunk struct {
 	Text   string `json:"text"`
 }
 
-// Field is one LWW item field. Value is raw JSON so a tool row can carry a
-// string, bool or number without a second schema.
+// Field is one LWW item field. Value is a decoded JSON scalar, object or
+// array so a tool row can carry a string, bool or number without a second
+// schema. Numbers are canonicalized through encoding/json.
 type Field struct {
-	Value json.RawMessage `json:"value"`
-	Stamp Stamp           `json:"stamp"`
+	Value any   `json:"value"`
+	Stamp Stamp `json:"stamp"`
 }
 
 // BlobRef is one attachment reference. The bytes live in the blob store.
@@ -81,6 +82,12 @@ func (c *ChatDoc) Snapshot() ChatDoc {
 	cp := *c
 	cp.pending = nil
 	return cp
+}
+
+// PendingOps returns the buffered out-of-order ops in deterministic order.
+// Compaction writes them back to the log so a gap is not lost.
+func (c *ChatDoc) PendingOps() []Op {
+	return c.pending.sorted()
 }
 
 // Apply applies one chat op. Duplicates are ignored, and an op with a
@@ -174,7 +181,9 @@ func (c *ChatDoc) applyOne(op Op) error {
 		if p.ID == nil || *p.ID == "" || p.Field == nil || p.Value == nil {
 			return errors.New("doc: item.field payload missing id, field or value")
 		}
-		c.applyItemField(*p.ID, op, p)
+		if err := c.applyItemField(*p.ID, op, p); err != nil {
+			return err
+		}
 	case "item.blob":
 		p, err := decodeItem(op)
 		if err != nil {
@@ -258,19 +267,21 @@ func (c *ChatDoc) applyItemText(id string, op Op, p itemPayload) {
 	item.Text = append(item.Text, TextChunk{Device: device, Seq: seq, HLC: hlc, Text: *p.Text})
 }
 
-func (c *ChatDoc) applyItemField(id string, op Op, p itemPayload) {
+func (c *ChatDoc) applyItemField(id string, op Op, p itemPayload) error {
 	item := c.item(id)
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
 	if p.HLC != nil {
 		stamp.HLC = *p.HLC
 	}
 	if old, ok := item.Fields[*p.Field]; ok && !stamp.After(old.Stamp) {
-		return
+		return nil
 	}
-	item.Fields[*p.Field] = Field{
-		Value: append(json.RawMessage(nil), p.Value...),
-		Stamp: stamp,
+	var value any
+	if err := json.Unmarshal(p.Value, &value); err != nil {
+		return fmt.Errorf("doc: decode item.field value: %w", err)
 	}
+	item.Fields[*p.Field] = Field{Value: value, Stamp: stamp}
+	return nil
 }
 
 func (c *ChatDoc) applyItemBlob(id string, p itemPayload) {

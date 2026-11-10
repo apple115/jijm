@@ -209,6 +209,251 @@ func TestStoreSnapshotOpsAndCompaction(t *testing.T) {
 	})
 }
 
+func TestStoreAppendAfterPartialTail(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op1 := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+		"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+	})
+	op2 := mustOp(t, "workspace", "a", 2, HLC{MS: 101}, "project.upsert", map[string]any{
+		"id": "p1", "name": "two",
+	})
+	if err := s.AppendWorkspaceOp(op1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendWorkspaceOp(op2); err != nil {
+		t.Fatal(err)
+	}
+	opsPath := filepath.Join(dir, "workspace.ops.jsonl")
+	info, err := os.Stat(opsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(opsPath, info.Size()-5); err != nil {
+		t.Fatal(err)
+	}
+	if ops, err := s.ReadWorkspaceOps(); err != nil || len(ops) != 1 {
+		t.Fatalf("partial tail: ops=%d err=%v, want 1 op", len(ops), err)
+	}
+
+	op3 := mustOp(t, "workspace", "a", 2, HLC{MS: 102}, "project.upsert", map[string]any{
+		"id": "p1", "name": "three",
+	})
+	if err := s.AppendWorkspaceOp(op3); err != nil {
+		t.Fatal(err)
+	}
+	ops, err := s.ReadWorkspaceOps()
+	if err != nil {
+		t.Fatalf("read after append: %v", err)
+	}
+	if len(ops) != 2 || ops[1].Seq != 2 {
+		t.Fatalf("ops after append = %+v, want op1 and seq 2", ops)
+	}
+	loaded, err := s.LoadWorkspace()
+	if err != nil {
+		t.Fatalf("load after append: %v", err)
+	}
+	if got := loaded.Projects["p1"].Name; got != "three" {
+		t.Fatalf("name after append = %q, want three", got)
+	}
+}
+
+func TestStoreRejectsCorruptFinalLineWithNewline(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+		"id": "p1", "name": "one",
+	})
+	opsPath := filepath.Join(dir, "workspace.ops.jsonl")
+	if err := os.WriteFile(opsPath, []byte(mustJSON(t, op)+"\n{bad}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadWorkspaceOps(); err == nil {
+		t.Fatal("corrupt final line with newline was accepted")
+	}
+}
+
+func TestStoreCompactPreservesPending(t *testing.T) {
+	t.Run("workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := NewWorkspace("ws", 1000)
+		late := mustOp(t, "workspace", "a", 2, HLC{MS: 101}, "project.upsert", map[string]any{
+			"id": "p1", "name": "late",
+		})
+		if err := w.Apply(late); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompactWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadWorkspace()
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+			"id": "p1", "host_id": "h1", "name": "first",
+		})
+		if err := loaded.Apply(first); err != nil {
+			t.Fatal(err)
+		}
+		if got := loaded.Projects["p1"].Name; got != "late" {
+			t.Fatalf("name after compact = %q, want late", got)
+		}
+		if loaded.VV["a"] != 2 {
+			t.Fatalf("vv after compact = %+v, want a:2", loaded.VV)
+		}
+	})
+
+	t.Run("chat", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewChatDoc("c1")
+		late := mustOp(t, "chat-c1", "a", 2, HLC{MS: 101}, "item.text", map[string]any{
+			"id": "i1", "device": "a", "seq": uint64(1), "hlc": HLC{MS: 101}, "text": "later",
+		})
+		if err := c.Apply(late); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompactChat(c); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadChat("c1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := mustOp(t, "chat-c1", "a", 1, HLC{MS: 100}, "item.add", map[string]any{
+			"id": "i1", "kind": "user", "author": "a", "created_ms": int64(1000),
+		})
+		if err := loaded.Apply(first); err != nil {
+			t.Fatal(err)
+		}
+		if got := loaded.Items["i1"].MaterializedText(); got != "later" {
+			t.Fatalf("text after compact = %q, want later", got)
+		}
+		if loaded.VV["a"] != 2 {
+			t.Fatalf("vv after compact = %+v, want a:2", loaded.VV)
+		}
+	})
+}
+
+func TestStoreRebuildsFromOps(t *testing.T) {
+	t.Run("missing backup", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := NewWorkspace("ws", 1000)
+		op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+			"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+		})
+		if err := w.Apply(op); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendWorkspaceOp(op); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(dir, "workspace.snapshot.json")
+		if err := os.WriteFile(snapshotPath, []byte("{bad}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadWorkspace()
+		if err != nil {
+			t.Fatalf("load with corrupt snapshot and no backup: %v", err)
+		}
+		if got := loaded.Projects["p1"].Name; got != "one" {
+			t.Fatalf("name after rebuild = %q, want one", got)
+		}
+	})
+
+	t.Run("corrupt backup", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := NewWorkspace("ws", 1000)
+		op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+			"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+		})
+		if err := w.Apply(op); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendWorkspaceOp(op); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(dir, "workspace.snapshot.json")
+		for _, path := range []string{snapshotPath, snapshotPath + ".bak"} {
+			if err := os.WriteFile(path, []byte("{bad}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		loaded, err := s.LoadWorkspace()
+		if err != nil {
+			t.Fatalf("load with both snapshots corrupt: %v", err)
+		}
+		if got := loaded.Projects["p1"].Name; got != "one" {
+			t.Fatalf("name after rebuild = %q, want one", got)
+		}
+	})
+}
+
+func TestStoreFallsBackToBackup(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspace("ws", 1000)
+	op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+		"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+	})
+	if err := w.Apply(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkspace(w); err != nil {
+		t.Fatal(err)
+	}
+	updated := w.Snapshot()
+	updated.Projects["p1"].Name = "two"
+	if err := s.SaveWorkspace(&updated); err != nil {
+		t.Fatal(err)
+	}
+	snapshotPath := filepath.Join(dir, "workspace.snapshot.json")
+	if err := os.WriteFile(snapshotPath, []byte("{bad}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.LoadWorkspace()
+	if err != nil {
+		t.Fatalf("load with corrupt primary: %v", err)
+	}
+	if got := loaded.Projects["p1"].Name; got != "one" {
+		t.Fatalf("name from backup = %q, want one", got)
+	}
+}
+
 func mustOp(t *testing.T, doc, device string, seq uint64, hlc HLC, typ string, payload any) Op {
 	t.Helper()
 	op, err := NewOp(doc, device, seq, hlc, typ, payload)

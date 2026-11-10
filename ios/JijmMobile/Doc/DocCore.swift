@@ -97,6 +97,80 @@ struct Payload: Codable {
     var attempt: Int? = nil
     var error: String? = nil
     var lastSeenMs: Int64? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case itemId
+        case hostId
+        case name
+        case path
+        case createdAt
+        case title
+        case projectId
+        case model
+        case effort
+        case mode
+        case updatedAt
+        case sessionId
+        case kind
+        case author
+        case hlc
+        case createdMs
+        case device
+        case seq
+        case text
+        case field
+        case value
+        case blobId
+        case mediaType
+        case w
+        case h
+        case state
+        case attempt
+        case error
+        case lastSeenMs
+    }
+
+}
+
+extension Payload {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        itemId = try container.decodeIfPresent(String.self, forKey: .itemId)
+        hostId = try container.decodeIfPresent(String.self, forKey: .hostId)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        path = try container.decodeIfPresent(String.self, forKey: .path)
+        createdAt = try container.decodeIfPresent(Int64.self, forKey: .createdAt)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        effort = try container.decodeIfPresent(String.self, forKey: .effort)
+        mode = try container.decodeIfPresent(String.self, forKey: .mode)
+        updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
+        sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        author = try container.decodeIfPresent(String.self, forKey: .author)
+        hlc = try container.decodeIfPresent(HLC.self, forKey: .hlc)
+        createdMs = try container.decodeIfPresent(Int64.self, forKey: .createdMs)
+        device = try container.decodeIfPresent(String.self, forKey: .device)
+        seq = try container.decodeIfPresent(UInt64.self, forKey: .seq)
+        text = try container.decodeIfPresent(String.self, forKey: .text)
+        field = try container.decodeIfPresent(String.self, forKey: .field)
+        if container.contains(.value) {
+            value = try container.decode(JSONValue.self, forKey: .value)
+        } else {
+            value = nil
+        }
+        blobId = try container.decodeIfPresent(String.self, forKey: .blobId)
+        mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType)
+        w = try container.decodeIfPresent(Int.self, forKey: .w)
+        h = try container.decodeIfPresent(Int.self, forKey: .h)
+        state = try container.decodeIfPresent(String.self, forKey: .state)
+        attempt = try container.decodeIfPresent(Int.self, forKey: .attempt)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        lastSeenMs = try container.decodeIfPresent(Int64.self, forKey: .lastSeenMs)
+    }
 }
 
 /// One document operation.
@@ -188,6 +262,14 @@ struct WorkspaceDoc: Codable {
         return copy
     }
 
+    /// Buffered out-of-order ops in deterministic (device, seq) order.
+    func pendingOps() -> [Op] {
+        pending.values.flatMap { $0.values }.sorted {
+            if $0.device != $1.device { return $0.device < $1.device }
+            return $0.seq < $1.seq
+        }
+    }
+
     mutating func apply(_ op: Op) throws {
         try op.validate()
         guard op.doc == "workspace" else { throw DocError.wrongDocument(op.doc) }
@@ -268,7 +350,9 @@ struct WorkspaceDoc: Codable {
             project.createdAt = createdAt
             fields["created_at"] = stamp
         }
-        project.fields = fields
+        if !fields.isEmpty {
+            project.fields = fields
+        }
         projects[id] = project
     }
 
@@ -313,7 +397,9 @@ struct WorkspaceDoc: Codable {
         if let updatedAt = payload.updatedAt, setField(&fields, "updated_at", stamp) {
             chat.updatedAt = updatedAt
         }
-        chat.fields = fields
+        if !fields.isEmpty {
+            chat.fields = fields
+        }
         chats[id] = chat
     }
 
@@ -352,7 +438,9 @@ struct WorkspaceDoc: Codable {
         if let lastSeenMs = payload.lastSeenMs, setField(&fields, "last_seen_ms", stamp) {
             host.lastSeenMs = lastSeenMs
         }
-        host.fields = fields
+        if !fields.isEmpty {
+            host.fields = fields
+        }
         hosts[id] = host
     }
 }
@@ -438,6 +526,14 @@ struct ChatDoc: Codable {
         var copy = self
         copy.pending = [:]
         return copy
+    }
+
+    /// Buffered out-of-order ops in deterministic (device, seq) order.
+    func pendingOps() -> [Op] {
+        pending.values.flatMap { $0.values }.sorted {
+            if $0.device != $1.device { return $0.device < $1.device }
+            return $0.seq < $1.seq
+        }
     }
 
     mutating func apply(_ op: Op) throws {
@@ -594,7 +690,7 @@ struct ChatDoc: Codable {
         item.exec = Exec(
             state: "queued",
             hostId: item.exec?.hostId,
-            attempt: attempt,
+            attempt: attempt == 0 ? nil : attempt,
             error: item.exec?.error,
             stamp: stamp
         )

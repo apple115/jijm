@@ -77,13 +77,13 @@ func (s *Store) LoadWorkspace() (*Workspace, error) {
 			return nil, err
 		}
 	} else if err := json.Unmarshal(data, w); err != nil {
-		bak, bakErr := os.ReadFile(path + ".bak")
-		if bakErr != nil {
-			return nil, fmt.Errorf("doc: decode workspace snapshot: %w", err)
-		}
+		// A corrupt snapshot falls back to .bak; if that is also unusable,
+		// rebuild from the op log instead of refusing to load.
 		w = NewWorkspace("", 0)
-		if err := json.Unmarshal(bak, w); err != nil {
-			return nil, fmt.Errorf("doc: decode workspace snapshot and backup: %w", err)
+		if bak, bakErr := os.ReadFile(path + ".bak"); bakErr == nil {
+			if bakErr := json.Unmarshal(bak, w); bakErr != nil {
+				w = NewWorkspace("", 0)
+			}
 		}
 	}
 	ops, err := s.ReadWorkspaceOps()
@@ -112,12 +112,14 @@ func (s *Store) ReadWorkspaceOps() ([]Op, error) {
 	return readOps(s.workspaceOpsPath())
 }
 
-// CompactWorkspace writes a fresh snapshot and clears the op log.
+// CompactWorkspace writes a fresh snapshot and clears the applied op log.
+// Ops still waiting on a sequence gap stay in the log so replay can buffer
+// them again.
 func (s *Store) CompactWorkspace(w *Workspace) error {
 	if err := s.SaveWorkspace(w); err != nil {
 		return err
 	}
-	return truncateFile(s.workspaceOpsPath())
+	return writeOps(s.workspaceOpsPath(), w.PendingOps())
 }
 
 // SaveChat writes one chat's materialized state.
@@ -153,13 +155,13 @@ func (s *Store) LoadChat(id string) (*ChatDoc, error) {
 			return nil, err
 		}
 	} else if err := json.Unmarshal(data, c); err != nil {
-		bak, bakErr := os.ReadFile(path + ".bak")
-		if bakErr != nil {
-			return nil, fmt.Errorf("doc: decode chat %s snapshot: %w", id, err)
-		}
+		// A corrupt snapshot falls back to .bak; if that is also unusable,
+		// rebuild from the op log instead of refusing to load.
 		c = NewChatDoc(id)
-		if err := json.Unmarshal(bak, c); err != nil {
-			return nil, fmt.Errorf("doc: decode chat %s snapshot and backup: %w", id, err)
+		if bak, bakErr := os.ReadFile(path + ".bak"); bakErr == nil {
+			if bakErr := json.Unmarshal(bak, c); bakErr != nil {
+				c = NewChatDoc(id)
+			}
 		}
 	}
 	ops, err := s.ReadChatOps(id)
@@ -193,12 +195,14 @@ func (s *Store) ReadChatOps(id string) ([]Op, error) {
 	return readOps(s.chatOpsPath(id))
 }
 
-// CompactChat writes a fresh chat snapshot and clears its op log.
+// CompactChat writes a fresh chat snapshot and clears the applied op log.
+// Ops still waiting on a sequence gap stay in the log so replay can buffer
+// them again.
 func (s *Store) CompactChat(c *ChatDoc) error {
 	if err := s.SaveChat(c); err != nil {
 		return err
 	}
-	return truncateFile(s.chatOpsPath(c.ChatID))
+	return writeOps(s.chatOpsPath(c.ChatID), c.PendingOps())
 }
 
 func readFileOrBackup(path string) ([]byte, error) {
@@ -251,6 +255,9 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 func appendOp(path string, op Op) error {
+	if err := repairOpLog(path); err != nil {
+		return err
+	}
 	data, err := json.Marshal(op)
 	if err != nil {
 		return fmt.Errorf("doc: marshal op: %w", err)
@@ -282,6 +289,7 @@ func readOps(path string) ([]Op, error) {
 	if len(data) == 0 {
 		return nil, nil
 	}
+	endsWithNewline := data[len(data)-1] == '\n'
 	lines := bytes.Split(data, []byte("\n"))
 	last := -1
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -297,7 +305,7 @@ func readOps(path string) ([]Op, error) {
 		}
 		var op Op
 		if err := json.Unmarshal(line, &op); err != nil {
-			if i == last {
+			if i == last && !endsWithNewline {
 				// A crash can leave a partial final line; the snapshot plus
 				// the earlier ops are still a consistent state.
 				continue
@@ -307,6 +315,42 @@ func readOps(path string) ([]Op, error) {
 		ops = append(ops, op)
 	}
 	return ops, nil
+}
+
+// repairOpLog drops a partial final line before the next append. Without
+// this, the new op would be concatenated onto the partial JSON.
+func repairOpLog(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if len(data) == 0 || data[len(data)-1] == '\n' {
+		return nil
+	}
+	if idx := bytes.LastIndexByte(data, '\n'); idx >= 0 {
+		return os.Truncate(path, int64(idx+1))
+	}
+	return os.Truncate(path, 0)
+}
+
+// writeOps atomically replaces an op log with the given ops.
+func writeOps(path string, ops []Op) error {
+	if len(ops) == 0 {
+		return truncateFile(path)
+	}
+	var buf bytes.Buffer
+	for _, op := range ops {
+		data, err := json.Marshal(op)
+		if err != nil {
+			return fmt.Errorf("doc: marshal op: %w", err)
+		}
+		buf.Write(data)
+		buf.WriteByte('\n')
+	}
+	return writeFileAtomic(path, buf.Bytes(), 0600)
 }
 
 func truncateFile(path string) error {

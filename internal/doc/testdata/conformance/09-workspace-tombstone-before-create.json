@@ -1,0 +1,53 @@
+{
+  "name": "workspace tombstone before create",
+  "doc": "workspace",
+  "initial": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {},
+    "chats": {},
+    "hosts": {},
+    "vv": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "a",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 0},
+      "type": "project.delete",
+      "payload": {"id": "p1"}
+    },
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "b",
+      "seq": 1,
+      "hlc": {"ms": 101, "counter": 0},
+      "type": "project.upsert",
+      "payload": {"id": "p1", "name": "late"}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {
+      "p1": {
+        "name": "",
+        "host_id": "",
+        "path": "",
+        "created_at": 0,
+        "deleted": true,
+        "fields": {
+          "deleted": {"hlc": {"ms": 100, "counter": 0}, "device": "a"}
+        }
+      }
+    },
+    "chats": {},
+    "hosts": {},
+    "vv": {"a": 1, "b": 1}
+  }
+}

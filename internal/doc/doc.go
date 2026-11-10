@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 )
 
 // Schema is the document and operation schema version.
@@ -133,6 +134,23 @@ func (p pendingOps) take(device string, seq uint64) (Op, bool) {
 		delete(bySeq, seq)
 	}
 	return op, ok
+}
+
+// sorted returns the buffered ops in a deterministic (device, seq) order.
+func (p pendingOps) sorted() []Op {
+	var ops []Op
+	for _, bySeq := range p {
+		for _, op := range bySeq {
+			ops = append(ops, op)
+		}
+	}
+	sort.Slice(ops, func(i, j int) bool {
+		if ops[i].Device != ops[j].Device {
+			return ops[i].Device < ops[j].Device
+		}
+		return ops[i].Seq < ops[j].Seq
+	})
+	return ops
 }
 
 // setField applies an LWW field update and reports whether it won.

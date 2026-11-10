@@ -54,17 +54,14 @@ struct DocStore {
     func loadWorkspace() throws -> WorkspaceDoc {
         let path = workspaceSnapshotPath
         var workspace = WorkspaceDoc(workspaceId: "", createdAt: 0)
-        if let data = readFileOrBackup(path) {
+        if let data = try readFileOrBackup(path) {
             do {
                 workspace = try makeDecoder().decode(WorkspaceDoc.self, from: data)
-            } catch let primaryError {
-                guard let backup = FileManager.default.contents(atPath: path + ".bak") else {
-                    throw DocStoreError.decodeSnapshot("workspace", primaryError)
-                }
-                do {
-                    workspace = try makeDecoder().decode(WorkspaceDoc.self, from: backup)
-                } catch let backupError {
-                    throw DocStoreError.decodeSnapshotAndBackup("workspace", backupError)
+            } catch {
+                workspace = WorkspaceDoc(workspaceId: "", createdAt: 0)
+                if let backup = readBackup(path),
+                   let decoded = try? makeDecoder().decode(WorkspaceDoc.self, from: backup) {
+                    workspace = decoded
                 }
             }
         }
@@ -87,7 +84,7 @@ struct DocStore {
 
     func compactWorkspace(_ workspace: WorkspaceDoc) throws {
         try saveWorkspace(workspace)
-        try truncateFile(workspaceOpsPath)
+        try writeOps(workspaceOpsPath, workspace.pendingOps())
     }
 
     // MARK: - Chat
@@ -104,17 +101,14 @@ struct DocStore {
         guard validChatID(id) else { throw DocStoreError.invalidChatID(id) }
         let path = chatSnapshotPath(id)
         var chat = ChatDoc(chatId: id)
-        if let data = readFileOrBackup(path) {
+        if let data = try readFileOrBackup(path) {
             do {
                 chat = try makeDecoder().decode(ChatDoc.self, from: data)
-            } catch let primaryError {
-                guard let backup = FileManager.default.contents(atPath: path + ".bak") else {
-                    throw DocStoreError.decodeSnapshot("chat \(id)", primaryError)
-                }
-                do {
-                    chat = try makeDecoder().decode(ChatDoc.self, from: backup)
-                } catch let backupError {
-                    throw DocStoreError.decodeSnapshotAndBackup("chat \(id)", backupError)
+            } catch {
+                chat = ChatDoc(chatId: id)
+                if let backup = readBackup(path),
+                   let decoded = try? makeDecoder().decode(ChatDoc.self, from: backup) {
+                    chat = decoded
                 }
             }
         }
@@ -140,7 +134,7 @@ struct DocStore {
 
     func compactChat(_ chat: ChatDoc) throws {
         try saveChat(chat)
-        try truncateFile(chatOpsPath(chat.chatId))
+        try writeOps(chatOpsPath(chat.chatId), chat.pendingOps())
     }
 
     // MARK: - Paths
@@ -194,15 +188,26 @@ struct DocStore {
 
     // MARK: - Files
 
-    private func readFileOrBackup(_ path: String) -> Data? {
-        if let data = FileManager.default.contents(atPath: path) {
-            return data
+    private func readFileOrBackup(_ path: String) throws -> Data? {
+        if FileManager.default.fileExists(atPath: path) {
+            return try Data(contentsOf: URL(fileURLWithPath: path))
         }
-        return FileManager.default.contents(atPath: path + ".bak")
+        let backupPath = path + ".bak"
+        if FileManager.default.fileExists(atPath: backupPath) {
+            return try Data(contentsOf: URL(fileURLWithPath: backupPath))
+        }
+        return nil
+    }
+
+    private func readBackup(_ path: String) -> Data? {
+        let backupPath = path + ".bak"
+        guard FileManager.default.fileExists(atPath: backupPath) else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: backupPath))
     }
 
     private func backupFile(_ path: String) throws {
-        guard let data = FileManager.default.contents(atPath: path) else { return }
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
         try writeFileAtomic(path + ".bak", data)
     }
 
@@ -212,6 +217,7 @@ struct DocStore {
     }
 
     private func appendOp(_ path: String, _ op: Op) throws {
+        try repairOpLog(path)
         var data = try makeOpEncoder().encode(op)
         data.append(0x0A)
         if !FileManager.default.fileExists(atPath: path) {
@@ -227,9 +233,10 @@ struct DocStore {
     }
 
     private func readOps(_ path: String) throws -> [Op] {
-        guard let data = FileManager.default.contents(atPath: path), !data.isEmpty else {
-            return []
-        }
+        guard FileManager.default.fileExists(atPath: path) else { return [] }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        guard !data.isEmpty else { return [] }
+        let endsWithNewline = data.last == 0x0A
         let lines = String(decoding: data, as: UTF8.self)
             .split(separator: "\n", omittingEmptySubsequences: false)
         var last = -1
@@ -245,7 +252,7 @@ struct DocStore {
             do {
                 ops.append(try makeDecoder().decode(Op.self, from: Data(line.utf8)))
             } catch let error {
-                if index == last {
+                if index == last && !endsWithNewline {
                     // A crash can leave a partial final line; the snapshot plus
                     // the earlier ops are still a consistent state.
                     continue
@@ -254,6 +261,36 @@ struct DocStore {
             }
         }
         return ops
+    }
+
+    private func repairOpLog(_ path: String) throws {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        if data.isEmpty || data.last == 0x0A { return }
+        let keep: Int
+        if let lastNewline = data.lastIndex(of: 0x0A) {
+            keep = data.prefix(through: lastNewline).count
+        } else {
+            keep = 0
+        }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: UInt64(keep))
+        try handle.synchronize()
+    }
+
+    private func writeOps(_ path: String, _ ops: [Op]) throws {
+        if ops.isEmpty {
+            try truncateFile(path)
+            return
+        }
+        var data = Data()
+        let encoder = makeOpEncoder()
+        for op in ops {
+            data.append(try encoder.encode(op))
+            data.append(0x0A)
+        }
+        try writeFileAtomic(path, data)
     }
 
     private func truncateFile(_ path: String) throws {

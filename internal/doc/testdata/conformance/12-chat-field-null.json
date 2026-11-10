@@ -1,0 +1,49 @@
+{
+  "name": "chat item field carries a null value",
+  "doc": "chat",
+  "initial": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {},
+    "items": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 0},
+      "type": "item.add",
+      "payload": {"id": "i1", "kind": "tool", "author": "h1", "created_ms": 1000}
+    },
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 2,
+      "hlc": {"ms": 101, "counter": 0},
+      "type": "item.field",
+      "payload": {"id": "i1", "field": "ok", "value": null}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {"a": 2},
+    "items": {
+      "i1": {
+        "kind": "tool",
+        "author": "h1",
+        "hlc": {"ms": 100, "counter": 0},
+        "created_ms": 1000,
+        "fields": {
+          "ok": {
+            "value": null,
+            "stamp": {"hlc": {"ms": 101, "counter": 0}, "device": "a"}
+          }
+        }
+      }
+    }
+  }
+}
