@@ -326,13 +326,13 @@ func TestBuildLegacyFixture(t *testing.T) {
 		seen[it.ID] = true
 	}
 
-	if items[0].Author != "user" || items[0].CreatedMS != time.Date(2026, 11, 4, 8, 22, 56, 87_000_000, time.UTC).UnixMilli() {
+	if items[0].Author != in.LegacyDeviceID || items[0].CreatedMS != time.Date(2026, 11, 4, 8, 22, 56, 87_000_000, time.UTC).UnixMilli() {
 		t.Errorf("user row = %+v", items[0])
 	}
 
 	bash := items[2]
-	if bash.Author != "assistant" {
-		t.Errorf("tool author = %q, want assistant", bash.Author)
+	if bash.Author != in.DeviceID {
+		t.Errorf("tool author = %q, want the chat host %q", bash.Author, in.DeviceID)
 	}
 	if got := fieldString(t, bash, "tool_name"); got != "Bash" {
 		t.Errorf("tool_name = %q, want Bash", got)
@@ -378,7 +378,7 @@ func TestBuildLegacyFixture(t *testing.T) {
 	}
 
 	notice := items[5]
-	if notice.Kind != "notice" || notice.Author != "system" {
+	if notice.Kind != "notice" || notice.Author != in.DeviceID {
 		t.Errorf("system row = %+v", notice)
 	}
 	if fieldBool(t, notice, "is_err") {
@@ -492,6 +492,45 @@ func TestBuildMissingTranscript(t *testing.T) {
 	}
 	if res.Stats.Items != 0 {
 		t.Fatalf("Stats.Items = %d, want 0", res.Stats.Items)
+	}
+}
+
+// TestBuildSkipsUnreadableTranscript covers one chat whose transcript cannot
+// be read (a directory here, a permission error in the field): it must not
+// abort the import of every other chat.
+func TestBuildSkipsUnreadableTranscript(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "good.jsonl")
+	line := `{"type":"user","uuid":"u1","message":{"role":"user","content":"hello"}}`
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := Input{
+		WorkspaceID:    "w",
+		DeviceID:       "dddddddddddddddd",
+		LegacyDeviceID: "mmmmmmmmmmmmmmmm",
+		NowMS:          1,
+		Chats: []Chat{
+			{ID: "good", Created: 1},
+			{ID: "bad", Created: 1},
+		},
+		TranscriptPath: map[string]string{
+			"good": path,
+			"bad":  t.TempDir(),
+		},
+	}
+	res, err := Build(in)
+	if err != nil {
+		t.Fatalf("one unreadable transcript aborted the build: %v", err)
+	}
+	if res.Stats.Skipped != 1 {
+		t.Fatalf("Stats.Skipped = %d, want 1", res.Stats.Skipped)
+	}
+	if len(res.ChatOps["good"]) == 0 {
+		t.Fatal("the readable chat was not imported")
+	}
+	if _, ok := res.ChatOps["bad"]; ok {
+		t.Fatalf("the unreadable chat produced ops: %v", res.ChatOps["bad"])
 	}
 }
 

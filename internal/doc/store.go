@@ -187,6 +187,23 @@ func (s *Store) AppendChatOp(id string, op Op) error {
 	return appendOp(s.chatOpsPath(id), op)
 }
 
+// DeleteChat removes one chat document's snapshot, backup and op log. A
+// missing file is not an error, so deletion can be retried after a partial
+// removal.
+func (s *Store) DeleteChat(id string) error {
+	if !validChatID(id) {
+		return fmt.Errorf("doc: invalid chat id %q", id)
+	}
+	snapshot := s.chatSnapshotPath(id)
+	var firstErr error
+	for _, path := range []string{snapshot, snapshot + ".bak", s.chatOpsPath(id)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // ReadChatOps reads one chat's op log.
 func (s *Store) ReadChatOps(id string) ([]Op, error) {
 	if !validChatID(id) {

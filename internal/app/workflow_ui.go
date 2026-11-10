@@ -58,6 +58,10 @@ func (a *App) docStore() DocStore {
 	if a.localDocs != nil {
 		return a.localDocs
 	}
+	if a.localDocsFailed {
+		// The private layer is unavailable; hc is read-only after migration.
+		return nil
+	}
 	if a.hc == nil {
 		return nil
 	}

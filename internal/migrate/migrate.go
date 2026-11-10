@@ -91,6 +91,9 @@ type Stats struct {
 	Chats     int
 	Items     int
 	Truncated int
+	// Skipped counts chats whose transcript existed but could not be read.
+	// One bad file must not block every other chat's history.
+	Skipped int
 }
 
 // Build converts the legacy documents into ops. Ops are authored by
@@ -143,6 +146,7 @@ func Build(in Input) (Result, error) {
 		}
 	}
 
+	hostByChat := make(map[string]string, len(in.Chats))
 	for _, c := range in.Chats {
 		created := secondsToMS(c.Created, in.NowMS)
 		updated := c.Updated
@@ -157,6 +161,7 @@ func Build(in Input) (Result, error) {
 				host = h
 			}
 		}
+		hostByChat[c.ID] = host
 		if err := add("chat.upsert", doc.HLC{MS: created}, chatPayload{
 			ID: c.ID, HostID: host, Title: c.Title, ProjectID: c.ProjectID,
 			Model: c.Model, Effort: c.Effort, Mode: c.Mode,
@@ -182,9 +187,13 @@ func Build(in Input) (Result, error) {
 		if path == "" {
 			continue
 		}
-		ops, items, truncated, found, err := buildChat(c, path, capBytes, in.LegacyDeviceID)
+		ops, items, truncated, found, err := buildChat(c, path, capBytes, in.LegacyDeviceID, hostByChat[c.ID])
 		if err != nil {
-			return Result{}, fmt.Errorf("migrate: chat %q: %w", c.ID, err)
+			// A single unreadable transcript (permission, I/O error, a path
+			// that is a directory) must not block every other chat's history.
+			// Record it and let the caller report the partial import.
+			res.Stats.Skipped++
+			continue
 		}
 		if !found {
 			continue
@@ -238,8 +247,10 @@ type itemAddPayload struct {
 }
 
 type itemTextPayload struct {
-	ID   string `json:"id"`
-	Text string `json:"text"`
+	ID     string `json:"id"`
+	Device string `json:"device,omitempty"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Text   string `json:"text"`
 }
 
 type itemFieldPayload struct {
@@ -281,7 +292,8 @@ func secondsToMS(sec, nowMS int64) int64 {
 type chatBuilder struct {
 	chatID    string
 	sessionID string
-	device    string
+	device    string // migration author, used for user rows and text chunks
+	host      string // the chat's bound host, used for assistant/tool/notice rows
 	ops       []doc.Op
 	seq       uint64
 	items     int
@@ -308,10 +320,20 @@ func (b *chatBuilder) addItem(id, kind, author string, createdMS int64, hlc doc.
 	return nil
 }
 
+// addText appends one item's text. The chunk carries an explicit, stable
+// (device, seq) key: a retried migration may renumber its op envelopes when
+// the transcript tail window moved, but the same item's text must stay one
+// chunk instead of being appended again.
+func (b *chatBuilder) addText(id, text string, hlc doc.HLC) error {
+	return b.add("item.text", hlc, itemTextPayload{
+		ID: id, Device: b.device, Seq: 1, Text: text,
+	})
+}
+
 // buildChat streams one transcript and returns its ops. A missing file is
 // reported as not found rather than an error. found is true once the file was
 // opened, even when it held no replayable lines.
-func buildChat(c Chat, path string, capBytes int64, device string) (ops []doc.Op, items int, truncated, found bool, err error) {
+func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []doc.Op, items int, truncated, found bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -329,7 +351,7 @@ func buildChat(c Chat, path string, capBytes int64, device string) (ops []doc.Op
 		return nil, 0, false, true, fmt.Errorf("transcript path %q is a directory", path)
 	}
 
-	b := &chatBuilder{chatID: c.ID, sessionID: c.SessionID, device: device}
+	b := &chatBuilder{chatID: c.ID, sessionID: c.SessionID, device: device, host: host}
 
 	start := int64(0)
 	onBoundary := true
@@ -362,10 +384,10 @@ func buildChat(c Chat, path string, capBytes int64, device string) (ops []doc.Op
 	if truncated {
 		hlc := b.clock.next(time.Time{})
 		id := stableID("truncated", c.ID, c.SessionID)
-		if err := b.addItem(id, "notice", "system", 0, hlc); err != nil {
+		if err := b.addItem(id, "notice", b.host, 0, hlc); err != nil {
 			return nil, 0, true, true, err
 		}
-		if err := b.add("item.text", hlc, itemTextPayload{ID: id, Text: TruncatedNotice}); err != nil {
+		if err := b.addText(id, TruncatedNotice, hlc); err != nil {
 			return nil, 0, true, true, err
 		}
 		if err := b.add("item.field", hlc, itemFieldPayload{ID: id, Field: "is_err", Value: false}); err != nil {
@@ -413,11 +435,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 
 		switch {
 		case it.ToolName != "":
-			author := it.Role
-			if author == "" {
-				author = "assistant"
-			}
-			if err := b.addItem(id, "tool", author, unixMS(it.Time), hlc); err != nil {
+			if err := b.addItem(id, "tool", b.host, unixMS(it.Time), hlc); err != nil {
 				return err
 			}
 			if err := b.add("item.field", hlc, itemFieldPayload{ID: id, Field: "tool_name", Value: it.ToolName}); err != nil {
@@ -458,7 +476,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 			}
 
 		case it.Images > 0 && it.Role == "user":
-			if err := b.addItem(id, "user", "user", unixMS(it.Time), hlc); err != nil {
+			if err := b.addItem(id, "user", b.device, unixMS(it.Time), hlc); err != nil {
 				return err
 			}
 			for k := range it.Images {
@@ -470,10 +488,10 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 			}
 
 		case it.Text != "" && it.Role == "system":
-			if err := b.addItem(id, "notice", "system", unixMS(it.Time), hlc); err != nil {
+			if err := b.addItem(id, "notice", b.host, unixMS(it.Time), hlc); err != nil {
 				return err
 			}
-			if err := b.add("item.text", hlc, itemTextPayload{ID: id, Text: it.Text}); err != nil {
+			if err := b.addText(id, it.Text, hlc); err != nil {
 				return err
 			}
 			if err := b.add("item.field", hlc, itemFieldPayload{ID: id, Field: "is_err", Value: false}); err != nil {
@@ -482,17 +500,15 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 
 		case it.Text != "":
 			kind := "assistant"
+			author := b.host
 			if it.Role == "user" {
 				kind = "user"
-			}
-			author := it.Role
-			if author == "" {
-				author = kind
+				author = b.device
 			}
 			if err := b.addItem(id, kind, author, unixMS(it.Time), hlc); err != nil {
 				return err
 			}
-			if err := b.add("item.text", hlc, itemTextPayload{ID: id, Text: it.Text}); err != nil {
+			if err := b.addText(id, it.Text, hlc); err != nil {
 				return err
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"jijm/internal/hc"
+	"jijm/internal/migrate"
 )
 
 // legacyHCStore is the read-only stand-in for the hc document server the
@@ -424,6 +426,87 @@ func TestLegacyMigrationHoldsPlaceholderChat(t *testing.T) {
 	}
 }
 
+// TestLegacyMigrationHoldsPlaceholderWithRunningApp reproduces production
+// startup ordering: the app has a run context and restores a session id, so
+// the startup chat's sidecar starts before migration. Starting a sidecar is
+// not the person using the chat, and must not let the placeholder into the
+// workspace ahead of the import.
+func TestLegacyMigrationHoldsPlaceholderWithRunningApp(t *testing.T) {
+	docsDir := t.TempDir()
+	t.Setenv("JIJM_DOCS", docsDir)
+	posted := make(chan func(), 64)
+	a := New("")
+	a.post = func(fn func()) { posted <- fn }
+	a.runCtx = context.Background()
+	a.restoreSessionID = "sess-legacy-1"
+
+	a.openLocalDocuments()
+	if a.localDocs == nil {
+		t.Fatal("openLocalDocuments did not open the service")
+	}
+	a.loadProjects()
+	a.loadChats()
+	drainPosts(t, posted)
+	// The save started by applyLoadedChats runs in a goroutine; wait for it
+	// so a late write cannot make this assertion race.
+	deadline := time.After(2 * time.Second)
+	for a.chatsSaving {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("the chat save did not settle")
+		}
+	}
+	drainPosts(t, posted)
+
+	if chats := a.localDocs.ChatList(); len(chats) != 0 {
+		t.Fatalf("the startup placeholder reached the workspace before migration: %+v", chats)
+	}
+}
+
+// TestLegacyMigrationHoldsStartupChatWithNotice covers a sidecar that failed
+// to start before migration: the failure notice is not the person using the
+// chat, so the startup chat must stay out of the workspace.
+func TestLegacyMigrationHoldsStartupChatWithNotice(t *testing.T) {
+	docsDir := t.TempDir()
+	t.Setenv("JIJM_DOCS", docsDir)
+	posted := make(chan func(), 64)
+	a := New("")
+	a.post = func(fn func()) { posted <- fn }
+
+	a.openLocalDocuments()
+	if a.localDocs == nil {
+		t.Fatal("openLocalDocuments did not open the service")
+	}
+	a.loadProjects()
+	a.loadChats()
+	drainPosts(t, posted)
+
+	c := a.active()
+	if c == nil {
+		t.Fatal("no active chat")
+	}
+	c.items = append(c.items, ChatItem{
+		ID: "notice:startup", Kind: ChatNotice, Text: "sidecar failed", IsErr: true,
+	})
+	a.saveChats()
+	deadline := time.After(2 * time.Second)
+	for a.chatsSaving {
+		select {
+		case fn := <-posted:
+			fn()
+		case <-deadline:
+			t.Fatal("the chat save did not settle")
+		}
+	}
+	drainPosts(t, posted)
+
+	if chats := a.localDocs.ChatList(); len(chats) != 0 {
+		t.Fatalf("a startup notice released the pre-migration hold: %+v", chats)
+	}
+}
+
 // TestLegacyMigrationHoldsRenamedStartupChat covers a rename before the
 // migration: a chosen name makes the chat real, so it is written even
 // though it has no message, and a restart without hc still finds it.
@@ -477,6 +560,144 @@ func TestLegacyMigrationHoldsRenamedStartupChat(t *testing.T) {
 	}
 	if got.meta.Title != "kept across restart" {
 		t.Fatalf("restored title = %q", got.meta.Title)
+	}
+}
+
+// TestLegacyMigrationDeviceIsPerInstall keeps two desktops' migration ops in
+// different sequence spaces. A fixed author would collide when their
+// workspaces later sync, and one side's imported metadata would be dropped.
+func TestLegacyMigrationDeviceIsPerInstall(t *testing.T) {
+	first := legacyMigrationDeviceFor("1111111111111111")
+	second := legacyMigrationDeviceFor("2222222222222222")
+	if !isLowerHex(first, 16) || !isLowerHex(second, 16) {
+		t.Fatalf("migration device ids = %q, %q; want 16 lowercase hex", first, second)
+	}
+	if first == second {
+		t.Fatalf("two installs share migration device id %q", first)
+	}
+	if again := legacyMigrationDeviceFor("1111111111111111"); again != first {
+		t.Fatalf("migration device id is not stable: %q then %q", first, again)
+	}
+}
+
+// TestLegacyMigrationResumesAfterTailShift covers a failed import that is
+// retried after the transcript grew past the cap: the tail window now starts
+// later, so every old op's sequence shifts. Re-importing must add the new
+// rows and must not append a second text chunk to rows already imported.
+func TestLegacyMigrationResumesAfterTailShift(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	const chatID = "c1c1c1c1"
+	chat := migrate.Chat{ID: chatID, Title: "resume", SessionID: "sess-resume"}
+	line := func(uuid, text string) string {
+		return fmt.Sprintf(`{"type":"user","uuid":%q,"timestamp":"2026-11-04T08:22:56Z","message":{"role":"user","content":%q}}`, uuid, text)
+	}
+	old := []string{line("u1", "one"), line("u2", "two"), line("u3", "three")}
+	newLine := line("u4", "four")
+	dir := t.TempDir()
+	writeLines := func(name string, lines []string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+		return path
+	}
+	build := func(path string, capBytes int64) migrate.Result {
+		t.Helper()
+		res, err := migrate.Build(migrate.Input{
+			WorkspaceID:    svc.WorkspaceID(),
+			DeviceID:       svc.DeviceID(),
+			LegacyDeviceID: "aaaaaaaaaaaaaaaa",
+			NowMS:          1762300000000,
+			Chats:          []migrate.Chat{chat},
+			TranscriptPath: map[string]string{chatID: path},
+			CapBytes:       capBytes,
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		return res
+	}
+
+	firstPath := writeLines("first.jsonl", old)
+	first := build(firstPath, 1<<20)
+	if err := svc.ImportChatOps(chatID, first.ChatOps[chatID]); err != nil {
+		t.Fatalf("first ImportChatOps: %v", err)
+	}
+
+	// The retry sees a new leading line and a new trailing line. With the
+	// cap covering only the last three records, the window starts at "two"
+	// and every op shifts.
+	secondPath := writeLines("second.jsonl", append([]string{line("u0", "before")}, append(old, newLine)...))
+	capBytes := int64(len(old[1]) + 1 + len(old[2]) + 1 + len(newLine) + 1)
+	second := build(secondPath, capBytes)
+	if err := svc.ImportChatOps(chatID, second.ChatOps[chatID]); err != nil {
+		t.Fatalf("second ImportChatOps: %v", err)
+	}
+
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	texts := make(map[string]int)
+	for _, item := range items {
+		if item.Kind == ChatUser {
+			texts[item.Text]++
+		}
+	}
+	for _, want := range []string{"one", "two", "three", "four"} {
+		if texts[want] != 1 {
+			t.Fatalf("user text %q appears %d times, want once: %+v", want, texts[want], items)
+		}
+	}
+	if texts[migrate.TruncatedNotice] != 0 {
+		t.Fatalf("the truncation notice was counted as a user row: %+v", items)
+	}
+}
+
+// TestLegacyMigrationResumesAfterWorkspaceListShift covers the workspace
+// half of a retried build: a project inserted at the front shifts every op's
+// sequence, and the retry must still import the new projects.
+func TestLegacyMigrationResumesAfterWorkspaceListShift(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	project := func(id string) migrate.Project {
+		return migrate.Project{ID: id, Name: id, Path: "/" + id, Created: 1762300000}
+	}
+	build := func(projects []migrate.Project) migrate.Result {
+		t.Helper()
+		res, err := migrate.Build(migrate.Input{
+			WorkspaceID:    svc.WorkspaceID(),
+			DeviceID:       svc.DeviceID(),
+			LegacyDeviceID: "aaaaaaaaaaaaaaaa",
+			NowMS:          1762300000000,
+			Projects:       projects,
+		})
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		return res
+	}
+
+	first := build([]migrate.Project{project("p1"), project("p2")})
+	if err := svc.ImportWorkspaceOps(first.WorkspaceOps); err != nil {
+		t.Fatalf("first ImportWorkspaceOps: %v", err)
+	}
+	second := build([]migrate.Project{project("p0"), project("p1"), project("p2"), project("p3")})
+	if err := svc.ImportWorkspaceOps(second.WorkspaceOps); err != nil {
+		t.Fatalf("second ImportWorkspaceOps: %v", err)
+	}
+
+	got := make(map[string]bool)
+	for _, p := range svc.ProjectList() {
+		got[p.ID] = true
+	}
+	for _, want := range []string{"p0", "p1", "p2", "p3"} {
+		if !got[want] {
+			t.Fatalf("project %q is missing after the shifted retry: %+v", want, svc.ProjectList())
+		}
+	}
+	if len(got) != 4 {
+		t.Fatalf("projects after the shifted retry = %+v", svc.ProjectList())
 	}
 }
 

@@ -161,8 +161,12 @@ func (c *chatState) isPlaceholderChat() bool {
 	if c == nil || !c.placeholder {
 		return false
 	}
-	return len(c.items) == 0 && c.orch == nil && len(c.pending) == 0 &&
-		c.seq == 0 && !c.sending && !c.orchWorking && !c.orchStarting &&
+	// A sidecar that has merely started is not evidence of use: production
+	// starts the startup chat's sidecar before the migration runs. Only a
+	// row, a queued turn, a send, a draft or a worker proves the person used
+	// this chat.
+	return len(c.items) == 0 && len(c.pending) == 0 &&
+		c.seq == 0 && !c.sending && !c.orchWorking &&
 		strings.TrimSpace(c.draft) == ""
 }
 

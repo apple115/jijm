@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"jijm/internal/doc"
+	"jijm/internal/hc"
 )
 
 // mustOpenLocalDocs opens a service on dir and closes it at test cleanup.
@@ -300,6 +302,43 @@ func TestLocalDocsDeleteWritesTombstone(t *testing.T) {
 	}
 }
 
+// TestLocalDocsDeleteChatRemovesDocument covers the local half of deletion:
+// once the workspace tombstone is written, the chat's document must not stay
+// on disk as readable history.
+func TestLocalDocsDeleteChatRemovesDocument(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const chatID = "c1c1c1c1"
+	writeLocalChats(t, svc, []Chat{{
+		ID: chatID, Title: "delete me", Created: 1762764000, Updated: 1762764000000,
+	}})
+	if _, err := svc.AppendChatItem(chatID, ChatItem{
+		ID: "msg:1", Kind: ChatUser, Text: "hello", Time: time.UnixMilli(1762764000000),
+	}); err != nil {
+		t.Fatalf("AppendChatItem: %v", err)
+	}
+	if err := svc.store.SaveChat(svc.chats[chatID]); err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+	snapshot := filepath.Join(dir, "chat-"+chatID+".snapshot.json")
+	ops := filepath.Join(dir, "chat-"+chatID+".ops.jsonl")
+	for _, path := range []string{snapshot, ops} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("chat document %s is missing before deletion: %v", path, err)
+		}
+	}
+
+	writeLocalChats(t, svc, nil)
+	for _, path := range []string{snapshot, ops} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("chat document %s survived deletion: %v", path, err)
+		}
+	}
+	if items, err := svc.LoadChatItems(chatID); err != nil || len(items) != 0 {
+		t.Fatalf("LoadChatItems after deletion = %+v, %v; want empty", items, err)
+	}
+}
+
 func TestLocalDocsVersionConflict(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -458,6 +497,39 @@ func TestLocalDocsImportsOps(t *testing.T) {
 	}
 }
 
+// TestLocalDocsPartialImportMovesCAS covers a migration that applies some
+// workspace ops and then fails: a list write captured before the import must
+// not succeed and tombstone the rows the import already applied.
+func TestLocalDocsPartialImportMovesCAS(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	version := localProjectsVersion(t, svc)
+	legacy := "aaaaaaaaaaaaaaaa"
+	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
+
+	projectOp, err := doc.NewOp("workspace", legacy, 1, hlc, "project.upsert", map[string]any{
+		"id": "1a2b3c4d", "name": "imported", "path": "/imported", "host_id": legacy,
+		"created_at": int64(1762764000000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOp, err := doc.NewOp("workspace", legacy, 2, hlc, "bogus", map[string]any{"id": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportWorkspaceOps([]doc.Op{projectOp, badOp}); err == nil {
+		t.Fatal("ImportWorkspaceOps accepted an unsupported op")
+	}
+
+	if _, err := svc.DocSet(context.Background(), ProjectsDoc, projectsDoc{}, version); !isVersionConflict(err) {
+		t.Fatalf("DocSet after a partial import = %v, want a version conflict", err)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].ID != "1a2b3c4d" {
+		t.Fatalf("the stale list write changed the imported projects: %+v", got)
+	}
+}
+
 func TestLocalDocsUnknownDocumentIsNotFound(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)
@@ -483,5 +555,94 @@ func TestLocalDocsDocStoreSeam(t *testing.T) {
 	a.docsOverride = override
 	if a.docStore() != override {
 		t.Fatal("docStore ignored docsOverride")
+	}
+}
+
+// TestLocalDocsRefusesSecondInstance covers two jijm processes sharing one
+// docs directory: both would mint the same device id and sequence numbers, so
+// the second must not open the same logs.
+func TestLocalDocsRefusesSecondInstance(t *testing.T) {
+	dir := t.TempDir()
+	first := mustOpenLocalDocs(t, dir)
+
+	if _, err := openLocalDocs(dir); err == nil {
+		t.Fatal("a second service opened a docs directory already in use")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	second := mustOpenLocalDocs(t, dir)
+	if second == nil {
+		t.Fatal("the docs directory did not reopen after the first instance closed")
+	}
+}
+
+// TestLocalDocsSkipsUnreadableChatDoc covers one corrupt chat op log: the
+// workspace and the other chats must still open, and the damaged chat must
+// keep reporting an error instead of being replaced by an empty document.
+func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	if _, err := svc.AppendChatItem("aaaaaaaa", ChatItem{Kind: ChatUser, Text: "kept"}); err != nil {
+		t.Fatalf("AppendChatItem: %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "chat-bbbbbbbb.ops.jsonl"), []byte("{broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := openLocalDocs(dir)
+	if err != nil {
+		t.Fatalf("one unreadable chat document blocked the local layer: %v", err)
+	}
+	defer reopened.Close()
+	if reopened.LoadWarning() == nil {
+		t.Fatal("the unreadable chat document was not reported")
+	}
+	items, err := reopened.LoadChatItems("aaaaaaaa")
+	if err != nil {
+		t.Fatalf("the healthy chat did not load: %v", err)
+	}
+	if len(items) != 1 || items[0].Text != "kept" {
+		t.Fatalf("healthy chat items = %+v", items)
+	}
+	if _, err := reopened.LoadChatItems("bbbbbbbb"); err == nil {
+		t.Fatal("the unreadable chat loaded as an empty document")
+	}
+}
+
+// TestLocalDocsOpenFailureKeepsHCReadOnly covers a workspace that cannot be
+// read even after the store's .bak/ops fallback: the app must warn that
+// history will not be saved and must not fall back to writing hc documents,
+// where the next local start would never read it.
+func TestLocalDocsOpenFailureKeepsHCReadOnly(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "workspace.snapshot.json"), []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "workspace.ops.jsonl"), []byte("{broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JIJM_DOCS", dir)
+	a := New("")
+	a.hc = hc.New(hc.Options{})
+	a.openLocalDocuments()
+
+	if a.localDocs != nil {
+		t.Fatal("openLocalDocuments opened a workspace that cannot be read")
+	}
+	if a.docStore() != nil {
+		t.Fatal("a failed local layer fell back to writing hc documents")
+	}
+	found := false
+	for _, n := range a.notices {
+		if strings.Contains(n.text, "不会保存聊天记录") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no warning that history will not be saved: %+v", a.notices)
 	}
 }

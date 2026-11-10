@@ -471,13 +471,14 @@ func (a *App) saveChats() {
 	}
 	chats := a.chatMetas()
 	// While the legacy migration has not run, the untouched startup chat
-	// stays out of the workspace document. A chat the person used (typed
-	// into, renamed, or configured) is no longer a placeholder and is saved
-	// normally, so a message sent before migration is never lost.
+	// stays out of the workspace document. The hold is the only condition:
+	// a started sidecar or its failure notice is not the person using the
+	// chat. noteUsed clears the hold when they type, rename or configure it,
+	// so a message sent before migration is never lost.
 	held := false
 	kept := chats[:0]
 	for _, meta := range chats {
-		if c := a.chatByID(meta.ID); c != nil && c.migrationHold && c.isPlaceholderChat() {
+		if c := a.chatByID(meta.ID); c != nil && c.migrationHold {
 			held = true
 			continue
 		}

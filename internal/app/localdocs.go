@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"jijm/internal/doc"
@@ -44,6 +45,11 @@ const (
 // errLocalDocsClosed is returned by a method called after Close.
 var errLocalDocsClosed = errors.New("app: local docs service is closed")
 
+// errLocalDocsLocked means another jijm process already owns this docs
+// directory. Sharing one device id and op log would drop both processes'
+// writes, so the second opener is refused.
+var errLocalDocsLocked = errors.New("app: local documents are open in another jijm instance")
+
 // localDocsService owns the desktop's workspace document and every loaded
 // chat document. It is the single writer: UI code submits through DocGet and
 // DocSet, and every method is safe for concurrent use. It never talks to hc.
@@ -68,7 +74,14 @@ type localDocsService struct {
 	workspaceBytes int64
 	chatOps        map[string]int
 	chatBytes      map[string]int64
-	closed         bool
+	// lock is held for the service's lifetime. It keeps a second process
+	// from sharing this device id and writing the same op logs.
+	lock *os.File
+	// loadWarning names chat documents that could not be read. The rest of
+	// the local layer stays usable and the damaged document keeps failing
+	// on access instead of being replaced by an empty one.
+	loadWarning error
+	closed      bool
 }
 
 // openLocalDocs opens (creating on first use) the document directory, loads
@@ -82,8 +95,13 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 	if err != nil {
 		return nil, err
 	}
+	lock, err := lockLocalDocs(dir)
+	if err != nil {
+		return nil, err
+	}
 	deviceID, err := loadOrCreateDeviceID(dir)
 	if err != nil {
+		_ = lock.Close()
 		return nil, err
 	}
 	s := &localDocsService{
@@ -94,11 +112,31 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 		revisions: map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
 		chatOps:   make(map[string]int),
 		chatBytes: make(map[string]int64),
+		lock:      lock,
 	}
 	if err := s.load(); err != nil {
+		_ = lock.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// lockLocalDocs takes an exclusive advisory lock for the process lifetime.
+// The lock file itself is not data; it only keeps two jijm processes from
+// minting the same (device, seq) pairs into one op log.
+func lockLocalDocs(dir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("app: open docs lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errLocalDocsLocked
+		}
+		return nil, fmt.Errorf("app: lock local docs: %w", err)
+	}
+	return f, nil
 }
 
 // load reads the workspace and chat documents and initialises the clock and
@@ -134,22 +172,39 @@ func (s *localDocsService) load() error {
 	if err != nil {
 		return err
 	}
+	var unreadable []string
 	for _, id := range chatIDs {
+		if meta := s.workspace.Chats[id]; meta != nil && meta.Deleted {
+			// A deleted chat's document is history the person asked to
+			// remove. An orphan without a workspace row is kept: it may be a
+			// chat written just before a crash and still waiting for its
+			// metadata row.
+			_ = s.store.DeleteChat(id)
+			continue
+		}
 		chat, err := s.store.LoadChat(id)
 		if err != nil {
-			return fmt.Errorf("app: load chat %s: %w", id, err)
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
+		ops, err := s.store.ReadChatOps(id)
+		if err != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", id, err))
+			continue
 		}
 		s.chats[id] = chat
 		s.observeChat(chat)
-		ops, err := s.store.ReadChatOps(id)
-		if err != nil {
-			return fmt.Errorf("app: read chat %s ops: %w", id, err)
-		}
 		s.chatOps[id] = len(ops)
 		s.chatBytes[id] = localOpsBytes(ops)
 		for _, op := range ops {
 			s.observeHLC(op.HLC)
 		}
+	}
+	if len(unreadable) > 0 {
+		// One damaged chat must not take down the workspace and every other
+		// chat. The document stays out of s.chats, so a later access still
+		// reports the error instead of starting an empty replacement.
+		s.loadWarning = fmt.Errorf("app: unreadable chat documents: %s", strings.Join(unreadable, "; "))
 	}
 
 	if s.workspace.Hosts[s.deviceID] == nil {
@@ -224,6 +279,12 @@ func (s *localDocsService) Close() error {
 		if err := s.store.SaveChat(s.chats[id]); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("app: save chat %s: %w", id, err)
 		}
+	}
+	if s.lock != nil {
+		// Closing the descriptor releases the advisory lock. Another jijm
+		// process can open the directory once the snapshots above are safe.
+		_ = s.lock.Close()
+		s.lock = nil
 	}
 	return firstErr
 }
@@ -309,6 +370,9 @@ func (s *localDocsService) DocSet(ctx context.Context, name string, value any, v
 			return 0, fmt.Errorf("app: %s value is %T, want chatsDoc", name, value)
 		}
 		err = s.setChatsLocked(chats)
+		if err == nil {
+			s.pruneDeletedChatsLocked()
+		}
 	default:
 		return 0, localNotFound(name)
 	}
@@ -357,6 +421,7 @@ func (s *localDocsService) MarkMigrationDone(stats migrate.Stats) error {
 		Chats:         stats.Chats,
 		Items:         stats.Items,
 		Truncated:     stats.Truncated,
+		Skipped:       stats.Skipped,
 		CompletedAtMS: time.Now().UnixMilli(),
 	})
 	if err != nil {
@@ -375,6 +440,7 @@ type localMigrationMarker struct {
 	Chats         int   `json:"chats"`
 	Items         int   `json:"items"`
 	Truncated     int   `json:"truncated"`
+	Skipped       int   `json:"skipped,omitempty"`
 	CompletedAtMS int64 `json:"completed_at_ms"`
 }
 
@@ -386,7 +452,20 @@ func (s *localDocsService) ImportWorkspaceOps(ops []doc.Op) error {
 	if s.closed {
 		return errLocalDocsClosed
 	}
+	// The import changes the project and chat projections as soon as the
+	// first op applies. Move both CAS tokens before that can happen, so a
+	// list write captured before the import fails and merges instead of
+	// replacing (or tombstoning) the migrated rows even when a later op
+	// fails and the import is retried.
+	s.revisions[ProjectsDoc]++
+	s.revisions[ChatsDoc]++
 	for _, op := range ops {
+		// A retried build can renumber its ops when the legacy list changed
+		// since the failed attempt. Renumbering here keeps every op after the
+		// document's high-water mark, so a shifted build applies its entities
+		// instead of being discarded as an old duplicate. Applying an
+		// already-seen entity again is idempotent (LWW fields, keyed rows).
+		op.Seq = s.workspace.VV[op.Device] + 1
 		// Apply before logging: an op the core rejects must not be left in
 		// the log to poison every later load. A failed append after a
 		// successful apply is retryable because applying again is a no-op.
@@ -399,11 +478,6 @@ func (s *localDocsService) ImportWorkspaceOps(ops []doc.Op) error {
 		s.observeHLC(op.HLC)
 		s.noteWorkspaceOpLocked(op)
 	}
-	// The import changed the project and chat projections. Move both CAS
-	// tokens so a list write captured before the import fails and merges
-	// instead of replacing the migrated rows.
-	s.revisions[ProjectsDoc]++
-	s.revisions[ChatsDoc]++
 	s.maybeCompactWorkspaceLocked()
 	return nil
 }
@@ -421,6 +495,11 @@ func (s *localDocsService) ImportChatOps(chatID string, ops []doc.Op) error {
 		return err
 	}
 	for _, op := range ops {
+		// See ImportWorkspaceOps: a retried build may have renumbered its
+		// ops after the transcript tail moved. The explicit text chunk key
+		// in the payload keeps an already-imported row's text from being
+		// appended a second time.
+		op.Seq = chat.VV[op.Device] + 1
 		if err := chat.Apply(op); err != nil {
 			return fmt.Errorf("app: apply chat %s op: %w", chatID, err)
 		}
@@ -691,6 +770,21 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 	return nil
 }
 
+// pruneDeletedChatsLocked removes the chat documents of tombstoned chats.
+// The workspace tombstone is the authority; the files are only history the
+// person asked to delete. A file error is left for the next open to retry.
+func (s *localDocsService) pruneDeletedChatsLocked() {
+	for id, meta := range s.workspace.Chats {
+		if meta == nil || !meta.Deleted {
+			continue
+		}
+		delete(s.chats, id)
+		delete(s.chatOps, id)
+		delete(s.chatBytes, id)
+		_ = s.store.DeleteChat(id)
+	}
+}
+
 // ensureHostLocked maps a project's Machine to a host id and records a
 // remote machine the workspace has not seen yet.
 func (s *localDocsService) ensureHostLocked(machine string) (string, error) {
@@ -875,23 +969,42 @@ func localDocsDir() string {
 	return ""
 }
 
+// LoadWarning reports chat documents that could not be read at open. The
+// rest of the local layer stays usable.
+func (s *localDocsService) LoadWarning() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadWarning
+}
+
 // openLocalDocuments opens the service for Start. A failure is reported and
-// leaves the legacy hc document path in place rather than blocking startup.
+// disables document writes rather than blocking startup; writing hc instead
+// would accept messages the next local start never reads.
 func (a *App) openLocalDocuments() {
 	if a.localDocs != nil || a.docsOverride != nil {
 		return
 	}
 	dir := localDocsDir()
 	if dir == "" {
-		a.notify("本地文档目录不可用", true)
+		a.localDocsFailed = true
+		a.notify("本地文档目录不可用，本窗口不会保存聊天记录", true)
 		return
 	}
 	service, err := openLocalDocs(dir)
 	if err != nil {
-		a.notify("打开本地文档失败："+err.Error(), true)
+		a.localDocsFailed = true
+		if errors.Is(err, errLocalDocsLocked) {
+			a.notify("本地文档已在另一个 jijm 窗口中打开；本窗口不会保存聊天记录", true)
+		} else {
+			a.notify("打开本地文档失败，本窗口不会保存聊天记录："+err.Error(), true)
+		}
 		return
 	}
 	a.localDocs = service
+	a.localDocsFailed = false
+	if err := service.LoadWarning(); err != nil {
+		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
+	}
 	// The marker decides whether the startup chat may be saved: before the
 	// migration runs it must stay in memory so it cannot become a phantom
 	// chat beside the imported ones.

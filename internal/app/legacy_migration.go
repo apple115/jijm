@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,10 +13,14 @@ import (
 	"jijm/internal/transcript"
 )
 
-// legacyMigrationDevice authors every op the one-time import builds. It is
-// fixed ("legacyhc" in hex) so a retry after a crash carries the same
-// per-document sequences and the document ignores the duplicates.
-const legacyMigrationDevice = "6c65676163796863"
+// legacyMigrationDeviceFor authors every op the one-time import builds. It is
+// derived from this install's device id, so a retry after a crash carries the
+// same sequences while two desktops migrating their own legacy history do not
+// share a sequence space when their workspaces later sync.
+func legacyMigrationDeviceFor(deviceID string) string {
+	sum := sha256.Sum256([]byte("jijm.legacy\x00" + deviceID))
+	return hex.EncodeToString(sum[:8])
+}
 
 // legacyMigrationTimeout bounds one attempt. Reading the two hc documents is
 // a short RPC; transcript files are local.
@@ -64,12 +70,15 @@ func (a *App) runLegacyMigration(store DocStore, service *localDocsService, work
 	ctx, cancel := context.WithTimeout(context.Background(), legacyMigrationTimeout)
 	defer cancel()
 
-	err := importLegacy(ctx, store, service, workspaceID, deviceID, cwd)
+	stats, err := importLegacy(ctx, store, service, workspaceID, deviceID, cwd)
 	a.submit(func() {
 		a.legacyMigrationRunning = false
 		if err != nil {
 			a.notify("迁移旧数据失败，将在下次连接重试："+err.Error(), true)
 			return
+		}
+		if stats.Skipped > 0 {
+			a.notify(fmt.Sprintf("有 %d 个会话的历史未能读取，其余历史已迁移", stats.Skipped), true)
 		}
 		a.applyMigratedDocuments()
 	})
@@ -78,31 +87,31 @@ func (a *App) runLegacyMigration(store DocStore, service *localDocsService, work
 // importLegacy reads the legacy hc documents, builds the document ops from
 // the transcripts, imports them, and writes the marker last. Every step is
 // idempotent, so a failure before the marker leaves a retry that converges.
-func importLegacy(ctx context.Context, store DocStore, service *localDocsService, workspaceID, deviceID, cwd string) error {
+func importLegacy(ctx context.Context, store DocStore, service *localDocsService, workspaceID, deviceID, cwd string) (migrate.Stats, error) {
 	projects, _, err := LoadProjects(ctx, store)
 	if err != nil {
-		return err
+		return migrate.Stats{}, err
 	}
 	chats, _, err := LoadChats(ctx, store)
 	if err != nil {
-		return err
+		return migrate.Stats{}, err
 	}
 
 	result, err := migrate.Build(migrate.Input{
 		WorkspaceID:    workspaceID,
 		DeviceID:       deviceID,
-		LegacyDeviceID: legacyMigrationDevice,
+		LegacyDeviceID: legacyMigrationDeviceFor(deviceID),
 		NowMS:          time.Now().UnixMilli(),
 		Projects:       legacyProjects(projects),
 		Chats:          legacyChats(chats),
 		TranscriptPath: legacyTranscriptPaths(cwd, claudeConfigDir(), projects, chats),
 	})
 	if err != nil {
-		return err
+		return migrate.Stats{}, err
 	}
 
 	if err := service.ImportWorkspaceOps(result.WorkspaceOps); err != nil {
-		return err
+		return migrate.Stats{}, err
 	}
 	ids := make([]string, 0, len(result.ChatOps))
 	for id := range result.ChatOps {
@@ -111,10 +120,13 @@ func importLegacy(ctx context.Context, store DocStore, service *localDocsService
 	sort.Strings(ids)
 	for _, id := range ids {
 		if err := service.ImportChatOps(id, result.ChatOps[id]); err != nil {
-			return fmt.Errorf("chat %s: %w", id, err)
+			return migrate.Stats{}, fmt.Errorf("chat %s: %w", id, err)
 		}
 	}
-	return service.MarkMigrationDone(result.Stats)
+	if err := service.MarkMigrationDone(result.Stats); err != nil {
+		return migrate.Stats{}, err
+	}
+	return result.Stats, nil
 }
 
 // applyMigratedDocuments installs the imported workspace projection and

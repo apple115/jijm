@@ -388,6 +388,10 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// localDocsFailed means the private document layer could not open. The
+	// app must then not write hc documents: local history would never read
+	// those writes back, and the spec keeps hc read-only after migration.
+	localDocsFailed bool
 	// legacyMigrationRunning is set while one legacy migration attempt is in
 	// flight, so a reconnect cannot start a second one. UI thread only.
 	legacyMigrationRunning bool
