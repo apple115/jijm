@@ -249,13 +249,17 @@ final class AppModel {
             guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }
-            let firstLine = item.text
-                .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                .first
-                .map(String.init) ?? ""
-            return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(80))
+            return previewLine(item.text)
         }
         return ""
+    }
+
+    private static func previewLine(_ text: String) -> String {
+        let firstLine = text
+            .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? ""
+        return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(80))
     }
 
     private func startEventLoop() {
@@ -1073,12 +1077,29 @@ final class AppModel {
                 ChatMessage(id: itemID, kind: .user(text), itemStatus: .pendingSync)
             )
             loadedThreadIDs.insert(chatID)
+            // The write is the chat's newest activity; the list row must show
+            // it now and after a relaunch, not only the thread.
+            let sentAt = Int64(now().timeIntervalSince1970 * 1000)
+            try? docs.upsertChat(id: chatID, updatedAt: sentAt)
+            refreshChatRow(chatID: chatID, preview: Self.previewLine(text), updatedMS: sentAt)
             setNotice("已保存在本地，等待 host")
             return true
         } catch {
             setNotice("未连接 Mac，无法发送")
             return false
         }
+    }
+
+    /// Moves one list row to the local write's time and preview, keeping the
+    /// list ordered by newest activity without waiting for a desktop event.
+    private func refreshChatRow(chatID: String, preview: String, updatedMS: Int64) {
+        guard let index = chats.firstIndex(where: { $0.id == chatID }) else { return }
+        let updated = Date(timeIntervalSince1970: Double(updatedMS) / 1000)
+        chats[index].preview = preview
+        chats[index].updatedMS = updatedMS
+        chats[index].time = timeText(for: updated)
+        chats[index].day = dayGroup(for: updated)
+        chats.sort { $0.updatedMS > $1.updatedMS }
     }
 
     /// Re-queues a failed or interrupted message. The retry is a document op

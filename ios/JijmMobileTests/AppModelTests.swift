@@ -872,6 +872,39 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(stored.first?.itemStatus, .pendingSync)
     }
 
+    func testOfflineSendRefreshesTheChatListRow() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(date(hoursAgo: 2)), status: "idle"
+            ),
+            ChatSummaryPayload(
+                id: "chat-b", title: "B", projectID: "p1",
+                updatedMS: millis(date(hoursAgo: 1)), status: "idle"
+            )
+        ])))
+        XCTAssertEqual(model.chats.map(\.id), ["chat-b", "chat-a"])
+
+        let accepted = await model.send("离线消息", chatID: "chat-a")
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(model.chats.map(\.id), ["chat-a", "chat-b"])
+        let row = model.chat(id: "chat-a")
+        XCTAssertEqual(row?.preview, "离线消息")
+        XCTAssertEqual(row?.updatedMS, millis(now))
+        XCTAssertEqual(row?.time, timeString(now))
+        XCTAssertEqual(row?.day, .today)
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(restored.chats.map(\.id), ["chat-a", "chat-b"])
+        XCTAssertEqual(restored.chat(id: "chat-a")?.preview, "离线消息")
+    }
+
     func testOfflineSendWithImagesIsRefusedAndWritesNothing() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
