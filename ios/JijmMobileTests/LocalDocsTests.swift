@@ -1,0 +1,359 @@
+import Foundation
+import XCTest
+@testable import JijmMobile
+
+final class LocalDocsTests: XCTestCase {
+    // MARK: - Lifecycle
+
+    func testFirstOpenCreatesWorkspaceDeviceAndHost() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now: Int64 = 1_760_000_000_000
+
+        let docs = try LocalDocs(directory: directory, now: { now })
+        let deviceID = docs.deviceID
+        let workspaceID = docs.workspaceID
+        XCTAssertTrue(isHexID(deviceID))
+        XCTAssertTrue(isHexID(workspaceID))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("workspace.snapshot.json").path
+        ))
+
+        let snapshot = docs.workspaceSnapshot()
+        XCTAssertEqual(snapshot.workspaceId, workspaceID)
+        XCTAssertEqual(snapshot.createdAt, now)
+        let host = snapshot.hosts[deviceID]
+        XCTAssertEqual(host?.kind, "ios")
+        XCTAssertEqual(host?.lastSeenMs, now)
+        XCTAssertFalse(host?.name.isEmpty ?? true)
+
+        let deviceFile = directory.appendingPathComponent("device")
+        XCTAssertEqual(
+            String(decoding: try Data(contentsOf: deviceFile), as: UTF8.self),
+            deviceID
+        )
+        XCTAssertEqual(try permissions(directory), 0o700)
+        XCTAssertEqual(try permissions(deviceFile), 0o600)
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { now + 1 })
+        defer { try? reopened.close() }
+        XCTAssertEqual(reopened.deviceID, deviceID)
+        XCTAssertEqual(reopened.workspaceID, workspaceID)
+        XCTAssertEqual(reopened.workspaceSnapshot().createdAt, now)
+        XCTAssertEqual(reopened.workspaceSnapshot().hosts[deviceID]?.lastSeenMs, now)
+    }
+
+    // MARK: - Project and chat metadata
+
+    func testProjectAndChatMetadataRoundTripAndDelete() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_000 })
+        let deviceID = docs.deviceID
+
+        try docs.upsertProject(id: "p1", name: "one", path: "/tmp/p", createdAt: 1_000)
+        try docs.upsertProject(id: "p2", name: "other")
+        try docs.upsertChat(
+            id: "c1", title: "hello", projectID: "p1",
+            model: "opus", effort: "high", mode: "auto",
+            createdAt: 2_000, updatedAt: 3_000
+        )
+        try docs.setChatSession(id: "c1", sessionID: "session-1")
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 2_000 })
+        let project = reopened.workspaceSnapshot().projects["p1"]
+        XCTAssertEqual(project?.name, "one")
+        XCTAssertEqual(project?.path, "/tmp/p")
+        XCTAssertEqual(project?.createdAt, 1_000)
+        XCTAssertEqual(project?.hostId, deviceID)
+        let chat = reopened.workspaceSnapshot().chats["c1"]
+        XCTAssertEqual(chat?.title, "hello")
+        XCTAssertEqual(chat?.projectId, "p1")
+        XCTAssertEqual(chat?.hostId, deviceID)
+        XCTAssertEqual(chat?.model, "opus")
+        XCTAssertEqual(chat?.effort, "high")
+        XCTAssertEqual(chat?.mode, "auto")
+        XCTAssertEqual(chat?.sessionId, "session-1")
+        XCTAssertEqual(chat?.createdAt, 2_000)
+        XCTAssertEqual(chat?.updatedAt, 3_000)
+
+        // Field-only rename writes only the changed field.
+        try reopened.upsertProject(id: "p1", name: "two")
+        let store = try DocStore(directory: directory.path)
+        let last = try XCTUnwrap(try store.readWorkspaceOps().last)
+        XCTAssertEqual(last.type, "project.upsert")
+        XCTAssertEqual(last.payload.id, "p1")
+        XCTAssertEqual(last.payload.name, "two")
+        XCTAssertNil(last.payload.path)
+        XCTAssertNil(last.payload.hostId)
+        XCTAssertNil(last.payload.createdAt)
+        let renamed = reopened.workspaceSnapshot().projects["p1"]
+        XCTAssertEqual(renamed?.name, "two")
+        XCTAssertEqual(renamed?.path, "/tmp/p")
+        try reopened.close()
+
+        // A chat document is removed with its workspace tombstone.
+        let withChat = try LocalDocs(directory: directory, now: { 3_000 })
+        let itemID = try withChat.appendChatItem("c1", kind: "user", text: "hi")
+        XCTAssertFalse(itemID.isEmpty)
+        try withChat.close()
+        let reopenedAgain = try LocalDocs(directory: directory, now: { 4_000 })
+        XCTAssertEqual(try reopenedAgain.loadChatItems("c1").count, 1)
+        try reopenedAgain.close()
+
+        let snapshotURL = directory.appendingPathComponent("chat-c1.snapshot.json")
+        let backupURL = directory.appendingPathComponent("chat-c1.snapshot.json.bak")
+        let opsURL = directory.appendingPathComponent("chat-c1.ops.jsonl")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: snapshotURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: opsURL.path))
+
+        let deleting = try LocalDocs(directory: directory, now: { 5_000 })
+        try deleting.deleteChat(id: "c1")
+        XCTAssertTrue(deleting.workspaceSnapshot().chats["c1"]?.deleted ?? false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshotURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: opsURL.path))
+
+        // A tombstone never revives.
+        try deleting.upsertChat(id: "c1", title: "revive")
+        XCTAssertTrue(deleting.workspaceSnapshot().chats["c1"]?.deleted ?? false)
+        XCTAssertEqual(deleting.workspaceSnapshot().chats["c1"]?.title, "hello")
+        try deleting.deleteProject(id: "p2")
+        XCTAssertTrue(deleting.workspaceSnapshot().projects["p2"]?.deleted ?? false)
+        try deleting.close()
+
+        let final = try LocalDocs(directory: directory, now: { 6_000 })
+        defer { try? final.close() }
+        XCTAssertTrue(final.workspaceSnapshot().chats["c1"]?.deleted ?? false)
+        XCTAssertTrue(final.workspaceSnapshot().projects["p2"]?.deleted ?? false)
+        XCTAssertEqual(try final.loadChatItems("c1").count, 0)
+    }
+
+    // MARK: - Chat items
+
+    func testChatItemsRoundTrip() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 10_000 })
+        try docs.upsertChat(id: "c1", title: "items", createdAt: 1_000)
+
+        let userID = try docs.appendChatItem("c1", kind: "user", text: "帮我修登录")
+        let assistantID = try docs.appendChatItem(
+            "c1", kind: "assistant", text: "我先起一个 worker。"
+        )
+        let toolID = try docs.appendChatItem(
+            "c1", kind: "tool",
+            fields: [
+                "tool_name": .string("Bash"),
+                "tool_detail": .string("go test ./..."),
+                "tool_done": .bool(true),
+                "tool_ok": .bool(true),
+            ]
+        )
+        let noticeID = try docs.appendChatItem(
+            "c1", kind: "notice", text: "命令失败",
+            fields: ["is_err": .bool(true), "action": .string("retry")]
+        )
+        let imageID = try docs.appendChatItem(
+            "c1", kind: "user",
+            blobs: [BlobRef(blobId: "aabbccdd", name: "shot.png", mediaType: "image/png")]
+        )
+        let permissionID = try docs.appendChatItem(
+            "c1", kind: "permission", text: "允许运行？",
+            fields: [
+                "permission_id": .int(7),
+                "permission_state": .string("pending"),
+            ]
+        )
+        try docs.setChatItemExec(
+            "c1", itemID: assistantID, state: "running", hostID: docs.deviceID
+        )
+        try docs.setChatItemExec(
+            "c1", itemID: assistantID, state: "done",
+            hostID: docs.deviceID, attempt: 1
+        )
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 20_000 })
+        defer { try? reopened.close() }
+        let items = try reopened.loadChatItems("c1")
+        XCTAssertEqual(items.map(\.id), [
+            userID, assistantID, toolID, noticeID, imageID, permissionID,
+        ])
+        XCTAssertEqual(items.map(\.kind), [
+            "user", "assistant", "tool", "notice", "user", "permission",
+        ])
+        XCTAssertEqual(items[0].text, "帮我修登录")
+        XCTAssertEqual(items[1].text, "我先起一个 worker。")
+        XCTAssertEqual(items[1].exec?.state, "done")
+        XCTAssertEqual(items[1].exec?.attempt, 1)
+        XCTAssertEqual(items[1].exec?.hostId, reopened.deviceID)
+        XCTAssertEqual(items[2].string("tool_name"), "Bash")
+        XCTAssertEqual(items[2].string("tool_detail"), "go test ./...")
+        XCTAssertEqual(items[2].bool("tool_done"), true)
+        XCTAssertEqual(items[2].bool("tool_ok"), true)
+        XCTAssertEqual(items[3].text, "命令失败")
+        XCTAssertEqual(items[3].bool("is_err"), true)
+        XCTAssertEqual(items[3].string("action"), "retry")
+        XCTAssertEqual(items[4].blobs.count, 1)
+        XCTAssertEqual(items[4].blobs.first?.blobId, "aabbccdd")
+        XCTAssertEqual(items[4].blobs.first?.name, "shot.png")
+        XCTAssertEqual(items[4].blobs.first?.mediaType, "image/png")
+        XCTAssertEqual(items[5].int("permission_id"), 7)
+        XCTAssertEqual(items[5].fields["permission_state"], .string("pending"))
+        XCTAssertEqual(items[5].permissionState, "expired")
+        XCTAssertEqual(items[5].text, "允许运行？")
+        XCTAssertEqual(items[5].createdMs, 10_000)
+    }
+
+    func testTextSuffixAndNonPrefixRewrite() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 30_000 })
+        let itemID = try docs.appendChatItem("c1", kind: "assistant", text: "hello")
+
+        try docs.setChatItemText("c1", itemID: itemID, text: "hello world")
+        var item = try XCTUnwrap(try docs.loadChatItems("c1").first)
+        XCTAssertEqual(item.text, "hello world")
+        XCTAssertEqual(item.textChunks.count, 2)
+        XCTAssertEqual(item.textChunks.map(\.text), ["hello", " world"])
+        XCTAssertEqual(item.textChunks[1].device, docs.deviceID)
+        XCTAssertEqual(item.textChunks[1].seq, 2)
+        XCTAssertNil(item.fields["text_override"])
+
+        // A rewrite that is not a suffix appends nothing; it becomes the LWW
+        // override so the old chunks are never duplicated.
+        try docs.setChatItemText("c1", itemID: itemID, text: "goodbye")
+        item = try XCTUnwrap(try docs.loadChatItems("c1").first)
+        XCTAssertEqual(item.text, "goodbye")
+        XCTAssertEqual(item.textChunks.count, 2)
+        XCTAssertEqual(item.fields["text_override"], .string("goodbye"))
+
+        try docs.setChatItemText("c1", itemID: itemID, text: "goodbye again")
+        item = try XCTUnwrap(try docs.loadChatItems("c1").first)
+        XCTAssertEqual(item.text, "goodbye again")
+        XCTAssertEqual(item.textChunks.count, 2)
+        XCTAssertEqual(item.fields["text_override"], .string("goodbye again"))
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 40_000 })
+        defer { try? reopened.close() }
+        let loaded = try XCTUnwrap(try reopened.loadChatItems("c1").first)
+        XCTAssertEqual(loaded.text, "goodbye again")
+        XCTAssertEqual(loaded.textChunks.count, 2)
+    }
+
+    // MARK: - Clock
+
+    func testClockRollbackStillWinsAgainstOlderStamp() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let future = try LocalDocs(directory: directory, now: { 5_000_000 })
+        try future.upsertProject(id: "p1", name: "future")
+        try future.close()
+
+        // The wall clock moves backwards. The local HLC must still sit above
+        // the stamp already persisted, or this update would lose LWW.
+        let rolledBack = try LocalDocs(directory: directory, now: { 1_000_000 })
+        try rolledBack.upsertProject(id: "p1", name: "rollback")
+        XCTAssertEqual(rolledBack.workspaceSnapshot().projects["p1"]?.name, "rollback")
+        try rolledBack.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 1_000_001 })
+        defer { try? reopened.close() }
+        XCTAssertEqual(reopened.workspaceSnapshot().projects["p1"]?.name, "rollback")
+    }
+
+    // MARK: - Compaction
+
+    func testCompactionKeepsPendingOutOfOrderOps() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let remote = "bbbbbbbbbbbbbbbb"
+
+        let first = try LocalDocs(directory: directory, now: { 100_000 }, compactOpLimit: 2)
+        try first.close()
+
+        let store = try DocStore(directory: directory.path)
+        let late = Op(
+            v: 1, doc: "workspace", device: remote, seq: 2,
+            hlc: HLC(ms: 90_000, counter: 0), type: "project.upsert",
+            payload: Payload(id: "p-late", name: "late")
+        )
+        try store.appendWorkspaceOp(late)
+
+        let compacting = try LocalDocs(directory: directory, now: { 100_000 }, compactOpLimit: 2)
+        try compacting.upsertProject(id: "p1", name: "one")
+        try compacting.close()
+
+        // The snapshot holds the applied state; the op log keeps only the
+        // buffered out-of-order op.
+        let remaining = try store.readWorkspaceOps()
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.device, remote)
+        XCTAssertEqual(remaining.first?.seq, 2)
+        let snapshotURL = directory.appendingPathComponent("workspace.snapshot.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: snapshotURL.path))
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let snapshot = try decoder.decode(
+            WorkspaceDoc.self, from: Data(contentsOf: snapshotURL)
+        )
+        XCTAssertEqual(snapshot.projects["p1"]?.name, "one")
+        XCTAssertNil(snapshot.projects["p-late"])
+
+        // The missing first op arrives later; the buffered op still applies.
+        let early = Op(
+            v: 1, doc: "workspace", device: remote, seq: 1,
+            hlc: HLC(ms: 89_000, counter: 0), type: "project.upsert",
+            payload: Payload(id: "p-late", name: "first")
+        )
+        try store.appendWorkspaceOp(early)
+
+        let loaded = try LocalDocs(directory: directory, now: { 100_001 }, compactOpLimit: 2)
+        defer { try? loaded.close() }
+        XCTAssertEqual(loaded.workspaceSnapshot().projects["p-late"]?.name, "late")
+        XCTAssertEqual(loaded.workspaceSnapshot().vv[remote], 2)
+    }
+
+    func testCompactionTriggersOnByteLimit() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(
+            directory: directory, now: { 1_000 },
+            compactOpLimit: 4_096, compactByteLimit: 1
+        )
+        try docs.upsertProject(id: "p1", name: "one")
+        let store = try DocStore(directory: directory.path)
+        XCTAssertEqual(try store.readWorkspaceOps().count, 0)
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 2_000 })
+        defer { try? reopened.close() }
+        XCTAssertEqual(reopened.workspaceSnapshot().projects["p1"]?.name, "one")
+    }
+
+    // MARK: - Helpers
+
+    private func makeDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-localdocs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func permissions(_ url: URL) throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes[.posixPermissions] as? NSNumber)?.intValue ?? -1
+    }
+
+    private func isHexID(_ value: String) -> Bool {
+        value.count == 16 && value.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
+        }
+    }
+}
