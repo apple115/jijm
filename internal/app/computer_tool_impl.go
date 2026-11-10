@@ -26,10 +26,19 @@ const (
 	computerToolMaxImageBytes = 8 << 20
 )
 
-// computerTool runs one jijm_computer operation for the MCP bridge. Every
-// operation works against the shared manager, so the panel and the agent see
-// the same mirrored window.
+// computerTool runs one jijm_computer operation for the active chat. It is
+// the test and single-chat entry point; a sidecar request carries its own
+// chat id and the mirror owner through computerToolFor.
 func (a *App) computerTool(ctx context.Context, op string, args map[string]any) (map[string]any, error) {
+	return a.computerToolFor(a.activeChatID, a.computer.ownerChatID, ctx, op, args)
+}
+
+// computerToolFor runs one jijm_computer operation for chatID. Every
+// operation works against the shared manager, so the panel and the agent see
+// the same mirrored window; the chat id and ownerChatID only decide who owns
+// the mirror and whether input may reach it. ownerChatID is a snapshot taken
+// on the UI thread, never read here from the shared panel state.
+func (a *App) computerToolFor(chatID, ownerChatID string, ctx context.Context, op string, args map[string]any) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -42,22 +51,44 @@ func (a *App) computerTool(ctx context.Context, op string, args map[string]any) 
 	case "list":
 		return a.computerToolList(ctx)
 	case "mirror":
-		return a.computerToolMirror(ctx, args)
+		return a.computerToolMirror(chatID, ctx, args)
 	case "screenshot":
 		return a.computerToolScreenshot(ctx)
 	case "window_info":
 		return a.computerToolWindowInfo(ctx)
 	case "click":
+		if err := computerInputOwnerError(chatID, ownerChatID); err != nil {
+			return nil, err
+		}
 		return a.computerToolClick(ctx, args)
 	case "type":
+		if err := computerInputOwnerError(chatID, ownerChatID); err != nil {
+			return nil, err
+		}
 		return a.computerToolType(ctx, args)
 	case "keys":
+		if err := computerInputOwnerError(chatID, ownerChatID); err != nil {
+			return nil, err
+		}
 		return a.computerToolKeys(ctx, args)
 	case "scroll":
+		if err := computerInputOwnerError(chatID, ownerChatID); err != nil {
+			return nil, err
+		}
 		return a.computerToolScroll(ctx, args)
 	default:
 		return nil, fmt.Errorf("unknown computer operation %q", op)
 	}
+}
+
+// computerInputOwnerError refuses an input operation when the shared mirror
+// belongs to another chat. An empty owner keeps the old path working: the
+// phone and pre-ownership callers have no chat to check.
+func computerInputOwnerError(chatID, ownerChatID string) error {
+	if ownerChatID == "" || ownerChatID == chatID {
+		return nil
+	}
+	return errors.New("the computer mirror belongs to another chat; call mirror before sending input")
 }
 
 func (a *App) computerToolList(ctx context.Context) (map[string]any, error) {
@@ -76,10 +107,11 @@ func (a *App) computerToolList(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"text": fmt.Sprintf("%d window(s):\n%s", len(windows), strings.Join(lines, "\n"))}, nil
 }
 
-// computerToolMirror finds one window by id or title, mirrors it and opens the
-// panel on it. The panel does its own Mirror afterwards; the manager treats
-// the identical call as a no-op.
-func (a *App) computerToolMirror(ctx context.Context, args map[string]any) (map[string]any, error) {
+// computerToolMirror finds one window by id or title and mirrors it for the
+// chat whose agent asked. Only the active chat may bring the column forward;
+// a background chat records the panel on its own state and leaves the
+// visible one alone. The manager treats the panel's later Mirror as a no-op.
+func (a *App) computerToolMirror(chatID string, ctx context.Context, args map[string]any) (map[string]any, error) {
 	query, err := computerStringArg(args, "window")
 	if err != nil {
 		return nil, err
@@ -97,9 +129,25 @@ func (a *App) computerToolMirror(ctx context.Context, args map[string]any) (map[
 		return nil, err
 	}
 	a.computerPostUI(func() {
-		a.git.open = true
-		a.selectInspectorTab(inspectorComputer)
-		a.computerSelectWindow(window.ID)
+		c := a.chatByID(chatID)
+		if c == nil {
+			// The request raced the chat's deletion. The manager already
+			// mirrors the window, but no chat may claim it now.
+			return
+		}
+		a.computer.ownerChatID = chatID
+		if chatID == a.activeChatID {
+			a.git.open = true
+			a.selectInspectorTab(inspectorComputer)
+			a.computerSelectWindowFor(chatID, window.ID)
+			return
+		}
+		// The person's next visit to this chat must find the new window,
+		// not the one another chat mirrored before.
+		a.computer.wantID = window.ID
+		a.computer.mirroring = true
+		a.computer.mirrorErr = ""
+		c.panel = chatPanelState{open: true, tab: inspectorComputer, remembered: true}
 	})
 	return map[string]any{"text": fmt.Sprintf("mirroring %s in the Computer tab", computerToolWindowName(window))}, nil
 }

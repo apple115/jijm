@@ -248,7 +248,7 @@ func TestBrowserNewTabLimitExplainsWhy(t *testing.T) {
 	a.git.open = true
 	a.inspector.tab = inspectorBrowser
 	for i := 0; i < browserMaxTabs; i++ {
-		a.browser.tabs = append(a.browser.tabs, &browserTab{})
+		a.addBrowserTab()
 	}
 	tt := ui.NewTester(a.View, 1400, 800)
 	tt.Frame()

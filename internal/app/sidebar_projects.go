@@ -247,15 +247,16 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 	}
 }
 
-// sidebarProjectsHeader is the 项目 section: its mark, short label, count,
-// and the one entry that creates a project.
+// sidebarProjectsHeader is the 项目 section: its mark, short label and
+// count. The whole row opens the project manager, whose own panel carries
+// the one create action, so the sidebar does not repeat a sheet icon here.
 func (a *App) sidebarProjectsHeader(c *ui.Context, count int) {
 	t := c.Theme()
 	var mark sidebarGlyphLayers
 	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Padding(0, 4).Gap(6).
 		AlignItems(ui.Center).Shrink(0).Label("project section row").Children(func() {
-		b := ui.ButtonBase(c).Height(sidebarRowHeight).Label("project section").Tooltip("管理项目").
-			Gap(6).AlignItems(ui.Center).Padding(0, 4).Radius(6).Children(func() {
+		b := ui.ButtonBase(c).Grow(1).Height(sidebarRowHeight).Label("project section").Tooltip("管理项目").
+			Justify(ui.Start).Gap(6).AlignItems(ui.Center).Padding(0, 4).Radius(6).Children(func() {
 			mark = sidebarGlyph(c, sbSectionProjects, 14, sidebarIconCell, t.TextMuted,
 				"project section icon", "项目")
 			ui.Text(c, "项目").FontSize(11).TextColor(t.TextMuted).SingleLine()
@@ -268,17 +269,14 @@ func (a *App) sidebarProjectsHeader(c *ui.Context, count int) {
 		if b.Clicked() {
 			a.openProjectModal()
 		}
-		ui.Spacer(c)
-		sidebarIconButton(c, sbNew, 16, "new project sidebar", "新建项目", a.projectSaving, func() {
-			a.openProjectModal()
-			a.projectCreating = true
-		})
 	})
 	mark.fade(row, "section-mark", row.Hovered())
 }
 
 // sidebarChatsHeader is the 会话 section: conversations that belong to no
 // project. The stored state is "ungrouped"; the visible word is shorter.
+// New conversations come from the title row, which follows the active
+// project, so no second sheet icon sits here.
 func (a *App) sidebarChatsHeader(c *ui.Context, count int) {
 	t := c.Theme()
 	var mark sidebarGlyphLayers
@@ -290,9 +288,6 @@ func (a *App) sidebarChatsHeader(c *ui.Context, count int) {
 			Tooltip("未分组会话；项目会话显示在各自项目下")
 		ui.Text(c, fmt.Sprint(count)).FontSize(11).Font("monospace").TextColor(t.TextMuted).
 			Tooltip(fmt.Sprintf("%d 个未分组会话", count))
-		ui.Spacer(c)
-		sidebarIconButton(c, sbNew, 16, "new chat sidebar", "新建未分组聊天", a.stopping,
-			func() { a.newChatForProject("") })
 	})
 	mark.fade(row, "section-mark", row.Hovered())
 }
@@ -350,9 +345,10 @@ func sidebarRowLook(t *ui.Theme, selected, hovered bool) (ui.Color, int) {
 	}
 }
 
-// sidebarProjectRow is one project: the row that selects it, and the button
-// that starts a chat in it. Clicking the row selects the project and opens
-// the group; folding lives in the row's context menu, not in a chevron.
+// sidebarProjectRow is one project: the row that selects it. Clicking the
+// row selects the project and opens the group; a new chat in it lives in
+// the row's context menu (and Cmd+N follows the active project), so the
+// sidebar keeps one sheet icon on its title row instead of one per project.
 func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats bool) {
 	t := c.Theme()
 	state := a.sidebarView()
@@ -407,8 +403,6 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 			state.collapsed[p.ID] = false
 			a.selectProject(p.ID)
 		}
-		sidebarIconButton(c, sbNew, 16, "new chat project "+p.ID, "新建聊天\n"+p.Name, a.stopping,
-			func() { a.newChatForProject(p.ID) })
 	})
 }
 

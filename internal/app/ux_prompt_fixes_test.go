@@ -103,6 +103,7 @@ func TestPendingPromptShortcutsSettleOneCardPerPress(t *testing.T) {
 		t.Fatalf("one press settled more than one card: %+v", chat.items)
 	}
 
+	chats := len(a.chats)
 	tt.Key(ui.Cmd, ui.KeyN)
 	call = waitPermissionDecision(t, session.decisions)
 	if call.requestID != 2 || call.allow {
@@ -110,6 +111,9 @@ func TestPendingPromptShortcutsSettleOneCardPerPress(t *testing.T) {
 	}
 	if chat.items[1].PermissionState != permissionDenied {
 		t.Fatalf("deny did not settle the second card: %+v", chat.items[1])
+	}
+	if len(a.chats) != chats {
+		t.Fatalf("Cmd+N started a chat while denying: %d -> %d", chats, len(a.chats))
 	}
 	select {
 	case extra := <-session.decisions:

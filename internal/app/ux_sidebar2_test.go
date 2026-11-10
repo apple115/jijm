@@ -63,7 +63,7 @@ func requireSidebarRect(t *testing.T, tt *ui.Tester, label string) ui.Rect {
 }
 
 func TestSidebarUXNewSessionEntryStartsAndFocuses(t *testing.T) {
-	a, tt, _, _ := sidebarUXFixture(t)
+	a, tt, _, beta := sidebarUXFixture(t)
 	before := len(a.chats)
 	if err := tt.Click("new session sidebar"); err != nil {
 		t.Fatal(err)
@@ -81,6 +81,19 @@ func TestSidebarUXNewSessionEntryStartsAndFocuses(t *testing.T) {
 	tt.Frame()
 	if len(a.chats) != before+1 {
 		t.Fatalf("Cmd+Shift+N did not create a chat: %d -> %d", before, len(a.chats))
+	}
+
+	// Cmd+N follows the active chat, not the project last selected in the
+	// sidebar: beta lives in p2 while selectedProjectID is still p1.
+	a.activeChatID = beta.meta.ID
+	a.loadActiveMirror(beta)
+	tt.Frame()
+	before = len(a.chats)
+	tt.Key(ui.Cmd, ui.KeyN)
+	tt.Frame()
+	if len(a.chats) != before+1 || a.active().meta.ProjectID != "p2" {
+		t.Fatalf("Cmd+N did not start a chat in the active project: %d -> %d, project %q",
+			before, len(a.chats), a.active().meta.ProjectID)
 	}
 }
 

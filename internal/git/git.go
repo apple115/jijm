@@ -1,8 +1,10 @@
-// Package git is the read-only Git data layer behind the M3 panel.
+// Package git is the Git data layer behind the M3 panel.
 //
 // It runs git through a Runner, parses the machine-readable output, and
-// returns plain values. Nothing here imports the UI or package hc, and no
-// command is handed to a shell: every invocation is an argv slice.
+// returns plain values. Reads are the default; SwitchBranch and the write
+// methods below are the panel's explicit actions on the working tree.
+// Nothing here imports the UI or package hc, and no command is handed to a
+// shell: every invocation is an argv slice.
 package git
 
 import (
@@ -48,6 +50,15 @@ var ErrNoRunner = errors.New("git: no runner")
 
 // ErrEmptyCommit is returned when CommitDiff is asked for no commit.
 var ErrEmptyCommit = errors.New("git: empty commit hash")
+
+// ErrEmptyBranch is returned when SwitchBranch is asked for no branch.
+var ErrEmptyBranch = errors.New("git: empty branch name")
+
+// ErrEmptyPath is returned when a write is asked for no path.
+var ErrEmptyPath = errors.New("git: empty path")
+
+// ErrEmptyMessage is returned when Commit is asked for no message.
+var ErrEmptyMessage = errors.New("git: empty commit message")
 
 // CommandError reports a command that did not finish with exit code 0.
 // Result keeps the raw outcome, including partial output and Truncated.
@@ -164,6 +175,15 @@ type Worktree struct {
 	Main     bool
 }
 
+// Branch is one local branch of git branch --format. Current marks the
+// branch HEAD is on; Upstream is its short upstream name, empty when the
+// branch tracks nothing.
+type Branch struct {
+	Name     string
+	Current  bool
+	Upstream string
+}
+
 // Commit is one line of the custom git log format.
 type Commit struct {
 	Hash       string
@@ -191,15 +211,20 @@ const (
 	maxDiffBytes = 1 << 20 // 1 MiB
 	maxDiffLines = 2000
 	logFormat    = "%x00%H%x1f%h%x1f%an%x1f%at%x1f%ae%x1f%P%x1f%D%x1f%s"
+	// branchFormat separates one branch's fields with NUL, which ref-filter
+	// writes for %00. A branch name never holds a NUL or a newline, so the
+	// records stay unambiguous; each one still ends with git's newline.
+	branchFormat = "%(HEAD)%00%(refname:short)%00%(upstream:short)"
 	// devNull is the empty side of an untracked file's diff.
 	devNull = "/dev/null"
 )
 
-// argv builds a read-only invocation. --no-pager is a global git option and
-// is always safe. --no-color is not: git status rejects it, so color is
-// disabled with the global color.ui override, which covers every
-// subcommand. core.quotePath=false keeps non-ASCII paths readable; status -z
-// is never quoted, but log paths and other commands follow the setting.
+// argv builds one invocation. --no-pager is a global git option and is
+// always safe, reads and writes alike. --no-color is not: git status rejects
+// it, so color is disabled with the global color.ui override, which covers
+// every subcommand. core.quotePath=false keeps non-ASCII paths readable;
+// status -z is never quoted, but log paths and other commands follow the
+// setting.
 func argv(args ...string) []string {
 	out := make([]string, 0, 6+len(args))
 	out = append(out, "git", "--no-pager",
@@ -208,8 +233,8 @@ func argv(args ...string) []string {
 	return append(out, args...)
 }
 
-// run executes one read-only command and turns a non-zero exit or a timeout
-// into a CommandError. Truncated output is not an error; callers expose it.
+// run executes one command and turns a non-zero exit or a timeout into a
+// CommandError. Truncated output is not an error; callers expose it.
 func (r *Repo) run(ctx context.Context, args ...string) (Result, error) {
 	if r == nil || r.Runner == nil {
 		return Result{}, ErrNoRunner
@@ -434,6 +459,209 @@ func (r *Repo) Worktrees(ctx context.Context) ([]Worktree, error) {
 	return parseWorktrees(res.Stdout, res.Truncated)
 }
 
+// Branches reads the local branches in git's refname order. --no-column
+// keeps a user's column.ui setting from putting several branches on one
+// line; the fields of one branch are NUL separated, so a name or an
+// upstream never needs quoting.
+func (r *Repo) Branches(ctx context.Context) ([]Branch, error) {
+	res, err := r.run(ctx, argv("branch", "--no-column", "--format="+branchFormat)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseBranches(res.Stdout, res.Truncated)
+}
+
+// Fetch updates the remote-tracking refs from the default remote with git
+// fetch. The working tree and the checked-out branch are untouched.
+func (r *Repo) Fetch(ctx context.Context) error {
+	_, err := r.run(ctx, argv("fetch")...)
+	return err
+}
+
+// Pull fast-forwards the current branch from its upstream with
+// git pull --ff-only. A diverged branch is refused by git instead of
+// leaving a merge in progress; git's stderr is returned verbatim.
+func (r *Repo) Pull(ctx context.Context) error {
+	_, err := r.run(ctx, argv("pull", "--ff-only")...)
+	return err
+}
+
+// Push publishes the current branch to its upstream with git push. A branch
+// without an upstream is refused by git itself, whose stderr is returned
+// verbatim; this layer never guesses a remote or sets one.
+func (r *Repo) Push(ctx context.Context) error {
+	_, err := r.run(ctx, argv("push")...)
+	return err
+}
+
+// SwitchBranch switches the working tree to a local branch with git switch.
+// A failure is a CommandError whose Error is git's stderr verbatim.
+func (r *Repo) SwitchBranch(ctx context.Context, name string) error {
+	if name == "" {
+		return ErrEmptyBranch
+	}
+	_, err := r.run(ctx, argv("switch", name)...)
+	return err
+}
+
+// CreateBranch creates a local branch from HEAD and switches to it with one
+// git switch -c. The name is one argv element; an empty or blank name is
+// refused here rather than left to git.
+func (r *Repo) CreateBranch(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrEmptyBranch
+	}
+	_, err := r.run(ctx, argv("switch", "-c", name)...)
+	return err
+}
+
+// DeleteBranch deletes a local branch with git branch -d. force uses -D,
+// which drops commits no other ref holds. The name is one argv element.
+func (r *Repo) DeleteBranch(ctx context.Context, name string, force bool) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrEmptyBranch
+	}
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	_, err := r.run(ctx, argv("branch", flag, name)...)
+	return err
+}
+
+// AddWorktree adds a worktree at path on an existing branch, or on a new
+// branch from HEAD when create is set. Path and branch are each their own
+// argv element.
+func (r *Repo) AddWorktree(ctx context.Context, path, branch string, create bool) error {
+	path = strings.TrimSpace(path)
+	branch = strings.TrimSpace(branch)
+	if path == "" {
+		return ErrEmptyPath
+	}
+	if branch == "" {
+		return ErrEmptyBranch
+	}
+	args := []string{"worktree", "add"}
+	if create {
+		args = append(args, "-b", branch, path)
+	} else {
+		args = append(args, path, branch)
+	}
+	_, err := r.run(ctx, argv(args...)...)
+	return err
+}
+
+// RemoveWorktree removes the worktree at path with git worktree remove.
+// force discards its uncommitted changes. The path is one argv element.
+func (r *Repo) RemoveWorktree(ctx context.Context, path string, force bool) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ErrEmptyPath
+	}
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, path)
+	_, err := r.run(ctx, argv(args...)...)
+	return err
+}
+
+// Stage stages one path, including its deletion, with git add -A. The path
+// is one argv element after "--", so a name starting with "-" is still read
+// as a path.
+func (r *Repo) Stage(ctx context.Context, path string) error {
+	if path == "" {
+		return ErrEmptyPath
+	}
+	_, err := r.run(ctx, argv("add", "-A", "--", path)...)
+	return err
+}
+
+// StageAll stages the whole working tree, deletions included.
+func (r *Repo) StageAll(ctx context.Context) error {
+	_, err := r.run(ctx, argv("add", "-A")...)
+	return err
+}
+
+// Unstage unstages one path with git restore --staged. An unborn branch has
+// no HEAD to restore from, so when the restore fails that way the index is
+// reset against HEAD, which git allows on an empty repository.
+func (r *Repo) Unstage(ctx context.Context, path string) error {
+	if path == "" {
+		return ErrEmptyPath
+	}
+	_, err := r.run(ctx, argv("restore", "--staged", "--", path)...)
+	if err == nil {
+		return nil
+	}
+	return r.unstageFallback(ctx, err, path)
+}
+
+// UnstageAll unstages every path with git restore --staged, with the same
+// unborn-branch fallback as Unstage.
+func (r *Repo) UnstageAll(ctx context.Context) error {
+	_, err := r.run(ctx, argv("restore", "--staged", ".")...)
+	if err == nil {
+		return nil
+	}
+	return r.unstageFallback(ctx, err, ".")
+}
+
+// unstageFallback retries a failed restore as git reset -q HEAD when the
+// repository has no commit yet. On a branch with history the restore's own
+// failure is returned unchanged, so git's stderr stays the answer.
+func (r *Repo) unstageFallback(ctx context.Context, first error, paths ...string) error {
+	if r.hasHead(ctx) {
+		return first
+	}
+	args := append([]string{"reset", "-q", "HEAD", "--"}, paths...)
+	if _, err := r.run(ctx, argv(args...)...); err != nil {
+		return err
+	}
+	return nil
+}
+
+// hasHead reports whether HEAD resolves to a commit. An unborn branch does
+// not, which git rev-parse reports with a non-zero exit and no output.
+func (r *Repo) hasHead(ctx context.Context) bool {
+	_, err := r.run(ctx, argv("rev-parse", "--verify", "--quiet", "HEAD")...)
+	return err == nil
+}
+
+// Commit commits the staged changes with the message as one argv element.
+// Surrounding whitespace is dropped, and an empty message is refused here
+// rather than left to git.
+func (r *Repo) Commit(ctx context.Context, message string) error {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return ErrEmptyMessage
+	}
+	_, err := r.run(ctx, argv("commit", "-m", message)...)
+	return err
+}
+
+// Stash pushes the tracked, uncommitted changes into the stash with the
+// message as one argv element. Untracked files stay in the working tree;
+// safe stash is the only form this panel offers.
+func (r *Repo) Stash(ctx context.Context, message string) error {
+	_, err := r.run(ctx, argv("stash", "push", "-m", message)...)
+	return err
+}
+
+// Discard restores one tracked path's working-tree content from the index
+// with git restore. Staged content is untouched, and the path is one argv
+// element after "--".
+func (r *Repo) Discard(ctx context.Context, path string) error {
+	if path == "" {
+		return ErrEmptyPath
+	}
+	_, err := r.run(ctx, argv("restore", "--", path)...)
+	return err
+}
+
 // Log reads at most n commits. A non-positive n uses DefaultLogLimit.
 func (r *Repo) Log(ctx context.Context, n int) (Log, error) {
 	if n <= 0 {
@@ -576,6 +804,34 @@ func parseLog(out string, truncated bool) ([]Commit, error) {
 		commits = append(commits, commit)
 	}
 	return commits, nil
+}
+
+// parseBranches reads branch --format output: one record per line, its
+// three fields NUL separated. When the runner truncated the stream, the
+// trailing line without a newline is a prefix and is dropped.
+func parseBranches(out string, truncated bool) ([]Branch, error) {
+	lines := strings.Split(out, "\n")
+	if truncated && len(lines) > 0 && lines[len(lines)-1] != "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	var branches []Branch
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if line == "" {
+			continue
+		}
+		fields := strings.SplitN(line, "\x00", 3)
+		if len(fields) != 3 || fields[1] == "" {
+			return nil, &ParseError{What: "branch", Line: line}
+		}
+		branches = append(branches, Branch{
+			Name:     fields[1],
+			Current:  strings.TrimSpace(fields[0]) == "*",
+			Upstream: fields[2],
+		})
+	}
+	return branches, nil
 }
 
 // parseWorktrees reads git worktree list --porcelain. A record starts with

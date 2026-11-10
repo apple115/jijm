@@ -100,7 +100,10 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	if position == 0 || a.chatList.AtEnd() {
 		t.Fatal("source navigation did not reach the middle of the history")
 	}
-	if err := tt.Click("new chat project project-b"); err != nil {
+	if err := tt.RightClick("sidebar project B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
 	second := a.active()
@@ -156,7 +159,10 @@ func TestSidebarEmptyProjectSelectionAndFilteredNewChat(t *testing.T) {
 	// A title-only filter would otherwise conceal the newly created chat.
 	a.sidebarFilter = second.meta.Title
 	tt.Frame()
-	if err := tt.Click("new chat project project-b"); err != nil {
+	if err := tt.RightClick("sidebar project B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.chats) != 3 || a.active().meta.ProjectID != "project-b" || a.sidebarFilter != "" || !tt.HasText("chat row "+a.active().meta.Title) {
@@ -222,7 +228,6 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.sidebarWidth = minSidebarWidth
-	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
 	a.chats = nil
 	for i := 0; i < 24; i++ {
 		id := fmt.Sprintf("p%d", i)
@@ -230,10 +235,11 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		a.chats = append(a.chats, newChatState("Conversation "+id, id))
 	}
 	a.loadActiveMirror(a.chats[0])
+	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	a.machines = []Machine{{Name: "local", Local: true}}
 	tt := ui.NewTester(a.View, 1400, 800)
-	for _, label := range []string{"sidebar project Project p0", "new chat project p0", "chat row Conversation p0",
+	for _, label := range []string{"sidebar project Project p0", "chat row Conversation p0",
 		"chat status " + a.chats[0].meta.ID} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.X < 0 || r.X+r.W > minSidebarWidth+1 {
@@ -260,11 +266,14 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	if a.active() != a.chats[23] || a.selectedProjectID != "p23" {
 		t.Fatal("last project is not selectable after scrolling")
 	}
-	if err := tt.Click("new chat project p23"); err != nil {
+	if err := tt.RightClick("sidebar project Project p23"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建聊天"); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.chats) != 25 || a.active().meta.ProjectID != "p23" {
-		t.Fatal("narrow project new-chat button is not independently clickable")
+		t.Fatal("narrow project cannot start its own chat from the context menu")
 	}
 }
 
@@ -273,11 +282,16 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	a := New("")
 	a.projects, a.projectsLoaded = testProjects(), true
 	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("new project sidebar"); err != nil {
+	if err := tt.Click("project section"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.projectModalOpen || !tt.HasText("new project form") || !tt.HasText("browse project path") {
-		t.Fatal("sidebar add did not open the project form with a directory picker")
+	tt.Frame()
+	if err := tt.Click("new project"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.projectModalOpen || !a.projectCreating || !tt.HasText("new project form") || !tt.HasText("browse project path") {
+		t.Fatal("project manager did not open the project form with a directory picker")
 	}
 	if err := tt.Click("cancel new project"); err != nil {
 		t.Fatal(err)

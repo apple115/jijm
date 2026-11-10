@@ -1,10 +1,14 @@
 package app
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -24,8 +28,14 @@ var iconArrowRight = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 type browserPanelState struct {
 	pick browserPickState
 
-	tabs   []*browserTab
-	active int
+	// tabs holds every chat's tabs in strip order. A tab belongs to the chat
+	// that created it; activeByChat names the tab each chat last selected.
+	tabs         []*browserTab
+	activeByChat map[string]string
+
+	// orphanActive is a legacy snapshot's active index. It applies when a
+	// chat first claims the unowned tabs restored from that snapshot.
+	orphanActive int
 
 	// newPane creates a tab's page on first navigation. Production installs
 	// it in AttachWindow; tests inject a fake.
@@ -34,14 +44,26 @@ type browserPanelState struct {
 	address string // the address bar's edit buffer for the active tab
 	saved   string // the last tab snapshot written to settings
 
+	// boundChatID and boundTabID name the chat and tab the address buffer
+	// was last restored from. A bind replaces the buffer only when either
+	// moves, so a typed address survives an unrelated panel open.
+	boundChatID string
+	boundTabID  string
+
 	// post is a test seam. Production leaves it nil and uses a.submit.
 	post func(func())
 }
 
-// browserTab is one page. url is the committed URL, "" while the tab is
-// blank. Pane events update the tab they belong to; a closed tab's late
-// events are dropped.
+// browserTab is one page owned by one chat. url is the committed URL, ""
+// while the tab is blank. Pane events update the tab they belong to; a
+// closed tab's late events are dropped.
 type browserTab struct {
+	// id is stable across a settings round trip, so a chat can remember its
+	// selected tab after a restart. ownerChatID "" marks a tab restored
+	// from a snapshot written before ownership existed.
+	id          string
+	ownerChatID string
+
 	pane browserPane
 	offs []func() // event subscriptions, removed on close
 
@@ -116,22 +138,133 @@ func (a *App) attachBrowser(w *mygo.Window) {
 	}
 }
 
-// browserActiveTab returns the tab the panel drives, creating the first
-// blank tab for a zero value or a test-built App.
+// browserNewTabID makes a tab id that stays stable across a settings round
+// trip. Restored ids are kept; a collision only needs to be unlikely, so a
+// random value is enough.
+func browserNewTabID() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return hex.EncodeToString(raw[:])
+	}
+	return "tab-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// browserTabsFor returns the tabs one chat owns, in strip order. Tabs
+// restored from an older snapshot have no owner until a chat claims them.
+func (a *App) browserTabsFor(chatID string) []*browserTab {
+	if chatID == "" {
+		return nil
+	}
+	var tabs []*browserTab
+	for _, tab := range a.browser.tabs {
+		if tab != nil && tab.ownerChatID == chatID {
+			tabs = append(tabs, tab)
+		}
+	}
+	return tabs
+}
+
+func (a *App) browserTabByID(id string) *browserTab {
+	if id == "" {
+		return nil
+	}
+	for _, tab := range a.browser.tabs {
+		if tab != nil && tab.id == id {
+			return tab
+		}
+	}
+	return nil
+}
+
+// browserActiveTabFor is the tab one chat drives. A chat never sees another
+// chat's tab; a chat with no tabs has none, which the panel shows as empty.
+func (a *App) browserActiveTabFor(chatID string) *browserTab {
+	if tab := a.browserTabByID(a.browser.activeByChat[chatID]); tab != nil && tab.ownerChatID == chatID {
+		return tab
+	}
+	if tabs := a.browserTabsFor(chatID); len(tabs) > 0 {
+		return tabs[0]
+	}
+	return nil
+}
+
+// browserActiveTab is the current chat's selected tab.
 func (a *App) browserActiveTab() *browserTab {
-	b := &a.browser
-	if len(b.tabs) == 0 {
-		b.tabs = []*browserTab{{}}
-		b.active = 0
-	}
-	if b.active < 0 || b.active >= len(b.tabs) {
-		b.active = 0
-	}
-	return b.tabs[b.active]
+	return a.browserActiveTabFor(a.activeChatID)
 }
 
 func (a *App) browserActivePane() browserPane {
-	return a.browserActiveTab().pane
+	tab := a.browserActiveTab()
+	if tab == nil {
+		return nil
+	}
+	return tab.pane
+}
+
+// browserTabVisible reports whether tab is the page the panel currently
+// shows, so background work on another chat's tab never moves the address
+// bar or the pick result strip.
+func (a *App) browserTabVisible(tab *browserTab) bool {
+	return tab != nil && tab.ownerChatID == a.activeChatID && a.browserActiveTab() == tab
+}
+
+// browserBindChat binds the Browser panel to a chat. Unowned tabs restored
+// from an older snapshot are claimed here: the first chat to open Browser
+// takes all of them, as that snapshot did not record owners. The chat's
+// remembered tab becomes visible with its own address.
+func (a *App) browserBindChat(chatID string) {
+	if chatID == "" {
+		return
+	}
+	b := &a.browser
+	if b.activeByChat == nil {
+		b.activeByChat = make(map[string]string)
+	}
+	var claimed []*browserTab
+	claimedActive := -1
+	for i, tab := range b.tabs {
+		if tab == nil || tab.ownerChatID != "" {
+			continue
+		}
+		if tab.id == "" {
+			tab.id = browserNewTabID()
+		}
+		tab.ownerChatID = chatID
+		if i == b.orphanActive {
+			claimedActive = len(claimed)
+		}
+		claimed = append(claimed, tab)
+	}
+	b.orphanActive = -1
+	if tab := a.browserTabByID(b.activeByChat[chatID]); tab == nil || tab.ownerChatID != chatID {
+		switch {
+		case len(claimed) > 0:
+			index := 0
+			if claimedActive >= 0 && claimedActive < len(claimed) {
+				index = claimedActive
+			}
+			b.activeByChat[chatID] = claimed[index].id
+		default:
+			if tabs := a.browserTabsFor(chatID); len(tabs) > 0 {
+				b.activeByChat[chatID] = tabs[0].id
+			} else {
+				delete(b.activeByChat, chatID)
+			}
+		}
+	}
+	if chatID == a.activeChatID {
+		tab := a.browserActiveTabFor(chatID)
+		tabID, pageURL := "", ""
+		if tab != nil {
+			tabID, pageURL = tab.id, tab.url
+		}
+		if b.boundChatID != chatID || b.boundTabID != tabID {
+			b.address = pageURL
+		}
+		b.boundChatID, b.boundTabID = chatID, tabID
+		a.browser.pick.last = nil
+	}
+	a.persistBrowserTabs()
 }
 
 // browserTabOpen reports whether tab is still in the strip, so a pane's
@@ -145,13 +278,27 @@ func (a *App) browserTabOpen(tab *browserTab) bool {
 	return false
 }
 
-// setBrowserPane installs a page in the active tab. Tests use it; production
-// reaches the same state through newPane on the tab's first navigation.
+// setBrowserPane installs a page in the current chat's active tab, making a
+// blank tab first when the chat has none. Tests use it; production reaches
+// the same state through newPane on the tab's first navigation.
 func (a *App) setBrowserPane(pane browserPane) {
+	a.browserBindChat(a.activeChatID)
 	a.cancelBrowserPick()
-	tab := a.browserActiveTab()
+	tab := a.browserEnsureTab(a.activeChatID)
+	if tab == nil {
+		return
+	}
 	a.destroyBrowserPane(tab)
 	a.attachBrowserPane(tab, pane)
+}
+
+// browserEnsureTab returns the chat's active tab, creating a blank one when
+// the chat has none.
+func (a *App) browserEnsureTab(chatID string) *browserTab {
+	if tab := a.browserActiveTabFor(chatID); tab != nil {
+		return tab
+	}
+	return a.addBrowserTabFor(chatID)
 }
 
 // ensureBrowserPane makes the tab's page on demand. A creation failure is
@@ -289,9 +436,11 @@ func (a *App) stopBrowser() {
 	for _, tab := range a.browser.tabs {
 		a.destroyBrowserTab(tab)
 	}
-	a.browser.tabs = []*browserTab{{}}
-	a.browser.active = 0
+	a.browser.tabs = nil
+	a.browser.activeByChat = make(map[string]string)
+	a.browser.orphanActive = -1
 	a.browser.address = ""
+	a.browser.boundChatID, a.browser.boundTabID = "", ""
 	a.browser.newPane = nil
 }
 
@@ -345,35 +494,79 @@ func isLocalHost(s string) bool {
 	return false
 }
 
-// openBrowserURL shows a page requested by the supervisor's built-in
-// browser tool. It reuses the active tab while that tab is blank; otherwise
-// it adds one, up to the strip's limit. An address that is not http(s)
-// still opens the tab, so the person sees the error where the page would be
-// rather than nothing.
+// openBrowserURL shows a page requested by the active chat's supervisor.
 func (a *App) openBrowserURL(raw string) {
+	a.openBrowserURLFor(a.activeChatID, raw)
+}
+
+// openBrowserURLFor loads a page requested by chatID's built-in browser
+// tool into that chat's own tab. Only the active chat may open the column on
+// it; a background chat records the Browser tab on its own panel, so the
+// person sees the page when they visit that chat. An address that is not
+// http(s) still lands on the chat's tab, so the person sees the error where
+// the page would be rather than nothing.
+func (a *App) openBrowserURLFor(chatID, raw string) {
+	// A late message from a chat deleted while it was in flight has no panel
+	// to hold a tab; creating one would leave an unreachable page behind.
+	if chatID != a.activeChatID && a.chatByID(chatID) == nil {
+		return
+	}
+	a.browserBindChat(chatID)
 	target := browserURL(raw)
 	parsed, err := url.Parse(target)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		a.git.open = true
-		a.selectInspectorTab(inspectorBrowser)
-		a.browserActiveTab().err = "只能打开 http 或 https 地址"
+		if tab := a.browserEnsureTab(chatID); tab != nil {
+			tab.err = "只能打开 http 或 https 地址"
+		}
+		a.showPanelForChat(chatID, inspectorBrowser)
 		return
 	}
-	a.git.open = true
-	a.selectInspectorTab(inspectorBrowser)
-	tab := a.browserActiveTab()
-	if tab.url != "" {
-		if len(a.browser.tabs) < browserMaxTabs {
-			tab = a.addBrowserTab()
+	tab := a.browserActiveTabFor(chatID)
+	if tab != nil && tab.url != "" {
+		if len(a.browserTabsFor(chatID)) < browserMaxTabs {
+			tab = a.addBrowserTabFor(chatID)
 		} else {
 			a.notify("标签页已达上限，已在当前标签页打开", true)
 		}
 	}
 	if tab == nil {
-		tab = a.browserActiveTab()
+		tab = a.browserEnsureTab(chatID)
 	}
-	a.browser.address = target
-	a.browserGo()
+	if tab == nil {
+		return
+	}
+	if chatID == a.activeChatID {
+		a.browser.address = target
+	}
+	a.browserLoadTab(tab, target)
+	a.showPanelForChat(chatID, inspectorBrowser)
+}
+
+// browserLoadTab starts a navigation in one tab. The address bar and pick
+// result only move when that tab is the visible one.
+func (a *App) browserLoadTab(tab *browserTab, target string) {
+	if tab == nil || target == "" {
+		return
+	}
+	if r := a.browser.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	if a.browserTabVisible(tab) {
+		a.browser.pick.last = nil
+		a.browser.boundChatID, a.browser.boundTabID = a.activeChatID, tab.id
+	}
+	tab.err = ""
+	tab.loading = true
+	pane := a.ensureBrowserPane(tab)
+	if pane == nil {
+		tab.loading = false
+		return
+	}
+	a.persistBrowserTabs()
+	if err := pane.LoadURL(target); err != nil {
+		tab.loading = false
+		tab.err = err.Error()
+	}
 }
 
 // browserPageURL is the page's own URL, which a redirect settles.
@@ -398,9 +591,9 @@ func (a *App) browserCanGoForward() bool {
 	return false
 }
 
-// browserCanGo reports whether the active tab can load the address bar's
-// text: a blank tab gets its pane on first navigation, so a missing pane is
-// fine while the window has a factory.
+// browserCanGo reports whether the address bar can load its text: a blank
+// tab gets its pane on first navigation, so a missing pane is fine while
+// the window has a factory. A chat with no tab gets one on demand.
 func (a *App) browserCanGo() bool {
 	if strings.TrimSpace(a.browser.address) == "" {
 		return false
@@ -408,160 +601,269 @@ func (a *App) browserCanGo() bool {
 	return a.browserActivePane() != nil || a.browser.newPane != nil
 }
 
-// browserGo loads what the address bar says into the active tab. Only Enter
-// or the button calls it; typing alone never navigates.
+// browserGo loads what the address bar says into the current chat's active
+// tab, making a blank tab first when the chat has none. Only Enter or the
+// button calls it; typing alone never navigates.
 func (a *App) browserGo() {
 	target := browserURL(a.browser.address)
 	if target == "" {
 		return
 	}
-	tab := a.browserActiveTab()
-	a.cancelBrowserPick()
-	a.browser.pick.last = nil
-	a.browser.address = target
-	tab.err = ""
-	tab.loading = true
-	pane := a.ensureBrowserPane(tab)
-	if pane == nil {
-		tab.loading = false
+	a.browserBindChat(a.activeChatID)
+	tab := a.browserEnsureTab(a.activeChatID)
+	if tab == nil {
 		return
 	}
-	a.persistBrowserTabs()
-	if err := pane.LoadURL(target); err != nil {
-		tab.loading = false
-		tab.err = err.Error()
-	}
+	a.browser.address = target
+	a.browserLoadTab(tab, target)
 }
 
-func (a *App) browserReload() {
-	tab := a.browserActiveTab()
-	if tab.pane == nil || tab.url == "" {
+// browserReloadTab, browserBackTab and browserForwardTab drive one tab,
+// visible or not, so the browser tool can navigate the chat that asked.
+func (a *App) browserReloadTab(tab *browserTab) {
+	if tab == nil || tab.pane == nil || tab.url == "" {
 		return
 	}
-	a.cancelBrowserPick()
-	a.browser.pick.last = nil
+	if r := a.browser.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	if a.browserTabVisible(tab) {
+		a.browser.pick.last = nil
+	}
 	tab.err = ""
 	tab.loading = true
 	tab.pane.Reload()
 }
 
-func (a *App) browserBack() {
-	tab := a.browserActiveTab()
-	if tab.pane == nil || !tab.pane.CanGoBack() {
+func (a *App) browserBackTab(tab *browserTab) {
+	if tab == nil || tab.pane == nil || !tab.pane.CanGoBack() {
 		return
 	}
-	a.cancelBrowserPick()
-	a.browser.pick.last = nil
+	if r := a.browser.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	if a.browserTabVisible(tab) {
+		a.browser.pick.last = nil
+	}
 	tab.loading = true
 	tab.pane.GoBack()
 }
 
-func (a *App) browserForward() {
-	tab := a.browserActiveTab()
-	if tab.pane == nil || !tab.pane.CanGoForward() {
+func (a *App) browserForwardTab(tab *browserTab) {
+	if tab == nil || tab.pane == nil || !tab.pane.CanGoForward() {
 		return
 	}
-	a.cancelBrowserPick()
-	a.browser.pick.last = nil
+	if r := a.browser.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	if a.browserTabVisible(tab) {
+		a.browser.pick.last = nil
+	}
 	tab.loading = true
 	tab.pane.GoForward()
 }
 
+func (a *App) browserReload() {
+	a.browserReloadTab(a.browserActiveTab())
+}
+
+func (a *App) browserBack() {
+	a.browserBackTab(a.browserActiveTab())
+}
+
+func (a *App) browserForward() {
+	a.browserForwardTab(a.browserActiveTab())
+}
+
 // browserTabsKey identifies the persisted tab snapshot, so redundant writes
-// are skipped. The active index is part of the key because switching tabs
-// is itself a persisted change.
-func browserTabsKey(tabs []*browserTab, active int) string {
+// are skipped. Ids, owners and the per-chat selected tab are part of the key
+// because switching or claiming tabs is itself a persisted change.
+func browserTabsKey(tabs []*browserTab, activeByChat map[string]string) string {
 	var b strings.Builder
 	for _, tab := range tabs {
 		if tab != nil {
+			b.WriteString(tab.id)
+			b.WriteByte('\x01')
+			b.WriteString(tab.ownerChatID)
+			b.WriteByte('\x01')
 			b.WriteString(tab.url)
 		}
 		b.WriteByte('\x00')
 	}
-	b.WriteString(strconv.Itoa(active))
+	active := make([]string, 0, len(activeByChat))
+	for chatID, id := range activeByChat {
+		active = append(active, chatID+"\x01"+id)
+	}
+	sort.Strings(active)
+	for _, entry := range active {
+		b.WriteString(entry)
+		b.WriteByte('\x00')
+	}
 	return b.String()
 }
 
-// persistBrowserTabs saves the ordered tab URLs and the active tab for the
-// next launch. BrowserURL remains the active tab's committed URL for files
-// written before the tab fields existed.
+// persistBrowserTabs saves each tab's id, URL and owner and each chat's
+// selected tab for the next launch. BrowserTabs and BrowserURL remain the
+// legacy URL list and the active tab's URL, so older files stay readable.
 func (a *App) persistBrowserTabs() {
 	b := &a.browser
-	key := browserTabsKey(b.tabs, b.active)
+	if b.activeByChat == nil {
+		b.activeByChat = make(map[string]string)
+	}
+	key := browserTabsKey(b.tabs, b.activeByChat)
 	if key == b.saved {
 		return
 	}
 	b.saved = key
-	urls := make([]string, len(b.tabs))
-	for i, tab := range b.tabs {
-		if tab != nil {
-			urls[i] = tab.url
+	entries := make([]settingsBrowserTab, 0, len(b.tabs))
+	urls := make([]string, 0, len(b.tabs))
+	for _, tab := range b.tabs {
+		if tab == nil {
+			continue
 		}
+		entries = append(entries, settingsBrowserTab{ID: tab.id, URL: tab.url, Owner: tab.ownerChatID})
+		urls = append(urls, tab.url)
 	}
-	active := b.active
-	activeURL := ""
-	if active >= 0 && active < len(urls) {
-		activeURL = urls[active]
+	activeByChat := make(map[string]string, len(b.activeByChat))
+	for chatID, id := range b.activeByChat {
+		activeByChat[chatID] = id
+	}
+	active, activeURL := 0, ""
+	if tab := a.browserActiveTab(); tab != nil {
+		activeURL = tab.url
+		for i, other := range b.tabs {
+			if other == tab {
+				active = i
+				break
+			}
+		}
 	}
 	queueSettings(func(s *settingsState) {
 		s.BrowserURL = activeURL
 		s.BrowserTabs = urls
 		s.BrowserTab = active
+		s.BrowserTabEntries = entries
+		s.BrowserActive = activeByChat
 	})
 }
 
-// restoreBrowserTabs loads the saved strip without opening any page. A file
-// written before BrowserTabs existed falls back to its single BrowserURL.
-// The strip is capped at browserMaxTabs even if the file holds more.
+// restoreBrowserTabs loads the saved strip without opening any page. Ids and
+// owners survive when the file has them; a file written before owners
+// existed (or one with only BrowserTabs/BrowserURL) restores unowned tabs,
+// which the first chat to open Browser claims. Each owner keeps at most
+// browserMaxTabs tabs.
 func (a *App) restoreBrowserTabs(s settingsState) {
-	urls := s.BrowserTabs
-	if len(urls) > browserMaxTabs {
-		urls = urls[:browserMaxTabs]
-	}
-	tabs := make([]*browserTab, 0, len(urls))
-	for _, raw := range urls {
-		tabs = append(tabs, &browserTab{url: strings.TrimSpace(raw)})
-	}
-	if len(tabs) == 0 {
-		if raw := strings.TrimSpace(s.BrowserURL); raw != "" {
-			tabs = append(tabs, &browserTab{url: raw})
-		}
-	}
-	if len(tabs) == 0 {
-		tabs = []*browserTab{{}}
-	}
-	active := s.BrowserTab
-	if active < 0 || active >= len(tabs) {
-		active = 0
-	}
 	a.cancelBrowserPick()
 	for _, tab := range a.browser.tabs {
 		a.destroyBrowserTab(tab)
 	}
-	a.browser.tabs = tabs
-	a.browser.active = active
-	a.browser.address = tabs[active].url
-	a.browser.saved = browserTabsKey(tabs, active)
+	b := &a.browser
+	b.tabs = nil
+	b.activeByChat = make(map[string]string)
+	b.orphanActive = -1
+	b.address = ""
+	b.boundChatID, b.boundTabID = "", ""
+
+	ids := make(map[string]bool)
+	counts := make(map[string]int)
+	addTab := func(id, owner, raw string) *browserTab {
+		owner = strings.TrimSpace(owner)
+		if counts[owner] >= browserMaxTabs {
+			return nil
+		}
+		counts[owner]++
+		id = strings.TrimSpace(id)
+		if id == "" || ids[id] {
+			id = browserNewTabID()
+		}
+		ids[id] = true
+		tab := &browserTab{id: id, ownerChatID: owner, url: strings.TrimSpace(raw)}
+		b.tabs = append(b.tabs, tab)
+		return tab
+	}
+	for _, entry := range s.BrowserTabEntries {
+		addTab(entry.ID, entry.Owner, entry.URL)
+	}
+	if len(b.tabs) > 0 {
+		for chatID, id := range s.BrowserActive {
+			if tab := a.browserTabByID(id); tab != nil && tab.ownerChatID == chatID {
+				b.activeByChat[chatID] = id
+			}
+		}
+	} else {
+		// A file written before owner-aware tabs existed, or one with no
+		// tabs at all. Its tabs are unowned until a chat opens Browser.
+		for _, raw := range s.BrowserTabs {
+			if addTab("", "", raw) == nil {
+				break
+			}
+		}
+		if len(b.tabs) == 0 && strings.TrimSpace(s.BrowserURL) != "" {
+			addTab("", "", s.BrowserURL)
+		}
+		if len(b.tabs) > 0 {
+			index := s.BrowserTab
+			if index < 0 || index >= len(b.tabs) {
+				index = 0
+			}
+			b.orphanActive = index
+		}
+	}
+	b.saved = browserTabsKey(b.tabs, b.activeByChat)
 }
 
-// selectBrowserTab makes tab i the one the panel drives. A restored tab
-// (URL but no pane) gets its page and loads it here; a blank one stays
-// blank until its first navigation.
+// selectBrowserTab makes tab i of the current chat the one the panel
+// drives. A restored tab (URL but no pane) gets its page and loads it here;
+// a blank one stays blank until its first navigation.
 func (a *App) selectBrowserTab(i int) {
-	b := &a.browser
-	if i < 0 || i >= len(b.tabs) || i == b.active {
+	tabs := a.browserTabsFor(a.activeChatID)
+	if i < 0 || i >= len(tabs) {
 		return
 	}
-	a.cancelBrowserPick()
-	b.active = i
-	a.browser.pick.last = nil
-	a.activateBrowserTab()
+	a.browserSelectTab(tabs[i])
+}
+
+// browserSelectTab selects one tab for its owner. Selecting another chat's
+// tab records it there without moving the visible page.
+func (a *App) browserSelectTab(tab *browserTab) {
+	if tab == nil || !a.browserTabOpen(tab) {
+		return
+	}
+	if tab.ownerChatID == "" {
+		tab.ownerChatID = a.activeChatID
+	}
+	b := &a.browser
+	if b.activeByChat == nil {
+		b.activeByChat = make(map[string]string)
+	}
+	if b.activeByChat[tab.ownerChatID] == tab.id {
+		// A restored tab is already the remembered selection but has no
+		// page yet; selecting it must still make and load its page.
+		if tab.ownerChatID == a.activeChatID && tab.pane == nil && tab.url != "" {
+			b.pick.last = nil
+			a.activateBrowserTab()
+		}
+		return
+	}
+	if r := b.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	b.activeByChat[tab.ownerChatID] = tab.id
+	if tab.ownerChatID == a.activeChatID {
+		b.pick.last = nil
+		a.activateBrowserTab()
+	}
 	a.persistBrowserTabs()
 }
 
 func (a *App) activateBrowserTab() {
 	tab := a.browserActiveTab()
+	if tab == nil {
+		a.browser.address = ""
+		return
+	}
 	a.browser.address = tab.url
+	a.browser.boundChatID, a.browser.boundTabID = a.activeChatID, tab.id
 	if tab.url == "" || tab.pane != nil {
 		return
 	}
@@ -577,46 +879,119 @@ func (a *App) activateBrowserTab() {
 	}
 }
 
-// addBrowserTab appends and selects a blank tab, up to the limit.
+// addBrowserTab appends and selects a blank tab for the current chat, up to
+// that chat's limit.
 func (a *App) addBrowserTab() *browserTab {
-	b := &a.browser
-	if len(b.tabs) >= browserMaxTabs {
+	return a.addBrowserTabFor(a.activeChatID)
+}
+
+// addBrowserTabFor appends a blank tab for chatID and selects it there. A
+// background chat's new tab never touches the visible address bar.
+func (a *App) addBrowserTabFor(chatID string) *browserTab {
+	if chatID == "" || len(a.browserTabsFor(chatID)) >= browserMaxTabs {
 		return nil
 	}
-	a.cancelBrowserPick()
-	tab := &browserTab{}
+	b := &a.browser
+	if b.activeByChat == nil {
+		b.activeByChat = make(map[string]string)
+	}
+	tab := &browserTab{id: browserNewTabID(), ownerChatID: chatID}
 	b.tabs = append(b.tabs, tab)
-	b.active = len(b.tabs) - 1
-	a.browser.pick.last = nil
-	b.address = ""
+	b.activeByChat[chatID] = tab.id
+	if chatID == a.activeChatID {
+		a.cancelBrowserPick()
+		b.pick.last = nil
+		b.address = ""
+		b.boundChatID, b.boundTabID = chatID, tab.id
+	}
 	a.persistBrowserTabs()
 	return tab
 }
 
-// closeBrowserTab removes a tab without activating it first. Closing the
-// active tab selects the right neighbor, else the left; closing the last
-// one leaves a fresh blank tab.
+// closeBrowserTab closes tab i of the current chat. Closing the active tab
+// selects the right neighbor, else the left; closing the last tab leaves
+// the chat's Browser panel empty.
 func (a *App) closeBrowserTab(i int) {
-	b := &a.browser
-	if i < 0 || i >= len(b.tabs) {
+	chatID := a.activeChatID
+	tabs := a.browserTabsFor(chatID)
+	if i < 0 || i >= len(tabs) {
 		return
 	}
-	a.cancelBrowserPick()
-	a.destroyBrowserTab(b.tabs[i])
-	b.tabs = append(b.tabs[:i], b.tabs[i+1:]...)
-	switch {
-	case len(b.tabs) == 0:
-		b.tabs = []*browserTab{{}}
-		b.active = 0
-		b.address = ""
-	case i < b.active:
-		b.active--
-	case i == b.active:
-		if i >= len(b.tabs) {
-			i = len(b.tabs) - 1
+	closed := tabs[i]
+	wasActive := a.browserActiveTab() == closed
+	a.closeBrowserTabFor(chatID, closed)
+	if !wasActive {
+		a.persistBrowserTabs()
+		return
+	}
+	remaining := a.browserTabsFor(chatID)
+	if len(remaining) == 0 {
+		delete(a.browser.activeByChat, chatID)
+		a.browser.address = ""
+		a.browser.boundChatID, a.browser.boundTabID = chatID, ""
+		a.browser.pick.last = nil
+		a.persistBrowserTabs()
+		return
+	}
+	next := i
+	if next >= len(remaining) {
+		next = len(remaining) - 1
+	}
+	a.browser.activeByChat[chatID] = remaining[next].id
+	a.activateBrowserTab()
+	a.persistBrowserTabs()
+}
+
+// closeBrowserTabFor destroys one tab and removes it from the strip. The
+// caller selects the next tab when the closed one was active.
+func (a *App) closeBrowserTabFor(chatID string, tab *browserTab) {
+	if tab == nil || tab.ownerChatID != chatID {
+		return
+	}
+	if r := a.browser.pick.request; r != nil && r.tab == tab {
+		a.cancelBrowserPick()
+	}
+	a.destroyBrowserTab(tab)
+	for i, other := range a.browser.tabs {
+		if other == tab {
+			a.browser.tabs = append(a.browser.tabs[:i], a.browser.tabs[i+1:]...)
+			break
 		}
-		b.active = i
-		a.activateBrowserTab()
+	}
+	if a.browser.activeByChat[chatID] == tab.id {
+		delete(a.browser.activeByChat, chatID)
+	}
+}
+
+// closeBrowserTabsFor closes every tab one chat owns, as deleting the chat
+// does. Other chats keep their tabs and their selected tab.
+func (a *App) closeBrowserTabsFor(chatID string) {
+	if chatID == "" {
+		return
+	}
+	b := &a.browser
+	if r := b.pick.request; r != nil && r.tab != nil && r.tab.ownerChatID == chatID {
+		a.cancelBrowserPick()
+	}
+	kept := b.tabs[:0]
+	for _, tab := range b.tabs {
+		if tab != nil && tab.ownerChatID == chatID {
+			a.destroyBrowserTab(tab)
+			continue
+		}
+		kept = append(kept, tab)
+	}
+	b.tabs = kept
+	delete(b.activeByChat, chatID)
+	if chatID == a.activeChatID {
+		if tab := a.browserActiveTab(); tab != nil {
+			b.address = tab.url
+			b.boundChatID, b.boundTabID = chatID, tab.id
+		} else {
+			b.address = ""
+			b.boundChatID, b.boundTabID = chatID, ""
+		}
+		b.pick.last = nil
 	}
 	a.persistBrowserTabs()
 }
@@ -702,6 +1077,10 @@ func (a *App) browserPanelView(c *ui.Context) {
 	a.browserHeader(c)
 	a.browserPickResult(c)
 	tab := a.browserActiveTab()
+	if tab == nil {
+		a.browserEmptyState(c, "浏览器", "输入地址后按回车")
+		return
+	}
 	if tab.pane == nil {
 		if tab.err != "" {
 			a.browserErrorState(c)
@@ -731,14 +1110,15 @@ func (a *App) browserPanelView(c *ui.Context) {
 // scroller, so it is always reachable.
 func (a *App) browserTabStrip(c *ui.Context) {
 	t := c.Theme()
-	b := &a.browser
+	tabs := a.browserTabsFor(a.activeChatID)
+	activeTab := a.browserActiveTab()
 	switchTo, closeTab := -1, -1
 	ui.Row(c).Label("browser tab strip").Gap(2).Padding(3, 8).MinHeight(32).Shrink(0).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		labels := browserTabLabels(b.tabs)
+		labels := browserTabLabels(tabs)
 		ui.ScrollHorizontal(c).Label("browser tabs").Grow(1).MinWidth(0).Height(30).Children(func() {
-			for i, tab := range b.tabs {
-				active := i == b.active
+			for i, tab := range tabs {
+				active := tab == activeTab
 				ui.Row(c.Key("browser-tab:" + strconv.Itoa(i))).Gap(2).AlignItems(ui.Center).Children(func() {
 					color := t.TextMuted
 					if active {
@@ -771,7 +1151,7 @@ func (a *App) browserTabStrip(c *ui.Context) {
 		})
 		browserIconButton(c, iconPlus, "new browser tab", "新建标签页",
 			"已达标签页上限（"+strconv.Itoa(browserMaxTabs)+"）",
-			len(b.tabs) >= browserMaxTabs, func() { a.addBrowserTab() })
+			len(tabs) >= browserMaxTabs, func() { a.addBrowserTab() })
 	})
 	// Apply after the strip is built, so a click cannot mutate the slice
 	// being iterated.
@@ -826,25 +1206,25 @@ func (a *App) browserHeader(c *ui.Context) {
 			}
 			return false
 		})
-		if tab.loading {
+		if tab != nil && tab.loading {
 			a.spinner(c, "browser", t.TextMuted)
 		}
 		a.browserPickButton(c)
 		canBack, canForward := a.browserCanGoBack(), a.browserCanGoForward()
 		backReason := "页面尚未打开"
-		if tab.pane != nil && !canBack {
+		if tab != nil && tab.pane != nil && !canBack {
 			backReason = "已在首页"
 		}
 		forwardReason := "页面尚未打开"
-		if tab.pane != nil && !canForward {
+		if tab != nil && tab.pane != nil && !canForward {
 			forwardReason = "没有可前进的页面"
 		}
 		reloadReason := "页面尚未打开"
-		if tab.pane != nil && tab.url != "" && tab.loading {
+		if tab != nil && tab.pane != nil && tab.url != "" && tab.loading {
 			// Reload stays available as the way out of a slow page.
 			reloadReason = "正在加载"
 		}
-		reloadDisabled := tab.pane == nil || tab.url == ""
+		reloadDisabled := tab == nil || tab.pane == nil || tab.url == ""
 		goReason := "浏览器不可用"
 		if strings.TrimSpace(b.address) == "" {
 			goReason = "请输入地址"
@@ -857,7 +1237,7 @@ func (a *App) browserHeader(c *ui.Context) {
 			reloadReason, reloadDisabled, a.browserReload)
 		browserIconButton(c, iconEnter, "browser go", "前往",
 			goReason, !a.browserCanGo(), a.browserGo)
-		if a.inspectorWide(c) {
+		if a.inspectorWide(c) && tab != nil {
 			if dev, ok := tab.pane.(browserDevTools); ok {
 				color := t.TextMuted
 				if dev.IsDevToolsOpened() {
@@ -880,6 +1260,9 @@ func (a *App) browserHeader(c *ui.Context) {
 // reloads, while a tab that never made its page retries the address.
 func (a *App) browserRetry() {
 	tab := a.browserActiveTab()
+	if tab == nil {
+		return
+	}
 	if tab.pane != nil && tab.url != "" {
 		a.browserReload()
 		return
@@ -889,7 +1272,11 @@ func (a *App) browserRetry() {
 
 func (a *App) browserErrorState(c *ui.Context) {
 	t := c.Theme()
-	err := a.browserActiveTab().err
+	tab := a.browserActiveTab()
+	if tab == nil {
+		return
+	}
+	err := tab.err
 	ui.Row(c).Gap(8).Padding(8, 12).FillWidth().AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
 		ui.Text(c, err).FontSize(12).TextColor(t.Danger).

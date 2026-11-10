@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,116 +19,47 @@ func gitAuthor(commit git.Commit) string {
 	return commit.Author + " <" + commit.Email + ">"
 }
 
-const (
-	gitNavRatio        float32 = 0.40
-	gitNavDefaultMax   float32 = 320
-	gitNavMinWidth     float32 = 200
-	gitNavMaxWidth     float32 = 420
-	gitNavMinDetail    float32 = 220
-	gitNavDividerWidth float32 = 6
-)
-
-// gitNavWidth keeps the navigation readable in the wide split without
-// letting it squeeze the diff on large windows. A requested width comes
-// from dragging the separator; zero uses the default share.
-func gitNavWidth(inspector, requested float32) float32 {
-	width := requested
-	if width == 0 {
-		width = min(inspector*gitNavRatio, gitNavDefaultMax)
-	}
-	limit := max(min(gitNavMaxWidth, inspector-gitNavMinDetail), gitNavMinWidth)
-	return min(max(width, gitNavMinWidth), limit)
-}
-
-// gitDetailOpen reports whether the pane on the right of the navigation has
-// content. The separator is drawn even when it is empty: the change list's
-// header rule ends there, and it needs a vertical line to meet.
-func (a *App) gitDetailOpen() bool {
-	return a.git.selectedPath != "" || a.git.selectedCommit.Hash != "" || a.git.allChanges
-}
-
-// gitNavDivider is the draggable separator between the change list and the
-// diff. Its line sits at the list's edge so the list header's horizontal
-// rule meets it instead of dead-ending.
-func (a *App) gitNavDivider(c *ui.Context, nav float32) {
-	t := c.Theme()
-	d := ui.Box(c).Label("git nav divider").Width(gitNavDividerWidth).Shrink(0).FillHeight().
-		AlignItems(ui.Start).Cursor(ui.CursorResizeEW).Focusable().Tooltip("拖动调整变更列表宽度")
-	dx, _, held := d.Dragged()
-	if held {
-		d.Focus()
-		if dx != 0 {
-			a.git.navWidth = gitNavWidth(a.inspectorWidth(c), nav+dx)
-		}
-	}
-	color := t.Border
-	if held || d.Hovered() {
-		color = t.Accent
-	}
-	d.Background(raisedSurface(t)).Children(func() {
-		hairline(c, color, true)
-	})
-}
-
-func (a *App) gitWideBody(c *ui.Context) {
-	t := c.Theme()
-	a.gitErrorText(c)
-	detailOpen := a.gitDetailOpen()
-	navWidth := gitNavWidth(a.inspectorWidth(c), a.git.navWidth)
-	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("git wide workspace").Children(func() {
-		ui.Column(c).Width(navWidth).Shrink(0).FillHeight().MinHeight(0).
-			Label("git navigation").Padding(8, 10, 0, 10).Children(func() {
-			ui.Row(c).Gap(2).Height(28).Padding(0, 0, 4, 0).AlignItems(ui.Center).Children(func() {
-				changes := gitNavButton(c, iconFile, "git changes", "变更", !a.git.historyTab)
-				if changes.Clicked() {
-					a.git.historyTab = false
-				}
-				history := gitNavButton(c, iconGit, "git history", "历史", a.git.historyTab)
-				if history.Clicked() {
-					a.git.historyTab = true
-				}
-				ui.Spacer(c)
-			})
-			if a.git.historyTab {
-				a.gitLogView(c)
-			} else {
-				a.gitChangesView(c, true)
-			}
-		})
-		a.gitNavDivider(c, navWidth)
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("git detail").Children(func() {
-			if detailOpen {
-				a.gitDiffView(c)
-			} else {
-				ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Padding(0, 24).Children(func() {
-					ui.Icon(c, iconGit).FontSize(26).TextColor(t.TextMuted).
-						Label("git detail empty").Tooltip("选择变更或提交查看 diff")
-					ui.Text(c, "选择变更或提交").FontSize(13).TextColor(t.Text).
-						Tooltip("选择变更或提交查看 diff")
-					ui.Text(c, "在左侧选择一项查看 diff").FontSize(12).TextColor(t.TextMuted)
-				})
-			}
-		})
-	})
-}
-
-// gitNavButton is one of the navigation's two views: a 26 DIP icon button,
-// soft while its view shows.
-func gitNavButton(c *ui.Context, ic *ui.SVG, label, tip string, selected bool) ui.Element {
+// gitNavButton is one view of the panel's tab bar: its icon, its name, and
+// for the change list how many entries it holds. The panel has one column at
+// every width, so the two views are tabs above the page, not panes beside it.
+func gitNavButton(c *ui.Context, ic *ui.SVG, label, text string, count int, selected bool) bool {
 	t := c.Theme()
 	color := t.TextMuted
 	if selected {
 		color = t.Text
 	}
-	b := ui.ButtonBase(c).Width(26).Height(26).Radius(6).Label(label).Tooltip(tip).
-		Children(func() { ui.Icon(c, ic).FontSize(12).TextColor(color) })
+	b := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(6).Gap(5).Label(label).Tooltip(text).
+		Children(func() {
+			ui.Icon(c, ic).FontSize(11).TextColor(color)
+			ui.Text(c, text).FontSize(12).TextColor(color).SingleLine()
+			if count > 0 {
+				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(11).
+					TextColor(color.Alpha(0.6)).SingleLine()
+			}
+		})
 	switch {
 	case selected:
 		b.Background(t.Surface)
 	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}
-	return b
+	return b.Clicked()
+}
+
+// gitChevronWidth is the disclosure cell every row reserves, so the text
+// after it starts at one x. The history's GraphAfter connector lines pad by
+// the same cell plus the row's gap, keeping Git's graph glyphs aligned
+// under the commit's own graph cell.
+const gitChevronWidth float32 = 12
+
+// gitChevron is the disclosure mark of a row with an inline patch: right
+// while closed, down while open.
+func gitChevron(c *ui.Context, open bool, color ui.Color) {
+	ic := iconChevronRight
+	if open {
+		ic = iconChevronDown
+	}
+	ui.Icon(c, ic).FontSize(10).TextColor(color).Width(gitChevronWidth).Shrink(0)
 }
 
 // The graph cells are emitted by Git, including merge/fork connector rows.
@@ -142,31 +74,66 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 			graphWidth = max(graphWidth, float32(len(line))*7.3)
 		}
 	}
-	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(0, 8).Children(func() {
-			for _, commit := range a.git.data.Log.Commits {
-				// The row and Git's own connector lines must share one line
-				// height; a taller row leaves gaps the pipe glyphs cannot bridge.
-				row := ui.ButtonBase(c).FillWidth().Gap(5).Padding(0).Label("commit " + commit.Hash).
-					Tooltip(commit.Hash + "\n" + commitTimeTip(commit) + "\n" + commit.Parents).Children(func() {
-					ui.Text(c, commit.Graph).Font("monospace").FontSize(12).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
-					ui.Text(c, commit.Short).Font("monospace").FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, commit.Subject).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
-					ui.Text(c, commit.Author).FontSize(12).SingleLine().MaxWidth(64).TextColor(t.TextMuted).Tooltip(gitAuthor(commit))
-					ui.Text(c, relativeTime(commit.Time, now)).FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
-				})
-				if commit.Hash == a.git.selectedCommit.Hash {
-					row.Background(t.SurfaceHover)
-				}
-				if row.Clicked() {
-					a.selectGitCommit(commit)
-				}
-				for _, line := range strings.Split(strings.TrimSuffix(commit.GraphAfter, "\n"), "\n") {
-					if line != "" {
+	// The page above already scrolls: the commits and their patches are one
+	// full-width column, each patch opening under its own row.
+	ui.Column(c).FillWidth().Children(func() {
+		for _, commit := range a.git.data.Log.Commits {
+			// The row and Git's own connector lines must share one line
+			// height; a taller row leaves gaps the pipe glyphs cannot bridge.
+			open := commit.Hash == a.git.selectedCommit.Hash
+			row := ui.ButtonBase(c).FillWidth().Gap(5).Padding(0).Label("commit " + commit.Hash).
+				Tooltip(commit.Hash + "\n" + commitTimeTip(commit) + "\n" + commit.Parents).Children(func() {
+				gitChevron(c, open, t.TextMuted)
+				ui.Text(c, commit.Graph).Font("monospace").FontSize(12).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
+				ui.Text(c, commit.Short).Font("monospace").FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, commit.Subject).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
+				ui.Text(c, commit.Author).FontSize(12).SingleLine().MaxWidth(64).TextColor(t.TextMuted).Tooltip(gitAuthor(commit))
+				ui.Text(c, relativeTime(commit.Time, now)).FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
+			})
+			if open {
+				row.Background(t.SurfaceHover)
+			}
+			if row.Clicked() {
+				a.selectGitCommit(commit)
+			}
+			for _, line := range strings.Split(strings.TrimSuffix(commit.GraphAfter, "\n"), "\n") {
+				if line != "" {
+					// The disclosure cell is reserved here too, so the
+					// connector glyphs sit under the row's graph glyphs.
+					ui.Row(c).FillWidth().Children(func() {
+						ui.Box(c).Width(gitChevronWidth + 5).Shrink(0)
 						ui.Text(c, line).Font("monospace").FontSize(12).SingleLine().TextColor(t.Text)
-					}
+					})
 				}
 			}
+			if open {
+				a.gitCommitInlinePatch(c, commit)
+			}
+		}
+	})
+}
+
+// gitCommitInlinePatch is one commit's patch, opened under its log row. The
+// band names the author and the absolute time the log row shows only as an
+// age; the sections follow on the same quiet surface as a file's patch.
+func (a *App) gitCommitInlinePatch(c *ui.Context, commit git.Commit) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Background(gitSubsurface(t)).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Label("git commit diff " + commit.Hash).Children(func() {
+		ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).
+			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+			ui.Text(c, gitAuthor(commit)).FontSize(11).TextColor(t.TextMuted).
+				SingleLine().MinWidth(0).Grow(1).Tooltip(commitTimeTip(commit))
+			if commit.Time > 0 {
+				ui.Text(c, time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
+					Font("monospace").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			}
+			if commit.Refs != "" {
+				ui.Text(c, commit.Refs).FontSize(11).TextColor(t.TextMuted).
+					SingleLine().MaxWidth(200)
+			}
 		})
+		a.gitPatchSections(c, "")
 	})
 }

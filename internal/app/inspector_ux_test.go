@@ -157,8 +157,11 @@ func TestGitVisibleLoadingAndDetailStates(t *testing.T) {
 	a = gitWideFixture()
 	a.inspector.width = 700
 	tt = ui.NewTester(a.View, 1600, 900)
-	if !tt.HasText("在左侧选择一项查看 diff") {
-		t.Fatalf("wide detail hint missing: %q", tt.Texts())
+	if _, ok := tt.Find("git change list"); !ok {
+		t.Fatalf("wide change list missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("git detail empty"); ok {
+		t.Fatalf("wide body still has an empty detail column: %q", tt.Texts())
 	}
 }
 

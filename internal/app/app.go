@@ -263,15 +263,18 @@ type App struct {
 
 	// inspector is the right column's tab state, terminal is the Terminal
 	// tab's live stream, files is the Files tab's own projection, browser
-	// is the window's WebViews, computer mirrors one window of this Mac, and
-	// shell is the person's own terminal (inspector.go, terminal_panel.go,
-	// files_panel.go, browser_panel.go, computer_panel.go, shell.go).
+	// is the window's WebViews, computer mirrors one window of this Mac,
+	// projectMemory is the Memory tab's read-only projection, and shell is
+	// the person's own terminal (inspector.go, terminal_panel.go,
+	// files_panel.go, browser_panel.go, computer_panel.go,
+	// project_memory_panel.go, shell.go).
 	inspector         inspectorState
 	terminal          terminalPanelState
 	terminalWorkspace terminalWorkspaceState
 	files             filesPanelState
 	browser           browserPanelState
 	computer          computerPanelState
+	projectMemory     projectMemoryPanelState
 	// mobileComputer is the phone's frame encoder and pending-frame handoff
 	// (mobile_computer.go). It shares computer's Manager.
 	mobileComputer mobileComputer

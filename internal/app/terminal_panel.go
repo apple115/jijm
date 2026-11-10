@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -221,18 +220,23 @@ func (a *App) terminalPost(fn func()) {
 	a.submit(fn)
 }
 
-// terminalTarget is the run whose terminal the tab follows.
+// terminalTarget is the run whose terminal the tab follows: the chat's
+// selected run when that run is one of the chat's own, otherwise the first
+// run the chat has. A global selection left on another chat's run never
+// blanks or hijacks the panel.
 func (a *App) terminalTarget() (Run, bool) {
-	r, ok := a.selected()
-	if !ok || strings.TrimSpace(r.Terminal) == "" {
+	runs := a.terminalWorkspaceRuns()
+	if len(runs) == 0 {
 		return Run{}, false
 	}
-	for _, candidate := range a.terminalWorkspaceRuns() {
-		if candidate.ID == r.ID {
-			return r, true
+	if r, ok := a.selected(); ok {
+		for _, candidate := range runs {
+			if candidate.ID == r.ID {
+				return candidate, true
+			}
 		}
 	}
-	return Run{}, false
+	return runs[0], true
 }
 
 // syncTerminalPanel binds the stream to the selected run while the
@@ -627,8 +631,10 @@ func (a *App) terminalRunPicker(c *ui.Context, st *terminalPanelState) {
 	}
 	choice := st.runID
 	if choice == "" {
-		if r, ok := a.selected(); ok {
-			choice = r.ID
+		// The placeholder must name a run that is actually in this list, not
+		// a global selection that may belong to another chat.
+		if target, ok := a.terminalTarget(); ok {
+			choice = target.ID
 		}
 	}
 	sel := ui.SelectBase(c, &choice)

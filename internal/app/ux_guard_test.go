@@ -125,7 +125,7 @@ func TestWorkerConfirmUsesSharedDangerActions(t *testing.T) {
 }
 
 // TestInspectorWindowShortcuts reaches the inspector from the window:
-// Cmd+1 through Cmd+6 select a tab, opening the column when it is closed,
+// Cmd+1 through Cmd+7 select a tab, opening the column when it is closed,
 // and Cmd+Shift+I toggles it.
 func TestInspectorWindowShortcuts(t *testing.T) {
 	a := New("")
@@ -152,6 +152,15 @@ func TestInspectorWindowShortcuts(t *testing.T) {
 		t.Fatalf("Cmd+6 tab = %v", a.inspector.tab)
 	}
 	tt.Frame()
+
+	tt.Key(ui.Cmd, ui.Key7)
+	if a.inspector.tab != inspectorMemory {
+		t.Fatalf("Cmd+7 tab = %v", a.inspector.tab)
+	}
+	tt.Frame()
+	if !tt.HasText("项目记忆") {
+		t.Fatalf("the Memory tab did not render: %q", tt.Texts())
+	}
 
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyI)
 	if a.git.open {

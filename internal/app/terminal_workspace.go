@@ -16,15 +16,16 @@ type terminalWorkspaceState struct {
 	attachSlots chan struct{}
 }
 
+// terminalWorkspaceRuns is every terminal the Terminal tab may attach: only
+// the active chat's own runs, never another chat's even when both sit in the
+// same project. Unlabelled runs join only before chats load, matching the
+// chat view's routing.
 func (a *App) terminalWorkspaceRuns() []Run {
-	project, hasProject := a.chatProject()
+	includeUnlabelled := a.includeUnlabelledRuns(a.active())
 	var runs []Run
 	seen := make(map[string]bool)
 	for _, r := range a.runs {
-		belongs := r.ChatID != "" && r.ChatID == a.activeChatID
-		if hasProject && r.Project == project.ID {
-			belongs = true
-		}
+		belongs := runBelongsToChat(r, a.activeChatID, includeUnlabelled)
 		// Older workers without chat labels can still be selected explicitly.
 		if r.ChatID == "" && r.Project == "" && r.ID == a.selectedRun {
 			belongs = true

@@ -105,27 +105,27 @@ try:
                     limited = True
                     break
                 rel = os.path.relpath(p, r['root'])
-                if r.get('content'):
-                    try:
-                        st = os.stat(p, follow_symlinks=False)
-                        if not stat.S_ISREG(st.st_mode) or st.st_size > LIMIT:
-                            skipped += 1
-                            continue
+                if query in rel.casefold():
+                    hits.append(dict(path=p, name=rel, line=0, snippet=''))
+                try:
+                    st = os.stat(p, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode):
+                        pass
+                    elif st.st_size > LIMIT:
+                        skipped += 1
+                    else:
                         st, data = read(p)
                         total += len(data)
                         if len(data) > LIMIT or b'\x00' in data:
                             skipped += 1
-                            continue
-                        text = data.decode('utf-8')
-                    except (OSError, ValueError, UnicodeError):
-                        skipped += 1
-                        continue
-                    for line, value in enumerate(text.splitlines(), 1):
-                        if query in value.casefold():
-                            hits.append(dict(path=p, name=rel, line=line, snippet=value.strip()[:180]))
-                            if len(hits) >= 200: break
-                elif query in rel.casefold():
-                    hits.append(dict(path=p, name=rel, line=0, snippet=''))
+                        else:
+                            text = data.decode('utf-8')
+                            for line, value in enumerate(text.splitlines(), 1):
+                                if query in value.casefold():
+                                    hits.append(dict(path=p, name=rel, line=line, snippet=value.strip()[:180]))
+                                    if len(hits) >= 200: break
+                except (OSError, ValueError, UnicodeError):
+                    skipped += 1
                 if len(hits) >= 200:
                     limited = True
                     break
@@ -151,7 +151,6 @@ type filesOperation struct {
 	Text     string `json:"text"`
 	Revision string `json:"revision,omitempty"`
 	Query    string `json:"query,omitempty"`
-	Content  bool   `json:"content,omitempty"`
 }
 
 type filesHit struct {

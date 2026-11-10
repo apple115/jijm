@@ -71,11 +71,13 @@ func chatSidecarCwd(appCwd string, project *Project) string {
 	return appCwd
 }
 
-// chatPrompt composes one chat's system prompt and cwd. The supervisor
-// rules always come with the runtime facts, so the orchestrator knows its
-// own cwd and machine even when the chat has no project. The project and
-// chat sections then scope every worker it starts.
-func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
+// chatPromptBase composes the part of a chat's system prompt that is known
+// before any machine is contacted: the supervisor rules always come with the
+// runtime facts, so the orchestrator knows its own cwd and machine even when
+// the chat has no project, and the project section scopes every worker it
+// starts. A remote project's instruction files are inserted between this and
+// the chat section at sidecar start (startChatOrchestrator).
+func (a *App) chatPromptBase(c *chatState) (prompt, cwd string, project *Project) {
 	if p, ok := a.projectByID(c.meta.ProjectID); ok {
 		project = &p
 	}
@@ -84,6 +86,13 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 	if project != nil {
 		prompt += ProjectPrompt(*project)
 	}
+	return prompt, cwd, project
+}
+
+// chatPrompt composes one chat's full system prompt and cwd, without the
+// remote-project instruction read.
+func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
+	prompt, cwd, project = a.chatPromptBase(c)
 	return prompt + ChatPrompt(c.meta), cwd, project
 }
 
@@ -97,7 +106,13 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	c.orchStarting = true
 	c.orchErr = ""
 
-	prompt, cwd, project := a.chatPrompt(c)
+	prompt, cwd, project := a.chatPromptBase(c)
+	// The chat scope is captured here so the goroutine never reads a.meta of
+	// a chat the person may rename or rebind meanwhile.
+	chatScope := ChatPrompt(c.meta)
+	// The exec caller is captured on the UI thread for the same reason: the
+	// goroutine must not read a.hc while the connection state changes.
+	exec := a.projectExec()
 	if project != nil {
 		c.orchProjectID = project.ID
 	} else {
@@ -147,10 +162,22 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			return
 		}
 		defer cleanup()
+		// A remote project's instruction files and project memory live on
+		// its own machine: the sidecar runs here, and the SDK only loads
+		// them from its local cwd. Read them now, before the first turn, so
+		// the prompt carries them. A read failure is a prompt note, never a
+		// startup failure. Instructions stay first so the two reads are
+		// observable in a fixed order.
+		sidecarPrompt := prompt
+		if project != nil {
+			sidecarPrompt += readRemoteProjectInstructions(ctx, exec, *project)
+			sidecarPrompt += readRemoteProjectMemory(ctx, exec, *project)
+		}
+		sidecarPrompt += chatScope
 		session, err := startSidecar(ctx, claude.Options{
 			Cwd:            cwd,
 			Resume:         resume,
-			SystemPrompt:   prompt,
+			SystemPrompt:   sidecarPrompt,
 			Model:          model,
 			Effort:         effort,
 			PermissionMode: permissionMode,
@@ -751,7 +778,11 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 	case "permission_expired":
 		a.setPermissionCardState(c, m.RequestID, "expired", "")
 	case "browser_open":
-		a.openBrowserURL(m.URL)
+		chatID := a.activeChatID
+		if c != nil {
+			chatID = c.meta.ID
+		}
+		a.openBrowserURLFor(chatID, m.URL)
 	case "browser_request":
 		a.onBrowserRequest(c, m)
 	case "computer_request":
@@ -1401,6 +1432,13 @@ type settingsState struct {
 	BrowserURL  string   `json:"browser_url,omitempty"`
 	BrowserTabs []string `json:"browser_tabs,omitempty"`
 	BrowserTab  int      `json:"browser_tab,omitempty"`
+	// BrowserTabEntries carries each tab's stable id and owning chat.
+	// BrowserTabs above stays written for older files; a file without
+	// entries restores its tabs unowned, and the first chat to open Browser
+	// claims them.
+	BrowserTabEntries []settingsBrowserTab `json:"browser_tab_entries,omitempty"`
+	// BrowserActive maps a chat id to the id of the tab it last selected.
+	BrowserActive map[string]string `json:"browser_active,omitempty"`
 
 	// Model is the SDK model id sent to a new sidecar; empty means the
 	// CLI's configured model.
@@ -1419,6 +1457,14 @@ type settingsState struct {
 	// Notifications is nil when the setting was never written, which
 	// means on.
 	Notifications *bool `json:"notifications,omitempty"`
+}
+
+// settingsBrowserTab is one persisted Browser tab. Owner is empty for tabs
+// restored from a file written before tabs belonged to chats.
+type settingsBrowserTab struct {
+	ID    string `json:"id,omitempty"`
+	URL   string `json:"url,omitempty"`
+	Owner string `json:"owner,omitempty"`
 }
 
 // notificationsEnabled is the default for a file that predates the

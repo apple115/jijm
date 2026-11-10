@@ -93,8 +93,10 @@ func TestChatFileMarkdownClickLineAndRemoteIsolation(t *testing.T) {
 			}
 			nextPost(t, posted)
 			tt.Frame()
-			if a.files.workspace.jumpLine != 0 || !tt.HasText("files preview") {
-				t.Fatal("line jump did not reach native preview")
+			// The single-page Files panel shows an editable file in the
+			// editor at every width, not a narrow read-only preview.
+			if a.files.workspace.jumpLine != 0 || !tt.HasText("files editor") {
+				t.Fatal("line jump did not reach the editor")
 			}
 			fake := a.files.rpc.(*fakeFilesRPC)
 			if len(fake.execSpecs) != 1 || fake.execSpecs[0].On != "chat-box" || fake.reads != 0 {

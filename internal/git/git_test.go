@@ -1363,6 +1363,389 @@ func TestWorktreesKeepsStderr(t *testing.T) {
 	}
 }
 
+func TestBranchesParsesFormat(t *testing.T) {
+	const out = " \x00feat/api\x00origin/feat/api\n" +
+		"*\x00main\x00origin/main\n" +
+		" \x00local-only\x00\n"
+	fake := &fakeRunner{result: Result{Stdout: out}}
+	branches, err := New(fake, "box:2", "/src").Branches(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(branches) != 3 {
+		t.Fatalf("branches = %+v", branches)
+	}
+	if branches[0].Name != "feat/api" || branches[0].Current ||
+		branches[0].Upstream != "origin/feat/api" {
+		t.Errorf("first = %+v", branches[0])
+	}
+	if branches[1].Name != "main" || !branches[1].Current ||
+		branches[1].Upstream != "origin/main" {
+		t.Errorf("current = %+v", branches[1])
+	}
+	if branches[2].Name != "local-only" || branches[2].Current ||
+		branches[2].Upstream != "" {
+		t.Errorf("local = %+v", branches[2])
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:2" || fake.calls[0].cwd != "/src" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"branch", "--no-column",
+		"--format=%(HEAD)%00%(refname:short)%00%(upstream:short)",
+	})
+}
+
+func TestBranchesEmpty(t *testing.T) {
+	for _, out := range []string{"", "\n"} {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		branches, err := New(fake, "", "/w").Branches(context.Background())
+		if err != nil {
+			t.Fatalf("output %q: %v", out, err)
+		}
+		if len(branches) != 0 {
+			t.Errorf("output %q: branches = %+v", out, branches)
+		}
+	}
+}
+
+func TestBranchesBadOutput(t *testing.T) {
+	for _, out := range []string{
+		"main\n",                 // no fields at all
+		"*\x00\x00origin/main\n", // empty name
+	} {
+		fake := &fakeRunner{result: Result{Stdout: out}}
+		branches, err := New(fake, "", "/w").Branches(context.Background())
+		var perr *ParseError
+		if !errors.As(err, &perr) {
+			t.Fatalf("output %q: branches = %+v err = %v, want *ParseError", out, branches, err)
+		}
+		if perr.What != "branch" {
+			t.Errorf("output %q: What = %q", out, perr.What)
+		}
+	}
+}
+
+func TestBranchesDropsPartialRecordWhenTruncated(t *testing.T) {
+	fake := &fakeRunner{result: Result{
+		Stdout:    " \x00main\x00origin/main\n \x00feat",
+		Truncated: true,
+	}}
+	branches, err := New(fake, "", "/w").Branches(context.Background())
+	if err != nil {
+		t.Fatalf("truncated output must not fail: %v", err)
+	}
+	if len(branches) != 1 || branches[0].Name != "main" {
+		t.Errorf("branches = %+v", branches)
+	}
+}
+
+func TestBranchesKeepsStderr(t *testing.T) {
+	const stderr = "fatal: not a git repository\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	_, err := New(fake, "", "/w").Branches(context.Background())
+	if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+		t.Errorf("error = %v, want %q", err, strings.TrimRight(stderr, "\n"))
+	}
+}
+
+func TestSwitchBranchRunsGitSwitch(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:4", "/src/wt").SwitchBranch(context.Background(), "feat/relay-go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:4" || fake.calls[0].cwd != "/src/wt" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"switch", "feat/relay-go",
+	})
+}
+
+func TestSwitchBranchKeepsStderr(t *testing.T) {
+	const stderr = "error: Your local changes to the following files would be overwritten by checkout:\n\tapp.go\nAborting\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 1}}
+	err := New(fake, "", "/w").SwitchBranch(context.Background(), "feature")
+	if err == nil {
+		t.Fatal("a failed switch must be an error")
+	}
+	var cmdErr *CommandError
+	if !errors.As(err, &cmdErr) {
+		t.Fatalf("err = %T, want *CommandError", err)
+	}
+	if cmdErr.Result.Stderr != stderr {
+		t.Errorf("result stderr = %q, want %q", cmdErr.Result.Stderr, stderr)
+	}
+	if got, want := err.Error(), strings.TrimRight(stderr, "\n"); got != want {
+		t.Errorf("error = %q, want %q", got, want)
+	}
+}
+
+func TestSwitchBranchEmptyName(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").SwitchBranch(context.Background(), ""); !errors.Is(err, ErrEmptyBranch) {
+		t.Errorf("err = %v, want ErrEmptyBranch", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("empty name ran %d commands", len(fake.calls))
+	}
+}
+
+func TestFetchRunsGitFetchInTarget(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:4", "/src/wt").Fetch(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:4" || fake.calls[0].cwd != "/src/wt" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"fetch"})
+}
+
+func TestPullRunsFastForwardOnly(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:4", "/src/wt").Pull(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"pull", "--ff-only"})
+}
+
+func TestPushRunsGitPushAndKeepsStderr(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		fake := &fakeRunner{result: Result{}}
+		if err := New(fake, "box:4", "/src/wt").Push(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv[6:], []string{"push"})
+	})
+	t.Run("no upstream", func(t *testing.T) {
+		const stderr = "fatal: The current branch topic has no upstream branch\n"
+		fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+		err := New(fake, "", "/w").Push(context.Background())
+		if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+			t.Errorf("error = %v, want git's stderr verbatim", err)
+		}
+	})
+}
+
+func TestStageRunsGitAddInTarget(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:2", "/repo/wt").Stage(context.Background(), "src/a file.go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:2" || fake.calls[0].cwd != "/repo/wt" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"add", "-A", "--", "src/a file.go",
+	})
+}
+
+func TestStageAllRunsGitAddAll(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").StageAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"add", "-A",
+	})
+}
+
+func TestStageEmptyPath(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").Stage(context.Background(), ""); !errors.Is(err, ErrEmptyPath) {
+		t.Errorf("err = %v, want ErrEmptyPath", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("an empty path ran %d commands", len(fake.calls))
+	}
+}
+
+func TestUnstageRunsGitRestoreStaged(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:3", "/repo").Unstage(context.Background(), "-odd name.go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:3" || fake.calls[0].cwd != "/repo" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv, []string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+		"restore", "--staged", "--", "-odd name.go",
+	})
+}
+
+func TestUnstageFallsBackOnUnbornHead(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " restore "):
+			return Result{Stderr: "fatal: could not resolve 'HEAD'\n", Code: 128}, nil
+		case strings.Contains(line, " rev-parse "):
+			return Result{Code: 1}, nil
+		default:
+			return Result{}, nil
+		}
+	}}
+	if err := New(fake, "", "/w").Unstage(context.Background(), "a.go"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 3 {
+		t.Fatalf("calls = %d, want restore, rev-parse and reset", len(fake.calls))
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"restore", "--staged", "--", "a.go"})
+	assertArgv(t, fake.calls[1].argv[6:], []string{"rev-parse", "--verify", "--quiet", "HEAD"})
+	assertArgv(t, fake.calls[2].argv[6:], []string{"reset", "-q", "HEAD", "--", "a.go"})
+}
+
+func TestUnstageKeepsRestoreErrorOnBornHead(t *testing.T) {
+	const stderr = "error: pathspec 'gone.go' did not match any file(s) known to git\n"
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " restore "):
+			return Result{Stderr: stderr, Code: 1}, nil
+		case strings.Contains(line, " rev-parse "):
+			return Result{Stdout: "abc123\n"}, nil
+		default:
+			return Result{}, nil
+		}
+	}}
+	err := New(fake, "", "/w").Unstage(context.Background(), "gone.go")
+	if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+		t.Errorf("error = %v, want the restore stderr", err)
+	}
+	if len(fake.calls) != 2 {
+		t.Errorf("calls = %d, want no reset with a born HEAD", len(fake.calls))
+	}
+}
+
+func TestUnstageAllRunsGitRestoreStagedAll(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").UnstageAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"restore", "--staged", "."})
+}
+
+func TestUnstageAllFallsBackOnUnbornHead(t *testing.T) {
+	fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+		line := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(line, " restore "):
+			return Result{Stderr: "fatal: could not resolve 'HEAD'\n", Code: 128}, nil
+		case strings.Contains(line, " rev-parse "):
+			return Result{Code: 1}, nil
+		default:
+			return Result{}, nil
+		}
+	}}
+	if err := New(fake, "", "/w").UnstageAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 3 {
+		t.Fatalf("calls = %d, want restore, rev-parse and reset", len(fake.calls))
+	}
+	assertArgv(t, fake.calls[2].argv[6:], []string{"reset", "-q", "HEAD", "--", "."})
+}
+
+func TestCommitRunsGitCommitWithOneMessageElement(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	message := "fix: keep the relay alive\n\nsecond line"
+	if err := New(fake, "box:9", "/repo").Commit(context.Background(), "  "+message+"  "); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:9" || fake.calls[0].cwd != "/repo" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"commit", "-m", message})
+}
+
+func TestCommitEmptyMessage(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").Commit(context.Background(), "  \n "); !errors.Is(err, ErrEmptyMessage) {
+		t.Errorf("err = %v, want ErrEmptyMessage", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("an empty message ran %d commands", len(fake.calls))
+	}
+}
+
+func TestCommitKeepsStderr(t *testing.T) {
+	const stderr = "nothing to commit, working tree clean\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 1}}
+	err := New(fake, "", "/w").Commit(context.Background(), "fix")
+	if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+		t.Errorf("error = %v, want %q", err, strings.TrimRight(stderr, "\n"))
+	}
+}
+
+func TestStashRunsGitStashPush(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:5", "/repo").Stash(context.Background(), "jijm: 2026-11-10 12:34:56"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:5" || fake.calls[0].cwd != "/repo" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{
+		"stash", "push", "-m", "jijm: 2026-11-10 12:34:56",
+	})
+}
+
+func TestDiscardRunsGitRestoreWorktree(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:5", "/repo").Discard(context.Background(), "src/a.go"); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"restore", "--", "src/a.go"})
+}
+
+func TestDiscardEmptyPath(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").Discard(context.Background(), ""); !errors.Is(err, ErrEmptyPath) {
+		t.Errorf("err = %v, want ErrEmptyPath", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("an empty path ran %d commands", len(fake.calls))
+	}
+}
+
 func TestLogPassesTheRequestedCount(t *testing.T) {
 	fake := &fakeRunner{result: Result{Stdout: ""}}
 	if _, err := New(fake, "", "/w").Log(context.Background(), 200); err != nil {
@@ -1371,5 +1754,138 @@ func TestLogPassesTheRequestedCount(t *testing.T) {
 	argv := fake.calls[0].argv
 	if i := slices.Index(argv, "-n"); i < 0 || i+1 >= len(argv) || argv[i+1] != "200" {
 		t.Errorf("limit argv = %q", argv)
+	}
+}
+
+func TestCreateBranchRunsSwitchC(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:7", "/repo/wt").CreateBranch(context.Background(), "  feat/relay-go  "); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(fake.calls))
+	}
+	if fake.calls[0].on != "box:7" || fake.calls[0].cwd != "/repo/wt" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"switch", "-c", "feat/relay-go"})
+}
+
+func TestCreateBranchRejectsBlankName(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").CreateBranch(context.Background(), " \n "); !errors.Is(err, ErrEmptyBranch) {
+		t.Errorf("err = %v, want ErrEmptyBranch", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("a blank name ran %d commands", len(fake.calls))
+	}
+}
+
+func TestCreateBranchKeepsStderr(t *testing.T) {
+	const stderr = "fatal: a branch named 'topic' already exists\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	err := New(fake, "", "/w").CreateBranch(context.Background(), "topic")
+	if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+		t.Errorf("error = %v, want %q", err, strings.TrimRight(stderr, "\n"))
+	}
+}
+
+func TestDeleteBranchRunsBranchDOrDForce(t *testing.T) {
+	t.Run("safe", func(t *testing.T) {
+		fake := &fakeRunner{result: Result{}}
+		if err := New(fake, "box:1", "/repo").DeleteBranch(context.Background(), "topic", false); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv[6:], []string{"branch", "-d", "topic"})
+	})
+	t.Run("force", func(t *testing.T) {
+		fake := &fakeRunner{result: Result{}}
+		if err := New(fake, "box:1", "/repo").DeleteBranch(context.Background(), "topic", true); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv[6:], []string{"branch", "-D", "topic"})
+	})
+}
+
+func TestDeleteBranchRejectsBlankName(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").DeleteBranch(context.Background(), " ", true); !errors.Is(err, ErrEmptyBranch) {
+		t.Errorf("err = %v, want ErrEmptyBranch", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("a blank name ran %d commands", len(fake.calls))
+	}
+}
+
+func TestAddWorktreeRunsExistingBranchForm(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "box:2", "/repo").AddWorktree(context.Background(),
+		"/src/repo-topic", "topic", false); err != nil {
+		t.Fatal(err)
+	}
+	if fake.calls[0].on != "box:2" || fake.calls[0].cwd != "/repo" {
+		t.Errorf("on = %q cwd = %q", fake.calls[0].on, fake.calls[0].cwd)
+	}
+	assertArgv(t, fake.calls[0].argv[6:], []string{"worktree", "add", "/src/repo-topic", "topic"})
+}
+
+func TestAddWorktreeRunsNewBranchForm(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/repo").AddWorktree(context.Background(),
+		"/src/repo-feat-x", "feat/x", true); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv[6:],
+		[]string{"worktree", "add", "-b", "feat/x", "/src/repo-feat-x"})
+}
+
+func TestAddWorktreeRejectsEmptyPathOrBranch(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	repo := New(fake, "", "/w")
+	if err := repo.AddWorktree(context.Background(), "", "topic", false); !errors.Is(err, ErrEmptyPath) {
+		t.Errorf("empty path err = %v, want ErrEmptyPath", err)
+	}
+	if err := repo.AddWorktree(context.Background(), "/p", " ", false); !errors.Is(err, ErrEmptyBranch) {
+		t.Errorf("empty branch err = %v, want ErrEmptyBranch", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("invalid worktree ran %d commands", len(fake.calls))
+	}
+}
+
+func TestAddWorktreeKeepsStderr(t *testing.T) {
+	const stderr = "fatal: '/src/repo-topic' already exists\n"
+	fake := &fakeRunner{result: Result{Stderr: stderr, Code: 128}}
+	err := New(fake, "", "/w").AddWorktree(context.Background(), "/src/repo-topic", "topic", false)
+	if err == nil || err.Error() != strings.TrimRight(stderr, "\n") {
+		t.Errorf("error = %v, want %q", err, strings.TrimRight(stderr, "\n"))
+	}
+}
+
+func TestRemoveWorktreeRunsWorktreeRemove(t *testing.T) {
+	t.Run("safe", func(t *testing.T) {
+		fake := &fakeRunner{result: Result{}}
+		if err := New(fake, "box:3", "/repo").RemoveWorktree(context.Background(), "/src/repo-topic", false); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv[6:], []string{"worktree", "remove", "/src/repo-topic"})
+	})
+	t.Run("force", func(t *testing.T) {
+		fake := &fakeRunner{result: Result{}}
+		if err := New(fake, "", "/repo").RemoveWorktree(context.Background(), "/src/repo-topic", true); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv[6:],
+			[]string{"worktree", "remove", "--force", "/src/repo-topic"})
+	})
+}
+
+func TestRemoveWorktreeEmptyPath(t *testing.T) {
+	fake := &fakeRunner{result: Result{}}
+	if err := New(fake, "", "/w").RemoveWorktree(context.Background(), " ", false); !errors.Is(err, ErrEmptyPath) {
+		t.Errorf("err = %v, want ErrEmptyPath", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Errorf("an empty path ran %d commands", len(fake.calls))
 	}
 }

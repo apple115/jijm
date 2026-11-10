@@ -66,7 +66,9 @@ func TestTerminalWorkspacePairSurvivesMissingPrimary(t *testing.T) {
 	a.selectedRun = "missing"
 	a.syncTerminalPanel()
 	a.syncTerminalPanel()
-	if a.terminal.phase != terminalIdle || a.terminalWorkspace.second.phase != terminalLive || pair.isClosed() {
+	// A selection that names no run falls back to the chat's first run; the
+	// valid companion must stay attached either way.
+	if a.terminal.runID != "a" || a.terminalWorkspace.second.phase != terminalLive || pair.isClosed() {
 		t.Fatal("missing primary repeatedly detached the valid companion")
 	}
 }
@@ -162,6 +164,47 @@ func TestTerminalWorkspaceBoundsConcurrentAttach(t *testing.T) {
 	}
 	if peak.Load() != 2 {
 		t.Fatalf("peak attach calls=%d", peak.Load())
+	}
+}
+
+func TestTerminalFollowsTheChatNotTheProject(t *testing.T) {
+	h := newTerminalHarness(t)
+	a := h.app
+	first := newChatState("first", "p1")
+	second := newChatState("second", "p1")
+	a.chats = []*chatState{first, second}
+	a.chatsLoaded = true
+	a.activeChatID = first.meta.ID
+	a.runs = []Run{
+		{ID: "mine", Terminal: "t1", ChatID: first.meta.ID, Project: "p1", State: "live"},
+		{ID: "foreign", Terminal: "t2", ChatID: second.meta.ID, Project: "p1", State: "live"},
+	}
+	// A global selection left on the other chat's run must not move the tab.
+	a.selectedRun = "foreign"
+	a.inspector.tab = inspectorTerminal
+
+	runs := a.terminalWorkspaceRuns()
+	if len(runs) != 1 || runs[0].ID != "mine" {
+		t.Fatalf("first chat runs=%+v, want only mine", runs)
+	}
+
+	a.syncTerminalPanel()
+	h.waitFor("first chat terminal", func() bool { return a.terminal.phase == terminalLive })
+	if a.terminal.runID != "mine" || a.terminal.address != "t1" {
+		t.Fatalf("attached %q/%q, want mine/t1", a.terminal.runID, a.terminal.address)
+	}
+	firstConn := h.connAt(0)
+
+	a.activeChatID = second.meta.ID
+	a.syncTerminalPanel()
+	h.waitFor("second chat terminal", func() bool {
+		return a.terminal.phase == terminalLive && a.terminal.runID == "foreign"
+	})
+	if a.terminal.address != "t2" {
+		t.Fatalf("attached %q, want t2", a.terminal.address)
+	}
+	if !firstConn.isClosed() {
+		t.Fatal("old chat's stream stayed open after the chat switch")
 	}
 }
 

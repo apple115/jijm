@@ -209,7 +209,7 @@ func TestBrowserPickCancelsOnTabSwitchAndClose(t *testing.T) {
 			// updates only its own tab.
 			p.didNavigate(p.url)
 			awaitBrowserPick(t, posted)()
-			if kind == "close" && (len(a.browser.tabs) != 1 || a.browserActiveTab().url != "") {
+			if kind == "close" && (len(a.browser.tabs) != 0 || a.browserActiveTab() != nil) {
 				t.Fatalf("closed tab's event changed the strip: %+v", a.browser.tabs)
 			}
 			if kind == "switch" && (len(a.browser.tabs) != 2 || a.browserActiveTab().url != "") {

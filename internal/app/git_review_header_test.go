@@ -6,13 +6,15 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/git"
 )
 
 // TestGitReviewActionBelongsToHeader pins the review entry point to the
 // panel header, not a standalone row in the body: it shares the header
-// band with refresh and close, the body starts directly with the change
-// list or wide workspace, and opening review hides the action in favor of
-// the review view's own return to Git.
+// band with refresh and close, the body starts directly with the one-page
+// workspace, and opening review hides the action in favor of the review
+// view's own return to Git.
 func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	a := gitWideFixture()
 	base, _ := a.gitBaseTarget()
@@ -22,6 +24,12 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	a.git.repositories = gitRepositories{base: base, paths: []string{base.cwd}, selected: base.cwd}
 	branchText := "feature/" + strings.Repeat("long-branch-name-", 8)
 	a.git.data.Status.Branch = branchText
+	// The branch name is a drop-down once the branch list loaded; it must
+	// ellipsize like the plain line did, not push the actions out.
+	a.git.data.Branches = []git.Branch{
+		{Name: branchText, Current: true, Upstream: "origin/" + branchText},
+		{Name: "main"},
+	}
 	// A long current worktree name must ellipsize too, or it would push the
 	// actions out of the pane.
 	worktreePath := base.cwd + "/wt/" + strings.Repeat("very-long-worktree-", 4)
@@ -111,9 +119,10 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	}
 }
 
-// TestGitReviewHeaderStartsWideWorkspace proves the wide body also starts
-// at the header, with no standalone review row in between.
-func TestGitReviewHeaderStartsWideWorkspace(t *testing.T) {
+// TestGitReviewHeaderStartsSinglePage proves the one body also starts at
+// the header, with no standalone review row in between, and no side-by-side
+// workspace at a wide inspector.
+func TestGitReviewHeaderStartsSinglePage(t *testing.T) {
 	a := gitWideFixture()
 	base, _ := a.gitBaseTarget()
 	a.git.repositories = gitRepositories{base: base, paths: []string{base.cwd}, selected: base.cwd}
@@ -126,9 +135,9 @@ func TestGitReviewHeaderStartsWideWorkspace(t *testing.T) {
 	if _, ok := tt.Find("open git review"); !ok {
 		t.Fatalf("header review action missing: %v", tt.Texts())
 	}
-	workspace, ok := tt.Find("git wide workspace")
+	workspace, ok := tt.Find("git workspace")
 	if !ok {
-		t.Fatalf("wide workspace missing: %v", tt.Texts())
+		t.Fatalf("single-page workspace missing: %v", tt.Texts())
 	}
 	// The workspace starts at the header's own bottom edge.
 	header, ok := tt.Find("git panel header")
@@ -137,6 +146,15 @@ func TestGitReviewHeaderStartsWideWorkspace(t *testing.T) {
 	}
 	headerBottom := header.Y + header.H
 	if workspace.Y > headerBottom+1 {
-		t.Fatalf("wide body starts with a stray row: header bottom=%v workspace=%+v", headerBottom, workspace)
+		t.Fatalf("git body starts with a stray row: header bottom=%v workspace=%+v", headerBottom, workspace)
+	}
+	if _, ok := tt.Find("git navigation"); ok {
+		t.Fatalf("wide workspace still splits into columns: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("git detail"); ok {
+		t.Fatalf("wide workspace still has a detail column: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("git tabs"); !ok {
+		t.Fatalf("single-page tab bar missing: %v", tt.Texts())
 	}
 }

@@ -30,10 +30,13 @@ func (a *App) View(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyV, a.pasteClipboardImageKey)
 	// Cmd+F opens the conversation's find bar, wherever the focus is.
 	c.OnShortcut(ui.Cmd, ui.KeyF, a.openChatSearch)
-	// Cmd+K hands the keyboard to the sidebar filter, and Cmd+Shift+N
-	// starts a conversation from wherever the focus is. Neither chord is
+	// Cmd+K hands the keyboard to the sidebar filter, and Cmd+N starts a
+	// conversation in the active chat's project from wherever the focus is.
+	// A waiting approval keeps Cmd+N as its deny key. Neither chord is
 	// claimed by an editor, a prompt, or the inspector.
 	c.OnShortcut(ui.Cmd, ui.KeyK, func() { a.sidebarView().filterFocus = true })
+	c.OnShortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
+	// The older chord keeps working for anyone used to it.
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
 	// A waiting prompt gets direct keys, so answering it never requires
 	// scrolling the transcript or fighting the composer for Enter.
@@ -102,10 +105,10 @@ func (a *App) windowCell(c *ui.Context) {
 		Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
 		ui.Text(c, "jijm").Label("wordmark").FontSize(13).FontWeight(600).TextColor(t.Text)
 		ui.Spacer(c)
-		// The one always-present way to start a conversation. Cmd+Shift+N
-		// carries the same action; newChatForProject hands the composer the
-		// keyboard once the row exists.
-		sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘⇧N）", a.stopping, a.newChat)
+		// The one always-present way to start a conversation. Cmd+N carries
+		// the same action; newChatForProject hands the composer the keyboard
+		// once the row exists.
+		sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘N）", a.stopping, a.newChat)
 	})
 }
 
@@ -825,13 +828,13 @@ func (a *App) runActions(c *ui.Context, r Run) {
 }
 
 // pendingPromptShortcuts binds the keyboard to the active chat's waiting
-// prompt: Cmd+Y allows the oldest approval, Cmd+N denies it, and Cmd+Enter
-// submits the oldest question once it is ready. Each press answers exactly
-// one card, and none fire while an input method composes into a question's
-// free-text field.
+// prompt: Cmd+Y allows the oldest approval and Cmd+Enter submits the oldest
+// question once it is ready. Cmd+N denies only while an approval waits; the
+// window's own binding starts a conversation otherwise. Each press answers
+// exactly one card, and none fire while an input method composes into a
+// question's free-text field.
 func (a *App) pendingPromptShortcuts(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyY, func() { a.answerPendingPermission(true) })
-	c.OnShortcut(ui.Cmd, ui.KeyN, func() { a.answerPendingPermission(false) })
 	c.OnShortcut(ui.Cmd, ui.KeyEnter, a.submitPendingQuestion)
 }
 

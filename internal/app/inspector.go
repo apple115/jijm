@@ -7,7 +7,9 @@ import "github.com/egoist/mygo/ui"
 // live stream (terminal_panel.go); Files adds a read-only browser for the
 // selected run or project (files_panel.go); Browser shows a page in
 // mygo's WebView (browser_panel.go); Capabilities manages the active chat's
-// Skills and MCP (capability_ui.go). The personal Shell has its own popup.
+// Skills and MCP (capability_ui.go); Memory shows the selected project's
+// Claude Code memory read-only (project_memory_panel.go). The personal
+// Shell has its own popup.
 type inspectorTab uint8
 
 const (
@@ -17,6 +19,7 @@ const (
 	inspectorBrowser
 	inspectorComputer
 	inspectorCapabilities
+	inspectorMemory
 )
 
 // inspectorState is the tab the column shows. Whether the column is open
@@ -27,7 +30,16 @@ type inspectorState struct {
 	width float32 // requested width; a small window only clamps the displayed width
 }
 
-// inspectorShortcutTabs is the order Cmd+1 through Cmd+6 selects.
+// chatPanelState is one chat's inspector column. remembered is false until
+// the chat has been visited and left, so a chat entered for the first time
+// can inherit the project's Git/Files/Memory panel instead.
+type chatPanelState struct {
+	open       bool
+	tab        inspectorTab
+	remembered bool
+}
+
+// inspectorShortcutTabs is the order Cmd+1 through Cmd+7 selects.
 var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorGit,
 	inspectorTerminal,
@@ -35,17 +47,18 @@ var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorBrowser,
 	inspectorComputer,
 	inspectorCapabilities,
+	inspectorMemory,
 }
 
 // registerInspectorShortcuts gives the inspector its window chords:
-// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+6 select a tab and
+// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+7 select a tab and
 // open the column when it is closed. The inspector's own view is built
 // only while it is open, so the chords ride the chat side's width helper,
 // which the window builds every frame. The chords carry Cmd: they never
 // type into a field, and text an input method composes keeps its keys.
 func (a *App) registerInspectorShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
-	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6}
+	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7}
 	for i, key := range keys {
 		tab := inspectorShortcutTabs[i]
 		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
@@ -65,9 +78,10 @@ func (a *App) showInspectorTab(tab inspectorTab) {
 func (a *App) inspectorView(c *ui.Context) {
 	// A tab switch that did not go through selectInspectorTab (a chat
 	// link, or the capabilities shortcut) must not leave the Computer tab
-	// drawing under another panel. A phone's watch keeps the capture alive.
+	// drawing under another panel. A phone's watch keeps the capture alive;
+	// a mirror another chat owns keeps running too.
 	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
-		a.hideComputerPanel()
+		a.leaveComputerPanel()
 	}
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
@@ -83,6 +97,8 @@ func (a *App) inspectorView(c *ui.Context) {
 				a.computerPanelView(c)
 			case inspectorCapabilities:
 				a.capabilityPanelView(c)
+			case inspectorMemory:
+				a.projectMemoryPanelView(c)
 			default:
 				a.gitPanelHeader(c)
 				a.gitPanelBody(c)
@@ -101,14 +117,17 @@ func (a *App) inspectorTabs(c *ui.Context) {
 		// The folder glyph keeps Files distinct from the capabilities
 		// template at 13px, where the two were nearly the same shape.
 		a.inspectorTabButton(c, iconFolder, "files tab", "文件", inspectorFiles, false)
-		browserTip := "浏览器"
-		browserErr := a.browserActiveTab().err
+		browserTip, browserErr := "浏览器", ""
+		if tab := a.browserActiveTab(); tab != nil {
+			browserErr = tab.err
+		}
 		if browserErr != "" {
 			browserTip += "：" + browserErr
 		}
 		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, browserErr != "")
 		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
 		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "技能与 MCP（当前聊天或项目）", inspectorCapabilities, false)
+		a.inspectorTabButton(c, iconMemory, "memory tab", "项目记忆", inspectorMemory, false)
 		ui.Spacer(c)
 		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
@@ -152,20 +171,118 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.cancelBrowserPick()
 	}
 	if a.inspector.tab == inspectorComputer {
-		a.hideComputerPanel()
+		a.leaveComputerPanel()
 	}
 	a.inspector.tab = tab
 	switch tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
+	case inspectorBrowser:
+		// The Browser tab follows the chat: bind its own tabs and address.
+		a.browserBindChat(a.activeChatID)
 	case inspectorComputer:
 		a.computerRefresh()
 	case inspectorCapabilities:
 		// Activation is also the reload: the panel follows the active chat,
 		// and a stale skills/mcp subtab choice is kept.
 		a.openCapabilities(a.capabilities.tab)
+	case inspectorMemory:
+		a.ensureProjectMemoryLoaded()
 	}
 	a.syncTerminalPanel()
+}
+
+// applyChatPanel binds the inspector column to the chat that just became
+// active. A chat left before remembers its own open state and tab. A chat
+// entered for the first time inherits the column only when it shares the
+// leaving chat's project and that chat was showing Git, Files or Memory;
+// anything else starts closed, so one chat's Terminal or Browser does not
+// follow another.
+func (a *App) applyChatPanel(c *chatState, prev *chatState) {
+	if c == nil {
+		return
+	}
+	leavingOpen, leavingTab := a.git.open, a.inspector.tab
+	open, tab := false, inspectorGit
+	switch {
+	case c.panel.remembered:
+		open, tab = c.panel.open, c.panel.tab
+	case prev != nil && prev.meta.ID != c.meta.ID && leavingOpen &&
+		(leavingTab == inspectorGit || leavingTab == inspectorFiles || leavingTab == inspectorMemory) &&
+		prev.meta.ProjectID == c.meta.ProjectID:
+		open, tab = true, leavingTab
+	}
+	// A mirror owned by another chat keeps capturing. Only this panel's
+	// drawing belongs to the chat being left.
+	if a.computer.ownerChatID != "" && a.computer.ownerChatID != c.meta.ID {
+		a.computer.mirroring = false
+		a.clearComputerPicture()
+	}
+	// The address bar is one chat's view of its tab. Clear it here; opening
+	// Browser again restores the new chat's tab URL in browserBindChat.
+	a.browser.address = ""
+	a.browser.boundChatID, a.browser.boundTabID = "", ""
+	a.git.open = open
+	a.inspector.tab = tab
+	if open {
+		a.refreshInspectorBinding()
+		return
+	}
+	a.stopTerminal()
+	if leavingTab == inspectorCapabilities {
+		// Capabilities belongs to the chat even while the column is closed;
+		// bind it now so reopening the column shows the new chat's scope.
+		a.openCapabilities(a.capabilities.tab)
+	}
+}
+
+// refreshInspectorBinding re-runs the open tab's activation against the
+// chat that just became active. selectInspectorTab returns early when the
+// tab did not change, which is exactly the case after a chat switch, so the
+// side effects are repeated here directly.
+func (a *App) refreshInspectorBinding() {
+	switch a.inspector.tab {
+	case inspectorFiles:
+		a.ensureFilesLoaded()
+	case inspectorComputer:
+		a.computerRefresh()
+	case inspectorCapabilities:
+		a.openCapabilities(a.capabilities.tab)
+	case inspectorBrowser:
+		// Browser tabs belong to the chat: show that chat's tab and address.
+		a.browserBindChat(a.activeChatID)
+	case inspectorMemory:
+		a.ensureProjectMemoryLoaded()
+	}
+	// Exactly what selectInspectorTab does after changing tabs: a panel on
+	// another tab stops the previous chat's terminal, and a Terminal panel
+	// reattaches for the new chat's selected run.
+	a.syncTerminalPanel()
+}
+
+// followProjectPanel keeps a Git/Files/Memory column open across an
+// explicit project change. Those tabs belong to the project, so the new
+// project's target replaces the old one; a chat entered on its own still
+// follows applyChatPanel's first-entry rule.
+func (a *App) followProjectPanel(wasOpen bool, tab inspectorTab) {
+	if !wasOpen || (tab != inspectorGit && tab != inspectorFiles && tab != inspectorMemory) {
+		return
+	}
+	a.git.open = true
+	a.inspector.tab = tab
+}
+
+// showPanelForChat opens the inspector on the active chat, or records the
+// tab on a background chat whose panel should open when it is next visited.
+func (a *App) showPanelForChat(chatID string, tab inspectorTab) {
+	if chatID == a.activeChatID {
+		a.git.open = true
+		a.selectInspectorTab(tab)
+		return
+	}
+	if c := a.chatByID(chatID); c != nil {
+		c.panel = chatPanelState{open: true, tab: tab, remembered: true}
+	}
 }
 
 const (

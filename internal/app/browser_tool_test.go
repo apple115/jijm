@@ -114,11 +114,12 @@ func TestBrowserRequestAnswersThroughTheBuiltInTool(t *testing.T) {
 	pane.evalFn = func(string) (any, error) {
 		return map[string]any{"title": "Correlated", "text": "body"}, nil
 	}
-	a := newBrowserToolApp(t, pane)
+	a := newBrowserToolApp(t, nil)
 	session := &browserSession{results: make(chan browserToolResultCall, 1)}
 	c := newChatState("chat", "")
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
+	a.setBrowserPane(pane)
 	c.orch = session
 
 	a.onClaudeFor(c, claude.Message{

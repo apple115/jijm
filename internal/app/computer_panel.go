@@ -79,6 +79,10 @@ type computerPanelState struct {
 	// late Mirror answer clears its capture only when it is no longer the
 	// wanted one, so an older answer cannot stop a newer mirror.
 	wantID uint32
+	// ownerChatID is the chat whose agent or person chose the shared
+	// mirror. An empty owner belongs to the phone or an old path and the
+	// next chat that opens the tab may claim it.
+	ownerChatID string
 
 	frameSeq       uint64
 	frameW, frameH int
@@ -187,9 +191,22 @@ func (a *App) computerRefresh() {
 	})
 }
 
-// computerSelectWindow mirrors windowID. The previous picture is dropped
-// immediately so the old window is never shown under the new title.
+// computerSelectWindow mirrors windowID for the active chat. The previous
+// picture is dropped immediately so the old window is never shown under the
+// new title.
 func (a *App) computerSelectWindow(windowID uint32) {
+	a.computerSelectWindowFor(a.activeChatID, windowID)
+}
+
+// computerSelectWindowFor mirrors windowID for chatID and gives that chat
+// ownership of the shared capture. A background chat's agent uses its own
+// id; every desktop picker click uses the active chat.
+func (a *App) computerSelectWindowFor(chatID string, windowID uint32) {
+	a.computer.ownerChatID = chatID
+	a.selectComputerWindow(windowID)
+}
+
+func (a *App) selectComputerWindow(windowID uint32) {
 	p := &a.computer
 	p.mirrorReq++
 	request := p.mirrorReq
@@ -257,11 +274,44 @@ func (a *App) computerResetView() {
 	p.lastX, p.lastY = 0, 0
 }
 
+// computerPanelOwnedByActive reports whether the active chat may show and
+// drive the shared mirror. An empty owner belongs to a phone or an old path;
+// the panel claims it on adoption.
+func (a *App) computerPanelOwnedByActive() bool {
+	owner := a.computer.ownerChatID
+	return owner == "" || owner == a.activeChatID
+}
+
 // computerPanelShowingMirror reports whether the inspector is open on the
-// Computer tab and displaying the shared mirror. While it is true, a phone
-// leaving must not release the capture.
+// Computer tab and displaying the shared mirror for the active chat. While
+// it is true, a phone leaving must not release the capture.
 func (a *App) computerPanelShowingMirror() bool {
-	return a.git.open && a.inspector.tab == inspectorComputer && a.computer.mirroring
+	return a.git.open && a.inspector.tab == inspectorComputer &&
+		a.computer.mirroring && a.computerPanelOwnedByActive()
+}
+
+// leaveComputerPanel is called when the tab or column stops showing the
+// Computer tab. The owner's capture keeps running; a panel that is not the
+// owner only drops its own drawing.
+func (a *App) leaveComputerPanel() {
+	if !a.computerPanelOwnedByActive() {
+		a.computer.mirroring = false
+		a.clearComputerPicture()
+		return
+	}
+	a.hideComputerPanel()
+}
+
+// closeComputerPanel is the explicit column close. Another chat's mirror
+// keeps capturing and keeps its window list; only the owner's panel is
+// reset along with the column.
+func (a *App) closeComputerPanel() {
+	if !a.computerPanelOwnedByActive() {
+		a.computer.mirroring = false
+		a.clearComputerPicture()
+		return
+	}
+	a.resetComputer()
 }
 
 // hideComputerPanel is called when the inspector closes or leaves the
@@ -270,6 +320,7 @@ func (a *App) computerPanelShowingMirror() bool {
 func (a *App) hideComputerPanel() {
 	if a.computer.mobileMirror {
 		a.computer.mirroring = false
+		a.computer.ownerChatID = ""
 		a.clearComputerPicture()
 		return
 	}
@@ -283,6 +334,7 @@ func (a *App) stopComputerMirror() {
 	p.mirrorReq++
 	p.wantID = 0
 	p.mirroring = false
+	p.ownerChatID = ""
 	p.mirrorErr = ""
 	p.inputErr = ""
 	a.clearComputerPicture()
@@ -333,7 +385,7 @@ func (a *App) computerPanelView(c *ui.Context) {
 // only displays it.
 func (a *App) computerAdoptSharedMirror() {
 	p := &a.computer
-	if p.mirroring {
+	if p.mirroring || !a.computerPanelOwnedByActive() {
 		return
 	}
 	manager := a.computerManagerIfAny()
@@ -343,6 +395,9 @@ func (a *App) computerAdoptSharedMirror() {
 	if window, ok := manager.Window(); ok {
 		p.mirroring = true
 		p.wantID = window.ID
+		if p.ownerChatID == "" {
+			p.ownerChatID = a.activeChatID
+		}
 	}
 }
 
@@ -351,6 +406,9 @@ func (a *App) computerAdoptSharedMirror() {
 // the NV12 planes upload as they are.
 func (a *App) computerSyncFrame() {
 	p := &a.computer
+	if !a.computerPanelOwnedByActive() {
+		return
+	}
 	manager := a.computerManagerIfAny()
 	if !p.mirroring || manager == nil {
 		return
@@ -360,6 +418,7 @@ func (a *App) computerSyncFrame() {
 		// would otherwise stay under a dead mirror.
 		p.mirroring = false
 		p.wantID = 0
+		p.ownerChatID = ""
 		p.mirrorErr = "窗口已关闭，镜像已停止"
 		a.clearComputerPicture()
 		return
@@ -423,7 +482,7 @@ func (a *App) computerPanelHeader(c *ui.Context) {
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		a.computerWindowPicker(c)
 		computerToolbarButton(c, iconRefresh, "refresh computer windows", "刷新窗口列表", p.loading, a.computerRefresh)
-		if p.mirroring || p.wantID != 0 {
+		if (p.mirroring || p.wantID != 0) && a.computerPanelOwnedByActive() {
 			computerToolbarButton(c, iconStop, "stop computer mirror", "停止镜像", false, a.stopComputerMirror)
 		}
 		computerToolbarButton(c, iconEsc, "close computer", "收起检查器", false, a.toggleGitPanel)
@@ -518,6 +577,11 @@ func (a *App) computerPanelBody(c *ui.Context, perms computer.Permissions) {
 		a.computerPermissionRow(c, perms)
 		if p.err != "" {
 			a.computerNotice(c, p.err, a.computerRefresh)
+		}
+		if owner := a.computerOtherOwnerLabel(); owner != "" {
+			a.computerOwnerNotice(c, owner)
+			a.computerEmptyState(c, "当前会话没有镜像", "从上方选择窗口会把镜像切换到当前会话", "")
+			return
 		}
 		if p.mirrorErr != "" {
 			a.computerNotice(c, p.mirrorErr, nil)
@@ -737,6 +801,9 @@ func (a *App) computerZoomBy(factor float32) {
 // the picture go through.
 func (a *App) computerInput(ev ui.InputEvent) bool {
 	p := &a.computer
+	if !a.computerPanelShowingMirror() {
+		return false
+	}
 	manager := a.computerManagerIfAny()
 	if !p.mirroring || manager == nil {
 		return false
@@ -871,6 +938,41 @@ func (a *App) computerEmptyState(c *ui.Context, title, hint, tip string) {
 				ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(tip)
 			}
 		})
+}
+
+// computerOtherOwnerLabel names the chat that owns the running mirror when
+// the active chat is not it. An empty string means the active chat may show
+// the mirror.
+func (a *App) computerOtherOwnerLabel() string {
+	owner := a.computer.ownerChatID
+	if owner == "" || owner == a.activeChatID {
+		return ""
+	}
+	// An owner without a running capture is not "mirroring": a failed or
+	// unfinished Mirror must fall through to the normal empty state.
+	manager := a.computerManagerIfAny()
+	if manager == nil {
+		return ""
+	}
+	if _, ok := manager.Window(); !ok {
+		return ""
+	}
+	if c := a.chatByID(owner); c != nil {
+		return c.meta.Title
+	}
+	return "其他会话"
+}
+
+// computerOwnerNotice is the quiet line that keeps another chat's capture
+// from looking like this chat's own mirror.
+func (a *App) computerOwnerNotice(c *ui.Context, title string) {
+	t := c.Theme()
+	ui.Row(c).Label("computer owner notice").Gap(8).Padding(7, 12).Shrink(0).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, "「"+title+"」正在镜像").FontSize(12).TextColor(t.TextMuted).
+			SingleLine().MinWidth(0).Grow(1).Tooltip("「" + title + "」正在镜像")
+	})
 }
 
 func (a *App) computerNotice(c *ui.Context, text string, retry func()) {

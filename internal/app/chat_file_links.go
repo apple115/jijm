@@ -433,6 +433,7 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	}
 	if diff == nil && w.document.target == target && w.document.path == path {
 		w.jumpPath, w.jumpLine, w.next = path, ref.line, nil
+		w.markdownSource = ref.line > 0
 		a.files.req.link = binding
 		return
 	}

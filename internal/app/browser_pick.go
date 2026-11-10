@@ -89,6 +89,9 @@ type browserPickMessage struct {
 
 func (a *App) browserPickAvailable() bool {
 	tab := a.browserActiveTab()
+	if tab == nil {
+		return false
+	}
 	_, ok := tab.pane.(browserPicker)
 	return ok && !tab.loading && tab.err == "" && tab.url != "" && a.chatByID(a.activeChatID) != nil
 }
@@ -112,6 +115,9 @@ func (a *App) toggleBrowserPick() {
 		return
 	}
 	tab := a.browserActiveTab()
+	if tab == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), browserPickTimeout)
 	r := &browserPickRequest{
 		token: hex.EncodeToString(token[:]), chatID: a.activeChatID, url: pageURL,
@@ -165,7 +171,8 @@ func (a *App) finishBrowserPick(r *browserPickRequest, value any, err error) {
 	a.browser.pick.request = nil
 	r.cancel()
 	cleanupBrowserPick(r)
-	if a.browserActivePane() != r.pane || (r.tab != nil && r.tab.navigation.Load() != r.generation) ||
+	if r.tab == nil || r.tab.ownerChatID != r.chatID ||
+		a.browserActivePane() != r.pane || r.tab.navigation.Load() != r.generation ||
 		a.activeChatID != r.chatID || a.chatByID(r.chatID) == nil ||
 		!a.git.open || a.inspector.tab != inspectorBrowser || a.browserPageURL() != r.url {
 		return
@@ -345,7 +352,9 @@ func (a *App) browserPickButton(c *ui.Context) {
 	if a.browser.pick.request != nil {
 		color, tip = t.Accent, "取消选取元素（Esc）"
 		c.OnShortcut(0, ui.KeyEscape, a.cancelBrowserPick)
-	} else if _, ok := a.browserActivePane().(browserPicker); !ok {
+	} else if pane := a.browserActivePane(); pane == nil {
+		tip = "页面尚未打开"
+	} else if _, ok := pane.(browserPicker); !ok {
 		tip = "此 WebView 不支持元素选取"
 	}
 	iconButtonTinted(c, iconBrowserPick, "browser pick element", tip, color,

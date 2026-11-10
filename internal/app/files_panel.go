@@ -42,6 +42,32 @@ type filesTarget struct {
 	root string
 }
 
+// gitFileBinding ties the Files panel to the Git panel's target while a
+// change row opened a file. It is parallel to a chat link but never claims
+// to be one: it names only the machine and directory, and it goes stale
+// when the Git panel moves to another target.
+type gitFileBinding struct {
+	on   string
+	root string
+}
+
+// filesTarget is the target a Git-opened file browses: the Git target's
+// worktree root on the same machine.
+func (b gitFileBinding) filesTarget() filesTarget {
+	return filesTarget{key: "git:" + b.on + "\x00" + b.root, on: b.on, root: b.root}
+}
+
+// gitFileBindingValid reports whether the Git panel still points at the
+// machine and worktree the binding was opened from. A nil binding is
+// always valid, as a nil chat link is.
+func (a *App) gitFileBindingValid(b *gitFileBinding) bool {
+	if b == nil {
+		return true
+	}
+	target, ok := a.gitTarget()
+	return ok && b.on == target.on && samePath(b.root, target.cwd)
+}
+
 // filesRequest is one in-flight or pending read. file == "" lists dir;
 // otherwise it reads file.
 type filesRequest struct {
@@ -55,7 +81,10 @@ type filesRequest struct {
 	dirHint bool
 	line    int
 	link    *chatFileBinding
-	diff    *chatFileDiffRequest
+	// git is the Git panel's binding when the request came from a change
+	// row. It is separate from link: a Git-opened file is not a chat link.
+	git  *gitFileBinding
+	diff *chatFileDiffRequest
 }
 
 // filesData is one listing or preview. err keeps the failure text so the
@@ -107,6 +136,12 @@ type filesPanelState struct {
 	rows    []filesListRow
 	rowsSeq int
 
+	// gitFile is the worktree a change row opened, while the Git panel
+	// still points at it. It resolves filesTarget before the selection,
+	// like a chat link resolves its own target, and is cleared by a Git
+	// target change, the user's next Files target, or a reset.
+	gitFile *gitFileBinding
+
 	workspace  filesWorkspace
 	navigation filesData
 
@@ -117,11 +152,19 @@ type filesPanelState struct {
 // filesTarget binds the panel to the selected run first, because a run's
 // cwd is where its worker lives; a project is the fallback.
 func (a *App) filesTarget() (filesTarget, bool) {
-	if next := a.files.workspace.next; next != nil && next.link != nil && a.chatFileBindingValid(next.link) {
-		return next.target, true
+	if next := a.files.workspace.next; next != nil {
+		if next.link != nil && a.chatFileBindingValid(next.link) {
+			return next.target, true
+		}
+		if next.git != nil && a.gitFileBindingValid(next.git) {
+			return next.target, true
+		}
 	}
 	if link := a.files.req.link; link != nil && a.chatFileBindingValid(link) {
 		return link.target, true
+	}
+	if g := a.files.gitFile; g != nil && a.gitFileBindingValid(g) {
+		return g.filesTarget(), true
 	}
 	if r, ok := a.selected(); ok {
 		if root := strings.TrimSpace(r.Cwd); root != "" {
@@ -168,6 +211,17 @@ func (a *App) ensureFilesLoaded() {
 		}
 		a.files.workspace.next = nil
 	}
+	if next := a.files.workspace.next; next != nil && next.git != nil {
+		if a.gitFileBindingValid(next.git) {
+			return
+		}
+		a.files.workspace.next = nil
+	}
+	// A Git target change drops the worktree binding; the panel then falls
+	// back to the selected run or project and loads that root below.
+	if g := a.files.gitFile; g != nil && !a.gitFileBindingValid(g) {
+		a.files.gitFile = nil
+	}
 	target, ok := a.filesTarget()
 	if !ok {
 		if a.files.req.target.key != "" {
@@ -193,31 +247,72 @@ func (a *App) loadFiles() {
 // beginFilesRequest invalidates older results and either starts the read
 // or queues it behind the one in flight.
 func (a *App) beginFilesRequest(target filesTarget, dir, file string) {
-	req := filesRequest{target: target, dir: dir, file: file}
+	a.beginFilesRequestAt(target, dir, file, 0)
+}
+
+// beginFilesRequestAt is beginFilesRequest with the line a chat link
+// asked to land on.
+func (a *App) beginFilesRequestAt(target filesTarget, dir, file string, line int) {
+	req := filesRequest{target: target, dir: dir, file: file, line: line}
 	if target == a.files.req.target && a.chatFileBindingValid(a.files.req.link) {
 		req.link = a.files.req.link
 	}
+	req.git = a.filesGitBinding(target)
 	a.beginFilesNavigation(req)
 }
 
+// filesGitBinding is the Git binding a navigation at target keeps: only a
+// binding the panel still follows, and only when the navigation stays on
+// its worktree root.
+func (a *App) filesGitBinding(target filesTarget) *gitFileBinding {
+	if g := a.files.gitFile; g != nil && a.gitFileBindingValid(g) && target == g.filesTarget() {
+		return g
+	}
+	return nil
+}
+
+// filesRequestValid reports whether every binding a request carries still
+// names its target, so a reply from an abandoned chat or Git target is
+// dropped. Nil bindings are always valid.
+func (a *App) filesRequestValid(req filesRequest) bool {
+	return a.chatFileBindingValid(req.link) && a.gitFileBindingValid(req.git)
+}
+
 func (a *App) beginFilesNavigation(req filesRequest) {
-	if !a.chatFileBindingValid(req.link) {
+	if !a.filesRequestValid(req) {
 		return
+	}
+	// A chat link or a target outside the bound worktree is another Files
+	// target: the Git binding belonged to the one being left.
+	switch {
+	case req.link != nil:
+		a.files.gitFile = nil
+	case req.git == nil:
+		if g := a.files.gitFile; g != nil && req.target != g.filesTarget() {
+			a.files.gitFile = nil
+		}
 	}
 	target, dir, file := req.target, req.dir, req.file
 	if a.files.workspace.dirty() || a.files.workspace.saving {
 		a.files.workspace.next = &req
 		return
 	}
+	// Browsing a directory or opening a file leaves the search page for
+	// the page the request names, and drops a search still in flight.
+	a.files.workspace.searchSeq++
+	a.files.workspace.searched, a.files.workspace.searching = false, false
 	if a.files.req.target != target {
 		a.files.navigation = filesData{}
-		a.files.workspace.searchSeq++
-		a.files.workspace.searching = false
 		a.files.workspace.hits = nil
-		a.files.workspace.searched = false
+		a.files.workspace.limited, a.files.workspace.skipped = false, 0
+		a.files.workspace.selected, a.files.workspace.resultRow = -1, -1
 		a.files.workspace.query = ""
 	}
 	a.files.workspace.document = filesDocument{}
+	// A new document starts in its default view: a line request shows the
+	// source so the jump lands, everything else shows Markdown rendered.
+	a.files.workspace.markdownSource = req.line > 0
+	a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion = "", 0
 	a.files.workspace.saveErr = ""
 	a.files.workspace.next = nil
 	// A new listing—another target or directory, or back from a file—
@@ -267,7 +362,7 @@ func (a *App) startFilesLoad() {
 	}
 	req := a.files.req
 	client := a.filesClient()
-	if client == nil || req.target.root == "" || !a.chatFileBindingValid(req.link) {
+	if client == nil || req.target.root == "" || !a.filesRequestValid(req) {
 		a.files.pending = nil
 		a.files.loading = false
 		return
@@ -433,7 +528,7 @@ func previewFile(path, text string) filesData {
 // applyFilesResult installs a result only when it belongs to the newest
 // request, so a run switch ignores the old run's reply.
 func (a *App) applyFilesResult(seq int, data filesData) {
-	if seq != a.files.seq || !a.chatFileBindingValid(a.files.req.link) {
+	if seq != a.files.seq || !a.filesRequestValid(a.files.req) {
 		return
 	}
 	// A chat path was first checked on the target machine: read for an
@@ -442,7 +537,7 @@ func (a *App) applyFilesResult(seq int, data filesData) {
 	// stale replies stay dropped.
 	if data.kind == filesKindDir && a.files.req.file != "" && a.files.req.diff == nil {
 		req := a.files.req
-		a.beginFilesNavigation(filesRequest{target: req.target, dir: req.file, link: req.link})
+		a.beginFilesNavigation(filesRequest{target: req.target, dir: req.file, link: req.link, git: req.git})
 		return
 	}
 	// The listing changed even though its request's seq did not, so the
@@ -464,10 +559,15 @@ func (a *App) resetFiles() {
 		a.files.workspace.next = &filesRequest{}
 		return
 	}
+	a.files.gitFile = nil
 	a.files.workspace.searchSeq++
-	a.files.workspace.searching = false
+	a.files.workspace.searching, a.files.workspace.searched = false, false
+	a.files.workspace.hits, a.files.workspace.limited, a.files.workspace.skipped = nil, false, 0
+	a.files.workspace.selected, a.files.workspace.resultRow = -1, -1
 	a.files.workspace.document = filesDocument{}
 	a.files.navigation = filesData{}
+	a.files.workspace.markdownSource = false
+	a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion = "", 0
 	a.files.seq++
 	a.files.loading = false
 	a.files.pending = nil
@@ -609,11 +709,11 @@ func formatBytes(n int) string {
 	return fmt.Sprintf("%.1f TB", value/1024)
 }
 
-// filesPanelView is the Files tab. Every action is a glyph with a
-// tooltip; paths and names are data. A wide panel splits into the
-// directory and the document, as the calm artboard does.
+// filesPanelView is the Files tab: one full-width page at a time, the
+// header and search row above it. Every action is a glyph with a tooltip;
+// paths and names are data.
 func (a *App) filesPanelView(c *ui.Context) {
-	a.files.workspace.searchWide = false
+	a.files.workspace.searchWide = true
 	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
 		a.filesHeader(c)
 		if a.files.data.diff != nil && a.files.data.err == "" && !a.files.loading {
@@ -622,32 +722,18 @@ func (a *App) filesPanelView(c *ui.Context) {
 			a.chatFileDiffView(c)
 			return
 		}
-		if a.inspectorWide(c) && a.files.req.target.root != "" {
-			a.files.workspace.searchWide = true
-			a.filesSearchRow(c)
-			a.filesWorkspaceView(c)
-			return
-		}
-		a.filesDocumentBar(c)
-		a.filesNotices(c)
 		if a.files.req.target.root == "" {
+			a.filesDocumentBar(c)
+			a.filesNotices(c)
 			a.filesEmptyState(c)
 			return
 		}
-		switch {
-		case a.files.loading:
-			a.filesLoadingView(c)
-		case a.files.data.err != "":
-			a.filesErrorState(c)
-		case a.files.req.file != "":
-			a.filesPreviewView(c)
-		default:
-			a.filesListView(c)
-		}
+		a.filesSearchRow(c)
+		a.filesWorkspaceView(c)
 	})
-	// Cmd-F reaches the Files search while the keyboard is in this panel.
-	// The editor takes it first and sets the same flag.
-	if a.files.workspace.searchWide && panel.Shortcut(ui.Cmd, ui.KeyF) {
+	// Cmd-F reaches the Files search on every page. The editor takes it
+	// first and sets the same flag.
+	if panel.Shortcut(ui.Cmd, ui.KeyF) {
 		a.files.workspace.focusSearch = true
 	}
 }
@@ -655,17 +741,11 @@ func (a *App) filesPanelView(c *ui.Context) {
 func (a *App) filesHeader(c *ui.Context) {
 	t := c.Theme()
 	target := a.files.req.target
-	path := a.filesCurrentPath()
-	rel := filesRelativePath(target.root, path)
 
 	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-		if path != "" {
-			filesBreadcrumb(c, target.root, rel, path)
-		} else {
-			ui.Spacer(c)
-		}
+		ui.Icon(c, iconFolder).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+		a.filesBreadcrumb(c)
 		if a.files.loading {
 			a.spinner(c, "files", t.TextMuted)
 		}
@@ -771,16 +851,21 @@ func (a *App) activateFilesRow(row filesListRow) {
 	}
 }
 
-func (a *App) filesListView(c *ui.Context) {
-	a.filesListBody(c, false)
+// filesDirectoryPage is the directory page: the current directory's head,
+// then its rows filling the whole panel width.
+func (a *App) filesDirectoryPage(c *ui.Context) {
+	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files directory").Children(func() {
+		a.filesListBody(c, false)
+	})
 }
 
-// filesListBody draws the navigation head and the listing. While loading
+// filesListBody draws the directory head and the listing. While loading
 // the rows stay visible but submits are ignored, so a slow read cannot be
 // raced by a click on the old directory.
 func (a *App) filesListBody(c *ui.Context, loading bool) {
 	t := c.Theme()
 	rows := a.filesRows()
+	filesNavHead(c, a.files.req.target.root, a.files.data.dir, len(a.files.data.entries))
 	if len(rows) == 0 {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
@@ -788,7 +873,6 @@ func (a *App) filesListBody(c *ui.Context, loading bool) {
 		})
 		return
 	}
-	filesNavHead(c, a.files.req.target.root, a.files.data.dir, len(a.files.data.entries))
 	a.files.list.Key = func(i int) any { return rows[i].path }
 	if a.files.list.Selected == nil {
 		a.files.selected = -1
@@ -872,6 +956,11 @@ func (a *App) filesPreviewView(c *ui.Context) {
 			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
 			ui.Text(c, "空文件").FontSize(12).TextColor(t.TextMuted)
 		})
+		return
+	}
+	if filesMarkdownPath(data.file) && !a.files.workspace.markdownSource {
+		a.filesMarkdownView(c, data.file, text)
+		filesStatusBar(c, data.file, text)
 		return
 	}
 	a.filesEditorView(c, data.file, text, true, "files preview")

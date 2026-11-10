@@ -31,7 +31,7 @@ func workingTerminal(address, title, kind, runID string) hc.Terminal {
 func TestEmptyShell(t *testing.T) {
 	a := New("")
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"new chat sidebar", "toggle inspector", "运行", "empty chat", "new worker", "send", "hc status"} {
+	for _, want := range []string{"new session sidebar", "toggle inspector", "运行", "empty chat", "new worker", "send", "hc status"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}

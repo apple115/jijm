@@ -429,6 +429,9 @@ func TestBrowserRestoreFillsTheAddressWithoutLoading(t *testing.T) {
 	h := newBrowserHarness(t)
 
 	h.app.restoreSettings(settingsState{BrowserURL: "https://example.com/docs"})
+	// The first chat to open Browser claims the unowned restored tab and
+	// shows its address without loading it.
+	h.app.browserBindChat(h.app.activeChatID)
 	if h.app.browser.address != "https://example.com/docs" {
 		t.Fatalf("address = %q", h.app.browser.address)
 	}
@@ -447,8 +450,8 @@ func TestBrowserStopDestroysThePage(t *testing.T) {
 	if !h.pane.destroy {
 		t.Fatal("the page was not destroyed")
 	}
-	if h.app.browserActiveTab().pane != nil {
-		t.Fatalf("panel kept a page: %+v", h.app.browserActiveTab())
+	if h.app.browserActiveTab() != nil || len(h.app.browser.tabs) != 0 {
+		t.Fatalf("panel kept a tab: %+v", h.app.browser.tabs)
 	}
 }
 

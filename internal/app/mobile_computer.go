@@ -710,6 +710,7 @@ func (a *App) ComputerUnwatch() {
 		p.mirrorReq++
 		p.wantID = 0
 		p.mirroring = false
+		p.ownerChatID = ""
 		p.mirrorErr = ""
 		a.clearComputerPicture()
 		if manager := a.computerManagerIfAny(); manager != nil {
@@ -794,6 +795,9 @@ func (a *App) postMobileWatchState(windowID uint32, owned bool) {
 		p.mirroring = true
 		p.mirrorErr = ""
 		if owned {
+			// The phone chose a new window; no chat owns it, so the next
+			// desktop chat that opens the tab may claim it.
+			p.ownerChatID = ""
 			p.frameSeq, p.frameW, p.frameH = 0, 0, 0
 			a.clearComputerPicture()
 		}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -24,183 +25,309 @@ func gitWideFixture() *App {
 	now := time.Now().Unix()
 	// A recorded four-node merge graph, matching TestLogRealMergeGraphAndRawAuthor.
 	a.git.data.Log = git.Log{Commits: []git.Commit{
-		{Hash: "merge123456", Short: "merge12", Author: "Ada", Email: "12345+ada@example.test", Time: now - 60, Subject: "Merge topic", Parents: "left123 right123", Graph: "*   ", GraphAfter: "|\\  \n", Refs: "HEAD -> main"},
+		{Hash: "merge123456", Short: "merge12", Author: "Ada", Email: "ada@example.test", Time: now - 60, Subject: "Merge topic", Parents: "left123 right123", Graph: "*   ", GraphAfter: "|\\  \n", Refs: "HEAD -> main"},
 		{Hash: "right123", Short: "right12", Author: "Lin", Email: "lin@example.test", Time: now - 120, Subject: "Add routes", Parents: "root123", Graph: "| * "},
-		{Hash: "left123", Short: "left123", Author: "Ada", Email: "12345+ada@example.test", Time: now - 180, Subject: "Update server", Parents: "root123", Graph: "* | ", GraphAfter: "|/  \n"},
-		{Hash: "root123", Short: "root123", Author: "Ada", Email: "12345+ada@example.test", Time: now - 3600, Subject: "Initial commit", Graph: "* "},
+		{Hash: "left123", Short: "left123", Author: "Ada", Email: "ada@example.test", Time: now - 180, Subject: "Update server", Parents: "root123", Graph: "* | ", GraphAfter: "|/  \n"},
+		{Hash: "root123", Short: "root123", Author: "Ada", Email: "ada@example.test", Time: now - 3600, Subject: "Initial commit", Graph: "* "},
 	}}
 	return a
 }
 
-func TestGitWideNarrowLayoutAndSelection(t *testing.T) {
-	a := gitWideFixture()
-	a.inspector.width = 700
-	tt := ui.NewTester(a.View, 1600, 900)
-	tt.Frame()
-	nav, ok := tt.Find("git navigation")
-	if !ok {
-		t.Fatalf("wide navigation missing: %v", tt.Texts())
-	}
-	detail, ok := tt.Find("git detail")
-	if !ok || detail.X < nav.X+nav.W-1 {
-		t.Fatalf("not separate columns: nav=%+v detail=%+v", nav, detail)
-	}
-	if err := tt.Click("src/routes.go"); err != nil {
-		t.Fatal(err)
-	}
-	if a.git.selectedPath != "src/routes.go" {
-		t.Fatal("change selection")
-	}
-	if err := tt.Click("git history"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("commit merge123456"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.git.selectedCommit.Hash != "merge123456" || !tt.HasText(gitAuthor(a.git.selectedCommit)) {
-		t.Fatalf("identity/selection missing: %v", tt.Texts())
-	}
-	a.inspector.width = 480
-	tt.Frame()
-	if _, ok := tt.Find("git wide workspace"); !ok {
-		t.Fatal("480 must use shared wide layout")
-	}
-	a.inspector.width = 479
-	tt.Frame()
-	if _, ok := tt.Find("git wide workspace"); ok {
-		t.Fatal("narrow still has wide layout")
-	}
-	if !tt.HasText("src/routes.go") || !tt.HasText("Merge topic") {
-		t.Fatalf("narrow missing data: %v", tt.Texts())
-	}
+// gitPageSplitLabels are the panes of the old two-column inspector. The one
+// page has none of them at any width, in either tab.
+var gitPageSplitLabels = []string{
+	"git navigation", "git detail", "git detail empty", "git nav divider",
 }
 
-func TestGitNavWidth(t *testing.T) {
-	for _, tc := range []struct{ inspector, requested, want float32 }{
-		{480, 0, 200},
-		{615, 0, 246},
-		{700, 0, 280},
-		{980, 0, 320},
-		{1543, 0, 320},
-		{700, 100, 200},
-		{700, 500, 420},
-		{615, 400, 395},
-		{480, 400, 260},
-	} {
-		if got := gitNavWidth(tc.inspector, tc.requested); math.Abs(float64(got-tc.want)) > 0.01 {
-			t.Errorf("gitNavWidth(%v, %v) = %v, want %v", tc.inspector, tc.requested, got, tc.want)
+func gitAssertNoSplit(t *testing.T, tt *ui.Tester, where string) {
+	t.Helper()
+	for _, label := range gitPageSplitLabels {
+		if _, ok := tt.Find(label); ok {
+			t.Errorf("%s: %q still rendered", where, label)
 		}
 	}
 }
 
-func TestGitWideNavigationWidthFollowsInspector(t *testing.T) {
+// gitAssertFullWidth checks an element spans the page's content width: the
+// body less the page's own horizontal padding, so nothing clips and no
+// column is reserved beside it.
+func gitAssertFullWidth(t *testing.T, body, r ui.Rect, where string) {
+	t.Helper()
+	const pad = 10
+	if r.W <= 0 || math.Abs(float64(r.W-(body.W-2*pad))) > 1 {
+		t.Errorf("%s: width %v, want the full content width %v (body %+v, rect %+v)",
+			where, r.W, body.W-2*pad, body, r)
+	}
+	if r.X < body.X+pad-0.5 || r.X+r.W > body.X+body.W-pad+0.5 {
+		t.Errorf("%s: %+v leaves the body's padding (body %+v)", where, r, body)
+	}
+}
+
+func TestGitSinglePageAtEveryInspectorWidth(t *testing.T) {
+	a := gitWideFixture()
+	tt := ui.NewTester(a.View, 3000, 1600)
+	for _, width := range []float32{280, 380, 479, 480, 615, 700, 980, 1543} {
+		a.inspector.width = width
+		tt.Frame()
+		body, ok := tt.Find("git workspace")
+		if !ok {
+			t.Fatalf("width %v: single page body missing: %v", width, tt.Texts())
+		}
+		gitAssertNoSplit(t, tt, fmt.Sprintf("changes at %v", width))
+		tabs, ok := tt.Find("git tabs")
+		if !ok {
+			t.Fatalf("width %v: tab bar missing", width)
+		}
+		if math.Abs(float64(tabs.W-body.W)) > 1 {
+			t.Errorf("width %v: tab bar %v does not span the body %v", width, tabs.W, body.W)
+		}
+		list, ok := tt.Find("git change list")
+		if !ok {
+			t.Fatalf("width %v: change list missing", width)
+		}
+		if math.Abs(float64(list.W-body.W)) > 1 {
+			t.Errorf("width %v: change list %v does not span the body %v", width, list.W, body.W)
+		}
+	}
+}
+
+// The change page is one list at the body's full width: a row opens its
+// patch directly under itself, and a second click closes it again.
+func TestGitChangeRowExpandsInlineAtFullWidth(t *testing.T) {
+	for _, width := range []float32{380, 700} {
+		a := gitWideFixture()
+		a.inspector.width = width
+		tt := ui.NewTester(a.View, 1600, 900)
+		tt.Frame()
+		body, ok := tt.Find("git workspace")
+		if !ok {
+			t.Fatalf("width %v: body missing: %v", width, tt.Texts())
+		}
+		row, ok := tt.Find("git change row src/routes.go")
+		if !ok {
+			t.Fatalf("width %v: change row missing: %v", width, tt.Texts())
+		}
+		gitAssertFullWidth(t, body, row, "change row")
+		if _, ok := tt.Find("git change diff src/routes.go"); ok {
+			t.Fatalf("width %v: patch open before its row was clicked", width)
+		}
+
+		if err := tt.Click("git change row src/routes.go"); err != nil {
+			t.Fatalf("width %v: row click: %v", width, err)
+		}
+		tt.Frame()
+		if a.git.selectedPath != "src/routes.go" {
+			t.Fatalf("width %v: selectedPath = %q", width, a.git.selectedPath)
+		}
+		patch, ok := tt.Find("git change diff src/routes.go")
+		if !ok {
+			t.Fatalf("width %v: inline patch missing: %v", width, tt.Texts())
+		}
+		gitAssertFullWidth(t, body, patch, "inline patch")
+		row, ok = tt.Find("git change row src/routes.go")
+		if !ok {
+			t.Fatalf("width %v: row disappeared while open", width)
+		}
+		gitAssertFullWidth(t, body, row, "open change row")
+
+		// Install a parsed patch: the viewer fills the same width as the row
+		// it opened under, with no column reserved beside it.
+		sections, err := buildGitDiffSections(git.FileDiff{
+			Path: "src/routes.go", Work: git.Diff{Text: appDiffPatch},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.git.sections = sections
+		tt.Frame()
+		if !tt.HasText("@@ -1,2 +1,2 @@") {
+			t.Fatalf("width %v: patch text missing: %v", width, tt.Texts())
+		}
+		if a.git.sections[0].state == nil || !a.git.sections[0].state.FitContent {
+			t.Fatalf("width %v: inline viewer must fit its content", width)
+		}
+		patch, _ = tt.Find("git change diff src/routes.go")
+		gitAssertFullWidth(t, body, patch, "inline patch with diff")
+
+		if err := tt.Click("git change row src/routes.go"); err != nil {
+			t.Fatalf("width %v: second row click: %v", width, err)
+		}
+		tt.Frame()
+		if a.git.selectedPath != "" || a.git.sections != nil {
+			t.Fatalf("width %v: row did not collapse: %q sections=%d",
+				width, a.git.selectedPath, len(a.git.sections))
+		}
+		if _, ok := tt.Find("git change diff src/routes.go"); ok {
+			t.Fatalf("width %v: patch stayed open after the second click", width)
+		}
+	}
+}
+
+// 全部改动 opens the whole working tree's patch in place, every file under
+// its own mono header, and closes on a second click.
+func TestGitAllChangesExpandsInline(t *testing.T) {
+	a := gitWideFixture()
+	a.inspector.width = 700
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.Frame()
+	body, _ := tt.Find("git workspace")
+	if err := tt.Click("3 changed"); err != nil {
+		t.Fatalf("all-changes row: %v", err)
+	}
+	tt.Frame()
+	if !a.git.allChanges {
+		t.Fatal("allChanges = false after the row click")
+	}
+	patch, ok := tt.Find("git change diff 全部改动")
+	if !ok {
+		t.Fatalf("inline all-changes patch missing: %v", tt.Texts())
+	}
+	gitAssertFullWidth(t, body, patch, "all-changes patch")
+	sections, err := buildGitDiffSections(git.FileDiff{
+		Staged: git.Diff{Text: appDiffPatch},
+		UntrackedEntries: []git.UntrackedEntry{
+			{Path: "notes.txt", Diff: git.Diff{Text: appUntrackedPatch}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.git.sections = sections
+	tt.Frame()
+	// Every section names its own file in mono, since the whole-tree patch
+	// has no single title to shorten them against.
+	for _, want := range []string{"staged: a.go", "untracked: notes.txt"} {
+		if !tt.HasText(want) {
+			t.Errorf("per-file section header %q missing: %v", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("3 changed"); err != nil {
+		t.Fatalf("second all-changes click: %v", err)
+	}
+	tt.Frame()
+	if a.git.allChanges {
+		t.Fatal("allChanges stayed true after the second click")
+	}
+	if _, ok := tt.Find("git change diff 全部改动"); ok {
+		t.Fatal("all-changes patch stayed open")
+	}
+}
+
+// History is one full-width commit list: a commit opens its patch inline
+// under its own row, and the two selections stay exclusive.
+func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 	a := gitWideFixture()
 	a.inspector.width = 380
-	tt := ui.NewTester(a.View, 3000, 1600)
-	for _, tc := range []struct {
-		inspector  float32
-		wide       bool
-		wantNav    float32
-		wantDetail float32
-	}{
-		{380, false, 0, 0},
-		{480, true, 200, 274},
-		{615, true, 246, 363},
-		{700, true, 280, 414},
-		{980, true, 320, 654},
-		{1543, true, 320, 1217},
-	} {
-		a.inspector.width = tc.inspector
-		tt.Frame()
-		nav, wide := tt.Find("git navigation")
-		if wide != tc.wide {
-			t.Fatalf("inspector %v: wide=%v want %v", tc.inspector, wide, tc.wide)
-		}
-		if !tc.wide {
-			if _, ok := tt.Find("git detail"); ok {
-				t.Fatalf("inspector %v: narrow body has a wide detail column", tc.inspector)
-			}
-			if _, ok := tt.Find("git nav divider"); ok {
-				t.Fatalf("inspector %v: narrow body has a nav divider", tc.inspector)
-			}
-			continue
-		}
-		detail, ok := tt.Find("git detail")
-		if !ok {
-			t.Fatalf("inspector %v: detail missing", tc.inspector)
-		}
-		if math.Abs(float64(nav.W-tc.wantNav)) > 0.6 {
-			t.Errorf("inspector %v: nav width %v want %v", tc.inspector, nav.W, tc.wantNav)
-		}
-		if math.Abs(float64(detail.W-tc.wantDetail)) > 1 {
-			t.Errorf("inspector %v: detail width %v want %v", tc.inspector, detail.W, tc.wantDetail)
-		}
-		divider, ok := tt.Find("git nav divider")
-		if !ok {
-			t.Fatalf("inspector %v: nav divider missing", tc.inspector)
-		}
-		if math.Abs(float64(divider.X-(nav.X+nav.W))) > 0.6 || math.Abs(float64(divider.W-gitNavDividerWidth)) > 0.6 {
-			t.Errorf("inspector %v: divider %+v does not follow nav %+v", tc.inspector, divider, nav)
-		}
-		if _, ok := tt.Find("git detail empty"); !ok {
-			t.Errorf("inspector %v: empty detail state missing", tc.inspector)
-		}
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.Frame()
+	if err := tt.Click("git history"); err != nil {
+		t.Fatalf("history tab: %v", err)
+	}
+	tt.Frame()
+	gitAssertNoSplit(t, tt, "history")
+	body, ok := tt.Find("git workspace")
+	if !ok {
+		t.Fatalf("history body missing: %v", tt.Texts())
+	}
+	row, ok := tt.Find("commit merge123456")
+	if !ok {
+		t.Fatalf("commit row missing: %v", tt.Texts())
+	}
+	gitAssertFullWidth(t, body, row, "commit row")
+	if _, ok := tt.Find("git commit diff merge123456"); ok {
+		t.Fatal("commit patch open before its row was clicked")
+	}
+
+	if err := tt.Click("commit merge123456"); err != nil {
+		t.Fatalf("commit click: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != "merge123456" {
+		t.Fatalf("selectedCommit = %+v", a.git.selectedCommit)
+	}
+	patch, ok := tt.Find("git commit diff merge123456")
+	if !ok {
+		t.Fatalf("inline commit patch missing: %v", tt.Texts())
+	}
+	gitAssertFullWidth(t, body, patch, "commit patch")
+	// The opened commit carries its author and absolute time above the diff.
+	if !tt.HasText(gitAuthor(a.git.selectedCommit)) {
+		t.Fatalf("commit author band missing: %v", tt.Texts())
+	}
+	a.applyGitCommitResult(a.git.diffSeq, git.Diff{Text: appDiffPatch}, "")
+	tt.Frame()
+	if !tt.HasText("@@ -1,2 +1,2 @@") {
+		t.Fatalf("commit patch text missing: %v", tt.Texts())
+	}
+	patch, _ = tt.Find("git commit diff merge123456")
+	gitAssertFullWidth(t, body, patch, "commit patch with diff")
+
+	// Selecting a file clears the commit, and the change page opens that
+	// file's patch inline.
+	if err := tt.Click("git changes"); err != nil {
+		t.Fatalf("changes tab: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("git change row src/server.go"); err != nil {
+		t.Fatalf("change row click: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != "" {
+		t.Errorf("selectedCommit = %+v, want it cleared by the file", a.git.selectedCommit)
+	}
+	if a.git.selectedPath != "src/server.go" {
+		t.Errorf("selectedPath = %q", a.git.selectedPath)
+	}
+
+	// Selecting a commit clears the file in turn.
+	if err := tt.Click("git history"); err != nil {
+		t.Fatalf("history tab again: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("commit merge123456"); err != nil {
+		t.Fatalf("commit click again: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedPath != "" || a.git.selectedCommit.Hash != "merge123456" {
+		t.Fatalf("selection = %q / %+v, want only the commit",
+			a.git.selectedPath, a.git.selectedCommit)
+	}
+
+	// A second click on the open commit closes it.
+	if err := tt.Click("commit merge123456"); err != nil {
+		t.Fatalf("second commit click: %v", err)
+	}
+	tt.Frame()
+	if a.git.selectedCommit.Hash != "" {
+		t.Fatalf("commit stayed selected: %+v", a.git.selectedCommit)
+	}
+	if _, ok := tt.Find("git commit diff merge123456"); ok {
+		t.Fatal("commit patch stayed open after the second click")
 	}
 }
 
-// The separator stays while the detail is empty, so the change list's
-// header rule meets a vertical line instead of dead-ending, and dragging it
-// moves the boundary within the allowed range.
-func TestGitNavDividerDragAndClamp(t *testing.T) {
+// At wide inspector widths the history page is still one column: no
+// right-hand detail exists there either.
+func TestGitHistoryWideStaysSingleColumn(t *testing.T) {
 	a := gitWideFixture()
 	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	nav, ok := tt.Find("git navigation")
+	if err := tt.Click("git history"); err != nil {
+		t.Fatalf("history tab: %v", err)
+	}
+	tt.Frame()
+	gitAssertNoSplit(t, tt, "wide history")
+	body, ok := tt.Find("git workspace")
 	if !ok {
-		t.Fatalf("navigation missing: %v", tt.Texts())
+		t.Fatalf("body missing: %v", tt.Texts())
 	}
-	if _, ok := tt.Find("git detail empty"); !ok {
-		t.Fatalf("empty detail state missing: %v", tt.Texts())
-	}
-	divider, ok := tt.Find("git nav divider")
+	list, ok := tt.Find("git commit list")
 	if !ok {
-		t.Fatalf("empty detail has no divider: %v", tt.Texts())
+		t.Fatalf("commit list missing: %v", tt.Texts())
 	}
-	if math.Abs(float64(divider.X-(nav.X+nav.W))) > 0.6 {
-		t.Errorf("divider x=%v does not touch nav right edge %v", divider.X, nav.X+nav.W)
-	}
-	drag := func(dx float32) float32 {
-		t.Helper()
-		r, ok := tt.Find("git nav divider")
-		if !ok {
-			t.Fatalf("divider missing before drag: %v", tt.Texts())
-		}
-		// Press the divider's left half, where its line is drawn.
-		x, y := r.X+2, r.Y+r.H/2
-		tt.Press(x, y)
-		tt.Move(x+dx, y)
-		tt.Frame()
-		tt.Release(x+dx, y)
-		tt.Frame()
-		nav, ok := tt.Find("git navigation")
-		if !ok {
-			t.Fatalf("navigation missing after drag: %v", tt.Texts())
-		}
-		return nav.W
-	}
-	if got := drag(60); math.Abs(float64(got-340)) > 1 {
-		t.Errorf("drag right: nav width %v want 340", got)
-	}
-	if got := drag(-500); math.Abs(float64(got-200)) > 1 {
-		t.Errorf("drag left past minimum: nav width %v want 200", got)
-	}
-	if got := drag(500); math.Abs(float64(got-420)) > 1 {
-		t.Errorf("drag right past maximum: nav width %v want 420", got)
-	}
-	if _, ok := tt.Find("git detail"); !ok {
-		t.Fatalf("detail missing after drags: %v", tt.Texts())
+	if math.Abs(float64(list.W-body.W)) > 1 {
+		t.Errorf("commit list %v does not span the body %v", list.W, body.W)
 	}
 }
 
@@ -229,8 +356,9 @@ func TestGitWorktreeOnlyHidesRepositorySelector(t *testing.T) {
 	}
 }
 
-// A single repository and worktree have nothing to switch to: the branch is
-// named once in the header, and the empty diff pane stays icon-only.
+// A single repository and worktree have no switch target: the branch is
+// named once in the header, the worktree selector still holds the create
+// action, and the one page still fills the body.
 func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 	a := gitAppWithEntries(git.Entry{X: "M", Y: " ", Path: "a.go"})
 	gitFixtureProject(a)
@@ -256,17 +384,16 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 		if _, ok := tt.Find("git repository"); ok {
 			t.Errorf("width %v: single repository selector rendered", width)
 		}
-		if _, ok := tt.Find("worktree"); ok {
-			t.Errorf("width %v: single worktree selector rendered", width)
+		if _, ok := tt.Find("worktree"); !ok {
+			t.Errorf("width %v: worktree selector missing its create entry point", width)
 		}
 		if n := countMain(); n != 1 {
 			t.Errorf("width %v: branch label appears %d times: %v", width, n, tt.Texts())
 		}
-	}
-	a.inspector.width = 700
-	tt.Frame()
-	if _, ok := tt.Find("git detail empty"); !ok {
-		t.Fatal("empty detail state missing")
+		if _, ok := tt.Find("git workspace"); !ok {
+			t.Errorf("width %v: single page body missing", width)
+		}
+		gitAssertNoSplit(t, tt, "single target")
 	}
 }
 
@@ -296,6 +423,22 @@ func TestGitHistoryGraphRowsAreContinuous(t *testing.T) {
 		}
 		prev = r
 	}
+	// The row's graph cell and Git's connector lines below it share one x:
+	// the disclosure cell is reserved in front of both, not only the row.
+	for _, pair := range [][2]string{{"*   ", "|\\  "}, {"* | ", "|/  "}} {
+		graph, ok := tt.Find(pair[0])
+		if !ok {
+			t.Fatalf("graph cell %q missing: %v", pair[0], tt.Texts())
+		}
+		after, ok := tt.Find(pair[1])
+		if !ok {
+			t.Fatalf("connector %q missing: %v", pair[1], tt.Texts())
+		}
+		if math.Abs(float64(graph.X-after.X)) > 0.6 {
+			t.Errorf("graph %q x=%v does not line up with connector %q x=%v",
+				pair[0], graph.X, pair[1], after.X)
+		}
+	}
 }
 
 func TestGitRepositoryPickerChangesTarget(t *testing.T) {
@@ -312,5 +455,68 @@ func TestGitRepositoryPickerChangesTarget(t *testing.T) {
 	target, _ := a.gitTarget()
 	if target.cwd != want {
 		t.Fatalf("target %q want %q", target.cwd, want)
+	}
+}
+
+// gitFourWorktreeFixture is this repository's own shape: the main checkout
+// plus three linked worktrees, each on its own branch.
+func gitFourWorktreeFixture() *App {
+	a := gitWideFixture()
+	base, _ := a.gitBaseTarget()
+	a.git.data.Worktrees = []git.Worktree{
+		{Path: base.cwd, Branch: "main", Main: true},
+		{Path: base.cwd + "/wt/relay-go", Branch: "feat/relay-go"},
+		{Path: base.cwd + "/wt/relay-ios", Branch: "feat/relay-ios"},
+		{Path: base.cwd + "/wt/relay-worker", Branch: "feat/relay-worker"},
+	}
+	a.git.data.Status.Branch = "main"
+	a.git.data.Branches = []git.Branch{
+		{Name: "feat/relay-go"},
+		{Name: "feat/relay-ios"},
+		{Name: "feat/relay-worker"},
+		{Name: "main", Current: true},
+	}
+	return a
+}
+
+// The selector names every worktree with its folder glyph, its name and a
+// chevron, marks the current one, and each popup row carries the branch a
+// switch would land on.
+func TestGitWorktreeSelectorFourWorktreesSwitches(t *testing.T) {
+	a := gitFourWorktreeFixture()
+	base, _ := a.gitBaseTarget()
+	a.inspector.width = 700
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.Frame()
+	if _, ok := tt.Find("worktree"); !ok {
+		t.Fatalf("worktree selector missing: %v", tt.Texts())
+	}
+	if err := tt.Click("worktree"); err != nil {
+		t.Fatalf("open worktree popup: %v", err)
+	}
+	tt.Frame()
+	for _, want := range []string{
+		"relay-go", "relay-ios", "relay-worker",
+		"feat/relay-go", "feat/relay-ios", "feat/relay-worker",
+	} {
+		if _, ok := tt.Find(want); !ok {
+			t.Errorf("worktree popup row %q missing: %v", want, tt.Texts())
+		}
+	}
+	current := 0
+	for _, text := range tt.Texts() {
+		if text == "current worktree" {
+			current++
+		}
+	}
+	if current != 1 {
+		t.Errorf("current worktree is marked %d times, want once: %v", current, tt.Texts())
+	}
+	if err := tt.Click("relay-go"); err != nil {
+		t.Fatalf("worktree row click: %v", err)
+	}
+	target, ok := a.gitTarget()
+	if !ok || target.cwd != base.cwd+"/wt/relay-go" {
+		t.Errorf("target = %+v ok = %v, want the relay-go worktree", target, ok)
 	}
 }

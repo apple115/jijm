@@ -108,6 +108,19 @@ export default ({ command }: { command: string }) => {
     version: "0.1.1-preview.4",
     out: "build",
     resources: ["sidecar"],
+    macOS: {
+      infoPlist: {
+        NSAppTransportSecurity: {
+          // Darwin 25.5's ATS accepts CIDR keys: plain HTTP only for the
+          // Tailscale CGNAT range; all other web content stays ATS-enforced.
+          NSExceptionDomains: {
+            "100.64.0.0/10": {
+              NSExceptionAllowsInsecureHTTPLoads: true,
+            },
+          },
+        },
+      },
+    },
     // Signed updates: installed apps accept only archives signed with the
     // private key of this public key, published on the releases repository.
     updates: {

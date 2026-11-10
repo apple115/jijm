@@ -104,7 +104,7 @@ jijm (mygo Go GUI + Claude SDK sidecar)
 - 一个窗口，三块区域：
   - **左侧 Sidebar**：Project 行 + Runs 列表（状态徽标、host、cwd）+ Machines 入口。
   - **中间 Chat**：顶部是 chat tab 行；每个 tab 一条独立对话，worker 的启动、状态变化、结果、审批作为卡片嵌在该 chat 的消息流里。
-  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser / Skills 与 MCP 五个图标页；左边界可拖宽至窗口宽度的 60%，窄窗口优先保护聊天宽度，宽版断点为实际面板宽 480；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 支持当前聊天/项目的 worker，Browser 独立。个人 Shell 位于 composer 下方抽屉（4.8）。
+  - **右侧检查器（可收起）**：Git / Terminal / Files / Browser / Skills 与 MCP / 记忆 六个图标页；左边界可拖宽至窗口宽度的 60%，窄窗口优先保护聊天宽度，宽版断点为实际面板宽 480；Git 优先绑定当前项目，Files 优先绑定选中的 Run（各自回退到另一方），Terminal 支持当前聊天/项目的 worker，Browser 独立。个人 Shell 位于 composer 下方抽屉（4.8）。
 - Chat 里的一个 run 卡片就是该 worker 的入口：展开看最近输出，刷新屏幕、发消息、中断、结束、移除、打开终端、按 Enter/Esc（10.9）。
 - 只做三件事：**展示** hc 状态、**转发**人的操作、**承载**编排器对话。
 - 不缓存运行态为业务状态；内存里的 `map[address]Terminal` 只是 hc 快照的投影，随时可丢。
@@ -305,9 +305,15 @@ type Project struct {
 - **改名 / 删除**：项目弹窗每行有铅笔与垃圾桶图标。改名折叠空白、最多 64 字符、空名拒绝，写回 `jijm.projects`（CAS），失败不改侧栏。删除先弹确认，写明仍在运行的关联 worker 数；删除当前项目时若有编排器 turn 在跑则拒绝。删除只移除项目记录，不杀 worker、不删目录。
 - **选中约束**：
   - 新建 worker 表单默认 cwd / on 取项目；launch 给 worker 加 `jijm.project=<id>` 标签（4.4）。
-  - 活动 chat 的编排器 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + `ProjectPrompt(p)` + `ChatPrompt(c)`（7.3、4.7）：点名项目、machine、cwd，要求每个 worker `--cwd <path>`、远端加 `--on <machine>`、并带 `--label jijm.project=<id>`，不离开 cwd。
+  - 活动 chat 的编排器 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + `ProjectPrompt(p)` + 远端项目的 Project instructions / Project memory + `ChatPrompt(c)`（7.3、4.7）：点名项目、machine、cwd，要求每个 worker `--cwd <path>`、远端加 `--on <machine>`、并带 `--label jijm.project=<id>`，不离开 cwd。
   - Git 面板优先绑定项目（项目本身就是目录）；没有项目时才跟随选中 Run（10.5）。
   - 不属于项目的 run 在侧栏和卡片上标警告图标，仍可查看和操作。
+- **远端项目指令**：编排器 sidecar 始终在本机，Claude SDK 只从本机 cwd 加载 `CLAUDE.md`/`AGENTS.md` 和 `.claude` 设置，远端项目 path 里的文件不会自动读取。启动 chat sidecar 时，jijm 用一次 `machine.exec`（`On` = 项目 machine，`cwd` = 项目 path，5s 超时）读取固定候选文件：`AGENTS.md`、`CLAUDE.md`、`CLAUDE.local.md`、`.claude/CLAUDE.md`、`.claude/AGENTS.md`、`.claude/rules/*.md`（`LC_ALL=C`，按文件名排序）。脚本只使用固定相对路径，项目路径只作为 cwd 传入，不拼进 shell；每个文件最多 16 KiB，总输出最多 64 KiB，截断处与因预算省略的文件都有标注，每个文件前打印 `===== <file> =====` 头。读到的内容作为 Project instructions 段落追加在 `ProjectPrompt` 与 `ChatPrompt` 之间（7.3）。
+  - 读取失败（hc 未连接、transport 错误、超时、非零退出、hc 截断）只写入 prompt 的一条可读提示，sidecar 仍以原 cwd 启动；提示给出手动重读命令 `hc exec --on <machine> --cwd <path> cat AGENTS.md`。没有候选文件时说明在 `<machine>:<path>` 未找到。
+  - 只在 sidecar 启动时读取：新 chat、项目变更导致的空闲重启、手动重启都会重新读取；turn 之间不重读，也不监听远端文件。不做 ancestor / nested 目录发现，只读项目 path 下的固定候选。
+- **远端项目 memory（只读）**：Claude Code 的项目 memory 在 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/<encoded-cwd>/memory/`；cwd 用物理路径（`pwd -P`，symlink 已解析），编码规则与 transcript 目录相同（4.10）。启动 chat sidecar 时，jijm 在 Project instructions 之后再做两次 `machine.exec`（`On` = 项目 machine，`cwd` = 项目 path，各 5s）：第一次输出 `JIJM_CONFIG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}` 与 `JIJM_PHYSICAL=$(pwd -P)`，Go 按前缀解析；第二次把 memory 目录经 env `JIJM_PROJECT_MEMORY_DIR` 传给 shell（不拼进命令行），目录不存在 exit 3、无法进入 exit 4、其他非零为读取失败。候选文件：`MEMORY.md` 优先，然后按文件名排序（`LC_ALL=C`）的 `*.md`（跳过 `MEMORY.md`）；每个文件最多 16 KiB，总输出最多 64 KiB，每个文件前打印 `===== <file> =====`，截断与因预算省略的文件都有标注。读到的内容作为 Project memory 段落追加在 Project instructions 与 `ChatPrompt` 之间（7.3）。
+  - 只读快照，不回写远端：本 chat 的 memory 更新写入本机项目 memory；要改远端项目的 memory，需在远端机器上起一个 worker。只在 sidecar 启动时读取（新 chat、项目变更重启、手动重启），turn 之间不重读，不监听远端文件变化，也不做写回。
+  - 失败（hc 未连接、路径解析失败、transport 错误、超时、目录不存在、读取失败）都只写入 prompt 的一条可读提示，sidecar 照常启动；目录不存在时写 `No project memory found on <machine> at <memoryDir>.`，读取失败给出手动命令 `hc exec --on <machine> --cwd <memoryDir> cat MEMORY.md`。
 - **切换语义**：
   - 选中目标项目已有的 chat，没有时新建绑定该项目的独立 chat/session（4.7）；不改绑原 chat 的项目或复用原 session。
   - `active_chat`、`selected_project` 与活动 session 的兼容回退写入本地 settings，各 chat 的项目/session 映射保存在 `jijm.chats`。
@@ -341,8 +347,8 @@ type Chat struct {
   - GUI 退出时关闭所有 sidecar；worker 仍在 hc 里运行。
   - 权限模式：composer 的模型、推理强度、权限模式三个选择 chip 已移除；按 chat 保存的 `model`/`effort`/`mode` 仍在启动时使用，有 live sidecar 时 `set_permission_mode` 仍可热更新（不重启），等匹配的 `permission_mode` 确认才结束 pending；写失败或 scope 错误保留旧状态并提示。sidecar 启动期间的选择在就绪后补发；存储或默认模式产生请求时仍追加下面的内联审批卡片。
   - 审批：`permission_request` 在所属 chat 追加一张 `ChatPermission` 内联卡片（按 request id 去重；工具、输入摘要、SDK prompt/理由、允许一次 / 拒绝）。决定经 `permission_decision` 发给侧车；写失败把卡片恢复为 pending 并追加错误行。sidecar 重启、退出、启动失败或收到 `permission_expired` 时，未决卡片标记「已失效」。非活动 chat 的请求走通知。
-- **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。编排器始终在本机，所以本机项目的 sidecar 以项目 path 为 cwd；远端项目的 path 在本机不存在，sidecar 改用 jijm 的 cwd。system prompt 中追加该项目的 `ProjectPrompt`。
-- **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
+- **项目**：新建 chat 继承当前 chat 的项目；切换项目选中或新建目标项目的 chat，保留原 chat 的项目绑定、session 和后台队列。编排器始终在本机，所以本机项目的 sidecar 以项目 path 为 cwd；远端项目的 path 在本机不存在，sidecar 改用 jijm 的 cwd。system prompt 中追加该项目的 `ProjectPrompt`；远端项目还在 sidecar 启动时用 `machine.exec` 读取该项目机器上的指令文件与 Claude Code 项目 memory，依次追加 Project instructions 与 Project memory 段落（4.6），读取失败不阻塞启动。
+- **编排器契约**：sidecar 的 system prompt = `SupervisorPrompt` + `EnvironmentPrompt(cwd)` + 活动项目的 `ProjectPrompt` + 远端项目的 Project instructions + 远端项目的 Project memory（4.6；读取失败时是一段可读提示）+ `ChatPrompt(c)`。`EnvironmentPrompt` 给出 sidecar 的真实 cwd，没有项目时也给出 worker 的 `--cwd`；`ChatPrompt` 给出 chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
 - **消息**：只在内存，不写 doc（同 8.4）。编排器及其 transcript 始终在本机，重启后从本机 Claude transcript 回放：目录按该 chat 的 sidecar cwd 编码（本机项目用项目 path，远端项目或无项目用 jijm 的 cwd），只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
 - **管理**：侧栏 chat 列表、Runs 和项目共用顶部过滤框；空白分词，所有词都命中才显示，Esc 清空。chat 双击或右键菜单重命名，名称折叠空白、最多 64 字符，空名拒绝。关闭图标或右键删除先弹确认，确认框写明仍在运行的 worker 数量和「消息、草稿和面板将移除」；删除只关闭该 chat 的 sidecar 并从 `jijm.chats` 移除元数据，worker 继续留在 hc。删除活动 chat 后选相邻 chat；列表为空时新建默认 chat。项目删除同理；删除当前项目时若有编排器 turn 在跑则拒绝。
@@ -575,6 +581,10 @@ Rules:
 `SupervisorPrompt` 之后先追加 `EnvironmentPrompt(cwd)`：sidecar 的真实 cwd、没有项目时 worker 的 `--cwd`、以及 hc 在本机运行。这样没有项目的 chat 也知道把 worker 放在哪里，不必读 README。
 
 有活动项目时，再追加 `ProjectPrompt(p)`（4.6）：项目名、project machine、project cwd，并要求每个 worker `--cwd <path>`、远端 `--on <machine>`、带 `--label jijm.project=<id>`，不离开 project cwd。
+
+远端项目再追加 Project instructions 段落（4.6）：sidecar 启动时由一次 `machine.exec` 从项目机器读取固定指令文件，单文件 16 KiB、总量 64 KiB 上限并标注截断；hc 未连接、读取失败或没有文件时是一句可读提示，不阻塞 sidecar 启动。读取只发生在 sidecar 启动时，turn 之间不重读。
+
+随后追加 Project memory 段落（4.6）：sidecar 启动时再用两次 `machine.exec` 定位并读取项目机器上的 Claude Code 项目 memory。目录是 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/<encoded-cwd>/memory/`，cwd 用 `pwd -P` 的物理路径；`MEMORY.md` 优先，其余 `*.md` 按文件名排序，单文件 16 KiB、总量 64 KiB 并标注截断与省略。它是只读快照：不回写远端、不监听变化，本 chat 的 memory 更新只写本机项目 memory。hc 未连接、路径解析失败、超时、目录不存在或读取失败都只写入可读提示（读取失败附 `hc exec --on <machine> --cwd <memoryDir> cat MEMORY.md`），不阻塞 sidecar 启动。
 
 每个 chat 的 sidecar 再追加 `ChatPrompt(c)`（4.7）：chat id，要求每个 worker 带 `--label jijm.chat=<id>`，后续追问只使用本 chat 的 run。
 
@@ -1177,7 +1187,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 ### M5 — 检查器面板（已实现）
 
-- 右侧检查器：Git / Terminal / Files / Browser 五个图标页；Git 优先项目，Files 优先选中的 Run，Shell 启动时项目优先。
+- 右侧检查器：Git / Terminal / Files / Browser / 记忆 六个图标页；Git 优先项目，Files 优先选中的 Run，Shell 启动时项目优先。
 - Git 只读（status / diff --stat / log / per-file / commit / 全部改动 / worktree，渲染用 `ui.Table` / `editor.DiffView`）；Files 只读浏览（`ls -1Ap` / `file.read`）；Browser 用 mygo WebView，只在真实窗口渲染；Shell 是自己的 hc 终端。
 - 验收：面板只读不落库；断开远端时面板失败但 Chat/worker 不受影响。
 

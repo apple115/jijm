@@ -78,8 +78,11 @@ type chatState struct {
 	draft       string
 	images      []ChatImage // attached to this chat's composer
 	list        ui.ListState
-	seq         int
-	generation  int
+	// panel is this chat's inspector column while another chat is active.
+	// The app-level git.open and inspector.tab mirror the active chat only.
+	panel      chatPanelState
+	seq        int
+	generation int
 
 	// orchProjectID is the project whose prompt the live sidecar carries.
 	orchProjectID string

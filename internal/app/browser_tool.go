@@ -65,6 +65,10 @@ func (a *App) onBrowserRequest(c *chatState, m claude.Message) {
 	if !ok {
 		return
 	}
+	chatID := a.activeChatID
+	if c != nil {
+		chatID = c.meta.ID
+	}
 	args := map[string]any{}
 	if len(m.Args) > 0 {
 		if err := json.Unmarshal(m.Args, &args); err != nil {
@@ -78,7 +82,7 @@ func (a *App) onBrowserRequest(c *chatState, m claude.Message) {
 		if BrowserToolHook != nil {
 			payload, err = BrowserToolHook(context.Background(), m.Op, args)
 		} else {
-			payload, err = a.browserTool(context.Background(), m.Op, args)
+			payload, err = a.browserToolFor(context.Background(), chatID, m.Op, args)
 		}
 		answerBrowser(session, m.RequestID, payload, err)
 	}()
@@ -104,10 +108,17 @@ func answerBrowser(session browserResultSession, requestID int, payload map[stri
 	_ = session.BrowserResult(requestID, errText == "", raw, errText)
 }
 
-// browserTool runs one jijm_browser operation against the active Browser tab.
-// Argument errors are reported before touching the page; every operation
-// needs a page and shares errBrowserNoPage when the tab has none.
+// browserTool runs one jijm_browser operation against the active chat's
+// Browser tab.
 func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (map[string]any, error) {
+	return a.browserToolFor(ctx, a.activeChatID, op, args)
+}
+
+// browserToolFor runs one jijm_browser operation against the tab one chat
+// owns, without moving the visible tab. Argument errors are reported before
+// touching the page; every operation needs a page and shares
+// errBrowserNoPage when that chat has no tab.
+func (a *App) browserToolFor(ctx context.Context, chatID, op string, args map[string]any) (map[string]any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -122,13 +133,13 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
 		return a.browserToolRead(ctx, pane, selector, hasSelector)
 	case "screenshot":
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -145,7 +156,7 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if hasSelector == hasText {
 			return nil, errors.New("click needs exactly one of selector or text")
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -163,7 +174,7 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -177,7 +188,7 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +202,7 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +221,7 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -225,13 +236,13 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 		default:
 			return nil, fmt.Errorf("unknown browser navigation action %q", action)
 		}
-		return a.browserToolNavigate(ctx, action)
+		return a.browserToolNavigate(ctx, chatID, action)
 	case "eval":
 		code, err := browserCodeArg(args)
 		if err != nil {
 			return nil, err
 		}
-		pane, err := a.browserToolPane(ctx)
+		pane, err := a.browserToolPane(ctx, chatID)
 		if err != nil {
 			return nil, err
 		}
@@ -241,13 +252,18 @@ func (a *App) browserTool(ctx context.Context, op string, args map[string]any) (
 	}
 }
 
-// browserToolPane asks the UI thread for the active Browser tab's page. App
-// browser state is only read there; the page itself is then called from this
-// goroutine.
-func (a *App) browserToolPane(ctx context.Context) (browserPane, error) {
+// browserToolPane asks the UI thread for one chat's active Browser tab's
+// page. App browser state is only read there; the page itself is then called
+// from this goroutine.
+func (a *App) browserToolPane(ctx context.Context, chatID string) (browserPane, error) {
 	answers := make(chan browserPane, 1)
 	a.browserPost(func() {
-		answers <- a.browserActivePane()
+		tab := a.browserActiveTabFor(chatID)
+		if tab == nil {
+			answers <- nil
+			return
+		}
+		answers <- tab.pane
 	})
 	select {
 	case pane := <-answers:
@@ -604,7 +620,7 @@ func (a *App) browserToolWait(ctx context.Context, pane browserPane, selector st
 // browserToolNavigate changes history or reloads through the App navigation
 // helpers on the UI thread, so the tab's loading and error state update as a
 // person's click would, then waits for the page to settle.
-func (a *App) browserToolNavigate(ctx context.Context, action string) (map[string]any, error) {
+func (a *App) browserToolNavigate(ctx context.Context, chatID, action string) (map[string]any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -614,8 +630,8 @@ func (a *App) browserToolNavigate(ctx context.Context, action string) (map[strin
 	}
 	answers := make(chan outcome, 1)
 	a.browserPost(func() {
-		tab := a.browserActiveTab()
-		if tab.pane == nil {
+		tab := a.browserActiveTabFor(chatID)
+		if tab == nil || tab.pane == nil {
 			answers <- outcome{err: errBrowserNoPage}
 			return
 		}
@@ -625,15 +641,15 @@ func (a *App) browserToolNavigate(ctx context.Context, action string) (map[strin
 				answers <- outcome{err: errors.New("the Browser tab cannot go back")}
 				return
 			}
-			a.browserBack()
+			a.browserBackTab(tab)
 		case "forward":
 			if !tab.pane.CanGoForward() {
 				answers <- outcome{err: errors.New("the Browser tab cannot go forward")}
 				return
 			}
-			a.browserForward()
+			a.browserForwardTab(tab)
 		case "reload":
-			a.browserReload()
+			a.browserReloadTab(tab)
 		}
 		answers <- outcome{pane: tab.pane}
 	})

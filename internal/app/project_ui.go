@@ -419,6 +419,7 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	a.syncOrchestratorProject()
 	a.syncGitPanel()
 	a.syncFilesPanel()
+	a.syncProjectMemoryPanel()
 }
 
 // openProjectModal shows the list and form, loading the document if the
@@ -753,14 +754,19 @@ func (a *App) selectProject(id string) {
 	if _, ok := a.projectByID(id); !ok {
 		return
 	}
+	// Git/Files belong to the project, so an explicit project choice keeps
+	// their column open on the new project's target.
+	panelOpen, panelTab := a.git.open, a.inspector.tab
 	if ch := a.active(); ch == nil || ch.meta.ProjectID != id {
 		a.selectProjectChat(id)
 	}
+	a.followProjectPanel(panelOpen, panelTab)
 	a.closeProjectPathEdit()
 	a.closeProjectRename()
 	a.projectModalOpen = false
 	a.syncGitPanel()
 	a.syncFilesPanel()
+	a.syncProjectMemoryPanel()
 	a.syncShellScope()
 }
 

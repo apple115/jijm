@@ -35,13 +35,16 @@ func (a *App) onComputerRequest(c *chatState, m claude.Message) {
 			return
 		}
 	}
+	// The chat identity and the mirror owner are UI-thread state; capture
+	// both before leaving so the goroutine never reads either from the app.
+	chatID, ownerChatID := c.meta.ID, a.computer.ownerChatID
 	go func() {
 		var payload map[string]any
 		var err error
 		if ComputerToolHook != nil {
 			payload, err = ComputerToolHook(context.Background(), m.Op, args)
 		} else {
-			payload, err = a.computerTool(context.Background(), m.Op, args)
+			payload, err = a.computerToolFor(chatID, ownerChatID, context.Background(), m.Op, args)
 		}
 		answerComputer(session, m.RequestID, payload, err)
 	}()

@@ -138,15 +138,13 @@ func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 			icon.X, runsIcon.X)
 	}
 	button, _ := tt.Find("project section")
-	add, ok := tt.Find("new project sidebar")
-	if !ok {
-		t.Fatal("project add button missing")
-	}
 	if icon.X > button.X+button.W/2 {
 		t.Fatalf("project icon is not left-aligned in its button: icon=%+v button=%+v", icon, button)
 	}
-	if add.X < button.X+button.W/2 {
-		t.Fatalf("project add button is not at the right: add=%+v button=%+v", add, button)
+	// The manager owns the one create action; the sidebar header must not
+	// repeat it as another sheet icon.
+	if _, ok := tt.Find("new project sidebar"); ok {
+		t.Fatal("the projects header still duplicates the create action")
 	}
 }
 

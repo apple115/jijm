@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
-	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -48,32 +48,37 @@ func (p *filesDiscardPrompt) matches(doc filesDocument) bool {
 }
 
 type filesWorkspace struct {
-	document                              filesDocument
-	saving                                bool
-	saveErr                               string
-	discardPrompt                         *filesDiscardPrompt
-	next                                  *filesRequest
-	query                                 string
-	content, searching, searched, limited bool
-	searchSeq, skipped                    int
-	searchErr                             string
-	hits                                  []filesHit
-	selected                              int
-	results                               ui.ListState
-	nav                                   ui.ListState
-	navSelected                           int
-	jumpPath                              string
-	jumpLine                              int
-	// treeOpen keeps the navigation column while viewing a file. Browsing
-	// a directory always shows it; a file preview keeps it away until the
-	// person asks for it, and the choice lasts for the session.
-	treeOpen bool
+	document                     filesDocument
+	saving                       bool
+	saveErr                      string
+	discardPrompt                *filesDiscardPrompt
+	next                         *filesRequest
+	query                        string
+	searching, searched, limited bool
+	searchSeq, skipped           int
+	searchErr                    string
+	hits                         []filesHit
+	selected                     int
+	// resultRow is the chosen row of the search page's list. Group headers
+	// are rows too, so it is not the hit index selected holds.
+	resultRow int
+	results   ui.ListState
+	jumpPath  string
+	jumpLine  int
 	// editor is the code view of the open document; focusSearch asks the
 	// next frame to put the keyboard in the search field, and searchWide
 	// says whether this frame laid the search row out.
 	editor      filesEditor
 	focusSearch bool
 	searchWide  bool
+	// markdownSource shows a Markdown document's source instead of its
+	// rendered preview. A request with a line starts here, so the line
+	// jump still reaches the editor.
+	markdownSource bool
+	// markdownAnchor is the heading a preview link scrolled to, and the
+	// version asks the view to scroll there again for a repeated click.
+	markdownAnchor        string
+	markdownAnchorVersion uint64
 }
 
 func (w *filesWorkspace) dirty() bool { return w.document.text != w.document.original }
@@ -203,14 +208,11 @@ func (a *App) searchFiles() {
 	if strings.TrimSpace(w.query) == "" {
 		return
 	}
-	// Results live in the navigation column; a query asks for that column
-	// rather than searching into a hidden pane.
-	w.treeOpen = true
 	w.searchSeq++
 	seq, target, client := w.searchSeq, a.files.req.target, a.filesClient()
-	op := filesOperation{Op: "search", Query: w.query, Content: w.content}
+	op := filesOperation{Op: "search", Query: w.query}
 	w.searching, w.searched, w.searchErr, w.hits = true, true, "", nil
-	w.selected = -1
+	w.selected, w.resultRow = -1, -1
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
 		defer cancel()
@@ -230,6 +232,7 @@ func (a *App) applyFilesSearch(seq int, target filesTarget, reply filesReply, er
 		return
 	}
 	w.hits, w.limited, w.skipped = reply.Hits, reply.Limited, reply.Skipped
+	w.selected, w.resultRow = -1, -1
 	w.results.ScrollTo(0, ui.Start)
 }
 
@@ -240,10 +243,19 @@ func (a *App) openFilesHit(index int) {
 	}
 	hit := w.hits[index]
 	w.selected, w.jumpPath, w.jumpLine = index, hit.Path, hit.Line
+	// A chosen result leaves the results for the file it names, so the jump
+	// shows in the one-page panel; the query stays in the field for another
+	// search, and the breadcrumb and up return to browsing.
+	w.searched, w.searching = false, false
 	if hit.Path == w.document.path {
+		// A line hit shows the source as a fresh open with a line would.
+		w.markdownSource = hit.Line > 0
 		return
 	}
-	a.beginFilesNavigation(filesRequest{target: a.files.req.target, file: hit.Path, line: hit.Line, link: a.files.req.link})
+	a.beginFilesNavigation(filesRequest{
+		target: a.files.req.target, file: hit.Path, line: hit.Line,
+		link: a.files.req.link, git: a.filesGitBinding(a.files.req.target),
+	})
 }
 
 var iconFilesSave = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z"/><path d="M7 3v6h10V3M7 21v-8h10v8"/></svg>`)
@@ -277,6 +289,17 @@ func (a *App) filesDocumentBar(c *ui.Context) {
 			ui.Text(c, state+" · "+host).FontSize(12).TextColor(t.TextMuted).SingleLine().
 				Grow(1).MinWidth(0).Tooltip(w.document.path)
 		})
+		if a.files.req.diff == nil && filesMarkdownPath(w.document.path) {
+			if w.markdownSource {
+				filesIconButton(c, iconEye, "files markdown preview", "预览", false, func() {
+					w.markdownSource = false
+				})
+			} else {
+				filesIconButton(c, iconCode, "files markdown source", "源码", false, func() {
+					w.markdownSource = true
+				})
+			}
+		}
 		filesIconButtonReason(c, iconFilesSave, "save file", "保存到打开时的机器与路径",
 			filesSaveReason(w), !w.dirty() || w.saving || w.document.revision == "", a.saveFilesDocument)
 		filesIconButtonReason(c, iconTrash, "discard file", "丢弃草稿并重新加载；随后继续待完成的切换",
@@ -328,38 +351,20 @@ func (a *App) filesDiscardConfirm(c *ui.Context) {
 	})
 }
 
-// filesSearchRow is the artboard's search band: a mode chip, the field, and
-// the shortcut that reaches it.
+// filesSearchRow is the artboard's search band: the field and the shortcut
+// that reaches it. One query returns both name matches and content matches,
+// so a person never has to know which mode to pick first.
 func (a *App) filesSearchRow(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
-	mode, modeTip, placeholder := iconFile, "文件名/相对路径搜索；点击切换为内容搜索", "搜索文件名或内容"
-	if w.content {
-		mode, modeTip, placeholder = iconHash, "项目内容搜索（UTF-8，单文件 ≤128 KiB）；点击切换为文件名搜索", "搜索文件内容"
-	}
-	ui.Row(c).Height(36).FillWidth().Padding(0, 10).Gap(6).AlignItems(ui.Center).
+	ui.Row(c).Height(40).FillWidth().Padding(0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("files search row").Children(func() {
-		b := ui.ButtonBase(c).Height(24).Padding(0, 6).Radius(5).Gap(3).
-			AlignItems(ui.Center).Label("files search mode").Tooltip(modeTip).
-			Disabled(w.searching).Children(func() {
-			ui.Icon(c, mode).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, filesSearchModeLabel(w.content)).FontSize(11).
-				TextColor(t.TextMuted).Shrink(0)
-		})
-		if w.searching {
-			b.Opacity(0.35)
-		} else if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
-			w.content = !w.content
-			w.searched, w.hits, w.searchErr = false, nil, ""
-		}
 		ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 8).Gap(7).AlignItems(ui.Center).
 			BorderWidth(0.5).BorderColor(t.Border).Radius(6).
 			Background(raisedSurface(t)).Label("files search field").Children(func() {
 			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
 			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(12).
-				Label("files search").Placeholder(placeholder).TextColor(t.Text)
+				Label("files search").Placeholder("搜索文件名或内容").TextColor(t.Text).
+				Tooltip("匹配文件名；同时扫描 UTF-8 文本内容（单文件 ≤128 KiB）")
 			if w.focusSearch {
 				in.Focus()
 				w.focusSearch = false
@@ -368,6 +373,7 @@ func (a *App) filesSearchRow(c *ui.Context) {
 				w.searchSeq++
 				w.searching, w.searched = false, false
 				w.hits, w.searchErr = nil, ""
+				w.selected, w.resultRow = -1, -1
 			}
 			if in.Submitted() {
 				a.searchFiles()
@@ -376,84 +382,46 @@ func (a *App) filesSearchRow(c *ui.Context) {
 				Padding(1, 4).Radius(4).Background(t.Surface).
 				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 		})
-		// A file preview keeps the tree away; this control brings it back
-		// for this and every later file in the session.
-		if a.files.req.file != "" {
-			a.filesTreeToggle(c)
-		}
 	})
 }
 
-// filesTreeToggle shows or hides the navigation column beside a document.
-// Browsing a directory always keeps the column, so the control appears only
-// while a file is in view.
-func (a *App) filesTreeToggle(c *ui.Context) {
-	w := &a.files.workspace
-	tip := "显示文件树"
-	if w.treeOpen {
-		tip = "隐藏文件树"
-	}
-	filesIconButton(c, iconPanelRight, "files tree toggle", tip, false, func() {
-		w.treeOpen = !w.treeOpen
-	})
-}
-
-func filesSearchModeLabel(content bool) string {
-	if content {
-		return "内容"
-	}
-	return "文件名"
-}
-
-// filesTreeVisible says whether this frame shows the navigation column:
-// browsing a directory does, viewing a file only once the person asked.
-func (a *App) filesTreeVisible() bool {
-	return a.files.req.file == "" || a.files.workspace.treeOpen
-}
-
+// filesWorkspaceView is the one page inside the Files panel: the open
+// document's bar and notices, then the search results, the directory, or
+// the document filling the whole width. There is no side-by-side tree; the
+// breadcrumb and up move between levels.
 func (a *App) filesWorkspaceView(c *ui.Context) {
-	w, t := &a.files.workspace, c.Theme()
-	ui.Row(c).Grow(1).FillWidth().MinHeight(0).Label("files workspace").Children(func() {
-		if a.filesTreeVisible() {
-			ui.Column(c).Width(232).Shrink(0).FillHeight().Padding(8).
-				BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Label("files navigation").Children(func() {
-				if w.searched {
-					a.filesSearchResults(c)
-				} else {
-					a.filesNavigation(c)
-				}
-			})
+	w := &a.files.workspace
+	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files workspace").Children(func() {
+		a.filesDocumentBar(c)
+		a.filesNotices(c)
+		if w.searched {
+			a.filesSearchResults(c)
+			return
 		}
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("files document").Children(func() {
-			a.filesDocumentBar(c)
-			a.filesNotices(c)
-			switch {
-			case a.files.loading:
-				ui.Row(c).Padding(8, 12).Gap(6).AlignItems(ui.Center).Children(func() {
-					a.spinner(c, "files document loading", t.TextMuted)
-					ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted)
-				})
-			case a.files.data.err != "":
-				a.filesErrorState(c)
-			case a.files.req.file == "":
-				ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
-					ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted)
-					ui.Text(c, "选择一个文件").FontSize(12).TextColor(t.TextMuted)
-				})
-			case w.document.revision == "":
-				a.filesPreviewView(c)
-			default:
-				a.filesDocumentView(c)
-			}
-		})
+		switch {
+		case a.files.loading:
+			a.filesLoadingView(c)
+		case a.files.data.err != "":
+			a.filesErrorState(c)
+		case a.files.req.file == "":
+			a.filesDirectoryPage(c)
+		case w.document.revision == "":
+			a.filesPreviewView(c)
+		default:
+			a.filesDocumentView(c)
+		}
 	})
 }
 
-// filesDocumentView is the editable document: the code editor with its
-// status line.
+// filesDocumentView is the editable document: the rendered Markdown view
+// or the code editor, with its status line.
 func (a *App) filesDocumentView(c *ui.Context) {
 	w := &a.files.workspace
-	a.filesEditorView(c, w.document.path, w.document.text, false, "files editor")
+	if filesMarkdownPath(w.document.path) && !w.markdownSource {
+		a.filesMarkdownView(c, w.document.path, w.document.text)
+	} else {
+		a.filesEditorView(c, w.document.path, w.document.text, false, "files editor")
+	}
 	filesStatusBar(c, w.document.path, w.document.text)
 }
 
@@ -535,106 +503,254 @@ func filesLineSelection(text string, line int) (int, int) {
 	return utf8.RuneCountInString(text[:start]), utf8.RuneCountInString(text[:start+end])
 }
 
-func (a *App) filesNavigation(c *ui.Context) {
-	w, t := &a.files.workspace, c.Theme()
-	data := a.files.navigation
-	if a.files.req.file == "" && !a.files.loading && a.files.data.err == "" {
-		data = a.files.data
-	}
-	if data.dir == "" {
-		if a.files.loading {
-			ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
-		}
-		return
-	}
-	filesNavHead(c, a.files.req.target.root, data.dir, len(data.entries))
-	rows := make([]filesListRow, 0, len(data.entries)+1)
-	if up, ok := filesUpPath(a.files.req.target.root, data.dir); ok {
-		rows = append(rows, filesListRow{name: "..", path: up, dir: true, up: true})
-	}
-	for _, entry := range data.entries {
-		rows = append(rows, filesListRow{name: entry.Name, dir: entry.Dir, path: filepath.Join(data.dir, entry.Name)})
-	}
-	if len(rows) == 0 {
-		ui.Text(c, "空目录").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
-		return
-	}
-	w.nav.Selected = &w.navSelected
-	w.nav.Key = func(i int) any { return rows[i].path }
-	selected := w.navSelected
-	var list ui.Element
-	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		list = ui.List(c, &w.nav, len(rows), func(i int) {
-			filesRow(c, rows[i], i == selected, t)
-		}).Grow(1).FillWidth().Gap(1)
-	})
-	if list.Submitted() && w.navSelected >= 0 && w.navSelected < len(rows) {
-		row := rows[w.navSelected]
-		if row.dir {
-			a.beginFilesRequest(a.files.req.target, row.path, "")
-		} else {
-			a.beginFilesRequest(a.files.req.target, "", row.path)
-		}
-	}
+// filesSearchRow is one row of the search page: a file's group head, or
+// one hit under it. hit is the index into filesWorkspace.hits.
+type filesSearchRow struct {
+	header bool
+	key    any
+	name   string
+	path   string
+	count  int
+	hit    int
 }
 
+// filesSearchRows groups the hits by file in the order the search found
+// them: a head per file, then its hits. The head counts every hit the file
+// has, and the rows stay stable while the hits do not change.
+func filesSearchRows(hits []filesHit, root string) []filesSearchRow {
+	rows := make([]filesSearchRow, 0, len(hits))
+	head := map[string]int{}
+	counts := map[string]int{}
+	for i, hit := range hits {
+		name := hit.Name
+		if name == "" {
+			name = filesRelativePath(root, hit.Path)
+		}
+		at, ok := head[hit.Path]
+		if !ok {
+			at = len(rows)
+			head[hit.Path] = at
+			rows = append(rows, filesSearchRow{
+				header: true,
+				key:    "group:" + hit.Path,
+				name:   name,
+				path:   hit.Path,
+			})
+		}
+		if rows[at].name == "" {
+			rows[at].name = name
+		}
+		counts[hit.Path]++
+		rows = append(rows, filesSearchRow{
+			key:  fmt.Sprintf("%s:%d:%d", hit.Path, hit.Line, i),
+			name: name,
+			path: hit.Path,
+			hit:  i,
+		})
+	}
+	for path, count := range counts {
+		rows[head[path]].count = count
+	}
+	return rows
+}
+
+// filesRowForHit is the list row showing hit, or -1.
+func filesRowForHit(rows []filesSearchRow, hit int) int {
+	if hit < 0 {
+		return -1
+	}
+	for i := range rows {
+		if !rows[i].header && rows[i].hit == hit {
+			return i
+		}
+	}
+	return -1
+}
+
+// filesMatchPattern is the case-insensitive pattern that tints a snippet's
+// matched text, or nil when the query has nothing to find.
+func filesMatchPattern(query string) *regexp.Regexp {
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	return regexp.MustCompile("(?i)" + regexp.QuoteMeta(query))
+}
+
+// filesSnippetSpans styles a hit's line: the mono snippet in the muted text
+// color with the matched text tinted by the accent's soft wash, as the
+// artboard highlights it.
+func filesSnippetSpans(t *ui.Theme, snippet string, pattern *regexp.Regexp) []ui.Span {
+	base := ui.Span{Font: "monospace", Size: 12, Color: t.TextMuted}
+	if snippet == "" {
+		return nil
+	}
+	if pattern == nil {
+		base.Text = snippet
+		return []ui.Span{base}
+	}
+	locs := pattern.FindAllStringIndex(snippet, -1)
+	if len(locs) == 0 {
+		base.Text = snippet
+		return []ui.Span{base}
+	}
+	spans := make([]ui.Span, 0, len(locs)*2+1)
+	last := 0
+	for _, loc := range locs {
+		if loc[0] > last {
+			plain := base
+			plain.Text = snippet[last:loc[0]]
+			spans = append(spans, plain)
+		}
+		match := base
+		match.Text = snippet[loc[0]:loc[1]]
+		match.Color = t.Text
+		match.Background = t.Accent.Alpha(0.18)
+		match.Radius = 3
+		spans = append(spans, match)
+		last = loc[1]
+	}
+	if last < len(snippet) {
+		plain := base
+		plain.Text = snippet[last:]
+		spans = append(spans, plain)
+	}
+	return spans
+}
+
+// filesSearchGroupHead names one file of the results with how many hits it
+// holds. The List pins it over the file's hits as they scroll.
+func filesSearchGroupHead(c *ui.Context, row filesSearchRow, t *ui.Theme) {
+	ui.Row(c).FillWidth().Height(30).Padding(0, 14).Gap(7).AlignItems(ui.Center).
+		Background(t.Surface).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Label("file result group " + row.name).Tooltip(row.path).Children(func() {
+		ui.Icon(c, iconFile).FontSize(13).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, row.name).Font("monospace").FontSize(11.5).TextColor(t.Text).
+			SingleLine().Grow(1).MinWidth(0)
+		ui.Text(c, fmt.Sprintf("%d", row.count)).Font("monospace").FontSize(10.5).
+			TextColor(t.TextMuted).Shrink(0).Tooltip("该文件的匹配数")
+	})
+}
+
+// filesSearchHitRow is one hit under its file's head: the line number at
+// the right edge of a gutter, then the snippet with the match tinted.
+func filesSearchHitRow(c *ui.Context, row filesSearchRow, hit filesHit, selected bool, pattern *regexp.Regexp, t *ui.Theme) {
+	line := ""
+	lineColor := t.TextMuted.Alpha(0.75)
+	if hit.Line > 0 {
+		line = fmt.Sprintf("%d", hit.Line)
+	}
+	if selected {
+		lineColor = t.Accent
+	}
+	snippet := hit.Snippet
+	if snippet == "" {
+		snippet = row.name
+	}
+	label := "file result " + row.name
+	if hit.Line > 0 {
+		label = fmt.Sprintf("file result %s:%d", row.name, hit.Line)
+	}
+	ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Label(label).
+		Tooltip(hit.Name + "\n" + hit.Snippet).Children(func() {
+		if selected {
+			ui.Box(c).Width(2).FillHeight().Background(t.Accent).Shrink(0)
+		}
+		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, line).Font("monospace").FontSize(11).TextColor(lineColor).
+				Width(42).TextAlign(ui.End).Shrink(0)
+			ui.RichText(c, filesSnippetSpans(t, snippet, pattern)...).SingleLine().
+				Grow(1).MinWidth(0)
+		})
+	})
+}
+
+// filesSearchResults is the search page: the head with its count and
+// stepping controls, then the hits grouped by file, full width. The group
+// heads are the List's headers, so the keys move through hits only.
 func (a *App) filesSearchResults(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
-	ui.Row(c).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).
-		Label("files search results head").Children(func() {
-		ui.Text(c, "搜索结果").FontSize(11).FontWeight(600).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, fmt.Sprintf("%d", len(w.hits))).Font("monospace").FontSize(11).
-			TextColor(t.TextMuted).Shrink(0).Tooltip("搜索结果数")
-		if w.searching {
-			a.spinner(c, "files searching", t.TextMuted)
-		}
-		if w.limited || w.skipped > 0 {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(fmt.Sprintf("搜索上限：5000 文件 / 16 MiB / 200 结果；已跳过 %d 个文件；忽略 .git、node_modules、vendor、.venv、dist、build", w.skipped))
-		}
-		ui.Spacer(c)
-		filesIconButton(c, iconUp, "previous file result", "上一个结果", len(w.hits) == 0, func() {
-			index := w.selected - 1
-			if index < 0 {
-				index = len(w.hits) - 1
+	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files search page").Children(func() {
+		ui.Row(c).Height(30).FillWidth().Padding(0, 14).Gap(6).AlignItems(ui.Center).
+			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+			Label("files search results head").Children(func() {
+			ui.Text(c, "搜索结果").FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, fmt.Sprintf("%d", len(w.hits))).Font("monospace").FontSize(11).
+				TextColor(t.TextMuted).Shrink(0).Tooltip("搜索结果数")
+			if w.searching {
+				a.spinner(c, "files searching", t.TextMuted)
 			}
-			a.openFilesHit(index)
-			w.results.ScrollTo(w.selected, ui.Center)
-		})
-		filesIconButton(c, iconDown, "next file result", "下一个结果", len(w.hits) == 0, func() {
-			a.openFilesHit((w.selected + 1) % len(w.hits))
-			w.results.ScrollTo(w.selected, ui.Center)
-		})
-		filesIconButton(c, iconFolder, "files browse", "返回目录", w.searching, func() {
-			w.searchSeq++
-			w.searching, w.searched, w.searchErr = false, false, ""
-		})
-	})
-	if w.searchErr != "" {
-		ui.Text(c, w.searchErr).FontSize(12).TextColor(t.Danger).Padding(6, 8).
-			Tooltip(w.searchErr)
-		return
-	}
-	w.results.Selected = &w.selected
-	w.results.Key = func(i int) any { return fmt.Sprintf("%s:%d", w.hits[i].Path, w.hits[i].Line) }
-	var list ui.Element
-	ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		list = ui.List(c, &w.results, len(w.hits), func(i int) {
-			hit := w.hits[i]
-			ui.Column(c).Padding(5, 8).Gap(2).FillWidth().
-				Label(fmt.Sprintf("file result %d", i)).
-				Tooltip(hit.Name + "\n" + hit.Snippet).Children(func() {
-				name := hit.Name
-				if hit.Line > 0 {
-					name = fmt.Sprintf("%s:%d", name, hit.Line)
+			if w.limited {
+				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip("搜索上限：5000 文件 / 16 MiB / 200 结果；忽略 .git、node_modules、vendor、.venv、dist、build")
+			}
+			ui.Spacer(c)
+			filesIconButton(c, iconUp, "previous file result", "上一个结果", len(w.hits) == 0, func() {
+				index := w.selected - 1
+				if index < 0 {
+					index = len(w.hits) - 1
 				}
-				ui.Text(c, name).FontSize(12).SingleLine()
-				if hit.Snippet != "" {
-					ui.Text(c, hit.Snippet).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				a.openFilesHit(index)
+			})
+			filesIconButton(c, iconDown, "next file result", "下一个结果", len(w.hits) == 0, func() {
+				a.openFilesHit((w.selected + 1) % len(w.hits))
+			})
+			filesIconButton(c, iconFolder, "files browse", "返回目录", w.searching, func() {
+				w.searchSeq++
+				w.searching, w.searched, w.searchErr = false, false, ""
+				w.selected, w.resultRow = -1, -1
+				// A search begun from a file returns to that file's
+				// directory; one begun while browsing only hides itself.
+				if a.files.req.file != "" {
+					a.beginFilesRequest(a.files.req.target, a.filesCurrentDir(), "")
 				}
 			})
-		}).Grow(1).FillWidth().Gap(1)
+		})
+		if w.searchErr != "" {
+			ui.Text(c, w.searchErr).FontSize(12).TextColor(t.Danger).Padding(6, 14).
+				Tooltip(w.searchErr)
+			return
+		}
+		if len(w.hits) == 0 {
+			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
+				ui.Icon(c, iconSearch).FontSize(22).TextColor(t.TextMuted)
+				message := "没有匹配结果"
+				if w.searching {
+					message = "正在搜索…"
+				}
+				ui.Text(c, message).FontSize(12).TextColor(t.TextMuted)
+			})
+			return
+		}
+		rows := filesSearchRows(w.hits, a.files.req.target.root)
+		if w.resultRow < 0 || w.resultRow >= len(rows) || rows[w.resultRow].header {
+			w.resultRow = filesRowForHit(rows, w.selected)
+		}
+		if w.results.Selected == nil {
+			w.results.Selected = &w.resultRow
+		}
+		w.results.Key = func(i int) any { return rows[i].key }
+		w.results.Header = func(i int) bool { return rows[i].header }
+		row := w.resultRow
+		pattern := filesMatchPattern(w.query)
+		var list ui.Element
+		ui.Themed(c, filesListAppearance(t)).Grow(1).FillWidth().MinHeight(0).Children(func() {
+			list = ui.List(c, &w.results, len(rows), func(i int) {
+				if rows[i].header {
+					filesSearchGroupHead(c, rows[i], t)
+					return
+				}
+				filesSearchHitRow(c, rows[i], w.hits[rows[i].hit], i == row, pattern, t)
+			}).Grow(1).FillWidth()
+		})
+		if list.Submitted() && w.resultRow >= 0 && w.resultRow < len(rows) && !rows[w.resultRow].header {
+			a.openFilesHit(rows[w.resultRow].hit)
+			return
+		}
+		// The keys moved the List's choice; the hit it lands on is the
+		// selection the stepping controls continue from.
+		if w.resultRow >= 0 && w.resultRow < len(rows) && !rows[w.resultRow].header {
+			w.selected = rows[w.resultRow].hit
+		} else {
+			w.selected = -1
+		}
 	})
-	if list.Submitted() {
-		a.openFilesHit(w.selected)
-	}
 }

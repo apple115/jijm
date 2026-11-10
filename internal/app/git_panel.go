@@ -25,6 +25,18 @@ const (
 	gitLogMax   = 200
 )
 
+// iconGitSync is the header's sync glyph: two arrows turning around each
+// other, distinct from the refresh action beside it.
+var iconGitSync = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.3L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.3L21 8"/><path d="M3 21v-5h5"/><path d="M21 3v5h-5"/></svg>`)
+
+// The three sync actions the header's popup offers. They are the popup
+// items' values and the names syncBusy keeps while one runs.
+const (
+	gitSyncFetch = "fetch"
+	gitSyncPull  = "pull"
+	gitSyncPush  = "push"
+)
+
 // execCaller is the part of *hc.Client the Git adapter uses. It is an
 // interface only so tests can record the request without a connection.
 type execCaller interface {
@@ -37,6 +49,18 @@ type execCaller interface {
 type hcGitRunner struct {
 	exec    execCaller
 	timeout time.Duration
+}
+
+// gitExec is the machine.exec caller the panel runs git through: hc in
+// production and execOverride in a test. It never returns a typed nil.
+func (a *App) gitExec() execCaller {
+	if a.execOverride != nil {
+		return a.execOverride
+	}
+	if a.hc == nil {
+		return nil
+	}
+	return a.hc
 }
 
 func (r hcGitRunner) Exec(ctx context.Context, on, cwd string, argv []string) (git.Result, error) {
@@ -81,7 +105,21 @@ type gitData struct {
 	// A failed command leaves it empty, which hides the selector without
 	// touching the other sections.
 	Worktrees []git.Worktree
-	Err       string
+	// Branches is every local branch, the current one marked. It is best
+	// effort as Worktrees is: a failed command leaves it empty, and the
+	// header keeps its read-only branch line.
+	Branches []git.Branch
+	Err      string
+}
+
+// gitWriteState is the small state machine behind the panel's write
+// actions. busy allows one command at a time, seq invalidates a reply from
+// a write whose target or dialog the panel has left, and err keeps a
+// failure's git stderr until the notice is dismissed.
+type gitWriteState struct {
+	busy bool
+	seq  int
+	err  string
 }
 
 // gitLogRequest is one page of history, read independently of the panel
@@ -125,22 +163,19 @@ type gitDiffSection struct {
 	state     *editor.DiffState
 }
 
-// gitPanelState is the right column's plain data. It lives on the UI
-// thread only; background loads hand results back through submit.
+// gitPanelState is the inspector's plain data. It lives on the UI thread
+// only; background loads hand results back through submit.
 type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
-	// navWidth is the change list's requested width in the wide split. Zero
-	// uses the default share; dragging the separator stores the choice.
-	navWidth float32
-	open     bool
-	loading  bool
-	pending  bool // a newer request waited while one was in flight
-	busy     bool // a background load is running
-	seq      int
-	req      gitRequest
-	data     gitData
+	open         bool
+	loading      bool
+	pending      bool // a newer request waited while one was in flight
+	busy         bool // a background load is running
+	seq          int
+	req          gitRequest
+	data         gitData
 
 	statusList ui.ListState
 	logList    ui.ListState
@@ -168,6 +203,74 @@ type gitPanelState struct {
 	// choice belongs to; another run or machine drops it.
 	worktreePath string
 	worktreeID   string
+
+	// branchSwitching is true while a git switch runs; the header's branch
+	// trigger stays disabled and shows a spinner. branchSeq invalidates a
+	// reply from a switch the panel has moved on from. actionErr keeps a
+	// failed switch's git stderr until the notice is dismissed.
+	branchSwitching bool
+	branchSeq       int
+	actionErr       string
+
+	// write is the write-state machine: one stage, unstage, commit, stash
+	// or discard runs at a time, and seq drops a reply from a write the
+	// panel has moved on from. Its err is git's stderr for a failed write
+	// that has no dialog of its own; the notice shows it until dismissed.
+	write gitWriteState
+
+	// syncOpen is the header's sync popup. syncBusy names the fetch, pull
+	// or push running, so that row shows the spinner while every action
+	// stays disabled; pullConfirm and pushConfirm hold the two questions a
+	// fetch does not need.
+	syncOpen    bool
+	syncBusy    string
+	pullConfirm bool
+	pushConfirm bool
+
+	// commitOpen, commitMessage and commitErr hold the commit dialog. The
+	// message survives a cancel; a failure keeps the dialog open with git's
+	// stderr inside it.
+	commitOpen    bool
+	commitMessage string
+	commitErr     string
+
+	// stashConfirm and discardConfirm open the two confirmation dialogs;
+	// discardPath is the one file the discard names.
+	stashConfirm   bool
+	discardConfirm bool
+	discardPath    string
+
+	// branchCreateOpen, branchCreateName and branchCreateErr hold the new
+	// branch dialog. A failure keeps it open with git's stderr inside it.
+	branchCreateOpen bool
+	branchCreateName string
+	branchCreateErr  string
+
+	// branchDeleteOpen names the branch the confirmation would delete.
+	// branchDeleteErr is git's refusal; branchDeleteForce shows the second
+	// question a forced delete asks, and branchDeleteNoForce marks a
+	// refusal force cannot fix, as a branch checked out elsewhere.
+	branchDeleteOpen    bool
+	branchDeleteName    string
+	branchDeleteErr     string
+	branchDeleteForce   bool
+	branchDeleteNoForce bool
+
+	// worktreeCreateOpen and worktreeCreateErr hold the new worktree
+	// dialog. worktreeCreateChoice is an existing branch name or the sentinel
+	// that means a new branch, whose name is worktreeCreateName.
+	worktreeCreateOpen   bool
+	worktreeCreateChoice string
+	worktreeCreateName   string
+	worktreeCreateErr    string
+
+	// worktreeRemoveOpen names the worktree the confirmation would remove.
+	// worktreeRemoveErr is git's refusal; worktreeRemoveForce shows the
+	// second question a forced removal asks.
+	worktreeRemoveOpen  bool
+	worktreeRemovePath  string
+	worktreeRemoveErr   string
+	worktreeRemoveForce bool
 
 	// logLimit is how many commits the next log read asks for. A separate
 	// request reads it so "load more" keeps the rows already shown, with
@@ -218,6 +321,10 @@ func (a *App) toggleGitPanel() {
 	a.git.allChanges = false
 	a.git.worktreePath = ""
 	a.git.worktreeID = ""
+	a.git.branchSeq++
+	a.git.branchSwitching = false
+	a.git.actionErr = ""
+	a.resetGitWrite()
 	a.git.logSeq++
 	a.git.logLimit = gitLogLimit
 	a.git.logBusy = false
@@ -227,7 +334,7 @@ func (a *App) toggleGitPanel() {
 	a.clearGitDiff()
 	a.resetFiles()
 	a.stopTerminal()
-	a.resetComputer()
+	a.closeComputerPanel()
 	a.capabilities.open = false
 }
 
@@ -312,6 +419,18 @@ func (a *App) loadGit() {
 
 	target, ok := a.gitTarget()
 	prev := a.git.req
+	if !ok || prev.runID != target.runID || prev.on != target.on || prev.cwd != target.cwd {
+		// A switch belongs to the target it started on. Another project,
+		// run or worktree drops its reply and the notice it left. A write
+		// and its dialogs belong to that target in the same way.
+		a.git.branchSeq++
+		a.git.branchSwitching = false
+		a.git.actionErr = ""
+		a.resetGitWrite()
+		// The Files panel followed this Git target; another one must not
+		// leave it on the worktree the change row opened.
+		a.files.gitFile = nil
+	}
 	if !ok || prev.runID != target.runID || prev.on != target.on {
 		// A refresh of the same target keeps the selected file or commit;
 		// another project or run must not show either patch, nor keep the
@@ -334,7 +453,7 @@ func (a *App) loadGit() {
 		a.git.logErr = ""
 		a.git.logReq = gitLogRequest{}
 	}
-	if !ok || a.hc == nil {
+	if !ok || a.gitExec() == nil {
 		target.seq = a.git.seq
 		a.git.req = target
 		a.git.pending = false
@@ -363,7 +482,7 @@ func (a *App) startGitLoad() {
 		return
 	}
 	req := a.git.req
-	client := a.hc
+	client := a.gitExec()
 	if client == nil || req.runID == "" {
 		a.git.pending = false
 		a.git.loading = false
@@ -400,10 +519,10 @@ func (a *App) startGitLoad() {
 	}()
 }
 
-// fetchGit reads the four sections in order, so one machine.exec is in
+// fetchGit reads the five sections in order, so one machine.exec is in
 // flight at a time. The first error wins and keeps git's stderr text; the
-// other sections still load. Worktrees is best effort: a missing or
-// unsupported command only hides the selector.
+// other sections still load. Worktrees and Branches are best effort: a
+// missing or unsupported command only hides its selector.
 func fetchGit(ctx context.Context, repo *git.Repo, logLimit int) gitData {
 	var data gitData
 	if status, err := repo.Status(ctx); err != nil {
@@ -427,6 +546,9 @@ func fetchGit(ctx context.Context, repo *git.Repo, logLimit int) gitData {
 	}
 	if worktrees, err := repo.Worktrees(ctx); err == nil {
 		data.Worktrees = worktrees
+	}
+	if branches, err := repo.Branches(ctx); err == nil {
+		data.Branches = branches
 	}
 	return data
 }
@@ -471,11 +593,18 @@ func (a *App) selectedGitEntry() (git.Entry, bool) {
 	return git.Entry{}, false
 }
 
-// selectGitEntry shows one status entry's patch. A click on the row that
-// is already selected changes nothing. Selecting a file clears the commit
-// and whole-tree selections, so only one patch is ever shown.
+// selectGitEntry opens one status entry's patch inline under its row. A
+// second click on the open row closes it and clears the selection. Selecting
+// a file clears the commit and whole-tree selections, so only one patch is
+// ever shown.
 func (a *App) selectGitEntry(path string) {
-	if path == "" || path == a.git.selectedPath {
+	if path == "" {
+		return
+	}
+	if path == a.git.selectedPath {
+		a.git.selectedPath = ""
+		a.git.selectedRow = -1
+		a.clearGitDiff()
 		return
 	}
 	a.git.selectedCommit = git.Commit{}
@@ -484,11 +613,14 @@ func (a *App) selectGitEntry(path string) {
 	a.loadGitDiff()
 }
 
-// selectGitAll shows the whole working tree's patch, staged and unstaged.
-// It is the third exclusive choice: it clears the file and commit
-// selections, which clear it in turn.
+// selectGitAll opens the whole working tree's patch inline under its row,
+// and closes it again on a second click. It is the third exclusive choice:
+// it clears the file and commit selections, which clear it in turn.
 func (a *App) selectGitAll() {
 	if a.git.allChanges {
+		a.git.allChanges = false
+		a.git.selectedRow = -1
+		a.clearGitDiff()
 		return
 	}
 	a.git.selectedPath = ""
@@ -498,11 +630,17 @@ func (a *App) selectGitAll() {
 	a.loadGitDiff()
 }
 
-// selectGitCommit shows one log commit's patch. It clears the status file
-// and whole-tree selections, the mirror of selectGitEntry, and a click on
-// the commit already selected changes nothing.
+// selectGitCommit opens one log commit's patch inline under its row, and
+// closes it again on a second click. It clears the status file and
+// whole-tree selections, the mirror of selectGitEntry.
 func (a *App) selectGitCommit(commit git.Commit) {
-	if commit.Hash == "" || commit.Hash == a.git.selectedCommit.Hash {
+	if commit.Hash == "" {
+		return
+	}
+	if commit.Hash == a.git.selectedCommit.Hash {
+		a.git.selectedCommit = git.Commit{}
+		a.git.selectedCommitRow = -1
+		a.clearGitDiff()
 		return
 	}
 	a.git.selectedPath = ""
@@ -510,6 +648,28 @@ func (a *App) selectGitCommit(commit git.Commit) {
 	a.git.allChanges = false
 	a.git.selectedCommit = commit
 	a.loadGitCommitDiff()
+}
+
+// openGitFileInFiles opens one change's absolute path in the Files panel on
+// the machine and worktree the Git panel shows. A gitFileBinding keeps the
+// Files panel on that root across tab switches and reloads, so the
+// breadcrumb and up stay inside the worktree instead of returning to the
+// project base. The Git selection and its patch are untouched, so returning
+// to the Git tab finds them as they were.
+func (a *App) openGitFileInFiles(e git.Entry) {
+	if !a.git.open || e.Path == "" || e.Y == "D" {
+		return
+	}
+	target, ok := a.gitTarget()
+	if !ok {
+		return
+	}
+	path := filepath.Join(target.cwd, e.Path)
+	binding := &gitFileBinding{on: target.on, root: filepath.Clean(target.cwd)}
+	a.files.gitFile = binding
+	a.inspector.tab = inspectorFiles
+	a.stopTerminal()
+	a.beginFilesNavigation(filesRequest{target: binding.filesTarget(), file: path, git: binding})
 }
 
 // clearGitDiff drops the selected patch, whichever kind it is, and
@@ -559,7 +719,7 @@ func (a *App) loadGitDiff() {
 		cwd:   a.git.req.cwd,
 		entry: entry,
 	}
-	if a.hc == nil || a.git.diffReq.runID == "" {
+	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -591,7 +751,7 @@ func (a *App) loadGitCommitDiff() {
 		cwd:    a.git.req.cwd,
 		commit: commit.Hash,
 	}
-	if a.hc == nil || a.git.diffReq.runID == "" {
+	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -622,7 +782,7 @@ func (a *App) loadGitWorktreeDiff() {
 		cwd:        a.git.req.cwd,
 		allChanges: true,
 	}
-	if a.hc == nil || a.git.diffReq.runID == "" {
+	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -642,7 +802,7 @@ func (a *App) startGitDiffLoad() {
 		return
 	}
 	req := a.git.diffReq
-	client := a.hc
+	client := a.gitExec()
 	if client == nil || req.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
@@ -779,7 +939,7 @@ func (a *App) loadGitLog() {
 		cwd:   a.git.req.cwd,
 		limit: a.currentLogLimit(),
 	}
-	if a.hc == nil || a.git.logReq.runID == "" {
+	if a.gitExec() == nil || a.git.logReq.runID == "" {
 		a.git.logPending = false
 		a.git.logLoading = false
 		return
@@ -798,7 +958,7 @@ func (a *App) startGitLogLoad() {
 		return
 	}
 	req := a.git.logReq
-	client := a.hc
+	client := a.gitExec()
 	if client == nil || req.runID == "" {
 		a.git.logPending = false
 		a.git.logLoading = false
@@ -949,6 +1109,9 @@ func sectionForPatch(label string, p editor.FilePatch, truncated bool) gitDiffSe
 		section.note = patchNoTextNote(p)
 	default:
 		section.state = newGitDiffState()
+		// The patch opens inline in the page's one scroll, so the viewer is
+		// as high as its file instead of scrolling inside another scroll.
+		section.state.FitContent = true
 		section.state.SetPatch(p)
 		// The calm artboard reads a patch as one color, the + and - tints
 		// carrying the change; syntax colors fight the list beside it.
@@ -1016,8 +1179,9 @@ func partLabel(label, name string) string {
 	}
 }
 
-// newGitDiffState is one unified, wrapping viewer: at the panel's 380 DIPs
-// a split view would leave each side unreadable.
+// newGitDiffState is one unified, wrapping viewer: an inline patch reads as
+// one column at every inspector width, where a split view would leave each
+// side narrow and unreadable.
 func newGitDiffState() *editor.DiffState {
 	return &editor.DiffState{
 		Layout: editor.DiffUnified,
@@ -1031,15 +1195,16 @@ func newGitDiffState() *editor.DiffState {
 func (a *App) gitPanelHeader(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
-	ui.Row(c).Label("git panel header").Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
+	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).Background(raisedSurface(t)).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconGit).FontSize(12).TextColor(t.TextMuted)
-		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Grow(1).Tooltip(gitTrackText(st))
+		a.gitBranchTrack(c)
 		if st.Truncated {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
 		}
 		a.gitWorktreeSelector(c)
+		a.gitSyncControl(c)
 		if !a.git.review.open {
 			_, _, available := a.gitReviewOwner()
 			if ui.Button(c, "Review").FontSize(12).Height(26).Padding(0, 9).Radius(6).
@@ -1058,13 +1223,153 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	})
 }
 
+// gitBranchTrack is the header's branch line: the branch name as a
+// drop-down when the local branch list loaded, then the upstream and
+// ahead/behind text beside it. Without a list it stays one read-only line,
+// so a failed branch read never removes the branch from the header.
+func (a *App) gitBranchTrack(c *ui.Context) {
+	t := c.Theme()
+	st := a.git.data.Status
+	if len(a.git.data.Branches) == 0 || a.gitBranchName() == "" {
+		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Grow(1).
+			Tooltip(gitTrackText(st))
+		return
+	}
+	a.gitBranchSelector(c)
+	if tail := gitTrackTailParts(st); len(tail) > 0 {
+		ui.RichText(c, gitTrackSpansFor(t, tail)...).SingleLine().MinWidth(0).Grow(1).
+			Tooltip(gitTrackText(st))
+		return
+	}
+	ui.Spacer(c)
+}
+
+// gitBranchSelector makes the branch name a drop-down of the local
+// branches, the current one checked and in the accent. Choosing one runs
+// git switch in the worktree the panel shows; while it runs the trigger is
+// disabled and one small spinner stands beside it.
+func (a *App) gitBranchSelector(c *ui.Context) {
+	t := c.Theme()
+	choice := a.gitBranchName()
+	sel := ui.SelectBase(c, &choice)
+	branchBusy := a.git.branchSwitching || a.git.write.busy
+	trigger := sel.Trigger.Height(24).Padding(0, 6).Radius(6).Gap(4).MinWidth(0).Shrink(1).
+		Label("git branch").Tooltip("切换分支").Disabled(branchBusy)
+	trigger.Children(func() {
+		ui.Text(c, a.gitBranchName()).Font("monospace").FontSize(11.5).
+			TextColor(t.Text).SingleLine().MaxWidth(140).MinWidth(0)
+		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	})
+	if !branchBusy && trigger.Hovered() {
+		trigger.Background(t.SurfaceHover)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+		for _, b := range a.git.data.Branches {
+			item := sel.Item(b.Name).Padding(4, 6).Radius(4).
+				Label("git branch option " + b.Name).Tooltip(branchTip(b))
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			item.Children(func() {
+				if b.Current {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).
+						Label("current branch").Shrink(0)
+				} else {
+					ui.Box(c).Width(12).Shrink(0)
+				}
+				nameColor := t.Text
+				if b.Current {
+					nameColor = t.Accent
+				}
+				ui.Text(c, b.Name).Font("monospace").FontSize(12).
+					TextColor(nameColor).SingleLine().Grow(1)
+				if b.Upstream != "" {
+					ui.Text(c, b.Upstream).Font("monospace").FontSize(11).
+						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
+				}
+				if !b.Current {
+					a.gitBranchDeleteAction(c, sel, b, item, branchBusy)
+				}
+			})
+		}
+		dialogRule(c)
+		newBtn := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(4).Gap(6).
+			Label("new branch").Tooltip("从当前 HEAD 新建分支并切换").Disabled(branchBusy)
+		newBtn.Children(func() {
+			ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "新建分支").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+		})
+		switch {
+		case branchBusy:
+			newBtn.Opacity(0.35)
+		case newBtn.Hovered():
+			newBtn.Background(t.SurfaceHover)
+		}
+		if newBtn.Clicked() && !branchBusy {
+			sel.SetOpen(false)
+			a.openGitBranchCreate()
+		}
+	})
+	if sel.Trigger.Changed() {
+		a.switchGitBranch(choice)
+	}
+	if a.git.branchSwitching {
+		a.spinner(c, "git-branch", t.TextMuted)
+	}
+}
+
+// branchTip is one branch's tooltip: its name, and where it tracks.
+func branchTip(b git.Branch) string {
+	if b.Upstream == "" {
+		return b.Name
+	}
+	return b.Name + " → " + b.Upstream
+}
+
+// gitBranchDeleteAction is one branch row's hover-revealed trash glyph. A
+// branch checked out in any worktree cannot be deleted there, so its glyph
+// stays disabled and the tooltip says why.
+func (a *App) gitBranchDeleteAction(c *ui.Context, sel ui.SelectParts[string], b git.Branch, item ui.Element, busy bool) {
+	checkedOut := a.gitBranchCheckedOut(b.Name)
+	tip := "删除分支"
+	if checkedOut {
+		tip = "该分支已在 worktree 中检出"
+	}
+	actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Tooltip(tip)
+	if !item.Hovered() && !busy {
+		actions.Opacity(0)
+	}
+	actions.Children(func() {
+		gitRowAction(c, iconTrash, "delete branch "+b.Name, tip, busy || checkedOut, func() {
+			sel.SetOpen(false)
+			a.requestGitBranchDelete(b.Name)
+		})
+	})
+}
+
+// gitBranchCheckedOut reports whether any worktree the panel knows has the
+// branch checked out, which blocks its deletion.
+func (a *App) gitBranchCheckedOut(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, w := range a.git.data.Worktrees {
+		if w.Branch == name {
+			return true
+		}
+	}
+	return false
+}
+
 // gitWorktreeSelector switches the panel to another worktree of the same
-// repository. It shows only when there is more than one, so a normal
-// checkout keeps the header unchanged, and a failed list hides it without
-// touching the other sections.
+// repository. It reads as a control, folder glyph, name and chevron in a
+// bordered trigger, and shows whenever the worktree list loaded: its popup
+// also hosts the new-worktree action, which a repository with one checkout
+// still needs. A failed list hides it without touching the other sections.
 func (a *App) gitWorktreeSelector(c *ui.Context) {
 	worktrees := a.git.data.Worktrees
-	if len(worktrees) < 2 {
+	if len(worktrees) == 0 {
 		return
 	}
 	t := c.Theme()
@@ -1072,15 +1377,18 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 	if !ok {
 		return
 	}
+	busy := a.git.write.busy || a.git.branchSwitching
 	choice := current.Path
 	sel := ui.SelectBase(c, &choice)
-	sel.Trigger.Height(26).Padding(0, 6).Radius(6).Label("worktree").Tooltip(current.Path).
+	sel.Trigger.Height(26).Padding(0, 7).Radius(6).Gap(4).MinWidth(0).Shrink(1).
+		Border(0.5, t.Border).Label("worktree").Tooltip("切换 worktree").
 		Children(func() {
-			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
 			// The header shares its width with the branch and the actions;
 			// a long directory name ellipsizes instead of crowding them out.
 			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(11.5).
-				TextColor(t.Text).SingleLine().MaxWidth(100)
+				TextColor(t.Text).SingleLine().MaxWidth(100).MinWidth(0)
+			ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 		})
 	if sel.Trigger.Hovered() {
 		sel.Trigger.Background(t.SurfaceHover)
@@ -1088,15 +1396,52 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 	sel.Popup(func(panel ui.Element) {
 		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
 		for _, w := range worktrees {
+			isCurrent := samePath(w.Path, current.Path)
 			item := sel.Item(w.Path).Padding(4, 6).Radius(4).Tooltip(w.Path)
 			if item.Highlighted() {
 				item.Background(t.SurfaceHover)
 			}
 			item.Children(func() {
-				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted)
+				if isCurrent {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).
+						Label("current worktree").Shrink(0)
+				} else {
+					ui.Box(c).Width(12).Shrink(0)
+				}
+				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+				nameColor := t.Text
+				if isCurrent {
+					nameColor = t.Accent
+				}
 				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(12).
-					TextColor(t.Text).SingleLine().Grow(1)
+					TextColor(nameColor).SingleLine().Grow(1)
+				if w.Branch != "" {
+					// The branch each worktree has checked out, dim, so the
+					// list says what a switch would land on.
+					ui.Text(c, w.Branch).Font("monospace").FontSize(11).
+						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
+				}
+				if !w.Main && !isCurrent {
+					a.gitWorktreeRemoveAction(c, sel, w, item, busy)
+				}
 			})
+		}
+		dialogRule(c)
+		newBtn := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 6).Radius(4).Gap(6).
+			Label("new worktree").Tooltip("新建一个 worktree 并切换过去").Disabled(busy)
+		newBtn.Children(func() {
+			ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "新建 worktree").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+		})
+		switch {
+		case busy:
+			newBtn.Opacity(0.35)
+		case newBtn.Hovered():
+			newBtn.Background(t.SurfaceHover)
+		}
+		if newBtn.Clicked() && !busy {
+			sel.SetOpen(false)
+			a.openGitWorktreeCreate()
 		}
 	})
 	if sel.Trigger.Changed() {
@@ -1162,12 +1507,1303 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
+// gitSyncControl is the header's one sync entry point: a compact trigger
+// whose popup holds 获取, 拉取 and 推送 with what each does. The trigger is
+// only the glyph and a chevron so the branch and worktree selectors keep
+// their room at the panel's default width; the popup carries the names.
+func (a *App) gitSyncControl(c *ui.Context) {
+	t := c.Theme()
+	_, targetOK := a.gitTarget()
+	busy := a.git.write.busy || a.git.branchSwitching
+	unavailable := busy || !targetOK || a.gitExec() == nil
+	choice := ""
+	sel := ui.SelectBaseOpen(c, &choice, &a.git.syncOpen)
+	trigger := sel.Trigger.Height(26).Padding(0, 5).Radius(6).Gap(3).Shrink(0).
+		Label("git sync").Tooltip("同步（获取 / 拉取 / 推送）").Disabled(unavailable)
+	trigger.Children(func() {
+		ui.Icon(c, iconGitSync).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	})
+	switch {
+	case unavailable:
+		trigger.Opacity(0.35)
+	case trigger.Hovered():
+		trigger.Background(t.SurfaceHover)
+	}
+	if a.git.syncBusy != "" {
+		a.spinner(c, "git-sync-running", t.TextMuted)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+		for _, action := range gitSyncActions(a) {
+			item := sel.Item(action.kind).Padding(5, 7).Radius(4).
+				Label("git sync " + action.kind).Tooltip(action.hint).Disabled(busy)
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			if busy {
+				item.Opacity(0.35)
+			}
+			item.Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, action.title).FontSize(12).TextColor(t.Text).SingleLine()
+					ui.Text(c, action.hint).FontSize(11).TextColor(t.TextMuted).
+						SingleLine().MaxWidth(240)
+				})
+				if a.git.syncBusy == action.kind {
+					a.spinner(c, "git-sync-"+action.kind, t.TextMuted)
+				}
+			})
+		}
+	})
+	if sel.Trigger.Changed() {
+		sel.SetOpen(false)
+		switch choice {
+		case gitSyncFetch:
+			a.startGitFetch()
+		case gitSyncPull:
+			a.openGitPullConfirm()
+		case gitSyncPush:
+			a.openGitPushConfirm()
+		}
+	}
+}
+
+// gitSyncAction is one row of the sync popup: its kind, the name a person
+// reads, and one line saying what it does to the working tree.
+type gitSyncAction struct {
+	kind, title, hint string
+}
+
+// gitSyncActions describes the popup's three rows. Push names the upstream
+// the branch tracks, so the row says where the commits would go.
+func gitSyncActions(a *App) []gitSyncAction {
+	pushHint := "未配置 upstream 时 git 会拒绝"
+	if up := a.gitUpstreamName(); up != "" {
+		pushHint = "推送到 " + up
+	}
+	return []gitSyncAction{
+		{kind: gitSyncFetch, title: "获取", hint: "更新远程分支引用，不改动工作区"},
+		{kind: gitSyncPull, title: "拉取", hint: "仅快进；分叉时需手动处理"},
+		{kind: gitSyncPush, title: "推送", hint: pushHint},
+	}
+}
+
+// gitUpstreamName is the upstream the current branch tracks, from the
+// status first and the loaded branch list when the status did not carry it.
+func (a *App) gitUpstreamName() string {
+	if up := a.git.data.Status.Upstream; up != "" {
+		return up
+	}
+	for _, b := range a.git.data.Branches {
+		if b.Current {
+			return b.Upstream
+		}
+	}
+	return ""
+}
+
+// startGitFetch runs git fetch directly: nothing in the working tree moves,
+// so it needs no confirmation. Success reloads the panel, which is what
+// updates ahead/behind and the branch list.
+func (a *App) startGitFetch() {
+	a.runGitSync(gitSyncFetch, func(ctx context.Context, repo *git.Repo) error {
+		return repo.Fetch(ctx)
+	})
+}
+
+// openGitPullConfirm asks before the working tree is updated from upstream.
+func (a *App) openGitPullConfirm() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	if _, ok := a.gitTarget(); !ok {
+		return
+	}
+	a.git.pullConfirm = true
+}
+
+// openGitPushConfirm asks before the branch leaves for its upstream.
+func (a *App) openGitPushConfirm() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	if _, ok := a.gitTarget(); !ok {
+		return
+	}
+	a.git.pushConfirm = true
+}
+
+// confirmGitPull runs git pull --ff-only, so a diverged branch is refused
+// instead of leaving a merge in progress. git's stderr stays in the notice.
+func (a *App) confirmGitPull() {
+	if !a.git.pullConfirm || a.git.write.busy {
+		return
+	}
+	a.git.pullConfirm = false
+	a.runGitSync(gitSyncPull, func(ctx context.Context, repo *git.Repo) error {
+		return repo.Pull(ctx)
+	})
+}
+
+// confirmGitPush runs git push. A branch without an upstream is refused by
+// git itself; its stderr is what the notice shows.
+func (a *App) confirmGitPush() {
+	if !a.git.pushConfirm || a.git.write.busy {
+		return
+	}
+	a.git.pushConfirm = false
+	a.runGitSync(gitSyncPush, func(ctx context.Context, repo *git.Repo) error {
+		return repo.Push(ctx)
+	})
+}
+
+// runGitSync runs one network write through the panel's write machine and
+// marks which action is in flight, so its popup row can say so. The target
+// and client are checked here because runGitWrite would refuse silently and
+// never call done, leaving the marker set.
+func (a *App) runGitSync(action string, run func(context.Context, *git.Repo) error) {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	if _, ok := a.gitTarget(); !ok || a.gitExec() == nil {
+		return
+	}
+	a.git.syncBusy = action
+	a.runGitWrite(run, true, func(string) {
+		if a.git.syncBusy == action {
+			a.git.syncBusy = ""
+		}
+	})
+}
+
+// gitWorktreeRemoveAction is one worktree row's hover-revealed trash glyph.
+// The main and the current worktree never offer it: neither can be removed
+// while the panel lives in one of them.
+func (a *App) gitWorktreeRemoveAction(c *ui.Context, sel ui.SelectParts[string], w git.Worktree, item ui.Element, busy bool) {
+	actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0).Tooltip("移除 worktree")
+	if !item.Hovered() && !busy {
+		actions.Opacity(0)
+	}
+	actions.Children(func() {
+		gitRowAction(c, iconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
+			sel.SetOpen(false)
+			a.requestGitWorktreeRemove(w.Path)
+		})
+	})
+}
+
+// gitNewBranchChoice is the worktree dialog's branch choice that means "type
+// a new branch name"; no branch can be named with a leading NUL.
+const gitNewBranchChoice = "\x00new"
+
+// gitWorktreePathFor derives a new worktree's directory beside the base
+// repository: its parent, the repository's name, and the branch with each
+// slash turned into a dash. The path is never typed by hand.
+func gitWorktreePathFor(base, branch string) string {
+	base, branch = strings.TrimSpace(base), strings.TrimSpace(branch)
+	if base == "" || branch == "" {
+		return ""
+	}
+	clean := filepath.Clean(base)
+	name := filepath.Base(clean) + "-" + strings.ReplaceAll(branch, "/", "-")
+	return filepath.Join(filepath.Dir(clean), name)
+}
+
+// gitAvailableWorktreeBranches lists the local branches no existing
+// worktree has checked out: the ones a new worktree can take without first
+// detaching another checkout.
+func (a *App) gitAvailableWorktreeBranches() []git.Branch {
+	taken := make(map[string]bool, len(a.git.data.Worktrees))
+	for _, w := range a.git.data.Worktrees {
+		if w.Branch != "" {
+			taken[w.Branch] = true
+		}
+	}
+	var available []git.Branch
+	for _, b := range a.git.data.Branches {
+		if !taken[b.Name] {
+			available = append(available, b)
+		}
+	}
+	return available
+}
+
+// gitBranchName is the header's branch text: the status branch, or the
+// current entry of the branch list when the status did not load.
+func (a *App) gitBranchName() string {
+	if st := a.git.data.Status; st.Branch != "" {
+		return st.Branch
+	}
+	for _, b := range a.git.data.Branches {
+		if b.Current {
+			return b.Name
+		}
+	}
+	return ""
+}
+
+// switchGitBranch runs git switch in the panel's current target, the
+// worktree it shows, then reads the panel again so the header, the change
+// list and the worktree list follow the new branch. A failure keeps every
+// section as it was and puts git's stderr in the notice under the header.
+func (a *App) switchGitBranch(name string) {
+	if !a.git.open || name == "" || a.git.branchSwitching || a.git.write.busy {
+		return
+	}
+	if name == a.gitBranchName() {
+		return
+	}
+	target, ok := a.gitTarget()
+	if !ok {
+		return
+	}
+	client := a.gitExec()
+	if client == nil {
+		return
+	}
+	a.git.branchSeq++
+	seq := a.git.branchSeq
+	a.git.branchSwitching = true
+	a.git.actionErr = ""
+	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
+	repo := git.New(runner, target.on, target.cwd)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
+		defer cancel()
+		err := repo.SwitchBranch(ctx, name)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		a.submit(func() {
+			if seq != a.git.branchSeq {
+				return
+			}
+			a.git.branchSwitching = false
+			if msg != "" {
+				a.git.actionErr = msg
+				return
+			}
+			a.clearGitSelection()
+			a.loadGit()
+		})
+	}()
+}
+
+// openGitBranchCreate opens the new branch dialog. It is reachable from the
+// branch popup's foot while no other write runs.
+func (a *App) openGitBranchCreate() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	a.git.branchCreateOpen = true
+	a.git.branchCreateName = ""
+	a.git.branchCreateErr = ""
+}
+
+// submitGitBranchCreate creates the trimmed name from HEAD and switches to
+// it with git switch -c in the working tree the panel shows. A failure keeps
+// the dialog open with git's stderr inside it; a success closes it and lets
+// the write's own reload carry the new branch into the header and the lists.
+func (a *App) submitGitBranchCreate() {
+	name := strings.TrimSpace(a.git.branchCreateName)
+	if !a.git.branchCreateOpen || name == "" || a.git.write.busy {
+		return
+	}
+	a.git.branchCreateErr = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.CreateBranch(ctx, name)
+	}, false, func(errText string) {
+		if errText != "" {
+			a.git.branchCreateErr = errText
+			a.git.branchCreateOpen = true
+			return
+		}
+		a.git.branchCreateOpen = false
+		a.git.branchCreateName = ""
+	})
+}
+
+// requestGitBranchDelete asks before a local branch leaves. The current
+// branch and one checked out in any worktree are never offered: neither can
+// be deleted from here.
+func (a *App) requestGitBranchDelete(name string) {
+	if !a.git.open || name == "" || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	if name == a.gitBranchName() || a.gitBranchCheckedOut(name) {
+		return
+	}
+	a.git.branchDeleteOpen = true
+	a.git.branchDeleteName = name
+	a.git.branchDeleteErr = ""
+	a.git.branchDeleteForce = false
+	a.git.branchDeleteNoForce = false
+}
+
+// confirmGitBranchDelete runs git branch -d, or -D when force. A refusal
+// keeps the dialog open with git's stderr; an unmerged branch then offers
+// the forced question, while a branch checked out elsewhere never does,
+// since -D cannot remove it either.
+func (a *App) confirmGitBranchDelete(force bool) {
+	name := strings.TrimSpace(a.git.branchDeleteName)
+	if !a.git.branchDeleteOpen || name == "" || a.git.write.busy {
+		return
+	}
+	if force && (!a.git.branchDeleteForce || a.git.branchDeleteNoForce) {
+		return
+	}
+	a.git.branchDeleteErr = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.DeleteBranch(ctx, name, force)
+	}, false, func(errText string) {
+		if errText != "" {
+			a.git.branchDeleteErr = errText
+			a.git.branchDeleteOpen = true
+			if !force && (a.gitBranchCheckedOut(name) ||
+				strings.Contains(strings.ToLower(errText), "checked out")) {
+				a.git.branchDeleteNoForce = true
+				a.git.branchDeleteForce = false
+			}
+			return
+		}
+		a.git.branchDeleteOpen = false
+		a.git.branchDeleteName = ""
+		a.git.branchDeleteErr = ""
+		a.git.branchDeleteForce = false
+		a.git.branchDeleteNoForce = false
+	})
+}
+
+// openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
+// branch, whose name the person types, and a path derived from it.
+func (a *App) openGitWorktreeCreate() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	a.git.worktreeCreateOpen = true
+	a.git.worktreeCreateChoice = gitNewBranchChoice
+	a.git.worktreeCreateName = ""
+	a.git.worktreeCreateErr = ""
+}
+
+// submitGitWorktreeCreate runs git worktree add for the chosen branch, or
+// -b for a new one, at the derived path. A failure keeps the dialog open
+// with git's stderr inside it; a success closes it, clears the patch
+// selection and moves the panel onto the new worktree.
+func (a *App) submitGitWorktreeCreate() {
+	if !a.git.worktreeCreateOpen || a.git.write.busy {
+		return
+	}
+	create := a.git.worktreeCreateChoice == gitNewBranchChoice
+	branch := strings.TrimSpace(a.git.worktreeCreateName)
+	if !create {
+		branch = strings.TrimSpace(a.git.worktreeCreateChoice)
+	}
+	if branch == "" {
+		return
+	}
+	base, ok := a.gitBaseTarget()
+	if !ok {
+		return
+	}
+	path := gitWorktreePathFor(base.cwd, branch)
+	if path == "" {
+		return
+	}
+	a.git.worktreeCreateErr = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.AddWorktree(ctx, path, branch, create)
+	}, false, func(errText string) {
+		if errText != "" {
+			a.git.worktreeCreateErr = errText
+			a.git.worktreeCreateOpen = true
+			return
+		}
+		a.git.worktreeCreateOpen = false
+		a.clearGitSelection()
+		a.selectGitWorktree(path)
+	})
+}
+
+// requestGitWorktreeRemove asks before a linked worktree leaves. The main
+// worktree and the one the panel shows are never offered.
+func (a *App) requestGitWorktreeRemove(path string) {
+	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	current, _ := a.currentWorktree()
+	for _, w := range a.git.data.Worktrees {
+		if !samePath(w.Path, path) {
+			continue
+		}
+		if w.Main || samePath(w.Path, current.Path) {
+			return
+		}
+		a.git.worktreeRemoveOpen = true
+		a.git.worktreeRemovePath = path
+		a.git.worktreeRemoveErr = ""
+		a.git.worktreeRemoveForce = false
+		return
+	}
+}
+
+// confirmGitWorktreeRemove runs git worktree remove, with --force in the
+// second question. A refusal keeps the dialog open with git's stderr and
+// offers the forced question, since uncommitted changes are the usual
+// reason a removal is refused.
+func (a *App) confirmGitWorktreeRemove(force bool) {
+	path := strings.TrimSpace(a.git.worktreeRemovePath)
+	if !a.git.worktreeRemoveOpen || path == "" || a.git.write.busy {
+		return
+	}
+	if force && !a.git.worktreeRemoveForce {
+		return
+	}
+	a.git.worktreeRemoveErr = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.RemoveWorktree(ctx, path, force)
+	}, false, func(errText string) {
+		if errText != "" {
+			a.git.worktreeRemoveErr = errText
+			a.git.worktreeRemoveOpen = true
+			return
+		}
+		a.git.worktreeRemoveOpen = false
+		a.git.worktreeRemovePath = ""
+		a.git.worktreeRemoveErr = ""
+		a.git.worktreeRemoveForce = false
+	})
+}
+
+// resetGitWrite drops a write reply still in flight and every write view
+// that belongs to the target being left. A write already sent keeps
+// running; its reply carries an older seq and is ignored.
+func (a *App) resetGitWrite() {
+	a.git.write.seq++
+	a.git.write.busy = false
+	a.git.write.err = ""
+	a.git.syncOpen = false
+	a.git.syncBusy = ""
+	a.git.pullConfirm = false
+	a.git.pushConfirm = false
+	a.git.commitOpen = false
+	a.git.commitMessage = ""
+	a.git.commitErr = ""
+	a.git.stashConfirm = false
+	a.git.discardConfirm = false
+	a.git.discardPath = ""
+	a.git.branchCreateOpen = false
+	a.git.branchCreateName = ""
+	a.git.branchCreateErr = ""
+	a.git.branchDeleteOpen = false
+	a.git.branchDeleteName = ""
+	a.git.branchDeleteErr = ""
+	a.git.branchDeleteForce = false
+	a.git.branchDeleteNoForce = false
+	a.git.worktreeCreateOpen = false
+	a.git.worktreeCreateChoice = ""
+	a.git.worktreeCreateName = ""
+	a.git.worktreeCreateErr = ""
+	a.git.worktreeRemoveOpen = false
+	a.git.worktreeRemovePath = ""
+	a.git.worktreeRemoveErr = ""
+	a.git.worktreeRemoveForce = false
+}
+
+// runGitWrite runs one write command on the panel's current target, then
+// reloads status, stat and log when it succeeds. One write runs at a time;
+// a second call while busy is ignored, and a branch switch is not started
+// over one either. The reply is dropped when another target, close or write
+// superseded it. A failure keeps git's stderr in the notice when noticeErr
+// is set; a dialog that owns its error passes false and shows the callback's
+// text itself.
+func (a *App) runGitWrite(run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	target, ok := a.gitTarget()
+	if !ok {
+		return
+	}
+	client := a.gitExec()
+	if client == nil {
+		return
+	}
+	a.git.write.seq++
+	seq := a.git.write.seq
+	a.git.write.busy = true
+	a.git.write.err = ""
+	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
+	repo := git.New(runner, target.on, target.cwd)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
+		defer cancel()
+		err := run(ctx, repo)
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		a.submit(func() {
+			if seq != a.git.write.seq {
+				return
+			}
+			a.git.write.busy = false
+			if msg != "" {
+				if noticeErr {
+					a.git.write.err = msg
+				}
+			} else {
+				a.loadGit()
+			}
+			if done != nil {
+				done(msg)
+			}
+		})
+	}()
+}
+
+// stagedGitEntries lists the status entries with an index change: what a
+// commit would include and the paths its dialog names.
+func (a *App) stagedGitEntries() []git.Entry {
+	var staged []git.Entry
+	for _, e := range a.git.data.Status.Entries {
+		if gitEntryStaged(e) {
+			staged = append(staged, e)
+		}
+	}
+	return staged
+}
+
+// stageGitPath stages one file, or its deletion, in the worktree the panel
+// shows. Staging is reversible, so it runs without a confirmation.
+func (a *App) stageGitPath(path string) {
+	if path == "" {
+		return
+	}
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.Stage(ctx, path)
+	}, true, nil)
+}
+
+// unstageGitPath moves one file's changes back out of the index, with git's
+// unborn-branch fallback handled by the data layer.
+func (a *App) unstageGitPath(path string) {
+	if path == "" {
+		return
+	}
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.Unstage(ctx, path)
+	}, true, nil)
+}
+
+// stageAllGit stages the whole working tree, deletions included.
+func (a *App) stageAllGit() {
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.StageAll(ctx)
+	}, true, nil)
+}
+
+// unstageAllGit unstages everything that is staged.
+func (a *App) unstageAllGit() {
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.UnstageAll(ctx)
+	}, true, nil)
+}
+
+// openGitCommit opens the commit dialog only when something is staged; the
+// header button is disabled in that case too, so 先暂存改动 is the answer.
+func (a *App) openGitCommit() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching || len(a.stagedGitEntries()) == 0 {
+		return
+	}
+	a.git.commitOpen = true
+	a.git.commitErr = ""
+}
+
+// submitGitCommit is the dialog's confirmation: a trimmed message, a
+// non-empty index, and git commit -m in the current worktree. A failure
+// keeps the dialog open with git's stderr inside it.
+func (a *App) submitGitCommit() {
+	message := strings.TrimSpace(a.git.commitMessage)
+	if !a.git.commitOpen || message == "" || a.git.write.busy || len(a.stagedGitEntries()) == 0 {
+		return
+	}
+	a.git.commitErr = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.Commit(ctx, message)
+	}, false, func(errText string) {
+		if errText != "" {
+			// The dialog stays the failure's home, even if a cancel closed
+			// it while the commit ran.
+			a.git.commitErr = errText
+			a.git.commitOpen = true
+			return
+		}
+		a.git.commitOpen = false
+		a.git.commitMessage = ""
+	})
+}
+
+// openGitStashConfirm asks before the tracked working-tree changes leave
+// for the stash.
+func (a *App) openGitStashConfirm() {
+	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	a.git.stashConfirm = true
+}
+
+// confirmGitStash runs the safe stash, named with the local time so the
+// entry says where it came from. Untracked files stay in the worktree.
+func (a *App) confirmGitStash() {
+	if !a.git.stashConfirm || a.git.write.busy {
+		return
+	}
+	message := "jijm: " + time.Now().Format("2006-01-02 15:04:05")
+	a.git.stashConfirm = false
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.Stash(ctx, message)
+	}, true, nil)
+}
+
+// requestGitDiscard asks before one tracked file's working-tree content is
+// restored. Untracked files have no such content to restore, so they never
+// reach the question.
+func (a *App) requestGitDiscard(path string) {
+	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
+		return
+	}
+	for _, e := range a.git.data.Status.Entries {
+		if e.Path == path && gitEntryDiscardable(e) {
+			a.git.discardPath = path
+			a.git.discardConfirm = true
+			return
+		}
+	}
+}
+
+// confirmGitDiscard restores one path from the index, leaving staged
+// content alone. When the file was the open selection its patch is cleared
+// after the reload, since the content it showed is gone.
+func (a *App) confirmGitDiscard() {
+	path := a.git.discardPath
+	if !a.git.discardConfirm || path == "" || a.git.write.busy {
+		return
+	}
+	a.git.discardConfirm = false
+	a.git.discardPath = ""
+	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
+		return repo.Discard(ctx, path)
+	}, true, func(errText string) {
+		if errText != "" || a.git.selectedPath != path {
+			return
+		}
+		a.git.selectedPath = ""
+		a.git.selectedRow = -1
+		a.clearGitDiff()
+	})
+}
+
+// gitCommitDialog is the commit's compact native dialog: the staged paths,
+// the message, and the one confirmation that runs git commit. Its failure
+// stays here, in git's own words, so the message and the list stay in view.
+func (a *App) gitCommitDialog(c *ui.Context) {
+	if !a.git.commitOpen {
+		return
+	}
+	t := c.Theme()
+	staged := a.stagedGitEntries()
+	ui.DialogBase(c, &a.git.commitOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(440), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git commit dialog")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconGit).FontSize(15).TextColor(t.TextMuted)
+				ui.Text(c, "提交已暂存的改动").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+				iconButton(c, iconEsc, "close commit dialog", "关闭", false, func() {
+					a.git.commitOpen = false
+				})
+			})
+			dialogRule(c)
+			ui.Text(c, strconv.Itoa(len(staged))+" 个已暂存文件").FontSize(11).
+				TextColor(t.TextMuted).SingleLine()
+			ui.Scroll(c).FillWidth().MaxHeight(120).Shrink(0).Label("git commit files").
+				Children(func() {
+					ui.Column(c).FillWidth().Gap(1).Children(func() {
+						for _, e := range staged {
+							ui.Text(c, e.Path).Font("monospace").FontSize(11.5).
+								TextColor(t.Text).SingleLine().FillWidth().Tooltip(e.Path)
+						}
+					})
+				})
+			ui.Text(c, "提交信息").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
+				BorderWidth(0.5).BorderColor(t.Border).Radius(6).
+				Background(raisedSurface(t)).Label("git commit message field").Children(func() {
+				in := ui.TextInputBase(c, &a.git.commitMessage).Grow(1).MinWidth(0).
+					FontSize(12).TextColor(t.Text).Label("commit message").
+					Placeholder("提交信息").AutoFocus()
+				if in.Changed() && a.git.commitErr != "" {
+					a.git.commitErr = ""
+				}
+				if in.Submitted() {
+					a.submitGitCommit()
+				}
+			})
+			if a.git.commitErr != "" {
+				ui.Column(c).FillWidth().Gap(1).Children(func() {
+					for _, line := range strings.Split(strings.TrimRight(a.git.commitErr, "\n"), "\n") {
+						ui.Text(c, line).Font("monospace").FontSize(11.5).
+							TextColor(t.Danger).Selectable().FillWidth()
+					}
+				})
+			}
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git commit", "关闭并保留信息",
+					false, func() { a.git.commitOpen = false })
+				actionButton(c, actionPrimary, "提交", "confirm git commit", "提交已暂存的改动",
+					strings.TrimSpace(a.git.commitMessage) == "" || a.git.write.busy,
+					a.submitGitCommit)
+			})
+		})
+	})
+}
+
+// gitStashConfirmDialog asks before the tracked changes leave the worktree.
+// The question says which files it does not take, so the answer is never a
+// surprise about an untracked file.
+func (a *App) gitStashConfirmDialog(c *ui.Context) {
+	if !a.git.stashConfirm {
+		return
+	}
+	t := c.Theme()
+	ui.DialogBase(c, &a.git.stashConfirm, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(380), w-32)).MaxHeight(min(float32(260), h-32)).
+			Padding(18).Gap(12).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git stash confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				ui.Text(c, "收进 stash？").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			ui.Text(c, "把当前未提交的已跟踪改动收进 stash？未跟踪文件不会包含在内。").
+				FontSize(12).TextColor(t.TextMuted).FillWidth()
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git stash", "保留工作区",
+					false, func() { a.git.stashConfirm = false }).AutoFocus()
+				actionButton(c, actionPrimary, "收进 stash", "confirm git stash",
+					"git stash push，不含未跟踪文件", a.git.write.busy, a.confirmGitStash)
+			})
+		})
+	})
+}
+
+// gitDiscardConfirmDialog names the one file whose working-tree changes
+// would be restored away, and says plainly that nothing brings them back.
+func (a *App) gitDiscardConfirmDialog(c *ui.Context) {
+	if !a.git.discardConfirm {
+		return
+	}
+	path := a.git.discardPath
+	t := c.Theme()
+	ui.DialogBase(c, &a.git.discardConfirm, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(280), h-32)).
+			Padding(18).Gap(12).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git discard confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				ui.Text(c, "丢弃未暂存的修改？").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			ui.Text(c, path).Font("monospace").FontSize(12).TextColor(t.Text).
+				Selectable().FillWidth().Tooltip(path)
+			ui.Text(c, "将丢弃该文件在工作区中的修改，已暂存的内容不受影响。此操作无法撤销。").
+				FontSize(12).TextColor(t.TextMuted).FillWidth()
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git discard", "保留修改",
+					false, func() {
+						a.git.discardConfirm = false
+						a.git.discardPath = ""
+					}).AutoFocus()
+				actionButton(c, actionDanger, "丢弃", "confirm git discard",
+					"丢弃该文件未暂存的修改", a.git.write.busy, a.confirmGitDiscard)
+			})
+		})
+	})
+}
+
+// gitPullConfirmDialog asks before the branch's working tree is updated
+// from upstream. The copy says the fast-forward-only rule, so a diverged
+// branch's refusal is not a surprise.
+func (a *App) gitPullConfirmDialog(c *ui.Context) {
+	if !a.git.pullConfirm {
+		return
+	}
+	t := c.Theme()
+	branch := a.gitBranchName()
+	ui.DialogBase(c, &a.git.pullConfirm, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(280), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git pull confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconGitSync).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, "拉取当前分支？").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			if branch != "" {
+				ui.Text(c, branch).Font("monospace").FontSize(12).TextColor(t.Text).
+					Selectable().FillWidth().Tooltip(branch)
+			}
+			ui.Text(c, "拉取会更新当前分支的工作区。").FontSize(12).
+				TextColor(t.TextMuted).FillWidth()
+			ui.Text(c, "仅快进，分叉时需手动处理。").FontSize(12).
+				TextColor(t.TextMuted).FillWidth().Tooltip("git pull --ff-only")
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git pull", "保留工作区",
+					false, func() { a.git.pullConfirm = false }).AutoFocus()
+				actionButton(c, actionPrimary, "拉取", "confirm git pull",
+					"git pull --ff-only，仅快进", a.git.write.busy, a.confirmGitPull)
+			})
+		})
+	})
+}
+
+// gitPushConfirmDialog names the branch and the upstream it would publish
+// to. A branch with no upstream keeps the action enabled: git refuses it
+// and its own stderr is the answer.
+func (a *App) gitPushConfirmDialog(c *ui.Context) {
+	if !a.git.pushConfirm {
+		return
+	}
+	t := c.Theme()
+	branch, upstream := a.gitBranchName(), a.gitUpstreamName()
+	ui.DialogBase(c, &a.git.pushConfirm, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(280), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git push confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconGitSync).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, "推送当前分支？").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			if branch != "" {
+				ui.Text(c, branch).Font("monospace").FontSize(12).TextColor(t.Text).
+					Selectable().FillWidth().Tooltip(branch)
+			}
+			if upstream != "" {
+				ui.Text(c, "推送到 "+upstream).Font("monospace").FontSize(12).
+					TextColor(t.Text).Selectable().FillWidth().Tooltip(upstream)
+			} else {
+				ui.Text(c, "当前分支没有 upstream，git 会拒绝并给出提示。").FontSize(12).
+					TextColor(t.TextMuted).FillWidth()
+			}
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git push", "不推送",
+					false, func() { a.git.pushConfirm = false }).AutoFocus()
+				actionButton(c, actionPrimary, "推送", "confirm git push",
+					"git push 到该分支的 upstream", a.git.write.busy, a.confirmGitPush)
+			})
+		})
+	})
+}
+
+// gitWriteErrorLines shows a failed dialog write's git stderr verbatim,
+// one selectable mono line each, as the notice does.
+func gitWriteErrorLines(c *ui.Context, text string) {
+	if text == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(1).Children(func() {
+		for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+			ui.Text(c, line).Font("monospace").FontSize(11.5).
+				TextColor(t.Danger).Selectable().FillWidth()
+		}
+	})
+}
+
+// gitBranchCreateDialog is the new branch form: one name, and the one
+// confirmation that creates it from HEAD and switches to it. git's refusal
+// stays here, so the name stays in view for the fix.
+func (a *App) gitBranchCreateDialog(c *ui.Context) {
+	if !a.git.branchCreateOpen {
+		return
+	}
+	t := c.Theme()
+	ui.DialogBase(c, &a.git.branchCreateOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(320), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git branch create dialog")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconGit).FontSize(15).TextColor(t.TextMuted)
+				ui.Text(c, "新建分支").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+				iconButton(c, iconEsc, "close branch dialog", "关闭", false, func() {
+					a.git.branchCreateOpen = false
+				})
+			})
+			dialogRule(c)
+			ui.Text(c, "从当前 HEAD 创建并切换。").FontSize(11).
+				TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "分支名称").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
+				BorderWidth(0.5).BorderColor(t.Border).Radius(6).
+				Background(raisedSurface(t)).Label("git branch name field").Children(func() {
+				in := ui.TextInputBase(c, &a.git.branchCreateName).Grow(1).MinWidth(0).
+					FontSize(12).TextColor(t.Text).Label("branch name").
+					Placeholder("例如 feat/relay-go").AutoFocus()
+				if in.Changed() && a.git.branchCreateErr != "" {
+					a.git.branchCreateErr = ""
+				}
+				if in.Submitted() {
+					a.submitGitBranchCreate()
+				}
+			})
+			gitWriteErrorLines(c, a.git.branchCreateErr)
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git branch create",
+					"关闭并保留当前分支", false, func() {
+						a.git.branchCreateOpen = false
+					})
+				actionButton(c, actionPrimary, "创建并切换", "confirm git branch create",
+					"git switch -c <name>",
+					strings.TrimSpace(a.git.branchCreateName) == "" || a.git.write.busy,
+					a.submitGitBranchCreate)
+			})
+		})
+	})
+}
+
+// gitBranchDeleteDialog names the one branch whose deletion it confirms.
+// A refusal is git's own words; an unmerged branch then offers the forced
+// question once more, and a branch checked out elsewhere offers no force.
+func (a *App) gitBranchDeleteDialog(c *ui.Context) {
+	if !a.git.branchDeleteOpen {
+		return
+	}
+	t := c.Theme()
+	name := a.git.branchDeleteName
+	force := a.git.branchDeleteForce
+	ui.DialogBase(c, &a.git.branchDeleteOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(400), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git branch delete confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				title := "删除分支？"
+				if force {
+					title = "强制删除分支？"
+				}
+				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			ui.Text(c, name).Font("monospace").FontSize(12).TextColor(t.Text).
+				Selectable().FillWidth().Tooltip(name)
+			if force {
+				ui.Text(c, "未合并的提交会丢失，此操作无法撤销。").FontSize(12).
+					TextColor(t.Danger).FillWidth()
+			} else {
+				ui.Text(c, "git branch -d 只删除已合并的分支。").FontSize(12).
+					TextColor(t.TextMuted).FillWidth()
+			}
+			gitWriteErrorLines(c, a.git.branchDeleteErr)
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git branch delete",
+					"保留分支", false, func() {
+						a.git.branchDeleteOpen = false
+						a.git.branchDeleteName = ""
+						a.git.branchDeleteErr = ""
+						a.git.branchDeleteForce = false
+						a.git.branchDeleteNoForce = false
+					}).AutoFocus()
+				switch {
+				case force:
+					actionButton(c, actionDanger, "强制删除", "confirm force delete branch",
+						"git branch -D，未合并的提交会丢失", a.git.write.busy,
+						func() { a.confirmGitBranchDelete(true) })
+				case a.git.branchDeleteErr != "" && !a.git.branchDeleteNoForce:
+					actionButton(c, actionDanger, "强制删除", "force delete branch",
+						"再确认一次后运行 git branch -D", a.git.write.busy, func() {
+							a.git.branchDeleteForce = true
+						})
+				case a.git.branchDeleteErr != "":
+					// Force cannot remove a branch checked out elsewhere.
+				default:
+					actionButton(c, actionDanger, "删除", "confirm delete branch",
+						"git branch -d", a.git.write.busy,
+						func() { a.confirmGitBranchDelete(false) })
+				}
+			})
+		})
+	})
+}
+
+// gitWorktreeCreateDialog builds a new worktree from an existing branch or a
+// new one, with the path derived from the base repository and the branch and
+// shown read-only, never typed.
+func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
+	if !a.git.worktreeCreateOpen {
+		return
+	}
+	t := c.Theme()
+	create := a.git.worktreeCreateChoice == gitNewBranchChoice
+	branch := strings.TrimSpace(a.git.worktreeCreateName)
+	if !create {
+		branch = strings.TrimSpace(a.git.worktreeCreateChoice)
+	}
+	base, _ := a.gitBaseTarget()
+	path := gitWorktreePathFor(base.cwd, branch)
+	ui.DialogBase(c, &a.git.worktreeCreateOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(460), w-32)).MaxHeight(min(float32(460), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git worktree create dialog")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconFolder).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, "新建 worktree").FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+				iconButton(c, iconEsc, "close worktree dialog", "关闭", false, func() {
+					a.git.worktreeCreateOpen = false
+				})
+			})
+			dialogRule(c)
+			ui.Text(c, "分支").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			sel := ui.SelectBase(c, &a.git.worktreeCreateChoice)
+			trigger := sel.Trigger.FillWidth().Height(30).Padding(0, 8).Gap(6).
+				AlignItems(ui.Center).BorderWidth(0.5).BorderColor(t.Border).Radius(6).
+				Background(raisedSurface(t)).Label("worktree branch").
+				Tooltip("选择已有分支，或新建一个分支")
+			trigger.Children(func() {
+				choice := a.git.worktreeCreateChoice
+				text, mono := "新建分支", false
+				if choice != gitNewBranchChoice {
+					text, mono = choice, true
+				}
+				label := ui.Text(c, text).FontSize(12).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+				if mono {
+					label.Font("monospace")
+				}
+				ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+			})
+			if trigger.Hovered() {
+				trigger.Background(t.SurfaceHover)
+			}
+			sel.Popup(func(popup ui.Element) {
+				popup.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+				newItem := sel.Item(gitNewBranchChoice).Padding(4, 6).Radius(4).
+					Label("worktree branch option new").Tooltip("输入一个新分支名称")
+				if newItem.Highlighted() {
+					newItem.Background(t.SurfaceHover)
+				}
+				newItem.Children(func() {
+					ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, "新建分支").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+				})
+				for _, b := range a.gitAvailableWorktreeBranches() {
+					item := sel.Item(b.Name).Padding(4, 6).Radius(4).
+						Label("worktree branch option " + b.Name).Tooltip(branchTip(b))
+					if item.Highlighted() {
+						item.Background(t.SurfaceHover)
+					}
+					item.Children(func() {
+						ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, b.Name).Font("monospace").FontSize(12).
+							TextColor(t.Text).SingleLine().Grow(1)
+						if b.Upstream != "" {
+							ui.Text(c, b.Upstream).Font("monospace").FontSize(11).
+								TextColor(t.TextMuted).SingleLine().MaxWidth(120)
+						}
+					})
+				}
+			})
+			if create {
+				ui.Text(c, "新分支名称").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
+					BorderWidth(0.5).BorderColor(t.Border).Radius(6).
+					Background(raisedSurface(t)).Label("worktree branch name field").Children(func() {
+					in := ui.TextInputBase(c, &a.git.worktreeCreateName).Grow(1).MinWidth(0).
+						FontSize(12).TextColor(t.Text).Label("worktree branch name").
+						Placeholder("例如 feat/relay-go").AutoFocus()
+					if in.Changed() && a.git.worktreeCreateErr != "" {
+						a.git.worktreeCreateErr = ""
+					}
+					if in.Submitted() {
+						a.submitGitWorktreeCreate()
+					}
+				})
+			}
+			ui.Text(c, "路径").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			pathText, pathColor := path, t.Text
+			if pathText == "" {
+				pathText, pathColor = "输入分支名称后自动生成", t.TextMuted
+			}
+			ui.Text(c, pathText).Font("monospace").FontSize(11.5).TextColor(pathColor).
+				Selectable().FillWidth().Tooltip("路径由仓库目录与分支名自动生成，不可编辑")
+			gitWriteErrorLines(c, a.git.worktreeCreateErr)
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git worktree create",
+					"关闭并保留仓库选择", false, func() {
+						a.git.worktreeCreateOpen = false
+					})
+				actionButton(c, actionPrimary, "创建", "confirm git worktree create",
+					"git worktree add", branch == "" || a.git.write.busy,
+					a.submitGitWorktreeCreate)
+			})
+		})
+	})
+}
+
+// gitWorktreeRemoveDialog names the worktree and its path, then confirms
+// with git worktree remove. A refusal is git's own words, and the forced
+// question warns that uncommitted changes will be lost.
+func (a *App) gitWorktreeRemoveDialog(c *ui.Context) {
+	if !a.git.worktreeRemoveOpen {
+		return
+	}
+	t := c.Theme()
+	path := a.git.worktreeRemovePath
+	force := a.git.worktreeRemoveForce
+	name := filepath.Base(filepath.Clean(path))
+	ui.DialogBase(c, &a.git.worktreeRemoveOpen, func(back, panel ui.Element) {
+		w, h := c.Size()
+		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(400), h-32)).
+			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			BorderWidth(0.5).BorderColor(t.Border).Label("git worktree remove confirm")
+		panel.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
+				title := "移除 worktree？"
+				if force {
+					title = "强制移除 worktree？"
+				}
+				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
+					SingleLine().Grow(1).MinWidth(0)
+			})
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, name).Font("monospace").FontSize(12).TextColor(t.Text).
+					SingleLine().Shrink(0).Tooltip(path)
+			})
+			ui.Text(c, path).Font("monospace").FontSize(11.5).TextColor(t.TextMuted).
+				Selectable().FillWidth().Tooltip(path)
+			if force {
+				ui.Text(c, "未提交的改动会丢失，此操作无法撤销。").FontSize(12).
+					TextColor(t.Danger).FillWidth()
+			} else {
+				ui.Text(c, "该目录会被删除；未提交的改动会阻止移除。").FontSize(12).
+					TextColor(t.TextMuted).FillWidth()
+			}
+			gitWriteErrorLines(c, a.git.worktreeRemoveErr)
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				actionButton(c, actionNeutral, "取消", "cancel git worktree remove",
+					"保留 worktree", false, func() {
+						a.git.worktreeRemoveOpen = false
+						a.git.worktreeRemovePath = ""
+						a.git.worktreeRemoveErr = ""
+						a.git.worktreeRemoveForce = false
+					}).AutoFocus()
+				switch {
+				case force:
+					actionButton(c, actionDanger, "强制移除", "confirm force remove worktree",
+						"git worktree remove --force，未提交的改动会丢失", a.git.write.busy,
+						func() { a.confirmGitWorktreeRemove(true) })
+				case a.git.worktreeRemoveErr != "":
+					actionButton(c, actionDanger, "强制移除", "force remove worktree",
+						"再确认一次后运行 git worktree remove --force", a.git.write.busy,
+						func() { a.git.worktreeRemoveForce = true })
+				default:
+					actionButton(c, actionDanger, "移除", "confirm remove worktree",
+						"git worktree remove", a.git.write.busy,
+						func() { a.confirmGitWorktreeRemove(false) })
+				}
+			})
+		})
+	})
+}
+
+// gitActionErr is the one failure the notice speaks for: a branch switch's,
+// or a write's when no dialog keeps its own error.
+func (a *App) gitActionErr() string {
+	if a.git.actionErr != "" {
+		return a.git.actionErr
+	}
+	return a.git.write.err
+}
+
+// gitActionNotice is the dismissible, full-width row under the header that
+// keeps a failed branch switch's or write's git stderr verbatim. Dismissing
+// it leaves the branch, the sections and the write state as they were.
+func (a *App) gitActionNotice(c *ui.Context) {
+	msg := a.gitActionErr()
+	if msg == "" {
+		return
+	}
+	t := c.Theme()
+	ui.Row(c).FillWidth().Padding(6, 12).Gap(8).AlignItems(ui.Start).
+		Background(t.Danger.Alpha(0.08)).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Label("git action error").Children(func() {
+		ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Shrink(0)
+		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
+			for _, line := range strings.Split(strings.TrimRight(msg, "\n"), "\n") {
+				ui.Text(c, line).Font("monospace").FontSize(11.5).
+					TextColor(t.Danger).Selectable().FillWidth()
+			}
+		})
+		iconButton(c, iconEsc, "dismiss git action error", "关闭提示", false, func() {
+			a.git.actionErr = ""
+			a.git.write.err = ""
+		}).Width(22).Height(22)
+	})
+}
+
 func (a *App) gitPanelBody(c *ui.Context) {
 	// The board's panel face is the window's background, not the softer
-	// surface the shared inspector column paints behind its tabs.
+	// surface the shared inspector column paints behind its tabs. One
+	// full-width page serves every inspector width: the change list and the
+	// log open their patches in place instead of splitting the column.
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Background(c.Theme().Background).
+		Label("git workspace").
 		Children(func() {
+			a.gitActionNotice(c)
 			a.gitRepositorySelector(c)
+			a.gitCommitDialog(c)
+			a.gitStashConfirmDialog(c)
+			a.gitDiscardConfirmDialog(c)
+			a.gitPullConfirmDialog(c)
+			a.gitPushConfirmDialog(c)
+			a.gitBranchCreateDialog(c)
+			a.gitBranchDeleteDialog(c)
+			a.gitWorktreeCreateDialog(c)
+			a.gitWorktreeRemoveDialog(c)
 			a.syncGitReview()
 			if a.git.review.open {
 				a.gitReviewView(c)
@@ -1179,10 +2815,6 @@ func (a *App) gitPanelBody(c *ui.Context) {
 			}
 			if a.git.loading && gitDataEmpty(a.git.data) {
 				a.gitLoadingState(c)
-				return
-			}
-			if a.inspectorWide(c) {
-				a.gitWideBody(c)
 				return
 			}
 			a.gitNarrowBody(c)
@@ -1216,26 +2848,103 @@ func (a *App) gitLoadingState(c *ui.Context) {
 	})
 }
 
+// gitNarrowBody is the inspector's one body at every width: a full-width
+// tab bar over the change list or the history page. The name is kept from
+// the single-column body the panel used to fold into; no width splits it.
 func (a *App) gitNarrowBody(c *ui.Context) {
 	a.gitErrorText(c)
-
-	a.gitChangesView(c, false)
-
-	a.gitDiffView(c)
-	a.gitStatView(c)
-	a.gitLogView(c)
-}
-
-// gitChangesView is the change list. withStat draws the total stat line at
-// the list's foot, as the wide navigation does; the narrow body has its own
-// place for it below the diff.
-func (a *App) gitChangesView(c *ui.Context, withStat bool) {
-	t := c.Theme()
-	entries := a.git.data.Status.Entries
-	if len(entries) == 0 {
-		ui.Text(c, "没有变更").FontSize(12).TextColor(t.TextMuted).Padding(8, 8)
+	a.gitTabBar(c)
+	if a.git.historyTab {
+		a.gitLogView(c)
 		return
 	}
+	a.gitChangesActions(c)
+	a.gitStatView(c)
+	a.gitChangesView(c)
+}
+
+// gitChangesActions is the changes page's header: the commit that moves the
+// work forward, then the bulk staging controls and the stash. Bulk staging
+// and stash are immediate or confirmed in their own dialog; only a commit
+// needs a message.
+func (a *App) gitChangesActions(c *ui.Context) {
+	t := c.Theme()
+	staged := len(a.stagedGitEntries())
+	busy := a.git.write.busy || a.git.branchSwitching
+	commitTip := "提交已暂存的改动"
+	if staged == 0 {
+		commitTip = "先暂存改动"
+	}
+	// The inspector narrows to 280 DIP. The controls keep their names and
+	// scroll sideways there instead of clipping the last one away.
+	ui.ScrollHorizontal(c).FillWidth().Height(32).Label("git changes actions").
+		Background(t.Background).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			ui.Row(c).Height(32).Padding(0, 10).Gap(2).AlignItems(ui.Center).Children(func() {
+				a.gitHeaderButton(c, "提交", "commit staged changes", commitTip,
+					staged == 0 || busy, true, a.openGitCommit)
+				a.gitHeaderButton(c, "全部暂存", "stage all changes", "暂存工作区的全部改动",
+					busy, false, a.stageAllGit)
+				a.gitHeaderButton(c, "全部取消暂存", "unstage all changes", "取消暂存全部已暂存改动",
+					busy, false, a.unstageAllGit)
+				a.gitHeaderButton(c, "全部 stash", "stash changes",
+					"把未提交的已跟踪改动收进 stash（不含未跟踪文件）", busy, false, a.openGitStashConfirm)
+			})
+		})
+}
+
+// gitHeaderButton is one text control in the changes header. A disabled
+// button keeps its tip on an enabled wrapper, so 先暂存改动 is still readable
+// while the commit is unavailable.
+func (a *App) gitHeaderButton(c *ui.Context, text, label, tip string, disabled, bordered bool, fn func()) ui.Element {
+	t := c.Theme()
+	var row ui.Element
+	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(tip).Children(func() {
+		b := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Label(label).Children(func() {
+			ui.Text(c, text).FontSize(12).SingleLine().TextColor(t.Text)
+		})
+		if bordered {
+			b.BorderWidth(0.5).BorderColor(t.Border)
+		}
+		if disabled {
+			b.Disabled(true).Opacity(0.35)
+		} else if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() && !disabled {
+			fn()
+		}
+	})
+	return row
+}
+
+// gitTabBar is the page's full-width head: the 变更 view with its count,
+// then 历史. Both are the panel's one page, so they switch in place rather
+// than beside each other.
+func (a *App) gitTabBar(c *ui.Context) {
+	t := c.Theme()
+	entries := len(a.git.data.Status.Entries)
+	ui.Row(c).FillWidth().Height(36).Padding(0, 10).Gap(2).AlignItems(ui.Center).
+		Background(t.Background).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Label("git tabs").Children(func() {
+		changes := gitNavButton(c, iconFile, "git changes", "变更", entries, !a.git.historyTab)
+		if changes {
+			a.git.historyTab = false
+		}
+		history := gitNavButton(c, iconGit, "git history", "历史", 0, a.git.historyTab)
+		if history {
+			a.git.historyTab = true
+		}
+		ui.Spacer(c)
+	})
+}
+
+// gitChangesView is the 变更 page: one full-width scroll with 全部改动 first
+// and one row per status entry after it. The chosen patch opens inline
+// directly under its row, so the list and the diff share the whole column.
+func (a *App) gitChangesView(c *ui.Context) {
+	t := c.Theme()
+	entries := a.git.data.Status.Entries
 	// Row 0 is the whole working tree; a status entry follows it, so
 	// selectedRow is one more than its index in entries.
 	a.git.selectedRow = -1
@@ -1250,24 +2959,22 @@ func (a *App) gitChangesView(c *ui.Context, withStat bool) {
 			}
 		}
 	}
-	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		ui.Row(c).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "变更").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, strconv.Itoa(len(entries))).Font("monospace").FontSize(11).
-				TextColor(t.TextMuted.Alpha(0.7))
-		})
-		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().Gap(1).Children(func() {
-					a.gitAllChangesRow(c, entries)
-					for _, e := range entries {
-						a.gitChangeRow(c, e, !a.git.allChanges && e.Path == a.git.selectedPath)
-					}
-				})
-				if withStat {
-					a.gitStatView(c)
+	if len(entries) == 0 {
+		ui.Text(c, "没有变更").FontSize(12).TextColor(t.TextMuted).Padding(10, 12)
+		return
+	}
+	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("git change list").Children(func() {
+		ui.Column(c).FillWidth().Padding(6, 10, 10, 10).Gap(2).Children(func() {
+			a.gitAllChangesRow(c, entries)
+			if a.git.allChanges {
+				a.gitChangeInlinePatch(c, "全部改动", "")
+			}
+			for _, e := range entries {
+				a.gitChangeRow(c, e, !a.git.allChanges && e.Path == a.git.selectedPath)
+				if !a.git.allChanges && e.Path == a.git.selectedPath {
+					a.gitChangeInlinePatch(c, e.Path, e.Path)
 				}
-			})
+			}
 		})
 	})
 }
@@ -1279,6 +2986,7 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 	t := c.Theme()
 	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(7).
 		Label(gitAllChangesText(entries)).Tooltip("全部改动").Children(func() {
+		gitChevron(c, a.git.allChanges, t.TextMuted)
 		ui.Text(c, "全部改动").FontSize(12).TextColor(t.TextMuted).
 			SingleLine().Grow(1).MinWidth(0)
 	})
@@ -1296,25 +3004,61 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 	}
 }
 
-// gitChangeRow is one status entry: its porcelain mark, colored by what it
-// says, and the mono path. The chosen row takes the soft accent and the
-// 2 DIP bar at its start, as the artboard's list does.
+// gitChangeRow is one status entry: its disclosure chevron, porcelain mark,
+// and the path in one line, the directory dim and the file name in primary
+// mono text. The whole row toggles the patch under it. The row's write
+// actions sit at its end and show on hover: unstage when the index changed,
+// stage when the working tree did, and discard for a tracked working-tree
+// change, which is never offered for an untracked file.
 func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 	t := c.Theme()
-	path := e.Path
+	dir, name := gitEntryPathParts(e)
+	tip := e.Path
 	if e.Orig != "" {
-		path = e.Orig + " → " + e.Path
+		tip = e.Orig + " → " + e.Path
 	}
-	pathColor := t.Text
-	if selected {
-		pathColor = t.Accent
-	}
-	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(7).
-		Label(e.Path).Tooltip(path).Children(func() {
+	busy := a.git.write.busy || a.git.branchSwitching
+	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(6).
+		Label("git change row " + e.Path).Tooltip(tip)
+	reveal := row.Hovered() || busy
+	row.Children(func() {
+		gitChevron(c, selected, t.TextMuted)
 		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(11).
 			TextColor(gitEntryColor(t, e)).Width(16).Shrink(0)
-		ui.Text(c, path).Font("monospace").FontSize(11.5).TextColor(pathColor).
-			SingleLine().Grow(1).MinWidth(0).Tooltip(path)
+		spans := make([]ui.Span, 0, 2)
+		if dir != "" {
+			spans = append(spans, ui.Span{
+				Text: dir, Font: "monospace", Size: 11, Color: t.TextMuted,
+			})
+		}
+		spans = append(spans, ui.Span{
+			Text: name, Font: "monospace", Size: 11.5, Color: t.Text,
+		})
+		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
+		actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0)
+		if !reveal {
+			actions.Opacity(0)
+		}
+		actions.Children(func() {
+			if gitEntryStaged(e) {
+				gitRowAction(c, iconMinus, "unstage "+e.Path, "取消暂存", busy,
+					func() { a.unstageGitPath(e.Path) })
+			}
+			if gitEntryWorktree(e) {
+				gitRowAction(c, iconPlus, "stage "+e.Path, "暂存", busy,
+					func() { a.stageGitPath(e.Path) })
+			}
+			if gitEntryDiscardable(e) {
+				gitRowAction(c, iconTrash, "discard "+e.Path, "丢弃未暂存的修改", busy,
+					func() { a.requestGitDiscard(e.Path) })
+			}
+			if e.Y != "D" {
+				// A deleted file has nothing to open; every other change
+				// opens its path in the Files panel.
+				gitRowAction(c, iconFile, "open file "+e.Path, "在文件面板中打开", false,
+					func() { a.openGitFileInFiles(e) })
+			}
+		})
 	})
 	switch {
 	case selected:
@@ -1328,6 +3072,71 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 	}
 }
 
+// gitRowAction is one quiet glyph at the end of a change row: a 20 DIP
+// target around an 11px icon, with the row's own hover wash.
+func gitRowAction(c *ui.Context, ic *ui.SVG, label, tip string, disabled bool, fn func()) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(20).Height(20).Radius(4).Label(label).Tooltip(tip).
+		Disabled(disabled).Children(func() {
+		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
+	})
+	if disabled {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !disabled {
+		fn()
+	}
+	return b
+}
+
+// gitEntryStaged reports whether the porcelain pair has an index change,
+// which is what a row can unstage. ?? is untracked, not staged.
+func gitEntryStaged(e git.Entry) bool {
+	return e.X != " " && e.X != "?"
+}
+
+// gitEntryWorktree reports whether the pair has a working-tree change,
+// which is what a row can stage. An untracked entry is a working-tree
+// change even though git writes both sides as ?.
+func gitEntryWorktree(e git.Entry) bool {
+	return e.Y != " " || (e.X == "?" && e.Y == "?")
+}
+
+// gitEntryDiscardable reports whether the row is a tracked file with a
+// working-tree change. Untracked files are never offered discard: there is
+// no index version to restore them to.
+func gitEntryDiscardable(e git.Entry) bool {
+	if e.X == "?" && e.Y == "?" {
+		return false
+	}
+	return gitEntryWorktree(e)
+}
+
+// gitEntryPathParts splits a status path for the row: the directory keeps
+// its trailing slash and is drawn dim, the file name is the row's primary
+// text. A rename keeps both names in the file half, so the directory stays
+// one quiet prefix. An untracked directory stays whole.
+func gitEntryPathParts(e git.Entry) (dir, name string) {
+	path := e.Path
+	if strings.HasSuffix(path, "/") {
+		return "", path
+	}
+	name = path
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		dir, name = path[:i+1], path[i+1:]
+	}
+	if e.Orig != "" {
+		orig := e.Orig
+		if i := strings.LastIndex(orig, "/"); i >= 0 {
+			orig = orig[i+1:]
+		}
+		name = orig + " → " + name
+	}
+	return dir, name
+}
+
 // gitSelectedBar draws the chosen row's inset accent edge.
 func gitSelectedBar(row ui.Element, color ui.Color) {
 	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -1335,112 +3144,89 @@ func gitSelectedBar(row ui.Element, color ui.Color) {
 	})
 }
 
-// gitDiffView is the selected file's or commit's patch. Each part is a
-// mygo DiffView that scrolls itself; at 380 DIPs a unified, wrapping
-// layout stays readable where a split one would not.
-func (a *App) gitDiffView(c *ui.Context) {
-	icon, title, tip := iconFile, a.git.selectedPath, a.git.selectedPath
-	if commit := a.git.selectedCommit; commit.Hash != "" {
-		icon, tip = iconGit, commit.Hash+"\n"+commitTimeTip(commit)+"\n"+commit.Parents
-		title = commit.Short
-		if commit.Subject != "" {
-			if title != "" {
-				title += "  "
-			}
-			title += commit.Subject
-		}
-	} else if a.git.allChanges {
-		icon, tip = iconGit, "全部改动"
-		title = gitAllChangesText(a.git.data.Status.Entries)
-	} else if title == "" {
-		return
-	}
-	a.gitPatchView(c, icon, title, tip)
-}
-
-// gitPatchView draws one patch header and its sections. The title is the
-// file's path or the commit's short hash and subject; the tooltip carries
-// the full path or hash.
-func (a *App) gitPatchView(c *ui.Context, ic *ui.SVG, title, tip string) {
+// gitChangeInlinePatch is one change's patch, opened under its row on a
+// quiet surface. label names the row in the page, its path or 全部改动;
+// title is the file the sections belong to, empty when every section names
+// its own file, as the whole-tree patch does.
+func (a *App) gitChangeInlinePatch(c *ui.Context, label, title string) {
 	t := c.Theme()
-	ui.Column(c).Grow(2).MinHeight(120).FillWidth().Children(func() {
-		ui.Row(c).Height(38).Padding(0, 12).Gap(7).AlignItems(ui.Center).
-			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-			ui.Icon(c, ic).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, title).Font("monospace").FontSize(11.5).
-				TextColor(t.Text).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
-			if a.git.diffLoading {
-				a.spinner(c, "git-diff", t.TextMuted)
-			}
-			if a.git.diffErr != "" {
-				iconButton(c, iconRefresh, "retry diff", "重试 diff", false, a.loadGitDiff).
-					Width(24).Height(24)
-			}
-			iconButton(c, iconEsc, "clear diff", "收起 diff", false, a.clearGitSelection).
-				Width(24).Height(24)
-		})
-		if commit := a.git.selectedCommit; commit.Hash != "" {
-			ui.Row(c).Height(26).Padding(0, 14).Gap(6).AlignItems(ui.Center).
-				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
-				BorderColor(t.Border).Children(func() {
-				ui.Text(c, gitAuthor(commit)).FontSize(11).TextColor(t.TextMuted).
-					SingleLine().Grow(1).MinWidth(0).Tooltip(commitTimeTip(commit))
-				if commit.Refs != "" {
-					ui.Text(c, commit.Refs).FontSize(11).TextColor(t.TextMuted).
-						SingleLine().MaxWidth(200)
-				}
-			})
-		}
-		if a.git.diffErr != "" {
-			ui.Column(c).Gap(2).Padding(6, 14, 4, 14).Children(func() {
-				for _, line := range strings.Split(a.git.diffErr, "\n") {
-					ui.Text(c, line).Font("monospace").FontSize(12).
-						TextColor(t.Danger).Selectable().MaxWidth(gitPanelWidth - 28)
-				}
-			})
-		}
-		for i := range a.git.sections {
-			section := &a.git.sections[i]
-			if section.label != "" || section.truncated {
-				ui.Row(c).Height(26).Padding(0, 14).Gap(6).AlignItems(ui.Center).
-					Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
-					BorderColor(t.Border).Children(func() {
-					label, mono := gitSectionLabel(section, title)
-					text := ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).
-						SingleLine().Grow(1).MinWidth(0)
-					if mono {
-						text.Font("monospace").FontSize(11.5)
-					}
-					if section.truncated {
-						ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-							Tooltip("diff 输出已截断")
-					}
-				})
-			}
-			if section.state != nil {
-				editor.DiffView(c, section.state).Grow(1).FillWidth()
-				continue
-			}
-			if section.raw != "" {
-				// Nothing in this file could be parsed, which is what a cut
-				// inside its first hunk leaves. Keep the text readable rather
-				// than dropping it.
-				ui.Column(c).Grow(1).FillWidth().Padding(0, 14).Children(func() {
-					ui.TextArea(c, &section.raw).ReadOnly(true).Grow(1).
-						Font("monospace").FontSize(11.5).TextColor(t.Text)
-				})
-				continue
-			}
-			ui.Text(c, section.note).Font("monospace").FontSize(11.5).
-				TextColor(t.TextMuted).Selectable().Padding(4, 14).MaxWidth(gitPanelWidth - 28)
-		}
+	ui.Column(c).FillWidth().Background(gitSubsurface(t)).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Label("git change diff " + label).Children(func() {
+		a.gitPatchSections(c, title)
 	})
 }
 
-// gitSectionLabel names one part of a patch as the detail's sub-band does:
-// its part alone when the header already names the file, its part and file
-// otherwise, and how many hunks it holds. A label naming a file is mono,
-// as every path in this panel is.
+// gitPatchSections draws the sections of the selected patch inline: one
+// band naming each part and file, then the unified, wrapping viewer, or the
+// raw text or note a file with no parsable hunk leaves. A load in flight
+// shows one small spinner row; a failed one keeps git's stderr and a retry.
+func (a *App) gitPatchSections(c *ui.Context, title string) {
+	t := c.Theme()
+	if a.git.diffErr != "" {
+		ui.Column(c).FillWidth().Gap(2).Padding(6, 12, 6, 12).Children(func() {
+			for _, line := range strings.Split(a.git.diffErr, "\n") {
+				ui.Text(c, line).Font("monospace").FontSize(11.5).
+					TextColor(t.Danger).Selectable().FillWidth()
+			}
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				iconButton(c, iconRefresh, "retry diff", "重试 diff", false, a.loadGitDiff).
+					Width(24).Height(24)
+				ui.Text(c, "重试").FontSize(11).TextColor(t.TextMuted)
+			})
+		})
+		return
+	}
+	if a.git.diffLoading {
+		ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(7).
+			AlignItems(ui.Center).Children(func() {
+			a.spinner(c, "git-diff", t.TextMuted)
+			ui.Text(c, "正在读取 diff…").FontSize(11).TextColor(t.TextMuted)
+		})
+		return
+	}
+	for i := range a.git.sections {
+		section := &a.git.sections[i]
+		if section.label != "" || section.truncated {
+			ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
+				BorderColor(t.Border).Children(func() {
+				label, mono := gitSectionLabel(section, title)
+				text := ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).
+					SingleLine().Grow(1).MinWidth(0)
+				if mono {
+					text.Font("monospace").FontSize(11.5)
+				}
+				if section.truncated {
+					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+						Tooltip("diff 输出已截断")
+				}
+			})
+		}
+		if section.state != nil {
+			// FitContent makes the viewer as high as its file, so the page's
+			// one scroll carries the patch, not a viewer inside a viewer.
+			editor.DiffView(c, section.state).FillWidth()
+			continue
+		}
+		if section.raw != "" {
+			// Nothing in this file could be parsed, which is what a cut
+			// inside its first hunk leaves. Keep the text readable rather
+			// than dropping it.
+			ui.TextArea(c, &section.raw).ReadOnly(true).FillWidth().
+				Font("monospace").FontSize(11.5).TextColor(t.Text).
+				BorderWidth(0).Background(ui.Transparent).Padding(4, 12)
+			continue
+		}
+		ui.Text(c, section.note).Font("monospace").FontSize(11.5).
+			TextColor(t.TextMuted).Selectable().FillWidth().Padding(6, 12)
+	}
+}
+
+// gitSectionLabel names one part of a patch: its part alone when the
+// section's title already names the file, its part and file otherwise, and
+// how many hunks it holds. A label naming a file is mono, as every path in
+// this panel is.
 func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 	label := section.label
 	mono := true
@@ -1466,8 +3252,8 @@ func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 	return label, mono
 }
 
-// gitSubsurface is the quiet band under the detail header, a step up from
-// the panel face.
+// gitSubsurface is the quiet band of an inline patch, a step up from the
+// panel face.
 func gitSubsurface(t *ui.Theme) ui.Color {
 	if t.Dark {
 		return t.Surface
@@ -1475,8 +3261,8 @@ func gitSubsurface(t *ui.Theme) ui.Color {
 	return ui.Hex("#fbfbf9")
 }
 
-// clearGitSelection closes the patch and returns the panel to status,
-// stat and log. It clears all three selections, which are exclusive.
+// clearGitSelection closes the inline patch and returns the page to its
+// list. It clears all three selections, which are exclusive.
 func (a *App) clearGitSelection() {
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
@@ -1566,6 +3352,17 @@ func gitTrackParts(st git.Status) []gitTrackPart {
 	return parts
 }
 
+// gitTrackTailParts is the branch line after its name: where it tracks
+// and how far it moved. The name itself may already be the header's
+// drop-down trigger, so it is not repeated as text.
+func gitTrackTailParts(st git.Status) []gitTrackPart {
+	parts := gitTrackParts(st)
+	if len(parts) <= 1 {
+		return nil
+	}
+	return parts[1:]
+}
+
 func gitTrackText(st git.Status) string {
 	var b strings.Builder
 	for _, p := range gitTrackParts(st) {
@@ -1578,8 +3375,13 @@ func gitTrackText(st git.Status) string {
 // piece of text, where it tracks is muted, and commits ahead are the
 // success color, as the artboard's head does.
 func gitTrackSpans(t *ui.Theme, st git.Status) []ui.Span {
-	spans := make([]ui.Span, 0, 4)
-	for _, p := range gitTrackParts(st) {
+	return gitTrackSpansFor(t, gitTrackParts(st))
+}
+
+// gitTrackSpansFor colors one run of the branch line's parts.
+func gitTrackSpansFor(t *ui.Theme, parts []gitTrackPart) []ui.Span {
+	spans := make([]ui.Span, 0, len(parts))
+	for _, p := range parts {
 		color := t.TextMuted
 		weight := 0
 		switch p.tone {
@@ -1622,6 +3424,8 @@ var gitStatLine = regexp.MustCompile(
 // line did not match, as a localized git prints it.
 var gitStatChanges = regexp.MustCompile(`\d+ insertions?\(\+\)|\d+ deletions?\(-\)`)
 
+// gitStatView is the total diffstat's one line under the tab bar, full
+// width with the page: the counts are data, not a second file list.
 func (a *App) gitStatView(c *ui.Context) {
 	text := strings.TrimRight(a.git.data.Stat.Text, "\n")
 	summary := gitStatSummary(text)
@@ -1631,8 +3435,8 @@ func (a *App) gitStatView(c *ui.Context) {
 	t := c.Theme()
 	// The row keeps git's own summary as its label, so assistive
 	// technology hears the counts the compact line shows.
-	row := ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(7).AlignItems(ui.Center).
-		Margin(8, 0, 0, 0).BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).
+	row := ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(7).AlignItems(ui.Center).
+		Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 		Label(summary).Tooltip(text)
 	row.Children(func() {
 		if a.git.data.Stat.Truncated {
@@ -1682,25 +3486,42 @@ func gitStatSpans(t *ui.Theme, summary string) []ui.Span {
 	return spans
 }
 
+// gitLogView is the 历史 page: one full-width scroll of commits, a selected
+// commit opening its patch under its own row. The next page's control stays
+// at the page's foot, as it did under the list.
 func (a *App) gitLogView(c *ui.Context) {
-	commits := a.git.data.Log.Commits
-	if len(commits) == 0 {
-		return
-	}
 	t := c.Theme()
-	if a.git.data.Log.Truncated {
-		ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("log 输出已截断")
+	commits := a.git.data.Log.Commits
+	a.git.selectedCommitRow = -1
+	for i, commit := range commits {
+		if commit.Hash == a.git.selectedCommit.Hash {
+			a.git.selectedCommitRow = i
+			break
+		}
 	}
-	if a.git.logErr != "" {
-		ui.Text(c, a.git.logErr).FontSize(12).TextColor(t.Danger).Tooltip(a.git.logErr)
-	}
-	ui.Row(c).Height(24).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "历史").FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, strconv.Itoa(len(commits))).Font("monospace").FontSize(11).
-			TextColor(t.TextMuted.Alpha(0.7))
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+		if a.git.data.Log.Truncated {
+			ui.Row(c).FillWidth().Padding(4, 12).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0)
+				ui.Text(c, "log 输出已截断").FontSize(11).TextColor(t.Warning)
+			})
+		}
+		if a.git.logErr != "" {
+			ui.Text(c, a.git.logErr).FontSize(12).TextColor(t.Danger).
+				FillWidth().Selectable().Padding(4, 12)
+		}
+		if len(commits) == 0 {
+			ui.Text(c, "没有历史").FontSize(12).TextColor(t.TextMuted).Padding(10, 12)
+			a.gitLogMore(c, 0)
+			return
+		}
+		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("git commit list").Children(func() {
+			ui.Column(c).FillWidth().Padding(6, 10, 4, 10).Children(func() {
+				a.gitHistoryRows(c)
+			})
+		})
+		a.gitLogMore(c, len(commits))
 	})
-	a.gitHistoryRows(c)
-	a.gitLogMore(c, len(commits))
 }
 
 // gitLogMore draws the next page's button under the log. It is there
@@ -1755,7 +3576,7 @@ func relativeTime(unix int64, now time.Time) string {
 }
 
 // commitTimeTip is the commit row's tooltip: the full author and the
-// absolute time the narrow column cannot hold.
+// absolute time the row itself does not carry.
 func commitTimeTip(commit git.Commit) string {
 	at := time.Unix(commit.Time, 0).Format("2006-01-02 15:04")
 	if commit.Author == "" {
@@ -1764,16 +3585,17 @@ func commitTimeTip(commit git.Commit) string {
 	return gitAuthor(commit) + "\n" + at
 }
 
-// gitErrorText keeps stderr as it arrived; each line is its own glyph row.
+// gitErrorText keeps stderr as it arrived; each line is its own glyph row,
+// wrapped to the page so it never clips at any inspector width.
 func (a *App) gitErrorText(c *ui.Context) {
 	if a.git.data.Err == "" {
 		return
 	}
 	t := c.Theme()
-	ui.Column(c).Gap(2).Padding(6, 12, 4, 12).Children(func() {
+	ui.Column(c).FillWidth().Gap(2).Padding(6, 12, 4, 12).Children(func() {
 		for _, line := range strings.Split(a.git.data.Err, "\n") {
 			ui.Text(c, line).Font("monospace").FontSize(12).TextColor(t.Danger).
-				Selectable().MaxWidth(gitPanelWidth - 24)
+				Selectable().FillWidth()
 		}
 	})
 }

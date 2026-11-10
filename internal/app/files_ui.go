@@ -52,37 +52,54 @@ func filesListAppearance(t *ui.Theme) *ui.Theme {
 	return &soft
 }
 
-// filesRow draws one row of a directory listing: a folder or file glyph and
-// the entry's name. A chosen row is washed in the accent, drawn with the
-// accent's bar at its edge, and names the entry in the accent.
+// filesRowKind is the dim label at a row's right edge: the parent marker of
+// "..", a folder's kind, or a file's extension in capitals.
+func filesRowKind(row filesListRow) string {
+	switch {
+	case row.up:
+		return "上一级"
+	case row.dir:
+		return "文件夹"
+	}
+	ext := strings.TrimPrefix(filepath.Ext(row.name), ".")
+	if ext == "" {
+		return ""
+	}
+	return strings.ToUpper(ext)
+}
+
+// filesRow draws one row of a directory listing, as the artboard does: a
+// folder or file glyph, the name, the dim kind label at the right, and a
+// chevron past a folder's kind. A chosen row is washed in the accent with
+// the accent's bar at its edge, and its glyphs take the accent.
 func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 	ic := iconFile
 	iconColor := t.TextMuted
 	nameColor := t.Text
-	weight := 0
-	mono := false
 	switch {
 	case row.up:
-		ic, nameColor, mono = iconFolder, t.TextMuted, true
+		ic, nameColor = iconFolder, t.TextMuted
 	case row.dir:
 		ic = iconFolder
 	}
+	chevColor := t.TextMuted
 	if selected {
-		iconColor, nameColor, weight = t.Accent, t.Accent, 500
+		iconColor, chevColor = t.Accent, t.Accent
 	}
-	ui.Row(c).FillWidth().Height(32).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
+	ui.Row(c).FillWidth().Height(30).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
 		if selected {
 			ui.Box(c).Width(2).FillHeight().Background(t.Accent).Shrink(0)
 		}
-		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, ic).FontSize(13).TextColor(iconColor).Shrink(0)
-			name := ui.Text(c, row.name).FontSize(13).SingleLine().TextColor(nameColor).
+		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(9).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, ic).FontSize(14).TextColor(iconColor).Shrink(0)
+			ui.Text(c, row.name).FontSize(13).SingleLine().TextColor(nameColor).
 				Grow(1).MinWidth(0)
-			if mono {
-				name.Font("monospace").FontSize(12)
+			if kind := filesRowKind(row); kind != "" {
+				ui.Text(c, kind).Font("monospace").FontSize(10.5).
+					TextColor(t.TextMuted).Shrink(0)
 			}
-			if weight != 0 {
-				name.FontWeight(weight)
+			if row.dir && !row.up {
+				ui.Icon(c, iconChevronRight).FontSize(12).TextColor(chevColor).Shrink(0)
 			}
 		})
 	})
@@ -103,44 +120,101 @@ func filesDirLabel(root, dir string) string {
 }
 
 // filesNavHead titles the directory listing with where it is and how many
-// entries it holds.
+// entries it holds, as the artboard's list head does.
 func filesNavHead(c *ui.Context, root, dir string, count int) {
 	t := c.Theme()
-	ui.Row(c).Height(24).FillWidth().Padding(0, 8).Gap(6).AlignItems(ui.Center).
+	ui.Row(c).Height(28).FillWidth().Padding(0, 14).Gap(8).AlignItems(ui.Center).
 		Label("files directory head").Children(func() {
-		ui.Text(c, filesDirLabel(root, dir)).FontSize(11).FontWeight(600).
+		ui.Text(c, filesDirLabel(root, dir)).FontSize(12).
 			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(dir)
-		ui.Text(c, fmt.Sprintf("%d", count)).Font("monospace").FontSize(11).
+		ui.Text(c, fmt.Sprintf("%d 项", count)).Font("monospace").FontSize(11).
 			TextColor(t.TextMuted).Shrink(0)
 	})
 }
 
+// filesCrumb is one breadcrumb segment: a directory that navigates, the
+// current page's name, or the leading ellipsis of a long path.
+type filesCrumb struct {
+	label    string
+	dir      string
+	current  bool
+	ellipsis bool
+}
+
+// filesCrumbs names the current path from the target root down. Every
+// directory segment carries the path it navigates to; the last segment is
+// the page itself and does not navigate. Paths longer than four segments
+// keep their tail and lead with an ellipsis.
+func (a *App) filesCrumbs() []filesCrumb {
+	target := a.files.req.target
+	if target.root == "" {
+		return nil
+	}
+	root := filepath.Clean(target.root)
+	rel := filesRelativePath(root, a.filesCurrentPath())
+	var parts []string
+	if rel != "" && rel != "." {
+		parts = strings.Split(filepath.ToSlash(rel), "/")
+	}
+	crumbs := make([]filesCrumb, 0, len(parts)+1)
+	base := filepath.Base(root)
+	if base != "." && base != "" && base != string(filepath.Separator) {
+		crumbs = append(crumbs, filesCrumb{label: base, dir: root})
+	}
+	for i, part := range parts {
+		crumbs = append(crumbs, filesCrumb{
+			label: part,
+			dir:   filepath.Join(root, filepath.Join(parts[:i+1]...)),
+		})
+	}
+	if len(crumbs) == 0 {
+		crumbs = append(crumbs, filesCrumb{label: base, dir: root})
+	}
+	crumbs[len(crumbs)-1].current = true
+	if len(crumbs) > 4 {
+		crumbs = append([]filesCrumb{{label: "…", ellipsis: true}}, crumbs[len(crumbs)-3:]...)
+	}
+	return crumbs
+}
+
 // filesBreadcrumb draws the current path as quiet segments, the last one
-// darker: jijm / internal / app / ui_style.go. Paths longer than four
-// segments keep their tail and lead with an ellipsis.
-func filesBreadcrumb(c *ui.Context, root, rel, full string) {
+// darker. A directory segment navigates there, so a file's directory is
+// one click away, and hovering it washes the segment.
+func (a *App) filesBreadcrumb(c *ui.Context) {
 	t := c.Theme()
-	base := filepath.Base(filepath.Clean(root))
-	if rel == "" || rel == "." {
-		rel = base
-	} else if base != "." && base != "" && base != string(filepath.Separator) {
-		rel = base + "/" + rel
+	crumbs := a.filesCrumbs()
+	if len(crumbs) == 0 {
+		ui.Spacer(c)
+		return
 	}
-	segments := strings.Split(filepath.ToSlash(rel), "/")
-	if len(segments) > 4 {
-		segments = append([]string{"…"}, segments[len(segments)-3:]...)
-	}
-	ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().
+	full := a.filesCurrentPath()
+	ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.Center).Clip().
 		Tooltip(full).Label("files breadcrumb").Children(func() {
-		for i, seg := range segments {
+		for i, crumb := range crumbs {
 			if i > 0 {
 				ui.Text(c, "/").FontSize(11).TextColor(t.TextMuted).Shrink(0)
 			}
-			text := ui.Text(c, seg).FontSize(12).SingleLine().Shrink(0)
-			if i == len(segments)-1 {
-				text.TextColor(t.Text).FontWeight(500)
-			} else {
-				text.TextColor(t.TextMuted)
+			if crumb.current {
+				ui.Text(c, crumb.label).FontSize(12).SingleLine().TextColor(t.Text).
+					FontWeight(500).Shrink(0).Tooltip(full)
+				continue
+			}
+			if crumb.ellipsis {
+				ui.Text(c, crumb.label).FontSize(12).TextColor(t.TextMuted).
+					Shrink(0).Tooltip(full)
+				continue
+			}
+			dir := crumb.dir
+			b := ui.ButtonBase(c).Padding(1, 3).Radius(4).Label("files crumb " + dir).
+				Tooltip(dir).Children(func() {
+				ui.Text(c, crumb.label).FontSize(12).SingleLine().
+					TextColor(t.TextMuted).Shrink(0)
+			})
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() {
+				a.beginFilesRequest(a.files.req.target, dir, "")
 			}
 		}
 	})

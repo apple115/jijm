@@ -43,6 +43,7 @@ func (a *App) stashActiveMirror() {
 	c.draft = a.draft
 	c.images = a.draftImages
 	c.list = a.chatList
+	c.panel = chatPanelState{open: a.git.open, tab: a.inspector.tab, remembered: true}
 }
 
 // persistActiveProject mirrors the active chat's project into the legacy
@@ -66,6 +67,8 @@ func (a *App) loadActiveMirror(c *chatState) {
 	if c == nil {
 		return
 	}
+	switched := a.activeChatID != c.meta.ID
+	prev := a.active()
 	if c.meta.ID != a.activeChatID {
 		a.cancelBrowserPick()
 	}
@@ -94,6 +97,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.syncShellScope()
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneChatRowState()
+	if switched {
+		a.applyChatPanel(c, prev)
+	}
 }
 
 // resetChatList points the conversation list at the active chat's items
@@ -595,6 +601,20 @@ func (a *App) newChat() {
 	a.newChatForProject(projectID)
 }
 
+// newChatOrDeny keeps Cmd+N's prompt meaning while an approval waits and
+// starts a conversation in the active project otherwise. The project comes
+// from the active chat, so the new conversation stays where the person is
+// working.
+func (a *App) newChatOrDeny() {
+	if chat := a.active(); chat != nil {
+		if _, ok := firstPendingPermission(chat); ok {
+			a.answerPendingPermission(false)
+			return
+		}
+	}
+	a.newChat()
+}
+
 // newChatForProject creates directly in the chosen project. Selecting an empty
 // project first would already create a chat through selectProjectChat.
 func (a *App) newChatForProject(projectID string) {
@@ -606,9 +626,11 @@ func (a *App) newChatForProject(projectID string) {
 	c.composer.restoreFocus = true
 	a.sidebarFilter = ""
 	a.restoreChatID = ""
+	panelOpen, panelTab := a.git.open, a.inspector.tab
 	a.stashActiveMirror()
 	a.chats = append(a.chats, c)
 	a.loadActiveMirror(c)
+	a.followProjectPanel(panelOpen, panelTab)
 	a.syncChats()
 	activeID := c.meta.ID
 	queueSettings(func(s *settingsState) { s.ActiveChat = activeID })
