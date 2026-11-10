@@ -2,6 +2,7 @@ package doc
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -350,7 +351,28 @@ func TestStoreCompactPreservesPending(t *testing.T) {
 }
 
 func TestStoreRebuildsFromOps(t *testing.T) {
-	t.Run("missing backup", func(t *testing.T) {
+	t.Run("missing snapshot", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+			"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+		})
+		if err := s.AppendWorkspaceOp(op); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadWorkspace()
+		if err != nil {
+			t.Fatalf("load with no snapshot: %v", err)
+		}
+		if got := loaded.Projects["p1"].Name; got != "one" {
+			t.Fatalf("name after rebuild = %q, want one", got)
+		}
+	})
+
+	t.Run("corrupt snapshot with no backup", func(t *testing.T) {
 		dir := t.TempDir()
 		s, err := OpenStore(dir)
 		if err != nil {
@@ -373,35 +395,25 @@ func TestStoreRebuildsFromOps(t *testing.T) {
 		if err := os.WriteFile(snapshotPath, []byte("{bad}"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		loaded, err := s.LoadWorkspace()
-		if err != nil {
-			t.Fatalf("load with corrupt snapshot and no backup: %v", err)
+		if _, err := s.LoadWorkspace(); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("load with corrupt snapshot and no backup = %v, want ErrCorrupt", err)
 		}
-		if got := loaded.Projects["p1"].Name; got != "one" {
-			t.Fatalf("name after rebuild = %q, want one", got)
+		if data, err := os.ReadFile(snapshotPath); err != nil || string(data) != "{bad}" {
+			t.Fatalf("corrupt snapshot was modified: %q, %v", data, err)
 		}
 	})
 
-	t.Run("corrupt backup", func(t *testing.T) {
+	t.Run("corrupt snapshot and backup", func(t *testing.T) {
 		dir := t.TempDir()
 		s, err := OpenStore(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		w := NewWorkspace("ws", 1000)
-		op := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
-			"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
-		})
-		if err := w.Apply(op); err != nil {
-			t.Fatal(err)
-		}
 		if err := s.SaveWorkspace(w); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.SaveWorkspace(w); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.AppendWorkspaceOp(op); err != nil {
 			t.Fatal(err)
 		}
 		snapshotPath := filepath.Join(dir, "workspace.snapshot.json")
@@ -410,12 +422,37 @@ func TestStoreRebuildsFromOps(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		loaded, err := s.LoadWorkspace()
-		if err != nil {
-			t.Fatalf("load with both snapshots corrupt: %v", err)
+		if _, err := s.LoadWorkspace(); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("load with both snapshots corrupt = %v, want ErrCorrupt", err)
 		}
-		if got := loaded.Projects["p1"].Name; got != "one" {
-			t.Fatalf("name after rebuild = %q, want one", got)
+		for _, path := range []string{snapshotPath, snapshotPath + ".bak"} {
+			if data, err := os.ReadFile(path); err != nil || string(data) != "{bad}" {
+				t.Fatalf("%s was modified: %q, %v", path, data, err)
+			}
+		}
+	})
+
+	t.Run("corrupt chat snapshot and backup", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewChatDoc("c1")
+		if err := s.SaveChat(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveChat(c); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(dir, "chat-c1.snapshot.json")
+		for _, path := range []string{snapshotPath, snapshotPath + ".bak"} {
+			if err := os.WriteFile(path, []byte("{bad}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.LoadChat("c1"); !errors.Is(err, ErrCorrupt) {
+			t.Fatalf("load with both chat snapshots corrupt = %v, want ErrCorrupt", err)
 		}
 	})
 }
@@ -451,6 +488,23 @@ func TestStoreFallsBackToBackup(t *testing.T) {
 	}
 	if got := loaded.Projects["p1"].Name; got != "one" {
 		t.Fatalf("name from backup = %q, want one", got)
+	}
+	if data, err := os.ReadFile(snapshotPath + ".corrupt"); err != nil || string(data) != "{bad}" {
+		t.Fatalf("corrupt primary was not preserved: %q, %v", data, err)
+	}
+	if err := s.SaveWorkspace(loaded); err != nil {
+		t.Fatal(err)
+	}
+	bak, err := os.ReadFile(snapshotPath + ".bak")
+	if err != nil {
+		t.Fatalf("read .bak after save: %v", err)
+	}
+	var fromBackup Workspace
+	if err := json.Unmarshal(bak, &fromBackup); err != nil {
+		t.Fatalf("decode .bak after save: %v", err)
+	}
+	if got := fromBackup.Projects["p1"].Name; got != "one" {
+		t.Fatalf(".bak after save = %q, want the good backup one", got)
 	}
 }
 

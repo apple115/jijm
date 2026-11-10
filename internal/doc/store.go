@@ -10,6 +10,12 @@ import (
 	"strings"
 )
 
+// ErrCorrupt reports that a snapshot exists but neither it nor its backup can
+// be decoded. The store refuses to load rather than start empty: the op log may
+// have been compacted, and saving an empty document would overwrite the only
+// remaining bytes with a fresh one.
+var ErrCorrupt = errors.New("doc: snapshot and backup are unreadable")
+
 // Store owns one document directory: a snapshot plus a JSONL op log per
 // document. Writes are atomic; the previous snapshot is kept as .bak.
 type Store struct {
@@ -71,20 +77,19 @@ func (s *Store) SaveWorkspace(w *Workspace) error {
 func (s *Store) LoadWorkspace() (*Workspace, error) {
 	w := NewWorkspace("", 0)
 	path := s.workspaceSnapshotPath()
-	data, err := readFileOrBackup(path)
+	found, err := s.loadSnapshot(path, func(data []byte) error {
+		next := NewWorkspace("", 0)
+		if err := json.Unmarshal(data, next); err != nil {
+			return err
+		}
+		w = next
+		return nil
+	})
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if err := json.Unmarshal(data, w); err != nil {
-		// A corrupt snapshot falls back to .bak; if that is also unusable,
-		// rebuild from the op log instead of refusing to load.
+		return nil, err
+	}
+	if !found {
 		w = NewWorkspace("", 0)
-		if bak, bakErr := os.ReadFile(path + ".bak"); bakErr == nil {
-			if bakErr := json.Unmarshal(bak, w); bakErr != nil {
-				w = NewWorkspace("", 0)
-			}
-		}
 	}
 	ops, err := s.ReadWorkspaceOps()
 	if err != nil {
@@ -149,20 +154,19 @@ func (s *Store) LoadChat(id string) (*ChatDoc, error) {
 	}
 	c := NewChatDoc(id)
 	path := s.chatSnapshotPath(id)
-	data, err := readFileOrBackup(path)
+	found, err := s.loadSnapshot(path, func(data []byte) error {
+		next := NewChatDoc(id)
+		if err := json.Unmarshal(data, next); err != nil {
+			return err
+		}
+		c = next
+		return nil
+	})
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if err := json.Unmarshal(data, c); err != nil {
-		// A corrupt snapshot falls back to .bak; if that is also unusable,
-		// rebuild from the op log instead of refusing to load.
+		return nil, err
+	}
+	if !found {
 		c = NewChatDoc(id)
-		if bak, bakErr := os.ReadFile(path + ".bak"); bakErr == nil {
-			if bakErr := json.Unmarshal(bak, c); bakErr != nil {
-				c = NewChatDoc(id)
-			}
-		}
 	}
 	ops, err := s.ReadChatOps(id)
 	if err != nil {
@@ -222,15 +226,52 @@ func (s *Store) CompactChat(c *ChatDoc) error {
 	return writeOps(s.chatOpsPath(c.ChatID), c.PendingOps())
 }
 
-func readFileOrBackup(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+// loadSnapshot decodes path through decode, falling back to the .bak copy. It
+// reports found=false only when neither file exists (a fresh document). A
+// corrupt primary with a readable backup is renamed to .corrupt before the
+// backup is used, so the next save cannot copy it over the good backup.
+func (s *Store) loadSnapshot(path string, decode func([]byte) error) (bool, error) {
+	primary, err := os.ReadFile(path)
 	if err == nil {
-		return data, nil
+		if decode(primary) == nil {
+			return true, nil
+		}
+		bak, bakErr := os.ReadFile(path + ".bak")
+		if bakErr == nil && decode(bak) == nil {
+			if err := preserveCorrupt(path); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		return false, fmt.Errorf("doc: %s: %w", path, ErrCorrupt)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return false, err
 	}
-	return os.ReadFile(path + ".bak")
+	bak, bakErr := os.ReadFile(path + ".bak")
+	if bakErr == nil {
+		if decode(bak) == nil {
+			return true, nil
+		}
+		return false, fmt.Errorf("doc: %s: %w", path, ErrCorrupt)
+	}
+	if !errors.Is(bakErr, os.ErrNotExist) {
+		return false, bakErr
+	}
+	return false, nil
+}
+
+// preserveCorrupt moves a snapshot that failed to decode aside instead of
+// letting the next save use it as the backup.
+func preserveCorrupt(path string) error {
+	corrupt := path + ".corrupt"
+	if err := os.Remove(corrupt); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("doc: preserve corrupt snapshot: %w", err)
+	}
+	if err := os.Rename(path, corrupt); err != nil {
+		return fmt.Errorf("doc: preserve corrupt snapshot: %w", err)
+	}
+	return nil
 }
 
 func backupFile(path string) error {
