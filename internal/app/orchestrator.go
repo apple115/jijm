@@ -325,6 +325,7 @@ func (a *App) markUndeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = true
+			a.persistChatFields(c, c.items[i], map[string]any{"undelivered": true})
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -340,6 +341,7 @@ func (a *App) markDeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = false
+			a.persistChatFields(c, c.items[i], map[string]any{"undelivered": false})
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -1051,8 +1053,19 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	}
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
+			files := chatTextFiles(text)
+			textChanged := c.items[i].Text != text
+			filesChanged := !sameChatFileRefs(c.items[i].Files, files)
 			c.items[i].Text = text
-			c.items[i].Files = chatTextFiles(text)
+			c.items[i].Files = files
+			if textChanged {
+				a.persistChatText(c, c.items[i], text)
+			}
+			if filesChanged {
+				a.persistChatFields(c, c.items[i], map[string]any{
+					"files": chatFilesFieldValue(files),
+				})
+			}
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -1086,6 +1099,7 @@ func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage
 		Kind:       ChatTool,
 		ToolName:   name,
 		ToolDetail: toolCommand(name, input),
+		ToolInput:  input,
 		Files:      chatToolFiles(name, input),
 	})
 }
@@ -1108,14 +1122,25 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		if c.items[i].ID != itemID {
 			continue
 		}
+		ok := !isErr
+		summary := truncate(stripANSI(contentText(content)), 2000)
 		c.items[i].ToolDone = true
-		c.items[i].ToolOK = !isErr
-		c.items[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		c.items[i].ToolOK = ok
+		c.items[i].ToolSummary = summary
 		var structured json.RawMessage
 		if len(result) == 1 {
 			structured = result[0]
 		}
 		updateChatToolFiles(&c.items[i], content, structured)
+		// One batch for the whole completion: the row settles with a single
+		// document write instead of one per field.
+		a.persistChatFields(c, c.items[i], map[string]any{
+			"tool_done":    true,
+			"tool_ok":      ok,
+			"tool_unknown": false,
+			"tool_summary": summary,
+			"files":        chatFilesFieldValue(c.items[i].Files),
+		})
 		c.touchItems()
 		a.mirrorActive(c)
 		return

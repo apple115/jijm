@@ -743,7 +743,9 @@ func (a *App) detachChatUI(c *chatState) claudeSession {
 	return old
 }
 
-// appendChatItem appends one row and mirrors an active chat.
+// appendChatItem appends one row and mirrors an active chat. The row is
+// written to the chat document first so the id it returns is durable; a
+// persistence failure is reported but never drops the row from the screen.
 func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if c == nil {
 		return
@@ -757,11 +759,35 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 			item.Files = chatTextFiles(item.Text)
 		}
 	}
+	item.DocID = a.persistChatItem(c, item)
 	c.items = append(c.items, item)
 	// The chat list orders by last activity, including mobile snapshots.
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
+}
+
+// persistChatItem writes one new row to its chat document and returns the
+// document item id. Run cards are rebuilt from the live run list, and
+// transcript rows belong to a replay, so neither is conversation content.
+func (a *App) persistChatItem(c *chatState, item ChatItem) string {
+	if a.localDocs == nil || c == nil {
+		return ""
+	}
+	if item.Kind == ChatRun || strings.HasPrefix(item.ID, historyRowPrefix) {
+		return ""
+	}
+	if item.Kind == ChatNotice && item.Text == historyNotice {
+		// The replay failure notice describes a read, not the conversation;
+		// writing it would make it outlive the failure it reports.
+		return ""
+	}
+	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
+	if err != nil {
+		a.notify("保存聊天记录失败："+err.Error(), true)
+		return ""
+	}
+	return docID
 }
 
 // appendUser adds the person's message to the active conversation.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -91,7 +92,10 @@ const (
 // orchestrator's Markdown, a tool activity line, a system notice, or the
 // single card that stands for a run (docs/architecture.md 8.4, 10.1).
 type ChatItem struct {
-	ID    string
+	ID string
+	// DocID is the row's id in the chat document. It is empty for run cards
+	// and transcript-replay rows, which are not persisted.
+	DocID string
 	Kind  ChatKind
 	Text  string
 	RunID string // only for ChatRun
@@ -111,8 +115,11 @@ type ChatItem struct {
 	ToolName    string // Bash
 	ToolDetail  string // the command
 	ToolSummary string // shortened tool result
-	ToolDone    bool
-	ToolOK      bool
+	// ToolInput is the raw tool_use input kept in the chat document so the
+	// detail and file refs can be recomputed. It is not drawn.
+	ToolInput json.RawMessage
+	ToolDone  bool
+	ToolOK    bool
 	// ToolUnknown marks a replayed call whose transcript has no result.
 	// It is not running, so the view must not spin forever.
 	ToolUnknown bool

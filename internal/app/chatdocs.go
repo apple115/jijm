@@ -1,0 +1,674 @@
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"jijm/internal/doc"
+)
+
+// docRowPrefix marks a conversation row that came from a chat document. It
+// is distinct from the live id prefixes (msg:, as:, tool:, notice:) and from
+// the transcript replay prefix (hist:), so the three sources never collide.
+const docRowPrefix = "doc:"
+
+// newDocItemID is the 16-hex id of one item in a chat document.
+func newDocItemID() string { return newLocalHexID() }
+
+// LoadChatItems rebuilds the conversation from one chat document. Items are
+// ordered by (HLC, author, id), the document's own event order. It never
+// reads a transcript.
+func (s *localDocsService) LoadChatItems(chatID string) ([]ChatItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		id   string
+		item *doc.Item
+	}
+	entries := make([]entry, 0, len(chat.Items))
+	for id, item := range chat.Items {
+		entries = append(entries, entry{id: id, item: item})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		left, right := entries[i], entries[j]
+		if cmp := left.item.HLC.Compare(right.item.HLC); cmp != 0 {
+			return cmp < 0
+		}
+		if left.item.Author != right.item.Author {
+			return left.item.Author < right.item.Author
+		}
+		return left.id < right.id
+	})
+	out := make([]ChatItem, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, chatItemFromDoc(entry.id, entry.item))
+	}
+	return out, nil
+}
+
+// chatItemFromDoc maps one document item onto the UI row. A permission card
+// that was still pending when the process stopped becomes expired: only the
+// live sidecar generation could have accepted the answer.
+func chatItemFromDoc(id string, item *doc.Item) ChatItem {
+	out := ChatItem{
+		ID:    docRowPrefix + id,
+		DocID: id,
+		Kind:  ChatKind(item.Kind),
+		Text:  docItemText(item),
+	}
+	if item.CreatedMS != 0 {
+		out.Time = time.UnixMilli(item.CreatedMS)
+	}
+	if value, ok := docStringField(item, "tool_name"); ok {
+		out.ToolName = value
+	}
+	if value, ok := docStringField(item, "tool_detail"); ok {
+		out.ToolDetail = value
+	}
+	if value, ok := docStringField(item, "tool_summary"); ok {
+		out.ToolSummary = value
+	}
+	if value, ok := docBoolField(item, "tool_done"); ok {
+		out.ToolDone = value
+	}
+	if value, ok := docBoolField(item, "tool_ok"); ok {
+		out.ToolOK = value
+	}
+	if value, ok := docBoolField(item, "tool_unknown"); ok {
+		out.ToolUnknown = value
+	}
+	if value, ok := docBoolField(item, "is_err"); ok {
+		out.IsErr = value
+	}
+	if value, ok := docStringField(item, "action"); ok {
+		out.Action = value
+	}
+	if value, ok := docBoolField(item, "undelivered"); ok {
+		out.Undelivered = value
+	}
+	if value, ok := docStringField(item, "permission_state"); ok {
+		out.PermissionState = value
+	}
+	if value, ok := docStringField(item, "permission_note"); ok {
+		out.PermissionNote = value
+	}
+	if value, ok := docStringField(item, "permission_error"); ok {
+		out.PermissionError = value
+	}
+	if value, ok := docIntField(item, "permission_id"); ok {
+		out.PermissionID = value
+	}
+	out.ToolInput = docRawField(item, "tool_input")
+	out.Files = docFilesField(item, "files")
+	if len(out.Files) == 0 && out.Kind == ChatAssistant {
+		// Assistant file chips derive from the text; a document written
+		// before the files field existed still gets them.
+		out.Files = chatTextFiles(out.Text)
+	}
+	out.Questions = docQuestionsField(item, "questions")
+	out.QuestionAnswers = docAnswersField(item, "question_answers")
+	for _, blob := range item.Blobs {
+		out.Images = append(out.Images, ChatImage{
+			Name:        blob.Name,
+			MediaType:   blob.MediaType,
+			Placeholder: true,
+		})
+	}
+	if out.Kind == ChatPermission &&
+		(out.PermissionState == "" || out.PermissionState == permissionPending) {
+		out.PermissionState = permissionExpired
+	}
+	return out
+}
+
+// AppendChatItem writes one new row and its text, blobs and fields. The
+// returned id is the document item id; item.DocID is reused when set.
+func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", errLocalDocsClosed
+	}
+	docID := item.DocID
+	if docID == "" {
+		docID = newDocItemID()
+	}
+	createdMS := item.Time.UnixMilli()
+	if item.Time.IsZero() {
+		createdMS = time.Now().UnixMilli()
+	}
+	if err := s.appendChatOpLocked(chatID, "item.add", chatItemAdd{
+		ID:        docID,
+		Kind:      string(item.Kind),
+		Author:    s.deviceID,
+		CreatedMS: createdMS,
+	}); err != nil {
+		return docID, err
+	}
+	if item.Text != "" {
+		if err := s.appendChatOpLocked(chatID, "item.text", chatTextChunk{
+			ID:     docID,
+			Device: s.deviceID,
+			Seq:    1,
+			Text:   item.Text,
+		}); err != nil {
+			return docID, err
+		}
+	}
+	for i, image := range item.Images {
+		if err := s.appendChatOpLocked(chatID, "item.blob", chatBlobPayload{
+			ID:        docID,
+			BlobID:    chatBlobID(image, i),
+			Name:      image.Name,
+			MediaType: image.MediaType,
+		}); err != nil {
+			return docID, err
+		}
+	}
+	if fields := chatItemDocFields(item); len(fields) > 0 {
+		if err := s.appendChatItemFieldsLocked(chatID, docID, fields); err != nil {
+			return docID, err
+		}
+	}
+	return docID, nil
+}
+
+// SetChatItemText updates one item's text. A growing text appends only the
+// suffix chunk; any other change writes the full text as the LWW
+// text_override field, so a rewritten assistant block is not duplicated.
+func (s *localDocsService) SetChatItemText(chatID, itemID, text string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	item := chat.Items[itemID]
+	if item == nil {
+		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
+	}
+	current := docItemText(item)
+	if text == current {
+		return nil
+	}
+	_, overridden := item.Fields["text_override"]
+	if !overridden && strings.HasPrefix(text, current) {
+		if suffix := text[len(current):]; suffix != "" {
+			return s.appendChatOpLocked(chatID, "item.text", chatTextChunk{
+				ID:     itemID,
+				Device: s.deviceID,
+				Seq:    nextChatTextSeq(item, s.deviceID),
+				Text:   suffix,
+			})
+		}
+	}
+	return s.appendChatOpLocked(chatID, "item.field", chatFieldPayload{
+		ID:    itemID,
+		Field: "text_override",
+		Value: text,
+	})
+}
+
+// SetChatItemFields updates several LWW fields in one batch: one lock and
+// one goroutine-free call, not one write per field.
+func (s *localDocsService) SetChatItemFields(chatID, itemID string, fields map[string]any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	if chat.Items[itemID] == nil {
+		return fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
+	}
+	return s.appendChatItemFieldsLocked(chatID, itemID, fields)
+}
+
+func (s *localDocsService) appendChatItemFieldsLocked(chatID, itemID string, fields map[string]any) error {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := s.appendChatOpLocked(chatID, "item.field", chatFieldPayload{
+			ID:    itemID,
+			Field: key,
+			Value: fields[key],
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// appendChatOpLocked builds, logs and applies one chat op.
+func (s *localDocsService) appendChatOpLocked(chatID, typ string, payload any) error {
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	seq := chat.VV[s.deviceID] + 1
+	op, err := doc.NewOp("chat-"+chatID, s.deviceID, seq, s.nextHLC(), typ, payload)
+	if err != nil {
+		return err
+	}
+	if err := s.store.AppendChatOp(chatID, op); err != nil {
+		return fmt.Errorf("app: append chat %s op: %w", chatID, err)
+	}
+	if err := chat.Apply(op); err != nil {
+		return fmt.Errorf("app: apply chat %s op: %w", chatID, err)
+	}
+	s.noteChatOpLocked(chatID, op)
+	s.maybeCompactChatLocked(chatID)
+	return nil
+}
+
+// chatItemDocFields is the initial LWW field set of one row. Zero values are
+// omitted; a field that later changes is written explicitly by its update
+// path.
+func chatItemDocFields(item ChatItem) map[string]any {
+	fields := make(map[string]any)
+	switch item.Kind {
+	case ChatTool:
+		if item.ToolName != "" {
+			fields["tool_name"] = item.ToolName
+		}
+		if item.ToolDetail != "" {
+			fields["tool_detail"] = item.ToolDetail
+		}
+		if len(item.ToolInput) > 0 {
+			fields["tool_input"] = json.RawMessage(item.ToolInput)
+		}
+		if item.ToolSummary != "" {
+			fields["tool_summary"] = item.ToolSummary
+		}
+		if item.ToolDone {
+			fields["tool_done"] = true
+		}
+		if item.ToolOK {
+			fields["tool_ok"] = true
+		}
+		if item.ToolUnknown {
+			fields["tool_unknown"] = true
+		}
+	case ChatNotice:
+		if item.IsErr {
+			fields["is_err"] = true
+		}
+		if item.Action != "" {
+			fields["action"] = item.Action
+		}
+	case ChatPermission:
+		if item.PermissionID != 0 {
+			fields["permission_id"] = item.PermissionID
+		}
+		if item.PermissionState != "" {
+			fields["permission_state"] = item.PermissionState
+		}
+		if item.PermissionNote != "" {
+			fields["permission_note"] = item.PermissionNote
+		}
+		if item.PermissionError != "" {
+			fields["permission_error"] = item.PermissionError
+		}
+		if questions := chatQuestionsForDoc(item.Questions); len(questions) > 0 {
+			fields["questions"] = questions
+		}
+		if len(item.QuestionAnswers) > 0 {
+			fields["question_answers"] = item.QuestionAnswers
+		}
+	}
+	if files := chatFilesForDoc(item.Files); len(files) > 0 {
+		fields["files"] = files
+	}
+	if item.Undelivered {
+		fields["undelivered"] = true
+	}
+	return fields
+}
+
+// docItemText materializes an item, preferring the LWW override a rewrite
+// wrote over the append-only chunks it supersedes.
+func docItemText(item *doc.Item) string {
+	if field, ok := item.Fields["text_override"]; ok {
+		if text, ok := field.Value.(string); ok {
+			return text
+		}
+	}
+	return item.MaterializedText()
+}
+
+// nextChatTextSeq is the next per-item chunk sequence for one device.
+func nextChatTextSeq(item *doc.Item, device string) uint64 {
+	var max uint64
+	for _, chunk := range item.Text {
+		if chunk.Device == device && chunk.Seq > max {
+			max = chunk.Seq
+		}
+	}
+	return max + 1
+}
+
+// chatBlobID is the content address of one attachment. M2 stores no bytes,
+// so a placeholder with no data gets an id derived from its identity in the
+// message instead of an empty hash that would collapse every picture into
+// one ref.
+func chatBlobID(image ChatImage, index int) string {
+	if len(image.Data) > 0 {
+		sum := sha256.Sum256(image.Data)
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("placeholder\x00%s\x00%s\x00%d",
+		image.Name, image.MediaType, index)))
+	return hex.EncodeToString(sum[:])
+}
+
+func docStringField(item *doc.Item, name string) (string, bool) {
+	field, ok := item.Fields[name]
+	if !ok {
+		return "", false
+	}
+	value, ok := field.Value.(string)
+	return value, ok
+}
+
+func docBoolField(item *doc.Item, name string) (bool, bool) {
+	field, ok := item.Fields[name]
+	if !ok {
+		return false, false
+	}
+	value, ok := field.Value.(bool)
+	return value, ok
+}
+
+func docIntField(item *doc.Item, name string) (int, bool) {
+	field, ok := item.Fields[name]
+	if !ok {
+		return 0, false
+	}
+	switch value := field.Value.(type) {
+	case float64:
+		return int(value), true
+	case int:
+		return value, true
+	case json.Number:
+		n, err := value.Int64()
+		return int(n), err == nil
+	default:
+		return 0, false
+	}
+}
+
+func docRawField(item *doc.Item, name string) json.RawMessage {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func docFilesField(item *doc.Item, name string) []chatFileRef {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var stored []chatFileRefJSON
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	out := make([]chatFileRef, 0, len(stored))
+	for _, ref := range stored {
+		out = append(out, chatFileRef{
+			path:      ref.Path,
+			dir:       ref.Dir,
+			line:      ref.Line,
+			tool:      ref.Tool,
+			counted:   ref.Counted,
+			added:     ref.Added,
+			deleted:   ref.Deleted,
+			patch:     ref.Patch,
+			truncated: ref.Truncated,
+		})
+	}
+	return out
+}
+
+func docQuestionsField(item *doc.Item, name string) []ChatQuestion {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var stored []chatQuestionJSON
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil
+	}
+	out := make([]ChatQuestion, 0, len(stored))
+	for _, question := range stored {
+		options := make([]ChatQuestionOption, 0, len(question.Options))
+		for _, option := range question.Options {
+			options = append(options, ChatQuestionOption{
+				Label:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, ChatQuestion{
+			Header:      question.Header,
+			Question:    question.Question,
+			MultiSelect: question.MultiSelect,
+			Options:     options,
+		})
+	}
+	return out
+}
+
+func docAnswersField(item *doc.Item, name string) map[string]string {
+	field, ok := item.Fields[name]
+	if !ok {
+		return nil
+	}
+	raw, err := json.Marshal(field.Value)
+	if err != nil {
+		return nil
+	}
+	var answers map[string]string
+	if err := json.Unmarshal(raw, &answers); err != nil {
+		return nil
+	}
+	return answers
+}
+
+func chatFilesForDoc(refs []chatFileRef) []chatFileRefJSON {
+	if len(refs) == 0 {
+		return nil
+	}
+	out := make([]chatFileRefJSON, 0, len(refs))
+	for _, ref := range refs {
+		out = append(out, chatFileRefJSON{
+			Path:      ref.path,
+			Dir:       ref.dir,
+			Line:      ref.line,
+			Tool:      ref.tool,
+			Counted:   ref.counted,
+			Added:     ref.added,
+			Deleted:   ref.deleted,
+			Patch:     ref.patch,
+			Truncated: ref.truncated,
+		})
+	}
+	return out
+}
+
+func chatQuestionsForDoc(questions []ChatQuestion) []chatQuestionJSON {
+	if len(questions) == 0 {
+		return nil
+	}
+	out := make([]chatQuestionJSON, 0, len(questions))
+	for _, question := range questions {
+		options := make([]chatQuestionOptionJSON, 0, len(question.Options))
+		for _, option := range question.Options {
+			options = append(options, chatQuestionOptionJSON{
+				Label:       option.Label,
+				Description: option.Description,
+			})
+		}
+		out = append(out, chatQuestionJSON{
+			Header:      question.Header,
+			Question:    question.Question,
+			MultiSelect: question.MultiSelect,
+			Options:     options,
+		})
+	}
+	return out
+}
+
+// sameChatFileRefs compares two file chip lists element by element.
+func sameChatFileRefs(a, b []chatFileRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// chatFilesFieldValue is the persisted value of a files field. An empty list
+// is written explicitly so it clears chips a previous value left behind.
+func chatFilesFieldValue(files []chatFileRef) []chatFileRefJSON {
+	if stored := chatFilesForDoc(files); len(stored) > 0 {
+		return stored
+	}
+	return []chatFileRefJSON{}
+}
+
+// persistChatText records a changed row text in the chat document. It is a
+// no-op for a row that never reached a document (a run card, a transcript
+// row, or one written while the local service was unavailable).
+func (a *App) persistChatText(c *chatState, item ChatItem, text string) {
+	if a.localDocs == nil || c == nil || item.DocID == "" {
+		return
+	}
+	if err := a.localDocs.SetChatItemText(c.meta.ID, item.DocID, text); err != nil {
+		a.notify("保存聊天记录失败："+err.Error(), true)
+	}
+}
+
+// persistChatFields records changed LWW fields of one row in one batch, so a
+// tool completion costs one document write rather than one per field.
+func (a *App) persistChatFields(c *chatState, item ChatItem, fields map[string]any) {
+	if a.localDocs == nil || c == nil || item.DocID == "" || len(fields) == 0 {
+		return
+	}
+	if err := a.localDocs.SetChatItemFields(c.meta.ID, item.DocID, fields); err != nil {
+		a.notify("保存聊天记录失败："+err.Error(), true)
+	}
+}
+
+// replayChatDocHistory rebuilds a chat from its document. It goes through
+// the same merge and notice path as a transcript replay, with the chat's
+// current session and project as the request guard.
+func (a *App) replayChatDocHistory(c *chatState) {
+	if c == nil || a.localDocs == nil {
+		return
+	}
+	service := a.localDocs
+	req := &historyItem{
+		chatID:     c.meta.ID,
+		sessionID:  c.meta.SessionID,
+		projectID:  c.meta.ProjectID,
+		generation: c.generation,
+		seq:        c.seq,
+	}
+	go func() {
+		items, err := service.LoadChatItems(req.chatID)
+		a.submit(func() { a.applyChatHistory(req, items, err) })
+	}()
+}
+
+// The persisted payloads below are the doc package's chat op shapes.
+type chatItemAdd struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Author    string `json:"author"`
+	CreatedMS int64  `json:"created_ms"`
+}
+
+type chatTextChunk struct {
+	ID     string `json:"id"`
+	Device string `json:"device"`
+	Seq    uint64 `json:"seq"`
+	Text   string `json:"text"`
+}
+
+type chatFieldPayload struct {
+	ID    string `json:"id"`
+	Field string `json:"field"`
+	Value any    `json:"value"`
+}
+
+type chatBlobPayload struct {
+	ID        string `json:"id"`
+	BlobID    string `json:"blob_id"`
+	Name      string `json:"name,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+}
+
+// chatFileRefJSON is the persisted form of a file chip. chatFileRef has
+// unexported fields, so JSON would otherwise write an empty object.
+type chatFileRefJSON struct {
+	Path      string `json:"path"`
+	Dir       bool   `json:"dir,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Tool      bool   `json:"tool,omitempty"`
+	Counted   bool   `json:"counted,omitempty"`
+	Added     int    `json:"added,omitempty"`
+	Deleted   int    `json:"deleted,omitempty"`
+	Patch     string `json:"patch,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// chatQuestionJSON is the persisted form of one AskUserQuestion question.
+type chatQuestionJSON struct {
+	Header      string                  `json:"header"`
+	Question    string                  `json:"question"`
+	MultiSelect bool                    `json:"multi_select,omitempty"`
+	Options     []chatQuestionOptionJSON `json:"options,omitempty"`
+}
+
+type chatQuestionOptionJSON struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}

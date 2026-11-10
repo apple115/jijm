@@ -364,6 +364,10 @@ func (a *App) setPermissionCardStateByID(c *chatState, id, state, errText string
 		}
 		c.items[i].PermissionState = state
 		c.items[i].PermissionError = errText
+		a.persistChatFields(c, c.items[i], map[string]any{
+			"permission_state": state,
+			"permission_error": errText,
+		})
 		c.touchItems()
 		a.mirrorActive(c)
 		return
@@ -391,6 +395,9 @@ func (a *App) expirePermissionCardsFor(c *chatState) {
 	for i := range c.items {
 		if c.items[i].Kind == ChatPermission && c.items[i].PermissionState == permissionPending {
 			c.items[i].PermissionState = permissionExpired
+			a.persistChatFields(c, c.items[i], map[string]any{
+				"permission_state": permissionExpired,
+			})
 			changed = true
 		}
 	}

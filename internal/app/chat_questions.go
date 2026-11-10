@@ -256,10 +256,16 @@ func (a *App) setQuestionCardStateByID(c *chatState, id, state string, answers m
 			continue
 		}
 		c.items[i].PermissionState = state
+		fields := map[string]any{
+			"permission_state": state,
+			"permission_error": errText,
+		}
 		if answers != nil {
 			c.items[i].QuestionAnswers = answers
+			fields["question_answers"] = answers
 		}
 		c.items[i].PermissionError = errText
+		a.persistChatFields(c, c.items[i], fields)
 		c.touchItems()
 		a.mirrorActive(c)
 		return
