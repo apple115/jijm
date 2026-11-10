@@ -796,6 +796,62 @@ final class AppModelTests: XCTestCase {
         )
     }
 
+    func testChatListWriteFailureSurfacesNotice() throws {
+        let docs = try openDocs()
+        try docs.close()
+        let offline = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        offline.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+
+        XCTAssertEqual(offline.chats.map(\.id), ["chat-a"])
+        XCTAssertEqual(offline.notice, "本地文档写入失败，离线内容可能丢失")
+    }
+
+    func testTruncatedChatSnapshotKeepsRestoredHistory() throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 3, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "early"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "reply")
+        ])))
+
+        // A relaunch restores the stored thread before any host event.
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i1", "i2"])
+
+        // The host's window no longer carries the older rows. A truncated
+        // snapshot is a window, not the whole thread, so it merges.
+        restored.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "new")
+        ], truncated: true)))
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i1", "i2", "i3"])
+
+        // An untruncated snapshot is the host's full view and still replaces.
+        restored.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 5, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "new")
+        ])))
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i3"])
+    }
+
     func testDeltaUpsertUpdatesStoredTextAndFields() throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(

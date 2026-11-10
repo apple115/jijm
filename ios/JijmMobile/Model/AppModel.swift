@@ -346,12 +346,17 @@ final class AppModel {
         // so an omitted chat simply stays as it is.
         if let docs {
             for dto in payload.chats {
-                try? docs.upsertChat(
-                    id: dto.id,
-                    title: dto.title,
-                    projectID: dto.projectID,
-                    updatedAt: dto.updatedMS
-                )
+                do {
+                    try docs.upsertChat(
+                        id: dto.id,
+                        title: dto.title,
+                        projectID: dto.projectID,
+                        updatedAt: dto.updatedMS
+                    )
+                    localDocsWriteFailed = false
+                } catch {
+                    noteLocalDocsWriteFailure()
+                }
             }
         }
         let current = now()
@@ -404,7 +409,12 @@ final class AppModel {
     private func applyProjects(_ payload: ProjectsEventPayload) {
         if let docs {
             for dto in payload.projects {
-                try? docs.upsertProject(id: dto.id, name: dto.name, path: dto.path)
+                do {
+                    try docs.upsertProject(id: dto.id, name: dto.name, path: dto.path)
+                    localDocsWriteFailed = false
+                } catch {
+                    noteLocalDocsWriteFailure()
+                }
             }
         }
         projects = payload.projects.map {
@@ -439,20 +449,52 @@ final class AppModel {
 
     private func applyChat(_ payload: ChatEventPayload) {
         persist(items: payload.items, chatID: payload.chatID)
-        var items = payload.items.map(Self.message(from:))
-        // The snapshot is the host's document, which cannot hold a write it
-        // has not consumed yet. Keep queued local rows in the projection.
-        items.append(contentsOf: queuedLocalMessages(
-            chatID: payload.chatID,
-            excluding: Set(payload.items.map(\.id))
-        ))
-        threads[payload.chatID] = items
+        if payload.truncated == true {
+            mergeChatWindow(payload)
+        } else {
+            var items = payload.items.map(Self.message(from:))
+            // The snapshot is the host's document, which cannot hold a write it
+            // has not consumed yet. Keep queued local rows in the projection.
+            items.append(contentsOf: queuedLocalMessages(
+                chatID: payload.chatID,
+                excluding: Set(payload.items.map(\.id))
+            ))
+            threads[payload.chatID] = items
+        }
         loadedThreadIDs.insert(payload.chatID)
         if let version = payload.version {
             chatVersions[payload.chatID] = version
         }
         currentChatID = payload.chatID
         lastSync = now()
+    }
+
+    /// A truncated chat event carries only the host's newest window, not the
+    /// whole thread. Merge it into the restored history instead of replacing:
+    /// the older rows stay readable and a relaunch does not lose them.
+    private func mergeChatWindow(_ payload: ChatEventPayload) {
+        if !loadedThreadIDs.contains(payload.chatID) {
+            loadThread(payload.chatID)
+        }
+        var items = threads[payload.chatID] ?? []
+        var indexByID: [String: Int] = [:]
+        for (index, item) in items.enumerated() {
+            indexByID[item.id] = index
+        }
+        for item in payload.items {
+            let message = Self.message(from: item)
+            if let index = indexByID[item.id] {
+                items[index] = message
+            } else {
+                indexByID[item.id] = items.count
+                items.append(message)
+            }
+        }
+        items.append(contentsOf: queuedLocalMessages(
+            chatID: payload.chatID,
+            excluding: Set(items.map(\.id))
+        ))
+        threads[payload.chatID] = items
     }
 
     /// Applies an incremental thread update. Items replace by ID, new IDs
@@ -530,16 +572,22 @@ final class AppModel {
                         fields: fields
                     )
                 }
+                localDocsWriteFailed = false
             } catch {
                 // The document is the offline copy; a failed write must not
                 // break the live projection, but it must not be silent either:
                 // this row will not survive a relaunch.
-                if !localDocsWriteFailed {
-                    localDocsWriteFailed = true
-                    setNotice("本地文档写入失败，离线内容可能丢失")
-                }
+                noteLocalDocsWriteFailure()
             }
         }
+    }
+
+    /// One notice per failure streak: a successful write clears the flag, so a
+    /// later failure is reported again instead of staying silent forever.
+    private func noteLocalDocsWriteFailure() {
+        if localDocsWriteFailed { return }
+        localDocsWriteFailed = true
+        setNotice("本地文档写入失败，离线内容可能丢失")
     }
 
     /// Local user writes the host has not consumed yet: authored by this
@@ -1088,9 +1136,19 @@ final class AppModel {
             // The write is the chat's newest activity; the list row must show
             // it now and after a relaunch, not only the thread.
             let sentAt = Int64(now().timeIntervalSince1970 * 1000)
-            try? docs.upsertChat(id: chatID, updatedAt: sentAt)
+            var rowStored = true
+            do {
+                try docs.upsertChat(id: chatID, updatedAt: sentAt)
+            } catch {
+                // The message is stored; only the list row's time and preview
+                // are stale. Say so instead of claiming a clean save.
+                rowStored = false
+                noteLocalDocsWriteFailure()
+            }
             refreshChatRow(chatID: chatID, preview: Self.previewLine(text), updatedMS: sentAt)
-            setNotice("已保存在本地，等待 host")
+            if rowStored {
+                setNotice("已保存在本地，等待 host")
+            }
             return true
         } catch {
             // The append failed, so nothing was stored; the old disconnected
@@ -1121,7 +1179,11 @@ final class AppModel {
             return
         }
         let attempt = (item.exec?.attempt ?? 0) + 1
-        try? docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
+        do {
+            try docs.retryChatItem(chatID, itemID: itemID, attempt: attempt)
+        } catch {
+            noteLocalDocsWriteFailure()
+        }
     }
 
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async {
