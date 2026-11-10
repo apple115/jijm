@@ -1,0 +1,38 @@
+{
+  "projects": [
+    {
+      "id": "p1",
+      "name": "jijm",
+      "path": "/Users/apple115/Develop/jijm",
+      "created": 1760000000
+    },
+    {
+      "id": "p2",
+      "name": "remote-app",
+      "machine": "studio",
+      "path": "/srv/app",
+      "created": 1760000100
+    }
+  ],
+  "chats": [
+    {
+      "id": "c1",
+      "title": "Fix the parser",
+      "session_id": "sess-1",
+      "project_id": "p1",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "mode": "dontAsk",
+      "created": 1760000200,
+      "updated": 1760000300000
+    },
+    {
+      "id": "c2",
+      "title": "Remote session",
+      "project_id": "p2",
+      "model": "claude-sonnet-5-5",
+      "created": 1760000400,
+      "updated": 1760000400000
+    }
+  ]
+}
