@@ -729,7 +729,9 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(restored.projects.map(\.id), ["p1"])
         XCTAssertEqual(restored.projects.first?.name, "jijm")
         XCTAssertEqual(restored.projects.first?.path, "/jijm")
-        XCTAssertFalse(restored.projects.first?.machine?.isEmpty ?? true)
+        // The project carries no hostID, so it belongs to this phone's own
+        // host row; the phone's hostname would be a wrong machine label.
+        XCTAssertNil(restored.projects.first?.machine)
         XCTAssertEqual(
             restored.messages(for: "chat-a").map(\.kind),
             [.user("cached"), .orchestrator("first line\nsecond line")]
@@ -905,6 +907,165 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(accepted)
         XCTAssertTrue(fake.sent.isEmpty)
         XCTAssertEqual(model.notice, "未连接 Mac，无法发送")
+    }
+
+    // MARK: - Offline composer
+
+    private func handleOneChat() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+    }
+
+    func testCanSendOfflineWithLocalChatAllowsTextOnly() {
+        handleOneChat()
+        XCTAssertFalse(model.connection.isReady)
+
+        XCTAssertTrue(model.canSend(chatID: "chat-a", hasText: true, hasImages: false))
+        XCTAssertFalse(
+            model.canSend(chatID: "chat-a", hasText: false, hasImages: true),
+            "pictures cannot be queued without a blob store"
+        )
+        XCTAssertFalse(model.canSend(chatID: "chat-a", hasText: true, hasImages: true))
+        XCTAssertFalse(model.canSend(chatID: "chat-a", hasText: false, hasImages: false))
+    }
+
+    func testCanSendOfflineWithoutLocalChatIsRefused() {
+        XCTAssertFalse(model.canSend(chatID: "chat-missing", hasText: true, hasImages: false))
+    }
+
+    func testCanSendConnectedAllowsTextAndImages() {
+        model.handle(.state(.ready))
+
+        XCTAssertTrue(model.canSend(chatID: "chat-missing", hasText: true, hasImages: false))
+        XCTAssertTrue(model.canSend(chatID: "chat-missing", hasText: false, hasImages: true))
+        XCTAssertFalse(model.canSend(chatID: "chat-missing", hasText: false, hasImages: false))
+    }
+
+    func testComposerPlaceholderFollowsConnectionAndLocalRow() {
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-a"), "未连接")
+
+        handleOneChat()
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-a"), "离线 · 保存在本地")
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-missing"), "未连接")
+
+        model.handle(.state(.ready))
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-missing"), "回复编排器…")
+    }
+
+    func testOfflineBannerTextKeepsTheLocalPromiseAcrossRetries() {
+        model.handle(.state(.disconnected))
+        XCTAssertEqual(model.offlineBannerText, "未连接 Mac")
+
+        model.handle(.state(.reconnecting(attempt: 4)))
+        XCTAssertEqual(model.offlineBannerText, "未连接 · 正在重试（第 4 次）")
+
+        model.handle(.state(.unpaired))
+        XCTAssertEqual(model.offlineBannerText, "未连接 · 显示上次同步的内容")
+
+        handleOneChat()
+        model.handle(.state(.disconnected))
+        XCTAssertEqual(model.offlineBannerText, "离线 · 本地可用")
+
+        model.handle(.state(.reconnecting(attempt: 4)))
+        XCTAssertEqual(model.offlineBannerText, "离线 · 本地可用 · 正在重试")
+    }
+
+    // MARK: - Queued writes across snapshots
+
+    func testFullChatSnapshotKeepsQueuedOfflineMessage() async throws {
+        handleOneChat()
+        let accepted = await model.send("离线消息", chatID: "chat-a")
+        XCTAssertTrue(accepted)
+        let localID = try XCTUnwrap(model.messages(for: "chat-a").first?.id)
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 7, items: [
+            ChatItemPayload(id: "h1", kind: "user", text: "host message"),
+            ChatItemPayload(id: "h2", kind: "assistant", text: "host reply")
+        ])))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.id), ["h1", "h2", localID])
+        XCTAssertEqual(messages.last?.kind, .user("离线消息"))
+        XCTAssertEqual(messages.last?.itemStatus, .pendingSync)
+    }
+
+    func testFullChatSnapshotKeepsQueuedMessagesInHLCorder() async {
+        handleOneChat()
+        _ = await model.send("离线一", chatID: "chat-a")
+        _ = await model.send("离线二", chatID: "chat-a")
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 7, items: [
+            ChatItemPayload(id: "h1", kind: "assistant", text: "host reply")
+        ])))
+
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.kind), [
+            .orchestrator("host reply"),
+            .user("离线一"),
+            .user("离线二")
+        ])
+    }
+
+    func testResetDeltaKeepsQueuedOfflineMessage() async {
+        handleOneChat()
+        _ = await model.send("离线消息", chatID: "chat-a")
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "old")
+        ])))
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 9,
+            upsert: [
+                ChatItemPayload(id: "i9", kind: "assistant", text: "new")
+            ],
+            remove: ["i1"],
+            reset: true
+        )))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.kind), [.orchestrator("new"), .user("离线消息")])
+        XCTAssertEqual(messages.last?.itemStatus, .pendingSync)
+    }
+
+    func testFullChatSnapshotWithoutLocalWritesProjectsPayloadOnly() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 1, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "one"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "two")
+        ])))
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 2, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "three")
+        ])))
+
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.id), ["i3"])
+    }
+
+    func testRestoreReportsUnknownMachineForPhoneHostedProject() throws {
+        let docs = try openDocs()
+        try docs.upsertProject(id: "p-phone", name: "Phone", hostID: docs.deviceID)
+        try docs.upsertProject(id: "p-mac", name: "Mac", hostID: "hhhhhhhhhhhhhhhh")
+        try docs.close()
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+
+        XCTAssertNil(
+            restored.projects.first { $0.id == "p-phone" }?.machine,
+            "a project owned by this phone must not be labelled with its hostname"
+        )
+        XCTAssertEqual(
+            restored.projects.first { $0.id == "p-mac" }?.machine,
+            "hhhhhhhhhhhhhhhh"
+        )
     }
 
     func testOpenChatAfterRestoreRequestsFullThread() async throws {

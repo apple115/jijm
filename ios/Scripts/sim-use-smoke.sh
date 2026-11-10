@@ -1300,7 +1300,7 @@ step "Fixture stops: offline banner"
 stop_fixture
 wait_for_id "chats.offline"
 describe
-assert_label "chats.offline" "未连接"
+assert_label "chats.offline" "离线 · 本地可用"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.ship-preview-2"
 pass "offline banner shown and cached chats kept"

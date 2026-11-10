@@ -196,12 +196,15 @@ final class AppModel {
                 return left.key < right.key
             }
             .map { (id, project) in
-                let hostName = snapshot.hosts[project.hostId]?.name
+                // The phone's own host row describes the phone, not the
+                // machine the project lives on; an unknown machine is honest,
+                // its own hostname is not.
                 let machine: String?
-                if let hostName, !hostName.isEmpty {
-                    machine = hostName
+                if !project.hostId.isEmpty, project.hostId != docs.deviceID {
+                    let hostName = snapshot.hosts[project.hostId]?.name ?? ""
+                    machine = hostName.isEmpty ? project.hostId : hostName
                 } else {
-                    machine = project.hostId.isEmpty ? nil : project.hostId
+                    machine = nil
                 }
                 return ProjectSummary(
                     id: id,
@@ -429,7 +432,14 @@ final class AppModel {
 
     private func applyChat(_ payload: ChatEventPayload) {
         persist(items: payload.items, chatID: payload.chatID)
-        threads[payload.chatID] = payload.items.map(Self.message(from:))
+        var items = payload.items.map(Self.message(from:))
+        // The snapshot is the host's document, which cannot hold a write it
+        // has not consumed yet. Keep queued local rows in the projection.
+        items.append(contentsOf: queuedLocalMessages(
+            chatID: payload.chatID,
+            excluding: Set(payload.items.map(\.id))
+        ))
+        threads[payload.chatID] = items
         loadedThreadIDs.insert(payload.chatID)
         if let version = payload.version {
             chatVersions[payload.chatID] = version
@@ -450,6 +460,12 @@ final class AppModel {
             items = payload.upsert
                 .filter { !removed.contains($0.id) }
                 .map(Self.message(from:))
+            // A reset replaces the projection with the host's view; a queued
+            // local write is absent from it until the desktop consumes it.
+            items.append(contentsOf: queuedLocalMessages(
+                chatID: payload.chatID,
+                excluding: Set(payload.upsert.map(\.id)).union(removed)
+            ))
         } else {
             if !loadedThreadIDs.contains(payload.chatID) {
                 loadThread(payload.chatID)
@@ -512,6 +528,26 @@ final class AppModel {
                 // break the live projection.
             }
         }
+    }
+
+    /// Local user writes the host has not consumed yet: authored by this
+    /// phone, no execution state, and absent from a snapshot or reset. They
+    /// stay appended after the payload in document (HLC) order so an open
+    /// thread never loses a queued message when the connection returns.
+    private func queuedLocalMessages(
+        chatID: String,
+        excluding payloadIDs: Set<String>
+    ) -> [ChatMessage] {
+        guard let docs,
+              let stored = try? docs.loadChatItems(chatID) else { return [] }
+        return stored
+            .filter { item in
+                item.kind == "user"
+                    && item.author == docs.deviceID
+                    && item.exec == nil
+                    && !payloadIDs.contains(item.id)
+            }
+            .map { message(fromStored: $0) }
     }
 
     /// The chat row's host, or "host" when the row only carries this phone's
@@ -778,6 +814,50 @@ final class AppModel {
         loadedThreadIDs.insert(chatID)
         guard let docs, let items = try? docs.loadChatItems(chatID) else { return }
         threads[chatID] = items.map { message(fromStored: $0) }
+    }
+
+    /// Whether the composer may send the current draft. Offline, a text-only
+    /// draft can queue into a chat that has a live local row; pictures still
+    /// need the connection until the phone has a blob store, so a draft with
+    /// attachments is never sendable offline.
+    func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
+        guard hasText || hasImages else { return false }
+        if connection.isReady { return true }
+        return hasText && !hasImages && hasLocalChatRow(chatID)
+    }
+
+    /// The composer's placeholder states the local-first promise while the
+    /// host is away: a restored chat keeps accepting text.
+    func composerPlaceholder(chatID: String) -> String {
+        if connection.isReady { return "回复编排器…" }
+        return hasLocalChatRow(chatID) ? "离线 · 保存在本地" : "未连接"
+    }
+
+    /// The chat list banner's copy. Restored content is readable and writable
+    /// whenever the host is away; a retry adds that detail without taking the
+    /// promise away.
+    var offlineBannerText: String {
+        let hasLocalContent = !chats.isEmpty
+        let paired = pairing != nil || connection.isPaired
+        switch connection {
+        case .reconnecting(let attempt):
+            if paired, hasLocalContent {
+                return "离线 · 本地可用 · 正在重试"
+            }
+            return "未连接 · 正在重试（第 \(attempt) 次）"
+        default:
+            if !paired {
+                return "未连接 · 显示上次同步的内容"
+            }
+            return hasLocalContent ? "离线 · 本地可用" : "未连接 Mac"
+        }
+    }
+
+    /// A live local chat row: present in the workspace document and not
+    /// tombstoned. Writing a queued message needs one.
+    private func hasLocalChatRow(_ chatID: String) -> Bool {
+        guard let docs else { return false }
+        return docs.workspaceSnapshot().chats[chatID]?.deleted == false
     }
 
     func terminalText(for runID: String) -> String? {

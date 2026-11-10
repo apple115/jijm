@@ -53,11 +53,11 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        model.connection.isReady
-            && !isSending
-            && (
-                !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || !attachments.isEmpty
+        !isSending
+            && model.canSend(
+                chatID: chatID,
+                hasText: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                hasImages: !attachments.isEmpty
             )
     }
 
@@ -725,7 +725,7 @@ struct ChatView: View {
                 .padding(.bottom, 6)
 
                 TextField(
-                    model.connection.isReady ? "回复编排器…" : "未连接",
+                    model.composerPlaceholder(chatID: chatID),
                     text: $draft,
                     axis: .vertical
                 )
@@ -736,7 +736,6 @@ struct ChatView: View {
                     .lineLimit(1...4)
                     .submitLabel(.send)
                     .onSubmit(sendDraft)
-                    .disabled(!model.connection.isReady)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(minHeight: 42)

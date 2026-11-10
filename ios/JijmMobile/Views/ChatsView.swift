@@ -113,16 +113,9 @@ struct ChatsView: View {
     }
 
     private var offlineText: String {
-        switch model.connection {
-        case .reconnecting(let attempt):
-            return "未连接 · 正在重试（第 \(attempt) 次）"
-        default:
-            if model.pairing == nil {
-                return "未连接 · 显示上次同步的内容"
-            }
-            // A paired phone with a restored list can read and write locally.
-            return model.chats.isEmpty ? "未连接 Mac" : "离线 · 本地可用"
-        }
+        // A paired phone with restored content can read and write locally;
+        // retries add detail without replacing that promise.
+        model.offlineBannerText
     }
 
     // MARK: - Header
