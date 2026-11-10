@@ -452,6 +452,18 @@ func TestRelayTeardownRefusesLateStreams(t *testing.T) {
 	}
 	opened.Wait()
 
+	// Streams opened before teardown were served on their own goroutines;
+	// drain their signals so the late open below is the only possible new
+	// one on the channel.
+	for {
+		select {
+		case <-served:
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		break
+	}
+
 	relay.mu.Lock()
 	streams := len(relay.streams)
 	relay.mu.Unlock()
