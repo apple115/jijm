@@ -5,7 +5,7 @@ import XCTest
 /// Fake transport surface. Events are delivered either through `push` (the
 /// real AsyncStream path) or by calling `model.handle` directly so assertions
 /// are deterministic.
-final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
+class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     let events: AsyncStream<ClientEvent>
     private let continuation: AsyncStream<ClientEvent>.Continuation
 

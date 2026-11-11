@@ -22,7 +22,10 @@ final class AppModel {
     /// connected.
     private(set) var connectionPath: ConnectionPath?
     private(set) var lastSync: Date?
+    /// The last-used host, kept as the single pairing older views read.
     private(set) var pairing: JijmPairing?
+    /// Every paired host in vault order. `pairing` is the last-used entry.
+    private(set) var pairings: [JijmPairing] = []
     /// True while a pairing link is being saved and the first connection
     /// attempt runs. The pairing sheet reads it so a link delivered by the
     /// system camera and a pasted link show the same progress state.
@@ -104,16 +107,22 @@ final class AppModel {
     private static let computerProfileKey = "jijm.computer.profile"
     private static let computerProfileManualKey = "jijm.computer.profileManual"
 
-    private let client: any JijmClientProtocol
+    /// The single injected client used by tests and previews. Production runs
+    /// through `pool`, which owns one client per paired host.
+    private let client: (any JijmClientProtocol)?
+    /// One client and one sync session per host (spec 8.1, 8.4).
+    private let pool: HostPool?
     private let now: () -> Date
     private let calendar: Calendar
     /// The phone's durable document store; nil when it could not be opened.
     private let docs: LocalDocs?
     private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
-    /// Runs one document sync session per ready state. Nil with fake clients
-    /// that do not implement the sync transport or when docs failed to open.
+    /// Runs one document sync session per ready state in single-client mode.
+    /// The pool owns one coordinator per host in production.
     private var syncCoordinator: SyncCoordinator?
+    /// Last-seen sync epoch per host, so a chat opens with the right epoch.
+    private var syncEpochByHost: [String: String] = [:]
     /// The in-flight flush of queued local writes. One at a time keeps the
     /// host's chat order and avoids two sends racing on the same row.
     private var flushTask: Task<Void, Never>?
@@ -141,7 +150,8 @@ final class AppModel {
     static let chatImageLimit = 32
 
     init(
-        client: any JijmClientProtocol = JijmClient(),
+        client: (any JijmClientProtocol)? = nil,
+        pool: HostPool? = nil,
         now: @escaping () -> Date = Date.init,
         calendar: Calendar = .current,
         docs: LocalDocs? = nil,
@@ -170,7 +180,20 @@ final class AppModel {
         } else {
             localDocs = try? LocalDocs()
         }
+
+        // Production runs one client per paired host. Tests keep injecting a
+        // single fake client so the existing view-state tests stay direct.
+        let resolvedPool: HostPool?
+        if let pool {
+            resolvedPool = pool
+        } else if client == nil {
+            resolvedPool = HostPool(vault: KeychainHostVault(), docs: localDocs)
+        } else {
+            resolvedPool = nil
+        }
+        self.pool = resolvedPool
         self.docs = localDocs
+
         if let localDocs {
             if let warning = localDocs.loadWarning {
                 self.notice = warning
@@ -179,11 +202,24 @@ final class AppModel {
             self.localDocsUnavailable = true
             self.notice = "本地文档不可用，离线内容不会保存"
         }
+
+        if let resolvedPool {
+            resolvedPool.onNotice = { [weak self] notice in
+                Task { @MainActor [weak self] in
+                    self?.setNotice(notice.text)
+                }
+            }
+            pairings = resolvedPool.pairings
+            pairing = resolvedPool.currentPairing()
+            connection = resolvedPool.aggregateState
+        }
+
         // Restore synchronously: the chat list and projects should exist on
         // the first frame, before the event loop or the network does anything.
         restoreFromDocs()
         startEventLoop()
-        if let localDocs, let syncClient = client as? any SyncClient {
+        if resolvedPool == nil, let localDocs, let client,
+           let syncClient = client as? any SyncClient {
             syncCoordinator = SyncCoordinator(
                 transport: syncClient,
                 docs: localDocs,
@@ -195,14 +231,54 @@ final class AppModel {
                 }
             )
         }
-        Task { [weak self] in
-            guard let self else { return }
-            let state = await self.client.currentState()
-            if self.connection == .unpaired, state != .unpaired {
-                self.connection = state
+        if resolvedPool == nil, let client {
+            Task { [weak self, client] in
+                guard let self else { return }
+                let state = await client.currentState()
+                if self.connection == .unpaired, state != .unpaired {
+                    self.connection = state
+                }
+                self.pairing = await client.currentPairing()
+                if let pairing = self.pairing {
+                    self.pairings = [pairing]
+                }
             }
-            self.pairing = await self.client.currentPairing()
         }
+    }
+
+    /// The client for a chat: its bound host, or the last-used host for an
+    /// unbound chat. Single-client mode always answers with the injected fake.
+    private func chatClient(_ chatID: String) -> (any JijmClientProtocol)? {
+        if let pool {
+            return pool.client(forChat: chatID)
+        }
+        return client
+    }
+
+    /// The client for host-wide calls (shell, computer, git, runs, new chat).
+    private func globalClient() -> (any JijmClientProtocol)? {
+        if let pool {
+            return pool.lastUsedClient()
+        }
+        return client
+    }
+
+    /// Whether the host bound to this chat is ready. An unbound chat uses the
+    /// aggregate state.
+    private func isChatHostReady(_ chatID: String) -> Bool {
+        guard let pool else { return connection.isReady }
+        if let hostID = pool.hostID(forChat: chatID) {
+            return pool.state(for: hostID).isReady
+        }
+        return connection.isReady
+    }
+
+    /// The hello epoch of the host that owns this chat.
+    private func chatEpoch(_ chatID: String) -> String? {
+        guard let pool, let hostID = pool.hostID(forChat: chatID) else {
+            return syncEpoch
+        }
+        return syncEpochByHost[hostID] ?? syncEpoch
     }
 
     /// Projects the workspace document into the list and project rows.
@@ -288,9 +364,19 @@ final class AppModel {
     }
 
     private func startEventLoop() {
+        if let pool {
+            eventsTask = Task { [weak self] in
+                guard let self else { return }
+                for await hostEvent in pool.events {
+                    self.handle(hostEvent: hostEvent)
+                }
+            }
+            return
+        }
+        guard let client else { return }
         eventsTask = Task { [weak self] in
             guard let self else { return }
-            for await event in self.client.events {
+            for await event in client.events {
                 self.handle(event)
             }
         }
@@ -298,34 +384,30 @@ final class AppModel {
 
     // MARK: - Event application
 
+    /// Applies one host's event. Connection state is aggregated across hosts;
+    /// chat events only land when the chat's workspace row names that host.
+    func handle(hostEvent: HostEvent) {
+        guard let pool else {
+            handle(hostEvent.event)
+            return
+        }
+        if case .state = hostEvent.event {
+            applyConnectionState(pool.aggregateState)
+            return
+        }
+        guard shouldApply(hostEvent.event, from: hostEvent.hostID) else { return }
+        handle(hostEvent.event, from: hostEvent.hostID)
+    }
+
     /// Internal so tests can drive events deterministically.
-    func handle(_ event: ClientEvent) {
+    func handle(_ event: ClientEvent, from hostID: String? = nil) {
         switch event {
         case .state(let state):
-            connection = state
-            if state.isReady {
-                lastSync = now()
-                refreshConnectionPath()
-                startQueuedFlush()
-                syncCoordinator?.connectionBecameReady()
-            } else {
-                // A new connection is a new chance to deliver a row whose
-                // earlier reply was lost.
-                flushedItemIDs.removeAll()
-                connectionPath = nil
-                // Both projections describe the live desktop; do not show
-                // them as current while the connection is down. The last
-                // computer frame and the chosen window stay for offline use.
-                chatSettings.removeAll()
-                gitStates.removeAll()
-                gitDiffs.removeAll()
-                computerState = nil
-                computerWatching = false
-            }
+            applyConnectionState(state)
         case .chats(let payload):
-            applyChats(payload)
+            applyChats(payload, from: hostID)
         case .runs(let payload):
-            applyRuns(payload)
+            applyRuns(payload, from: hostID)
         case .projects(let payload):
             applyProjects(payload)
         case .chat(let payload):
@@ -337,11 +419,14 @@ final class AppModel {
         case .shell(let payload):
             applyShell(payload)
         case .hello(let payload):
-            if let version = payload.serverVersion {
+            if let version = payload.serverVersion, isPrimaryHost(hostID) {
                 serverVersion = version
             }
-            if let epoch = payload.syncEpoch, epoch != syncEpoch {
-                syncEpoch = epoch
+            if let epoch = payload.syncEpoch {
+                syncEpochByHost[hostID ?? ""] = epoch
+                if isPrimaryHost(hostID) {
+                    syncEpoch = epoch
+                }
             }
             lastSync = now()
         case .notice(let payload):
@@ -357,22 +442,88 @@ final class AppModel {
         }
     }
 
+    private func applyConnectionState(_ state: ConnectionState) {
+        connection = state
+        if state.isReady {
+            lastSync = now()
+            refreshConnectionPath()
+            startQueuedFlush()
+            syncCoordinator?.connectionBecameReady()
+        } else {
+            // A new connection is a new chance to deliver a row whose earlier
+            // reply was lost.
+            flushedItemIDs.removeAll()
+            connectionPath = nil
+            // Both projections describe the live desktop; do not show them as
+            // current while the connection is down. The last computer frame
+            // and the chosen window stay for offline use.
+            chatSettings.removeAll()
+            gitStates.removeAll()
+            gitDiffs.removeAll()
+            computerState = nil
+            computerWatching = false
+        }
+    }
+
+    /// A chat event belongs to the host when its workspace row names that
+    /// host. Unknown/unbound rows are accepted so the first event can create
+    /// the projection.
+    private func shouldApply(_ event: ClientEvent, from hostID: String) -> Bool {
+        guard pool != nil else { return true }
+        switch event {
+        case .chat(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        case .chatDelta(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        case .chatSettings(let payload):
+            return chatBelongs(payload.chatID, to: hostID)
+        default:
+            return true
+        }
+    }
+
+    private func chatBelongs(_ chatID: String, to hostID: String?) -> Bool {
+        guard pool != nil, let hostID else { return true }
+        guard let rowHost = pool?.hostID(forChat: chatID) else { return true }
+        return rowHost == hostID
+    }
+
+    /// App-level singletons (server version, sync epoch) follow the last-used
+    /// host; a single-client event has no host id and always applies.
+    private func isPrimaryHost(_ hostID: String?) -> Bool {
+        guard let pool, let hostID else { return true }
+        return hostID == pool.lastUsedID
+    }
+
     /// The client knows which candidate won; read it once per ready state so
     /// Settings can label the path without a second event type.
     private func refreshConnectionPath() {
         Task { [weak self] in
             guard let self else { return }
-            let path = await self.client.currentConnectionPath()
+            let path: ConnectionPath?
+            if let pool = self.pool {
+                guard let client = pool.readyClient() else {
+                    self.connectionPath = nil
+                    return
+                }
+                path = await client.currentConnectionPath()
+            } else if let client = self.client {
+                path = await client.currentConnectionPath()
+            } else {
+                self.connectionPath = nil
+                return
+            }
             guard self.connection.isReady else { return }
             self.connectionPath = path
         }
     }
 
-    private func applyChats(_ payload: ChatsEventPayload) {
+    private func applyChats(_ payload: ChatsEventPayload, from hostID: String? = nil) {
         // A payload from one host must not tombstone rows another host owns,
         // so an omitted chat simply stays as it is.
+        let dtos = payload.chats.filter { chatBelongs($0.id, to: hostID) }
         if let docs {
-            for dto in payload.chats {
+            for dto in dtos {
                 do {
                     try docs.upsertChat(
                         id: dto.id,
@@ -387,7 +538,7 @@ final class AppModel {
             }
         }
         let current = now()
-        let mapped = payload.chats.map { dto -> ChatSummary in
+        let mapped = dtos.map { dto -> ChatSummary in
             let updated = dto.updatedMS.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? current
             return ChatSummary(
                 id: dto.id,
@@ -405,7 +556,21 @@ final class AppModel {
             )
         }
         notifyNewAttention(mapped)
-        chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
+        if pool != nil {
+            // Each host owns its rows; merge so one host's list cannot erase
+            // another host's chats.
+            var merged = chats
+            for summary in mapped {
+                if let index = merged.firstIndex(where: { $0.id == summary.id }) {
+                    merged[index] = summary
+                } else {
+                    merged.append(summary)
+                }
+            }
+            chats = merged.sorted { $0.updatedMS > $1.updatedMS }
+        } else {
+            chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
+        }
         rebuildFilters()
         lastSync = current
     }
@@ -444,15 +609,32 @@ final class AppModel {
                 }
             }
         }
-        projects = payload.projects.map {
+        let mapped = payload.projects.map {
             ProjectSummary(id: $0.id, name: $0.name, machine: $0.machine, path: $0.path)
+        }
+        if pool != nil {
+            var merged = projects
+            for project in mapped {
+                if let index = merged.firstIndex(where: { $0.id == project.id }) {
+                    merged[index] = project
+                } else {
+                    merged.append(project)
+                }
+            }
+            projects = merged
+        } else {
+            projects = mapped
         }
         rebuildFilters()
         lastSync = now()
     }
 
-    private func applyRuns(_ payload: RunsEventPayload) {
-        runs = payload.runs.map { dto in
+    private func applyRuns(_ payload: RunsEventPayload, from hostID: String? = nil) {
+        let dtos = payload.runs.filter { dto in
+            guard let chatID = dto.chatID, !chatID.isEmpty else { return true }
+            return chatBelongs(chatID, to: hostID)
+        }
+        let mapped = dtos.map { dto in
             Run(
                 id: dto.id,
                 name: dto.name ?? dto.terminal ?? dto.id,
@@ -470,6 +652,19 @@ final class AppModel {
                 terminalText: terminalTexts[dto.id] ?? "",
                 createdMS: dto.createdMS ?? 0
             )
+        }
+        if pool != nil {
+            var merged = runs
+            for run in mapped {
+                if let index = merged.firstIndex(where: { $0.id == run.id }) {
+                    merged[index] = run
+                } else {
+                    merged.append(run)
+                }
+            }
+            runs = merged
+        } else {
+            runs = mapped
         }
         lastSync = now()
     }
@@ -957,7 +1152,7 @@ final class AppModel {
     /// attachments is never sendable offline.
     func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
         guard hasText || hasImages else { return false }
-        if connection.isReady { return true }
+        if isChatHostReady(chatID) { return true }
         // Offline, text and pictures both queue into the local document; a
         // chat with no local row still has nowhere to store them.
         return hasLocalChatRow(chatID)
@@ -966,7 +1161,7 @@ final class AppModel {
     /// The composer's placeholder states the local-first promise while the
     /// host is away: a restored chat keeps accepting text.
     func composerPlaceholder(chatID: String) -> String {
-        if connection.isReady { return "回复编排器…" }
+        if isChatHostReady(chatID) { return "回复编排器…" }
         return hasLocalChatRow(chatID) ? "离线 · 保存在本地" : "未连接"
     }
 
@@ -1041,9 +1236,16 @@ final class AppModel {
     /// connection, and applies the settled state. Pull-to-refresh on the runs
     /// page awaits this; `connect()` is the fire-and-forget form.
     func refresh() async {
-        pairing = await client.currentPairing()
-        await client.connect()
-        connection = await client.currentState()
+        if let pool {
+            await pool.connect()
+            pairing = pool.currentPairing()
+            pairings = pool.pairings
+            connection = pool.aggregateState
+        } else if let client {
+            pairing = await client.currentPairing()
+            await client.connect()
+            connection = await client.currentState()
+        }
         if connection.isReady {
             lastSync = now()
         }
@@ -1058,17 +1260,40 @@ final class AppModel {
     func disconnect() {
         Task { [weak self] in
             guard let self else { return }
-            await self.client.disconnect()
-            self.connection = await self.client.currentState()
+            if let pool = self.pool {
+                await pool.disconnect()
+                self.connection = pool.aggregateState
+                return
+            }
+            guard let client = self.client else { return }
+            await client.disconnect()
+            self.connection = await client.currentState()
         }
     }
 
     func pair(with pairing: JijmPairing) async -> Bool {
         pairingInFlight = true
         defer { pairingInFlight = false }
+        if let pool {
+            do {
+                let ready = try await pool.pair(with: pairing)
+                self.pairing = pool.currentPairing()
+                self.pairings = pool.pairings
+                self.connection = pool.aggregateState
+                return ready
+            } catch {
+                setNotice("配对失败：\(errorText(error))")
+                return false
+            }
+        }
+        guard let client else {
+            setNotice("配对失败：未连接 Mac")
+            return false
+        }
         do {
             try await client.pair(with: pairing)
             self.pairing = pairing
+            self.pairings = [pairing]
             await client.connect()
             connection = await client.currentState()
             // Saving the link can succeed while the first connection attempt
@@ -1088,43 +1313,64 @@ final class AppModel {
         return await pair(with: pairing)
     }
 
-    func unpair() {
+    /// Removes the current (last-used) host, or every host when `all` is
+    /// true. Removing one host keeps the others connected.
+    func unpair(all: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
-            await self.client.unpair()
+            if let pool = self.pool {
+                await pool.unpair(all: all)
+                self.pairings = pool.pairings
+                self.pairing = pool.currentPairing()
+                self.connection = pool.aggregateState
+                if pool.pairings.isEmpty {
+                    self.clearProjections()
+                }
+                return
+            }
+            guard let client = self.client else { return }
+            await client.unpair()
             self.pairing = nil
-            self.connection = await self.client.currentState()
-            self.chats = []
-            self.runs = []
-            self.threads = [:]
-            self.projects = []
-            self.terminalTexts = [:]
-            self.shellStatus = nil
-            self.shellText = ""
-            self.shellWatched = false
-            self.filters = [.all]
-            self.loadedThreadIDs = []
-            self.chatVersions = [:]
-            self.syncEpoch = nil
-            self.seenAttention = [:]
-            self.chatSettings = [:]
-            self.gitStates = [:]
-            self.gitDiffs = [:]
-            self.chatImages = [:]
-            self.chatImagesLoading = []
-            self.chatImageOrder = []
-            self.computerWindows = []
-            self.computerState = nil
-            self.computerFrame = nil
-            self.computerFrameSeq = 0
-            self.computerFrameAt = nil
-            self.computerWatchStartedAt = nil
-            self.computerSelectedWindowID = nil
-            self.computerWatchDesired = false
-            self.computerWatching = false
-            self.computerResumeWindowID = nil
-            self.computerEffectiveProfile = self.computerProfile
+            self.pairings = []
+            self.connection = await client.currentState()
+            self.clearProjections()
         }
+    }
+
+    /// Drops every live projection. Host-independent document data (chats,
+    /// threads) is reread from `docs` on the next access.
+    private func clearProjections() {
+        chats = []
+        runs = []
+        threads = [:]
+        projects = []
+        terminalTexts = [:]
+        shellStatus = nil
+        shellText = ""
+        shellWatched = false
+        filters = [.all]
+        loadedThreadIDs = []
+        chatVersions = [:]
+        syncEpoch = nil
+        syncEpochByHost = [:]
+        seenAttention = [:]
+        chatSettings = [:]
+        gitStates = [:]
+        gitDiffs = [:]
+        chatImages = [:]
+        chatImagesLoading = []
+        chatImageOrder = []
+        computerWindows = []
+        computerState = nil
+        computerFrame = nil
+        computerFrameSeq = 0
+        computerFrameAt = nil
+        computerWatchStartedAt = nil
+        computerSelectedWindowID = nil
+        computerWatchDesired = false
+        computerWatching = false
+        computerResumeWindowID = nil
+        computerEffectiveProfile = computerProfile
     }
 
     func openChat(_ chatID: String) async {
@@ -1134,16 +1380,21 @@ final class AppModel {
         // A version learned this session lets the desktop answer with a delta;
         // a restored thread has no desktop version, so the nil version and nil
         // epoch correctly request the full thread.
+        guard let client = chatClient(chatID) else { return }
         let version = chatVersions[chatID]
         do {
-            try await client.openChat(chatID, haveVersion: version, syncEpoch: syncEpoch)
+            try await client.openChat(
+                chatID,
+                haveVersion: version,
+                syncEpoch: chatEpoch(chatID)
+            )
         } catch {
             setNotice(errorText(error))
             return
         }
         // The desktop also pushes settings after chat.open; fetching once
         // here covers a connection that came up between open and the push.
-        if connection.isReady {
+        if isChatHostReady(chatID) {
             if let settings = try? await client.chatSettings(chatID: chatID) {
                 applyChatSettings(settings, chatID: chatID)
             }
@@ -1151,13 +1402,14 @@ final class AppModel {
     }
 
     func closeChat() async {
+        let client = currentChatID.flatMap { chatClient($0) } ?? globalClient()
         currentChatID = nil
-        try? await client.closeChat()
+        try? await client?.closeChat()
     }
 
-    /// Sends through the client while connected. Offline, the text and any
-    /// picture bytes are written to the chat document and its blob store,
-    /// shown immediately as pending sync, and delivered on reconnect.
+    /// Sends through the chat's host while it is connected. Offline, the text
+    /// and any picture bytes are written to the chat document and its blob
+    /// store, shown immediately as pending sync, and delivered on reconnect.
     func send(
         _ raw: String,
         chatID: String,
@@ -1165,7 +1417,7 @@ final class AppModel {
     ) async -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !images.isEmpty else { return false }
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             return sendOffline(text, chatID: chatID, images: images)
         }
         do {
@@ -1284,14 +1536,18 @@ final class AppModel {
             .keys
             .sorted()
         for chatID in chatIDs {
-            guard connection.isReady else { return }
+            // A chat whose host is offline leaves its rows queued; another
+            // host's chat still flushes.
+            guard isChatHostReady(chatID), let client = chatClient(chatID) else {
+                continue
+            }
             guard let stored = try? docs.loadChatItems(chatID) else { continue }
             for item in stored {
                 guard item.kind == "user",
                       item.author == docs.deviceID,
                       item.exec == nil,
                       !flushedItemIDs.contains(item.id) else { continue }
-                guard connection.isReady else { return }
+                guard isChatHostReady(chatID) else { break }
                 // A queued picture whose bytes are gone must not turn into a
                 // silent text-only message: leave the row queued.
                 guard let uploads = queuedImageUploads(item, docs: docs) else { continue }
@@ -1305,7 +1561,7 @@ final class AppModel {
                     flushedItemIDs.insert(item.id)
                     lastSync = now()
                 } catch {
-                    return
+                    break
                 }
             }
         }
@@ -1372,7 +1628,7 @@ final class AppModel {
     }
 
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async {
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法审批")
             return
         }
@@ -1395,7 +1651,7 @@ final class AppModel {
         permissionID: Int,
         answers: [String: String]
     ) async {
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法回答")
             return
         }
@@ -1411,8 +1667,9 @@ final class AppModel {
         }
     }
 
+    /// New chats default to the last-used host (spec 11.1).
     func startNewChat(projectID: String?) async -> String? {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法新建对话")
             return nil
         }
@@ -1427,7 +1684,7 @@ final class AppModel {
     }
 
     func interrupt(runID: String) async {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法中断运行")
             return
         }
@@ -1439,7 +1696,7 @@ final class AppModel {
     }
 
     func sendKeys(runID: String, keys: [String]) async {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -1453,7 +1710,7 @@ final class AppModel {
     // MARK: - Chat settings
 
     func setChatModel(chatID: String, value: String) async {
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法切换模型")
             return
         }
@@ -1468,7 +1725,7 @@ final class AppModel {
     }
 
     func setChatEffort(chatID: String, value: String) async {
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法调整推理强度")
             return
         }
@@ -1483,7 +1740,7 @@ final class AppModel {
     }
 
     func setChatPermission(chatID: String, value: String) async {
-        guard connection.isReady else {
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else {
             setNotice("未连接 Mac，无法切换权限模式")
             return
         }
@@ -1509,7 +1766,7 @@ final class AppModel {
         guard !projectID.isEmpty else { return }
         if gitStates[projectID]?.loading == true { return }
         var state = gitStates[projectID] ?? GitProjectState()
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             state.loading = false
             state.error = "未连接 Mac"
             gitStates[projectID] = state
@@ -1541,7 +1798,7 @@ final class AppModel {
         var state = gitDiffs[key] ?? GitDiffState(entry: entry)
         state.entry = entry
         state.error = nil
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             state.loading = false
             state.error = "未连接 Mac"
             gitDiffs[key] = state
@@ -1581,9 +1838,9 @@ final class AppModel {
             storeChatImage(data, key: key)
             return
         }
-        // A request made while the connection is down would fail quietly and
+        // A request made while the chat's host is down would fail quietly and
         // leave the placeholder forever; the tile's task re-runs on reconnect.
-        guard connection.isReady else { return }
+        guard isChatHostReady(chatID), let client = chatClient(chatID) else { return }
         chatImagesLoading.insert(key)
         defer { chatImagesLoading.remove(key) }
         do {
@@ -1632,6 +1889,7 @@ final class AppModel {
     }
 
     func watchTerminal(runID: String) async {
+        guard let client = globalClient() else { return }
         do {
             _ = try await client.watchTerminal(runID: runID)
         } catch {
@@ -1640,7 +1898,7 @@ final class AppModel {
     }
 
     func unwatchTerminal() async {
-        try? await client.unwatchTerminal()
+        try? await globalClient()?.unwatchTerminal()
     }
 
     // MARK: - Personal shell
@@ -1648,7 +1906,7 @@ final class AppModel {
     /// Quietly refreshes the entry row's projection. A failure leaves the
     /// last known state in place and raises no notice.
     func refreshShellStatus() async {
-        guard connection.isReady else { return }
+        guard connection.isReady, let client = globalClient() else { return }
         guard let status = try? await client.shellStatus() else { return }
         applyShellStatus(status)
     }
@@ -1658,6 +1916,7 @@ final class AppModel {
     /// subscription; the client replays it after reconnect.
     func watchShell() async {
         shellWatched = true
+        guard let client = globalClient() else { return }
         do {
             let payload = try await client.shellWatch()
             // Offline the client answers with an empty projection; applying
@@ -1672,11 +1931,11 @@ final class AppModel {
 
     func unwatchShell() async {
         shellWatched = false
-        try? await client.shellUnwatch()
+        try? await globalClient()?.shellUnwatch()
     }
 
     func startShell() async {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法启动 Shell")
             return
         }
@@ -1688,7 +1947,7 @@ final class AppModel {
     }
 
     func restartShell() async {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法重启 Shell")
             return
         }
@@ -1706,7 +1965,7 @@ final class AppModel {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法发送命令")
             return false
         }
@@ -1722,7 +1981,7 @@ final class AppModel {
 
     func sendShellKeys(_ keys: [String]) async {
         guard !keys.isEmpty else { return }
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -1773,7 +2032,7 @@ final class AppModel {
     /// when no live state push has arrived yet, and adopts the desktop's
     /// mirrored window without starting a stream.
     func refreshComputerWindows() async {
-        guard connection.isReady else { return }
+        guard connection.isReady, let client = globalClient() else { return }
         if computerWindowsLoading { return }
         computerWindowsLoading = true
         defer { computerWindowsLoading = false }
@@ -1818,6 +2077,11 @@ final class AppModel {
         computerFrameSeq = 0
         let effective = await effectiveComputerProfile()
         guard generation == computerWatchGeneration else { return }
+        guard let client = globalClient() else {
+            computerWatchDesired = false
+            computerWatching = false
+            return
+        }
         do {
             let state = try await client.computerWatch(
                 windowID: windowID,
@@ -1846,7 +2110,8 @@ final class AppModel {
     /// always an IDR. Deliberately bypasses `unwatchComputer()` so the page
     /// keeps its watch intent and resume state.
     func refreshComputer() async {
-        guard connection.isReady, !computerWindowsLoading else { return }
+        guard connection.isReady, !computerWindowsLoading,
+              let client = globalClient() else { return }
         await refreshComputerWindows()
         guard connection.isReady, let windowID = computerSelectedWindowID else {
             return
@@ -1878,7 +2143,7 @@ final class AppModel {
             computerResumeWindowID = nil
             return
         }
-        try? await client.computerUnwatch()
+        try? await globalClient()?.computerUnwatch()
     }
 
     /// Re-arms a watch after reconnect while the page is still visible and
@@ -1941,7 +2206,7 @@ final class AppModel {
         button: String = "left",
         clicks: Int = 1
     ) async {
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法发送点击")
             return
         }
@@ -1963,7 +2228,7 @@ final class AppModel {
         dx: Double,
         dy: Double
     ) async {
-        guard connection.isReady else { return }
+        guard connection.isReady, let client = globalClient() else { return }
         do {
             try await client.computerScroll(x: x, y: y, dx: dx, dy: dy)
         } catch {
@@ -1980,7 +2245,7 @@ final class AppModel {
             setNotice("一次最多输入 \(Self.computerTypeLimit) 字节")
             return false
         }
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法输入文字")
             return false
         }
@@ -1995,7 +2260,7 @@ final class AppModel {
 
     func sendComputerKeys(_ keys: [String]) async {
         guard !keys.isEmpty else { return }
-        guard connection.isReady else {
+        guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法发送按键")
             return
         }
@@ -2077,6 +2342,7 @@ final class AppModel {
         guard computerProfile == "auto", !computerProfileManual else {
             return computerProfile
         }
+        guard let client = globalClient() else { return computerProfile }
         return await client.currentNetworkIsExpensive() ? "saver" : "auto"
     }
 
