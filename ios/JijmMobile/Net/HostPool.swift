@@ -10,6 +10,37 @@ struct HostEntry: Identifiable, Equatable, Sendable {
     var state: ConnectionState
 }
 
+extension HostEntry {
+    var isOnline: Bool { state.isReady }
+
+    var isConnecting: Bool {
+        switch state {
+        case .connecting, .authenticating, .reconnecting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Display label for the pairing's platform kind (spec 8.1).
+    var kindLabel: String {
+        switch kind.lowercased() {
+        case "macos": return "macOS"
+        case "linux": return "Linux"
+        case "vps": return "VPS"
+        case "ios": return "iOS"
+        case "", "unknown": return "未知"
+        default: return kind
+        }
+    }
+
+    var stateLabel: String {
+        if isOnline { return "在线" }
+        if isConnecting { return "连接中" }
+        return "离线"
+    }
+}
+
 /// A client event tagged with the host connection that delivered it.
 struct HostEvent: Sendable {
     let hostID: String
@@ -211,6 +242,19 @@ final class HostPool {
         }
     }
 
+    /// Removes one host pairing. Every other host keeps its connection.
+    func unpair(hostID id: String) async {
+        await removeConnection(id: id)
+    }
+
+    /// Disconnects one host but keeps its pairing, so Settings can stop a
+    /// connection without forgetting the machine.
+    func disconnect(hostID id: String) async {
+        guard let client = connections[id]?.client else { return }
+        await client.disconnect()
+        updateState(id: id, state: await client.currentState())
+    }
+
     // MARK: - Lookup and routing
 
     var aggregateState: ConnectionState {
@@ -226,6 +270,17 @@ final class HostPool {
 
     var lastUsedID: String? {
         resolvedLastUsedID()
+    }
+
+    /// The client of one paired host; nil when it is not in the vault.
+    func client(forHost id: String) -> (any JijmClientProtocol & SyncClient)? {
+        connections[id]?.client
+    }
+
+    /// Persists the last-used host without changing vault order (spec 8.1).
+    func markUsed(hostID id: String) {
+        guard connections[id] != nil else { return }
+        try? vault.markUsed(id: id)
     }
 
     func currentPairing() -> JijmPairing? {

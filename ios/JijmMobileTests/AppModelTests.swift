@@ -38,6 +38,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var shellKeyCalls: [[String]] = []
     var nextShellError: JijmClientError?
     var newChatID = "new-chat"
+    var newChatRequests: [String?] = []
     var nextError: JijmClientError?
     var chatSettingsPayload = ChatSettingsPayload()
     var settingsRequests: [String] = []
@@ -123,7 +124,8 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     }
 
     func newChat(projectID: String?) async throws -> String {
-        newChatID
+        newChatRequests.append(projectID)
+        return newChatID
     }
 
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws {

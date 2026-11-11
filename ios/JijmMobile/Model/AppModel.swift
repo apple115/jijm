@@ -26,6 +26,10 @@ final class AppModel {
     private(set) var pairing: JijmPairing?
     /// Every paired host in vault order. `pairing` is the last-used entry.
     private(set) var pairings: [JijmPairing] = []
+    /// The settings projection: one row per paired host, in vault order.
+    private(set) var hostEntries: [HostEntry] = []
+    /// The host new chats default to, remembered across launches (spec 11.1).
+    private(set) var lastUsedHostID: String?
     /// True while a pairing link is being saved and the first connection
     /// attempt runs. The pairing sheet reads it so a link delivered by the
     /// system camera and a pasted link show the same progress state.
@@ -213,6 +217,7 @@ final class AppModel {
             pairing = resolvedPool.currentPairing()
             connection = resolvedPool.aggregateState
         }
+        refreshHostState()
 
         // Restore synchronously: the chat list and projects should exist on
         // the first frame, before the event loop or the network does anything.
@@ -242,6 +247,7 @@ final class AppModel {
                 if let pairing = self.pairing {
                     self.pairings = [pairing]
                 }
+                self.refreshHostState()
             }
         }
     }
@@ -279,6 +285,96 @@ final class AppModel {
             return syncEpoch
         }
         return syncEpochByHost[hostID] ?? syncEpoch
+    }
+
+    // MARK: - Hosts
+
+    /// One row per paired host, projected from the pool in vault order. A
+    /// single injected fake client gets a one-row projection from its pairing.
+    private func refreshHostState() {
+        if let pool {
+            var projected = pool.entries
+            if let docs {
+                let snapshot = docs.workspaceSnapshot()
+                for index in projected.indices {
+                    if let name = snapshot.hosts[projected[index].id]?.name, !name.isEmpty {
+                        projected[index].name = name
+                    }
+                    if let kind = snapshot.hosts[projected[index].id]?.kind, !kind.isEmpty {
+                        projected[index].kind = kind
+                    }
+                }
+            }
+            hostEntries = projected
+            lastUsedHostID = pool.lastUsedID ?? projected.first?.id
+            return
+        }
+        guard let pairing else {
+            hostEntries = []
+            lastUsedHostID = nil
+            return
+        }
+        hostEntries = [HostEntry(
+            id: pairing.hostKey,
+            name: singleHostName(pairing),
+            kind: singleHostKind(pairing),
+            state: connection
+        )]
+        lastUsedHostID = pairing.hostKey
+    }
+
+    private func singleHostName(_ pairing: JijmPairing) -> String {
+        if let name = docs?.workspaceSnapshot().hosts[pairing.hostKey]?.name, !name.isEmpty {
+            return name
+        }
+        if !pairing.deviceName.isEmpty { return pairing.deviceName }
+        return pairing.hostKey
+    }
+
+    private func singleHostKind(_ pairing: JijmPairing) -> String {
+        if let kind = docs?.workspaceSnapshot().hosts[pairing.hostKey]?.kind, !kind.isEmpty {
+            return kind
+        }
+        return pairing.kind ?? "unknown"
+    }
+
+    /// Host entries for the new-chat picker; the projection is empty for one
+    /// host so the existing one-tap flow stays (spec 11.1). Last used first.
+    var newChatHostOptions: [HostEntry] {
+        guard hostEntries.count > 1 else { return [] }
+        guard let lastUsedHostID,
+              let index = hostEntries.firstIndex(where: { $0.id == lastUsedHostID }) else {
+            return hostEntries
+        }
+        var ordered = hostEntries
+        let preferred = ordered.remove(at: index)
+        ordered.insert(preferred, at: 0)
+        return ordered
+    }
+
+    /// Name and live state for one chat's bound host. A phone placeholder is
+    /// not a host and stays unlabeled.
+    private func hostInfo(_ hostID: String) -> (name: String, online: Bool) {
+        guard !hostID.isEmpty, hostID != docs?.deviceID else { return ("", true) }
+        let name = hostEntries.first(where: { $0.id == hostID })?.name
+            ?? docs?.workspaceSnapshot().hosts[hostID]?.name
+            ?? hostID
+        return (name, isHostOnline(hostID))
+    }
+
+    private func isHostOnline(_ hostID: String) -> Bool {
+        guard !hostID.isEmpty else { return true }
+        if let pool { return pool.state(for: hostID).isReady }
+        return connection.isReady
+    }
+
+    /// Keeps every row's host state honest while hosts come and go.
+    private func applyHostStatesToChats() {
+        for index in chats.indices {
+            let hostID = chats[index].hostID
+            guard !hostID.isEmpty else { continue }
+            chats[index].hostOnline = isHostOnline(hostID)
+        }
     }
 
     /// Projects the workspace document into the list and project rows.
@@ -325,6 +421,8 @@ final class AppModel {
                 } else {
                     projectName = chat.projectId
                 }
+                let hostID = chat.hostId == docs.deviceID ? "" : chat.hostId
+                let host = hostInfo(hostID)
                 return ChatSummary(
                     id: id,
                     title: chat.title.isEmpty ? "未命名对话" : chat.title,
@@ -336,7 +434,10 @@ final class AppModel {
                     needsApproval: false,
                     runID: nil,
                     projectID: chat.projectId,
-                    updatedMS: chat.updatedAt
+                    updatedMS: chat.updatedAt,
+                    hostID: hostID,
+                    hostName: host.name,
+                    hostOnline: host.online
                 )
             }
         chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
@@ -392,6 +493,8 @@ final class AppModel {
             return
         }
         if case .state = hostEvent.event {
+            // One host changing state moves the aggregate and that host's row
+            // even when another host keeps the aggregate ready.
             applyConnectionState(pool.aggregateState)
             return
         }
@@ -463,6 +566,8 @@ final class AppModel {
             computerState = nil
             computerWatching = false
         }
+        refreshHostState()
+        applyHostStatesToChats()
     }
 
     /// A chat event belongs to the host when its workspace row names that
@@ -525,10 +630,13 @@ final class AppModel {
         if let docs {
             for dto in dtos {
                 do {
+                    // A row this phone has not stored yet is bound to the host
+                    // that delivered it; an existing row keeps its host.
                     try docs.upsertChat(
                         id: dto.id,
                         title: dto.title,
                         projectID: dto.projectID,
+                        hostID: hostID,
                         updatedAt: dto.updatedMS
                     )
                     localDocsWriteFailed = false
@@ -538,8 +646,17 @@ final class AppModel {
             }
         }
         let current = now()
+        let storedHosts = docs?.workspaceSnapshot().chats
         let mapped = dtos.map { dto -> ChatSummary in
             let updated = dto.updatedMS.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? current
+            let storedHostID = storedHosts?[dto.id]?.hostId ?? ""
+            let rowHostID: String
+            if !storedHostID.isEmpty, storedHostID != docs?.deviceID {
+                rowHostID = storedHostID
+            } else {
+                rowHostID = hostID ?? ""
+            }
+            let host = hostInfo(rowHostID)
             return ChatSummary(
                 id: dto.id,
                 title: dto.title ?? "未命名对话",
@@ -552,7 +669,10 @@ final class AppModel {
                 needsAnswer: dto.needsAnswer ?? false,
                 runID: dto.runIDs?.first,
                 projectID: dto.projectID ?? "",
-                updatedMS: dto.updatedMS ?? 0
+                updatedMS: dto.updatedMS ?? 0,
+                hostID: rowHostID,
+                hostName: host.name,
+                hostOnline: host.online
             )
         }
         notifyNewAttention(mapped)
@@ -1246,6 +1366,8 @@ final class AppModel {
             await client.connect()
             connection = await client.currentState()
         }
+        refreshHostState()
+        applyHostStatesToChats()
         if connection.isReady {
             lastSync = now()
         }
@@ -1263,11 +1385,45 @@ final class AppModel {
             if let pool = self.pool {
                 await pool.disconnect()
                 self.connection = pool.aggregateState
+                self.refreshHostState()
+                self.applyHostStatesToChats()
                 return
             }
             guard let client = self.client else { return }
             await client.disconnect()
             self.connection = await client.currentState()
+            self.refreshHostState()
+            self.applyHostStatesToChats()
+        }
+    }
+
+    /// Stops one host without forgetting its pairing. Other hosts stay up.
+    func disconnectHost(id: String) async {
+        guard let pool else {
+            disconnect()
+            return
+        }
+        await pool.disconnect(hostID: id)
+        connection = pool.aggregateState
+        refreshHostState()
+        applyHostStatesToChats()
+    }
+
+    /// Removes one host pairing and keeps every other host's connection.
+    func removeHost(id: String) async {
+        guard let pool else {
+            guard pairing?.hostKey == id else { return }
+            await unpairNow()
+            return
+        }
+        await pool.unpair(hostID: id)
+        pairings = pool.pairings
+        pairing = pool.currentPairing()
+        connection = pool.aggregateState
+        refreshHostState()
+        applyHostStatesToChats()
+        if pool.pairings.isEmpty {
+            clearProjections()
         }
     }
 
@@ -1280,6 +1436,7 @@ final class AppModel {
                 self.pairing = pool.currentPairing()
                 self.pairings = pool.pairings
                 self.connection = pool.aggregateState
+                self.refreshHostState()
                 return ready
             } catch {
                 setNotice("配对失败：\(errorText(error))")
@@ -1296,6 +1453,7 @@ final class AppModel {
             self.pairings = [pairing]
             await client.connect()
             connection = await client.currentState()
+            refreshHostState()
             // Saving the link can succeed while the first connection attempt
             // still fails; the caller needs the real result, not the save.
             return connection.isReady
@@ -1317,24 +1475,31 @@ final class AppModel {
     /// true. Removing one host keeps the others connected.
     func unpair(all: Bool = false) {
         Task { [weak self] in
-            guard let self else { return }
-            if let pool = self.pool {
-                await pool.unpair(all: all)
-                self.pairings = pool.pairings
-                self.pairing = pool.currentPairing()
-                self.connection = pool.aggregateState
-                if pool.pairings.isEmpty {
-                    self.clearProjections()
-                }
-                return
-            }
-            guard let client = self.client else { return }
-            await client.unpair()
-            self.pairing = nil
-            self.pairings = []
-            self.connection = await client.currentState()
-            self.clearProjections()
+            await self?.unpairNow(all: all)
         }
+    }
+
+    private func unpairNow(all: Bool = false) async {
+        if let pool {
+            await pool.unpair(all: all)
+            pairings = pool.pairings
+            pairing = pool.currentPairing()
+            connection = pool.aggregateState
+            refreshHostState()
+            applyHostStatesToChats()
+            if pool.pairings.isEmpty {
+                clearProjections()
+            }
+            return
+        }
+        guard let client else { return }
+        await client.unpair()
+        pairing = nil
+        pairings = []
+        connection = await client.currentState()
+        refreshHostState()
+        applyHostStatesToChats()
+        clearProjections()
     }
 
     /// Drops every live projection. Host-independent document data (chats,
@@ -1667,8 +1832,42 @@ final class AppModel {
         }
     }
 
-    /// New chats default to the last-used host (spec 11.1).
-    func startNewChat(projectID: String?) async -> String? {
+    /// Creates a chat on `hostID`, or on the last-used host when nil. The
+    /// chosen host is remembered for the next new chat (spec 11.1).
+    func newChat(projectID: String?, hostID: String? = nil) async -> String? {
+        if let pool {
+            guard let targetID = hostID ?? lastUsedHostID,
+                  let entry = pool.entries.first(where: { $0.id == targetID }) else {
+                setNotice("没有可用的 host，无法新建对话")
+                return nil
+            }
+            guard entry.state.isReady, let client = pool.client(forHost: targetID) else {
+                setNotice("\(entry.name) 当前离线，无法新建对话")
+                return nil
+            }
+            do {
+                let chatID = try await client.newChat(projectID: projectID)
+                pool.markUsed(hostID: targetID)
+                lastUsedHostID = targetID
+                pairing = pool.currentPairing()
+                // Bind the row before the host's list arrives so opening and
+                // later sends already route to the host that created it.
+                do {
+                    try docs?.upsertChat(
+                        id: chatID,
+                        projectID: projectID,
+                        hostID: targetID
+                    )
+                } catch {
+                    noteLocalDocsWriteFailure()
+                }
+                await openChat(chatID)
+                return chatID
+            } catch {
+                setNotice(errorText(error))
+                return nil
+            }
+        }
         guard connection.isReady, let client = globalClient() else {
             setNotice("未连接 Mac，无法新建对话")
             return nil
@@ -1681,6 +1880,11 @@ final class AppModel {
             setNotice(errorText(error))
             return nil
         }
+    }
+
+    /// Compatibility wrapper for callers that use the default host.
+    func startNewChat(projectID: String?) async -> String? {
+        await newChat(projectID: projectID)
     }
 
     func interrupt(runID: String) async {

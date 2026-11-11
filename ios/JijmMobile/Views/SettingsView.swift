@@ -9,7 +9,7 @@ struct SettingsView: View {
     @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false
 
     @State private var showConnection = false
-    @State private var showUnpairConfirm = false
+    @State private var hostToRemove: HostEntry?
     @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
     @State private var notificationRequestInFlight = false
 
@@ -51,14 +51,21 @@ struct SettingsView: View {
                 .jijmNoticeBanner()
         }
         .confirmationDialog(
-            "取消与这台 Mac 的配对？",
-            isPresented: $showUnpairConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("取消配对", role: .destructive) { model.unpair() }
-            Button("保留", role: .cancel) {}
-        } message: {
-            Text("手机上的配对凭据会被删除，需要重新扫码。")
+            "移除这台 host？",
+            isPresented: Binding(
+                get: { hostToRemove != nil },
+                set: { if !$0 { hostToRemove = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: hostToRemove
+        ) { host in
+            Button("移除 host", role: .destructive) {
+                hostToRemove = nil
+                Task { await model.removeHost(id: host.id) }
+            }
+            Button("保留", role: .cancel) { hostToRemove = nil }
+        } message: { host in
+            Text("将删除与 \(host.name) 的配对凭据；手机上的对话仍可离线阅读，重新连接需要再次配对。")
         }
     }
 
@@ -88,44 +95,22 @@ struct SettingsView: View {
     private var connectionCard: some View {
         PanelCard {
             VStack(spacing: 0) {
-                HStack(spacing: 11) {
-                    ZStack {
-                        Circle()
-                            .fill(model.connection.isReady ? Theme.okSoft : Theme.raise)
-                            .frame(width: 32, height: 32)
-                        Image(systemName: model.connection.isReady ? "wifi" : "desktopcomputer")
-                            .font(.system(size: 15))
-                            .foregroundStyle(model.connection.isReady ? Theme.ok : Theme.muted)
-                    }
+                aggregateRow
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("桌面 jijm")
-                            .font(Theme.text(15, weight: .medium))
-                            .foregroundStyle(Theme.text)
-
-                        Text(connectionDetail)
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.faint)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("settings.connection.detail")
-                            .accessibilityLabel(connectionDetail)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Text(stateLabel)
-                        .font(Theme.text(11))
-                        .foregroundStyle(stateColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(stateSoftColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        .accessibilityIdentifier("settings.connection.state")
-                        .accessibilityLabel(stateLabel)
+                ForEach(model.hostEntries) { host in
+                    Hairline().padding(.leading, 14)
+                    hostRow(host)
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 58)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("settings.connection")
+
+                if model.hostEntries.isEmpty {
+                    Hairline().padding(.leading, 14)
+                    emptyHostsRow
+                }
+
+                if model.pairingInFlight {
+                    Hairline().padding(.leading, 14)
+                    pairingRow
+                }
 
                 if let pairing = model.pairing {
                     if let host = pairing.hosts.first {
@@ -137,7 +122,7 @@ struct SettingsView: View {
                             identifier: "settings.connection.server"
                         )
                     }
-                    if let path = model.connectionPath {
+                    if let path = model.connectionPath, primaryHostOnline {
                         Hairline().padding(.leading, 14)
                         infoRow(
                             "路径",
@@ -147,15 +132,6 @@ struct SettingsView: View {
                     }
                     Hairline().padding(.leading, 14)
                     infoRow("最近同步", lastSyncText, identifier: "settings.connection.sync")
-                } else {
-                    Hairline().padding(.leading, 14)
-                    Text("在 Mac 的 jijm 设置 → 移动端里打开配对，然后扫码或用配对链接连接。")
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.faint)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .accessibilityIdentifier("settings.connection.hint")
                 }
 
                 if let serverVersion = model.serverVersion {
@@ -168,36 +144,213 @@ struct SettingsView: View {
                     )
                 }
 
-                Hairline().padding(.leading, 14)
-
-                HStack(spacing: 8) {
-                    if model.pairing == nil {
-                        Button("粘贴配对链接") { showConnection = true }
-                            .buttonStyle(SettingsButtonStyle(prominent: true))
-                            .accessibilityIdentifier("settings.connect")
-                            .accessibilityLabel("粘贴配对链接")
-                    } else {
-                        if !model.connection.isReady {
-                            Button("重新连接") { model.connect() }
-                                .buttonStyle(SettingsButtonStyle(prominent: true))
-                                .accessibilityIdentifier("settings.reconnect")
-                                .accessibilityLabel("重新连接")
-                        }
-                        Button("粘贴配对链接") { showConnection = true }
-                            .buttonStyle(SettingsButtonStyle(prominent: false))
-                            .accessibilityIdentifier("settings.pasteLink")
-                            .accessibilityLabel("粘贴配对链接")
-                        Button("取消配对") { showUnpairConfirm = true }
-                            .buttonStyle(SettingsButtonStyle(prominent: false))
-                            .accessibilityIdentifier("settings.unpair")
-                            .accessibilityLabel("取消配对")
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                Hairline()
+                actionsRow
             }
         }
+    }
+
+    /// The aggregate connection is the card's first line; the host rows below
+    /// carry each machine's own state.
+    private var aggregateRow: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(model.connection.isReady ? Theme.okSoft : Theme.raise)
+                    .frame(width: 32, height: 32)
+                Image(systemName: model.connection.isReady ? "wifi" : "desktopcomputer")
+                    .font(.system(size: 15))
+                    .foregroundStyle(model.connection.isReady ? Theme.ok : Theme.muted)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("远端 host")
+                    .font(Theme.text(15, weight: .medium))
+                    .foregroundStyle(Theme.text)
+
+                Text(connectionDetail)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("settings.connection.detail")
+                    .accessibilityLabel(connectionDetail)
+            }
+
+            Spacer(minLength: 4)
+
+            Text(stateLabel)
+                .font(Theme.text(11))
+                .foregroundStyle(stateColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(stateSoftColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .accessibilityIdentifier("settings.connection.state")
+                .accessibilityLabel(stateLabel)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 58)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.connection")
+    }
+
+    private func hostRow(_ host: HostEntry) -> some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(host.isOnline ? Theme.okSoft : Theme.raise)
+                    .frame(width: 32, height: 32)
+                Image(systemName: hostIcon(host.kind))
+                    .font(.system(size: 15))
+                    .foregroundStyle(host.isOnline ? Theme.ok : Theme.muted)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(host.name)
+                        .font(Theme.text(15, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("settings.host.\(host.id).name")
+
+                    if host.id == model.lastUsedHostID {
+                        Text("上次使用")
+                            .font(Theme.text(10.5, weight: .medium))
+                            .foregroundStyle(Theme.faint)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(
+                                Theme.raise,
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            )
+                    }
+                }
+
+                Text(host.kindLabel)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.faint)
+            }
+
+            Spacer(minLength: 4)
+
+            Text(host.stateLabel)
+                .font(Theme.text(11))
+                .foregroundStyle(hostStateColor(host))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    hostStateSoftColor(host),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .accessibilityIdentifier("settings.host.\(host.id).state")
+                .accessibilityLabel(host.stateLabel)
+
+            hostMenu(host)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 58)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("settings.host.\(host.id)")
+    }
+
+    private func hostMenu(_ host: HostEntry) -> some View {
+        Menu {
+            if host.isOnline || host.isConnecting {
+                Button {
+                    Task { await model.disconnectHost(id: host.id) }
+                } label: {
+                    Label("断开连接", systemImage: "bolt.slash")
+                }
+            }
+            Button(role: .destructive) {
+                hostToRemove = host
+            } label: {
+                Label("移除 host", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 32, height: 44)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings.host.\(host.id).menu")
+        .accessibilityLabel("host 操作")
+    }
+
+    private var emptyHostsRow: some View {
+        Text("还没有 host。在 Mac 的 jijm 设置 → 移动端打开配对，然后扫码或粘贴配对链接。")
+            .font(Theme.text(12))
+            .foregroundStyle(Theme.faint)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .accessibilityIdentifier("settings.host.empty")
+    }
+
+    private var pairingRow: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.mini)
+            Text("正在配对…")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 40)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.pairing.progress")
+        .accessibilityLabel("正在配对")
+    }
+
+    private var actionsRow: some View {
+        HStack(spacing: 8) {
+            Button("添加 host") { showConnection = true }
+                .buttonStyle(SettingsButtonStyle(prominent: true))
+                .disabled(model.pairingInFlight)
+                .accessibilityIdentifier("settings.host.add")
+                .accessibilityLabel("添加 host")
+
+            if model.hostEntries.contains(where: { !$0.isOnline }) {
+                Button("重新连接") { model.connect() }
+                    .buttonStyle(SettingsButtonStyle(prominent: false))
+                    .accessibilityIdentifier("settings.reconnect")
+                    .accessibilityLabel("重新连接")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private var primaryHost: HostEntry? {
+        model.hostEntries.first { $0.id == model.lastUsedHostID }
+            ?? model.hostEntries.first
+    }
+
+    private var primaryHostOnline: Bool {
+        primaryHost?.isOnline ?? false
+    }
+
+    private func hostIcon(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "linux", "vps": return "server.rack"
+        case "ios": return "iphone"
+        default: return "desktopcomputer"
+        }
+    }
+
+    private func hostStateColor(_ host: HostEntry) -> Color {
+        if host.isOnline { return Theme.ok }
+        if host.isConnecting { return Theme.accent }
+        return Theme.muted
+    }
+
+    private func hostStateSoftColor(_ host: HostEntry) -> Color {
+        if host.isOnline { return Theme.okSoft }
+        if host.isConnecting { return Theme.accentSoft }
+        return Theme.raise
     }
 
     private var stateLabel: String {
@@ -238,7 +391,7 @@ struct SettingsView: View {
 
     private var connectionDetail: String {
         guard let pairing = model.pairing else {
-            return "未连接 Mac"
+            return "未连接 host"
         }
         let host = pairing.hosts.first ?? "—"
         switch model.connection {
