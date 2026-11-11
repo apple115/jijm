@@ -1,0 +1,89 @@
+# 无窗口 host（M5-lite）
+
+`jijm-host` 复用 `internal/app` 的核心：同一份设置、同一份本地文档、同一个 hc
+客户端和同一个手机监听器，只是不创建窗口，也不调用 `mygo.App.Run()`。手机发来
+的 `chat.send` 走与桌面端相同的编排器。
+
+## 用法
+
+```sh
+jijm-host                 # 默认命令：无窗口运行，直到 SIGINT/SIGTERM
+jijm-host run             # 同上，显式写法
+jijm-host pair --name iPhone
+jijm-host status
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--settings PATH` | `settings.json`，默认 `$JIJM_SETTINGS`，再退到平台配置目录 |
+| `--mobile PATH` | `mobile.json`，默认 `$JIJM_MOBILE`，再退到 `settings.json` 旁边 |
+| `--name NAME` | `pair` 配对的设备名，默认 `iPhone` |
+
+`run` 启动后在 stderr 打印一行状态（监听的 UDP 地址/端口、已配对设备数），收到
+SIGINT/SIGTERM 后调用 `Stop()` 并以 0 退出。
+
+`pair` 在移动端未启用时先启用并落盘，再创建一个设备；stdout 只有一行
+`jijm://pair?...`。设备 PSK 只存在于这条 URI 里，不会出现在日志或 `status`
+输出中。手机相机扫码在别的工具里完成，host 不生成二维码图片。
+
+`status` 只读配置，不绑定端口、不启动 hc。`listening: false` 表示当前进程没有
+在监听（`status` 本身总是这样），不代表配置没有启用；看 `enabled` 和 `run` 的
+状态行。
+
+退出码：`0` 正常（含信号退出），`1` 配对/启动失败，`2` 参数错误。
+
+## 机器上需要什么
+
+- `hc` 在 `PATH` 中，或用 `JIJM_HC` / `settings.json` 的 `hc_path` 指定。聊天
+  回合由 sidecar 执行；Run 卡片、终端和远端机器仍由 hc 管理。
+- Node，或用 `JIJM_NODE` / `settings.json` 的 `node_path` 指定。
+- `sidecar/main.mjs`：`JIJM_SIDECAR`、`settings.json` 的 `sidecar_path`、可执行
+  文件旁边的打包布局，或开发树（从工作目录向上找）都可以。
+- 已登录的 `~/.claude`：sidecar 用官方 Agent SDK 和 Claude Code 凭据。
+- 手机与 host 在同一 LAN 或 Tailscale 内；否则要在设置里启用 relay，配对 URI
+  会带上 relay 地址和房间。
+
+Linux 只验证了交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
+./cmd/jijm-host`），没有做运行时验证；上面这些依赖仍需在目标机器上安装。
+
+## 配对步骤
+
+1. 在 host 上运行 `jijm-host pair --name iPhone`。
+2. 把 stdout 的 `jijm://pair?...` 链接交给手机（二维码或直接粘贴）。
+3. 运行 `jijm-host run`（如果还没运行）。
+4. 手机连上后，`jijm-host status` 的设备列表会显示最近一次握手时间。
+
+配对链接在手机从未连接过时 10 分钟后失效；重新运行 `pair` 即可。`mobile.json`
+里的设备在首次握手后不再过期。
+
+## 数据位置
+
+- macOS：`~/Library/Application Support/jijm/`
+- Linux：`$XDG_CONFIG_HOME/jijm/`（默认 `~/.config/jijm/`）
+
+目录内容：
+
+```text
+settings.json        # 桌面设置（hc/node/sidecar 路径等）
+mobile.json          # 监听开关、端口、证书、配对设备（0600，含 PSK）
+docs/                # 本地工作区与聊天文档
+docs/blobs/          # 图片内容地址存储
+```
+
+`--settings` / `--mobile` 只改前两项；`JIJM_DOCS` 可单独指定文档目录。诊断日志
+写入 `~/Library/Logs/jijm/mobile.log`（当前两个平台都用这个路径）并镜像到
+stderr。
+
+## 当前限制
+
+- 没有窗口和 UI；所有桌面交互仍要用 GUI 版。
+- 还没有远端 host 列表：一个 host 只管理本机 hc。
+- 工作区身份收养仍未完成（M5 Critical 2）：手机仍会自己生成 workspace id /
+  host id，真正的 Mac↔手机文档同步尚未启用；现在可用的是实时链路和
+  `chat.send` 执行。
+- 手机必须在 LAN/Tailscale 内，或启用 relay。
+- 本地文档目录有进程级文件锁：同一个配置目录不能同时跑 GUI 和 `jijm-host`。
+  第二个进程会打开失败并拒绝保存聊天；需要切换时先退出其中一个。
+- 默认端口 47800。端口被占用时 `run` 打印 `not listening` 和原因；端口当前只能
+  在 GUI 设置或 `mobile.json` 里改。
+- 没有提供 launchd/systemd 单元；请用现有进程管理器托管。
