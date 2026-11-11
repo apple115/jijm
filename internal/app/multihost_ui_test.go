@@ -155,7 +155,11 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		wantHost := svc.DeviceID()
 		a := New("")
 		a.localDocs = svc
-		a.runCtx = context.Background()
+		// This subtest binds a chat to the local host, so a run context would
+		// spawn a sidecar startup goroutine the binding assertions do not
+		// need — and that goroutine would still be reading the startSidecar
+		// seam when the next test swaps it (race detector: write at the seam
+		// vs. read in startChatOrchestrator).
 		a.chatsLoaded = false
 
 		a.newChatWithHost("12345678", remoteHostTestID)
