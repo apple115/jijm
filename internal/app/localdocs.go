@@ -92,7 +92,10 @@ type localDocsService struct {
 	// docChangeHook is the App's executor trigger. It runs without the
 	// service lock after a sync apply, snapshot import or stored picture.
 	docChangeHook func(docID string)
-	closed        bool
+	// blobStoredHook is the App's picture-arrival trigger. It runs without
+	// the service lock after putBlob stores bytes the store did not hold.
+	blobStoredHook func(blobID string)
+	closed         bool
 }
 
 // openLocalDocs opens (creating on first use) the document directory, loads
@@ -1287,7 +1290,39 @@ func (s *localDocsService) putBlob(data []byte) (string, error) {
 	if blobs == nil {
 		return "", errors.New("app: blob store unavailable")
 	}
-	return blobs.Put(data)
+	// Put dedupes by content address but does not say which case it took, so
+	// check first: the hook reports new bytes once, not every re-upload.
+	id := blobstore.ID(data)
+	existed, err := blobs.Has(id)
+	if err != nil {
+		return "", err
+	}
+	if _, err := blobs.Put(data); err != nil {
+		return "", err
+	}
+	if !existed {
+		s.notifyBlobStored(id)
+	}
+	return id, nil
+}
+
+// setBlobStoredHook installs the one callback run after putBlob stores new
+// bytes. Like the document hook, it is called without the service lock.
+func (s *localDocsService) setBlobStoredHook(fn func(blobID string)) {
+	s.mu.Lock()
+	s.blobStoredHook = fn
+	s.mu.Unlock()
+}
+
+// notifyBlobStored invokes the installed hook outside the service lock, so a
+// listener may read the store or the documents without deadlocking.
+func (s *localDocsService) notifyBlobStored(blobID string) {
+	s.mu.Lock()
+	hook, closed := s.blobStoredHook, s.closed
+	s.mu.Unlock()
+	if hook != nil && !closed {
+		hook(blobID)
+	}
 }
 
 // blobRange reads one page of a blob from the durable store. offset and

@@ -17,6 +17,7 @@ import (
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
 	a.applyTheme(c)
+	a.noteRenderedChat()
 	// Deletions confirmed earlier leave once their sidecar closed and the
 	// row has been visible long enough; this frame must already draw the
 	// list without them.

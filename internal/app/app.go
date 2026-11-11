@@ -262,6 +262,24 @@ type App struct {
 	chatImageSem     chan struct{}
 	chatImageBudget  int
 
+	// chatBlobImages caches decoded pictures restored from chat documents,
+	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list
+	// (oldest first) and chatBlobImageBytes what the entries account for.
+	// A blob the store lacks is remembered in chatBlobImageWaiting and one
+	// whose bytes cannot decode in chatBlobImageFailed, so a frame draws the
+	// icon without rereading either. chatBlobImageChat is the chat the last
+	// ask came from and chatBlobImageGen moves when a blob lands or another
+	// chat is shown, so a stale "missing" answer cannot install over newer
+	// store state. UI thread only.
+	chatBlobImages       map[string]chatBlobImageEntry
+	chatBlobImageOrder   []string
+	chatBlobImageBytes   int
+	chatBlobImageLoading map[string]bool
+	chatBlobImageWaiting map[string]bool
+	chatBlobImageFailed  map[string]bool
+	chatBlobImageChat    string
+	chatBlobImageGen     uint64
+
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
 	outputs  map[string]*TerminalOutput
@@ -614,6 +632,9 @@ func (a *App) Start(parent context.Context) {
 	// for a connection. A service that fails to open leaves the legacy hc
 	// document path in place.
 	a.openLocalDocuments()
+	// A picture stored by a phone upload or a sync fetch must appear in the
+	// frame that is already drawing its placeholder.
+	a.installChatBlobImageHook()
 	// Client sessions for other hosts start once this process owns the
 	// documents; with no paired hosts the manager opens no socket.
 	a.startRemoteHosts()
