@@ -759,6 +759,123 @@ func (a *App) persistChatFields(c *chatState, item ChatItem, fields map[string]a
 	}
 }
 
+// chatDocRefresh is one in-flight re-read of an open chat's document. The
+// generation and identity guards make a result harmless when the chat was
+// switched, restarted, or rebound while the read ran.
+type chatDocRefresh struct {
+	chatID     string
+	sessionID  string
+	projectID  string
+	generation int
+}
+
+// refreshChatDocProjection re-reads an open chat's document after a document
+// change, so rows a peer's ops added or updated (a host's assistant reply and
+// item.exec state above all) become visible without a restart. It reads off
+// the UI thread, like the selection replay, and keeps the current selection
+// and list anchor: rows are merged by document id, never replaced wholesale.
+func (a *App) refreshChatDocProjection(chatID string) {
+	if a.localDocs == nil {
+		return
+	}
+	c := a.chatByID(chatID)
+	if c == nil {
+		// The chat is not in the projection; its next selection reads the
+		// document anyway.
+		return
+	}
+	if chatOwnedByTranscript(c) {
+		// A transcript replay installed this conversation; document rows
+		// would duplicate it and the replay already owns the chat.
+		return
+	}
+	service := a.localDocs
+	req := chatDocRefresh{
+		chatID:     chatID,
+		sessionID:  c.meta.SessionID,
+		projectID:  c.meta.ProjectID,
+		generation: c.generation,
+	}
+	go func() {
+		items, err := service.LoadChatItems(req.chatID)
+		a.submit(func() { a.applyChatDocRefresh(req, items, err) })
+	}()
+}
+
+// chatOwnedByTranscript reports a projection built from a Claude transcript
+// with no document rows yet. Opening the document layer later must not append
+// the same history a second time.
+func chatOwnedByTranscript(c *chatState) bool {
+	transcript, document := false, false
+	for _, it := range c.items {
+		switch {
+		case strings.HasPrefix(it.ID, historyRowPrefix):
+			transcript = true
+		case strings.HasPrefix(it.ID, docRowPrefix):
+			document = true
+		}
+	}
+	return transcript && !document
+}
+
+// applyChatDocRefresh installs one document re-read into an open projection.
+// A read failure leaves the visible rows alone: the next document change
+// tries again.
+func (a *App) applyChatDocRefresh(req chatDocRefresh, items []ChatItem, err error) {
+	if err != nil {
+		return
+	}
+	c := a.chatByID(req.chatID)
+	if c == nil {
+		return
+	}
+	if c.generation != req.generation || c.meta.SessionID != req.sessionID ||
+		c.meta.ProjectID != req.projectID {
+		// The projection belongs to a state the chat has left.
+		return
+	}
+	c.items = mergeDocRefreshRows(items, c.items)
+	// touchItems invalidates the row memo; the list is keyed by row id, so
+	// untouched rows keep the person's scroll anchor and an unchanged
+	// selection is not re-made.
+	c.touchItems()
+	a.mirrorActive(c)
+	a.pruneChatRowState()
+}
+
+// mergeDocRefreshRows merges fresh document rows into an existing projection.
+// Document rows are authoritative and keep document order. A live row (an
+// active sidecar's row that the document copy may lag behind) keeps its place
+// for the same document id instead of being replaced; live rows with no document
+// id are newer than the read and stay at the end. Document rows the read no
+// longer returns are dropped.
+func mergeDocRefreshRows(docRows, live []ChatItem) []ChatItem {
+	liveByDocID := make(map[string]int, len(live))
+	for i, it := range live {
+		if it.DocID == "" || strings.HasPrefix(it.ID, docRowPrefix) {
+			continue
+		}
+		liveByDocID[it.DocID] = i
+	}
+	used := make([]bool, len(live))
+	out := make([]ChatItem, 0, len(docRows)+len(live))
+	for _, docRow := range docRows {
+		if i, ok := liveByDocID[docRow.DocID]; ok && !used[i] {
+			used[i] = true
+			out = append(out, live[i])
+			continue
+		}
+		out = append(out, docRow)
+	}
+	for i, it := range live {
+		if used[i] || strings.HasPrefix(it.ID, docRowPrefix) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 // replayChatDocHistory rebuilds a chat from its document. It goes through
 // the same merge and notice path as a transcript replay, with the chat's
 // current session and project as the request guard.

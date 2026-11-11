@@ -57,6 +57,13 @@ func validChatID(id string) bool {
 // SaveWorkspace writes the current materialized state. The previous snapshot
 // is copied to .bak first.
 func (s *Store) SaveWorkspace(w *Workspace) error {
+	return s.saveWorkspace(w, false)
+}
+
+// saveWorkspace writes one workspace snapshot. backupNew also writes the new
+// bytes as the backup; compaction asks for that because it truncates the op
+// log right after, leaving the snapshot as the only copy of the applied ops.
+func (s *Store) saveWorkspace(w *Workspace, backupNew bool) error {
 	if w == nil {
 		return errors.New("doc: nil workspace")
 	}
@@ -65,11 +72,7 @@ func (s *Store) SaveWorkspace(w *Workspace) error {
 	if err != nil {
 		return fmt.Errorf("doc: marshal workspace: %w", err)
 	}
-	path := s.workspaceSnapshotPath()
-	if err := backupFile(path); err != nil {
-		return err
-	}
-	return writeFileAtomic(path, data, 0600)
+	return writeSnapshot(s.workspaceSnapshotPath(), data, backupNew)
 }
 
 // LoadWorkspace reads the snapshot (falling back to .bak) and replays the op
@@ -120,8 +123,17 @@ func (s *Store) ReadWorkspaceOps() ([]Op, error) {
 // CompactWorkspace writes a fresh snapshot and clears the applied op log.
 // Ops still waiting on a sequence gap stay in the log so replay can buffer
 // them again.
+//
+// Both the snapshot and its backup are written before the log is truncated.
+// After truncation the snapshot is the only copy of every applied op, so the
+// backup must be at least as new as it; otherwise a corrupt primary would
+// recover an older backup and lose the writes the truncated log held. The
+// order is crash-safe: primary, then backup, then log. A crash before the
+// truncation leaves the full log, so either the new primary or the old backup
+// replays to the same state; a crash after it leaves two copies of the state
+// the truncated log depends on.
 func (s *Store) CompactWorkspace(w *Workspace) error {
-	if err := s.SaveWorkspace(w); err != nil {
+	if err := s.saveWorkspace(w, true); err != nil {
 		return err
 	}
 	return writeOps(s.workspaceOpsPath(), w.PendingOps())
@@ -129,6 +141,11 @@ func (s *Store) CompactWorkspace(w *Workspace) error {
 
 // SaveChat writes one chat's materialized state.
 func (s *Store) SaveChat(c *ChatDoc) error {
+	return s.saveChat(c, false)
+}
+
+// saveChat writes one chat snapshot; see saveWorkspace for backupNew.
+func (s *Store) saveChat(c *ChatDoc, backupNew bool) error {
 	if c == nil {
 		return errors.New("doc: nil chat")
 	}
@@ -140,11 +157,7 @@ func (s *Store) SaveChat(c *ChatDoc) error {
 	if err != nil {
 		return fmt.Errorf("doc: marshal chat %s: %w", c.ChatID, err)
 	}
-	path := s.chatSnapshotPath(c.ChatID)
-	if err := backupFile(path); err != nil {
-		return err
-	}
-	return writeFileAtomic(path, data, 0600)
+	return writeSnapshot(s.chatSnapshotPath(c.ChatID), data, backupNew)
 }
 
 // LoadChat reads one chat snapshot and replays its op log.
@@ -218,9 +231,10 @@ func (s *Store) ReadChatOps(id string) ([]Op, error) {
 
 // CompactChat writes a fresh chat snapshot and clears the applied op log.
 // Ops still waiting on a sequence gap stay in the log so replay can buffer
-// them again.
+// them again. The primary and backup are written before the truncation; see
+// CompactWorkspace for the ordering argument.
 func (s *Store) CompactChat(c *ChatDoc) error {
-	if err := s.SaveChat(c); err != nil {
+	if err := s.saveChat(c, true); err != nil {
 		return err
 	}
 	return writeOps(s.chatOpsPath(c.ChatID), c.PendingOps())
@@ -270,6 +284,25 @@ func preserveCorrupt(path string) error {
 	}
 	if err := os.Rename(path, corrupt); err != nil {
 		return fmt.Errorf("doc: preserve corrupt snapshot: %w", err)
+	}
+	return nil
+}
+
+// writeSnapshot writes one document snapshot. backupNew makes the new bytes
+// the backup too, ordered after the primary so a crash between the two writes
+// still leaves the previous backup beside the new primary and the untruncated
+// log. The ordinary path copies the previous primary to .bak first.
+func writeSnapshot(path string, data []byte, backupNew bool) error {
+	if !backupNew {
+		if err := backupFile(path); err != nil {
+			return err
+		}
+	}
+	if err := writeFileAtomic(path, data, 0600); err != nil {
+		return err
+	}
+	if backupNew {
+		return writeFileAtomic(path+".bak", data, 0600)
 	}
 	return nil
 }

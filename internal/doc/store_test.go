@@ -350,6 +350,107 @@ func TestStoreCompactPreservesPending(t *testing.T) {
 	})
 }
 
+// TestStoreCompactionKeepsBackupCurrent covers the recovery window compaction
+// opens: the truncated log keeps only pending ops, so the snapshot is the only
+// copy of every applied op. A corrupt primary must fall back to a backup that
+// is at least as new as that snapshot, or the writes between the previous and
+// the compacted snapshot vanish.
+func TestStoreCompactionKeepsBackupCurrent(t *testing.T) {
+	t.Run("workspace", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := NewWorkspace("ws", 1000)
+		first := mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+			"id": "p1", "host_id": "h1", "name": "one", "path": "/p", "created_at": int64(1000),
+		})
+		if err := w.Apply(first); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendWorkspaceOp(first); err != nil {
+			t.Fatal(err)
+		}
+		second := mustOp(t, "workspace", "a", 2, HLC{MS: 101}, "project.upsert", map[string]any{
+			"id": "p1", "name": "two",
+		})
+		if err := w.Apply(second); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendWorkspaceOp(second); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompactWorkspace(w); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(dir, "workspace.snapshot.json")
+		if err := os.WriteFile(snapshotPath, []byte("{bad}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadWorkspace()
+		if err != nil {
+			t.Fatalf("load with corrupt compacted snapshot: %v", err)
+		}
+		if got := loaded.Projects["p1"].Name; got != "two" {
+			t.Fatalf("name from backup = %q, want two: the backup is older than the truncated log", got)
+		}
+		if loaded.VV["a"] != 2 {
+			t.Fatalf("vv from backup = %+v, want a:2", loaded.VV)
+		}
+	})
+
+	t.Run("chat", func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := NewChatDoc("c1")
+		add := mustOp(t, "chat-c1", "a", 1, HLC{MS: 100}, "item.add", map[string]any{
+			"id": "i1", "kind": "user", "author": "a", "created_ms": int64(1000),
+		})
+		if err := c.Apply(add); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveChat(c); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendChatOp("c1", add); err != nil {
+			t.Fatal(err)
+		}
+		text := mustOp(t, "chat-c1", "a", 2, HLC{MS: 101}, "item.text", map[string]any{
+			"id": "i1", "device": "a", "seq": uint64(1), "hlc": HLC{MS: 101}, "text": "hello",
+		})
+		if err := c.Apply(text); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendChatOp("c1", text); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.CompactChat(c); err != nil {
+			t.Fatal(err)
+		}
+		snapshotPath := filepath.Join(dir, "chat-c1.snapshot.json")
+		if err := os.WriteFile(snapshotPath, []byte("{bad}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := s.LoadChat("c1")
+		if err != nil {
+			t.Fatalf("load with corrupt compacted snapshot: %v", err)
+		}
+		if got := loaded.Items["i1"].MaterializedText(); got != "hello" {
+			t.Fatalf("text from backup = %q, want hello: the backup is older than the truncated log", got)
+		}
+		if loaded.VV["a"] != 2 {
+			t.Fatalf("vv from backup = %+v, want a:2", loaded.VV)
+		}
+	})
+}
+
 func TestStoreRebuildsFromOps(t *testing.T) {
 	t.Run("missing snapshot", func(t *testing.T) {
 		dir := t.TempDir()

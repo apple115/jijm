@@ -140,12 +140,6 @@ func testLineHash(line string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// testHostID mirrors localHostID in internal/app/localdocs.go.
-func testHostID(machine string) string {
-	sum := sha256.Sum256([]byte("jijm.host\x00" + machine))
-	return hex.EncodeToString(sum[:8])
-}
-
 func isHex(s string, n int) bool {
 	if len(s) != n || strings.ToLower(s) != s {
 		return false
@@ -165,7 +159,7 @@ func TestBuildLegacyFixture(t *testing.T) {
 		t.Fatalf("Stats = %+v, want projects 2, chats 2, items 10, truncated 0", res.Stats)
 	}
 
-	wantTypes := []string{"project.upsert", "host.upsert", "project.upsert", "chat.upsert", "chat.session", "chat.upsert"}
+	wantTypes := []string{"project.upsert", "project.upsert", "chat.upsert", "chat.session", "chat.upsert"}
 	var types []string
 	for i, op := range res.WorkspaceOps {
 		types = append(types, op.Type)
@@ -199,21 +193,19 @@ func TestBuildLegacyFixture(t *testing.T) {
 		t.Errorf("local project host = %q, want device id %q", p1.HostID, in.DeviceID)
 	}
 
-	wantRemoteHost := testHostID("studio")
+	// Every migrated project is bound to this machine (spec 10.2), even a
+	// project the legacy list named after another machine: a synthetic host id
+	// would leave the chat unrunnable and unsyncable because no paired device
+	// can ever match it.
 	p2 := ws.Projects["p2"]
 	if p2 == nil {
 		t.Fatal("project p2 missing")
 	}
-	if p2.HostID != wantRemoteHost || !isHex(p2.HostID, 16) {
-		t.Errorf("remote project host = %q, want %q (16 lowercase hex)", p2.HostID, wantRemoteHost)
+	if p2.HostID != in.DeviceID {
+		t.Errorf("remote project host = %q, want this machine %q", p2.HostID, in.DeviceID)
 	}
-	if p2.HostID == in.DeviceID {
-		t.Error("remote project reused the local device id")
-	}
-	if host := ws.Hosts[wantRemoteHost]; host == nil {
-		t.Fatalf("named machine has no host row: %v", ws.Hosts)
-	} else if host.Name != "studio" || host.Kind != "remote" {
-		t.Errorf("remote host = %+v, want name studio, kind remote", host)
+	if len(ws.Hosts) != 0 {
+		t.Errorf("migration wrote host rows %v, want none: the local service owns the host list", ws.Hosts)
 	}
 
 	c1 := ws.Chats["c1"]
@@ -238,8 +230,8 @@ func TestBuildLegacyFixture(t *testing.T) {
 	if c2 == nil {
 		t.Fatal("chat c2 missing")
 	}
-	if c2.HostID != wantRemoteHost {
-		t.Errorf("chat c2 host = %q, want its project's host %q", c2.HostID, wantRemoteHost)
+	if c2.HostID != in.DeviceID {
+		t.Errorf("chat c2 host = %q, want this machine %q", c2.HostID, in.DeviceID)
 	}
 	if c2.SessionID != "" {
 		t.Errorf("chat c2 session = %q, want empty", c2.SessionID)
@@ -326,8 +318,17 @@ func TestBuildLegacyFixture(t *testing.T) {
 		seen[it.ID] = true
 	}
 
-	if items[0].Author != in.LegacyDeviceID || items[0].CreatedMS != time.Date(2026, 11, 4, 8, 22, 56, 87_000_000, time.UTC).UnixMilli() {
-		t.Errorf("user row = %+v", items[0])
+	// Imported user history is authored by the chat's bound host, not the
+	// migration's op author. On a local chat that is this device, so the
+	// executor's "not my author" rule cannot mistake old history for a queued
+	// remote message (spec 8.4/9).
+	if items[0].Author != in.DeviceID || items[0].CreatedMS != time.Date(2026, 11, 4, 8, 22, 56, 87_000_000, time.UTC).UnixMilli() {
+		t.Errorf("user row = %+v, want author %q", items[0], in.DeviceID)
+	}
+	// The text chunk keeps its migration-device key so a retried import of a
+	// moved transcript window appends no second copy.
+	if len(items[0].Text) != 1 || items[0].Text[0].Device != in.LegacyDeviceID || items[0].Text[0].Seq != 1 {
+		t.Errorf("user text chunks = %+v, want device %q seq 1", items[0].Text, in.LegacyDeviceID)
 	}
 
 	bash := items[2]
@@ -565,7 +566,11 @@ func TestBuildSkipsMalformedLine(t *testing.T) {
 	}
 }
 
-func TestBuildMachineHostID(t *testing.T) {
+// TestBuildBindsMachineProjectsToLocalDevice pins spec 10.2: a legacy project
+// that named another machine, and every chat under it, is imported as this
+// machine's work. The named machine has no paired host id on this device, and
+// a synthetic one could neither run the chat nor receive its document.
+func TestBuildBindsMachineProjectsToLocalDevice(t *testing.T) {
 	in := Input{
 		WorkspaceID:    "w",
 		DeviceID:       "dddddddddddddddd",
@@ -575,21 +580,29 @@ func TestBuildMachineHostID(t *testing.T) {
 			{ID: "local", Name: "local", Path: "/local", Created: 1},
 			{ID: "remote", Name: "remote", Machine: "studio", Path: "/remote", Created: 1},
 		},
+		Chats: []Chat{
+			{ID: "c-local", ProjectID: "local", Created: 2},
+			{ID: "c-remote", ProjectID: "remote", Created: 3},
+			{ID: "c-orphan", Created: 4},
+		},
 	}
 	res, err := Build(in)
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	ws := applyWorkspace(t, res.WorkspaceOps)
-	if got := ws.Projects["local"].HostID; got != in.DeviceID {
-		t.Errorf("local host = %q, want device id %q", got, in.DeviceID)
+	for _, id := range []string{"local", "remote"} {
+		if got := ws.Projects[id].HostID; got != in.DeviceID {
+			t.Errorf("project %s host = %q, want this machine %q", id, got, in.DeviceID)
+		}
 	}
-	want := testHostID("studio")
-	if got := ws.Projects["remote"].HostID; got != want {
-		t.Errorf("remote host = %q, want deterministic %q", got, want)
+	for _, id := range []string{"c-local", "c-remote", "c-orphan"} {
+		if got := ws.Chats[id].HostID; got != in.DeviceID {
+			t.Errorf("chat %s host = %q, want this machine %q", id, got, in.DeviceID)
+		}
 	}
-	if !isHex(want, 16) {
-		t.Fatalf("host id %q is not 16 lowercase hex", want)
+	for id := range ws.Hosts {
+		t.Errorf("migration invented host row %q", id)
 	}
 }
 

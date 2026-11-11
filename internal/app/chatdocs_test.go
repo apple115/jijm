@@ -78,6 +78,109 @@ func waitChatDocPost(t *testing.T, posted <-chan func()) {
 	}
 }
 
+// TestSyncAppliedChatOpsRefreshOpenProjection covers the visible half of host
+// execution: a host's assistant reply and item.exec state arrive as document
+// ops, but an open conversation was built once from that document and sync
+// never re-read it. The row stayed on 待同步 until the app restarted.
+func TestSyncAppliedChatOpsRefreshOpenProjection(t *testing.T) {
+	a, svc, c, _ := newChatDocsHarness(t)
+	chatID := c.meta.ID
+	writeLocalChats(t, svc, []Chat{{
+		ID: chatID, Title: c.meta.Title, Created: c.meta.Created, Updated: c.meta.Updated,
+	}})
+
+	const phone = "aaaaaaaaaaaaaaaa"
+	const itemID = "1234567890abcdef"
+	now := time.Now().UnixMilli()
+	apply := func(ops []doc.Op) {
+		t.Helper()
+		if err := svc.SyncApply("chat-"+chatID, ops); err != nil {
+			t.Fatalf("apply chat ops: %v", err)
+		}
+	}
+	apply([]doc.Op{
+		mustChatOp(t, chatID, phone, 1, now, "item.add", map[string]any{
+			"id": itemID, "kind": "user", "author": phone, "created_ms": now,
+		}),
+		mustChatOp(t, chatID, phone, 2, now+1, "item.text", map[string]any{
+			"id": itemID, "device": phone, "seq": uint64(1), "text": "from the phone",
+		}),
+	})
+
+	// The selection path installs the document rows into the projection.
+	items, err := svc.LoadChatItems(chatID)
+	if err != nil {
+		t.Fatalf("LoadChatItems: %v", err)
+	}
+	c.items = items
+	c.touchItems()
+	a.chat = c.items
+
+	ui := newTestUILoop(a)
+	t.Cleanup(ui.stop)
+	a.installChatExecutor(svc)
+
+	// The host finishes the turn: a new assistant row plus the item's exec
+	// state. These are exactly the ops a sync push delivers.
+	apply([]doc.Op{
+		mustChatOp(t, chatID, phone, 3, now+2, "item.add", map[string]any{
+			"id": "abcdef1234567890", "kind": "assistant", "author": svc.DeviceID(), "created_ms": now + 2,
+		}),
+		mustChatOp(t, chatID, phone, 4, now+3, "item.text", map[string]any{
+			"id": "abcdef1234567890", "device": phone, "seq": uint64(1), "text": "reply from host",
+		}),
+		mustChatOp(t, chatID, svc.DeviceID(), 1, now+4, "item.exec", map[string]any{
+			"item_id": itemID, "state": "done", "host_id": svc.DeviceID(), "attempt": 1,
+		}),
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var (
+			assistant bool
+			execState string
+		)
+		ui.do(t, func() {
+			c := a.chatByID(chatID)
+			if c == nil {
+				return
+			}
+			for _, it := range c.items {
+				if it.DocID == "abcdef1234567890" && it.Kind == ChatAssistant && it.Text == "reply from host" {
+					assistant = true
+				}
+				if it.DocID == itemID {
+					execState = it.ExecState
+				}
+			}
+			// The refresh must not disturb the selection or replace the
+			// mirrored slice with a copy the list no longer draws.
+			if a.activeChatID != chatID {
+				t.Errorf("active chat = %q, want %q", a.activeChatID, chatID)
+			}
+			if !sameChatItems(a.chat, c.items) {
+				t.Error("the active mirror was not refreshed")
+			}
+		})
+		if assistant && execState == "done" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("projection did not refresh: assistant=%v exec=%q", assistant, execState)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func mustChatOp(t *testing.T, chatID, device string, seq uint64, ms int64, typ string, payload any) doc.Op {
+	t.Helper()
+	op, err := doc.NewOp("chat-"+chatID, device, seq, doc.HLC{MS: ms}, typ, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
 // TestChatDocRoundTrip is the task's failing test: every conversation row
 // written through the app is rebuilt from the chat document after a close
 // and reopen, with stable ids and the same order.

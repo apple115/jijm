@@ -34,10 +34,6 @@ const TruncatedNotice = "历史过长，已截断"
 // so the row only records that a picture existed.
 const imagePlaceholder = "image"
 
-// remoteHostKind marks a host that is not this machine. It matches the local
-// service's host kind for an hc machine named by a project.
-const remoteHostKind = "remote"
-
 // Project is one row of the legacy jijm.projects document.
 type Project struct {
 	ID      string `json:"id"`
@@ -122,48 +118,27 @@ func Build(in Input) (Result, error) {
 		return nil
 	}
 
-	hostByProject := make(map[string]string, len(in.Projects))
-	seenHosts := make(map[string]bool)
+	// Every migrated project and chat belongs to this machine (spec 10.2).
+	// A legacy machine name is only a display fact of the old hc install: the
+	// workspace has no paired host id for it, and a synthetic id could never
+	// match a device, so the chat could neither run nor sync.
 	for _, p := range in.Projects {
-		host := hostFor(p.Machine, in.DeviceID)
-		hostByProject[p.ID] = host
 		created := secondsToMS(p.Created, in.NowMS)
-		// Record a named machine once so the projection can map its host id
-		// back to the machine name. The local host row belongs to the local
-		// service, which writes it when the workspace is created.
-		if machine := strings.TrimSpace(p.Machine); machine != "" && !seenHosts[host] {
-			seenHosts[host] = true
-			if err := add("host.upsert", doc.HLC{MS: created}, hostPayload{
-				ID: host, Name: machine, Kind: remoteHostKind, LastSeenMS: created,
-			}); err != nil {
-				return Result{}, err
-			}
-		}
 		if err := add("project.upsert", doc.HLC{MS: created}, projectPayload{
-			ID: p.ID, HostID: host, Name: p.Name, Path: p.Path, CreatedAt: created,
+			ID: p.ID, HostID: in.DeviceID, Name: p.Name, Path: p.Path, CreatedAt: created,
 		}); err != nil {
 			return Result{}, err
 		}
 	}
 
-	hostByChat := make(map[string]string, len(in.Chats))
 	for _, c := range in.Chats {
 		created := secondsToMS(c.Created, in.NowMS)
 		updated := c.Updated
 		if updated <= 0 {
 			updated = created
 		}
-		// A chat lives on its project's host; a chat without a known project
-		// belongs to this machine.
-		host := in.DeviceID
-		if c.ProjectID != "" {
-			if h, ok := hostByProject[c.ProjectID]; ok {
-				host = h
-			}
-		}
-		hostByChat[c.ID] = host
 		if err := add("chat.upsert", doc.HLC{MS: created}, chatPayload{
-			ID: c.ID, HostID: host, Title: c.Title, ProjectID: c.ProjectID,
+			ID: c.ID, HostID: in.DeviceID, Title: c.Title, ProjectID: c.ProjectID,
 			Model: c.Model, Effort: c.Effort, Mode: c.Mode,
 			CreatedAt: created, UpdatedAt: updated,
 		}); err != nil {
@@ -187,7 +162,7 @@ func Build(in Input) (Result, error) {
 		if path == "" {
 			continue
 		}
-		ops, items, truncated, found, err := buildChat(c, path, capBytes, in.LegacyDeviceID, hostByChat[c.ID])
+		ops, items, truncated, found, err := buildChat(c, path, capBytes, in.LegacyDeviceID, in.DeviceID)
 		if err != nil {
 			// A single unreadable transcript (permission, I/O error, a path
 			// that is a directory) must not block every other chat's history.
@@ -205,13 +180,6 @@ func Build(in Input) (Result, error) {
 		}
 	}
 	return res, nil
-}
-
-type hostPayload struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	LastSeenMS int64  `json:"last_seen_ms"`
 }
 
 type projectPayload struct {
@@ -265,22 +233,6 @@ type itemBlobPayload struct {
 	Name   string `json:"name"`
 }
 
-// hostFor maps a legacy machine name to a host id. An empty machine is this
-// machine's device id; a named machine gets a deterministic 16-hex id so the
-// same name always maps to the same host.
-//
-// The seed matches localHostID in internal/app/localdocs.go; the two packages
-// must derive the same id or a migrated project and a later edit would name
-// two hosts for one machine.
-func hostFor(machine, deviceID string) string {
-	machine = strings.TrimSpace(machine)
-	if machine == "" {
-		return deviceID
-	}
-	sum := sha256.Sum256([]byte("jijm.host\x00" + machine))
-	return hex.EncodeToString(sum[:8])
-}
-
 func secondsToMS(sec, nowMS int64) int64 {
 	if sec > 0 {
 		return sec * 1000
@@ -292,8 +244,8 @@ func secondsToMS(sec, nowMS int64) int64 {
 type chatBuilder struct {
 	chatID    string
 	sessionID string
-	device    string // migration author, used for user rows and text chunks
-	host      string // the chat's bound host, used for assistant/tool/notice rows
+	device    string // migration author: op envelopes and the stable text chunk key
+	host      string // the chat's bound host, used for every item author
 	ops       []doc.Op
 	seq       uint64
 	items     int
@@ -476,7 +428,7 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 			}
 
 		case it.Images > 0 && it.Role == "user":
-			if err := b.addItem(id, "user", b.device, unixMS(it.Time), hlc); err != nil {
+			if err := b.addItem(id, "user", b.host, unixMS(it.Time), hlc); err != nil {
 				return err
 			}
 			for k := range it.Images {
@@ -500,10 +452,13 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 
 		case it.Text != "":
 			kind := "assistant"
+			// Imported history is authored by the chat's host, never by the
+			// migration's op author. A local chat's user rows therefore carry
+			// this device's id and stay inert: the executor only queues user
+			// rows another device authored (spec 8.4/9).
 			author := b.host
 			if it.Role == "user" {
 				kind = "user"
-				author = b.device
 			}
 			if err := b.addItem(id, kind, author, unixMS(it.Time), hlc); err != nil {
 				return err

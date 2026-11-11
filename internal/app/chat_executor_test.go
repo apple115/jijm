@@ -267,15 +267,16 @@ func TestSyncedUserItemsRunInHLCOrder(t *testing.T) {
 // to another host is never queued or executed by this one.
 func TestSyncedItemForAnotherHostIsNotExecuted(t *testing.T) {
 	f := newExecFixtures(t)
-	// A new chat under a remote project is bound to that host at creation
-	// (host_id is immutable after that).
+	// A chat created for a paired host carries that host's binding, and the
+	// binding is immutable after creation.
 	const chatID = "cccccccc"
+	const remoteHost = "bbbbbbbbbbbbbbbb"
 	writeLocalProjects(t, f.svc, []Project{{
 		ID: "aaaaaaaa", Name: "remote", Machine: "vps", Path: "/srv/app", Created: 1762764000,
 	}})
 	writeLocalChats(t, f.svc, []Chat{
 		{ID: f.chat.meta.ID, Title: f.chat.meta.Title, Created: f.chat.meta.Created},
-		{ID: chatID, Title: "remote chat", ProjectID: "aaaaaaaa", Created: 1762764001},
+		{ID: chatID, Title: "remote chat", ProjectID: "aaaaaaaa", HostID: remoteHost, Created: 1762764001},
 	})
 
 	// The phone must carry a workspace row too: a chat document outside its
@@ -413,6 +414,74 @@ func chatItemAttemptForTest(t *testing.T, svc *localDocsService, chatID, itemID 
 		t.Fatalf("item %s has no exec state", itemID)
 	}
 	return chat.Items[itemID].Exec.Attempt
+}
+
+// TestRemoteChatDeleteStopsActiveTurn covers spec 8.3/9: a chat.delete that
+// arrives through sync must stop the chat's sidecar promptly. Otherwise the
+// host keeps running a turn for a chat the person already deleted and its
+// output keeps streaming until the chat-list reconcile (or forever when hc is
+// unavailable).
+func TestRemoteChatDeleteStopsActiveTurn(t *testing.T) {
+	f := newExecFixtures(t)
+	const itemID = "7777777777777777"
+	f.appendPhoneItem(t, itemID, "turn in progress", nil)
+	f.pushChatOps(t)
+	expectTurn(t, f.orch, "turn in progress")
+	generation := f.chat.generation
+
+	// The phone tombstones the chat in its workspace document; the host
+	// applies the same ops a workspace push would deliver.
+	writeLocalChats(t, f.phone, nil)
+	ops, complete, err := f.phone.SyncOpsSince("workspace", doc.VV{})
+	if err != nil || !complete {
+		t.Fatalf("phone workspace ops: complete=%v err=%v", complete, err)
+	}
+	f.ui.do(t, func() {
+		if err := f.svc.SyncApply("workspace", ops); err != nil {
+			t.Fatalf("apply remote chat.delete: %v", err)
+		}
+	})
+
+	// The hook posts its stop to the UI thread; a later callback observes the
+	// result once that stop has run.
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chat.meta.ID)
+		if c == nil {
+			t.Fatal("the deleted chat's runtime is gone")
+		}
+		if c.orch != nil {
+			t.Fatal("the deleted chat's sidecar is still attached")
+		}
+		if c.generation <= generation {
+			t.Fatalf("chat generation = %d, want > %d: the sidecar was not stopped",
+				c.generation, generation)
+		}
+	})
+}
+
+// TestLocalChatListWriteDoesNotStopTurn pins the other half: the ordinary
+// local delete already stops the sidecar before it writes the tombstone, so a
+// local list write must not trigger a second teardown through the sync hook.
+func TestLocalChatListWriteDoesNotStopTurn(t *testing.T) {
+	f := newExecFixtures(t)
+	const itemID = "8888888888888888"
+	f.appendPhoneItem(t, itemID, "still running locally", nil)
+	f.pushChatOps(t)
+	expectTurn(t, f.orch, "still running locally")
+	generation := f.chat.generation
+
+	// The local delete path's list write, without the App's earlier stopChat.
+	writeLocalChats(t, f.svc, nil)
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chat.meta.ID)
+		if c == nil {
+			t.Fatal("the chat runtime is gone")
+		}
+		if c.generation != generation {
+			t.Fatalf("local list write bumped generation %d -> %d; only sync may notify the App",
+				generation, c.generation)
+		}
+	})
 }
 
 // TestMissingBlobWaitsThenRunsAfterBlobLands covers the minimal attachment

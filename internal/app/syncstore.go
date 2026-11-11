@@ -201,15 +201,22 @@ func (s *localDocsService) SyncApply(docID string, ops []doc.Op) error {
 		s.mu.Unlock()
 		return errLocalDocsClosed
 	}
-	var err error
+	var (
+		err    error
+		pruned []string
+	)
 	if docID == syncWorkspaceDoc {
-		err = s.syncApplyWorkspaceLocked(ops)
+		pruned, err = s.syncApplyWorkspaceLocked(ops)
 	} else if chatID, ok := syncChatID(docID); ok {
 		err = s.syncApplyChatLocked(chatID, docID, ops)
 	} else {
 		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
 	s.mu.Unlock()
+	// A remote tombstone must stop the chat's turn even when a later op in
+	// the batch fails: the prune already happened and the App must not keep
+	// running a deleted chat (spec 8.3/9). The hook runs outside the lock.
+	s.notifyChatPruned(pruned)
 	if err == nil && len(ops) > 0 {
 		// The executor is event-driven: a pushed batch (even one the version
 		// vector drops as duplicate) is the chance to re-scan the chat.
@@ -218,9 +225,9 @@ func (s *localDocsService) SyncApply(docID string, ops []doc.Op) error {
 	return err
 }
 
-func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
+func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) ([]string, error) {
 	if len(ops) == 0 {
-		return nil
+		return nil, nil
 	}
 	// Remote ops change the project and chat projections as soon as they
 	// apply. Move both CAS tokens first, as ImportWorkspaceOps does, so a list
@@ -235,7 +242,7 @@ func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
 	}
 	for _, op := range ops {
 		if err := checkSyncOp(op, syncWorkspaceDoc); err != nil {
-			return fmt.Errorf("app: sync workspace: %w", err)
+			return nil, fmt.Errorf("app: sync workspace: %w", err)
 		}
 		key := syncOpKey{device: op.Device, seq: op.Seq}
 		if op.Seq <= s.workspace.VV[op.Device] || pending[key] {
@@ -243,7 +250,7 @@ func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
 		}
 		if op.Seq > s.workspace.VV[op.Device]+1 {
 			if err := validateSyncWorkspaceOp(op); err != nil {
-				return fmt.Errorf("app: sync workspace op %s/%d: %w", op.Device, op.Seq, err)
+				return nil, fmt.Errorf("app: sync workspace op %s/%d: %w", op.Device, op.Seq, err)
 			}
 		}
 		// Apply before logging, as the migration does: an op the core rejects
@@ -251,10 +258,10 @@ func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
 		// apply is retryable; the retry is a duplicate and the next snapshot
 		// persists the applied state.
 		if err := s.workspace.Apply(op); err != nil {
-			return fmt.Errorf("app: sync apply workspace op %s/%d: %w", op.Device, op.Seq, err)
+			return nil, fmt.Errorf("app: sync apply workspace op %s/%d: %w", op.Device, op.Seq, err)
 		}
 		if err := s.store.AppendWorkspaceOp(op); err != nil {
-			return fmt.Errorf("app: sync append workspace op: %w", err)
+			return nil, fmt.Errorf("app: sync append workspace op: %w", err)
 		}
 		if s.workspace.VV[op.Device] < op.Seq {
 			pending[key] = true
@@ -265,8 +272,7 @@ func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
 	s.maybeCompactWorkspaceLocked()
 	// A remote chat.delete must remove the chat document, its backup and its
 	// op log, not only the workspace row (spec 8.3).
-	s.pruneDeletedChatsLocked()
-	return nil
+	return s.pruneDeletedChatsLocked(), nil
 }
 
 func (s *localDocsService) syncApplyChatLocked(chatID, docID string, ops []doc.Op) error {
@@ -378,9 +384,12 @@ func (s *localDocsService) SyncImportSnapshot(docID string, data json.RawMessage
 		s.mu.Unlock()
 		return errLocalDocsClosed
 	}
-	var err error
+	var (
+		err    error
+		pruned []string
+	)
 	if docID == syncWorkspaceDoc {
-		err = s.syncImportWorkspaceLocked(data)
+		pruned, err = s.syncImportWorkspaceLocked(data)
 	} else if chatID, ok := syncChatID(docID); ok {
 		if err = s.syncChatMetaLocked(chatID); err == nil {
 			err = s.syncImportChatLocked(chatID, data)
@@ -389,36 +398,39 @@ func (s *localDocsService) SyncImportSnapshot(docID string, data json.RawMessage
 		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
 	s.mu.Unlock()
+	// A snapshot may carry tombstones applied just before a later failure;
+	// stop those chats' turns outside the lock either way (spec 8.3/9).
+	s.notifyChatPruned(pruned)
 	if err == nil {
 		s.docChanged(docID)
 	}
 	return err
 }
 
-func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) error {
+func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) ([]string, error) {
 	var snapshot doc.Workspace
 	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return fmt.Errorf("app: decode sync workspace snapshot: %w", err)
+		return nil, fmt.Errorf("app: decode sync workspace snapshot: %w", err)
 	}
 	if snapshot.Schema != doc.Schema {
-		return fmt.Errorf("app: sync workspace snapshot schema %d, want %d", snapshot.Schema, doc.Schema)
+		return nil, fmt.Errorf("app: sync workspace snapshot schema %d, want %d", snapshot.Schema, doc.Schema)
 	}
 	if snapshot.WorkspaceID == "" || snapshot.WorkspaceID != s.workspace.WorkspaceID {
-		return fmt.Errorf("app: sync workspace snapshot id %q does not match %q",
+		return nil, fmt.Errorf("app: sync workspace snapshot id %q does not match %q",
 			snapshot.WorkspaceID, s.workspace.WorkspaceID)
 	}
 	if !snapshot.VV.Covers(s.workspace.VV) {
-		return fmt.Errorf("%w: workspace snapshot %v, local %v",
+		return nil, fmt.Errorf("%w: workspace snapshot %v, local %v",
 			ErrSyncSnapshotStale, snapshot.VV, s.workspace.VV)
 	}
 	normalizeSyncWorkspace(&snapshot)
 	for _, op := range s.workspace.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
-			return fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)
+			return nil, fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)
 		}
 	}
 	if err := s.store.CompactWorkspace(&snapshot); err != nil {
-		return fmt.Errorf("app: persist workspace snapshot: %w", err)
+		return nil, fmt.Errorf("app: persist workspace snapshot: %w", err)
 	}
 	s.workspace = &snapshot
 	s.observeWorkspace(&snapshot)
@@ -430,8 +442,7 @@ func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) error
 	// The imported snapshot may carry chat.delete tombstones. Apply the same
 	// pruning a local chat-list write does so the deleted documents and their
 	// logs do not outlive the workspace row.
-	s.pruneDeletedChatsLocked()
-	return nil
+	return s.pruneDeletedChatsLocked(), nil
 }
 
 func (s *localDocsService) syncImportChatLocked(chatID string, data json.RawMessage) error {

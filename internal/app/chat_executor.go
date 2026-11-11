@@ -98,7 +98,27 @@ func (a *App) installChatExecutor(svc *localDocsService) {
 		return
 	}
 	svc.setDocumentChangeHook(a.onLocalDocumentChanged)
+	svc.setChatPrunedHook(a.onRemoteChatDeleted)
 	a.onLocalDocumentChanged("")
+}
+
+// onRemoteChatDeleted stops a chat a peer tombstoned. The local delete path
+// stops the sidecar before it writes the tombstone; this is the counterpart
+// for a delete that arrived through sync, so the deleted chat cannot keep
+// running a turn until the chat-list reconcile (spec 8.3/9). It runs on the UI
+// thread, and only a chat with a live sidecar or a claimed executor turn has
+// anything to stop.
+func (a *App) onRemoteChatDeleted(chatID string) {
+	a.submit(func() {
+		c := a.chatByID(chatID)
+		if c == nil {
+			return
+		}
+		if c.orch == nil && a.chatExec.active[chatID] == nil {
+			return
+		}
+		a.stopChat(c)
+	})
 }
 
 // onLocalDocumentChanged schedules one executor scan. A workspace change or
@@ -114,6 +134,10 @@ func (a *App) onLocalDocumentChanged(docID string) {
 			return
 		}
 		if chatID, ok := syncChatID(docID); ok {
+			// A synced row and its exec state live in the document. Refresh an
+			// open projection before the executor scan so the person sees the
+			// host's reply without switching chats or restarting.
+			a.refreshChatDocProjection(chatID)
 			a.pumpChatExec(chatID)
 		}
 	})
