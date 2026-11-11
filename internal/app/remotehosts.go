@@ -922,7 +922,7 @@ func (w *remoteHostWorker) runSession(ctx context.Context, client *remote.Client
 	if w.mgr.svc == nil {
 		return 0, errLocalDocumentsUnavailable
 	}
-	store := &clientSyncStore{svc: w.mgr.svc, mgr: w.mgr}
+	store := &clientSyncStore{svc: w.mgr.svc, mgr: w.mgr, hostID: w.record.HostID}
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	return newRemoteSyncSession(w.mgr, client, engine, store).run(ctx)
 }

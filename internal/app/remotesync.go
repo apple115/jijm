@@ -15,17 +15,24 @@ import (
 )
 
 // clientSyncStore adapts the local document service to the sync engine when
-// this desktop is the client of a remote host. Unlike the host store it is
-// not bound to one host: the client holds every chat document and announces
-// all of them, so each host can pull what it is missing (the workspace
-// carries the chat rows first).
+// this desktop is the client of one remote host. It is scoped to that host
+// (spec 5, 8.4): Docs announces the workspace and only the live chats whose
+// workspace row binds them to hostID. Local chats and chats bound to another
+// host stay off this connection; the workspace still carries their metadata
+// between hosts through the clients that hold them.
+//
+// Apply and ImportSnapshot deliberately stay unfiltered. The host decides what
+// it sends, and a first push may carry a chat document whose workspace row this
+// client has not applied yet; a client-side scope check there would drop a
+// legitimate snapshot instead of letting the workspace row land first.
 //
 // This type deliberately duplicates the thin forwarding of localSyncStore:
-// the host side is owned by the sync wire work, and this side must keep the
-// client's broader document scope independent of that filter.
+// the host side is owned by the sync wire work, and this side keeps its own
+// per-host document scope independent of that filter.
 type clientSyncStore struct {
-	svc *localDocsService
-	mgr *remoteHostManager
+	svc    *localDocsService
+	mgr    *remoteHostManager
+	hostID string
 }
 
 var (
@@ -66,10 +73,11 @@ func (s *clientSyncStore) endApply() {
 	}
 }
 
-// Docs lists the client's complete document set: the workspace first, then
-// every non-deleted chat with a readable document. A chat without a live
-// workspace row or with a damaged op log is skipped, exactly like the host
-// store; one bad document must not take the whole session down.
+// Docs lists this connection's document set: the workspace first, then every
+// non-deleted chat bound to hostID with a readable document. A chat without a
+// live workspace row, with an empty host row (a local chat), bound to another
+// host, or with a damaged op log is skipped, exactly like the host store; one
+// bad document must not take the whole session down.
 func (s *clientSyncStore) Docs() ([]string, error) {
 	s.svc.mu.Lock()
 	defer s.svc.mu.Unlock()
@@ -80,6 +88,11 @@ func (s *clientSyncStore) Docs() ([]string, error) {
 	ids = append(ids, syncWorkspaceDoc)
 	for id, meta := range s.svc.workspace.Chats {
 		if meta == nil || meta.Deleted {
+			continue
+		}
+		// An empty host row is local (legacy rows included), and another
+		// host's chat is not this connection's business.
+		if meta.HostID == "" || meta.HostID != s.hostID {
 			continue
 		}
 		if _, err := s.svc.chatDocLocked(id); err != nil {

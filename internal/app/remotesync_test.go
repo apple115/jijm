@@ -605,27 +605,109 @@ func TestRemoteSyncBackoffSchedule(t *testing.T) {
 	}
 }
 
-// TestRemoteSyncSessionUsesClientStoreDocs guards the client-side document
-// scope: the session announces the workspace first and every live chat. A
-// client-role store is not bound to one host, unlike the host's store.
-func TestRemoteSyncSessionUsesClientStoreDocs(t *testing.T) {
+// seedChatBoundToHost applies the workspace rows a host snapshot would carry:
+// one project and one chat bound to hostID, written by device.
+func seedChatBoundToHost(t *testing.T, svc *localDocsService, device, hostID, projectID, chatID string) {
+	t.Helper()
+	ops := []doc.Op{
+		mustWorkspaceOpForTest(t, device, 1, "project.upsert", map[string]any{
+			"id": projectID, "name": "project " + projectID, "host_id": hostID,
+			"path": "/src/" + projectID, "created_at": int64(1762764000000),
+		}),
+		mustWorkspaceOpForTest(t, device, 2, "chat.upsert", map[string]any{
+			"id": chatID, "title": "chat " + chatID, "project_id": projectID,
+			"host_id": hostID, "created_at": int64(1762764001000),
+			"updated_at": int64(1762764001000),
+		}),
+	}
+	if err := svc.SyncApply(syncWorkspaceDoc, ops); err != nil {
+		t.Fatalf("seed chat %s bound to %s: %v", chatID, hostID, err)
+	}
+}
+
+// TestClientSyncStoreAnnouncesOnlyBoundChats is the client-side scope contract
+// (spec 5, 8.4): a store syncing one host announces the workspace and only the
+// live chats whose workspace row binds them to that host. Local chats (the
+// local device id, or an empty legacy row) and chats bound to another host
+// stay off the connection.
+func TestClientSyncStoreAnnouncesOnlyBoundChats(t *testing.T) {
 	svc := mustOpenLocalDocs(t, t.TempDir())
-	writeLocalChats(t, svc, []Chat{
-		{ID: "aaaaaaaa", Title: "kept"},
-		{ID: "bbbbbbbb", Title: "other host"},
-	})
-	store := &clientSyncStore{svc: svc}
+	const (
+		targetHost = "1111111111111111"
+		otherHost  = "2222222222222222"
+	)
+	// A row written locally carries the local device id as its host.
+	writeLocalChats(t, svc, []Chat{{ID: "7d6c5b4a", Title: "local"}})
+	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
+	seedChatBoundToHost(t, svc, "bbbbbbbbbbbbbbbb", otherHost, "2b3c4d5e", "8e7d6c5b")
+	// A legacy row with no host field at all is local too.
+	if err := svc.SyncApply(syncWorkspaceDoc, []doc.Op{
+		mustWorkspaceOpForTest(t, "cccccccccccccccc", 1, "chat.upsert", map[string]any{
+			"id": "6c5b4a3f", "title": "legacy unbound",
+			"created_at": int64(1762764002000), "updated_at": int64(1762764002000),
+		}),
+	}); err != nil {
+		t.Fatalf("seed unbound chat: %v", err)
+	}
+
+	store := &clientSyncStore{svc: svc, hostID: targetHost}
 	docs, err := store.Docs()
 	if err != nil {
 		t.Fatalf("Docs: %v", err)
 	}
-	joined := strings.Join(docs, ",")
-	if !strings.HasPrefix(joined, "workspace") {
-		t.Fatalf("docs = %v, want the workspace first", docs)
+	if got, want := strings.Join(docs, ","), syncWorkspaceDoc+",chat-9f8e7d6c"; got != want {
+		t.Fatalf("docs = %v, want [%s]", docs, want)
 	}
-	for _, want := range []string{"chat-aaaaaaaa", "chat-bbbbbbbb"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("docs = %v, want %s: the client holds every chat", docs, want)
+}
+
+// TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync covers the return path:
+// when the bound chat row itself arrived from the remote host, the client
+// still announces it, so the document syncs back instead of being dropped as
+// foreign.
+func TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	const targetHost = "1111111111111111"
+	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
+
+	store := &clientSyncStore{svc: svc, hostID: targetHost}
+	docs, err := store.Docs()
+	if err != nil {
+		t.Fatalf("Docs: %v", err)
+	}
+	if got, want := strings.Join(docs, ","), syncWorkspaceDoc+",chat-9f8e7d6c"; got != want {
+		t.Fatalf("docs = %v, want [%s]", docs, want)
+	}
+}
+
+// TestRemoteSyncSessionAnnouncesOnlyBoundChats drives a real client engine's
+// hello: the announcement a remote host receives carries the workspace and the
+// chats bound to that host, never a local or another host's chat document.
+func TestRemoteSyncSessionAnnouncesOnlyBoundChats(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	const (
+		targetHost = "1111111111111111"
+		otherHost  = "2222222222222222"
+	)
+	writeLocalChats(t, svc, []Chat{{ID: "7d6c5b4a", Title: "local"}})
+	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
+	seedChatBoundToHost(t, svc, "bbbbbbbbbbbbbbbb", otherHost, "2b3c4d5e", "8e7d6c5b")
+
+	store := &clientSyncStore{svc: svc, hostID: targetHost}
+	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
+	msg, err := engine.HelloMessage()
+	if err != nil {
+		t.Fatalf("HelloMessage: %v", err)
+	}
+	var hello localsync.Hello
+	if err := msg.Decode(&hello); err != nil {
+		t.Fatalf("decode hello: %v", err)
+	}
+	for _, want := range []string{syncWorkspaceDoc, "chat-9f8e7d6c"} {
+		if _, ok := hello.Docs[want]; !ok {
+			t.Fatalf("hello docs = %v, want %s", hello.Docs, want)
 		}
+	}
+	if len(hello.Docs) != 2 {
+		t.Fatalf("hello docs = %v, want only the workspace and the bound chat", hello.Docs)
 	}
 }
