@@ -59,6 +59,18 @@ type remoteComputerTestType struct {
 	enter bool
 }
 
+// GitStatus and FilesList answer the host panels the frame lifecycle also
+// drives while the Computer tab is drawn. The Computer tests never inspect
+// them, but the catch-all backend below is nil, so an un-answered call would
+// panic instead of reading as an empty host projection.
+func (b *remoteComputerTestBackend) GitStatus(string) (remote.GitStatusResult, error) {
+	return remote.GitStatusResult{}, nil
+}
+
+func (b *remoteComputerTestBackend) FilesList(string, string) (remote.FilesListResult, error) {
+	return remote.FilesListResult{}, nil
+}
+
 func newRemoteComputerTestBackend(svc *localDocsService) *remoteComputerTestBackend {
 	return &remoteComputerTestBackend{
 		remoteHostTestBackend: newRemoteHostTestBackend(svc),
@@ -819,6 +831,207 @@ func TestRemoteComputerOfflineChatIssuesNoRPC(t *testing.T) {
 	if !f.hasText(tt, "host 离线") {
 		t.Fatalf("the offline panel does not say the host is unavailable: %v", f.texts(tt))
 	}
+}
+
+// decoderFinished reports whether the queue's decoder goroutine returned.
+func decoderFinished(q *remoteComputerFrameQueue) bool {
+	select {
+	case <-q.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// TestRemoteComputerChatSwitchTearsDownThroughLifecycle: the production
+// switch path must release the app-side watch, not just let the host's
+// connection teardown notice. The old link, its frames, picture and decoder
+// goroutine all belong to the chat that left.
+func TestRemoteComputerChatSwitchTearsDownThroughLifecycle(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	f.online()
+	tt := f.newViewer()
+	f.frame(tt)
+	f.watchFirstWindow(tt)
+	f.backend.setFrames(remote.ComputerFrame{
+		Seq: 2, Width: 30, Height: 20, MediaType: remote.ComputerMediaJPEG,
+		Data: remoteComputerJPEG(t, 30, 20, 70),
+	})
+	f.server.Publish()
+	f.waitPicture(2, 30, 20)
+
+	var frames *remoteComputerFrameQueue
+	f.do(func() { frames = f.app.computer.remote.frames })
+	if frames == nil {
+		t.Fatal("the remote watch has no frame queue")
+	}
+
+	f.do(func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{ID: "abcdef99", Title: "local"}})
+		f.app.selectChat("abcdef99")
+	})
+	waitFor(t, "the host to release the watch", 10*time.Second, func() bool {
+		return f.backend.unwatchCount() >= 1
+	})
+	st := f.state()
+	if st.link != nil || st.frames != nil || st.bitmap != nil || st.watching || st.started ||
+		st.wantID != 0 || st.chatID != "" {
+		t.Fatalf("the app side kept the old host's watch: link=%v frames=%v bitmap=%v watching=%v started=%v want=%d chat=%q",
+			st.link != nil, st.frames != nil, st.bitmap != nil, st.watching, st.started, st.wantID, st.chatID)
+	}
+	waitFor(t, "the decoder goroutine to finish", 10*time.Second, func() bool {
+		return decoderFinished(frames)
+	})
+}
+
+// TestRemoteComputerLifecyclePausesWhenTabNotDrawn: the frame lifecycle runs
+// even when the Computer tab is not the one drawn. It must pause the host
+// watch instead of leaving it running unseen, while keeping the chosen
+// window for the next open.
+func TestRemoteComputerLifecyclePausesWhenTabNotDrawn(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	f.online()
+	tt := f.newViewer()
+	f.frame(tt)
+	f.watchFirstWindow(tt)
+	f.backend.setFrames(remote.ComputerFrame{
+		Seq: 2, Width: 30, Height: 20, MediaType: remote.ComputerMediaJPEG,
+		Data: remoteComputerJPEG(t, 30, 20, 70),
+	})
+	f.server.Publish()
+	f.waitPicture(2, 30, 20)
+
+	var frames *remoteComputerFrameQueue
+	f.do(func() { frames = f.app.computer.remote.frames })
+
+	// The column stays open on another tab, the way a tab switch that did
+	// not go through selectInspectorTab leaves it.
+	f.do(func() {
+		f.app.inspector.tab = inspectorGit
+		f.app.syncHostPanelsForActive()
+	})
+	waitFor(t, "computer.unwatch when the tab stops drawing", 10*time.Second, func() bool {
+		return f.backend.unwatchCount() >= 1
+	})
+	st := f.state()
+	if st.watching || st.started || st.bitmap != nil || st.frames != nil {
+		t.Fatalf("an undrawn tab kept the watch: %+v", &st)
+	}
+	if st.wantID != 21 || st.link == nil {
+		t.Fatalf("pausing lost the resume state: want=%d link=%v", st.wantID, st.link != nil)
+	}
+	waitFor(t, "the paused decoder goroutine to finish", 10*time.Second, func() bool {
+		return decoderFinished(frames)
+	})
+}
+
+// TestRemoteComputerReopenedTabResumesWatch: after a paused tab is drawn
+// again, the lifecycle lists once and watches the kept window once.
+func TestRemoteComputerReopenedTabResumesWatch(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	f.online()
+	tt := f.newViewer()
+	f.frame(tt)
+	f.watchFirstWindow(tt)
+
+	// Closing the column is the production pause: it keeps the chosen
+	// window but stops the watch.
+	f.do(func() { f.app.toggleGitPanel() })
+	waitFor(t, "the pause", 10*time.Second, func() bool {
+		return f.backend.unwatchCount() >= 1
+	})
+	windowsBefore := f.backend.windowsCallCount()
+	watchesBefore := len(f.backend.watchCalls())
+
+	f.do(func() { f.app.toggleGitPanel() }) // reopen on Git
+	f.do(func() { f.app.selectInspectorTab(inspectorComputer) })
+	f.do(func() { f.app.syncHostPanelsForActive() })
+	waitFor(t, "the resumed watch", 10*time.Second, func() bool {
+		var watching bool
+		f.do(func() { watching = f.app.computer.remote.watching })
+		return watching
+	})
+	if got := f.backend.windowsCallCount(); got != windowsBefore+1 {
+		t.Fatalf("reopening listed %d times, want one", got-windowsBefore)
+	}
+	calls := f.backend.watchCalls()
+	if len(calls) != watchesBefore+1 || calls[len(calls)-1].windowID != 21 {
+		t.Fatalf("reopening computer.watch = %+v, want one watch of window 21", calls[watchesBefore:])
+	}
+
+	f.backend.setFrames(remote.ComputerFrame{
+		Seq: 9, Width: 42, Height: 32, MediaType: remote.ComputerMediaJPEG,
+		Data: remoteComputerJPEG(t, 42, 32, 30),
+	})
+	f.server.Publish()
+	f.waitPicture(9, 42, 32)
+}
+
+// TestRemoteComputerLinkOfflinePausesAndReconnectRewatches: the frame
+// lifecycle sees the link drop even though the offline inspector draws the
+// host-unavailable state instead of the panel; the watch pauses, and the
+// returning link lists and watches exactly once.
+func TestRemoteComputerLinkOfflinePausesAndReconnectRewatches(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	f.online()
+	f.do(func() { f.app.syncHostPanelsForActive() })
+	waitFor(t, "computer.windows through the lifecycle", 10*time.Second, func() bool {
+		return f.backend.windowsCallCount() >= 1
+	})
+	f.do(func() { f.app.remoteComputerSelectWindow(21) })
+	waitFor(t, "the watch reply", 10*time.Second, func() bool {
+		var watching bool
+		f.do(func() { watching = f.app.computer.remote.watching })
+		return watching
+	})
+	f.backend.setFrames(remote.ComputerFrame{
+		Seq: 3, Width: 30, Height: 20, MediaType: remote.ComputerMediaJPEG,
+		Data: remoteComputerJPEG(t, 30, 20, 70),
+	})
+	f.server.Publish()
+	f.waitPicture(3, 30, 20)
+	windowsBefore := f.backend.windowsCallCount()
+	watchesBefore := len(f.backend.watchCalls())
+
+	f.do(func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncHostPanelsForActive()
+	})
+	st := f.state()
+	if st.watching || st.started || st.bitmap != nil || st.frames != nil || st.pictureSeq != 0 {
+		t.Fatalf("an offline link kept the watch alive: %+v", &st)
+	}
+	if st.wantID != 21 {
+		t.Fatalf("the offline pause lost the chosen window: wantID=%d", st.wantID)
+	}
+	if got := f.backend.windowsCallCount(); got != windowsBefore {
+		t.Fatalf("offline issued %d computer.windows calls, want none", got-windowsBefore)
+	}
+
+	f.do(func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncHostPanelsForActive()
+		f.app.syncHostPanelsForActive()
+	})
+	waitFor(t, "the rewatching panel", 10*time.Second, func() bool {
+		var watching bool
+		f.do(func() { watching = f.app.computer.remote.watching })
+		return watching
+	})
+	if got := f.backend.windowsCallCount(); got != windowsBefore+1 {
+		t.Fatalf("reconnecting listed %d times, want one", got-windowsBefore)
+	}
+	calls := f.backend.watchCalls()
+	if len(calls) != watchesBefore+1 || calls[len(calls)-1].windowID != 21 {
+		t.Fatalf("reconnecting computer.watch = %+v, want one watch of window 21", calls[watchesBefore:])
+	}
+
+	f.backend.setFrames(remote.ComputerFrame{
+		Seq: 4, Width: 32, Height: 24, MediaType: remote.ComputerMediaJPEG,
+		Data: remoteComputerJPEG(t, 32, 24, 90),
+	})
+	f.server.Publish()
+	f.waitPicture(4, 32, 24)
 }
 
 // TestRemoteComputerChatSwitchClosesLink: switching to a local chat closes

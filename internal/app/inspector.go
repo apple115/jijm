@@ -115,8 +115,11 @@ func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool,
 }
 
 // syncHostPanelsForActive refreshes the inspector's host-bound panels. A
-// remote chat has no local project or worker to read, so nothing starts
-// here; any local stream still attached is stopped.
+// remote chat has no local project or worker to read; any local stream still
+// attached is stopped and the panels read the chat's own host over the link.
+// The inspector can draw the host-unavailable state instead of those panels,
+// so their link bookkeeping runs here as well: a dropped link still clears
+// the host's data and a returning one still reloads it once.
 func (a *App) syncHostPanelsForActive() {
 	a.syncRemoteChatLink()
 	if a.chatIsRemote(a.active()) {
@@ -124,8 +127,13 @@ func (a *App) syncHostPanelsForActive() {
 		if a.computer.mirroring || a.computer.wantID != 0 {
 			a.leaveComputerPanel()
 		}
+		a.syncRemotePanels()
+		a.syncRemoteComputer()
 		return
 	}
+	// A chat that is not remote releases whatever the remote Computer tab
+	// still held: its link, decoder and picture belong to the chat that left.
+	a.syncRemoteComputer()
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncTerminalPanel()

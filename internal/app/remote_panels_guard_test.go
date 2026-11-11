@@ -141,6 +141,115 @@ func TestRemoteFilesPanelWaitsForOnlineAndReloadsOnce(t *testing.T) {
 	}
 }
 
+// TestRemoteGitPanelFollowsLinkThroughFrameLifecycle pins the production
+// path. While the link is offline the inspector draws the host-unavailable
+// state and returns before the Git view, so the panel's own sync never runs;
+// only the frame lifecycle can see the drop. It must clear the host's rows
+// then, and read once more when the host returns.
+func TestRemoteGitPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-before"})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.inspector.tab = inspectorGit
+		f.app.syncHostPanelsForActive()
+	})
+	f.waitGit("the host's status through the frame lifecycle", func(a *App) bool {
+		return a.git.data.Status.Branch == "host-before"
+	})
+	if calls := f.backend.statusRequests(); len(calls) != 1 {
+		t.Fatalf("git.status after the first lifecycle = %d calls, want one", len(calls))
+	}
+
+	// The link drops while the Git view cannot draw. The lifecycle must
+	// still drop the host's rows so nothing claims to be live.
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncHostPanelsForActive()
+	})
+	var loading, loaded bool
+	var branch string
+	f.ui.do(t, func() {
+		loading, loaded = f.app.git.loading, f.app.git.remote.loaded
+		branch = f.app.git.data.Status.Branch
+	})
+	if loading || loaded || branch != "" {
+		t.Fatalf("offline lifecycle kept the host's rows: loading=%v loaded=%v branch=%q", loading, loaded, branch)
+	}
+	if calls := f.backend.statusRequests(); len(calls) != 1 {
+		t.Fatalf("git.status while offline = %d calls, want the earlier one only", len(calls))
+	}
+
+	// The host comes back with a new commit: exactly one read, new rows.
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "host-after"})
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncHostPanelsForActive()
+		f.app.syncHostPanelsForActive()
+	})
+	f.waitGit("the host's new status after the link returned", func(a *App) bool {
+		return a.git.data.Status.Branch == "host-after"
+	})
+	if calls := f.backend.statusRequests(); len(calls) != 2 {
+		t.Fatalf("git.status after reconnecting = %d calls, want exactly one reload", len(calls))
+	}
+}
+
+// TestRemoteFilesPanelFollowsLinkThroughFrameLifecycle is the Files half:
+// the listing must leave while the link is offline and come back once, even
+// though the Files view never draws under the inspector's offline state.
+func TestRemoteFilesPanelFollowsLinkThroughFrameLifecycle(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
+		{Name: "before.go", Path: "before.go"},
+	}})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.inspector.tab = inspectorFiles
+		f.app.syncHostPanelsForActive()
+	})
+	f.waitFiles("the host's root through the frame lifecycle", func(a *App) bool {
+		return len(a.files.data.entries) == 1 && a.files.data.entries[0].Name == "before.go"
+	})
+	if calls := f.backend.listRequests(); len(calls) != 1 {
+		t.Fatalf("files.list after the first lifecycle = %d calls, want one", len(calls))
+	}
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncHostPanelsForActive()
+	})
+	var loading, loaded bool
+	var entries int
+	f.ui.do(t, func() {
+		loading, loaded = f.app.files.loading, f.app.files.remote.loaded
+		entries = len(f.app.files.data.entries)
+	})
+	if loading || loaded || entries != 0 {
+		t.Fatalf("offline lifecycle kept the host's listing: loading=%v loaded=%v entries=%d", loading, loaded, entries)
+	}
+	if calls := f.backend.listRequests(); len(calls) != 1 {
+		t.Fatalf("files.list while offline = %d calls, want the earlier one only", len(calls))
+	}
+
+	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
+		{Name: "after.go", Path: "after.go"},
+	}})
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncHostPanelsForActive()
+		f.app.syncHostPanelsForActive()
+	})
+	f.waitFiles("the host's new listing after the link returned", func(a *App) bool {
+		return len(a.files.data.entries) == 1 && a.files.data.entries[0].Name == "after.go"
+	})
+	if calls := f.backend.listRequests(); len(calls) != 2 {
+		t.Fatalf("files.list after reconnecting = %d calls, want exactly one reload", len(calls))
+	}
+}
+
 // TestLocalChatKeepsLocalPanels guards the other direction: with a live
 // remote link in the app, a local chat's Git and Files still read through
 // the machine client and never touch the host's link RPCs.

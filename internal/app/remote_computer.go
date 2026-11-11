@@ -88,10 +88,13 @@ type remoteComputerFrameQueue struct {
 	pending *remoteComputerFrame
 	closed  bool
 	decoder remoteComputerDecoder
+	// done closes when the decoder goroutine draining the queue returns, so
+	// a teardown can be observed once the session is really released.
+	done chan struct{}
 }
 
 func newRemoteComputerFrameQueue() *remoteComputerFrameQueue {
-	q := &remoteComputerFrameQueue{}
+	q := &remoteComputerFrameQueue{done: make(chan struct{})}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
@@ -318,7 +321,8 @@ func (a *App) remoteComputerPanelView(c *ui.Context) {
 // syncRemoteComputer follows the active chat's live link while the Computer
 // tab is drawn. It lists once per open, resumes the chosen window after a
 // reconnect or a reopen, and pauses everything when the tab or link goes
-// away. It is called from the view, so a closed tab never keeps a watch.
+// away. It is called from the view and from the frame lifecycle, so a closed
+// tab never keeps a watch even when its view stops drawing.
 func (a *App) syncRemoteComputer() {
 	st := &a.computer.remote
 	if !a.chatIsRemote(a.active()) {
@@ -327,6 +331,12 @@ func (a *App) syncRemoteComputer() {
 	}
 	l := a.remoteChatLink()
 	if l == nil || l.State() != remoteChatOnline {
+		a.pauseRemoteComputer()
+		return
+	}
+	if !a.git.open || a.inspector.tab != inspectorComputer {
+		// Only the drawn tab keeps a watch. A closed column or another tab
+		// pauses it and keeps the chosen window for the next open.
 		a.pauseRemoteComputer()
 		return
 	}
@@ -488,6 +498,7 @@ func (a *App) startRemoteComputerDecoder(gen int) {
 		factory = newRemoteComputerDecoder
 	}
 	go func() {
+		defer close(frames.done)
 		decoder, decoderErr := factory()
 		if decoderErr != nil {
 			decoder = nil
