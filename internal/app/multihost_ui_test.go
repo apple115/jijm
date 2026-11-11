@@ -261,6 +261,25 @@ func TestRemoteChatDoesNotStartTerminalWorkspace(t *testing.T) {
 	}
 }
 
+// TestRemoteChatStopsLocalComputerMirror covers a mirror started by a local
+// chat before the view switches to a remote one: no local capture may keep
+// running behind a chat whose Computer tab is unavailable.
+func TestRemoteChatStopsLocalComputerMirror(t *testing.T) {
+	a := New("")
+	c := a.freshChatState("chat 1", "")
+	c.meta.HostID = remoteHostTestID
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.computer.mirroring = true
+	a.computer.ownerChatID = c.meta.ID
+
+	a.syncHostPanelsForActive()
+
+	if a.computer.mirroring {
+		t.Fatal("a local computer mirror kept running for a remote chat")
+	}
+}
+
 func TestNewChatHostOptionsOrderAndState(t *testing.T) {
 	const (
 		localID  = "bbbbbbbbbbbbbbbb"

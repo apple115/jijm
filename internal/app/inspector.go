@@ -94,6 +94,9 @@ func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool,
 func (a *App) syncHostPanelsForActive() {
 	if a.chatIsRemote(a.active()) {
 		a.stopTerminal()
+		if a.computer.mirroring || a.computer.wantID != 0 {
+			a.leaveComputerPanel()
+		}
 		return
 	}
 	a.syncGitPanel()
@@ -149,10 +152,10 @@ func (a *App) inspectorView(c *ui.Context) {
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
 			// Git, Terminal, Files and Computer belong to the chat's host.
-			// A remote chat shows where it runs instead of local state, and
-			// no local capture keeps running behind it.
+			// A remote chat shows where it runs instead of local state; the
+			// panel lifecycle in syncHostPanelsForActive already released any
+			// local capture, so drawing stays free of side effects.
 			if host, online, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
-				a.leaveComputerPanel()
 				a.inspectorHostUnavailableView(c, host, online)
 				return
 			}

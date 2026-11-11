@@ -952,9 +952,14 @@ func (a *App) persistChatItem(c *chatState, item ChatItem) string {
 	// document item: a sync session routes the chat document by that
 	// binding (spec 5/7). This covers the implicit creation paths (startup
 	// placeholder, delete default) that do not go through newChatWithHost.
-	if err := a.localDocs.CreateChatRow(c.meta); err != nil {
-		a.notify("保存会话绑定失败："+err.Error(), true)
-		return ""
+	// The legacy migration may still be holding the untouched startup chat
+	// out of the workspace; saveChats honors that hold, and so must this
+	// write. A real send clears the hold before it appends its row.
+	if !c.migrationHold {
+		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
+			a.notify("保存会话绑定失败："+err.Error(), true)
+			return ""
+		}
 	}
 	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
 	if err != nil {
