@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -49,6 +51,14 @@ func (f *remotePanelTestFixture) shellClick(tt *ui.Tester, label string) {
 
 func (f *remotePanelTestFixture) shellKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key) {
 	f.ui.do(f.t, func() { tt.Key(mods, key) })
+}
+
+// shellFind reports whether a labelled element is drawn in the shell tree.
+func (f *remotePanelTestFixture) shellFind(tt *ui.Tester, label string) bool {
+	f.t.Helper()
+	var ok bool
+	f.ui.do(f.t, func() { _, ok = tt.Find(label) })
+	return ok
 }
 
 func (f *remotePanelTestFixture) shellType(tt *ui.Tester, text string) {
@@ -184,6 +194,111 @@ func TestRemoteShellStartButtonStartsHostShell(t *testing.T) {
 		var state string
 		f.ui.do(t, func() { state = f.app.shell.remote.status.State })
 		return state == "starting"
+	})
+}
+
+// TestRemoteShellUnwatchesWatchInFlight: closing the drawer before the watch
+// reply arrives still tells the host to unwatch, and the late reply cannot
+// re-arm the projection or let a pushed screen through.
+func TestRemoteShellUnwatchesWatchInFlight(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	link := f.online()
+
+	caller := newRemotePanelBlockingCaller("shell.watch")
+	f.ui.do(t, func() { f.app.shell.remote.call = caller.call })
+	tt := f.shellTree()
+	f.ui.do(t, func() { f.app.openRemoteShellDrawer() })
+	f.shellFrame(tt)
+	caller.waitStarted(t, "shell.watch")
+
+	// Close the drawer while the host has not answered the watch yet.
+	f.ui.do(t, func() {
+		f.app.hideShellPanel()
+		f.app.syncRemoteShell()
+	})
+	close(caller.release)
+	waitFor(t, "shell.unwatch for the in-flight watch", 10*time.Second, func() bool {
+		return caller.sent("shell.unwatch")
+	})
+
+	// The late reply belongs to a stopped generation.
+	waitFor(t, "the stopped shell projection", 10*time.Second, func() bool {
+		var started, watching, live bool
+		f.ui.do(t, func() {
+			started = f.app.shell.remote.started
+			watching = f.app.shell.remote.watching
+			live = f.app.shell.remote.live
+		})
+		return !started && !watching && !live
+	})
+	data, err := json.Marshal(remote.ShellTextResult{
+		ShellStatusResult: remote.ShellStatusResult{State: "connected", Running: true},
+		Text:              "late screen",
+	})
+	if err != nil {
+		t.Fatalf("marshal shell event: %v", err)
+	}
+	f.ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{Name: "shell", Data: data})
+	})
+	time.Sleep(50 * time.Millisecond)
+	var text string
+	f.ui.do(t, func() { text = f.app.shell.remote.text })
+	if text != "" {
+		t.Fatalf("a stopped shell applied a late push: %q", text)
+	}
+}
+
+// TestRemoteShellFailedWatchOffersNoStart: when the watch fails there is no
+// known shell state and no watch behind a start, so the header must not show
+// an enabled 启动 that would silently do nothing.
+func TestRemoteShellFailedWatchOffersNoStart(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.online()
+	f.ui.do(t, func() {
+		f.app.shell.remote.call = func(method string, params, result any) error {
+			if method == "shell.watch" {
+				return errors.New("host 拒绝了 Shell 请求")
+			}
+			return nil
+		}
+	})
+	tt := f.shellTree()
+	f.ui.do(t, func() { f.app.openRemoteShellDrawer() })
+	f.shellFrame(tt)
+	waitFor(t, "the failed shell watch", 10*time.Second, func() bool {
+		var errText string
+		f.ui.do(t, func() { errText = f.app.shell.remote.err })
+		return errText != ""
+	})
+	f.shellFrame(tt)
+	if f.shellFind(tt, "start remote shell") {
+		t.Fatalf("a failed watch still offers an enabled 启动: %v", tt.Texts())
+	}
+	if !tt.HasText("host 拒绝了 Shell 请求") {
+		t.Fatalf("the failed watch does not show its reason: %v", tt.Texts())
+	}
+}
+
+// TestRemoteShellExitedStateOffersWorkingStart is the guard for the fix: a
+// watched shell in a state that can start keeps its working 启动.
+func TestRemoteShellExitedStateOffersWorkingStart(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(remote.ShellTextResult{ShellStatusResult: remote.ShellStatusResult{
+		State: "exited", Status: "已退出", Host: "studio", Cwd: "/work",
+	}})
+	f.online()
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	f.shellFrame(tt)
+	if !f.shellFind(tt, "start remote shell") {
+		t.Fatalf("an exited shell offers no 启动: %v", tt.Texts())
+	}
+	f.shellClick(tt, "start remote shell")
+	waitFor(t, "shell.start for the exited shell", 10*time.Second, func() bool {
+		starts, _ := f.backend.shellStartCount()
+		return starts == 1
 	})
 }
 

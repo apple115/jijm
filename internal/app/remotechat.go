@@ -307,7 +307,9 @@ func (l *remoteChatLink) consume(ctx context.Context, client *remote.Client, gen
 
 // postOpen installs a fresh connection on the UI loop. The version guard
 // restarts with the connection: a restarted host numbers its projection
-// from its own document, not from what this desktop last saw.
+// from its own document, not from what this desktop last saw. The old
+// snapshot is dropped too: until the new connection pushes a projection, the
+// runs it names may have died with the host.
 func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 	l.app.submit(func() {
 		if l.closed || gen < l.gen {
@@ -317,8 +319,16 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.state = remoteChatOnline
 		l.version = 0
 		l.hasVersion = false
+		l.snapshot = remote.ChatSnapshot{}
 		l.client.Store(client)
 	})
+}
+
+// projected reports that the current connection has delivered a chat
+// projection. Before that, the link's snapshot and the chat's live rows
+// belong to an older connection and are not claims about the host's runs.
+func (l *remoteChatLink) projected() bool {
+	return l != nil && l.hasVersion
 }
 
 // postState moves the link's visible state, unless it has closed meanwhile.
@@ -586,14 +596,7 @@ func (a *App) interruptRemoteChatTurn(c *chatState) {
 		a.appendRemoteNotice(c, "host 未连接，无法中断运行", true)
 		return
 	}
-	runID := link.latestRunID()
-	if runID == "" {
-		for _, item := range c.items {
-			if item.Kind == ChatRun && item.RunID != "" {
-				runID = item.RunID
-			}
-		}
-	}
+	runID := a.remoteRunID(link, c)
 	if runID == "" {
 		return
 	}

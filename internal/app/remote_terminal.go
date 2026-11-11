@@ -31,23 +31,115 @@ const (
 // test replaces it to record the wire contract without a host.
 type remotePanelCaller func(method string, params, result any) error
 
+// remotePanelQueueMax bounds the requests a panel may have waiting, so a
+// slow link cannot grow the backlog without bound.
+const remotePanelQueueMax = 64
+
+// remotePanelKeysMax mirrors the host's per-request terminal.keys bound
+// (maxRunKeys in internal/remote).
+const remotePanelKeysMax = 8
+
+// remotePanelQueueCall is one request waiting for the link. A named-key
+// batch keeps its method and keys so a later batch of the same method can
+// merge into it instead of paying another round trip.
+type remotePanelQueueCall struct {
+	method  string
+	keys    []string
+	send    func(keys []string)
+	dropped func()
+}
+
 // remotePanelQueue runs panel requests one at a time, in the order they
 // were queued. A terminal needs that: ctrl-c then enter must reach the
 // worker as one burst, and a watch must precede the keys it enables.
 type remotePanelQueue struct {
 	mu      sync.Mutex
-	calls   []func()
+	calls   []*remotePanelQueueCall
 	running bool
 }
 
-func (q *remotePanelQueue) push(fn func()) {
+func (q *remotePanelQueue) push(fn func()) bool {
+	return q.pushDropping(fn, nil)
+}
+
+func (q *remotePanelQueue) pushDropping(fn, dropped func()) bool {
+	return q.pushCall(&remotePanelQueueCall{send: func([]string) { fn() }, dropped: dropped})
+}
+
+func (q *remotePanelQueue) pushKeys(method, key string, send func(keys []string)) bool {
+	return q.pushCall(&remotePanelQueueCall{method: method, keys: []string{key}, send: send})
+}
+
+func (q *remotePanelQueue) pushCall(call *remotePanelQueueCall) bool {
 	q.mu.Lock()
-	q.calls = append(q.calls, fn)
+	// A held key joins the batch already at the tail, in press order, up to
+	// the host's per-request bound. Excess repeats are dropped: a repeat has
+	// no distinct meaning once its neighbour is in the same batch. Only the
+	// tail may merge, so a batch never overtakes a request queued before it.
+	if n := len(q.calls); n > 0 && call.method != "" && q.calls[n-1].method == call.method {
+		last := q.calls[n-1]
+		if room := remotePanelKeysMax - len(last.keys); room > 0 {
+			keys := call.keys
+			if len(keys) > room {
+				keys = keys[:room]
+			}
+			last.keys = append(last.keys, keys...)
+		}
+		q.mu.Unlock()
+		return true
+	}
+	var dropped func()
+	start := false
+	if len(q.calls) >= remotePanelQueueMax {
+		// A full queue drops its newest non-key request and reports it,
+		// instead of growing without bound. A key batch is never evicted:
+		// its order relative to the watch and input requests is the point.
+		evict := -1
+		for i := len(q.calls) - 1; i >= 0; i-- {
+			if q.calls[i].method == "" {
+				evict = i
+				break
+			}
+		}
+		if evict < 0 {
+			q.mu.Unlock()
+			if call.dropped != nil {
+				call.dropped()
+			}
+			return false
+		}
+		dropped = q.calls[evict].dropped
+		copy(q.calls[evict:], q.calls[evict+1:])
+		q.calls = q.calls[:len(q.calls)-1]
+	}
+	q.calls = append(q.calls, call)
 	if !q.running {
 		q.running = true
-		go q.drain()
+		start = true
 	}
 	q.mu.Unlock()
+	if dropped != nil {
+		dropped()
+	}
+	if start {
+		go q.drain()
+	}
+	return true
+}
+
+// pending reports how many requests are waiting (not counting the one being
+// sent), so a test can assert the bound.
+func (q *remotePanelQueue) pending() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.calls)
+}
+
+// idle reports that no request is queued or running.
+func (q *remotePanelQueue) idle() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.running && len(q.calls) == 0
 }
 
 func (q *remotePanelQueue) drain() {
@@ -58,10 +150,10 @@ func (q *remotePanelQueue) drain() {
 			q.mu.Unlock()
 			return
 		}
-		fn := q.calls[0]
+		call := q.calls[0]
 		q.calls = q.calls[1:]
 		q.mu.Unlock()
-		fn()
+		call.send(call.keys)
 	}
 }
 
@@ -82,6 +174,11 @@ type remoteTerminalState struct {
 	// is not retried every frame; the retry button clears it.
 	started  bool
 	watching bool
+	// watchSent means a watch request was queued for this link+run, whether
+	// or not its reply has arrived. A stop unwatches even while that reply
+	// is in flight, or the host keeps requesting this run until the link
+	// closes.
+	watchSent bool
 	// live is true once the current run's text arrived, so an old screen is
 	// never presented as the live one.
 	live      bool
@@ -129,16 +226,25 @@ func (a *App) syncRemoteLivePanels() {
 	a.syncRemoteShell()
 }
 
-// remoteTerminalRunID is the run the Terminal tab follows: the newest run in
-// the host's chat projection, else the newest live run row the chat already
-// shows, so a not-yet-pushed snapshot does not blank the panel.
+// remoteTerminalRunID is the run the Terminal tab follows.
 func (a *App) remoteTerminalRunID(l *remoteChatLink) string {
+	return a.remoteRunID(l, a.active())
+}
+
+// remoteRunID is the run a chat's live connection currently claims: the
+// newest run in its pushed projection, else the newest live run row the chat
+// already shows. Until the connection delivers its first projection it
+// claims nothing, because the old snapshot and the rows it left behind may
+// name a run that died with the host.
+func (a *App) remoteRunID(l *remoteChatLink, c *chatState) string {
 	if l != nil {
+		if !l.projected() {
+			return ""
+		}
 		if runID := l.latestRunID(); runID != "" {
 			return runID
 		}
 	}
-	c := a.active()
 	if c == nil {
 		return ""
 	}
@@ -192,6 +298,7 @@ func (a *App) startRemoteTerminalWatch(l *remoteChatLink, runID string) {
 	st.address = ""
 	st.text, st.complete, st.atMS = "", false, 0
 	st.started, st.watching, st.live = true, false, false
+	st.watchSent = true
 	st.err = ""
 	st.wantFocus = true
 	st.stop = l.onEvent(func(ev remote.Event) { a.handleRemoteTerminalEvent(l, ev) })
@@ -229,14 +336,14 @@ func (a *App) stopRemoteTerminal() {
 		st.stop()
 		st.stop = nil
 	}
-	if st.link != nil && st.watching {
+	if st.link != nil && (st.watching || st.watchSent) {
 		l := st.link
 		caller := a.remoteTerminalCaller(l)
 		a.remoteTerminalQueue().push(func() { _ = caller("terminal.unwatch", map[string]any{}, nil) })
 	}
 	st.gen++
 	st.link, st.chatID, st.runID, st.address = nil, "", "", ""
-	st.started, st.watching, st.live = false, false, false
+	st.started, st.watching, st.live, st.watchSent = false, false, false, false
 	st.err = ""
 }
 
@@ -349,10 +456,10 @@ func (a *App) pushRemoteTerminalKeys(key string) {
 		return
 	}
 	caller := a.remoteTerminalCaller(l)
-	a.remoteTerminalQueue().push(func() {
+	a.remoteTerminalQueue().pushKeys("terminal.keys", key, func(keys []string) {
 		_ = caller("terminal.keys", map[string]any{
 			"run_id": runID,
-			"keys":   []string{key},
+			"keys":   keys,
 		}, nil)
 	})
 }

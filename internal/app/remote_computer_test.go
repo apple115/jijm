@@ -389,6 +389,13 @@ func (f *remoteComputerTestFixture) watchFirstWindow(tt *ui.Tester) {
 	waitFor(f.t, "computer.windows", 10*time.Second, func() bool {
 		return f.backend.windowsCallCount() >= 1
 	})
+	// The server counts the request before the reply reaches the panel; wait
+	// for the applied list so the picker draws the host's window names.
+	waitFor(f.t, "the applied window list", 10*time.Second, func() bool {
+		var listed int
+		f.do(func() { listed = len(f.app.computer.remote.windows) })
+		return listed > 0
+	})
 	f.click(tt, "remote computer window picker")
 	if !f.hasText(tt, "Studio Host · 设计稿") || !f.hasText(tt, "Studio Host · 终端") {
 		f.t.Fatal("the host's window names are not in the picker")
@@ -467,14 +474,32 @@ type fakeRemoteComputerDecoder struct {
 	seqs     []uint64
 	payloads [][]byte
 	closed   bool
+	// gate holds every Decode until closed, and entered receives each seq as
+	// the decoder starts it, so a test can keep the decoder one frame behind
+	// the pump on purpose.
+	gate    chan struct{}
+	entered chan uint64
+	// acceptDeltas makes a P-frame decode successfully instead of waiting for
+	// a keyframe, so a contiguous run can be asserted without a real IDR.
+	acceptDeltas bool
 }
 
 func (d *fakeRemoteComputerDecoder) Decode(payload []byte, seq uint64) (remoteComputerPicture, error) {
 	d.mu.Lock()
 	d.seqs = append(d.seqs, seq)
 	d.payloads = append(d.payloads, append([]byte(nil), payload...))
+	gate, entered, acceptDeltas := d.gate, d.entered, d.acceptDeltas
 	d.mu.Unlock()
-	if len(payload) == 0 || payload[0] != 'K' {
+	if entered != nil {
+		select {
+		case entered <- seq:
+		default:
+		}
+	}
+	if gate != nil {
+		<-gate
+	}
+	if len(payload) == 0 || (payload[0] != 'K' && !acceptDeltas) {
 		return remoteComputerPicture{}, errRemoteComputerNoKeyframe
 	}
 	cw, ch := 10, 5
@@ -641,6 +666,146 @@ func TestRemoteComputerWaitsForKeyframe(t *testing.T) {
 	}
 	if st := f.state(); st.err != "" {
 		t.Fatalf("panel error after the keyframe: %q", st.err)
+	}
+}
+
+// takeFrameWithin waits for one queued frame without hanging a queue test
+// when the queue has nothing left to give.
+func takeFrameWithin(t *testing.T, q *remoteComputerFrameQueue, wait time.Duration) (remoteComputerFrame, bool) {
+	t.Helper()
+	type taken struct {
+		frame remoteComputerFrame
+		ok    bool
+	}
+	ch := make(chan taken, 1)
+	go func() {
+		frame, ok := q.take()
+		ch <- taken{frame: frame, ok: ok}
+	}()
+	select {
+	case got := <-ch:
+		return got.frame, got.ok
+	case <-time.After(wait):
+		return remoteComputerFrame{}, false
+	}
+}
+
+// TestRemoteComputerSlowDecoderKeepsFramesContiguous is the frame-pump
+// contract: when the decoder is one frame behind, the queue holds the deltas
+// that arrived meanwhile in arrival order, so the decoder's next contribution
+// references the frame it just decoded instead of skipping one.
+func TestRemoteComputerSlowDecoderKeepsFramesContiguous(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	link := f.online()
+	gate := make(chan struct{})
+	decoder := &fakeRemoteComputerDecoder{
+		gate: gate, entered: make(chan uint64, 16), acceptDeltas: true,
+	}
+	f.do(func() {
+		f.app.computer.remote.newDecoder = func() (remoteComputerDecoder, error) {
+			return decoder, nil
+		}
+	})
+	tt := f.newViewer()
+	f.frame(tt)
+	f.watchFirstWindow(tt)
+
+	key := []byte{'K', 0x65}
+	f.injectFrame(link, payloadFrame(t, 1, 20, 10, remote.ComputerMediaH264, true, key))
+	waitFor(t, "the decoder to start the keyframe", 10*time.Second, func() bool {
+		seqs, _, _ := decoder.decodeCalls()
+		return len(seqs) == 1 && seqs[0] == 1
+	})
+	for seq := uint64(2); seq <= 4; seq++ {
+		payload := []byte{'P', byte(seq)}
+		f.injectFrame(link, payloadFrame(t, seq, 20, 10, remote.ComputerMediaH264, false, payload))
+	}
+	close(gate)
+	waitFor(t, "all four frames at the decoder", 10*time.Second, func() bool {
+		seqs, _, _ := decoder.decodeCalls()
+		return len(seqs) == 4
+	})
+	seqs, _, _ := decoder.decodeCalls()
+	want := []uint64{1, 2, 3, 4}
+	for i := range want {
+		if seqs[i] != want[i] {
+			t.Fatalf("decoder saw seqs %v, want %v (no gap between decoded frames)", seqs, want)
+		}
+	}
+}
+
+// TestRemoteComputerFrameQueueKeyframeJumpsDeltas: a keyframe clears the
+// deltas queued behind it and is followed by the deltas that arrived after
+// it, never by a gap.
+func TestRemoteComputerFrameQueueKeyframeJumpsDeltas(t *testing.T) {
+	q := newRemoteComputerFrameQueue()
+	defer q.close()
+	push := func(seq uint64, keyframe bool) {
+		payload := []byte{'P', byte(seq)}
+		if keyframe {
+			payload[0] = 'K'
+		}
+		q.push(remoteComputerFrame{
+			seq: seq, mediaType: remote.ComputerMediaH264, keyframe: keyframe, data: payload,
+		})
+	}
+	push(1, false)
+	push(2, false)
+	push(3, false)
+	push(4, true)
+	push(5, false)
+	push(6, false)
+
+	var got []uint64
+	for {
+		frame, ok := takeFrameWithin(t, q, 100*time.Millisecond)
+		if !ok {
+			break
+		}
+		got = append(got, frame.seq)
+	}
+	want := []uint64{4, 5, 6}
+	if len(got) != len(want) {
+		t.Fatalf("queue delivered seqs %v, want the keyframe and its later deltas %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("queue delivered seqs %v, want %v", got, want)
+		}
+	}
+}
+
+// TestRemoteComputerFrameQueueStaysBounded: a flood of deltas behind one
+// keyframe keeps a bounded backlog, drops the oldest deltas, and never drops
+// the keyframe.
+func TestRemoteComputerFrameQueueStaysBounded(t *testing.T) {
+	q := newRemoteComputerFrameQueue()
+	defer q.close()
+	q.push(remoteComputerFrame{
+		seq: 1, mediaType: remote.ComputerMediaH264, keyframe: true, data: []byte{'K'},
+	})
+	for seq := uint64(2); seq <= 100; seq++ {
+		q.push(remoteComputerFrame{
+			seq: seq, mediaType: remote.ComputerMediaH264, data: []byte{'P', byte(seq)},
+		})
+	}
+
+	var got []remoteComputerFrame
+	for {
+		frame, ok := takeFrameWithin(t, q, 100*time.Millisecond)
+		if !ok {
+			break
+		}
+		got = append(got, frame)
+	}
+	if len(got) > remoteComputerFrameQueueMax {
+		t.Fatalf("the queue delivered %d frames, want at most %d", len(got), remoteComputerFrameQueueMax)
+	}
+	if len(got) == 0 || !got[0].keyframe || got[0].seq != 1 || !bytes.Equal(got[0].data, []byte{'K'}) {
+		t.Fatalf("the keyframe was not delivered intact first: %+v", got)
+	}
+	if last := got[len(got)-1]; last.seq != 100 {
+		t.Fatalf("the newest delta is missing after the flood: last seq %d", last.seq)
 	}
 }
 

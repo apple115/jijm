@@ -50,6 +50,23 @@ func chatEventData(t *testing.T, chatID string, version uint64, text string) jso
 	return data
 }
 
+// remoteChatRunEventData is one pushed projection whose newest run is runID.
+func remoteChatRunEventData(t *testing.T, chatID string, version uint64, runID string) json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{
+		"chat_id": chatID,
+		"version": version,
+		"items": []remote.ChatItem{
+			{ID: "aaaabbbbccccdddd", Kind: "user", Text: "run it"},
+			{ID: "run:" + runID, Kind: "run", RunID: runID},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal run chat event: %v", err)
+	}
+	return data
+}
+
 // TestRemoteChatEventFanout is the subscription contract: every pushed event
 // reaches a subscriber registered on the link, an unsubscribed tap stops
 // receiving, and a replaced link or a stale connection generation delivers
@@ -121,5 +138,85 @@ func TestRemoteChatEventFanout(t *testing.T) {
 	})
 	if got := tap.count(); got != before {
 		t.Fatalf("a stale-generation event reached the subscriber (%d deliveries)", got-before)
+	}
+}
+
+// TestRemoteChatReconnectForgetsStaleRuns is the reconnection contract: a
+// new connection claims nothing until the host pushes its first projection.
+// The previous snapshot and the rows it left in the chat must not name a run,
+// so neither the Terminal tab nor an interrupt can target a run the restarted
+// host no longer has.
+func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	const oldRun = "aaaa000000000001"
+	const newRun = "bbbb000000000002"
+	link := f.online()
+
+	// The connection before the restart named the old run.
+	f.ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{
+			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 2, oldRun),
+		})
+	})
+	var oldGen int
+	f.ui.do(t, func() { oldGen = link.gen })
+	if oldGen == 0 {
+		t.Fatal("the link has no connection generation")
+	}
+
+	// A new connection opens, and the host has not pushed a projection yet.
+	f.ui.do(t, func() {
+		link.postOpen(link.client.Load(), oldGen+1)
+	})
+	waitFor(t, "the new connection generation", 10*time.Second, func() bool {
+		var gen int
+		var state remoteChatState
+		f.ui.do(t, func() { gen, state = link.gen, link.State() })
+		return gen == oldGen+1 && state == remoteChatOnline
+	})
+
+	recorder := &remoteCallRecorder{}
+	f.ui.do(t, func() {
+		f.app.terminal.remote.call = recorder.call
+		f.app.git.open = true
+		f.app.inspector.tab = inspectorTerminal
+		f.app.syncRemoteLivePanels()
+	})
+	// The window belongs to the old projection: no watch may name its run.
+	time.Sleep(250 * time.Millisecond)
+	if call, ok := recorder.find("terminal.watch"); ok {
+		t.Fatalf("the reconnected panel watched a run from the old projection: %+v", call.params)
+	}
+
+	// Nor may an interrupt in that window target the old run.
+	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
+	time.Sleep(150 * time.Millisecond)
+	if calls := f.backend.interruptCalls(); len(calls) != 0 {
+		t.Fatalf("an interrupt before the first projection targeted %v", calls)
+	}
+
+	// The first pushed projection names the new run; the panel follows it and
+	// an interrupt now targets it.
+	f.ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{
+			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 1, newRun),
+		})
+	})
+	f.ui.do(t, func() { f.app.syncRemoteLivePanels() })
+	waitFor(t, "terminal.watch for the new run", 10*time.Second, func() bool {
+		call, ok := recorder.find("terminal.watch")
+		if !ok {
+			return false
+		}
+		params, _ := call.params.(map[string]any)
+		return params["run_id"] == newRun
+	})
+
+	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
+	waitFor(t, "run.interrupt for the new run", 10*time.Second, func() bool {
+		return len(f.backend.interruptCalls()) == 1
+	})
+	if got := f.backend.interruptCalls()[0]; got != newRun {
+		t.Fatalf("run.interrupt = %q, want %q", got, newRun)
 	}
 }

@@ -42,6 +42,11 @@ const (
 	// remoteComputerMaxPixels bounds a decoded JPEG before the panel makes
 	// an RGBA copy of it.
 	remoteComputerMaxPixels = 16_000_000
+
+	// remoteComputerFrameQueueMax bounds the encoded frames waiting for one
+	// decoder goroutine. Eight frames cover a slow decode without letting a
+	// stalled stream grow the backlog.
+	remoteComputerFrameQueueMax = 8
 )
 
 // remoteComputerPicture is one decoded picture, either NV12 (H.264) or RGBA
@@ -78,14 +83,15 @@ type remoteComputerFrame struct {
 }
 
 // remoteComputerFrameQueue is the hand-off between the link's event
-// fan-out and one watch's decoder goroutine. It keeps only the newest frame:
-// a picture is worth dropping intermediate ones for, but a pending keyframe
-// is never displaced by a delta frame, because the decoder cannot resume
-// without it.
+// fan-out and one watch's decoder goroutine. It keeps a short FIFO of frames
+// in arrival order: a decoder one frame behind still receives the deltas
+// that arrived meanwhile, so its next contribution references the frame it
+// just decoded instead of skipping one. A keyframe clears what is queued and
+// jumps ahead, and a full queue drops its oldest delta, never a keyframe.
 type remoteComputerFrameQueue struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
-	pending *remoteComputerFrame
+	pending []remoteComputerFrame
 	closed  bool
 	decoder remoteComputerDecoder
 	// done closes when the decoder goroutine draining the queue returns, so
@@ -111,8 +117,30 @@ func (q *remoteComputerFrameQueue) push(frame remoteComputerFrame) {
 		q.mu.Unlock()
 		return
 	}
-	if q.pending == nil || frame.keyframe || !q.pending.keyframe {
-		q.pending = &frame
+	if frame.keyframe {
+		// Everything queued before a keyframe is superseded by it; the
+		// keyframe is a fresh reference point and must not wait behind
+		// deltas the decoder can no longer use.
+		q.pending = []remoteComputerFrame{frame}
+	} else {
+		if len(q.pending) >= remoteComputerFrameQueueMax {
+			// Drop the oldest delta, so the queue keeps the newest picture
+			// without growing. A keyframe waiting at the head is never the
+			// one dropped.
+			drop := -1
+			for i := range q.pending {
+				if !q.pending[i].keyframe {
+					drop = i
+					break
+				}
+			}
+			if drop < 0 {
+				q.mu.Unlock()
+				return
+			}
+			q.pending = append(q.pending[:drop], q.pending[drop+1:]...)
+		}
+		q.pending = append(q.pending, frame)
 	}
 	q.mu.Unlock()
 	q.cond.Signal()
@@ -121,14 +149,14 @@ func (q *remoteComputerFrameQueue) push(frame remoteComputerFrame) {
 func (q *remoteComputerFrameQueue) take() (remoteComputerFrame, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for q.pending == nil && !q.closed {
+	for len(q.pending) == 0 && !q.closed {
 		q.cond.Wait()
 	}
 	if q.closed {
 		return remoteComputerFrame{}, false
 	}
-	frame := *q.pending
-	q.pending = nil
+	frame := q.pending[0]
+	q.pending = q.pending[1:]
 	return frame, true
 }
 

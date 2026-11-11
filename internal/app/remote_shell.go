@@ -32,6 +32,10 @@ type shellRemoteState struct {
 	// retried every frame; the retry button clears it.
 	started  bool
 	watching bool
+	// watchSent means a watch request was queued for this link, whether or
+	// not its reply has arrived. A stop unwatches even while that reply is
+	// in flight, or the host keeps pushing the shell until the link closes.
+	watchSent bool
 	// live is true once the host's projection arrived, so an old screen is
 	// never presented as the live one.
 	live bool
@@ -105,6 +109,7 @@ func (a *App) startRemoteShellWatch(l *remoteChatLink) {
 	gen := st.gen
 	st.link, st.chatID = l, l.ChatID()
 	st.started, st.watching, st.live = true, false, false
+	st.watchSent = true
 	st.err = ""
 	st.status = remote.ShellStatusResult{}
 	st.text, st.atMS = "", 0
@@ -143,14 +148,14 @@ func (a *App) stopRemoteShell() {
 		st.stop()
 		st.stop = nil
 	}
-	if st.link != nil && st.watching {
+	if st.link != nil && (st.watching || st.watchSent) {
 		l := st.link
 		caller := a.remoteShellCaller(l)
 		a.remoteShellQueue().push(func() { _ = caller("shell.unwatch", map[string]any{}, nil) })
 	}
 	st.gen++
 	st.link, st.chatID = nil, ""
-	st.started, st.watching, st.live = false, false, false
+	st.started, st.watching, st.live, st.watchSent = false, false, false, false
 	st.err = ""
 	st.pendingText = ""
 }
@@ -353,8 +358,8 @@ func (a *App) pushRemoteShellKeys(key string) {
 		return
 	}
 	caller := a.remoteShellCaller(l)
-	a.remoteShellQueue().push(func() {
-		_ = caller("shell.keys", map[string]any{"keys": []string{key}}, nil)
+	a.remoteShellQueue().pushKeys("shell.keys", key, func(keys []string) {
+		_ = caller("shell.keys", map[string]any{"keys": keys}, nil)
 	})
 }
 
@@ -485,7 +490,9 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 			color = t.Danger
 		}
 		ui.Text(c, status).FontSize(12).TextColor(color).SingleLine().Tooltip(status)
-		if online && a.remoteShellCanStart() {
+		// Only a watched shell has a state worth starting from; before the
+		// reply (or after a failed watch) a 启动 would silently do nothing.
+		if online && st.watching && a.remoteShellCanStart() {
 			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("start remote shell").
 				Tooltip("在 " + host + " 上启动 Shell")
 			b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)

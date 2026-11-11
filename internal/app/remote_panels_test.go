@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,6 +315,60 @@ func (b *remotePanelTestBackend) readRequests() []remotePanelFilesReadCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]remotePanelFilesReadCall(nil), b.readCalls...)
+}
+
+// remotePanelBlockingCaller stands in for the link's Call. It records every
+// method and holds calls to one method until release, so a test can stop a
+// panel while its watch reply is still in flight.
+type remotePanelBlockingCaller struct {
+	mu      sync.Mutex
+	methods []string
+	block   string
+	started chan string
+	release chan struct{}
+}
+
+func newRemotePanelBlockingCaller(block string) *remotePanelBlockingCaller {
+	return &remotePanelBlockingCaller{
+		block: block, started: make(chan string, 32), release: make(chan struct{}),
+	}
+}
+
+func (c *remotePanelBlockingCaller) call(method string, params, result any) error {
+	c.mu.Lock()
+	c.methods = append(c.methods, method)
+	c.mu.Unlock()
+	if method == c.block {
+		select {
+		case c.started <- method:
+		default:
+		}
+		<-c.release
+	}
+	return nil
+}
+
+func (c *remotePanelBlockingCaller) waitStarted(t *testing.T, method string) {
+	t.Helper()
+	select {
+	case got := <-c.started:
+		if got != method {
+			t.Fatalf("the panel sent %q, want the blocking %q", got, method)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the panel never sent %q", method)
+	}
+}
+
+func (c *remotePanelBlockingCaller) sent(method string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, got := range c.methods {
+		if got == method {
+			return true
+		}
+	}
+	return false
 }
 
 // remotePanelTestFixture is the desktop client of the remote-panel tests: a

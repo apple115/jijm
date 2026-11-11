@@ -2,7 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,6 +258,203 @@ func TestRemoteTerminalUnwatchOnTabCloseAndChatSwitch(t *testing.T) {
 		f.ui.do(t, func() { l = f.app.remoteChatLink() })
 		return l == nil
 	})
+}
+
+// remotePanelQueueGate blocks every queued request until it is released, so a
+// test can inspect what the queue holds while one request is in flight.
+type remotePanelQueueGate struct {
+	mu      sync.Mutex
+	started chan string
+	release chan struct{}
+	order   []string
+}
+
+func newRemotePanelQueueGate() *remotePanelQueueGate {
+	return &remotePanelQueueGate{started: make(chan string, 64), release: make(chan struct{})}
+}
+
+func (g *remotePanelQueueGate) enter(method string) {
+	g.mu.Lock()
+	g.order = append(g.order, method)
+	g.mu.Unlock()
+	select {
+	case g.started <- method:
+	default:
+	}
+	<-g.release
+}
+
+func (g *remotePanelQueueGate) waitStarted(t *testing.T, method string) {
+	t.Helper()
+	select {
+	case got := <-g.started:
+		if got != method {
+			t.Fatalf("the queue started %q, want %q", got, method)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the queue never started %q", method)
+	}
+}
+
+func (g *remotePanelQueueGate) calls() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.order...)
+}
+
+// TestRemotePanelQueueCoalescesHeldKeys is the hold contract: while one
+// request is in flight, held arrow keys join one queued batch instead of one
+// request per repeat, the batch keeps press order, and it never exceeds the
+// host's per-request key bound.
+func TestRemotePanelQueueCoalescesHeldKeys(t *testing.T) {
+	q := &remotePanelQueue{}
+	gate := newRemotePanelQueueGate()
+	q.push(func() { gate.enter("terminal.watch") })
+	gate.waitStarted(t, "terminal.watch")
+
+	var mu sync.Mutex
+	var batches [][]string
+	pushKey := func(key string) {
+		q.pushKeys("terminal.keys", key, func(keys []string) {
+			mu.Lock()
+			batches = append(batches, append([]string(nil), keys...))
+			mu.Unlock()
+			gate.enter("terminal.keys")
+		})
+	}
+	for i := 0; i < remotePanelKeysMax+12; i++ {
+		pushKey(fmt.Sprintf("k%d", i))
+	}
+	if got := q.pending(); got > 1 {
+		t.Fatalf("%d held presses left %d queued requests, want one coalesced batch", remotePanelKeysMax+12, got)
+	}
+	// A long hold keeps coalescing: depth must not grow with the repeats.
+	for i := 0; i < 500; i++ {
+		pushKey("up")
+	}
+	if got := q.pending(); got > 1 {
+		t.Fatalf("a long hold left %d queued requests, want one coalesced batch", got)
+	}
+
+	close(gate.release)
+	waitFor(t, "the coalesced batch to drain", 5*time.Second, func() bool { return q.idle() })
+	mu.Lock()
+	got := append([][]string(nil), batches...)
+	mu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("held keys produced %d terminal.keys calls, want one: %v", len(got), got)
+	}
+	if len(got[0]) != remotePanelKeysMax {
+		t.Fatalf("the coalesced batch has %d keys, want %d", len(got[0]), remotePanelKeysMax)
+	}
+	for i, key := range got[0] {
+		if want := fmt.Sprintf("k%d", i); key != want {
+			t.Fatalf("batch key %d = %q, want %q (press order)", i, key, want)
+		}
+	}
+}
+
+// TestRemotePanelQueueKeepsKeyBatchesInOrder: coalescing never moves a key
+// batch past a request queued before it. One batch is already queued, a
+// non-key request follows, then another batch: the two batches stay apart and
+// the non-key request stays between them.
+func TestRemotePanelQueueKeepsKeyBatchesInOrder(t *testing.T) {
+	q := &remotePanelQueue{}
+	gate := newRemotePanelQueueGate()
+	q.push(func() { gate.enter("terminal.watch") })
+	gate.waitStarted(t, "terminal.watch")
+
+	sendKeys := func(keys []string) { gate.enter("terminal.keys:" + strings.Join(keys, ",")) }
+	q.pushKeys("terminal.keys", "a", sendKeys)
+	q.pushKeys("terminal.keys", "b", sendKeys)
+	q.push(func() { gate.enter("shell.input") })
+	q.pushKeys("terminal.keys", "c", sendKeys)
+	q.pushKeys("terminal.keys", "d", sendKeys)
+
+	close(gate.release)
+	waitFor(t, "the ordered requests to drain", 5*time.Second, func() bool { return q.idle() })
+	want := []string{"terminal.watch", "terminal.keys:a,b", "shell.input", "terminal.keys:c,d"}
+	got := gate.calls()
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("queue order = %v, want %v", got, want)
+	}
+}
+
+// TestRemotePanelQueueBoundsPendingRequests bounds the backlog: a slow link
+// and a flood of non-key requests must not grow the queue without limit, and
+// a dropped request is reported to its caller.
+func TestRemotePanelQueueBoundsPendingRequests(t *testing.T) {
+	q := &remotePanelQueue{}
+	gate := newRemotePanelQueueGate()
+	q.push(func() { gate.enter("terminal.watch") })
+	gate.waitStarted(t, "terminal.watch")
+
+	var drops atomic.Int64
+	const flood = remotePanelQueueMax * 3
+	for i := 0; i < flood; i++ {
+		q.pushDropping(func() { gate.enter("opaque") }, func() { drops.Add(1) })
+	}
+	if got := q.pending(); got > remotePanelQueueMax {
+		t.Fatalf("the queue holds %d requests, want at most %d", got, remotePanelQueueMax)
+	}
+	if drops.Load() == 0 {
+		t.Fatal("a full queue dropped requests without reporting the drop")
+	}
+
+	close(gate.release)
+	waitFor(t, "the bounded queue to drain", 5*time.Second, func() bool { return q.idle() })
+	if got, want := int64(len(gate.calls()))+drops.Load(), int64(flood+1); got != want {
+		t.Fatalf("sent %d + dropped %d = %d, want every request accounted (%d)",
+			len(gate.calls()), drops.Load(), got, want)
+	}
+}
+
+// TestRemoteTerminalUnwatchesWatchInFlight: leaving the tab before the watch
+// reply arrives still tells the host to unwatch, and the late reply cannot
+// re-arm the watch or let a pushed screen through.
+func TestRemoteTerminalUnwatchesWatchInFlight(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	const runID = "0123456789abcdef"
+	f.backend.setRun(remote.RunSummary{ID: runID, Terminal: "studio/t7", State: "live"},
+		remote.TerminalText{Address: "studio/t7", Text: "boot"})
+	link := f.online(runChatSnapshot(runID, "run it"))
+	f.waitRemoteRun(runID)
+
+	caller := newRemotePanelBlockingCaller("terminal.watch")
+	f.ui.do(t, func() { f.app.terminal.remote.call = caller.call })
+	f.openRemoteTerminal()
+	caller.waitStarted(t, "terminal.watch")
+
+	// Leave the tab while the host has not answered the watch yet.
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGit
+		f.app.syncRemoteLivePanels()
+	})
+	close(caller.release)
+	waitFor(t, "terminal.unwatch for the in-flight watch", 10*time.Second, func() bool {
+		return caller.sent("terminal.unwatch")
+	})
+
+	// The late reply belongs to a stopped generation: it must not re-arm it.
+	waitFor(t, "the stopped terminal projection", 10*time.Second, func() bool {
+		var started, watching bool
+		f.ui.do(t, func() {
+			started = f.app.terminal.remote.started
+			watching = f.app.terminal.remote.watching
+		})
+		return !started && !watching
+	})
+	f.ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{
+			Name: "terminal", Data: terminalEventData(t, runID, "late screen"),
+		})
+	})
+	time.Sleep(50 * time.Millisecond)
+	var text string
+	f.ui.do(t, func() { text = f.app.terminal.remote.text })
+	if text != "" {
+		t.Fatalf("a stopped terminal applied a late push: %q", text)
+	}
 }
 
 // TestRemoteTerminalOfflineStopsWatching: a lost host stops the watch, no
