@@ -55,12 +55,12 @@ func inspectorHostLocalTab(tab inspectorTab) bool {
 }
 
 // inspectorRemoteReadyTab reports whether tab has a panel that reads the
-// chat's host over the live link: Git, Terminal and Files do. Computer has
-// no remote panel in this version, so the tab stays behind the
-// host-unavailable state; admitting it is one case here.
+// chat's host over the live link: Git, Terminal, Files and Computer all do.
+// All four host-local tabs now read the link while it is online; admitting
+// another one is one case here.
 func inspectorRemoteReadyTab(tab inspectorTab) bool {
 	switch tab {
-	case inspectorGit, inspectorTerminal, inspectorFiles:
+	case inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer:
 		return true
 	}
 	return false
@@ -185,9 +185,9 @@ func (a *App) inspectorView(c *ui.Context) {
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
 			// Git, Terminal, Files and Computer belong to the chat's host.
-			// While the chat's live link is online, Git, Terminal and Files
-			// draw their remote panels; an offline link, or a tab with no
-			// remote panel yet, shows where the chat runs instead.
+			// While the chat's live link is online, all four draw their
+			// remote panels; an offline link shows where the chat runs
+			// instead.
 			if host, online, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
 				a.inspectorHostUnavailableView(c, host, online)
 				return

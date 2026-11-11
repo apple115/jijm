@@ -120,23 +120,62 @@ func TestInspectorShowsRemoteTerminalWhileOnline(t *testing.T) {
 	}
 }
 
-// TestInspectorKeepsComputerTabUnavailableWhileOnline pins the slice's edge:
-// the Computer tab has no remote panel yet, so it still draws the
-// host-unavailable state while the other host tabs are admitted.
-func TestInspectorKeepsComputerTabUnavailableWhileOnline(t *testing.T) {
-	f := newRemotePanelTestFixture(t)
-	f.online()
-	f.ui.do(t, func() {
-		f.app.git.open = true
-		f.app.inspector.tab = inspectorComputer
+// inspectorTester renders the whole inspector column on the fixture's UI
+// loop, the way the window draws it, so the Computer tab's posted results
+// never race the frame.
+func (f *remoteComputerTestFixture) inspectorTester() *ui.Tester {
+	f.t.Helper()
+	var tt *ui.Tester
+	f.do(func() {
+		tt = ui.NewTester(func(c *ui.Context) { f.app.inspectorView(c) }, 1000, 720)
 	})
+	return tt
+}
+
+// TestInspectorShowsRemoteComputerWhileOnline is the Computer half: the live
+// link admits the tab, so the inspector renders the host's Computer panel —
+// its window picker, list and mirror from the loopback host — instead of the
+// host-unavailable state. The fixture already opens the column on the
+// Computer tab, as a person looking at it would.
+func TestInspectorShowsRemoteComputerWhileOnline(t *testing.T) {
+	f := newRemoteComputerTestFixture(t)
+	f.online()
 
 	tt := f.inspectorTester()
-	if !tt.HasText("此会话在 studio 上运行") {
-		t.Fatalf("the Computer tab left the host-unavailable state: %q", tt.Texts())
+	if f.hasText(tt, "此会话在 studio 上运行") || f.hasText(tt, "host 已连接") {
+		t.Fatalf("the inspector drew the host-unavailable state over the remote Computer tab: %v", f.texts(tt))
 	}
-	if !tt.HasText("host 已连接") {
-		t.Fatalf("the Computer tab lost the online host line: %q", tt.Texts())
+	waitFor(t, "the host's window list through the inspector", 10*time.Second, func() bool {
+		var listed bool
+		f.do(func() { listed = f.app.computer.remote.listed })
+		return listed
+	})
+	tt = f.inspectorTester()
+	if !f.hasText(tt, "选择一个窗口开始镜像") || !f.hasText(tt, "窗口列表来自 studio") {
+		t.Fatalf("the inspector did not draw the host's Computer empty state: %v", f.texts(tt))
+	}
+
+	// The picker is the host's window list, and choosing one must reach the
+	// remote mirror inside the inspector column.
+	f.click(tt, "remote computer window picker")
+	if !f.hasText(tt, "Studio Host · 设计稿") {
+		t.Fatalf("the picker did not draw the host's window name: %v", f.texts(tt))
+	}
+	f.click(tt, "remote computer window 21")
+	waitFor(t, "computer.watch through the inspector", 10*time.Second, func() bool {
+		return len(f.backend.watchCalls()) >= 1
+	})
+	waitFor(t, "the computer watch reply", 10*time.Second, func() bool {
+		var watching bool
+		f.do(func() { watching = f.app.computer.remote.watching })
+		return watching
+	})
+	tt = f.inspectorTester()
+	if _, ok := f.find(tt, "remote computer mirror"); !ok {
+		t.Fatalf("the inspector drew no remote mirror after the host watch: %v", f.texts(tt))
+	}
+	if calls := f.backend.watchCalls(); len(calls) != 1 || calls[0].windowID != 21 || calls[0].profile != "auto" {
+		t.Fatalf("computer.watch calls = %+v, want one for window 21 with profile auto", calls)
 	}
 }
 
