@@ -1,0 +1,466 @@
+package app
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"jijm/internal/remote"
+)
+
+// testRemoteHostPSK is a deterministic 32-byte pairing secret.
+func testRemoteHostPSK(seed byte) []byte {
+	psk := make([]byte, remote.PSKSize)
+	for i := range psk {
+		psk[i] = seed + byte(i)
+	}
+	return psk
+}
+
+// testRemoteHostRecord builds a valid persisted host. Host ids are 16
+// lowercase hex, like every document id.
+func testRemoteHostRecord(hostID, name string) remoteHostRecord {
+	return remoteHostRecord{
+		HostID:          hostID,
+		Name:            name,
+		Kind:            "linux",
+		Addrs:           []string{"192.0.2.10:47800"},
+		CertFingerprint: strings.Repeat("ab", 32),
+		PSK:             base64.RawURLEncoding.EncodeToString(testRemoteHostPSK(1)),
+		WorkspaceID:     "8f3a1c2d4e5f6071",
+		DeviceID:        "0d1e2f3a-4455-4678-9abc-def012345678",
+		PairedAtMS:      1762764000000,
+	}
+}
+
+func TestRemoteHostRegistryRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.json")
+	reg := newRemoteHostRegistry(path)
+	if err := reg.load(); err != nil {
+		t.Fatalf("load a missing file: %v", err)
+	}
+	if got := reg.list(); len(got) != 0 {
+		t.Fatalf("a missing file has hosts %+v, want none", got)
+	}
+
+	want := testRemoteHostRecord("0123456789abcdef", "VPS")
+	want.LastSeenMS = 1762764999000
+	if err := reg.upsert(want); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	// A fresh registry reads the file back, including the secret.
+	reloaded := newRemoteHostRegistry(path)
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := reloaded.list()
+	if len(got) != 1 {
+		t.Fatalf("reloaded hosts = %+v, want one", got)
+	}
+	if got[0].HostID != want.HostID || got[0].Name != want.Name || got[0].Kind != want.Kind {
+		t.Fatalf("reloaded host = %+v, want %+v", got[0], want)
+	}
+	if len(got[0].Addrs) != 1 || got[0].Addrs[0] != want.Addrs[0] {
+		t.Fatalf("reloaded addrs = %v, want %v", got[0].Addrs, want.Addrs)
+	}
+	if got[0].CertFingerprint != want.CertFingerprint || got[0].WorkspaceID != want.WorkspaceID ||
+		got[0].DeviceID != want.DeviceID || got[0].PairedAtMS != want.PairedAtMS ||
+		got[0].LastSeenMS != want.LastSeenMS {
+		t.Fatalf("reloaded host fields = %+v, want %+v", got[0], want)
+	}
+	psk, err := got[0].pairingPSK()
+	if err != nil {
+		t.Fatalf("decode reloaded psk: %v", err)
+	}
+	if string(psk) != string(testRemoteHostPSK(1)) {
+		t.Fatalf("reloaded psk = %x, want %x", psk, testRemoteHostPSK(1))
+	}
+
+	// The file declares its version and holds exactly the shape the docs
+	// promise: a top-level version and a hosts array.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read saved file: %v", err)
+	}
+	var file struct {
+		Version int               `json:"version"`
+		Hosts   []json.RawMessage `json:"hosts"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode saved file %s: %v", raw, err)
+	}
+	if file.Version != remoteHostsVersion || len(file.Hosts) != 1 {
+		t.Fatalf("saved file = %+v, want version %d and one host", file, remoteHostsVersion)
+	}
+}
+
+func TestRemoteHostRegistryFileMode0600(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hosts.json")
+	reg := newRemoteHostRegistry(path)
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := reg.upsert(testRemoteHostRecord("0123456789abcdef", "VPS")); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("hosts.json mode = %04o, want 0600", mode)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".hosts-") {
+			t.Fatalf("temporary file %q was left behind", entry.Name())
+		}
+	}
+}
+
+func TestRemoteHostRegistryCorruptFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.json")
+	const broken = "{not json"
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+	reg := newRemoteHostRegistry(path)
+	if err := reg.load(); err == nil {
+		t.Fatal("load accepted a corrupt hosts.json")
+	}
+	if got := reg.list(); len(got) != 0 {
+		t.Fatalf("corrupt file yielded hosts %+v, want none", got)
+	}
+	// Loading must not silently rewrite the file a person may want to recover.
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if string(raw) != broken {
+		t.Fatalf("corrupt file was replaced with %q", raw)
+	}
+}
+
+func TestRemoteHostRegistryUpsertAndRemove(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hosts.json")
+	reg := newRemoteHostRegistry(path)
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	first := testRemoteHostRecord("0123456789abcdef", "first")
+	if err := reg.upsert(first); err != nil {
+		t.Fatalf("upsert first: %v", err)
+	}
+	// Re-pairing the same host replaces the record, including the PSK. A
+	// stale secret must never survive a new pairing link.
+	repaired := testRemoteHostRecord("0123456789abcdef", "repaired")
+	repaired.PSK = base64.RawURLEncoding.EncodeToString(testRemoteHostPSK(9))
+	repaired.Addrs = []string{"198.51.100.7:47800"}
+	if err := reg.upsert(repaired); err != nil {
+		t.Fatalf("upsert repaired: %v", err)
+	}
+	second := testRemoteHostRecord("fedcba9876543210", "second")
+	if err := reg.upsert(second); err != nil {
+		t.Fatalf("upsert second: %v", err)
+	}
+
+	all := reg.list()
+	if len(all) != 2 {
+		t.Fatalf("hosts after upserts = %+v, want two", all)
+	}
+	byID := make(map[string]remoteHostRecord, len(all))
+	for _, rec := range all {
+		byID[rec.HostID] = rec
+	}
+	got := byID["0123456789abcdef"]
+	if got.Name != "repaired" || len(got.Addrs) != 1 || got.Addrs[0] != "198.51.100.7:47800" {
+		t.Fatalf("re-paired record = %+v", got)
+	}
+	psk, err := got.pairingPSK()
+	if err != nil {
+		t.Fatalf("decode psk: %v", err)
+	}
+	if string(psk) != string(testRemoteHostPSK(9)) {
+		t.Fatalf("re-paired psk = %x, want the new secret", psk)
+	}
+
+	if err := reg.remove("0123456789abcdef"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if got := reg.list(); len(got) != 1 || got[0].HostID != "fedcba9876543210" {
+		t.Fatalf("hosts after remove = %+v", got)
+	}
+	if err := reg.remove("0123456789abcdef"); err == nil {
+		t.Fatal("removing an unknown host succeeded")
+	}
+
+	// Removal is persisted, not only held in memory.
+	reloaded := newRemoteHostRegistry(path)
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := reloaded.list(); len(got) != 1 || got[0].HostID != "fedcba9876543210" {
+		t.Fatalf("reloaded hosts after remove = %+v", got)
+	}
+}
+
+func TestRemoteHostRecordNeedsEndpoint(t *testing.T) {
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	rec := testRemoteHostRecord("0123456789abcdef", "nowhere")
+	rec.Addrs = nil
+	if err := reg.upsert(rec); err == nil {
+		t.Fatal("a record with neither addresses nor relay details was accepted")
+	}
+	// Relay details alone are a valid record even though the direct dialer
+	// cannot use it yet.
+	rec.RelayURL = "wss://relay.example/sync"
+	rec.Room = strings.Repeat("ab", 16)
+	if err := reg.upsert(rec); err != nil {
+		t.Fatalf("relay-only record: %v", err)
+	}
+	// A relay without a room is incomplete.
+	rec.Room = ""
+	if err := reg.upsert(rec); err == nil {
+		t.Fatal("a relay without a room was accepted")
+	}
+}
+
+// testPairingURI builds a modern pairing link for one loopback host.
+func testPairingURI(t *testing.T, host string, port int, workspaceID, hostID string, device remote.Device) string {
+	t.Helper()
+	uri, err := remote.PairingURI(remote.Pairing{
+		Version:         remote.ProtocolVersion,
+		DeviceID:        device.ID,
+		DeviceName:      "Mac client",
+		CertFingerprint: strings.Repeat("cd", 32),
+		PSK:             device.PSK,
+		Port:            port,
+		Hosts:           []string{host},
+		WorkspaceID:     workspaceID,
+		HostID:          hostID,
+		HostKind:        "linux",
+	})
+	if err != nil {
+		t.Fatalf("PairingURI: %v", err)
+	}
+	return uri
+}
+
+func TestRemoteHostAddRefusesOldLink(t *testing.T) {
+	device, err := remote.NewDevice("old phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldURI, err := remote.PairingURI(remote.Pairing{
+		Version:         remote.ProtocolVersion,
+		DeviceID:        device.ID,
+		DeviceName:      "old phone",
+		CertFingerprint: strings.Repeat("cd", 32),
+		PSK:             device.PSK,
+		Port:            remote.DefaultPort,
+		Hosts:           []string{"192.0.2.10"},
+	})
+	if err != nil {
+		t.Fatalf("build old link: %v", err)
+	}
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
+	if _, err := mgr.addHost(oldURI); err == nil {
+		t.Fatal("an old pairing link without workspace identity was accepted")
+	} else if !strings.Contains(err.Error(), "配对链接") || !strings.Contains(err.Error(), "旧") {
+		t.Fatalf("old-link error = %q, want a clear re-pair message", err)
+	}
+	if got := reg.list(); len(got) != 0 {
+		t.Fatalf("refused link persisted hosts %+v", got)
+	}
+}
+
+func TestRemoteHostAddUsesPairingLink(t *testing.T) {
+	device, err := remote.NewDevice("mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const workspaceID = "8f3a1c2d4e5f6071"
+	const hostID = "0123456789abcdef"
+	uri := testPairingURI(t, "192.0.2.10", 47800, workspaceID, hostID, device)
+
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
+	state, err := mgr.addHost(uri)
+	if err != nil {
+		t.Fatalf("addHost: %v", err)
+	}
+	if state.HostID != hostID || state.WorkspaceID != workspaceID || state.Kind != "linux" {
+		t.Fatalf("state = %+v", state)
+	}
+	records := reg.list()
+	if len(records) != 1 {
+		t.Fatalf("records = %+v, want one", records)
+	}
+	rec := records[0]
+	if rec.DeviceID != device.ID {
+		t.Fatalf("device id = %q, want the pairing's %q", rec.DeviceID, device.ID)
+	}
+	if len(rec.Addrs) != 1 || rec.Addrs[0] != "192.0.2.10:47800" {
+		t.Fatalf("endpoints = %v, want hosts + port", rec.Addrs)
+	}
+	psk, err := rec.pairingPSK()
+	if err != nil {
+		t.Fatalf("decode psk: %v", err)
+	}
+	if string(psk) != string(device.PSK) {
+		t.Fatalf("psk = %x, want the pairing's", psk)
+	}
+	if rec.PairedAtMS == 0 {
+		t.Fatal("paired_at_ms was not recorded")
+	}
+}
+
+// noticeCollector records manager notices from several goroutines.
+type noticeCollector struct {
+	mu    sync.Mutex
+	texts []string
+}
+
+func (c *noticeCollector) add(text string, isErr bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.texts = append(c.texts, text)
+}
+
+func (c *noticeCollector) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.texts...)
+}
+
+func TestRemoteHostsAggregateStates(t *testing.T) {
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	first := testRemoteHostRecord("0123456789abcdef", "alpha")
+	second := testRemoteHostRecord("fedcba9876543210", "beta")
+	for _, rec := range []remoteHostRecord{first, second} {
+		if err := reg.upsert(rec); err != nil {
+			t.Fatalf("upsert %s: %v", rec.HostID, err)
+		}
+	}
+	mgr := newRemoteHostManager(reg, nil, remoteHostManagerConfig{})
+
+	a := New("")
+	a.localDocs = nil
+	a.remoteHosts = mgr
+
+	states := a.RemoteHosts()
+	if len(states) != 2 {
+		t.Fatalf("RemoteHosts = %+v, want two persisted hosts", states)
+	}
+	if states[0].Name != "alpha" || states[1].Name != "beta" {
+		t.Fatalf("RemoteHosts order = %q, %q; want alpha, beta", states[0].Name, states[1].Name)
+	}
+	for _, state := range states {
+		if state.Connected {
+			t.Fatalf("%s reports connected before the manager starts", state.Name)
+		}
+	}
+
+	device, err := remote.NewDevice("cloud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := a.AddRemoteHost(testPairingURI(t, "198.51.100.9", 47800, "8f3a1c2d4e5f6071", "0011223344556677", device))
+	if err != nil {
+		t.Fatalf("AddRemoteHost: %v", err)
+	}
+	if added.HostID != "0011223344556677" {
+		t.Fatalf("added = %+v", added)
+	}
+	if got := a.RemoteHosts(); len(got) != 3 {
+		t.Fatalf("RemoteHosts after add = %d, want three", len(got))
+	}
+	if err := a.RemoveRemoteHost("fedcba9876543210"); err != nil {
+		t.Fatalf("RemoveRemoteHost: %v", err)
+	}
+	if got := a.RemoteHosts(); len(got) != 2 {
+		t.Fatalf("RemoteHosts after remove = %d, want two", len(got))
+	}
+	if err := a.RemoteHostSyncNow("fedcba9876543210"); err == nil {
+		t.Fatal("SyncNow accepted an unknown host")
+	}
+	if err := a.RemoveRemoteHost("fedcba9876543210"); err == nil {
+		t.Fatal("RemoveRemoteHost accepted an unknown host")
+	}
+}
+
+func TestRemoteHostSyncNowTriggersASession(t *testing.T) {
+	// A manager with a live worker but no server: SyncNow must reach the
+	// worker (the dial fails, so the last error changes) instead of silently
+	// returning.
+	reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+	if err := reg.load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	// Reserve a loopback UDP port and close it so nothing answers.
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+	_ = pc.Close()
+
+	rec := testRemoteHostRecord("0123456789abcdef", "offline")
+	rec.Addrs = []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}
+	if err := reg.upsert(rec); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	mgr := newRemoteHostManager(reg, svc, remoteHostManagerConfig{
+		initialBackoff: 10 * time.Millisecond,
+		maxBackoff:     40 * time.Millisecond,
+		reconcileEvery: time.Second,
+		triggerDelay:   time.Millisecond,
+		dialTimeout:    100 * time.Millisecond,
+	})
+	if err := mgr.start(t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(mgr.stop)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for mgr.states()[0].LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if mgr.states()[0].LastError == "" {
+		t.Fatal("the first dial failure was not recorded")
+	}
+	if err := mgr.syncNow("0123456789abcdef"); err != nil {
+		t.Fatalf("syncNow: %v", err)
+	}
+	if err := mgr.syncNow("0000000000000000"); err == nil {
+		t.Fatal("syncNow accepted an unknown host")
+	}
+}

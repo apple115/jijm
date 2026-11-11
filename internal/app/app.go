@@ -395,6 +395,10 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// remoteHosts is the client-side manager for paired remote hosts
+	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
+	// every session before localDocs closes.
+	remoteHosts *remoteHostManager
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.
 	chatExec chatExecState
@@ -605,6 +609,9 @@ func (a *App) Start(parent context.Context) {
 	// for a connection. A service that fails to open leaves the legacy hc
 	// document path in place.
 	a.openLocalDocuments()
+	// Client sessions for other hosts start once this process owns the
+	// documents; with no paired hosts the manager opens no socket.
+	a.startRemoteHosts()
 	a.loadProjects()
 	a.loadChats()
 	a.startHCClient(ctx)
@@ -738,6 +745,8 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
+	// Client sessions write documents, so they stop before the service closes.
+	a.stopRemoteHosts()
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
 	}
