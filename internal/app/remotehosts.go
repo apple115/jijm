@@ -863,9 +863,25 @@ func (w *remoteHostWorker) run(ctx context.Context) {
 		// must not stop a session.
 		_ = w.mgr.registry.touch(w.record.HostID, now.UnixMilli())
 
+		// Attachment work follows this connection, never the next host: the
+		// pump and the pass share one transfer object, so their chunks are
+		// serialized per host. The pump stops whenever this client is closed.
+		blobs := newRemoteBlobTransfer(w.mgr.svc, w.record.HostID)
+		pumpCtx, stopPump := context.WithCancel(ctx)
+		pumpDone := make(chan struct{})
+		go func() {
+			defer close(pumpDone)
+			blobs.runEventPump(pumpCtx, client)
+		}()
+		stopBlobPump := func() {
+			stopPump()
+			<-pumpDone
+		}
+
 		for {
 			docs, sessErr := w.runSession(ctx, client)
 			if ctx.Err() != nil {
+				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
 				return
@@ -876,6 +892,7 @@ func (w *remoteHostWorker) run(ctx context.Context) {
 				if mismatch {
 					w.noticeMismatch()
 				}
+				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
 				wait := backoff
@@ -891,8 +908,14 @@ func (w *remoteHostWorker) run(ctx context.Context) {
 				break
 			}
 			backoff = cfg.initialBackoff
+			// One sequential attachment pass after a successful session. It
+			// records its own failures and returns without failing the sync;
+			// LastSync is stamped after it so a reader that sees the session
+			// complete also knows the pass finished.
+			blobs.runPass(ctx, client)
 			w.setSynced(docs)
 			if !w.waitFor(ctx, cfg.reconcileEvery) {
+				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
 				return
