@@ -66,6 +66,14 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var computerNetworkExpensive = false
     var nextComputerError: JijmClientError?
     var connectionPath: ConnectionPath?
+    var blobCheckResult: [String] = []
+    var blobCheckRequests: [[String]] = []
+    var blobPutRequests: [(id: String, data: Data)] = []
+    var blobPutAttempts: [String] = []
+    var blobPutDelay: TimeInterval = 0
+    var blobGetResult = Data()
+    var blobGetRequests: [String] = []
+    var nextBlobError: JijmClientError?
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -372,12 +380,49 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func ping() async throws -> Int { 1 }
 }
 
+/// Blob transfer is a separate capability, so the fake that every view test
+/// injects opts in only where the blob tests need it.
+extension FakeJijmClient: BlobClient {
+    func blobCheck(ids: [String]) async throws -> [String] {
+        blobCheckRequests.append(ids)
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        return blobCheckResult
+    }
+
+    func blobPut(id: String, data: Data) async throws {
+        blobPutAttempts.append(id)
+        if blobPutDelay > 0 {
+            try? await Task.sleep(
+                nanoseconds: UInt64(blobPutDelay * 1_000_000_000)
+            )
+        }
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        blobPutRequests.append((id, data))
+    }
+
+    func blobGet(id: String) async throws -> Data {
+        blobGetRequests.append(id)
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        return blobGetResult
+    }
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
     private var calendar: Calendar!
     private var now: Date!
     private var fake: FakeJijmClient!
     private var model: AppModel!
+    private var docs: LocalDocs!
     private var docsURL: URL!
 
     override func setUp() async throws {
@@ -390,11 +435,12 @@ final class AppModelTests: XCTestCase {
             .appendingPathComponent("jijm-tests-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("docs", isDirectory: true)
         fake = FakeJijmClient()
+        docs = try openDocs()
         model = AppModel(
             client: fake,
             now: { [unowned self] in self.now },
             calendar: calendar,
-            docs: try openDocs()
+            docs: docs
         )
     }
 
@@ -1238,6 +1284,7 @@ final class AppModelTests: XCTestCase {
         let states: [(String, ItemSyncStatus?)] = [
             ("queued", .queued),
             ("waiting_attachment", .waitingAttachment),
+            ("waiting_blob", .waitingAttachment),
             ("running", .running),
             ("done", .done),
             ("error", .failed),
@@ -2386,6 +2433,119 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(
             model.chatImages[AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: total - 1)]
         )
+    }
+
+    // MARK: - Blob wanted (spec 8.2/8.4)
+
+    func testBlobWantedUploadsHeldIDsAndIgnoresMissing() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        let missing = String(repeating: "f", count: 64)
+        fake.blobPutDelay = 0.05
+
+        model.handle(.blobWanted([held, missing]), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded, "the held blob must be uploaded")
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held])
+        XCTAssertEqual(fake.blobPutRequests.first?.data, data)
+    }
+
+    func testDuplicateBlobWantedEventsDoNotDoubleUpload() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        fake.blobPutDelay = 0.2
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        model.handle(.blobWanted([held]), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(fake.blobPutRequests.count, 1)
+    }
+
+    func testBlobWantedFailureAllowsALaterRetry() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        fake.nextBlobError = .notConnected
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        let attempted = await waitForBlobAttempts(1)
+        XCTAssertTrue(attempted)
+
+        // A failed upload clears its in-flight id; the next event (the
+        // reconnect or sync path) retries. Wait for the clear so a busy main
+        // actor under the full suite cannot decide the result.
+        let cleared = await waitForBlobUploadsIdle()
+        XCTAssertTrue(cleared, "a failed transfer must release its id")
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded)
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held])
+    }
+
+    func testFetchedBlobNotificationReloadsOpenChatImage() async throws {
+        try docs.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("fetched-picture".utf8)
+        let blobID = try docs.blobs.put(data)
+        let itemID = try docs.appendChatItem(
+            "c1", kind: "user", author: "phone", text: "看图",
+            blobs: [BlobRef(blobId: blobID)]
+        )
+        // The thread is already on screen before the bytes land.
+        XCTAssertEqual(model.messages(for: "c1").first?.images.count, 1)
+
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionFetchedBlobs,
+            object: nil,
+            userInfo: ["hostID": "host-1"]
+        )
+
+        let key = AppModel.chatImageKey(chatID: "c1", itemID: itemID, index: 0)
+        let deadline = Date().addingTimeInterval(2)
+        while model.chatImages[key] == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.chatImages[key], data)
+    }
+
+    private func waitForBlobUploads(
+        _ count: Int,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if fake.blobPutRequests.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
+    }
+
+    private func waitForBlobUploadsIdle(
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if model.blobUploadsInFlightCount == 0 { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return model.blobUploadsInFlightCount == 0
+    }
+
+    private func waitForBlobAttempts(
+        _ count: Int,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if fake.blobPutAttempts.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
     }
 }
 

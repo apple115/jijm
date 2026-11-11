@@ -1,5 +1,13 @@
 import Foundation
 
+extension Notification.Name {
+    /// Posted after a sync session stored attachment bytes, so an open chat
+    /// can show them without waiting for a reconnect. `userInfo["hostID"]`
+    /// names the host whose chats may have changed.
+    static let jijmSyncSessionFetchedBlobs =
+        Notification.Name("jijm.sync.sessionFetchedBlobs")
+}
+
 /// One sequential sync session with the paired host (spec 8.3). A session
 /// starts with hello, follows the host's plan document by document, and
 /// finishes when every document has been pulled, merged and acknowledged.
@@ -20,6 +28,10 @@ actor SyncSession {
     /// Host vectors learned during this session, keyed by document. Used to
     /// push restored adoption items before the connection goes idle.
     private var hostVVByDoc: [String: VV] = [:]
+    /// Attachment transfers already running in this session, so two chats
+    /// that reference the same bytes share one transfer.
+    private var fetchingBlobIDs: Set<String> = []
+    private var uploadingBlobIDs: Set<String> = []
 
     init(
         transport: any SyncClient,
@@ -59,6 +71,8 @@ actor SyncSession {
         // chunk transfer from an older connection is never resumed.
         reassembler = SyncChunkReassembler()
         hostVVByDoc = [:]
+        fetchingBlobIDs = []
+        uploadingBlobIDs = []
 
         let adopting = docs.workspaceID != workspaceID
         do {
@@ -103,6 +117,7 @@ actor SyncSession {
                     }
                 }
             }
+            await transferBlobs()
             ConnectionLog.shared.info(
                 "sync session complete workspace=\(workspaceID) docs=\(plan.docs.count) adopted=\(adopting)"
             )
@@ -376,6 +391,149 @@ actor SyncSession {
             )
         ])
         return ackVV(in: replies, docID: docID) ?? snapshot.vv
+    }
+
+    // MARK: - Attachments (spec 8.2/8.4)
+
+    /// One blob.check request carries at most this many ids, mirroring the
+    /// host's cap; a chat with more attachments is checked in batches.
+    private static let blobCheckBatchSize = 256
+
+    /// Attachments follow the document session. After the host and phone
+    /// documents converge, fetch bytes this host's chats reference and push
+    /// bytes a not-yet-executed local row needs. Every failure is logged and
+    /// left to the next ready state: attachments never fail a sync session.
+    private func transferBlobs() async {
+        guard let client = transport as? any BlobClient,
+              let identifying = transport as? any SyncHostIdentifying else {
+            return
+        }
+        guard let hostKey = await identifying.syncHostKey(), !hostKey.isEmpty else {
+            return
+        }
+        let fetched = await fetchMissingBlobs(hostKey: hostKey, client: client)
+        await uploadQueuedBlobs(hostKey: hostKey, client: client)
+        if fetched > 0 {
+            NotificationCenter.default.post(
+                name: .jijmSyncSessionFetchedBlobs,
+                object: nil,
+                userInfo: ["hostID": hostKey]
+            )
+        }
+    }
+
+    /// Live chat documents bound to one host: the workspace row names that
+    /// host and the chat is not deleted. Other hosts' chats are never scanned.
+    private func boundChats(hostKey: String) -> [LocalChatItem] {
+        var items: [LocalChatItem] = []
+        let snapshot = docs.workspaceSnapshot()
+        for (chatID, meta) in snapshot.chats.sorted(by: { $0.key < $1.key })
+        where !meta.deleted && meta.hostId == hostKey {
+            guard let chatItems = try? docs.loadChatItems(chatID) else {
+                continue
+            }
+            items.append(contentsOf: chatItems)
+        }
+        return items
+    }
+
+    /// Downloads every blob a bound chat references that this phone lacks.
+    /// Returns how many bytes were stored, for the projection refresh signal.
+    private func fetchMissingBlobs(
+        hostKey: String,
+        client: any BlobClient
+    ) async -> Int {
+        var ids: [String] = []
+        var seen: Set<String> = []
+        for item in boundChats(hostKey: hostKey) {
+            for ref in item.blobs where seen.insert(ref.blobId).inserted {
+                ids.append(ref.blobId)
+            }
+        }
+        var fetched = 0
+        for id in ids {
+            if (try? docs.blobs.has(id)) == true { continue }
+            if fetchingBlobIDs.contains(id) { continue }
+            fetchingBlobIDs.insert(id)
+            defer { fetchingBlobIDs.remove(id) }
+            do {
+                let data = try await client.blobGet(id: id)
+                let stored = try docs.blobs.put(data)
+                guard stored == id else {
+                    ConnectionLog.shared.error(
+                        "sync blob hash mismatch id=\(id) stored=\(stored)"
+                    )
+                    continue
+                }
+                fetched += 1
+                ConnectionLog.shared.info(
+                    "sync blob fetched id=\(id) bytes=\(data.count)"
+                )
+            } catch {
+                ConnectionLog.shared.error(
+                    "sync blob fetch failed id=\(id) error=\(String(describing: error))"
+                )
+            }
+        }
+        return fetched
+    }
+
+    /// Asks the host which of a queued local row's attachments it lacks and
+    /// uploads them. This is the deterministic path for an image queued while
+    /// the host was offline, even if `blob.wanted` was missed.
+    private func uploadQueuedBlobs(
+        hostKey: String,
+        client: any BlobClient
+    ) async {
+        var ids: [String] = []
+        var seen: Set<String> = []
+        for item in boundChats(hostKey: hostKey)
+        where item.kind == "user"
+            && item.author == docs.deviceID
+            && Self.isQueuedExecState(item.exec?.state) {
+            for ref in item.blobs where seen.insert(ref.blobId).inserted {
+                ids.append(ref.blobId)
+            }
+        }
+        var index = 0
+        while index < ids.count {
+            let end = min(index + Self.blobCheckBatchSize, ids.count)
+            let batch = Array(ids[index..<end])
+            index = end
+            let missing: [String]
+            do {
+                missing = try await client.blobCheck(ids: batch)
+            } catch {
+                ConnectionLog.shared.error(
+                    "sync blob check failed ids=\(batch.count) error=\(String(describing: error))"
+                )
+                return
+            }
+            for id in missing {
+                if uploadingBlobIDs.contains(id) { continue }
+                uploadingBlobIDs.insert(id)
+                defer { uploadingBlobIDs.remove(id) }
+                do {
+                    let bytes = try await BlobUpload.upload(
+                        id: id, docs: docs, client: client
+                    )
+                    ConnectionLog.shared.info(
+                        "sync blob uploaded id=\(id) bytes=\(bytes)"
+                    )
+                } catch {
+                    ConnectionLog.shared.error(
+                        "sync blob upload failed id=\(id) error=\(String(describing: error))"
+                    )
+                }
+            }
+        }
+    }
+
+    /// Empty means the phone just wrote the row; queued and waiting_blob are
+    /// states the host has not finished with. Terminal states need no bytes.
+    private static func isQueuedExecState(_ state: String?) -> Bool {
+        guard let state else { return true }
+        return state.isEmpty || state == "queued" || state == "waiting_blob"
     }
 
     // MARK: - Helpers

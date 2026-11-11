@@ -148,7 +148,67 @@ enum ClientEvent: Equatable, Sendable {
     case chatSettings(ChatSettingsEventPayload)
     case computerState(ComputerStatePayload)
     case computerFrame(ComputerFrameEvent)
+    /// Attachment ids the host is waiting for before it can run a queued
+    /// item (spec 9). A client that holds none of them does nothing.
+    case blobWanted([String])
     case unknown(String)
+}
+
+/// Payload of the additive `blob.wanted` push.
+struct BlobWantedPayload: Decodable, Equatable, Sendable {
+    let ids: [String]
+}
+
+/// Attachment transfer surface (spec 8.2/8.4). It is deliberately separate
+/// from `JijmClientProtocol`: view tests inject a fake that only projects
+/// events and chat calls, and those fakes must not grow three blob methods.
+/// `AppModel` casts the client for a host when it needs them.
+protocol BlobClient: Sendable {
+    /// The requested ids this host does not hold, in request order.
+    func blobCheck(ids: [String]) async throws -> [String]
+    /// Uploads one complete blob in 512 KiB chunks.
+    func blobPut(id: String, data: Data) async throws
+    /// Downloads one complete blob and verifies its content address.
+    func blobGet(id: String) async throws -> Data
+}
+
+/// A sync transport that can name the host it speaks to, so sync-side blob
+/// work can scope itself to that host's chats.
+protocol SyncHostIdentifying: Sendable {
+    func syncHostKey() async -> String?
+}
+
+/// The one upload path shared by `blob.wanted` and a sync session's
+/// proactive check. Callers own the in-flight deduplication and retry policy.
+enum BlobUpload {
+    /// Reads one locally stored attachment and uploads it. Returns the byte
+    /// count for the caller's log line.
+    @discardableResult
+    static func upload(
+        id: String,
+        docs: LocalDocs,
+        client: any BlobClient
+    ) async throws -> Int {
+        guard let data = try docs.blobs.get(id) else {
+            throw JijmClientError(code: "unknown_blob", message: "本地已无此附件")
+        }
+        try await client.blobPut(id: id, data: data)
+        return data.count
+    }
+}
+
+struct BlobCheckResult: Decodable, Equatable, Sendable {
+    let missing: [String]
+}
+
+struct BlobPutResult: Decodable, Equatable, Sendable {
+    let received: Int
+}
+
+struct BlobGetResult: Decodable, Equatable, Sendable {
+    let data: Data?
+    let next: Int64?
+    let eof: Bool?
 }
 
 struct JijmClientError: Error, Equatable, Sendable {
@@ -308,7 +368,7 @@ private final class CandidateStore: @unchecked Sendable {
 
 /// QUIC client with PSK handshake, encrypted frames, request/response pairing
 /// and an event stream (spec §9, §10.1, §12).
-actor JijmClient: JijmClientProtocol {
+actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
     nonisolated let events: AsyncStream<ClientEvent>
 
     private let eventContinuation: AsyncStream<ClientEvent>.Continuation
@@ -442,6 +502,10 @@ actor JijmClient: JijmClientProtocol {
 
     func currentPairing() async -> JijmPairing? {
         pairing
+    }
+
+    func syncHostKey() async -> String? {
+        pairing?.hostKey
     }
 
     func currentConnectionPath() async -> ConnectionPath? {
@@ -1290,6 +1354,8 @@ actor JijmClient: JijmClientProtocol {
                 emit(.chatSettings(try data.decode(ChatSettingsEventPayload.self)))
             case "computer.state":
                 emit(.computerState(try data.decode(ComputerStatePayload.self)))
+            case "blob.wanted":
+                emit(.blobWanted(try data.decode(BlobWantedPayload.self).ids))
             default:
                 emit(.unknown(event))
             }
@@ -1691,6 +1757,139 @@ actor JijmClient: JijmClientProtocol {
             ]
         )
         return try result.decode(ChatImagePayload.self)
+    }
+
+    // MARK: Blobs
+
+    /// One blob.put chunk. The host caps a chunk at the same 512 KiB, which
+    /// keeps the base64 request inside one encrypted frame.
+    static let blobPutChunkBytes = 512 * 1024
+    /// One blob.get page: 256 KiB raw keeps the base64 response inside one
+    /// frame, matching the host's own page cap.
+    static let blobGetPageBytes = 256 * 1024
+    /// The host's durable attachment cap (spec 8.2/8.4).
+    static let blobMaxBytes = 32 * 1024 * 1024
+    private static let blobCheckBatch = 256
+
+    func blobCheck(ids: [String]) async throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        var missing: [String] = []
+        var index = 0
+        while index < ids.count {
+            let end = min(index + Self.blobCheckBatch, ids.count)
+            let batch = Array(ids[index..<end])
+            let result = try await request(
+                "blob.check",
+                params: ["ids": .array(batch.map(JSONValue.string))]
+            )
+            missing.append(contentsOf: try result.decode(BlobCheckResult.self).missing)
+            index = end
+        }
+        return missing
+    }
+
+    /// Uploads one attachment. A fresh transfer id is minted per attempt so a
+    /// restarted upload never inherits chunks the host kept under the old id.
+    func blobPut(id: String, data: Data) async throws {
+        guard !data.isEmpty else {
+            throw JijmClientError(code: "bad_request", message: "附件为空")
+        }
+        guard data.count <= Self.blobMaxBytes else {
+            throw JijmClientError(code: "bad_request", message: "附件超过 32 MiB")
+        }
+        var restarted = false
+        while true {
+            do {
+                try await putBlobChunks(
+                    id: id,
+                    data: data,
+                    transferID: Self.newBlobTransferID()
+                )
+                return
+            } catch let error as JijmClientError
+                where error.code == "storage_full" || error.code == "bad_request" {
+                // The host refused the transfer (a full store or a
+                // half-assembled upload); one fresh start clears it. A second
+                // refusal is a real failure the caller logs and retries later.
+                guard !restarted else { throw error }
+                restarted = true
+            }
+        }
+    }
+
+    private func putBlobChunks(
+        id: String,
+        data: Data,
+        transferID: String
+    ) async throws {
+        let bytes = [UInt8](data)
+        let chunkCount = (bytes.count + Self.blobPutChunkBytes - 1)
+            / Self.blobPutChunkBytes
+        var seq = 0
+        while seq < chunkCount {
+            let start = seq * Self.blobPutChunkBytes
+            let end = min(start + Self.blobPutChunkBytes, bytes.count)
+            let reply = try await request(
+                "blob.put",
+                params: [
+                    "id": .string(id),
+                    "transfer_id": .string(transferID),
+                    "seq": .int(seq),
+                    "final": .bool(seq == chunkCount - 1),
+                    "data": .string(Data(bytes[start..<end]).base64EncodedString()),
+                ]
+            )
+            let received = try reply.decode(BlobPutResult.self).received
+            guard received < chunkCount else {
+                throw JijmClientError(
+                    code: "malformed", message: "blob.put 应答越界"
+                )
+            }
+            // `received` is the last sequence the host assembled. It can move
+            // the upload ahead of what this loop just sent, which is how a
+            // resumed transfer skips bytes the host already holds.
+            seq = max(seq + 1, received + 1)
+        }
+    }
+
+    /// Pages one attachment from offset zero and returns only bytes whose
+    /// SHA-256 matches the id.
+    func blobGet(id: String) async throws -> Data {
+        var assembled = Data()
+        var offset: Int64 = 0
+        while true {
+            let result = try await request(
+                "blob.get",
+                params: [
+                    "id": .string(id),
+                    "offset": .int(Int(offset)),
+                    "max": .int(Self.blobGetPageBytes),
+                ]
+            )
+            let page = try result.decode(BlobGetResult.self)
+            if let data = page.data {
+                assembled.append(data)
+            }
+            guard assembled.count <= Self.blobMaxBytes else {
+                throw JijmClientError(code: "bad_request", message: "附件超过 32 MiB")
+            }
+            if page.eof == true { break }
+            let next = page.next ?? offset
+            guard next > offset else {
+                throw JijmClientError(code: "malformed", message: "blob.get 未前进")
+            }
+            offset = next
+        }
+        guard BlobStore.id(for: assembled) == id else {
+            throw JijmClientError(code: "blob_hash_mismatch", message: "附件校验失败")
+        }
+        return assembled
+    }
+
+    private static func newBlobTransferID() -> String {
+        UUID().uuidString
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
     }
 
     // MARK: Git

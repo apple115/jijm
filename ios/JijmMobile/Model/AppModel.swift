@@ -143,6 +143,15 @@ final class AppModel {
     /// The last attention state per chat, so a repeated chats event does not
     /// post the same local notification twice.
     private var seenAttention: [String: ChatAttention] = [:]
+    /// Attachment ids with an upload running. A repeated `blob.wanted` joins
+    /// the first upload instead of sending the same bytes twice.
+    private var blobUploadsInFlight: Set<String> = []
+    /// Holds the fetched-blob notification token so `deinit` can unregister
+    /// it without touching main-actor state.
+    private final class NotificationToken: @unchecked Sendable {
+        var value: NSObjectProtocol?
+    }
+    private let fetchedBlobsToken = NotificationToken()
 
     private enum ChatAttention: Equatable {
         case approval
@@ -223,6 +232,16 @@ final class AppModel {
         // the first frame, before the event loop or the network does anything.
         restoreFromDocs()
         startEventLoop()
+        fetchedBlobsToken.value = NotificationCenter.default.addObserver(
+            forName: .jijmSyncSessionFetchedBlobs,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let hostID = note.userInfo?["hostID"] as? String
+            Task { @MainActor [weak self] in
+                self?.refreshFetchedBlobs(hostID: hostID)
+            }
+        }
         if resolvedPool == nil, let localDocs, let client,
            let syncClient = client as? any SyncClient {
             syncCoordinator = SyncCoordinator(
@@ -249,6 +268,12 @@ final class AppModel {
                 }
                 self.refreshHostState()
             }
+        }
+    }
+
+    deinit {
+        if let token = fetchedBlobsToken.value {
+            NotificationCenter.default.removeObserver(token)
         }
     }
 
@@ -540,6 +565,8 @@ final class AppModel {
             applyComputerState(payload)
         case .computerFrame(let frame):
             applyComputerFrame(frame)
+        case .blobWanted(let ids):
+            handleBlobWanted(ids, hostID: hostID)
         case .unknown:
             break
         }
@@ -888,6 +915,80 @@ final class AppModel {
         startQueuedFlush()
     }
 
+    /// Upload bookkeeping is private to the event path; tests read it to
+    /// wait for a failed transfer to clear before firing the retry event.
+    var blobUploadsInFlightCount: Int { blobUploadsInFlight.count }
+
+    /// The host is parked on an item whose attachment bytes it lacks (spec
+    /// 9). Upload the ids this phone holds; a repeated event or a busy id
+    /// joins the transfer already running. Failures only log: the next
+    /// reconnect or sync asks again, and the event stream stays alive.
+    private func handleBlobWanted(_ ids: [String], hostID: String?) {
+        guard let docs, !ids.isEmpty else { return }
+        let client: (any JijmClientProtocol)?
+        if let pool, let hostID {
+            client = pool.client(forHost: hostID)
+        } else {
+            client = self.client ?? pool?.lastUsedClient()
+        }
+        guard let blobClient = client as? any BlobClient else { return }
+        for id in ids {
+            guard !blobUploadsInFlight.contains(id),
+                  (try? docs.blobs.has(id)) == true else { continue }
+            blobUploadsInFlight.insert(id)
+            Task.detached(priority: .utility) { [weak self, docs, blobClient] in
+                do {
+                    let bytes = try await BlobUpload.upload(
+                        id: id, docs: docs, client: blobClient
+                    )
+                    ConnectionLog.shared.info(
+                        "blob upload complete id=\(id) bytes=\(bytes)"
+                    )
+                } catch {
+                    ConnectionLog.shared.error(
+                        "blob upload failed id=\(id) error=\(String(describing: error))"
+                    )
+                }
+                await MainActor.run { [weak self] in
+                    self?.blobUploadsInFlight.remove(id)
+                }
+            }
+        }
+    }
+
+    /// A sync session stored new attachment bytes. Re-project the affected
+    /// chats and reload their picture tiles through the existing BlobStore
+    /// fallback, so an already-open thread shows the image without a
+    /// reconnect.
+    private func refreshFetchedBlobs(hostID: String?) {
+        guard let docs else { return }
+        let snapshot = docs.workspaceSnapshot()
+        for (chatID, meta) in snapshot.chats where !meta.deleted {
+            if let hostID, !hostID.isEmpty, meta.hostId != hostID { continue }
+            // An unopened chat loads its pictures on first appearance; only
+            // an already-visible thread needs the projection rebuilt now.
+            guard loadedThreadIDs.contains(chatID) else { continue }
+            guard let items = try? docs.loadChatItems(chatID) else { continue }
+            var hasLocalImage = false
+            for item in items {
+                for (index, ref) in item.blobs.enumerated()
+                where (try? docs.blobs.has(ref.blobId)) == true {
+                    hasLocalImage = true
+                    Task { [weak self] in
+                        await self?.loadChatImage(
+                            chatID: chatID,
+                            itemID: item.id,
+                            index: index
+                        )
+                    }
+                }
+            }
+            if hasLocalImage {
+                loadThread(chatID)
+            }
+        }
+    }
+
     /// Writes the upserted rows into the chat document. New rows append;
     /// existing rows update their text and only changed LWW fields, so a full
     /// snapshot does not grow the op log with duplicate values.
@@ -1046,7 +1147,9 @@ final class AppModel {
     private static func status(execState: String?) -> ItemSyncStatus? {
         switch execState {
         case "queued": return .queued
-        case "waiting_attachment": return .waitingAttachment
+        // `waiting_blob` is the document state written by the host executor
+        // (spec 9); the older spelling stays accepted for stored rows.
+        case "waiting_blob", "waiting_attachment": return .waitingAttachment
         case "running": return .running
         case "done": return .done
         case "error", "failed": return .failed

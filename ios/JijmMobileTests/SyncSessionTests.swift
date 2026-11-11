@@ -362,6 +362,159 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertEqual(try client.loadChatItems("c1").count, 0)
     }
 
+    // MARK: - Attachments (spec 8.2/8.4)
+
+    func testPostSyncFetchesMissingBoundChatBlobs() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("picture-bytes".utf8)
+        let blobID = BlobStore.id(for: data)
+        try host.appendChatItem(
+            "c1", kind: "user", author: "phone", text: "看图",
+            blobs: [BlobRef(
+                blobId: blobID, name: "a.png", mediaType: "image/png"
+            )]
+        )
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = "host-1"
+        peer.blobs[blobID] = data
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        await session.run()
+
+        XCTAssertEqual(try client.blobs.get(blobID), data)
+        XCTAssertEqual(peer.blobGetCalls, [blobID])
+    }
+
+    func testPostSyncFetchSkipsChatsBoundToAnotherHost() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(
+            id: "c2", title: "Other", hostID: "host-2", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("other-picture".utf8)
+        let blobID = BlobStore.id(for: data)
+        try host.appendChatItem(
+            "c2", kind: "user", author: "phone", text: "别的图",
+            blobs: [BlobRef(blobId: blobID)]
+        )
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = "host-1"
+        peer.blobs[blobID] = data
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        await session.run()
+
+        XCTAssertFalse(try client.blobs.has(blobID))
+        XCTAssertTrue(peer.blobGetCalls.isEmpty)
+    }
+
+    func testPostSyncFetchRetriesAfterAnOfflineSession() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("offline-picture".utf8)
+        let blobID = BlobStore.id(for: data)
+        try host.appendChatItem(
+            "c1", kind: "user", author: "phone", text: "离线时写的图",
+            blobs: [BlobRef(blobId: blobID)]
+        )
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+
+        let offline = FakeSyncPeer(docs: host, failure: .notConnected)
+        offline.hostKey = "host-1"
+        offline.blobs[blobID] = data
+        await SyncSession(
+            transport: offline, docs: client, workspaceID: host.workspaceID
+        ).run()
+        XCTAssertFalse(try client.blobs.has(blobID))
+
+        let online = FakeSyncPeer(docs: host)
+        online.hostKey = "host-1"
+        online.blobs[blobID] = data
+        await SyncSession(
+            transport: online, docs: client, workspaceID: host.workspaceID
+        ).run()
+
+        XCTAssertEqual(try client.blobs.get(blobID), data)
+    }
+
+    func testSyncChecksAndUploadsQueuedLocalBlob() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        try client.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("queued-picture".utf8)
+        let blobID = try client.blobs.put(data)
+        try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: "离线图片",
+            blobs: [BlobRef(
+                blobId: blobID, name: "a.png", mediaType: "image/png"
+            )]
+        )
+
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = "host-1"
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        await session.run()
+
+        XCTAssertEqual(peer.blobCheckCalls, [[blobID]])
+        XCTAssertEqual(peer.blobs[blobID], data)
+        XCTAssertEqual(peer.blobPutCalls.map(\.id), [blobID])
+    }
+
+    func testSyncDoesNotUploadForAnExecutedLocalItem() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        try client.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("already-done".utf8)
+        let blobID = try client.blobs.put(data)
+        let itemID = try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: "已完成",
+            blobs: [BlobRef(blobId: blobID)]
+        )
+        try client.setChatItemExec("c1", itemID: itemID, state: "done")
+
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = "host-1"
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        await session.run()
+
+        XCTAssertTrue(peer.blobCheckCalls.isEmpty)
+        XCTAssertTrue(peer.blobPutCalls.isEmpty)
+    }
+
     // MARK: - Helpers
 
     private func makeDocs(_ label: String) throws -> LocalDocs {
@@ -429,6 +582,15 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
         defer { lock.unlock() }
         return chunksReceived
     }
+
+    /// The host this peer speaks for. Sync-side blob work scopes itself to
+    /// chats bound to this key.
+    var hostKey: String?
+    /// The host's durable attachment store, content-addressed.
+    var blobs: [String: Data] = [:]
+    var blobCheckCalls: [[String]] = []
+    var blobPutCalls: [(id: String, data: Data)] = []
+    var blobGetCalls: [String] = []
 
     func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
         lock.lock()
@@ -614,6 +776,30 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
             }
         }
         return out
+    }
+}
+
+extension FakeSyncPeer: BlobClient, SyncHostIdentifying {
+    func syncHostKey() async -> String? {
+        hostKey
+    }
+
+    func blobCheck(ids: [String]) async throws -> [String] {
+        blobCheckCalls.append(ids)
+        return ids.filter { blobs[$0] == nil }
+    }
+
+    func blobPut(id: String, data: Data) async throws {
+        blobPutCalls.append((id, data))
+        blobs[id] = data
+    }
+
+    func blobGet(id: String) async throws -> Data {
+        blobGetCalls.append(id)
+        guard let data = blobs[id] else {
+            throw JijmClientError(code: "unknown_blob")
+        }
+        return data
     }
 }
 
