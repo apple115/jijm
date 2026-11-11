@@ -709,6 +709,10 @@ actor SyncCoordinator {
 
     private var running = false
     private var queued = false
+    /// A legacy link cannot gain a workspace id without re-pairing, and a
+    /// re-pairing installs a fresh coordinator. Warn once per coordinator
+    /// instead of covering the chat title on every reconnect.
+    private var legacyPairingNoticed = false
 
     init(
         transport: any SyncClient,
@@ -728,7 +732,8 @@ actor SyncCoordinator {
         Task { await self.runLoop() }
     }
 
-    private func runLoop() async {
+    /// Internal so tests can await one ready-state pass deterministically.
+    func runLoop() async {
         if running {
             queued = true
             return
@@ -743,10 +748,17 @@ actor SyncCoordinator {
 
     private func runOnce() async {
         guard let pairing = await currentPairing() else { return }
+        let workspaceID = pairing.workspaceID ?? ""
+        if workspaceID.isEmpty {
+            // The first session posts SyncSession's legacy notice and returns
+            // at its workspace-id guard; later passes would only repeat it.
+            guard !legacyPairingNoticed else { return }
+            legacyPairingNoticed = true
+        }
         let session = SyncSession(
             transport: transport,
             docs: docs,
-            workspaceID: pairing.workspaceID ?? "",
+            workspaceID: workspaceID,
             hostID: pairing.hostKey,
             onNotice: onNotice
         )

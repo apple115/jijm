@@ -298,6 +298,60 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertTrue(notice.text.contains("重新生成配对链接"))
     }
 
+    // MARK: - Coordinator notices
+
+    func testLegacyPairingNoticeIsPostedOnceAcrossReconnects() async throws {
+        let docs = try makeDocs("client")
+        let host = try makeDocs("host")
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let pairing = makePairing(workspaceID: nil)
+        let coordinator = SyncCoordinator(
+            transport: peer,
+            docs: docs,
+            currentPairing: { pairing },
+            onNotice: { notices.append($0) }
+        )
+
+        // A reconnect runs another ready-state pass for the same pairing.
+        await coordinator.runLoop()
+        await coordinator.runLoop()
+
+        XCTAssertEqual(
+            notices.notices.count, 1,
+            "a legacy link cannot change between reconnects, so it must warn once"
+        )
+        XCTAssertTrue(
+            notices.notices.first?.text.contains("重新生成配对链接") == true
+        )
+        XCTAssertEqual(peer.callCount, 0)
+    }
+
+    func testCoordinatorWithWorkspaceIDRunsSessionWithoutLegacyNotice() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let pairing = makePairing(workspaceID: host.workspaceID)
+        let coordinator = SyncCoordinator(
+            transport: peer,
+            docs: client,
+            currentPairing: { pairing },
+            onNotice: { notices.append($0) }
+        )
+
+        await coordinator.runLoop()
+
+        XCTAssertGreaterThan(
+            peer.callCount, 0,
+            "a current link must run the hello/plan exchange"
+        )
+        XCTAssertNotNil(peer.helloDocs["workspace"])
+        XCTAssertTrue(notices.notices.isEmpty)
+    }
+
     func testWorkspaceMismatchSurfacesNotice() async throws {
         let host = try makeDocs("host")
         let client = try makeDocs("client")
@@ -590,6 +644,18 @@ final class SyncSessionTests: XCTestCase {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return try LocalDocs(directory: url, now: { 1_760_000_000_000 })
+    }
+
+    private func makePairing(workspaceID: String?) -> JijmPairing {
+        JijmPairing(
+            deviceID: "pairing-host-0001",
+            deviceName: "Mac",
+            certFingerprint: String(repeating: "ab", count: 32),
+            psk: Data(repeating: 7, count: JijmPairing.pskSize),
+            port: JijmPairing.defaultPort,
+            hosts: ["127.0.0.1"],
+            workspaceID: workspaceID
+        )
     }
 }
 
