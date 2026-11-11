@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -22,20 +23,50 @@ type countingBlobBackend struct {
 	putBytes map[string]int
 	gets     map[string]int
 	checks   int
+	checkIDs []string
+	// failPut refuses the next BlobPut for an id, then clears itself; the
+	// real bytes are never stored on that call. failGet refuses every call.
+	failPut map[string]error
+	failGet map[string]error
+	// tamperGet serves these bytes instead of the stored blob, so a client's
+	// content-address check has something to reject.
+	tamperGet map[string][]byte
 }
 
 func newCountingBlobBackend(inner remote.Backend) *countingBlobBackend {
 	return &countingBlobBackend{
-		Backend:  inner,
-		puts:     make(map[string]int),
-		putBytes: make(map[string]int),
-		gets:     make(map[string]int),
+		Backend:   inner,
+		puts:      make(map[string]int),
+		putBytes:  make(map[string]int),
+		gets:      make(map[string]int),
+		failPut:   make(map[string]error),
+		failGet:   make(map[string]error),
+		tamperGet: make(map[string][]byte),
 	}
+}
+
+func (b *countingBlobBackend) refuseNextPut(id string, err error) {
+	b.mu.Lock()
+	b.failPut[id] = err
+	b.mu.Unlock()
+}
+
+func (b *countingBlobBackend) refuseGet(id string, err error) {
+	b.mu.Lock()
+	b.failGet[id] = err
+	b.mu.Unlock()
+}
+
+func (b *countingBlobBackend) serveTampered(id string, data []byte) {
+	b.mu.Lock()
+	b.tamperGet[id] = append([]byte(nil), data...)
+	b.mu.Unlock()
 }
 
 func (b *countingBlobBackend) BlobCheck(ids []string) ([]string, error) {
 	b.mu.Lock()
 	b.checks++
+	b.checkIDs = append(b.checkIDs, ids...)
 	b.mu.Unlock()
 	return b.Backend.BlobCheck(ids)
 }
@@ -44,15 +75,37 @@ func (b *countingBlobBackend) BlobPut(id string, data []byte) error {
 	b.mu.Lock()
 	b.puts[id]++
 	b.putBytes[id] = len(data)
+	refusal := b.failPut[id]
+	delete(b.failPut, id)
 	b.mu.Unlock()
+	if refusal != nil {
+		return refusal
+	}
 	return b.Backend.BlobPut(id, data)
 }
 
 func (b *countingBlobBackend) BlobGet(id string, offset int64, max int) (remote.BlobGetResult, error) {
 	b.mu.Lock()
 	b.gets[id]++
+	refusal := b.failGet[id]
+	tampered, tamper := b.tamperGet[id]
 	b.mu.Unlock()
-	return b.Backend.BlobGet(id, offset, max)
+	if refusal != nil {
+		return remote.BlobGetResult{}, refusal
+	}
+	if !tamper {
+		return b.Backend.BlobGet(id, offset, max)
+	}
+	start := int(offset)
+	if start > len(tampered) {
+		start = len(tampered)
+	}
+	data := append([]byte(nil), tampered[start:]...)
+	if len(data) > max {
+		data = data[:max]
+	}
+	next := offset + int64(len(data))
+	return remote.BlobGetResult{Data: data, Next: next, EOF: next >= int64(len(tampered))}, nil
 }
 
 func (b *countingBlobBackend) putCount(id string) int {
@@ -71,6 +124,18 @@ func (b *countingBlobBackend) getCount(id string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.gets[id]
+}
+
+func (b *countingBlobBackend) checkIDCount(id string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	count := 0
+	for _, got := range b.checkIDs {
+		if got == id {
+			count++
+		}
+	}
+	return count
 }
 
 // mustChatOpForTest builds one chat document op with a deterministic HLC.
@@ -133,11 +198,13 @@ func startRemoteBlobHostServer(t *testing.T, backend remote.Backend, a *App, wor
 }
 
 // startRemoteBlobManager starts one worker for a real loopback host. It
-// returns the manager so a test can read its live state.
-func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remote.Server, certPEM []byte, workspaceID, hostID string, device remote.Device) *remoteHostManager {
+// returns the manager and its notice collector so a test can read live state
+// and assert that attachment trouble stayed off the person's screen.
+func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remote.Server, certPEM []byte, workspaceID, hostID string, device remote.Device) (*remoteHostManager, *noticeCollector) {
 	t.Helper()
 	uri := remoteHostURIParts(t, srv, certPEM, workspaceID, hostID, device)
-	mgr := newRemoteHostTestManager(t, clientSvc, &noticeCollector{}, remoteHostManagerConfig{})
+	notices := &noticeCollector{}
+	mgr := newRemoteHostTestManager(t, clientSvc, notices, remoteHostManagerConfig{})
 	if err := mgr.start(context.Background()); err != nil {
 		t.Fatalf("manager start: %v", err)
 	}
@@ -145,7 +212,7 @@ func startRemoteBlobManager(t *testing.T, clientSvc *localDocsService, srv *remo
 	if _, err := mgr.addHost(uri); err != nil {
 		t.Fatalf("addHost: %v", err)
 	}
-	return mgr
+	return mgr, notices
 }
 
 // waitForBlobStored polls one service's blob store without assuming how the
@@ -246,14 +313,20 @@ func TestRemoteBlobWantedUploadsHeldBlob(t *testing.T) {
 
 	backend := newCountingBlobBackend(hostApp)
 	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
-	mgr := startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
+	mgr, _ := startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
 	waitForRemoteHost(t, "the worker to connect", func() bool {
 		return mgr.states()[0].Connected
 	})
 
 	// The pairing device id names this connection even before a sync.hello.
-	srv.PushBlobWanted(device.ID, []string{firstID})
+	// An unheld valid id and an invalid id must be ignored without stopping
+	// the pump, so the held id after them still lands.
+	unheld := blobstore.ID([]byte("never uploaded by this client"))
+	srv.PushBlobWanted(device.ID, []string{unheld, "not-a-blob", firstID})
 	waitForBlobStored(t, "the pilot wanted upload", hostSvc, firstID)
+	if got := backend.putCount(unheld); got != 0 {
+		t.Fatalf("unheld id uploads = %d, want 0", got)
+	}
 
 	// A duplicate event followed by a second id: events are consumed in
 	// order, so the second blob landing proves the duplicate was handled.
@@ -410,5 +483,214 @@ func TestRemoteBlobPassSkipsForeignChat(t *testing.T) {
 	}
 	if got := backend.getCount(boundID); got == 0 {
 		t.Fatal("the bound chat's blob was never requested from the host")
+	}
+}
+
+// TestRemoteBlobUploadRestartsOnceOnStorageFull pins the refusal path: a
+// storage_full answer to the final chunk restarts the whole transfer once with
+// a fresh transfer id, and the retry lands. The session state stays clean.
+func TestRemoteBlobUploadRestartsOnceOnStorageFull(t *testing.T) {
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	hostApp := New("")
+	hostUI := newTestUILoop(hostApp)
+	t.Cleanup(hostUI.stop)
+	hostApp.localDocs = hostSvc
+
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+	data := []byte("a picture the host first refuses")
+	id, err := clientSvc.putBlob(data)
+	if err != nil {
+		t.Fatalf("client stores the blob: %v", err)
+	}
+
+	backend := newCountingBlobBackend(hostApp)
+	backend.refuseNextPut(id, remote.ErrStorageFull)
+	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
+	mgr, notices := startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
+	waitForRemoteHost(t, "the worker to connect", func() bool {
+		return mgr.states()[0].Connected
+	})
+
+	srv.PushBlobWanted(device.ID, []string{id})
+	waitForBlobStored(t, "the restarted upload", hostSvc, id)
+	if got := backend.putCount(id); got != 2 {
+		t.Fatalf("backend BlobPut calls = %d, want the refused attempt plus one restart", got)
+	}
+	got, err := hostSvc.Blob(id)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("host blob = %d bytes, %v; want %d", len(got), err, len(data))
+	}
+	state := mgr.states()[0]
+	if !state.Connected || state.LastError != "" {
+		t.Fatalf("host state after a refused-then-retried blob = %+v, want connected and no error", state)
+	}
+	if got := notices.snapshot(); len(got) != 0 {
+		t.Fatalf("attachment refusal produced notices: %v", got)
+	}
+}
+
+// TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing covers the content
+// address on download: a page whose bytes do not hash to the requested id is
+// dropped and recorded, and the next referenced blob is still fetched.
+func TestRemoteBlobFetchDropsTamperedBytesAndKeepsGoing(t *testing.T) {
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	hostApp := New("")
+	hostUI := newTestUILoop(hostApp)
+	t.Cleanup(hostUI.stop)
+	hostApp.localDocs = hostSvc
+
+	const (
+		projectID = "1a2b3c4d"
+		chatID    = "9f8e7d6c"
+		badItem   = "1111111111111111"
+		goodItem  = "2222222222222222"
+	)
+	badData := []byte("the bytes the id names")
+	goodData := []byte("a sibling attachment")
+	badID := blobstore.ID(badData)
+	goodID := blobstore.ID(goodData)
+	for _, data := range [][]byte{badData, goodData} {
+		if _, err := hostSvc.putBlob(data); err != nil {
+			t.Fatalf("host stores %q: %v", data, err)
+		}
+	}
+	tampered := append([]byte(nil), badData...)
+	tampered[0] ^= 0xff
+
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+	seedChatBoundToHost(t, clientSvc, "aaaaaaaaaaaaaaaa", hostSvc.DeviceID(), projectID, chatID)
+	applyChatBlobRefForTest(t, clientSvc, chatID, badItem, badID, "user", "aaaaaaaaaaaaaaaa")
+	applyChatBlobRefForTest(t, clientSvc, chatID, goodItem, goodID, "user", "bbbbbbbbbbbbbbbb")
+
+	backend := newCountingBlobBackend(hostApp)
+	backend.serveTampered(badID, tampered)
+	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
+	fingerprint, err := remote.CertificateFingerprint(certPEM)
+	if err != nil {
+		t.Fatalf("CertificateFingerprint: %v", err)
+	}
+	client := dialAppBlobClient(t, srv.Addr().String(), fingerprint, device)
+
+	transfer := newRemoteBlobTransfer(clientSvc, hostSvc.DeviceID())
+	transfer.runPass(context.Background(), client)
+
+	if ok, err := clientSvc.blobStored(badID); err != nil || ok {
+		t.Fatalf("tampered blob was stored: ok=%v err=%v", ok, err)
+	}
+	if transfer.lastError() == nil {
+		t.Fatal("the hash mismatch was not recorded")
+	}
+	if ok, err := clientSvc.blobStored(goodID); err != nil || !ok {
+		t.Fatalf("sibling blob after the mismatch: ok=%v err=%v, want stored", ok, err)
+	}
+	got, err := clientSvc.Blob(goodID)
+	if err != nil || !bytes.Equal(got, goodData) {
+		t.Fatalf("sibling bytes = %d, %v; want %d", len(got), err, len(goodData))
+	}
+}
+
+// TestRemoteBlobCheckSkipsForeignQueuedItem pins the proactive scope: a user
+// row this device wrote into a chat bound to another host is never named to
+// this host, while the same shape in a bound chat is checked and uploaded.
+func TestRemoteBlobCheckSkipsForeignQueuedItem(t *testing.T) {
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	hostApp := New("")
+	hostUI := newTestUILoop(hostApp)
+	t.Cleanup(hostUI.stop)
+	hostApp.localDocs = hostSvc
+
+	const (
+		boundProject = "1a2b3c4d"
+		boundChat    = "9f8e7d6c"
+		foreignChat  = "8e7d6c5b"
+		otherProject = "2b3c4d5e"
+		otherHost    = "2222222222222222"
+	)
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+	seedChatBoundToHost(t, clientSvc, "aaaaaaaaaaaaaaaa", hostSvc.DeviceID(), boundProject, boundChat)
+	seedChatBoundToHost(t, clientSvc, "bbbbbbbbbbbbbbbb", otherHost, otherProject, foreignChat)
+
+	boundData := []byte("bound queued picture")
+	foreignData := []byte("foreign queued picture")
+	boundID := blobstore.ID(boundData)
+	foreignID := blobstore.ID(foreignData)
+	if _, err := clientSvc.AppendChatItem(boundChat, ChatItem{
+		DocID: "1111111111111111", Kind: ChatUser, Text: "queued here",
+		Images: []ChatImage{{Name: "bound.png", MediaType: "image/png", Data: boundData}},
+	}); err != nil {
+		t.Fatalf("client appends the bound queued row: %v", err)
+	}
+	if _, err := clientSvc.AppendChatItem(foreignChat, ChatItem{
+		DocID: "2222222222222222", Kind: ChatUser, Text: "queued elsewhere",
+		Images: []ChatImage{{Name: "foreign.png", MediaType: "image/png", Data: foreignData}},
+	}); err != nil {
+		t.Fatalf("client appends the foreign queued row: %v", err)
+	}
+
+	backend := newCountingBlobBackend(hostApp)
+	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
+	startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
+
+	waitForBlobStored(t, "the bound queued attachment to reach the host", hostSvc, boundID)
+	if got := backend.checkIDCount(boundID); got == 0 {
+		t.Fatal("the bound queued blob was never named in blob.check")
+	}
+	if ok, err := hostSvc.blobStored(foreignID); err != nil || ok {
+		t.Fatalf("foreign queued blob reached the host: ok=%v err=%v", ok, err)
+	}
+	if got := backend.checkIDCount(foreignID); got != 0 {
+		t.Fatalf("foreign queued blob was named in blob.check %d times, want 0", got)
+	}
+	if got := backend.putCount(foreignID); got != 0 {
+		t.Fatalf("foreign queued blob uploads = %d, want 0", got)
+	}
+}
+
+// TestRemoteBlobFailureKeepsSessionConnected covers failure containment: a
+// blob the host cannot serve fails the pass, is retried by the next session,
+// and never reaches the worker's error state or the person's notices.
+func TestRemoteBlobFailureKeepsSessionConnected(t *testing.T) {
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	hostApp := New("")
+	hostUI := newTestUILoop(hostApp)
+	t.Cleanup(hostUI.stop)
+	hostApp.localDocs = hostSvc
+
+	const (
+		projectID = "1a2b3c4d"
+		chatID    = "9f8e7d6c"
+	)
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+	seedChatBoundToHost(t, clientSvc, "aaaaaaaaaaaaaaaa", hostSvc.DeviceID(), projectID, chatID)
+	missing := []byte("the host cannot serve this")
+	missingID := blobstore.ID(missing)
+	applyChatBlobRefForTest(t, clientSvc, chatID, "1111111111111111", missingID, "user", "aaaaaaaaaaaaaaaa")
+
+	backend := newCountingBlobBackend(hostApp)
+	backend.refuseGet(missingID, errors.New("host disk failure"))
+	srv, certPEM, device := startRemoteBlobHostServer(t, backend, hostApp, hostSvc.WorkspaceID(), hostSvc.DeviceID())
+	mgr, notices := startRemoteBlobManager(t, clientSvc, srv, certPEM, hostSvc.WorkspaceID(), hostSvc.DeviceID(), device)
+
+	// Two passes prove the worker kept the connection and retried: a blob
+	// failure that reached the session loop would stop or reset the worker.
+	waitForRemoteHost(t, "the failed fetch to be retried", func() bool {
+		return backend.getCount(missingID) >= 2
+	})
+	state := mgr.states()[0]
+	if !state.Connected {
+		t.Fatalf("host state after repeated blob failures = %+v, want connected", state)
+	}
+	if state.LastError != "" {
+		t.Fatalf("blob failure leaked into LastError: %q", state.LastError)
+	}
+	if got := notices.snapshot(); len(got) != 0 {
+		t.Fatalf("blob failure produced notices: %v", got)
+	}
+	if ok, err := clientSvc.blobStored(missingID); err != nil || ok {
+		t.Fatalf("failed blob was stored: ok=%v err=%v", ok, err)
 	}
 }
