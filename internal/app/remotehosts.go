@@ -38,8 +38,9 @@ type remoteHostsFile struct {
 // HostID is the host's stable document id; DeviceID is the identity the host
 // assigned this client at pairing time, and it is required to dial: the host
 // authenticates the PSK against that device record. PSK is raw base64url,
-// matching the pairing link and remote.Device. RelayURL and Room are kept for
-// the relay dialer that is still to come; the direct dialer only uses Addrs.
+// matching the pairing link and remote.Device. RelayURL and Room name the
+// relay fallback: direct addresses are always tried first, and only then does
+// the client dial the relay's device socket.
 type remoteHostRecord struct {
 	HostID          string   `json:"host_id"`
 	Name            string   `json:"name"`
@@ -795,6 +796,20 @@ func (w *remoteHostWorker) clientConfig() (remote.ClientConfig, error) {
 	if w.mgr.cfg.dialTimeout > 0 {
 		cfg.ConnectTimeout = w.mgr.cfg.dialTimeout
 		cfg.HandshakeTimeout = w.mgr.cfg.dialTimeout
+	}
+	// A paired relay is one more candidate, tried only after every direct
+	// address fails. validate() refuses a record with just one of the two
+	// fields, so both present means relay details exist and both empty means
+	// the direct-only config stays exactly as it was.
+	if w.record.RelayURL != "" && w.record.Room != "" {
+		relay := remote.RelayClientConfig{
+			URL:  w.record.RelayURL,
+			Room: w.record.Room,
+		}
+		if w.mgr.cfg.dialTimeout > 0 {
+			relay.ConnectTimeout = w.mgr.cfg.dialTimeout
+		}
+		cfg = remote.ClientConfigWithRelay(cfg, relay)
 	}
 	return cfg, nil
 }

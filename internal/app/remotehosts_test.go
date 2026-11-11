@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -462,5 +465,98 @@ func TestRemoteHostSyncNowTriggersASession(t *testing.T) {
 	}
 	if err := mgr.syncNow("0000000000000000"); err == nil {
 		t.Fatal("syncNow accepted an unknown host")
+	}
+}
+
+// TestRemoteHostClientConfigRelayFallback pins the config the worker hands to
+// the dial seam: direct addresses first, the relay candidate last, and a
+// fallback Dialer only when the record carries relay details. No relay is
+// dialed here; the seam captures the config before it reaches the network.
+func TestRemoteHostClientConfigRelayFallback(t *testing.T) {
+	relayURL := "wss://relay.example/sync"
+	room := strings.Repeat("ab", 16)
+	cases := []struct {
+		name       string
+		mutate     func(*remoteHostRecord)
+		wantAddrs  []string
+		wantDialer bool
+	}{
+		{
+			name: "relay appended after every direct address",
+			mutate: func(rec *remoteHostRecord) {
+				rec.Addrs = []string{"192.0.2.10:47800", "198.51.100.7:47800"}
+				rec.RelayURL = relayURL
+				rec.Room = room
+			},
+			wantAddrs:  []string{"192.0.2.10:47800", "198.51.100.7:47800", remote.RelayCandidateAddr},
+			wantDialer: true,
+		},
+		{
+			name: "relay-only record dials the relay candidate",
+			mutate: func(rec *remoteHostRecord) {
+				rec.Addrs = nil
+				rec.RelayURL = relayURL
+				rec.Room = room
+			},
+			wantAddrs:  []string{remote.RelayCandidateAddr},
+			wantDialer: true,
+		},
+		{
+			name:       "no relay details keeps the direct config",
+			mutate:     func(*remoteHostRecord) {},
+			wantAddrs:  []string{"192.0.2.10:47800"},
+			wantDialer: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := mustOpenLocalDocs(t, t.TempDir())
+			rec := testRemoteHostRecord("0123456789abcdef", "host")
+			tc.mutate(&rec)
+			adoptWorkspaceID(t, svc, rec.WorkspaceID)
+
+			reg := newRemoteHostRegistry(filepath.Join(t.TempDir(), "hosts.json"))
+			if err := reg.load(); err != nil {
+				t.Fatalf("registry load: %v", err)
+			}
+			if err := reg.upsert(rec); err != nil {
+				t.Fatalf("upsert: %v", err)
+			}
+
+			configs := make(chan remote.ClientConfig, 16)
+			mgr := newRemoteHostManager(reg, svc, remoteHostManagerConfig{
+				dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+					select {
+					case configs <- cfg:
+					default:
+					}
+					return nil, errors.New("test: host unreachable")
+				},
+				initialBackoff: 10 * time.Millisecond,
+				maxBackoff:     20 * time.Millisecond,
+				reconcileEvery: time.Second,
+				triggerDelay:   time.Millisecond,
+			})
+			if err := mgr.start(t.Context()); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			t.Cleanup(mgr.stop)
+
+			var got remote.ClientConfig
+			select {
+			case got = <-configs:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the worker never reached the dial seam")
+			}
+			if !slices.Equal(got.Addrs, tc.wantAddrs) {
+				t.Fatalf("dial config addrs = %v, want %v", got.Addrs, tc.wantAddrs)
+			}
+			if tc.wantDialer != (got.Dialer != nil) {
+				t.Fatalf("dial config Dialer set = %v, want %v", got.Dialer != nil, tc.wantDialer)
+			}
+			if got.CertFingerprint != rec.CertFingerprint || got.DeviceID != rec.DeviceID {
+				t.Fatalf("dial config identity = %q/%q, want the record's", got.DeviceID, got.CertFingerprint)
+			}
+		})
 	}
 }

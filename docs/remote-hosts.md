@@ -53,7 +53,7 @@
 | `addrs` | 直连端点（`host:port`），由配对链接的 `host` 列表 + `port` 展开 |
 | `cert_fingerprint` | host 证书的 sha-256，连接时固定校验 |
 | `psk` | 每设备 32 字节密钥，base64url（与配对链接一致） |
-| `relay_url` / `room` | relay 回退信息；只能两个都空或两个都有 |
+| `relay_url` / `room` | relay 回退信息；只能两个都空或两个都有；直连全部失败后才使用 |
 | `workspace_id` | 加入的 workspace 文档 id；与本地不一致时不同步 |
 | `device_id` | host 在配对时分配给本客户端的身份，**重连必需**（见 Ledger） |
 | `paired_at_ms` / `last_seen_ms` | 配对与最近一次成功接触的时间 |
@@ -86,9 +86,11 @@ worker 再删记录。
 1. **本机检查**：本机文档层必须已打开，且 `WorkspaceID` 已确定。记录里的
    workspace 与本机不同则不拨号，记 `LastError`，每次运行只发**一条** notice
    （设置行一直保留错误），之后按 30 s 重试等待人工重新配对。
-2. **连接**：`remote.Dial`，固定证书指纹，PSK 握手，`device_id` 取自记录。
-   失败按 1 s → 2 s → 4 s → …… → 30 s 退避重拨；成功后立即跑第一条会话，
-   退避复位到 1 s。
+2. **连接**：`remote.Dial` 按 `addrs` 顺序直连，固定证书指纹，PSK 握手，
+   `device_id` 取自记录。记录带 `relay_url` / `room` 时，relay 作为**最后
+   一个候选**追加在直连地址之后：所有直连都失败才打开
+   `wss://<relay>/v1/device?room=<room>` 设备 WebSocket。失败按 1 s → 2 s
+   → 4 s → …… → 30 s 退避重拨；成功后立即跑第一条会话，退避复位到 1 s。
 3. **同步**：每次会话新建一个 `localsync.Engine`，store 是 `clientSyncStore`
    ——客户端持有**全部**未删除且可读的 chat 文档加 workspace（workspace 排
    第一，聊天行先到）。流程：
@@ -133,9 +135,9 @@ App 接口（都在应用状态循环上执行，与 `MobileState` 一致）：
 
 ## 7. 限制
 
-- **只有直连 QUIC**。relay 字段已持久化，但 relay 拨号器另行落地；目前
-  relay-only 的记录会被接受、也会显示，但拨号必然失败并进入退避。接入 relay
-  时只需在 `clientConfig()` 旁选择传输，记录格式不用变。
+- **直连优先，relay 兜底**。每个直连候选按顺序尝试，全部失败后才拨 relay；
+  relay 成功同样是一次普通会话，退避与错误处理不变。只有 relay 信息的记录
+  也能连上。relay 不并行抢连：直连可用时不会为 relay 建立第二条连接。
 - **客户端向每台 host 宣告全部 chat**，这是本任务要求的行为。生产 host 端的
   store 是 bound-only 的：未绑定到自己的 chat snapshot 会被丢弃并回空 ack，
   不会写坏 host 数据；但按 §8.4，正式策略应是"未绑定不推送"，接入 host 绑定
@@ -160,8 +162,12 @@ App 接口（都在应用状态循环上执行，与 `MobileState` 一致）：
    `onLocalDocumentChanged` 再调 `mgr.documentChanged`，不改 executor 的文件。
 4. **apply 抑制用计数而非全局开关。** `SyncApply`/`SyncImportSnapshot` 期间
    `applying > 0`，写入回调被忽略，避免远端 op 落地后马上又触发一轮会话。
-5. **relay 接线是后续项。** 本次只做直连 QUIC；记录格式已容纳 `relay_url` /
-   `room`，测试覆盖了 relay-only 记录的校验。
+5. **relay 是最后一个候选，不是并行路径。** 带 `relay_url` / `room` 的记录
+   在 `clientConfig()` 里用 `remote.ClientConfigWithRelay` 把
+   `remote.RelayCandidateAddr` 追加到 `addrs` 末尾，前面的直连候选仍旧走
+   原来的拨号器；全部直连失败后才打开 `/v1/device` WebSocket。退避、状态机
+   和会话代码都不变，relay 连上就是一次普通会话，relay-only 的记录因此也能
+   工作。没有 relay 信息时 `clientConfig()` 产出的配置与之前逐字段一致。
 6. **"向所有 host 宣告所有 chat" 是当前行为，§8.4 的收窄是后续项。** host 端
    bound-only store 会拒绝未绑定 chat，因此不会写脏数据。
 7. **workspace 不匹配的 notice 每次运行一条。** 重试保持安静，设置行持续显示
