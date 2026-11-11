@@ -61,6 +61,9 @@ func (d *fakeRelayDO) handleHost(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// The Worker forwards a 4-byte conn id plus up to one 64 KiB host
+	// message; the library's 32 KiB default would reject a legal frame.
+	c.SetReadLimit(relayReadLimit)
 	d.mu.Lock()
 	old, oldDevices := d.host, d.devices
 	d.host = c
@@ -141,6 +144,8 @@ func (d *fakeRelayDO) handleDevice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// A device may send a full relayMaxBinaryMessage payload in one message.
+	device.SetReadLimit(relayReadLimit)
 	d.mu.Lock()
 	host := d.host
 	if host == nil || len(d.devices) >= 8 {
