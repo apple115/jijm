@@ -85,7 +85,10 @@ type localDocsService struct {
 	// the local layer stays usable and the damaged document keeps failing
 	// on access instead of being replaced by an empty one.
 	loadWarning error
-	closed      bool
+	// docChangeHook is the App's executor trigger. It runs without the
+	// service lock after a sync apply, snapshot import or stored picture.
+	docChangeHook func(docID string)
+	closed        bool
 }
 
 // openLocalDocs opens (creating on first use) the document directory, loads
@@ -1048,6 +1051,11 @@ func (a *App) openLocalDocuments() error {
 	if err := service.MarkRunningItemsInterrupted(); err != nil {
 		a.notify("标记中断消息失败："+err.Error(), true)
 	}
+	// From here on, document writes feed the host executor. The initial scan
+	// queues items that arrived while this process was down; it runs on the
+	// UI thread after the open returns, so a window or the headless executor
+	// can take it.
+	a.installChatExecutor(service)
 	// The marker decides whether the startup chat may be saved: before the
 	// migration runs it must stay in memory so it cannot become a phantom
 	// chat beside the imported ones.

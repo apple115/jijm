@@ -77,10 +77,14 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
 
 ## 当前限制
 
-- 这是传输接线，不是执行器：同步进来的 user item 不会自动执行，仍由绑定的
-  host 通过 `chat.send`（或后续执行器）接手；同一 item id 的重复发送只执行一次。
-- blob 的 `blob.check/put/get` 分块协议尚未接到这条路径；图片仍随 `chat.send`
-  内联传输，文档只保存内容地址。
+- 绑定的 host 已会执行同步进来的 user item：文档变化（`sync.apply`、快照导入、
+  打开文档、图片落盘）触发重扫，每个 chat 同时只跑一个 turn，按
+  `(hlc, device, item_id)` 排序排队；开跑前写 `item.exec=running` 认领，结束写
+  `done`/`error`。绑定到其它 host 的 chat 不排队、不执行；启动时把本机
+  `running` 的 item 改为 `interrupted`，之后由 `item.retry` 重跑。
+- blob 的 `blob.check/put/get` 分块协议尚未接到这条路径，也没有 `blob_missing`
+  超时：引用缺失 blob 的 item 先写 `waiting_blob` 等待，字节经现有图片路径到达
+  后重扫执行。图片仍随 `chat.send` 内联传输，文档只保存内容地址。
 - 双方都压缩掉对方缺失的 op 时，引擎返回 `ErrSnapshotDiverged`；v1 不合并，
   需要重置或重新配对。
 - `jijm-remote-fixture` 只服务实时投影，不提供文档；它的配对链接不带身份，

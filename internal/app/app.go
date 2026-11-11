@@ -395,6 +395,9 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// chatExec is the document-fed host executor (chat_executor.go). It is
+	// UI-thread only: document hooks post their scans through submit.
+	chatExec chatExecState
 	// syncHost holds one sync engine per authenticated phone. Its mutex
 	// serializes Handle calls, which the engine does not make safe itself
 	// (sync_handler.go).
@@ -503,6 +506,7 @@ func New(hcPath string) *App {
 		chatImageCache:   make(map[string]chatImageEntry),
 		orchLog:          &sidecarLog{},
 		chatImageLoading: make(map[string]bool),
+		chatExec:         newChatExecState(),
 		browser:          browserPanelState{tabs: []*browserTab{{}}},
 		cwd:              cwd,
 		deleteDwell:      260 * time.Millisecond,
@@ -1354,6 +1358,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 					a.restorePendingFor(c, gen, []pendingTurn{{
 						text: text, images: images, id: id, phone: itemID != "",
 					}})
+					a.pumpChatExec(c.meta.ID)
 					return
 				}
 				a.clearSendingFor(c, gen)
@@ -1361,6 +1366,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				a.markPhoneItemDone(c, id)
 				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失", chatActionOpenLog)
 				a.mirrorActive(c)
+				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.sending = false
@@ -1388,12 +1394,14 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
 				a.startChatOrchestrator(c)
+				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.meta.Updated = time.Now().UnixMilli()
 			a.markPhoneItemDone(c, id)
 			a.alignChatProject(c)
 			a.mirrorActive(c)
+			a.pumpChatExec(c.meta.ID)
 		})
 	}()
 }

@@ -310,6 +310,15 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 		if err != nil {
 			return err
 		}
+		if exists && len(images) > 0 {
+			// The document carries only content addresses. A re-send is the
+			// existing way bytes reach the host, so store them before the
+			// state check: an item in waiting_blob can then run, and an item
+			// the executor has not claimed yet has its bytes on hand.
+			if err := a.localDocs.putChatBlobs(c.meta.ID, images); err != nil {
+				return err
+			}
+		}
 		if exists {
 			switch state {
 			case "queued", "waiting_blob", "running", "done":

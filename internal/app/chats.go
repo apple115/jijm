@@ -181,6 +181,10 @@ type pendingTurn struct {
 	// phone marks a row the phone queued under its document id (id is then
 	// the document item id). Only these rows carry item.exec state.
 	phone bool
+	// exec is set for a turn the document executor claimed. The claim
+	// already wrote item.exec=running; the turn's terminal state is settled
+	// from turn_end (or the write-failure path), never by the phone markers.
+	exec *chatExecTurn
 }
 
 // newChatState makes a chat with a fresh 8-hex id.

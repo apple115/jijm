@@ -197,18 +197,25 @@ func selectSyncOps(logOps []doc.Op, localVV, peerVV doc.VV) ([]doc.Op, bool) {
 // without decoding its payload.
 func (s *localDocsService) SyncApply(docID string, ops []doc.Op) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return errLocalDocsClosed
 	}
+	var err error
 	if docID == syncWorkspaceDoc {
-		return s.syncApplyWorkspaceLocked(ops)
+		err = s.syncApplyWorkspaceLocked(ops)
+	} else if chatID, ok := syncChatID(docID); ok {
+		err = s.syncApplyChatLocked(chatID, docID, ops)
+	} else {
+		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
-	chatID, ok := syncChatID(docID)
-	if !ok {
-		return fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
+	s.mu.Unlock()
+	if err == nil && len(ops) > 0 {
+		// The executor is event-driven: a pushed batch (even one the version
+		// vector drops as duplicate) is the chance to re-scan the chat.
+		s.docChanged(docID)
 	}
-	return s.syncApplyChatLocked(chatID, docID, ops)
+	return err
 }
 
 func (s *localDocsService) syncApplyWorkspaceLocked(ops []doc.Op) error {
@@ -367,21 +374,25 @@ func validateSyncChatOp(chatID string, op doc.Op) error {
 // and are replayed into the imported state so they stay in the log.
 func (s *localDocsService) SyncImportSnapshot(docID string, data json.RawMessage) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return errLocalDocsClosed
 	}
+	var err error
 	if docID == syncWorkspaceDoc {
-		return s.syncImportWorkspaceLocked(data)
+		err = s.syncImportWorkspaceLocked(data)
+	} else if chatID, ok := syncChatID(docID); ok {
+		if err = s.syncChatMetaLocked(chatID); err == nil {
+			err = s.syncImportChatLocked(chatID, data)
+		}
+	} else {
+		err = fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
 	}
-	chatID, ok := syncChatID(docID)
-	if !ok {
-		return fmt.Errorf("%w: %q", ErrSyncUnknownDocument, docID)
+	s.mu.Unlock()
+	if err == nil {
+		s.docChanged(docID)
 	}
-	if err := s.syncChatMetaLocked(chatID); err != nil {
-		return err
-	}
-	return s.syncImportChatLocked(chatID, data)
+	return err
 }
 
 func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) error {

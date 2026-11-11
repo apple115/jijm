@@ -155,9 +155,22 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 // returned id is the document item id; item.DocID is reused when set.
 func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	docID, stored, err := s.appendChatItemLocked(chatID, item)
+	s.mu.Unlock()
+	if err == nil && stored {
+		// The bytes may complete an item the executor left in waiting_blob.
+		// Append stores pictures before any document op, so the rescan runs
+		// after the row that carries them is durable.
+		s.docChanged("chat-" + chatID)
+	}
+	return docID, err
+}
+
+// appendChatItemLocked is AppendChatItem under the service lock. stored
+// reports that picture bytes were written to the blob store.
+func (s *localDocsService) appendChatItemLocked(chatID string, item ChatItem) (string, bool, error) {
 	if s.closed {
-		return "", errLocalDocsClosed
+		return "", false, errLocalDocsClosed
 	}
 	docID := item.DocID
 	if docID == "" {
@@ -167,6 +180,7 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 	// picture this machine cannot produce. A full disk therefore rejects the
 	// whole row instead of silently dropping the attachment.
 	blobIDs := make([]string, len(item.Images))
+	storedBytes := false
 	for i, image := range item.Images {
 		blobIDs[i] = chatBlobID(image, i)
 		if len(image.Data) == 0 || s.blobs == nil {
@@ -174,9 +188,10 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 		}
 		stored, err := s.blobs.Put(image.Data)
 		if err != nil {
-			return "", err
+			return "", storedBytes, err
 		}
 		blobIDs[i] = stored
+		storedBytes = true
 	}
 	createdMS := item.Time.UnixMilli()
 	if item.Time.IsZero() {
@@ -188,7 +203,7 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 		Author:    s.deviceID,
 		CreatedMS: createdMS,
 	}); err != nil {
-		return docID, err
+		return docID, storedBytes, err
 	}
 	if item.Text != "" {
 		if err := s.appendChatOpLocked(chatID, "item.text", chatTextChunk{
@@ -197,7 +212,7 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 			Seq:    1,
 			Text:   item.Text,
 		}); err != nil {
-			return docID, err
+			return docID, storedBytes, err
 		}
 	}
 	for i, image := range item.Images {
@@ -207,15 +222,15 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 			Name:      image.Name,
 			MediaType: image.MediaType,
 		}); err != nil {
-			return docID, err
+			return docID, storedBytes, err
 		}
 	}
 	if fields := chatItemDocFields(item); len(fields) > 0 {
 		if err := s.appendChatItemFieldsLocked(chatID, docID, fields); err != nil {
-			return docID, err
+			return docID, storedBytes, err
 		}
 	}
-	return docID, nil
+	return docID, storedBytes, nil
 }
 
 // Blob returns the durable bytes of one picture this machine stores for a
@@ -333,6 +348,11 @@ func (s *localDocsService) MarkRunningItemsInterrupted() error {
 	}
 	var firstErr error
 	for chatID, chat := range s.chats {
+		if !s.chatExecRecoverableLocked(chatID) {
+			// Another host owns this chat's execution; this device must not
+			// rewrite its running state (spec 9).
+			continue
+		}
 		for itemID, item := range chat.Items {
 			if item.Exec == nil || item.Exec.State != "running" {
 				continue
