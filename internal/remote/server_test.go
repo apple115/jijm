@@ -79,6 +79,13 @@ type fakeBackend struct {
 	gitDiffErr    error
 	gitDiffCalls  []GitEntry
 
+	filesList      FilesListResult
+	filesListErr   error
+	filesListCalls []filesListCall
+	filesRead      FilesReadResult
+	filesReadErr   error
+	filesReadCalls []filesReadCall
+
 	chatImage      ChatImageResult
 	chatImageErr   error
 	chatImageCalls []chatImageCall
@@ -123,6 +130,18 @@ type chatImageCall struct {
 	chatID string
 	itemID string
 	index  int
+}
+
+// filesListCall is one files.list request as the backend saw it.
+type filesListCall struct {
+	projectID string
+	dir       string
+}
+
+// filesReadCall is one files.read request as the backend saw it.
+type filesReadCall struct {
+	projectID string
+	path      string
 }
 
 // blobPutCall is one complete blob the server handed to the backend.
@@ -406,6 +425,26 @@ func (b *fakeBackend) GitDiff(projectID string, entry GitEntry) (GitFileDiffResu
 		return GitFileDiffResult{}, b.gitDiffErr
 	}
 	return b.gitDiff, nil
+}
+
+func (b *fakeBackend) FilesList(projectID, dir string) (FilesListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.filesListCalls = append(b.filesListCalls, filesListCall{projectID: projectID, dir: dir})
+	if b.filesListErr != nil {
+		return FilesListResult{}, b.filesListErr
+	}
+	return b.filesList, nil
+}
+
+func (b *fakeBackend) FilesRead(projectID, path string) (FilesReadResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.filesReadCalls = append(b.filesReadCalls, filesReadCall{projectID: projectID, path: path})
+	if b.filesReadErr != nil {
+		return FilesReadResult{}, b.filesReadErr
+	}
+	return b.filesRead, nil
 }
 
 func (b *fakeBackend) ChatImage(chatID, itemID string, index int) (ChatImageResult, error) {

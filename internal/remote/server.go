@@ -161,12 +161,13 @@ type Config struct {
 	Logf func(format string, args ...any)
 }
 
-// Backend is implemented by the desktop App. Except for the Git reads and
-// ChatImage, its methods run on the UI thread and must only read in-memory
-// state or start asynchronous work. GitStatus and GitDiff block for up to
-// ~45s; ChatImage reads a file and may re-encode it. All three must be called
-// from a background goroutine; their implementations post the chat or project
-// lookup to the UI thread themselves.
+// Backend is implemented by the desktop App. Except for the Git and Files
+// reads and ChatImage, its methods run on the UI thread and must only read
+// in-memory state or start asynchronous work. GitStatus and GitDiff block for
+// up to ~45s; FilesList and FilesRead read the host's disk; ChatImage reads a
+// file and may re-encode it. All of them must be called from a background
+// goroutine; their implementations post the chat or project lookup to the UI
+// thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
@@ -221,6 +222,22 @@ type Backend interface {
 // workspace the host no longer belongs to.
 type WorkspaceIdentityProvider interface {
 	WorkspaceIdentity() (workspaceID, hostID, hostKind string)
+}
+
+// FilesBackend is implemented by a Backend that can browse the host's own
+// project directories. It is optional so a minimal Backend (a fixture that
+// serves canned chats) still satisfies Backend; such a backend answers
+// files.* with unsupported.
+//
+// Both methods read the host's disk and may block, so the server runs them on
+// a background goroutine. FilesList lists one directory, dirs first then by
+// name, capped at MaxFilesListEntries. FilesRead applies the MaxFilesReadBytes
+// and FilesBinarySampleBytes rules. An unknown project, or one whose path is
+// not on this host, answers ErrUnknownProject; a path that escapes the
+// project root answers ErrFileInvalid.
+type FilesBackend interface {
+	FilesList(projectID, dir string) (FilesListResult, error)
+	FilesRead(projectID, path string) (FilesReadResult, error)
 }
 
 // ComputerBackend is implemented by a Backend that also mirrors and controls
@@ -353,6 +370,61 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
 	return result
+}
+
+// maxFilesResultBytes leaves room for the response envelope, the AEAD tag
+// and the frame header inside one encrypted frame.
+const maxFilesResultBytes = MaxFrameSize - aeadTagSize - 1024
+
+// clampFilesList keeps a listing inside one encrypted frame. The backend caps
+// the list at MaxFilesListEntries, but 2000 entries with very long names can
+// still encode past the frame, and Seal would silently drop the response.
+// Dropping the tail keeps the request answerable; entries stays an array so
+// the client never decodes null into a list.
+func clampFilesList(result FilesListResult) FilesListResult {
+	if result.Entries == nil {
+		result.Entries = []FileEntry{}
+	}
+	raw, err := json.Marshal(result)
+	if err == nil && len(raw) <= maxFilesResultBytes {
+		return result
+	}
+	best := FilesListResult{Path: result.Path, Entries: []FileEntry{}}
+	lo, hi := 0, len(result.Entries)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := FilesListResult{Path: result.Path, Entries: result.Entries[:mid]}
+		if candidate.Entries == nil {
+			candidate.Entries = []FileEntry{}
+		}
+		raw, err := json.Marshal(candidate)
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			best = candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
+
+// clampFilesRead keeps a file read inside one encrypted frame. The backend
+// caps Text at MaxFilesReadBytes, but JSON escaping of control-heavy text can
+// expand it several times over the frame. Cutting the text and marking it
+// truncated keeps the response deliverable instead of letting Seal drop it.
+func clampFilesRead(result FilesReadResult) FilesReadResult {
+	for {
+		raw, err := json.Marshal(result)
+		if err != nil || len(raw) <= maxFilesResultBytes || result.Text == "" {
+			return result
+		}
+		cut := len(result.Text) * 3 / 4
+		for cut > 0 && !utf8.RuneStart(result.Text[cut]) {
+			cut--
+		}
+		result.Text = result.Text[:cut]
+		result.Truncated = true
+	}
 }
 
 // Server is the QUIC listener embedded in the desktop app.
@@ -2937,6 +3009,59 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			c.respond(req.ID, clampGitDiffResult(result))
+		}()
+
+	case "files.list":
+		backend, ok := s.backend.(FilesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "file browsing is unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Dir       string `json:"dir"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		// A directory read can block on the filesystem. The goroutine keeps
+		// the read loop free to answer chat requests on this connection;
+		// sendMu still serializes the response with every other push.
+		go func() {
+			result, err := backend.FilesList(params.ProjectID, params.Dir)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampFilesList(result))
+		}()
+
+	case "files.read":
+		backend, ok := s.backend.(FilesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "file browsing is unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Path      string `json:"path"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		if params.Path == "" {
+			c.respondError(req.ID, "bad_request", "path required")
+			return
+		}
+		go func() {
+			result, err := backend.FilesRead(params.ProjectID, params.Path)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampFilesRead(result))
 		}()
 
 	case "chat.image":

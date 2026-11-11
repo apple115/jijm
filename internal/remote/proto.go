@@ -69,6 +69,20 @@ const (
 	// MaxBlobCheckIDs caps one blob.check's id list, so the request stays
 	// small and the backend's in-memory scan is bounded.
 	MaxBlobCheckIDs = 256
+
+	// MaxFilesListEntries caps one files.list result. A larger directory
+	// still answers with its first entries, dirs first and then by name,
+	// without an error.
+	MaxFilesListEntries = 2000
+
+	// MaxFilesReadBytes caps one files.read's text. A longer file is cut to
+	// this many bytes and marked Truncated.
+	MaxFilesReadBytes = 1 << 20
+
+	// FilesBinarySampleBytes is how much of a file decides whether it is
+	// binary: a NUL byte or invalid UTF-8 in this prefix means files.read
+	// returns no text.
+	FilesBinarySampleBytes = 8 << 10
 )
 
 // ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
@@ -134,6 +148,10 @@ var (
 	// connection may hold. It travels as sync_backlog instead of growing
 	// memory at the client's pace.
 	ErrSyncBacklog = errors.New("sync_backlog")
+	// ErrFileInvalid means a files.list or files.read argument is malformed:
+	// an absolute path, a ".." component, or a symlink whose resolved target
+	// leaves the project root. It travels as bad_request.
+	ErrFileInvalid = errors.New("invalid_file_request")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -400,6 +418,37 @@ type GitFileDiffResult struct {
 	Error     string  `json:"error,omitempty"`
 }
 
+// FileEntry is one row of a files.list result. Path is project-relative and
+// slash-separated, so it can be passed unchanged to a later files.list dir or
+// files.read path. Size is the file's size in bytes; it is zero for a
+// directory.
+type FileEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+	Size int64  `json:"size"`
+}
+
+// FilesListResult is one directory's listing. Path echoes the requested
+// project-relative directory, empty for the project root. Entries is one
+// level, dirs first and then by name, capped at MaxFilesListEntries.
+type FilesListResult struct {
+	Path    string      `json:"path"`
+	Entries []FileEntry `json:"entries"`
+}
+
+// FilesReadResult is one file's content. Size is the file's size on disk.
+// Binary means the first FilesBinarySampleBytes held a NUL byte or was not
+// valid UTF-8, in which case Text is empty. Truncated says the file was
+// longer than MaxFilesReadBytes, and Text holds its beginning.
+type FilesReadResult struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	Binary    bool   `json:"binary"`
+	Truncated bool   `json:"truncated"`
+	Text      string `json:"text"`
+}
+
 // ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
 // window's frame in display points.
 type ComputerWindow struct {
@@ -640,6 +689,8 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrSyncBacklog):
 		return "sync_backlog"
+	case errors.Is(err, ErrFileInvalid):
+		return "bad_request"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing
