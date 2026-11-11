@@ -1,0 +1,541 @@
+import Foundation
+
+/// One sequential sync session with the paired host (spec 8.3). A session
+/// starts with hello, follows the host's plan document by document, and
+/// finishes when every document has been pulled, merged and acknowledged.
+/// Sessions are serialized: a second trigger while one runs only requests one
+/// follow-up pass. Transport failures are non-fatal and are retried on the
+/// next ready state.
+actor SyncSession {
+    private let transport: any SyncClient
+    private let docs: LocalDocs
+    /// The workspace carried by the pairing link. Empty means an old link;
+    /// sync stays off rather than guessing.
+    private let workspaceID: String
+    private let onNotice: @Sendable (SyncNotice) -> Void
+
+    private var running = false
+    private var rerunRequested = false
+    private var reassembler = SyncChunkReassembler()
+    /// Host vectors learned during this session, keyed by document. Used to
+    /// push restored adoption items before the connection goes idle.
+    private var hostVVByDoc: [String: VV] = [:]
+
+    init(
+        transport: any SyncClient,
+        docs: LocalDocs,
+        workspaceID: String,
+        onNotice: @escaping @Sendable (SyncNotice) -> Void = { _ in }
+    ) {
+        self.transport = transport
+        self.docs = docs
+        self.workspaceID = workspaceID
+        self.onNotice = onNotice
+    }
+
+    func run() async {
+        if running {
+            rerunRequested = true
+            return
+        }
+        running = true
+        defer { running = false }
+        repeat {
+            rerunRequested = false
+            await performSession()
+        } while rerunRequested
+    }
+
+    // MARK: - Session
+
+    private func performSession() async {
+        guard !workspaceID.isEmpty else {
+            onNotice(SyncNotice("此配对链接来自旧版本，请重新生成配对链接后同步"))
+            ConnectionLog.shared.info("sync skipped: pairing has no workspace id")
+            return
+        }
+
+        // A fresh session restarts from version vectors; a half-received
+        // chunk transfer from an older connection is never resumed.
+        reassembler = SyncChunkReassembler()
+        hostVVByDoc = [:]
+
+        let adopting = docs.workspaceID != workspaceID
+        do {
+            // Adoption announces no local documents: the host must plan a
+            // complete snapshot instead of trusting a vector from another
+            // workspace.
+            let helloDocs = adopting ? [:] : try localHelloDocs()
+            let hello = SyncHello(
+                schema: 1,
+                workspaceId: workspaceID,
+                deviceId: docs.deviceID,
+                docs: helloDocs
+            )
+            let plan = try plan(from: try await send([
+                try SyncMessage.make(SyncMessageType.hello, hello)
+            ]))
+
+            var skipped = Set<String>()
+            if adopting {
+                try await adopt(plan: plan)
+                skipped.insert(LocalDocs.syncWorkspaceDocID)
+            }
+
+            try await exchange(plan: plan, skipping: skipped)
+
+            if docs.hasPendingAdoption {
+                let restored = try docs.restorePendingAdoption()
+                if restored > 0 {
+                    onNotice(SyncNotice(
+                        "已恢复 \(restored) 条等待 host 的离线消息",
+                        isError: false
+                    ))
+                    // Deliver the restored rows now instead of waiting for
+                    // another reconnect. The vectors were learned while the
+                    // plan was exchanged above.
+                    for planDoc in plan.docs
+                    where planDoc.doc != LocalDocs.syncWorkspaceDocID {
+                        try await pushLocalOps(
+                            docID: planDoc.doc,
+                            hostVV: hostVVByDoc[planDoc.doc] ?? planDoc.vv
+                        )
+                    }
+                }
+            }
+            ConnectionLog.shared.info(
+                "sync session complete workspace=\(workspaceID) docs=\(plan.docs.count) adopted=\(adopting)"
+            )
+        } catch let error as JijmClientError {
+            handle(error)
+        } catch LocalDocsError.adoptionRefused(let message) {
+            onNotice(SyncNotice(message))
+            ConnectionLog.shared.error("sync adoption refused: \(message)")
+        } catch {
+            ConnectionLog.shared.error(
+                "sync session error=\(String(describing: error))"
+            )
+        }
+    }
+
+    private func handle(_ error: JijmClientError) {
+        switch error.code {
+        case "workspace_mismatch":
+            onNotice(SyncNotice("工作区不匹配，请重新生成配对链接"))
+            ConnectionLog.shared.error("sync workspace mismatch")
+        case "not_connected", "disconnected", "timeout", "connect_failed",
+             "unknown_method", "unsupported", "method_not_found":
+            // Offline or an older desktop without the sync method: the local
+            // documents stay authoritative and the next ready state retries.
+            ConnectionLog.shared.info(
+                "sync deferred code=\(error.code) error=\(error.message ?? "")"
+            )
+        default:
+            ConnectionLog.shared.error(
+                "sync failed code=\(error.code) error=\(error.message ?? "")"
+            )
+        }
+    }
+
+    // MARK: - Workspace adoption (spec 7.2)
+
+    /// The phone joined a link whose workspace differs from its local store.
+    /// Fetch the host's workspace image first, decide whether every queued
+    /// message can be preserved, and only then reset. The workspace snapshot
+    /// is imported immediately so the subsequent chat pulls have their rows.
+    private func adopt(plan: SyncPlan) async throws {
+        guard plan.docs.contains(where: { $0.doc == LocalDocs.syncWorkspaceDocID }) else {
+            throw SyncProtocolError.missingDocument(LocalDocs.syncWorkspaceDocID)
+        }
+        let pull = SyncPull(doc: LocalDocs.syncWorkspaceDocID, vv: [:], maxBytes: nil)
+        let replies = try await send([
+            try SyncMessage.make(SyncMessageType.pull, pull)
+        ])
+        guard let snapshot = replies.first(where: { $0.type == SyncMessageType.snapshot }) else {
+            throw SyncProtocolError.malformed("adoption pull did not return a snapshot")
+        }
+        let decoded = try snapshot.decodePayload(SyncSnapshot.self)
+        try validateSnapshot(decoded)
+        guard decoded.doc == LocalDocs.syncWorkspaceDocID else {
+            throw SyncProtocolError.malformed("adoption snapshot names \(decoded.doc)")
+        }
+        let data = try decoded.data.jsonData()
+        let hostWorkspace = try SyncCoding.decoder().decode(
+            WorkspaceDoc.self, from: data
+        )
+        guard hostWorkspace.workspaceId == workspaceID else {
+            throw JijmClientError(
+                code: "workspace_mismatch",
+                message: "host workspace is \(hostWorkspace.workspaceId)"
+            )
+        }
+
+        let preserved = try docs.beginWorkspaceAdoption(
+            targetWorkspaceID: workspaceID,
+            hostWorkspace: hostWorkspace
+        )
+        try docs.syncImportSnapshot(docID: LocalDocs.syncWorkspaceDocID, data: data)
+        ConnectionLog.shared.info(
+            "sync adopted workspace=\(workspaceID) preserved_items=\(preserved)"
+        )
+    }
+
+    // MARK: - Document exchange
+
+    private func exchange(plan: SyncPlan, skipping: Set<String>) async throws {
+        // The workspace carries the chat rows a chat snapshot import needs,
+        // so it must land first regardless of the order the host planned in.
+        let ordered = plan.docs.sorted { left, right in
+            let leftFirst = left.doc == LocalDocs.syncWorkspaceDocID
+            let rightFirst = right.doc == LocalDocs.syncWorkspaceDocID
+            if leftFirst != rightFirst { return leftFirst }
+            return left.doc < right.doc
+        }
+        for planDoc in ordered where !skipping.contains(planDoc.doc) {
+            try await exchangeDocument(planDoc)
+        }
+    }
+
+    private func exchangeDocument(_ planDoc: SyncPlanDoc) async throws {
+        let docID = planDoc.doc
+
+        // The host has nothing for this document: push our complete state.
+        guard !planDoc.vv.isEmpty else {
+            if let ackVV = try await pushSnapshotIfPresent(docID: docID) {
+                hostVVByDoc[docID] = ackVV
+            }
+            return
+        }
+
+        var hostVV = planDoc.vv
+        for _ in 0..<3 {
+            let localVV = (try docs.syncVV(docID: docID)) ?? [:]
+            let replies = try await send([
+                try SyncMessage.make(
+                    SyncMessageType.pull,
+                    SyncPull(doc: docID, vv: localVV, maxBytes: nil)
+                )
+            ])
+            let result = try await applyPullReplies(
+                replies, docID: docID, hostVV: hostVV
+            )
+            hostVV = result.hostVV
+            switch result.outcome {
+            case .applied:
+                if let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
+                    hostVV = ackVV
+                }
+                hostVVByDoc[docID] = hostVV
+                return
+            case .rejected:
+                // The host's snapshot does not cover local writes. Push what
+                // the host lacks, then pull a snapshot that now covers both.
+                if let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
+                    hostVV = ackVV
+                }
+                hostVVByDoc[docID] = hostVV
+                continue
+            case .gone:
+                hostVVByDoc[docID] = hostVV
+                return
+            }
+        }
+        ConnectionLog.shared.error(
+            "sync snapshot handshake did not settle doc=\(docID)"
+        )
+    }
+
+    private enum PullOutcome {
+        case applied
+        case rejected
+        case gone
+    }
+
+    private func applyPullReplies(
+        _ replies: [SyncMessage],
+        docID: String,
+        hostVV initialHostVV: VV
+    ) async throws -> (outcome: PullOutcome, hostVV: VV) {
+        var hostVV = initialHostVV
+        var outcome: PullOutcome = .gone
+        var sawPayload = false
+        for message in replies {
+            switch message.type {
+            case SyncMessageType.ops:
+                let ops = try message.decodePayload(SyncOps.self)
+                guard ops.doc == docID else { continue }
+                sawPayload = true
+                try docs.syncApply(docID: docID, ops: ops.ops)
+                outcome = .applied
+            case SyncMessageType.snapshot:
+                let snapshot = try message.decodePayload(SyncSnapshot.self)
+                guard snapshot.doc == docID else { continue }
+                sawPayload = true
+                try validateSnapshot(snapshot)
+                let current = (try docs.syncVV(docID: docID)) ?? [:]
+                guard snapshot.vv.covers(current) else {
+                    outcome = .rejected
+                    continue
+                }
+                do {
+                    try docs.syncImportSnapshot(
+                        docID: docID,
+                        data: try snapshot.data.jsonData()
+                    )
+                    hostVV = snapshot.vv
+                    outcome = .applied
+                } catch LocalDocsError.snapshotStale {
+                    // A local write landed between the coverage check and the
+                    // import. The store is untouched; treat it as a rejection.
+                    outcome = .rejected
+                }
+            case SyncMessageType.ack:
+                let ack = try message.decodePayload(SyncAck.self)
+                guard ack.doc == docID else { continue }
+                sawPayload = true
+                let hasDocument = (try docs.syncVV(docID: docID)) != nil
+                if ack.vv.isEmpty && !hasDocument {
+                    outcome = .gone
+                } else {
+                    hostVV = ack.vv
+                    outcome = .applied
+                }
+            default:
+                continue
+            }
+        }
+        if !sawPayload {
+            throw SyncProtocolError.malformed(
+                "pull for \(docID) returned no sync payload"
+            )
+        }
+        return (outcome, hostVV)
+    }
+
+    /// Pushes the ops the host lacks. Returns the host's acknowledged vector
+    /// when it sent one. When the local log can no longer prove continuity,
+    /// the complete local snapshot is the only delta available.
+    @discardableResult
+    private func pushLocalOps(docID: String, hostVV: VV) async throws -> VV? {
+        guard let localVV = try docs.syncVV(docID: docID) else { return nil }
+        let (ops, complete) = try docs.syncOpsSince(docID: docID, vv: hostVV)
+        if !complete {
+            let snapshot = try docs.syncSnapshot(docID: docID)
+            let replies = try await send([
+                try SyncMessage.make(
+                    SyncMessageType.snapshot,
+                    SyncSnapshot(
+                        doc: docID,
+                        vv: snapshot.vv,
+                        data: try JSONValue(jsonData: snapshot.data),
+                        senderComplete: false
+                    )
+                )
+            ])
+            return ackVV(in: replies, docID: docID) ?? localVV
+        }
+        guard !ops.isEmpty else {
+            // Nothing local the host lacks; acknowledge the converged vector.
+            _ = try await send([
+                try SyncMessage.make(
+                    SyncMessageType.ack,
+                    SyncAck(doc: docID, vv: localVV)
+                )
+            ])
+            return localVV
+        }
+        let replies = try await send([
+            try SyncMessage.make(
+                SyncMessageType.push,
+                SyncPush(doc: docID, ops: ops)
+            )
+        ])
+        return ackVV(in: replies, docID: docID) ?? hostVV
+    }
+
+    /// Returns the vector the host acknowledged, when it sent one.
+    private func pushSnapshotIfPresent(docID: String) async throws -> VV? {
+        guard let snapshot = try? docs.syncSnapshot(docID: docID) else {
+            return nil
+        }
+        // An empty document carries no state; there is nothing to send and
+        // the host will ask again if it ever needs it.
+        guard !snapshot.vv.isEmpty else { return nil }
+        let senderComplete = (try? docs.syncOpsSince(
+            docID: docID, vv: [:]
+        ))?.complete ?? false
+        let replies = try await send([
+            try SyncMessage.make(
+                SyncMessageType.snapshot,
+                SyncSnapshot(
+                    doc: docID,
+                    vv: snapshot.vv,
+                    data: try JSONValue(jsonData: snapshot.data),
+                    senderComplete: senderComplete
+                )
+            )
+        ])
+        return ackVV(in: replies, docID: docID) ?? snapshot.vv
+    }
+
+    // MARK: - Helpers
+
+    private func localHelloDocs() throws -> [String: VV] {
+        var result: [String: VV] = [:]
+        for docID in try docs.syncDocumentIDs() {
+            if let vv = try docs.syncVV(docID: docID) {
+                result[docID] = vv
+            }
+        }
+        return result
+    }
+
+    /// The protocol's hard chunk ceiling (spec 8.3): larger frames travel as
+    /// sync.chunk pieces and are reassembled by the host.
+    private static let maxChunkSize = 512 * 1024
+
+    private func send(_ messages: [SyncMessage]) async throws -> [SyncMessage] {
+        let outbound = try chunkOutbound(messages)
+        let replies = try await transport.sync(messages: outbound)
+        return try resolve(replies)
+    }
+
+    /// Splits any message whose encoded form exceeds the chunk ceiling. One
+    /// encoded message is carried whole across the chunk frames, exactly like
+    /// Go's `Engine.respond`.
+    private func chunkOutbound(_ messages: [SyncMessage]) throws -> [SyncMessage] {
+        var out: [SyncMessage] = []
+        for message in messages {
+            let encoded = try SyncCoding.encoder().encode(message)
+            guard encoded.count > Self.maxChunkSize else {
+                out.append(message)
+                continue
+            }
+            let transferID = UUID().uuidString
+                .replacingOccurrences(of: "-", with: "")
+                .lowercased()
+            let bytes = [UInt8](encoded)
+            var seq: UInt64 = 0
+            var offset = 0
+            while offset < bytes.count {
+                let end = min(offset + Self.maxChunkSize, bytes.count)
+                let chunk = SyncChunk(
+                    transferId: transferID,
+                    seq: seq,
+                    final: end == bytes.count,
+                    data: Data(bytes[offset..<end])
+                )
+                out.append(try SyncMessage.make(SyncMessageType.chunk, chunk))
+                seq += 1
+                offset = end
+            }
+        }
+        return out
+    }
+
+    /// Dissolves sync.chunk frames into the message they carry. Chunks are
+    /// only produced by the host for large snapshots and op batches.
+    private func resolve(_ replies: [SyncMessage]) throws -> [SyncMessage] {
+        var resolved: [SyncMessage] = []
+        for message in replies {
+            guard message.type == SyncMessageType.chunk else {
+                resolved.append(message)
+                continue
+            }
+            let chunk = try message.decodePayload(SyncChunk.self)
+            guard let payload = try reassembler.add(chunk) else { continue }
+            let inner = try SyncCoding.decoder().decode(
+                SyncMessage.self, from: payload
+            )
+            resolved.append(inner)
+        }
+        return resolved
+    }
+
+    private func plan(from replies: [SyncMessage]) throws -> SyncPlan {
+        guard let message = replies.first(where: { $0.type == SyncMessageType.plan }) else {
+            throw SyncProtocolError.missingPlan
+        }
+        return try message.decodePayload(SyncPlan.self)
+    }
+
+    private func ackVV(in replies: [SyncMessage], docID: String) -> VV? {
+        for message in replies where message.type == SyncMessageType.ack {
+            guard let ack = try? message.decodePayload(SyncAck.self),
+                  ack.doc == docID else { continue }
+            return ack.vv
+        }
+        return nil
+    }
+
+    /// Mirrors the Go engine's snapshot envelope check: an embedded vector
+    /// that disagrees with the envelope means the snapshot is partial or
+    /// malformed and must never be applied.
+    private func validateSnapshot(_ snapshot: SyncSnapshot) throws {
+        struct Probe: Decodable {
+            var vv: VV?
+        }
+        let data = try snapshot.data.jsonData()
+        let probe = try JSONDecoder().decode(Probe.self, from: data)
+        if let vv = probe.vv, vv != snapshot.vv {
+            throw SyncProtocolError.malformed(
+                "snapshot for \(snapshot.doc) carries vv \(vv), envelope says \(snapshot.vv)"
+            )
+        }
+    }
+}
+
+/// Runs one session per ready state. A burst of ready events collapses into
+/// at most one follow-up pass, and a fresh pairing is read every time so a
+/// re-pair adopts the new workspace on the next connection.
+actor SyncCoordinator {
+    private let transport: any SyncClient
+    private let docs: LocalDocs
+    private let currentPairing: @Sendable () async -> JijmPairing?
+    private let onNotice: @Sendable (SyncNotice) -> Void
+
+    private var running = false
+    private var queued = false
+
+    init(
+        transport: any SyncClient,
+        docs: LocalDocs,
+        currentPairing: @escaping @Sendable () async -> JijmPairing?,
+        onNotice: @escaping @Sendable (SyncNotice) -> Void
+    ) {
+        self.transport = transport
+        self.docs = docs
+        self.currentPairing = currentPairing
+        self.onNotice = onNotice
+    }
+
+    /// Called from the app model on every ready state. Fire-and-forget so the
+    /// event loop is never blocked by a sync session.
+    nonisolated func connectionBecameReady() {
+        Task { await self.runLoop() }
+    }
+
+    private func runLoop() async {
+        if running {
+            queued = true
+            return
+        }
+        running = true
+        defer { running = false }
+        repeat {
+            queued = false
+            await runOnce()
+        } while queued
+    }
+
+    private func runOnce() async {
+        guard let pairing = await currentPairing() else { return }
+        let session = SyncSession(
+            transport: transport,
+            docs: docs,
+            workspaceID: pairing.workspaceID ?? "",
+            onNotice: onNotice
+        )
+        await session.run()
+    }
+}

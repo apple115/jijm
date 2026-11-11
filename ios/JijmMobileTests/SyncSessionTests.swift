@@ -1,0 +1,635 @@
+import Foundation
+import XCTest
+@testable import JijmMobile
+
+/// SyncSession tests drive the client against an in-memory peer backed by a
+/// second LocalDocs, so the wire shapes, the snapshot handshake and the VV
+/// rules are exercised end to end without a socket.
+final class SyncSessionTests: XCTestCase {
+    // MARK: - Convergence
+
+    func testSessionConvergesWorkspaceAndChatAndIsIdempotent() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "Host chat", createdAt: 10, updatedAt: 20)
+        try host.appendChatItem(
+            "c1", id: "a1", kind: "assistant", author: "host-author",
+            createdMs: 30, text: "hello from host"
+        )
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertEqual(client.workspaceID, host.workspaceID)
+        XCTAssertEqual(client.workspaceSnapshot().chats["c1"]?.title, "Host chat")
+        let items = try client.loadChatItems("c1")
+        XCTAssertEqual(items.map(\.id), ["a1"])
+        XCTAssertEqual(items.first?.text, "hello from host")
+        XCTAssertEqual(
+            try client.syncVV(docID: "chat-c1"),
+            try host.syncVV(docID: "chat-c1")
+        )
+        XCTAssertTrue(notices.notices.isEmpty)
+
+        // A second session over converged state must not duplicate anything.
+        await session.run()
+        XCTAssertEqual(try client.loadChatItems("c1").map(\.id), ["a1"])
+        XCTAssertEqual(try host.loadChatItems("c1").map(\.id), ["a1"])
+        XCTAssertEqual(
+            try client.syncVV(docID: "workspace"),
+            try host.syncVV(docID: "workspace")
+        )
+    }
+
+    func testSessionPushesQueuedLocalOpsToHost() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        let queuedID = try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: "waiting for host"
+        )
+        await session.run()
+
+        let hostItems = try host.loadChatItems("c1")
+        XCTAssertEqual(hostItems.map(\.id), [queuedID])
+        XCTAssertEqual(hostItems.first?.text, "waiting for host")
+        XCTAssertEqual(
+            try host.syncVV(docID: "chat-c1"),
+            try client.syncVV(docID: "chat-c1")
+        )
+
+        // And the same write replayed again stays a single row.
+        await session.run()
+        XCTAssertEqual(try host.loadChatItems("c1").count, 1)
+        XCTAssertEqual(try client.loadChatItems("c1").count, 1)
+    }
+
+    func testSessionReassemblesChunkedSnapshots() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "Chunked", createdAt: 1, updatedAt: 1)
+        try host.appendChatItem(
+            "c1", id: "a1", kind: "assistant", author: "host-author",
+            text: String(repeating: "chunked text ", count: 40)
+        )
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host, chunkSnapshots: true, chunkSize: 64)
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        await session.run()
+
+        XCTAssertGreaterThan(peer.chunkFramesSent, 1)
+        XCTAssertEqual(try client.loadChatItems("c1").first?.text,
+                       try host.loadChatItems("c1").first?.text)
+        XCTAssertEqual(
+            try client.syncVV(docID: "chat-c1"),
+            try host.syncVV(docID: "chat-c1")
+        )
+    }
+
+    func testSessionChunksLargeOutboundPushes() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host)
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        let body = String(repeating: "x", count: 600 * 1024)
+        let itemID = try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: body
+        )
+        await session.run()
+
+        XCTAssertGreaterThan(peer.chunkFramesReceived, 0)
+        let hostItems = try host.loadChatItems("c1")
+        XCTAssertEqual(hostItems.first { $0.id == itemID }?.text, body)
+    }
+
+    // MARK: - Workspace adoption
+
+    func testAdoptionResetsHostDerivedDocsAndPreservesQueuedItems() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "New workspace", createdAt: 100, updatedAt: 200)
+        try host.appendChatItem(
+            "c1", id: "host-new", kind: "assistant", author: "host-author",
+            createdMs: 210, text: "host history"
+        )
+
+        let client = try makeDocs("client")
+        try client.upsertChat(id: "c1", title: "Old workspace", createdAt: 1, updatedAt: 2)
+        try client.appendChatItem(
+            "c1", id: "host-old", kind: "assistant", author: "old-host-author",
+            createdMs: 3, text: "old host history"
+        )
+        let queuedID = try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: "offline message"
+        )
+
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertEqual(client.workspaceID, host.workspaceID)
+        let items = try client.loadChatItems("c1")
+        XCTAssertEqual(items.map(\.id).sorted(), ["host-new", queuedID].sorted())
+        XCTAssertEqual(items.first { $0.id == queuedID }?.text, "offline message")
+        XCTAssertEqual(items.first { $0.id == queuedID }?.author, client.deviceID)
+        XCTAssertNil(items.first { $0.id == queuedID }?.exec)
+        XCTAssertNil(items.first { $0.id == "host-old" })
+        XCTAssertFalse(client.hasPendingAdoption)
+
+        // The same session delivers the preserved message to the new host.
+        let hostItems = try host.loadChatItems("c1")
+        XCTAssertEqual(hostItems.first { $0.id == queuedID }?.text, "offline message")
+
+        // Re-running over converged state must not duplicate anything.
+        await session.run()
+        XCTAssertEqual(try client.loadChatItems("c1").count, 2)
+        XCTAssertEqual(try host.loadChatItems("c1").count, 2)
+    }
+
+    func testAdoptionWithoutAuthoredItemsSimplyTakesHostWorkspace() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "Host chat", createdAt: 100, updatedAt: 200)
+        try host.appendChatItem(
+            "c1", id: "host-item", kind: "assistant", author: "host-author",
+            text: "host history"
+        )
+
+        let client = try makeDocs("client")
+        try client.upsertChat(id: "c1", title: "Mirror of host", createdAt: 100, updatedAt: 200)
+        try client.appendChatItem(
+            "c1", id: "host-derived", kind: "assistant", author: "host-author",
+            text: "old host history"
+        )
+
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertEqual(client.workspaceID, host.workspaceID)
+        XCTAssertEqual(try client.loadChatItems("c1").map(\.id), ["host-item"])
+        XCTAssertNil(try client.loadChatItems("c1").first { $0.id == "host-derived" })
+        XCTAssertFalse(client.hasPendingAdoption)
+        XCTAssertTrue(notices.notices.isEmpty)
+    }
+
+    func testAdoptionIsRefusedWhenAQueuedChatIsNotOnTheHost() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "Host chat", createdAt: 100, updatedAt: 200)
+
+        let client = try makeDocs("client")
+        try client.upsertChat(id: "kept", title: "Local chat", createdAt: 1, updatedAt: 2)
+        try client.appendChatItem(
+            "kept", id: "host-derived", kind: "assistant", author: "host-author", text: "old"
+        )
+        let queuedID = try client.appendChatItem(
+            "kept", kind: "user", author: client.deviceID, text: "must not be lost"
+        )
+        let oldWorkspaceID = client.workspaceID
+
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertEqual(client.workspaceID, oldWorkspaceID)
+        let items = try client.loadChatItems("kept")
+        XCTAssertEqual(items.map(\.id).sorted(), ["host-derived", queuedID].sorted())
+        XCTAssertEqual(items.first { $0.id == queuedID }?.text, "must not be lost")
+        let notice = try XCTUnwrap(notices.notices.last)
+        XCTAssertTrue(notice.isError)
+        XCTAssertTrue(notice.text.contains("拒绝"))
+        XCTAssertFalse(client.hasPendingAdoption)
+    }
+
+    func testAdoptionIsRefusedWhenALocalItemWasAlreadyExecuted() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "Host chat", createdAt: 100, updatedAt: 200)
+        let client = try makeDocs("client")
+        try client.upsertChat(id: "c1", title: "Old chat", createdAt: 1, updatedAt: 2)
+        let doneID = try client.appendChatItem(
+            "c1", kind: "user", author: client.deviceID, text: "already ran"
+        )
+        try client.setChatItemExec("c1", itemID: doneID, state: "done")
+        let oldWorkspaceID = client.workspaceID
+
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+        await session.run()
+
+        XCTAssertEqual(client.workspaceID, oldWorkspaceID)
+        XCTAssertEqual(try client.loadChatItems("c1").map(\.id), [doneID])
+        let notice = try XCTUnwrap(notices.notices.last)
+        XCTAssertTrue(notice.isError)
+        XCTAssertTrue(notice.text.contains("不能切换工作区"))
+    }
+
+    // MARK: - Refusals and notices
+
+    func testOldPairingLinkLeavesSyncOffWithNotice() async throws {
+        let docs = try makeDocs("client")
+        let oldWorkspaceID = docs.workspaceID
+        let host = try makeDocs("host")
+        let peer = FakeSyncPeer(docs: host)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: docs,
+            workspaceID: "",
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertEqual(peer.callCount, 0)
+        XCTAssertEqual(docs.workspaceID, oldWorkspaceID)
+        let notice = try XCTUnwrap(notices.notices.last)
+        XCTAssertTrue(notice.isError)
+        XCTAssertTrue(notice.text.contains("重新生成配对链接"))
+    }
+
+    func testWorkspaceMismatchSurfacesNotice() async throws {
+        let host = try makeDocs("host")
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(
+            docs: host,
+            failure: JijmClientError(code: "workspace_mismatch", message: "wrong workspace")
+        )
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        let notice = try XCTUnwrap(notices.notices.last)
+        XCTAssertTrue(notice.isError)
+        XCTAssertTrue(notice.text.contains("工作区"))
+        XCTAssertEqual(peer.callCount, 1)
+    }
+
+    func testOfflineErrorIsNonFatalAndNotShownAsError() async throws {
+        let host = try makeDocs("host")
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host, failure: .notConnected)
+        let notices = SyncNoticeBox()
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            onNotice: { notices.append($0) }
+        )
+
+        await session.run()
+
+        XCTAssertTrue(notices.notices.isEmpty)
+        XCTAssertEqual(try client.syncVV(docID: "workspace"), [:])
+    }
+
+    // MARK: - Serialization
+
+    func testSessionsAreSerialized() async throws {
+        let host = try makeDocs("host")
+        try host.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        let peer = FakeSyncPeer(docs: host, delay: 0.03)
+        let session = SyncSession(
+            transport: peer, docs: client, workspaceID: host.workspaceID
+        )
+
+        async let first: Void = session.run()
+        async let second: Void = session.run()
+        _ = await (first, second)
+
+        XCTAssertEqual(peer.maxConcurrentCalls, 1)
+        XCTAssertGreaterThanOrEqual(peer.callCount, 2)
+        XCTAssertEqual(try client.loadChatItems("c1").count, 0)
+    }
+
+    // MARK: - Helpers
+
+    private func makeDocs(_ label: String) throws -> LocalDocs {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-session-\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return try LocalDocs(directory: url, now: { 1_760_000_000_000 })
+    }
+}
+
+// MARK: - Fake peer
+
+/// A sync peer backed by the same LocalDocs API the production store uses.
+/// It implements the host half of `internal/localsync` closely enough to prove
+/// the client's hello/plan/pull/push/ack loop.
+final class FakeSyncPeer: SyncClient, @unchecked Sendable {
+    let docs: LocalDocs
+    private let chunkSnapshots: Bool
+    private let chunkSize: Int
+    private let failure: JijmClientError?
+    private let delay: TimeInterval
+    private let lock = NSLock()
+    private var activeCalls = 0
+    private var maxActiveCalls = 0
+    private var calls = 0
+    private var chunksSent = 0
+    private var chunksReceived = 0
+    private var reassembler = SyncChunkReassembler()
+
+    init(
+        docs: LocalDocs,
+        chunkSnapshots: Bool = false,
+        chunkSize: Int = 64,
+        failure: JijmClientError? = nil,
+        delay: TimeInterval = 0
+    ) {
+        self.docs = docs
+        self.chunkSnapshots = chunkSnapshots
+        self.chunkSize = chunkSize
+        self.failure = failure
+        self.delay = delay
+    }
+
+    var callCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+
+    var maxConcurrentCalls: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return maxActiveCalls
+    }
+
+    var chunkFramesSent: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return chunksSent
+    }
+
+    var chunkFramesReceived: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return chunksReceived
+    }
+
+    func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
+        lock.lock()
+        activeCalls += 1
+        maxActiveCalls = max(maxActiveCalls, activeCalls)
+        calls += 1
+        lock.unlock()
+        defer {
+            lock.lock()
+            activeCalls -= 1
+            lock.unlock()
+        }
+
+        if let failure { throw failure }
+        if delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
+
+        var out: [SyncMessage] = []
+        for message in messages {
+            guard message.type == SyncMessageType.chunk else {
+                out.append(contentsOf: try handle(message))
+                continue
+            }
+            lock.lock()
+            chunksReceived += 1
+            lock.unlock()
+            let chunk = try message.decodePayload(SyncChunk.self)
+            guard let payload = try reassembler.add(chunk) else { continue }
+            let inner = try SyncCoding.decoder().decode(
+                SyncMessage.self, from: payload
+            )
+            out.append(contentsOf: try handle(inner))
+        }
+        return out
+    }
+
+    private func handle(_ message: SyncMessage) throws -> [SyncMessage] {
+        switch message.type {
+        case SyncMessageType.hello:
+            return [try handleHello(message)]
+        case SyncMessageType.pull:
+            return try chunkIfNeeded(handlePull(message))
+        case SyncMessageType.snapshot:
+            return try handleSnapshot(message)
+        case SyncMessageType.push:
+            return try handleApply(message, isOps: false)
+        case SyncMessageType.ops:
+            return try handleApply(message, isOps: true)
+        case SyncMessageType.plan, SyncMessageType.ack, SyncMessageType.chunk:
+            return []
+        default:
+            throw JijmClientError(code: "unsupported", message: message.type)
+        }
+    }
+
+    private func handleHello(_ message: SyncMessage) throws -> SyncMessage {
+        let hello = try message.decodePayload(SyncHello.self)
+        guard hello.schema == 1 else {
+            throw JijmClientError(code: "schema_mismatch")
+        }
+        guard hello.workspaceId == docs.workspaceID else {
+            throw JijmClientError(code: "workspace_mismatch")
+        }
+
+        var ids = Set(try docs.syncDocumentIDs())
+        ids.formUnion(hello.docs.keys)
+        let ordered = ids.sorted { left, right in
+            if (left == "workspace") != (right == "workspace") {
+                return left == "workspace"
+            }
+            return left < right
+        }
+
+        var planDocs: [SyncPlanDoc] = []
+        for id in ordered {
+            guard let hostVV = try docs.syncVV(docID: id) else {
+                planDocs.append(SyncPlanDoc(doc: id, vv: [:], mode: SyncMode.snapshot))
+                continue
+            }
+            let peerVV = hello.docs[id]
+            if peerVV == nil || peerVV?.isEmpty == true || !hostVV.covers(peerVV ?? [:]) {
+                planDocs.append(SyncPlanDoc(doc: id, vv: hostVV, mode: SyncMode.snapshot))
+                continue
+            }
+            let (_, complete) = try docs.syncOpsSince(docID: id, vv: peerVV ?? [:])
+            planDocs.append(SyncPlanDoc(
+                doc: id,
+                vv: hostVV,
+                mode: complete ? SyncMode.updates : SyncMode.snapshot
+            ))
+        }
+        return try .make(SyncMessageType.plan, SyncPlan(docs: planDocs))
+    }
+
+    private func handlePull(_ message: SyncMessage) throws -> [SyncMessage] {
+        let pull = try message.decodePayload(SyncPull.self)
+        guard let snapshot = try? docs.syncSnapshot(docID: pull.doc) else {
+            return [try .make(SyncMessageType.ack, SyncAck(doc: pull.doc, vv: [:]))]
+        }
+        let (data, localVV) = snapshot
+        if !pull.vv.isEmpty {
+            let (ops, complete) = try docs.syncOpsSince(docID: pull.doc, vv: pull.vv)
+            if localVV.covers(pull.vv) && complete {
+                return [try .make(SyncMessageType.ops, SyncOps(doc: pull.doc, ops: ops))]
+            }
+        }
+        let senderComplete: Bool
+        if pull.vv.isEmpty {
+            senderComplete = false
+        } else {
+            senderComplete = (try docs.syncOpsSince(docID: pull.doc, vv: pull.vv)).complete
+        }
+        return [try .make(SyncMessageType.snapshot, SyncSnapshot(
+            doc: pull.doc,
+            vv: localVV,
+            data: try JSONValue(jsonData: data),
+            senderComplete: senderComplete
+        ))]
+    }
+
+    private func handleSnapshot(_ message: SyncMessage) throws -> [SyncMessage] {
+        let snapshot = try message.decodePayload(SyncSnapshot.self)
+        do {
+            try docs.syncImportSnapshot(
+                docID: snapshot.doc,
+                data: try snapshot.data.jsonData()
+            )
+            return [try .make(SyncMessageType.ack, SyncAck(doc: snapshot.doc, vv: snapshot.vv))]
+        } catch {
+            let read = try? docs.syncVV(docID: snapshot.doc)
+            let current = read.flatMap { $0 } ?? [:]
+            return [try .make(SyncMessageType.ack, SyncAck(doc: snapshot.doc, vv: current))]
+        }
+    }
+
+    private func handleApply(_ message: SyncMessage, isOps: Bool) throws -> [SyncMessage] {
+        let docID: String
+        let ops: [Op]
+        if isOps {
+            let value = try message.decodePayload(SyncOps.self)
+            docID = value.doc
+            ops = value.ops
+        } else {
+            let value = try message.decodePayload(SyncPush.self)
+            docID = value.doc
+            ops = value.ops
+        }
+        try docs.syncApply(docID: docID, ops: ops)
+        let vv = (try docs.syncVV(docID: docID)) ?? [:]
+        return [try .make(SyncMessageType.ack, SyncAck(doc: docID, vv: vv))]
+    }
+
+    /// Splits large responses into sync.chunk frames, as the Go engine does.
+    private func chunkIfNeeded(_ messages: [SyncMessage]) throws -> [SyncMessage] {
+        guard chunkSnapshots else { return messages }
+        var out: [SyncMessage] = []
+        for message in messages {
+            let encoded = try SyncCoding.encoder().encode(message)
+            guard encoded.count > chunkSize else {
+                out.append(message)
+                continue
+            }
+            let transferID = UUID().uuidString.lowercased()
+            let bytes = [UInt8](encoded)
+            var seq: UInt64 = 0
+            var offset = 0
+            while offset < bytes.count {
+                let end = min(offset + chunkSize, bytes.count)
+                let final = end == bytes.count
+                let chunk = SyncChunk(
+                    transferId: transferID,
+                    seq: seq,
+                    final: final,
+                    data: Data(bytes[offset..<end])
+                )
+                out.append(try .make(SyncMessageType.chunk, chunk))
+                lock.lock()
+                chunksSent += 1
+                lock.unlock()
+                seq += 1
+                offset = end
+            }
+        }
+        return out
+    }
+}
+
+final class SyncNoticeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [SyncNotice] = []
+
+    func append(_ notice: SyncNotice) {
+        lock.lock()
+        values.append(notice)
+        lock.unlock()
+    }
+
+    var notices: [SyncNotice] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}

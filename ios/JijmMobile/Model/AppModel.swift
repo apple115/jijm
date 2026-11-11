@@ -111,6 +111,9 @@ final class AppModel {
     private let docs: LocalDocs?
     private let defaults: UserDefaults
     private var eventsTask: Task<Void, Never>?
+    /// Runs one document sync session per ready state. Nil with fake clients
+    /// that do not implement the sync transport or when docs failed to open.
+    private var syncCoordinator: SyncCoordinator?
     /// The in-flight flush of queued local writes. One at a time keeps the
     /// host's chat order and avoids two sends racing on the same row.
     private var flushTask: Task<Void, Never>?
@@ -180,6 +183,18 @@ final class AppModel {
         // the first frame, before the event loop or the network does anything.
         restoreFromDocs()
         startEventLoop()
+        if let localDocs, let syncClient = client as? any SyncClient {
+            syncCoordinator = SyncCoordinator(
+                transport: syncClient,
+                docs: localDocs,
+                currentPairing: { [client] in await client.currentPairing() },
+                onNotice: { [weak self] notice in
+                    Task { @MainActor [weak self] in
+                        self?.setNotice(notice.text)
+                    }
+                }
+            )
+        }
         Task { [weak self] in
             guard let self else { return }
             let state = await self.client.currentState()
@@ -292,6 +307,7 @@ final class AppModel {
                 lastSync = now()
                 refreshConnectionPath()
                 startQueuedFlush()
+                syncCoordinator?.connectionBecameReady()
             } else {
                 // A new connection is a new chance to deliver a row whose
                 // earlier reply was lost.
