@@ -27,6 +27,20 @@ var ErrStorageFull = errors.New("blobstore: storage full")
 // ErrNotFound means no blob is stored under that id.
 var ErrNotFound = errors.New("blobstore: blob not found")
 
+// tempFile is the subset of *os.File that Put uses. A package-level factory
+// lets tests inject a file whose Sync or Close fails with ENOSPC, which a real
+// disk only does when it is full.
+type tempFile interface {
+	Name() string
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+var createTemp = func(dir, pattern string) (tempFile, error) {
+	return os.CreateTemp(dir, pattern)
+}
+
 // Store is safe for concurrent use. A zero limit means no byte budget.
 type Store struct {
 	dir   string
@@ -86,34 +100,25 @@ func (s *Store) Put(data []byte) (string, error) {
 	if s.limit > 0 && s.used+size > s.limit {
 		return "", fmt.Errorf("%w: need %d bytes, %d of %d used", ErrStorageFull, size, s.used, s.limit)
 	}
-	tmp, err := os.CreateTemp(s.dir, ".put-*")
+	tmp, err := createTemp(s.dir, ".put-*")
 	if err != nil {
-		if isNoSpace(err) {
-			return "", fmt.Errorf("%w: %v", ErrStorageFull, err)
-		}
-		return "", fmt.Errorf("blobstore: create temp: %w", err)
+		return "", putError("create temp", err)
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		if isNoSpace(err) {
-			return "", fmt.Errorf("%w: %v", ErrStorageFull, err)
-		}
-		return "", fmt.Errorf("blobstore: write %s: %w", id, err)
+		return "", putError("write "+id, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return "", fmt.Errorf("blobstore: sync %s: %w", id, err)
+		return "", putError("sync "+id, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("blobstore: close %s: %w", id, err)
+		return "", putError("close "+id, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		if isNoSpace(err) {
-			return "", fmt.Errorf("%w: %v", ErrStorageFull, err)
-		}
-		return "", fmt.Errorf("blobstore: rename %s: %w", id, err)
+		return "", putError("rename "+id, err)
 	}
 	s.used += size
 	return id, nil
@@ -205,4 +210,16 @@ func validID(id string) bool {
 
 func isNoSpace(err error) bool {
 	return errors.Is(err, syscall.ENOSPC)
+}
+
+// putError maps a filesystem error from one Put step. A full disk becomes
+// ErrStorageFull so the caller can report storage_full; any other error stays
+// an internal blobstore error naming the step. Every step that can touch disk
+// goes through it, including Sync and Close where a delayed write error
+// surfaces.
+func putError(action string, err error) error {
+	if isNoSpace(err) {
+		return fmt.Errorf("%w: %s: %v", ErrStorageFull, action, err)
+	}
+	return fmt.Errorf("blobstore: %s: %w", action, err)
 }

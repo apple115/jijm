@@ -3,8 +3,83 @@ package blobstore
 import (
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 )
+
+// stubTempFile delegates to a real temp file but fails Sync or Close on
+// demand, which is how a full disk surfaces during those steps.
+type stubTempFile struct {
+	*os.File
+	syncErr  error
+	closeErr error
+}
+
+func (f *stubTempFile) Sync() error {
+	if f.syncErr != nil {
+		return f.syncErr
+	}
+	return f.File.Sync()
+}
+
+func (f *stubTempFile) Close() error {
+	err := f.File.Close()
+	if f.closeErr != nil {
+		return f.closeErr
+	}
+	return err
+}
+
+// TestStorePutMapsNoSpaceFromSyncAndClose covers a disk that fills while the
+// bytes are being flushed: ENOSPC from Sync or Close must read as
+// ErrStorageFull, not as a generic internal error.
+func TestStorePutMapsNoSpaceFromSyncAndClose(t *testing.T) {
+	noSpace := &os.PathError{Op: "fsync", Path: "host.log", Err: syscall.ENOSPC}
+	ioErr := &os.PathError{Op: "close", Path: "host.log", Err: syscall.EIO}
+	cases := []struct {
+		name     string
+		syncErr  error
+		closeErr error
+		wantFull bool
+	}{
+		{name: "sync-enospc", syncErr: noSpace, wantFull: true},
+		{name: "close-enospc", closeErr: noSpace, wantFull: true},
+		{name: "sync-eio", syncErr: ioErr, wantFull: false},
+		{name: "close-eio", closeErr: ioErr, wantFull: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store, err := Open(dir, 0)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			old := createTemp
+			createTemp = func(dir, pattern string) (tempFile, error) {
+				f, err := os.CreateTemp(dir, pattern)
+				if err != nil {
+					return nil, err
+				}
+				return &stubTempFile{File: f, syncErr: tc.syncErr, closeErr: tc.closeErr}, nil
+			}
+			t.Cleanup(func() { createTemp = old })
+
+			_, err = store.Put([]byte("picture bytes"))
+			if tc.wantFull {
+				if !errors.Is(err, ErrStorageFull) {
+					t.Fatalf("Put = %v, want ErrStorageFull", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("Put succeeded despite a failing file")
+			}
+			if errors.Is(err, ErrStorageFull) {
+				t.Fatalf("Put mapped a non-ENOSPC error to ErrStorageFull: %v", err)
+			}
+		})
+	}
+}
 
 func TestStorePutGetDedupes(t *testing.T) {
 	dir := t.TempDir()

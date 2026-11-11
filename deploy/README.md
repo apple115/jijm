@@ -257,13 +257,22 @@ sudo userdel jijm
 
 1. 构建本机二进制并放到一个绝对路径，例如
    `~/bin/jijm-host`（`go build -o jijm-host ./cmd/jijm-host`）。
-2. 按需修改 [com.jijm.host.plist](com.jijm.host.plist) 里
-   `ProgramArguments[0]` 的占位路径和 `EnvironmentVariables`（`JIJM_HC`、
-   `JIJM_NODE`、`JIJM_SIDECAR` 等）。
-3. 创建日志目录并加载：
+2. 修改 [com.jijm.host.plist](com.jijm.host.plist) 的
+   `EnvironmentVariables`：
+
+   - `JIJM_HOST_BIN` 必须是 `jijm-host` 的绝对路径（默认
+     `/usr/local/bin/jijm-host`）。launchd 不展开 `~`，所以如果二进制在
+     `~/bin`，这里要写展开后的 `/Users/<你>/bin/jijm-host`。
+   - 按需添加 `JIJM_HC`、`JIJM_NODE`、`JIJM_SIDECAR`、
+     `JIJM_SETTINGS` 等，规则同 systemd 单元。
+
+   plist 通过 `/bin/sh -c` 启动二进制：重定向里的 `$HOME` 由 shell 展开，
+   wrapper 会创建 `~/Library/Logs/jijm` 并把 stdout/stderr 追加到
+   `host.log`。要换日志位置，改 `ProgramArguments` 里的重定向；不要改回
+   `StandardOutPath`（launchd 不展开那里的 `~`）。
+3. 加载（日志目录由 wrapper 创建，无需预先 `mkdir`）：
 
    ```sh
-   mkdir -p ~/Library/Logs/jijm
    cp deploy/com.jijm.host.plist ~/Library/LaunchAgents/
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jijm.host.plist
    ```

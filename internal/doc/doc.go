@@ -120,14 +120,76 @@ func (op Op) validate() error {
 	return nil
 }
 
+// Caps on the per-document out-of-order buffer. A peer that withholds an
+// early sequence under a fresh device id and pushes everything after it can
+// otherwise grow memory and the on-disk log without bound, because compaction
+// writes buffered ops back to the log. 4096 ops and 16 MiB comfortably cover
+// an offline device catching up while stopping a peer that never sends the
+// gap.
+const (
+	maxPendingOps   = 4096
+	maxPendingBytes = 16 << 20
+)
+
+// ErrPendingFull reports that a document's out-of-order buffer is at its cap.
+// The op that hit the cap was not buffered; the ops already buffered and the
+// version vector stay intact, so a peer that fills the missing sequence still
+// unblocks the document.
+var ErrPendingFull = errors.New("doc: pending op buffer full")
+
 // pendingOps buffers ops that arrived before their sequence gap filled.
+//
+// Each document holds at most maxPendingOps ops and maxPendingBytes of
+// accounted bytes (payload plus device and type strings). Past either cap add
+// returns ErrPendingFull instead of growing the buffer; nothing already
+// buffered is dropped.
 type pendingOps map[string]map[uint64]Op
 
-func (p pendingOps) add(op Op) {
-	if p[op.Device] == nil {
-		p[op.Device] = make(map[uint64]Op)
+// pendingOpBytes is the memory one buffered op is charged for: its payload,
+// which dominates, plus the two strings kept alongside it.
+func pendingOpBytes(op Op) int {
+	return len(op.Payload) + len(op.Device) + len(op.Type)
+}
+
+// size reports how many ops the buffer holds and their accounted bytes.
+func (p pendingOps) size() (count, bytes int) {
+	for _, bySeq := range p {
+		for _, op := range bySeq {
+			count++
+			bytes += pendingOpBytes(op)
+		}
 	}
-	p[op.Device][op.Seq] = op
+	return count, bytes
+}
+
+// bufferedBytes reports the accounted bytes held by the buffer.
+func (p pendingOps) bufferedBytes() int {
+	_, bytes := p.size()
+	return bytes
+}
+
+// add buffers one op with a sequence gap, enforcing the document caps. A
+// duplicate sequence replaces its entry and is not counted twice. It returns
+// ErrPendingFull without touching the buffer when the op would pass a cap.
+func (p pendingOps) add(op Op) error {
+	count, bytes := p.size()
+	bySeq := p[op.Device]
+	if old, ok := bySeq[op.Seq]; ok {
+		count--
+		bytes -= pendingOpBytes(old)
+	}
+	if count >= maxPendingOps {
+		return fmt.Errorf("%w: %d ops buffered, max %d", ErrPendingFull, count, maxPendingOps)
+	}
+	if size := pendingOpBytes(op); bytes+size > maxPendingBytes {
+		return fmt.Errorf("%w: %d bytes buffered plus %d, max %d", ErrPendingFull, bytes, size, maxPendingBytes)
+	}
+	if bySeq == nil {
+		bySeq = make(map[uint64]Op)
+		p[op.Device] = bySeq
+	}
+	bySeq[op.Seq] = op
+	return nil
 }
 
 func (p pendingOps) take(device string, seq uint64) (Op, bool) {
@@ -181,8 +243,7 @@ func applySequenced(vv VV, pending *pendingOps, op Op, applyOne func(Op) error) 
 		return nil
 	}
 	if op.Seq > vv[op.Device]+1 {
-		pending.add(op)
-		return nil
+		return pending.add(op)
 	}
 	if err := applyOne(op); err != nil {
 		return err
