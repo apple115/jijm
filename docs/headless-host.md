@@ -109,18 +109,43 @@ docs/blobs/          # 图片内容地址存储
 写入 `~/Library/Logs/jijm/mobile.log`（当前两个平台都用这个路径）并镜像到
 stderr。
 
+## 作为 VPS host
+
+Linux/VPS 用 systemd 单元 [deploy/jijm-host.service](../deploy/jijm-host.service)
+常驻；macOS 无窗口场景有一个可选的 launchd agent
+[deploy/com.jijm.host.plist](../deploy/com.jijm.host.plist)（GUI 版运行时通常
+已经承担 macOS host 角色）。安装、配对、升级、备份和故障排查见
+[deploy/README.md](../deploy/README.md)。建议以专用用户运行，并把登录 home
+放在数据目录（`/var/lib/jijm`），让 sidecar 的 `~/.claude` 与文档一起可写；
+单元默认只放开数据目录，agent 需要写的项目目录要另外加进 `ReadWritePaths`。
+
 ## 当前限制
 
 - 没有窗口和 UI；所有桌面交互仍要用 GUI 版。
-- 还没有远端 host 列表：一个 host 只管理本机 hc。
-- 配对链接已经携带 workspace/host 身份，host 侧的 sync 传输也已接通；手机需用
-  新链接重新配对才会加入同一个 workspace。同步进来的消息不会自动执行，仍由
-  `chat.send` 接手；旧链接不做文档同步。协议细节和当前限制见
-  [sync-wire.md](sync-wire.md)。
-- 手机必须在 LAN/Tailscale 内，或启用 relay。
+- 没有添加或管理远端 host 的界面或命令：headless host 只管理本机 hc 和绑定到
+  自己的 chat，不能从命令行把它变成其它 host 的客户端。
+- `sync` 已接通：host 为每个认证设备维护一个 `localsync` 引擎，用认证过的设备
+  id 而不是请求体里的 id；只服务绑定到自己的 chat 文档，其它 host 的会话按 id
+  访问也只得到空 ack。空 host 在首次 `sync.hello` 时加入对方 workspace（只加入
+  一次），非空或已加入的 host 返回 `workspace_mismatch`，v1 不做 workspace 合并。
+  旧配对链接没有 workspace/host 身份，手机不会对它做文档同步；需要同步时用这台
+  host 新生成的链接重新配对。协议细节见 [sync-wire.md](sync-wire.md)。
+- 同步进来的 user item 会自动执行：文档变化触发重扫，每个 chat 同时只跑一个
+  turn，按 `(hlc, author, item_id)` 排序；开跑前写 `item.exec=running`，结束写
+  `done` 或 `error`。启动时把本机遗留的 `running` 改成 `interrupted`（避免崩溃后
+  重复执行），之后由手机侧的 `item.retry` 重跑。绑定到其它 host 的 chat 不排队、
+  不执行。
+- `blob.check` / `blob.put` / `blob.get` 已接通：手机离线写的图片可以先分块上传，
+  host 按 SHA-256 内容地址落盘并立即重扫，引用缺失图片的 item 停在
+  `waiting_blob`，字节到达后继续执行；客户端丢图时按 offset 分页取回。
+- 双方都压缩掉对方缺失的 op 时，引擎返回 `ErrSnapshotDiverged`；v1 不合并，需要
+  重置或重新配对。
+- 手机必须在 LAN/Tailscale 内，或启用 relay。headless 没有 relay 开关：只有
+  `mobile.json` 里已经有完整 `relay.url/room/host_key` 时，配对链接才会带 relay。
 - 本地文档目录有进程级文件锁：同一个配置目录不能同时跑 GUI 和 `jijm-host`。
   第二个进程会打开失败并拒绝保存聊天，`pair` 也会拒绝并提示先退出另一个进程；
   需要切换时先退出其中一个。
 - 默认端口 47800。端口被占用时 `run` 打印失败原因并以 1 退出；`pair` 不绑定
-  端口，所以仍可生成配对链接。端口当前只能在 GUI 设置或 `mobile.json` 里改。
-- 没有提供 launchd/systemd 单元；请用现有进程管理器托管。
+  端口，所以仍可生成配对链接。端口当前只能在 GUI 设置或 `mobile.json` 里改，
+  改后已配对设备要用新链接重新配对。
+- Linux 只验证了交叉编译和单元测试，没有在真实 Linux/VPS 上做运行时验证。

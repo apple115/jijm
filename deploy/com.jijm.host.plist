@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  com.jijm.host — OPTIONAL LaunchAgent for running jijm-host on macOS.
+
+  The jijm desktop app already fills the macOS host role (it serves phones
+  and executes chats while it runs). Load this agent only on a headless Mac,
+  a Mac used as a VPS, or a machine where no GUI session runs jijm.
+
+  ProgramArguments[0] below is a placeholder. Point it at the absolute path
+  of the binary you built, for example /usr/local/bin/jijm-host or
+  /Users/<you>/bin/jijm-host (launchd does not expand ~ in arguments).
+  `launchd` starts the agent in the login user's session, so run it as the
+  user who owns the Claude Code credentials (~/.claude and ~/.claude.json).
+
+  Install (see deploy/README.md for first-run pairing):
+    mkdir -p ~/Library/Logs/jijm
+    cp deploy/com.jijm.host.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jijm.host.plist
+  Unload:
+    launchctl bootout gui/$(id -u)/com.jijm.host
+
+  `jijm-host pair` needs exclusive access to the document directory, so
+  bootout before pairing and bootstrap again afterwards.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.jijm.host</string>
+
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/jijm-host</string>
+		<string>run</string>
+	</array>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<!-- Restart on a crash or non-zero exit, but not after `jijm-host run`
+	     exits 0 on SIGTERM (which is what `launchctl bootout` sends). -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+
+	<!-- launchd agents inherit a minimal PATH. Add JIJM_HC, JIJM_NODE,
+	     JIJM_SIDECAR or JIJM_SETTINGS here when the defaults are not found;
+	     the same path-vs-default rules as the systemd unit apply. -->
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+
+	<!-- Standard is a long-running process; Background would let App Nap
+	     throttle timers. -->
+	<key>ProcessType</key>
+	<string>Standard</string>
+
+	<!-- Create ~/Library/Logs/jijm before loading: launchd opens the file
+	     but never creates parent directories. If your macOS build does not
+	     expand ~ in these two keys, replace them with absolute
+	     /Users/<you>/Library/Logs/jijm/host.log paths. -->
+	<key>StandardOutPath</key>
+	<string>~/Library/Logs/jijm/host.log</string>
+	<key>StandardErrorPath</key>
+	<string>~/Library/Logs/jijm/host.log</string>
+</dict>
+</plist>
