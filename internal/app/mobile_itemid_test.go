@@ -1,23 +1,123 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"jijm/internal/doc"
+	"jijm/internal/remote"
 )
 
-// TestPhoneSendReusesDocumentItemID covers the offline-queue merge: the phone
-// sends the document item id it queued, the host writes the row under that
-// id, and the exec state ends up on the same document item.
-func TestPhoneSendReusesDocumentItemID(t *testing.T) {
+// syncPhoneChat applies every op in the phone's chat document to the host's
+// copy, as one document sync batch would.
+func syncPhoneChat(t *testing.T, host, phone *localDocsService, chatID string) {
+	t.Helper()
+	ops, complete, err := phone.SyncOpsSince("chat-"+chatID, doc.VV{})
+	if err != nil || !complete {
+		t.Fatalf("phone SyncOpsSince: complete=%v err=%v", complete, err)
+	}
+	if err := host.SyncApply("chat-"+chatID, ops); err != nil {
+		t.Fatalf("host SyncApply: %v", err)
+	}
+}
+
+// phoneChatDoc seeds the phone's document with one queued phone-authored
+// item for a chat that is already in its workspace.
+func phoneChatDoc(t *testing.T, phone *localDocsService, chat Chat, itemID, text string) {
+	t.Helper()
+	writeLocalChats(t, phone, []Chat{chat})
+	if _, err := phone.AppendChatItem(chat.ID, ChatItem{
+		DocID: itemID, Kind: ChatUser, Text: text,
+	}); err != nil {
+		t.Fatalf("phone AppendChatItem: %v", err)
+	}
+}
+
+// TestPhoneSendWaitsForUnsyncedDocumentItem covers author divergence: before
+// the host's chat document holds the phone's queued item, chat.send must not
+// append a host-authored copy. It answers with the retryable not_ready error
+// so the phone retries once its own item.add has synced. After the row lands
+// through document sync, the same call runs that row in place, once.
+func TestPhoneSendWaitsForUnsyncedDocumentItem(t *testing.T) {
 	a, svc, c, _ := newChatDocsHarness(t)
+	writeLocalChats(t, svc, []Chat{{
+		ID: c.meta.ID, Title: c.meta.Title, Created: c.meta.Created, Updated: c.meta.Updated,
+	}})
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
 	orch := &fakeOrch{turns: make(chan string, 1)}
 	c.orch = orch
 
 	const phoneID = "0123456789abcdef"
+	phone := mustOpenLocalDocs(t, t.TempDir())
+	phoneChatDoc(t, phone, c.meta, phoneID, "offline ping")
+
+	if err := a.Send(c.meta.ID, "offline ping", phoneID, nil); !errors.Is(err, remote.ErrNotReady) {
+		t.Fatalf("Send before the document holds the item = %v, want %v", err, remote.ErrNotReady)
+	}
+	if len(c.items) != 0 {
+		t.Fatalf("rows = %+v, want none: the host must not fabricate a document row", c.items)
+	}
+	if _, exists, err := svc.ChatItemExec(c.meta.ID, phoneID); err != nil || exists {
+		t.Fatalf("host document item exists=%v err=%v, want absent", exists, err)
+	}
+	expectNoTurn(t, orch)
+	select {
+	case fn := <-posted:
+		fn()
+		t.Fatal("the host completed a turn for an item its document does not hold")
+	default:
+	}
+
+	// The phone's item.add reaches the host through document sync.
+	syncPhoneChat(t, svc, phone, c.meta.ID)
+	c.items = loadChatDocItems(t, svc, c.meta.ID)
+
+	if err := a.Send(c.meta.ID, "offline ping", phoneID, nil); err != nil {
+		t.Fatalf("Send after document sync: %v", err)
+	}
+	expectTurn(t, orch, "offline ping")
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the completion was never posted")
+	}
+
+	items := loadChatDocItems(t, svc, c.meta.ID)
+	if len(items) != 1 || items[0].DocID != phoneID {
+		t.Fatalf("document rows = %+v, want one phone item", items)
+	}
+	if items[0].ExecState != "done" {
+		t.Fatalf("exec state = %q, want done", items[0].ExecState)
+	}
+	if author := chatDocItemForTest(t, svc, c.meta.ID, phoneID).Author; author != phone.DeviceID() {
+		t.Fatalf("row author = %q, want the phone %q: the host wrote a competing row", author, phone.DeviceID())
+	}
+}
+
+// TestPhoneSendReusesDocumentItemID covers the offline-queue merge: the phone's
+// item has already synced into the host document, and a chat.send carrying
+// that id runs the existing row instead of writing a second one.
+func TestPhoneSendReusesDocumentItemID(t *testing.T) {
+	a, svc, c, _ := newChatDocsHarness(t)
+	writeLocalChats(t, svc, []Chat{{
+		ID: c.meta.ID, Title: c.meta.Title, Created: c.meta.Created, Updated: c.meta.Updated,
+	}})
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	c.orch = orch
+
+	const phoneID = "0123456789abcdef"
+	phone := mustOpenLocalDocs(t, t.TempDir())
+	phoneChatDoc(t, phone, c.meta, phoneID, "offline ping")
+	syncPhoneChat(t, svc, phone, c.meta.ID)
+	c.items = loadChatDocItems(t, svc, c.meta.ID)
+
 	if err := a.Send(c.meta.ID, "offline ping", phoneID, nil); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
@@ -50,8 +150,8 @@ func TestPhoneSendReusesDocumentItemID(t *testing.T) {
 	if item.Exec == nil || item.Exec.State != "done" {
 		t.Fatalf("document exec = %+v, want done", item.Exec)
 	}
-	if item.Author == "" {
-		t.Fatal("the host did not author the row")
+	if item.Author != phone.DeviceID() {
+		t.Fatalf("row author = %q, want the phone %q", item.Author, phone.DeviceID())
 	}
 }
 
@@ -147,12 +247,20 @@ func TestPhoneSendWithoutLocalDocsDoesNotPanic(t *testing.T) {
 // second row or run the turn twice.
 func TestPhoneSendIsIdempotentAfterDone(t *testing.T) {
 	a, svc, c, _ := newChatDocsHarness(t)
+	writeLocalChats(t, svc, []Chat{{
+		ID: c.meta.ID, Title: c.meta.Title, Created: c.meta.Created, Updated: c.meta.Updated,
+	}})
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
 	orch := &fakeOrch{turns: make(chan string, 1)}
 	c.orch = orch
 
 	const phoneID = "fedcba9876543210"
+	phone := mustOpenLocalDocs(t, t.TempDir())
+	phoneChatDoc(t, phone, c.meta, phoneID, "once")
+	syncPhoneChat(t, svc, phone, c.meta.ID)
+	c.items = loadChatDocItems(t, svc, c.meta.ID)
+
 	if err := a.Send(c.meta.ID, "once", phoneID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -172,5 +280,77 @@ func TestPhoneSendIsIdempotentAfterDone(t *testing.T) {
 	}
 	if state, exists, err := svc.ChatItemExec(c.meta.ID, phoneID); err != nil || !exists || state != "done" {
 		t.Fatalf("doc exec = %q exists=%v err=%v", state, exists, err)
+	}
+}
+
+// TestPhoneSendDoesNotRestartSettledDocumentItem covers crash recovery and
+// retry ownership (spec §9): a row that is queued, running, waiting for its
+// blob, done, failed or interrupted must never be restarted by a chat.send.
+// Only item.retry re-queues a failed or interrupted row, through the executor.
+func TestPhoneSendDoesNotRestartSettledDocumentItem(t *testing.T) {
+	for _, state := range []string{"queued", "waiting_blob", "running", "done", "error", "interrupted"} {
+		t.Run(state, func(t *testing.T) {
+			a, svc, c, _ := newChatDocsHarness(t)
+			orch := &fakeOrch{turns: make(chan string, 1)}
+			c.orch = orch
+
+			const itemID = "fedcba9876543210"
+			if _, err := svc.AppendChatItem(c.meta.ID, ChatItem{
+				DocID: itemID, Kind: ChatUser, Text: "phone row",
+			}); err != nil {
+				t.Fatalf("append: %v", err)
+			}
+			if err := svc.SetChatItemExec(c.meta.ID, itemID, state, svc.DeviceID(), 1, ""); err != nil {
+				t.Fatalf("set %s: %v", state, err)
+			}
+			c.items = loadChatDocItems(t, svc, c.meta.ID)
+
+			if err := a.Send(c.meta.ID, "phone row", itemID, nil); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			expectNoTurn(t, orch)
+			if got, exists, err := svc.ChatItemExec(c.meta.ID, itemID); err != nil || !exists || got != state {
+				t.Fatalf("exec = %q exists=%v err=%v, want unchanged %q", got, exists, err, state)
+			}
+			if items := loadChatDocItems(t, svc, c.meta.ID); len(items) != 1 {
+				t.Fatalf("document rows = %d, want one", len(items))
+			}
+		})
+	}
+}
+
+// TestPhoneSendRunsUnstartedDocumentItemInPlace is the counterpart: a row
+// that exists but has no exec state never started, so the send executes it
+// where it is, without appending a second row.
+func TestPhoneSendRunsUnstartedDocumentItemInPlace(t *testing.T) {
+	a, svc, c, _ := newChatDocsHarness(t)
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	c.orch = orch
+
+	const itemID = "0123456789abcdef"
+	if _, err := svc.AppendChatItem(c.meta.ID, ChatItem{
+		DocID: itemID, Kind: ChatUser, Text: "phone row",
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	c.items = loadChatDocItems(t, svc, c.meta.ID)
+
+	if err := a.Send(c.meta.ID, "phone row", itemID, nil); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	expectTurn(t, orch, "phone row")
+	select {
+	case fn := <-posted:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the completion was never posted")
+	}
+	if state, exists, err := svc.ChatItemExec(c.meta.ID, itemID); err != nil || !exists || state != "done" {
+		t.Fatalf("exec = %q exists=%v err=%v, want done", state, exists, err)
+	}
+	if items := loadChatDocItems(t, svc, c.meta.ID); len(items) != 1 {
+		t.Fatalf("document rows = %d, want one", len(items))
 	}
 }

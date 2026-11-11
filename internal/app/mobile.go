@@ -292,6 +292,16 @@ func (a *App) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload
 
 // sendToChat queues one turn for a specific chat without touching the
 // composer draft. Text may be empty when the turn carries images.
+//
+// itemID, when set and a document layer is open, names a row the phone has
+// already written into its own chat document. The host never creates that
+// row: until the item.add has synced the call fails with the retryable
+// remote.ErrNotReady, and afterwards it runs the stored row in place. Only a
+// row with no exec state runs; a queued, waiting_blob, running, done, error
+// or interrupted row is left to the executor, where item.retry is the only
+// way to re-queue a failed or interrupted turn. Without a document layer,
+// and for the legacy itemID == "" inline path, the turn still writes its own
+// row.
 func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID string) error {
 	text = strings.TrimSpace(text)
 	if c == nil || a.chatByID(c.meta.ID) != c {
@@ -302,15 +312,23 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 	}
 	if itemID != "" && a.localDocs != nil {
 		// The phone re-sends its queued item after a reconnect. Never append
-		// a second copy of a row the host already holds, and never run a turn
-		// the host already accepted. Without a document layer (another jijm
-		// process owns the directory) there is no stored state to consult;
-		// the mark* helpers are nil-safe, so the turn still runs normally.
+		// a copy of a row only the phone's document holds: that row would be
+		// authored by this device while the phone's item.add stays
+		// phone-authored, and first-writer-wins per replica would leave the
+		// two copies disagreeing on author, HLC and created_ms forever.
+		// Without a document layer (another jijm process owns the directory)
+		// there is no stored state to consult; the mark* helpers are
+		// nil-safe, so the turn still runs normally.
 		state, exists, err := a.localDocs.ChatItemExec(c.meta.ID, itemID)
 		if err != nil {
 			return err
 		}
-		if exists && len(images) > 0 {
+		if !exists {
+			// The phone's own document already holds the row; let it retry
+			// after the document sync lands instead of fabricating one here.
+			return remote.ErrNotReady
+		}
+		if len(images) > 0 {
 			// The document carries only content addresses. A re-send is the
 			// existing way bytes reach the host, so store them before the
 			// state check: an item in waiting_blob can then run, and an item
@@ -319,30 +337,31 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 				return err
 			}
 		}
-		if exists {
-			switch state {
-			case "queued", "waiting_blob", "running", "done":
-				return nil
-			}
-			// A row restored from a document carries msg:<doc id> as its
-			// projection id. The phone sent it under the document id, so
-			// adopt that id before the turn: the queued/running/done writes
-			// must land on this same row.
-			adoptPhoneRowID(c, itemID)
-			// The row exists but never ran (for example the host stopped
-			// between writing it and starting the turn): execute in place.
-			if !c.sending && (c.orch != nil || a.runCtx != nil) {
-				c.pending = append(c.pending, pendingTurn{
-					text: text, images: images, id: itemID, phone: true,
-				})
-				a.beginPhoneTurn(c)
-				return nil
-			}
-			if c.sending {
-				return remote.ErrBusy
-			}
-			return remote.ErrNotReady
+		if state != "" {
+			// The executor owns every row that has an exec state. queued,
+			// waiting_blob and running are in flight, done is settled, and
+			// error or interrupted wait for item.retry; a chat.send must not
+			// restart any of them behind the person's back.
+			return nil
 		}
+		// A row restored from a document carries msg:<doc id> as its
+		// projection id. The phone sent it under the document id, so adopt
+		// that id before the turn: the queued/running/done writes must land
+		// on this same row.
+		adoptPhoneRowID(c, itemID)
+		// The row exists but never ran (for example the host restarted
+		// between syncing it and starting the turn): execute in place.
+		if !c.sending && (c.orch != nil || a.runCtx != nil) {
+			c.pending = append(c.pending, pendingTurn{
+				text: text, images: images, id: itemID, phone: true,
+			})
+			a.beginPhoneTurn(c)
+			return nil
+		}
+		if c.sending {
+			return remote.ErrBusy
+		}
+		return remote.ErrNotReady
 	}
 	a.adoptLegacyOrch(c)
 	if c.sending {
