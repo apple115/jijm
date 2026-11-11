@@ -138,10 +138,11 @@ App 接口（都在应用状态循环上执行，与 `MobileState` 一致）：
 - **直连优先，relay 兜底**。每个直连候选按顺序尝试，全部失败后才拨 relay；
   relay 成功同样是一次普通会话，退避与错误处理不变。只有 relay 信息的记录
   也能连上。relay 不并行抢连：直连可用时不会为 relay 建立第二条连接。
-- **客户端向每台 host 宣告全部 chat**，这是本任务要求的行为。生产 host 端的
-  store 是 bound-only 的：未绑定到自己的 chat snapshot 会被丢弃并回空 ack，
-  不会写坏 host 数据；但按 §8.4，正式策略应是"未绑定不推送"，接入 host 绑定
-  信息后应收窄，见 Ledger。
+- **客户端只向每台 host 宣告绑定它的 chat**（§5、§8.4）。`clientSyncStore.Docs()`
+  用该 host 的 id 过滤 workspace 行：空 host（本机）和绑定到其它 host 的会话
+  都不出现在 hello 里，其它 host 的 chat 文档不会跨连接传输。`Apply` 不过滤，
+  以免拒绝 host 先于 workspace 行到达的合法快照；绑定仍以 workspace 行的
+  `host_id` 为唯一来源。
 - **配对链接不带 host 显示名**，`name` 只能留空；要名字得等到 host 端把名字
   写进链接或在 host 身份里交换。
 - 多个 jijm 进程同时写 `hosts.json` 时是最后写入者获胜；`rename` 保证文件
@@ -168,8 +169,10 @@ App 接口（都在应用状态循环上执行，与 `MobileState` 一致）：
    原来的拨号器；全部直连失败后才打开 `/v1/device` WebSocket。退避、状态机
    和会话代码都不变，relay 连上就是一次普通会话，relay-only 的记录因此也能
    工作。没有 relay 信息时 `clientConfig()` 产出的配置与之前逐字段一致。
-6. **"向所有 host 宣告所有 chat" 是当前行为，§8.4 的收窄是后续项。** host 端
-   bound-only store 会拒绝未绑定 chat，因此不会写脏数据。
+6. **宣告范围按 host 收窄。** `clientSyncStore` 持有目标 host id，`Docs()` 只列
+   workspace 和该 host 绑定的 chat；`hostID` 为空时一台 chat 都不宣告，避免错误
+   构造的 store 泄漏本机会话。`Apply`/`ImportSnapshot` 不做第二道过滤：host 的
+   第一份快照可能先于 workspace 行到达本地。
 7. **workspace 不匹配的 notice 每次运行一条。** 重试保持安静，设置行持续显示
    `LastError`，避免离线期间每个退避周期刷屏。
 8. **客户端自己拼 chunk，而不是依赖引擎。** 引擎的 respond 会分块，但客户端
