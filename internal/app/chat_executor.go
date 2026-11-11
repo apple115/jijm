@@ -44,6 +44,14 @@ type chatExecRecord struct {
 	errText string
 }
 
+// chatExecBlobWait is one parked item: when it first sat in waiting_blob and
+// which attempt it was. It lives only in memory; a restart re-arms the
+// timeout from zero (ledger: the document carries no wait deadline).
+type chatExecBlobWait struct {
+	since   time.Time
+	attempt int
+}
+
 // chatExecState is the executor's UI-thread state.
 type chatExecState struct {
 	// active maps a chat id to its claimed item turn.
@@ -52,15 +60,35 @@ type chatExecState struct {
 	highest map[chatExecKey]int
 	// last is the last state this process wrote for an item.
 	last map[chatExecKey]chatExecRecord
+	// waiting records items parked in waiting_blob so the blob.wanted event
+	// is emitted once and the no-source deadline runs from the first wait.
+	waiting map[chatExecKey]chatExecBlobWait
+	// announced dedupes blob.wanted per waiting item and id.
+	announced map[chatExecKey]map[string]bool
 }
 
 func newChatExecState() chatExecState {
 	return chatExecState{
-		active:  make(map[string]*chatExecTurn),
-		highest: make(map[chatExecKey]int),
-		last:    make(map[chatExecKey]chatExecRecord),
+		active:    make(map[string]*chatExecTurn),
+		highest:   make(map[chatExecKey]int),
+		last:      make(map[chatExecKey]chatExecRecord),
+		waiting:   make(map[chatExecKey]chatExecBlobWait),
+		announced: make(map[chatExecKey]map[string]bool),
 	}
 }
+
+// chatExecBlobWaitTimeout is the spec's no-source window: an item waiting for
+// attachment bytes longer than this becomes error/blob_missing so the phone
+// can offer 重试.
+const chatExecBlobWaitTimeout = 30 * time.Second
+
+// chatExecNow and chatExecBlobTimer are the clock seams for the blob timeout.
+// Tests replace the timer with one they fire by hand, so the suite never
+// sleeps for the real window.
+var (
+	chatExecNow       = time.Now
+	chatExecBlobTimer = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
+)
 
 // installChatExecutor connects the document service to this executor and
 // scans every chat this host owns. Sync apply, snapshot import and a stored
@@ -127,7 +155,7 @@ func (a *App) pumpChatExec(chatID string) {
 		key := chatExecKey{chatID: chatID, itemID: cand.ItemID}
 		if cand.Attempt > 0 {
 			highest := a.chatExec.highest[key]
-			if highest > 0 && cand.Attempt <= highest {
+			if highest > 0 && cand.Attempt < highest {
 				// A racing retry applied over a newer attempt. Only the
 				// highest attempt may run; put the state we already reached
 				// back so the phone does not show a stale queue entry.
@@ -138,20 +166,34 @@ func (a *App) pumpChatExec(chatID string) {
 				}
 				continue
 			}
+			if highest > 0 && cand.Attempt == highest {
+				// The same attempt scanned again. A waiting row must fall
+				// through: the bytes may have arrived since it parked. Any
+				// state this process already settled is rewritten, not run.
+				if record, ok := a.chatExec.last[key]; ok {
+					switch record.state {
+					case "waiting_blob":
+					case "running":
+						return
+					default:
+						a.restoreChatExecRecord(c, cand)
+						continue
+					}
+				}
+			}
 			a.chatExec.highest[key] = cand.Attempt
 		}
 		attempt := cand.Attempt
 		if attempt <= 0 {
 			attempt = 1
 		}
-		if a.chatExecBlobMissing(cand.Blobs) {
+		if missing := a.chatExecMissingBlobs(cand.Blobs); len(missing) > 0 {
 			// An item with missing bytes blocks the chat's queue: turns run
 			// in document order, and the state diagram waits for the blob.
-			if cand.ExecState != "waiting_blob" || cand.Attempt != attempt {
-				a.writeChatExec(c, cand.ItemID, "waiting_blob", attempt, "")
-			}
+			a.parkChatExecForBlob(c, cand, attempt, missing)
 			return
 		}
+		a.clearChatExecWait(key)
 		item, attempt, ok, err := a.localDocs.claimChatExec(chatID, cand.ItemID, attempt)
 		if err != nil || !ok {
 			// The document changed under the scan (a competing send or a
@@ -234,15 +276,112 @@ func (a *App) loadChatExecImages(blobs []doc.BlobRef) ([]ChatImage, error) {
 	return out, nil
 }
 
-// chatExecBlobMissing reports whether one referenced blob is absent from the
-// local store. An invalid id names no stored blob and counts as absent.
-func (a *App) chatExecBlobMissing(blobs []doc.BlobRef) bool {
+// chatExecMissingBlobs returns the distinct blob ids one item references that
+// the local store lacks, in document order. An invalid id names no stored
+// blob and counts as absent.
+func (a *App) chatExecMissingBlobs(blobs []doc.BlobRef) []string {
+	if len(blobs) == 0 || a.localDocs == nil {
+		return nil
+	}
+	var missing []string
+	seen := make(map[string]bool, len(blobs))
 	for _, blob := range blobs {
+		if seen[blob.BlobID] {
+			continue
+		}
+		seen[blob.BlobID] = true
 		if !a.localDocs.hasBlob(blob.BlobID) {
-			return true
+			missing = append(missing, blob.BlobID)
 		}
 	}
-	return false
+	return missing
+}
+
+// parkChatExecForBlob records a waiting item, announces the missing ids to
+// the author's device once, arms the no-source deadline on the first wait for
+// this attempt, and mirrors waiting_blob into the document.
+func (a *App) parkChatExecForBlob(c *chatState, cand chatExecItem, attempt int, missing []string) {
+	key := chatExecKey{chatID: c.meta.ID, itemID: cand.ItemID}
+	wait, waiting := a.chatExec.waiting[key]
+	if !waiting || wait.attempt != attempt {
+		a.chatExec.waiting[key] = chatExecBlobWait{since: chatExecNow(), attempt: attempt}
+		delete(a.chatExec.announced, key)
+		a.announceChatExecBlobWanted(key, cand.Author, missing)
+		a.armChatExecBlobTimeout(key, attempt)
+	}
+	if cand.ExecState != "waiting_blob" || cand.Attempt != attempt {
+		a.writeChatExec(c, cand.ItemID, "waiting_blob", attempt, "")
+	}
+}
+
+// announceChatExecBlobWanted emits one blob.wanted carrying only the ids this
+// waiting item has not announced yet, so a rescan or a second missing file
+// never repeats an id.
+func (a *App) announceChatExecBlobWanted(key chatExecKey, author string, missing []string) {
+	seen := a.chatExec.announced[key]
+	if seen == nil {
+		seen = make(map[string]bool, len(missing))
+		a.chatExec.announced[key] = seen
+	}
+	fresh := make([]string, 0, len(missing))
+	for _, id := range missing {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		fresh = append(fresh, id)
+	}
+	if len(fresh) > 0 {
+		a.announceBlobWanted(author, fresh)
+	}
+}
+
+// armChatExecBlobTimeout schedules the spec's 30 s deadline. The callback
+// re-checks the document on the UI thread: the item may have run, been
+// retried, or the blob may have arrived after the deadline was set.
+func (a *App) armChatExecBlobTimeout(key chatExecKey, attempt int) {
+	chatExecBlobTimer(chatExecBlobWaitTimeout, func() {
+		a.submit(func() { a.expireChatExecBlobWait(key, attempt) })
+	})
+}
+
+// expireChatExecBlobWait turns one overdue wait into error/blob_missing. If
+// the bytes arrived but the rescan has not run yet, it pumps instead of
+// failing; a wait for another attempt or a row that left waiting_blob is left
+// alone.
+func (a *App) expireChatExecBlobWait(key chatExecKey, attempt int) {
+	if a.localDocs == nil || a.stopping {
+		return
+	}
+	wait, waiting := a.chatExec.waiting[key]
+	if !waiting || wait.attempt != attempt {
+		return
+	}
+	delete(a.chatExec.waiting, key)
+	delete(a.chatExec.announced, key)
+	cand, ok, err := a.localDocs.chatExecItem(key.chatID, key.itemID)
+	if err != nil || !ok {
+		return
+	}
+	if len(a.chatExecMissingBlobs(cand.Blobs)) == 0 {
+		a.pumpChatExec(key.chatID)
+		return
+	}
+	if cand.ExecState != "waiting_blob" || cand.Attempt != attempt {
+		return
+	}
+	c := a.execChatState(key.chatID)
+	if c == nil {
+		return
+	}
+	a.writeChatExec(c, key.itemID, "error", attempt, "blob_missing")
+}
+
+// clearChatExecWait forgets a parked item once its bytes are present or it
+// leaves the queue, so a later wait starts a fresh deadline and event.
+func (a *App) clearChatExecWait(key chatExecKey) {
+	delete(a.chatExec.waiting, key)
+	delete(a.chatExec.announced, key)
 }
 
 // execChatState finds the chat's runtime, creating one from the workspace row

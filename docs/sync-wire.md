@@ -24,6 +24,36 @@
   的 op 保持幂等，客户端可安全重发。
 - 大消息由发送方拆成 `sync.chunk`（每块 ≤ 512 KiB），接收方重组后再处理。
 
+### Blob 方法
+
+附件字节不走 `sync` 消息，走同一连接上的三个普通方法（设计 §8.2/§8.4）。
+请求和响应都是既有加密帧里的 `request`/`response` 包络；设备身份同样来自
+PSK 握手，请求体里的任何 device id 都不被采信。
+
+```json
+{"id": 2, "method": "blob.check", "params": {"ids": ["<sha256>", "..."]}}
+{"id": 2, "ok": true, "result": {"missing": ["<sha256>"]}}
+```
+
+- `blob.check`：一次最多 256 个 id；`missing` 按请求顺序列出 host 没有的 id。
+- `blob.put`：参数 `{"id","transfer_id","seq","final","data"}`。`data` 是
+  base64；单块原始字节 ≤ 512 KiB，整条 blob ≤ 32 MiB。同一连接按
+  `transfer_id` 组装：`seq` 可以乱序、可以重复（字节相同则幂等，字节不同报
+  `bad_request`），`final` 必须是最高序号且之前的序号齐全。`received` 回显
+  `seq`。组装完成后整条交给后端，SHA-256 必须等于 `id` 才原子落盘；重复上传
+  同一内容不重复占空间。
+- `blob.get`：参数 `{"id","offset","max"}`；`max` 被夹到 256 KiB 原始字节，
+  响应 `{"data","next","eof"}`。没有服务端传输状态：客户端用 `next` 继续请求，
+  断线或换连接后从任意 offset 重新分页。
+- 错误码：`unknown_blob`（get 的 id 不存在）、`storage_full`（host 存储配额
+  满）、`bad_request`（id 不是 64 位小写 hex、chunk 超限、final 缺口、重复块
+  字节不一致等）。
+- host 执行一条 item 前发现附件缺失时，向作者设备推送一次
+  `{"event":"blob.wanted","data":{"ids":["<sha256>", "..."]}}`。它是增量事件：
+  旧客户端按未知事件忽略，不会断开连接。
+- blob id 只接受 64 位小写十六进制 SHA-256；其他 id 在任何方法里都是
+  `bad_request`，存储层因此永远读不到 blob 目录之外。
+
 ## 身份
 
 ### 配对链接
@@ -94,9 +124,17 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
   `(hlc, device, item_id)` 排序排队；开跑前写 `item.exec=running` 认领，结束写
   `done`/`error`。绑定到其它 host 的 chat 不排队、不执行；启动时把本机
   `running` 的 item 改为 `interrupted`，之后由 `item.retry` 重跑。
-- blob 的 `blob.check/put/get` 分块协议尚未接到这条路径，也没有 `blob_missing`
-  超时：引用缺失 blob 的 item 先写 `waiting_blob` 等待，字节经现有图片路径到达
-  后重扫执行。图片仍随 `chat.send` 内联传输，文档只保存内容地址。
+- host 已实现 `blob.check/put/get` 和 `waiting_blob` 门禁：缺附件的 item 进入
+  `waiting_blob`，`blob.put` 落盘后重扫相关 chat；30 s 内没有字节则写
+  `error`（`blob_missing`），`item.retry` 清除错误并重新排队。等待开始时间只
+  存在内存里，host 重启会重新计满 30 s。
+- iOS 客户端还没有接上传/下载循环：当前手机发图仍随 `chat.send` 内联，桌面端
+  的 blob 方法先供 Go 客户端（`remote.Client.Call`）和后续手机版本使用。
+- `blob.wanted` 只发给作者设备：server 先按连接握手分配的 device id 匹配，再
+  按 `sync.hello` 里宣告的文档 device id 匹配（手机两者不同）。作者离线时事件
+  丢失，item 仍按超时变成 `blob_missing`；重连后客户端可用 `blob.check` 补查。
+- `blob.put` 的 `final` 块一旦交给后端，连接内的组装状态就丢弃；后端失败
+  （例如 `storage_full`）后客户端必须从 `seq=0` 重传，不能只重发 final。
 - 双方都压缩掉对方缺失的 op 时，引擎返回 `ErrSnapshotDiverged`；v1 不合并，
   需要重置或重新配对。
 - `jijm-remote-fixture` 只服务实时投影，不提供文档；它的配对链接不带身份，
@@ -108,3 +146,42 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
 - 加入 workspace 后本机 workspace id 不再改变；非空或已加入的 host 拒绝再次
   加入，v1 不做 workspace 合并。加入记录写在文档目录的 `workspace.join`，与
   workspace 快照的 id 不一致（例如写入中途崩溃）时忽略，加入可重试。
+
+## Ledger（blob 传输与等待门禁的取舍）
+
+1. **`blob.get` 用无状态 offset 分页，偏离设计 §8.2 的
+   `transfer_id + seq + final` 形状。** 设计把 `sync.chunk` 的分块形状同时
+   写给 blob；下载若也维护服务端 transfer 状态，重连、并发拉取和 host 重启
+   都要额外记账，而按 offset 分页只需 `{data, next, eof}`，任一客户端在任何
+   连接上都能续读。`blob.put` 仍保留设计的 `transfer_id + seq + final`，
+   因为上传必须知道“整条何时到齐”。
+2. **等待截止时间只存在内存里。** 文档 schema 没有 `wait_since` 字段，加字段
+   会牵动 LWW 与快照格式；executor 用 `chat+item` 键记录首次等待并武装 30 s
+   定时器。host 重启后从下一次扫描重新计时，最长会多等一个窗口才变
+   `blob_missing`。这是有意的：重启后 item 仍在队列里，重跑恢复流程比凭旧
+   时间戳立刻判失败更安全。
+3. **组装容忍乱序与重复。** 每个连接每个 `transfer_id` 用 `seq → bytes` 的
+   map 累积，相同 seq 的相同字节视为重试，不同字节视为协议矛盾并报
+   `bad_request`。`final` 必须覆盖 `0..seq` 且不能小于已收到的序号；缺口时
+   保留传输让客户端补齐后重发 final，序号矛盾的传输直接丢弃。单连接最多 4
+   条并行传输，每条 ≤ 32 MiB，避免一个恶意客户端按传输数量放大内存。
+4. **内容校验放在 backend（App），不放在 server。** server 只负责分块与大小
+   上限；`App.BlobPut` 在落盘前比较 SHA-256 与 `id`，存储层再做原子写。这样
+   fixture、fake backend 和真实 App 共用同一协议，而真实 host 的
+   “id 必须等于内容”约束只有一处。
+5. **三个 blob 方法走 `callUI`，和现有 Backend 调用一致。** 因此 `blob.put`
+   的哈希与原子写发生在 UI 线程；单条 blob 上限 32 MiB，对手机一次一张截图
+   的场景足够短。若以后要传大文件，应像 `chat.image` 一样把慢 IO 移到 server
+   的 goroutine，并让 backend 自己 post 需要 UI 状态的部分。
+6. **`blob.wanted` 是附加事件，不改变任何现有帧。** 旧客户端在
+   `handleInbound` 的 `default` 分支忽略未知事件；server 只在有等待 item 时
+   推送，且每个等待 item 的每个 id 只推一次（重扫不重复）。
+7. **作者设备用两个 id 匹配。** PSK 握手分配的 pairing device id 与手机
+   `LocalDocs` 的文档 device id 不同；server 在成功处理含 `sync.hello` 的批次
+   后记住后者，`PushBlobWanted` 命中任一即投递。作者离线时不排队，事件丢失，
+   由超时兜底。
+8. **`blob.put` 完成即丢弃连接内组装状态。** 后端若返回错误（`storage_full`
+   等），客户端必须从头重传；QUIC 本身可靠，final 的响应丢失极罕见，为它保留
+   已组装字节不值得多占 32 MiB。
+9. **`blob.check` 一次最多 256 个 id。** 手机一次会话引用的附件远少于此；
+   上限让请求帧和 UI 线程上的扫描都有界。

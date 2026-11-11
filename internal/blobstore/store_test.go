@@ -113,6 +113,50 @@ func TestStoreReportsStorageFullButKeepsWhatItHas(t *testing.T) {
 	}
 }
 
+// TestStoreGetRangePagesOneBlob covers the read window blob.get uses: pages
+// never read beyond the requested range, next advances by the bytes returned,
+// and eof marks the last page.
+func TestStoreGetRangePagesOneBlob(t *testing.T) {
+	store, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	data := []byte("0123456789abcdefghij")
+	id, err := store.Put(data)
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	first, next, eof, err := store.GetRange(id, 0, 8)
+	if err != nil {
+		t.Fatalf("GetRange first: %v", err)
+	}
+	if string(first) != "01234567" || next != 8 || eof {
+		t.Fatalf("first page = %q next=%d eof=%v", first, next, eof)
+	}
+	second, next, eof, err := store.GetRange(id, next, 64)
+	if err != nil {
+		t.Fatalf("GetRange second: %v", err)
+	}
+	if string(second) != "89abcdefghij" || next != int64(len(data)) || !eof {
+		t.Fatalf("second page = %q next=%d eof=%v", second, next, eof)
+	}
+	// An offset past the end is an empty last page, not an error.
+	tail, next, eof, err := store.GetRange(id, int64(len(data))+5, 4)
+	if err != nil {
+		t.Fatalf("GetRange past end: %v", err)
+	}
+	if len(tail) != 0 || next != int64(len(data)) || !eof {
+		t.Fatalf("past end = %q next=%d eof=%v", tail, next, eof)
+	}
+	if _, _, _, err := store.GetRange("../../etc/passwd", 0, 1); err == nil {
+		t.Fatal("GetRange accepted an invalid id")
+	}
+	missing := ID([]byte("never stored"))
+	if _, _, _, err := store.GetRange(missing, 0, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetRange missing = %v, want ErrNotFound", err)
+	}
+}
+
 func TestStoreGetMissingBlob(t *testing.T) {
 	store, err := Open(t.TempDir(), 0)
 	if err != nil {
@@ -127,4 +171,3 @@ func TestStoreGetMissingBlob(t *testing.T) {
 		t.Fatalf("Has missing = %v, %v", has, err)
 	}
 }
-

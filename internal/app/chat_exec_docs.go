@@ -182,6 +182,43 @@ func (s *localDocsService) claimChatExec(chatID, itemID string, wantAttempt int)
 	}, attempt, true, nil
 }
 
+// chatExecItem re-reads one item the executor may act on. The blob timeout
+// uses it to decide, at the deadline, whether the item still waits for bytes
+// and which bytes it names. ok is false when the item vanished, is not a
+// remote user row, or the chat is bound to another host.
+func (s *localDocsService) chatExecItem(chatID, itemID string) (chatExecItem, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return chatExecItem{}, false, errLocalDocsClosed
+	}
+	if !s.chatExecBoundLocked(chatID) {
+		return chatExecItem{}, false, nil
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return chatExecItem{}, false, err
+	}
+	item := chat.Items[itemID]
+	if !s.execUserItemLocked(item) {
+		return chatExecItem{}, false, nil
+	}
+	state, attempt := "", 0
+	if item.Exec != nil {
+		state, attempt = item.Exec.State, item.Exec.Attempt
+	}
+	return chatExecItem{
+		ItemID:    itemID,
+		HLC:       item.HLC,
+		Author:    item.Author,
+		Text:      docItemText(item),
+		CreatedMS: item.CreatedMS,
+		Blobs:     append([]doc.BlobRef(nil), item.Blobs...),
+		ExecState: state,
+		Attempt:   attempt,
+	}, true, nil
+}
+
 // execChatIDs lists the chats this device runs, sorted. It is the open-time
 // scan: items that arrived while the process was down are queued from here,
 // not by polling the filesystem.
@@ -229,13 +266,7 @@ func (s *localDocsService) chatMeta(chatID string) (Chat, bool) {
 // hasBlob reports whether the local blob store holds one attachment. An
 // invalid id cannot name a stored blob and is reported as absent.
 func (s *localDocsService) hasBlob(blobID string) bool {
-	s.mu.Lock()
-	blobs, closed := s.blobs, s.closed
-	s.mu.Unlock()
-	if closed || blobs == nil {
-		return false
-	}
-	ok, err := blobs.Has(blobID)
+	ok, err := s.blobStored(blobID)
 	return err == nil && ok
 }
 

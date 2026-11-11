@@ -83,6 +83,13 @@ type fakeBackend struct {
 	chatImageErr   error
 	chatImageCalls []chatImageCall
 
+	blobs        map[string][]byte
+	blobCheckErr error
+	blobPutErr   error
+	blobGetErr   error
+	blobPuts     []blobPutCall
+	blobGets     []blobGetCall
+
 	shellStatus     ShellStatusResult
 	shellText       string
 	shellAtMS       int64
@@ -113,6 +120,19 @@ type chatImageCall struct {
 	chatID string
 	itemID string
 	index  int
+}
+
+// blobPutCall is one complete blob the server handed to the backend.
+type blobPutCall struct {
+	id   string
+	data []byte
+}
+
+// blobGetCall is one blob.get page request as the backend saw it.
+type blobGetCall struct {
+	id     string
+	offset int64
+	max    int
 }
 
 func newFakeBackend() *fakeBackend {
@@ -420,6 +440,66 @@ func (b *fakeBackend) answerWrites() []answerCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]answerCall(nil), b.answerCalls...)
+}
+
+// BlobCheck reports the requested ids the fake store does not hold.
+func (b *fakeBackend) BlobCheck(ids []string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blobCheckErr != nil {
+		return nil, b.blobCheckErr
+	}
+	var missing []string
+	for _, id := range ids {
+		if _, ok := b.blobs[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// BlobPut stores one assembled blob and records the call.
+func (b *fakeBackend) BlobPut(id string, data []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blobPutErr != nil {
+		return b.blobPutErr
+	}
+	b.blobPuts = append(b.blobPuts, blobPutCall{id: id, data: append([]byte(nil), data...)})
+	if b.blobs == nil {
+		b.blobs = map[string][]byte{}
+	}
+	b.blobs[id] = append([]byte(nil), data...)
+	return nil
+}
+
+// BlobGet serves one page from the fake store.
+func (b *fakeBackend) BlobGet(id string, offset int64, max int) (BlobGetResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blobGets = append(b.blobGets, blobGetCall{id: id, offset: offset, max: max})
+	if b.blobGetErr != nil {
+		return BlobGetResult{}, b.blobGetErr
+	}
+	data, ok := b.blobs[id]
+	if !ok {
+		return BlobGetResult{}, ErrUnknownBlob
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > int64(len(data)) {
+		offset = int64(len(data))
+	}
+	end := offset + int64(max)
+	if end > int64(len(data)) {
+		end = int64(len(data))
+	}
+	return BlobGetResult{
+		Data: append([]byte(nil), data[offset:end]...),
+		Next: end,
+		EOF:  end >= int64(len(data)),
+	}, nil
 }
 
 // Sync records the authenticated device and, when an engine is configured,

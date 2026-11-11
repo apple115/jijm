@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -131,6 +132,46 @@ func (s *Store) Get(id string) ([]byte, error) {
 		return nil, fmt.Errorf("blobstore: read %s: %w", id, err)
 	}
 	return data, nil
+}
+
+// GetRange returns up to length bytes of one blob starting at offset, plus
+// the offset after the returned bytes and whether the blob ended at or before
+// it. Only the requested window is read, so a client can page a large blob
+// without loading it whole. An offset past the end is not an error: it yields
+// no bytes and eof.
+func (s *Store) GetRange(id string, offset, length int64) (data []byte, next int64, eof bool, err error) {
+	if !validID(id) {
+		return nil, 0, false, fmt.Errorf("blobstore: invalid id %q", id)
+	}
+	if offset < 0 || length < 0 {
+		return nil, 0, false, errors.New("blobstore: negative range")
+	}
+	f, err := os.Open(filepath.Join(s.dir, id))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, 0, false, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return nil, 0, false, fmt.Errorf("blobstore: open %s: %w", id, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("blobstore: stat %s: %w", id, err)
+	}
+	size := info.Size()
+	if offset >= size {
+		return []byte{}, size, true, nil
+	}
+	if length > size-offset {
+		length = size - offset
+	}
+	buf := make([]byte, length)
+	n, err := f.ReadAt(buf, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, 0, false, fmt.Errorf("blobstore: read %s: %w", id, err)
+	}
+	next = offset + int64(n)
+	return buf[:n], next, next >= size, nil
 }
 
 // Has reports whether id is stored.

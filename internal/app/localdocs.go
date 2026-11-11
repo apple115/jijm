@@ -1166,6 +1166,87 @@ func localOpsBytes(ops []doc.Op) int64 {
 	return n
 }
 
+// blobStored reports whether the durable store holds one blob. Unlike
+// hasBlob, it tells a broken store apart from a missing blob, which the
+// blob.check handler needs to answer honestly.
+func (s *localDocsService) blobStored(blobID string) (bool, error) {
+	s.mu.Lock()
+	blobs, closed := s.blobs, s.closed
+	s.mu.Unlock()
+	if closed {
+		return false, errLocalDocsClosed
+	}
+	if blobs == nil {
+		return false, nil
+	}
+	return blobs.Has(blobID)
+}
+
+// putBlob stores one blob after the caller verified its content address. The
+// store writes through a temp file and rename, so a partial write is never
+// observable, and a repeated upload costs nothing. It writes no document op.
+func (s *localDocsService) putBlob(data []byte) (string, error) {
+	s.mu.Lock()
+	blobs, closed := s.blobs, s.closed
+	s.mu.Unlock()
+	if closed {
+		return "", errLocalDocsClosed
+	}
+	if blobs == nil {
+		return "", errors.New("app: blob store unavailable")
+	}
+	return blobs.Put(data)
+}
+
+// blobRange reads one page of a blob from the durable store. offset and
+// length are byte positions, not document versions; the store reads only the
+// requested window.
+func (s *localDocsService) blobRange(blobID string, offset, length int64) ([]byte, int64, bool, error) {
+	s.mu.Lock()
+	blobs, closed := s.blobs, s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, 0, false, errLocalDocsClosed
+	}
+	if blobs == nil {
+		return nil, 0, false, blobstore.ErrNotFound
+	}
+	return blobs.GetRange(blobID, offset, length)
+}
+
+// chatsReferencingBlob lists the loaded chats whose items name blobID,
+// sorted. blob.put uses it to rescan only the queues a new blob can unblock.
+func (s *localDocsService) chatsReferencingBlob(blobID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || blobID == "" {
+		return nil
+	}
+	var out []string
+	for chatID, chat := range s.chats {
+		if chatReferencesBlob(chat, blobID) {
+			out = append(out, chatID)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// chatReferencesBlob reports whether any item of one chat carries blobID.
+func chatReferencesBlob(chat *doc.ChatDoc, blobID string) bool {
+	if chat == nil {
+		return false
+	}
+	for _, item := range chat.Items {
+		for _, ref := range item.Blobs {
+			if ref.BlobID == blobID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // The payloads below are the workspace op shapes in doc/workspace.go. The
 // pointers make "only changed fields" explicit in the JSON.
 type localProjectUpsert struct {
