@@ -362,6 +362,73 @@ final class SyncSessionTests: XCTestCase {
         XCTAssertEqual(try client.loadChatItems("c1").count, 0)
     }
 
+    // MARK: - Host scoping
+
+    /// The phone shares one workspace with several paired hosts. A session
+    /// with host A announces and pushes only A's documents; host B's chat is
+    /// neither offered nor written to A.
+    func testSessionScopesHelloAndPushesToThePairingHost() async throws {
+        let host = try makeDocs("host")
+        let hostKey = host.deviceID
+        let otherHostKey = "other-host-0001"
+        try host.upsertChat(
+            id: "mine", title: "Mine", hostID: hostKey,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.upsertChat(
+            id: "other", title: "Other", hostID: otherHostKey,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.appendChatItem(
+            "other", id: "other-item", kind: "assistant",
+            author: otherHostKey, text: "their history"
+        )
+
+        let client = try makeDocs("client")
+        try client.resetWorkspace(workspaceId: host.workspaceID)
+        try client.upsertChat(
+            id: "mine", title: "Mine", hostID: hostKey,
+            createdAt: 1, updatedAt: 1
+        )
+        try client.upsertChat(
+            id: "other", title: "Other", hostID: otherHostKey,
+            createdAt: 1, updatedAt: 1
+        )
+        let mineID = try client.appendChatItem(
+            "mine", kind: "user", author: client.deviceID, text: "mine local"
+        )
+        let otherID = try client.appendChatItem(
+            "other", kind: "user", author: client.deviceID, text: "other local"
+        )
+
+        let peer = FakeSyncPeer(docs: host)
+        peer.hostKey = hostKey
+        let session = SyncSession(
+            transport: peer,
+            docs: client,
+            workspaceID: host.workspaceID,
+            hostID: hostKey
+        )
+        await session.run()
+
+        XCTAssertEqual(
+            peer.helloDocs.keys.sorted(), ["chat-mine", "workspace"],
+            "hello must announce the workspace and only this host's chats"
+        )
+        XCTAssertEqual(
+            Set(peer.offeredDocs), ["chat-mine", "workspace"],
+            "the phone must only push this host's documents"
+        )
+        XCTAssertNotNil(
+            try host.loadChatItems("mine").first { $0.id == mineID },
+            "the host's own chat still receives the phone's queued row"
+        )
+        XCTAssertNil(
+            try host.loadChatItems("other").first { $0.id == otherID },
+            "another host's chat must never be pushed to this host"
+        )
+    }
+
     // MARK: - Attachments (spec 8.2/8.4)
 
     func testPostSyncFetchesMissingBoundChatBlobs() async throws {
@@ -543,6 +610,8 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
     private var calls = 0
     private var chunksSent = 0
     private var chunksReceived = 0
+    private var helloDocsValue: [String: VV] = [:]
+    private var offeredDocsValue: [String] = []
     private var reassembler = SyncChunkReassembler()
 
     init(
@@ -581,6 +650,20 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return chunksReceived
+    }
+
+    /// Documents the phone announced in its last hello.
+    var helloDocs: [String: VV] {
+        lock.lock()
+        defer { lock.unlock() }
+        return helloDocsValue
+    }
+
+    /// Documents the phone pushed or handed over as a snapshot.
+    var offeredDocs: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return offeredDocsValue
     }
 
     /// The host this peer speaks for. Sync-side blob work scopes itself to
@@ -655,6 +738,9 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
         guard hello.workspaceId == docs.workspaceID else {
             throw JijmClientError(code: "workspace_mismatch")
         }
+        lock.lock()
+        helloDocsValue = hello.docs
+        lock.unlock()
 
         var ids = Set(try docs.syncDocumentIDs())
         ids.formUnion(hello.docs.keys)
@@ -714,6 +800,9 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
 
     private func handleSnapshot(_ message: SyncMessage) throws -> [SyncMessage] {
         let snapshot = try message.decodePayload(SyncSnapshot.self)
+        lock.lock()
+        offeredDocsValue.append(snapshot.doc)
+        lock.unlock()
         do {
             try docs.syncImportSnapshot(
                 docID: snapshot.doc,
@@ -739,6 +828,9 @@ final class FakeSyncPeer: SyncClient, @unchecked Sendable {
             docID = value.doc
             ops = value.ops
         }
+        lock.lock()
+        offeredDocsValue.append(docID)
+        lock.unlock()
         try docs.syncApply(docID: docID, ops: ops)
         let vv = (try docs.syncVV(docID: docID)) ?? [:]
         return [try .make(SyncMessageType.ack, SyncAck(doc: docID, vv: vv))]

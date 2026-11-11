@@ -1995,16 +1995,64 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     // MARK: - Document sync
 
-    /// One round trip of the M3 sync protocol. The host handles every message
-    /// in order and returns the frames it produced; a workspace mismatch is
-    /// reported as the error code "workspace_mismatch".
+    /// One logical round trip of the M3 sync protocol. The host handles every
+    /// message in order and returns the frames it produced; a workspace
+    /// mismatch is reported as the error code "workspace_mismatch".
+    ///
+    /// A logical exchange can exceed one encrypted frame in both directions:
+    /// outbound messages are split into request pages of whole messages, and
+    /// a reply that is too large arrives as several results linked by
+    /// `more`, each continuation carrying an empty messages array. Both are
+    /// folded back into one array so callers never see the paging.
     func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
-        let result = try await request(
-            "sync",
-            params: ["messages": .array(messages.map(\.jsonValue))]
-        )
-        return try result.decode(SyncResult.self).messages
+        var collected: [SyncMessage] = []
+        for page in try syncRequestPages(for: messages) {
+            var outbound = page
+            while true {
+                let result = try await request(
+                    "sync",
+                    params: ["messages": .array(outbound.map(\.jsonValue))]
+                )
+                let reply = try result.decode(SyncPageResult.self)
+                collected.append(contentsOf: reply.messages)
+                guard reply.more == true else { break }
+                outbound = []
+            }
+        }
+        return collected
     }
+
+    /// Splits a batch so each request's encoded messages stay under a
+    /// conservative JSON budget; a single message larger than the budget
+    /// still travels alone, never split.
+    private func syncRequestPages(
+        for messages: [SyncMessage]
+    ) throws -> [[SyncMessage]] {
+        guard !messages.isEmpty else { return [[]] }
+        let budget = 512 * 1024
+        var pages: [[SyncMessage]] = []
+        var current: [SyncMessage] = []
+        var currentBytes = 0
+        for message in messages {
+            let size = try JSONEncoder().encode(message).count
+            if !current.isEmpty, currentBytes + size > budget {
+                pages.append(current)
+                current = []
+                currentBytes = 0
+            }
+            current.append(message)
+            currentBytes += size
+        }
+        pages.append(current)
+        return pages
+    }
+}
+
+/// One page of a `sync` result. `more` is absent on hosts that fit the whole
+/// reply in one frame.
+private struct SyncPageResult: Decodable {
+    var messages: [SyncMessage]
+    var more: Bool?
 }
 
 extension JijmClient: SyncClient {}

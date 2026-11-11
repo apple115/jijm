@@ -157,6 +157,9 @@ final class AppModel {
         var value: NSObjectProtocol?
     }
     private let fetchedBlobsToken = NotificationToken()
+    /// Holds the workspace-applied notification token, so a remote delete
+    /// re-projects the running app instead of waiting for a relaunch.
+    private let workspaceSyncToken = NotificationToken()
 
     private enum ChatAttention: Equatable {
         case approval
@@ -247,6 +250,15 @@ final class AppModel {
                 self?.refreshFetchedBlobs(hostID: hostID)
             }
         }
+        workspaceSyncToken.value = NotificationCenter.default.addObserver(
+            forName: .jijmSyncSessionAppliedWorkspace,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyWorkspaceProjection()
+            }
+        }
         if resolvedPool == nil, let localDocs, let client,
            let syncClient = client as? any SyncClient {
             syncCoordinator = SyncCoordinator(
@@ -278,6 +290,9 @@ final class AppModel {
 
     deinit {
         if let token = fetchedBlobsToken.value {
+            NotificationCenter.default.removeObserver(token)
+        }
+        if let token = workspaceSyncToken.value {
             NotificationCenter.default.removeObserver(token)
         }
     }
@@ -472,6 +487,50 @@ final class AppModel {
             }
         chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         rebuildFilters()
+    }
+
+    /// Re-projects the workspace after a sync session applied remote snapshot
+    /// or ops. Rows that were deleted or are missing leave the list, their
+    /// cached thread and per-chat state go, and a selection inside one of
+    /// them is closed instead of leaving the reader in a dead chat.
+    private func applyWorkspaceProjection() {
+        guard let docs else { return }
+        let snapshot = docs.workspaceSnapshot()
+        restoreFromDocs()
+
+        let live = Set(snapshot.chats.filter { !$0.value.deleted }.map(\.key))
+        let dropped = Set(threads.keys).union(chatVersions.keys)
+            .subtracting(live)
+        for chatID in dropped {
+            threads.removeValue(forKey: chatID)
+            loadedThreadIDs.remove(chatID)
+        }
+        chatVersions = Dictionary(uniqueKeysWithValues:
+            chatVersions.filter { live.contains($0.key) }
+        )
+        chatSettings = Dictionary(uniqueKeysWithValues:
+            chatSettings.filter { live.contains($0.key) }
+        )
+        seenAttention = Dictionary(uniqueKeysWithValues:
+            seenAttention.filter { live.contains($0.key) }
+        )
+        loadedThreadIDs = Set(loadedThreadIDs.filter { live.contains($0) })
+        let prefixes = dropped.map { $0 + "\u{1F}" }
+        chatImages = Dictionary(uniqueKeysWithValues:
+            chatImages.filter { key, _ in
+                !prefixes.contains { key.hasPrefix($0) }
+            }
+        )
+        chatImagesLoading = Set(chatImagesLoading.filter { key in
+            !prefixes.contains { key.hasPrefix($0) }
+        })
+        chatImageOrder.removeAll { key in
+            prefixes.contains { key.hasPrefix($0) }
+        }
+        if let current = currentChatID, !live.contains(current) {
+            currentChatID = nil
+        }
+        applyHostStatesToChats()
     }
 
     /// The last non-empty item text, first line only, for the list row.
@@ -1028,14 +1087,27 @@ final class AppModel {
         for item in items {
             let fields = Self.fields(from: item)
             do {
-                if try docs.chatItemExists(chatID, itemID: item.id) {
+                if let storedAuthor = try docs.chatItemAuthor(
+                    chatID, itemID: item.id
+                ) {
+                    // A row this phone queued keeps its chunk stream; a row
+                    // another device authored stores text in the LWW override
+                    // so its chunk never materializes twice beside the peer's.
+                    let peerAuthored = storedAuthor != docs.deviceID
                     if let text = item.text {
-                        try docs.setChatItemText(chatID, itemID: item.id, text: text)
+                        try docs.setChatItemText(
+                            chatID,
+                            itemID: item.id,
+                            text: text,
+                            asOverride: peerAuthored
+                        )
                     }
                     if !fields.isEmpty {
                         try docs.setChatItemFields(chatID, itemID: item.id, fields: fields)
                     }
                 } else {
+                    // Rows arrive from the host's live projection; only rows
+                    // this phone appended itself write a local text chunk.
                     try docs.appendChatItem(
                         chatID,
                         id: item.id,
@@ -1043,7 +1115,8 @@ final class AppModel {
                         author: author,
                         createdMs: createdMs,
                         text: item.text,
-                        fields: fields
+                        fields: fields,
+                        textAsOverride: true
                     )
                 }
                 if let state = item.execState {

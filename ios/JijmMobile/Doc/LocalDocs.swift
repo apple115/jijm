@@ -118,7 +118,14 @@ final class LocalDocs: @unchecked Sendable {
     /// lock.
     let blobs: BlobStore
     let deviceID: String
-    private(set) var workspaceID: String
+    /// The workspace id, read under the same lock as every writer. A sync
+    /// trigger must never observe the previous workspace while an adoption
+    /// reset is installing the new one.
+    var workspaceID: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return workspace.workspaceId
+    }
     /// Chat documents that could not be read at open. The rest of the local
     /// layer stays usable and the damaged document keeps failing on access.
     private(set) var loadWarning: String?
@@ -192,7 +199,6 @@ final class LocalDocs: @unchecked Sendable {
         self.store = store
         self.deviceID = deviceID
         self.workspace = workspace
-        self.workspaceID = workspace.workspaceId
         self.now = now
         self.compactOpLimit = compactOpLimit
         self.compactByteLimit = compactByteLimit
@@ -447,6 +453,11 @@ final class LocalDocs: @unchecked Sendable {
 
     /// Appends one row and its initial text, blobs and LWW fields. The
     /// returned id is the document item id, reused when `id` is supplied.
+    ///
+    /// `textAsOverride` stores the text in the LWW `text_override` field
+    /// instead of this device's chunk stream. A row projected from a peer's
+    /// live event uses it: the peer already carries a chunk for the same item
+    /// id, and two chunks would concatenate into duplicated text after sync.
     @discardableResult
     func appendChatItem(
         _ chatID: String,
@@ -456,7 +467,8 @@ final class LocalDocs: @unchecked Sendable {
         createdMs: Int64? = nil,
         text: String? = nil,
         blobs: [BlobRef] = [],
-        fields: [String: JSONValue] = [:]
+        fields: [String: JSONValue] = [:],
+        textAsOverride: Bool = false
     ) throws -> String {
         lock.lock()
         defer { lock.unlock() }
@@ -472,12 +484,20 @@ final class LocalDocs: @unchecked Sendable {
         try appendChatOp(chatID, "item.add", add)
 
         if let text, !text.isEmpty {
-            var chunk = Payload()
-            chunk.id = itemID
-            chunk.device = deviceID
-            chunk.seq = 1
-            chunk.text = text
-            try appendChatOp(chatID, "item.text", chunk)
+            if textAsOverride {
+                var field = Payload()
+                field.id = itemID
+                field.field = "text_override"
+                field.value = .string(text)
+                try appendChatOp(chatID, "item.field", field)
+            } else {
+                var chunk = Payload()
+                chunk.id = itemID
+                chunk.device = deviceID
+                chunk.seq = 1
+                chunk.text = text
+                try appendChatOp(chatID, "item.text", chunk)
+            }
         }
 
         for blob in blobs {
@@ -504,7 +524,13 @@ final class LocalDocs: @unchecked Sendable {
     /// Appends only the suffix when the text grows; any other change becomes
     /// the LWW `text_override` field, so a rewrite never duplicates the
     /// materialized text.
-    func setChatItemText(_ chatID: String, itemID: String, text: String) throws {
+    ///
+    /// `asOverride` always writes the LWW field, growth included. A row
+    /// authored by another device uses it: a suffix chunk would sit beside
+    /// the peer's chunk for the same item id and materialize twice.
+    func setChatItemText(
+        _ chatID: String, itemID: String, text: String, asOverride: Bool = false
+    ) throws {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
@@ -517,7 +543,7 @@ final class LocalDocs: @unchecked Sendable {
         if text == current { return }
 
         let overridden = item.fields?["text_override"] != nil
-        if !overridden, text.hasPrefix(current) {
+        if !asOverride, !overridden, text.hasPrefix(current) {
             let suffix = String(text.dropFirst(current.count))
             if !suffix.isEmpty {
                 var payload = Payload()
@@ -535,6 +561,17 @@ final class LocalDocs: @unchecked Sendable {
         payload.field = "text_override"
         payload.value = .string(text)
         try appendChatOp(chatID, "item.field", payload)
+    }
+
+    /// The stored row's author, nil when the document has no such item. The
+    /// live projection uses it to tell this phone's queued rows (which keep
+    /// their chunk stream) from rows another device authored.
+    func chatItemAuthor(_ chatID: String, itemID: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard Self.validChatID(chatID) else { throw LocalDocsError.invalidChatID(chatID) }
+        return try chatDocument(chatID).items[itemID]?.author
     }
 
     /// Updates several LWW fields in one call, one op per field.
@@ -646,11 +683,20 @@ final class LocalDocs: @unchecked Sendable {
     /// every non-deleted chat with a live workspace row that can be read.
     /// A chat document without a row is outside sync scope.
     func syncDocumentIDs() throws -> [String] {
+        try syncDocumentIDs(forHost: nil)
+    }
+
+    /// Documents this store announces to one paired host: the workspace plus
+    /// live, readable chats whose workspace row names that host (spec 8.4).
+    /// A chat bound to another host is that host's document, not this
+    /// session's business. Nil or empty `hostID` keeps the legacy list.
+    func syncDocumentIDs(forHost hostID: String?) throws -> [String] {
         lock.lock()
         defer { lock.unlock() }
         try ensureOpen()
         var ids = [Self.syncWorkspaceDocID]
         for (id, meta) in workspace.chats where !meta.deleted {
+            if let hostID, !hostID.isEmpty, meta.hostId != hostID { continue }
             do {
                 _ = try chatDocument(id)
                 ids.append("chat-\(id)")
@@ -760,9 +806,10 @@ final class LocalDocs: @unchecked Sendable {
                     "workspace snapshot schema \(snapshot.schema)"
                 )
             }
-            guard !workspaceID.isEmpty, snapshot.workspaceId == workspaceID else {
+            guard !workspace.workspaceId.isEmpty,
+                  snapshot.workspaceId == workspace.workspaceId else {
                 throw LocalDocsError.invalidPayload(
-                    "workspace snapshot id \(snapshot.workspaceId) does not match \(workspaceID)"
+                    "workspace snapshot id \(snapshot.workspaceId) does not match \(workspace.workspaceId)"
                 )
             }
             guard snapshot.vv.covers(workspace.vv) else {
@@ -844,7 +891,7 @@ final class LocalDocs: @unchecked Sendable {
               hostWorkspace.workspaceId == targetWorkspaceID else {
             throw LocalDocsError.adoptionRefused("host 工作区 id 不匹配")
         }
-        guard targetWorkspaceID != workspaceID else { return 0 }
+        guard targetWorkspaceID != workspace.workspaceId else { return 0 }
 
         var preserved: [PreservedChatItem] = []
         var chatIDs = Set(workspace.chats.keys)
@@ -1070,7 +1117,6 @@ final class LocalDocs: @unchecked Sendable {
     private func resetWorkspaceLocked(workspaceId: String) throws {
         let fresh = WorkspaceDoc(workspaceId: workspaceId, createdAt: now())
         workspace = fresh
-        workspaceID = workspaceId
         workspaceOps = 0
         workspaceBytes = 0
         for id in chats.keys {

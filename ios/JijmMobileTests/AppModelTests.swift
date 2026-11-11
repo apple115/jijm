@@ -472,6 +472,17 @@ final class AppModelTests: XCTestCase {
         try LocalDocs(directory: docsURL, now: { [unowned self] in self.millis(self.now) })
     }
 
+    /// A second store standing in for the paired host, under the test's own
+    /// temporary directory so tearDown removes it.
+    private func makeHostDocs() throws -> LocalDocs {
+        let url = docsURL.deletingLastPathComponent()
+            .appendingPathComponent("host-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true
+        )
+        return try LocalDocs(directory: url)
+    }
+
     private func date(hoursAgo: Double) -> Date {
         now.addingTimeInterval(-hoursAgo * 3600)
     }
@@ -970,6 +981,140 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(item.bool("tool_done"), true)
         XCTAssertEqual(item.bool("tool_ok"), true)
         try docs.close()
+    }
+
+    // MARK: - Live rows from another device
+
+    /// A host row persisted from a live event must not add a phone chunk:
+    /// after the next document sync the host's chunk and the phone's chunk
+    /// would concatenate into "hellohello".
+    func testLiveHostRowTextDoesNotDuplicateAfterSync() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.appendChatItem(
+            "chat-live", id: "item-x", kind: "assistant",
+            author: host.deviceID, text: "hello"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
+            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
+        ])))
+
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        XCTAssertEqual(try docs.loadChatItems("chat-live").first?.text, "hello")
+        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello")
+    }
+
+    /// A live delta grows the host row on the phone. That growth must extend
+    /// the LWW override instead of appending a local text chunk.
+    func testLiveHostTextGrowthExtendsOverrideNotChunks() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.appendChatItem(
+            "chat-live", id: "item-x", kind: "assistant",
+            author: host.deviceID, text: "hello world"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
+            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
+        ])))
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-live",
+            baseVersion: 1,
+            version: 2,
+            upsert: [ChatItemPayload(
+                id: "item-x", kind: "assistant", text: "hello world"
+            )]
+        )))
+
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        let stored = try XCTUnwrap(try docs.loadChatItems("chat-live").first)
+        XCTAssertEqual(stored.text, "hello world")
+        XCTAssertFalse(
+            stored.textChunks.contains { $0.device == docs.deviceID },
+            "a host row must not carry phone-authored text chunks"
+        )
+        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello world")
+    }
+
+    // MARK: - Remote workspace changes
+
+    /// A chat deleted on the host must leave the running app, not only the
+    /// next launch: the workspace tombstone prunes the document during sync,
+    /// and the projection must follow it and drop the cached thread.
+    func testRemoteChatDeleteLeavesProjectionAndThreads() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 2
+        )
+        try host.appendChatItem(
+            "chat-x", id: "host-row", kind: "assistant",
+            author: host.deviceID, text: "will vanish"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 2
+        )
+        try docs.appendChatItem(
+            "chat-x", id: "cached-row", kind: "assistant",
+            author: host.deviceID, text: "cached"
+        )
+
+        model.handle(.chats(ChatsEventPayload(version: 1, chats: [
+            ChatSummaryPayload(id: "chat-x", title: "Deleted later", updatedMS: 2)
+        ])))
+        await model.openChat("chat-x")
+        XCTAssertEqual(model.chat(id: "chat-x")?.title, "Deleted later")
+        XCTAssertEqual(model.currentChatID, "chat-x")
+        XCTAssertEqual(model.messages(for: "chat-x").map(\.id), ["cached-row"])
+
+        try host.deleteChat(id: "chat-x")
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID,
+            hostID: host.deviceID
+        )
+        await session.run()
+
+        await waitUntil("the deleted chat leaves the projection") {
+            self.model.chat(id: "chat-x") == nil
+                && self.model.currentChatID == nil
+        }
+        XCTAssertNil(model.chat(id: "chat-x"))
+        XCTAssertNil(model.currentChatID)
+        XCTAssertNil(model.threads["chat-x"])
     }
 
     func testOfflineSendAppendsLocalItemAndSurvivesRelaunch() async throws {
@@ -2565,6 +2710,22 @@ final class AppModelTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertEqual(model.chatImages[key], data)
+    }
+
+    /// Polls a main-actor condition until it holds or the timeout expires.
+    /// Used for work delivered through the main queue, where XCTest
+    /// expectations alone do not guarantee the model observed it.
+    private func waitUntil(
+        _ description: String,
+        timeout: TimeInterval = 2,
+        _ condition: @escaping @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition(), description)
     }
 
     private func waitForBlobUploads(

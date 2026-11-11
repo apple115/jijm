@@ -6,6 +6,11 @@ extension Notification.Name {
     /// names the host whose chats may have changed.
     static let jijmSyncSessionFetchedBlobs =
         Notification.Name("jijm.sync.sessionFetchedBlobs")
+    /// Posted after a sync session applied a workspace snapshot or ops, so
+    /// an already-running app re-projects rows that were deleted remotely.
+    /// `userInfo["workspaceID"]` names the workspace that changed.
+    static let jijmSyncSessionAppliedWorkspace =
+        Notification.Name("jijm.sync.sessionAppliedWorkspace")
 }
 
 /// One sequential sync session with the paired host (spec 8.3). A session
@@ -20,6 +25,9 @@ actor SyncSession {
     /// The workspace carried by the pairing link. Empty means an old link;
     /// sync stays off rather than guessing.
     private let workspaceID: String
+    /// The paired host's stable id. When set, hello and outbound offers are
+    /// scoped to this host's chats; nil keeps the legacy unscoped exchange.
+    private let hostID: String?
     private let onNotice: @Sendable (SyncNotice) -> Void
 
     private var running = false
@@ -28,6 +36,13 @@ actor SyncSession {
     /// Host vectors learned during this session, keyed by document. Used to
     /// push restored adoption items before the connection goes idle.
     private var hostVVByDoc: [String: VV] = [:]
+    /// Documents this session may offer to the paired host. Nil keeps the
+    /// legacy unscoped exchange. Pulls and imports stay unfiltered: a host's
+    /// first snapshot may arrive before the workspace row names it.
+    private var outboundDocIDs: Set<String>?
+    /// Whether the workspace document changed during this session, so the
+    /// app re-projects after the exchange.
+    private var workspaceApplied = false
     /// Attachment transfers already running in this session, so two chats
     /// that reference the same bytes share one transfer.
     private var fetchingBlobIDs: Set<String> = []
@@ -37,11 +52,13 @@ actor SyncSession {
         transport: any SyncClient,
         docs: LocalDocs,
         workspaceID: String,
+        hostID: String? = nil,
         onNotice: @escaping @Sendable (SyncNotice) -> Void = { _ in }
     ) {
         self.transport = transport
         self.docs = docs
         self.workspaceID = workspaceID
+        self.hostID = hostID
         self.onNotice = onNotice
     }
 
@@ -71,6 +88,8 @@ actor SyncSession {
         // chunk transfer from an older connection is never resumed.
         reassembler = SyncChunkReassembler()
         hostVVByDoc = [:]
+        outboundDocIDs = nil
+        workspaceApplied = false
         fetchingBlobIDs = []
         uploadingBlobIDs = []
 
@@ -96,7 +115,20 @@ actor SyncSession {
                 skipped.insert(LocalDocs.syncWorkspaceDocID)
             }
 
+            // Adoption just replaced the workspace rows, so the host's scope
+            // is read only after it landed.
+            if let hostID = hostID, !hostID.isEmpty {
+                outboundDocIDs = Set(try docs.syncDocumentIDs(forHost: hostID))
+            }
+
             try await exchange(plan: plan, skipping: skipped)
+            if workspaceApplied {
+                NotificationCenter.default.post(
+                    name: .jijmSyncSessionAppliedWorkspace,
+                    object: nil,
+                    userInfo: ["workspaceID": workspaceID]
+                )
+            }
 
             if docs.hasPendingAdoption {
                 let restored = try docs.restorePendingAdoption()
@@ -109,7 +141,8 @@ actor SyncSession {
                     // another reconnect. The vectors were learned while the
                     // plan was exchanged above.
                     for planDoc in plan.docs
-                    where planDoc.doc != LocalDocs.syncWorkspaceDocID {
+                    where planDoc.doc != LocalDocs.syncWorkspaceDocID
+                        && isOutboundInScope(planDoc.doc) {
                         try await pushLocalOps(
                             docID: planDoc.doc,
                             hostVV: hostVVByDoc[planDoc.doc] ?? planDoc.vv
@@ -190,6 +223,7 @@ actor SyncSession {
             hostWorkspace: hostWorkspace
         )
         try docs.syncImportSnapshot(docID: LocalDocs.syncWorkspaceDocID, data: data)
+        workspaceApplied = true
         ConnectionLog.shared.info(
             "sync adopted workspace=\(workspaceID) preserved_items=\(preserved)"
         )
@@ -213,10 +247,11 @@ actor SyncSession {
 
     private func exchangeDocument(_ planDoc: SyncPlanDoc) async throws {
         let docID = planDoc.doc
+        let outbound = isOutboundInScope(docID)
 
         // The host has nothing for this document: push our complete state.
         guard !planDoc.vv.isEmpty else {
-            if let ackVV = try await pushSnapshotIfPresent(docID: docID) {
+            if outbound, let ackVV = try await pushSnapshotIfPresent(docID: docID) {
                 hostVVByDoc[docID] = ackVV
             }
             return
@@ -237,12 +272,19 @@ actor SyncSession {
             hostVV = result.hostVV
             switch result.outcome {
             case .applied:
-                if let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
+                if outbound,
+                   let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
                     hostVV = ackVV
                 }
                 hostVVByDoc[docID] = hostVV
                 return
             case .rejected:
+                // Another host's chat is pulled for convergence but never
+                // pushed here: its own host owns the write.
+                guard outbound else {
+                    hostVVByDoc[docID] = hostVV
+                    return
+                }
                 // The host's snapshot does not cover local writes. Push what
                 // the host lacks, then pull a snapshot that now covers both.
                 if let ackVV = try await pushLocalOps(docID: docID, hostVV: hostVV) {
@@ -258,6 +300,13 @@ actor SyncSession {
         ConnectionLog.shared.error(
             "sync snapshot handshake did not settle doc=\(docID)"
         )
+    }
+
+    /// Whether this document may be offered to the paired host. The
+    /// workspace always may; a chat only when its row names that host.
+    private func isOutboundInScope(_ docID: String) -> Bool {
+        guard let outboundDocIDs else { return true }
+        return outboundDocIDs.contains(docID)
     }
 
     private enum PullOutcome {
@@ -281,6 +330,9 @@ actor SyncSession {
                 guard ops.doc == docID else { continue }
                 sawPayload = true
                 try docs.syncApply(docID: docID, ops: ops.ops)
+                if docID == LocalDocs.syncWorkspaceDocID, !ops.ops.isEmpty {
+                    workspaceApplied = true
+                }
                 outcome = .applied
             case SyncMessageType.snapshot:
                 let snapshot = try message.decodePayload(SyncSnapshot.self)
@@ -299,6 +351,9 @@ actor SyncSession {
                     )
                     hostVV = snapshot.vv
                     outcome = .applied
+                    if docID == LocalDocs.syncWorkspaceDocID {
+                        workspaceApplied = true
+                    }
                 } catch LocalDocsError.snapshotStale {
                     // A local write landed between the coverage check and the
                     // import. The store is untouched; treat it as a rejection.
@@ -540,7 +595,7 @@ actor SyncSession {
 
     private func localHelloDocs() throws -> [String: VV] {
         var result: [String: VV] = [:]
-        for docID in try docs.syncDocumentIDs() {
+        for docID in try docs.syncDocumentIDs(forHost: hostID) {
             if let vv = try docs.syncVV(docID: docID) {
                 result[docID] = vv
             }
@@ -692,6 +747,7 @@ actor SyncCoordinator {
             transport: transport,
             docs: docs,
             workspaceID: pairing.workspaceID ?? "",
+            hostID: pairing.hostKey,
             onNotice: onNotice
         )
         await session.run()

@@ -428,6 +428,59 @@ final class LocalDocsTests: XCTestCase {
         XCTAssertEqual(reopened.workspaceSnapshot().projects["p1"]?.name, "one")
     }
 
+    // MARK: - Concurrency
+
+    /// Sync reads the workspace id while an adoption reset may rewrite it.
+    /// The read must serialize with the reset instead of observing the
+    /// previous workspace while the new one is being installed.
+    func testWorkspaceIDReadSerializesWithReset() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let gate = ResetNowGate()
+        let resetEntered = DispatchSemaphore(value: 0)
+        let releaseReset = DispatchSemaphore(value: 0)
+        let docs = try LocalDocs(directory: directory, now: {
+            // The reset's fresh document is created while it holds the store
+            // lock; parking here keeps the lock held deterministically.
+            if gate.take() {
+                resetEntered.signal()
+                releaseReset.wait()
+            }
+            return 1_760_000_000_000
+        })
+        defer { try? docs.close() }
+
+        let newID = "0123456789abcdef"
+        XCTAssertNotEqual(docs.workspaceID, newID)
+
+        gate.arm()
+        let resetFinished = expectation(description: "workspace reset finished")
+        DispatchQueue.global().async {
+            try? docs.resetWorkspace(workspaceId: newID)
+            resetFinished.fulfill()
+        }
+        XCTAssertEqual(resetEntered.wait(timeout: .now() + 2), .success)
+
+        let observed = LockedStringBox()
+        let readFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            observed.set(docs.workspaceID)
+            readFinished.signal()
+        }
+        let returnedWhileLocked =
+            readFinished.wait(timeout: .now() + 0.5) == .success
+        releaseReset.signal()
+        if !returnedWhileLocked {
+            XCTAssertEqual(readFinished.wait(timeout: .now() + 2), .success)
+        }
+        wait(for: [resetFinished], timeout: 2)
+        XCTAssertFalse(
+            returnedWhileLocked,
+            "a workspace id read must wait for the reset lock"
+        )
+        XCTAssertEqual(observed.get(), newID)
+    }
+
     // MARK: - Helpers
 
     private func makeDirectory() throws -> URL {
@@ -446,5 +499,43 @@ final class LocalDocsTests: XCTestCase {
         value.count == 16 && value.utf8.allSatisfy {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
         }
+    }
+}
+
+/// One-shot flag: the injected clock parks the first reset inside the store
+/// lock, then behaves normally.
+private final class ResetNowGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armed = false
+
+    func arm() {
+        lock.lock()
+        armed = true
+        lock.unlock()
+    }
+
+    func take() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = armed
+        armed = false
+        return value
+    }
+}
+
+private final class LockedStringBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+
+    func set(_ new: String) {
+        lock.lock()
+        value = new
+        lock.unlock()
+    }
+
+    func get() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }
