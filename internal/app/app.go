@@ -450,10 +450,20 @@ type App struct {
 	mobilePairing     mobilePairingState
 	mobileLastError   string
 	mobilePublishStop chan struct{}
+	// mobileLoaded records that mobile.json was read, so the headless CLI can
+	// inspect or pair before Start without loading it twice.
+	mobileLoaded bool
 	// mobileHostAddrs is the interface list sampled when the listener last
 	// started or a pairing link was built; the status row must not walk the
 	// interfaces every frame.
 	mobileHostAddrs []string
+
+	// headlessStop ends the serial executor that stands in for the window's
+	// UI thread (headless.go). headlessDone closes when that executor exits,
+	// and headlessOwnsPost records that StartHeadless installed a.post.
+	headlessStop     chan struct{}
+	headlessDone     chan struct{}
+	headlessOwnsPost bool
 
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
@@ -683,6 +693,10 @@ func (a *App) startHCClient(ctx context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	// A headless app owns no window, so its executor must stop before the
+	// resources its callbacks read are closed. Wait for the callback in
+	// flight; queued work is abandoned on shutdown.
+	a.stopHeadless()
 	// Quitting stops the listener without clearing mobile.json's enabled
 	// flag, so the phone reconnects on the next launch.
 	a.stopMobile()

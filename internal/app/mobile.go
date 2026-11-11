@@ -818,8 +818,13 @@ func mobilePath() string {
 
 // loadMobileConfig installs mobile.json. A missing file is a first run and
 // leaves the listener disabled; a damaged file falls back to defaults and
-// reports one notice.
+// reports one notice. It loads once per App: the headless CLI reads the file
+// before Start and must not replace the devices it paired in between.
 func (a *App) loadMobileConfig() {
+	if a.mobileLoaded {
+		return
+	}
+	a.mobileLoaded = true
 	cfg := mobileConfig{Port: remote.DefaultPort}
 	path := mobilePath()
 	if path != "" {
