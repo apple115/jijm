@@ -347,13 +347,19 @@ func TestRunningItemInterruptedOnOpenThenRetryRunsOnce(t *testing.T) {
 	}
 
 	a := New("")
-	ui := newTestUILoop(a)
-	t.Cleanup(ui.stop)
 	a.runCtx = context.Background()
+	// Startup setup owns the state and must finish before any loop can run
+	// callbacks: open before the test UI loop exists, as StartHeadless does
+	// ("Start before the loop runs", headless.go).
 	a.openLocalDocuments()
 	if a.localDocs == nil {
 		t.Fatal("the host documents did not open")
 	}
+	ui := newTestUILoop(a)
+	t.Cleanup(ui.stop)
+	// The open-time scan was posted while no loop existed, so run it now on
+	// the loop, as the window would after Start returns.
+	ui.do(t, func() { a.onLocalDocumentChanged("") })
 	waitChatExecState(t, a.localDocs, chatID, itemID, "interrupted")
 
 	// The phone retries the interrupted row.

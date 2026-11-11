@@ -1148,6 +1148,12 @@ func (s *localDocsService) LoadWarning() error {
 // would accept messages the next local start never reads. It returns the
 // open error so pairing can refuse with a reason instead of building a link
 // without workspace identity.
+//
+// It must run where the app state is owned: its synchronous setup reads
+// a.chats while the executor scan installChatExecutor queues may append to
+// it. Startup opens before the UI/post loop runs callbacks (StartHeadless
+// starts its loop only after Start returns); the late pairing path calls it
+// on the state loop itself.
 func (a *App) openLocalDocuments() error {
 	if a.localDocs != nil {
 		return nil
