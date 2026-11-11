@@ -93,6 +93,69 @@ func TestBlobPutReassemblesChunks(t *testing.T) {
 	}
 }
 
+// TestBlobPutRejectsTooManyChunks covers the chunk-count bound: the byte cap
+// alone lets a client accumulate unbounded one-byte map entries, so a
+// transfer past its chunk cap is refused and dropped.
+func TestBlobPutRejectsTooManyChunks(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	id := blobTestID(t, []byte("chunk cap"))
+
+	for seq := 0; seq < maxBlobChunksPerTransfer; seq++ {
+		resp := client.request(t, "blob.put", map[string]any{
+			"id": id, "transfer_id": "t-cap", "seq": seq, "final": false,
+			"data": []byte{byte(seq)},
+		})
+		if !resp.OK {
+			t.Fatalf("chunk %d refused before the cap: %+v", seq, resp.Error)
+		}
+	}
+	resp := client.request(t, "blob.put", map[string]any{
+		"id": id, "transfer_id": "t-cap", "seq": maxBlobChunksPerTransfer, "final": false,
+		"data": []byte("over"),
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("chunk past the cap = %+v, want bad_request", resp.Error)
+	}
+	backend.mu.Lock()
+	_, stored := backend.blobs[id]
+	backend.mu.Unlock()
+	if stored {
+		t.Fatal("an over-cap transfer reached the backend")
+	}
+}
+
+// TestBlobPutAcceptsFullSizeTransfer is the other side of the chunk bound: a
+// legitimate 32 MiB upload in 512 KiB chunks still assembles and stores.
+func TestBlobPutAcceptsFullSizeTransfer(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	data := make([]byte, MaxBlobBytes)
+	for i := range data {
+		data[i] = byte(i % 251)
+	}
+	id := blobTestID(t, data)
+	chunks := MaxBlobBytes / MaxBlobPutChunkBytes
+	for seq := 0; seq < chunks; seq++ {
+		start := seq * MaxBlobPutChunkBytes
+		end := start + MaxBlobPutChunkBytes
+		resp := client.request(t, "blob.put", map[string]any{
+			"id": id, "transfer_id": "t-full-size", "seq": seq,
+			"final": seq == chunks-1, "data": data[start:end],
+		})
+		if !resp.OK {
+			t.Fatalf("chunk %d of a full-size transfer failed: %+v", seq, resp.Error)
+		}
+	}
+	backend.mu.Lock()
+	got := append([]byte(nil), backend.blobs[id]...)
+	backend.mu.Unlock()
+	if !bytes.Equal(got, data) {
+		t.Fatalf("stored %d bytes, want the %d-byte upload", len(got), len(data))
+	}
+}
+
 // TestBlobPutOutOfOrderAndDuplicateAreSafe covers hostile or retried chunk
 // order: a later chunk may arrive first, an identical duplicate is a no-op,
 // and a final chunk with a gap is refused until the gap is filled.

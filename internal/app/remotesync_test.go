@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -681,6 +682,253 @@ func TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync(t *testing.T) {
 	}
 }
 
+// fixedReplySyncBackend answers every sync batch with a fixed reply and
+// records the batches it received, so the paging tests can assert what
+// actually crossed the wire without running a document engine.
+type fixedReplySyncBackend struct {
+	remote.Backend // nil: these tests only use sync
+	mu             sync.Mutex
+	batches        [][]localsync.Message
+	reply          []localsync.Message
+}
+
+func (b *fixedReplySyncBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.batches = append(b.batches, append([]localsync.Message(nil), messages...))
+	return append([]localsync.Message(nil), b.reply...), nil
+}
+
+func (b *fixedReplySyncBackend) received() [][]localsync.Message {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([][]localsync.Message, len(b.batches))
+	for i, batch := range b.batches {
+		out[i] = append([]localsync.Message(nil), batch...)
+	}
+	return out
+}
+
+// chunkAckSyncBackend models the host engine's chunk handling: it folds
+// sync.chunk frames until a transfer completes and only then answers with the
+// fixed reply. It records every raw batch so a test can prove the request was
+// paged.
+type chunkAckSyncBackend struct {
+	remote.Backend // nil: these tests only use sync
+	mu             sync.Mutex
+	batches        [][]localsync.Message
+	reassembler    localsync.Reassembler
+	reassembled    []byte
+	complete       bool
+	reply          []localsync.Message
+}
+
+func (b *chunkAckSyncBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.batches = append(b.batches, append([]localsync.Message(nil), messages...))
+	for _, msg := range messages {
+		if msg.Type != localsync.TypeChunk {
+			return nil, fmt.Errorf("test backend got %s, want sync.chunk", msg.Type)
+		}
+		var chunk localsync.Chunk
+		if err := msg.Decode(&chunk); err != nil {
+			return nil, err
+		}
+		payload, done, err := b.reassembler.Add(chunk)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			b.reassembled = append([]byte(nil), payload...)
+			b.complete = true
+		}
+	}
+	if !b.complete {
+		return []localsync.Message{}, nil
+	}
+	return append([]localsync.Message(nil), b.reply...), nil
+}
+
+func (b *chunkAckSyncBackend) result() (batches int, payload []byte, complete bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.batches), append([]byte(nil), b.reassembled...), b.complete
+}
+
+// startRemoteSyncTestServer runs a real listener over an arbitrary backend.
+func startRemoteSyncTestServer(t *testing.T, backend remote.Backend) (*remote.Server, []byte, remote.Device) {
+	t.Helper()
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		t.Fatalf("GenerateCertificate: %v", err)
+	}
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	srv := remote.New(remote.Config{
+		Addr:    "127.0.0.1:0",
+		Port:    remote.DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []remote.Device{device},
+	}, backend, func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, certPEM, device
+}
+
+// dialRemoteTestClient opens a real remote.Client against a loopback server.
+func dialRemoteTestClient(t *testing.T, srv *remote.Server, certPEM []byte, device remote.Device, requestTimeout time.Duration) *remote.Client {
+	t.Helper()
+	addr, ok := srv.Addr().(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("server address %T is not UDP", srv.Addr())
+	}
+	fingerprint, err := remote.CertificateFingerprint(certPEM)
+	if err != nil {
+		t.Fatalf("CertificateFingerprint: %v", err)
+	}
+	client, err := remote.Dial(context.Background(), remote.ClientConfig{
+		Addrs:           []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(addr.Port))},
+		CertFingerprint: fingerprint,
+		DeviceID:        device.ID,
+		DeviceName:      "Mac client",
+		PSK:             device.PSK,
+		RequestTimeout:  requestTimeout,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// pagedSyncMessage builds a sync message whose encoded form is about size
+// bytes. The payload shape is irrelevant to the paging tests.
+func pagedSyncMessage(t *testing.T, size int, tag string) localsync.Message {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"doc": "chat-" + tag,
+		"pad": strings.Repeat("x", size),
+	})
+	if err != nil {
+		t.Fatalf("marshal %s message: %v", tag, err)
+	}
+	return localsync.Message{Type: localsync.TypeOps, Payload: raw}
+}
+
+// TestRemoteSyncSessionReassemblesPagedReply covers the client half of reply
+// paging: the host pages two 600 KiB messages, and the session drains every
+// page so the caller sees the whole logical reply.
+func TestRemoteSyncSessionReassemblesPagedReply(t *testing.T) {
+	first := pagedSyncMessage(t, 600<<10, "first")
+	second := pagedSyncMessage(t, 600<<10, "second")
+	backend := &fixedReplySyncBackend{reply: []localsync.Message{first, second}}
+	srv, certPEM, device := startRemoteSyncTestServer(t, backend)
+	client := dialRemoteTestClient(t, srv, certPEM, device, 3*time.Second)
+	session := &remoteSyncSession{client: client}
+
+	request, err := localsync.NewMessage(localsync.TypePull, localsync.Pull{Doc: "chat-1"})
+	if err != nil {
+		t.Fatalf("build pull: %v", err)
+	}
+	replies, err := session.call(context.Background(), []localsync.Message{request})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if len(replies) != 2 {
+		t.Fatalf("replies = %d, want both paged messages", len(replies))
+	}
+	if len(replies[0].Payload) != len(first.Payload) || len(replies[1].Payload) != len(second.Payload) {
+		t.Fatalf("reply payloads = %d/%d bytes, want %d/%d",
+			len(replies[0].Payload), len(replies[1].Payload), len(first.Payload), len(second.Payload))
+	}
+	if got := len(backend.received()); got != 1 {
+		t.Fatalf("backend batches = %d, want the one logical batch", got)
+	}
+}
+
+// TestRemoteSyncSessionPagesOversizeBatch covers the outbound half: a logical
+// message whose chunk frames together exceed one encrypted frame leaves as
+// several sync requests, reaches the backend whole, and the reply returns
+// intact.
+func TestRemoteSyncSessionPagesOversizeBatch(t *testing.T) {
+	ack, err := localsync.NewMessage(localsync.TypeAck, localsync.Ack{Doc: "chat-big"})
+	if err != nil {
+		t.Fatalf("build ack: %v", err)
+	}
+	backend := &chunkAckSyncBackend{reply: []localsync.Message{ack}}
+	srv, certPEM, device := startRemoteSyncTestServer(t, backend)
+	client := dialRemoteTestClient(t, srv, certPEM, device, 10*time.Second)
+	session := &remoteSyncSession{client: client}
+
+	big := pagedSyncMessage(t, 1200<<10, "big")
+	replies, err := session.call(context.Background(), []localsync.Message{big})
+	if err != nil {
+		t.Fatalf("call: %v", err)
+	}
+	if len(replies) != 1 || replies[0].Type != localsync.TypeAck {
+		t.Fatalf("replies = %+v, want the host's ack", replies)
+	}
+
+	batches, payload, complete := backend.result()
+	if batches < 2 {
+		t.Fatalf("backend batches = %d, want the oversize batch paged", batches)
+	}
+	if !complete {
+		t.Fatal("the backend never received the complete logical message")
+	}
+	var got localsync.Message
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("decode reassembled message: %v", err)
+	}
+	if got.Type != big.Type || string(got.Payload) != string(big.Payload) {
+		t.Fatalf("reassembled %s (%d bytes), want %s (%d bytes)",
+			got.Type, len(got.Payload), big.Type, len(big.Payload))
+	}
+}
+
+// TestRemoteSyncPagesThreeMiBSnapshot is the end-to-end paging contract: a
+// chat snapshot far larger than one frame round-trips through a real
+// remote.Server and remote.Client over loopback, and the client applies it.
+func TestRemoteSyncPagesThreeMiBSnapshot(t *testing.T) {
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	const chatID = "9f8e7d6c"
+	writeLocalChats(t, hostSvc, []Chat{{
+		ID: chatID, Title: "big", Created: 1762764001, Updated: 1762764001000,
+	}})
+	bigText := strings.Repeat("x", 3<<20)
+	appendChatText(t, hostSvc, chatID, "1111111111111111", ChatAssistant, bigText)
+
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _, certPEM := startRemoteHostTestServer(t, hostSvc, device)
+
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+	client := dialRemoteTestClient(t, srv, certPEM, device, 10*time.Second)
+	store := &clientSyncStore{svc: clientSvc, hostID: hostSvc.DeviceID()}
+	engine := localsync.New(store, clientSvc.WorkspaceID(), clientSvc.DeviceID())
+	session := newRemoteSyncSession(nil, client, engine, store)
+
+	docs, err := session.run(context.Background())
+	if err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	if docs == 0 {
+		t.Fatal("the session processed no documents")
+	}
+	if !chatHasText(t, clientSvc, chatID, bigText) {
+		t.Fatal("the client did not apply the 3 MiB snapshot")
+	}
+}
+
 // TestRemoteSyncSessionAnnouncesOnlyBoundChats drives a real client engine's
 // hello: the announcement a remote host receives carries the workspace and the
 // chats bound to that host, never a local or another host's chat document.
@@ -711,5 +959,51 @@ func TestRemoteSyncSessionAnnouncesOnlyBoundChats(t *testing.T) {
 	}
 	if len(hello.Docs) != 2 {
 		t.Fatalf("hello docs = %v, want only the workspace and the bound chat", hello.Docs)
+	}
+}
+
+// TestPairingURIUsesAdoptedWorkspaceID covers a host that joined a peer's
+// workspace after its listener cached the original id at startup: a link
+// generated now must name the adopted workspace, or the phone would be sent
+// to the wrong document set.
+func TestPairingURIUsesAdoptedWorkspaceID(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	originalID := svc.WorkspaceID()
+	const adoptedID = "fedcba9876543210"
+	if err := svc.AdoptWorkspace(adoptedID); err != nil {
+		t.Fatalf("AdoptWorkspace: %v", err)
+	}
+
+	a := New("")
+	a.localDocs = svc
+	device, err := remote.NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := remote.New(remote.Config{
+		Port:    remote.DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []remote.Device{device},
+		// What the listener cached when it started, before the adoption.
+		WorkspaceID: originalID,
+		HostID:      svc.DeviceID(),
+		HostKind:    "macos",
+	}, a, func(fn func()) { fn() })
+
+	uri, err := srv.PairingURI(device.ID, device.Name, []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatalf("PairingURI: %v", err)
+	}
+	pairing, err := remote.ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse pairing uri: %v", err)
+	}
+	if pairing.WorkspaceID != adoptedID {
+		t.Fatalf("link workspace = %q, want the adopted %q", pairing.WorkspaceID, adoptedID)
 	}
 }

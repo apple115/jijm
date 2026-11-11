@@ -130,6 +130,10 @@ var (
 	// ErrBlobInvalid means a blob id or page argument is malformed. It
 	// travels as bad_request.
 	ErrBlobInvalid = errors.New("invalid_blob_request")
+	// ErrSyncBacklog means a sync reply left more queued bytes than one
+	// connection may hold. It travels as sync_backlog instead of growing
+	// memory at the client's pace.
+	ErrSyncBacklog = errors.New("sync_backlog")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -276,6 +280,15 @@ type BlobCheckResult struct {
 // seq so a client can resume after a reconnect.
 type BlobPutResult struct {
 	Received uint64 `json:"received"`
+}
+
+// SyncResult is one page of a sync reply. Messages is the page; More says the
+// connection still holds a queued tail, which the client drains by sending a
+// sync request with an empty messages array. The tail is per connection and
+// in order, so the concatenation of every page is the backend's logical reply.
+type SyncResult struct {
+	Messages []localsync.Message `json:"messages"`
+	More     bool                `json:"more"`
 }
 
 // BlobGetResult is one page of a blob. Data is raw bytes; encoding/json
@@ -625,6 +638,8 @@ func errorCode(err error) string {
 		return "storage_full"
 	case errors.Is(err, ErrBlobInvalid):
 		return "bad_request"
+	case errors.Is(err, ErrSyncBacklog):
+		return "sync_backlog"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

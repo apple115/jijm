@@ -180,22 +180,85 @@ func (s *remoteSyncSession) run(ctx context.Context) (int, error) {
 	return docs, firstErr
 }
 
-// call sends one batch of sync messages and returns the host's frames. A
-// message whose encoded form exceeds the protocol's chunk ceiling travels as
-// sync.chunk frames: one request frame over the transport's 1 MiB limit would
-// otherwise be silently unusable.
+// remoteSyncPageBytes bounds the encoded messages in one outbound sync
+// request. A chunk message (~683 KiB encoded) is over the budget and travels
+// alone, which still fits one frame; a message is never split across pages
+// because only whole messages are meaningful to the engine.
+const remoteSyncPageBytes = 512 << 10
+
+// call sends one logical batch of sync messages and returns the host's whole
+// logical reply. A message whose encoded form exceeds the protocol's chunk
+// ceiling travels as sync.chunk frames; the frames are then packed into
+// request pages that each fit one encrypted frame. Every response page is
+// drained before the next request, so the concatenation of all pages is the
+// backend's reply array.
 func (s *remoteSyncSession) call(ctx context.Context, messages []localsync.Message) ([]localsync.Message, error) {
 	outbound, err := chunkRemoteSyncMessages(messages)
 	if err != nil {
 		return nil, err
 	}
-	var result struct {
-		Messages []localsync.Message `json:"messages"`
-	}
-	if err := s.client.Call(ctx, "sync", map[string]any{"messages": outbound}, &result); err != nil {
+	pages, err := pageRemoteSyncMessages(outbound, remoteSyncPageBytes)
+	if err != nil {
 		return nil, err
 	}
-	return result.Messages, nil
+	var replies []localsync.Message
+	for _, page := range pages {
+		pageReplies, more, err := s.callPage(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		replies = append(replies, pageReplies...)
+		for more {
+			pageReplies, more, err = s.callPage(ctx, []localsync.Message{})
+			if err != nil {
+				return nil, err
+			}
+			replies = append(replies, pageReplies...)
+		}
+	}
+	return replies, nil
+}
+
+// callPage performs one sync request and reports whether the host still holds
+// a queued tail.
+func (s *remoteSyncSession) callPage(ctx context.Context, messages []localsync.Message) ([]localsync.Message, bool, error) {
+	var result struct {
+		Messages []localsync.Message `json:"messages"`
+		More     bool                `json:"more"`
+	}
+	if err := s.client.Call(ctx, "sync", map[string]any{"messages": messages}, &result); err != nil {
+		return nil, false, err
+	}
+	return result.Messages, result.More, nil
+}
+
+// pageRemoteSyncMessages splits messages into request pages whose encoded
+// forms fit budget. A single message over the budget travels alone. The
+// result is never empty: an empty batch still makes one (no-op) request.
+func pageRemoteSyncMessages(messages []localsync.Message, budget int) ([][]localsync.Message, error) {
+	pages := make([][]localsync.Message, 0, len(messages))
+	page := make([]localsync.Message, 0, len(messages))
+	total := 0
+	for _, msg := range messages {
+		encoded, err := json.Marshal(msg)
+		if err != nil {
+			return nil, fmt.Errorf("app: encode %s: %w", msg.Type, err)
+		}
+		if len(page) > 0 && total+len(encoded) > budget {
+			pages = append(pages, page)
+			page = make([]localsync.Message, 0, len(messages))
+			total = 0
+		}
+		page = append(page, msg)
+		total += len(encoded)
+	}
+	if len(page) > 0 {
+		pages = append(pages, page)
+	}
+	if len(pages) == 0 {
+		pages = append(pages, []localsync.Message{})
+	}
+	return pages, nil
 }
 
 // chunkRemoteSyncMessages splits messages above localsync.MaxChunkSize. One
@@ -570,4 +633,16 @@ func sessionDead(client *remote.Client) bool {
 	default:
 		return false
 	}
+}
+
+// WorkspaceIdentity reports this app's live document identity for pairing
+// links. The mobile listener caches the identity in remote.Config at startup,
+// but a host may adopt a peer's workspace at runtime (spec 7.2); PairingURI
+// consults this method so a link generated after adoption names the adopted
+// workspace instead of the stale cached id.
+func (a *App) WorkspaceIdentity() (workspaceID, hostID, hostKind string) {
+	if a.localDocs == nil {
+		return "", "", ""
+	}
+	return a.localDocs.WorkspaceID(), a.localDocs.DeviceID(), localDocsHostKind()
 }

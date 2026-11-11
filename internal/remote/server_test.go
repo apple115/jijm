@@ -104,7 +104,10 @@ type fakeBackend struct {
 	shellKeysErr    error
 
 	// syncEngine, when set, backs the sync method; syncErr forces a failure.
+	// syncOut, when non-nil, is returned verbatim instead of running an
+	// engine, so a test can hand the server an arbitrary reply size.
 	syncEngine  *localsync.Engine
+	syncOut     []localsync.Message
 	syncErr     error
 	syncDevices []string
 	syncBatches [][]localsync.Message
@@ -508,10 +511,13 @@ func (b *fakeBackend) Sync(deviceID string, messages []localsync.Message) ([]loc
 	b.mu.Lock()
 	b.syncDevices = append(b.syncDevices, deviceID)
 	b.syncBatches = append(b.syncBatches, append([]localsync.Message(nil), messages...))
-	engine, err := b.syncEngine, b.syncErr
+	engine, fixed, err := b.syncEngine, b.syncOut, b.syncErr
 	b.mu.Unlock()
 	if err != nil {
 		return nil, err
+	}
+	if fixed != nil {
+		return append([]localsync.Message(nil), fixed...), nil
 	}
 	if engine == nil {
 		return []localsync.Message{}, nil
@@ -531,6 +537,21 @@ func (b *fakeBackend) setSnapshot(s Snapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot = s
+}
+
+// setSyncOut makes Sync return messages verbatim instead of running an
+// engine, so a test can control the reply size.
+func (b *fakeBackend) setSyncOut(messages []localsync.Message) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.syncOut = append([]localsync.Message(nil), messages...)
+}
+
+// syncCallCount reports how many batches reached the backend.
+func (b *fakeBackend) syncCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.syncDevices)
 }
 
 func (b *fakeBackend) calls() (subscribed []string, requested []string, sends []sendCall, approvals []approvalCall, interrupts []string) {
