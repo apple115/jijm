@@ -300,10 +300,12 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 	if text == "" && len(images) == 0 {
 		return nil
 	}
-	if itemID != "" {
+	if itemID != "" && a.localDocs != nil {
 		// The phone re-sends its queued item after a reconnect. Never append
 		// a second copy of a row the host already holds, and never run a turn
-		// the host already accepted.
+		// the host already accepted. Without a document layer (another jijm
+		// process owns the directory) there is no stored state to consult;
+		// the mark* helpers are nil-safe, so the turn still runs normally.
 		state, exists, err := a.localDocs.ChatItemExec(c.meta.ID, itemID)
 		if err != nil {
 			return err

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -90,6 +92,53 @@ func TestRunningItemsBecomeInterruptedAtStartup(t *testing.T) {
 	state, exists, err := svc.ChatItemExec(c.meta.ID, itemID)
 	if err != nil || !exists || state != "interrupted" {
 		t.Fatalf("state = %q exists=%v err=%v, want interrupted", state, exists, err)
+	}
+}
+
+// TestPhoneSendWithoutLocalDocsDoesNotPanic covers the supported degraded
+// start where another jijm process owns the docs directory: a phone re-send
+// carrying an item id must still reach a turn instead of dereferencing the
+// document layer that never opened.
+func TestPhoneSendWithoutLocalDocsDoesNotPanic(t *testing.T) {
+	settings := settingsFile(t)
+	docsDir := filepath.Join(filepath.Dir(settings), "docs")
+	if err := os.MkdirAll(docsDir, 0o700); err != nil {
+		t.Fatalf("create docs dir: %v", err)
+	}
+	// A second jijm process holds the directory lock.
+	mustOpenLocalDocs(t, docsDir)
+
+	a := New("")
+	a.openLocalDocuments()
+	if a.localDocs != nil || !a.localDocsFailed {
+		t.Fatalf("setup: localDocs=%v failed=%v, want the locked degraded mode",
+			a.localDocs, a.localDocsFailed)
+	}
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	c := &chatState{meta: Chat{
+		ID: "9f8e7d6c", Title: "locked docs",
+		Created: 1762764000, Updated: 1762764000000,
+	}}
+	c.orch = orch
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+
+	const phoneID = "0123456789abcdef"
+	if err := a.Send(c.meta.ID, "offline ping", phoneID, nil); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case got := <-orch.turns:
+		if got != "offline ping" {
+			t.Fatalf("turn = %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the turn never reached the orchestrator")
+	}
+	// Without a document layer there is nothing to persist, so the row is
+	// memory-only; it still carries the phone's item id.
+	if len(c.items) != 1 || c.items[0].ID != phoneID {
+		t.Fatalf("rows = %+v, want one row under the phone item id", c.items)
 	}
 }
 
