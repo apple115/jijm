@@ -997,7 +997,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.notice, "保存到本地失败，消息未发送")
     }
 
-    func testOfflineSendWithImagesIsRefusedAndWritesNothing() async throws {
+    func testOfflineSendWithImagesQueuesThemLocally() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
                 id: "chat-a", title: "A", projectID: "p1",
@@ -1012,18 +1012,25 @@ final class AppModelTests: XCTestCase {
 
         let accepted = await model.send("看图", chatID: "chat-a", images: [upload])
 
-        XCTAssertFalse(accepted)
+        XCTAssertTrue(accepted)
         XCTAssertTrue(fake.sent.isEmpty)
-        XCTAssertEqual(model.notice, "未连接 Mac，图片需要连接后发送")
-        XCTAssertTrue(model.messages(for: "chat-a").isEmpty)
+        XCTAssertEqual(model.notice, "已保存在本地，等待 host")
+        let queued = try XCTUnwrap(model.messages(for: "chat-a").first)
+        XCTAssertEqual(queued.itemStatus, .pendingSync)
+        XCTAssertEqual(queued.images.count, 1)
 
+        let reopened = try openDocs()
+        let stored = try XCTUnwrap(try reopened.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.blobs.count, 1)
+        let blobID = try XCTUnwrap(stored.blobs.first?.blobId)
+        XCTAssertEqual(try reopened.blobs.get(blobID), upload.data)
         let restored = AppModel(
             client: FakeJijmClient(),
             now: { [unowned self] in self.now },
             calendar: calendar,
-            docs: try openDocs()
+            docs: reopened
         )
-        XCTAssertTrue(restored.messages(for: "chat-a").isEmpty)
+        XCTAssertEqual(restored.messages(for: "chat-a").first?.images.count, 1)
     }
 
     func testOfflineSendWithoutLocalRowKeepsTheOldRefusal() async {
@@ -1045,16 +1052,16 @@ final class AppModelTests: XCTestCase {
         ])))
     }
 
-    func testCanSendOfflineWithLocalChatAllowsTextOnly() {
+    func testCanSendOfflineWithLocalChatAllowsTextAndPictures() {
         handleOneChat()
         XCTAssertFalse(model.connection.isReady)
 
         XCTAssertTrue(model.canSend(chatID: "chat-a", hasText: true, hasImages: false))
-        XCTAssertFalse(
+        XCTAssertTrue(
             model.canSend(chatID: "chat-a", hasText: false, hasImages: true),
-            "pictures cannot be queued without a blob store"
+            "picture bytes queue in the local blob store"
         )
-        XCTAssertFalse(model.canSend(chatID: "chat-a", hasText: true, hasImages: true))
+        XCTAssertTrue(model.canSend(chatID: "chat-a", hasText: true, hasImages: true))
         XCTAssertFalse(model.canSend(chatID: "chat-a", hasText: false, hasImages: false))
     }
 
@@ -1307,6 +1314,103 @@ final class AppModelTests: XCTestCase {
             docs: docs
         )
         XCTAssertEqual(restored.notice, warning)
+    }
+
+    func testOfflineSendQueuesImagesAndFlushesTheirBytes() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        let data = Data("jpeg bytes".utf8)
+        let accepted = await model.send("看这张图", chatID: "chat-a", images: [
+            ChatImageUpload(name: "a.jpg", mediaType: "image/jpeg", data: data)
+        ])
+        XCTAssertTrue(accepted)
+        let queued = try XCTUnwrap(model.messages(for: "chat-a").first)
+        XCTAssertEqual(queued.itemStatus, .pendingSync)
+        XCTAssertEqual(queued.images.count, 1, "the queued row shows its picture")
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.itemID, queued.id)
+        XCTAssertEqual(client.sent.first?.images.first?.data, data)
+        XCTAssertEqual(client.sent.first?.images.first?.name, "a.jpg")
+    }
+
+    func testQueuedImageWithoutBytesIsNotSent() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        _ = await model.send("pic", chatID: "chat-a", images: [
+            ChatImageUpload(name: "a.jpg", mediaType: "image/jpeg", data: Data("gone".utf8))
+        ])
+        let stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        let blobID = try XCTUnwrap(stored.blobs.first?.blobId)
+        try FileManager.default.removeItem(
+            at: docs.blobs.directory.appendingPathComponent(blobID)
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertTrue(
+            client.sent.isEmpty,
+            "a picture that is gone must not become a silent text-only send"
+        )
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+    }
+
+    func testFetchedImageStaysVisibleAfterRelaunchOffline() async throws {
+        let online = FakeJijmClient()
+        online.state = .ready
+        online.chatImageResult = ChatImagePayload(
+            mediaType: "image/jpeg", width: 1, height: 1, data: Data("jpeg".utf8)
+        )
+        let first = AppModel(
+            client: online,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        first.handle(.state(.ready))
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+        await first.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(first.chatImages[key], Data("jpeg".utf8))
+
+        let offline = FakeJijmClient()
+        offline.state = .ready
+        offline.nextChatImageError = .timeout
+        let second = AppModel(
+            client: offline,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        second.handle(.state(.ready))
+        await second.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(
+            second.chatImages[key], Data("jpeg".utf8),
+            "a picture fetched before is still visible after a relaunch"
+        )
     }
 
     func testChatEventStoresHostExecState() throws {

@@ -41,6 +41,9 @@ STORED_TEXT="让聊天成为主角，保留现有工具和项目工作流"
 # Deliberately ASCII: the simulator pasteboard bridge only accepts US keyboard
 # characters in some Xcode versions, and the smoke must pass on any machine.
 OFFLINE_TEXT="offline ping 1"
+# 96x64 solid orange PNG; added to the simulator library so the system photo
+# picker has one known-newest cell to select while the host is away.
+SEED_PHOTO_B64="iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAYAAADlNHIOAAAAc0lEQVR42u3RMQEAAAjDMBRNKEpxATJ4ctRAU9NZ/VUmAAAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAAKHvhIeujb7+RaAAAAABJRU5ErkJggg=="
 
 TMP_DIR="$(mktemp -d)"
 FIXTURE_BIN="$TMP_DIR/jijm-remote-fixture"
@@ -273,6 +276,102 @@ wait_for_value_contains() {
     fail "timed out waiting for #$id value to contain '$expected'"
 }
 
+# The phone names a queued row by its document id, which is not stable
+# across runs. These find and wait on the id prefix instead.
+find_id_prefix() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" "$1" <<'PY'
+import json, sys
+path, prefix = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+for entry in data.get("data", {}).get("entries", []):
+    unique = entry.get("uniqueId") or ""
+    if unique.startswith(prefix):
+        print(unique)
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
+wait_for_id_prefix() {
+    local prefix="$1"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local found
+            found="$(find_id_prefix "$prefix" 2>/dev/null)" || found=""
+            if [[ -n "$found" ]]; then
+                PREFIX_ID="$found"
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for an id starting with $prefix"
+}
+
+count_label() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" "$1" <<'PY'
+import json, sys
+path, target = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+count = 0
+for entry in data.get("data", {}).get("entries", []):
+    if entry.get("label") == target:
+        count += 1
+print(count)
+PY
+}
+
+wait_for_label_count() {
+    local target="$1"
+    local wanted="$2"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null; then
+            local count
+            count="$(count_label "$target" 2>/dev/null)" || count=0
+            if (( count >= wanted )); then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for $wanted labels '$target'"
+}
+
+# Prints "<photo-center> <done-center>" from the current outline. The system
+# photo picker lives in a remote view service that sim-use only exposes
+# reliably right after it opens, so both targets come from that one snapshot.
+picker_points() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+entries = data.get("data", {}).get("entries", [])
+
+def center(entry):
+    frame = entry.get("frame") or {}
+    return (
+        frame.get("x", 0) + frame.get("width", 0) / 2,
+        frame.get("y", 0) + frame.get("height", 0) / 2,
+    )
+
+photo = next(
+    (entry for entry in entries
+     if entry.get("role") == "Image" and entry.get("label") == "Photo"),
+    None,
+)
+done = next((entry for entry in entries if entry.get("label") == "Done"), None)
+if photo is None or done is None:
+    sys.exit(1)
+px, py = center(photo)
+dx, dy = center(done)
+print(f"{px:.0f},{py:.0f} {dx:.0f},{dy:.0f}")
+PY
+}
+
 tap_id() {
     local id="$1"
     describe
@@ -360,6 +459,12 @@ xcodebuild \
 step "Building jijm-remote-fixture"
 (cd "$ROOT" && go build -o "$FIXTURE_BIN" ./cmd/jijm-remote-fixture) \
     || fail "go build fixture failed"
+
+step "Seeding a photo in the simulator library"
+PHOTO_FILE="$TMP_DIR/offline-seed.png"
+printf '%s' "$SEED_PHOTO_B64" | /usr/bin/base64 -D >"$PHOTO_FILE"
+xcrun simctl addmedia "$UDID" "$PHOTO_FILE" || fail "simctl addmedia failed"
+pass "seeded a 96x64 PNG for the offline picture"
 
 step "Starting the QUIC fixture"
 start_fixture
@@ -463,6 +568,25 @@ assert_any_label "待同步"
 pass "offline send queued the message and shows 待同步"
 shot "chat-offline-queued.png"
 
+step "Send a picture offline"
+tap_id "chat.composer.attach"
+wait_for_label "Select up to 4 photos."
+picker="$(picker_points)" || fail "could not read the system photo picker geometry"
+photo_point="${picker% *}"
+done_point="${picker#* }"
+[[ -n "$photo_point" && -n "$done_point" && "$photo_point" != "$done_point" ]] \
+    || fail "photo picker targets missing from the outline"
+simu tap --point "$photo_point" >/dev/null || fail "could not select the seeded photo"
+sleep 0.8
+simu tap --point "$done_point" >/dev/null || fail "could not confirm the photo selection"
+wait_for_id "chat.composer.attachment.0"
+tap_id "chat.composer.send"
+wait_for_id_prefix "chat.message.image."
+describe
+assert_any_label "待同步"
+pass "offline picture queued with its bytes in the phone's blob store"
+shot "chat-offline-picture.png"
+
 step "Relaunch again: the queued message survives"
 xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
@@ -480,7 +604,8 @@ wait_for_label "待同步"
 describe
 assert_any_label "$OFFLINE_TEXT"
 assert_any_label "待同步"
-pass "queued message and 待同步 restored from the local document"
+wait_for_id_prefix "chat.message.image."
+pass "queued text, picture and 待同步 restored from the local document"
 shot "chat-offline-after-relaunch.png"
 
 # MARK: - Delivery on reconnect
@@ -493,14 +618,14 @@ start_fixture
 xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
 sleep 0.6
 simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
-wait_for_label "完成"
+# Both queued rows (text and picture) must reach the host.
+wait_for_label_count "完成" 2
 describe
 assert_any_label "$OFFLINE_TEXT"
-assert_any_label "完成"
 assert_any_label "收到。我会继续盯着这次运行，有变化就同步。"
-pass "reconnect delivered the queued item and the host's exec state came back"
+pass "reconnect delivered the queued text and picture; both exec states came back"
 shot "chat-offline-delivered.png"
 
 echo ""
-echo "PASS: offline chat list, banner, stored thread, composer input, queued send, relaunch persistence and reconnect delivery all checked."
+echo "PASS: offline chat list, banner, stored thread, composer input, queued text and picture, relaunch persistence and reconnect delivery all checked."
 echo "Screenshots: $ARTIFACTS"

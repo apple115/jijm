@@ -694,7 +694,7 @@ final class AppModel {
             kind: kind,
             permissionID: item.int("permission_id"),
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
-            images: Self.images(from: item.fields["images"]),
+            images: Self.imageRefs(for: item),
             questions: questions,
             questionAnswers: Self.answers(from: item.fields["question_answers"]),
             itemStatus: status(for: item)
@@ -772,6 +772,21 @@ final class AppModel {
             fields["question_answers"] = .object(answers.mapValues { .string($0) })
         }
         return fields
+    }
+
+    /// Picture refs of a stored row. Host rows keep them as an LWW field; a
+    /// row this phone queued keeps blob refs instead, so both sources must
+    /// project to the same tiles.
+    private static func imageRefs(for item: LocalChatItem) -> [ChatImageRefPayload] {
+        let stored = Self.images(from: item.fields["images"])
+        if !stored.isEmpty { return stored }
+        return item.blobs.enumerated().map { index, blob in
+            ChatImageRefPayload(
+                index: index,
+                name: blob.name ?? "",
+                mediaType: blob.mediaType
+            )
+        }
     }
 
     private static func images(from value: JSONValue?) -> [ChatImageRefPayload] {
@@ -927,7 +942,9 @@ final class AppModel {
     func canSend(chatID: String, hasText: Bool, hasImages: Bool) -> Bool {
         guard hasText || hasImages else { return false }
         if connection.isReady { return true }
-        return hasText && !hasImages && hasLocalChatRow(chatID)
+        // Offline, text and pictures both queue into the local document; a
+        // chat with no local row still has nowhere to store them.
+        return hasLocalChatRow(chatID)
     }
 
     /// The composer's placeholder states the local-first promise while the
@@ -1122,10 +1139,9 @@ final class AppModel {
         try? await client.closeChat()
     }
 
-    /// Sends through the client while connected. Offline, a text-only send is
-    /// written to the chat document and shown immediately as pending sync; it
-    /// never reaches the client. Pictures need a connection until the phone
-    /// has a blob store.
+    /// Sends through the client while connected. Offline, the text and any
+    /// picture bytes are written to the chat document and its blob store,
+    /// shown immediately as pending sync, and delivered on reconnect.
     func send(
         _ raw: String,
         chatID: String,
@@ -1153,10 +1169,6 @@ final class AppModel {
         chatID: String,
         images: [ChatImageUpload]
     ) -> Bool {
-        guard images.isEmpty else {
-            setNotice("未连接 Mac，图片需要连接后发送")
-            return false
-        }
         guard let docs,
               docs.workspaceSnapshot().chats[chatID]?.deleted == false else {
             setNotice("未连接 Mac，无法发送")
@@ -1167,14 +1179,38 @@ final class AppModel {
             if !loadedThreadIDs.contains(chatID) {
                 loadThread(chatID)
             }
+            // Picture bytes land in the blob store before the row references
+            // them, so a queued message can never point at bytes this phone
+            // cannot produce when it flushes.
+            var refs: [BlobRef] = []
+            for image in images {
+                let blobID = try docs.blobs.put(image.data)
+                refs.append(BlobRef(
+                    blobId: blobID,
+                    name: image.name,
+                    mediaType: image.mediaType
+                ))
+            }
             let itemID = try docs.appendChatItem(
                 chatID,
                 kind: "user",
                 author: docs.deviceID,
-                text: text
+                text: text,
+                blobs: refs
             )
             threads[chatID, default: []].append(
-                ChatMessage(id: itemID, kind: .user(text), itemStatus: .pendingSync)
+                ChatMessage(
+                    id: itemID,
+                    kind: .user(text),
+                    images: images.enumerated().map { index, image in
+                        ChatImageRefPayload(
+                            index: index,
+                            name: image.name,
+                            mediaType: image.mediaType
+                        )
+                    },
+                    itemStatus: .pendingSync
+                )
             )
             loadedThreadIDs.insert(chatID)
             // The write is the chat's newest activity; the list row must show
@@ -1190,6 +1226,7 @@ final class AppModel {
                 noteLocalDocsWriteFailure()
             }
             refreshChatRow(chatID: chatID, preview: Self.previewLine(text), updatedMS: sentAt)
+            try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs))
             if rowStored {
                 setNotice("已保存在本地，等待 host")
             }
@@ -1239,12 +1276,15 @@ final class AppModel {
                       item.exec == nil,
                       !flushedItemIDs.contains(item.id) else { continue }
                 guard connection.isReady else { return }
+                // A queued picture whose bytes are gone must not turn into a
+                // silent text-only message: leave the row queued.
+                guard let uploads = queuedImageUploads(item, docs: docs) else { continue }
                 do {
                     try await client.send(
                         text: item.text,
                         chatID: chatID,
                         itemID: item.id,
-                        images: []
+                        images: uploads
                     )
                     flushedItemIDs.insert(item.id)
                     lastSync = now()
@@ -1253,6 +1293,38 @@ final class AppModel {
                 }
             }
         }
+        try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs))
+    }
+
+    /// Loads a queued row's picture bytes. Nil means at least one blob is
+    /// missing, so the whole row must wait rather than lose its picture.
+    private func queuedImageUploads(
+        _ item: LocalChatItem,
+        docs: LocalDocs
+    ) -> [ChatImageUpload]? {
+        var uploads: [ChatImageUpload] = []
+        for blob in item.blobs {
+            guard let data = try? docs.blobs.get(blob.blobId) else { return nil }
+            uploads.append(ChatImageUpload(
+                name: blob.name ?? "",
+                mediaType: blob.mediaType ?? "image/jpeg",
+                data: data
+            ))
+        }
+        return uploads
+    }
+
+    /// Blob ids queued rows still need, so the LRU cache pins them.
+    private func queuedBlobIDs(docs: LocalDocs) -> Set<String> {
+        var ids: Set<String> = []
+        for chatID in docs.workspaceSnapshot().chats.keys {
+            guard let items = try? docs.loadChatItems(chatID) else { continue }
+            for item in items
+            where item.kind == "user" && item.author == docs.deviceID && item.exec == nil {
+                ids.formUnion(item.blobs.map(\.blobId))
+            }
+        }
+        return ids
     }
 
     /// Moves one list row to the local write's time and preview, keeping the
@@ -1486,6 +1558,13 @@ final class AppModel {
     func loadChatImage(chatID: String, itemID: String, index: Int) async {
         let key = Self.chatImageKey(chatID: chatID, itemID: itemID, index: index)
         guard chatImages[key] == nil, !chatImagesLoading.contains(key) else { return }
+        // Local sources need no connection: a queued attachment's bytes are
+        // in the chat document's blob store, and a picture fetched before is
+        // in the durable LRU cache.
+        if let data = localChatImage(chatID: chatID, itemID: itemID, index: index, key: key) {
+            storeChatImage(data, key: key)
+            return
+        }
         // A request made while the connection is down would fail quietly and
         // leave the placeholder forever; the tile's task re-runs on reconnect.
         guard connection.isReady else { return }
@@ -1495,9 +1574,34 @@ final class AppModel {
             let image = try await client.chatImage(chatID: chatID, itemID: itemID, index: index)
             guard let data = image.data, !data.isEmpty else { return }
             storeChatImage(data, key: key)
+            if let docs {
+                try? docs.blobs.putCache(data, key: key)
+                try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs))
+            }
         } catch {
-            // The thumbnail placeholder already communicates the failure.
+            // The thumbnail placeholder already communicates the failure; a
+            // durable copy from an earlier fetch may still be readable.
+            if let data = try? docs?.blobs.getCache(key) {
+                storeChatImage(data, key: key)
+            }
         }
+    }
+
+    /// A queued row's own bytes first, then the durable page cache.
+    private func localChatImage(
+        chatID: String,
+        itemID: String,
+        index: Int,
+        key: String
+    ) -> Data? {
+        guard let docs else { return nil }
+        if let items = try? docs.loadChatItems(chatID),
+           let item = items.first(where: { $0.id == itemID }),
+           index >= 0, index < item.blobs.count,
+           let data = try? docs.blobs.get(item.blobs[index].blobId) {
+            return data
+        }
+        return try? docs.blobs.getCache(key)
     }
 
     private func storeChatImage(_ data: Data, key: String) {

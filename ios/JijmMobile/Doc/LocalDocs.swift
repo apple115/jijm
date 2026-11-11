@@ -81,6 +81,10 @@ final class LocalDocs: @unchecked Sendable {
     static let defaultCompactByteLimit: Int64 = 4 << 20
 
     let directory: URL
+    /// The bytes behind chat-document blob refs. It lives beside the docs
+    /// directory, never inside a snapshot, and is safe to call off the docs
+    /// lock.
+    let blobs: BlobStore
     let deviceID: String
     private(set) var workspaceID: String
     /// Chat documents that could not be read at open. The rest of the local
@@ -150,6 +154,9 @@ final class LocalDocs: @unchecked Sendable {
         let workspaceOps = try store.readWorkspaceOps()
 
         self.directory = directory
+        self.blobs = BlobStore(
+            directory: directory.appendingPathComponent("blobs", isDirectory: true)
+        )
         self.store = store
         self.deviceID = deviceID
         self.workspace = workspace

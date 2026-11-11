@@ -68,7 +68,7 @@ struct ChatView: View {
     }
 
     private var canAttach: Bool {
-        model.connection.isReady && attachmentCount < ComposerImage.maxCount
+        attachmentCount < ComposerImage.maxCount
     }
 
     var body: some View {
