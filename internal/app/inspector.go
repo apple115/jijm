@@ -1,6 +1,10 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // The right column is one inspector with icon tabs. Git keeps its own
 // state and bindings (git_panel.go); Terminal attaches the selected run's
@@ -37,6 +41,64 @@ type chatPanelState struct {
 	open       bool
 	tab        inspectorTab
 	remembered bool
+}
+
+// inspectorHostLocalTab reports whether a tab reads this machine's project,
+// files or a worker's terminal. Browser, Capabilities and Memory are local
+// UI state and stay available while a remote chat is active.
+func inspectorHostLocalTab(tab inspectorTab) bool {
+	switch tab {
+	case inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer:
+		return true
+	}
+	return false
+}
+
+// inspectorHostUnavailableFor decides whether tab must decline for chat. A
+// remote chat's host-bound tabs are unavailable and name the host; when the
+// host is not connected they also read offline (spec 11.2). The pure form
+// takes the host list so the view and its tests share one rule.
+func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID string, states []RemoteHostState) (host string, online bool, blocked bool) {
+	if chat == nil || !inspectorHostLocalTab(tab) {
+		return "", true, false
+	}
+	hostID := strings.TrimSpace(chat.meta.HostID)
+	if hostID == "" || hostID == localHostID {
+		return "", true, false
+	}
+	host = strings.TrimSpace(chat.meta.Host)
+	if host == "" {
+		host = hostID
+	}
+	for _, state := range states {
+		if state.HostID != hostID {
+			continue
+		}
+		online = state.Connected
+		if name := strings.TrimSpace(state.Name); name != "" {
+			host = name
+		}
+		break
+	}
+	return host, online, true
+}
+
+// inspectorHostUnavailableForActive applies the rule to the active chat.
+func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool, bool) {
+	return inspectorHostUnavailableFor(a.active(), tab, a.localDeviceID(), a.remoteHostStates())
+}
+
+// syncHostPanelsForActive refreshes the inspector's host-bound panels. A
+// remote chat has no local project or worker to read, so nothing starts
+// here; any local stream still attached is stopped.
+func (a *App) syncHostPanelsForActive() {
+	if a.chatIsRemote(a.active()) {
+		a.stopTerminal()
+		return
+	}
+	a.syncGitPanel()
+	a.syncFilesPanel()
+	a.syncTerminalPanel()
 }
 
 // inspectorShortcutTabs is the order Cmd+1 through Cmd+7 selects.
@@ -86,6 +148,14 @@ func (a *App) inspectorView(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
+			// Git, Terminal, Files and Computer belong to the chat's host.
+			// A remote chat shows where it runs instead of local state, and
+			// no local capture keeps running behind it.
+			if host, online, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
+				a.leaveComputerPanel()
+				a.inspectorHostUnavailableView(c, host, online)
+				return
+			}
 			switch a.inspector.tab {
 			case inspectorTerminal:
 				a.terminalPanelView(c)
@@ -104,6 +174,22 @@ func (a *App) inspectorView(c *ui.Context) {
 				a.gitPanelBody(c)
 			}
 		})
+}
+
+// inspectorHostUnavailableView is the centered state a host-bound tab
+// draws for a remote chat: which host runs the conversation, and whether
+// that host is reachable.
+func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, online bool) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().FillHeight().Center().Gap(6).
+		Label("inspector host unavailable").Children(func() {
+		ui.Icon(c, iconMonitor).FontSize(20).TextColor(t.TextMuted).
+			Label("remote host panel")
+		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
+		if !online {
+			ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
+		}
+	})
 }
 
 // inspectorTabs is the toolbar's inspector zone, over the column it
@@ -174,6 +260,12 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.leaveComputerPanel()
 	}
 	a.inspector.tab = tab
+	if _, _, blocked := a.inspectorHostUnavailableForActive(tab); blocked {
+		// The tab's data lives on that host; starting a local read would
+		// show the wrong machine's state.
+		a.stopTerminal()
+		return
+	}
 	switch tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
@@ -241,6 +333,10 @@ func (a *App) applyChatPanel(c *chatState, prev *chatState) {
 // tab did not change, which is exactly the case after a chat switch, so the
 // side effects are repeated here directly.
 func (a *App) refreshInspectorBinding() {
+	if _, _, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
+		a.stopTerminal()
+		return
+	}
 	switch a.inspector.tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()

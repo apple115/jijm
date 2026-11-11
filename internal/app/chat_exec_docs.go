@@ -250,17 +250,7 @@ func (s *localDocsService) chatMeta(chatID string) (Chat, bool) {
 	if meta == nil || meta.Deleted {
 		return Chat{}, false
 	}
-	return Chat{
-		ID:        chatID,
-		Title:     meta.Title,
-		SessionID: meta.SessionID,
-		ProjectID: meta.ProjectID,
-		Model:     meta.Model,
-		Effort:    meta.Effort,
-		Mode:      meta.Mode,
-		Created:   meta.CreatedAt / 1000,
-		Updated:   meta.UpdatedAt,
-	}, true
+	return s.chatProjectionLocked(chatID, meta), true
 }
 
 // hasBlob reports whether the local blob store holds one attachment. An

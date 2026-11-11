@@ -100,7 +100,10 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 // thread. Its project supplies the system prompt and working directory;
 // its session id is resumed when present.
 func (a *App) startChatOrchestrator(c *chatState) {
-	if c == nil || a.runCtx == nil || a.stopping || c.orch != nil || c.orchStarting {
+	// A chat bound to another host is executed there; this machine never
+	// starts a sidecar for it (spec 9).
+	if c == nil || a.runCtx == nil || a.stopping || c.orch != nil || c.orchStarting ||
+		a.chatIsRemote(c) {
 		return
 	}
 	c.orchStarting = true
@@ -647,7 +650,8 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 // one. The session id is reused, so the conversation continues, and the
 // generation bump suppresses the old sidecar's exit notice.
 func (a *App) restartChatOrchestrator(c *chatState) {
-	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
+	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting ||
+		a.chatIsRemote(c) {
 		return
 	}
 	// The sidecar still has turns in its input queue. Restarting here would

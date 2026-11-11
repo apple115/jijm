@@ -599,17 +599,7 @@ func (s *localDocsService) chatListLocked() []Chat {
 		if chat.Deleted {
 			continue
 		}
-		out = append(out, Chat{
-			ID:        id,
-			Title:     chat.Title,
-			SessionID: chat.SessionID,
-			ProjectID: chat.ProjectID,
-			Model:     chat.Model,
-			Effort:    chat.Effort,
-			Mode:      chat.Mode,
-			Created:   chat.CreatedAt / 1000,
-			Updated:   chat.UpdatedAt,
-		})
+		out = append(out, s.chatProjectionLocked(id, chat))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Created != out[j].Created {
@@ -618,6 +608,54 @@ func (s *localDocsService) chatListLocked() []Chat {
 		return out[i].ID < out[j].ID
 	})
 	return out
+}
+
+// chatProjectionLocked maps one workspace chat row to the UI projection,
+// including the host binding the sidebar and the inspector read.
+func (s *localDocsService) chatProjectionLocked(id string, chat *doc.ChatMeta) Chat {
+	return Chat{
+		ID:        id,
+		Title:     chat.Title,
+		SessionID: chat.SessionID,
+		ProjectID: chat.ProjectID,
+		Model:     chat.Model,
+		Effort:    chat.Effort,
+		Mode:      chat.Mode,
+		HostID:    chat.HostID,
+		Host:      s.chatHostNameLocked(chat.HostID),
+		Created:   chat.CreatedAt / 1000,
+		Updated:   chat.UpdatedAt,
+	}
+}
+
+// chatHostNameLocked is a chat row's host label: empty for this device (the
+// default), the workspace host's name otherwise, and the raw id when the
+// host row has not synced yet.
+func (s *localDocsService) chatHostNameLocked(hostID string) string {
+	if hostID == "" || hostID == s.deviceID {
+		return ""
+	}
+	if name := s.machineForHostLocked(hostID); name != "" {
+		return name
+	}
+	return hostID
+}
+
+// ChatHostBinding resolves the host a new chat binds to: its project's host
+// when there is one, otherwise this device. The name is empty for the local
+// host.
+func (s *localDocsService) ChatHostBinding(projectID string) (hostID, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hostID = s.chatHostLocked(projectID)
+	return hostID, s.chatHostNameLocked(hostID)
+}
+
+// HostName is one host id's display name; empty for this device.
+func (s *localDocsService) HostName(hostID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.chatHostNameLocked(hostID)
 }
 
 // machineForHostLocked maps a host id back to the app's Machine value. The
@@ -738,7 +776,12 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			continue
 		}
 		if existing == nil {
-			hostID := s.chatHostLocked(chat.ProjectID)
+			// A new chat keeps the host it was created with. The project
+			// rule only fills an unbound creation row.
+			hostID := strings.TrimSpace(chat.HostID)
+			if hostID == "" {
+				hostID = s.chatHostLocked(chat.ProjectID)
+			}
 			title, projectID := chat.Title, chat.ProjectID
 			model, effort, mode := chat.Model, chat.Effort, chat.Mode
 			createdAt, updatedAt := chat.Created*1000, chat.Updated
@@ -811,6 +854,55 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 		}
 	}
 	return nil
+}
+
+// CreateChatRow writes one new chat's workspace row synchronously, host
+// binding included, so the first chat document write cannot reach a sync
+// session before the binding does. The host is written once (spec 7.7): an
+// existing row is never rewritten.
+func (s *localDocsService) CreateChatRow(chat Chat) error {
+	if chat.ID == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	if s.workspace.Chats[chat.ID] != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	hostID := strings.TrimSpace(chat.HostID)
+	if hostID == "" {
+		hostID = s.chatHostLocked(chat.ProjectID)
+	}
+	title, projectID := chat.Title, chat.ProjectID
+	model, effort, mode := chat.Model, chat.Effort, chat.Mode
+	createdAt, updatedAt := chat.Created*1000, chat.Updated
+	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+		ID:        chat.ID,
+		Title:     &title,
+		ProjectID: &projectID,
+		HostID:    &hostID,
+		Model:     &model,
+		Effort:    &effort,
+		Mode:      &mode,
+		CreatedAt: &createdAt,
+		UpdatedAt: &updatedAt,
+	})
+	if err == nil && chat.SessionID != "" {
+		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{
+			ID: chat.ID, SessionID: chat.SessionID,
+		})
+	}
+	s.mu.Unlock()
+	if err == nil {
+		// The binding is local work too: trigger a sync so the chat document
+		// that follows is routed to this host on the next session.
+		s.docChanged("workspace")
+	}
+	return err
 }
 
 // pruneDeletedChatsLocked removes the chat documents of tombstoned chats.

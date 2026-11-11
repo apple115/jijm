@@ -373,6 +373,11 @@ type App struct {
 	// first chat when the chats document is empty, then is folded into
 	// that chat's own session_id.
 	restoreSessionID string
+	// newChatHostPicker is open while the new-session popover asks which
+	// host a projectless chat binds to. lastNewChatHostID remembers that
+	// choice for the next projectless chat; both live in App memory only.
+	newChatHostPicker bool
+	lastNewChatHostID string
 	// chatsBaseline is the list last read from or written to the
 	// document. A CAS conflict merges remote, baseline and local so a chat
 	// another instance added survives.
@@ -889,9 +894,7 @@ func (a *App) refresh() {
 
 	a.syncSelection()
 	a.syncOutput()
-	a.syncGitPanel()
-	a.syncFilesPanel()
-	a.syncTerminalPanel()
+	a.syncHostPanelsForActive()
 	// A notification click can name a run whose snapshot had not arrived
 	// yet; retry it once the run list is current.
 	a.applyPendingReveal()
@@ -1053,9 +1056,7 @@ func (a *App) selectRun(id string) {
 	a.syncSelection()
 	delete(a.readKeys, id)
 	a.syncOutput()
-	a.syncGitPanel()
-	a.syncFilesPanel()
-	a.syncTerminalPanel()
+	a.syncHostPanelsForActive()
 	// Without a project the shell follows the selected run; a new target is
 	// a different shell, not a retargeted one.
 	a.syncShellScope()
@@ -1202,6 +1203,10 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
+	if a.chatIsRemote(c) {
+		a.sendRemoteTurn(c, text, images)
+		return
+	}
 	a.sendTurn(c, text, images)
 }
 
@@ -1216,6 +1221,19 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	}
 	if chat.sending {
 		return false, "上一条消息还在处理，稍后再发送"
+	}
+	if a.chatIsRemote(chat) {
+		// The bound host executes this chat. A draft with text or pictures
+		// is all this machine needs to write the row; no sidecar is
+		// involved (spec 9, 11.2).
+		text, images := chat.draft, chat.images
+		if chat.meta.ID == a.activeChatID {
+			text, images = a.draft, a.draftImages
+		}
+		if strings.TrimSpace(text) == "" && len(images) == 0 {
+			return false, "输入消息后发送"
+		}
+		return true, ""
 	}
 	if chat.orch != nil || a.orch != nil {
 		return true, ""

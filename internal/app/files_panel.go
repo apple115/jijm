@@ -236,6 +236,11 @@ func (a *App) ensureFilesLoaded() {
 
 // loadFiles lists the target's root and forgets the previous run's view.
 func (a *App) loadFiles() {
+	// Files of a remote chat are the host's; a local read would show this
+	// machine's path instead.
+	if a.chatIsRemote(a.active()) {
+		return
+	}
 	target, ok := a.filesTarget()
 	if !ok {
 		a.resetFiles()

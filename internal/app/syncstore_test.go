@@ -114,12 +114,23 @@ func normalizedSyncProjects(projects []Project) []Project {
 	return out
 }
 
+// normalizedSyncChats drops the host-name projection: the same chat is local
+// on its creator and remote on the peer. HostID stays in the comparison: it
+// is the binding both peers must agree on.
+func normalizedSyncChats(chats []Chat) []Chat {
+	out := append([]Chat(nil), chats...)
+	for i := range out {
+		out[i].Host = ""
+	}
+	return out
+}
+
 func assertSyncWorkspaceConverged(t *testing.T, a, b *localDocsService) {
 	t.Helper()
 	if got, want := normalizedSyncProjects(b.ProjectList()), normalizedSyncProjects(a.ProjectList()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("projects did not converge:\n B = %+v\n A = %+v", got, want)
 	}
-	if got, want := b.ChatList(), a.ChatList(); !reflect.DeepEqual(got, want) {
+	if got, want := normalizedSyncChats(b.ChatList()), normalizedSyncChats(a.ChatList()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("chats did not converge:\n B = %+v\n A = %+v", got, want)
 	}
 }

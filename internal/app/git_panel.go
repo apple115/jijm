@@ -398,6 +398,11 @@ func (a *App) loadGit() {
 	if !a.git.open {
 		return
 	}
+	// A remote chat's repository lives on its host; this machine must not
+	// read a local path under the same project id.
+	if a.chatIsRemote(a.active()) {
+		return
+	}
 	a.ensureGitRepositories(false)
 	a.syncGitReview()
 	a.checkGitReview()

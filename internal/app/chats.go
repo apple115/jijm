@@ -37,7 +37,13 @@ type Chat struct {
 	Effort    string `json:"effort,omitempty"`
 	// Mode is the chat's Claude permission mode. Empty (or a value this
 	// build does not know) means dontAsk, the original behavior.
-	Mode    string `json:"mode,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	// HostID is the host that executes this chat. Empty means the local
+	// device for rows written before chat bindings existed.
+	HostID string `json:"host_id,omitempty"`
+	// Host is the display name of HostID. It is empty for the local host,
+	// which is the default and is not repeated on every chat row.
+	Host    string `json:"host,omitempty"`
 	Created int64  `json:"created"`
 	// Updated is the last time anything a chat list row shows changed,
 	// in unix milliseconds. It orders the mobile chat list; documents
@@ -672,6 +678,7 @@ func (a *App) selectProjectChat(id string) {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), id)
+	a.bindNewChatHost(c, id, "")
 	a.chats = append(a.chats, c)
 	a.selectChat(c.meta.ID)
 	a.syncChats()

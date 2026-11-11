@@ -246,6 +246,12 @@ func (a *App) terminalTarget() (Run, bool) {
 // closed or race the panel's own bounded reconnect.
 func (a *App) syncTerminalPanel() {
 	defer a.syncTerminalWorkspace()
+	// A remote chat's terminal lives on its host. Never attach a local
+	// worker stream while that chat is active.
+	if a.chatIsRemote(a.active()) {
+		a.stopTerminal()
+		return
+	}
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		a.stopTerminal()
 		return

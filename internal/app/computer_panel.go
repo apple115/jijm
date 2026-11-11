@@ -163,6 +163,11 @@ func (a *App) computerPostUI(fn func()) {
 // computerRefresh lists the windows again. A refresh already in flight is
 // left to finish, and its answer is dropped if another one started later.
 func (a *App) computerRefresh() {
+	// Computer is a live view of the chat's host; a remote chat has no
+	// local capture to refresh.
+	if a.chatIsRemote(a.active()) {
+		return
+	}
 	p := &a.computer
 	if p.loading {
 		return

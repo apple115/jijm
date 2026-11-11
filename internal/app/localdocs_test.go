@@ -124,6 +124,13 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	}
 	writeLocalChats(t, svc, chats)
 
+	// The projection carries the host binding: the projectless default is
+	// this device, and a chat in a remote project inherits that host's name.
+	wantChats := append([]Chat(nil), chats...)
+	wantChats[0].HostID = device
+	wantChats[1].HostID = localHostID("vps")
+	wantChats[1].Host = "vps"
+
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -138,8 +145,8 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	if got := reopened.ProjectList(); !reflect.DeepEqual(got, projects) {
 		t.Fatalf("projects after reopen = %+v, want %+v", got, projects)
 	}
-	if got := reopened.ChatList(); !reflect.DeepEqual(got, chats) {
-		t.Fatalf("chats after reopen = %+v, want %+v", got, chats)
+	if got := reopened.ChatList(); !reflect.DeepEqual(got, wantChats) {
+		t.Fatalf("chats after reopen = %+v, want %+v", got, wantChats)
 	}
 
 	entries, err := os.ReadDir(dir)
