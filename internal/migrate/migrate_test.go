@@ -196,13 +196,20 @@ func TestBuildLegacyFixture(t *testing.T) {
 	// Every migrated project is bound to this machine (spec 10.2), even a
 	// project the legacy list named after another machine: a synthetic host id
 	// would leave the chat unrunnable and unsyncable because no paired device
-	// can ever match it.
+	// can ever match it. The machine name itself survives as the project's hc
+	// machine, which the sidecar, Files and Git read.
 	p2 := ws.Projects["p2"]
 	if p2 == nil {
 		t.Fatal("project p2 missing")
 	}
 	if p2.HostID != in.DeviceID {
 		t.Errorf("remote project host = %q, want this machine %q", p2.HostID, in.DeviceID)
+	}
+	if p2.Machine != "studio" {
+		t.Errorf("remote project machine = %q, want studio", p2.Machine)
+	}
+	if p1.Machine != "" {
+		t.Errorf("local project machine = %q, want empty", p1.Machine)
 	}
 	if len(ws.Hosts) != 0 {
 		t.Errorf("migration wrote host rows %v, want none: the local service owns the host list", ws.Hosts)
@@ -603,6 +610,52 @@ func TestBuildBindsMachineProjectsToLocalDevice(t *testing.T) {
 	}
 	for id := range ws.Hosts {
 		t.Errorf("migration invented host row %q", id)
+	}
+}
+
+// TestBuildProjectMachineOp pins the migrated project op: the machine name
+// travels as its own field, while the host id stays this device (spec 10.2).
+func TestBuildProjectMachineOp(t *testing.T) {
+	in := Input{
+		WorkspaceID:    "w",
+		DeviceID:       "dddddddddddddddd",
+		LegacyDeviceID: "mmmmmmmmmmmmmmmm",
+		NowMS:          1,
+		Projects: []Project{
+			{ID: "remote", Name: "remote", Machine: "studio", Path: "/remote", Created: 1},
+			{ID: "local", Name: "local", Path: "/local", Created: 2},
+		},
+	}
+	res, err := Build(in)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(res.WorkspaceOps) != 2 {
+		t.Fatalf("workspace ops = %d, want 2", len(res.WorkspaceOps))
+	}
+	var remote struct {
+		HostID  string `json:"host_id"`
+		Machine string `json:"machine"`
+	}
+	if err := json.Unmarshal(res.WorkspaceOps[0].Payload, &remote); err != nil {
+		t.Fatalf("decode remote project op: %v", err)
+	}
+	if remote.Machine != "studio" || remote.HostID != in.DeviceID {
+		t.Fatalf("remote project op = %+v, want machine studio and host %q", remote, in.DeviceID)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(res.WorkspaceOps[1].Payload, &raw); err != nil {
+		t.Fatalf("decode local project op: %v", err)
+	}
+	if _, ok := raw["machine"]; ok {
+		t.Fatalf("local project op carries a machine field: %s", res.WorkspaceOps[1].Payload)
+	}
+	ws := applyWorkspace(t, res.WorkspaceOps)
+	if got := ws.Projects["remote"]; got == nil || got.Machine != "studio" || got.HostID != in.DeviceID {
+		t.Fatalf("remote project projection = %+v, want machine studio and host %q", got, in.DeviceID)
+	}
+	if got := ws.Projects["local"]; got == nil || got.Machine != "" || got.HostID != in.DeviceID {
+		t.Fatalf("local project projection = %+v, want no machine and host %q", got, in.DeviceID)
 	}
 }
 

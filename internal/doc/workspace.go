@@ -23,6 +23,7 @@ type Workspace struct {
 type Project struct {
 	ID        string           `json:"-"`
 	Name      string           `json:"name"`
+	Machine   string           `json:"machine,omitempty"`
 	HostID    string           `json:"host_id"`
 	Path      string           `json:"path"`
 	CreatedAt int64            `json:"created_at"`
@@ -98,6 +99,7 @@ type upsertPayload struct {
 	ID         *string `json:"id"`
 	HostID     *string `json:"host_id"`
 	Name       *string `json:"name"`
+	Machine    *string `json:"machine"`
 	Path       *string `json:"path"`
 	CreatedAt  *int64  `json:"created_at"`
 	Title      *string `json:"title"`
@@ -188,6 +190,12 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.Name != nil && setField(proj.Fields, "name", stamp) {
 		proj.Name = *p.Name
+	}
+	// The machine names the hc machine the project's path lives on. An empty
+	// value is a real write (the local machine), so only a nil pointer means
+	// "unchanged".
+	if p.Machine != nil && setField(proj.Fields, "machine", stamp) {
+		proj.Machine = *p.Machine
 	}
 	if p.Path != nil && setField(proj.Fields, "path", stamp) {
 		proj.Path = *p.Path

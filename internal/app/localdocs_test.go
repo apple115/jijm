@@ -176,13 +176,12 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 
 	// The projection carries the host binding: every project this app
 	// creates belongs to this jijm host, so every chat inherits this device.
-	// The hc machine name is a creation-time display fact, not a workspace
-	// field, so a reloaded project reports its machine as local.
+	// The hc machine name is a project field: it names where the path lives
+	// and survives the reopen.
 	wantChats := append([]Chat(nil), chats...)
 	wantChats[0].HostID = device
 	wantChats[1].HostID = device
 	wantProjects := append([]Project(nil), projects...)
-	wantProjects[1].Machine = ""
 
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -283,6 +282,86 @@ func TestLocalDocsProjectWithoutMachineBindsLocalHost(t *testing.T) {
 
 	if got := projectRowHostID(t, svc, projectID); got != svc.DeviceID() {
 		t.Fatalf("project host_id = %q, want this device %q", got, svc.DeviceID())
+	}
+}
+
+// TestLocalDocsProjectMachinePersists covers the hc machine as a project
+// field: a project created for machine "studio" writes the machine and a
+// fresh open still reports it, while the jijm host binding stays this device.
+func TestLocalDocsProjectMachinePersists(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const projectID = "6f7a8b9c"
+	device := svc.DeviceID()
+
+	writeLocalProjects(t, svc, []Project{{
+		ID: projectID, Name: "site", Machine: "studio", Path: "/srv/site", Created: 1762764000,
+	}})
+
+	op, ok := workspaceProjectOpFor(t, dir, projectID)
+	if !ok || op.Machine == nil || *op.Machine != "studio" {
+		t.Fatalf("project.upsert = %+v, found %v; want machine studio", op, ok)
+	}
+	if op.HostID == nil || *op.HostID != device {
+		t.Fatalf("project.upsert host = %v, want this device %q", op.HostID, device)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].Machine != "studio" {
+		t.Fatalf("projects = %+v, want machine studio", got)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened := mustOpenLocalDocs(t, dir)
+	got := reopened.ProjectList()
+	if len(got) != 1 || got[0].Machine != "studio" {
+		t.Fatalf("projects after reopen = %+v, want machine studio", got)
+	}
+	if row := projectRowHostID(t, reopened, projectID); row != device {
+		t.Fatalf("project host_id after reopen = %q, want this device %q", row, device)
+	}
+}
+
+// TestLocalDocsProjectMachineUpdates covers the LWW machine field: a changed
+// machine is written, an unrelated update leaves it untouched, and clearing
+// to the local machine is an explicit write.
+func TestLocalDocsProjectMachineUpdates(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	project := Project{ID: "7a8b9c0d", Name: "site", Machine: "studio", Path: "/srv/site", Created: 1762764000}
+	writeLocalProjects(t, svc, []Project{project})
+
+	moved := project
+	moved.Machine = "gpu"
+	writeLocalProjects(t, svc, []Project{moved})
+	op, ok := workspaceProjectOpFor(t, dir, project.ID)
+	if !ok || op.Machine == nil || *op.Machine != "gpu" {
+		t.Fatalf("machine update op = %+v, found %v; want machine gpu", op, ok)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].Machine != "gpu" {
+		t.Fatalf("projects after machine change = %+v", got)
+	}
+
+	renamed := moved
+	renamed.Name = "renamed"
+	writeLocalProjects(t, svc, []Project{renamed})
+	op, ok = workspaceProjectOpFor(t, dir, project.ID)
+	if !ok || op.Machine != nil {
+		t.Fatalf("rename op = %+v, want no machine field", op)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].Machine != "gpu" {
+		t.Fatalf("rename changed machine: %+v", got)
+	}
+
+	cleared := renamed
+	cleared.Machine = ""
+	writeLocalProjects(t, svc, []Project{cleared})
+	op, ok = workspaceProjectOpFor(t, dir, project.ID)
+	if !ok || op.Machine == nil || *op.Machine != "" {
+		t.Fatalf("machine clear op = %+v, found %v; want an explicit empty machine", op, ok)
+	}
+	if got := svc.ProjectList(); len(got) != 1 || got[0].Machine != "" {
+		t.Fatalf("projects after clearing machine = %+v", got)
 	}
 }
 
@@ -637,7 +716,7 @@ func TestLocalDocsImportsOps(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectOp, err := doc.NewOp("workspace", legacy, 2, hlc, "project.upsert", map[string]any{
-		"id": "1a2b3c4d", "name": "legacy", "path": "/legacy", "host_id": legacy,
+		"id": "1a2b3c4d", "name": "legacy", "machine": "old-mac", "path": "/legacy", "host_id": legacy,
 		"created_at": int64(1762764000000),
 	})
 	if err != nil {

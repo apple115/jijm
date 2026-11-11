@@ -586,7 +586,7 @@ func (s *localDocsService) projectListLocked() []Project {
 		out = append(out, Project{
 			ID:      id,
 			Name:    project.Name,
-			Machine: s.machineForHostLocked(project.HostID),
+			Machine: project.Machine,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
 		})
@@ -718,13 +718,20 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			hostID := s.deviceID
 			name, path := project.Name, project.Path
 			createdAt := project.Created * 1000
-			if err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+			payload := localProjectUpsert{
 				ID:        project.ID,
 				Name:      &name,
 				HostID:    &hostID,
 				Path:      &path,
 				CreatedAt: &createdAt,
-			}); err != nil {
+			}
+			// A new row's stored machine is the zero value, so only a named
+			// machine needs a write.
+			if project.Machine != "" {
+				machine := project.Machine
+				payload.Machine = &machine
+			}
+			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 				return err
 			}
 			continue
@@ -736,13 +743,19 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			payload.Name = &name
 			changed = true
 		}
+		if project.Machine != existing.Machine {
+			machine := project.Machine
+			payload.Machine = &machine
+			changed = true
+		}
 		if project.Path != existing.Path {
 			path := project.Path
 			payload.Path = &path
 			changed = true
 		}
 		// host_id is written once, at creation (spec 7.3/7.7); an edit that
-		// names another machine cannot move an existing project.
+		// names another machine changes where the path lives, not which jijm
+		// host owns the project.
 		if changed {
 			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 				return err
@@ -1386,6 +1399,7 @@ func chatReferencesBlob(chat *doc.ChatDoc, blobID string) bool {
 type localProjectUpsert struct {
 	ID        string  `json:"id"`
 	Name      *string `json:"name,omitempty"`
+	Machine   *string `json:"machine,omitempty"`
 	HostID    *string `json:"host_id,omitempty"`
 	Path      *string `json:"path,omitempty"`
 	CreatedAt *int64  `json:"created_at,omitempty"`

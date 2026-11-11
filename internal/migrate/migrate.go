@@ -118,14 +118,15 @@ func Build(in Input) (Result, error) {
 		return nil
 	}
 
-	// Every migrated project and chat belongs to this machine (spec 10.2).
-	// A legacy machine name is only a display fact of the old hc install: the
-	// workspace has no paired host id for it, and a synthetic id could never
-	// match a device, so the chat could neither run nor sync.
+	// Every migrated project and chat is bound to this machine (spec 10.2).
+	// The legacy machine name stays on the project row: the sidecar, Files
+	// and Git read it to pick the hc machine the path lives on. It is not a
+	// host binding, because no paired host id can ever match it.
 	for _, p := range in.Projects {
 		created := secondsToMS(p.Created, in.NowMS)
 		if err := add("project.upsert", doc.HLC{MS: created}, projectPayload{
-			ID: p.ID, HostID: in.DeviceID, Name: p.Name, Path: p.Path, CreatedAt: created,
+			ID: p.ID, HostID: in.DeviceID, Name: p.Name, Machine: p.Machine,
+			Path: p.Path, CreatedAt: created,
 		}); err != nil {
 			return Result{}, err
 		}
@@ -186,6 +187,7 @@ type projectPayload struct {
 	ID        string `json:"id"`
 	HostID    string `json:"host_id"`
 	Name      string `json:"name"`
+	Machine   string `json:"machine,omitempty"`
 	Path      string `json:"path"`
 	CreatedAt int64  `json:"created_at"`
 }
