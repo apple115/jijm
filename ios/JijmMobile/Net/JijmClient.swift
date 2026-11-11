@@ -1793,4 +1793,19 @@ actor JijmClient: JijmClientProtocol {
         let serverMS = try result.decode(PingResult.self).serverMS ?? 0
         return Int(serverMS)
     }
+
+    // MARK: - Document sync
+
+    /// One round trip of the M3 sync protocol. The host handles every message
+    /// in order and returns the frames it produced; a workspace mismatch is
+    /// reported as the error code "workspace_mismatch".
+    func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
+        let result = try await request(
+            "sync",
+            params: ["messages": .array(messages.map(\.jsonValue))]
+        )
+        return try result.decode(SyncResult.self).messages
+    }
 }
+
+extension JijmClient: SyncClient {}
