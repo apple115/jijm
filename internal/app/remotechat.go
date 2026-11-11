@@ -66,6 +66,12 @@ type remoteChatLink struct {
 	liveRows map[string]bool
 	snapshot remote.ChatSnapshot
 	closed   bool
+
+	// subs are the panels listening to this link's pushed events. They are
+	// registered and unregistered on the UI loop and called there for every
+	// event of the current connection, after the chat projection merged it.
+	subs    map[int]func(remote.Event)
+	nextSub int
 }
 
 // newRemoteChatLink starts one link for chatID. It must run on the UI loop.
@@ -143,7 +149,32 @@ func (l *remoteChatLink) close() {
 	l.closed = true
 	l.state = remoteChatOffline
 	l.client.Store(nil)
+	l.subs = nil
 	l.cancel()
+}
+
+// onEvent registers fn for every pushed event on this link's current
+// connection: "chat" after its projection merged, and every other event
+// untouched. It must run on the UI loop, like the rest of the link's
+// visible state. The returned stop is idempotent; calling it after the
+// link closed is harmless. A closed link and an event from a replaced
+// connection generation deliver nothing.
+func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
+	if l == nil || fn == nil {
+		return func() {}
+	}
+	id := l.nextSub
+	l.nextSub++
+	if l.subs == nil {
+		l.subs = make(map[int]func(remote.Event))
+	}
+	l.subs[id] = fn
+	return func() {
+		if l == nil {
+			return
+		}
+		delete(l.subs, id)
+	}
 }
 
 // ChatID is the chat this link follows.
@@ -313,6 +344,8 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 }
 
 // handleEvent applies one pushed event for the connection that delivered it.
+// The generation guard keeps an event from a replaced connection out of both
+// the chat projection and the fan-out.
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
@@ -329,6 +362,22 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
+	}
+	l.dispatchEvent(ev)
+}
+
+// dispatchEvent delivers one event to a snapshot of the subscribers, so a
+// handler that unsubscribes itself during the call is safe.
+func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
+	if l == nil || len(l.subs) == 0 {
+		return
+	}
+	subs := make([]func(remote.Event), 0, len(l.subs))
+	for _, fn := range l.subs {
+		subs = append(subs, fn)
+	}
+	for _, fn := range subs {
+		fn(ev)
 	}
 }
 

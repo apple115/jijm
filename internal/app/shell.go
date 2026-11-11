@@ -242,6 +242,10 @@ type shellPanelState struct {
 	// drawer opens, including when its element already exists.
 	wantFocus bool
 
+	// remote is the drawer's projection of a remote chat's personal shell,
+	// fed by the live link instead of an hc attach stream.
+	remote shellRemoteState
+
 	// rpc, attach, newTerm and post are test seams. Production leaves them
 	// nil and uses a.hc, its attach, terminal.New and a.submit.
 	rpc     shellRPC
@@ -361,6 +365,16 @@ func shellScopeLabelValue(key string) string {
 // now, exactly as reopening it would.
 func (a *App) syncShellScope() {
 	s := &a.shell
+	if a.chatIsRemote(a.active()) {
+		// A remote chat's shell lives on its host and is drawn by the remote
+		// drawer. A local shell detaches like any scope switch, so returning
+		// to a local chat restores today's drawer.
+		if s.phase != shellIdle {
+			a.parkActiveShell()
+		}
+		s.scope = ""
+		return
+	}
 	key, on, cwd := a.shellScopeKey()
 	if key == s.scope {
 		if s.phase == shellIdle {

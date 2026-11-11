@@ -1,0 +1,251 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"jijm/internal/remote"
+)
+
+// connectedShell is a host shell that is live, so a drawer can type into it.
+func connectedShell() remote.ShellTextResult {
+	return remote.ShellTextResult{
+		ShellStatusResult: remote.ShellStatusResult{
+			State: "connected", Status: "已连接", Host: "studio", Cwd: "/work", Running: true,
+		},
+		Text: "shell boot", AtMS: 1,
+	}
+}
+
+// shellTree frames the composer's shell row and the drawer together, as the
+// chat column builds them. The tester builds its first frame in the
+// constructor, so that frame runs on the fixture's UI loop too.
+func (f *remotePanelTestFixture) shellTree() *ui.Tester {
+	var tt *ui.Tester
+	f.ui.do(f.t, func() {
+		tt = ui.NewTester(func(c *ui.Context) {
+			f.app.shellEntry(c)
+			f.app.shellDrawerView(c)
+		}, 900, 800)
+	})
+	return tt
+}
+
+// Every tester interaction runs on the fixture's UI loop: a live link can
+// post a pushed event at any moment, and a frame touches the same drawer
+// state the event applies.
+func (f *remotePanelTestFixture) shellFrame(tt *ui.Tester) { f.ui.do(f.t, tt.Frame) }
+
+func (f *remotePanelTestFixture) shellClick(tt *ui.Tester, label string) {
+	f.t.Helper()
+	var err error
+	f.ui.do(f.t, func() { err = tt.Click(label) })
+	if err != nil {
+		f.t.Fatalf("click %q: %v", label, err)
+	}
+}
+
+func (f *remotePanelTestFixture) shellKey(tt *ui.Tester, mods ui.Modifiers, key ui.Key) {
+	f.ui.do(f.t, func() { tt.Key(mods, key) })
+}
+
+func (f *remotePanelTestFixture) shellType(tt *ui.Tester, text string) {
+	f.ui.do(f.t, func() { tt.Type(text) })
+}
+
+// waitRemoteShellLive waits for the drawer's watch reply.
+func (f *remotePanelTestFixture) waitRemoteShellLive() {
+	f.t.Helper()
+	waitFor(f.t, "the remote shell watch reply", 10*time.Second, func() bool {
+		var live bool
+		f.ui.do(f.t, func() { live = f.app.shell.remote.live })
+		return live
+	})
+}
+
+// openRemoteShell asks the entry to open the drawer, as a person does.
+func (f *remotePanelTestFixture) openRemoteShell(tt *ui.Tester) {
+	f.t.Helper()
+	f.shellFrame(tt)
+	f.shellClick(tt, "open shell")
+	f.shellFrame(tt)
+	f.waitRemoteShellLive()
+	f.shellFrame(tt)
+}
+
+// TestRemoteShellDrawerWatchesAndShowsPushedText: opening the drawer on an
+// online remote chat watches the host shell, the watch reply and later pushes
+// fill the drawer, and no local shell is started.
+func TestRemoteShellDrawerWatchesAndShowsPushedText(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+
+	if !tt.HasText("shell boot") {
+		t.Fatalf("the drawer does not show the host screen: %v", tt.Texts())
+	}
+	if !tt.HasText("studio") || !tt.HasText("/work") {
+		t.Fatalf("the drawer does not name its host and cwd: %v", tt.Texts())
+	}
+	var bound bool
+	var phase shellPhase
+	f.ui.do(t, func() {
+		bound = f.app.shell.remote.link != nil
+		phase = f.app.shell.phase
+	})
+	if !bound {
+		t.Fatal("the drawer is not bound to the remote link")
+	}
+	if phase != shellIdle {
+		t.Fatalf("a remote chat started a local shell: phase %v", phase)
+	}
+
+	// A pushed change replaces the drawer's screen.
+	f.backend.setShellText("ls output")
+	f.server.Publish()
+	waitFor(t, "the pushed shell text", 10*time.Second, func() bool {
+		var text string
+		f.ui.do(t, func() { text = f.app.shell.remote.text })
+		return text == "ls output"
+	})
+	f.shellFrame(tt)
+	if !tt.HasText("ls output") || tt.HasText("shell boot") {
+		t.Fatalf("the drawer did not take the pushed screen: %v", tt.Texts())
+	}
+}
+
+// TestRemoteShellTypingSendsInputAndKeys: printable text is coalesced into
+// shell.input, Enter is its own shell.input, and a named special key goes as
+// shell.keys.
+func TestRemoteShellTypingSendsInputAndKeys(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	if !tt.Focused("remote shell terminal") {
+		t.Fatal("the remote shell did not take the keyboard")
+	}
+
+	f.shellType(tt, "ls")
+	f.shellFrame(tt)
+	waitFor(t, "one coalesced shell.input", 10*time.Second, func() bool {
+		return len(f.backend.shellInputs()) == 1
+	})
+	input := f.backend.shellInputs()[0]
+	if input.Text != "ls" || input.Enter {
+		t.Fatalf("typed text sent %+v, want one text batch", input)
+	}
+
+	f.shellKey(tt, 0, ui.KeyEnter)
+	waitFor(t, "the Enter shell.input", 10*time.Second, func() bool {
+		return len(f.backend.shellInputs()) == 2
+	})
+	enter := f.backend.shellInputs()[1]
+	if enter.Text != "" || !enter.Enter {
+		t.Fatalf("Enter sent %+v, want enter-only input", enter)
+	}
+
+	f.shellKey(tt, 0, ui.KeyUp)
+	waitFor(t, "the named special key", 10*time.Second, func() bool {
+		return len(f.backend.shellKeyCalls()) == 1
+	})
+	if keys := f.backend.shellKeyCalls()[0]; len(keys) != 1 || keys[0] != "up" {
+		t.Fatalf("shell.keys = %v, want up", keys)
+	}
+}
+
+// TestRemoteShellStartButtonStartsHostShell: with no shell on the host the
+// drawer offers start, and pressing it asks the host to start one.
+func TestRemoteShellStartButtonStartsHostShell(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(remote.ShellTextResult{ShellStatusResult: remote.ShellStatusResult{
+		State: "none", Status: "未运行", Host: "studio", Cwd: "/work",
+	}})
+	f.online()
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	if !tt.HasText("host 上没有运行 Shell") {
+		t.Fatalf("the drawer does not say the host has no shell: %v", tt.Texts())
+	}
+	f.shellClick(tt, "start remote shell")
+	waitFor(t, "shell.start", 10*time.Second, func() bool {
+		starts, _ := f.backend.shellStartCount()
+		return starts == 1
+	})
+	waitFor(t, "the started state", 10*time.Second, func() bool {
+		var state string
+		f.ui.do(t, func() { state = f.app.shell.remote.status.State })
+		return state == "starting"
+	})
+}
+
+// TestRemoteShellLocalChatUsesLocalDrawer is the guard: a local chat keeps
+// today's drawer, and the remote projection is stopped.
+func TestRemoteShellLocalChatUsesLocalDrawer(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+	f.ui.do(t, func() { f.app.openRemoteShellDrawer() })
+	tt := f.shellTree()
+	f.shellFrame(tt)
+	f.waitRemoteShellLive()
+
+	const localID = "abcdef99"
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{ID: localID, Title: "local"}})
+		f.app.selectChat(localID)
+	})
+	// The next frame notices the local chat and stops the remote projection.
+	f.shellFrame(tt)
+	waitFor(t, "the remote shell to stop", 10*time.Second, func() bool {
+		var link *remoteChatLink
+		f.ui.do(t, func() { link = f.app.shell.remote.link })
+		return link == nil
+	})
+	if !tt.HasText("local") {
+		t.Fatalf("the local chat's drawer does not name the local shell: %v", tt.Texts())
+	}
+	var live bool
+	f.ui.do(t, func() { live = f.app.shell.remote.live })
+	if live {
+		t.Fatal("the remote shell still claims a live projection on a local chat")
+	}
+}
+
+// TestRemoteShellOfflineEntryAndNoWatch: with no online link the entry names
+// the unavailable host, the drawer says host 离线, and no watch is attempted.
+func TestRemoteShellOfflineEntryAndNoWatch(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+
+	tt := f.shellTree()
+	f.shellFrame(tt)
+	if !tt.HasText("studio") || !tt.HasText("host 离线") {
+		t.Fatalf("the offline entry does not name the host and its state: %v", tt.Texts())
+	}
+	f.shellClick(tt, "open shell")
+	f.shellFrame(tt)
+	if !tt.HasText("host 离线") {
+		t.Fatalf("the offline drawer does not say host 离线: %v", tt.Texts())
+	}
+	var started, live bool
+	var phase shellPhase
+	f.ui.do(t, func() {
+		started = f.app.shell.remote.started
+		live = f.app.shell.remote.live
+		phase = f.app.shell.phase
+	})
+	if started || live {
+		t.Fatalf("an offline link started a watch: started=%v live=%v", started, live)
+	}
+	if phase != shellIdle {
+		t.Fatalf("an offline remote chat started a local shell: phase %v", phase)
+	}
+}
