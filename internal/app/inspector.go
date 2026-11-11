@@ -54,6 +54,18 @@ func inspectorHostLocalTab(tab inspectorTab) bool {
 	return false
 }
 
+// inspectorRemoteReadyTab reports whether tab has a panel that reads the
+// chat's host over the live link: Git, Terminal and Files do. Computer has
+// no remote panel in this version, so the tab stays behind the
+// host-unavailable state; admitting it is one case here.
+func inspectorRemoteReadyTab(tab inspectorTab) bool {
+	switch tab {
+	case inspectorGit, inspectorTerminal, inspectorFiles:
+		return true
+	}
+	return false
+}
+
 // inspectorHostUnavailableFor decides whether tab must decline for chat. A
 // remote chat's host-bound tabs are unavailable and name the host; when the
 // host is not connected they also read offline (spec 11.2). The pure form
@@ -86,14 +98,20 @@ func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID 
 // inspectorHostUnavailableForActive applies the rule to the active chat. The
 // live chat link is the authority on online state: the sync worker's
 // Connected flag lags a host that just stopped and says nothing about the
-// chat protocol the panels will use.
+// chat protocol the panels will use. While that link is online it admits the
+// tabs whose remote panel reads it; every other host tab keeps declining.
 func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool, bool) {
 	host, _, blocked := inspectorHostUnavailableFor(a.active(), tab, a.localDeviceID(), a.remoteHostStates())
 	if !blocked {
 		return host, true, false
 	}
 	l := a.remoteChatLink()
-	return host, l != nil && l.State() == remoteChatOnline, true
+	online := l != nil && l.State() == remoteChatOnline
+	if online && inspectorRemoteReadyTab(tab) {
+		// The tab's remote panel asks the host through this same link.
+		return host, true, false
+	}
+	return host, online, true
 }
 
 // syncHostPanelsForActive refreshes the inspector's host-bound panels. A
@@ -157,13 +175,19 @@ func (a *App) inspectorView(c *ui.Context) {
 	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
 		a.leaveComputerPanel()
 	}
+	// A remote chat never attaches this machine's worker stream. The frame
+	// lifecycle releases one when the chat switches; stop it here too so a
+	// tab admitted below can never draw over a stray local stream.
+	if a.chatIsRemote(a.active()) {
+		a.stopTerminal()
+	}
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
 		Children(func() {
 			// Git, Terminal, Files and Computer belong to the chat's host.
-			// A remote chat shows where it runs instead of local state; the
-			// panel lifecycle in syncHostPanelsForActive already released any
-			// local capture, so drawing stays free of side effects.
+			// While the chat's live link is online, Git, Terminal and Files
+			// draw their remote panels; an offline link, or a tab with no
+			// remote panel yet, shows where the chat runs instead.
 			if host, online, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
 				a.inspectorHostUnavailableView(c, host, online)
 				return

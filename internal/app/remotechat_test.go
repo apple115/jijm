@@ -477,8 +477,8 @@ func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 	f.ui.do(t, func() {
 		_, online, blocked = f.app.inspectorHostUnavailableForActive(inspectorGit)
 	})
-	if !blocked || !online {
-		t.Fatalf("inspector online=%v blocked=%v, want the connected state after reconnect", online, blocked)
+	if blocked || !online {
+		t.Fatalf("inspector online=%v blocked=%v, want the reconnected link to admit the Git tab", online, blocked)
 	}
 }
 
