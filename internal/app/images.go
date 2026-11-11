@@ -82,6 +82,9 @@ type ChatImage struct {
 	Data        []byte
 	Source      ui.ImageSource
 	Placeholder bool
+	// BlobID is the content address of Data when the row came back from a
+	// chat document. A live row leaves it empty and carries Data instead.
+	BlobID string
 }
 
 // claudeImage is the wire form the sidecar turns into a Messages API block.

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/doc"
 )
 
@@ -140,6 +141,7 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 			Name:        blob.Name,
 			MediaType:   blob.MediaType,
 			Placeholder: true,
+			BlobID:      blob.BlobID,
 		})
 	}
 	if out.Kind == ChatPermission &&
@@ -160,6 +162,21 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 	docID := item.DocID
 	if docID == "" {
 		docID = newDocItemID()
+	}
+	// Store the bytes before any document op: a row must never reference a
+	// picture this machine cannot produce. A full disk therefore rejects the
+	// whole row instead of silently dropping the attachment.
+	blobIDs := make([]string, len(item.Images))
+	for i, image := range item.Images {
+		blobIDs[i] = chatBlobID(image, i)
+		if len(image.Data) == 0 || s.blobs == nil {
+			continue
+		}
+		stored, err := s.blobs.Put(image.Data)
+		if err != nil {
+			return "", err
+		}
+		blobIDs[i] = stored
 	}
 	createdMS := item.Time.UnixMilli()
 	if item.Time.IsZero() {
@@ -186,7 +203,7 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 	for i, image := range item.Images {
 		if err := s.appendChatOpLocked(chatID, "item.blob", chatBlobPayload{
 			ID:        docID,
-			BlobID:    chatBlobID(image, i),
+			BlobID:    blobIDs[i],
 			Name:      image.Name,
 			MediaType: image.MediaType,
 		}); err != nil {
@@ -199,6 +216,23 @@ func (s *localDocsService) AppendChatItem(chatID string, item ChatItem) (string,
 		}
 	}
 	return docID, nil
+}
+
+// Blob returns the durable bytes of one picture this machine stores for a
+// chat row. The document holds only the content address; the bytes live in
+// the blob store next to it.
+func (s *localDocsService) Blob(blobID string) ([]byte, error) {
+	s.mu.Lock()
+	blobs := s.blobs
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return nil, errLocalDocsClosed
+	}
+	if blobs == nil {
+		return nil, blobstore.ErrNotFound
+	}
+	return blobs.Get(blobID)
 }
 
 // SetChatItemText updates one item's text. A growing text appends only the

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"jijm/internal/blobstore"
 	"jijm/internal/doc"
 	"jijm/internal/hc"
 	"jijm/internal/migrate"
@@ -77,6 +78,10 @@ type localDocsService struct {
 	// lock is held for the service's lifetime. It keeps a second process
 	// from sharing this device id and writing the same op logs.
 	lock *os.File
+	// blobs holds the durable bytes of pictures this machine is the host
+	// for. The document keeps only content addresses, so the store and the
+	// docs directory must travel together.
+	blobs *blobstore.Store
 	// loadWarning names chat documents that could not be read. The rest of
 	// the local layer stays usable and the damaged document keeps failing
 	// on access instead of being replaced by an empty one.
@@ -104,10 +109,16 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	blobs, err := blobstore.Open(filepath.Join(dir, "blobs"), 0)
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
 	s := &localDocsService{
 		store:     store,
 		dir:       dir,
 		deviceID:  deviceID,
+		blobs:     blobs,
 		chats:     make(map[string]*doc.ChatDoc),
 		revisions: map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
 		chatOps:   make(map[string]int),

@@ -1,0 +1,130 @@
+package blobstore
+
+import (
+	"errors"
+	"os"
+	"testing"
+)
+
+func TestStorePutGetDedupes(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	first, err := store.Put([]byte("picture bytes"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	second, err := store.Put([]byte("picture bytes"))
+	if err != nil {
+		t.Fatalf("second Put: %v", err)
+	}
+	if first != second {
+		t.Fatalf("ids differ: %s vs %s", first, second)
+	}
+	got, err := store.Get(first)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if string(got) != "picture bytes" {
+		t.Fatalf("bytes = %q", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("files = %d, want one content-addressed file", len(entries))
+	}
+}
+
+func TestStorePersistsAcrossOpen(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	id, err := store.Put([]byte("durable"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	reopened, err := Open(dir, 0)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, err := reopened.Get(id)
+	if err != nil {
+		t.Fatalf("Get after reopen: %v", err)
+	}
+	if string(got) != "durable" {
+		t.Fatalf("bytes = %q", got)
+	}
+}
+
+func TestStoreRejectsPathsOutsideItsDirectory(t *testing.T) {
+	store, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, id := range []string{
+		"../../etc/passwd",
+		"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+		"short",
+		"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde/",
+	} {
+		if _, err := store.Get(id); err == nil {
+			t.Fatalf("Get(%q) accepted an invalid id", id)
+		}
+		if _, err := store.Has(id); err == nil {
+			t.Fatalf("Has(%q) accepted an invalid id", id)
+		}
+	}
+}
+
+func TestStoreReportsStorageFullButKeepsWhatItHas(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 10)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	first, err := store.Put([]byte("123456"))
+	if err != nil {
+		t.Fatalf("first Put: %v", err)
+	}
+	if _, err := store.Put([]byte("abcdef")); !errors.Is(err, ErrStorageFull) {
+		t.Fatalf("second Put = %v, want ErrStorageFull", err)
+	}
+	got, err := store.Get(first)
+	if err != nil || string(got) != "123456" {
+		t.Fatalf("first blob after full = %q, %v", got, err)
+	}
+	// A blob already on disk does not consume the budget again.
+	if _, err := store.Put([]byte("123456")); err != nil {
+		t.Fatalf("dedupe at full: %v", err)
+	}
+	// Reopening accounts for the existing bytes instead of resetting.
+	reopened, err := Open(dir, 10)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if _, err := reopened.Put([]byte("uvwxyz")); !errors.Is(err, ErrStorageFull) {
+		t.Fatalf("Put after reopen = %v, want ErrStorageFull", err)
+	}
+}
+
+func TestStoreGetMissingBlob(t *testing.T) {
+	store, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	id := ID([]byte("never stored"))
+	if _, err := store.Get(id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get missing = %v, want ErrNotFound", err)
+	}
+	has, err := store.Has(id)
+	if err != nil || has {
+		t.Fatalf("Has missing = %v, %v", has, err)
+	}
+}
+
