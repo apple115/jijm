@@ -422,6 +422,10 @@ type App struct {
 	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
 	// every session before localDocs closes.
 	remoteHosts *remoteHostManager
+	// remoteChat is the active chat's live link to its remote host
+	// (remotechat.go). It is nil while the active chat is local or its host
+	// has no pairing record.
+	remoteChat *remoteChatLink
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.
 	chatExec chatExecState
@@ -771,6 +775,9 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
+	// The live chat link holds a connection to a host; close it before the
+	// client sessions and the document service it reads.
+	a.stopRemoteChatLink()
 	// Client sessions write documents, so they stop before the service closes.
 	a.stopRemoteHosts()
 	if a.localDocs != nil {

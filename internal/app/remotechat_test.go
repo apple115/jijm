@@ -1,0 +1,612 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"jijm/internal/remote"
+)
+
+// remoteChatTestFixture is one desktop client paired with a loopback host:
+// the manager runs (so a pairing record exists), the active chat is bound to
+// the host, and the test drives the link's lifecycle through the UI loop.
+type remoteChatTestFixture struct {
+	t         *testing.T
+	app       *App
+	ui        *testUILoop
+	manager   *remoteHostManager
+	server    *remote.Server
+	backend   *remoteHostTestBackend
+	hostSvc   *localDocsService
+	clientSvc *localDocsService
+	chatID    string
+	hostID    string
+	cancel    context.CancelFunc
+}
+
+// newRemoteChatTestFixture starts a host on addr and pairs one client with
+// it. addr is "127.0.0.1:0" unless the test restarts the host on the same
+// port.
+func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture {
+	t.Helper()
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	srv, backend, certPEM := startRemoteHostTestServerAt(t, hostSvc, device, addr)
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+
+	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
+		reconcileEvery: time.Hour,
+		dialTimeout:    250 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := mgr.start(ctx); err != nil {
+		cancel()
+		t.Fatalf("manager start: %v", err)
+	}
+	if _, err := mgr.addHost(uri); err != nil {
+		cancel()
+		mgr.stop()
+		t.Fatalf("addHost: %v", err)
+	}
+
+	const chatID = "abcdef21"
+	a := New("")
+	loop := newTestUILoop(a)
+	a.runCtx = ctx
+	a.localDocs = clientSvc
+	a.remoteHosts = mgr
+	c := &chatState{meta: Chat{
+		ID: chatID, Title: "remote", HostID: hostSvc.DeviceID(), Host: "host",
+	}}
+	c.list.FollowEnd = true
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+	a.chat = c.items
+
+	f := &remoteChatTestFixture{
+		t: t, app: a, ui: loop, manager: mgr, server: srv, backend: backend,
+		hostSvc: hostSvc, clientSvc: clientSvc, chatID: chatID,
+		hostID: hostSvc.DeviceID(), cancel: cancel,
+	}
+	t.Cleanup(func() {
+		f.ui.do(t, func() { a.stopRemoteChatLink() })
+		cancel()
+		mgr.stop()
+		loop.stop()
+	})
+	return f
+}
+
+// link reads the app's current link on the UI loop.
+func (f *remoteChatTestFixture) link() *remoteChatLink {
+	var l *remoteChatLink
+	f.ui.do(f.t, func() { l = f.app.remoteChatLink() })
+	return l
+}
+
+// items copies the active chat's projection on the UI loop.
+func (f *remoteChatTestFixture) items() []ChatItem {
+	var items []ChatItem
+	f.ui.do(f.t, func() {
+		if c := f.app.chatByID(f.chatID); c != nil {
+			items = append([]ChatItem(nil), c.items...)
+		}
+	})
+	return items
+}
+
+// linkState reads one link's state on the UI loop, where it lives.
+func (f *remoteChatTestFixture) linkState(l *remoteChatLink) remoteChatState {
+	var state remoteChatState
+	f.ui.do(f.t, func() {
+		if l != nil {
+			state = l.State()
+		}
+	})
+	return state
+}
+
+// waitOnline waits for the active chat's link to reach online.
+func (f *remoteChatTestFixture) waitOnline() *remoteChatLink {
+	f.t.Helper()
+	var online *remoteChatLink
+	waitFor(f.t, "the remote chat link to come online", 10*time.Second, func() bool {
+		var l *remoteChatLink
+		var state remoteChatState
+		f.ui.do(f.t, func() {
+			l = f.app.remoteChatLink()
+			if l != nil {
+				state = l.State()
+			}
+		})
+		if l != nil && state == remoteChatOnline {
+			online = l
+			return true
+		}
+		return false
+	})
+	return online
+}
+
+// waitPermission waits for a permission card with one id in the projection.
+func (f *remoteChatTestFixture) waitPermission(permissionID int) ChatItem {
+	f.t.Helper()
+	var found ChatItem
+	waitFor(f.t, "the live permission card", 10*time.Second, func() bool {
+		for _, item := range f.items() {
+			if item.Kind == ChatPermission && item.PermissionID == permissionID {
+				found = item
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+// waitText waits for one row text in the projection.
+func (f *remoteChatTestFixture) waitText(text string) {
+	f.t.Helper()
+	waitFor(f.t, "the live row "+text, 10*time.Second, func() bool {
+		for _, item := range f.items() {
+			if item.Text == text {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// permissionCard returns a copy of one card on the UI loop.
+func (f *remoteChatTestFixture) permissionCard(permissionID int) (ChatItem, bool) {
+	var found ChatItem
+	var ok bool
+	f.ui.do(f.t, func() {
+		c := f.app.chatByID(f.chatID)
+		if c == nil {
+			return
+		}
+		for _, item := range c.items {
+			if item.Kind == ChatPermission && item.PermissionID == permissionID {
+				found, ok = item, true
+				return
+			}
+		}
+	})
+	return found, ok
+}
+
+// TestRemoteChatLinkOpensLiveChat is the slice's opening contract: an active
+// chat bound to a paired host dials the host, opens that chat, and installs
+// the snapshot's approval card in the projection with its permission id.
+func TestRemoteChatLinkOpensLiveChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 3,
+		Items: []remote.ChatItem{{
+			ID: "1111111111111111", Kind: "permission", ToolName: "Bash",
+			ToolDetail: "rm -rf build", PermissionID: 7,
+			PermissionState: "pending", PermissionNote: "requests approval",
+		}},
+	})
+
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	l := f.waitOnline()
+
+	if l.ChatID() != f.chatID {
+		t.Fatalf("link chat id = %q, want %q", l.ChatID(), f.chatID)
+	}
+	if opens := f.backend.chatOpens(); len(opens) == 0 || opens[0] != f.chatID {
+		t.Fatalf("chat.open calls = %v, want the active chat", opens)
+	}
+	var version uint64
+	f.ui.do(t, func() { version = l.Snapshot().Version })
+	if version != 3 {
+		t.Fatalf("link snapshot version = %d, want 3", version)
+	}
+
+	card := f.waitPermission(7)
+	if card.PermissionState != permissionPending {
+		t.Fatalf("card state = %q, want pending", card.PermissionState)
+	}
+	if card.ToolName != "Bash" || card.ToolDetail != "rm -rf build" {
+		t.Fatalf("card = %+v, want the snapshot's tool and input", card)
+	}
+	if card.DocID != "1111111111111111" {
+		t.Fatalf("card doc id = %q, want the wire id", card.DocID)
+	}
+}
+
+// TestRemoteChatLiveApprovalResolve covers the approval path: allow sends
+// approval.resolve with the chat id, permission id and allow=true, and the
+// card settles immediately.
+func TestRemoteChatLiveApprovalResolve(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items: []remote.ChatItem{{
+			ID: "2222222222222222", Kind: "permission", ToolName: "Bash",
+			PermissionID: 9, PermissionState: "pending",
+		}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.waitPermission(9)
+
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		for _, item := range c.items {
+			if item.PermissionID == 9 {
+				f.app.decidePermission(c, item, true)
+				return
+			}
+		}
+		t.Fatal("the approval card disappeared")
+	})
+
+	waitFor(t, "the host to receive approval.resolve", 10*time.Second, func() bool {
+		return len(f.backend.approvalCalls()) == 1
+	})
+	call := f.backend.approvalCalls()[0]
+	if call.ChatID != f.chatID || call.PermissionID != 9 || !call.Allow {
+		t.Fatalf("approval.resolve = %+v, want chat %s permission 9 allow", call, f.chatID)
+	}
+	if card, ok := f.permissionCard(9); !ok || card.PermissionState != permissionAllowed {
+		t.Fatalf("card after allow = %+v, want the optimistic allowed state", card)
+	}
+}
+
+// TestRemoteChatLiveApprovalFailureKeepsCardPending covers the failure half:
+// the card returns to pending and a notice explains the failure.
+func TestRemoteChatLiveApprovalFailureKeepsCardPending(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items: []remote.ChatItem{{
+			ID: "3333333333333333", Kind: "permission", ToolName: "Bash",
+			PermissionID: 10, PermissionState: "pending",
+		}},
+	})
+	f.backend.setApprovalError(errors.New("host refused the decision"))
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.waitPermission(10)
+
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		for _, item := range c.items {
+			if item.PermissionID == 10 {
+				f.app.decidePermission(c, item, false)
+				return
+			}
+		}
+		t.Fatal("the approval card disappeared")
+	})
+
+	waitFor(t, "the failure notice", 10*time.Second, func() bool {
+		for _, item := range f.items() {
+			if item.Kind == ChatNotice && strings.Contains(item.Text, "发送权限决定失败") {
+				return true
+			}
+		}
+		return false
+	})
+	if card, ok := f.permissionCard(10); !ok || card.PermissionState != permissionPending {
+		t.Fatalf("card after failure = %+v, want pending so the person can retry", card)
+	}
+}
+
+// TestRemoteChatLiveQuestionAnswer covers chat.answer_question: the person's
+// draft answers travel to the host keyed by question text.
+func TestRemoteChatLiveQuestionAnswer(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items: []remote.ChatItem{{
+			ID: "4444444444444444", Kind: "permission", ToolName: "AskUserQuestion",
+			PermissionID: 11, PermissionState: "pending",
+			Questions: []remote.ChatQuestion{{
+				Header: "Color", Question: "Which color?",
+				Options: []remote.ChatQuestionOption{{Label: "red"}, {Label: "blue"}},
+			}},
+		}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.waitPermission(11)
+
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		for i := range c.items {
+			if c.items[i].PermissionID != 11 {
+				continue
+			}
+			c.items[i].QuestionDraft.Other[0] = "blue"
+			f.app.submitQuestionAnswer(c, c.items[i])
+			return
+		}
+		t.Fatal("the question card disappeared")
+	})
+
+	waitFor(t, "the host to receive chat.answer_question", 10*time.Second, func() bool {
+		return len(f.backend.questionCalls()) == 1
+	})
+	call := f.backend.questionCalls()[0]
+	if call.ChatID != f.chatID || call.PermissionID != 11 {
+		t.Fatalf("chat.answer_question = %+v, want chat %s permission 11", call, f.chatID)
+	}
+	if got := call.Answers["Which color?"]; got != "blue" {
+		t.Fatalf("answers = %v, want the draft answer", call.Answers)
+	}
+}
+
+// TestRemoteChatLiveInterrupt covers run.interrupt: stopping a remote chat
+// interrupts the run its live card names, without touching a local sidecar.
+func TestRemoteChatLiveInterrupt(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	const runID = "0123456789abcdef"
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items: []remote.ChatItem{
+			{ID: "5555555555555555", Kind: "user", Text: "run it", ExecState: "running"},
+			{ID: "run:" + runID, Kind: "run", RunID: runID, Text: "worker"},
+		},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	waitFor(t, "the live run card", 10*time.Second, func() bool {
+		for _, item := range f.items() {
+			if item.Kind == ChatRun && item.RunID == runID {
+				return true
+			}
+		}
+		return false
+	})
+
+	f.ui.do(t, func() { f.app.stopOrchestrator() })
+
+	waitFor(t, "the host to receive run.interrupt", 10*time.Second, func() bool {
+		return len(f.backend.interruptCalls()) == 1
+	})
+	if got := f.backend.interruptCalls()[0]; got != runID {
+		t.Fatalf("run.interrupt = %q, want %q", got, runID)
+	}
+}
+
+// TestRemoteChatLocalChatNeverOpensLink is the guard test: a local chat never
+// dials, even while a paired host record exists.
+func TestRemoteChatLocalChatNeverOpensLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		c.meta.HostID = f.clientSvc.DeviceID()
+		c.meta.Host = ""
+		f.app.syncRemoteChatLink()
+	})
+	if l := f.link(); l != nil {
+		t.Fatalf("a local chat opened a live link: %+v", l)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if opens := f.backend.chatOpens(); len(opens) != 0 {
+		t.Fatalf("the host saw chat.open for a local chat: %v", opens)
+	}
+}
+
+// TestRemoteChatLiveReconnectsAfterHostRestart covers the outage: the link
+// reads offline, the last live rows stay visible without claiming live
+// status, and the host's return re-opens the chat and delivers fresh data.
+func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
+	addr := reserveUDPAddr(t)
+	f := newRemoteChatTestFixture(t, addr)
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "6666666666666666", Kind: "assistant", Text: "first"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.waitText("first")
+
+	f.server.Stop()
+	waitFor(t, "the link to read offline", 10*time.Second, func() bool {
+		var l *remoteChatLink
+		var state remoteChatState
+		f.ui.do(t, func() {
+			l = f.app.remoteChatLink()
+			if l != nil {
+				state = l.State()
+			}
+		})
+		return l == nil || state == remoteChatOffline
+	})
+	var online, blocked bool
+	f.ui.do(t, func() {
+		_, online, blocked = f.app.inspectorHostUnavailableForActive(inspectorGit)
+	})
+	if !blocked || online {
+		t.Fatalf("inspector online=%v blocked=%v, want the unavailable state while offline", online, blocked)
+	}
+	// The last live rows survive the outage; only the live claim is dropped.
+	found := false
+	for _, item := range f.items() {
+		if item.Text == "first" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the last live rows disappeared while offline")
+	}
+
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 2,
+		Items: []remote.ChatItem{
+			{ID: "6666666666666666", Kind: "assistant", Text: "first"},
+			{ID: "7777777777777777", Kind: "assistant", Text: "back online"},
+		},
+	})
+	// The listener's socket is released by quic-go's read loop, which can
+	// finish a moment after Stop returns; retry the bind instead of racing
+	// it.
+	restartDeadline := time.Now().Add(3 * time.Second)
+	for {
+		err := f.server.Start()
+		if err == nil {
+			break
+		}
+		if time.Now().After(restartDeadline) {
+			t.Fatalf("restart host: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	f.waitOnline()
+	f.waitText("back online")
+	waitFor(t, "the second chat.open after reconnecting", 10*time.Second, func() bool {
+		return len(f.backend.chatOpens()) >= 2
+	})
+	f.ui.do(t, func() {
+		_, online, blocked = f.app.inspectorHostUnavailableForActive(inspectorGit)
+	})
+	if !blocked || !online {
+		t.Fatalf("inspector online=%v blocked=%v, want the connected state after reconnect", online, blocked)
+	}
+}
+
+// TestRemoteChatSwitchClosesLink covers chat switching: the previous chat's
+// link closes, and returning to the chat opens a fresh one.
+func TestRemoteChatSwitchClosesLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	const localID = "abcdef99"
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{ID: localID, Title: "local"}})
+	})
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "remote"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	previous := f.waitOnline()
+
+	f.ui.do(t, func() { f.app.selectChat(localID) })
+	if l := f.link(); l != nil {
+		t.Fatalf("switching to a local chat kept a live link: %+v", l)
+	}
+	if state := f.linkState(previous); state != remoteChatOffline {
+		t.Fatalf("the previous link state = %q, want offline", state)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if opens := f.backend.chatOpens(); len(opens) != 1 {
+		t.Fatalf("chat.open calls after leaving = %v, want only the first", opens)
+	}
+
+	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
+	f.waitOnline()
+	waitFor(t, "the reopened chat", 10*time.Second, func() bool {
+		return len(f.backend.chatOpens()) == 2
+	})
+}
+
+// TestRemoteChatIgnoresOtherChatsAndStaleEvents pins the projection rules:
+// events for another chat id do nothing, an older version never overwrites a
+// newer row, document rows keep their place, and a full event drops live rows
+// it no longer carries while a truncated event keeps them.
+func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	link := f.waitOnline()
+
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		c.items = []ChatItem{
+			{ID: docRowPrefix + "aaaaaaaaaaaaaaaa", DocID: "aaaaaaaaaaaaaaaa", Kind: ChatUser, Text: "one"},
+			{ID: docRowPrefix + "bbbbbbbbbbbbbbbb", DocID: "bbbbbbbbbbbbbbbb", Kind: ChatAssistant, Text: "old"},
+		}
+		c.touchItems()
+		f.app.mirrorActive(c)
+	})
+
+	f.ui.do(t, func() {
+		link.applyChatData("differentchat", 9, []remote.ChatItem{
+			{ID: "cccccccccccccccc", Kind: "assistant", Text: "wrong chat"},
+		}, false)
+	})
+	for _, item := range f.items() {
+		if item.Text == "wrong chat" {
+			t.Fatal("an event for another chat id reached the projection")
+		}
+	}
+
+	f.ui.do(t, func() {
+		link.applyChatData(f.chatID, 5, []remote.ChatItem{
+			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "new"},
+			{ID: "dddddddddddddddd", Kind: "assistant", Text: "added"},
+		}, false)
+	})
+	items := f.items()
+	if len(items) != 3 || items[0].Text != "one" || items[1].Text != "new" || items[2].Text != "added" {
+		t.Fatalf("projection = %+v, want the document order with the live update in place", items)
+	}
+	if items[1].DocID != "bbbbbbbbbbbbbbbb" || !strings.HasPrefix(items[1].ID, "remote:") {
+		t.Fatalf("updated row = %+v, want a live row that keeps the document id", items[1])
+	}
+
+	// An older event must not resurrect the row's previous text.
+	f.ui.do(t, func() {
+		link.applyChatData(f.chatID, 4, []remote.ChatItem{
+			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "stale"},
+		}, false)
+	})
+	if got := f.items()[1].Text; got != "new" {
+		t.Fatalf("row text after a stale event = %q, want the newer text", got)
+	}
+
+	// A truncated window cannot say what left, so the extra row stays.
+	f.ui.do(t, func() {
+		link.applyChatData(f.chatID, 6, []remote.ChatItem{
+			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "newest"},
+		}, true)
+	})
+	if len(f.items()) != 3 {
+		t.Fatalf("truncated event dropped rows: %+v", f.items())
+	}
+
+	// A complete snapshot is authoritative for live rows it no longer names.
+	f.ui.do(t, func() {
+		link.applyChatData(f.chatID, 7, []remote.ChatItem{
+			{ID: "bbbbbbbbbbbbbbbb", Kind: "assistant", Text: "newest"},
+		}, false)
+	})
+	final := f.items()
+	if len(final) != 2 || final[1].Text != "newest" {
+		t.Fatalf("projection after the full event = %+v, want the vanished live row dropped", final)
+	}
+}
+
+// reserveUDPAddr picks a free loopback UDP address for a server that a test
+// stops and restarts on the same port. It scans below the ephemeral range:
+// a client's dial socket must never be handed the port the restarted server
+// is about to bind.
+func reserveUDPAddr(t *testing.T) string {
+	t.Helper()
+	for port := 20000; port < 24000; port++ {
+		pc, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			continue
+		}
+		addr := pc.LocalAddr().String()
+		_ = pc.Close()
+		return addr
+	}
+	t.Fatal("no free loopback udp port below the ephemeral range")
+	return ""
+}

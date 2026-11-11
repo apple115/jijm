@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -358,16 +359,29 @@ func (a *App) setPermissionCardState(c *chatState, requestID int, state, errText
 }
 
 func (a *App) setPermissionCardStateByID(c *chatState, id, state, errText string) {
+	a.setPermissionCardStateInPlace(c, id, state, errText, true)
+}
+
+// setPermissionCardStateByIDLocal changes a card without writing the chat
+// document. A remote chat's document is the host's copy: the desktop mirrors
+// what the live event says and never overwrites the host's own fields.
+func (a *App) setPermissionCardStateByIDLocal(c *chatState, id, state, errText string) {
+	a.setPermissionCardStateInPlace(c, id, state, errText, false)
+}
+
+func (a *App) setPermissionCardStateInPlace(c *chatState, id, state, errText string, persist bool) {
 	for i := range c.items {
 		if c.items[i].ID != id || c.items[i].Kind != ChatPermission {
 			continue
 		}
 		c.items[i].PermissionState = state
 		c.items[i].PermissionError = errText
-		a.persistChatFields(c, c.items[i], map[string]any{
-			"permission_state": state,
-			"permission_error": errText,
-		})
+		if persist {
+			a.persistChatFields(c, c.items[i], map[string]any{
+				"permission_state": state,
+				"permission_error": errText,
+			})
+		}
 		c.touchItems()
 		a.mirrorActive(c)
 		return
@@ -414,6 +428,10 @@ func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 	if c == nil || item.Kind != ChatPermission || item.PermissionState != permissionPending {
 		return
 	}
+	if a.chatIsRemote(c) {
+		a.decideRemotePermission(c, item, allow)
+		return
+	}
 	session, ok := c.orch.(interface{ DecidePermission(int, bool) error })
 	if !ok {
 		a.appendNoticeFor(c, "当前 sidecar 不支持权限决定", true)
@@ -445,6 +463,48 @@ func (a *App) decidePermission(c *chatState, item ChatItem, allow bool) {
 			}
 			a.setPermissionCardStateByID(c, item.ID, permissionPending, err.Error())
 			a.appendNoticeFor(c, "发送权限决定失败："+err.Error(), true)
+		})
+	}()
+}
+
+// decideRemotePermission sends one decision over the chat's live link. The
+// card settles immediately; a failed write puts it back to pending and
+// leaves a notice, so an unreachable host never hides a decision it never
+// received.
+func (a *App) decideRemotePermission(c *chatState, item ChatItem, allow bool) {
+	link := a.remoteChatLink()
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+		a.appendRemoteNotice(c, "host 未连接，无法发送权限决定", true)
+		return
+	}
+	state := permissionDenied
+	if allow {
+		state = permissionAllowed
+	}
+	a.setPermissionCardStateByIDLocal(c, item.ID, state, "")
+	c.composer.restoreFocus = true
+	gen := c.generation
+	params := map[string]any{
+		"chat_id":       c.meta.ID,
+		"permission_id": item.PermissionID,
+		"allow":         allow,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+		defer cancel()
+		err := link.Call(ctx, "approval.resolve", params, nil)
+		if err == nil {
+			return
+		}
+		a.submit(func() {
+			if c.generation != gen {
+				return
+			}
+			if current, ok := a.permissionCardState(c, item.ID); !ok || current != state {
+				return
+			}
+			a.setPermissionCardStateByIDLocal(c, item.ID, permissionPending, err.Error())
+			a.appendRemoteNotice(c, "发送权限决定失败："+err.Error(), true)
 		})
 	}()
 }

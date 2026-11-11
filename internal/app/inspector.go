@@ -83,15 +83,24 @@ func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID 
 	return host, online, true
 }
 
-// inspectorHostUnavailableForActive applies the rule to the active chat.
+// inspectorHostUnavailableForActive applies the rule to the active chat. The
+// live chat link is the authority on online state: the sync worker's
+// Connected flag lags a host that just stopped and says nothing about the
+// chat protocol the panels will use.
 func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool, bool) {
-	return inspectorHostUnavailableFor(a.active(), tab, a.localDeviceID(), a.remoteHostStates())
+	host, _, blocked := inspectorHostUnavailableFor(a.active(), tab, a.localDeviceID(), a.remoteHostStates())
+	if !blocked {
+		return host, true, false
+	}
+	l := a.remoteChatLink()
+	return host, l != nil && l.State() == remoteChatOnline, true
 }
 
 // syncHostPanelsForActive refreshes the inspector's host-bound panels. A
 // remote chat has no local project or worker to read, so nothing starts
 // here; any local stream still attached is stopped.
 func (a *App) syncHostPanelsForActive() {
+	a.syncRemoteChatLink()
 	if a.chatIsRemote(a.active()) {
 		a.stopTerminal()
 		if a.computer.mirroring || a.computer.wantID != 0 {
@@ -191,6 +200,8 @@ func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, online bo
 		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
 		if !online {
 			ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
+		} else {
+			ui.Text(c, "host 已连接").FontSize(12).TextColor(t.Success)
 		}
 	})
 }

@@ -100,6 +100,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 	if switched {
 		a.applyChatPanel(c, prev)
 	}
+	// The live link follows the active chat: a remote chat opens one, any
+	// other chat closes the previous chat's link.
+	a.syncRemoteChatLink()
 }
 
 // resetChatList points the conversation list at the active chat's items

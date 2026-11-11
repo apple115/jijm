@@ -808,32 +808,38 @@ func (w *remoteHostWorker) workspaceReady() error {
 }
 
 func (w *remoteHostWorker) clientConfig() (remote.ClientConfig, error) {
-	psk, err := w.record.pairingPSK()
+	return remoteClientConfig(w.record, w.mgr.cfg.dialTimeout)
+}
+
+// remoteClientConfig builds the dial config a paired record describes. The
+// sync worker and the live chat link share it so both connect the same way.
+func remoteClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+	psk, err := record.pairingPSK()
 	if err != nil {
 		return remote.ClientConfig{}, err
 	}
 	cfg := remote.ClientConfig{
-		Addrs:           append([]string(nil), w.record.Addrs...),
-		CertFingerprint: w.record.CertFingerprint,
-		DeviceID:        w.record.DeviceID,
+		Addrs:           append([]string(nil), record.Addrs...),
+		CertFingerprint: record.CertFingerprint,
+		DeviceID:        record.DeviceID,
 		DeviceName:      localHostname(),
 		PSK:             psk,
 	}
-	if w.mgr.cfg.dialTimeout > 0 {
-		cfg.ConnectTimeout = w.mgr.cfg.dialTimeout
-		cfg.HandshakeTimeout = w.mgr.cfg.dialTimeout
+	if dialTimeout > 0 {
+		cfg.ConnectTimeout = dialTimeout
+		cfg.HandshakeTimeout = dialTimeout
 	}
 	// A paired relay is one more candidate, tried only after every direct
 	// address fails. validate() refuses a record with just one of the two
 	// fields, so both present means relay details exist and both empty means
 	// the direct-only config stays exactly as it was.
-	if w.record.RelayURL != "" && w.record.Room != "" {
+	if record.RelayURL != "" && record.Room != "" {
 		relay := remote.RelayClientConfig{
-			URL:  w.record.RelayURL,
-			Room: w.record.Room,
+			URL:  record.RelayURL,
+			Room: record.Room,
 		}
-		if w.mgr.cfg.dialTimeout > 0 {
-			relay.ConnectTimeout = w.mgr.cfg.dialTimeout
+		if dialTimeout > 0 {
+			relay.ConnectTimeout = dialTimeout
 		}
 		cfg = remote.ClientConfigWithRelay(cfg, relay)
 	}
@@ -1024,6 +1030,9 @@ func (a *App) AddRemoteHost(uri string) (RemoteHostState, error) {
 			return
 		}
 		state = a.remoteHosts.stateFor(rec.HostID)
+		// The active chat may already be bound to this host: its live link
+		// waits for a pairing record.
+		a.syncRemoteChatLink()
 	})
 	return state, err
 }
@@ -1037,6 +1046,10 @@ func (a *App) RemoveRemoteHost(hostID string) error {
 			return
 		}
 		err = a.remoteHosts.removeHost(hostID)
+		if err == nil {
+			// A lost record closes the active chat's link.
+			a.syncRemoteChatLink()
+		}
 	})
 	return err
 }
@@ -1085,6 +1098,9 @@ func (a *App) startRemoteHosts() {
 	_ = mgr.start(a.runCtx)
 	a.remoteHosts = mgr
 	a.installRemoteHostsDocHook()
+	// A restored active chat bound to a paired host opens its live link
+	// now, without waiting for the person to switch away and back.
+	a.syncRemoteChatLink()
 }
 
 // stopRemoteHosts ends every client session before the documents close.

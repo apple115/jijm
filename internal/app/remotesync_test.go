@@ -19,20 +19,138 @@ import (
 	"jijm/internal/remote"
 )
 
+// remoteHostTestApproval records one approval.resolve the host received.
+type remoteHostTestApproval struct {
+	ChatID       string
+	PermissionID int
+	Allow        bool
+}
+
+// remoteHostTestQuestion records one chat.answer_question the host received.
+type remoteHostTestQuestion struct {
+	ChatID       string
+	PermissionID int
+	Answers      map[string]string
+}
+
 // remoteHostTestBackend answers the transport's ordinary methods with the
 // zero value and delegates "sync" to a real engine over a document service,
-// exactly like App.Sync does. Only the sync method is used by these tests.
+// exactly like App.Sync does. The chat methods serve one snapshot for the
+// live-link tests and record every decision they receive; non-chat methods
+// stay unused.
 type remoteHostTestBackend struct {
-	remote.Backend // nil: every non-sync method is unused by these tests
+	remote.Backend // nil: methods the live tests never call
 	svc            *localDocsService
 
 	mu      sync.Mutex
 	engines map[string]*localsync.Engine
 	calls   int
+
+	chatSnapshot remote.ChatSnapshot
+	chatOpened   []string
+	approvals    []remoteHostTestApproval
+	questions    []remoteHostTestQuestion
+	interrupts   []string
+	approvalErr  error
+	questionErr  error
 }
 
 func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
 	return &remoteHostTestBackend{svc: svc, engines: make(map[string]*localsync.Engine)}
+}
+
+// setChatSnapshot installs the projection chat.open and Publish serve.
+func (b *remoteHostTestBackend) setChatSnapshot(snapshot remote.ChatSnapshot) {
+	b.mu.Lock()
+	b.chatSnapshot = snapshot
+	b.mu.Unlock()
+}
+
+// setApprovalError makes every approval.resolve fail with err.
+func (b *remoteHostTestBackend) setApprovalError(err error) {
+	b.mu.Lock()
+	b.approvalErr = err
+	b.mu.Unlock()
+}
+
+func (b *remoteHostTestBackend) Snapshot() remote.Snapshot { return remote.Snapshot{} }
+
+func (b *remoteHostTestBackend) SubscribeChat(chatID string) error {
+	b.mu.Lock()
+	b.chatOpened = append(b.chatOpened, chatID)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.chatSnapshot, nil
+}
+
+func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {
+	return remote.ChatSettings{}, nil
+}
+
+func (b *remoteHostTestBackend) ResolveApproval(chatID string, permissionID int, allow bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.approvals = append(b.approvals, remoteHostTestApproval{
+		ChatID: chatID, PermissionID: permissionID, Allow: allow,
+	})
+	return b.approvalErr
+}
+
+func (b *remoteHostTestBackend) AnswerQuestion(chatID string, permissionID int, answers map[string]string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	copied := make(map[string]string, len(answers))
+	for question, answer := range answers {
+		copied[question] = answer
+	}
+	b.questions = append(b.questions, remoteHostTestQuestion{
+		ChatID: chatID, PermissionID: permissionID, Answers: copied,
+	})
+	return b.questionErr
+}
+
+func (b *remoteHostTestBackend) Interrupt(runID string) error {
+	b.mu.Lock()
+	b.interrupts = append(b.interrupts, runID)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *remoteHostTestBackend) chatOpens() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.chatOpened...)
+}
+
+func (b *remoteHostTestBackend) approvalCalls() []remoteHostTestApproval {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]remoteHostTestApproval(nil), b.approvals...)
+}
+
+func (b *remoteHostTestBackend) questionCalls() []remoteHostTestQuestion {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]remoteHostTestQuestion, len(b.questions))
+	for i, call := range b.questions {
+		answers := make(map[string]string, len(call.Answers))
+		for question, answer := range call.Answers {
+			answers[question] = answer
+		}
+		out[i] = remoteHostTestQuestion{ChatID: call.ChatID, PermissionID: call.PermissionID, Answers: answers}
+	}
+	return out
+}
+
+func (b *remoteHostTestBackend) interruptCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.interrupts...)
 }
 
 func (b *remoteHostTestBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
@@ -66,13 +184,21 @@ func (b *remoteHostTestBackend) syncCalls() int {
 // method delegates to a real localsync engine over svc.
 func startRemoteHostTestServer(t *testing.T, svc *localDocsService, device remote.Device) (*remote.Server, *remoteHostTestBackend, []byte) {
 	t.Helper()
+	return startRemoteHostTestServerAt(t, svc, device, "127.0.0.1:0")
+}
+
+// startRemoteHostTestServerAt starts the same server on a chosen address. A
+// fixed port lets a test stop and restart the host on the address its pairing
+// record already names.
+func startRemoteHostTestServerAt(t *testing.T, svc *localDocsService, device remote.Device, addr string) (*remote.Server, *remoteHostTestBackend, []byte) {
+	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
 	if err != nil {
 		t.Fatalf("GenerateCertificate: %v", err)
 	}
 	backend := newRemoteHostTestBackend(svc)
 	srv := remote.New(remote.Config{
-		Addr:        "127.0.0.1:0",
+		Addr:        addr,
 		Port:        remote.DefaultPort,
 		CertPEM:     certPEM,
 		KeyPEM:      keyPEM,

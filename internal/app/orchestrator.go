@@ -1320,6 +1320,12 @@ func (a *App) stopOrchestrator() {
 	if c == nil {
 		return
 	}
+	// A remote chat has no local sidecar: its run belongs to the host, so
+	// the stop action asks the host instead (remotechat.go).
+	if a.chatIsRemote(c) {
+		a.interruptRemoteChatTurn(c)
+		return
+	}
 	a.adoptLegacyOrch(c)
 	if c.orch == nil || c.orchActing {
 		return
