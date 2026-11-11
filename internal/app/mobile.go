@@ -1173,13 +1173,15 @@ func (a *App) mobileNotice(text string, isError bool) {
 }
 
 // startMobileIfEnabled restores the listener after a launch when the person
-// had enabled it. A failed restore keeps the switch off and reports why.
+// had enabled it. A failed restore keeps the saved switch on and reports why:
+// the port may be held by another process for a moment, and the next launch
+// must retry instead of silently turning mobile access off.
 func (a *App) startMobileIfEnabled() {
 	if !a.mobile.Enabled || a.mobileServer != nil {
 		return
 	}
 	if err := a.startMobile(); err != nil {
-		a.mobile.Enabled = false
+		a.mobile.Enabled = true
 		a.mobileLastError = err.Error()
 		_ = a.saveMobileConfig()
 		a.notify("移动端监听失败："+err.Error(), true)

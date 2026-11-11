@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"jijm/internal/app"
 	"jijm/internal/hc"
 )
@@ -137,13 +139,22 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
+	// Match the desktop binary so sidecar logs land beside jijm's own logs.
+	mygo.App.SetName("jijm")
 	a := app.New(hc.FindPath())
+	a.SetHeadlessNoticeWriter(stderr)
 	a.StartHeadless(ctx)
 	state := a.MobileState()
 	switch {
 	case state.Listening:
 		fmt.Fprintf(stderr, "jijm-host: listening on UDP %s, %d paired device(s)\n",
 			state.Addr, len(state.Devices))
+	case state.Enabled && state.LastError != "":
+		// The saved switch was on but the listener never bound. This host is
+		// not serving phones, so the process fails instead of idling.
+		fmt.Fprintf(stderr, "jijm-host: mobile listener failed: %s\n", state.LastError)
+		a.Stop()
+		return 1
 	case state.LastError != "":
 		fmt.Fprintf(stderr, "jijm-host: not listening: %s, %d paired device(s)\n",
 			state.LastError, len(state.Devices))

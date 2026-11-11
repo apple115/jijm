@@ -297,6 +297,40 @@ func TestRunExitsOnCancel(t *testing.T) {
 	_ = conn.Close()
 }
 
+// TestRunExitsOneWhenTheListenerCannotBind covers a host whose saved switch
+// is on but the UDP port is taken: run must report the failure and exit 1
+// instead of pretending the host is serving.
+func TestRunExitsOneWhenTheListenerCannotBind(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	port := freeUDPPort(t)
+	writeMobileFile(t, mobile, true, port)
+	conn, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		t.Fatalf("occupy UDP port %d: %v", port, err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"run", "--settings", settings, "--mobile", mobile}, &stdout, &stderr)
+	}()
+
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Fatalf("run exit = %d, want 1; stderr = %q", code, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("run kept waiting after a bind failure; stderr = %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "mobile listener failed") {
+		t.Fatalf("stderr = %q, want the listener failure", stderr.String())
+	}
+}
+
 // TestRunIsTheDefaultCommand checks "jijm-host --settings ..." without a
 // subcommand takes the run path.
 func TestRunIsTheDefaultCommand(t *testing.T) {
