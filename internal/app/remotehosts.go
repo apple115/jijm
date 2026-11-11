@@ -754,7 +754,7 @@ func (w *remoteHostWorker) noticeMismatch() {
 	if name == "" {
 		name = w.record.HostID
 	}
-	w.mgr.cfg.notice(fmt.Sprintf("远端 host %q 属于另一个工作区，已跳过同步；请用同一工作区的配对链接重新配对", name), true)
+	w.mgr.cfg.notice(fmt.Sprintf("远端 host %q 属于另一个工作区，本机工作区无法加入（只有空工作区可以加入），已跳过同步", name), true)
 }
 
 func (w *remoteHostWorker) displayName() string {
@@ -764,8 +764,13 @@ func (w *remoteHostWorker) displayName() string {
 	return w.record.HostID
 }
 
-// workspaceReady is the local half of the mismatch rule: a host paired to a
-// workspace this machine has not adopted cannot sync.
+// workspaceReady is the local half of the workspace rule. A host that serves a
+// different workspace is joined by an empty client: the first session is what
+// adopts the host's id (spec 7.2), and the session engine is built from
+// WorkspaceID at session start, so the next session speaks the adopted id. A
+// client that already holds a project or chat, or already joined a workspace,
+// refuses and never merges; an unusable id in the record is refused the same
+// way and nothing is dialed.
 func (w *remoteHostWorker) workspaceReady() error {
 	if w.mgr.svc == nil {
 		return errLocalDocumentsUnavailable
@@ -774,9 +779,30 @@ func (w *remoteHostWorker) workspaceReady() error {
 	if local == "" {
 		return errLocalDocumentsUnavailable
 	}
-	if w.record.WorkspaceID != "" && local != w.record.WorkspaceID {
+	hostWorkspace := w.record.WorkspaceID
+	if hostWorkspace == "" || local == hostWorkspace {
+		return nil
+	}
+	can, err := w.mgr.svc.CanAdoptWorkspace(hostWorkspace)
+	if err != nil {
+		return fmt.Errorf("%w: host %s workspace id %q is unusable: %v",
+			errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, err)
+	}
+	if !can {
 		return fmt.Errorf("%w: host %s workspace %s, local %s",
-			errRemoteWorkspaceMismatch, w.displayName(), w.record.WorkspaceID, local)
+			errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, local)
+	}
+	// The service re-checks the empty and joined rules under its own lock, so
+	// a write that landed between the two calls still refuses instead of
+	// merging. A persistent failure leaves the old id in place (AdoptWorkspace
+	// rolls back) and is retried with backoff rather than reported as a
+	// permanent mismatch.
+	if err := w.mgr.svc.AdoptWorkspace(hostWorkspace); err != nil {
+		if errors.Is(err, errWorkspaceNotEmpty) || errors.Is(err, errWorkspaceJoined) {
+			return fmt.Errorf("%w: host %s workspace %s, local %s",
+				errRemoteWorkspaceMismatch, w.displayName(), hostWorkspace, local)
+		}
+		return fmt.Errorf("app: adopt host %s workspace %s: %w", w.displayName(), hostWorkspace, err)
 	}
 	return nil
 }

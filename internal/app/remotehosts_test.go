@@ -468,6 +468,239 @@ func TestRemoteHostSyncNowTriggersASession(t *testing.T) {
 	}
 }
 
+// testOtherWorkspaceID returns a valid workspace id that differs from local.
+func testOtherWorkspaceID(local string) string {
+	if local == "8f3a1c2d4e5f6071" {
+		return "7f3a1c2d4e5f6071"
+	}
+	return "8f3a1c2d4e5f6071"
+}
+
+// testRemoteHostWorker builds a worker for direct calls outside the manager
+// run loop.
+func testRemoteHostWorker(mgr *remoteHostManager, rec remoteHostRecord) *remoteHostWorker {
+	return &remoteHostWorker{
+		mgr:     mgr,
+		record:  rec,
+		trigger: make(chan struct{}, 1),
+		done:    make(chan struct{}),
+		cancel:  func() {},
+	}
+}
+
+// startTestRemoteHostWorker runs one worker until the returned stop function
+// is called; cleanup stops it too.
+func startTestRemoteHostWorker(t *testing.T, w *remoteHostWorker) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			<-w.done
+		})
+	}
+	t.Cleanup(stop)
+	go w.run(ctx)
+	return stop
+}
+
+// TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty covers spec 7.2 on the
+// client side: an empty desktop joins the host's workspace instead of
+// refusing every session over a local id it can never change.
+func TestRemoteHostWorkerAdoptsHostWorkspaceWhenEmpty(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	hostWorkspace := testOtherWorkspaceID(svc.WorkspaceID())
+	rec := testRemoteHostRecord("0123456789abcdef", "host")
+	rec.WorkspaceID = hostWorkspace
+
+	notices := &noticeCollector{}
+	dialed := make(chan remote.ClientConfig, 8)
+	mgr := newRemoteHostManager(nil, svc, remoteHostManagerConfig{
+		dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+			select {
+			case dialed <- cfg:
+			default:
+			}
+			return nil, errors.New("test: host unreachable")
+		},
+		initialBackoff: 10 * time.Millisecond,
+		maxBackoff:     20 * time.Millisecond,
+		reconcileEvery: 10 * time.Millisecond,
+		triggerDelay:   time.Millisecond,
+		notice:         notices.add,
+	})
+	startTestRemoteHostWorker(t, testRemoteHostWorker(mgr, rec))
+
+	select {
+	case <-dialed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the worker never dialed; it refused instead of adopting the host workspace")
+	}
+	if got := svc.WorkspaceID(); got != hostWorkspace {
+		t.Fatalf("workspace id after the first session = %q, want the host's %q", got, hostWorkspace)
+	}
+	raw, err := os.ReadFile(svc.joinMarkerPath())
+	if err != nil {
+		t.Fatalf("join marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != hostWorkspace {
+		t.Fatalf("join marker = %q, want %q", got, hostWorkspace)
+	}
+	if got := notices.snapshot(); len(got) != 0 {
+		t.Fatalf("a successful adoption produced notices %q, want none", got)
+	}
+}
+
+// TestRemoteHostWorkerRefusesNonEmptyWorkspace pins the other outcome: a client
+// that already holds a chat never merges, even though every link from the host
+// names the same workspace id.
+func TestRemoteHostWorkerRefusesNonEmptyWorkspace(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	localID := svc.WorkspaceID()
+	writeLocalChats(t, svc, []Chat{{ID: "c1c1c1c1", Title: "local chat", Created: 1, Updated: 1}})
+	rec := testRemoteHostRecord("0123456789abcdef", "host")
+	rec.WorkspaceID = testOtherWorkspaceID(localID)
+
+	notices := &noticeCollector{}
+	dialed := make(chan remote.ClientConfig, 8)
+	mgr := newRemoteHostManager(nil, svc, remoteHostManagerConfig{
+		dial: func(_ context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+			select {
+			case dialed <- cfg:
+			default:
+			}
+			return nil, errors.New("test: host unreachable")
+		},
+		initialBackoff: 10 * time.Millisecond,
+		maxBackoff:     20 * time.Millisecond,
+		reconcileEvery: 10 * time.Millisecond,
+		triggerDelay:   time.Millisecond,
+		notice:         notices.add,
+	})
+	w := testRemoteHostWorker(mgr, rec)
+	startTestRemoteHostWorker(t, w)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var lastErr string
+	for time.Now().Before(deadline) {
+		w.mu.Lock()
+		lastErr = w.lastErr
+		w.mu.Unlock()
+		if lastErr != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if lastErr == "" {
+		t.Fatal("the refusal was not recorded")
+	}
+	if !strings.Contains(lastErr, "another workspace") {
+		t.Fatalf("last error = %q, want the workspace refusal", lastErr)
+	}
+	if len(dialed) != 0 {
+		t.Fatal("a client holding a chat dialed a host in another workspace")
+	}
+	if got := svc.WorkspaceID(); got != localID {
+		t.Fatalf("a non-empty workspace changed id: %q -> %q", localID, got)
+	}
+	if _, err := os.Stat(svc.joinMarkerPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refusal left a join marker: %v", err)
+	}
+	texts := notices.snapshot()
+	if len(texts) != 1 || !strings.Contains(texts[0], "另一个工作区") {
+		t.Fatalf("notices = %q, want one workspace refusal", texts)
+	}
+}
+
+// TestRemoteHostWorkerAdoptionIsIdempotent covers a worker that checks the same
+// adopted id again: no error, no id change, no marker rewrite.
+func TestRemoteHostWorkerAdoptionIsIdempotent(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	rec := testRemoteHostRecord("0123456789abcdef", "host")
+	rec.WorkspaceID = testOtherWorkspaceID(svc.WorkspaceID())
+	w := testRemoteHostWorker(newRemoteHostManager(nil, svc, remoteHostManagerConfig{}), rec)
+
+	if err := w.workspaceReady(); err != nil {
+		t.Fatalf("first workspace check: %v", err)
+	}
+	first, err := os.ReadFile(svc.joinMarkerPath())
+	if err != nil {
+		t.Fatalf("join marker after adoption: %v", err)
+	}
+	if err := w.workspaceReady(); err != nil {
+		t.Fatalf("second workspace check: %v", err)
+	}
+	if got := svc.WorkspaceID(); got != rec.WorkspaceID {
+		t.Fatalf("workspace id after the second check = %q, want %q", got, rec.WorkspaceID)
+	}
+	second, err := os.ReadFile(svc.joinMarkerPath())
+	if err != nil {
+		t.Fatalf("join marker after the second check: %v", err)
+	}
+	if string(second) != string(first) {
+		t.Fatalf("join marker was rewritten: %q -> %q", first, second)
+	}
+}
+
+// TestRemoteHostWorkerFailedAdoptionLeavesNoPartialState blocks the snapshot
+// write so the join fails after writing its marker: the id must stay local, the
+// marker must be gone, and the same client must still be able to join once the
+// disk problem clears.
+func TestRemoteHostWorkerFailedAdoptionLeavesNoPartialState(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	localID := svc.WorkspaceID()
+	rec := testRemoteHostRecord("0123456789abcdef", "host")
+	rec.WorkspaceID = testOtherWorkspaceID(localID)
+	blocker := filepath.Join(dir, "workspace.snapshot.json.tmp")
+	if err := os.Mkdir(blocker, 0o755); err != nil {
+		t.Fatalf("block the snapshot write: %v", err)
+	}
+	w := testRemoteHostWorker(newRemoteHostManager(nil, svc, remoteHostManagerConfig{}), rec)
+
+	if err := w.workspaceReady(); err == nil {
+		t.Fatal("adoption succeeded despite the blocked snapshot write")
+	}
+	if got := svc.WorkspaceID(); got != localID {
+		t.Fatalf("a failed adoption changed the id: %q -> %q", localID, got)
+	}
+	if _, err := os.Stat(svc.joinMarkerPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a failed adoption left a join marker: %v", err)
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatalf("unblock the snapshot write: %v", err)
+	}
+	if err := w.workspaceReady(); err != nil {
+		t.Fatalf("retry after the disk problem cleared: %v", err)
+	}
+	if got := svc.WorkspaceID(); got != rec.WorkspaceID {
+		t.Fatalf("workspace id after the retry = %q, want %q", got, rec.WorkspaceID)
+	}
+}
+
+// TestRemoteHostWorkerDoesNotAdoptInvalidHostWorkspace keeps a corrupt record
+// from rewriting the local workspace: the host id is read from the record and
+// must be a valid document id before anything is adopted.
+func TestRemoteHostWorkerDoesNotAdoptInvalidHostWorkspace(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	localID := svc.WorkspaceID()
+	rec := testRemoteHostRecord("0123456789abcdef", "host")
+	rec.WorkspaceID = "not-a-workspace"
+	w := testRemoteHostWorker(newRemoteHostManager(nil, svc, remoteHostManagerConfig{}), rec)
+
+	if err := w.workspaceReady(); err == nil {
+		t.Fatal("workspaceReady accepted a record with an invalid workspace id")
+	}
+	if got := svc.WorkspaceID(); got != localID {
+		t.Fatalf("an invalid host id changed the local workspace: %q -> %q", localID, got)
+	}
+	if _, err := os.Stat(svc.joinMarkerPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an invalid host id left a join marker: %v", err)
+	}
+}
+
 // TestRemoteHostClientConfigRelayFallback pins the config the worker hands to
 // the dial seam: direct addresses first, the relay candidate last, and a
 // fallback Dialer only when the record carries relay details. No relay is

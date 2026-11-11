@@ -270,8 +270,9 @@ func chatHasText(t *testing.T, svc *localDocsService, chatID, text string) bool 
 }
 
 // TestRemoteSyncWorkspaceMismatchNoticesOnce covers both mismatch shapes: a
-// local workspace that differs from the pairing, and a host that answers
-// workspace_mismatch. Neither syncs, and the person sees one notice.
+// non-empty local workspace that differs from the pairing (an empty one adopts
+// the host instead), and a host that answers workspace_mismatch. Neither syncs,
+// and the person sees one notice.
 func TestRemoteSyncWorkspaceMismatchNoticesOnce(t *testing.T) {
 	t.Run("local workspace differs", func(t *testing.T) {
 		hostSvc := mustOpenLocalDocs(t, t.TempDir())
@@ -279,6 +280,7 @@ func TestRemoteSyncWorkspaceMismatchNoticesOnce(t *testing.T) {
 		writeLocalChats(t, hostSvc, []Chat{{ID: "9f8e7d6c", Title: "host chat"}})
 
 		clientSvc := mustOpenLocalDocs(t, t.TempDir()) // its own workspace
+		writeLocalChats(t, clientSvc, []Chat{{ID: "7e7e7e7e", Title: "client chat"}})
 		device, err := remote.NewDevice("Mac client")
 		if err != nil {
 			t.Fatal(err)
@@ -312,8 +314,8 @@ func TestRemoteSyncWorkspaceMismatchNoticesOnce(t *testing.T) {
 		if got := chatTextCounts(t, hostSvc, "9f8e7d6c"); len(got) != 1 {
 			t.Fatalf("host chat gained rows: %v", got)
 		}
-		if got := clientSvc.ChatList(); len(got) != 0 {
-			t.Fatalf("client workspace gained chats: %+v", got)
+		if got := clientSvc.ChatList(); len(got) != 1 || got[0].ID != "7e7e7e7e" {
+			t.Fatalf("client workspace chats = %+v, want only its own", got)
 		}
 		if state := mgr.states()[0]; state.Connected {
 			t.Fatalf("mismatched host reports connected: %+v", state)
