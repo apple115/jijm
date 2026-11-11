@@ -2,7 +2,7 @@
 //
 //	jijm-host            run until SIGINT/SIGTERM
 //	jijm-host run        the same, explicitly
-//	jijm-host pair       enable mobile access and print one pairing URI
+//	jijm-host pair       enable mobile access, print one pairing URI and a QR
 //	jijm-host status     print the listener and paired devices
 package main
 
@@ -31,7 +31,8 @@ Usage:
 
 Commands:
   run      run headless until SIGINT/SIGTERM (the default)
-  pair     enable mobile access, pair one device and print its jijm:// URI
+  pair     enable mobile access, pair one device, print its jijm:// URI and
+           a scannable QR (stderr)
   status   print enabled, port, listening and the paired devices
 
 Flags:
@@ -40,6 +41,8 @@ Flags:
   --mobile PATH     mobile.json (default: $JIJM_MOBILE, then next to
                     settings.json)
   --name NAME       device name for pair (default: iPhone)
+  --qr              print a scannable QR on stderr (default)
+  --no-qr           suppress the QR; stdout still carries the URI
 `
 
 func main() {
@@ -156,12 +159,15 @@ func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 // pairCommand enables mobile access when needed, pairs a device and prints
 // its URI. The URI carries the device PSK, so it is the only thing written
-// to stdout.
+// to stdout; the scannable QR goes to stderr.
 func pairCommand(args []string, stdout, stderr io.Writer) int {
 	var common commonFlags
 	name := "iPhone"
+	qr, noQR := true, false
 	fs := newFlagSet("pair", stderr, &common)
 	fs.StringVar(&name, "name", "iPhone", "device name")
+	fs.BoolVar(&qr, "qr", true, "print a scannable QR on stderr")
+	fs.BoolVar(&noQR, "no-qr", false, "suppress the scannable QR")
 	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
 		return code
 	}
@@ -175,6 +181,15 @@ func pairCommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintln(stdout, uri)
+	if qr && !noQR {
+		code, err := terminalQR(uri)
+		if err != nil {
+			fmt.Fprintf(stderr, "jijm-host: qr: %v\n", err)
+		} else {
+			fmt.Fprintln(stderr, "jijm-host: scan this code with the phone camera (stdout has the URI):")
+			fmt.Fprint(stderr, code)
+		}
+	}
 	return 0
 }
 

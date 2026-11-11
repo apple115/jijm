@@ -173,6 +173,67 @@ func TestPairPrintsOneURIAndStatusReportsIt(t *testing.T) {
 	}
 }
 
+// TestPairPrintsQRToStderr checks pair keeps stdout machine-readable and
+// renders the QR for the printed URI on stderr.
+func TestPairPrintsQRToStderr(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	port := freeUDPPort(t)
+	writeMobileFile(t, mobile, false, port)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"pair", "--settings", settings, "--mobile", mobile,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("pair exit = %d, stderr = %q", code, stderr.String())
+	}
+
+	uri := strings.TrimSpace(stdout.String())
+	if _, err := remote.ParsePairingURI(uri); err != nil {
+		t.Fatalf("parse printed pairing uri: %v", err)
+	}
+	if got := strings.Count(strings.TrimSuffix(stdout.String(), "\n"), "\n"); got != 0 {
+		t.Fatalf("stdout has %d extra lines, want exactly one URI: %q", got, stdout.String())
+	}
+
+	wantQR, err := terminalQR(uri)
+	if err != nil {
+		t.Fatalf("render expected QR: %v", err)
+	}
+	if !strings.Contains(stderr.String(), wantQR) {
+		t.Fatalf("stderr does not contain a QR of the printed URI")
+	}
+	if !strings.Contains(stderr.String(), "scan") {
+		t.Fatalf("stderr QR has no scanning hint: %q", stderr.String())
+	}
+}
+
+// TestPairNoQRSuppressesQR checks --no-qr leaves stderr free of QR output
+// while stdout still carries the pairing URI.
+func TestPairNoQRSuppressesQR(t *testing.T) {
+	settings, mobile := tempHostPaths(t)
+	port := freeUDPPort(t)
+	writeMobileFile(t, mobile, false, port)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"pair", "--settings", settings, "--mobile", mobile, "--no-qr",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("pair exit = %d, stderr = %q", code, stderr.String())
+	}
+
+	uri := strings.TrimSpace(stdout.String())
+	if _, err := remote.ParsePairingURI(uri); err != nil {
+		t.Fatalf("parse printed pairing uri: %v", err)
+	}
+	for _, marker := range []string{"\x1b[", "▀", "▄", "scan"} {
+		if strings.Contains(stderr.String(), marker) {
+			t.Fatalf("stderr still contains QR marker %q: %q", marker, stderr.String())
+		}
+	}
+}
+
 // TestStatusWithoutConfigIsQuiet checks a fresh install reports defaults
 // without binding a port.
 func TestStatusWithoutConfigIsQuiet(t *testing.T) {

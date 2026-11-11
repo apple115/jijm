@@ -18,13 +18,16 @@ jijm-host status
 | `--settings PATH` | `settings.json`，默认 `$JIJM_SETTINGS`，再退到平台配置目录 |
 | `--mobile PATH` | `mobile.json`，默认 `$JIJM_MOBILE`，再退到 `settings.json` 旁边 |
 | `--name NAME` | `pair` 配对的设备名，默认 `iPhone` |
+| `--qr` / `--no-qr` | `pair` 是否在 stderr 打印终端二维码，默认打开 |
 
 `run` 启动后在 stderr 打印一行状态（监听的 UDP 地址/端口、已配对设备数），收到
 SIGINT/SIGTERM 后调用 `Stop()` 并以 0 退出。
 
 `pair` 在移动端未启用时先启用并落盘，再创建一个设备；stdout 只有一行
-`jijm://pair?...`。设备 PSK 只存在于这条 URI 里，不会出现在日志或 `status`
-输出中。手机相机扫码在别的工具里完成，host 不生成二维码图片。
+`jijm://pair?...`，stderr 默认打印一个可直接用手机相机扫描的终端二维码
+（`--no-qr` 关闭，`--qr` 显式打开）。二维码用 ANSI 黑白底色绘制并带静默区，
+在浅色和深色终端里都能扫。设备 PSK 只存在于这条 URI（以及由它生成的二维码）
+里，不会出现在日志或 `status` 输出中。
 
 `status` 只读配置，不绑定端口、不启动 hc。`listening: false` 表示当前进程没有
 在监听（`status` 本身总是这样），不代表配置没有启用；看 `enabled` 和 `run` 的
@@ -49,7 +52,9 @@ Linux 只验证了交叉编译（`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
 ## 配对步骤
 
 1. 在 host 上运行 `jijm-host pair --name iPhone`。
-2. 把 stdout 的 `jijm://pair?...` 链接交给手机（二维码或直接粘贴）。
+2. 用手机相机扫描终端里的二维码。不方便扫码时，直接复制 stdout 的
+   `jijm://pair?...` 链接即可；`--no-qr` 关闭二维码，stdout 始终只有这一行
+   URI，便于脚本读取。
 3. 运行 `jijm-host run`（如果还没运行）。
 4. 手机连上后，`jijm-host status` 的设备列表会显示最近一次握手时间。
 
