@@ -43,7 +43,7 @@ func (a *App) Sync(deviceID string, messages []localsync.Message) ([]localsync.M
 		// The engine is this host's peer state: its constructor identity is
 		// this device's workspace and device id, while the map key is the
 		// authenticated phone. That phone's own id travels in sync.hello.
-		engine = localsync.New(newLocalSyncStore(a.localDocs), a.localDocs.WorkspaceID(), a.localDocs.DeviceID())
+		engine = a.newHostSyncEngine(a.localDocs.WorkspaceID())
 		if a.syncHost.engines == nil {
 			a.syncHost.engines = make(map[string]*localsync.Engine)
 		}
@@ -51,8 +51,23 @@ func (a *App) Sync(deviceID string, messages []localsync.Message) ([]localsync.M
 	}
 
 	out := make([]localsync.Message, 0, len(messages))
+	joinTried := false
 	for i, msg := range messages {
 		replies, err := engine.Handle(msg)
+		if err != nil && !joinTried && msg.Type == localsync.TypeHello {
+			var mismatch *localsync.WorkspaceError
+			if errors.As(err, &mismatch) {
+				joinTried = true
+				// An empty host joins the peer's workspace instead of
+				// refusing; a non-empty or already-joined host keeps the
+				// typed mismatch (spec 7.2). The retry runs on the engine this
+				// device now owns, rebuilt for the adopted workspace id.
+				if joined, joinErr := a.adoptWorkspaceLocked(deviceID, mismatch.Remote); joinErr == nil && joined {
+					engine = a.syncHost.engines[deviceID]
+					replies, err = engine.Handle(msg)
+				}
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("sync message %d (%s): %w", i, msg.Type, err)
 		}
@@ -66,6 +81,30 @@ func (a *App) Sync(deviceID string, messages []localsync.Message) ([]localsync.M
 		}
 	}
 	return out, nil
+}
+
+// newHostSyncEngine builds the engine this host runs for one authenticated
+// device. Its store is bound-only: the host announces and serves only chats
+// bound to itself, never another host's documents (spec 5, 8.4).
+func (a *App) newHostSyncEngine(workspaceID string) *localsync.Engine {
+	return localsync.New(newLocalSyncStore(a.localDocs, true), workspaceID, a.localDocs.DeviceID())
+}
+
+// adoptWorkspaceLocked joins this empty host to the peer's workspace. The
+// replacement engine is built before the document changes, so a failed join
+// leaves both the workspace and the live engine untouched; on success the
+// device's cached engine is swapped in one step.
+func (a *App) adoptWorkspaceLocked(deviceID, peerID string) (bool, error) {
+	can, err := a.localDocs.CanAdoptWorkspace(peerID)
+	if err != nil || !can {
+		return false, err
+	}
+	engine := a.newHostSyncEngine(peerID)
+	if err := a.localDocs.AdoptWorkspace(peerID); err != nil {
+		return false, err
+	}
+	a.syncHost.engines[deviceID] = engine
+	return true, nil
 }
 
 // refreshLocalHost records this host's name, kind and last-seen time. The

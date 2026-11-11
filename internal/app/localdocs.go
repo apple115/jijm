@@ -59,7 +59,11 @@ type localDocsService struct {
 	dir       string
 	deviceID  string
 	workspace *doc.Workspace
-	chats     map[string]*doc.ChatDoc
+	// joinedWorkspace reports that the current workspace id was adopted from
+	// a peer (spec 7.2). A joined host never adopts another id, even while
+	// its document still has no project or chat rows.
+	joinedWorkspace bool
+	chats           map[string]*doc.ChatDoc
 	// revisions are the CAS tokens DocGet hands out for the two document
 	// names the UI still uses. They are process-local because the UI reads
 	// before it writes on every start.
@@ -170,6 +174,9 @@ func (s *localDocsService) load() error {
 	}
 	s.workspace = workspace
 	s.observeWorkspace(workspace)
+	if err := s.loadJoinedWorkspace(); err != nil {
+		return err
+	}
 
 	workspaceOps, err := s.store.ReadWorkspaceOps()
 	if err != nil {

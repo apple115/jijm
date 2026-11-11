@@ -75,6 +75,10 @@ func TestSyncRefreshesLocalHost(t *testing.T) {
 // workspace returns the typed mismatch instead of touching documents.
 func TestSyncRejectsAnotherWorkspace(t *testing.T) {
 	a, svc, _, _ := newChatDocsHarness(t)
+	// A non-empty host never joins another workspace (spec 7.2).
+	writeLocalProjects(t, svc, []Project{{
+		ID: "1a2b3c4d", Name: "local", Path: "/local", Created: 1762764000,
+	}})
 	_, err := a.Sync("phone-device", []localsync.Message{
 		syncHelloForTest(t, "0123456789abcdef", "phone-device"),
 	})

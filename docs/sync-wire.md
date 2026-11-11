@@ -52,6 +52,9 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
   遇到旧链接不做文档同步，提示重新配对。
 - 三个身份字段必须同时出现、都非空，`kind` 必须是上面三个值之一。workspace
   和 host id 的格式校验由客户端做（16 位小写 hex），Go 侧负责非空与 kind。
+- 链接里的 `workspace` 是发链接那一刻的 id。空 host 要到收到 `sync.hello` 后才
+  加入 workspace，因此在那之前发出的链接仍带旧 id；手机会话用自己的 LocalDocs
+  workspace id 发 `sync.hello`，重新配对时拿到的是加入后的 id。
 
 ### 连接
 
@@ -65,6 +68,15 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
 - `sync.hello` 的 workspace id 不匹配时返回错误码 `workspace_mismatch`，消息里
   带本地和对方的 workspace id。其它引擎错误沿用 Go 类型（例如 schema 不匹配
   仍然是 `*localsync.SchemaError`），错误码为 `internal`，消息保留原因。
+- host 只服务绑定到自己的 chat 文档（设计 §5、§8.4）。host 引擎的 store 只列出
+  workspace 和 workspace 行 `host_id` 为空或等于本机 device id 的存活会话；绑定到
+  另一台 host 的会话不出现在本机 hello 的文档列表，直接按 id 的 pull/push/snapshot
+  也只会得到空 ack，不会读取或写入该文档。
+- 空 host 会加入 workspace（设计 §7.2）：`sync.hello` 的 workspace id 与本机不同
+  时，若本机还没有任何 project/chat 行（墓碑也算历史）且从未加入过别的
+  workspace，host 采用对方 id、持久化后照常返回 plan；否则仍返回
+  `workspace_mismatch`，本机文档不变。加入只发生一次：成功后的 host 即使文档
+  仍为空也拒绝第三个 workspace。
 - 未打开本地文档（另一个 jijm 进程占用文档目录）时，`sync` 返回明确的
   `local documents unavailable` 错误，不会 panic。
 
@@ -90,3 +102,9 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
 - `jijm-remote-fixture` 只服务实时投影，不提供文档；它的配对链接不带身份，
   手机不会对 fixture 发起同步。
 - relay 只转发加密字节，sync 帧不因 relay 改变。
+- host 只持有并服务绑定到自己的 chat 文档（设计 §5）。其它 host 的会话只以
+  workspace 行的元数据形式存在；客户端若仍把该文档推给未绑定的 host，host 以
+  空 ack 忽略，不会落盘。
+- 加入 workspace 后本机 workspace id 不再改变；非空或已加入的 host 拒绝再次
+  加入，v1 不做 workspace 合并。加入记录写在文档目录的 `workspace.join`，与
+  workspace 快照的 id 不一致（例如写入中途崩溃）时忽略，加入可重试。

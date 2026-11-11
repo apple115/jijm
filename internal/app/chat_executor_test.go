@@ -294,8 +294,10 @@ func TestSyncedItemForAnotherHostIsNotExecuted(t *testing.T) {
 	f.pushChatOpsFor(t, chatID)
 
 	expectNoTurn(t, f.orch)
-	if state, exists, err := f.svc.ChatItemExec(chatID, itemID); err != nil || !exists || state != "" {
-		t.Fatalf("exec = %q exists=%v err=%v, want no exec state", state, exists, err)
+	// The host does not hold another host's chat document at all (spec 5):
+	// the push is acknowledged without materializing the item.
+	if state, exists, err := f.svc.ChatItemExec(chatID, itemID); err != nil || exists || state != "" {
+		t.Fatalf("exec = %q exists=%v err=%v, want the item outside the host document", state, exists, err)
 	}
 }
 

@@ -17,6 +17,29 @@ import (
 	"jijm/internal/localsync"
 )
 
+// syncEngine is one peer's protocol endpoint in the loopback fixture: a
+// localsync.Engine for a client peer, or the host's authenticated sync method.
+type syncEngine interface {
+	Handle(localsync.Message) ([]localsync.Message, error)
+	HelloMessage() (localsync.Message, error)
+}
+
+// appSyncEngine routes a peer's frames through App.Sync, so the host engine
+// map, workspace join and bound-only store run exactly as on the wire.
+type appSyncEngine struct {
+	app      *App
+	deviceID string
+}
+
+func (e *appSyncEngine) Handle(msg localsync.Message) ([]localsync.Message, error) {
+	return e.app.Sync(e.deviceID, []localsync.Message{msg})
+}
+
+func (e *appSyncEngine) HelloMessage() (localsync.Message, error) {
+	return localsync.New(newLocalSyncStore(e.app.localDocs, true),
+		e.app.localDocs.WorkspaceID(), e.app.localDocs.DeviceID()).HelloMessage()
+}
+
 // syncPeer is one desktop instance in the loopback fixture: its own docs
 // directory, document service, sync adapter and engine.
 type syncPeer struct {
@@ -24,7 +47,7 @@ type syncPeer struct {
 	dir    string
 	svc    *localDocsService
 	store  *localSyncStore
-	engine *localsync.Engine
+	engine syncEngine
 }
 
 // syncFrame is one protocol message in flight. to is the index of the peer
@@ -91,15 +114,9 @@ func newSyncFixture(t *testing.T) *syncFixture {
 		t.Fatalf("peer 1 persisted workspace id %q, want %q", persisted.WorkspaceID, a.WorkspaceID())
 	}
 
-	f := &syncFixture{
-		t:            t,
-		maxSteps:     4000,
-		maxAttempts:  12,
-		rng:          rand.New(rand.NewSource(1)),
-		reassemblers: [2]*localsync.Reassembler{{}, {}},
-	}
+	f := newSyncFixtureDriver(t)
 	for i, svc := range [2]*localDocsService{a, b} {
-		store := newLocalSyncStore(svc)
+		store := newLocalSyncStore(svc, false)
 		f.peers[i] = &syncPeer{
 			name:   fmt.Sprintf("peer-%d", i),
 			dir:    dirs[i],
@@ -109,6 +126,43 @@ func newSyncFixture(t *testing.T) *syncFixture {
 		}
 	}
 	return f
+}
+
+func newSyncFixtureDriver(t *testing.T) *syncFixture {
+	return &syncFixture{
+		t:            t,
+		maxSteps:     4000,
+		maxAttempts:  12,
+		rng:          rand.New(rand.NewSource(1)),
+		reassemblers: [2]*localsync.Reassembler{{}, {}},
+	}
+}
+
+// newAdoptingSyncFixture opens a phone and an empty host with different
+// workspace ids. The phone is a client engine; the host goes through App.Sync
+// so a hello mismatch exercises the workspace join path.
+func newAdoptingSyncFixture(t *testing.T) (*syncFixture, *App) {
+	t.Helper()
+	phone := mustOpenLocalDocs(t, t.TempDir())
+	host := mustOpenLocalDocs(t, t.TempDir())
+	if phone.WorkspaceID() == host.WorkspaceID() {
+		t.Fatal("the join fixture needs two different workspace ids")
+	}
+	app := New("")
+	app.localDocs = host
+
+	f := newSyncFixtureDriver(t)
+	phoneStore := newLocalSyncStore(phone, false)
+	hostStore := newLocalSyncStore(host, true)
+	f.peers[0] = &syncPeer{
+		name: "phone", svc: phone, store: phoneStore,
+		engine: localsync.New(phoneStore, phone.WorkspaceID(), phone.DeviceID()),
+	}
+	f.peers[1] = &syncPeer{
+		name: "host", svc: host, store: hostStore,
+		engine: &appSyncEngine{app: app, deviceID: "phone-device"},
+	}
+	return f, app
 }
 
 // adoptWorkspaceID gives a freshly opened service the workspace identity of
@@ -869,7 +923,7 @@ func TestSyncStoreAdapterDocsList(t *testing.T) {
 		{ID: keptChat, Title: "kept", Created: 1762764000, Updated: 1762764000000},
 	})
 
-	store := newLocalSyncStore(svc)
+	store := newLocalSyncStore(svc, false)
 	ids, err := store.Docs()
 	if err != nil {
 		t.Fatalf("Docs: %v", err)
