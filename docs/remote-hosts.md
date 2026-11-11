@@ -108,7 +108,24 @@ worker 再删记录。
    host 在线上回 `workspace_mismatch` 与本地 workspace 不符同路径处理：每
    次运行一条 notice，不写任何文档。
 
-执行（item.exec）不在这里：客户端只同步文档，host 上现有的 executor 负责跑。
+### 附件通道（与文档会话同一条连接）
+
+- **事件 pump**：连接建立后每个 host 起一个 goroutine 消费 `blob.wanted`，
+  只处理该事件；本机持有的 id 逐个上传，同一连接内按 id 去重（`uploaded`），
+  正在传输的 id 不重入（`inFlight`）。一个附件失败只记 `lastErr`，pump 继续
+  读下一条。
+- **会话后 pass**：每次完整会话成功后按顺序跑一次。先按
+  `clientSyncStore.Docs()`（本 host 绑定的 chat）扫描文档里的 blob 引用，把
+  本机缺失的字节用 `blob.get` 按 256 KiB 分页取回并校验 SHA-256；再筛出
+  `kind=user`、作者是本机 device、exec 为 `""`/`queued`/`waiting_blob` 的行，
+  按 ≤256 个 id 一批发 `blob.check`，只上传 host 报告缺失且本机仍持有的 id。
+  这补齐了连接断开期间错过的 `blob.wanted`（行仍未被判超时的前提下）。
+- pump 与 pass 共用该连接的 `remoteBlobTransfer` 锁，同一 host 的 blob RPC
+  依次执行；不同 host 各有一把锁。失败不返回给会话循环：同步照常算成功，
+  `LastSync` 在 pass 结束后才更新，下一次 `blob.wanted` 或下一次会话重试。
+
+执行（item.exec）不在这里：客户端的会话只搬文档和附件，host 上现有的
+executor 负责跑。
 
 ## 6. 状态与 API
 
@@ -143,6 +160,16 @@ App 接口（都在应用状态循环上执行，与 `MobileState` 一致）：
   都不出现在 hello 里，其它 host 的 chat 文档不会跨连接传输。`Apply` 不过滤，
   以免拒绝 host 先于 workspace 行到达的合法快照；绑定仍以 workspace 行的
   `host_id` 为唯一来源。
+- **远端会话的右栏只有归属提示。** Git、终端、文件、电脑四个本机面板在远端
+  会话里不显示实时数据，而是「此会话在 <host> 上运行」和 host 离线状态
+  （`inspector.go`）；Browser、Capabilities、Memory 仍是本机状态。
+- **审批/提问只有文档投影，没有实时回传。** 卡片和 `permission_state` /
+  `question_answers` 都属于 chat 文档；远端会话没有本地 sidecar，桌面端在
+  远端会话上点允许/拒绝会提示「当前 sidecar 不支持权限决定」，手机端对应的
+  `ResolveApproval` / `AnswerQuestion` 返回 `unsupported`，决定不会送达 host。
+- **失败的远端行没有手动重试。** 桌面端只显示「失败」/「已中断」和错误
+  tooltip，不写 `item.retry`；远端行的重试入口目前只在手机端
+  （`AppModel.retryMessage`）。
 - **配对链接不带 host 显示名**，`name` 只能留空；要名字得等到 host 端把名字
   写进链接或在 host 身份里交换。
 - 多个 jijm 进程同时写 `hosts.json` 时是最后写入者获胜；`rename` 保证文件

@@ -126,13 +126,17 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
   `running` 的 item 改为 `interrupted`，之后由 `item.retry` 重跑。
 - host 已实现 `blob.check/put/get` 和 `waiting_blob` 门禁：缺附件的 item 进入
   `waiting_blob`，`blob.put` 落盘后重扫相关 chat；30 s 内没有字节则写
-  `error`（`blob_missing`），`item.retry` 清除错误并重新排队。等待开始时间只
-  存在内存里，host 重启会重新计满 30 s。
-- iOS 客户端还没有接上传/下载循环：当前手机发图仍随 `chat.send` 内联，桌面端
-  的 blob 方法先供 Go 客户端（`remote.Client.Call`）和后续手机版本使用。
+  `error`（`blob_missing`），`item.retry` 把状态改回 `queued` 并重新排队。
+  等待开始时间只存在内存里，host 重启会重新计满 30 s。
+- 客户端的上传/下载循环已接在两端：手机在 `sync` 会话成功后按本 host 绑定的
+  chat 补取缺失附件，并对本机排队的行做 `blob.check`；桌面客户端在每次成功
+  会话后跑同样的通道，连接存续期间还消费 `blob.wanted`。手机普通发图仍随
+  `chat.send` 内联，blob RPC 是 host 等字节时的补送和丢图补取路径。实现见
+  [local-blobs.md](local-blobs.md) 与 [remote-hosts.md](remote-hosts.md)。
 - `blob.wanted` 只发给作者设备：server 先按连接握手分配的 device id 匹配，再
   按 `sync.hello` 里宣告的文档 device id 匹配（手机两者不同）。作者离线时事件
-  丢失，item 仍按超时变成 `blob_missing`；重连后客户端可用 `blob.check` 补查。
+  丢失，item 仍按超时变成 `blob_missing`；行在超时前可由下一次成功会话的
+  `blob.check` 补查，超时后需要 `item.retry` 重新排队。
 - `blob.put` 的 `final` 块一旦交给后端，连接内的组装状态就丢弃；后端失败
   （例如 `storage_full`）后客户端必须从 `seq=0` 重传，不能只重发 final。
 - 双方都压缩掉对方缺失的 op 时，引擎返回 `ErrSnapshotDiverged`；v1 不合并，
