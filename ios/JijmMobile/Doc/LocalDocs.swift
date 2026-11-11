@@ -8,6 +8,9 @@ enum LocalDocsError: Error, LocalizedError {
     case unknownChat(String)
     case unknownItem(chatID: String, itemID: String)
     case invalidPayload(String)
+    case unknownDocument(String)
+    case snapshotStale(String)
+    case adoptionRefused(String)
     case closed
 
     var errorDescription: String? {
@@ -24,10 +27,39 @@ enum LocalDocsError: Error, LocalizedError {
             return "local docs: chat \(chatID) has no item \(itemID)"
         case .invalidPayload(let message):
             return "local docs: \(message)"
+        case .unknownDocument(let docID):
+            return "local docs: document \(docID) is outside sync scope"
+        case .snapshotStale(let docID):
+            return "local docs: snapshot for \(docID) does not cover the local version vector"
+        case .adoptionRefused(let message):
+            return "local docs: \(message)"
         case .closed:
             return "local docs: service is closed"
         }
     }
+}
+
+/// One locally-authored user item kept across a workspace adoption. The row is
+/// exported before the store is reset and re-appended under its original item
+/// id so an offline message is never silently dropped (spec 7.2).
+struct PreservedChatItem: Codable, Equatable {
+    var chatId: String
+    var itemId: String
+    var kind: String
+    var author: String
+    var createdMs: Int64
+    var text: String
+    var fields: [String: JSONValue]
+    var blobs: [BlobRef]
+    var exec: Exec?
+}
+
+/// The durable adoption journal. It survives a crash between the reset and the
+/// re-append; the next sync session restores it once the host workspace image
+/// is in place.
+struct PendingAdoption: Codable, Equatable {
+    var workspaceId: String
+    var items: [PreservedChatItem]
 }
 
 /// One caller-facing transcript row, projected from a chat document.
@@ -603,6 +635,512 @@ final class LocalDocs: @unchecked Sendable {
         payload.itemId = itemID
         payload.attempt = attempt
         try appendChatOp(chatID, "item.retry", payload)
+    }
+
+    // MARK: - Sync protocol surface (spec 8.2, 10.1)
+
+    /// The workspace document's sync id. Chat documents are "chat-" + chat id.
+    static let syncWorkspaceDocID = "workspace"
+
+    /// Documents this store announces to a peer: the workspace first, then
+    /// every non-deleted chat with a live workspace row that can be read.
+    /// A chat document without a row is outside sync scope.
+    func syncDocumentIDs() throws -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        var ids = [Self.syncWorkspaceDocID]
+        for (id, meta) in workspace.chats where !meta.deleted {
+            do {
+                _ = try chatDocument(id)
+                ids.append("chat-\(id)")
+            } catch {
+                // One damaged chat must not take the whole sync session down.
+                continue
+            }
+        }
+        return ids.sorted { left, right in
+            if (left == Self.syncWorkspaceDocID) != (right == Self.syncWorkspaceDocID) {
+                return left == Self.syncWorkspaceDocID
+            }
+            return left < right
+        }
+    }
+
+    /// The document's current version vector, or nil when the document is
+    /// absent or outside sync scope (unknown or tombstoned chat).
+    func syncVV(docID: String) throws -> VV? {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        if docID == Self.syncWorkspaceDocID { return workspace.vv }
+        guard let chatID = Self.syncChatID(docID) else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        guard let meta = workspace.chats[chatID], !meta.deleted else { return nil }
+        return try chatDocument(chatID).vv
+    }
+
+    /// The complete materialized document plus its version vector, encoded
+    /// with the same field names as Go's `doc.Workspace.Snapshot` and
+    /// `doc.ChatDoc.Snapshot`.
+    func syncSnapshot(docID: String) throws -> (data: Data, vv: VV) {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        if docID == Self.syncWorkspaceDocID {
+            let snapshot = workspace.snapshot()
+            return (try Self.encodeSyncSnapshot(snapshot), snapshot.vv)
+        }
+        guard let chatID = Self.syncChatID(docID) else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        guard let meta = workspace.chats[chatID], !meta.deleted else {
+            throw LocalDocsError.unknownChat(chatID)
+        }
+        let snapshot = try chatDocument(chatID).snapshot()
+        return (try Self.encodeSyncSnapshot(snapshot), snapshot.vv)
+    }
+
+    /// The log ops a peer at `vv` has not seen, ordered by (device, seq).
+    /// `complete` is false when compaction dropped an applied op the peer
+    /// still needs; the caller must send a snapshot instead.
+    func syncOpsSince(docID: String, vv peerVV: VV) throws -> (ops: [Op], complete: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        let logOps: [Op]
+        let localVV: VV
+        if docID == Self.syncWorkspaceDocID {
+            logOps = try store.readWorkspaceOps()
+            localVV = workspace.vv
+        } else {
+            guard let chatID = Self.syncChatID(docID) else {
+                throw LocalDocsError.unknownDocument(docID)
+            }
+            guard let meta = workspace.chats[chatID], !meta.deleted else {
+                throw LocalDocsError.unknownDocument(docID)
+            }
+            logOps = try store.readChatOps(chatID)
+            localVV = try chatDocument(chatID).vv
+        }
+        return Self.selectSyncOps(logOps, localVV: localVV, peerVV: peerVV)
+    }
+
+    /// Applies remote ops idempotently. Duplicates and already-buffered ops
+    /// are skipped; a gap op is validated before it is buffered; an op the
+    /// core rejects never reaches the on-disk log.
+    func syncApply(docID: String, ops: [Op]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        if docID == Self.syncWorkspaceDocID {
+            try applyRemoteWorkspaceOps(ops)
+            return
+        }
+        guard let chatID = Self.syncChatID(docID) else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        try applyRemoteChatOps(chatID: chatID, docID: docID, ops: ops)
+    }
+
+    /// Replaces a document with a peer's complete snapshot. The snapshot must
+    /// carry this store's schema, document and workspace ids, and its version
+    /// vector must cover the local one; otherwise local state is untouched.
+    /// Ops still waiting on a sequence gap are replayed into the imported
+    /// state so they are not lost.
+    func syncImportSnapshot(docID: String, data: Data) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        if docID == Self.syncWorkspaceDocID {
+            var snapshot = try Self.decodeWorkspaceSnapshot(data)
+            guard snapshot.schema == 1 else {
+                throw LocalDocsError.invalidPayload(
+                    "workspace snapshot schema \(snapshot.schema)"
+                )
+            }
+            guard !workspaceID.isEmpty, snapshot.workspaceId == workspaceID else {
+                throw LocalDocsError.invalidPayload(
+                    "workspace snapshot id \(snapshot.workspaceId) does not match \(workspaceID)"
+                )
+            }
+            guard snapshot.vv.covers(workspace.vv) else {
+                throw LocalDocsError.snapshotStale(docID)
+            }
+            for op in workspace.pendingOps() {
+                try snapshot.apply(op)
+            }
+            try store.compactWorkspace(snapshot)
+            workspace = snapshot
+            observeWorkspace(snapshot)
+            let pending = snapshot.pendingOps()
+            workspaceOps = pending.count
+            workspaceBytes = Self.byteCount(pending)
+            pruneDeletedChats()
+            return
+        }
+
+        guard let chatID = Self.syncChatID(docID) else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        guard let meta = workspace.chats[chatID], !meta.deleted else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        var snapshot = try Self.decodeChatSnapshot(data)
+        guard snapshot.schema == 1 else {
+            throw LocalDocsError.invalidPayload(
+                "chat snapshot schema \(snapshot.schema)"
+            )
+        }
+        guard snapshot.chatId == chatID else {
+            throw LocalDocsError.invalidPayload(
+                "chat snapshot id \(snapshot.chatId) does not match \(chatID)"
+            )
+        }
+        let current = try chatDocument(chatID)
+        guard snapshot.vv.covers(current.vv) else {
+            throw LocalDocsError.snapshotStale(docID)
+        }
+        for op in current.pendingOps() {
+            try snapshot.apply(op)
+        }
+        try store.compactChat(snapshot)
+        chats[chatID] = snapshot
+        observeChat(snapshot)
+        let pending = snapshot.pendingOps()
+        chatOps[chatID] = pending.count
+        chatBytes[chatID] = Self.byteCount(pending)
+    }
+
+    /// Replaces the local workspace with an empty document carrying
+    /// `workspaceId` and removes every chat document. Used only when joining
+    /// an existing workspace (spec 7.2); a caller must preserve anything worth
+    /// keeping first.
+    func resetWorkspace(workspaceId: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard !workspaceId.isEmpty else {
+            throw LocalDocsError.invalidPayload("workspace id is empty")
+        }
+        try resetWorkspaceLocked(workspaceId: workspaceId)
+    }
+
+    /// Prepares a workspace adoption: checks every locally-authored user item,
+    /// journals the queued ones, then resets the store to the host workspace.
+    /// Returns the number of journaled items. A non-empty authored item or a
+    /// queued message whose chat the host does not have refuses adoption and
+    /// leaves local state untouched.
+    @discardableResult
+    func beginWorkspaceAdoption(
+        targetWorkspaceID: String,
+        hostWorkspace: WorkspaceDoc
+    ) throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard !targetWorkspaceID.isEmpty,
+              hostWorkspace.workspaceId == targetWorkspaceID else {
+            throw LocalDocsError.adoptionRefused("host 工作区 id 不匹配")
+        }
+        guard targetWorkspaceID != workspaceID else { return 0 }
+
+        var preserved: [PreservedChatItem] = []
+        var chatIDs = Set(workspace.chats.keys)
+        chatIDs.formUnion(try Self.chatDocumentIDs(in: directory))
+        for chatID in chatIDs.sorted() {
+            let meta = workspace.chats[chatID]
+            if meta?.deleted == true { continue }
+            let chat = try chatDocument(chatID)
+            for (itemID, item) in chat.items.sorted(by: { $0.key < $1.key })
+            where item.kind == "user" && item.author == deviceID {
+                guard item.exec == nil else {
+                    throw LocalDocsError.adoptionRefused(
+                        "手机上有已同步的消息，不能切换工作区"
+                    )
+                }
+                guard let hostRow = hostWorkspace.chats[chatID], !hostRow.deleted else {
+                    throw LocalDocsError.adoptionRefused(
+                        "离线消息所在的对话不在 host 工作区，已拒绝切换工作区"
+                    )
+                }
+                preserved.append(Self.preserve(chatID: chatID, itemID: itemID, item: item))
+            }
+        }
+
+        if !preserved.isEmpty {
+            let pending = PendingAdoption(
+                workspaceId: targetWorkspaceID,
+                items: preserved
+            )
+            try writePendingAdoption(pending)
+        }
+        try resetWorkspaceLocked(workspaceId: targetWorkspaceID)
+        return preserved.count
+    }
+
+    /// Re-appends journaled user items under their original item ids once the
+    /// host workspace image is in place. Every component is idempotent (item
+    /// rows only fill empty fields, text chunks dedupe by device and seq,
+    /// blobs by id), so a crash midway through restoration is safe to replay.
+    /// The journal is removed only after every item landed.
+    @discardableResult
+    func restorePendingAdoption() throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard let pending = try readPendingAdoption() else { return 0 }
+
+        var restored = 0
+        for item in pending.items {
+            guard let meta = workspace.chats[item.chatId], !meta.deleted else {
+                throw LocalDocsError.adoptionRefused(
+                    "恢复离线消息失败：对话 \(item.chatId) 不在新工作区"
+                )
+            }
+            var add = Payload()
+            add.id = item.itemId
+            add.kind = item.kind
+            add.author = item.author
+            add.createdMs = item.createdMs
+            try appendChatOp(item.chatId, "item.add", add)
+
+            if !item.text.isEmpty {
+                var chunk = Payload()
+                chunk.id = item.itemId
+                chunk.device = deviceID
+                chunk.seq = 1
+                chunk.text = item.text
+                try appendChatOp(item.chatId, "item.text", chunk)
+            }
+            for blob in item.blobs {
+                var payload = Payload()
+                payload.id = item.itemId
+                payload.blobId = blob.blobId
+                payload.name = blob.name
+                payload.mediaType = blob.mediaType
+                payload.w = blob.w
+                payload.h = blob.h
+                try appendChatOp(item.chatId, "item.blob", payload)
+            }
+            for name in item.fields.keys.sorted() where name != "text_override" {
+                var payload = Payload()
+                payload.id = item.itemId
+                payload.field = name
+                payload.value = item.fields[name]
+                try appendChatOp(item.chatId, "item.field", payload)
+            }
+            restored += 1
+        }
+        try? FileManager.default.removeItem(at: pendingAdoptionURL)
+        return restored
+    }
+
+    /// Whether a crash left queued user items waiting to be re-appended.
+    var hasPendingAdoption: Bool {
+        FileManager.default.fileExists(atPath: pendingAdoptionURL.path)
+    }
+
+    // MARK: Sync internals
+
+    private static func syncChatID(_ docID: String) -> String? {
+        let prefix = "chat-"
+        guard docID.hasPrefix(prefix) else { return nil }
+        let id = String(docID.dropFirst(prefix.count))
+        return validChatID(id) ? id : nil
+    }
+
+    /// Picks ops above `peerVV` and proves per-device continuity through the
+    /// local vector. A missing applied seq means compaction (or a failed
+    /// append) left a hole and the peer must receive a snapshot.
+    private static func selectSyncOps(
+        _ logOps: [Op], localVV: VV, peerVV: VV
+    ) -> (ops: [Op], complete: Bool) {
+        let ordered = logOps.sorted { left, right in
+            if left.device != right.device { return left.device < right.device }
+            return left.seq < right.seq
+        }
+        var present: [String: Set<UInt64>] = [:]
+        for op in ordered {
+            present[op.device, default: []].insert(op.seq)
+        }
+        let selected = ordered.filter { $0.seq > peerVV[$0.device, default: 0] }
+        for (device, local) in localVV {
+            let peer = peerVV[device, default: 0]
+            guard peer < local else { continue }
+            var seq = peer + 1
+            while seq <= local {
+                if present[device]?.contains(seq) != true {
+                    return (selected, false)
+                }
+                seq += 1
+            }
+        }
+        return (selected, true)
+    }
+
+    private static func checkSyncOp(_ op: Op, docID: String) throws {
+        guard op.doc == docID else {
+            throw LocalDocsError.invalidPayload(
+                "op names document \(op.doc), want \(docID)"
+            )
+        }
+        guard op.v == 1 else { throw DocError.unsupportedVersion(op.v) }
+        guard !op.device.isEmpty, op.seq > 0 else {
+            throw LocalDocsError.invalidPayload("op missing device or sequence")
+        }
+    }
+
+    /// The core buffers a gap op without decoding its payload, so a scratch
+    /// document with the sequence forced contiguous is what validates it.
+    private func validateGapWorkspaceOp(_ op: Op) throws {
+        var scratch = WorkspaceDoc(workspaceId: "", createdAt: 0)
+        scratch.vv[op.device] = op.seq - 1
+        try scratch.apply(op)
+    }
+
+    private func validateGapChatOp(_ op: Op, chatID: String) throws {
+        var scratch = ChatDoc(chatId: chatID)
+        scratch.vv[op.device] = op.seq - 1
+        try scratch.apply(op)
+    }
+
+    private func applyRemoteWorkspaceOps(_ ops: [Op]) throws {
+        if ops.isEmpty { return }
+        for op in ops {
+            try Self.checkSyncOp(op, docID: Self.syncWorkspaceDocID)
+            if op.seq <= workspace.vv[op.device, default: 0] { continue }
+            let pending = workspace.pendingOps()
+            if pending.contains(where: { $0.device == op.device && $0.seq == op.seq }) {
+                continue
+            }
+            if op.seq > workspace.vv[op.device, default: 0] + 1 {
+                try validateGapWorkspaceOp(op)
+            }
+            try workspace.apply(op)
+            try store.appendWorkspaceOp(op)
+            observeHLC(op.hlc)
+            noteWorkspaceOp(op)
+        }
+        maybeCompactWorkspace()
+        pruneDeletedChats()
+    }
+
+    private func applyRemoteChatOps(chatID: String, docID: String, ops: [Op]) throws {
+        guard let meta = workspace.chats[chatID] else {
+            throw LocalDocsError.unknownDocument(docID)
+        }
+        if meta.deleted { return }
+        if ops.isEmpty { return }
+        var chat = try chatDocument(chatID)
+        for op in ops {
+            try Self.checkSyncOp(op, docID: docID)
+            if op.seq <= chat.vv[op.device, default: 0] { continue }
+            let pending = chat.pendingOps()
+            if pending.contains(where: { $0.device == op.device && $0.seq == op.seq }) {
+                continue
+            }
+            if op.seq > chat.vv[op.device, default: 0] + 1 {
+                try validateGapChatOp(op, chatID: chatID)
+            }
+            try chat.apply(op)
+            try store.appendChatOp(chatID, op)
+            // Keep the in-memory document current per op: a rejected op later
+            // in the batch must not leave the cache behind the on-disk log.
+            chats[chatID] = chat
+            observeHLC(op.hlc)
+            noteChatOp(chatID, op)
+        }
+        chats[chatID] = chat
+        maybeCompactChat(chatID)
+    }
+
+    /// A workspace `chat.delete` tombstone removes the chat document, its
+    /// backup and its op log, not only the metadata row (spec 8.3).
+    private func pruneDeletedChats() {
+        for (id, meta) in workspace.chats where meta.deleted {
+            chats.removeValue(forKey: id)
+            chatOps.removeValue(forKey: id)
+            chatBytes.removeValue(forKey: id)
+            removeChatFiles(id)
+        }
+    }
+
+    private func resetWorkspaceLocked(workspaceId: String) throws {
+        let fresh = WorkspaceDoc(workspaceId: workspaceId, createdAt: now())
+        workspace = fresh
+        workspaceID = workspaceId
+        workspaceOps = 0
+        workspaceBytes = 0
+        for id in chats.keys {
+            removeChatFiles(id)
+        }
+        chats.removeAll()
+        chatOps.removeAll()
+        chatBytes.removeAll()
+        try store.compactWorkspace(fresh)
+    }
+
+    private static func preserve(
+        chatID: String, itemID: String, item: Item
+    ) -> PreservedChatItem {
+        PreservedChatItem(
+            chatId: chatID,
+            itemId: itemID,
+            kind: item.kind,
+            author: item.author,
+            createdMs: item.createdMs,
+            text: materializedText(item),
+            fields: (item.fields ?? [:]).mapValues(\.value),
+            blobs: item.blobs ?? [],
+            exec: item.exec
+        )
+    }
+
+    private var pendingAdoptionURL: URL {
+        directory.appendingPathComponent("adoption-pending.json")
+    }
+
+    private func writePendingAdoption(_ pending: PendingAdoption) throws {
+        let data = try Self.syncSnapshotEncoder().encode(pending)
+        try data.write(to: pendingAdoptionURL, options: .atomic)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: pendingAdoptionURL.path
+        )
+    }
+
+    private func readPendingAdoption() throws -> PendingAdoption? {
+        guard FileManager.default.fileExists(atPath: pendingAdoptionURL.path) else {
+            return nil
+        }
+        let data = try Data(contentsOf: pendingAdoptionURL)
+        return try Self.syncSnapshotDecoder().decode(PendingAdoption.self, from: data)
+    }
+
+    private static func encodeSyncSnapshot<T: Encodable>(_ value: T) throws -> Data {
+        try syncSnapshotEncoder().encode(value)
+    }
+
+    private static func decodeWorkspaceSnapshot(_ data: Data) throws -> WorkspaceDoc {
+        try syncSnapshotDecoder().decode(WorkspaceDoc.self, from: data)
+    }
+
+    private static func decodeChatSnapshot(_ data: Data) throws -> ChatDoc {
+        try syncSnapshotDecoder().decode(ChatDoc.self, from: data)
+    }
+
+    private static func syncSnapshotEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
+
+    private static func syncSnapshotDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
     }
 
     // MARK: - Loading

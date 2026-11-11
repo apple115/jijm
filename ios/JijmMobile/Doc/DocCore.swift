@@ -460,7 +460,7 @@ struct Field: Codable {
 }
 
 /// One attachment reference.
-struct BlobRef: Codable {
+struct BlobRef: Codable, Equatable {
     var blobId: String
     var name: String? = nil
     var mediaType: String? = nil
@@ -469,7 +469,7 @@ struct BlobRef: Codable {
 }
 
 /// The host-owned execution state of one item.
-struct Exec: Codable {
+struct Exec: Codable, Equatable {
     var state: String
     var hostId: String? = nil
     var attempt: Int? = nil
