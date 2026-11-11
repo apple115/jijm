@@ -457,6 +457,11 @@ type App struct {
 	// started or a pairing link was built; the status row must not walk the
 	// interfaces every frame.
 	mobileHostAddrs []string
+	// pairingLock is the docs-directory lock a no-window `pair` run holds
+	// while it rewrites mobile.json. A started app already owns the same
+	// lock through localDocs; this one keeps a pairing process from racing
+	// a running app's whole-config save (headless.go). Stop closes it.
+	pairingLock *os.File
 
 	// headlessStop ends the serial executor that stands in for the window's
 	// UI thread (headless.go). headlessDone closes when that executor exits,
@@ -464,6 +469,10 @@ type App struct {
 	headlessStop     chan struct{}
 	headlessDone     chan struct{}
 	headlessOwnsPost bool
+	// headlessNotices is the stderr sink a windowless host installs before
+	// Start, so notices are not queued for a window that will never drain
+	// them (headless.go).
+	headlessNotices headlessNoticeSink
 
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
@@ -729,6 +738,10 @@ func (a *App) Stop() {
 	}
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
+	}
+	if a.pairingLock != nil {
+		_ = a.pairingLock.Close()
+		a.pairingLock = nil
 	}
 }
 
@@ -1631,6 +1644,11 @@ func runError(kind string, err error) string {
 }
 
 func (a *App) notify(text string, isErr bool) {
+	// A headless host has no window to drain the toast queue: write the
+	// notice to its log instead of letting an unread queue grow.
+	if a.headlessNotices.write(text, isErr) {
+		return
+	}
 	a.notices = append(a.notices, notice{text: text, isErr: isErr})
 }
 

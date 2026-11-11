@@ -42,6 +42,139 @@ func writeMobileConfigForTest(t *testing.T, path string, enabled bool, port int)
 	}
 }
 
+// TestHeadlessNoticesGoToWriter covers the headless notice sink: a host with
+// no window must not grow an unread toast queue. With a writer installed,
+// each notice becomes one prefixed stderr line; the GUI path still queues.
+func TestHeadlessNoticesGoToWriter(t *testing.T) {
+	var buf bytes.Buffer
+	a := New("")
+	a.SetHeadlessNoticeWriter(&buf)
+	a.notify("移动端监听成功", false)
+	a.notify("移动端监听失败：address already in use", true)
+
+	want := "jijm-host: 移动端监听成功\n" +
+		"jijm-host: error: 移动端监听失败：address already in use\n"
+	if buf.String() != want {
+		t.Fatalf("notice output = %q, want %q", buf.String(), want)
+	}
+	if len(a.notices) != 0 {
+		t.Fatalf("headless notices queued for a window: %+v", a.notices)
+	}
+
+	gui := New("")
+	gui.notify("设置文件损坏", true)
+	if len(gui.notices) != 1 || gui.notices[0].text != "设置文件损坏" {
+		t.Fatalf("GUI notices = %+v, want one queued notice", gui.notices)
+	}
+}
+
+// TestPairWithoutListenerDoesNotBind covers pairing while another process
+// (usually the desktop app) already owns the UDP port: pair must persist the
+// device and build the URI without starting the listener or the relay.
+func TestPairWithoutListenerDoesNotBind(t *testing.T) {
+	settings := settingsFile(t)
+	mobile := filepath.Join(filepath.Dir(settings), "mobile.json")
+	t.Setenv("JIJM_MOBILE", mobile)
+	port := freeUDPPort(t)
+	writeMobileConfigForTest(t, mobile, false, port)
+	conn, err := net.ListenPacket("udp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		t.Fatalf("occupy UDP port %d: %v", port, err)
+	}
+	defer conn.Close()
+
+	a := New("")
+	t.Cleanup(a.Stop)
+	uri, err := a.CreatePairingDevice("iPhone")
+	if err != nil {
+		t.Fatalf("CreatePairingDevice with the port occupied: %v", err)
+	}
+	pairing, err := remote.ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse pairing uri: %v", err)
+	}
+	if pairing.DeviceName != "iPhone" {
+		t.Fatalf("pairing device name = %q, want iPhone", pairing.DeviceName)
+	}
+	if pairing.Port != port {
+		t.Fatalf("pairing port = %d, want %d", pairing.Port, port)
+	}
+	if len(pairing.PSK) != remote.PSKSize {
+		t.Fatalf("pairing psk is %d bytes, want %d", len(pairing.PSK), remote.PSKSize)
+	}
+	if a.mobileServer != nil {
+		t.Fatal("pair started a listener")
+	}
+
+	cfg := readMobileConfigFile(t, mobile)
+	if !cfg.Enabled {
+		t.Fatalf("mobile.json enabled = false after pairing")
+	}
+	if len(cfg.Devices) != 1 || cfg.Devices[0].Name != "iPhone" {
+		t.Fatalf("mobile.json devices = %+v, want one iPhone", cfg.Devices)
+	}
+	if !bytes.Equal(cfg.Devices[0].PSK, pairing.PSK) {
+		t.Fatalf("mobile.json psk does not match the pairing uri")
+	}
+	if cfg.CertPEM == "" || cfg.KeyPEM == "" {
+		t.Fatalf("pair did not persist a generated certificate")
+	}
+}
+
+// TestPairRefusesWhileAnotherProcessOwnsTheConfigDir covers the whole-config
+// save overwriting a running app's devices: pair must take the docs lock and
+// leave mobile.json untouched when another jijm owns the directory.
+func TestPairRefusesWhileAnotherProcessOwnsTheConfigDir(t *testing.T) {
+	settings := settingsFile(t)
+	mobile := filepath.Join(filepath.Dir(settings), "mobile.json")
+	t.Setenv("JIJM_MOBILE", mobile)
+	port := freeUDPPort(t)
+	writeMobileConfigForTest(t, mobile, false, port)
+	before, err := os.ReadFile(mobile)
+	if err != nil {
+		t.Fatalf("read mobile.json: %v", err)
+	}
+
+	docsDir := filepath.Join(filepath.Dir(settings), "docs")
+	if err := os.MkdirAll(docsDir, 0o700); err != nil {
+		t.Fatalf("create docs dir: %v", err)
+	}
+	other, err := openLocalDocs(docsDir)
+	if err != nil {
+		t.Fatalf("open docs as the running jijm: %v", err)
+	}
+
+	a := New("")
+	t.Cleanup(a.Stop)
+	if _, err := a.CreatePairingDevice("iPhone"); err == nil {
+		t.Fatal("pair succeeded while another process owned the config dir")
+	} else if !strings.Contains(err.Error(), "另一个 jijm 进程正在使用这个配置目录") {
+		t.Fatalf("pair error = %v, want the config-dir-in-use message", err)
+	}
+	after, err := os.ReadFile(mobile)
+	if err != nil {
+		t.Fatalf("read mobile.json after refusal: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("pair rewrote mobile.json while another process owned the dir")
+	}
+
+	if err := other.Close(); err != nil {
+		t.Fatalf("close the other docs service: %v", err)
+	}
+	uri, err := a.CreatePairingDevice("iPhone")
+	if err != nil {
+		t.Fatalf("pair after the lock was released: %v", err)
+	}
+	if _, err := remote.ParsePairingURI(uri); err != nil {
+		t.Fatalf("parse pairing uri after release: %v", err)
+	}
+	cfg := readMobileConfigFile(t, mobile)
+	if !cfg.Enabled || len(cfg.Devices) != 1 {
+		t.Fatalf("mobile.json after pairing = %+v, want enabled with one device", cfg)
+	}
+}
+
 // TestHeadlessStartPairsAndStops is the M5-lite contract: the app core runs
 // with no window, the listener reports its state, pairing produces a URI the
 // phone can parse, and Stop releases everything.
