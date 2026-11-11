@@ -2008,3 +2008,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 }
 
 extension JijmClient: SyncClient {}
+
+/// The blob RPCs are a separate capability (spec 8.2/8.4); this nominal
+/// conformance is what makes the `any BlobClient` casts in AppModel and
+/// SyncSession succeed for the real transport.
+extension JijmClient: BlobClient {}

@@ -143,9 +143,14 @@ final class AppModel {
     /// The last attention state per chat, so a repeated chats event does not
     /// post the same local notification twice.
     private var seenAttention: [String: ChatAttention] = [:]
-    /// Attachment ids with an upload running. A repeated `blob.wanted` joins
-    /// the first upload instead of sending the same bytes twice.
+    /// In-flight attachment uploads, keyed by host and blob id. A repeated
+    /// `blob.wanted` joins the first upload instead of sending the same
+    /// bytes twice; the same bytes may still be wanted by another host.
     private var blobUploadsInFlight: Set<String> = []
+    /// The last attachment upload queued per host. Chaining new work onto it
+    /// keeps one connection to one transfer at a time: the host refuses more
+    /// than four, and a burst would also starve the link.
+    private var blobUploadTails: [String: Task<Void, Never>] = [:]
     /// Holds the fetched-blob notification token so `deinit` can unregister
     /// it without touching main-actor state.
     private final class NotificationToken: @unchecked Sendable {
@@ -932,11 +937,18 @@ final class AppModel {
             client = self.client ?? pool?.lastUsedClient()
         }
         guard let blobClient = client as? any BlobClient else { return }
+        let hostKey = hostID ?? ""
         for id in ids {
-            guard !blobUploadsInFlight.contains(id),
+            let uploadKey = Self.blobUploadKey(host: hostKey, id: id)
+            guard !blobUploadsInFlight.contains(uploadKey),
                   (try? docs.blobs.has(id)) == true else { continue }
-            blobUploadsInFlight.insert(id)
-            Task.detached(priority: .utility) { [weak self, docs, blobClient] in
+            blobUploadsInFlight.insert(uploadKey)
+            let previous = blobUploadTails[hostKey]
+            let task = Task.detached(priority: .utility) {
+                [weak self, docs, blobClient, previous] in
+                // One transfer at a time per host: the host refuses more
+                // than four, and a burst would also starve the link.
+                await previous?.value
                 do {
                     let bytes = try await BlobUpload.upload(
                         id: id, docs: docs, client: blobClient
@@ -950,10 +962,17 @@ final class AppModel {
                     )
                 }
                 await MainActor.run { [weak self] in
-                    self?.blobUploadsInFlight.remove(id)
+                    self?.blobUploadsInFlight.remove(uploadKey)
                 }
             }
+            blobUploadTails[hostKey] = task
         }
+    }
+
+    /// One key per host and content id: the hash alone is not enough, because
+    /// two hosts can need the same bytes while the first upload runs.
+    private static func blobUploadKey(host: String, id: String) -> String {
+        "\(host)\u{0}\(id)"
     }
 
     /// A sync session stored new attachment bytes. Re-project the affected

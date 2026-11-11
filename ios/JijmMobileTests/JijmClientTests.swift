@@ -2458,6 +2458,19 @@ final class JijmClientTests: XCTestCase {
 
     // MARK: - Blob RPC (spec 8.2/8.4)
 
+    /// AppModel and SyncSession reach the blob RPCs through `as? any
+    /// BlobClient`. That cast needs a nominal conformance; wire tests that
+    /// call `blobPut` on the concrete actor cannot catch its absence.
+    func testJijmClientConformsToBlobClient() {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        XCTAssertNotNil(
+            client as? any BlobClient,
+            "the real transport must satisfy the blob cast, or no upload runs"
+        )
+    }
+
     func testBlobCheckSendsIDsAndReturnsMissing() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)

@@ -74,6 +74,24 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var blobGetResult = Data()
     var blobGetRequests: [String] = []
     var nextBlobError: JijmClientError?
+    /// Peak simultaneous `blobPut` calls, so a burst test can prove uploads
+    /// are serialized per host instead of racing the host's transfer cap.
+    private let blobPutLock = NSLock()
+    private(set) var blobPutMaxActive = 0
+    private var blobPutActive = 0
+
+    func noteBlobPutStarted() {
+        blobPutLock.lock()
+        defer { blobPutLock.unlock() }
+        blobPutActive += 1
+        blobPutMaxActive = max(blobPutMaxActive, blobPutActive)
+    }
+
+    func noteBlobPutFinished() {
+        blobPutLock.lock()
+        defer { blobPutLock.unlock() }
+        blobPutActive -= 1
+    }
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -393,6 +411,8 @@ extension FakeJijmClient: BlobClient {
     }
 
     func blobPut(id: String, data: Data) async throws {
+        noteBlobPutStarted()
+        defer { noteBlobPutFinished() }
         blobPutAttempts.append(id)
         if blobPutDelay > 0 {
             try? await Task.sleep(
@@ -2463,6 +2483,40 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(uploaded)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(fake.blobPutRequests.count, 1)
+    }
+
+    func testSameBlobWantedByTwoHostsUploadsForEachHost() async throws {
+        let data = Data("shared-attachment".utf8)
+        let held = try docs.blobs.put(data)
+        fake.blobPutDelay = 0.1
+
+        // The same content hash can be wanted by two hosts at once. Dropping
+        // the second one would leave that host waiting until its item fails.
+        model.handle(.blobWanted([held]), from: "host-1")
+        model.handle(.blobWanted([held]), from: "host-2")
+
+        let uploaded = await waitForBlobUploads(2)
+        XCTAssertTrue(uploaded, "each host must receive its own copy")
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held, held])
+    }
+
+    func testBlobWantedBurstUploadsSeriallyPerHost() async throws {
+        var held: [String] = []
+        for index in 0..<5 {
+            held.append(try docs.blobs.put(Data("burst-\(index)".utf8)))
+        }
+        fake.blobPutDelay = 0.15
+
+        model.handle(.blobWanted(held), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(held.count)
+        XCTAssertTrue(uploaded)
+        let idle = await waitForBlobUploadsIdle()
+        XCTAssertTrue(idle)
+        XCTAssertEqual(
+            fake.blobPutMaxActive, 1,
+            "one host's burst must not exceed the host's transfer cap"
+        )
     }
 
     func testBlobWantedFailureAllowsALaterRetry() async throws {
