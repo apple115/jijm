@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -236,8 +235,23 @@ func (a *App) createPairingDevice(name string) (string, error) {
 	if name == "" {
 		name = "iPhone"
 	}
-	if err := a.acquirePairingLock(); err != nil {
-		return "", err
+	// Pairing carries the workspace identity, so it needs the local document
+	// service. Opening it also takes the config-directory lock for this
+	// process; the service stays open until Stop, so a running app and a
+	// bare pair cannot race over mobile.json.
+	if a.localDocs == nil {
+		if err := a.openLocalDocuments(); err != nil {
+			if errors.Is(err, errLocalDocsLocked) {
+				return "", errPairingConfigBusy
+			}
+			return "", fmt.Errorf("无法打开本地文档，配对链接无法携带工作区身份：%w", err)
+		}
+	}
+	workspaceID, hostID, hostKind := "", "", ""
+	if a.localDocs != nil {
+		workspaceID = a.localDocs.WorkspaceID()
+		hostID = a.localDocs.DeviceID()
+		hostKind = localDocsHostKind()
 	}
 	device, err := remote.NewDevice(name)
 	if err != nil {
@@ -300,6 +314,9 @@ func (a *App) createPairingDevice(name string) (string, error) {
 			Hosts:           hosts,
 			Relay:           relayURL,
 			Room:            room,
+			WorkspaceID:     workspaceID,
+			HostID:          hostID,
+			HostKind:        hostKind,
 		})
 		if err != nil {
 			return "", err
@@ -311,30 +328,4 @@ func (a *App) createPairingDevice(name string) (string, error) {
 	a.mobilePairing.uri = uri
 	a.mobilePairing.err = ""
 	return uri, nil
-}
-
-// acquirePairingLock makes pairing exclusive with any running jijm that owns
-// this config directory. A started app already holds the docs lock through
-// localDocs, so its own pairing needs nothing here; a bare `pair` process
-// takes the lock itself and keeps it until Stop.
-func (a *App) acquirePairingLock() error {
-	if a.pairingLock != nil || a.localDocs != nil {
-		return nil
-	}
-	dir := localDocsDir()
-	if dir == "" {
-		return nil
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	lock, err := lockLocalDocs(dir)
-	if err != nil {
-		if errors.Is(err, errLocalDocsLocked) {
-			return errPairingConfigBusy
-		}
-		return err
-	}
-	a.pairingLock = lock
-	return nil
 }

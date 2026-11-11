@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"jijm/internal/localsync"
 )
 
 type sendCall struct {
@@ -93,6 +95,12 @@ type fakeBackend struct {
 	shellInputErr   error
 	shellKeyCalls   [][]string
 	shellKeysErr    error
+
+	// syncEngine, when set, backs the sync method; syncErr forces a failure.
+	syncEngine  *localsync.Engine
+	syncErr     error
+	syncDevices []string
+	syncBatches [][]localsync.Message
 }
 
 // shellInputCall is one shell.input request as the backend saw it.
@@ -412,6 +420,31 @@ func (b *fakeBackend) answerWrites() []answerCall {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]answerCall(nil), b.answerCalls...)
+}
+
+// Sync records the authenticated device and, when an engine is configured,
+// answers with the engine's replies.
+func (b *fakeBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+	b.mu.Lock()
+	b.syncDevices = append(b.syncDevices, deviceID)
+	b.syncBatches = append(b.syncBatches, append([]localsync.Message(nil), messages...))
+	engine, err := b.syncEngine, b.syncErr
+	b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if engine == nil {
+		return []localsync.Message{}, nil
+	}
+	var out []localsync.Message
+	for _, msg := range messages {
+		replies, err := engine.Handle(msg)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, replies...)
+	}
+	return out, nil
 }
 
 func (b *fakeBackend) setSnapshot(s Snapshot) {
@@ -1185,6 +1218,42 @@ func TestServerPairingURI(t *testing.T) {
 	}
 	if _, err := srv.PairingURI("missing", "iPhone", []string{"127.0.0.1"}); err == nil {
 		t.Fatal("PairingURI accepted an unknown device")
+	}
+}
+
+// TestServerPairingURICarriesWorkspaceIdentity covers the GUI pairing modal:
+// the listener's own link names the workspace, host and kind so a phone can
+// join this host's document set instead of minting another workspace.
+func TestServerPairingURICarriesWorkspaceIdentity(t *testing.T) {
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:        "127.0.0.1:0",
+		Port:        DefaultPort,
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		Devices:     []Device{device},
+		WorkspaceID: "0123456789abcdef",
+		HostID:      "fedcba9876543210",
+		HostKind:    "macos",
+	}, newFakeBackend(), func(fn func()) { fn() })
+	uri, err := srv.PairingURI(device.ID, "iPhone", []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse %q: %v", uri, err)
+	}
+	if pairing.WorkspaceID != "0123456789abcdef" ||
+		pairing.HostID != "fedcba9876543210" || pairing.HostKind != "macos" {
+		t.Fatalf("pairing identity = %q/%q/%q", pairing.WorkspaceID, pairing.HostID, pairing.HostKind)
 	}
 }
 

@@ -82,6 +82,22 @@ func (a *App) beginPhoneTurn(c *chatState) {
 	c.sendingGen = c.generation
 }
 
+// adoptPhoneRowID gives a document-restored phone row the document id as its
+// live id, the shape live phone sends already use. Without this, completion
+// markers look for a phone row, find only msg:<doc id>, and leave item.exec
+// at running.
+func adoptPhoneRowID(c *chatState, itemID string) {
+	if c == nil || itemID == "" {
+		return
+	}
+	for i := range c.items {
+		if c.items[i].DocID == itemID && c.items[i].ID != itemID {
+			c.items[i].ID = itemID
+			return
+		}
+	}
+}
+
 // phoneRow finds a row by its live id or document id. A desktop-typed row
 // has a document id after it is persisted, so the document id alone does not
 // make it a phone row; only rows the phone sent are given one before append.

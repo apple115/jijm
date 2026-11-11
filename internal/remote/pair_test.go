@@ -53,6 +53,110 @@ func TestPairingURIRoundTrip(t *testing.T) {
 	}
 }
 
+// TestPairingURICarriesWorkspaceIdentity covers the M5 pairing identity: a
+// new link names the workspace, this host and its kind, while the transport
+// host addresses keep their own place in the link.
+func TestPairingURICarriesWorkspaceIdentity(t *testing.T) {
+	p := testPairing()
+	p.WorkspaceID = "0123456789abcdef"
+	p.HostID = "fedcba9876543210"
+	p.HostKind = "linux"
+	uri, err := PairingURI(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse %q: %v", uri, err)
+	}
+	if got.WorkspaceID != p.WorkspaceID || got.HostID != p.HostID || got.HostKind != p.HostKind {
+		t.Fatalf("round trip identity = %q/%q/%q, want %q/%q/%q",
+			got.WorkspaceID, got.HostID, got.HostKind,
+			p.WorkspaceID, p.HostID, p.HostKind)
+	}
+	if len(got.Hosts) != len(p.Hosts) {
+		t.Fatalf("round trip hosts = %v, want %v", got.Hosts, p.Hosts)
+	}
+	for _, host := range got.Hosts {
+		if host == p.HostID {
+			t.Fatalf("host id leaked into the transport address list: %v", got.Hosts)
+		}
+	}
+}
+
+// TestPairingURIOldLinkParsesWithoutIdentity covers compatibility: a link
+// rendered before identity existed still parses, with the identity fields
+// empty.
+func TestPairingURIOldLinkParsesWithoutIdentity(t *testing.T) {
+	uri, err := PairingURI(testPairing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse old link %q: %v", uri, err)
+	}
+	if got.WorkspaceID != "" || got.HostID != "" || got.HostKind != "" {
+		t.Fatalf("old link gained identity %q/%q/%q", got.WorkspaceID, got.HostID, got.HostKind)
+	}
+	if len(got.Hosts) != 2 {
+		t.Fatalf("old link hosts = %v, want the two addresses", got.Hosts)
+	}
+}
+
+// TestPairingURIRejectsIncompleteIdentity covers partial or invalid identity:
+// identity is all-or-none, ids are never empty and the kind is one of the
+// three host roles the spec names.
+func TestPairingURIRejectsIncompleteIdentity(t *testing.T) {
+	valid := testPairing()
+	valid.WorkspaceID, valid.HostID, valid.HostKind = "0123456789abcdef", "fedcba9876543210", "macos"
+	rendered, err := PairingURI(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutate := func(fn func(url.Values)) string {
+		u, err := url.Parse(rendered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		fn(q)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	if _, err := PairingURI(Pairing{
+		Version: valid.Version, DeviceID: valid.DeviceID, DeviceName: valid.DeviceName,
+		CertFingerprint: valid.CertFingerprint, PSK: valid.PSK, Port: valid.Port,
+		Hosts: valid.Hosts, HostID: valid.HostID, HostKind: valid.HostKind,
+	}); err == nil {
+		t.Fatal("PairingURI accepted a host id without a workspace id")
+	}
+	cases := map[string]string{
+		"empty workspace": mutate(func(q url.Values) { q.Set("workspace", "") }),
+		"empty host id":   mutate(func(q url.Values) { q.Set("host_id", "") }),
+		"missing workspace": mutate(func(q url.Values) {
+			q.Del("workspace")
+		}),
+		"missing host id": mutate(func(q url.Values) {
+			q.Del("host_id")
+			kept := q["host"][:0]
+			for _, host := range q["host"] {
+				if len(host) != 16 {
+					kept = append(kept, host)
+				}
+			}
+			q["host"] = kept
+		}),
+		"unknown kind": mutate(func(q url.Values) { q.Set("kind", "windows") }),
+		"missing kind": mutate(func(q url.Values) { q.Del("kind") }),
+	}
+	for name, uri := range cases {
+		if _, err := ParsePairingURI(uri); err == nil {
+			t.Errorf("%s: %q parsed without error", name, uri)
+		}
+	}
+}
+
 func TestPairingURIRejectsMalformed(t *testing.T) {
 	valid, err := PairingURI(testPairing())
 	if err != nil {

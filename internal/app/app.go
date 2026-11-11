@@ -395,6 +395,10 @@ type App struct {
 	// localDocs is the private workspace document service. Start opens it
 	// before hc; a test leaves it nil and injects docsOverride instead.
 	localDocs *localDocsService
+	// syncHost holds one sync engine per authenticated phone. Its mutex
+	// serializes Handle calls, which the engine does not make safe itself
+	// (sync_handler.go).
+	syncHost syncHostState
 	// localDocsFailed means the private document layer could not open. The
 	// app must then not write hc documents: local history would never read
 	// those writes back, and the spec keeps hc read-only after migration.
@@ -457,12 +461,6 @@ type App struct {
 	// started or a pairing link was built; the status row must not walk the
 	// interfaces every frame.
 	mobileHostAddrs []string
-	// pairingLock is the docs-directory lock a no-window `pair` run holds
-	// while it rewrites mobile.json. A started app already owns the same
-	// lock through localDocs; this one keeps a pairing process from racing
-	// a running app's whole-config save (headless.go). Stop closes it.
-	pairingLock *os.File
-
 	// headlessStop ends the serial executor that stands in for the window's
 	// UI thread (headless.go). headlessDone closes when that executor exits,
 	// and headlessOwnsPost records that StartHeadless installed a.post.
@@ -738,10 +736,6 @@ func (a *App) Stop() {
 	}
 	if a.localDocs != nil {
 		_ = a.localDocs.Close()
-	}
-	if a.pairingLock != nil {
-		_ = a.pairingLock.Close()
-		a.pairingLock = nil
 	}
 }
 

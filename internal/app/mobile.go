@@ -315,6 +315,11 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID s
 			case "queued", "waiting_blob", "running", "done":
 				return nil
 			}
+			// A row restored from a document carries msg:<doc id> as its
+			// projection id. The phone sent it under the document id, so
+			// adopt that id before the turn: the queued/running/done writes
+			// must land on this same row.
+			adoptPhoneRowID(c, itemID)
 			// The row exists but never ran (for example the host stopped
 			// between writing it and starting the turn): execute in place.
 			if !c.sending && (c.orch != nil || a.runCtx != nil) {
@@ -917,6 +922,14 @@ func (a *App) startMobile() error {
 	if cfg.Relay.Enabled && cfg.Relay.URL != "" && cfg.Relay.Room != "" {
 		relayURL, room = cfg.Relay.URL, cfg.Relay.Room
 	}
+	// Pairing links from the GUI name the same workspace identity the
+	// headless path puts in its direct links, so both join one document set.
+	workspaceID, hostID, hostKind := "", "", ""
+	if a.localDocs != nil {
+		workspaceID = a.localDocs.WorkspaceID()
+		hostID = a.localDocs.DeviceID()
+		hostKind = localDocsHostKind()
+	}
 	srv := newMobileServer(remote.Config{
 		Port:                   cfg.Port,
 		CertPEM:                []byte(cfg.CertPEM),
@@ -928,6 +941,9 @@ func (a *App) startMobile() error {
 		RelayURL:               relayURL,
 		Room:                   room,
 		AllowComputerOverRelay: cfg.Relay.AllowComputer,
+		WorkspaceID:            workspaceID,
+		HostID:                 hostID,
+		HostKind:               hostKind,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false

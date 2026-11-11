@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -36,8 +37,6 @@ const (
 	// its snapshot is rewritten and the applied ops are dropped.
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
-	// localDocsLocalHostKind is the host kind for this macOS desktop.
-	localDocsLocalHostKind = "macos"
 	// localDocsRemoteHostKind is the host kind for an hc machine named by a
 	// project. The workspace does not know its OS yet.
 	localDocsRemoteHostKind = "remote"
@@ -218,15 +217,11 @@ func (s *localDocsService) load() error {
 		s.loadWarning = fmt.Errorf("app: unreadable chat documents: %s", strings.Join(unreadable, "; "))
 	}
 
-	if s.workspace.Hosts[s.deviceID] == nil {
-		if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
-			ID:         s.deviceID,
-			Name:       localHostname(),
-			Kind:       localDocsLocalHostKind,
-			LastSeenMS: time.Now().UnixMilli(),
-		}); err != nil {
-			return fmt.Errorf("app: record local host: %w", err)
-		}
+	// Refresh, not just insert: the machine name, host kind and last-seen
+	// time are this host's own row, and a start is a chance to correct them
+	// after an OS upgrade or rename.
+	if err := s.RefreshLocalHost(); err != nil {
+		return fmt.Errorf("app: record local host: %w", err)
 	}
 	if newWorkspace {
 		// Persist the identity now, not only at Close: a crash before the
@@ -406,6 +401,33 @@ func (s *localDocsService) DeviceID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.deviceID
+}
+
+// localDocsHostKind is the host role this build runs as. Pairing links and
+// the workspace host row use the same vocabulary as the spec: a Mac is
+// macos, a Linux host (including a VPS) is linux.
+func localDocsHostKind() string {
+	if runtime.GOOS == "darwin" {
+		return "macos"
+	}
+	return "linux"
+}
+
+// RefreshLocalHost upserts this host's row with its current name, kind and
+// last-seen time. Opening the documents and every successful device sync
+// call it, so a paired phone sees which host is alive.
+func (s *localDocsService) RefreshLocalHost() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	return s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+		ID:         s.deviceID,
+		Name:       localHostname(),
+		Kind:       localDocsHostKind(),
+		LastSeenMS: time.Now().UnixMilli(),
+	})
 }
 
 // MigrationDone reports whether the legacy migration marker exists.
@@ -992,16 +1014,21 @@ func (s *localDocsService) LoadWarning() error {
 
 // openLocalDocuments opens the service for Start. A failure is reported and
 // disables document writes rather than blocking startup; writing hc instead
-// would accept messages the next local start never reads.
-func (a *App) openLocalDocuments() {
-	if a.localDocs != nil || a.docsOverride != nil {
-		return
+// would accept messages the next local start never reads. It returns the
+// open error so pairing can refuse with a reason instead of building a link
+// without workspace identity.
+func (a *App) openLocalDocuments() error {
+	if a.localDocs != nil {
+		return nil
+	}
+	if a.docsOverride != nil {
+		return errors.New("local documents unavailable: a test document store is injected")
 	}
 	dir := localDocsDir()
 	if dir == "" {
 		a.localDocsFailed = true
 		a.notify("本地文档目录不可用，本窗口不会保存聊天记录", true)
-		return
+		return errors.New("local documents unavailable: no docs directory")
 	}
 	service, err := openLocalDocs(dir)
 	if err != nil {
@@ -1011,7 +1038,7 @@ func (a *App) openLocalDocuments() {
 		} else {
 			a.notify("打开本地文档失败，本窗口不会保存聊天记录："+err.Error(), true)
 		}
-		return
+		return err
 	}
 	a.localDocs = service
 	a.localDocsFailed = false
@@ -1025,6 +1052,7 @@ func (a *App) openLocalDocuments() {
 	// migration runs it must stay in memory so it cannot become a phantom
 	// chat beside the imported ones.
 	a.holdStartupChatForMigration()
+	return nil
 }
 
 // loadOrCreateDeviceID reads the stable device id, creating it on first

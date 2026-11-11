@@ -3,6 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+
+	"jijm/internal/localsync"
 )
 
 // Protocol constants shared with the iOS client.
@@ -545,6 +547,13 @@ func errorCode(err error) string {
 	case errors.Is(err, ErrUnknownWindow):
 		return "bad_request"
 	default:
+		// A phone synced with a link for another workspace. The typed error is
+		// defined by the sync engine; the wire code is part of the M5 pairing
+		// contract so the client can say "re-pair" instead of "sync failed".
+		var workspaceMismatch *localsync.WorkspaceError
+		if errors.As(err, &workspaceMismatch) {
+			return "workspace_mismatch"
+		}
 		return "internal"
 	}
 }

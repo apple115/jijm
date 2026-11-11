@@ -104,6 +104,9 @@ func (f *fakeMobileServer) PairingURI(deviceID, deviceName string, hosts []strin
 		Hosts:           hosts,
 		Relay:           cfg.RelayURL,
 		Room:            cfg.Room,
+		WorkspaceID:     cfg.WorkspaceID,
+		HostID:          cfg.HostID,
+		HostKind:        cfg.HostKind,
 	})
 }
 

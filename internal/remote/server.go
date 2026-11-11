@@ -24,6 +24,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"jijm/internal/computer"
+	"jijm/internal/localsync"
 )
 
 const (
@@ -135,6 +136,13 @@ type Config struct {
 	// pairing links. Both empty means direct connections only.
 	RelayURL string
 	Room     string
+	// WorkspaceID, HostID and HostKind are this host's document identity.
+	// Pairing links carry them so a phone joins the existing workspace
+	// instead of minting another one (spec 8.1). All empty keeps the old
+	// link shape for fixtures that do not run the document layer.
+	WorkspaceID string
+	HostID      string
+	HostKind    string
 	// AllowComputerOverRelay permits computer mirroring on relayed
 	// connections. It is off by default: every frame is one relay request,
 	// and a phone on a metered path pays for each one (spec §12.5).
@@ -178,6 +186,11 @@ type Backend interface {
 	ShellText() ShellTextResult
 	ShellInput(text string, enter bool) error
 	ShellKeys(keys []string) error
+	// Sync handles one batch of the local-first sync protocol for an
+	// authenticated device and returns the messages to send back. The server
+	// passes the device id from the connection's PSK handshake, never one
+	// from the request body.
+	Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error)
 }
 
 // ComputerBackend is implemented by a Backend that also mirrors and controls
@@ -672,6 +685,7 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 	}
 	certPEM := s.cfg.CertPEM
 	relayURL, room := s.cfg.RelayURL, s.cfg.Room
+	workspaceID, hostID, hostKind := s.cfg.WorkspaceID, s.cfg.HostID, s.cfg.HostKind
 	s.mu.Unlock()
 	if !found {
 		return "", fmt.Errorf("remote: unknown device %q", deviceID)
@@ -690,6 +704,9 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 		Hosts:           hosts,
 		Relay:           relayURL,
 		Room:            room,
+		WorkspaceID:     workspaceID,
+		HostID:          hostID,
+		HostKind:        hostKind,
 	})
 }
 
@@ -2643,6 +2660,38 @@ func (c *conn) handleRequest(req request) {
 			}
 			c.send(raw)
 		}()
+
+	case "sync":
+		// One batch of sync protocol frames. The device id comes from the
+		// authenticated connection, never from the body: a paired phone may
+		// only sync as itself. The batch runs on the UI thread like the other
+		// backend calls; the app keeps one engine per device and serializes
+		// Handle (Engine is not goroutine-safe).
+		var params struct {
+			Messages []localsync.Message `json:"messages"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "messages must be an array of sync messages")
+			return
+		}
+		if c.deviceID == "" {
+			c.respondError(req.ID, "not_ready", "connection is not authenticated")
+			return
+		}
+		var out []localsync.Message
+		var callErr error
+		if !s.callUI(func() { out, callErr = s.backend.Sync(c.deviceID, params.Messages) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		if out == nil {
+			out = []localsync.Message{}
+		}
+		c.respond(req.ID, map[string]any{"messages": out})
 
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})
