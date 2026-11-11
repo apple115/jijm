@@ -83,7 +83,13 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 			open := commit.Hash == a.git.selectedCommit.Hash
 			row := ui.ButtonBase(c).FillWidth().Gap(5).Padding(0).Label("commit " + commit.Hash).
 				Tooltip(commit.Hash + "\n" + commitTimeTip(commit) + "\n" + commit.Parents).Children(func() {
-				gitChevron(c, open, t.TextMuted)
+				if a.remoteGitReadOnly() {
+					// No commit-diff RPC: the row is a reading row, not a
+					// disclosure.
+					ui.Box(c).Width(gitChevronWidth).Shrink(0)
+				} else {
+					gitChevron(c, open, t.TextMuted)
+				}
 				ui.Text(c, commit.Graph).Font("monospace").FontSize(12).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
 				ui.Text(c, commit.Short).Font("monospace").FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
 				ui.Text(c, commit.Subject).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
@@ -93,7 +99,8 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 			if open {
 				row.Background(t.SurfaceHover)
 			}
-			if row.Clicked() {
+			if row.Clicked() && !a.remoteGitReadOnly() {
+				// A remote log is a list: the host has no commit-diff RPC.
 				a.selectGitCommit(commit)
 			}
 			for _, line := range strings.Split(strings.TrimSuffix(commit.GraphAfter, "\n"), "\n") {

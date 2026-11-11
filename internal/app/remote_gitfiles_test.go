@@ -1,0 +1,375 @@
+package app
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"jijm/internal/git"
+	"jijm/internal/remote"
+)
+
+const (
+	remoteGitFilesProjectID = "1a2b3c4d"
+	remoteGitFilesChatID    = "abcdef21"
+)
+
+// remoteGitFilesTestBackend answers the host's Git and Files RPCs with fixed
+// fixtures and records every request, so a test can assert what crossed the
+// wire without a project on this machine. It embeds the live-link test
+// backend, whose sync/chat methods keep the link and manager working; the
+// embedded remote.Backend is nil, so any other method would panic if called.
+type remoteGitFilesTestBackend struct {
+	*remoteHostTestBackend
+
+	panelMu sync.Mutex
+
+	status      remote.GitStatusResult
+	statusErr   error
+	statusCalls []remoteGitFilesStatusCall
+	holdStatus  chan struct{}
+
+	diffs     map[string]remote.GitFileDiffResult
+	diffErr   map[string]error
+	diffCalls []remoteGitFilesDiffCall
+
+	lists     map[string]remote.FilesListResult
+	listErr   map[string]error
+	listCalls []remoteGitFilesListCall
+
+	reads     map[string]remote.FilesReadResult
+	readErr   map[string]error
+	readCalls []remoteGitFilesReadCall
+}
+
+type remoteGitFilesStatusCall struct {
+	ProjectID string
+}
+
+type remoteGitFilesDiffCall struct {
+	ProjectID string
+	Entry     remote.GitEntry
+}
+
+type remoteGitFilesListCall struct {
+	ProjectID string
+	Dir       string
+}
+
+type remoteGitFilesReadCall struct {
+	ProjectID string
+	Path      string
+}
+
+func newRemoteGitFilesTestBackend(svc *localDocsService) *remoteGitFilesTestBackend {
+	return &remoteGitFilesTestBackend{
+		remoteHostTestBackend: newRemoteHostTestBackend(svc),
+		diffs:                 make(map[string]remote.GitFileDiffResult),
+		diffErr:               make(map[string]error),
+		lists:                 make(map[string]remote.FilesListResult),
+		listErr:               make(map[string]error),
+		reads:                 make(map[string]remote.FilesReadResult),
+		readErr:               make(map[string]error),
+	}
+}
+
+func (b *remoteGitFilesTestBackend) setGitStatus(status remote.GitStatusResult) {
+	b.panelMu.Lock()
+	b.status = status
+	b.panelMu.Unlock()
+}
+
+// holdGitStatus makes the next git.status wait in the host handler until the
+// returned release is called, so a test can install the reply after a switch.
+func (b *remoteGitFilesTestBackend) holdGitStatus() func() {
+	release := make(chan struct{})
+	b.panelMu.Lock()
+	b.holdStatus = release
+	b.panelMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.panelMu.Lock()
+			b.holdStatus = nil
+			b.panelMu.Unlock()
+			close(release)
+		})
+	}
+}
+
+func (b *remoteGitFilesTestBackend) setGitDiff(path string, diff remote.GitFileDiffResult) {
+	b.panelMu.Lock()
+	b.diffs[path] = diff
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) setFilesList(dir string, list remote.FilesListResult) {
+	b.panelMu.Lock()
+	b.lists[dir] = list
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) setFilesRead(path string, read remote.FilesReadResult) {
+	b.panelMu.Lock()
+	b.reads[path] = read
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
+	b.panelMu.Lock()
+	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID})
+	status, err, hold := b.status, b.statusErr, b.holdStatus
+	b.panelMu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return status, err
+}
+
+func (b *remoteGitFilesTestBackend) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.diffCalls = append(b.diffCalls, remoteGitFilesDiffCall{ProjectID: projectID, Entry: entry})
+	return b.diffs[entry.Path], b.diffErr[entry.Path]
+}
+
+func (b *remoteGitFilesTestBackend) FilesList(projectID, dir string) (remote.FilesListResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.listCalls = append(b.listCalls, remoteGitFilesListCall{ProjectID: projectID, Dir: dir})
+	return b.lists[dir], b.listErr[dir]
+}
+
+func (b *remoteGitFilesTestBackend) FilesRead(projectID, path string) (remote.FilesReadResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.readCalls = append(b.readCalls, remoteGitFilesReadCall{ProjectID: projectID, Path: path})
+	return b.reads[path], b.readErr[path]
+}
+
+func (b *remoteGitFilesTestBackend) statusRequests() []remoteGitFilesStatusCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesStatusCall(nil), b.statusCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) diffRequests() []remoteGitFilesDiffCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesDiffCall(nil), b.diffCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) listRequests() []remoteGitFilesListCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesListCall(nil), b.listCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) readRequests() []remoteGitFilesReadCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesReadCall(nil), b.readCalls...)
+}
+
+// remoteGitFilesTestFixture is the live-link fixture with a fake host that
+// can answer git.status, git.diff, files.list and files.read.
+type remoteGitFilesTestFixture struct {
+	t         *testing.T
+	app       *App
+	ui        *testUILoop
+	manager   *remoteHostManager
+	server    *remote.Server
+	backend   *remoteGitFilesTestBackend
+	hostSvc   *localDocsService
+	clientSvc *localDocsService
+	cancel    context.CancelFunc
+}
+
+// newRemoteGitFilesTestFixture starts a host on addr and pairs one client
+// with it, with the active chat bound to the host and to a project id.
+func newRemoteGitFilesTestFixture(t *testing.T, addr string) *remoteGitFilesTestFixture {
+	t.Helper()
+	hostSvc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client")
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	backend := newRemoteGitFilesTestBackend(hostSvc)
+	srv, certPEM := startRemoteGitFilesTestServer(t, hostSvc, backend, device, addr)
+	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
+
+	clientSvc := mustOpenLocalDocs(t, t.TempDir())
+	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
+
+	mgr := newRemoteHostTestManager(t, clientSvc, nil, remoteHostManagerConfig{
+		reconcileEvery: time.Hour,
+		dialTimeout:    250 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := mgr.start(ctx); err != nil {
+		cancel()
+		t.Fatalf("manager start: %v", err)
+	}
+	if _, err := mgr.addHost(uri); err != nil {
+		cancel()
+		mgr.stop()
+		t.Fatalf("addHost: %v", err)
+	}
+
+	a := New("")
+	loop := newTestUILoop(a)
+	a.runCtx = ctx
+	a.localDocs = clientSvc
+	a.remoteHosts = mgr
+	c := &chatState{meta: Chat{
+		ID: remoteGitFilesChatID, Title: "remote", ProjectID: remoteGitFilesProjectID,
+		HostID: hostSvc.DeviceID(), Host: "host",
+	}}
+	c.list.FollowEnd = true
+	a.chats = []*chatState{c}
+	a.activeChatID = remoteGitFilesChatID
+	a.chat = c.items
+
+	f := &remoteGitFilesTestFixture{
+		t: t, app: a, ui: loop, manager: mgr, server: srv, backend: backend,
+		hostSvc: hostSvc, clientSvc: clientSvc, cancel: cancel,
+	}
+	t.Cleanup(func() {
+		f.ui.do(t, func() { a.stopRemoteChatLink() })
+		cancel()
+		mgr.stop()
+		loop.stop()
+	})
+	return f
+}
+
+// startRemoteGitFilesTestServer starts a real listener whose backend is the
+// panel fake, so the link's RPCs reach fixed fixtures.
+func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend remote.Backend, device remote.Device, addr string) (*remote.Server, []byte) {
+	t.Helper()
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		t.Fatalf("GenerateCertificate: %v", err)
+	}
+	srv := remote.New(remote.Config{
+		Addr:        addr,
+		Port:        remote.DefaultPort,
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		Devices:     []remote.Device{device},
+		WorkspaceID: svc.WorkspaceID(),
+		HostID:      svc.DeviceID(),
+		HostKind:    "macos",
+	}, backend, func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatalf("server start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, certPEM
+}
+
+// online opens the live link and waits for it.
+func (f *remoteGitFilesTestFixture) online() *remoteChatLink {
+	f.t.Helper()
+	f.ui.do(f.t, func() { f.app.syncRemoteChatLink() })
+	return f.waitOnline()
+}
+
+// waitOnline waits for the active chat's link to reach online.
+func (f *remoteGitFilesTestFixture) waitOnline() *remoteChatLink {
+	f.t.Helper()
+	var online *remoteChatLink
+	waitFor(f.t, "the remote chat link to come online", 10*time.Second, func() bool {
+		var l *remoteChatLink
+		var state remoteChatState
+		f.ui.do(f.t, func() {
+			l = f.app.remoteChatLink()
+			if l != nil {
+				state = l.State()
+			}
+		})
+		online = l
+		return l != nil && state == remoteChatOnline
+	})
+	return online
+}
+
+// waitOffline waits for the active chat's link to stop claiming a connection.
+func (f *remoteGitFilesTestFixture) waitOffline() {
+	f.t.Helper()
+	waitFor(f.t, "the remote chat link to read offline", 10*time.Second, func() bool {
+		var offline bool
+		f.ui.do(f.t, func() {
+			l := f.app.remoteChatLink()
+			offline = l == nil || l.State() == remoteChatOffline
+		})
+		return offline
+	})
+}
+
+// waitGit polls one condition against the Git panel on the UI loop.
+func (f *remoteGitFilesTestFixture) waitGit(what string, cond func(*App) bool) {
+	f.t.Helper()
+	waitFor(f.t, what, 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(f.t, func() { ok = cond(f.app) })
+		return ok
+	})
+}
+
+// waitFiles polls one condition against the Files panel on the UI loop.
+func (f *remoteGitFilesTestFixture) waitFiles(what string, cond func(*App) bool) {
+	f.t.Helper()
+	waitFor(f.t, what, 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(f.t, func() { ok = cond(f.app) })
+		return ok
+	})
+}
+
+// gitData copies the Git panel's data on the UI loop.
+func (f *remoteGitFilesTestFixture) gitData() gitData {
+	var data gitData
+	f.ui.do(f.t, func() { data = copyGitFilesData(f.app.git.data) })
+	return data
+}
+
+// gitDiffState copies the inline patch's state on the UI loop.
+func (f *remoteGitFilesTestFixture) gitDiffState() (git.FileDiff, int, string, bool, string) {
+	var diff git.FileDiff
+	var sections int
+	var errText string
+	var loading bool
+	var selected string
+	f.ui.do(f.t, func() {
+		diff = f.app.git.diff
+		sections = len(f.app.git.sections)
+		errText = f.app.git.diffErr
+		loading = f.app.git.diffLoading
+		selected = f.app.git.selectedPath
+	})
+	return diff, sections, errText, loading, selected
+}
+
+// filesData copies the Files panel's data on the UI loop.
+func (f *remoteGitFilesTestFixture) filesData() filesData {
+	var data filesData
+	f.ui.do(f.t, func() {
+		data = f.app.files.data
+		data.entries = append([]pathEntry(nil), f.app.files.data.entries...)
+	})
+	return data
+}
+
+// copyGitFilesData deep-copies the slices a test reads outside the UI loop.
+func copyGitFilesData(data gitData) gitData {
+	data.Status.Entries = append([]git.Entry(nil), data.Status.Entries...)
+	data.Log.Commits = append([]git.Commit(nil), data.Log.Commits...)
+	data.Worktrees = append([]git.Worktree(nil), data.Worktrees...)
+	data.Branches = append([]git.Branch(nil), data.Branches...)
+	return data
+}
