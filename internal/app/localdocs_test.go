@@ -76,6 +76,56 @@ func readWorkspaceOpsFile(t *testing.T, dir string) []doc.Op {
 	return ops
 }
 
+// projectRowHostID is one project's persisted host binding.
+func projectRowHostID(t *testing.T, svc *localDocsService, id string) string {
+	t.Helper()
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if project := svc.workspace.Projects[id]; project != nil {
+		return project.HostID
+	}
+	return ""
+}
+
+// workspaceProjectOpFor returns the last project.upsert op naming id.
+func workspaceProjectOpFor(t *testing.T, dir, id string) (localProjectUpsert, bool) {
+	t.Helper()
+	var found localProjectUpsert
+	ok := false
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type != "project.upsert" {
+			continue
+		}
+		var payload localProjectUpsert
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			t.Fatalf("decode project.upsert: %v", err)
+		}
+		if payload.ID == id {
+			found, ok = payload, true
+		}
+	}
+	return found, ok
+}
+
+// hostOpsNamed counts the host.upsert rows naming one hc machine.
+func hostOpsNamed(t *testing.T, dir, name string) int {
+	t.Helper()
+	n := 0
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type != "host.upsert" {
+			continue
+		}
+		var payload localHostUpsert
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			t.Fatalf("decode host.upsert: %v", err)
+		}
+		if payload.Name == name {
+			n++
+		}
+	}
+	return n
+}
+
 func isLowerHex(s string, n int) bool {
 	if len(s) != n {
 		return false
@@ -124,12 +174,15 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	}
 	writeLocalChats(t, svc, chats)
 
-	// The projection carries the host binding: the projectless default is
-	// this device, and a chat in a remote project inherits that host's name.
+	// The projection carries the host binding: every project this app
+	// creates belongs to this jijm host, so every chat inherits this device.
+	// The hc machine name is a creation-time display fact, not a workspace
+	// field, so a reloaded project reports its machine as local.
 	wantChats := append([]Chat(nil), chats...)
 	wantChats[0].HostID = device
-	wantChats[1].HostID = localHostID("vps")
-	wantChats[1].Host = "vps"
+	wantChats[1].HostID = device
+	wantProjects := append([]Project(nil), projects...)
+	wantProjects[1].Machine = ""
 
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -142,8 +195,8 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	if got := reopened.WorkspaceID(); got != workspace {
 		t.Fatalf("workspace id after reopen = %q, want %q", got, workspace)
 	}
-	if got := reopened.ProjectList(); !reflect.DeepEqual(got, projects) {
-		t.Fatalf("projects after reopen = %+v, want %+v", got, projects)
+	if got := reopened.ProjectList(); !reflect.DeepEqual(got, wantProjects) {
+		t.Fatalf("projects after reopen = %+v, want %+v", got, wantProjects)
 	}
 	if got := reopened.ChatList(); !reflect.DeepEqual(got, wantChats) {
 		t.Fatalf("chats after reopen = %+v, want %+v", got, wantChats)
@@ -157,6 +210,145 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 		if entry.Name() == ProjectsDoc || entry.Name() == ChatsDoc {
 			t.Fatalf("the local service wrote the hc document name %q", entry.Name())
 		}
+	}
+}
+
+// TestLocalDocsProjectBindsLocalJijmHost covers a project created against a
+// named hc machine: the machine name is where the project's path lives, but
+// the jijm host that owns the project (and every chat in it) is this device.
+// A synthetic host derived from the name would never match a paired host's
+// device id, so its chats could never start a sidecar or sync.
+func TestLocalDocsProjectBindsLocalJijmHost(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const projectID = "1a2b3c4d"
+
+	writeLocalProjects(t, svc, []Project{{
+		ID: projectID, Name: "site", Machine: "studio", Path: "/srv/site", Created: 1762764000,
+	}})
+
+	if got := projectRowHostID(t, svc, projectID); got != svc.DeviceID() {
+		t.Fatalf("project host_id = %q, want this device %q", got, svc.DeviceID())
+	}
+	op, ok := workspaceProjectOpFor(t, dir, projectID)
+	if !ok || op.HostID == nil || *op.HostID != svc.DeviceID() {
+		t.Fatalf("project.upsert = %+v, found %v; want host %q", op, ok, svc.DeviceID())
+	}
+
+	// No host row is minted for the machine; the machine lives on the
+	// project row only.
+	svc.mu.Lock()
+	for id, host := range svc.workspace.Hosts {
+		if host.Name == "studio" {
+			svc.mu.Unlock()
+			t.Fatalf("a synthetic host %q was minted for the hc machine", id)
+		}
+	}
+	svc.mu.Unlock()
+	if n := hostOpsNamed(t, dir, "studio"); n != 0 {
+		t.Fatalf("host.upsert rows naming the machine = %d, want none", n)
+	}
+
+	// A chat in the project inherits the local host: the UI must not treat
+	// it as remote, or it would wait for a host that can never own it.
+	writeLocalChats(t, svc, []Chat{{
+		ID: "9f8e7d6c", Title: "fix", ProjectID: projectID,
+		Created: 1762764001, Updated: 1762764001000,
+	}})
+	chats := svc.ChatList()
+	if len(chats) != 1 {
+		t.Fatalf("chats = %+v", chats)
+	}
+	if chats[0].HostID != svc.DeviceID() || chats[0].Host != "" {
+		t.Fatalf("chat binding = host_id %q host %q, want the local host",
+			chats[0].HostID, chats[0].Host)
+	}
+	a := New("")
+	a.localDocs = svc
+	if a.chatIsRemote(&chatState{meta: chats[0]}) {
+		t.Fatalf("a project chat was classified remote: %+v", chats[0])
+	}
+}
+
+// TestLocalDocsProjectWithoutMachineBindsLocalHost is the regression guard:
+// a local project keeps the local host binding.
+func TestLocalDocsProjectWithoutMachineBindsLocalHost(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const projectID = "2b3c4d5e"
+
+	writeLocalProjects(t, svc, []Project{{
+		ID: projectID, Name: "local", Path: "/p", Created: 1762764000,
+	}})
+
+	if got := projectRowHostID(t, svc, projectID); got != svc.DeviceID() {
+		t.Fatalf("project host_id = %q, want this device %q", got, svc.DeviceID())
+	}
+}
+
+// TestLocalDocsUpdateKeepsProjectHostBinding covers the write-once host id:
+// an update from this app, even one naming another Machine, must not rebind
+// an existing project or rewrite its host_id field.
+func TestLocalDocsUpdateKeepsProjectHostBinding(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	const projectID = "3c4d5e6f"
+	hlc := doc.HLC{MS: time.Now().Add(-time.Minute).UnixMilli()}
+
+	// A user's project bound to a paired host arrives through sync.
+	op, err := doc.NewOp("workspace", "aaaaaaaaaaaaaaaa", 1, hlc, "project.upsert", map[string]any{
+		"id": projectID, "name": "old", "path": "/srv/old", "host_id": remoteHostTestID,
+		"created_at": int64(1762764000000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ImportWorkspaceOps([]doc.Op{op}); err != nil {
+		t.Fatalf("ImportWorkspaceOps: %v", err)
+	}
+
+	writeLocalProjects(t, svc, []Project{{
+		ID: projectID, Name: "new", Machine: "studio", Path: "/srv/old", Created: 1762764000,
+	}})
+
+	if got := projectRowHostID(t, svc, projectID); got != remoteHostTestID {
+		t.Fatalf("project host_id after update = %q, want the stored %q", got, remoteHostTestID)
+	}
+	updated, ok := workspaceProjectOpFor(t, dir, projectID)
+	if !ok || updated.Name == nil || *updated.Name != "new" {
+		t.Fatalf("update op = %+v, found %v; want the new name", updated, ok)
+	}
+	if updated.HostID != nil {
+		t.Fatalf("update rewrote host_id to %q", *updated.HostID)
+	}
+}
+
+// TestLocalDocsMachineHostRowStaysInert covers a shipped workspace that
+// already carries a synthetic machine row: the row is left untouched and no
+// project binds to it.
+func TestLocalDocsMachineHostRowStaysInert(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	// The old mapping's synthetic host id for machine "studio".
+	const machineHostID = "688100d04ca8a6e7"
+	writeTestHost(t, svc, machineHostID, "studio")
+	const projectID = "4d5e6f70"
+
+	writeLocalProjects(t, svc, []Project{{
+		ID: projectID, Name: "site", Machine: "studio", Path: "/srv/site", Created: 1762764000,
+	}})
+
+	svc.mu.Lock()
+	host := svc.workspace.Hosts[machineHostID]
+	svc.mu.Unlock()
+	if host == nil || host.Name != "studio" {
+		t.Fatalf("the pre-existing machine row was changed: %+v", host)
+	}
+	if got := projectRowHostID(t, svc, projectID); got != svc.DeviceID() {
+		t.Fatalf("project host_id = %q, want this device %q", got, svc.DeviceID())
+	}
+	if n := hostOpsNamed(t, dir, "studio"); n != 1 {
+		t.Fatalf("host.upsert rows naming the machine = %d, want the seeded one only", n)
 	}
 }
 

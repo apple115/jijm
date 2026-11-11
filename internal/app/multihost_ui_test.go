@@ -150,10 +150,9 @@ func TestNewChatBindsSelectedRemoteHost(t *testing.T) {
 		writeTestProjects(t, svc, []Project{{
 			ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 		}})
-		wantHost := localHostID("VPS")
-		if wantHost == svc.DeviceID() {
-			t.Fatal("test project did not bind a remote host")
-		}
+		// A named Machine is where the path lives; the project's jijm host
+		// is still this device, so its chats belong here.
+		wantHost := svc.DeviceID()
 		a := New("")
 		a.localDocs = svc
 		a.runCtx = context.Background()
@@ -215,7 +214,7 @@ func TestAsyncDeleteBindsDefaultToProjectHost(t *testing.T) {
 	writeTestProjects(t, svc, []Project{{
 		ID: "12345678", Name: "proj", Machine: "VPS", Path: "/srv/proj",
 	}})
-	wantHost := localHostID("VPS")
+	wantHost := svc.DeviceID()
 
 	a := New("")
 	a.localDocs = svc

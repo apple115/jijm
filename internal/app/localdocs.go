@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -37,9 +36,6 @@ const (
 	// its snapshot is rewritten and the applied ops are dropped.
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
-	// localDocsRemoteHostKind is the host kind for an hc machine named by a
-	// project. The workspace does not know its OS yet.
-	localDocsRemoteHostKind = "remote"
 )
 
 // errLocalDocsClosed is returned by a method called after Close.
@@ -92,6 +88,12 @@ type localDocsService struct {
 	// docChangeHook is the App's executor trigger. It runs without the
 	// service lock after a sync apply, snapshot import or stored picture.
 	docChangeHook func(docID string)
+	// chatPrunedHook is the App's remote-deletion trigger. It runs without
+	// the service lock after a workspace apply removed a tombstoned chat's
+	// document, so the App can stop that chat's turn promptly (spec 8.3/9).
+	// Local list writes prune too but never fire it: the local delete path
+	// stopped the sidecar before writing its tombstone.
+	chatPrunedHook func(chatID string)
 	// blobStoredHook is the App's picture-arrival trigger. It runs without
 	// the service lock after putBlob stores bytes the store did not hold.
 	blobStoredHook func(blobID string)
@@ -390,6 +392,8 @@ func (s *localDocsService) DocSet(ctx context.Context, name string, value any, v
 		}
 		err = s.setChatsLocked(chats)
 		if err == nil {
+			// The local delete path already stopped every turn before it
+			// wrote the tombstone; pruning must not notify again.
 			s.pruneDeletedChatsLocked()
 		}
 	default:
@@ -706,10 +710,12 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			continue
 		}
 		if existing == nil {
-			hostID, err := s.ensureHostLocked(project.Machine)
-			if err != nil {
-				return err
-			}
+			// A project created through this app belongs to this jijm host.
+			// Its Machine names the hc machine the path lives on, which the
+			// sidecar and the Files/Git targets read; it is not a host
+			// binding, because no paired host can own an id derived from a
+			// machine name.
+			hostID := s.deviceID
 			name, path := project.Name, project.Path
 			createdAt := project.Created * 1000
 			if err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
@@ -908,10 +914,12 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 	return err
 }
 
-// pruneDeletedChatsLocked removes the chat documents of tombstoned chats.
-// The workspace tombstone is the authority; the files are only history the
-// person asked to delete. A file error is left for the next open to retry.
-func (s *localDocsService) pruneDeletedChatsLocked() {
+// pruneDeletedChatsLocked removes the chat documents of tombstoned chats and
+// returns the ids it removed, sorted. The workspace tombstone is the
+// authority; the files are only history the person asked to delete. A file
+// error is left for the next open to retry.
+func (s *localDocsService) pruneDeletedChatsLocked() []string {
+	var pruned []string
 	for id, meta := range s.workspace.Chats {
 		if meta == nil || !meta.Deleted {
 			continue
@@ -920,29 +928,34 @@ func (s *localDocsService) pruneDeletedChatsLocked() {
 		delete(s.chatOps, id)
 		delete(s.chatBytes, id)
 		_ = s.store.DeleteChat(id)
+		pruned = append(pruned, id)
 	}
+	sort.Strings(pruned)
+	return pruned
 }
 
-// ensureHostLocked maps a project's Machine to a host id and records a
-// remote machine the workspace has not seen yet.
-func (s *localDocsService) ensureHostLocked(machine string) (string, error) {
-	machine = strings.TrimSpace(machine)
-	if machine == "" {
-		return s.deviceID, nil
+// setChatPrunedHook installs the App callback that stops turns of chats a
+// peer tombstoned. It is called without the service lock.
+func (s *localDocsService) setChatPrunedHook(fn func(chatID string)) {
+	s.mu.Lock()
+	s.chatPrunedHook = fn
+	s.mu.Unlock()
+}
+
+// notifyChatPruned invokes the installed hook outside the service lock.
+func (s *localDocsService) notifyChatPruned(chatIDs []string) {
+	if len(chatIDs) == 0 {
+		return
 	}
-	hostID := localHostID(machine)
-	if s.workspace.Hosts[hostID] != nil {
-		return hostID, nil
+	s.mu.Lock()
+	hook := s.chatPrunedHook
+	s.mu.Unlock()
+	if hook == nil {
+		return
 	}
-	if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
-		ID:         hostID,
-		Name:       machine,
-		Kind:       localDocsRemoteHostKind,
-		LastSeenMS: time.Now().UnixMilli(),
-	}); err != nil {
-		return "", err
+	for _, id := range chatIDs {
+		hook(id)
 	}
-	return hostID, nil
 }
 
 // chatHostLocked is the host a new chat is bound to: its project's host, or
@@ -1223,12 +1236,6 @@ func isLocalHexID(id string) bool {
 		}
 	}
 	return true
-}
-
-// localHostID derives a stable 16-hex id from an hc machine name.
-func localHostID(machine string) string {
-	sum := sha256.Sum256([]byte("jijm.host\x00" + machine))
-	return hex.EncodeToString(sum[:8])
 }
 
 func localHostname() string {
