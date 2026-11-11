@@ -11,6 +11,9 @@ enum PairingError: Error, Equatable {
     case noHosts
     case invalidRelay
     case invalidRoom
+    case invalidWorkspaceID
+    case invalidHostID
+    case invalidKind
     case encodingFailed
 }
 
@@ -35,6 +38,13 @@ struct JijmPairing: Codable, Equatable, Sendable {
     /// 16 random bytes as 32 lowercase hex characters, shared only through the
     /// pairing link and Keychain.
     var room: String?
+    /// The workspace this host belongs to (spec 8.1). Old links omit it; sync
+    /// stays off until the person re-pairs with a current link.
+    var workspaceID: String?
+    /// The host's stable id, written into workspace rows.
+    var hostID: String?
+    /// macos, linux or vps. Display only; nil on old links.
+    var kind: String?
 
     init(
         version: Int = JijmPairing.protocolVersion,
@@ -45,7 +55,10 @@ struct JijmPairing: Codable, Equatable, Sendable {
         port: Int,
         hosts: [String],
         relay: String? = nil,
-        room: String? = nil
+        room: String? = nil,
+        workspaceID: String? = nil,
+        hostID: String? = nil,
+        kind: String? = nil
     ) {
         self.version = version
         self.deviceID = deviceID
@@ -56,6 +69,9 @@ struct JijmPairing: Codable, Equatable, Sendable {
         self.hosts = hosts
         self.relay = relay
         self.room = room
+        self.workspaceID = workspaceID
+        self.hostID = hostID
+        self.kind = kind
     }
 
     init(string raw: String) throws {
@@ -89,10 +105,31 @@ struct JijmPairing: Codable, Equatable, Sendable {
               Self.isValidFingerprint(fingerprint) else {
             throw PairingError.invalidFingerprint
         }
-        let hosts = items.filter { $0.name == "host" }.compactMap(\.value)
+        var hosts = items.filter { $0.name == "host" }.compactMap(\.value)
         guard hosts.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
             throw PairingError.noHosts
         }
+
+        // `host` already carries one or more connect addresses. The workspace
+        // contract reuses the same parameter for the host id, so a value that
+        // is a 16-character lowercase hex id is claimed as the id and the
+        // remaining values stay addresses. Old links have neither workspace
+        // nor kind and keep every host value as an address.
+        let workspaceText = (first("workspace") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let kindText = (first("kind") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var hostID = first("host_id").flatMap { Self.validHostID($0) }
+        let hasWorkspaceFields = !workspaceText.isEmpty || !kindText.isEmpty
+        if hostID == nil, hasWorkspaceFields,
+           let index = hosts.firstIndex(where: Self.isHostID) {
+            hostID = hosts.remove(at: index)
+        }
+        if let hostID {
+            hosts.removeAll { $0 == hostID }
+        }
+        let workspaceID = Self.validWorkspaceID(workspaceText)
+        let kind = Self.validKind(kindText)
 
         let relayText = (first("relay") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let roomText = (first("room") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,7 +165,10 @@ struct JijmPairing: Codable, Equatable, Sendable {
             port: port,
             hosts: hosts,
             relay: relay,
-            room: room
+            room: room,
+            workspaceID: workspaceID,
+            hostID: hostID,
+            kind: kind
         )
     }
 
@@ -158,6 +198,15 @@ struct JijmPairing: Codable, Equatable, Sendable {
             queryItems.append(URLQueryItem(name: "relay", value: relay))
             queryItems.append(URLQueryItem(name: "room", value: room))
         }
+        if let workspaceID {
+            queryItems.append(URLQueryItem(name: "workspace", value: workspaceID))
+        }
+        if let kind {
+            queryItems.append(URLQueryItem(name: "kind", value: kind))
+        }
+        if let hostID {
+            queryItems.append(URLQueryItem(name: "host", value: hostID))
+        }
         queryItems += hosts.map { URLQueryItem(name: "host", value: $0) }
         components.queryItems = queryItems
         guard let uri = components.string else {
@@ -172,6 +221,15 @@ struct JijmPairing: Codable, Equatable, Sendable {
         guard (Self.minPort...Self.maxPort).contains(port) else { throw PairingError.invalidPort }
         guard psk.count == Self.pskSize else { throw PairingError.invalidPSK }
         guard Self.isValidFingerprint(certFingerprint) else { throw PairingError.invalidFingerprint }
+        if let workspaceID, !Self.isWorkspaceID(workspaceID) {
+            throw PairingError.invalidWorkspaceID
+        }
+        if let hostID, !Self.isHostID(hostID) {
+            throw PairingError.invalidHostID
+        }
+        if let kind, !Self.isValidKind(kind) {
+            throw PairingError.invalidKind
+        }
 
         guard (relay == nil) == (room == nil) else {
             throw PairingError.invalidRelay
@@ -202,6 +260,38 @@ struct JijmPairing: Codable, Equatable, Sendable {
     static func isValidRoom(_ room: String) -> Bool {
         guard room.count == 32 else { return false }
         return room.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    /// Workspace and host ids are 16 lowercase hex characters (spec 7.8).
+    static func isWorkspaceID(_ id: String) -> Bool {
+        isLowerHex16(id)
+    }
+
+    static func isHostID(_ id: String) -> Bool {
+        isLowerHex16(id)
+    }
+
+    static func isValidKind(_ kind: String) -> Bool {
+        kind == "macos" || kind == "linux" || kind == "vps"
+    }
+
+    private static func isLowerHex16(_ value: String) -> Bool {
+        guard value.count == 16 else { return false }
+        return value.utf8.allSatisfy {
+            ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
+        }
+    }
+
+    private static func validWorkspaceID(_ raw: String) -> String? {
+        isWorkspaceID(raw) ? raw : nil
+    }
+
+    private static func validHostID(_ raw: String) -> String? {
+        isHostID(raw) ? raw : nil
+    }
+
+    private static func validKind(_ raw: String) -> String? {
+        isValidKind(raw) ? raw : nil
     }
 
     /// Canonicalizes a relay base: `wss` everywhere, `ws` only for loopback
