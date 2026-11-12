@@ -832,6 +832,12 @@ func (a *App) chatRowStatusGlyph(c *ui.Context, chat *chatState) (sidebarGlyphLa
 		return sidebarGlyphLayers{box: sidebarWorkingGlyph(c, sbWorking, 16, sidebarIconCell,
 			t.TextMuted, "chat working "+title, "worker 正在运行", "chat:"+chat.meta.ID)}, false, false
 	}
+	if a.remoteChatWorking(chat) {
+		// The host runs the turn; the row spins for it the same way a local
+		// working chat does, but names the host rather than the orchestrator.
+		return sidebarGlyphLayers{box: sidebarWorkingGlyph(c, sbWorking, 16, sidebarIconCell,
+			t.TextMuted, "chat working "+title, "host 正在运行", "host:"+chat.meta.ID)}, false, false
+	}
 	if chat.orchWorking {
 		return sidebarGlyphLayers{box: sidebarWorkingGlyph(c, sbWorking, 16, sidebarIconCell,
 			t.TextMuted, "chat working "+title, "编排器正在运行", "side:"+chat.meta.ID)}, false, false

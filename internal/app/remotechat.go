@@ -710,6 +710,31 @@ func (a *App) remoteChatHealth() remoteChatHealth {
 	return a.remoteChatHealthForChat(a.active())
 }
 
+// remoteChatWorking reports whether the chat is executing a turn on its
+// host: the live link is open, it has delivered a projection, and one of the
+// person's rows is running there. A queued or blob-bound row is waiting, not
+// running, so it is not busy yet. An offline or connecting link makes no
+// claim about the host at all — a projection left over from a dead
+// connection is history, and the status surfaces say offline instead. The
+// link follows the active chat, so a background chat has no live projection
+// to read and keeps its saved row. The sidebar and the header both read this
+// one signal, so they cannot disagree while a remote turn runs.
+func (a *App) remoteChatWorking(c *chatState) bool {
+	if !a.chatIsRemote(c) {
+		return false
+	}
+	l := a.remoteChat
+	if l == nil || l.chatID != c.meta.ID || l.state != remoteChatOnline || !l.projected() {
+		return false
+	}
+	for _, item := range l.snapshot.Items {
+		if item.ExecState == "running" {
+			return true
+		}
+	}
+	return false
+}
+
 // trimHostError shortens a sync worker's last error for a tooltip.
 func trimHostError(errText string) string {
 	return truncateUTF8(strings.TrimSpace(errText), 2048)
