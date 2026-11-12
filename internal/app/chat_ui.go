@@ -803,9 +803,10 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	a.syncHostPanelsForActive()
 }
 
-// bindNewChatHost fills a fresh chat's immutable host binding. A project
+// bindNewChatHost fills a fresh chat's initial host binding. A project
 // chat follows its project; a projectless chat follows the explicit choice
-// or the last used host. The local host's display name stays empty.
+// or the last used host. The local host's display name stays empty. A later
+// explicit rebind is the only thing that changes it.
 func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 	if c == nil {
 		return

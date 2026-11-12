@@ -764,9 +764,9 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			payload.Path = &path
 			changed = true
 		}
-		// host_id is written once, at creation (spec 7.3/7.7); an edit that
-		// names another machine changes where the path lives, not which jijm
-		// host owns the project.
+		// An ordinary edit leaves host_id out: another machine changes
+		// where the path lives, not which jijm host owns the project. Only
+		// an explicit rebind writes the binding again.
 		if changed {
 			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 				return err
@@ -891,8 +891,8 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 
 // CreateChatRow writes one new chat's workspace row synchronously, host
 // binding included, so the first chat document write cannot reach a sync
-// session before the binding does. The host is written once (spec 7.7): an
-// existing row is never rewritten.
+// session before the binding does. This creation path never rewrites an
+// existing row; an explicit rebind is the only later host write.
 func (s *localDocsService) CreateChatRow(chat Chat) error {
 	if chat.ID == "" {
 		return errors.New("app: chat has an empty id")
@@ -938,12 +938,11 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 	return err
 }
 
-// RebindChatHost moves one chat's workspace row to hostID. An ordinary
-// chat.upsert treats host_id as creation-only, so this explicit rebind is
-// the one write that replaces it: the op carries the new binding for peers,
-// and the local projection follows at once so sync scope and the next chat
-// in the project use the new host. A host reinstall mints a new id; the old
-// binding would otherwise never point at a live host again.
+// RebindChatHost moves one chat's workspace row to hostID. host_id is a
+// last-writer-wins field, so the chat.upsert itself carries the new binding
+// to every replica; the local projection follows through the normal apply
+// path. A host reinstall mints a new id; the old binding would otherwise
+// never point at a live host again.
 func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 	chatID = strings.TrimSpace(chatID)
 	hostID = strings.TrimSpace(hostID)
@@ -959,13 +958,6 @@ func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 		hostID = s.deviceID
 	}
 	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{ID: chatID, HostID: &hostID})
-	if err == nil {
-		s.setChatHostLocked(chatID, hostID)
-		// The core replays a rebind op without changing a non-empty
-		// host_id, so the snapshot must carry the new row now: a crash
-		// before Close must not bring the old host back.
-		_ = s.store.SaveWorkspace(s.workspace)
-	}
 	s.mu.Unlock()
 	if err == nil {
 		s.docChanged("workspace")
@@ -974,8 +966,9 @@ func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 }
 
 // RebindProjectHost moves one project to hostID and every chat in it whose
-// binding followed the project, returning the moved chat ids. A chat bound
-// to another host stays there: its work already lives on that host.
+// binding followed the project, returning the moved chat ids. Both writes
+// carry host_id as the last-writer-wins field the doc core applies. A chat
+// bound to another host stays there: its work already lives on that host.
 func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string, error) {
 	projectID = strings.TrimSpace(projectID)
 	hostID = strings.TrimSpace(hostID)
@@ -1006,7 +999,6 @@ func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string
 		s.mu.Unlock()
 		return nil, err
 	}
-	s.setProjectHostLocked(projectID, hostID)
 
 	ids := make([]string, 0)
 	for id, chat := range s.workspace.Chats {
@@ -1027,11 +1019,8 @@ func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string
 			firstErr = err
 			break
 		}
-		s.setChatHostLocked(id, hostID)
 		moved = append(moved, id)
 	}
-	// See RebindChatHost: the snapshot is the durable copy of a host move.
-	_ = s.store.SaveWorkspace(s.workspace)
 	s.mu.Unlock()
 	if firstErr == nil {
 		s.docChanged("workspace")
@@ -1047,33 +1036,6 @@ func (s *localDocsService) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost 
 		return true
 	}
 	return chat.HostID == "" && oldHost == s.deviceID
-}
-
-// setChatHostLocked forces one projection row to the new host. The doc core
-// ignores host_id once set, so the rebind path writes the field itself.
-func (s *localDocsService) setChatHostLocked(chatID, hostID string) {
-	chat := s.workspace.Chats[chatID]
-	if chat == nil {
-		return
-	}
-	chat.HostID = hostID
-	if chat.Fields == nil {
-		chat.Fields = make(map[string]doc.Stamp)
-	}
-	chat.Fields["host_id"] = doc.Stamp{HLC: s.hlc, Device: s.deviceID}
-}
-
-// setProjectHostLocked is setChatHostLocked for a project row.
-func (s *localDocsService) setProjectHostLocked(projectID, hostID string) {
-	project := s.workspace.Projects[projectID]
-	if project == nil {
-		return
-	}
-	project.HostID = hostID
-	if project.Fields == nil {
-		project.Fields = make(map[string]doc.Stamp)
-	}
-	project.Fields["host_id"] = doc.Stamp{HLC: s.hlc, Device: s.deviceID}
 }
 
 // pruneDeletedChatsLocked removes the chat documents of tombstoned chats and

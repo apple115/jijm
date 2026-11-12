@@ -307,9 +307,13 @@ func TestRemoteSyncConvergesWorkspaceAndChat(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 	// The client names the chat offline and queues a message. Its workspace
-	// has no project row; the sync must bring the host's.
+	// has no project row; the sync must bring the host's. The chat already
+	// belongs to the host, so the offline row carries that binding: host_id
+	// is last-writer-wins, and an unbound local row would win the rebind and
+	// take the document out of the host's sync scope.
 	writeLocalChats(t, clientSvc, []Chat{{
 		ID: chatID, Title: "renamed on client", ProjectID: projectID,
+		HostID:  hostSvc.DeviceID(),
 		Created: 1762764001, Updated: 1762764002000,
 	}})
 	appendChatText(t, clientSvc, chatID, "2222222222222222", ChatUser, "offline ping")

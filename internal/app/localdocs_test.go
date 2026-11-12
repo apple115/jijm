@@ -365,9 +365,9 @@ func TestLocalDocsProjectMachineUpdates(t *testing.T) {
 	}
 }
 
-// TestLocalDocsUpdateKeepsProjectHostBinding covers the write-once host id:
-// an update from this app, even one naming another Machine, must not rebind
-// an existing project or rewrite its host_id field.
+// TestLocalDocsUpdateKeepsProjectHostBinding covers the ordinary update
+// path: an edit from this app, even one naming another Machine, must not
+// rebind an existing project or rewrite its host_id field.
 func TestLocalDocsUpdateKeepsProjectHostBinding(t *testing.T) {
 	dir := t.TempDir()
 	svc := mustOpenLocalDocs(t, dir)

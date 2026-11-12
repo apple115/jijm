@@ -48,7 +48,7 @@
         "updated_at": 0,
         "deleted": false,
         "fields": {
-          "host_id": {"hlc": {"ms": 199, "counter": 0}, "device": "b"},
+          "host_id": {"hlc": {"ms": 200, "counter": 0}, "device": "b"},
           "title": {"hlc": {"ms": 200, "counter": 0}, "device": "b"},
           "created_at": {"hlc": {"ms": 199, "counter": 0}, "device": "b"}
         }
