@@ -425,6 +425,8 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		"hc read <address> --lines N",
 		"Park and wake",
 		"jijm.wait=1",
+		"A worker can park itself",
+		"hc label <address> jijm.wait=",
 		"end the turn",
 		"On a wake, read the resource first",
 		"hc read <address> --lines 200",

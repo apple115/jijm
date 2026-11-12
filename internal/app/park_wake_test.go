@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -161,6 +162,68 @@ func TestParkWakeLostWakesWithTheStateInTheText(t *testing.T) {
 	for _, want := range []string{"box/t9", "lost", "hc read box/t9"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("lost wake lacks %q: %q", want, text)
+		}
+	}
+}
+
+// TestParkWakeTurnEndWakesTheLabelledChatOnce: a worker parked by label
+// wakes its chat at a turn end, and neither the same turn again nor a
+// status event wakes a second time.
+func TestParkWakeTurnEndWakesTheLabelledChatOnce(t *testing.T) {
+	a, _, activeSession := parkWakeHarness(t)
+	worker := newChatState("worker chat", "")
+	workerSession := newParkWakeSession()
+	worker.orch = workerSession
+	a.chats = append(a.chats, worker)
+
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		parkedTerminal("t8", "live", 1, parkLabels(worker.meta.ID)),
+	}})
+	done := hc.Event{Seq: 2, Type: "turn", Terminal: "t8",
+		Data: json.RawMessage(`{"state":"done","turn":2}`)}
+	a.applyEvent(done)
+
+	text := requireParkWake(t, workerSession)
+	for _, want := range []string{"t8", "turn 2", "done", "hc read t8"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("turn wake lacks %q: %q", want, text)
+		}
+	}
+	if got := workerSession.count(); got != 1 {
+		t.Fatalf("turn wake delivered %d turns, want exactly 1", got)
+	}
+	// The active chat was not the labelled one.
+	requireNoParkWake(t, activeSession)
+
+	// The same turn again is the same wake, even with a newer sequence.
+	done.Seq = 3
+	a.applyEvent(done)
+	requireNoParkWake(t, workerSession)
+
+	// A status event reporting done is not a turn end.
+	a.applyEvent(hc.Event{Seq: 4, Type: "status", Terminal: "t8",
+		Data: json.RawMessage(`{"state":"done"}`)})
+	requireNoParkWake(t, workerSession)
+}
+
+// TestParkWakeSnapshotSeedsTheCurrentTurn: a worker already at turn 2 when
+// the app connects does not wake for turn 2 again, but a later turn does.
+func TestParkWakeSnapshotSeedsTheCurrentTurn(t *testing.T) {
+	a, c, s := parkWakeHarness(t)
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		parkedTerminal("t8", "live", 2, parkLabels(c.meta.ID)),
+	}})
+
+	a.applyEvent(hc.Event{Seq: 2, Type: "turn", Terminal: "t8",
+		Data: json.RawMessage(`{"state":"done","turn":2}`)})
+	requireNoParkWake(t, s)
+
+	a.applyEvent(hc.Event{Seq: 3, Type: "turn", Terminal: "t8",
+		Data: json.RawMessage(`{"state":"done","turn":3}`)})
+	text := requireParkWake(t, s)
+	for _, want := range []string{"turn 3", "done", "hc read t8"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("turn wake lacks %q: %q", want, text)
 		}
 	}
 }

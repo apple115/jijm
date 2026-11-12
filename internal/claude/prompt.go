@@ -73,9 +73,13 @@ Park and wake:
   (not a jijm-<kind> template) that exits when the wait is over, with
   --label jijm.wait=1 and --label jijm.chat=<this chat's id>. Say what you
   are waiting for, then end the turn.
-- When that terminal finishes or is lost, jijm sends this chat one [event]
-  turn naming its address and state. On a wake, read the resource first with
-  hc read <address> --lines 200; never report from the event alone.
+- A worker can park itself the same way: launch or label it with
+  jijm.wait=1 and jijm.chat=<this chat's id>, and each turn end wakes this
+  chat. Stop the wakes with hc label <address> jijm.wait=.
+- When that terminal finishes, is lost, or ends a turn, jijm sends this
+  chat one [event] turn naming its address and turn or state.
+- On a wake, read the resource first with hc read <address> --lines 200;
+  never report from the event alone.
 
 Rules:
 - Workers cannot message you and you are not an hc terminal, so collect
