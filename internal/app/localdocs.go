@@ -658,6 +658,17 @@ func (s *localDocsService) ChatHostBinding(projectID string) (hostID, name strin
 	return hostID, s.chatHostNameLocked(hostID)
 }
 
+// ProjectHostBinding is the host a project's chats follow. Empty means the
+// row is missing or predates host bindings.
+func (s *localDocsService) ProjectHostBinding(projectID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if project := s.workspace.Projects[projectID]; project != nil && !project.Deleted {
+		return project.HostID
+	}
+	return ""
+}
+
 // HostName is one host id's display name; empty for this device.
 func (s *localDocsService) HostName(hostID string) string {
 	s.mu.Lock()
@@ -925,6 +936,144 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 		s.docChanged("workspace")
 	}
 	return err
+}
+
+// RebindChatHost moves one chat's workspace row to hostID. An ordinary
+// chat.upsert treats host_id as creation-only, so this explicit rebind is
+// the one write that replaces it: the op carries the new binding for peers,
+// and the local projection follows at once so sync scope and the next chat
+// in the project use the new host. A host reinstall mints a new id; the old
+// binding would otherwise never point at a live host again.
+func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
+	chatID = strings.TrimSpace(chatID)
+	hostID = strings.TrimSpace(hostID)
+	if chatID == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	if hostID == "" {
+		hostID = s.deviceID
+	}
+	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{ID: chatID, HostID: &hostID})
+	if err == nil {
+		s.setChatHostLocked(chatID, hostID)
+		// The core replays a rebind op without changing a non-empty
+		// host_id, so the snapshot must carry the new row now: a crash
+		// before Close must not bring the old host back.
+		_ = s.store.SaveWorkspace(s.workspace)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+// RebindProjectHost moves one project to hostID and every chat in it whose
+// binding followed the project, returning the moved chat ids. A chat bound
+// to another host stays there: its work already lives on that host.
+func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string, error) {
+	projectID = strings.TrimSpace(projectID)
+	hostID = strings.TrimSpace(hostID)
+	if projectID == "" {
+		return nil, errors.New("app: project has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errLocalDocsClosed
+	}
+	if hostID == "" {
+		hostID = s.deviceID
+	}
+	project := s.workspace.Projects[projectID]
+	if project == nil || project.Deleted {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("app: project %s not found", projectID)
+	}
+	oldHost := project.HostID
+	if oldHost == hostID {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+		ID: projectID, HostID: &hostID,
+	}); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.setProjectHostLocked(projectID, hostID)
+
+	ids := make([]string, 0)
+	for id, chat := range s.workspace.Chats {
+		if chat == nil || chat.Deleted || chat.ProjectID != projectID {
+			continue
+		}
+		if s.chatFollowsProjectLocked(chat, oldHost) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	moved := make([]string, 0, len(ids))
+	var firstErr error
+	for _, id := range ids {
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID: id, HostID: &hostID,
+		}); err != nil {
+			firstErr = err
+			break
+		}
+		s.setChatHostLocked(id, hostID)
+		moved = append(moved, id)
+	}
+	// See RebindChatHost: the snapshot is the durable copy of a host move.
+	_ = s.store.SaveWorkspace(s.workspace)
+	s.mu.Unlock()
+	if firstErr == nil {
+		s.docChanged("workspace")
+	}
+	return moved, firstErr
+}
+
+// chatFollowsProjectLocked reports whether a chat's binding travels with a
+// project moving off oldHost. An empty binding is the local host for rows
+// written before chat bindings existed.
+func (s *localDocsService) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost string) bool {
+	if chat.HostID == oldHost {
+		return true
+	}
+	return chat.HostID == "" && oldHost == s.deviceID
+}
+
+// setChatHostLocked forces one projection row to the new host. The doc core
+// ignores host_id once set, so the rebind path writes the field itself.
+func (s *localDocsService) setChatHostLocked(chatID, hostID string) {
+	chat := s.workspace.Chats[chatID]
+	if chat == nil {
+		return
+	}
+	chat.HostID = hostID
+	if chat.Fields == nil {
+		chat.Fields = make(map[string]doc.Stamp)
+	}
+	chat.Fields["host_id"] = doc.Stamp{HLC: s.hlc, Device: s.deviceID}
+}
+
+// setProjectHostLocked is setChatHostLocked for a project row.
+func (s *localDocsService) setProjectHostLocked(projectID, hostID string) {
+	project := s.workspace.Projects[projectID]
+	if project == nil {
+		return
+	}
+	project.HostID = hostID
+	if project.Fields == nil {
+		project.Fields = make(map[string]doc.Stamp)
+	}
+	project.Fields["host_id"] = doc.Stamp{HLC: s.hlc, Device: s.deviceID}
 }
 
 // pruneDeletedChatsLocked removes the chat documents of tombstoned chats and

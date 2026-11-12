@@ -40,6 +40,22 @@ type sidebarViewState struct {
 	nav      []sidebarNavItem
 	navIdx   int
 	navOn    bool
+	// rebind names the row whose context menu asked for a new host; the
+	// picker is anchored to that row's button.
+	rebind hostRebindState
+}
+
+// host rebind targets: a chat row or a project row.
+const (
+	hostRebindChat    = "chat"
+	hostRebindProject = "project"
+)
+
+// hostRebindState is the sidebar row choosing a new host.
+type hostRebindState struct {
+	open bool
+	kind string
+	id   string
 }
 
 func (a *App) sidebarView() *sidebarViewState {
@@ -390,11 +406,15 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 			if m.Item("重命名").Disabled(a.projectSaving).Chosen() {
 				a.openRename(renameProjectKind, p.ID, p.Name)
 			}
+			if m.Item("更换 host…").Disabled(a.projectSaving).Chosen() {
+				a.openHostRebind(hostRebindProject, p.ID)
+			}
 			m.Separator()
 			if m.Item("删除").Disabled(a.projectSaving).Chosen() {
 				a.requestDeleteProject(p.ID)
 			}
 		})
+		a.hostRebindPopover(c, b, hostRebindProject, p.ID)
 		bg, _ := sidebarRowLook(t, selected, b.Hovered())
 		if bg != ui.Transparent {
 			b.Background(bg)
@@ -473,28 +493,51 @@ func (a *App) newChatButton(c *ui.Context) ui.Element {
 	return b
 }
 
+// hostPickerConfig is the shared shape of the new-chat and rebind host
+// menus: the same rows, online/offline states and offline-is-selectable
+// rule, differing only in the heading and what a choice does.
+type hostPickerConfig struct {
+	key       string
+	panel     string
+	heading   string
+	checkedID string
+	options   []chatHostOption
+	onChoose  func(hostID string)
+}
+
 // newChatHostPanel is the small native host menu for a projectless chat.
-// Every paired host is listed with its online state; an offline host stays
-// selectable because the chat and its messages only wait, they are not
-// refused.
 func (a *App) newChatHostPanel(c *ui.Context) {
+	a.hostPickerPanel(c, hostPickerConfig{
+		key:       "new chat host",
+		panel:     "new chat host picker",
+		heading:   "新会话绑定 host",
+		checkedID: a.defaultChatHostID(),
+		options:   a.newChatHostOptions(),
+		onChoose:  a.chooseNewChatHost,
+	})
+}
+
+// hostPickerPanel lists every paired host with its online state. An offline
+// host stays selectable because the chat and its messages only wait, they
+// are not refused.
+func (a *App) hostPickerPanel(c *ui.Context, picker hostPickerConfig) {
 	t := c.Theme()
-	defaultID, localID := a.defaultChatHostID(), a.localDeviceID()
-	panel := ui.Column(c).Label("new chat host picker").Width(228).Padding(6).Radius(10).
+	localID := a.localDeviceID()
+	panel := ui.Column(c).Label(picker.panel).Width(228).Padding(6).Radius(10).
 		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
 		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
 	panel.Children(func() {
-		ui.Text(c, "新会话绑定 host").FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, picker.heading).FontSize(12).TextColor(t.TextMuted).
 			Padding(6, 8, 4, 8)
-		for _, option := range a.newChatHostOptions() {
-			row := ui.ButtonBase(c.Key("new chat host "+option.HostID)).FillWidth().
+		for _, option := range picker.options {
+			row := ui.ButtonBase(c.Key(picker.key+" "+option.HostID)).FillWidth().
 				Padding(7, 8).Radius(6).Gap(8).
-				Label("new chat host option " + option.Name)
+				Label(picker.key + " option " + option.Name)
 			if row.Hovered() {
 				row.Background(t.SurfaceHover)
 			}
 			row.Children(func() {
-				if chatHostOptionIsDefault(option, defaultID, localID) {
+				if chatHostOptionIsDefault(option, picker.checkedID, localID) {
 					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).Shrink(0)
 				} else {
 					ui.Box(c).Width(12).Shrink(0)
@@ -507,11 +550,63 @@ func (a *App) newChatHostPanel(c *ui.Context) {
 				ui.Text(c, status).FontSize(10).TextColor(color).Shrink(0)
 			})
 			if row.Clicked() {
-				a.chooseNewChatHost(option.HostID)
+				picker.onChoose(option.HostID)
 			}
 		}
 		ui.Text(c, "离线 host 的消息会在其上线后执行").FontSize(10).
 			TextColor(t.TextMuted).Padding(6, 8, 4, 8)
+	})
+}
+
+// openHostRebind anchors the host picker on one sidebar row.
+func (a *App) openHostRebind(kind, id string) {
+	a.sidebarState.rebind = hostRebindState{open: true, kind: kind, id: id}
+}
+
+// closeHostRebind dismisses the picker. The row keeps the last target; no
+// panel is built while it is closed.
+func (a *App) closeHostRebind() {
+	a.sidebarState.rebind.open = false
+}
+
+// hostRebindPopover builds the picker under the row that asked for it. The
+// check marks the row's current host, and an offline choice stays valid.
+func (a *App) hostRebindPopover(c *ui.Context, anchor ui.Element, kind, id string) {
+	target := &a.sidebarState.rebind
+	if !target.open || target.kind != kind || target.id != id {
+		return
+	}
+	current := ""
+	switch kind {
+	case hostRebindChat:
+		if chat := a.chatByID(id); chat != nil {
+			current = chat.meta.HostID
+		}
+	case hostRebindProject:
+		if a.localDocs != nil {
+			current = a.localDocs.ProjectHostBinding(id)
+		}
+	}
+	heading := "更换聊天 host"
+	if kind == hostRebindProject {
+		heading = "更换项目 host"
+	}
+	ui.Popover(c, anchor, &target.open, func() {
+		a.hostPickerPanel(c, hostPickerConfig{
+			key:       "rebind " + kind + " host",
+			panel:     "host rebind picker",
+			heading:   heading,
+			checkedID: current,
+			options:   chatHostOptions(current, a.localDeviceID(), a.remoteHostStates()),
+			onChoose: func(hostID string) {
+				a.closeHostRebind()
+				if kind == hostRebindProject {
+					a.rebindProjectHost(id, hostID)
+					return
+				}
+				a.rebindChatHost(id, hostID)
+			},
+		})
 	})
 }
 
@@ -605,11 +700,15 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 			if m.Item("重命名").Chosen() {
 				a.openRename(renameChatKind, chat.meta.ID, chat.meta.Title)
 			}
+			if m.Item("更换 host…").Chosen() {
+				a.openHostRebind(hostRebindChat, chat.meta.ID)
+			}
 			m.Separator()
 			if m.Item("删除").Chosen() {
 				a.requestDeleteChat(chat.meta.ID)
 			}
 		})
+		a.hostRebindPopover(c, b, hostRebindChat, chat.meta.ID)
 	}
 	bg, _ := sidebarRowLook(t, active, b.Hovered())
 	if bg != ui.Transparent {

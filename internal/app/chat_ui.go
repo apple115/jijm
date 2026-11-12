@@ -721,6 +721,88 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	a.syncHostPanelsForActive()
 }
 
+// rebindChatHost moves one chat to another host. The workspace row is
+// written before the in-memory binding changes, so a sync session started by
+// the write already routes the chat to its new host. The active chat's live
+// link follows: a remote binding closes any local sidecar and opens the
+// link, a local binding closes the link and starts the sidecar.
+func (a *App) rebindChatHost(chatID, hostID string) {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return
+	}
+	hostID = a.rebindHostID(hostID)
+	if c.meta.HostID == hostID {
+		return
+	}
+	if a.localDocs == nil {
+		a.notify("文档服务未就绪，无法更换 host", true)
+		return
+	}
+	if err := a.localDocs.RebindChatHost(chatID, hostID); err != nil {
+		a.notify("更换 host 失败："+err.Error(), true)
+		return
+	}
+	a.applyChatHostBinding(c, hostID)
+	a.saveChats()
+}
+
+// rebindProjectHost moves a project and the chats that follow it to another
+// host. Chats bound to a different host stay where their work lives.
+func (a *App) rebindProjectHost(projectID, hostID string) {
+	hostID = a.rebindHostID(hostID)
+	if a.localDocs == nil {
+		a.notify("文档服务未就绪，无法更换 host", true)
+		return
+	}
+	moved, err := a.localDocs.RebindProjectHost(projectID, hostID)
+	for _, id := range moved {
+		if c := a.chatByID(id); c != nil {
+			a.applyChatHostBinding(c, hostID)
+		}
+	}
+	if len(moved) > 0 {
+		a.saveChats()
+	}
+	if err != nil {
+		a.notify("更换 host 失败："+err.Error(), true)
+	}
+}
+
+// rebindHostID resolves an empty choice to this machine, the only host an
+// empty binding can mean.
+func (a *App) rebindHostID(hostID string) string {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return a.localDeviceID()
+	}
+	return hostID
+}
+
+// applyChatHostBinding updates one chat after its row moved and makes the
+// runtime follow. A chat executed on another host never keeps a local
+// sidecar; the active chat's live link is rebuilt for the new binding.
+func (a *App) applyChatHostBinding(c *chatState, hostID string) {
+	if c == nil {
+		return
+	}
+	c.meta.HostID = hostID
+	c.meta.Host = a.hostDisplayName(hostID)
+	if a.chatIsRemote(c) {
+		a.stopChat(c)
+	}
+	if c.meta.ID != a.activeChatID {
+		return
+	}
+	if a.chatIsRemote(c) {
+		a.syncRemoteChatLink()
+	} else {
+		a.stopRemoteChatLink()
+		a.startChatOrchestrator(c)
+	}
+	a.syncHostPanelsForActive()
+}
+
 // bindNewChatHost fills a fresh chat's immutable host binding. A project
 // chat follows its project; a projectless chat follows the explicit choice
 // or the last used host. The local host's display name stays empty.
