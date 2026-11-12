@@ -1019,6 +1019,12 @@ func (a *App) orchIcon(c *ui.Context) {
 	case a.chatIsRemote(a.active()):
 		health := a.remoteChatHealth()
 		switch {
+		case a.remoteChatWorking(a.active()):
+			// A running host turn spins like a local working sidecar. The
+			// signal needs an open link, so a stale projection never draws
+			// over the offline warning.
+			a.spinner(c, "orch", t.Accent).
+				Label("orch host working").Tooltip("host 正在运行")
 		case health.Online():
 			ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).
 				Label("orch host online").Tooltip("host 已连接")
