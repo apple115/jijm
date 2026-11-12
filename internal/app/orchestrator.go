@@ -739,16 +739,26 @@ func (a *App) syncOrchestratorProject() {
 	}
 
 	// A deleted project must not stay bound to any chat, not only the one
-	// on screen.
+	// on screen. A project this replica's list merely lacks is not deleted:
+	// the list can be stale, and clearing here wrote the empty binding back
+	// to every replica (the host that ungrouped Work's chats had not
+	// refreshed its list since it started). Only the workspace tombstone may
+	// unbind; an unknown id asks for a document read instead.
 	changed := false
+	stale := false
 	for _, ch := range a.chats {
 		if ch.meta.ProjectID == "" {
 			continue
 		}
-		if _, ok := a.projectByID(ch.meta.ProjectID); !ok {
+		if _, ok := a.projectByID(ch.meta.ProjectID); ok {
+			continue
+		}
+		if a.projectTombstoned(ch.meta.ProjectID) {
 			ch.meta.ProjectID = ""
 			changed = true
+			continue
 		}
+		stale = true
 	}
 	if a.selectedProjectID != "" {
 		if _, ok := a.projectByID(a.selectedProjectID); !ok {
@@ -756,6 +766,11 @@ func (a *App) syncOrchestratorProject() {
 			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
 			changed = true
 		}
+	}
+	if stale {
+		// Read the document again. A version change installs the list and
+		// this pass runs again with the row that was missing.
+		a.refreshProjects()
 	}
 	if changed {
 		a.persistActiveProject()
@@ -770,6 +785,13 @@ func (a *App) syncOrchestratorProject() {
 		a.syncChatOrchestratorProject(ch)
 		a.replayChatHistory(ch)
 	}
+}
+
+// projectTombstoned reports whether the workspace document itself marks one
+// project deleted. A project missing from the loaded list is not enough: that
+// list can be stale, and only the document's tombstone may unbind a chat.
+func (a *App) projectTombstoned(projectID string) bool {
+	return a.localDocs != nil && a.localDocs.ProjectDeleted(projectID)
 }
 
 // syncChatOrchestratorProject restarts an idle sidecar whose prompt does

@@ -439,8 +439,17 @@ func TestLegacySessionSeedsTheDefaultChat(t *testing.T) {
 
 func TestDeletedProjectIsClearedFromEveryChat(t *testing.T) {
 	settingsFile(t)
+	// Only the workspace tombstone unbinds a chat; a project missing from a
+	// possibly stale list must keep its chats.
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	writeLocalProjects(t, svc, []Project{
+		{ID: "p1", Name: "app", Path: "/tmp/app"},
+		{ID: "p2", Name: "docs", Path: "/tmp/docs"},
+	})
+	writeLocalProjects(t, svc, []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}})
 	a := New("")
-	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/tmp/docs"}}
+	a.localDocs = svc
+	a.projects = svc.ProjectList()
 	a.projectsLoaded = true
 	first := newChatState("chat 1", "p1")
 	second := newChatState("chat 2", "p1")

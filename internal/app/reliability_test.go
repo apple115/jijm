@@ -344,7 +344,15 @@ func TestDeletedProjectRefreshesEveryChatSidecar(t *testing.T) {
 	a := New("")
 	a.runCtx = context.Background()
 	a.cwd = "/local/work"
-	a.projects = []Project{{ID: "p2", Name: "docs", Path: "/projects/p2"}}
+	// p1 is gone because the workspace document tombstoned it; p2 is live.
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	writeLocalProjects(t, svc, []Project{
+		{ID: "p1", Name: "app", Path: "/projects/p1"},
+		{ID: "p2", Name: "docs", Path: "/projects/p2"},
+	})
+	writeLocalProjects(t, svc, []Project{{ID: "p2", Name: "docs", Path: "/projects/p2"}})
+	a.localDocs = svc
+	a.projects = svc.ProjectList()
 	a.projectsLoaded = true
 
 	first := newChatState("chat 1", "p2")

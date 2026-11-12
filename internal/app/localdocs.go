@@ -36,6 +36,10 @@ const (
 	// its snapshot is rewritten and the applied ops are dropped.
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
+	// localRepairScanBytes bounds the workspace history the project binding
+	// repair reads at open. Compaction keeps the log near localDocsCompactBytes,
+	// so this covers a full log with room to spare.
+	localRepairScanBytes = 8 << 20
 	// localHostTouchEvery bounds how often the sync path rewrites this
 	// host's own row. The phone sends one sync batch per document, so a
 	// refresh per batch wrote one identical host.upsert per document per
@@ -336,7 +340,9 @@ func (s *localDocsService) DocGet(ctx context.Context, name string) (json.RawMes
 	var value any
 	switch name {
 	case ProjectsDoc:
-		value = projectsDoc{Projects: s.projectListLocked()}
+		// The read shape carries the workspace host binding; the write shape
+		// (projectsDoc) never does, so an ordinary save cannot invent one.
+		value = projectsWireDoc{Projects: projectWireList(s.projectListLocked())}
 	case ChatsDoc:
 		value = chatsDoc{Chats: s.chatListLocked()}
 	default:
@@ -702,6 +708,109 @@ func (s *localDocsService) ChatHostBinding(projectID string) (hostID, name strin
 	defer s.mu.Unlock()
 	hostID = s.chatHostLocked(projectID)
 	return hostID, s.chatHostNameLocked(hostID)
+}
+
+// ProjectDeleted reports whether the workspace document holds a deleted row
+// for one project id. A project this replica has never seen is not deleted:
+// only the document's tombstone may unbind a chat, because the loaded
+// project list can be stale.
+func (s *localDocsService) ProjectDeleted(projectID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project := s.workspace.Projects[projectID]
+	return project != nil && project.Deleted
+}
+
+// RepairChatProjectBindings restores project bindings an earlier replica
+// wiped from a stale project list. A chat with no project is repaired only
+// when the workspace history still holds a non-empty project_id for it and
+// that project is live; history that ends at a deleted project, or holds no
+// binding at all, leaves the chat ungrouped. The scan is bounded to the tail
+// of the op log, and every repair is a normal chat.upsert, so a second launch
+// finds nothing to do.
+func (s *localDocsService) RepairChatProjectBindings() (int, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLocalDocsClosed
+	}
+	empty := make(map[string]bool)
+	for id, chat := range s.workspace.Chats {
+		if chat != nil && !chat.Deleted && strings.TrimSpace(chat.ProjectID) == "" {
+			empty[id] = true
+		}
+	}
+	s.mu.Unlock()
+	if len(empty) == 0 {
+		return 0, nil
+	}
+
+	ops, err := s.store.ReadWorkspaceOpsTail(localRepairScanBytes)
+	if err != nil {
+		return 0, fmt.Errorf("app: read workspace history: %w", err)
+	}
+	// The most recent non-empty project id per chat. An empty write is the
+	// loss this repair undoes, so it never replaces a non-empty one.
+	lastProject := make(map[string]string)
+	for _, op := range ops {
+		if op.Type != "chat.upsert" {
+			continue
+		}
+		var payload localChatUpsert
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			// History is best-effort; a bad line must not block a launch.
+			continue
+		}
+		if !empty[payload.ID] || payload.ProjectID == nil {
+			continue
+		}
+		if projectID := strings.TrimSpace(*payload.ProjectID); projectID != "" {
+			lastProject[payload.ID] = projectID
+		}
+	}
+	if len(lastProject) == 0 {
+		return 0, nil
+	}
+
+	ids := make([]string, 0, len(lastProject))
+	for id := range lastProject {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	repaired := 0
+	var firstErr error
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLocalDocsClosed
+	}
+	for _, id := range ids {
+		chat := s.workspace.Chats[id]
+		if chat == nil || chat.Deleted || strings.TrimSpace(chat.ProjectID) != "" {
+			// A sync may have restored the row while the scan ran.
+			continue
+		}
+		projectID := lastProject[id]
+		project := s.workspace.Projects[projectID]
+		if project == nil || project.Deleted {
+			continue
+		}
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID: id, ProjectID: &projectID,
+		}); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		repaired++
+	}
+	s.mu.Unlock()
+	if repaired > 0 {
+		s.docChanged("workspace")
+	}
+	return repaired, firstErr
 }
 
 // ProjectHostBinding is the host a project's chats follow. Empty means the
@@ -1365,6 +1474,14 @@ func (a *App) openLocalDocuments() error {
 	a.localDocsFailed = false
 	if err := service.LoadWarning(); err != nil {
 		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
+	}
+	// A stale replica once ungrouped chats by writing an empty project_id
+	// over their real one. Restore what the workspace history still proves
+	// before the UI reads the list; after the first repair this is a no-op.
+	if repaired, err := service.RepairChatProjectBindings(); err != nil {
+		a.notify("恢复会话的项目归属失败："+err.Error(), true)
+	} else if repaired > 0 {
+		a.notify(fmt.Sprintf("已恢复 %d 个会话的项目归属", repaired), false)
 	}
 	if err := service.MarkRunningItemsInterrupted(); err != nil {
 		a.notify("标记中断消息失败："+err.Error(), true)
