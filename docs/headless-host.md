@@ -55,8 +55,9 @@ stdout 只有一行 `jijm://pair?...`，stderr 默认打印一个可直接用手
   [sync-wire.md](sync-wire.md)。
 - 旧链接没有这三个参数，仍可解析，但手机不会对这台 host 做文档同步。需要文档
   同步时重新运行 `pair` 生成新链接。
-- host 在打开文档和每次设备同步后都会刷新 `workspace.Hosts` 里的自己
-  （名称、kind、`last_seen_ms`）。
+- host 在打开文档时立即刷新 `workspace.Hosts` 里的自己（名称、kind、
+  `last_seen_ms`）；同步路径最多每 5 分钟刷新一次（名称/kind 变化或导入
+  workspace 快照后立即），避免每篇文档一批的同步把 op log 写满。
 
 `status` 只读配置，不绑定端口、不启动 hc。`listening: false` 表示当前进程没有
 在监听（`status` 本身总是这样），不代表配置没有启用；看 `enabled` 和 `run` 的

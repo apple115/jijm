@@ -48,6 +48,9 @@ func TestSyncRefreshesLocalHost(t *testing.T) {
 	}
 	stale := host.LastSeenMS - 5000
 	host.LastSeenMS = stale
+	// The harness's open already counts as a fresh touch; a zero marker
+	// represents a sync arriving when the coalescing window has expired.
+	svc.lastHostTouchMS = 0
 	svc.mu.Unlock()
 
 	out, err := a.Sync("phone-device", []localsync.Message{
@@ -68,6 +71,69 @@ func TestSyncRefreshesLocalHost(t *testing.T) {
 	}
 	if name != localHostname() || kind != pairingHostKindForTest() {
 		t.Fatalf("host = %q/%q, want %q/%q", name, kind, localHostname(), pairingHostKindForTest())
+	}
+}
+
+// TestSyncCoalescesLocalHostRefresh covers the op-log bound: the phone sends
+// one sync batch per document, so the sync path may write at most one
+// host.upsert per localHostTouchEvery instead of one per batch.
+func TestSyncCoalescesLocalHostRefresh(t *testing.T) {
+	a, svc, _, dir := newChatDocsHarness(t)
+	hostID := svc.DeviceID()
+	svc.mu.Lock()
+	svc.lastHostTouchMS = 0
+	svc.mu.Unlock()
+
+	hello := func() {
+		t.Helper()
+		out, err := a.Sync("phone-device", []localsync.Message{
+			syncHelloForTest(t, svc.WorkspaceID(), "phone-device"),
+		})
+		if err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
+		if len(out) != 1 || out[0].Type != localsync.TypePlan {
+			t.Fatalf("sync response = %v, want one plan", out)
+		}
+	}
+	lastSeen := func() int64 {
+		t.Helper()
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		host := svc.workspace.Hosts[hostID]
+		if host == nil {
+			t.Fatal("local host missing")
+		}
+		return host.LastSeenMS
+	}
+
+	hello()
+	afterFirst := hostOpsNamed(t, dir, localHostname())
+	if afterFirst < 2 {
+		t.Fatalf("host.upsert rows after the open and one batch = %d, want at least 2", afterFirst)
+	}
+	firstSeen := lastSeen()
+
+	// A second batch right away is the same round (one batch per document):
+	// it must not write another row or move last_seen.
+	hello()
+	if got := hostOpsNamed(t, dir, localHostname()); got != afterFirst {
+		t.Fatalf("host.upsert rows after a second immediate batch = %d, want %d", got, afterFirst)
+	}
+	if got := lastSeen(); got != firstSeen {
+		t.Fatalf("last_seen after the coalesced batch = %d, want the first batch's %d", got, firstSeen)
+	}
+
+	// Once the window has expired the next batch writes exactly one row.
+	svc.mu.Lock()
+	svc.lastHostTouchMS = time.Now().UnixMilli() - localHostTouchEvery.Milliseconds() - 1
+	svc.mu.Unlock()
+	hello()
+	if got := hostOpsNamed(t, dir, localHostname()); got != afterFirst+1 {
+		t.Fatalf("host.upsert rows after the window expired = %d, want %d", got, afterFirst+1)
+	}
+	if got := lastSeen(); got <= firstSeen {
+		t.Fatalf("last_seen after the due refresh = %d, want newer than %d", got, firstSeen)
 	}
 }
 

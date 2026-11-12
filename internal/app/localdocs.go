@@ -36,6 +36,13 @@ const (
 	// its snapshot is rewritten and the applied ops are dropped.
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
+	// localHostTouchEvery bounds how often the sync path rewrites this
+	// host's own row. The phone sends one sync batch per document, so a
+	// refresh per batch wrote one identical host.upsert per document per
+	// round; in the reference workspace log 2293 of 2461 ops were host
+	// rows. last_seen_ms is informational (the host list's liveness comes
+	// from the live connection), so a five-minute floor costs nothing.
+	localHostTouchEvery = 5 * time.Minute
 )
 
 // errLocalDocsClosed is returned by a method called after Close.
@@ -59,6 +66,10 @@ type localDocsService struct {
 	// a peer (spec 7.2). A joined host never adopts another id, even while
 	// its document still has no project or chat rows.
 	joinedWorkspace bool
+	// lastHostTouchMS is when this process last wrote its own host row,
+	// through either RefreshLocalHost or TouchLocalHost. The sync path uses
+	// it to coalesce repeated refreshes; zero means the next touch is due.
+	lastHostTouchMS int64
 	chats           map[string]*doc.ChatDoc
 	// revisions are the CAS tokens DocGet hands out for the two document
 	// names the UI still uses. They are process-local because the UI reads
@@ -431,20 +442,54 @@ func localDocsHostKind() string {
 }
 
 // RefreshLocalHost upserts this host's row with its current name, kind and
-// last-seen time. Opening the documents and every successful device sync
-// call it, so a paired phone sees which host is alive.
+// last-seen time, and records the touch time. Opening the documents always
+// calls it, so a start corrects the row after an OS upgrade or rename; the
+// sync path uses TouchLocalHost, which applies the coalescing window.
 func (s *localDocsService) RefreshLocalHost() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errLocalDocsClosed
 	}
-	return s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+	return s.appendHostUpsertLocked()
+}
+
+// TouchLocalHost refreshes this host's row for the sync path, at most once
+// per localHostTouchEvery. A name or kind that no longer matches the live
+// process identity is corrected immediately: those fields describe which
+// host this is, while last_seen_ms is only informational. A replaced
+// workspace projection clears the marker (syncImportWorkspaceLocked), so the
+// first sync after an import re-asserts the row.
+func (s *localDocsService) TouchLocalHost() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	if s.lastHostTouchMS != 0 &&
+		time.Now().UnixMilli()-s.lastHostTouchMS < localHostTouchEvery.Milliseconds() {
+		row := s.workspace.Hosts[s.deviceID]
+		if row != nil && row.Name == localHostname() && row.Kind == localDocsHostKind() {
+			return nil
+		}
+	}
+	return s.appendHostUpsertLocked()
+}
+
+// appendHostUpsertLocked writes this host's row from the live process
+// identity and marks the touch time.
+func (s *localDocsService) appendHostUpsertLocked() error {
+	now := time.Now().UnixMilli()
+	if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
 		ID:         s.deviceID,
 		Name:       localHostname(),
 		Kind:       localDocsHostKind(),
-		LastSeenMS: time.Now().UnixMilli(),
-	})
+		LastSeenMS: now,
+	}); err != nil {
+		return err
+	}
+	s.lastHostTouchMS = now
+	return nil
 }
 
 // MigrationDone reports whether the legacy migration marker exists.

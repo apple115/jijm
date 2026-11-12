@@ -131,9 +131,13 @@ jijm://pair?v=1&...&host=0123456789abcdef&host_id=0123456789abcdef&host=192.168.
 
 ### Host 列表
 
-- 打开文档和每次成功处理一批同步消息后，host 用既有的 `host.upsert` op 刷新
-  自己在 workspace 文档里的行：机器名、`kind`（macOS 为 `macos`，其它为
-  `linux`）、`last_seen_ms = now`。
+- 打开文档时，host 用既有的 `host.upsert` op 立即刷新自己在 workspace 文档里
+  的行：机器名、`kind`（macOS 为 `macos`，其它为 `linux`）、
+  `last_seen_ms = now`。
+- 同步路径最多每 5 分钟刷新一次同一行。手机每篇文档发一批同步消息，若每批都
+  写一行，`host.upsert` 会占满 workspace op log（参考日志里 93% 的 op 都是
+  它）；`last_seen_ms` 只是信息性字段，host 在线状态来自实时连接。进程名或
+  `kind` 变化时立即重写，导入 workspace 快照后也立即重写。
 - 因此手机同步后能在 `workspace.Hosts` 里看到这台 host。
 
 ## 当前限制

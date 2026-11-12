@@ -439,6 +439,10 @@ func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) ([]st
 	s.workspaceBytes = localOpsBytes(pending)
 	s.revisions[ProjectsDoc]++
 	s.revisions[ChatsDoc]++
+	// The imported projection may not carry this host's row. Clear the touch
+	// window so the next sync re-asserts it instead of trusting a write that
+	// predates the replacement.
+	s.lastHostTouchMS = 0
 	// The imported snapshot may carry chat.delete tombstones. Apply the same
 	// pruning a local chat-list write does so the deleted documents and their
 	// logs do not outlive the workspace row.

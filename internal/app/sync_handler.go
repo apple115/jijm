@@ -74,10 +74,11 @@ func (a *App) Sync(deviceID string, messages []localsync.Message) ([]localsync.M
 		out = append(out, replies...)
 	}
 	if len(messages) > 0 {
-		// A connected device that syncs is alive; keep the workspace host row
-		// current so the phone's host list and last-seen stay honest.
-		if err := a.refreshLocalHost(); err != nil {
-			return nil, fmt.Errorf("sync: refresh local host: %w", err)
+		// A connected device that syncs is alive. The touch coalesces: the
+		// phone sends one batch per document, so a write per batch would put
+		// one host.upsert per document in the workspace op log.
+		if err := a.touchLocalHost(); err != nil {
+			return nil, fmt.Errorf("sync: touch local host: %w", err)
 		}
 	}
 	return out, nil
@@ -107,12 +108,13 @@ func (a *App) adoptWorkspaceLocked(deviceID, peerID string) (bool, error) {
 	return true, nil
 }
 
-// refreshLocalHost records this host's name, kind and last-seen time. The
-// document service also calls it on open; the sync path calls it because a
-// device connecting is evidence the host is alive.
-func (a *App) refreshLocalHost() error {
+// touchLocalHost records this host's name, kind and last-seen time when the
+// coalescing window allows it. A device connecting is evidence the host is
+// alive, but one round syncs many documents; the service writes at most one
+// row per localHostTouchEvery. The open path calls RefreshLocalHost instead.
+func (a *App) touchLocalHost() error {
 	if a.localDocs == nil {
 		return nil
 	}
-	return a.localDocs.RefreshLocalHost()
+	return a.localDocs.TouchLocalHost()
 }

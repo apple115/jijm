@@ -529,6 +529,36 @@ func TestSyncStoreSnapshotImportRejectsUncoveredVV(t *testing.T) {
 	assertSyncWorkspaceConverged(t, a, b)
 }
 
+// TestSyncImportWorkspaceResetsHostTouch covers the imported projection: a
+// peer snapshot may not carry this host's row, so the import clears the
+// coalescing marker and the next touch writes the row again.
+func TestSyncImportWorkspaceResetsHostTouch(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	snap, _ := mustSyncSnapshot(t, svc, "workspace")
+
+	svc.mu.Lock()
+	svc.lastHostTouchMS = time.Now().UnixMilli()
+	svc.mu.Unlock()
+
+	mustSyncImportSnapshot(t, svc, "workspace", snap)
+
+	svc.mu.Lock()
+	marker := svc.lastHostTouchMS
+	svc.mu.Unlock()
+	if marker != 0 {
+		t.Fatalf("lastHostTouchMS after a workspace import = %d, want 0", marker)
+	}
+
+	before := hostOpsNamed(t, dir, localHostname())
+	if err := svc.TouchLocalHost(); err != nil {
+		t.Fatalf("TouchLocalHost after the import: %v", err)
+	}
+	if got := hostOpsNamed(t, dir, localHostname()); got != before+1 {
+		t.Fatalf("host.upsert rows after the import = %d, want %d", got, before+1)
+	}
+}
+
 // TestSyncStoreSnapshotImportValidatesEnvelope covers the schema, document id
 // and workspace id checks, plus unknown document names on every entry point.
 func TestSyncStoreSnapshotImportValidatesEnvelope(t *testing.T) {

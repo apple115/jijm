@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -488,6 +489,69 @@ func TestLocalDocsFirstOpenCreatesDeviceAndHost(t *testing.T) {
 	}
 	if host.Kind != "macos" {
 		t.Fatalf("local host kind = %q, want macos", host.Kind)
+	}
+}
+
+// TestTouchLocalHostCoalescesAndRewritesOnIdentityChange covers the sync
+// path's host refresh: no write inside the window, but a projected name or
+// kind that no longer matches the live process identity lands immediately.
+func TestTouchLocalHostCoalescesAndRewritesOnIdentityChange(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	hostID := svc.DeviceID()
+
+	afterOpen := hostOpsNamed(t, dir, localHostname())
+	if afterOpen == 0 {
+		t.Fatal("opening the documents wrote no host.upsert row")
+	}
+	if err := svc.TouchLocalHost(); err != nil {
+		t.Fatalf("TouchLocalHost inside the window: %v", err)
+	}
+	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen {
+		t.Fatalf("host.upsert rows inside the window = %d, want %d", got, afterOpen)
+	}
+
+	// A row that lost the rename is corrected on the next touch instead of
+	// waiting for the window to expire.
+	svc.mu.Lock()
+	svc.workspace.Hosts[hostID].Name = "previous-name"
+	svc.mu.Unlock()
+	if err := svc.TouchLocalHost(); err != nil {
+		t.Fatalf("TouchLocalHost after a rename: %v", err)
+	}
+	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen+1 {
+		t.Fatalf("host.upsert rows after a renamed row = %d, want %d", got, afterOpen+1)
+	}
+	svc.mu.Lock()
+	name := svc.workspace.Hosts[hostID].Name
+	svc.mu.Unlock()
+	if name != localHostname() {
+		t.Fatalf("host name after the rewrite = %q, want %q", name, localHostname())
+	}
+
+	// The kind is part of the identity, so the same rule covers it.
+	svc.mu.Lock()
+	svc.workspace.Hosts[hostID].Kind = "other-kind"
+	svc.mu.Unlock()
+	if err := svc.TouchLocalHost(); err != nil {
+		t.Fatalf("TouchLocalHost after a kind change: %v", err)
+	}
+	if got := hostOpsNamed(t, dir, localHostname()); got != afterOpen+2 {
+		t.Fatalf("host.upsert rows after a changed kind = %d, want %d", got, afterOpen+2)
+	}
+	svc.mu.Lock()
+	kind := svc.workspace.Hosts[hostID].Kind
+	svc.mu.Unlock()
+	if kind != localDocsHostKind() {
+		t.Fatalf("host kind after the rewrite = %q, want %q", kind, localDocsHostKind())
+	}
+
+	closed := mustOpenLocalDocs(t, t.TempDir())
+	if err := closed.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := closed.TouchLocalHost(); !errors.Is(err, errLocalDocsClosed) {
+		t.Fatalf("TouchLocalHost after Close = %v, want errLocalDocsClosed", err)
 	}
 }
 
