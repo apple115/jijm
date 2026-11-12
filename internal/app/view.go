@@ -1071,7 +1071,8 @@ func (a *App) composer(c *ui.Context) {
 
 // orchIcon draws the orchestrator's state: a lock or question when the
 // active chat waits for an answer, a spinner while it starts or works, a
-// warning when it cannot talk, a quiet dot when it is ready.
+// warning when it cannot talk, a quiet dot when it is ready. A host-bound
+// chat has no local sidecar; its glyph follows the chat's own host status.
 func (a *App) orchIcon(c *ui.Context) {
 	t := c.Theme()
 	if item, ok := firstPendingPrompt(a.active()); ok {
@@ -1086,14 +1087,28 @@ func (a *App) orchIcon(c *ui.Context) {
 		return
 	}
 	switch {
+	case a.chatIsRemote(a.active()):
+		health := a.remoteChatHealth()
+		switch {
+		case health.Online():
+			ui.Icon(c, iconDot).FontSize(7).TextColor(t.Success).
+				Label("orch host online").Tooltip("host 已连接")
+		case health.Connecting():
+			a.spinner(c, "orch", t.TextMuted).
+				Label("orch host connecting").Tooltip(health.Tip())
+		default:
+			ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).
+				Label("orch host offline").Tooltip(health.Tip())
+		}
 	case a.orchStarting:
 		a.spinner(c, "orch", t.TextMuted)
+	case a.orch == nil && a.orchErr != "":
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(a.orchErr)
 	case a.orch == nil:
-		tip := a.orchErr
-		if tip == "" {
-			tip = "Claude 编排器未连接"
-		}
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(tip)
+		// A chat at rest has no sidecar yet; sending starts it, so only a
+		// failed start is a warning.
+		ui.Icon(c, iconDot).FontSize(7).TextColor(t.TextMuted).
+			Label("orch idle").Tooltip("编排器未启动")
 	case a.orchWorking:
 		a.spinner(c, "orch", t.Accent)
 	default:
@@ -1119,11 +1134,12 @@ func (a *App) statusIconWith(c *ui.Context, r Run, key string, color ui.Color) {
 	ui.Icon(c, statusIcon(r)).FontSize(13).TextColor(color).Tooltip(statusTip(r))
 }
 
-func (a *App) spinner(c *ui.Context, key string, color ui.Color) {
+func (a *App) spinner(c *ui.Context, key string, color ui.Color) ui.Element {
 	ic := ui.Icon(c, iconLoader).FontSize(13).TextColor(color)
 	if !c.Preferences().ReduceMotion {
 		ic.Rotate(ic.Loop(key, time.Second, ui.Linear) * 360)
 	}
+	return ic
 }
 
 // terminalChip is a run's address as a quiet mono pill, so the title keeps

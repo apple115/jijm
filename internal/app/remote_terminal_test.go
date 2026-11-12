@@ -506,3 +506,84 @@ func TestRemoteTerminalOfflineStopsWatching(t *testing.T) {
 		t.Fatal("the offline panel presents the last screen as live")
 	}
 }
+
+// remoteTerminalTabTree draws the Terminal tab alone on the fixture's UI
+// loop, as the inspector column builds it.
+func (f *remotePanelTestFixture) remoteTerminalTabTree() *ui.Tester {
+	f.t.Helper()
+	var tt *ui.Tester
+	f.ui.do(f.t, func() {
+		tt = ui.NewTester(func(c *ui.Context) { f.app.remoteTerminalPanelView(c) }, 900, 700)
+	})
+	return tt
+}
+
+// TestRemoteTerminalTabFallsBackToTheHostShell: a remote chat with no run
+// still gets a usable Terminal tab. It watches the host's personal shell,
+// takes the keyboard and sends typing there, with no local shell and no run
+// watch.
+func TestRemoteTerminalTabFallsBackToTheHostShell(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+	f.openRemoteTerminal()
+
+	tt := f.remoteTerminalTabTree()
+	f.ui.do(t, tt.Frame)
+	f.waitRemoteShellLive()
+	f.ui.do(t, tt.Frame)
+	if !tt.HasText("shell boot") {
+		t.Fatalf("the terminal tab does not show the host shell: %v", tt.Texts())
+	}
+	if !tt.Focused("remote shell terminal") {
+		t.Fatalf("the host shell did not take the keyboard: %v", tt.Texts())
+	}
+	if got := len(f.backend.watchedRuns()); got != 0 {
+		t.Fatalf("the chat has no run but the tab watched %d", got)
+	}
+
+	f.shellType(tt, "ls")
+	f.ui.do(t, tt.Frame)
+	waitFor(t, "one shell.input from the terminal tab", 10*time.Second, func() bool {
+		return len(f.backend.shellInputs()) == 1
+	})
+	if input := f.backend.shellInputs()[0]; input.Text != "ls" || input.Enter {
+		t.Fatalf("typed text sent %+v, want one text batch", input)
+	}
+	var phase shellPhase
+	f.ui.do(t, func() { phase = f.app.shell.phase })
+	if phase != shellIdle {
+		t.Fatalf("the terminal tab started a local shell: %v", phase)
+	}
+}
+
+// TestRemoteTerminalTabShowsTheChatHostStatus: with the link down the tab
+// says connecting while it retries and offline with the error only after a
+// real failure; it never flips the two.
+func TestRemoteTerminalTabShowsTheChatHostStatus(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.online()
+	f.openRemoteTerminal()
+	tt := f.remoteTerminalTabTree()
+	f.ui.do(t, tt.Frame)
+
+	f.ui.do(t, func() {
+		l := f.app.remoteChatLink()
+		l.state = remoteChatConnecting
+		l.lastErr = ""
+	})
+	f.ui.do(t, tt.Frame)
+	if !tt.HasText("正在连接 host") || tt.HasText("host 离线") {
+		t.Fatalf("connecting terminal = %v", tt.Texts())
+	}
+
+	f.ui.do(t, func() {
+		l := f.app.remoteChatLink()
+		l.state = remoteChatOffline
+		l.lastErr = "dial: connection refused"
+	})
+	f.ui.do(t, tt.Frame)
+	if !tt.HasText("host 离线") || !tt.HasText("connection refused") || tt.HasText("正在连接 host") {
+		t.Fatalf("offline terminal = %v", tt.Texts())
+	}
+}

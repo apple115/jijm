@@ -967,6 +967,16 @@ func TestRemoteComputerOfflineIssuesNoRPCAndDropsPicture(t *testing.T) {
 	if got := len(f.backend.watchCalls()); got != watchesBefore {
 		t.Fatalf("offline issued %d more computer.watch calls", got-watchesBefore)
 	}
+	// A failed link is offline even while the sync worker still holds its
+	// old connection, so the panel names the real failure.
+	waitFor(t, "the chat's host status to read offline", 10*time.Second, func() bool {
+		var offline bool
+		f.do(func() {
+			health := f.app.remoteChatHealth()
+			offline = !health.Online() && !health.Connecting()
+		})
+		return offline
+	})
 	st := f.state()
 	if st.watching || st.started || st.bitmap != nil || st.pictureSeq != 0 {
 		t.Fatalf("offline keeps a remembered picture live: %+v", &st)
@@ -993,8 +1003,20 @@ func TestRemoteComputerOfflineChatIssuesNoRPC(t *testing.T) {
 	if got := len(f.backend.watchCalls()); got != 0 {
 		t.Fatalf("an offline chat issued %d computer.watch calls", got)
 	}
-	if !f.hasText(tt, "host 离线") {
-		t.Fatalf("the offline panel does not say the host is unavailable: %v", f.texts(tt))
+	// The chat's link was never opened, but the host's sync connection is
+	// up, so the panel says it is connecting instead of calling the host
+	// unreachable.
+	waitFor(t, "the host's sync connection", 10*time.Second, func() bool {
+		var connected bool
+		f.do(func() {
+			state, ok := f.app.remoteHostStateFor(f.hostSvc.DeviceID())
+			connected = ok && state.Connected
+		})
+		return connected
+	})
+	f.frame(tt)
+	if !f.hasText(tt, "正在连接 host") {
+		t.Fatalf("the linking panel does not say it is connecting: %v", f.texts(tt))
 	}
 }
 

@@ -469,18 +469,24 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 	const localID = "bbbbbbbbbbbbbbbb"
 	remote := &chatState{meta: Chat{ID: "abcdef41", HostID: remoteHostTestID, Host: "VPS"}}
 	local := &chatState{meta: Chat{ID: "abcdef42", HostID: localID}}
-	online := []RemoteHostState{{HostID: remoteHostTestID, Name: "VPS", Connected: true}}
+	online := remoteChatHealth{State: remoteChatOnline}
+	offline := remoteChatHealth{State: remoteChatOffline, Err: "dial: connection refused"}
+	connecting := remoteChatHealth{State: remoteChatConnecting}
 
 	// Git, Terminal, Files and Computer live on the chat's host.
 	for _, tab := range []inspectorTab{inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer} {
 		if !inspectorHostLocalTab(tab) {
 			t.Fatalf("tab %d should be host-bound", tab)
 		}
-		host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, nil)
+		host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, offline)
 		if !blocked || host != "VPS" || isOnline {
 			t.Fatalf("offline tab %d = host %q online %v blocked %v", tab, host, isOnline, blocked)
 		}
-		if host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, online); !blocked || !isOnline || host != "VPS" {
+		if host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, connecting); !blocked || isOnline || host != "VPS" {
+			// A connecting host declines its tabs without claiming 离线.
+			t.Fatalf("connecting tab %d = host %q online %v blocked %v", tab, host, isOnline, blocked)
+		}
+		if host, isOnline, blocked := inspectorHostUnavailableFor(remote, tab, localID, online); blocked || !isOnline || host != "VPS" {
 			t.Fatalf("online tab %d = host %q online %v blocked %v", tab, host, isOnline, blocked)
 		}
 		if _, _, blocked := inspectorHostUnavailableFor(local, tab, localID, online); blocked {
@@ -492,7 +498,7 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 		if inspectorHostLocalTab(tab) {
 			t.Fatalf("tab %d should not be host-bound", tab)
 		}
-		if _, _, blocked := inspectorHostUnavailableFor(remote, tab, localID, online); blocked {
+		if _, _, blocked := inspectorHostUnavailableFor(remote, tab, localID, offline); blocked {
 			t.Fatalf("tab %d was declined for a remote chat", tab)
 		}
 	}
@@ -511,27 +517,36 @@ func TestRemoteChatUserRowExecState(t *testing.T) {
 		{"error", "失败"},
 		{"interrupted", "已中断"},
 	}
+	online := remoteChatHealth{State: remoteChatOnline}
+	offline := remoteChatHealth{State: remoteChatOffline, Err: "dial: connection refused"}
+	connecting := remoteChatHealth{State: remoteChatConnecting}
 	for _, tc := range cases {
-		label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: tc.state}, true)
+		label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: tc.state}, online)
 		if label != tc.want {
 			t.Fatalf("state %q = %q, want %q", tc.state, label, tc.want)
 		}
 	}
 
 	// A failed row exposes the host's error in its tooltip.
-	_, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "error", ExecError: "blob_missing"}, true)
+	_, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "error", ExecError: "blob_missing"}, online)
 	if !strings.Contains(tip, "blob_missing") {
 		t.Fatalf("error tip = %q", tip)
 	}
 	// An offline host outranks a waiting state but not a recorded result.
-	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, false); label != "等待 host" {
-		t.Fatalf("offline queued = %q", label)
+	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, offline); label != "等待 host" ||
+		!strings.Contains(tip, "connection refused") {
+		t.Fatalf("offline queued = %q tip %q", label, tip)
 	}
-	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "done"}, false); label != "完成" {
+	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "done"}, offline); label != "完成" {
 		t.Fatalf("offline done = %q", label)
 	}
+	// A connecting host waits without claiming 离线.
+	if label, tip := chatUserExecLabel(ChatItem{Kind: ChatUser, ExecState: "queued"}, connecting); label != "连接中" ||
+		strings.Contains(tip, "离线") {
+		t.Fatalf("connecting queued = %q tip %q", label, tip)
+	}
 	// Only person's rows carry execution state.
-	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatAssistant, ExecState: "running"}, true); label != "" {
+	if label, _ := chatUserExecLabel(ChatItem{Kind: ChatAssistant, ExecState: "running"}, online); label != "" {
 		t.Fatalf("assistant row = %q", label)
 	}
 }
