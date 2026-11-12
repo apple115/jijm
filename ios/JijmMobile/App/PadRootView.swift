@@ -5,14 +5,17 @@ import SwiftUI
 /// Split View and Stage Manager get the same three bands as rotation.
 struct PadRootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("jijm.pad.lastChatID") private var lastChatID = ""
+    @State private var sketchStore = SketchStore()
     @State private var railTab: PadRailTab = .chat
     @State private var railCollapsed = false
     @State private var overlayOpen = false
     @State private var sheetOpen = false
     @State private var showSwitcher = false
     @State private var showSettings = false
+    @State private var showPages = false
     @State private var requestedChatID: String?
     @State private var notifications = AttentionNotifications.shared
 
@@ -53,11 +56,24 @@ struct PadRootView: View {
                 lastChatID = chatID
                 requestedChatID = nil
             }
+            .onChange(of: scenePhase) { _, phase in
+                // Backgrounding is a forced save point (spec 6.5).
+                if phase != .active {
+                    Task { await sketchStore.flush() }
+                }
+            }
+            .task {
+                await sketchStore.prepare()
+            }
         }
         .background(Theme.background.ignoresSafeArea())
         .sheet(isPresented: $showSettings) {
             SettingsView()
                 .jijmNoticeBanner()
+                .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showPages) {
+            SketchPagesSheet(store: sketchStore)
                 .presentationDetents([.large])
         }
         .task(id: model.notice) {
@@ -130,13 +146,9 @@ struct PadRootView: View {
                     .fill(Theme.line)
                     .frame(width: 0.5, height: 16)
 
-                Text("草图 1")
-                    .font(Theme.text(15, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("pad.page.title")
+                pageTitleButton
 
-                Text("已保存")
+                Text(sketchStore.saveState.label)
                     .font(Theme.text(11))
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
@@ -161,6 +173,32 @@ struct PadRootView: View {
             Hairline()
         }
         .accessibilityIdentifier("pad.topbar")
+    }
+
+    /// The page title is the page-sheet button (spec 5.3, 6.5).
+    private var pageTitleButton: some View {
+        Button {
+            showPages = true
+        } label: {
+            HStack(spacing: 4) {
+                Text(sketchStore.currentPage?.name ?? "草图")
+                    .font(Theme.text(15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(Theme.faint)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("pad.page.title")
+        .accessibilityLabel(
+            "\(sketchStore.currentPage?.name ?? "草图")，\(sketchStore.saveState.label)"
+        )
+        .accessibilityHint("打开草图页")
     }
 
     private var chatButton: some View {
@@ -376,7 +414,7 @@ struct PadRootView: View {
     }
 
     private var canvas: some View {
-        PadCanvasPlaceholder(chat: currentChat)
+        SketchWorkspaceView(chat: currentChat, store: sketchStore)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -399,118 +437,3 @@ enum PadLayoutMode {
     }
 }
 
-/// Task 1's paper stand-in. Task 2 replaces this with `SketchWorkspaceView`;
-/// until then it only proves the layout: a sheet of paper, the page title and
-/// a disabled send-card skeleton.
-private struct PadCanvasPlaceholder: View {
-    let chat: ChatSummary?
-
-    private enum Paper {
-        /// The three approved constants (spec 9): paper, grid and ink. The
-        /// paper stays light in dark mode, like a sheet on a dark desk.
-        static let surface = Color(hex: 0xFFFFFF)
-        static let grid = Color(hex: 0xF0F0EC)
-        static let ink = Color(hex: 0x232326)
-        static let maxSide: CGFloat = 720
-        static let margin: CGFloat = 24
-        static let gridStep: CGFloat = 24
-    }
-
-    var body: some View {
-        GeometryReader { geometry in
-            let side = max(
-                0,
-                min(
-                    Paper.maxSide,
-                    min(geometry.size.width, geometry.size.height) - Paper.margin * 2
-                )
-            )
-
-            ZStack(alignment: .bottomTrailing) {
-                paper(side: side)
-                    .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-
-                sendCard
-                    .padding(Paper.margin)
-            }
-        }
-        .background(Theme.background)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pad.canvas")
-    }
-
-    private func paper(side: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            Paper.surface
-
-            grid
-
-            Text("草图 1")
-                .font(Theme.text(12, weight: .medium))
-                .foregroundStyle(Paper.ink.opacity(0.35))
-                .padding(20)
-                .accessibilityHidden(true)
-
-            Text("用笔画第一笔")
-                .font(Theme.text(13))
-                .foregroundStyle(Paper.ink.opacity(0.16))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(width: side, height: side)
-        .clipped()
-        .overlay {
-            Rectangle()
-                .strokeBorder(Theme.line, lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.06), radius: 10, y: 2)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pad.canvas.paper")
-    }
-
-    private var grid: some View {
-        Canvas { context, size in
-            var path = Path()
-
-            var x: CGFloat = 0
-            while x <= size.width {
-                path.move(to: CGPoint(x: x, y: 0))
-                path.addLine(to: CGPoint(x: x, y: size.height))
-                x += Paper.gridStep
-            }
-
-            var y: CGFloat = 0
-            while y <= size.height {
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: size.width, y: y))
-                y += Paper.gridStep
-            }
-
-            context.stroke(path, with: .color(Paper.grid), lineWidth: 0.5)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var sendCard: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "paperplane")
-                .font(.system(size: 12))
-
-            Text(chat == nil ? "先选一个对话" : "发送")
-                .font(Theme.text(12, weight: .medium))
-        }
-        .foregroundStyle(Theme.faint)
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(Paper.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Theme.line, lineWidth: 0.5)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("pad.canvas.sendCard")
-        .accessibilityLabel(
-            chat == nil ? "发送，先选一个对话，占位" : "发送，占位"
-        )
-    }
-}
