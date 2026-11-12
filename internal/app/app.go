@@ -470,6 +470,11 @@ type App struct {
 	// (docs/architecture.md 9.3).
 	notified     map[string]bool
 	notifySeeded bool
+	// parkWoken dedupes wait wakes by (address, turn, state). Every
+	// snapshot seeds terminals that are already finished or lost, so a
+	// wait that ended while jijm was not watching is baseline, not news
+	// (docs/companion.md 6.2). Memory only.
+	parkWoken map[string]bool
 
 	// cfg is the persisted settings loaded at Start; the settings modal
 	// edits it and queues the same patch to disk. UI thread only.
@@ -530,6 +535,7 @@ func New(hcPath string) *App {
 		readKeys:         make(map[string]string),
 		readAgain:        make(map[string]int),
 		notified:         make(map[string]bool),
+		parkWoken:        make(map[string]bool),
 		historyTried:     make(map[string]bool),
 		templates:        make(map[string]*templateCheckState),
 		newWorker:        newWorkerForm{Kind: "claude"},
@@ -874,6 +880,9 @@ func (a *App) pollSelected() {
 
 func (a *App) applySnapshot(s hc.Snapshot) {
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
+	// A snapshot is a baseline for parked waits: one that already ended is
+	// not replayed, while a live one still wakes on its own event.
+	a.seedParkWakes()
 	// This snapshot belongs to the current client; a shell left by an
 	// earlier jijm run may now be adoptable by its scope label.
 	a.shell.stateStale = false
@@ -896,6 +905,7 @@ func (a *App) applyEvent(ev hc.Event) {
 		return
 	}
 	a.notifyRemoved(ev)
+	a.wakeParkedWait(ev)
 	a.state = a.state.Apply(ev)
 	a.refresh()
 	a.watchNotifications(false)

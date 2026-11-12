@@ -68,6 +68,15 @@ Drive a worker by address:
   hc keys <address> ...       press keys (enter, esc, up, ctrl+c)
   hc interrupt <address>      stop its current turn, not the process
 
+Park and wake:
+- To wait for something after this turn ends, launch a normal hc terminal
+  (not a jijm-<kind> template) that exits when the wait is over, with
+  --label jijm.wait=1 and --label jijm.chat=<this chat's id>. Say what you
+  are waiting for, then end the turn.
+- When that terminal finishes or is lost, jijm sends this chat one [event]
+  turn naming its address and state. On a wake, read the resource first with
+  hc read <address> --lines 200; never report from the event alone.
+
 Rules:
 - Workers cannot message you and you are not an hc terminal, so collect
   results with ` + "`hc wait`" + ` then ` + "`hc read`" + `. Do not poll or sleep.
