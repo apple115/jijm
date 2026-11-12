@@ -355,7 +355,7 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 	a.files.req = req
 	a.files.workspace.jumpPath, a.files.workspace.jumpLine = file, req.line
 
-	if req.diff != nil && !req.diff.workspace {
+	if req.diff != nil && !req.diff.workspace && !isRemoteFilesTarget(req.target) {
 		a.files.pending = nil
 		a.applyFilesResult(req.seq, fetchChatFileDiff(context.Background(), nil, req))
 		return

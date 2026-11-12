@@ -63,7 +63,22 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 			o.err = "会话项目尚未加载，无法确定文件所在机器"
 			return o
 		}
-		o.target.on, o.target.root = p.Machine, p.Path
+		if hostID := a.remoteProjectHostID(p.Machine, p.HostID); hostID != "" {
+			// A project bound to a paired host keeps its files on that host.
+			// The identity is the Files tab's, so a chat jump and the panel
+			// read the same source and a local read can never be substituted.
+			on := strings.TrimSpace(chat.meta.Host)
+			if on == "" {
+				on = a.hostDisplayName(hostID)
+			}
+			o.target = filesTarget{
+				key:  "remote:" + o.chatID + "\x00" + o.projectID,
+				on:   on,
+				root: remoteFilesRoot,
+			}
+		} else {
+			o.target.on, o.target.root = p.Machine, p.Path
+		}
 	} else {
 		// An explicitly owned remote run can supply a projectless chat's
 		// origin. Ambiguous machines/roots must never resolve locally.
@@ -83,10 +98,41 @@ func (a *App) chatFileOriginFor(chat *chatState) chatFileOrigin {
 			o.target.on, o.target.root = owned.Host, owned.Cwd
 		}
 	}
+	// The remote root is the Files tab's panel path, not a local directory.
+	if isRemoteFilesTarget(o.target) {
+		return o
+	}
 	if !filepath.IsAbs(o.target.root) {
 		o.err = "无法确定文件所在目录"
 	}
 	return o
+}
+
+// remoteChatFileRel resolves one chat file reference against the host
+// project path. The result is the project-relative, slash-separated path
+// files.read expects; a reference outside the project is refused instead of
+// being sent to the host.
+func remoteChatFileRel(root, ref string) (string, bool) {
+	root = strings.TrimSpace(root)
+	if root == "" || !filepath.IsAbs(root) {
+		return "", false
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.ContainsRune(ref, '\x00') {
+		return "", false
+	}
+	var path string
+	if filepath.IsAbs(ref) {
+		path = filepath.Clean(ref)
+	} else {
+		path = filepath.Clean(filepath.Join(root, ref))
+	}
+	root = filepath.Clean(root)
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 func (a *App) messageFileOrigin(item ChatItem) chatFileOrigin {
@@ -407,6 +453,10 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		a.notify(origin.err, true)
 		return
 	}
+	if isRemoteFilesTarget(origin.target) {
+		a.openRemoteChatFile(origin, ref, diff)
+		return
+	}
 	if !chatFilePath(ref.path) || !filepath.IsAbs(origin.target.root) {
 		return
 	}
@@ -438,6 +488,56 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		return
 	}
 	a.beginFilesNavigation(filesRequest{target: target, file: path, line: ref.line, link: binding, diff: diff})
+}
+
+// openRemoteChatFile opens one reference in the host project's Files tab.
+// The reference must resolve inside the project path and the chat's live
+// link must be the panel's source; neither a local read nor machine.exec is
+// ever a fallback.
+func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {
+	chat := a.active()
+	if chat == nil || chat.meta.ID != origin.chatID {
+		return
+	}
+	if diff != nil {
+		// The host protocol has no diff preview yet. Say so and open the
+		// file itself; this machine's git is never read for a remote chat.
+		a.notify("远端暂不支持 diff 预览", true)
+	}
+	if !chatFilePath(ref.path) {
+		return
+	}
+	p, ok := a.projectByID(origin.projectID)
+	if !ok {
+		a.notify("会话项目尚未加载，无法确定文件所在机器", true)
+		return
+	}
+	rel, ok := remoteChatFileRel(p.Path, ref.path)
+	if !ok {
+		a.notify("文件在项目外，无法在 host 上打开", true)
+		return
+	}
+	panelTarget, ok := a.remoteFilesPanelTarget()
+	if !ok || panelTarget.link.State() != remoteChatOnline ||
+		remoteFilesTarget(panelTarget) != origin.target {
+		a.notify("host 离线", true)
+		return
+	}
+	target := origin.target
+	panelPath := filepath.Join(target.root, filepath.FromSlash(rel))
+	a.git.open, a.inspector.tab = true, inspectorFiles
+	a.stopTerminal()
+	w := &a.files.workspace
+	if ref.dir || strings.HasSuffix(ref.path, "/") {
+		a.beginFilesRequest(target, panelPath, "")
+		return
+	}
+	if w.document.target == target && w.document.path == panelPath {
+		w.jumpPath, w.jumpLine, w.next = panelPath, ref.line, nil
+		w.markdownSource = ref.line > 0
+		return
+	}
+	a.beginFilesRequestAt(target, "", panelPath, ref.line)
 }
 
 // A chat switch invalidates pending reads and pending dirty-document actions.
