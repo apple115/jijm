@@ -902,6 +902,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 
 - 支持文件名/内容搜索与文本编辑；宽版并排显示导航和文档。普通浏览以选中 Run 的 cwd（优先）或项目 path 为根。聊天链接使用 `ChatItem.FileOrigin` 捕获的聊天/项目/机器，不受无关 Run 选择影响；明确链接超出项目时以文件父目录为浏览根，机器不变。目录导航不能向上越过所绑定的根。
 - Markdown 文件链接、有限 inline-code 路径和已知 Read/Edit/Write/apply_patch 工具条目可打开 Files；支持绝对/相对路径、带空格的链接及 `path:line` / `#Lxx`，只定位起始行。普通图片链接仍打开图片预览。不从任意 prose、代码块或 Bash 输出猜文件。打开文件与 diff 都经过脏稿保存/丢弃/取消；后台 I/O 有界、请求合并，切聊天与旧请求回包会失效。
+- `.md` / `.markdown`（大小写不敏感）默认用 `ui/markdown.View` 渲染只读预览：可滚动、可选择复制，正文用正文字体、代码用等宽字体，主题跟随全局。文档栏的 eye / code 图标在预览与源码编辑器间切换；带行号的请求默认源码以保证跳转，其他打开默认预览，切换文件或重新打开时重置。预览读取当前草稿，所以未保存的修改也会显示。预览内 `#标题` 在文档内滚动；http / https / mailto 交给系统；相对文件链接按当前 Markdown 文件目录解析，只有仍在浏览根内时才经同一个脏稿保存/丢弃/取消流程打开，绝对路径、越界和解析失败不动作。Markdown 内嵌图片不读取，只保留 alt 文本。
 - 同文件条目去重；“本次工具改动”从成功工具的可靠 patch / 结构化 hunk 逐次累计 +新增/-删除，“当前工作区差异”从目标机器真实 Git numstat 获取暂存与未暂存之和，未跟踪文件用 no-index。两种范围以独立图标/tooltip 区分，统一 diff 使用原生 DiffView，专用 patch 保留只读原文。没有可靠数据、二进制或历史缺结构化结果时不编造计数；工具累计不等于工作区净差异。
 - 目录列表：`machine.exec ls -1Ap -- <dir>`，用 `ui.List`（stable key = path）虚拟化渲染，只构建可见行；`..` 只在根内可用。路径选择器同规则。
 - 文本编辑/搜索经目标机器 Python 3 helper；只编辑不含 NUL、最多 128 KiB 的 UTF-8 文本，超限或非文本只读。草稿只在内存；保存做版本检查、锁和临时文件替换，但不能完全排除不遵守锁的外部写入 TOCTOU。
@@ -931,6 +932,7 @@ Terminal 页用 mygo 的 `plugins/terminal`（Ghostty VT，自绘，不嵌 WebVi
 | Terminal 页 | `plugins/terminal`（Ghostty VT） | 接 `terminal.attach` framed 流；不自己写 VT 解析 |
 | Shell 页 | `plugins/terminal` + hc `terminal.run` | 自己的进程，独立于选中 Run；同样不写 VT 解析 |
 | 文本文件（Files） | 原生编辑器 / `ui.TextArea` + 等宽字体 | 有界 UTF-8 编辑与保存；不支持的文件只读 |
+| Markdown 文件（Files） | `ui/markdown.View` + `ui.Scroll` / 原生编辑器 | 默认渲染预览，文档栏切换源码；行号请求默认源码；内嵌图片不加载，保留 alt |
 | 布局 | `ui.Split` / `ui.Tabs` / `ui.Scroll` | Chat 主区 + Sidebar + 右侧检查器 |
 | 确认 / 选择 | `ui.Modal` / `ui.Popover` / `ui.Combobox` | 例如结束 / 移除的确认、选择模板 |
 | 通知 | `ui.Context.AddToast` + 原生通知 | 去重规则见 9.3 |
