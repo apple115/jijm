@@ -1241,10 +1241,11 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 	if selected {
 		color = t.Text
 	}
+	hostLabel := projectHostLabel(p, a.localDeviceID(), a.hostDisplayName)
 
 	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Padding(4).Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Padding(6, 4).Radius(4).Gap(10).
-			Label("project row " + p.Name).Tooltip(p.Name + "\n" + p.Host() + "\n" + p.Path).Children(func() {
+			Label("project row " + p.Name).Tooltip(p.Name + "\n" + hostLabel + "\n" + p.Path).Children(func() {
 			glyph := iconFolder
 			if selected {
 				glyph = iconCheck
@@ -1253,8 +1254,8 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 			ui.Column(c).Gap(5).MinWidth(0).Grow(1).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-					ui.Text(c, p.Host()).FontSize(12).TextColor(t.TextMuted).
-						SingleLine().MaxWidth(100).Tooltip(p.Host())
+					ui.Text(c, hostLabel).FontSize(12).TextColor(t.TextMuted).
+						SingleLine().MaxWidth(100).Tooltip(hostLabel)
 				})
 				ui.Text(c, p.Path).FontSize(12).TextColor(t.TextMuted).
 					Font("monospace").SingleLine().MinWidth(0).Tooltip(p.Path)
