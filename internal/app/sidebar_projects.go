@@ -361,6 +361,28 @@ func sidebarRowLook(t *ui.Theme, selected, hovered bool) (ui.Color, int) {
 	}
 }
 
+// projectHostLabel names the machine a project lives on for its sidebar
+// row. A named hc machine wins because it says where the path lives for the
+// local hc-machine case. Otherwise the project is either this device or the
+// jijm host its workspace row is bound to; a remote binding must never read
+// "local", even when an older row left Machine empty. nameOf resolves a
+// remote host id to its display name.
+func projectHostLabel(p Project, localID string, nameOf func(string) string) string {
+	if machine := strings.TrimSpace(p.Machine); machine != "" {
+		return machine
+	}
+	hostID := strings.TrimSpace(p.HostID)
+	if hostID == "" || hostID == localID {
+		return "local"
+	}
+	if nameOf != nil {
+		if name := strings.TrimSpace(nameOf(hostID)); name != "" {
+			return name
+		}
+	}
+	return hostID
+}
+
 // sidebarProjectRow is one project: the row that selects it. Clicking the
 // row selects the project and opens the group; a new chat in it lives in
 // the row's context menu (and Cmd+N follows the active project), so the
@@ -369,19 +391,25 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 	t := c.Theme()
 	state := a.sidebarView()
 	selected := p.ID == a.selectedProjectID
+	localID := a.localDeviceID()
+	hostLabel := projectHostLabel(p, localID, a.hostDisplayName)
+	// Only a project this device owns and runs here gets the local chip; a
+	// remote binding always shows the host as plain text.
+	localHost := strings.TrimSpace(p.Machine) == "" &&
+		(strings.TrimSpace(p.HostID) == "" || strings.TrimSpace(p.HostID) == localID)
 	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(2).AlignItems(ui.Center)
 	row.Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Height(sidebarRowHeight).Padding(0, 8).Radius(6).Gap(6).
-			Label("sidebar project " + p.Name).Tooltip(p.Name + "\n" + p.Host() + "\n" + p.Path).Children(func() {
+			Label("sidebar project " + p.Name).Tooltip(p.Name + "\n" + hostLabel + "\n" + p.Path).Children(func() {
 			_, weight := sidebarRowLook(t, selected, false)
 			ui.Text(c, p.Name).FontSize(13).FontWeight(weight).TextColor(t.Text).
 				SingleLine().MinWidth(0).Grow(1)
 			if a.sidebarWidth >= defaultSidebarWidth {
-				if strings.TrimSpace(p.Machine) == "" {
-					sidebarHostChip(c, p.Host())
+				if localHost {
+					sidebarHostChip(c, hostLabel)
 				} else {
-					ui.Text(c, p.Host()).FontSize(11).TextColor(t.TextMuted).SingleLine().
-						MaxWidth(76).Tooltip(p.Host())
+					ui.Text(c, hostLabel).FontSize(11).TextColor(t.TextMuted).SingleLine().
+						MaxWidth(76).Tooltip(hostLabel)
 				}
 			}
 		})

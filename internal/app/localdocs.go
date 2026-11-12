@@ -632,6 +632,7 @@ func (s *localDocsService) projectListLocked() []Project {
 			ID:      id,
 			Name:    project.Name,
 			Machine: project.Machine,
+			HostID:  project.HostID,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
 		})

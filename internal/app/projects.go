@@ -32,6 +32,11 @@ type Project struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Machine string `json:"machine,omitempty"`
+	// HostID is the jijm host that owns the project, read from the
+	// workspace document row. The document is the source of truth for the
+	// binding, so it never travels in the projects JSON: a settings or
+	// projects write must not be able to invent one.
+	HostID  string `json:"-"`
 	Path    string `json:"path"`
 	Created int64  `json:"created"`
 }

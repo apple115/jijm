@@ -849,21 +849,29 @@ func (a *App) localDeviceID() string {
 }
 
 // hostDisplayName names one host for the UI: empty for this device, the
-// workspace host row's name when it has synced, the pairing name otherwise,
-// and the raw id as the last resort.
+// paired host's name when hosts.json has one, the workspace host row's name
+// when it has synced, and the raw id as the last resort. The pairing name
+// wins because it is the name this machine's person chose; the document
+// row carries the name the host writes for itself, which a Linux host
+// rewrites to its hostname. Project rows, chat badges and the host picker
+// must agree, so the pairing name is the one visible name.
 func (a *App) hostDisplayName(hostID string) string {
 	hostID = strings.TrimSpace(hostID)
 	if hostID == "" || hostID == a.localDeviceID() {
 		return ""
 	}
+	for _, state := range a.remoteHostStates() {
+		if state.HostID != hostID {
+			continue
+		}
+		if name := strings.TrimSpace(state.Name); name != "" {
+			return name
+		}
+		break
+	}
 	if a.localDocs != nil {
 		if name := a.localDocs.HostName(hostID); name != "" {
 			return name
-		}
-	}
-	for _, state := range a.remoteHostStates() {
-		if state.HostID == hostID && strings.TrimSpace(state.Name) != "" {
-			return strings.TrimSpace(state.Name)
 		}
 	}
 	return hostID

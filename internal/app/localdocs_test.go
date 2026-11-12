@@ -182,7 +182,12 @@ func TestLocalDocsWorkspaceRoundTrip(t *testing.T) {
 	wantChats := append([]Chat(nil), chats...)
 	wantChats[0].HostID = device
 	wantChats[1].HostID = device
+	// The project projection carries the same binding: every project created
+	// through this app belongs to this jijm host.
 	wantProjects := append([]Project(nil), projects...)
+	for i := range wantProjects {
+		wantProjects[i].HostID = device
+	}
 
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
