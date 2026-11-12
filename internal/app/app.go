@@ -374,6 +374,11 @@ type App struct {
 	// bumps it so reads and writes still in flight from the old hc client
 	// cannot install their state or CAS token.
 	projectsEpoch uint64
+	// projectSaveSeq identifies the project write or path check holding
+	// projectSaving. A reconnect or a migration bumps it, so an old round's
+	// callback can neither release the new round's busy flag nor leave its
+	// own behind. It mirrors chatsSaveSeq for the project list.
+	projectSaveSeq int
 	// projectsLoadErrShown dedupes the load-failure toast for one streak.
 	projectsLoadErrShown bool
 

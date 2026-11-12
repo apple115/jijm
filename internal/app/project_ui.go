@@ -332,6 +332,9 @@ func (a *App) resetProjectDocuments() {
 	a.projectSaving = false
 	a.projectsLoadErrShown = false
 	a.projectsEpoch++
+	// A write or check still in flight belongs to the old server; its
+	// completion must not release the next round's busy flag.
+	a.projectSaveSeq++
 }
 
 // applyReloadedProjects merges a document read after a reconnect or a
@@ -366,6 +369,8 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 	version := a.projectsVersion
 	baseline := cloneProjects(a.projectsBaseline)
 	a.projectSaving = true
+	seq := a.projectSaveSeq + 1
+	a.projectSaveSeq = seq
 	epoch := a.projectsEpoch
 
 	go func() {
@@ -373,12 +378,20 @@ func (a *App) saveProjectsList(next []Project, onSaved func()) {
 		defer cancel()
 		result, err := SaveProjects(ctx, store, next, version, baseline)
 		a.submit(func() {
+			if a.projectSaveSeq != seq {
+				// A reconnect or a newer round owns the busy flag now; this
+				// result must not clear or overwrite it.
+				return
+			}
+			// This round is still current, so its completion releases the
+			// flag before the checks that discard the result: a superseded
+			// write must never leave every project action disabled.
+			a.projectSaving = false
 			if a.projectsEpoch != epoch {
 				// A reconnect superseded this write; its result carries the
 				// old server's version and must not become the new state.
 				return
 			}
-			a.projectSaving = false
 			if a.docStore() != store {
 				// The hc client changed under the write. Keep the local
 				// list; the new server's document is read after reconnect.
@@ -630,6 +643,8 @@ func (a *App) saveProjectPath() {
 	// matching the project once the new path is installed.
 	workers := a.liveWorkersForProject(p)
 	a.projectSaving = true
+	seq := a.projectSaveSeq + 1
+	a.projectSaveSeq = seq
 	epoch := a.projectsEpoch
 	store := a.docStore()
 	d.err = ""
@@ -640,12 +655,16 @@ func (a *App) saveProjectPath() {
 		defer cancel()
 		err := ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
 		a.submit(func() {
+			if a.projectSaveSeq != seq {
+				// A reconnect or a newer round owns the busy flag now.
+				return
+			}
+			a.projectSaving = false
 			if a.projectsEpoch != epoch {
 				// A reconnect superseded this check; the new server's list
 				// must not receive the old server's project list.
 				return
 			}
-			a.projectSaving = false
 			if a.docStore() != store {
 				return
 			}
@@ -878,6 +897,8 @@ func (a *App) createProject() {
 	// reconcile may install projects another instance added. The write
 	// builds its list from a.projects when the check succeeds.
 	a.projectSaving = true
+	seq := a.projectSaveSeq + 1
+	a.projectSaveSeq = seq
 	epoch := a.projectsEpoch
 	store := a.docStore()
 
@@ -887,10 +908,14 @@ func (a *App) createProject() {
 		defer cancel()
 		if err := ValidateProject(ctx, client, p); err != nil {
 			a.submit(func() {
-				if a.projectsEpoch != epoch {
+				if a.projectSaveSeq != seq {
+					// A reconnect or a newer round owns the busy flag now.
 					return
 				}
 				a.projectSaving = false
+				if a.projectsEpoch != epoch {
+					return
+				}
 				// The path row carries the machine's answer; a toast would
 				// hide which field to fix.
 				a.projectPathEdit.createErr = "路径验证失败：" + err.Error()
@@ -898,12 +923,16 @@ func (a *App) createProject() {
 			return
 		}
 		a.submit(func() {
+			if a.projectSaveSeq != seq {
+				// A reconnect or a newer round owns the busy flag now.
+				return
+			}
+			a.projectSaving = false
 			if a.projectsEpoch != epoch {
 				// A reconnect superseded this check; the new server's list
 				// must not receive the old server's project list.
 				return
 			}
-			a.projectSaving = false
 			if a.docStore() != store {
 				return
 			}
