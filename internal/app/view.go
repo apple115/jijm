@@ -74,14 +74,13 @@ func (a *App) sidebar(c *ui.Context) {
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.windowCell(c)
 		a.sidebarFilterPane(c)
-		// One scroll owns the whole list: projects, chats, runs and machines
-		// follow each other in normal flow, as the artboard lays the sidebar
-		// out. The project pane now carries its own section header.
+		// One scroll owns the whole list: projects, chats and runs follow each
+		// other in normal flow, as the artboard lays the sidebar out. The
+		// project pane now carries its own section header.
 		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Label("sidebar scroll").Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 0, 8, 0).Children(func() {
 				a.projectChatsPane(c)
 				a.runsPane(c)
-				a.machinesPane(c)
 			})
 		})
 		a.updatePane(c)
@@ -243,76 +242,6 @@ func (a *App) runRow(c *ui.Context, r Run) {
 	if b.Clicked() {
 		a.revealRunInChat(r.ID)
 	}
-}
-
-func (a *App) machinesPane(c *ui.Context) {
-	t := c.Theme()
-	a.sidebarSectionHeader(c, "machines section", "机器", sbSectionMachines, len(a.machines),
-		fmt.Sprintf("共 %d 台机器", len(a.machines)), nil, nil, nil, "")
-	if len(a.machines) == 0 {
-		// An empty section says why: a dead heading leaves the person
-		// guessing whether hc is down or nothing was ever configured.
-		ui.Row(c).Gap(8).Padding(2, 16, 6, 16).Shrink(0).Children(func() {
-			reason := a.machinesEmptyReason()
-			ui.Text(c, "没有机器").Label("没有机器").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, reason).Label(reason).FontSize(11).
-				TextColor(t.TextMuted).SingleLine()
-		})
-		return
-	}
-	// Same as runs: size to content, and let the sidebar scroll overflow.
-	list := ui.List(c, &a.machinesList, len(a.machines)).Label("sidebar machines").FillWidth().
-		Height(float32(len(a.machines)) * sidebarRowHeight)
-	list.Rows(func(row ui.ListRow) {
-		a.machineRow(row.Context, a.machines[row.Index])
-	})
-}
-
-// machineRow is one machine. The whole row opens its template dialog, so
-// a click always has a result, connected or not; the status dot and the
-// state word say why an unavailable machine cannot be reached.
-func (a *App) machineRow(c *ui.Context, m Machine) {
-	t := c.Theme()
-	frames, size := sbSectionMachines, float32(14)
-	if m.Local {
-		frames, size = sbPlugIcon, 12
-	}
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).AlignItems(ui.Center)
-	var b ui.Element
-	var mark sidebarGlyphLayers
-	row.Children(func() {
-		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarRowHeight).Padding(0, 16).
-			Radius(6).Gap(8).Label("machine " + m.Name).Tooltip(machineTip(m)).
-			Children(func() {
-				mark = sidebarGlyph(c, frames, size, sidebarIconCell, t.TextMuted,
-					"machine icon "+m.Name, machineStateLabel(m.State))
-				ui.Text(c, m.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1)
-				if a.sidebarWidth >= defaultSidebarWidth {
-					ui.Text(c, machineStateLabel(m.State)).FontSize(10).
-						TextColor(machineColor(t, m)).SingleLine().Tooltip(machineTip(m))
-				}
-				issue, color, tip := a.machineTemplateButton(t, m)
-				ui.Box(c).Width(sidebarIconCell).Height(sidebarIconCell).Shrink(0).Center().
-					Label("templates " + m.Name).Tooltip(tip).Children(func() {
-					ui.Icon(c, issue).FontSize(12).TextColor(color)
-				})
-				ui.Icon(c, iconDot).FontSize(6).TextColor(machineColor(t, m)).Tooltip(machineTip(m))
-			})
-	})
-	mark.fade(b, "machine-mark", b.Hovered())
-	if b.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		a.openTemplates(machineTemplateKey(m))
-	}
-}
-
-func (a *App) machinesEmptyReason() string {
-	if a.hc == nil || !a.conn.Connected() {
-		return "hc 未连接"
-	}
-	return "尚未配置机器"
 }
 
 func (a *App) connPane(c *ui.Context) {

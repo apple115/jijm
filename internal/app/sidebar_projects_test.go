@@ -237,7 +237,6 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.loadActiveMirror(a.chats[0])
 	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
-	a.machines = []Machine{{Name: "local", Local: true}}
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, label := range []string{"sidebar project Project p0", "chat row Conversation p0",
 		"chat status " + a.chats[0].meta.ID} {
@@ -254,10 +253,9 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	}
 	scroll, _ := tt.Find("sidebar scroll")
 	runsSection, _ := tt.Find("runs section")
-	machinesSection, _ := tt.Find("machines section")
-	if scroll.H <= 0 || runsSection.Y <= scroll.Y || machinesSection.Y <= runsSection.Y {
-		t.Fatalf("runs and machines do not follow the project tree in one scroll: scroll=%+v runs=%+v machines=%+v",
-			scroll, runsSection, machinesSection)
+	if scroll.H <= 0 || runsSection.Y <= scroll.Y {
+		t.Fatalf("runs do not follow the project tree in one scroll: scroll=%+v runs=%+v",
+			scroll, runsSection)
 	}
 	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 5000)
 	if err := tt.Click("sidebar project Project p23"); err != nil {

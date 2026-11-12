@@ -221,7 +221,6 @@ type App struct {
 	runsShown        []Run
 	selectedShownIdx int
 	runsList         ui.ListState
-	machinesList     ui.ListState
 	chatList         ui.ListState
 	openCards        map[string]*bool
 	toolGroups       map[string]bool
@@ -563,9 +562,6 @@ func New(hcPath string) *App {
 	a.runsList.Selected = &a.selectedShownIdx
 	a.runsList.Key = func(i int) any { return a.runsShown[i].ID }
 	a.runsList.Label = func(i int) string { return a.runsShown[i].Title() }
-
-	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
-	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
 
 	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
 	a.chatList.FollowEnd = true
