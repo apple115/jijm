@@ -1,0 +1,313 @@
+package doc
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// Workspace is the small document shared by every paired device: project and
+// chat metadata, the host list, and the document version vector.
+type Workspace struct {
+	Schema      int                  `json:"schema"`
+	WorkspaceID string               `json:"workspace_id"`
+	CreatedAt   int64                `json:"created_at"`
+	Projects    map[string]*Project  `json:"projects"`
+	Chats       map[string]*ChatMeta `json:"chats"`
+	Hosts       map[string]*Host     `json:"hosts"`
+	VV          VV                   `json:"vv"`
+	pending     pendingOps           `json:"-"`
+}
+
+// Project is one project row. The map key is its id.
+type Project struct {
+	ID        string           `json:"-"`
+	Name      string           `json:"name"`
+	Machine   string           `json:"machine,omitempty"`
+	HostID    string           `json:"host_id"`
+	Path      string           `json:"path"`
+	CreatedAt int64            `json:"created_at"`
+	Deleted   bool             `json:"deleted"`
+	Fields    map[string]Stamp `json:"fields,omitempty"`
+}
+
+// ChatMeta is one chat row in the workspace document. The map key is its id.
+type ChatMeta struct {
+	ID        string           `json:"-"`
+	Title     string           `json:"title"`
+	ProjectID string           `json:"project_id"`
+	HostID    string           `json:"host_id"`
+	Model     string           `json:"model"`
+	Effort    string           `json:"effort"`
+	Mode      string           `json:"mode"`
+	SessionID string           `json:"session_id"`
+	CreatedAt int64            `json:"created_at"`
+	UpdatedAt int64            `json:"updated_at"`
+	Deleted   bool             `json:"deleted"`
+	Fields    map[string]Stamp `json:"fields,omitempty"`
+}
+
+// Host is one executor in the workspace host list. The map key is its id.
+type Host struct {
+	ID         string           `json:"-"`
+	Name       string           `json:"name"`
+	Kind       string           `json:"kind"`
+	LastSeenMS int64            `json:"last_seen_ms"`
+	Fields     map[string]Stamp `json:"fields,omitempty"`
+}
+
+// NewWorkspace returns an empty workspace document.
+func NewWorkspace(id string, createdAt int64) *Workspace {
+	return &Workspace{
+		Schema:      Schema,
+		WorkspaceID: id,
+		CreatedAt:   createdAt,
+		Projects:    make(map[string]*Project),
+		Chats:       make(map[string]*ChatMeta),
+		Hosts:       make(map[string]*Host),
+		VV:          VV{},
+	}
+}
+
+// Snapshot returns a copy of the materialized state without the pending
+// out-of-order buffer.
+func (w *Workspace) Snapshot() Workspace {
+	cp := *w
+	cp.pending = nil
+	return cp
+}
+
+// PendingOps returns the buffered out-of-order ops in deterministic order.
+// Compaction writes them back to the log so a gap is not lost.
+func (w *Workspace) PendingOps() []Op {
+	return w.pending.sorted()
+}
+
+// Apply applies one workspace op. Duplicates are ignored, and an op with a
+// sequence gap is buffered until the gap fills.
+func (w *Workspace) Apply(op Op) error {
+	if err := op.validate(); err != nil {
+		return err
+	}
+	if op.Doc != "workspace" {
+		return fmt.Errorf("doc: workspace op names document %q", op.Doc)
+	}
+	return applySequenced(w.VV, &w.pending, op, w.applyOne)
+}
+
+type upsertPayload struct {
+	ID         *string `json:"id"`
+	HostID     *string `json:"host_id"`
+	Name       *string `json:"name"`
+	Machine    *string `json:"machine"`
+	Path       *string `json:"path"`
+	CreatedAt  *int64  `json:"created_at"`
+	Title      *string `json:"title"`
+	ProjectID  *string `json:"project_id"`
+	Model      *string `json:"model"`
+	Effort     *string `json:"effort"`
+	Mode       *string `json:"mode"`
+	UpdatedAt  *int64  `json:"updated_at"`
+	SessionID  *string `json:"session_id"`
+	Kind       *string `json:"kind"`
+	LastSeenMS *int64  `json:"last_seen_ms"`
+}
+
+func decodeUpsert(op Op) (upsertPayload, error) {
+	var p upsertPayload
+	if err := json.Unmarshal(op.Payload, &p); err != nil {
+		return p, fmt.Errorf("doc: decode %s payload: %w", op.Type, err)
+	}
+	if p.ID == nil || *p.ID == "" {
+		return p, fmt.Errorf("doc: %s payload missing id", op.Type)
+	}
+	return p, nil
+}
+
+func (w *Workspace) applyOne(op Op) error {
+	switch op.Type {
+	case "project.upsert":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		w.applyProjectUpsert(*p.ID, op, p)
+	case "project.delete":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		w.applyProjectDelete(*p.ID, op)
+	case "chat.upsert":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		w.applyChatUpsert(*p.ID, op, p)
+	case "chat.delete":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		w.applyChatDelete(*p.ID, op)
+	case "chat.session":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		if p.SessionID == nil {
+			return errors.New("doc: chat.session payload missing session_id")
+		}
+		w.applyChatSession(*p.ID, op, *p.SessionID)
+	case "host.upsert":
+		p, err := decodeUpsert(op)
+		if err != nil {
+			return err
+		}
+		w.applyHostUpsert(*p.ID, op, p)
+	default:
+		return fmt.Errorf("doc: unsupported workspace op %q", op.Type)
+	}
+	return nil
+}
+
+func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
+	proj := w.Projects[id]
+	if proj == nil {
+		proj = &Project{ID: id, Fields: make(map[string]Stamp)}
+		w.Projects[id] = proj
+	}
+	if proj.Deleted {
+		return
+	}
+	if proj.Fields == nil {
+		proj.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if proj.HostID == "" && p.HostID != nil && *p.HostID != "" {
+		proj.HostID = *p.HostID
+		proj.Fields["host_id"] = stamp
+	}
+	if p.Name != nil && setField(proj.Fields, "name", stamp) {
+		proj.Name = *p.Name
+	}
+	// The machine names the hc machine the project's path lives on. An empty
+	// value is a real write (the local machine), so only a nil pointer means
+	// "unchanged".
+	if p.Machine != nil && setField(proj.Fields, "machine", stamp) {
+		proj.Machine = *p.Machine
+	}
+	if p.Path != nil && setField(proj.Fields, "path", stamp) {
+		proj.Path = *p.Path
+	}
+	if proj.CreatedAt == 0 && p.CreatedAt != nil {
+		proj.CreatedAt = *p.CreatedAt
+		proj.Fields["created_at"] = stamp
+	}
+}
+
+func (w *Workspace) applyProjectDelete(id string, op Op) {
+	proj := w.Projects[id]
+	if proj == nil {
+		proj = &Project{ID: id, Fields: make(map[string]Stamp)}
+		w.Projects[id] = proj
+	}
+	if proj.Deleted {
+		return
+	}
+	proj.Deleted = true
+	proj.Fields["deleted"] = Stamp{HLC: op.HLC, Device: op.Device}
+}
+
+func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
+	chat := w.Chats[id]
+	if chat == nil {
+		chat = &ChatMeta{ID: id, Fields: make(map[string]Stamp)}
+		w.Chats[id] = chat
+	}
+	if chat.Deleted {
+		return
+	}
+	if chat.Fields == nil {
+		chat.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if chat.HostID == "" && p.HostID != nil && *p.HostID != "" {
+		chat.HostID = *p.HostID
+		chat.Fields["host_id"] = stamp
+	}
+	if p.Title != nil && setField(chat.Fields, "title", stamp) {
+		chat.Title = *p.Title
+	}
+	if p.ProjectID != nil && setField(chat.Fields, "project_id", stamp) {
+		chat.ProjectID = *p.ProjectID
+	}
+	if p.Model != nil && setField(chat.Fields, "model", stamp) {
+		chat.Model = *p.Model
+	}
+	if p.Effort != nil && setField(chat.Fields, "effort", stamp) {
+		chat.Effort = *p.Effort
+	}
+	if p.Mode != nil && setField(chat.Fields, "mode", stamp) {
+		chat.Mode = *p.Mode
+	}
+	if chat.CreatedAt == 0 && p.CreatedAt != nil {
+		chat.CreatedAt = *p.CreatedAt
+		chat.Fields["created_at"] = stamp
+	}
+	if p.UpdatedAt != nil && setField(chat.Fields, "updated_at", stamp) {
+		chat.UpdatedAt = *p.UpdatedAt
+	}
+}
+
+func (w *Workspace) applyChatDelete(id string, op Op) {
+	chat := w.Chats[id]
+	if chat == nil {
+		chat = &ChatMeta{ID: id, Fields: make(map[string]Stamp)}
+		w.Chats[id] = chat
+	}
+	if chat.Deleted {
+		return
+	}
+	chat.Deleted = true
+	chat.Fields["deleted"] = Stamp{HLC: op.HLC, Device: op.Device}
+}
+
+func (w *Workspace) applyChatSession(id string, op Op, sessionID string) {
+	chat := w.Chats[id]
+	if chat == nil {
+		chat = &ChatMeta{ID: id, Fields: make(map[string]Stamp)}
+		w.Chats[id] = chat
+	}
+	if chat.Deleted {
+		return
+	}
+	if chat.Fields == nil {
+		chat.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if setField(chat.Fields, "session_id", stamp) {
+		chat.SessionID = sessionID
+	}
+}
+
+func (w *Workspace) applyHostUpsert(id string, op Op, p upsertPayload) {
+	host := w.Hosts[id]
+	if host == nil {
+		host = &Host{ID: id, Fields: make(map[string]Stamp)}
+		w.Hosts[id] = host
+	}
+	if host.Fields == nil {
+		host.Fields = make(map[string]Stamp)
+	}
+	stamp := Stamp{HLC: op.HLC, Device: op.Device}
+	if p.Name != nil && setField(host.Fields, "name", stamp) {
+		host.Name = *p.Name
+	}
+	if p.Kind != nil && setField(host.Fields, "kind", stamp) {
+		host.Kind = *p.Kind
+	}
+	if p.LastSeenMS != nil && setField(host.Fields, "last_seen_ms", stamp) {
+		host.LastSeenMS = *p.LastSeenMS
+	}
+}

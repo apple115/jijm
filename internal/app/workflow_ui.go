@@ -48,11 +48,19 @@ type confirmDialogState struct {
 	impact string
 }
 
-// docStore is the document storage: hc in production, and a test seam when
-// docsOverride is set.
+// docStore is the document storage: the private workspace document once
+// Start has opened it, hc only as the legacy fallback before that (and for
+// the one-time migration), and a test seam when docsOverride is set.
 func (a *App) docStore() DocStore {
 	if a.docsOverride != nil {
 		return a.docsOverride
+	}
+	if a.localDocs != nil {
+		return a.localDocs
+	}
+	if a.localDocsFailed {
+		// The private layer is unavailable; hc is read-only after migration.
+		return nil
 	}
 	if a.hc == nil {
 		return nil
@@ -358,6 +366,9 @@ func (a *App) renameChat(id, name string) bool {
 		return true
 	}
 	c.meta.Title = name
+	// A chosen name makes the chat real, so a held startup chat is written
+	// and a loaded document keeps it.
+	c.noteUsed()
 	a.saveChats()
 	return true
 }

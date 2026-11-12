@@ -68,7 +68,12 @@ type settingsFormState struct {
 	mobileRelayErr     string
 	mobileRelayFocused bool
 	relayResetOpen     bool
-	openLastFrame      bool
+	// mobileOffConfirm is the 移动端 switch's pending off confirmation. The
+	// listener keeps running until the person accepts the warning.
+	mobileOffConfirm bool
+	// hosts is the 远端 host section's add/remove state.
+	hosts         settingsHostsForm
+	openLastFrame bool
 }
 
 // filePickerState is the local executable chooser. Every path is chosen
@@ -136,6 +141,7 @@ func (a *App) openSettings() {
 	f.mobileRelayErr = ""
 	f.mobileRelayFocused = false
 	f.relayResetOpen = false
+	a.resetSettingsHostsForm()
 	f.openLastFrame = true
 	a.refreshNotificationStatus()
 }
@@ -360,6 +366,11 @@ func (a *App) settingsView(c *ui.Context) {
 				})
 				dialogRule(c)
 				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "远端 host")
+					a.settingsRemoteHosts(c)
+				})
+				dialogRule(c)
+				ui.Column(c).FillWidth().Children(func() {
 					settingsSectionTitle(c, "关于")
 					version := a.runningVersion()
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
@@ -373,6 +384,7 @@ func (a *App) settingsView(c *ui.Context) {
 			})
 		})
 	})
+	a.addRemoteHostView(c)
 	a.filePickerView(c)
 	// The settings dialog is drawn after the window's global picker call,
 	// so its file chooser is drawn here to stay on top.
@@ -389,11 +401,7 @@ func (a *App) settingsMobile(c *ui.Context) {
 			ui.Icon(c, iconPhone).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("移动端")
 			enabled := a.mobile.Enabled
 			if ui.Switch(c, &enabled).Label("mobile access").Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
-				f.mobileErr = ""
-				if err := a.setMobileEnabled(enabled); err != nil {
-					f.mobileErr = err.Error()
-				}
-				f.mobilePort = strconv.Itoa(a.mobile.Port)
+				a.changeHostRole(enabled)
 			}
 			label, color, glyph := a.mobileStatusText(t)
 			ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
@@ -409,6 +417,15 @@ func (a *App) settingsMobile(c *ui.Context) {
 			}
 			iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
 		})
+		if f.mobileOffConfirm {
+			ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
+				Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+				ui.Text(c, "关闭本机 host？").FontSize(13).Bold().FillWidth()
+				ui.Text(c, hostRoleOffWarning).FontSize(12).TextColor(t.TextMuted).FillWidth()
+				destructiveFooter(c, "cancel disable host", "关闭 host", "confirm disable host",
+					"关闭本机 host 角色", "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
+			})
+		}
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("监听端口")
 			ui.Text(c, "端口").FontSize(12).SingleLine().Shrink(0)

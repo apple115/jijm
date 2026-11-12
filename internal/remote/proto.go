@@ -3,6 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+
+	"jijm/internal/localsync"
 )
 
 // Protocol constants shared with the iOS client.
@@ -47,7 +49,56 @@ const (
 	MaxComputerTypeBytes = 512
 	// MaxComputerKeys caps one computer.keys' combinations.
 	MaxComputerKeys = 8
+
+	// MaxBlobBytes caps one attachment's total bytes. The host keeps durable
+	// copies of a bound chat's pictures, and one phone screenshot is never
+	// anywhere near this; the cap bounds one upload's assembly memory and one
+	// hostile client's footprint (spec 8.2/8.4).
+	MaxBlobBytes = 32 << 20
+
+	// MaxBlobPutChunkBytes caps one blob.put chunk. 512 KiB raw becomes
+	// 683 KiB in base64, which still fits MaxFrameSize after the request
+	// envelope and AEAD tag (spec 8.3's chunk ceiling).
+	MaxBlobPutChunkBytes = 512 << 10
+
+	// MaxBlobGetBytes caps one blob.get page. 256 KiB raw becomes 341 KiB in
+	// base64, so the response always fits one encrypted frame with room for
+	// the envelope.
+	MaxBlobGetBytes = 256 << 10
+
+	// MaxBlobCheckIDs caps one blob.check's id list, so the request stays
+	// small and the backend's in-memory scan is bounded.
+	MaxBlobCheckIDs = 256
+
+	// MaxFilesListEntries caps one files.list result. A larger directory
+	// still answers with its first entries, dirs first and then by name,
+	// without an error.
+	MaxFilesListEntries = 2000
+
+	// MaxFilesReadBytes caps one files.read's text. A longer file is cut to
+	// this many bytes and marked Truncated.
+	MaxFilesReadBytes = 1 << 20
+
+	// FilesBinarySampleBytes is how much of a file decides whether it is
+	// binary: a NUL byte or invalid UTF-8 in this prefix means files.read
+	// returns no text.
+	FilesBinarySampleBytes = 8 << 10
 )
+
+// ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
+// ever names stored bytes, and anything else could escape the store
+// directory.
+func ValidBlobID(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for _, r := range id {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // Computer frame media types. H.264 is the primary stream; JPEG is the
 // fallback when VideoToolbox is unavailable or a frame cannot be encoded.
@@ -84,6 +135,23 @@ var (
 	// ErrUnknownWindow means a computer.watch named a window that is not in
 	// the latest list. It travels as bad_request.
 	ErrUnknownWindow = errors.New("unknown_window")
+	// ErrUnknownBlob means blob.get named bytes this host does not hold.
+	ErrUnknownBlob = errors.New("unknown_blob")
+	// ErrStorageFull maps the blob store's exhausted byte budget onto the
+	// wire, so the client can say the host is full instead of failing
+	// generically.
+	ErrStorageFull = errors.New("storage_full")
+	// ErrBlobInvalid means a blob id or page argument is malformed. It
+	// travels as bad_request.
+	ErrBlobInvalid = errors.New("invalid_blob_request")
+	// ErrSyncBacklog means a sync reply left more queued bytes than one
+	// connection may hold. It travels as sync_backlog instead of growing
+	// memory at the client's pace.
+	ErrSyncBacklog = errors.New("sync_backlog")
+	// ErrFileInvalid means a files.list or files.read argument is malformed:
+	// an absolute path, a ".." component, or a symlink whose resolved target
+	// leaves the project root. It travels as bad_request.
+	ErrFileInvalid = errors.New("invalid_file_request")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -172,6 +240,11 @@ type ChatItem struct {
 	// Images names the pictures this row can serve through chat.image. The
 	// bytes never travel in a snapshot or delta.
 	Images []ChatImageRef `json:"images,omitempty"`
+	// ExecState is the host-owned item.exec state for a person's row. The
+	// phone shows it as 排队中/等待附件/运行中/完成/失败/已中断.
+	ExecState   string `json:"exec_state,omitempty"`
+	ExecAttempt int    `json:"exec_attempt,omitempty"`
+	ExecError   string `json:"exec_error,omitempty"`
 }
 
 // ChatQuestion is one AskUserQuestion question as the phone renders it.
@@ -213,6 +286,44 @@ type ChatImageUpload struct {
 	Name      string `json:"name,omitempty"`
 	MediaType string `json:"media_type"`
 	Data      []byte `json:"data"`
+}
+
+// BlobCheckResult is blob.check's result: the requested ids this host does
+// not hold, in request order.
+type BlobCheckResult struct {
+	Missing []string `json:"missing"`
+}
+
+// BlobPutResult acknowledges one blob.put chunk. Received echoes the chunk's
+// seq so a client can resume after a reconnect.
+type BlobPutResult struct {
+	Received uint64 `json:"received"`
+}
+
+// SyncResult is one page of a sync reply. Messages is the page; More says the
+// connection still holds a queued tail, which the client drains by sending a
+// sync request with an empty messages array. The tail is per connection and
+// in order, so the concatenation of every page is the backend's logical reply.
+type SyncResult struct {
+	Messages []localsync.Message `json:"messages"`
+	More     bool                `json:"more"`
+}
+
+// BlobGetResult is one page of a blob. Data is raw bytes; encoding/json
+// renders it as base64. Next is the offset after this page, and EOF says the
+// blob ended at or before it.
+type BlobGetResult struct {
+	Data []byte `json:"data"`
+	Next int64  `json:"next"`
+	EOF  bool   `json:"eof"`
+}
+
+// blobWantedEvent tells a client which attachment ids the host needs before
+// it can run a waiting item (spec 9). The event is additive: clients that do
+// not know it ignore it, and a client that holds none of the ids does
+// nothing.
+type blobWantedEvent struct {
+	IDs []string `json:"ids"`
 }
 
 // ChatSettingsChoice is one selectable value of a chat setting.
@@ -305,6 +416,37 @@ type GitFileDiffResult struct {
 	Staged    GitText `json:"staged"`
 	Work      GitText `json:"work"`
 	Error     string  `json:"error,omitempty"`
+}
+
+// FileEntry is one row of a files.list result. Path is project-relative and
+// slash-separated, so it can be passed unchanged to a later files.list dir or
+// files.read path. Size is the file's size in bytes; it is zero for a
+// directory.
+type FileEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+	Size int64  `json:"size"`
+}
+
+// FilesListResult is one directory's listing. Path echoes the requested
+// project-relative directory, empty for the project root. Entries is one
+// level, dirs first and then by name, capped at MaxFilesListEntries.
+type FilesListResult struct {
+	Path    string      `json:"path"`
+	Entries []FileEntry `json:"entries"`
+}
+
+// FilesReadResult is one file's content. Size is the file's size on disk.
+// Binary means the first FilesBinarySampleBytes held a NUL byte or was not
+// valid UTF-8, in which case Text is empty. Truncated says the file was
+// longer than MaxFilesReadBytes, and Text holds its beginning.
+type FilesReadResult struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	Binary    bool   `json:"binary"`
+	Truncated bool   `json:"truncated"`
+	Text      string `json:"text"`
 }
 
 // ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
@@ -539,7 +681,24 @@ func errorCode(err error) string {
 		return "permission"
 	case errors.Is(err, ErrUnknownWindow):
 		return "bad_request"
+	case errors.Is(err, ErrUnknownBlob):
+		return "unknown_blob"
+	case errors.Is(err, ErrStorageFull):
+		return "storage_full"
+	case errors.Is(err, ErrBlobInvalid):
+		return "bad_request"
+	case errors.Is(err, ErrSyncBacklog):
+		return "sync_backlog"
+	case errors.Is(err, ErrFileInvalid):
+		return "bad_request"
 	default:
+		// A phone synced with a link for another workspace. The typed error is
+		// defined by the sync engine; the wire code is part of the M5 pairing
+		// contract so the client can say "re-pair" instead of "sync failed".
+		var workspaceMismatch *localsync.WorkspaceError
+		if errors.As(err, &workspaceMismatch) {
+			return "workspace_mismatch"
+		}
 		return "internal"
 	}
 }
@@ -568,6 +727,13 @@ func nonNilProjects(v []ProjectSummary) []ProjectSummary {
 func nonNilItems(v []ChatItem) []ChatItem {
 	if v == nil {
 		return []ChatItem{}
+	}
+	return v
+}
+
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
 	}
 	return v
 }

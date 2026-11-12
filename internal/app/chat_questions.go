@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -184,6 +185,10 @@ func (a *App) submitQuestionAnswer(c *chatState, item ChatItem) {
 	// The answer settled the prompt: the next keystroke belongs in the
 	// composer, where the person continues with Claude.
 	c.composer.restoreFocus = true
+	if a.chatIsRemote(c) {
+		a.answerRemoteQuestion(c, item, answers)
+		return
+	}
 	session, ok := c.orch.(interface {
 		AnswerQuestion(int, map[string]string) error
 	})
@@ -223,6 +228,42 @@ func (a *App) answerQuestionCard(c *chatState, item ChatItem, session interface 
 	}()
 }
 
+// answerRemoteQuestion sends one card's answers over the chat's live link.
+// The card settles immediately; a failed write restores pending and leaves
+// a notice, so an unreachable host never hides an answer it never received.
+func (a *App) answerRemoteQuestion(c *chatState, item ChatItem, answers map[string]string) {
+	link := a.remoteChatLink()
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+		a.appendRemoteNotice(c, "host 未连接，无法发送回答", true)
+		return
+	}
+	gen := c.generation
+	a.setQuestionCardStateByIDLocal(c, item.ID, permissionAnswered, answers, "")
+	params := map[string]any{
+		"chat_id":       c.meta.ID,
+		"permission_id": item.PermissionID,
+		"answers":       answers,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+		defer cancel()
+		err := link.Call(ctx, "chat.answer_question", params, nil)
+		if err == nil {
+			return
+		}
+		a.submit(func() {
+			if c.generation != gen {
+				return
+			}
+			if current, ok := a.permissionCardState(c, item.ID); !ok || current != permissionAnswered {
+				return
+			}
+			a.setQuestionCardStateByIDLocal(c, item.ID, permissionPending, nil, err.Error())
+			a.appendRemoteNotice(c, "发送回答失败："+err.Error(), true)
+		})
+	}()
+}
+
 // questionAnswersFor validates answers supplied from outside the desktop
 // draft, keyed by question text, and returns them trimmed. Every question
 // must be answered and no unknown key may appear.
@@ -248,6 +289,16 @@ func questionAnswersFor(questions []ChatQuestion, answers map[string]string) (ma
 // keeps the previous contents, so a failed write restores pending without
 // losing what the person chose.
 func (a *App) setQuestionCardStateByID(c *chatState, id, state string, answers map[string]string, errText string) {
+	a.setQuestionCardStateInPlace(c, id, state, answers, errText, true)
+}
+
+// setQuestionCardStateByIDLocal settles a card without writing the chat
+// document: a remote chat's document belongs to its host.
+func (a *App) setQuestionCardStateByIDLocal(c *chatState, id, state string, answers map[string]string, errText string) {
+	a.setQuestionCardStateInPlace(c, id, state, answers, errText, false)
+}
+
+func (a *App) setQuestionCardStateInPlace(c *chatState, id, state string, answers map[string]string, errText string, persist bool) {
 	if c == nil {
 		return
 	}
@@ -256,10 +307,18 @@ func (a *App) setQuestionCardStateByID(c *chatState, id, state string, answers m
 			continue
 		}
 		c.items[i].PermissionState = state
+		fields := map[string]any{
+			"permission_state": state,
+			"permission_error": errText,
+		}
 		if answers != nil {
 			c.items[i].QuestionAnswers = answers
+			fields["question_answers"] = answers
 		}
 		c.items[i].PermissionError = errText
+		if persist {
+			a.persistChatFields(c, c.items[i], fields)
+		}
 		c.touchItems()
 		a.mirrorActive(c)
 		return

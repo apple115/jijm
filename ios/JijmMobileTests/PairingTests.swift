@@ -260,6 +260,66 @@ final class PairingTests: XCTestCase {
         return base + "&relay=\(encoded)&room=\(room)"
     }
 
+    // MARK: - Workspace identity (spec 8.1)
+
+    func testParsesWorkspaceHostIdAndKind() throws {
+        let workspaceID = "8f3a1c2d4e5f6071"
+        let hostID = "0011223344556677"
+        let uri = validURIString
+            + "&kind=macos&host=\(hostID)&workspace=\(workspaceID)"
+        let parsed = try JijmPairing(string: uri)
+
+        XCTAssertEqual(parsed.workspaceID, workspaceID)
+        XCTAssertEqual(parsed.hostID, hostID)
+        XCTAssertEqual(parsed.kind, "macos")
+        // The 16-hex host param is the host id, not a connect address.
+        XCTAssertEqual(parsed.hosts, ["10.0.0.2", "127.0.0.1"])
+    }
+
+    func testOldPairingLinkLeavesWorkspaceFieldsAbsent() throws {
+        let parsed = try JijmPairing(string: validURIString)
+        XCTAssertNil(parsed.workspaceID)
+        XCTAssertNil(parsed.hostID)
+        XCTAssertNil(parsed.kind)
+        XCTAssertEqual(parsed.hosts, ["10.0.0.2", "127.0.0.1"])
+    }
+
+    func testURIRoundTripsWorkspaceHostAndKind() throws {
+        var pairing = makePairing()
+        pairing.workspaceID = "8f3a1c2d4e5f6071"
+        pairing.hostID = "0011223344556677"
+        pairing.kind = "vps"
+
+        let uri = try pairing.uri()
+        XCTAssertTrue(uri.contains("workspace=8f3a1c2d4e5f6071"))
+        XCTAssertTrue(uri.contains("host=0011223344556677"))
+        XCTAssertTrue(uri.contains("kind=vps"))
+
+        let parsed = try JijmPairing(string: uri)
+        XCTAssertEqual(parsed, pairing)
+        XCTAssertEqual(parsed.hosts, pairing.hosts)
+    }
+
+    func testPairingRecordPersistsWorkspaceIdentity() throws {
+        var pairing = makePairing()
+        pairing.workspaceID = "8f3a1c2d4e5f6071"
+        pairing.hostID = "0011223344556677"
+        pairing.kind = "linux"
+
+        let store = MemoryPairingStore()
+        try store.save(pairing)
+        XCTAssertEqual(try store.load(), pairing)
+
+        // An old record without the new keys still decodes.
+        let legacy = """
+        {"version":1,"deviceID":"abc","deviceName":"iPhone","certFingerprint":"\(fingerprint)","psk":"\(psk.base64EncodedString())","port":47800,"hosts":["10.0.0.2"]}
+        """
+        let decoded = try JSONDecoder().decode(
+            JijmPairing.self, from: Data(legacy.utf8)
+        )
+        XCTAssertNil(decoded.workspaceID)
+    }
+
     // MARK: - Keychain store (in-memory injection)
 
     func testMemoryStoreRoundTrip() throws {

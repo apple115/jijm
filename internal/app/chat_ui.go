@@ -100,6 +100,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 	if switched {
 		a.applyChatPanel(c, prev)
 	}
+	// The live link follows the active chat: a remote chat opens one, any
+	// other chat closes the previous chat's link.
+	a.syncRemoteChatLink()
 }
 
 // resetChatList points the conversation list at the active chat's items
@@ -242,9 +245,9 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 	changed := !sameDocList(merged, remote, chatID)
 	if len(a.chats) == 0 {
-		a.chats = []*chatState{
-			a.freshChatState(defaultChatTitle(1), a.selectedProjectID),
-		}
+		keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+		a.bindNewChatHost(keep, keep.meta.ProjectID, "")
+		a.chats = []*chatState{keep}
 		changed = true
 	}
 	if c := a.active(); c != nil {
@@ -258,7 +261,9 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	}
 	a.syncChats()
 	a.syncOrchestratorProject()
-	a.syncGitPanel()
+	if !a.chatIsRemote(a.active()) {
+		a.syncGitPanel()
+	}
 	if conflicts > 0 {
 		a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
 	}
@@ -350,6 +355,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		}
 		if len(loaded) == 0 {
 			keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+			a.bindNewChatHost(keep, keep.meta.ProjectID, "")
 			loaded = []Chat{keep.meta}
 		}
 	}
@@ -414,6 +420,9 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if emptyDoc && c.meta.ProjectID == "" && legacyProject != "" {
 		c.meta.ProjectID = legacyProject
 		a.selectedProjectID = legacyProject
+		// The project's host now owns this chat; bind before the row is
+		// written so the first sync routes the chat document correctly.
+		a.bindNewChatHost(c, legacyProject, "")
 		a.saveChats()
 		a.syncShellScope()
 	}
@@ -450,7 +459,9 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		a.chatsDirty = false
 		a.saveChats()
 	}
-	a.syncGitPanel()
+	if !a.chatIsRemote(a.active()) {
+		a.syncGitPanel()
+	}
 	// A notification click that arrived before the document could not find
 	// its chat; now that the chats are installed it can switch to it.
 	a.applyPendingReveal()
@@ -470,6 +481,24 @@ func (a *App) saveChats() {
 		return
 	}
 	chats := a.chatMetas()
+	// While the legacy migration has not run, the untouched startup chat
+	// stays out of the workspace document. The hold is the only condition:
+	// a started sidecar or its failure notice is not the person using the
+	// chat. noteUsed clears the hold when they type, rename or configure it,
+	// so a message sent before migration is never lost.
+	held := false
+	kept := chats[:0]
+	for _, meta := range chats {
+		if c := a.chatByID(meta.ID); c != nil && c.migrationHold {
+			held = true
+			continue
+		}
+		kept = append(kept, meta)
+	}
+	chats = kept
+	if held && len(chats) == 0 && len(a.chatsBaseline) == 0 {
+		return
+	}
 	version := a.chatsVersion
 	baseline := cloneChats(a.chatsBaseline)
 	a.chatsSaving = true
@@ -522,7 +551,9 @@ func (a *App) saveChats() {
 					}
 					a.syncChats()
 					a.syncOrchestratorProject()
-					a.syncGitPanel()
+					if !a.chatIsRemote(a.active()) {
+						a.syncGitPanel()
+					}
 				}
 				if result.Conflicts > 0 {
 					a.notify("聊天列表已与远端合并，冲突项以远端为准", false)
@@ -574,6 +605,11 @@ func (a *App) selectChat(id string) {
 	a.stashActiveMirror()
 	a.restoreChatID = ""
 
+	// A remote chat never runs here. A sidecar still attached from before
+	// the binding arrived is closed before the view switches to it.
+	if a.chatIsRemote(c) {
+		a.stopChat(c)
+	}
 	a.loadActiveMirror(c)
 	// A switch is how a person arrives to type: the composer takes the
 	// keyboard on the next frame rather than leaving it nowhere.
@@ -587,18 +623,45 @@ func (a *App) selectChat(id string) {
 	// deleted or changed. Replace an idle sidecar before the person types
 	// into a conversation still bound to the old cwd.
 	a.syncChatOrchestratorProject(c)
-	a.syncGitPanel()
-	a.syncFilesPanel()
+	a.syncHostPanelsForActive()
 }
 
 // newChat appends a chat that inherits the active project and activates
-// it.
+// it. A projectless chat has no host to inherit: with remote hosts paired a
+// small popover asks which host it binds to, defaulting to the last used
+// one. Without a project and without remote hosts the local host is the
+// only answer, so the click stays one step.
 func (a *App) newChat() {
 	projectID := a.selectedProjectID
 	if c := a.active(); c != nil {
 		projectID = c.meta.ProjectID
 	}
-	a.newChatForProject(projectID)
+	if projectID != "" {
+		a.newChatForProject(projectID)
+		return
+	}
+	if a.stopping {
+		return
+	}
+	if len(a.remoteHostStates()) == 0 {
+		a.newChatWithHost("", a.localDeviceID())
+		return
+	}
+	a.newChatHostPicker = true
+}
+
+// newChatHostOptions is the picker's list: the default host first, then
+// this machine, then every paired host.
+func (a *App) newChatHostOptions() []chatHostOption {
+	return chatHostOptions(a.defaultChatHostID(), a.localDeviceID(), a.remoteHostStates())
+}
+
+// chooseNewChatHost creates the projectless chat on the chosen host. An
+// offline host is a valid choice: the chat and its messages are local
+// writes and queue until that host returns.
+func (a *App) chooseNewChatHost(hostID string) {
+	a.newChatHostPicker = false
+	a.newChatWithHost("", hostID)
 }
 
 // newChatOrDeny keeps Cmd+N's prompt meaning while an approval waits and
@@ -618,14 +681,32 @@ func (a *App) newChatOrDeny() {
 // newChatForProject creates directly in the chosen project. Selecting an empty
 // project first would already create a chat through selectProjectChat.
 func (a *App) newChatForProject(projectID string) {
+	a.newChatWithHost(projectID, "")
+}
+
+// newChatWithHost creates a chat bound to hostID. A chat with a project
+// always inherits the project's host (spec 5); hostID decides only a
+// projectless chat. The workspace row, host binding included, is written
+// before the chat can receive its first document item, so the first sync
+// already routes that document to the chosen host.
+func (a *App) newChatWithHost(projectID, hostID string) {
 	if a.stopping {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), projectID)
+	a.bindNewChatHost(c, projectID, hostID)
+	if projectID == "" {
+		a.lastNewChatHostID = c.meta.HostID
+	}
 	// A new chat exists to be typed into; hand it the keyboard directly.
 	c.composer.restoreFocus = true
 	a.sidebarFilter = ""
 	a.restoreChatID = ""
+	if a.localDocs != nil {
+		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
+			a.notify("创建会话失败："+err.Error(), true)
+		}
+	}
 	panelOpen, panelTab := a.git.open, a.inspector.tab
 	a.stashActiveMirror()
 	a.chats = append(a.chats, c)
@@ -637,8 +718,94 @@ func (a *App) newChatForProject(projectID string) {
 	a.persistActiveProject()
 	a.saveChats()
 	a.startChatOrchestrator(c)
-	a.syncGitPanel()
-	a.syncFilesPanel()
+	a.syncHostPanelsForActive()
+}
+
+// bindNewChatHost fills a fresh chat's immutable host binding. A project
+// chat follows its project; a projectless chat follows the explicit choice
+// or the last used host. The local host's display name stays empty.
+func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
+	if c == nil {
+		return
+	}
+	var name string
+	switch {
+	case projectID != "":
+		if a.localDocs != nil {
+			hostID, name = a.localDocs.ChatHostBinding(projectID)
+		}
+		if hostID == "" {
+			hostID = a.localDeviceID()
+		}
+	case hostID == "":
+		hostID = a.defaultChatHostID()
+		name = a.hostDisplayName(hostID)
+	default:
+		name = a.hostDisplayName(hostID)
+	}
+	c.meta.HostID, c.meta.Host = hostID, name
+}
+
+// chatIsRemote reports that c executes on another host: its binding names a
+// host that is not this device. An empty host id is a legacy local row.
+func (a *App) chatIsRemote(c *chatState) bool {
+	if c == nil {
+		return false
+	}
+	hostID := strings.TrimSpace(c.meta.HostID)
+	return hostID != "" && hostID != a.localDeviceID()
+}
+
+// localDeviceID is this install's host id; empty when the document service
+// has not opened (the chat then stays local).
+func (a *App) localDeviceID() string {
+	if a.localDocs == nil {
+		return ""
+	}
+	return a.localDocs.DeviceID()
+}
+
+// hostDisplayName names one host for the UI: empty for this device, the
+// workspace host row's name when it has synced, the pairing name otherwise,
+// and the raw id as the last resort.
+func (a *App) hostDisplayName(hostID string) string {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || hostID == a.localDeviceID() {
+		return ""
+	}
+	if a.localDocs != nil {
+		if name := a.localDocs.HostName(hostID); name != "" {
+			return name
+		}
+	}
+	for _, state := range a.remoteHostStates() {
+		if state.HostID == hostID && strings.TrimSpace(state.Name) != "" {
+			return strings.TrimSpace(state.Name)
+		}
+	}
+	return hostID
+}
+
+// defaultChatHostID is the last used host: the newest live chat carries an
+// explicit binding now, so its host id is exactly that. Without one the
+// local device is the default.
+func (a *App) defaultChatHostID() string {
+	var newest *chatState
+	for _, c := range a.chats {
+		if c.meta.HostID == "" {
+			continue
+		}
+		if newest == nil || newerChat(c, newest) {
+			newest = c
+		}
+	}
+	if newest != nil {
+		return newest.meta.HostID
+	}
+	if a.lastNewChatHostID != "" {
+		return a.lastNewChatHostID
+	}
+	return a.localDeviceID()
 }
 
 // deleteChat closes one chat's sidecar and removes its metadata. Workers
@@ -671,7 +838,9 @@ func (a *App) deleteChat(id string) {
 
 	wasActive := a.activeChatID == id
 	if len(a.chats) == 0 {
-		a.chats = []*chatState{a.freshChatState(defaultChatTitle(1), a.selectedProjectID)}
+		next := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+		a.bindNewChatHost(next, next.meta.ProjectID, "")
+		a.chats = []*chatState{next}
 		wasActive = true
 	}
 	if wasActive {
@@ -689,7 +858,7 @@ func (a *App) deleteChat(id string) {
 		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
 		a.persistActiveProject()
 		a.startChatOrchestrator(nextChat)
-		a.syncGitPanel()
+		a.syncHostPanelsForActive()
 	} else {
 		a.mirrorActive(a.active())
 	}
@@ -743,7 +912,9 @@ func (a *App) detachChatUI(c *chatState) claudeSession {
 	return old
 }
 
-// appendChatItem appends one row and mirrors an active chat.
+// appendChatItem appends one row and mirrors an active chat. The row is
+// written to the chat document first so the id it returns is durable; a
+// persistence failure is reported but never drops the row from the screen.
 func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if c == nil {
 		return
@@ -757,11 +928,138 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 			item.Files = chatTextFiles(item.Text)
 		}
 	}
+	item.DocID = a.persistChatItem(c, item)
 	c.items = append(c.items, item)
 	// The chat list orders by last activity, including mobile snapshots.
 	c.meta.Updated = time.Now().UnixMilli()
 	c.touchItems()
 	a.mirrorActive(c)
+}
+
+// persistChatItem writes one new row to its chat document and returns the
+// document item id. Run cards are rebuilt from the live run list, and
+// transcript rows belong to a replay, so neither is conversation content.
+func (a *App) persistChatItem(c *chatState, item ChatItem) string {
+	if a.localDocs == nil || c == nil {
+		return ""
+	}
+	if item.Kind == ChatRun || strings.HasPrefix(item.ID, historyRowPrefix) {
+		return ""
+	}
+	if item.Kind == ChatNotice && item.Text == historyNotice {
+		// The replay failure notice describes a read, not the conversation;
+		// writing it would make it outlive the failure it reports.
+		return ""
+	}
+	// The workspace row, host binding included, must land before the first
+	// document item: a sync session routes the chat document by that
+	// binding (spec 5/7). This covers the implicit creation paths (startup
+	// placeholder, delete default) that do not go through newChatWithHost.
+	// The legacy migration may still be holding the untouched startup chat
+	// out of the workspace; saveChats honors that hold, and so must this
+	// write. A real send clears the hold before it appends its row.
+	if !c.migrationHold {
+		if err := a.localDocs.CreateChatRow(c.meta); err != nil {
+			a.notify("保存会话绑定失败："+err.Error(), true)
+			return ""
+		}
+	}
+	docID, err := a.localDocs.AppendChatItem(c.meta.ID, item)
+	if err != nil {
+		a.notify("保存聊天记录失败："+err.Error(), true)
+		return ""
+	}
+	return docID
+}
+
+// sendRemoteTurn appends the person's row to the chat document and stops.
+// The bound host claims the row once the document syncs; nothing executes
+// or queues on this machine.
+func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
+	if c == nil || (strings.TrimSpace(text) == "" && len(images) == 0) {
+		return
+	}
+	c.noteUsed()
+	if strings.TrimSpace(text) != "" {
+		a.deriveChatTitle(c, text)
+	}
+	a.appendUserDocFor(c, text, images, "")
+	a.mirrorActive(c)
+	a.saveChats()
+}
+
+// chatHostOnline reports whether the chat's bound host is connected. A
+// local chat is always online; a remote chat without a live pairing row is
+// offline until that host syncs again.
+func (a *App) chatHostOnline(c *chatState) bool {
+	if !a.chatIsRemote(c) {
+		return true
+	}
+	for _, state := range a.remoteHostStates() {
+		if state.HostID == c.meta.HostID {
+			return state.Connected
+		}
+	}
+	return false
+}
+
+// chatUserExecLabel is one person's row state in a remote chat: the
+// document's exec state (spec 9), or 等待 host while the bound host is
+// unreachable and the row has no recorded result yet. A failure or
+// interruption keeps the host's error in the tooltip.
+func chatUserExecLabel(item ChatItem, hostOnline bool) (label, tip string) {
+	if item.Kind != ChatUser {
+		return "", ""
+	}
+	if !hostOnline {
+		switch item.ExecState {
+		case "done", "error", "interrupted":
+			// A recorded result stays true even while the host is away.
+		default:
+			label = "等待 host"
+			tip = "绑定的 host 离线；消息会在它上线后执行"
+			if item.ExecError != "" {
+				tip += "\n" + item.ExecError
+			}
+			return label, tip
+		}
+	}
+	switch item.ExecState {
+	case "":
+		label, tip = "待同步", "尚未同步到绑定的 host"
+	case "queued":
+		label, tip = "排队中", "host 已收到，等待执行"
+	case "waiting_blob":
+		label, tip = "等待附件", "等待图片或附件到达 host"
+	case "running":
+		label, tip = "运行中", "host 正在执行"
+	case "done":
+		label, tip = "完成", "host 已完成"
+	case "error":
+		label, tip = "失败", "host 执行失败"
+	case "interrupted":
+		label, tip = "已中断", "执行被中断（host 重启或崩溃）"
+	default:
+		label = item.ExecState
+	}
+	if item.ExecError != "" && item.ExecState != "error" && item.ExecState != "interrupted" {
+		tip += "\n" + item.ExecError
+	}
+	if (item.ExecState == "error" || item.ExecState == "interrupted") && item.ExecError != "" {
+		tip += "\n" + item.ExecError
+	}
+	return label, tip
+}
+
+// userMessageExecLabel is the state line a person's row draws. Only a
+// remote chat shows one: a local turn's progress is already the sidecar's
+// spinner and its undelivered mark.
+func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
+	c := a.active()
+	if !a.chatIsRemote(c) {
+		return "", ""
+	}
+	return chatUserExecLabel(item, a.chatHostOnline(c))
 }
 
 // appendUser adds the person's message to the active conversation.
@@ -773,15 +1071,30 @@ func (a *App) appendUser(text string) {
 	a.appendUserFor(c, text, nil)
 }
 
+// appendUserFor appends one person's row typed on this desktop.
 func (a *App) appendUserFor(c *chatState, text string, images []ChatImage) string {
-	c.seq++
-	id := fmt.Sprintf("msg:%d", c.seq)
-	a.appendChatItem(c, ChatItem{
+	return a.appendUserDocFor(c, text, images, "")
+}
+
+// appendUserDocFor appends one person's row. itemID, when set, is the phone's
+// document item id and becomes both the row id and its document id, so a
+// re-sent queued message maps to the row the host already holds.
+func (a *App) appendUserDocFor(c *chatState, text string, images []ChatImage, itemID string) string {
+	id := itemID
+	if id == "" {
+		c.seq++
+		id = fmt.Sprintf("msg:%d", c.seq)
+	}
+	item := ChatItem{
 		ID:     id,
 		Kind:   ChatUser,
 		Text:   text,
 		Images: images,
-	})
+	}
+	if itemID != "" {
+		item.DocID = itemID
+	}
+	a.appendChatItem(c, item)
 	return id
 }
 

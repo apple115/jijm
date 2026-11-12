@@ -200,9 +200,15 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 	return req
 }
 
-// replayChatHistory starts the background read for one chat. The file read
-// runs off the UI thread; the result comes back through submit.
+// replayChatHistory starts the background read for one chat. An open local
+// document service is authoritative for conversation content; the Claude
+// transcript is only read when no local document is open (tests and the
+// pre-migration path).
 func (a *App) replayChatHistory(c *chatState) {
+	if a.localDocs != nil {
+		a.replayChatDocHistory(c)
+		return
+	}
 	req := a.beginChatHistory(c)
 	if req == nil {
 		return
@@ -465,15 +471,15 @@ func historyReplayable(c *chatState) bool {
 	return true
 }
 
-// hasHistoryRows reports whether a replayed transcript is already installed.
-// The hist: prefix is unique to replay rows, so live rows and run cards never
-// count.
+// hasHistoryRows reports whether a replay is already installed, whether it
+// came from a transcript (hist:) or from a chat document (doc:). Both prefixes
+// are unique to replay rows, so live rows and run cards never count.
 func hasHistoryRows(c *chatState) bool {
 	if c == nil {
 		return false
 	}
 	for _, it := range c.items {
-		if strings.HasPrefix(it.ID, historyRowPrefix) {
+		if strings.HasPrefix(it.ID, historyRowPrefix) || strings.HasPrefix(it.ID, docRowPrefix) {
 			return true
 		}
 	}

@@ -98,13 +98,7 @@ func Parse(r io.Reader) ([]Item, error) {
 		if tooLong {
 			skipped++
 		} else if len(line) > 0 {
-			line = bytes.TrimSpace(line)
-			if len(line) > 0 {
-				var l rawLine
-				if json.Unmarshal(line, &l) == nil {
-					items = append(items, l.items()...)
-				}
-			}
+			items = append(items, ParseLine(line)...)
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -115,6 +109,22 @@ func Parse(r io.Reader) ([]Item, error) {
 		}
 	}
 	return items, nil
+}
+
+// ParseLine parses one JSONL line, with or without its trailing newline, and
+// returns the replayable items it holds. Blank lines, malformed JSON and
+// lines of unknown types return nil. Parse uses it for every line, so a
+// caller that streams a file itself sees exactly the rows Parse would.
+func ParseLine(line []byte) []Item {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return nil
+	}
+	var l rawLine
+	if json.Unmarshal(line, &l) != nil {
+		return nil
+	}
+	return l.items()
 }
 
 // readLine reads one newline-terminated line, accumulating fragments because

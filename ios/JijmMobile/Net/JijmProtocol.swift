@@ -336,6 +336,11 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
     let questions: [ChatQuestionPayload]?
     /// What the person chose once the card settled, keyed by question text.
     let questionAnswers: [String: String]?
+    /// Host-owned execution state of a phone-queued row (spec 9). Only rows
+    /// the phone queued carry it.
+    let execState: String?
+    let execAttempt: Int?
+    let execError: String?
 
     init(
         id: String,
@@ -355,7 +360,10 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         hasImages: Bool? = nil,
         images: [ChatImageRefPayload]? = nil,
         questions: [ChatQuestionPayload]? = nil,
-        questionAnswers: [String: String]? = nil
+        questionAnswers: [String: String]? = nil,
+        execState: String? = nil,
+        execAttempt: Int? = nil,
+        execError: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -375,6 +383,9 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         self.images = images
         self.questions = questions
         self.questionAnswers = questionAnswers
+        self.execState = execState
+        self.execAttempt = execAttempt
+        self.execError = execError
     }
 
     enum CodingKeys: String, CodingKey {
@@ -392,6 +403,9 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
         case permissionError = "permission_error"
         case hasImages = "has_images"
         case questionAnswers = "question_answers"
+        case execState = "exec_state"
+        case execAttempt = "exec_attempt"
+        case execError = "exec_error"
     }
 
     init(from decoder: Decoder) throws {
@@ -420,6 +434,9 @@ struct ChatItemPayload: Codable, Equatable, Sendable {
             [String: String].self,
             forKey: .questionAnswers
         )
+        execState = try container.decodeIfPresent(String.self, forKey: .execState)
+        execAttempt = try container.decodeIfPresent(Int.self, forKey: .execAttempt)
+        execError = try container.decodeIfPresent(String.self, forKey: .execError)
     }
 }
 

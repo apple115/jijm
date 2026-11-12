@@ -8,6 +8,7 @@ struct ChatsView: View {
     @State private var isSearching = false
     @State private var searchText = ""
     @State private var showConnection = false
+    @State private var showHostPicker = false
     @State private var isCreatingChat = false
     @FocusState private var searchFocused: Bool
 
@@ -72,6 +73,22 @@ struct ChatsView: View {
             ConnectionView()
                 .jijmNoticeBanner()
         }
+        .confirmationDialog(
+            "选择 host",
+            isPresented: $showHostPicker,
+            titleVisibility: .visible
+        ) {
+            ForEach(model.newChatHostOptions) { host in
+                Button(hostOptionLabel(host)) {
+                    createChat(hostID: host.id)
+                }
+                .disabled(!host.isOnline)
+                .accessibilityIdentifier("chats.hostPicker.\(host.id)")
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("对话会绑定到所选的 host，之后不能切换。")
+        }
     }
 
     private func dayIdentifier(_ day: DayGroup) -> String {
@@ -113,12 +130,9 @@ struct ChatsView: View {
     }
 
     private var offlineText: String {
-        switch model.connection {
-        case .reconnecting(let attempt):
-            return "未连接 · 正在重试（第 \(attempt) 次）"
-        default:
-            return model.pairing == nil ? "未连接 · 显示上次同步的内容" : "未连接 Mac"
-        }
+        // A paired phone with restored content can read and write locally;
+        // retries add detail without replacing that promise.
+        model.offlineBannerText
     }
 
     // MARK: - Header
@@ -152,7 +166,7 @@ struct ChatsView: View {
             .accessibilityLabel("搜索对话")
 
             Button {
-                createChat()
+                createChatPressed()
             } label: {
                 Group {
                     if isCreatingChat {
@@ -288,7 +302,7 @@ struct ChatsView: View {
 
     private func chatRow(_ chat: ChatSummary) -> some View {
         HStack(alignment: .center, spacing: 11) {
-            StatusDot(kind: chat.status.dotKind)
+            StatusDot(kind: isWaitingForHost(chat) ? .idle : chat.status.dotKind)
                 .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -305,7 +319,9 @@ struct ChatsView: View {
                         ApprovalTag()
                     }
 
-                    if chat.status == .running {
+                    if isWaitingForHost(chat) {
+                        WaitingHostTag()
+                    } else if chat.status == .running {
                         RunningTag()
                     }
 
@@ -318,6 +334,10 @@ struct ChatsView: View {
                 }
 
                 HStack(spacing: 5) {
+                    if !chat.hostName.isEmpty {
+                        HostTag(name: chat.hostName, online: chat.hostOnline)
+                    }
+
                     Text(chat.project)
                         .font(Theme.mono(11))
                         .foregroundStyle(Theme.faint)
@@ -338,20 +358,37 @@ struct ChatsView: View {
         .accessibilityLabel(rowLabel(for: chat))
     }
 
+    /// A chat whose host is not connected has no live status to show: the
+    /// row says it is waiting instead of guessing.
+    private func isWaitingForHost(_ chat: ChatSummary) -> Bool {
+        !chat.hostID.isEmpty && !chat.hostOnline
+    }
+
     private func rowLabel(for chat: ChatSummary) -> String {
-        let status: String
+        var parts = [chat.title, chat.project]
+        if !chat.hostName.isEmpty {
+            parts.append("host \(chat.hostName)")
+        }
+        parts.append(chat.preview)
+        parts.append(chat.time)
+        if isWaitingForHost(chat) {
+            parts.append("等待 host")
+            return parts.joined(separator: "，")
+        }
         if chat.needsAnswer {
-            status = "需要你回答"
+            parts.append("需要你回答")
         } else {
             switch chat.status {
-            case .running: status = "运行中"
-            case .done: status = "已完成"
-            case .blocked: status = "待审批"
-            case .idle: status = "空闲"
+            case .running: parts.append("运行中")
+            case .done: parts.append("已完成")
+            case .blocked: parts.append("待审批")
+            case .idle: parts.append("空闲")
             }
         }
-        let approval = chat.needsApproval && !chat.needsAnswer && chat.status != .blocked ? "，待审批" : ""
-        return "\(chat.title)，\(chat.project)，\(chat.preview)，\(chat.time)，\(status)\(approval)"
+        if chat.needsApproval && !chat.needsAnswer && chat.status != .blocked {
+            parts.append("待审批")
+        }
+        return parts.joined(separator: "，")
     }
 
     private var emptyState: some View {
@@ -448,7 +485,7 @@ struct ChatsView: View {
                 .padding(.horizontal, 32)
 
             Button {
-                createChat()
+                createChatPressed()
             } label: {
                 HStack(spacing: 7) {
                     if isCreatingChat {
@@ -476,14 +513,74 @@ struct ChatsView: View {
         .accessibilityIdentifier("chats.none")
     }
 
-    private func createChat() {
+    /// One host keeps the one-tap flow; more than one opens the picker with
+    /// the last-used host first (spec 11.1).
+    private func createChatPressed() {
+        guard !isCreatingChat, model.connection.isReady else { return }
+        if model.newChatHostOptions.isEmpty {
+            createChat(hostID: nil)
+        } else {
+            showHostPicker = true
+        }
+    }
+
+    private func createChat(hostID: String?) {
         guard !isCreatingChat, model.connection.isReady else { return }
         isCreatingChat = true
         Task {
             defer { isCreatingChat = false }
-            if let chatID = await model.startNewChat(projectID: effectiveFilter.project) {
+            if let chatID = await model.newChat(
+                projectID: effectiveFilter.project,
+                hostID: hostID
+            ) {
                 onNewChat(chatID)
             }
         }
+    }
+
+    private func hostOptionLabel(_ host: HostEntry) -> String {
+        if !host.isOnline {
+            return "\(host.name) · 离线"
+        }
+        let suffix = host.id == model.lastUsedHostID ? " · 上次使用" : ""
+        return "\(host.name) · \(host.kindLabel)\(suffix)"
+    }
+}
+
+/// A quiet row label for the chat's bound host. The icon carries the meaning;
+/// the text only names the machine.
+private struct HostTag: View {
+    let name: String
+    let online: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 9))
+            Text(name)
+                .font(Theme.text(11))
+                .lineLimit(1)
+        }
+        .foregroundStyle(online ? Theme.faint : Theme.muted)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("host \(name)\(online ? "" : "，离线")")
+    }
+}
+
+/// “等待 host” replaces a live status badge while the bound host is offline.
+private struct WaitingHostTag: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "clock")
+                .font(.system(size: 9))
+            Text("等待 host")
+                .font(Theme.text(11, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .accessibilityLabel("等待 host")
     }
 }

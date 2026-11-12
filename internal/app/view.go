@@ -17,6 +17,7 @@ import (
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
 	a.applyTheme(c)
+	a.noteRenderedChat()
 	// Deletions confirmed earlier leave once their sidecar closed and the
 	// row has been visible long enough; this frame must already draw the
 	// list without them.
@@ -107,8 +108,9 @@ func (a *App) windowCell(c *ui.Context) {
 		ui.Spacer(c)
 		// The one always-present way to start a conversation. Cmd+N carries
 		// the same action; newChatForProject hands the composer the keyboard
-		// once the row exists.
-		sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘N）", a.stopping, a.newChat)
+		// once the row exists. The button also anchors the host picker a
+		// projectless new chat opens when remote hosts are paired.
+		a.newChatButton(c)
 	})
 }
 
@@ -659,6 +661,16 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 			}
 			if item.Text != "" {
 				ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(13).Selectable().TextColor(t.Text)
+			}
+			if label, tip := a.userMessageExecLabel(item); label != "" {
+				// A remote chat's row state is the host's execution state:
+				// compact and muted, with the failure detail in the tooltip.
+				stateRow := ui.Row(c).Gap(4).AlignItems(ui.Center).
+					Label("message state " + item.ID)
+				stateRow.Tooltip(tip)
+				stateRow.Children(func() {
+					ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				})
 			}
 			if item.Undelivered {
 				// The row stays so the message is not lost; the mark says

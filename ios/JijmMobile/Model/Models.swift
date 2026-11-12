@@ -42,6 +42,13 @@ struct ChatSummary: Identifiable, Hashable {
     var runID: String?
     var projectID: String = ""
     var updatedMS: Int64 = 0
+    /// The host this chat is bound to, empty for a phone-local placeholder.
+    var hostID: String = ""
+    /// The host's display name; empty when the row has no remote host.
+    var hostName: String = ""
+    /// Whether the bound host is connected now. A row whose host is offline
+    /// reads as “waiting for host” instead of a live status.
+    var hostOnline: Bool = true
 }
 
 // MARK: - Runs
@@ -132,6 +139,35 @@ struct GitDiffState: Equatable {
 
 // MARK: - Thread
 
+/// The phone's honest view of one message's progress. `pendingSync` exists
+/// only locally (the host has not seen the item); the rest mirror the
+/// host-owned `item.exec.state` in the chat document.
+enum ItemSyncStatus: Hashable {
+    case pendingSync
+    case queued
+    case waitingAttachment
+    case running
+    case done
+    case failed
+    case interrupted
+
+    var label: String {
+        switch self {
+        case .pendingSync: return "待同步"
+        case .queued: return "排队中"
+        case .waitingAttachment: return "等待附件"
+        case .running: return "运行中"
+        case .done: return "完成"
+        case .failed: return "失败"
+        case .interrupted: return "已中断"
+        }
+    }
+
+    var canRetry: Bool {
+        self == .failed || self == .interrupted
+    }
+}
+
 struct ChatMessage: Identifiable, Hashable {
     enum Kind: Hashable {
         case date(String)
@@ -157,6 +193,8 @@ struct ChatMessage: Identifiable, Hashable {
     var questions: [ChatQuestionPayload] = []
     /// Answers of a settled `.question` item, keyed by question text.
     var questionAnswers: [String: String] = [:]
+    /// Local execution status, when the item carries one.
+    var itemStatus: ItemSyncStatus?
 
     init(
         id: String,
@@ -166,7 +204,8 @@ struct ChatMessage: Identifiable, Hashable {
         permissionState: ApprovalState? = nil,
         images: [ChatImageRefPayload] = [],
         questions: [ChatQuestionPayload] = [],
-        questionAnswers: [String: String] = [:]
+        questionAnswers: [String: String] = [:],
+        itemStatus: ItemSyncStatus? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -176,6 +215,7 @@ struct ChatMessage: Identifiable, Hashable {
         self.images = images
         self.questions = questions
         self.questionAnswers = questionAnswers
+        self.itemStatus = itemStatus
     }
 }
 

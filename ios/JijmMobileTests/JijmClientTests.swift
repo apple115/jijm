@@ -8,6 +8,13 @@ struct CapturedRequest {
     let params: [String: Any]?
 }
 
+/// One scripted answer for a fake RPC. `result` mirrors a normal Go response;
+/// `error` mirrors `respondError` and carries the wire code.
+enum FakeRPCResponse {
+    case result([String: Any])
+    case error(code: String, message: String)
+}
+
 /// In-memory transport that completes the PSK welcome handshake like the Go
 /// server. A gated transport parks inside `connect` so a test can hold an
 /// attempt in flight and observe what the client does while it is stale.
@@ -39,6 +46,7 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     private var codecValue: JijmFrameCodec?
     private var requestsValue: [CapturedRequest] = []
     private var resultsValue: [String: Any] = [:]
+    private var respondersValue: [String: (CapturedRequest) -> FakeRPCResponse?] = [:]
     private var droppedMethodsValue: Set<String> = []
     private var gateSendsValue = false
     private var sendEntryCountValue = 0
@@ -107,6 +115,18 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
     func setResult(_ result: [String: Any], for method: String) {
         lock.lock()
         resultsValue[method] = result
+        lock.unlock()
+    }
+
+    /// Answers each request for `method` from the closure, letting a test
+    /// vary a response by sequence or byte range. Returning nil falls back to
+    /// `setResult` and the default empty object.
+    func setResponder(
+        for method: String,
+        _ responder: @escaping (CapturedRequest) -> FakeRPCResponse?
+    ) {
+        lock.lock()
+        respondersValue[method] = responder
         lock.unlock()
     }
 
@@ -323,8 +343,21 @@ final class FakeJijmTransport: JijmTransport, @unchecked Sendable {
         guard let id = object["id"] as? Int else { return }
         lock.lock()
         let result = resultsValue[captured.method] ?? [:]
+        let responder = respondersValue[captured.method]
         lock.unlock()
-        let response: [String: Any] = ["id": id, "ok": true, "result": result]
+        let response: [String: Any]
+        switch responder?(captured) {
+        case .result(let scripted):
+            response = ["id": id, "ok": true, "result": scripted]
+        case .error(let code, let message):
+            response = [
+                "id": id,
+                "ok": false,
+                "error": ["code": code, "message": message],
+            ]
+        case nil:
+            response = ["id": id, "ok": true, "result": result]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: response),
               let sealed = codec.seal(direction: .serverToClient, plaintext: data)
         else { return }
@@ -1607,6 +1640,7 @@ final class JijmClientTests: XCTestCase {
         try await client.send(
             text: "看图",
             chatID: "chat-a",
+            itemID: nil,
             images: [
                 ChatImageUpload(
                     name: "图片 1.jpg",
@@ -1649,6 +1683,29 @@ final class JijmClientTests: XCTestCase {
             request.params?["images"],
             "a text-only send must keep the original wire shape"
         )
+        XCTAssertNil(request.params?["item_id"])
+        await client.disconnect()
+    }
+
+    func testQueuedSendCarriesTheDocumentItemID() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.send(
+            text: "离线时写的",
+            chatID: "chat-a",
+            itemID: "0123456789abcdef",
+            images: []
+        )
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.send" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["item_id"] as? String, "0123456789abcdef")
+        XCTAssertEqual(request.params?["text"] as? String, "离线时写的")
         await client.disconnect()
     }
 
@@ -2397,6 +2454,412 @@ final class JijmClientTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
+    }
+
+    // MARK: - Blob RPC (spec 8.2/8.4)
+
+    /// AppModel and SyncSession reach the blob RPCs through `as? any
+    /// BlobClient`. That cast needs a nominal conformance; wire tests that
+    /// call `blobPut` on the concrete actor cannot catch its absence.
+    func testJijmClientConformsToBlobClient() {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        XCTAssertNotNil(
+            client as? any BlobClient,
+            "the real transport must satisfy the blob cast, or no upload runs"
+        )
+    }
+
+    func testBlobCheckSendsIDsAndReturnsMissing() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(["missing": ["bbbb"]], for: "blob.check")
+
+        let missing = try await client.blobCheck(ids: ["aaaa", "bbbb"])
+
+        XCTAssertEqual(missing, ["bbbb"])
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "blob.check" }
+        )
+        XCTAssertEqual(request.params?["ids"] as? [String], ["aaaa", "bbbb"])
+        await client.disconnect()
+    }
+
+    func testBlobPutChunksWithSequenceAndFinalFlag() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResponder(for: "blob.put") { request in
+            let seq = (request.params?["seq"] as? NSNumber)?.intValue ?? -1
+            return .result(["received": seq])
+        }
+
+        let data = Data(repeating: 0x2a, count: 2 * 512 * 1024 + 10)
+        let id = BlobStore.id(for: data)
+        try await client.blobPut(id: id, data: data)
+
+        let requests = transport.capturedRequests.filter { $0.method == "blob.put" }
+        XCTAssertEqual(requests.count, 3, "512 KiB chunks plus a short tail")
+        let transferIDs = Set(requests.compactMap { $0.params?["transfer_id"] as? String })
+        XCTAssertEqual(transferIDs.count, 1, "one upload uses one transfer id")
+        XCTAssertFalse(try XCTUnwrap(transferIDs.first).isEmpty)
+
+        var rebuilt = Data()
+        for (index, request) in requests.enumerated() {
+            XCTAssertEqual(request.params?["id"] as? String, id)
+            XCTAssertEqual((request.params?["seq"] as? NSNumber)?.intValue, index)
+            XCTAssertEqual(request.params?["final"] as? Bool, index == requests.count - 1)
+            let base64 = try XCTUnwrap(request.params?["data"] as? String)
+            let chunk = try XCTUnwrap(Data(base64Encoded: base64))
+            XCTAssertLessThanOrEqual(chunk.count, 512 * 1024)
+            rebuilt.append(chunk)
+        }
+        XCTAssertEqual(rebuilt, data)
+        await client.disconnect()
+    }
+
+    func testBlobPutResumesFromReceivedReply() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        var calls = 0
+        transport.setResponder(for: "blob.put") { request in
+            calls += 1
+            let seq = (request.params?["seq"] as? NSNumber)?.intValue ?? -1
+            // The server already holds chunk 1 on this connection; the next
+            // chunk to send is 2.
+            if calls == 1 { return .result(["received": 1]) }
+            return .result(["received": seq])
+        }
+
+        let data = Data(repeating: 0x17, count: 2 * 512 * 1024 + 10)
+        try await client.blobPut(id: BlobStore.id(for: data), data: data)
+
+        let requests = transport.capturedRequests.filter { $0.method == "blob.put" }
+        XCTAssertEqual(
+            requests.map { ($0.params?["seq"] as? NSNumber)?.intValue },
+            [0, 2],
+            "the reply's received value moves the upload past chunk 1"
+        )
+        XCTAssertEqual(requests.map { $0.params?["final"] as? Bool }, [false, true])
+        await client.disconnect()
+    }
+
+    func testBlobPutRestartsFromZeroAfterStorageFull() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        var calls = 0
+        transport.setResponder(for: "blob.put") { request in
+            calls += 1
+            if calls == 1 {
+                return .error(code: "storage_full", message: "disk full")
+            }
+            let seq = (request.params?["seq"] as? NSNumber)?.intValue ?? -1
+            return .result(["received": seq])
+        }
+
+        let data = Data(repeating: 0x5c, count: 512 * 1024 + 10)
+        try await client.blobPut(id: BlobStore.id(for: data), data: data)
+
+        let requests = transport.capturedRequests.filter { $0.method == "blob.put" }
+        XCTAssertEqual(
+            requests.map { ($0.params?["seq"] as? NSNumber)?.intValue },
+            [0, 0, 1],
+            "a refused transfer restarts at sequence zero"
+        )
+        XCTAssertEqual(requests.map { $0.params?["final"] as? Bool }, [false, false, true])
+        let transferIDs = requests.compactMap { $0.params?["transfer_id"] as? String }
+        XCTAssertNotEqual(
+            transferIDs[0], transferIDs[1],
+            "the restarted upload is a new transfer"
+        )
+        await client.disconnect()
+    }
+
+    func testBlobPutRejectsEmptyBlob() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+
+        do {
+            try await client.blobPut(id: BlobStore.id(for: Data()), data: Data())
+            XCTFail("an empty attachment must not be uploaded")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error.code, "bad_request")
+        }
+        XCTAssertTrue(
+            transport.capturedRequests.allSatisfy { $0.method != "blob.put" },
+            "nothing reaches the wire for an empty blob"
+        )
+        await client.disconnect()
+    }
+
+    func testBlobGetFollowsPagesToEOF() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let data = Data((0..<(300 * 1024)).map { UInt8($0 % 251) })
+        let id = BlobStore.id(for: data)
+        transport.setResponder(for: "blob.get") { request in
+            let offset = (request.params?["offset"] as? NSNumber)?.intValue ?? 0
+            let max = (request.params?["max"] as? NSNumber)?.intValue ?? 0
+            let end = min(offset + max, data.count)
+            return .result([
+                "data": data.subdata(in: offset..<end).base64EncodedString(),
+                "next": end,
+                "eof": end >= data.count,
+            ])
+        }
+
+        let fetched = try await client.blobGet(id: id)
+
+        XCTAssertEqual(fetched, data)
+        let requests = transport.capturedRequests.filter { $0.method == "blob.get" }
+        XCTAssertEqual(
+            requests.map { ($0.params?["offset"] as? NSNumber)?.intValue },
+            [0, 256 * 1024]
+        )
+        XCTAssertEqual(
+            requests.map { ($0.params?["max"] as? NSNumber)?.intValue },
+            [256 * 1024, 256 * 1024]
+        )
+        await client.disconnect()
+    }
+
+    func testBlobGetRejectsHashMismatch() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let expected = BlobStore.id(for: Data("expected".utf8))
+        transport.setResponder(for: "blob.get") { _ in
+            .result([
+                "data": Data("tampered".utf8).base64EncodedString(),
+                "next": 8,
+                "eof": true,
+            ])
+        }
+
+        do {
+            _ = try await client.blobGet(id: expected)
+            XCTFail("bytes that do not hash to the id must never be stored")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error.code, "blob_hash_mismatch")
+        }
+        await client.disconnect()
+    }
+
+    func testBlobWantedEventDecodesIDs() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        let expectation = expectation(description: "blob.wanted")
+        let capture = BlobWantedCapture()
+        let listener = Task {
+            for await event in client.events {
+                if case .blobWanted(let ids) = event {
+                    capture.store(ids)
+                    expectation.fulfill()
+                    return
+                }
+            }
+        }
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.emitEvent("blob.wanted", data: ["ids": ["aaaa", "bbbb"]])
+
+        await fulfillment(of: [expectation], timeout: 3)
+        listener.cancel()
+        XCTAssertEqual(capture.ids, ["aaaa", "bbbb"])
+        await client.disconnect()
+    }
+
+    // MARK: - Document sync paging
+
+    /// A large logical reply travels as several `sync` results with
+    /// `more: true`; the client follows the empty-message continuations and
+    /// returns one array whose payloads are byte-identical to the host's.
+    func testSyncReassemblesRepliesDeliveredInPages() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+
+        let letters = ["A", "B", "C"]
+        let payloads = (0..<3).map { index in
+            String(repeating: letters[index], count: 1_046_000)
+        }
+        let pages: [[[String: Any]]] = payloads.map {
+            [["type": SyncMessageType.snapshot, "payload": ["text": $0]]]
+        }
+        let pageIndex = LockedPageIndex()
+        transport.setResponder(for: "sync") { _ in
+            let index = pageIndex.next()
+            guard index < pages.count else { return nil }
+            return .result([
+                "messages": pages[index],
+                "more": index < pages.count - 1,
+            ])
+        }
+
+        let reply = try await client.sync(messages: [
+            try SyncMessage.make(
+                SyncMessageType.hello,
+                SyncHello(schema: 1, workspaceId: "w", deviceId: "d", docs: [:])
+            )
+        ])
+
+        XCTAssertEqual(reply.count, 3)
+        XCTAssertEqual(
+            reply.map(\.payload),
+            payloads.map { .object(["text": .string($0)]) },
+            "each page's payload must survive the round trip byte-identically"
+        )
+        XCTAssertEqual(pageIndex.value, 3, "more:true was followed twice")
+
+        let requests = transport.capturedRequests.filter { $0.method == "sync" }
+        XCTAssertEqual(requests.count, 3)
+        for request in requests.dropFirst() {
+            let sent = try XCTUnwrap(
+                request.params?["messages"] as? [[String: Any]]
+            )
+            XCTAssertTrue(
+                sent.isEmpty,
+                "a reply-page continuation carries no messages"
+            )
+        }
+        await client.disconnect()
+    }
+
+    /// The whole batch cannot ride one request: each message over the page
+    /// budget travels in its own request, in order and never split.
+    func testSyncSplitsLargeOutboundBatchesIntoRequests() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResponder(for: "sync") { _ in
+            .result(["messages": [], "more": false])
+        }
+
+        let body = String(repeating: "x", count: 600 * 1024)
+        let messages = (0..<4).map { _ in
+            SyncMessage(type: SyncMessageType.push, payload: .object([
+                "doc": .string("chat-c"),
+                "padding": .string(body),
+            ]))
+        }
+        let reply = try await client.sync(messages: messages)
+
+        XCTAssertTrue(reply.isEmpty)
+        let requests = transport.capturedRequests.filter { $0.method == "sync" }
+        XCTAssertEqual(
+            requests.count, 4,
+            "a batch over the request budget must be split"
+        )
+        for request in requests {
+            let sent = try XCTUnwrap(
+                request.params?["messages"] as? [[String: Any]]
+            )
+            XCTAssertEqual(sent.count, 1, "an oversized message travels alone")
+            XCTAssertEqual(sent[0]["type"] as? String, SyncMessageType.push)
+        }
+        await client.disconnect()
+    }
+
+    /// A small hello keeps its one logical reply: one request, one plan.
+    func testSyncSmallBatchStaysOneRequest() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResponder(for: "sync") { _ in
+            .result(["messages": [
+                ["type": SyncMessageType.plan, "payload": ["docs": []]],
+            ]])
+        }
+
+        let reply = try await client.sync(messages: [
+            try SyncMessage.make(
+                SyncMessageType.hello,
+                SyncHello(schema: 1, workspaceId: "w", deviceId: "d", docs: [:])
+            )
+        ])
+
+        XCTAssertEqual(reply.map(\.type), [SyncMessageType.plan])
+        let requests = transport.capturedRequests.filter { $0.method == "sync" }
+        XCTAssertEqual(requests.count, 1)
+        let sent = try XCTUnwrap(requests[0].params?["messages"] as? [[String: Any]])
+        XCTAssertEqual(sent.count, 1)
+        await client.disconnect()
+    }
+}
+
+/// Advances once per scripted sync reply page.
+private final class LockedPageIndex: @unchecked Sendable {
+    private let lock = NSLock()
+    private var index = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return index
+    }
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = index
+        index += 1
+        return current
+    }
+}
+
+private final class BlobWantedCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: [String]?
+
+    var ids: [String]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func store(_ ids: [String]) {
+        lock.lock()
+        value = ids
+        lock.unlock()
     }
 }
 

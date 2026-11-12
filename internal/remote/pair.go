@@ -111,17 +111,31 @@ func (p PendingPairing) Expired(now time.Time) bool {
 // Relay and Room name an optional WSS relay endpoint. When Relay is set the
 // phone may connect through it, and Hosts may be empty; when both are empty
 // the URI is exactly the direct-only link it has always been.
+//
+// WorkspaceID, HostID and HostKind are the optional M5 identity: the
+// workspace document the phone joins, this host's document id and its role.
+// They travel together. A link without any of them is an old link and still
+// parses. Hosts stays the transport address list; HostID is never one of
+// those addresses.
 type Pairing struct {
-	Version         int
-	DeviceID        string
-	DeviceName      string
-	CertFingerprint string
-	PSK             []byte
-	Port            int
-	Hosts           []string
-	Relay           string
-	Room            string
+	Version         int      `json:"version"`
+	DeviceID        string   `json:"device_id"`
+	DeviceName      string   `json:"device_name"`
+	CertFingerprint string   `json:"cert_fingerprint"`
+	PSK             []byte   `json:"psk"`
+	Port            int      `json:"port"`
+	Hosts           []string `json:"hosts,omitempty"`
+	Relay           string   `json:"relay,omitempty"`
+	Room            string   `json:"room,omitempty"`
+	WorkspaceID     string   `json:"workspace,omitempty"`
+	HostID          string   `json:"host,omitempty"`
+	HostKind        string   `json:"kind,omitempty"`
 }
+
+// Host kinds a pairing link may name. A Mac and a Linux host both execute;
+// vps is the same Linux build deployed remotely. Keep this list aligned with
+// the spec's host roles.
+var pairingHostKinds = map[string]bool{"macos": true, "linux": true, "vps": true}
 
 func validatePairing(p Pairing) error {
 	if p.Version != ProtocolVersion {
@@ -158,7 +172,40 @@ func validatePairing(p Pairing) error {
 			return errors.New("remote: pairing has an empty host")
 		}
 	}
+	identity := p.WorkspaceID != "" || p.HostID != "" || p.HostKind != ""
+	if identity {
+		if p.WorkspaceID == "" {
+			return errors.New("remote: pairing identity has no workspace id")
+		}
+		if p.HostID == "" {
+			return errors.New("remote: pairing identity has no host id")
+		}
+		if p.HostKind == "" {
+			return errors.New("remote: pairing identity has no host kind")
+		}
+		if !pairingHostKinds[p.HostKind] {
+			return fmt.Errorf("remote: pairing host kind %q is not macos, linux or vps", p.HostKind)
+		}
+	}
 	return nil
+}
+
+// isDocumentHostID reports whether a host-list value is a document host id
+// rather than a transport address. The new link carries the id under both
+// host_id and the first host value, so an older parser that only knows host
+// still sees it; a 16-lowercase-hex value next to workspace/kind is the id.
+// Old links have neither workspace nor kind, so their host values are always
+// addresses.
+func isDocumentHostID(v string) bool {
+	if len(v) != 16 {
+		return false
+	}
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func validFingerprint(fp string) bool {
@@ -218,6 +265,13 @@ func validateRelayBase(raw string) error {
 }
 
 // PairingURI renders the pairing as jijm://pair?v=1&device_id=...&host=...
+//
+// host is the transport address list that phones have always dialed. When
+// the pairing carries document identity, the host id is also the first host
+// value and is repeated under host_id: a peer that only reads host (the
+// pre-M5 shape) sees the id rather than needing a new key, and this parser
+// uses host_id to keep the id out of the address list. workspace and kind
+// are plain optional parameters.
 func PairingURI(p Pairing) (string, error) {
 	p.Relay = canonicalRelayBase(p.Relay)
 	if err := validatePairing(p); err != nil {
@@ -230,8 +284,21 @@ func PairingURI(p Pairing) (string, error) {
 	q.Set("port", strconv.Itoa(p.Port))
 	q.Set("fp", strings.ToLower(p.CertFingerprint))
 	q.Set("psk", base64.RawURLEncoding.EncodeToString(p.PSK))
+	if p.HostID != "" {
+		// The identity-first host value lets a parser that only knows the
+		// old host key find the host id, while host_id makes the split
+		// unambiguous for this parser.
+		q.Add("host", p.HostID)
+		q.Set("host_id", p.HostID)
+	}
 	for _, host := range p.Hosts {
 		q.Add("host", host)
+	}
+	if p.WorkspaceID != "" {
+		q.Set("workspace", p.WorkspaceID)
+	}
+	if p.HostKind != "" {
+		q.Set("kind", p.HostKind)
 	}
 	if p.Relay != "" {
 		q.Set("relay", p.Relay)
@@ -271,7 +338,38 @@ func ParsePairingURI(raw string) (Pairing, error) {
 	if err != nil {
 		return Pairing{}, fmt.Errorf("remote: decode pairing psk: %w", err)
 	}
-	hosts := q["host"]
+	hosts := append([]string(nil), q["host"]...)
+	workspaceID, hostID, hostKind := q.Get("workspace"), q.Get("host_id"), q.Get("kind")
+	if q.Has("workspace") && workspaceID == "" {
+		return Pairing{}, errors.New("remote: pairing has an empty workspace id")
+	}
+	if q.Has("host_id") && hostID == "" {
+		return Pairing{}, errors.New("remote: pairing has an empty host id")
+	}
+	if q.Has("kind") && hostKind == "" {
+		return Pairing{}, errors.New("remote: pairing has an empty host kind")
+	}
+	if hostID == "" && !q.Has("host_id") && (workspaceID != "" || hostKind != "") {
+		// A link from a peer that only knows the contract's host parameter:
+		// the document id is the one 16-hex host value, never an address.
+		for i, host := range hosts {
+			if !isDocumentHostID(host) {
+				continue
+			}
+			hostID = host
+			hosts = append(hosts[:i], hosts[i+1:]...)
+			break
+		}
+	}
+	if hostID != "" {
+		kept := hosts[:0]
+		for _, host := range hosts {
+			if host != hostID {
+				kept = append(kept, host)
+			}
+		}
+		hosts = kept
+	}
 	p := Pairing{
 		Version:         version,
 		DeviceID:        deviceID,
@@ -282,6 +380,9 @@ func ParsePairingURI(raw string) (Pairing, error) {
 		Hosts:           hosts,
 		Relay:           canonicalRelayBase(q.Get("relay")),
 		Room:            q.Get("room"),
+		WorkspaceID:     workspaceID,
+		HostID:          hostID,
+		HostKind:        hostKind,
 	}
 	if err := validatePairing(p); err != nil {
 		return Pairing{}, err

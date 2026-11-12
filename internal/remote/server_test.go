@@ -15,11 +15,14 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+
+	"jijm/internal/localsync"
 )
 
 type sendCall struct {
 	chatID string
 	text   string
+	itemID string
 	images []ChatImageUpload
 }
 
@@ -76,9 +79,23 @@ type fakeBackend struct {
 	gitDiffErr    error
 	gitDiffCalls  []GitEntry
 
+	filesList      FilesListResult
+	filesListErr   error
+	filesListCalls []filesListCall
+	filesRead      FilesReadResult
+	filesReadErr   error
+	filesReadCalls []filesReadCall
+
 	chatImage      ChatImageResult
 	chatImageErr   error
 	chatImageCalls []chatImageCall
+
+	blobs        map[string][]byte
+	blobCheckErr error
+	blobPutErr   error
+	blobGetErr   error
+	blobPuts     []blobPutCall
+	blobGets     []blobGetCall
 
 	shellStatus     ShellStatusResult
 	shellText       string
@@ -92,6 +109,15 @@ type fakeBackend struct {
 	shellInputErr   error
 	shellKeyCalls   [][]string
 	shellKeysErr    error
+
+	// syncEngine, when set, backs the sync method; syncErr forces a failure.
+	// syncOut, when non-nil, is returned verbatim instead of running an
+	// engine, so a test can hand the server an arbitrary reply size.
+	syncEngine  *localsync.Engine
+	syncOut     []localsync.Message
+	syncErr     error
+	syncDevices []string
+	syncBatches [][]localsync.Message
 }
 
 // shellInputCall is one shell.input request as the backend saw it.
@@ -104,6 +130,31 @@ type chatImageCall struct {
 	chatID string
 	itemID string
 	index  int
+}
+
+// filesListCall is one files.list request as the backend saw it.
+type filesListCall struct {
+	projectID string
+	dir       string
+}
+
+// filesReadCall is one files.read request as the backend saw it.
+type filesReadCall struct {
+	projectID string
+	path      string
+}
+
+// blobPutCall is one complete blob the server handed to the backend.
+type blobPutCall struct {
+	id   string
+	data []byte
+}
+
+// blobGetCall is one blob.get page request as the backend saw it.
+type blobGetCall struct {
+	id     string
+	offset int64
+	max    int
 }
 
 func newFakeBackend() *fakeBackend {
@@ -196,13 +247,13 @@ func (b *fakeBackend) SubscribeChat(chatID string) error {
 	return nil
 }
 
-func (b *fakeBackend) Send(chatID, text string, images []ChatImageUpload) error {
+func (b *fakeBackend) Send(chatID, text, itemID string, images []ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.sendErr != nil {
 		return b.sendErr
 	}
-	sent := sendCall{chatID: chatID, text: text}
+	sent := sendCall{chatID: chatID, text: text, itemID: itemID}
 	for _, img := range images {
 		sent.images = append(sent.images, ChatImageUpload{
 			Name:      img.Name,
@@ -376,6 +427,26 @@ func (b *fakeBackend) GitDiff(projectID string, entry GitEntry) (GitFileDiffResu
 	return b.gitDiff, nil
 }
 
+func (b *fakeBackend) FilesList(projectID, dir string) (FilesListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.filesListCalls = append(b.filesListCalls, filesListCall{projectID: projectID, dir: dir})
+	if b.filesListErr != nil {
+		return FilesListResult{}, b.filesListErr
+	}
+	return b.filesList, nil
+}
+
+func (b *fakeBackend) FilesRead(projectID, path string) (FilesReadResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.filesReadCalls = append(b.filesReadCalls, filesReadCall{projectID: projectID, path: path})
+	if b.filesReadErr != nil {
+		return FilesReadResult{}, b.filesReadErr
+	}
+	return b.filesRead, nil
+}
+
 func (b *fakeBackend) ChatImage(chatID, itemID string, index int) (ChatImageResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -413,10 +484,113 @@ func (b *fakeBackend) answerWrites() []answerCall {
 	return append([]answerCall(nil), b.answerCalls...)
 }
 
+// BlobCheck reports the requested ids the fake store does not hold.
+func (b *fakeBackend) BlobCheck(ids []string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blobCheckErr != nil {
+		return nil, b.blobCheckErr
+	}
+	var missing []string
+	for _, id := range ids {
+		if _, ok := b.blobs[id]; !ok {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// BlobPut stores one assembled blob and records the call.
+func (b *fakeBackend) BlobPut(id string, data []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blobPutErr != nil {
+		return b.blobPutErr
+	}
+	b.blobPuts = append(b.blobPuts, blobPutCall{id: id, data: append([]byte(nil), data...)})
+	if b.blobs == nil {
+		b.blobs = map[string][]byte{}
+	}
+	b.blobs[id] = append([]byte(nil), data...)
+	return nil
+}
+
+// BlobGet serves one page from the fake store.
+func (b *fakeBackend) BlobGet(id string, offset int64, max int) (BlobGetResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.blobGets = append(b.blobGets, blobGetCall{id: id, offset: offset, max: max})
+	if b.blobGetErr != nil {
+		return BlobGetResult{}, b.blobGetErr
+	}
+	data, ok := b.blobs[id]
+	if !ok {
+		return BlobGetResult{}, ErrUnknownBlob
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > int64(len(data)) {
+		offset = int64(len(data))
+	}
+	end := offset + int64(max)
+	if end > int64(len(data)) {
+		end = int64(len(data))
+	}
+	return BlobGetResult{
+		Data: append([]byte(nil), data[offset:end]...),
+		Next: end,
+		EOF:  end >= int64(len(data)),
+	}, nil
+}
+
+// Sync records the authenticated device and, when an engine is configured,
+// answers with the engine's replies.
+func (b *fakeBackend) Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error) {
+	b.mu.Lock()
+	b.syncDevices = append(b.syncDevices, deviceID)
+	b.syncBatches = append(b.syncBatches, append([]localsync.Message(nil), messages...))
+	engine, fixed, err := b.syncEngine, b.syncOut, b.syncErr
+	b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if fixed != nil {
+		return append([]localsync.Message(nil), fixed...), nil
+	}
+	if engine == nil {
+		return []localsync.Message{}, nil
+	}
+	var out []localsync.Message
+	for _, msg := range messages {
+		replies, err := engine.Handle(msg)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, replies...)
+	}
+	return out, nil
+}
+
 func (b *fakeBackend) setSnapshot(s Snapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot = s
+}
+
+// setSyncOut makes Sync return messages verbatim instead of running an
+// engine, so a test can control the reply size.
+func (b *fakeBackend) setSyncOut(messages []localsync.Message) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.syncOut = append([]localsync.Message(nil), messages...)
+}
+
+// syncCallCount reports how many batches reached the backend.
+func (b *fakeBackend) syncCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.syncDevices)
 }
 
 func (b *fakeBackend) calls() (subscribed []string, requested []string, sends []sendCall, approvals []approvalCall, interrupts []string) {
@@ -815,6 +989,22 @@ func TestServerChatSendAndErrors(t *testing.T) {
 	if len(sends) != 1 || sends[0].chatID != "chat-1" || sends[0].text != "hello" || len(sends[0].images) != 0 {
 		t.Fatalf("sends = %+v", sends)
 	}
+	resp = client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1", "text": "queued", "item_id": "abc123",
+	})
+	if !resp.OK {
+		t.Fatalf("chat.send with item_id failed: %+v", resp.Error)
+	}
+	_, _, sends, _, _ = backend.calls()
+	if len(sends) != 2 || sends[1].itemID != "abc123" {
+		t.Fatalf("sends = %+v", sends)
+	}
+	resp = client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1", "text": "bad", "item_id": "../escape",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("invalid item_id response = %+v", resp)
+	}
 	backend.setSendErr(ErrBusy)
 	resp = client.request(t, "chat.send", map[string]any{"chat_id": "chat-1", "text": "again"})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "busy" {
@@ -1168,6 +1358,42 @@ func TestServerPairingURI(t *testing.T) {
 	}
 	if _, err := srv.PairingURI("missing", "iPhone", []string{"127.0.0.1"}); err == nil {
 		t.Fatal("PairingURI accepted an unknown device")
+	}
+}
+
+// TestServerPairingURICarriesWorkspaceIdentity covers the GUI pairing modal:
+// the listener's own link names the workspace, host and kind so a phone can
+// join this host's document set instead of minting another workspace.
+func TestServerPairingURICarriesWorkspaceIdentity(t *testing.T) {
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:        "127.0.0.1:0",
+		Port:        DefaultPort,
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		Devices:     []Device{device},
+		WorkspaceID: "0123456789abcdef",
+		HostID:      "fedcba9876543210",
+		HostKind:    "macos",
+	}, newFakeBackend(), func(fn func()) { fn() })
+	uri, err := srv.PairingURI(device.ID, "iPhone", []string{"192.168.1.10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := ParsePairingURI(uri)
+	if err != nil {
+		t.Fatalf("parse %q: %v", uri, err)
+	}
+	if pairing.WorkspaceID != "0123456789abcdef" ||
+		pairing.HostID != "fedcba9876543210" || pairing.HostKind != "macos" {
+		t.Fatalf("pairing identity = %q/%q/%q", pairing.WorkspaceID, pairing.HostID, pairing.HostKind)
 	}
 }
 

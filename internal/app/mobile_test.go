@@ -217,7 +217,7 @@ func TestSendToChatLeavesDraftAlone(t *testing.T) {
 	orch := &fakeOrch{turns: make(chan string, 1)}
 	c.orch = orch
 
-	if err := a.sendToChat(c, "hello from phone", nil); err != nil {
+	if err := a.sendToChat(c, "hello from phone", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if a.draft != "desktop draft" || len(a.draftImages) != 1 || c.draft != "chat draft" {
@@ -239,18 +239,18 @@ func TestSendToChatLeavesDraftAlone(t *testing.T) {
 	}
 
 	c.sending = true
-	if err := a.sendToChat(c, "again", nil); !errors.Is(err, remote.ErrBusy) {
+	if err := a.sendToChat(c, "again", nil, ""); !errors.Is(err, remote.ErrBusy) {
 		t.Fatalf("busy error = %v", err)
 	}
 	c.sending = false
 
 	other := newChatState("chat 2", "")
 	a.chats = append(a.chats, other)
-	if err := a.sendToChat(other, "no sidecar", nil); !errors.Is(err, remote.ErrNotReady) {
+	if err := a.sendToChat(other, "no sidecar", nil, ""); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("not ready error = %v", err)
 	}
 
-	if err := a.Send("missing", "hi", nil); !errors.Is(err, remote.ErrUnknownChat) {
+	if err := a.Send("missing", "hi", "", nil); !errors.Is(err, remote.ErrUnknownChat) {
 		t.Fatalf("unknown chat error = %v", err)
 	}
 }

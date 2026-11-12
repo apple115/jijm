@@ -119,6 +119,11 @@ type computerPanelState struct {
 	// a goroutine and App.submit.
 	goAsync func(func())
 	post    func(func())
+
+	// remote is the Computer tab of a remote chat (spec 11.2): the windows,
+	// permissions and picture come from the chat's host over the live link.
+	// It shares this panel's slot but none of the local capture's state.
+	remote remoteComputerState
 }
 
 // computerManager makes the manager on first use and starts its lifetime.
@@ -163,6 +168,11 @@ func (a *App) computerPostUI(fn func()) {
 // computerRefresh lists the windows again. A refresh already in flight is
 // left to finish, and its answer is dropped if another one started later.
 func (a *App) computerRefresh() {
+	// Computer is a live view of the chat's host; a remote chat has no
+	// local capture to refresh.
+	if a.chatIsRemote(a.active()) {
+		return
+	}
 	p := &a.computer
 	if p.loading {
 		return
@@ -294,6 +304,13 @@ func (a *App) computerPanelShowingMirror() bool {
 // Computer tab. The owner's capture keeps running; a panel that is not the
 // owner only drops its own drawing.
 func (a *App) leaveComputerPanel() {
+	if a.chatIsRemote(a.active()) {
+		// A remote host must never keep watching a window for a tab that is
+		// no longer drawn; reopening resumes with a fresh list and watch.
+		// The local mirror below still stops: a chat can switch to a remote
+		// host with a capture from its local phase still running.
+		a.pauseRemoteComputer()
+	}
 	if !a.computerPanelOwnedByActive() {
 		a.computer.mirroring = false
 		a.clearComputerPicture()
@@ -306,6 +323,9 @@ func (a *App) leaveComputerPanel() {
 // keeps capturing and keeps its window list; only the owner's panel is
 // reset along with the column.
 func (a *App) closeComputerPanel() {
+	if a.chatIsRemote(a.active()) {
+		a.pauseRemoteComputer()
+	}
 	if !a.computerPanelOwnedByActive() {
 		a.computer.mirroring = false
 		a.clearComputerPicture()
@@ -356,6 +376,7 @@ func (a *App) resetComputer() {
 
 // stopComputer ends the manager's lifetime when the app exits.
 func (a *App) stopComputer() {
+	a.stopRemoteComputer()
 	a.mobileComputer.stopStream()
 	a.resetComputer()
 	if manager := a.computerManagerIfAny(); manager != nil {
@@ -364,6 +385,13 @@ func (a *App) stopComputer() {
 }
 
 func (a *App) computerPanelView(c *ui.Context) {
+	if a.chatIsRemote(a.active()) {
+		// A remote chat's Computer tab is a view of the host's window, not
+		// this Mac's; it must not touch the local capture at all.
+		a.remoteComputerPanelView(c)
+		return
+	}
+	a.stopRemoteComputer()
 	a.computerAdoptSharedMirror()
 	a.computerSyncFrame()
 	perms, _ := a.computerManager().Status()

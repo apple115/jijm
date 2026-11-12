@@ -173,6 +173,10 @@ type terminalPanelState struct {
 	retries    int
 	retryTimer *time.Timer
 
+	// remote is the Terminal tab's projection of a remote chat's run
+	// terminal, fed by the live link instead of an hc attach stream.
+	remote remoteTerminalState
+
 	// attach, newTerm and post are test seams. Production leaves them nil
 	// and uses a.hc, terminal.New and a.submit.
 	attach  terminalAttachFunc
@@ -246,6 +250,15 @@ func (a *App) terminalTarget() (Run, bool) {
 // closed or race the panel's own bounded reconnect.
 func (a *App) syncTerminalPanel() {
 	defer a.syncTerminalWorkspace()
+	// A remote chat's terminal lives on its host. Never attach a local
+	// worker stream while that chat is active; the live link's watch is the
+	// panel's source instead.
+	if a.chatIsRemote(a.active()) {
+		a.stopTerminal()
+		a.syncRemoteTerminal()
+		return
+	}
+	a.stopRemoteTerminal()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		a.stopTerminal()
 		return
@@ -589,6 +602,10 @@ func (a *App) toggleTerminalObserveFor(t *terminalPanelState) {
 // terminalPanelView is the Terminal tab: one head that names and switches
 // the run, then the live surface and, when wide, a fixed companion.
 func (a *App) terminalPanelView(c *ui.Context) {
+	if a.chatIsRemote(a.active()) {
+		a.remoteTerminalPanelView(c)
+		return
+	}
 	a.setTerminalWorkspaceWide(a.inspectorWide(c))
 	a.syncTerminalPanel()
 	a.terminalPanelHead(c)

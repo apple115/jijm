@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -264,8 +267,12 @@ func (a *App) SubscribeChat(chatID string) error {
 
 // Send delivers a message from the phone. Uploads become in-memory
 // attachments; their bytes stay in RAM and user-row chat.image serves them
-// back. It never writes the desktop draft.
-func (a *App) Send(chatID, text string, uploads []remote.ChatImageUpload) error {
+// back. It never writes the desktop draft. itemID, when set, is the phone's
+// document item id: the host writes the row under that id so the phone can
+// merge it with the copy it queued offline instead of showing it twice. A
+// repeated send of an item the host already accepted is acknowledged without
+// executing it again.
+func (a *App) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
 	c := a.chatByID(chatID)
 	if c == nil {
 		return remote.ErrUnknownChat
@@ -283,18 +290,81 @@ func (a *App) Send(chatID, text string, uploads []remote.ChatImageUpload) error 
 			})
 		}
 	}
-	return a.sendToChat(c, text, images)
+	return a.sendToChat(c, text, images, itemID)
 }
 
 // sendToChat queues one turn for a specific chat without touching the
 // composer draft. Text may be empty when the turn carries images.
-func (a *App) sendToChat(c *chatState, text string, images []ChatImage) error {
+//
+// itemID, when set and a document layer is open, names a row the phone has
+// already written into its own chat document. The host never creates that
+// row: until the item.add has synced the call fails with the retryable
+// remote.ErrNotReady, and afterwards it runs the stored row in place. Only a
+// row with no exec state runs; a queued, waiting_blob, running, done, error
+// or interrupted row is left to the executor, where item.retry is the only
+// way to re-queue a failed or interrupted turn. Without a document layer,
+// and for the legacy itemID == "" inline path, the turn still writes its own
+// row.
+func (a *App) sendToChat(c *chatState, text string, images []ChatImage, itemID string) error {
 	text = strings.TrimSpace(text)
 	if c == nil || a.chatByID(c.meta.ID) != c {
 		return remote.ErrUnknownChat
 	}
 	if text == "" && len(images) == 0 {
 		return nil
+	}
+	if itemID != "" && a.localDocs != nil {
+		// The phone re-sends its queued item after a reconnect. Never append
+		// a copy of a row only the phone's document holds: that row would be
+		// authored by this device while the phone's item.add stays
+		// phone-authored, and first-writer-wins per replica would leave the
+		// two copies disagreeing on author, HLC and created_ms forever.
+		// Without a document layer (another jijm process owns the directory)
+		// there is no stored state to consult; the mark* helpers are
+		// nil-safe, so the turn still runs normally.
+		state, exists, err := a.localDocs.ChatItemExec(c.meta.ID, itemID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			// The phone's own document already holds the row; let it retry
+			// after the document sync lands instead of fabricating one here.
+			return remote.ErrNotReady
+		}
+		if len(images) > 0 {
+			// The document carries only content addresses. A re-send is the
+			// existing way bytes reach the host, so store them before the
+			// state check: an item in waiting_blob can then run, and an item
+			// the executor has not claimed yet has its bytes on hand.
+			if err := a.localDocs.putChatBlobs(c.meta.ID, images); err != nil {
+				return err
+			}
+		}
+		if state != "" {
+			// The executor owns every row that has an exec state. queued,
+			// waiting_blob and running are in flight, done is settled, and
+			// error or interrupted wait for item.retry; a chat.send must not
+			// restart any of them behind the person's back.
+			return nil
+		}
+		// A row restored from a document carries msg:<doc id> as its
+		// projection id. The phone sent it under the document id, so adopt
+		// that id before the turn: the queued/running/done writes must land
+		// on this same row.
+		adoptPhoneRowID(c, itemID)
+		// The row exists but never ran (for example the host restarted
+		// between syncing it and starting the turn): execute in place.
+		if !c.sending && (c.orch != nil || a.runCtx != nil) {
+			c.pending = append(c.pending, pendingTurn{
+				text: text, images: images, id: itemID, phone: true,
+			})
+			a.beginPhoneTurn(c)
+			return nil
+		}
+		if c.sending {
+			return remote.ErrBusy
+		}
+		return remote.ErrNotReady
 	}
 	a.adoptLegacyOrch(c)
 	if c.sending {
@@ -304,7 +374,7 @@ func (a *App) sendToChat(c *chatState, text string, images []ChatImage) error {
 		return remote.ErrNotReady
 	}
 	c.busyNotified = false
-	a.sendTurn(c, text, images)
+	a.sendTurnFor(c, text, images, itemID)
 	return nil
 }
 
@@ -441,6 +511,226 @@ func (a *App) remoteProjectName(projectID string) string {
 	return ""
 }
 
+// remoteFileProject resolves the local directory a files RPC may browse. The
+// App's project list is UI state, so the lookup is posted to the UI thread and
+// waited for, exactly like the Git reads. A project whose path lives on
+// another machine, or whose workspace row is bound to another host, is not
+// this host's to serve.
+func (a *App) remoteFileProject(projectID string) (string, error) {
+	type target struct {
+		root string
+		err  error
+	}
+	ch := make(chan target, 1)
+	a.submit(func() {
+		p, ok := a.projectByID(projectID)
+		if !ok || p.Host() != "local" || strings.TrimSpace(p.Path) == "" {
+			ch <- target{err: remote.ErrUnknownProject}
+			return
+		}
+		if hostID, _ := a.projectHostBinding(projectID); hostID != "" && hostID != a.localDeviceID() {
+			ch <- target{err: remote.ErrUnknownProject}
+			return
+		}
+		ch <- target{root: p.Path}
+	})
+	select {
+	case t := <-ch:
+		return t.root, t.err
+	case <-time.After(remoteGitCaptureTimeout):
+		return "", remote.ErrNotReady
+	}
+}
+
+// projectHostBinding is localDocs.ChatHostBinding that tolerates a document
+// service that is not open: without one every project is this host's.
+func (a *App) projectHostBinding(projectID string) (hostID, name string) {
+	if a.localDocs == nil {
+		return "", ""
+	}
+	return a.localDocs.ChatHostBinding(projectID)
+}
+
+// filesRelPath validates a client-supplied project-relative path. It refuses
+// absolute paths, NUL bytes and any ".." component before the path reaches
+// the filesystem. The result is slash-separated and clean; empty means the
+// project root.
+func filesRelPath(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if strings.IndexByte(raw, 0) >= 0 || strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) {
+		return "", remote.ErrFileInvalid
+	}
+	for _, part := range strings.Split(raw, "/") {
+		if part == ".." {
+			return "", remote.ErrFileInvalid
+		}
+	}
+	clean := path.Clean(raw)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", remote.ErrFileInvalid
+	}
+	return clean, nil
+}
+
+// filesRealPath resolves root and rel through symlinks and reports the real
+// path. A final target outside the project root is refused, so a symlink
+// planted in a checkout cannot serve files from elsewhere on the host.
+func filesRealPath(root, rel string) (string, error) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	full := realRoot
+	if rel != "" {
+		full = filepath.Join(realRoot, filepath.FromSlash(rel))
+	}
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", err
+	}
+	if !filesPathWithin(realRoot, real) {
+		return "", remote.ErrFileInvalid
+	}
+	return real, nil
+}
+
+// filesPathWithin reports whether target, an absolute resolved path, is root
+// or below it.
+func filesPathWithin(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// FilesList lists one directory of a project's worktree for a remote client.
+// dir is project-relative; empty means the project root. The listing is one
+// level, dirs first and then by name, capped at remote.MaxFilesListEntries.
+func (a *App) FilesList(projectID, dir string) (remote.FilesListResult, error) {
+	root, err := a.remoteFileProject(projectID)
+	if err != nil {
+		return remote.FilesListResult{}, err
+	}
+	rel, err := filesRelPath(dir)
+	if err != nil {
+		return remote.FilesListResult{}, err
+	}
+	real, err := filesRealPath(root, rel)
+	if err != nil {
+		return remote.FilesListResult{}, err
+	}
+	entries, err := os.ReadDir(real)
+	if err != nil {
+		return remote.FilesListResult{}, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir() != entries[j].IsDir() {
+			return entries[i].IsDir()
+		}
+		return entries[i].Name() < entries[j].Name()
+	})
+	result := remote.FilesListResult{
+		Path:    rel,
+		Entries: make([]remote.FileEntry, 0, min(len(entries), remote.MaxFilesListEntries)),
+	}
+	for _, entry := range entries {
+		if len(result.Entries) >= remote.MaxFilesListEntries {
+			break
+		}
+		item := remote.FileEntry{
+			Name: entry.Name(),
+			Path: path.Join(rel, entry.Name()),
+			Dir:  entry.IsDir(),
+		}
+		if !item.Dir {
+			if info, infoErr := entry.Info(); infoErr == nil {
+				item.Size = info.Size()
+			}
+		}
+		result.Entries = append(result.Entries, item)
+	}
+	return result, nil
+}
+
+// FilesRead reads one project-relative file for a remote client. The first
+// remote.MaxFilesReadBytes are kept; a longer file is marked truncated. A file
+// whose first remote.FilesBinarySampleBytes holds a NUL byte or is not valid
+// UTF-8 is binary and carries no text. Directories and other non-regular
+// files are refused.
+func (a *App) FilesRead(projectID, filePath string) (remote.FilesReadResult, error) {
+	root, err := a.remoteFileProject(projectID)
+	if err != nil {
+		return remote.FilesReadResult{}, err
+	}
+	rel, err := filesRelPath(filePath)
+	if err != nil || rel == "" {
+		return remote.FilesReadResult{}, remote.ErrFileInvalid
+	}
+	real, err := filesRealPath(root, rel)
+	if err != nil {
+		return remote.FilesReadResult{}, err
+	}
+	// Stat before opening: os.Open on a FIFO blocks until a writer appears.
+	info, err := os.Stat(real)
+	if err != nil {
+		return remote.FilesReadResult{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return remote.FilesReadResult{}, remote.ErrFileInvalid
+	}
+	f, err := os.Open(real)
+	if err != nil {
+		return remote.FilesReadResult{}, err
+	}
+	defer f.Close()
+	// Re-stat through the open handle so the size matches the bytes read.
+	if handleInfo, statErr := f.Stat(); statErr == nil {
+		if !handleInfo.Mode().IsRegular() {
+			return remote.FilesReadResult{}, remote.ErrFileInvalid
+		}
+		info = handleInfo
+	}
+	limit := int64(remote.MaxFilesReadBytes)
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return remote.FilesReadResult{}, err
+	}
+	truncated := int64(len(data)) > limit
+	if truncated {
+		data = data[:limit]
+	}
+	result := remote.FilesReadResult{Path: rel, Size: info.Size(), Truncated: truncated}
+	sample := data
+	if len(sample) > remote.FilesBinarySampleBytes {
+		sample = sample[:remote.FilesBinarySampleBytes]
+	}
+	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
+		result.Binary = true
+		return result, nil
+	}
+	if truncated {
+		data = filesRuneCut(data)
+	}
+	result.Text = string(data)
+	return result, nil
+}
+
+// filesRuneCut drops a partial rune at the end of a truncated read so the
+// text stays valid UTF-8. At most utf8.UTFMax-1 bytes are lost.
+func filesRuneCut(data []byte) []byte {
+	if utf8.Valid(data) {
+		return data
+	}
+	cut := len(data)
+	for cut > 0 && !utf8.RuneStart(data[cut-1]) {
+		cut--
+	}
+	return data[:cut]
+}
+
 // remoteChatStatus maps a chat's runs and pending permissions onto the
 // mobile status vocabulary.
 // remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion
@@ -528,8 +818,16 @@ func remoteChatPreview(items []ChatItem) string {
 // remoteChatItem maps one row, applying the mobile field limits. Image refs
 // name the pictures chat.image can serve; their bytes stay on this machine.
 func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
+	// The document id is the row's cross-device identity. A live row's own
+	// id (msg:12) is local to this process; a replayed row uses doc:<id>.
+	// Sending the document id lets the phone store the same item the host
+	// wrote, so the two documents merge instead of duplicating rows.
+	id := item.DocID
+	if id == "" {
+		id = item.ID
+	}
 	return remote.ChatItem{
-		ID:              item.ID,
+		ID:              id,
 		Kind:            string(item.Kind),
 		Text:            truncateUTF8(item.Text, remoteChatTextLimit),
 		RunID:           item.RunID,
@@ -547,6 +845,9 @@ func remoteChatItem(a *App, item ChatItem) remote.ChatItem {
 		QuestionAnswers: remoteChatQuestionAnswers(item.QuestionAnswers),
 		HasImages:       len(item.Images) > 0,
 		Images:          remoteChatImageRefs(a, item),
+		ExecState:       item.ExecState,
+		ExecAttempt:     item.ExecAttempt,
+		ExecError:       truncateUTF8(item.ExecError, remoteToolSummaryLimit),
 	}
 }
 
@@ -775,8 +1076,13 @@ func mobilePath() string {
 
 // loadMobileConfig installs mobile.json. A missing file is a first run and
 // leaves the listener disabled; a damaged file falls back to defaults and
-// reports one notice.
+// reports one notice. It loads once per App: the headless CLI reads the file
+// before Start and must not replace the devices it paired in between.
 func (a *App) loadMobileConfig() {
+	if a.mobileLoaded {
+		return
+	}
+	a.mobileLoaded = true
 	cfg := mobileConfig{Port: remote.DefaultPort}
 	path := mobilePath()
 	if path != "" {
@@ -867,6 +1173,14 @@ func (a *App) startMobile() error {
 	if cfg.Relay.Enabled && cfg.Relay.URL != "" && cfg.Relay.Room != "" {
 		relayURL, room = cfg.Relay.URL, cfg.Relay.Room
 	}
+	// Pairing links from the GUI name the same workspace identity the
+	// headless path puts in its direct links, so both join one document set.
+	workspaceID, hostID, hostKind := "", "", ""
+	if a.localDocs != nil {
+		workspaceID = a.localDocs.WorkspaceID()
+		hostID = a.localDocs.DeviceID()
+		hostKind = localDocsHostKind()
+	}
 	srv := newMobileServer(remote.Config{
 		Port:                   cfg.Port,
 		CertPEM:                []byte(cfg.CertPEM),
@@ -878,6 +1192,9 @@ func (a *App) startMobile() error {
 		RelayURL:               relayURL,
 		Room:                   room,
 		AllowComputerOverRelay: cfg.Relay.AllowComputer,
+		WorkspaceID:            workspaceID,
+		HostID:                 hostID,
+		HostKind:               hostKind,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false
@@ -1123,13 +1440,15 @@ func (a *App) mobileNotice(text string, isError bool) {
 }
 
 // startMobileIfEnabled restores the listener after a launch when the person
-// had enabled it. A failed restore keeps the switch off and reports why.
+// had enabled it. A failed restore keeps the saved switch on and reports why:
+// the port may be held by another process for a moment, and the next launch
+// must retry instead of silently turning mobile access off.
 func (a *App) startMobileIfEnabled() {
 	if !a.mobile.Enabled || a.mobileServer != nil {
 		return
 	}
 	if err := a.startMobile(); err != nil {
-		a.mobile.Enabled = false
+		a.mobile.Enabled = true
 		a.mobileLastError = err.Error()
 		_ = a.saveMobileConfig()
 		a.notify("移动端监听失败："+err.Error(), true)

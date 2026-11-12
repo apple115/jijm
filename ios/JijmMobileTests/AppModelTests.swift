@@ -5,7 +5,7 @@ import XCTest
 /// Fake transport surface. Events are delivered either through `push` (the
 /// real AsyncStream path) or by calling `model.handle` directly so assertions
 /// are deterministic.
-final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
+class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     let events: AsyncStream<ClientEvent>
     private let continuation: AsyncStream<ClientEvent>.Continuation
 
@@ -17,7 +17,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var openedChats: [String] = []
     var openChatRequests: [(chatID: String, haveVersion: UInt64?, syncEpoch: String?)] = []
     var closedChats = 0
-    var sent: [(chatID: String, text: String, images: [ChatImageUpload])] = []
+    var sent: [(chatID: String, text: String, itemID: String?, images: [ChatImageUpload])] = []
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
@@ -38,6 +38,7 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var shellKeyCalls: [[String]] = []
     var nextShellError: JijmClientError?
     var newChatID = "new-chat"
+    var newChatRequests: [String?] = []
     var nextError: JijmClientError?
     var chatSettingsPayload = ChatSettingsPayload()
     var settingsRequests: [String] = []
@@ -65,6 +66,32 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var computerNetworkExpensive = false
     var nextComputerError: JijmClientError?
     var connectionPath: ConnectionPath?
+    var blobCheckResult: [String] = []
+    var blobCheckRequests: [[String]] = []
+    var blobPutRequests: [(id: String, data: Data)] = []
+    var blobPutAttempts: [String] = []
+    var blobPutDelay: TimeInterval = 0
+    var blobGetResult = Data()
+    var blobGetRequests: [String] = []
+    var nextBlobError: JijmClientError?
+    /// Peak simultaneous `blobPut` calls, so a burst test can prove uploads
+    /// are serialized per host instead of racing the host's transfer cap.
+    private let blobPutLock = NSLock()
+    private(set) var blobPutMaxActive = 0
+    private var blobPutActive = 0
+
+    func noteBlobPutStarted() {
+        blobPutLock.lock()
+        defer { blobPutLock.unlock() }
+        blobPutActive += 1
+        blobPutMaxActive = max(blobPutMaxActive, blobPutActive)
+    }
+
+    func noteBlobPutFinished() {
+        blobPutLock.lock()
+        defer { blobPutLock.unlock() }
+        blobPutActive -= 1
+    }
 
     init() {
         (events, continuation) = AsyncStream.makeStream(of: ClientEvent.self)
@@ -109,16 +136,22 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         desiredChatID = nil
     }
 
-    func send(text: String, chatID: String, images: [ChatImageUpload]) async throws {
+    func send(
+        text: String,
+        chatID: String,
+        itemID: String?,
+        images: [ChatImageUpload]
+    ) async throws {
         if let nextError {
             self.nextError = nil
             throw nextError
         }
-        sent.append((chatID: chatID, text: text, images: images))
+        sent.append((chatID: chatID, text: text, itemID: itemID, images: images))
     }
 
     func newChat(projectID: String?) async throws -> String {
-        newChatID
+        newChatRequests.append(projectID)
+        return newChatID
     }
 
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws {
@@ -365,13 +398,52 @@ final class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     func ping() async throws -> Int { 1 }
 }
 
+/// Blob transfer is a separate capability, so the fake that every view test
+/// injects opts in only where the blob tests need it.
+extension FakeJijmClient: BlobClient {
+    func blobCheck(ids: [String]) async throws -> [String] {
+        blobCheckRequests.append(ids)
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        return blobCheckResult
+    }
+
+    func blobPut(id: String, data: Data) async throws {
+        noteBlobPutStarted()
+        defer { noteBlobPutFinished() }
+        blobPutAttempts.append(id)
+        if blobPutDelay > 0 {
+            try? await Task.sleep(
+                nanoseconds: UInt64(blobPutDelay * 1_000_000_000)
+            )
+        }
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        blobPutRequests.append((id, data))
+    }
+
+    func blobGet(id: String) async throws -> Data {
+        blobGetRequests.append(id)
+        if let nextBlobError {
+            self.nextBlobError = nil
+            throw nextBlobError
+        }
+        return blobGetResult
+    }
+}
+
 @MainActor
 final class AppModelTests: XCTestCase {
     private var calendar: Calendar!
     private var now: Date!
     private var fake: FakeJijmClient!
     private var model: AppModel!
-    private var cacheURL: URL!
+    private var docs: LocalDocs!
+    private var docsURL: URL!
 
     override func setUp() async throws {
         calendar = Calendar(identifier: .gregorian)
@@ -379,20 +451,36 @@ final class AppModelTests: XCTestCase {
         now = calendar.date(from: DateComponents(
             year: 2026, month: 11, day: 7, hour: 14, minute: 0, second: 0
         ))!
-        cacheURL = FileManager.default.temporaryDirectory
+        docsURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("jijm-tests-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("cache.json")
+            .appendingPathComponent("docs", isDirectory: true)
         fake = FakeJijmClient()
+        docs = try openDocs()
         model = AppModel(
             client: fake,
             now: { [unowned self] in self.now },
             calendar: calendar,
-            cache: LocalCache(url: cacheURL, debounce: 0.01)
+            docs: docs
         )
     }
 
     override func tearDown() async throws {
-        try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: docsURL.deletingLastPathComponent())
+    }
+
+    private func openDocs() throws -> LocalDocs {
+        try LocalDocs(directory: docsURL, now: { [unowned self] in self.millis(self.now) })
+    }
+
+    /// A second store standing in for the paired host, under the test's own
+    /// temporary directory so tearDown removes it.
+    private func makeHostDocs() throws -> LocalDocs {
+        let url = docsURL.deletingLastPathComponent()
+            .appendingPathComponent("host-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true
+        )
+        return try LocalDocs(directory: url)
     }
 
     private func date(hoursAgo: Double) -> Date {
@@ -688,95 +776,986 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatVersions["chat-a"], 9)
     }
 
-    // MARK: - Local cache
+    // MARK: - Local docs
 
-    /// Writes one chats event and one full thread through a debounced cache.
-    private func seedCache(at url: URL) async {
-        let client = FakeJijmClient()
-        let seeded = AppModel(
-            client: client,
-            now: { [unowned self] in self.now },
-            calendar: calendar,
-            cache: LocalCache(url: url, debounce: 0.005)
+    func testDocsRestoreChatsProjectsAndThreadBeforeAnyEvent() throws {
+        let docs = try openDocs()
+        try docs.upsertProject(
+            id: "p1", name: "jijm", path: "/jijm",
+            createdAt: millis(date(hoursAgo: 30))
         )
-        seeded.handle(.hello(HelloEventPayload(serverVersion: "dev", syncEpoch: "epoch-1")))
-        XCTAssertEqual(seeded.serverVersion, "dev")
-        seeded.handle(.chats(ChatsEventPayload(version: 2, chats: [
-            ChatSummaryPayload(
-                id: "chat-a",
-                title: "A",
-                projectID: "p1",
-                projectName: "jijm",
-                updatedMS: millis(now),
-                preview: "cached",
-                status: "idle"
-            )
-        ])))
-        seeded.handle(.projects(ProjectsEventPayload(version: 2, projects: [
-            ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm")
-        ])))
-        seeded.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
-            ChatItemPayload(id: "i1", kind: "user", text: "cached")
-        ])))
-        await seeded.openChat("chat-a")
-    }
+        try docs.upsertChat(
+            id: "chat-a", title: "A", projectID: "p1",
+            createdAt: millis(date(hoursAgo: 30)),
+            updatedAt: millis(date(hoursAgo: 0.166))
+        )
+        try docs.appendChatItem("chat-a", kind: "user", text: "cached")
+        try docs.appendChatItem("chat-a", kind: "assistant", text: "first line\nsecond line")
+        try docs.close()
 
-    private func waitForCachedThread(at url: URL) async -> LocalCacheState? {
-        let deadline = Date().addingTimeInterval(3)
-        while Date() < deadline {
-            if let data = try? Data(contentsOf: url),
-               let state = try? JSONDecoder().decode(LocalCacheState.self, from: data),
-               state.threads["chat-a"] != nil {
-                return state
-            }
-            try? await Task.sleep(nanoseconds: 20_000_000)
-        }
-        return nil
-    }
-
-    func testCacheRestoresChatsAndThreadBeforeAnyEvent() async throws {
-        await seedCache(at: cacheURL)
-        let cached = await waitForCachedThread(at: cacheURL)
-        let saved = try XCTUnwrap(cached)
-        XCTAssertEqual(saved.syncEpoch, "epoch-1")
-        XCTAssertEqual(saved.chatVersions["chat-a"], 4)
-
-        let secondClient = FakeJijmClient()
         let restored = AppModel(
-            client: secondClient,
+            client: FakeJijmClient(),
             now: { [unowned self] in self.now },
             calendar: calendar,
-            cache: LocalCache(url: cacheURL, debounce: 0.01)
+            docs: try openDocs()
         )
 
         // Restored synchronously in init, before any event or connection.
         XCTAssertEqual(restored.chats.map(\.id), ["chat-a"])
-        XCTAssertEqual(restored.messages(for: "chat-a").map(\.kind), [.user("cached")])
+        XCTAssertEqual(restored.chats.first?.title, "A")
+        XCTAssertEqual(restored.chats.first?.project, "jijm")
+        XCTAssertEqual(restored.chats.first?.projectID, "p1")
+        XCTAssertEqual(restored.chats.first?.status, .idle)
+        XCTAssertEqual(restored.chats.first?.preview, "first line")
+        XCTAssertEqual(restored.chats.first?.time, timeString(date(hoursAgo: 0.166)))
+        XCTAssertEqual(restored.chats.first?.day, .today)
+        XCTAssertEqual(restored.chats.first?.updatedMS, millis(date(hoursAgo: 0.166)))
         XCTAssertEqual(restored.projects.map(\.id), ["p1"])
-        XCTAssertEqual(restored.chatVersions["chat-a"], 4)
-        XCTAssertEqual(restored.syncEpoch, "epoch-1")
+        XCTAssertEqual(restored.projects.first?.name, "jijm")
+        XCTAssertEqual(restored.projects.first?.path, "/jijm")
+        // The project carries no hostID, so it belongs to this phone's own
+        // host row; the phone's hostname would be a wrong machine label.
+        XCTAssertNil(restored.projects.first?.machine)
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").map(\.kind),
+            [.user("cached"), .orchestrator("first line\nsecond line")]
+        )
+        XCTAssertTrue(restored.filters.contains { $0.id == "p1" })
     }
 
-    func testOpenChatSendsCachedVersionAndEpoch() async throws {
-        await seedCache(at: cacheURL)
-        let cached = await waitForCachedThread(at: cacheURL)
-        _ = try XCTUnwrap(cached)
+    func testChatEventWritesThroughAndRestoresFields() throws {
+        model.handle(.projects(ProjectsEventPayload(projects: [
+            ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm")
+        ])))
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(
+                id: "i1", kind: "tool", toolName: "Bash",
+                toolDetail: "$ go test", toolSummary: "运行测试",
+                toolDone: true, toolOK: true, toolUnknown: false
+            ),
+            ChatItemPayload(
+                id: "i2", kind: "permission", permissionID: 7,
+                permissionState: "allowed", permissionNote: "推送到 origin",
+                questions: [
+                    ChatQuestionPayload(
+                        header: "范围", question: "先改哪？", multiSelect: false,
+                        options: [
+                            ChatQuestionOptionPayload(label: "布局", description: "先调整卡片")
+                        ]
+                    )
+                ],
+                questionAnswers: ["先改哪？": "布局"]
+            ),
+            ChatItemPayload(
+                id: "i3", kind: "user", text: "看图", hasImages: true,
+                images: [ChatImageRefPayload(index: 0, name: "shot.png", mediaType: "image/png")]
+            )
+        ])))
 
-        let secondClient = FakeJijmClient()
         let restored = AppModel(
-            client: secondClient,
+            client: FakeJijmClient(),
             now: { [unowned self] in self.now },
             calendar: calendar,
-            cache: LocalCache(url: cacheURL, debounce: 0.01)
+            docs: try openDocs()
+        )
+        let messages = restored.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.id), ["i1", "i2", "i3"])
+        XCTAssertEqual(messages[0].kind, .tool(summary: "运行测试", detail: "$ go test"))
+        XCTAssertEqual(messages[1].kind, .question)
+        XCTAssertEqual(messages[1].permissionID, 7)
+        XCTAssertEqual(messages[1].permissionState, .allowed)
+        XCTAssertEqual(messages[1].questions.first?.header, "范围")
+        XCTAssertEqual(messages[1].questions.first?.options.first?.description, "先调整卡片")
+        XCTAssertEqual(messages[1].questionAnswers["先改哪？"], "布局")
+        XCTAssertEqual(messages[2].kind, .user("看图"))
+        XCTAssertEqual(
+            messages[2].images,
+            [ChatImageRefPayload(index: 0, name: "shot.png", mediaType: "image/png")]
+        )
+    }
+
+    func testChatListWriteFailureSurfacesNotice() throws {
+        let docs = try openDocs()
+        try docs.close()
+        let offline = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        offline.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+
+        XCTAssertEqual(offline.chats.map(\.id), ["chat-a"])
+        XCTAssertEqual(offline.notice, "本地文档写入失败，离线内容可能丢失")
+    }
+
+    func testTruncatedChatSnapshotKeepsRestoredHistory() throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 3, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "early"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "reply")
+        ])))
+
+        // A relaunch restores the stored thread before any host event.
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i1", "i2"])
+
+        // The host's window no longer carries the older rows. A truncated
+        // snapshot is a window, not the whole thread, so it merges.
+        restored.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "new")
+        ], truncated: true)))
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i1", "i2", "i3"])
+
+        // An untruncated snapshot is the host's full view and still replaces.
+        restored.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 5, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "new")
+        ])))
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i3"])
+    }
+
+    func testDeltaUpsertUpdatesStoredTextAndFields() throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "one"),
+            ChatItemPayload(
+                id: "i2", kind: "tool", toolName: "Bash",
+                toolDetail: "$ go test", toolDone: false
+            )
+        ])))
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 5,
+            upsert: [
+                ChatItemPayload(id: "i1", kind: "user", text: "one revised"),
+                ChatItemPayload(
+                    id: "i2", kind: "tool", toolName: "Bash",
+                    toolDetail: "$ go test ./...", toolDone: true, toolOK: true
+                )
+            ],
+            remove: []
+        )))
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(restored.messages(for: "chat-a").map(\.kind), [
+            .user("one revised"),
+            .tool(summary: "Bash", detail: "$ go test ./...")
+        ])
+
+        let docs = try openDocs()
+        let item = try XCTUnwrap(try docs.loadChatItems("chat-a").last)
+        XCTAssertEqual(item.string("tool_detail"), "$ go test ./...")
+        XCTAssertEqual(item.bool("tool_done"), true)
+        XCTAssertEqual(item.bool("tool_ok"), true)
+        try docs.close()
+    }
+
+    // MARK: - Live rows from another device
+
+    /// A host row persisted from a live event must not add a phone chunk:
+    /// after the next document sync the host's chunk and the phone's chunk
+    /// would concatenate into "hellohello".
+    func testLiveHostRowTextDoesNotDuplicateAfterSync() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.appendChatItem(
+            "chat-live", id: "item-x", kind: "assistant",
+            author: host.deviceID, text: "hello"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
+            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
+        ])))
+
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        XCTAssertEqual(try docs.loadChatItems("chat-live").first?.text, "hello")
+        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello")
+    }
+
+    /// A live delta grows the host row on the phone. That growth must extend
+    /// the LWW override instead of appending a local text chunk.
+    func testLiveHostTextGrowthExtendsOverrideNotChunks() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        try host.appendChatItem(
+            "chat-live", id: "item-x", kind: "assistant",
+            author: host.deviceID, text: "hello world"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-live", title: "Live", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 1
+        )
+        model.handle(.chat(ChatEventPayload(chatID: "chat-live", items: [
+            ChatItemPayload(id: "item-x", kind: "assistant", text: "hello")
+        ])))
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-live",
+            baseVersion: 1,
+            version: 2,
+            upsert: [ChatItemPayload(
+                id: "item-x", kind: "assistant", text: "hello world"
+            )]
+        )))
+
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID
+        )
+        await session.run()
+
+        let stored = try XCTUnwrap(try docs.loadChatItems("chat-live").first)
+        XCTAssertEqual(stored.text, "hello world")
+        XCTAssertFalse(
+            stored.textChunks.contains { $0.device == docs.deviceID },
+            "a host row must not carry phone-authored text chunks"
+        )
+        XCTAssertEqual(try host.loadChatItems("chat-live").first?.text, "hello world")
+    }
+
+    // MARK: - Remote workspace changes
+
+    /// A chat deleted on the host must leave the running app, not only the
+    /// next launch: the workspace tombstone prunes the document during sync,
+    /// and the projection must follow it and drop the cached thread.
+    func testRemoteChatDeleteLeavesProjectionAndThreads() async throws {
+        let host = try makeHostDocs()
+        try host.upsertChat(
+            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 2
+        )
+        try host.appendChatItem(
+            "chat-x", id: "host-row", kind: "assistant",
+            author: host.deviceID, text: "will vanish"
+        )
+
+        try docs.resetWorkspace(workspaceId: host.workspaceID)
+        try docs.upsertChat(
+            id: "chat-x", title: "Deleted later", hostID: host.deviceID,
+            createdAt: 1, updatedAt: 2
+        )
+        try docs.appendChatItem(
+            "chat-x", id: "cached-row", kind: "assistant",
+            author: host.deviceID, text: "cached"
+        )
+
+        model.handle(.chats(ChatsEventPayload(version: 1, chats: [
+            ChatSummaryPayload(id: "chat-x", title: "Deleted later", updatedMS: 2)
+        ])))
+        await model.openChat("chat-x")
+        XCTAssertEqual(model.chat(id: "chat-x")?.title, "Deleted later")
+        XCTAssertEqual(model.currentChatID, "chat-x")
+        XCTAssertEqual(model.messages(for: "chat-x").map(\.id), ["cached-row"])
+
+        try host.deleteChat(id: "chat-x")
+        let session = SyncSession(
+            transport: FakeSyncPeer(docs: host),
+            docs: docs,
+            workspaceID: host.workspaceID,
+            hostID: host.deviceID
+        )
+        await session.run()
+
+        await waitUntil("the deleted chat leaves the projection") {
+            self.model.chat(id: "chat-x") == nil
+                && self.model.currentChatID == nil
+        }
+        XCTAssertNil(model.chat(id: "chat-x"))
+        XCTAssertNil(model.currentChatID)
+        XCTAssertNil(model.threads["chat-x"])
+    }
+
+    func testOfflineSendAppendsLocalItemAndSurvivesRelaunch() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        XCTAssertFalse(model.connection.isReady)
+
+        let accepted = await model.send("离线消息", chatID: "chat-a")
+
+        XCTAssertTrue(accepted)
+        XCTAssertTrue(fake.sent.isEmpty, "offline sends must not reach the client")
+        XCTAssertEqual(model.notice, "已保存在本地，等待 host")
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.kind), [.user("离线消息")])
+        XCTAssertEqual(messages.first?.itemStatus, .pendingSync)
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        let stored = restored.messages(for: "chat-a")
+        XCTAssertEqual(stored.map(\.kind), [.user("离线消息")])
+        XCTAssertEqual(stored.first?.itemStatus, .pendingSync)
+    }
+
+    func testOfflineSendRefreshesTheChatListRow() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(date(hoursAgo: 2)), status: "idle"
+            ),
+            ChatSummaryPayload(
+                id: "chat-b", title: "B", projectID: "p1",
+                updatedMS: millis(date(hoursAgo: 1)), status: "idle"
+            )
+        ])))
+        XCTAssertEqual(model.chats.map(\.id), ["chat-b", "chat-a"])
+
+        let accepted = await model.send("离线消息", chatID: "chat-a")
+
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(model.chats.map(\.id), ["chat-a", "chat-b"])
+        let row = model.chat(id: "chat-a")
+        XCTAssertEqual(row?.preview, "离线消息")
+        XCTAssertEqual(row?.updatedMS, millis(now))
+        XCTAssertEqual(row?.time, timeString(now))
+        XCTAssertEqual(row?.day, .today)
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(restored.chats.map(\.id), ["chat-a", "chat-b"])
+        XCTAssertEqual(restored.chat(id: "chat-a")?.preview, "离线消息")
+    }
+
+    func testLocalDocsWriteFailureSurfacesOnce() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o500], ofItemAtPath: docsURL.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: docsURL.path
+            )
+        }
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "live")
+        ])))
+
+        XCTAssertEqual(model.notice, "本地文档写入失败，离线内容可能丢失")
+        XCTAssertEqual(
+            model.messages(for: "chat-a").map(\.kind), [.orchestrator("live")],
+            "a failed disk write must not break the live projection"
+        )
+
+        let accepted = await model.send("失败", chatID: "chat-a")
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(model.notice, "保存到本地失败，消息未发送")
+    }
+
+    func testOfflineSendWithImagesQueuesThemLocally() async throws {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        let upload = ChatImageUpload(
+            name: "图片 1.jpg",
+            mediaType: "image/jpeg",
+            data: Data([0xFF, 0xD8, 0xFF, 0xE0])
+        )
+
+        let accepted = await model.send("看图", chatID: "chat-a", images: [upload])
+
+        XCTAssertTrue(accepted)
+        XCTAssertTrue(fake.sent.isEmpty)
+        XCTAssertEqual(model.notice, "已保存在本地，等待 host")
+        let queued = try XCTUnwrap(model.messages(for: "chat-a").first)
+        XCTAssertEqual(queued.itemStatus, .pendingSync)
+        XCTAssertEqual(queued.images.count, 1)
+
+        let reopened = try openDocs()
+        let stored = try XCTUnwrap(try reopened.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.blobs.count, 1)
+        let blobID = try XCTUnwrap(stored.blobs.first?.blobId)
+        XCTAssertEqual(try reopened.blobs.get(blobID), upload.data)
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: reopened
+        )
+        XCTAssertEqual(restored.messages(for: "chat-a").first?.images.count, 1)
+    }
+
+    func testOfflineSendWithoutLocalRowKeepsTheOldRefusal() async {
+        let accepted = await model.send("你好", chatID: "chat-missing")
+
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(fake.sent.isEmpty)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法发送")
+    }
+
+    // MARK: - Offline composer
+
+    private func handleOneChat() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-a", title: "A", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+    }
+
+    func testCanSendOfflineWithLocalChatAllowsTextAndPictures() {
+        handleOneChat()
+        XCTAssertFalse(model.connection.isReady)
+
+        XCTAssertTrue(model.canSend(chatID: "chat-a", hasText: true, hasImages: false))
+        XCTAssertTrue(
+            model.canSend(chatID: "chat-a", hasText: false, hasImages: true),
+            "picture bytes queue in the local blob store"
+        )
+        XCTAssertTrue(model.canSend(chatID: "chat-a", hasText: true, hasImages: true))
+        XCTAssertFalse(model.canSend(chatID: "chat-a", hasText: false, hasImages: false))
+    }
+
+    func testCanSendOfflineWithoutLocalChatIsRefused() {
+        XCTAssertFalse(model.canSend(chatID: "chat-missing", hasText: true, hasImages: false))
+    }
+
+    func testCanSendConnectedAllowsTextAndImages() {
+        model.handle(.state(.ready))
+
+        XCTAssertTrue(model.canSend(chatID: "chat-missing", hasText: true, hasImages: false))
+        XCTAssertTrue(model.canSend(chatID: "chat-missing", hasText: false, hasImages: true))
+        XCTAssertFalse(model.canSend(chatID: "chat-missing", hasText: false, hasImages: false))
+    }
+
+    func testComposerPlaceholderFollowsConnectionAndLocalRow() {
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-a"), "未连接")
+
+        handleOneChat()
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-a"), "离线 · 保存在本地")
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-missing"), "未连接")
+
+        model.handle(.state(.ready))
+        XCTAssertEqual(model.composerPlaceholder(chatID: "chat-missing"), "回复编排器…")
+    }
+
+    func testOfflineBannerTextKeepsTheLocalPromiseAcrossRetries() {
+        model.handle(.state(.disconnected))
+        XCTAssertEqual(model.offlineBannerText, "未连接 Mac")
+
+        model.handle(.state(.reconnecting(attempt: 4)))
+        XCTAssertEqual(model.offlineBannerText, "未连接 · 正在重试（第 4 次）")
+
+        model.handle(.state(.unpaired))
+        XCTAssertEqual(model.offlineBannerText, "未连接 · 显示上次同步的内容")
+
+        handleOneChat()
+        model.handle(.state(.disconnected))
+        XCTAssertEqual(model.offlineBannerText, "离线 · 本地可用")
+
+        model.handle(.state(.reconnecting(attempt: 4)))
+        XCTAssertEqual(model.offlineBannerText, "离线 · 本地可用 · 正在重试")
+    }
+
+    // MARK: - Queued writes across snapshots
+
+    func testFullChatSnapshotKeepsQueuedOfflineMessage() async throws {
+        handleOneChat()
+        let accepted = await model.send("离线消息", chatID: "chat-a")
+        XCTAssertTrue(accepted)
+        let localID = try XCTUnwrap(model.messages(for: "chat-a").first?.id)
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 7, items: [
+            ChatItemPayload(id: "h1", kind: "user", text: "host message"),
+            ChatItemPayload(id: "h2", kind: "assistant", text: "host reply")
+        ])))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.id), ["h1", "h2", localID])
+        XCTAssertEqual(messages.last?.kind, .user("离线消息"))
+        XCTAssertEqual(messages.last?.itemStatus, .pendingSync)
+    }
+
+    func testFullChatSnapshotKeepsQueuedMessagesInHLCorder() async {
+        handleOneChat()
+        _ = await model.send("离线一", chatID: "chat-a")
+        _ = await model.send("离线二", chatID: "chat-a")
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 7, items: [
+            ChatItemPayload(id: "h1", kind: "assistant", text: "host reply")
+        ])))
+
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.kind), [
+            .orchestrator("host reply"),
+            .user("离线一"),
+            .user("离线二")
+        ])
+    }
+
+    func testResetDeltaKeepsQueuedOfflineMessage() async {
+        handleOneChat()
+        _ = await model.send("离线消息", chatID: "chat-a")
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "old")
+        ])))
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 4,
+            version: 9,
+            upsert: [
+                ChatItemPayload(id: "i9", kind: "assistant", text: "new")
+            ],
+            remove: ["i1"],
+            reset: true
+        )))
+
+        let messages = model.messages(for: "chat-a")
+        XCTAssertEqual(messages.map(\.kind), [.orchestrator("new"), .user("离线消息")])
+        XCTAssertEqual(messages.last?.itemStatus, .pendingSync)
+    }
+
+    func testFullChatSnapshotWithoutLocalWritesProjectsPayloadOnly() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 1, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "one"),
+            ChatItemPayload(id: "i2", kind: "assistant", text: "two")
+        ])))
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 2, items: [
+            ChatItemPayload(id: "i3", kind: "user", text: "three")
+        ])))
+
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.id), ["i3"])
+    }
+
+    func testRestoreReportsUnknownMachineForPhoneHostedProject() throws {
+        let docs = try openDocs()
+        try docs.upsertProject(id: "p-phone", name: "Phone", hostID: docs.deviceID)
+        try docs.upsertProject(id: "p-mac", name: "Mac", hostID: "hhhhhhhhhhhhhhhh")
+        try docs.close()
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+
+        XCTAssertNil(
+            restored.projects.first { $0.id == "p-phone" }?.machine,
+            "a project owned by this phone must not be labelled with its hostname"
+        )
+        XCTAssertEqual(
+            restored.projects.first { $0.id == "p-mac" }?.machine,
+            "hhhhhhhhhhhhhhhh"
+        )
+    }
+
+    func testOpenChatAfterRestoreRequestsFullThread() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        try docs.appendChatItem("chat-a", kind: "user", text: "cached")
+        try docs.close()
+
+        let client = FakeJijmClient()
+        let restored = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
         )
 
         await restored.openChat("chat-a")
 
-        XCTAssertEqual(secondClient.openChatRequests.count, 1)
-        let request = try XCTUnwrap(secondClient.openChatRequests.first)
+        XCTAssertEqual(client.openChatRequests.count, 1)
+        let request = try XCTUnwrap(client.openChatRequests.first)
         XCTAssertEqual(request.chatID, "chat-a")
-        XCTAssertEqual(request.haveVersion, 4)
-        XCTAssertEqual(request.syncEpoch, "epoch-1")
+        XCTAssertNil(request.haveVersion)
+        XCTAssertNil(request.syncEpoch)
+    }
+
+    func testExecStatesProjectToItemStatus() throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let host = "hhhhhhhhhhhhhhhh"
+        let states: [(String, ItemSyncStatus?)] = [
+            ("queued", .queued),
+            ("waiting_attachment", .waitingAttachment),
+            ("waiting_blob", .waitingAttachment),
+            ("running", .running),
+            ("done", .done),
+            ("error", .failed),
+            ("failed", .failed),
+            ("interrupted", .interrupted),
+            ("unknown", nil),
+        ]
+        for (index, entry) in states.enumerated() {
+            let id = try docs.appendChatItem(
+                "chat-a", id: String(format: "i%04d", index),
+                kind: "user", author: host, text: entry.0
+            )
+            try docs.setChatItemExec(
+                "chat-a", itemID: id, state: entry.0, hostID: host, attempt: 1
+            )
+        }
+        try docs.appendChatItem(
+            "chat-a", id: "ilocal", kind: "user",
+            author: docs.deviceID, text: "local"
+        )
+        try docs.close()
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").map(\.itemStatus),
+            states.map(\.1) + [.pendingSync]
+        )
+    }
+
+    func testUnavailableLocalDocsStillAppliesLiveEvents() async throws {
+        let parent = docsURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let notADirectory = parent.appendingPathComponent("not-a-directory")
+        try Data("x".utf8).write(to: notADirectory)
+
+        let client = FakeJijmClient()
+        let offline = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docsDirectory: notADirectory
+        )
+
+        XCTAssertTrue(offline.localDocsUnavailable)
+        XCTAssertEqual(offline.notice, "本地文档不可用，离线内容不会保存")
+
+        offline.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "live")
+        ])))
+        XCTAssertEqual(offline.messages(for: "chat-a").map(\.kind), [.user("live")])
+
+        let accepted = await offline.send("离线", chatID: "chat-a")
+        XCTAssertFalse(accepted, "without local docs there is nowhere to queue")
+        XCTAssertEqual(offline.notice, "未连接 Mac，无法发送")
+        XCTAssertTrue(client.sent.isEmpty)
+    }
+
+    func testLocalDocsLoadWarningSurfacesOneNotice() throws {
+        let seed = try openDocs()
+        try seed.close()
+        try Data("not json\n".utf8).write(
+            to: docsURL.appendingPathComponent("chat-bad.ops.jsonl")
+        )
+
+        let docs = try openDocs()
+        let warning = try XCTUnwrap(docs.loadWarning)
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        XCTAssertEqual(restored.notice, warning)
+    }
+
+    func testOfflineSendQueuesImagesAndFlushesTheirBytes() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        let data = Data("jpeg bytes".utf8)
+        let accepted = await model.send("看这张图", chatID: "chat-a", images: [
+            ChatImageUpload(name: "a.jpg", mediaType: "image/jpeg", data: data)
+        ])
+        XCTAssertTrue(accepted)
+        let queued = try XCTUnwrap(model.messages(for: "chat-a").first)
+        XCTAssertEqual(queued.itemStatus, .pendingSync)
+        XCTAssertEqual(queued.images.count, 1, "the queued row shows its picture")
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.itemID, queued.id)
+        XCTAssertEqual(client.sent.first?.images.first?.data, data)
+        XCTAssertEqual(client.sent.first?.images.first?.name, "a.jpg")
+    }
+
+    func testQueuedImageWithoutBytesIsNotSent() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        _ = await model.send("pic", chatID: "chat-a", images: [
+            ChatImageUpload(name: "a.jpg", mediaType: "image/jpeg", data: Data("gone".utf8))
+        ])
+        let stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        let blobID = try XCTUnwrap(stored.blobs.first?.blobId)
+        try FileManager.default.removeItem(
+            at: docs.blobs.directory.appendingPathComponent(blobID)
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertTrue(
+            client.sent.isEmpty,
+            "a picture that is gone must not become a silent text-only send"
+        )
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+    }
+
+    func testFetchedImageStaysVisibleAfterRelaunchOffline() async throws {
+        let online = FakeJijmClient()
+        online.state = .ready
+        online.chatImageResult = ChatImagePayload(
+            mediaType: "image/jpeg", width: 1, height: 1, data: Data("jpeg".utf8)
+        )
+        let first = AppModel(
+            client: online,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        first.handle(.state(.ready))
+        let key = AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: 0)
+        await first.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(first.chatImages[key], Data("jpeg".utf8))
+
+        let offline = FakeJijmClient()
+        offline.state = .ready
+        offline.nextChatImageError = .timeout
+        let second = AppModel(
+            client: offline,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        second.handle(.state(.ready))
+        await second.loadChatImage(chatID: "chat-a", itemID: "i1", index: 0)
+        XCTAssertEqual(
+            second.chatImages[key], Data("jpeg".utf8),
+            "a picture fetched before is still visible after a relaunch"
+        )
+    }
+
+    func testChatEventStoresHostExecState() throws {
+        let docs = try openDocs()
+        let model = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
+            ChatItemPayload(
+                id: "i1", kind: "user", text: "hi",
+                execState: "running", execAttempt: 1
+            )
+        ])))
+        var stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.exec?.state, "running")
+        XCTAssertEqual(stored.exec?.attempt, 1)
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .running)
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a", baseVersion: 1, version: 2, upsert: [
+                ChatItemPayload(
+                    id: "i1", kind: "user", text: "hi",
+                    execState: "done", execAttempt: 1
+                )
+            ]
+        )))
+        stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.exec?.state, "done")
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .done)
+    }
+
+    func testQueuedLocalItemIsSentWithItsDocumentIDOnReconnect() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "offline ping"
+        )
+        let client = FakeJijmClient()
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.text, "offline ping")
+        XCTAssertEqual(
+            client.sent.first?.itemID, itemID,
+            "the host writes the row under the phone's document id"
+        )
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .pendingSync)
+    }
+
+    func testQueuedFlushSkipsExecutedItemsAndKeepsThemAfterFailure() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let doneID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "already done"
+        )
+        try docs.setChatItemExec(
+            "chat-a", itemID: doneID, state: "done", hostID: "hhhhhhhhhhhhhhhh", attempt: 1
+        )
+        let queuedID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "still queued"
+        )
+        let client = FakeJijmClient()
+        client.nextError = .timeout
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        XCTAssertTrue(client.sent.isEmpty, "a failed send must not be reported as delivered")
+
+        client.nextError = nil
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(client.sent.count, 1)
+        XCTAssertEqual(client.sent.first?.itemID, queuedID)
+    }
+
+    func testRetryMessageWritesNextAttemptAndLeavesTheStatus() throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "失败的消息"
+        )
+        try docs.setChatItemExec(
+            "chat-a", itemID: itemID, state: "error",
+            hostID: "hhhhhhhhhhhhhhhh", attempt: 2
+        )
+        let model = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .failed)
+
+        model.retryMessage(chatID: "chat-a", itemID: itemID)
+
+        XCTAssertEqual(
+            model.messages(for: "chat-a").first?.itemStatus, .failed,
+            "the local projection keeps the failed state until a host consumes the retry"
+        )
+        let stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
+        XCTAssertEqual(stored.exec?.state, "queued")
+        XCTAssertEqual(stored.exec?.attempt, 3)
+        try docs.close()
     }
 
     // MARK: - Terminal
@@ -1619,6 +2598,169 @@ final class AppModelTests: XCTestCase {
         XCTAssertNotNil(
             model.chatImages[AppModel.chatImageKey(chatID: "chat-a", itemID: "i1", index: total - 1)]
         )
+    }
+
+    // MARK: - Blob wanted (spec 8.2/8.4)
+
+    func testBlobWantedUploadsHeldIDsAndIgnoresMissing() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        let missing = String(repeating: "f", count: 64)
+        fake.blobPutDelay = 0.05
+
+        model.handle(.blobWanted([held, missing]), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded, "the held blob must be uploaded")
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held])
+        XCTAssertEqual(fake.blobPutRequests.first?.data, data)
+    }
+
+    func testDuplicateBlobWantedEventsDoNotDoubleUpload() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        fake.blobPutDelay = 0.2
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        model.handle(.blobWanted([held]), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(fake.blobPutRequests.count, 1)
+    }
+
+    func testSameBlobWantedByTwoHostsUploadsForEachHost() async throws {
+        let data = Data("shared-attachment".utf8)
+        let held = try docs.blobs.put(data)
+        fake.blobPutDelay = 0.1
+
+        // The same content hash can be wanted by two hosts at once. Dropping
+        // the second one would leave that host waiting until its item fails.
+        model.handle(.blobWanted([held]), from: "host-1")
+        model.handle(.blobWanted([held]), from: "host-2")
+
+        let uploaded = await waitForBlobUploads(2)
+        XCTAssertTrue(uploaded, "each host must receive its own copy")
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held, held])
+    }
+
+    func testBlobWantedBurstUploadsSeriallyPerHost() async throws {
+        var held: [String] = []
+        for index in 0..<5 {
+            held.append(try docs.blobs.put(Data("burst-\(index)".utf8)))
+        }
+        fake.blobPutDelay = 0.15
+
+        model.handle(.blobWanted(held), from: "host-1")
+
+        let uploaded = await waitForBlobUploads(held.count)
+        XCTAssertTrue(uploaded)
+        let idle = await waitForBlobUploadsIdle()
+        XCTAssertTrue(idle)
+        XCTAssertEqual(
+            fake.blobPutMaxActive, 1,
+            "one host's burst must not exceed the host's transfer cap"
+        )
+    }
+
+    func testBlobWantedFailureAllowsALaterRetry() async throws {
+        let data = Data("attachment-bytes".utf8)
+        let held = try docs.blobs.put(data)
+        fake.nextBlobError = .notConnected
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        let attempted = await waitForBlobAttempts(1)
+        XCTAssertTrue(attempted)
+
+        // A failed upload clears its in-flight id; the next event (the
+        // reconnect or sync path) retries. Wait for the clear so a busy main
+        // actor under the full suite cannot decide the result.
+        let cleared = await waitForBlobUploadsIdle()
+        XCTAssertTrue(cleared, "a failed transfer must release its id")
+
+        model.handle(.blobWanted([held]), from: "host-1")
+        let uploaded = await waitForBlobUploads(1)
+        XCTAssertTrue(uploaded)
+        XCTAssertEqual(fake.blobPutRequests.map(\.id), [held])
+    }
+
+    func testFetchedBlobNotificationReloadsOpenChatImage() async throws {
+        try docs.upsertChat(
+            id: "c1", title: "C", hostID: "host-1", createdAt: 1, updatedAt: 1
+        )
+        let data = Data("fetched-picture".utf8)
+        let blobID = try docs.blobs.put(data)
+        let itemID = try docs.appendChatItem(
+            "c1", kind: "user", author: "phone", text: "看图",
+            blobs: [BlobRef(blobId: blobID)]
+        )
+        // The thread is already on screen before the bytes land.
+        XCTAssertEqual(model.messages(for: "c1").first?.images.count, 1)
+
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionFetchedBlobs,
+            object: nil,
+            userInfo: ["hostID": "host-1"]
+        )
+
+        let key = AppModel.chatImageKey(chatID: "c1", itemID: itemID, index: 0)
+        let deadline = Date().addingTimeInterval(2)
+        while model.chatImages[key] == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.chatImages[key], data)
+    }
+
+    /// Polls a main-actor condition until it holds or the timeout expires.
+    /// Used for work delivered through the main queue, where XCTest
+    /// expectations alone do not guarantee the model observed it.
+    private func waitUntil(
+        _ description: String,
+        timeout: TimeInterval = 2,
+        _ condition: @escaping @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition(), description)
+    }
+
+    private func waitForBlobUploads(
+        _ count: Int,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if fake.blobPutRequests.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
+    }
+
+    private func waitForBlobUploadsIdle(
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if model.blobUploadsInFlightCount == 0 { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return model.blobUploadsInFlightCount == 0
+    }
+
+    private func waitForBlobAttempts(
+        _ count: Int,
+        timeout: TimeInterval = 2
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if fake.blobPutAttempts.count >= count { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return false
     }
 }
 

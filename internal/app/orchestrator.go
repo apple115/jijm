@@ -100,7 +100,10 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 // thread. Its project supplies the system prompt and working directory;
 // its session id is resumed when present.
 func (a *App) startChatOrchestrator(c *chatState) {
-	if c == nil || a.runCtx == nil || a.stopping || c.orch != nil || c.orchStarting {
+	// A chat bound to another host is executed there; this machine never
+	// starts a sidecar for it (spec 9).
+	if c == nil || a.runCtx == nil || a.stopping || c.orch != nil || c.orchStarting ||
+		a.chatIsRemote(c) {
 		return
 	}
 	c.orchStarting = true
@@ -226,6 +229,9 @@ func (a *App) startChatOrchestrator(c *chatState) {
 				a.syncChatModel(c)
 			}
 			a.syncChatOrchestratorProject(c)
+			// A document item claimed while this sidecar started waited for
+			// exactly this moment (flushChatPending runs above).
+			a.pumpChatExec(c.meta.ID)
 		})
 		a.readChatOrchestrator(c, session, gen)
 	}()
@@ -260,10 +266,16 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 		c.orchErr = err.Error()
 		a.notify("Claude 编排器启动失败，可重试："+err.Error(), true)
 	}
-	// A turn still waiting for a sidecar was never delivered either.
+	// A turn still waiting for a sidecar was never delivered either. A
+	// document executor turn is not an undelivered typed row: its claim
+	// becomes an error the phone can retry.
 	for _, turn := range c.pending {
+		if turn.exec != nil {
+			continue
+		}
 		a.markUndeliveredFor(c, turn.id)
 	}
+	a.failPendingChatExec(c, err.Error())
 	a.appendOrchErrorFor(c, c.orchErr, action)
 	a.mirrorActive(c)
 }
@@ -325,6 +337,7 @@ func (a *App) markUndeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = true
+			a.persistChatFields(c, c.items[i], map[string]any{"undelivered": true})
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -340,6 +353,7 @@ func (a *App) markDeliveredFor(c *chatState, id string) {
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatUser {
 			c.items[i].Undelivered = false
+			a.persistChatFields(c, c.items[i], map[string]any{"undelivered": false})
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -388,9 +402,12 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 		if effortWrite != nil {
 			<-effortWrite
 		}
-		var delivered []string
+		var delivered []pendingTurn
 		sent := 0
 		for i, turn := range turns {
+			if turn.phone {
+				a.notePhoneItemRunning(c, turn.id)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
 			cancel()
@@ -406,53 +423,115 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 						// The turns before the failure did reach the old
 						// sidecar; clearing their mark keeps them from
 						// looking unsent in the replaced chat.
-						for _, id := range delivered {
-							a.markDeliveredFor(c, id)
+						for _, turn := range delivered {
+							a.finishDeliveredTurnInReplacedChat(c, turn)
 						}
+						a.settleExecTurnsInError(c, rest, err.Error())
 						a.clearFlushingFor(c, gen)
-						a.restorePendingFor(c, gen, rest)
+						a.restorePendingFor(c, gen, liveTurns(rest))
 						return
 					}
 					// Anything typed while the flush ran stays after the
-					// restored turns.
-					c.pending = append(rest, c.pending...)
-					for _, kept := range rest {
+					// restored turns. A document turn was already claimed:
+					// a failed write is its terminal error, and the document
+					// queue holds whatever came after it.
+					c.pending = append(liveTurns(rest), c.pending...)
+					for _, kept := range liveTurns(rest) {
 						a.markUndeliveredFor(c, kept.id)
 					}
+					for _, turn := range delivered {
+						a.finishDeliveredTurn(c, turn)
+					}
+					if failed := turns[failedAt]; failed.exec == nil {
+						a.markPhoneItemFailed(c, failed.id, err)
+					}
+					a.settleExecTurnsInError(c, rest, err.Error())
 					a.clearSendingFor(c, gen)
 					a.clearFlushingFor(c, gen)
 					c.orchWorking = false
 					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 					a.mirrorActive(c)
 					a.notify("发送失败："+err.Error(), true)
+					a.pumpChatExec(c.meta.ID)
 				})
 				return
 			}
-			sent++
-			if turn.id != "" {
-				delivered = append(delivered, turn.id)
+			if turn.exec != nil {
+				// The sidecar accepted the turn; turn_end settles it.
+				turn.exec.accepted.Store(true)
 			}
+			sent++
+			delivered = append(delivered, turn)
 		}
 		a.submit(func() {
 			if c.generation != gen {
 				// The sidecar was replaced while this flush ran. Put back
 				// any turn it did not take, so a restart never loses them;
 				// the ones it did take are delivered even in the old chat.
-				for _, id := range delivered {
-					a.markDeliveredFor(c, id)
+				for _, turn := range delivered {
+					a.finishDeliveredTurnInReplacedChat(c, turn)
 				}
+				rest := append([]pendingTurn(nil), turns[sent:]...)
+				a.settleExecTurnsInError(c, rest, "会话已重启，消息未送达")
 				a.clearFlushingFor(c, gen)
-				a.restorePendingFor(c, gen, turns[sent:])
+				a.restorePendingFor(c, gen, liveTurns(rest))
+				a.pumpChatExec(c.meta.ID)
 				return
 			}
-			for _, id := range delivered {
-				a.markDeliveredFor(c, id)
+			for _, turn := range delivered {
+				a.finishDeliveredTurn(c, turn)
 			}
 			a.clearSendingFor(c, gen)
 			a.mirrorActive(c)
 			a.finishFlushFor(c, gen)
 		})
 	}()
+}
+
+// liveTurns keeps the turns that are not document executor claims; those are
+// settled by the executor, never restored to the pending queue.
+func liveTurns(turns []pendingTurn) []pendingTurn {
+	out := make([]pendingTurn, 0, len(turns))
+	for _, turn := range turns {
+		if turn.exec == nil {
+			out = append(out, turn)
+		}
+	}
+	return out
+}
+
+// finishDeliveredTurn applies the live path's delivery markers. A document
+// turn waits for turn_end: its item.exec stays running until the turn ends.
+func (a *App) finishDeliveredTurn(c *chatState, turn pendingTurn) {
+	if turn.exec != nil {
+		return
+	}
+	a.markDeliveredFor(c, turn.id)
+	a.markPhoneItemDone(c, turn.id)
+}
+
+// finishDeliveredTurnInReplacedChat settles a document turn delivered to a
+// sidecar that was replaced. Its turn_end will never be read by this chat
+// generation, so the accepted turn is done now, exactly as the live path
+// treats a delivered row.
+func (a *App) finishDeliveredTurnInReplacedChat(c *chatState, turn pendingTurn) {
+	if turn.exec != nil {
+		a.settleChatExecTurn(c, turn.exec, "done", "")
+		return
+	}
+	a.markDeliveredFor(c, turn.id)
+	a.markPhoneItemDone(c, turn.id)
+}
+
+// settleExecTurnsInError writes an error state for every claimed turn in the
+// failed rest. Only the first one was attempted; the rest cannot normally
+// exist because the executor runs one turn per chat.
+func (a *App) settleExecTurnsInError(c *chatState, turns []pendingTurn, errText string) {
+	for _, turn := range turns {
+		if turn.exec != nil {
+			a.settleChatExecTurn(c, turn.exec, "error", errText)
+		}
+	}
 }
 
 // finishFlushFor clears the flush-in-flight marker of a completed flush and
@@ -467,6 +546,9 @@ func (a *App) finishFlushFor(c *chatState, gen int) {
 	if len(c.pending) > 0 && c.orch != nil && c.generation == gen {
 		a.flushChatPending(c, c.orch, gen)
 	}
+	// The sidecar is idle for this generation: the next document item may
+	// start. An executor turn still waiting for turn_end holds its slot.
+	a.pumpChatExec(c.meta.ID)
 }
 
 // clearFlushingFor releases the flush marker only for the generation that
@@ -539,6 +621,12 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 		return
 	}
 	old := c.orch
+	// An executor turn the old sidecar accepted is being interrupted by the
+	// restart; spec 9 keeps it retryable rather than silently re-running it.
+	// A turn not written yet stays in pending for the new sidecar.
+	if turn := a.chatExec.active[c.meta.ID]; turn != nil && turn.accepted.Load() {
+		a.settleChatExecTurn(c, turn, "interrupted", "")
+	}
 	c.orch = nil
 	c.orchErr = ""
 	c.orchStarting = false
@@ -562,7 +650,8 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 // one. The session id is reused, so the conversation continues, and the
 // generation bump suppresses the old sidecar's exit notice.
 func (a *App) restartChatOrchestrator(c *chatState) {
-	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
+	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting ||
+		a.chatIsRemote(c) {
 		return
 	}
 	// The sidecar still has turns in its input queue. Restarting here would
@@ -821,6 +910,11 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// safe moment to replace the idle sidecar.
 		a.syncChatModel(c)
 		a.notifyTurnEnd(c, m.IsError)
+		// A document executor turn ends here: settle done or error, then
+		// hand the chat to the next queued item. The tracker and orch flags
+		// are clear by now, so the pump is allowed to start.
+		a.finishChatExecTurn(c, m)
+		a.pumpChatExec(c.meta.ID)
 	case "error":
 		if m.Scope != "" {
 			if m.Scope == "set_model" {
@@ -907,6 +1001,11 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	if c.orchErr == "" {
 		c.orchErr = "Claude 编排器已退出"
 	}
+	// A document item claimed for the dead sidecar is not silently retried:
+	// an accepted turn is done, one the sidecar never took is an error the
+	// phone can retry. It leaves the pending queue so a restart does not run
+	// the same claim twice.
+	a.failPendingChatExec(c, c.orchErr)
 	action := chatActionOpenLog
 	if resumeFailure(c.meta.SessionID, c.orchErr) {
 		action = chatActionNewSession
@@ -1051,8 +1150,19 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	}
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
+			files := chatTextFiles(text)
+			textChanged := c.items[i].Text != text
+			filesChanged := !sameChatFileRefs(c.items[i].Files, files)
 			c.items[i].Text = text
-			c.items[i].Files = chatTextFiles(text)
+			c.items[i].Files = files
+			if textChanged {
+				a.persistChatText(c, c.items[i], text)
+			}
+			if filesChanged {
+				a.persistChatFields(c, c.items[i], map[string]any{
+					"files": chatFilesFieldValue(files),
+				})
+			}
 			c.touchItems()
 			a.mirrorActive(c)
 			return
@@ -1086,6 +1196,7 @@ func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage
 		Kind:       ChatTool,
 		ToolName:   name,
 		ToolDetail: toolCommand(name, input),
+		ToolInput:  input,
 		Files:      chatToolFiles(name, input),
 	})
 }
@@ -1108,14 +1219,25 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		if c.items[i].ID != itemID {
 			continue
 		}
+		ok := !isErr
+		summary := truncate(stripANSI(contentText(content)), 2000)
 		c.items[i].ToolDone = true
-		c.items[i].ToolOK = !isErr
-		c.items[i].ToolSummary = truncate(stripANSI(contentText(content)), 2000)
+		c.items[i].ToolOK = ok
+		c.items[i].ToolSummary = summary
 		var structured json.RawMessage
 		if len(result) == 1 {
 			structured = result[0]
 		}
 		updateChatToolFiles(&c.items[i], content, structured)
+		// One batch for the whole completion: the row settles with a single
+		// document write instead of one per field.
+		a.persistChatFields(c, c.items[i], map[string]any{
+			"tool_done":    true,
+			"tool_ok":      ok,
+			"tool_unknown": false,
+			"tool_summary": summary,
+			"files":        chatFilesFieldValue(c.items[i].Files),
+		})
 		c.touchItems()
 		a.mirrorActive(c)
 		return
@@ -1196,6 +1318,12 @@ func sdkErrorText(subtype, result string, errs []string) string {
 func (a *App) stopOrchestrator() {
 	c := a.active()
 	if c == nil {
+		return
+	}
+	// A remote chat has no local sidecar: its run belongs to the host, so
+	// the stop action asks the host instead (remotechat.go).
+	if a.chatIsRemote(c) {
+		a.interruptRemoteChatTurn(c)
 		return
 	}
 	a.adoptLegacyOrch(c)

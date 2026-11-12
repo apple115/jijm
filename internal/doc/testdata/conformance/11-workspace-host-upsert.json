@@ -1,0 +1,53 @@
+{
+  "name": "workspace host upsert and LWW name",
+  "doc": "workspace",
+  "initial": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {},
+    "chats": {},
+    "hosts": {},
+    "vv": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "a",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 0},
+      "type": "host.upsert",
+      "payload": {"id": "h1", "name": "mac", "kind": "macos", "last_seen_ms": 100}
+    },
+    {
+      "v": 1,
+      "doc": "workspace",
+      "device": "a",
+      "seq": 2,
+      "hlc": {"ms": 101, "counter": 0},
+      "type": "host.upsert",
+      "payload": {"id": "h1", "name": "macbook"}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "workspace_id": "ws",
+    "created_at": 1000,
+    "projects": {},
+    "chats": {},
+    "hosts": {
+      "h1": {
+        "name": "macbook",
+        "kind": "macos",
+        "last_seen_ms": 100,
+        "fields": {
+          "name": {"hlc": {"ms": 101, "counter": 0}, "device": "a"},
+          "kind": {"hlc": {"ms": 100, "counter": 0}, "device": "a"},
+          "last_seen_ms": {"hlc": {"ms": 100, "counter": 0}, "device": "a"}
+        }
+      }
+    },
+    "vv": {"a": 2}
+  }
+}

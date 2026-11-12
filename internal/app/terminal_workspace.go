@@ -56,6 +56,12 @@ func (a *App) terminalTargetFor(t *terminalPanelState) (Run, bool) {
 
 func (a *App) syncTerminalWorkspace() {
 	w := &a.terminalWorkspace
+	// A remote chat's terminal lives on its host. The second pane follows
+	// the same rule as the primary one and never attaches locally.
+	if a.chatIsRemote(a.active()) {
+		a.stopTerminalFor(&w.second)
+		return
+	}
 	project, _ := a.chatProject()
 	scope := a.activeChatID + ":" + project.ID
 	if w.scope != scope {

@@ -56,7 +56,20 @@ func (a *App) ChatImage(chatID, itemID string, index int) (remote.ChatImageResul
 		return remote.ChatImageResult{}, err
 	}
 	if lookup.kind == ChatUser {
-		return normalizeChatImage(lookup.image.Data)
+		img := lookup.image
+		if len(img.Data) == 0 {
+			// A row restored from the document carries only the content
+			// address; the bytes come from the host's blob store.
+			if img.BlobID == "" || a.localDocs == nil {
+				return remote.ChatImageResult{}, remote.ErrUnknownImage
+			}
+			data, err := a.localDocs.Blob(img.BlobID)
+			if err != nil {
+				return remote.ChatImageResult{}, remote.ErrUnknownImage
+			}
+			img.Data = data
+		}
+		return normalizeChatImage(img.Data)
 	}
 	return a.assistantChatImage(lookup, index)
 }
@@ -91,7 +104,7 @@ func (a *App) remoteChatImageLookup(chatID, itemID string, index int) (chatImage
 				return
 			}
 			img := item.Images[index]
-			if len(img.Data) == 0 || img.MediaType == "" {
+			if (len(img.Data) == 0 && img.BlobID == "") || img.MediaType == "" {
 				ch <- chatImageLookup{err: remote.ErrUnknownImage}
 				return
 			}

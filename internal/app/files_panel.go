@@ -147,6 +147,10 @@ type filesPanelState struct {
 
 	// rpc is a test seam. Production leaves it nil and uses a.hc.
 	rpc filesRPC
+
+	// remote is the remote-chat loader's bookkeeping. It lives beside the
+	// local fields because the panel shows one target at a time.
+	remote remoteFilesPanel
 }
 
 // filesTarget binds the panel to the selected run first, because a run's
@@ -205,6 +209,12 @@ func (a *App) ensureFilesLoaded() {
 	if !a.git.open {
 		return
 	}
+	// A remote chat's Files tab follows the live link; it has no local
+	// target to compare against.
+	if a.chatIsRemote(a.active()) {
+		a.syncRemoteFilesPanel()
+		return
+	}
 	if next := a.files.workspace.next; next != nil && next.link != nil {
 		if a.chatFileBindingValid(next.link) {
 			return
@@ -236,6 +246,12 @@ func (a *App) ensureFilesLoaded() {
 
 // loadFiles lists the target's root and forgets the previous run's view.
 func (a *App) loadFiles() {
+	// Files of a remote chat are the host's; a local read would show this
+	// machine's path instead.
+	if a.chatIsRemote(a.active()) {
+		a.loadRemoteFiles()
+		return
+	}
 	target, ok := a.filesTarget()
 	if !ok {
 		a.resetFiles()
@@ -275,6 +291,11 @@ func (a *App) filesGitBinding(target filesTarget) *gitFileBinding {
 // names its target, so a reply from an abandoned chat or Git target is
 // dropped. Nil bindings are always valid.
 func (a *App) filesRequestValid(req filesRequest) bool {
+	if isRemoteFilesTarget(req.target) {
+		target, ok := a.remoteFilesPanelTarget()
+		return ok && target.link.State() == remoteChatOnline &&
+			remoteFilesTarget(target) == req.target
+	}
 	return a.chatFileBindingValid(req.link) && a.gitFileBindingValid(req.git)
 }
 
@@ -339,6 +360,17 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 		a.applyFilesResult(req.seq, fetchChatFileDiff(context.Background(), nil, req))
 		return
 	}
+	// A remote project reads through the live link, not hc; the same
+	// single-flight and pending rules still apply.
+	if isRemoteFilesTarget(req.target) {
+		if a.files.busy {
+			a.files.pending = &req
+			a.files.remote.started = true
+			return
+		}
+		a.startFilesLoad()
+		return
+	}
 	client := a.filesClient()
 	if client == nil {
 		a.files.loading = false
@@ -361,6 +393,10 @@ func (a *App) startFilesLoad() {
 		return
 	}
 	req := a.files.req
+	if isRemoteFilesTarget(req.target) {
+		a.startRemoteFilesLoad()
+		return
+	}
 	client := a.filesClient()
 	if client == nil || req.target.root == "" || !a.filesRequestValid(req) {
 		a.files.pending = nil
@@ -560,6 +596,7 @@ func (a *App) resetFiles() {
 		return
 	}
 	a.files.gitFile = nil
+	a.files.remote = remoteFilesPanel{}
 	a.files.workspace.searchSeq++
 	a.files.workspace.searching, a.files.workspace.searched = false, false
 	a.files.workspace.hits, a.files.workspace.limited, a.files.workspace.skipped = nil, false, 0
@@ -713,6 +750,9 @@ func formatBytes(n int) string {
 // header and search row above it. Every action is a glyph with a tooltip;
 // paths and names are data.
 func (a *App) filesPanelView(c *ui.Context) {
+	// The remote tab follows the live link: a first sighting starts a read,
+	// an offline link drops the claim, and a returning link reloads once.
+	a.syncRemotePanels()
 	a.files.workspace.searchWide = true
 	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
 		a.filesHeader(c)
@@ -728,12 +768,16 @@ func (a *App) filesPanelView(c *ui.Context) {
 			a.filesEmptyState(c)
 			return
 		}
-		a.filesSearchRow(c)
+		if !a.remoteFilesActive() {
+			// The host protocol has no search RPC in this version; a remote
+			// project keeps the list and the preview only.
+			a.filesSearchRow(c)
+		}
 		a.filesWorkspaceView(c)
 	})
 	// Cmd-F reaches the Files search on every page. The editor takes it
 	// first and sets the same flag.
-	if panel.Shortcut(ui.Cmd, ui.KeyF) {
+	if panel.Shortcut(ui.Cmd, ui.KeyF) && !a.remoteFilesActive() {
 		a.files.workspace.focusSearch = true
 	}
 }
@@ -752,6 +796,10 @@ func (a *App) filesHeader(c *ui.Context) {
 		if a.files.data.truncated {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 				Tooltip(filesTruncationTip())
+		}
+		if a.remoteFilesActive() {
+			a.remoteReadOnlyBadge(c, "files remote read-only",
+				"远端 host 的文件只读；搜索与写入在这里不可用")
 		}
 		upReason := ""
 		refreshReason := ""

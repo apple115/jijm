@@ -1,0 +1,97 @@
+# jijm-host.service — run the jijm headless host on Linux / a VPS.
+#
+# Install (full walkthrough: deploy/README.md):
+#   useradd --system --create-home --home-dir /var/lib/jijm \
+#           --shell /usr/sbin/nologin jijm
+#   install -m 0755 jijm-host /usr/local/bin/jijm-host
+#   install -m 0644 deploy/jijm-host.service /etc/systemd/system/jijm-host.service
+#   install -d -m 0755 -o jijm -g jijm /etc/jijm
+#   $EDITOR /etc/jijm/jijm-host.env       # optional
+#   systemctl daemon-reload
+#   systemctl enable --now jijm-host
+#
+# The login home and the data dir are the same directory on purpose: the
+# Claude Code sidecar keeps ~/.claude and ~/.claude.json there, next to
+# settings.json, mobile.json and docs/. One ReadWritePaths entry then covers
+# credentials and data, and no second tree needs to stay writable.
+#
+# systemd must not execute anything from this unit's environment: hc, node,
+# the sidecar and the tools an agent runs all exec binaries from PATH (and
+# from ~/.claude), so NoExecPaths=/var/lib/jijm would break every chat.
+# MemoryDenyWriteExecute is likewise unusable: V8 compiles JavaScript to
+# executable memory at runtime. SystemCallFilter is deliberately absent for
+# the same reason on an untested runtime.
+
+[Unit]
+Description=jijm headless host (phone sync + chat execution)
+Documentation=file:///usr/local/share/doc/jijm/deploy/README.md
+# Start after the network is online: the direct QUIC listener binds UDP, and
+# the relay client dials out during startup. "Wants=" keeps a slow network
+# from failing the unit; mobile clients simply retry.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jijm
+Group=jijm
+WorkingDirectory=/var/lib/jijm
+ExecStart=/usr/local/bin/jijm-host run
+
+# The process handles SIGTERM (Stop closes the listener, hc and sidecar) and
+# exits 0, so Restart=on-failure does not bounce a deliberate stop.
+Restart=on-failure
+RestartSec=5
+
+# Optional environment overrides, one KEY=VALUE per line, `#` comments.
+# The values in this file win over any Environment= lines (systemd applies
+# EnvironmentFile= after Environment=). The dash makes a missing file
+# harmless. Supported variables, all optional:
+#
+#   JIJM_SETTINGS  path to settings.json; default $HOME/.config/jijm/settings.json
+#   JIJM_MOBILE    path to mobile.json; default next to settings.json
+#   JIJM_DOCS      path to the document directory; default <settings dir>/docs
+#   JIJM_HC        hc executable when it is not on PATH
+#   JIJM_NODE      node executable when it is not on PATH
+#   JIJM_SIDECAR   sidecar/main.mjs when it is not in the packaged layout
+#
+# Keep these paths under /var/lib/jijm (or add their roots to
+# ReadWritePaths below), otherwise ProtectSystem=strict leaves them
+# read-only. If JIJM_SETTINGS/JIJM_MOBILE/JIJM_DOCS change the config
+# location, pass the same variables to `jijm-host pair` and `status`.
+EnvironmentFile=-/etc/jijm/jijm-host.env
+
+# Logs go to journald: journalctl -u jijm-host. The listener also appends a
+# mobile.log file under $HOME/Library/Logs/jijm (the app uses that path on
+# both platforms); it stays inside the writable data dir.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=jijm-host
+
+# --- hardening -----------------------------------------------------------
+NoNewPrivileges=true
+PrivateTmp=true
+# The whole tree is read-only except /dev, /proc, /sys and the paths below.
+# Agents edit files in their project directories, so every project root a
+# chat may write to must be added here as well, e.g.:
+#   ReadWritePaths=/srv/app
+ReadWritePaths=/var/lib/jijm
+ProtectSystem=strict
+# ProtectHome=read-only covers /home, /root and /run/user, not the service
+# home at /var/lib/jijm. Read-only would still allow reading ~/.claude, but
+# Claude Code writes session state there, which is why the service home sits
+# on the data dir and stays writable through ReadWritePaths. Keeping
+# read-only (rather than true) leaves the unit able to read a user's home if
+# an admin later moves the service there; nothing in this unit needs to.
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+# QUIC is UDP (AF_INET/AF_INET6, including outbound to the relay);
+# AF_UNIX covers local IPC between the host, hc and the sidecar, and
+# AF_NETLINK is how Go and Node enumerate interfaces.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

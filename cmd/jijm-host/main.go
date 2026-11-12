@@ -1,0 +1,235 @@
+// jijm-host runs the jijm host without the desktop window.
+//
+//	jijm-host            run until SIGINT/SIGTERM
+//	jijm-host run        the same, explicitly
+//	jijm-host pair       enable mobile access, print one pairing URI and a QR
+//	jijm-host status     print the listener and paired devices
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"jijm/internal/app"
+	"jijm/internal/hc"
+)
+
+const usageText = `jijm-host runs the jijm host without its window.
+
+Usage:
+  jijm-host [run] [--settings PATH] [--mobile PATH]
+  jijm-host pair [--name NAME] [--settings PATH] [--mobile PATH]
+  jijm-host status [--settings PATH] [--mobile PATH]
+
+Commands:
+  run      run headless until SIGINT/SIGTERM (the default)
+  pair     enable mobile access, pair one device, print its jijm:// URI and
+           a scannable QR (stderr)
+  status   print enabled, port, listening and the paired devices
+
+Flags:
+  --settings PATH   settings.json (default: $JIJM_SETTINGS, then the
+                    platform config dir)
+  --mobile PATH     mobile.json (default: $JIJM_MOBILE, then next to
+                    settings.json)
+  --name NAME       device name for pair (default: iPhone)
+  --qr              print a scannable QR on stderr (default)
+  --no-qr           suppress the QR; stdout still carries the URI
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run dispatches one command. It returns the process exit code so tests can
+// drive every command without signals.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	command := "run"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		command, rest = args[0], args[1:]
+	}
+	switch command {
+	case "run":
+		return runHost(ctx, rest, stdout, stderr)
+	case "pair":
+		return pairCommand(rest, stdout, stderr)
+	case "status":
+		return statusCommand(rest, stdout, stderr)
+	case "help":
+		fmt.Fprint(stdout, usageText)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "jijm-host: unknown command %q\n\n%s", command, usageText)
+		return 2
+	}
+}
+
+// commonFlags are the two paths every command accepts. An empty flag leaves
+// the environment override and the platform default in place.
+type commonFlags struct {
+	settings string
+	mobile   string
+}
+
+func (c *commonFlags) register(fs *flag.FlagSet) {
+	fs.StringVar(&c.settings, "settings", "", "settings.json path")
+	fs.StringVar(&c.mobile, "mobile", "", "mobile.json path")
+}
+
+func (c *commonFlags) apply() error {
+	if c.settings != "" {
+		if err := os.Setenv("JIJM_SETTINGS", c.settings); err != nil {
+			return err
+		}
+	}
+	if c.mobile != "" {
+		if err := os.Setenv("JIJM_MOBILE", c.mobile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newFlagSet(name string, stderr io.Writer, common *commonFlags) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	common.register(fs)
+	return fs
+}
+
+// parseCommon parses the shared flags and rejects stray arguments. A help
+// request is reported as handled with code 0.
+func parseCommon(fs *flag.FlagSet, args []string, common *commonFlags, stderr io.Writer) (code int, ok bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, false
+		}
+		return 2, false
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "jijm-host: unexpected arguments: %s\n", strings.Join(fs.Args(), " "))
+		return 2, false
+	}
+	if err := common.apply(); err != nil {
+		fmt.Fprintf(stderr, "jijm-host: %v\n", err)
+		return 1, false
+	}
+	return 0, true
+}
+
+// runHost starts the app core without a window, reports the listener once,
+// and waits for the signal context.
+func runHost(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	var common commonFlags
+	fs := newFlagSet("run", stderr, &common)
+	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
+		return code
+	}
+
+	// Match the desktop binary so sidecar logs land beside jijm's own logs.
+	mygo.App.SetName("jijm")
+	a := app.New(hc.FindPath())
+	a.SetHeadlessNoticeWriter(stderr)
+	a.StartHeadless(ctx)
+	state := a.MobileState()
+	switch {
+	case state.Listening:
+		fmt.Fprintf(stderr, "jijm-host: listening on UDP %s, %d paired device(s)\n",
+			state.Addr, len(state.Devices))
+	case state.Enabled && state.LastError != "":
+		// The saved switch was on but the listener never bound. This host is
+		// not serving phones, so the process fails instead of idling.
+		fmt.Fprintf(stderr, "jijm-host: mobile listener failed: %s\n", state.LastError)
+		a.Stop()
+		return 1
+	case state.LastError != "":
+		fmt.Fprintf(stderr, "jijm-host: not listening: %s, %d paired device(s)\n",
+			state.LastError, len(state.Devices))
+	default:
+		fmt.Fprintf(stderr, "jijm-host: not listening (mobile access disabled), %d paired device(s)\n",
+			len(state.Devices))
+	}
+
+	<-ctx.Done()
+	a.Stop()
+	return 0
+}
+
+// pairCommand enables mobile access when needed, pairs a device and prints
+// its URI. The URI carries the device PSK, so it is the only thing written
+// to stdout; the scannable QR goes to stderr.
+func pairCommand(args []string, stdout, stderr io.Writer) int {
+	var common commonFlags
+	name := "iPhone"
+	qr, noQR := true, false
+	fs := newFlagSet("pair", stderr, &common)
+	fs.StringVar(&name, "name", "iPhone", "device name")
+	fs.BoolVar(&qr, "qr", true, "print a scannable QR on stderr")
+	fs.BoolVar(&noQR, "no-qr", false, "suppress the scannable QR")
+	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
+		return code
+	}
+
+	a := app.New(hc.FindPath())
+	uri, err := a.CreatePairingDevice(name)
+	// Stop releases the listener pair started even when a later step failed.
+	a.Stop()
+	if err != nil {
+		fmt.Fprintf(stderr, "jijm-host: pair: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, uri)
+	if qr && !noQR {
+		code, err := terminalQR(uri)
+		if err != nil {
+			fmt.Fprintf(stderr, "jijm-host: qr: %v\n", err)
+		} else {
+			fmt.Fprintln(stderr, "jijm-host: scan this code with the phone camera (stdout has the URI):")
+			fmt.Fprint(stderr, code)
+		}
+	}
+	return 0
+}
+
+// statusCommand reads the saved mobile configuration and reports it without
+// binding the port or starting hc.
+func statusCommand(args []string, stdout, stderr io.Writer) int {
+	var common commonFlags
+	fs := newFlagSet("status", stderr, &common)
+	if code, ok := parseCommon(fs, args, &common, stderr); !ok {
+		return code
+	}
+
+	state := app.New(hc.FindPath()).MobileState()
+	fmt.Fprintf(stdout, "enabled: %t\n", state.Enabled)
+	fmt.Fprintf(stdout, "port: %d\n", state.Port)
+	fmt.Fprintf(stdout, "listening: %t\n", state.Listening)
+	if state.Addr != "" {
+		fmt.Fprintf(stdout, "addr: %s\n", state.Addr)
+	}
+	if state.LastError != "" {
+		fmt.Fprintf(stdout, "last error: %s\n", state.LastError)
+	}
+	fmt.Fprintf(stdout, "devices: %d\n", len(state.Devices))
+	for _, device := range state.Devices {
+		lastSeen := "never"
+		if !device.LastSeen.IsZero() {
+			lastSeen = device.LastSeen.Format(time.RFC3339)
+		}
+		fmt.Fprintf(stdout, "  - %s (last seen: %s)\n", device.Name, lastSeen)
+	}
+	return 0
+}

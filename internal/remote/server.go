@@ -24,6 +24,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"jijm/internal/computer"
+	"jijm/internal/localsync"
 )
 
 const (
@@ -67,7 +68,16 @@ var (
 	// The screen changes at typing speed, so a few Hz is plenty and keeps a
 	// large scrollback from flooding the wire.
 	shellPushInterval = 500 * time.Millisecond
+
+	// syncReplyQueueBytes bounds the undrained tail of paged sync replies on
+	// one connection. A variable so tests can shrink the budget.
+	syncReplyQueueBytes = 64 << 20
 )
+
+// syncReplyPageBytes is the encoded-message budget of one sync response. The
+// response envelope, the AEAD tag and the frame header still leave ample room
+// under MaxFrameSize, while a chunk message (~683 KiB) travels alone.
+const syncReplyPageBytes = 384 << 10
 
 // maxRunKeys bounds one terminal.keys request. The phone's shortcut bar
 // sends one key per tap, so a small cap keeps a malformed or hostile client
@@ -135,6 +145,13 @@ type Config struct {
 	// pairing links. Both empty means direct connections only.
 	RelayURL string
 	Room     string
+	// WorkspaceID, HostID and HostKind are this host's document identity.
+	// Pairing links carry them so a phone joins the existing workspace
+	// instead of minting another one (spec 8.1). All empty keeps the old
+	// link shape for fixtures that do not run the document layer.
+	WorkspaceID string
+	HostID      string
+	HostKind    string
 	// AllowComputerOverRelay permits computer mirroring on relayed
 	// connections. It is off by default: every frame is one relay request,
 	// and a phone on a metered path pays for each one (spec §12.5).
@@ -144,12 +161,13 @@ type Config struct {
 	Logf func(format string, args ...any)
 }
 
-// Backend is implemented by the desktop App. Except for the Git reads and
-// ChatImage, its methods run on the UI thread and must only read in-memory
-// state or start asynchronous work. GitStatus and GitDiff block for up to
-// ~45s; ChatImage reads a file and may re-encode it. All three must be called
-// from a background goroutine; their implementations post the chat or project
-// lookup to the UI thread themselves.
+// Backend is implemented by the desktop App. Except for the Git and Files
+// reads and ChatImage, its methods run on the UI thread and must only read
+// in-memory state or start asynchronous work. GitStatus and GitDiff block for
+// up to ~45s; FilesList and FilesRead read the host's disk; ChatImage reads a
+// file and may re-encode it. All of them must be called from a background
+// goroutine; their implementations post the chat or project lookup to the UI
+// thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
@@ -158,7 +176,7 @@ type Backend interface {
 	SetChatEffort(chatID, value string) error
 	SetChatPermission(chatID, value string) error
 	SubscribeChat(chatID string) error
-	Send(chatID, text string, images []ChatImageUpload) error
+	Send(chatID, text, itemID string, images []ChatImageUpload) error
 	NewChat(projectID string) (string, error)
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	AnswerQuestion(chatID string, permissionID int, answers map[string]string) error
@@ -178,6 +196,48 @@ type Backend interface {
 	ShellText() ShellTextResult
 	ShellInput(text string, enter bool) error
 	ShellKeys(keys []string) error
+	// Sync handles one batch of the local-first sync protocol for an
+	// authenticated device and returns the messages to send back. The server
+	// passes the device id from the connection's PSK handshake, never one
+	// from the request body.
+	Sync(deviceID string, messages []localsync.Message) ([]localsync.Message, error)
+	// BlobCheck reports which of ids this host does not hold. The ids are
+	// already validated as lowercase hex SHA-256.
+	BlobCheck(ids []string) ([]string, error)
+	// BlobPut stores one complete blob whose SHA-256 is id. The server has
+	// assembled and size-checked the chunk transfer; the backend verifies
+	// the content address and writes atomically. A full store answers
+	// ErrStorageFull.
+	BlobPut(id string, data []byte) error
+	// BlobGet returns up to max bytes of one blob starting at offset, plus
+	// the next offset and whether the blob ended. max is already clamped to
+	// MaxBlobGetBytes. A missing blob answers ErrUnknownBlob.
+	BlobGet(id string, offset int64, max int) (BlobGetResult, error)
+}
+
+// WorkspaceIdentityProvider is implemented by a Backend that can report its
+// live document identity. PairingURI asks it on every call because a host can
+// adopt a peer's workspace after the listener cached Config.WorkspaceID at
+// startup (spec 7.2); a link built from the stale cache would name a
+// workspace the host no longer belongs to.
+type WorkspaceIdentityProvider interface {
+	WorkspaceIdentity() (workspaceID, hostID, hostKind string)
+}
+
+// FilesBackend is implemented by a Backend that can browse the host's own
+// project directories. It is optional so a minimal Backend (a fixture that
+// serves canned chats) still satisfies Backend; such a backend answers
+// files.* with unsupported.
+//
+// Both methods read the host's disk and may block, so the server runs them on
+// a background goroutine. FilesList lists one directory, dirs first then by
+// name, capped at MaxFilesListEntries. FilesRead applies the MaxFilesReadBytes
+// and FilesBinarySampleBytes rules. An unknown project, or one whose path is
+// not on this host, answers ErrUnknownProject; a path that escapes the
+// project root answers ErrFileInvalid.
+type FilesBackend interface {
+	FilesList(projectID, dir string) (FilesListResult, error)
+	FilesRead(projectID, path string) (FilesReadResult, error)
 }
 
 // ComputerBackend is implemented by a Backend that also mirrors and controls
@@ -225,6 +285,24 @@ func validPermissionModeValue(value string) bool {
 		}
 	}
 	return false
+}
+
+// validChatItemID accepts a phone's document item id: a bounded, printable
+// token the chat document can store as a key. The phone mints 16 lowercase
+// hex characters today; the wider set keeps room for other client ids.
+func validChatItemID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == ':', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // chatSendError returns the bad_request message for a chat.send that the
@@ -292,6 +370,61 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
 	return result
+}
+
+// maxFilesResultBytes leaves room for the response envelope, the AEAD tag
+// and the frame header inside one encrypted frame.
+const maxFilesResultBytes = MaxFrameSize - aeadTagSize - 1024
+
+// clampFilesList keeps a listing inside one encrypted frame. The backend caps
+// the list at MaxFilesListEntries, but 2000 entries with very long names can
+// still encode past the frame, and Seal would silently drop the response.
+// Dropping the tail keeps the request answerable; entries stays an array so
+// the client never decodes null into a list.
+func clampFilesList(result FilesListResult) FilesListResult {
+	if result.Entries == nil {
+		result.Entries = []FileEntry{}
+	}
+	raw, err := json.Marshal(result)
+	if err == nil && len(raw) <= maxFilesResultBytes {
+		return result
+	}
+	best := FilesListResult{Path: result.Path, Entries: []FileEntry{}}
+	lo, hi := 0, len(result.Entries)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := FilesListResult{Path: result.Path, Entries: result.Entries[:mid]}
+		if candidate.Entries == nil {
+			candidate.Entries = []FileEntry{}
+		}
+		raw, err := json.Marshal(candidate)
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			best = candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
+
+// clampFilesRead keeps a file read inside one encrypted frame. The backend
+// caps Text at MaxFilesReadBytes, but JSON escaping of control-heavy text can
+// expand it several times over the frame. Cutting the text and marking it
+// truncated keeps the response deliverable instead of letting Seal drop it.
+func clampFilesRead(result FilesReadResult) FilesReadResult {
+	for {
+		raw, err := json.Marshal(result)
+		if err != nil || len(raw) <= maxFilesResultBytes || result.Text == "" {
+			return result
+		}
+		cut := len(result.Text) * 3 / 4
+		for cut > 0 && !utf8.RuneStart(result.Text[cut]) {
+			cut--
+		}
+		result.Text = result.Text[:cut]
+		result.Truncated = true
+	}
 }
 
 // Server is the QUIC listener embedded in the desktop app.
@@ -533,7 +666,7 @@ func (s *Server) SetDevices(devices []Device) {
 	}
 	var dropped []*conn
 	for c := range s.conns {
-		if c.deviceID != "" && !keep[c.deviceID] {
+		if id := c.authenticatedDeviceID(); id != "" && !keep[id] {
 			dropped = append(dropped, c)
 		}
 	}
@@ -654,9 +787,17 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 	}
 	certPEM := s.cfg.CertPEM
 	relayURL, room := s.cfg.RelayURL, s.cfg.Room
+	workspaceID, hostID, hostKind := s.cfg.WorkspaceID, s.cfg.HostID, s.cfg.HostKind
 	s.mu.Unlock()
 	if !found {
 		return "", fmt.Errorf("remote: unknown device %q", deviceID)
+	}
+	// The cached identity can be stale: a host that adopted a peer's
+	// workspace after startup must still advertise the live id.
+	if provider, ok := s.backend.(WorkspaceIdentityProvider); ok {
+		if liveID, liveHost, liveKind := provider.WorkspaceIdentity(); liveID != "" {
+			workspaceID, hostID, hostKind = liveID, liveHost, liveKind
+		}
 	}
 	fingerprint, err := CertificateFingerprint(certPEM)
 	if err != nil {
@@ -672,6 +813,9 @@ func (s *Server) PairingURI(deviceID, deviceName string, hosts []string) (string
 		Hosts:           hosts,
 		Relay:           relayURL,
 		Room:            room,
+		WorkspaceID:     workspaceID,
+		HostID:          hostID,
+		HostKind:        hostKind,
 	})
 }
 
@@ -751,6 +895,74 @@ func (s *Server) Publish() {
 	if computerBackend, ok := s.backend.(ComputerBackend); ok {
 		s.publishComputerFrames(conns, computerBackend)
 	}
+}
+
+// PushBlobWanted tells the device that wrote a waiting item which attachment
+// ids the host still needs (spec 9). The device is matched by its pairing id
+// or by the document device id it announced in sync.hello; an empty deviceID
+// broadcasts to every connected client. The event is additive: a client that
+// does not know it ignores it.
+func (s *Server) PushBlobWanted(deviceID string, ids []string) {
+	if s == nil || len(ids) == 0 {
+		return
+	}
+	event := blobWantedEvent{IDs: append([]string(nil), ids...)}
+	s.mu.Lock()
+	conns := make([]*conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.mu.Unlock()
+	for _, c := range conns {
+		if deviceID != "" && !c.wantsBlobEvent(deviceID) {
+			continue
+		}
+		c.pushEvent("blob.wanted", event)
+	}
+}
+
+// wantsBlobEvent reports whether this connection speaks for deviceID. A phone
+// announces its document device id in sync.hello; that id, not the pairing id,
+// is the author written onto its items.
+func (c *conn) wantsBlobEvent(deviceID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deviceID == deviceID || c.docDeviceID == deviceID
+}
+
+// authenticatedDeviceID returns the pairing device id the handshake assigned,
+// or "" while the connection is unauthenticated. Every read goes through this
+// accessor so it races safely with SetDevices.
+func (c *conn) authenticatedDeviceID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deviceID
+}
+
+// authenticateConn assigns the handshake identity under the locks SetDevices
+// uses, so a sweep either sees the connection before assignment or the
+// handshake sees the revocation. It reports false (and closes the connection)
+// when the device was revoked while the handshake ran.
+func (s *Server) authenticateConn(c *conn, device Device, name string) bool {
+	s.mu.Lock()
+	paired := false
+	for _, d := range s.devices {
+		if d.ID == device.ID {
+			paired = true
+			break
+		}
+	}
+	if paired {
+		c.mu.Lock()
+		c.deviceID = device.ID
+		c.deviceName = name
+		c.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if !paired {
+		c.close()
+	}
+	return paired
 }
 
 // Notice broadcasts a one-line notice to connected clients.
@@ -1067,7 +1279,44 @@ type conn struct {
 	// connection, so a drag's scrolls reach the window in the order the
 	// person made them.
 	computerInputs chan computerInput
+
+	// blobTransfers holds this connection's in-progress blob.put uploads,
+	// keyed by transfer_id. Only the connection's read loop touches the map;
+	// closing the connection discards unfinished transfers (spec 8.3: a
+	// reconnect restarts the blob rather than resuming half a chunk).
+	blobTransfers map[string]*blobTransfer
+	// syncPending is the undrained tail of a paged sync reply, oldest first.
+	// Guarded by mu; only the connection's read loop appends or drains it.
+	syncPending []queuedSyncMessage
+	// docDeviceID is the device id this client announced in sync.hello. It
+	// names the author of document rows the client writes and can differ
+	// from the pairing device id; blob.wanted targets it. Guarded by mu.
+	docDeviceID string
 }
+
+// blobTransfer is one blob.put upload being assembled from its chunks.
+type blobTransfer struct {
+	id       string
+	chunks   map[uint64][]byte
+	size     int64
+	final    uint64
+	hasFinal bool
+}
+
+// maxBlobTransfers bounds one connection's simultaneous uploads. A phone
+// sends one blob at a time, so a handful leaves room for retries while a
+// hostile client cannot multiply the 32 MiB assembly budget.
+const maxBlobTransfers = 4
+
+// maxBlobChunksPerTransfer bounds one upload's chunk-map entries. The byte
+// cap alone does not: a client can send millions of tiny chunks before the
+// assembled size approaches MaxBlobBytes. A full 32 MiB blob at the 512 KiB
+// chunk ceiling is 64 chunks; the slack covers smaller chunks and retries.
+const maxBlobChunksPerTransfer = MaxBlobBytes/MaxBlobPutChunkBytes + 16
+
+// maxBlobChunksPerConn bounds the entries across one connection's transfers,
+// so four uploads cannot multiply the per-transfer map overhead.
+const maxBlobChunksPerConn = maxBlobTransfers * maxBlobChunksPerTransfer
 
 // computerInput is one queued input request. run performs the backend call;
 // the queue's consumer answers the request once it returns.
@@ -1115,6 +1364,7 @@ func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), r
 		done:           make(chan struct{}),
 		resync:         true,
 		computerInputs: make(chan computerInput, computerInputQueueSize),
+		blobTransfers:  make(map[string]*blobTransfer),
 	}
 }
 
@@ -1219,11 +1469,14 @@ func (s *Server) serveStream(c *conn, deadline time.Time) {
 	}
 
 	c2s, s2c := SessionKeys(device.PSK, ProtocolVersion, hello.DeviceID, hello.CNonce, sNonce)
-	c.setCodec(c2s, s2c)
-	c.deviceID = device.ID
-	c.deviceName = device.Name
+	deviceName := device.Name
 	if hello.DeviceName != "" {
-		c.deviceName = hello.DeviceName
+		deviceName = hello.DeviceName
+	}
+	c.setCodec(c2s, s2c)
+	if !s.authenticateConn(c, device, deviceName) {
+		s.logf("conn %s ip=%s: device %q revoked during handshake", id, remoteAddr, device.ID)
+		return
 	}
 	s.touchDevice(device.ID)
 
@@ -1234,14 +1487,14 @@ func (s *Server) serveStream(c *conn, deadline time.Time) {
 	}
 	relayURL, room := s.relayEndpoint()
 	helloEv := helloEvent{
-		ServerVersion: version, DeviceName: c.deviceName, SyncEpoch: s.syncEpoch,
+		ServerVersion: version, DeviceName: deviceName, SyncEpoch: s.syncEpoch,
 		Relay: relayURL, Room: room,
 	}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
 	c.pushEvent("hello", helloEv)
-	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, remoteAddr, c.deviceID, c.deviceName, s.Connected())
+	s.logf("conn %s ip=%s: authenticated device=%q name=%q conns=%d", id, remoteAddr, device.ID, deviceName, s.Connected())
 
 	for {
 		frame, err := readWireFrame(stream)
@@ -1421,11 +1674,12 @@ func (c *conn) clearSettings() {
 // epoch and a version equal to the stored projection gets a delta; everyone
 // else gets the full snapshot exactly as before.
 func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVersion uint64, epoch string) {
-	prev, seen := s.chatSeen(c.deviceID, chatID)
+	deviceID := c.authenticatedDeviceID()
+	prev, seen := s.chatSeen(deviceID, chatID)
 	capable := epoch != "" || (seen && prev.delta)
 	if haveVersion != 0 && epoch != "" && epoch == s.syncEpoch && seen && prev.version == haveVersion {
 		if s.pushChatDelta(c, chatID, prev, chat) {
-			s.rememberChat(c.deviceID, chatID, chat, true)
+			s.rememberChat(deviceID, chatID, chat, true)
 			return
 		}
 	}
@@ -1433,16 +1687,17 @@ func (s *Server) pushChatOpen(c *conn, chatID string, chat ChatSnapshot, haveVer
 		ChatID: chatID, Version: chat.Version,
 		Items: nonNilItems(chat.Items), Truncated: chat.Truncated,
 	})
-	s.rememberChat(c.deviceID, chatID, chat, capable)
+	s.rememberChat(deviceID, chatID, chat, capable)
 }
 
 // pushChatUpdate is Publish's chat branch. Devices that have identified as
 // delta-aware receive a delta from their stored projection; clients that
 // never sent a sync epoch keep receiving full snapshots.
 func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
-	if prev, ok := s.chatSeen(c.deviceID, chatID); ok && prev.delta {
+	deviceID := c.authenticatedDeviceID()
+	if prev, ok := s.chatSeen(deviceID, chatID); ok && prev.delta {
 		if s.pushChatDelta(c, chatID, prev, chat) {
-			s.rememberChat(c.deviceID, chatID, chat, true)
+			s.rememberChat(deviceID, chatID, chat, true)
 			return
 		}
 	}
@@ -1452,7 +1707,7 @@ func (s *Server) pushChatUpdate(c *conn, chatID string, chat ChatSnapshot) {
 	})
 	// The false capability is merged with the stored one, so a device that
 	// already proved it understands deltas stays eligible.
-	s.rememberChat(c.deviceID, chatID, chat, false)
+	s.rememberChat(deviceID, chatID, chat, false)
 }
 
 // pushChatDelta sends an incremental update when it fits one frame, and
@@ -1960,6 +2215,171 @@ func (s *Server) callUI(fn func()) bool {
 	}
 }
 
+// blobChunkCount reports the chunk-map entries held across every in-progress
+// transfer on this connection.
+func (c *conn) blobChunkCount() int {
+	total := 0
+	for _, t := range c.blobTransfers {
+		total += len(t.chunks)
+	}
+	return total
+}
+
+// addBlobChunk folds one blob.put chunk into this connection's transfer and
+// returns the assembled bytes when the chunk completes it. Assembly is keyed
+// by transfer_id, so chunks may arrive in any order and an identical
+// duplicate is a no-op; a contradicting duplicate or a final chunk that
+// leaves a gap is refused. The map is touched only by the connection's read
+// loop.
+func (c *conn) addBlobChunk(id, transferID string, seq uint64, final bool, data []byte) ([]byte, error) {
+	t := c.blobTransfers[transferID]
+	if t == nil {
+		if len(c.blobTransfers) >= maxBlobTransfers {
+			return nil, errors.New("too many concurrent blob transfers")
+		}
+		t = &blobTransfer{id: id, chunks: make(map[uint64][]byte)}
+		c.blobTransfers[transferID] = t
+	}
+	if t.id != id {
+		return nil, errors.New("transfer_id belongs to another blob")
+	}
+	if t.hasFinal && seq > t.final {
+		return nil, errors.New("chunk after the final chunk")
+	}
+	if existing, ok := t.chunks[seq]; ok {
+		if !bytes.Equal(existing, data) {
+			return nil, errors.New("duplicate chunk carries different bytes")
+		}
+	} else {
+		// Bound the map itself: the byte cap alone allows a hostile client to
+		// add millions of tiny entries before the assembled size grows.
+		if len(t.chunks) >= maxBlobChunksPerTransfer {
+			delete(c.blobTransfers, transferID)
+			return nil, fmt.Errorf("transfer exceeds %d chunks", maxBlobChunksPerTransfer)
+		}
+		if c.blobChunkCount() >= maxBlobChunksPerConn {
+			delete(c.blobTransfers, transferID)
+			return nil, errors.New("connection has too many pending blob chunks")
+		}
+		if t.size+int64(len(data)) > MaxBlobBytes {
+			delete(c.blobTransfers, transferID)
+			return nil, fmt.Errorf("blob exceeds %d MiB", MaxBlobBytes>>20)
+		}
+		t.chunks[seq] = append([]byte(nil), data...)
+		t.size += int64(len(data))
+	}
+	if !final {
+		return nil, nil
+	}
+	if t.hasFinal && seq != t.final {
+		delete(c.blobTransfers, transferID)
+		return nil, errors.New("conflicting final chunk")
+	}
+	for got := range t.chunks {
+		if got > seq {
+			// The client says the blob ends here, but it already sent a later
+			// sequence. The transfer cannot be completed; start over.
+			delete(c.blobTransfers, transferID)
+			return nil, errors.New("final chunk is not the last sequence")
+		}
+	}
+	t.hasFinal, t.final = true, seq
+	if uint64(len(t.chunks)) != seq+1 {
+		// Keep the transfer: the client can send the missing chunks and
+		// repeat the same final chunk.
+		return nil, errors.New("final chunk arrived before its earlier chunks")
+	}
+	out := make([]byte, 0, t.size)
+	for i := uint64(0); i <= seq; i++ {
+		chunk, ok := t.chunks[i]
+		if !ok {
+			return nil, errors.New("final chunk arrived before its earlier chunks")
+		}
+		out = append(out, chunk...)
+	}
+	delete(c.blobTransfers, transferID)
+	return out, nil
+}
+
+// queuedSyncMessage is one message of a paged sync reply plus its encoded
+// size, kept so draining a later page does not re-marshal the whole tail.
+type queuedSyncMessage struct {
+	msg  localsync.Message
+	size int
+}
+
+// encodeSyncMessages measures every message once for paging and the queue
+// budget.
+func encodeSyncMessages(messages []localsync.Message) ([]queuedSyncMessage, error) {
+	encoded := make([]queuedSyncMessage, 0, len(messages))
+	for _, msg := range messages {
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s message: %w", msg.Type, err)
+		}
+		encoded = append(encoded, queuedSyncMessage{msg: msg, size: len(raw)})
+	}
+	return encoded, nil
+}
+
+// takeSyncPage takes the longest prefix of q whose encoded messages fit
+// budget. A single message larger than the budget travels alone in its page.
+func takeSyncPage(q []queuedSyncMessage, budget int) ([]localsync.Message, []queuedSyncMessage) {
+	page := make([]localsync.Message, 0, len(q))
+	total := 0
+	n := 0
+	for n < len(q) {
+		size := q[n].size
+		if len(page) > 0 && total+size > budget {
+			break
+		}
+		page = append(page, q[n].msg)
+		total += size
+		n++
+	}
+	return page, q[n:]
+}
+
+// queueSyncReply pages out a backend reply. The first page is returned now
+// and the tail is queued for the empty-batch drain; a tail beyond
+// syncReplyQueueBytes is refused so one connection cannot pin unbounded
+// memory.
+func (c *conn) queueSyncReply(messages []localsync.Message) (SyncResult, error) {
+	encoded, err := encodeSyncMessages(messages)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	page, rest := takeSyncPage(encoded, syncReplyPageBytes)
+	queued := 0
+	for _, item := range rest {
+		queued += item.size
+	}
+	if queued > syncReplyQueueBytes {
+		return SyncResult{}, fmt.Errorf("%w: reply leaves %d KiB queued, limit %d KiB",
+			ErrSyncBacklog, queued>>10, syncReplyQueueBytes>>10)
+	}
+	c.mu.Lock()
+	c.syncPending = rest
+	c.mu.Unlock()
+	return SyncResult{Messages: page, More: len(rest) > 0}, nil
+}
+
+// drainSyncPage returns the next queued page of the current reply, if any.
+func (c *conn) drainSyncPage() SyncResult {
+	c.mu.Lock()
+	page, rest := takeSyncPage(c.syncPending, syncReplyPageBytes)
+	c.syncPending = rest
+	c.mu.Unlock()
+	return SyncResult{Messages: page, More: len(rest) > 0}
+}
+
+// syncReplyPending reports whether an undrained tail is waiting.
+func (c *conn) syncReplyPending() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.syncPending) > 0
+}
+
 func (c *conn) handleRequest(req request) {
 	s := c.srv
 	if s.backend == nil {
@@ -2016,10 +2436,15 @@ func (c *conn) handleRequest(req request) {
 		var params struct {
 			ChatID string            `json:"chat_id"`
 			Text   string            `json:"text"`
+			ItemID string            `json:"item_id"`
 			Images []ChatImageUpload `json:"images"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
 			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		if params.ItemID != "" && !validChatItemID(params.ItemID) {
+			c.respondError(req.ID, "bad_request", "invalid item_id")
 			return
 		}
 		if msg := chatSendError(params.Text, params.Images); msg != "" {
@@ -2027,7 +2452,7 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.Images) }) {
+		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -2586,6 +3011,59 @@ func (c *conn) handleRequest(req request) {
 			c.respond(req.ID, clampGitDiffResult(result))
 		}()
 
+	case "files.list":
+		backend, ok := s.backend.(FilesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "file browsing is unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Dir       string `json:"dir"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		// A directory read can block on the filesystem. The goroutine keeps
+		// the read loop free to answer chat requests on this connection;
+		// sendMu still serializes the response with every other push.
+		go func() {
+			result, err := backend.FilesList(params.ProjectID, params.Dir)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampFilesList(result))
+		}()
+
+	case "files.read":
+		backend, ok := s.backend.(FilesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "file browsing is unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Path      string `json:"path"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		if params.Path == "" {
+			c.respondError(req.ID, "bad_request", "path required")
+			return
+		}
+		go func() {
+			result, err := backend.FilesRead(params.ProjectID, params.Path)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampFilesRead(result))
+		}()
+
 	case "chat.image":
 		var params struct {
 			ChatID string `json:"chat_id"`
@@ -2620,6 +3098,183 @@ func (c *conn) handleRequest(req request) {
 			}
 			c.send(raw)
 		}()
+
+	case "blob.check":
+		var params struct {
+			IDs []string `json:"ids"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "ids must be an array")
+			return
+		}
+		if len(params.IDs) > MaxBlobCheckIDs {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("at most %d blob ids", MaxBlobCheckIDs))
+			return
+		}
+		for _, id := range params.IDs {
+			if !ValidBlobID(id) {
+				c.respondError(req.ID, "bad_request", "invalid blob id")
+				return
+			}
+		}
+		var missing []string
+		var callErr error
+		if !s.callUI(func() { missing, callErr = s.backend.BlobCheck(params.IDs) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, BlobCheckResult{Missing: nonNilStrings(missing)})
+
+	case "blob.put":
+		var params struct {
+			ID         string `json:"id"`
+			TransferID string `json:"transfer_id"`
+			Seq        uint64 `json:"seq"`
+			Final      bool   `json:"final"`
+			Data       []byte `json:"data"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "malformed blob.put params")
+			return
+		}
+		if !ValidBlobID(params.ID) {
+			c.respondError(req.ID, "bad_request", "invalid blob id")
+			return
+		}
+		if params.TransferID == "" || len(params.TransferID) > 128 {
+			c.respondError(req.ID, "bad_request", "transfer_id required")
+			return
+		}
+		if len(params.Data) == 0 {
+			c.respondError(req.ID, "bad_request", "chunk has no data")
+			return
+		}
+		if len(params.Data) > MaxBlobPutChunkBytes {
+			c.respondError(req.ID, "bad_request",
+				fmt.Sprintf("chunk exceeds %d KiB", MaxBlobPutChunkBytes>>10))
+			return
+		}
+		assembled, err := c.addBlobChunk(params.ID, params.TransferID, params.Seq, params.Final, params.Data)
+		if err != nil {
+			c.respondError(req.ID, "bad_request", err.Error())
+			return
+		}
+		if !params.Final {
+			c.respond(req.ID, BlobPutResult{Received: params.Seq})
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = s.backend.BlobPut(params.ID, assembled) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, BlobPutResult{Received: params.Seq})
+
+	case "blob.get":
+		var params struct {
+			ID     string `json:"id"`
+			Offset int64  `json:"offset"`
+			Max    int64  `json:"max"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			params.Offset < 0 || params.Max < 0 {
+			c.respondError(req.ID, "bad_request", "id, offset and max required")
+			return
+		}
+		if !ValidBlobID(params.ID) {
+			c.respondError(req.ID, "bad_request", "invalid blob id")
+			return
+		}
+		max := params.Max
+		if max <= 0 || max > MaxBlobGetBytes {
+			max = MaxBlobGetBytes
+		}
+		var page BlobGetResult
+		var callErr error
+		if !s.callUI(func() { page, callErr = s.backend.BlobGet(params.ID, params.Offset, int(max)) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		// Stateless offset paging: the backend clamps to MaxBlobGetBytes, and
+		// this second guard keeps a misbehaving page from exceeding one frame.
+		if len(page.Data) > MaxBlobGetBytes {
+			c.respondError(req.ID, errorCode(ErrUnsupported), "blob page exceeds the frame budget")
+			return
+		}
+		c.respond(req.ID, page)
+
+	case "sync":
+		// One batch of sync protocol frames. The device id comes from the
+		// authenticated connection, never from the body: a paired phone may
+		// only sync as itself. The batch runs on the UI thread like the other
+		// backend calls; the app keeps one engine per device and serializes
+		// Handle (Engine is not goroutine-safe).
+		var params struct {
+			Messages []localsync.Message `json:"messages"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "messages must be an array of sync messages")
+			return
+		}
+		deviceID := c.authenticatedDeviceID()
+		if deviceID == "" {
+			c.respondError(req.ID, "not_ready", "connection is not authenticated")
+			return
+		}
+		// An explicit empty array drains the next page of the previous reply
+		// without calling the backend; with nothing queued it is a no-op. A
+		// request with no messages field keeps the old empty-batch behavior
+		// (a backend call), so a legacy client is never silently skipped.
+		if params.Messages != nil && len(params.Messages) == 0 {
+			c.respond(req.ID, c.drainSyncPage())
+			return
+		}
+		if c.syncReplyPending() {
+			c.respondError(req.ID, "bad_request", "drain the previous sync reply first")
+			return
+		}
+		var out []localsync.Message
+		var callErr error
+		if !s.callUI(func() { out, callErr = s.backend.Sync(deviceID, params.Messages) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		// Remember the document device id this client authors rows with, so
+		// blob.wanted can reach the author rather than every connection.
+		for _, msg := range params.Messages {
+			if msg.Type != localsync.TypeHello {
+				continue
+			}
+			var hello localsync.Hello
+			if err := msg.Decode(&hello); err != nil || hello.DeviceID == "" {
+				continue
+			}
+			c.mu.Lock()
+			c.docDeviceID = hello.DeviceID
+			c.mu.Unlock()
+		}
+		result, err := c.queueSyncReply(out)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, result)
 
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})

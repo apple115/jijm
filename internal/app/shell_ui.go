@@ -65,6 +65,14 @@ func (a *App) shellStatusIcon(c *ui.Context, key string) {
 // and reattaches this scope's, so the machine and cwd here never name
 // another project's terminal.
 func (a *App) shellEntry(c *ui.Context) {
+	// The chat column builds this row every frame, so the remote Terminal
+	// and Shell projections notice a reconnect, a run change or a closed
+	// tab here without a timer.
+	a.syncRemoteLivePanels()
+	if a.chatIsRemote(a.active()) {
+		a.remoteShellEntry(c)
+		return
+	}
 	a.syncShellScope()
 	t := c.Theme()
 	host, cwd := a.shellDisplayTarget()
@@ -110,6 +118,10 @@ func (a *App) shellDrawerHeight(c *ui.Context, requested float32) float32 {
 // further when a multiline draft or attachments need the space above it.
 func (a *App) shellDrawerView(c *ui.Context) {
 	if !a.shell.open {
+		return
+	}
+	if a.chatIsRemote(a.active()) {
+		a.remoteShellDrawerView(c)
 		return
 	}
 	t := c.Theme()

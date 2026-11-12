@@ -418,6 +418,103 @@ func sidebarHostChip(c *ui.Context, host string) {
 		})
 }
 
+// chatHostOption is one choice in the new-chat host picker.
+type chatHostOption struct {
+	HostID string
+	Name   string
+	Local  bool
+	Online bool
+}
+
+// chatHostOptions builds the picker's list: this machine, then every paired
+// host, with the default host moved to the front. Pairing order is kept
+// otherwise.
+func chatHostOptions(defaultID, localID string, states []RemoteHostState) []chatHostOption {
+	options := make([]chatHostOption, 0, len(states)+1)
+	options = append(options, chatHostOption{
+		HostID: localID, Name: "本机", Local: true, Online: true,
+	})
+	seen := map[string]bool{localID: true}
+	for _, state := range states {
+		if state.HostID == "" || seen[state.HostID] {
+			continue
+		}
+		seen[state.HostID] = true
+		name := strings.TrimSpace(state.Name)
+		if name == "" {
+			name = state.HostID
+		}
+		options = append(options, chatHostOption{
+			HostID: state.HostID, Name: name, Online: state.Connected,
+		})
+	}
+	sort.SliceStable(options, func(i, j int) bool {
+		return chatHostOptionIsDefault(options[i], defaultID, localID) &&
+			!chatHostOptionIsDefault(options[j], defaultID, localID)
+	})
+	return options
+}
+
+// chatHostOptionIsDefault marks the host the next projectless chat binds to
+// without a choice.
+func chatHostOptionIsDefault(option chatHostOption, defaultID, localID string) bool {
+	if defaultID == "" || defaultID == localID {
+		return option.Local
+	}
+	return option.HostID == defaultID
+}
+
+// newChatButton is the sidebar's new-session control. While the host
+// picker is open it anchors that popover: a panel inside the window, not
+// another window.
+func (a *App) newChatButton(c *ui.Context) ui.Element {
+	b := sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘N）", a.stopping, a.newChat)
+	ui.Popover(c, b, &a.newChatHostPicker, func() { a.newChatHostPanel(c) })
+	return b
+}
+
+// newChatHostPanel is the small native host menu for a projectless chat.
+// Every paired host is listed with its online state; an offline host stays
+// selectable because the chat and its messages only wait, they are not
+// refused.
+func (a *App) newChatHostPanel(c *ui.Context) {
+	t := c.Theme()
+	defaultID, localID := a.defaultChatHostID(), a.localDeviceID()
+	panel := ui.Column(c).Label("new chat host picker").Width(228).Padding(6).Radius(10).
+		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
+		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+	panel.Children(func() {
+		ui.Text(c, "新会话绑定 host").FontSize(12).TextColor(t.TextMuted).
+			Padding(6, 8, 4, 8)
+		for _, option := range a.newChatHostOptions() {
+			row := ui.ButtonBase(c.Key("new chat host "+option.HostID)).FillWidth().
+				Padding(7, 8).Radius(6).Gap(8).
+				Label("new chat host option " + option.Name)
+			if row.Hovered() {
+				row.Background(t.SurfaceHover)
+			}
+			row.Children(func() {
+				if chatHostOptionIsDefault(option, defaultID, localID) {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).Shrink(0)
+				} else {
+					ui.Box(c).Width(12).Shrink(0)
+				}
+				ui.Text(c, option.Name).FontSize(12).Grow(1).SingleLine().MinWidth(0)
+				status, color := "在线", t.TextMuted
+				if !option.Online {
+					status, color = "离线", t.Warning
+				}
+				ui.Text(c, status).FontSize(10).TextColor(color).Shrink(0)
+			})
+			if row.Clicked() {
+				a.chooseNewChatHost(option.HostID)
+			}
+		}
+		ui.Text(c, "离线 host 的消息会在其上线后执行").FontSize(10).
+			TextColor(t.TextMuted).Padding(6, 8, 4, 8)
+	})
+}
+
 // sidebarChatRow is one conversation: a click switches to it, a double
 // click or the context menu renames it. The leading 16 DIP slot is the
 // worker's state, never the conversation glyph; the right end is when the
@@ -434,6 +531,13 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 		state.nav = append(state.nav, sidebarNavItem{chatID: chat.meta.ID})
 	}
 	navCursor := !deleting && state.navAt(sidebarNavItem{chatID: chat.meta.ID})
+	now := time.Now()
+	age := sidebarChatAge(chat, now)
+	hostLabel, hostTip, hostOffline := sidebarChatHostLabel(chat, age, a.localDeviceID(), a.remoteHostStates())
+	rowTip := sidebarChatTip(chat)
+	if hostTip != "" {
+		rowTip += "\n" + hostTip
+	}
 	var status sidebarGlyphLayers
 	statusFade, statusEmpty := false, false
 	row := ui.Row(c).FillWidth().Radius(6).
@@ -446,7 +550,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 		}
 		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarRowHeight).
 			Padding(0, 8).Radius(6).Gap(8).
-			Label(label).Tooltip(sidebarChatTip(chat)).
+			Label(label).Tooltip(rowTip).
 			Children(func() {
 				if deleting {
 					status = sidebarGlyphLayers{box: sidebarWorkingGlyph(c, sbWorking, 16, sidebarIconCell,
@@ -471,7 +575,23 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 						ui.Text(c, "删除中").FontSize(10).Font("monospace").
 							TextColor(t.TextMuted).SingleLine()
 					})
-				} else if age := sidebarChatAge(chat, time.Now()); age != "" {
+				} else if hostLabel != "" {
+					// A remote chat's trailing slot names its host beside
+					// the age; an offline host uses the warning ink.
+					color := t.TextMuted
+					if hostOffline {
+						color = t.Warning
+					}
+					tip := hostTip
+					if at := sidebarChatAgeTip(chat); at != "" {
+						tip += "\n" + at
+					}
+					ui.Row(c).Label("chat host " + chat.meta.ID).Shrink(0).
+						Tooltip(tip).Children(func() {
+						ui.Text(c, hostLabel).FontSize(10).Font("monospace").
+							TextColor(color).SingleLine()
+					})
+				} else if age != "" {
 					ui.Row(c).Label("chat time " + chat.meta.ID).Shrink(0).
 						Tooltip(sidebarChatAgeTip(chat)).Children(func() {
 						ui.Text(c, age).FontSize(10).Font("monospace").
@@ -587,6 +707,44 @@ func sidebarChatActivity(chat *chatState) time.Time {
 		}
 	}
 	return time.Time{}
+}
+
+// sidebarChatHostLabel is the trailing slot of a remote chat row: the host
+// name beside the age, and the tooltip naming the host and its online
+// state. A local chat returns empty strings and keeps today's look (the
+// local host is the default). An unpaired host reads offline.
+func sidebarChatHostLabel(chat *chatState, age, localHostID string, states []RemoteHostState) (label, tip string, offline bool) {
+	if chat == nil {
+		return "", "", false
+	}
+	hostID := strings.TrimSpace(chat.meta.HostID)
+	if hostID == "" || hostID == localHostID {
+		return "", "", false
+	}
+	name := strings.TrimSpace(chat.meta.Host)
+	if name == "" {
+		name = hostID
+	}
+	online := false
+	for _, state := range states {
+		if state.HostID != hostID {
+			continue
+		}
+		online = state.Connected
+		if stateName := strings.TrimSpace(state.Name); stateName != "" {
+			name = stateName
+		}
+		break
+	}
+	label = name
+	if age != "" {
+		label += " · " + age
+	}
+	status := "在线"
+	if !online {
+		status = "离线"
+	}
+	return label, name + " · " + status, !online
 }
 
 func sidebarChatTip(chat *chatState) string {

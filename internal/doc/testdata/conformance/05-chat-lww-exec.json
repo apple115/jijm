@@ -1,0 +1,67 @@
+{
+  "name": "chat exec LWW and retry",
+  "doc": "chat",
+  "initial": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {},
+    "items": {}
+  },
+  "ops": [
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 1,
+      "hlc": {"ms": 100, "counter": 0},
+      "type": "item.add",
+      "payload": {"id": "i1", "kind": "assistant", "author": "h1", "created_ms": 1000}
+    },
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 2,
+      "hlc": {"ms": 101, "counter": 0},
+      "type": "item.exec",
+      "payload": {"item_id": "i1", "state": "done", "host_id": "h1", "attempt": 1}
+    },
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 3,
+      "hlc": {"ms": 100, "counter": 5},
+      "type": "item.exec",
+      "payload": {"item_id": "i1", "state": "running", "host_id": "h1", "attempt": 1}
+    },
+    {
+      "v": 1,
+      "doc": "chat-c1",
+      "device": "a",
+      "seq": 4,
+      "hlc": {"ms": 102, "counter": 0},
+      "type": "item.retry",
+      "payload": {"item_id": "i1", "attempt": 2}
+    }
+  ],
+  "expected": {
+    "schema": 1,
+    "chat_id": "c1",
+    "vv": {"a": 4},
+    "items": {
+      "i1": {
+        "kind": "assistant",
+        "author": "h1",
+        "hlc": {"ms": 100, "counter": 0},
+        "created_ms": 1000,
+        "exec": {
+          "state": "queued",
+          "host_id": "h1",
+          "attempt": 2,
+          "stamp": {"hlc": {"ms": 102, "counter": 0}, "device": "a"}
+        }
+      }
+    }
+  }
+}

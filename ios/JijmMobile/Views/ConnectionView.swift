@@ -17,6 +17,9 @@ struct ConnectionView: View {
     /// A sheet opened while already connected stays open (the person may be
     /// re-pairing); only a connection that comes up now closes it.
     @State private var connectedAtAppear = false
+    /// The host count when the sheet opened, so adding a host can close the
+    /// sheet with “已添加 host” while a re-pair of the same host does not.
+    @State private var hostCountAtAppear = 0
     @State private var errorText: String?
     @State private var dismissTask: Task<Void, Never>?
     @FocusState private var linkFocused: Bool
@@ -54,6 +57,7 @@ struct ConnectionView: View {
         .background(Theme.background.ignoresSafeArea())
         .accessibilityIdentifier("connection.view")
         .onAppear {
+            hostCountAtAppear = model.hostEntries.count
             connectedAtAppear = isConnected
             evaluateState()
         }
@@ -76,7 +80,7 @@ struct ConnectionView: View {
 
     private var header: some View {
         HStack {
-            Text("连接到 Mac")
+            Text(hostCountAtAppear > 0 ? "添加 host" : "连接到 Mac")
                 .font(Theme.text(22, weight: .bold))
                 .tracking(-0.4)
                 .foregroundStyle(Theme.text)
@@ -196,7 +200,7 @@ struct ConnectionView: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 12))
-                Text("已连接")
+                Text(succeededText)
                     .font(Theme.text(12, weight: .medium))
                 Spacer(minLength: 4)
                 if let pathLabel = connectionPathLabel {
@@ -210,7 +214,7 @@ struct ConnectionView: View {
             .foregroundStyle(Theme.ok)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection.connected")
-            .accessibilityLabel("已连接")
+            .accessibilityLabel(succeededText)
         } else if isPairing || isConnecting {
             HStack(spacing: 6) {
                 ProgressView()
@@ -236,6 +240,10 @@ struct ConnectionView: View {
             .accessibilityIdentifier("connection.error")
             .accessibilityLabel(errorText)
         }
+    }
+
+    private var succeededText: String {
+        model.hostEntries.count > hostCountAtAppear ? "已添加 host" : "已连接"
     }
 
     private var connectionPathLabel: String? {
@@ -272,8 +280,13 @@ struct ConnectionView: View {
         if isConnected {
             errorText = nil
             guard !succeeded else { return }
+            // A sheet opened while already connected is an add-host flow:
+            // only a newly stored host counts as this sheet's success.
+            guard !connectedAtAppear
+                || model.hostEntries.count > hostCountAtAppear else {
+                return
+            }
             succeeded = true
-            guard !connectedAtAppear else { return }
             dismissTask?.cancel()
             dismissTask = Task {
                 try? await Task.sleep(nanoseconds: 700_000_000)

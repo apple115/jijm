@@ -37,7 +37,13 @@ type Chat struct {
 	Effort    string `json:"effort,omitempty"`
 	// Mode is the chat's Claude permission mode. Empty (or a value this
 	// build does not know) means dontAsk, the original behavior.
-	Mode    string `json:"mode,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	// HostID is the host that executes this chat. Empty means the local
+	// device for rows written before chat bindings existed.
+	HostID string `json:"host_id,omitempty"`
+	// Host is the display name of HostID. It is empty for the local host,
+	// which is the default and is not repeated on every chat row.
+	Host    string `json:"host,omitempty"`
 	Created int64  `json:"created"`
 	// Updated is the last time anything a chat list row shows changed,
 	// in unix milliseconds. It orders the mobile chat list; documents
@@ -136,8 +142,22 @@ type chatState struct {
 	// arrived. A loaded document with chats of its own drops it; any other
 	// in-memory chat is merged into the list and kept.
 	placeholder bool
+	// migrationHold marks the untouched startup chat while the legacy
+	// migration has not run. It stays out of the workspace document until
+	// the person uses the chat or the migration finishes, so a phantom chat
+	// cannot appear beside the imported ones.
+	migrationHold bool
 	// busyNotified dedupes the toast shown when a turn is already sending.
 	busyNotified bool
+}
+
+// noteUsed marks the chat as no longer the untouched startup chat. A
+// message, a rename, a model/effort/mode change, a project choice or a
+// pasted draft all make it real, so the legacy migration must let it into
+// the workspace document and a loaded document must keep it.
+func (c *chatState) noteUsed() {
+	c.placeholder = false
+	c.migrationHold = false
 }
 
 // isPlaceholderChat reports whether c is the untouched chat New made
@@ -147,8 +167,12 @@ func (c *chatState) isPlaceholderChat() bool {
 	if c == nil || !c.placeholder {
 		return false
 	}
-	return len(c.items) == 0 && c.orch == nil && len(c.pending) == 0 &&
-		c.seq == 0 && !c.sending && !c.orchWorking && !c.orchStarting &&
+	// A sidecar that has merely started is not evidence of use: production
+	// starts the startup chat's sidecar before the migration runs. Only a
+	// row, a queued turn, a send, a draft or a worker proves the person used
+	// this chat.
+	return len(c.items) == 0 && len(c.pending) == 0 &&
+		c.seq == 0 && !c.sending && !c.orchWorking &&
 		strings.TrimSpace(c.draft) == ""
 }
 
@@ -160,6 +184,13 @@ type pendingTurn struct {
 	// id is the user row this turn came from, so a failed delivery can be
 	// marked in the conversation and cleared when it finally goes through.
 	id string
+	// phone marks a row the phone queued under its document id (id is then
+	// the document item id). Only these rows carry item.exec state.
+	phone bool
+	// exec is set for a turn the document executor claimed. The claim
+	// already wrote item.exec=running; the turn's terminal state is settled
+	// from turn_end (or the write-failure path), never by the phone markers.
+	exec *chatExecTurn
 }
 
 // newChatState makes a chat with a fresh 8-hex id.
@@ -634,7 +665,7 @@ func (a *App) selectProjectChat(id string) {
 		}
 		// An explicit project choice keeps the source even if the initial
 		// chat document has not arrived yet.
-		c.placeholder = false
+		c.noteUsed()
 	}
 	var newest *chatState
 	for _, c := range a.chats {
@@ -647,6 +678,7 @@ func (a *App) selectProjectChat(id string) {
 		return
 	}
 	c := a.freshChatState(defaultChatTitle(len(a.chats)+1), id)
+	a.bindNewChatHost(c, id, "")
 	a.chats = append(a.chats, c)
 	a.selectChat(c.meta.ID)
 	a.syncChats()

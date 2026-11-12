@@ -242,26 +242,26 @@ final class ComputerAppModelTests: XCTestCase {
     private var model: AppModel!
     private var defaults: UserDefaults!
     private var suiteName: String!
-    private var cacheURL: URL!
+    private var docsURL: URL!
 
     override func setUp() async throws {
         suiteName = "jijm.computer.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         fake = FakeJijmClient()
-        cacheURL = FileManager.default.temporaryDirectory
+        docsURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("jijm-computer-tests-\(UUID().uuidString)", isDirectory: true)
-            .appendingPathComponent("cache.json")
+            .appendingPathComponent("docs", isDirectory: true)
         model = AppModel(
             client: fake,
             calendar: .current,
-            cache: LocalCache(url: cacheURL, debounce: 0.01),
+            docs: try LocalDocs(directory: docsURL),
             defaults: defaults
         )
     }
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suiteName)
-        try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: docsURL.deletingLastPathComponent())
     }
 
     private func window(id: UInt32 = 1) -> ComputerWindowPayload {
@@ -472,16 +472,12 @@ final class ComputerAppModelTests: XCTestCase {
         XCTAssertTrue(model.computerProfileManual)
     }
 
-    func testProfilePersistsAcrossModels() {
+    func testProfilePersistsAcrossModels() throws {
         model.setComputerProfile("saver")
 
         let second = AppModel(
             client: FakeJijmClient(),
-            cache: LocalCache(
-                url: FileManager.default.temporaryDirectory
-                    .appendingPathComponent("jijm-computer-second-\(UUID().uuidString).json"),
-                debounce: 0.01
-            ),
+            docs: try LocalDocs(directory: docsURL),
             defaults: defaults
         )
 

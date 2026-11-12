@@ -176,6 +176,9 @@ type gitPanelState struct {
 	seq          int
 	req          gitRequest
 	data         gitData
+	// remote is the remote-chat loader's bookkeeping. It lives beside the
+	// local fields because the panel shows one target at a time.
+	remote remoteGitPanel
 
 	statusList ui.ListState
 	logList    ui.ListState
@@ -398,6 +401,12 @@ func (a *App) loadGit() {
 	if !a.git.open {
 		return
 	}
+	// A remote chat's repository lives on its host; this machine must not
+	// read a local path under the same project id.
+	if a.chatIsRemote(a.active()) {
+		a.loadRemoteGit()
+		return
+	}
 	a.ensureGitRepositories(false)
 	a.syncGitReview()
 	a.checkGitReview()
@@ -617,6 +626,10 @@ func (a *App) selectGitEntry(path string) {
 // and closes it again on a second click. It is the third exclusive choice:
 // it clears the file and commit selections, which clear it in turn.
 func (a *App) selectGitAll() {
+	if a.remoteGitReadOnly() {
+		// The host protocol has no whole-tree diff RPC in this version.
+		return
+	}
 	if a.git.allChanges {
 		a.git.allChanges = false
 		a.git.selectedRow = -1
@@ -634,6 +647,11 @@ func (a *App) selectGitAll() {
 // closes it again on a second click. It clears the status file and
 // whole-tree selections, the mirror of selectGitEntry.
 func (a *App) selectGitCommit(commit git.Commit) {
+	if a.remoteGitReadOnly() {
+		// Commit patches have no host RPC in this version; the log stays a
+		// read-only list of the host's commits.
+		return
+	}
 	if commit.Hash == "" {
 		return
 	}
@@ -657,6 +675,11 @@ func (a *App) selectGitCommit(commit git.Commit) {
 // project base. The Git selection and its patch are untouched, so returning
 // to the Git tab finds them as they were.
 func (a *App) openGitFileInFiles(e git.Entry) {
+	if a.remoteGitReadOnly() {
+		// A remote entry's path is project-relative, not a local path; the
+		// Files tab already browses the same host project.
+		return
+	}
 	if !a.git.open || e.Path == "" || e.Y == "D" {
 		return
 	}
@@ -691,6 +714,12 @@ func (a *App) clearGitDiff() {
 // as the panel load does.
 func (a *App) loadGitDiff() {
 	if !a.git.open {
+		return
+	}
+	// A remote chat's patch comes from its host's git.diff, never from a
+	// local repository.
+	if a.chatIsRemote(a.active()) {
+		a.loadRemoteGitDiff()
 		return
 	}
 	if a.git.selectedCommit.Hash != "" {
@@ -903,6 +932,10 @@ func (a *App) currentLogLimit() int {
 // loadMoreGitLog asks for the next page: one gitLogLimit more, never past
 // gitLogMax. The rows already shown stay until the new page arrives.
 func (a *App) loadMoreGitLog() {
+	if a.remoteGitReadOnly() {
+		// The host sends one page of history; there is no paging RPC.
+		return
+	}
 	if !a.git.open {
 		return
 	}
@@ -927,6 +960,9 @@ func (a *App) loadMoreGitLog() {
 // target. The page only replaces the log, so a selection and the rows
 // already shown survive the read.
 func (a *App) loadGitLog() {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || a.git.req.runID == "" {
 		return
 	}
@@ -1193,6 +1229,9 @@ func newGitDiffState() *editor.DiffState {
 }
 
 func (a *App) gitPanelHeader(c *ui.Context) {
+	// The remote tab follows the live link: a first sighting starts a read,
+	// an offline link drops the claim, and a returning link reloads once.
+	a.syncRemotePanels()
 	t := c.Theme()
 	st := a.git.data.Status
 	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
@@ -1203,24 +1242,41 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 		if st.Truncated {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
 		}
-		a.gitWorktreeSelector(c)
-		a.gitSyncControl(c)
-		if !a.git.review.open {
-			_, _, available := a.gitReviewOwner()
-			if ui.Button(c, "Review").FontSize(12).Height(26).Padding(0, 9).Radius(6).
-				Border(0.5, t.Border).Label("open git review").
-				Tooltip("审查当前选择的固定快照").Disabled(!available).Clicked() {
-				a.openGitReview()
+		if a.remoteGitReadOnly() {
+			// The host's Git is read-only in this version: the sync,
+			// worktree and Review controls have no RPC behind them.
+			a.remoteReadOnlyBadge(c, "git remote read-only",
+				"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
+		} else {
+			a.gitWorktreeSelector(c)
+			a.gitSyncControl(c)
+			if !a.git.review.open {
+				_, _, available := a.gitReviewOwner()
+				if ui.Button(c, "Review").FontSize(12).Height(26).Padding(0, 9).Radius(6).
+					Border(0.5, t.Border).Label("open git review").
+					Tooltip("审查当前选择的固定快照").Disabled(!available).Clicked() {
+					a.openGitReview()
+				}
 			}
 		}
 		if a.git.loading {
 			a.spinner(c, "git", t.TextMuted)
 		}
-		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.refreshGitRepositories).
+		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.refreshGitPanel).
 			Width(26).Height(26)
 		iconButton(c, iconEsc, "close git", "收起检查器", false, a.toggleGitPanel).
 			Width(26).Height(26)
 	})
+}
+
+// refreshGitPanel is the header's refresh: a remote tab only re-reads the
+// host, while a local tab also rescans the machine's repositories.
+func (a *App) refreshGitPanel() {
+	if a.remoteGitReadOnly() {
+		a.loadGit()
+		return
+	}
+	a.refreshGitRepositories()
 }
 
 // gitBranchTrack is the header's branch line: the branch name as a
@@ -1480,6 +1536,11 @@ func worktreeName(w git.Worktree) string {
 // keeps the selected file or commit, whose patch is read again from the
 // new directory, and reloads status, stat and log.
 func (a *App) selectGitWorktree(path string) {
+	if a.remoteGitReadOnly() {
+		// Worktree switching reads the local repository; a remote tab has
+		// no worktree RPC and stays on the host's project.
+		return
+	}
 	base, ok := a.gitBaseTarget()
 	if !ok || path == "" {
 		return
@@ -1748,6 +1809,9 @@ func (a *App) gitBranchName() string {
 // list and the worktree list follow the new branch. A failure keeps every
 // section as it was and puts git's stderr in the notice under the header.
 func (a *App) switchGitBranch(name string) {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || name == "" || a.git.branchSwitching || a.git.write.busy {
 		return
 	}
@@ -1794,6 +1858,9 @@ func (a *App) switchGitBranch(name string) {
 // openGitBranchCreate opens the new branch dialog. It is reachable from the
 // branch popup's foot while no other write runs.
 func (a *App) openGitBranchCreate() {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -1829,6 +1896,9 @@ func (a *App) submitGitBranchCreate() {
 // branch and one checked out in any worktree are never offered: neither can
 // be deleted from here.
 func (a *App) requestGitBranchDelete(name string) {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || name == "" || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -1879,6 +1949,9 @@ func (a *App) confirmGitBranchDelete(force bool) {
 // openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
 // branch, whose name the person types, and a path derived from it.
 func (a *App) openGitWorktreeCreate() {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -1930,6 +2003,9 @@ func (a *App) submitGitWorktreeCreate() {
 // requestGitWorktreeRemove asks before a linked worktree leaves. The main
 // worktree and the one the panel shows are never offered.
 func (a *App) requestGitWorktreeRemove(path string) {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -2020,6 +2096,11 @@ func (a *App) resetGitWrite() {
 // is set; a dialog that owns its error passes false and shows the callback's
 // text itself.
 func (a *App) runGitWrite(run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
+	if a.remoteGitReadOnly() {
+		// One funnel for every write: a remote host has no write RPC in
+		// this version, so no git command may run on this machine either.
+		return
+	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -2115,6 +2196,9 @@ func (a *App) unstageAllGit() {
 // openGitCommit opens the commit dialog only when something is staged; the
 // header button is disabled in that case too, so 先暂存改动 is the answer.
 func (a *App) openGitCommit() {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching || len(a.stagedGitEntries()) == 0 {
 		return
 	}
@@ -2149,6 +2233,9 @@ func (a *App) submitGitCommit() {
 // openGitStashConfirm asks before the tracked working-tree changes leave
 // for the stash.
 func (a *App) openGitStashConfirm() {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -2172,6 +2259,9 @@ func (a *App) confirmGitStash() {
 // restored. Untracked files have no such content to restore, so they never
 // reach the question.
 func (a *App) requestGitDiscard(path string) {
+	if a.remoteGitReadOnly() {
+		return
+	}
 	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
@@ -2869,6 +2959,18 @@ func (a *App) gitNarrowBody(c *ui.Context) {
 // needs a message.
 func (a *App) gitChangesActions(c *ui.Context) {
 	t := c.Theme()
+	if a.remoteGitReadOnly() {
+		// No stage, commit or stash RPC exists on the host protocol yet, so
+		// the whole action band becomes one quiet read-only sentence.
+		ui.Row(c).FillWidth().Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+			Background(t.Background).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+			Label("git remote read-only").
+			Tooltip("远端 host 只提供读取；暂存、提交、stash 与同步在这里不可用").Children(func() {
+			ui.Icon(c, iconLock).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, "远端 host 只读").FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
+		})
+		return
+	}
 	staged := len(a.stagedGitEntries())
 	busy := a.git.write.busy || a.git.branchSwitching
 	commitTip := "提交已暂存的改动"
@@ -2965,9 +3067,12 @@ func (a *App) gitChangesView(c *ui.Context) {
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("git change list").Children(func() {
 		ui.Column(c).FillWidth().Padding(6, 10, 10, 10).Gap(2).Children(func() {
-			a.gitAllChangesRow(c, entries)
-			if a.git.allChanges {
-				a.gitChangeInlinePatch(c, "全部改动", "")
+			if !a.remoteGitReadOnly() {
+				// The host has no whole-tree diff RPC in this version.
+				a.gitAllChangesRow(c, entries)
+				if a.git.allChanges {
+					a.gitChangeInlinePatch(c, "全部改动", "")
+				}
 			}
 			for _, e := range entries {
 				a.gitChangeRow(c, e, !a.git.allChanges && e.Path == a.git.selectedPath)
@@ -3020,7 +3125,6 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 	busy := a.git.write.busy || a.git.branchSwitching
 	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(6).
 		Label("git change row " + e.Path).Tooltip(tip)
-	reveal := row.Hovered() || busy
 	row.Children(func() {
 		gitChevron(c, selected, t.TextMuted)
 		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(11).
@@ -3035,8 +3139,13 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 			Text: name, Font: "monospace", Size: 11.5, Color: t.Text,
 		})
 		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
+		if a.remoteGitReadOnly() {
+			// A remote row is a reading row: its actions would all run
+			// against a local path or a local repository.
+			return
+		}
 		actions := ui.Row(c).AlignItems(ui.Center).Gap(1).Shrink(0)
-		if !reveal {
+		if !row.Hovered() && !busy {
 			actions.Opacity(0)
 		}
 		actions.Children(func() {
@@ -3528,6 +3637,10 @@ func (a *App) gitLogView(c *ui.Context) {
 // while the last page filled the limit and the cap has not been reached;
 // while the read runs it turns into a spinner.
 func (a *App) gitLogMore(c *ui.Context, loaded int) {
+	if a.remoteGitReadOnly() {
+		// The host sends one page of history; there is no paging RPC.
+		return
+	}
 	limit := a.currentLogLimit()
 	if !a.git.logLoading && a.git.logErr == "" &&
 		(limit >= gitLogMax || loaded < limit) {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -91,7 +92,10 @@ const (
 // orchestrator's Markdown, a tool activity line, a system notice, or the
 // single card that stands for a run (docs/architecture.md 8.4, 10.1).
 type ChatItem struct {
-	ID    string
+	ID string
+	// DocID is the row's id in the chat document. It is empty for run cards
+	// and transcript-replay rows, which are not persisted.
+	DocID string
 	Kind  ChatKind
 	Text  string
 	RunID string // only for ChatRun
@@ -111,8 +115,11 @@ type ChatItem struct {
 	ToolName    string // Bash
 	ToolDetail  string // the command
 	ToolSummary string // shortened tool result
-	ToolDone    bool
-	ToolOK      bool
+	// ToolInput is the raw tool_use input kept in the chat document so the
+	// detail and file refs can be recomputed. It is not drawn.
+	ToolInput json.RawMessage
+	ToolDone  bool
+	ToolOK    bool
 	// ToolUnknown marks a replayed call whose transcript has no result.
 	// It is not running, so the view must not spin forever.
 	ToolUnknown bool
@@ -121,6 +128,13 @@ type ChatItem struct {
 	// Action is an optional control on a notice row: new-session or
 	// open-log (orchestrator.go).
 	Action string
+	// ExecState is the host-owned execution state of a person's row
+	// (M5 item.exec): queued, waiting_blob, running, done, error or
+	// interrupted. Empty means the row was never queued. The phone renders
+	// it as 排队中/等待附件/运行中/完成/失败/已中断.
+	ExecState   string
+	ExecAttempt int
+	ExecError   string
 	// Undelivered marks a person's message the sidecar never accepted. It
 	// stays visible and can be sent again.
 	Undelivered bool
@@ -248,6 +262,24 @@ type App struct {
 	chatImageSem     chan struct{}
 	chatImageBudget  int
 
+	// chatBlobImages caches decoded pictures restored from chat documents,
+	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list
+	// (oldest first) and chatBlobImageBytes what the entries account for.
+	// A blob the store lacks is remembered in chatBlobImageWaiting and one
+	// whose bytes cannot decode in chatBlobImageFailed, so a frame draws the
+	// icon without rereading either. chatBlobImageChat is the chat the last
+	// ask came from and chatBlobImageGen moves when a blob lands or another
+	// chat is shown, so a stale "missing" answer cannot install over newer
+	// store state. UI thread only.
+	chatBlobImages       map[string]chatBlobImageEntry
+	chatBlobImageOrder   []string
+	chatBlobImageBytes   int
+	chatBlobImageLoading map[string]bool
+	chatBlobImageWaiting map[string]bool
+	chatBlobImageFailed  map[string]bool
+	chatBlobImageChat    string
+	chatBlobImageGen     uint64
+
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
 	outputs  map[string]*TerminalOutput
@@ -359,6 +391,11 @@ type App struct {
 	// first chat when the chats document is empty, then is folded into
 	// that chat's own session_id.
 	restoreSessionID string
+	// newChatHostPicker is open while the new-session popover asks which
+	// host a projectless chat binds to. lastNewChatHostID remembers that
+	// choice for the next projectless chat; both live in App memory only.
+	newChatHostPicker bool
+	lastNewChatHostID string
 	// chatsBaseline is the list last read from or written to the
 	// document. A CAS conflict merges remote, baseline and local so a chat
 	// another instance added survives.
@@ -378,6 +415,34 @@ type App struct {
 	chatsLoadSeq int
 	chatsSaveSeq int
 
+	// localDocs is the private workspace document service. Start opens it
+	// before hc; a test leaves it nil and injects docsOverride instead.
+	localDocs *localDocsService
+	// remoteHosts is the client-side manager for paired remote hosts
+	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
+	// every session before localDocs closes.
+	remoteHosts *remoteHostManager
+	// remoteChat is the active chat's live link to its remote host
+	// (remotechat.go). It is nil while the active chat is local or its host
+	// has no pairing record.
+	remoteChat *remoteChatLink
+	// chatExec is the document-fed host executor (chat_executor.go). It is
+	// UI-thread only: document hooks post their scans through submit.
+	chatExec chatExecState
+	// syncHost holds one sync engine per authenticated phone. Its mutex
+	// serializes Handle calls, which the engine does not make safe itself
+	// (sync_handler.go).
+	syncHost syncHostState
+	// localDocsFailed means the private document layer could not open. The
+	// app must then not write hc documents: local history would never read
+	// those writes back, and the spec keeps hc read-only after migration.
+	localDocsFailed bool
+	// legacyMigrationRunning is set while one legacy migration attempt is in
+	// flight, so a reconnect cannot start a second one. UI thread only.
+	legacyMigrationRunning bool
+	// legacyDocs is the read-only hc document store the migration reads.
+	// Production leaves it nil and uses a.hc; tests install a fake.
+	legacyDocs DocStore
 	// docsOverride is the document store a test injects instead of hc.
 	docsOverride DocStore
 	// execOverride is the machine.exec caller a test injects instead of hc,
@@ -423,10 +488,23 @@ type App struct {
 	mobilePairing     mobilePairingState
 	mobileLastError   string
 	mobilePublishStop chan struct{}
+	// mobileLoaded records that mobile.json was read, so the headless CLI can
+	// inspect or pair before Start without loading it twice.
+	mobileLoaded bool
 	// mobileHostAddrs is the interface list sampled when the listener last
 	// started or a pairing link was built; the status row must not walk the
 	// interfaces every frame.
 	mobileHostAddrs []string
+	// headlessStop ends the serial executor that stands in for the window's
+	// UI thread (headless.go). headlessDone closes when that executor exits,
+	// and headlessOwnsPost records that StartHeadless installed a.post.
+	headlessStop     chan struct{}
+	headlessDone     chan struct{}
+	headlessOwnsPost bool
+	// headlessNotices is the stderr sink a windowless host installs before
+	// Start, so notices are not queued for a window that will never drain
+	// them (headless.go).
+	headlessNotices headlessNoticeSink
 
 	// Notification permission, delivery and turn tracking stay UI-owned.
 	notifications notificationState
@@ -459,6 +537,7 @@ func New(hcPath string) *App {
 		chatImageCache:   make(map[string]chatImageEntry),
 		orchLog:          &sidecarLog{},
 		chatImageLoading: make(map[string]bool),
+		chatExec:         newChatExecState(),
 		browser:          browserPanelState{tabs: []*browserTab{{}}},
 		cwd:              cwd,
 		deleteDwell:      260 * time.Millisecond,
@@ -552,6 +631,19 @@ func (a *App) Start(parent context.Context) {
 
 	a.loadConfig()
 	a.loadMobileConfig()
+	// The workspace document is the metadata source; open and read it
+	// before hc starts so the UI has projects and chats without waiting
+	// for a connection. A service that fails to open leaves the legacy hc
+	// document path in place.
+	a.openLocalDocuments()
+	// A picture stored by a phone upload or a sync fetch must appear in the
+	// frame that is already drawing its placeholder.
+	a.installChatBlobImageHook()
+	// Client sessions for other hosts start once this process owns the
+	// documents; with no paired hosts the manager opens no socket.
+	a.startRemoteHosts()
+	a.loadProjects()
+	a.loadChats()
 	a.startHCClient(ctx)
 	a.startMobileIfEnabled()
 	go a.reconcileLoop(ctx)
@@ -630,8 +722,13 @@ func (a *App) startHCClient(ctx context.Context) {
 					if !a.machinesLoaded {
 						a.loadMachines()
 					}
+					// With local docs open these read the private workspace
+					// document, not hc. The one-time hc-document read belongs
+					// to the legacy migration, so a connection must not start
+					// a second hc document path here.
 					a.loadProjects()
 					a.loadChats()
+					a.maybeMigrateLegacy()
 				}
 			})
 		},
@@ -644,6 +741,10 @@ func (a *App) startHCClient(ctx context.Context) {
 // running in hc.
 func (a *App) Stop() {
 	a.stopping = true
+	// A headless app owns no window, so its executor must stop before the
+	// resources its callbacks read are closed. Wait for the callback in
+	// flight; queued work is abandoned on shutdown.
+	a.stopHeadless()
 	// Quitting stops the listener without clearing mobile.json's enabled
 	// flag, so the phone reconnects on the next launch.
 	a.stopMobile()
@@ -673,6 +774,14 @@ func (a *App) Stop() {
 	}
 	if a.hc != nil {
 		a.hc.Close()
+	}
+	// The live chat link holds a connection to a host; close it before the
+	// client sessions and the document service it reads.
+	a.stopRemoteChatLink()
+	// Client sessions write documents, so they stop before the service closes.
+	a.stopRemoteHosts()
+	if a.localDocs != nil {
+		_ = a.localDocs.Close()
 	}
 }
 
@@ -813,9 +922,7 @@ func (a *App) refresh() {
 
 	a.syncSelection()
 	a.syncOutput()
-	a.syncGitPanel()
-	a.syncFilesPanel()
-	a.syncTerminalPanel()
+	a.syncHostPanelsForActive()
 	// A notification click can name a run whose snapshot had not arrived
 	// yet; retry it once the run list is current.
 	a.applyPendingReveal()
@@ -977,9 +1084,7 @@ func (a *App) selectRun(id string) {
 	a.syncSelection()
 	delete(a.readKeys, id)
 	a.syncOutput()
-	a.syncGitPanel()
-	a.syncFilesPanel()
-	a.syncTerminalPanel()
+	a.syncHostPanelsForActive()
 	// Without a project the shell follows the selected run; a new target is
 	// a different shell, not a retargeted one.
 	a.syncShellScope()
@@ -1126,6 +1231,10 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
+	if a.chatIsRemote(c) {
+		a.sendRemoteTurn(c, text, images)
+		return
+	}
 	a.sendTurn(c, text, images)
 }
 
@@ -1140,6 +1249,19 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	}
 	if chat.sending {
 		return false, "上一条消息还在处理，稍后再发送"
+	}
+	if a.chatIsRemote(chat) {
+		// The bound host executes this chat. A draft with text or pictures
+		// is all this machine needs to write the row; no sidecar is
+		// involved (spec 9, 11.2).
+		text, images := chat.draft, chat.images
+		if chat.meta.ID == a.activeChatID {
+			text, images = a.draft, a.draftImages
+		}
+		if strings.TrimSpace(text) == "" && len(images) == 0 {
+			return false, "输入消息后发送"
+		}
+		return true, ""
 	}
 	if chat.orch != nil || a.orch != nil {
 		return true, ""
@@ -1193,7 +1315,11 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 			kept = append(kept, turn)
 		}
 	}
-	c.pending = append(kept, pendingTurn{text: item.Text, images: item.Images, id: item.ID})
+	c.pending = append(kept, pendingTurn{
+		text: item.Text, images: item.Images, id: item.ID,
+		phone: item.DocID != "" && item.ID == item.DocID,
+	})
+	a.markPhoneItemQueued(c, item.ID)
 	a.deriveChatTitle(c, item.Text)
 	if c.orch != nil {
 		a.mirrorActive(c)
@@ -1211,16 +1337,29 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	c.sendingGen = c.generation
 }
 
-// sendTurn queues one turn on c. The caller has checked sending and
-// readiness; a nil c.orch means the turn waits in pending while the sidecar
-// starts.
+// sendTurn queues one turn typed on this desktop.
 func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
+	a.sendTurnFor(c, text, images, "")
+}
+
+// sendTurnFor queues one turn on c. The caller has checked sending and
+// readiness; a nil c.orch means the turn waits in pending while the sidecar
+// starts. itemID carries the phone's document item id for a queued message.
+func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID string) {
+	// A turn makes the chat real, so the legacy migration must no longer
+	// keep it out of the workspace document.
+	c.noteUsed()
 	if text != "" {
 		a.deriveChatTitle(c, text)
 	}
 	if c.orch == nil {
-		id := a.appendUserFor(c, text, images)
-		c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+		id := a.appendUserDocFor(c, text, images, itemID)
+		if itemID != "" {
+			a.markPhoneItemQueued(c, id)
+		}
+		c.pending = append(c.pending, pendingTurn{
+			text: text, images: images, id: id, phone: itemID != "",
+		})
 		c.resultErrorShown = false
 		c.orchWorking = true
 		c.orchErr = ""
@@ -1233,7 +1372,10 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 		return
 	}
 
-	id := a.appendUserFor(c, text, images)
+	id := a.appendUserDocFor(c, text, images, itemID)
+	if itemID != "" {
+		a.markPhoneItemQueued(c, id)
+	}
 	c.resultErrorShown = false
 	c.orchWorking = true
 	c.orchErr = ""
@@ -1247,6 +1389,9 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 	// acknowledgement, and the turn write must not overtake its command.
 	modelWrite, effortWrite := c.modelWriteDone, c.effortWriteDone
 	a.mirrorActive(c)
+	if itemID != "" {
+		a.markPhoneItemRunning(c, id)
+	}
 	go func() {
 		if modelWrite != nil {
 			<-modelWrite
@@ -1266,14 +1411,17 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 			if c.generation != gen {
 				if err != nil {
 					a.restorePendingFor(c, gen, []pendingTurn{{
-						text: text, images: images, id: id,
+						text: text, images: images, id: id, phone: itemID != "",
 					}})
+					a.pumpChatExec(c.meta.ID)
 					return
 				}
 				a.clearSendingFor(c, gen)
 				a.markDeliveredFor(c, id)
+				a.markPhoneItemDone(c, id)
 				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失", chatActionOpenLog)
 				a.mirrorActive(c)
+				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.sending = false
@@ -1285,8 +1433,11 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 				// still see. A rejected stdin also means this sidecar is
 				// unusable; drop it so the retry starts a fresh one.
 				c.orchWorking = false
-				c.pending = append(c.pending, pendingTurn{text: text, images: images, id: id})
+				c.pending = append(c.pending, pendingTurn{
+					text: text, images: images, id: id, phone: itemID != "",
+				})
 				a.markUndeliveredFor(c, id)
+				a.markPhoneItemFailed(c, id, err)
 				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
 				if c.orch == session {
 					c.generation++
@@ -1298,11 +1449,14 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 				a.mirrorActive(c)
 				a.notify("发送失败："+err.Error(), true)
 				a.startChatOrchestrator(c)
+				a.pumpChatExec(c.meta.ID)
 				return
 			}
 			c.meta.Updated = time.Now().UnixMilli()
+			a.markPhoneItemDone(c, id)
 			a.alignChatProject(c)
 			a.mirrorActive(c)
+			a.pumpChatExec(c.meta.ID)
 		})
 	}()
 }
@@ -1547,6 +1701,11 @@ func runError(kind string, err error) string {
 }
 
 func (a *App) notify(text string, isErr bool) {
+	// A headless host has no window to drain the toast queue: write the
+	// notice to its log instead of letting an unread queue grow.
+	if a.headlessNotices.write(text, isErr) {
+		return
+	}
 	a.notices = append(a.notices, notice{text: text, isErr: isErr})
 }
 

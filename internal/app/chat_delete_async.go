@@ -67,6 +67,7 @@ func (a *App) beginDeleteChat(id string) {
 			// As deleteChat does when the list empties: a fresh default
 			// keeps the composer on a chat that still has a sidecar.
 			next = a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
+			a.bindNewChatHost(next, next.meta.ProjectID, "")
 			a.chats = append(a.chats, next)
 			created = true
 		}
@@ -76,7 +77,7 @@ func (a *App) beginDeleteChat(id string) {
 		queueSettings(func(s *settingsState) { s.ActiveChat = nextID })
 		a.persistActiveProject()
 		a.startChatOrchestrator(next)
-		a.syncGitPanel()
+		a.syncHostPanelsForActive()
 		if created {
 			// The new default is real the moment it is selected; it must
 			// not wait out a slow sidecar close to be written.

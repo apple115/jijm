@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +70,42 @@ func TestParseSample(t *testing.T) {
 	}
 	if a2 := items[6]; a2.Role != "assistant" || a2.Text != "done" {
 		t.Errorf("thinking-only block should be ignored, got %+v", a2)
+	}
+}
+
+// TestParseLine parses one JSONL line, with or without its trailing newline,
+// and returns the same items Parse would produce for it. It is the helper the
+// legacy migration uses to keep per-line offsets and hashes.
+func TestParseLine(t *testing.T) {
+	line := []byte(`{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T08:22:57Z","message":{"role":"assistant","content":[{"type":"text","text":"running it"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}` + "\n")
+	items := ParseLine(line)
+	if len(items) != 2 {
+		t.Fatalf("ParseLine returned %d items, want 2: %+v", len(items), items)
+	}
+	if items[0].Text != "running it" || items[1].ToolID != "t1" || items[1].ToolName != "Bash" {
+		t.Fatalf("ParseLine items = %+v", items)
+	}
+	if items[0].UUID != "a1" || items[1].UUID != "a1" {
+		t.Fatalf("ParseLine lost the line UUID: %+v", items)
+	}
+
+	whole, err := Parse(bytes.NewReader(line))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !reflect.DeepEqual(items, whole) {
+		t.Fatalf("ParseLine = %+v, Parse = %+v", items, whole)
+	}
+
+	for _, bad := range [][]byte{nil, []byte("this is not json"), []byte("   \n")} {
+		if got := ParseLine(bad); len(got) != 0 {
+			t.Errorf("ParseLine(%q) = %+v, want no items", bad, got)
+		}
+	}
+
+	sidechain := []byte(`{"type":"assistant","uuid":"s1","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"sub"}]}}`)
+	if got := ParseLine(sidechain); len(got) != 0 {
+		t.Errorf("ParseLine(sidechain) = %+v, want no items", got)
 	}
 }
 
