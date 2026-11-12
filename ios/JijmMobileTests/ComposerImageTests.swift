@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import JijmMobile
@@ -60,6 +61,54 @@ final class ComposerImageTests: XCTestCase {
     func testDisplayNameIsStable() {
         XCTAssertEqual(ComposerImage.displayName(1), "图片 1.jpg")
         XCTAssertEqual(ComposerImage.displayName(4), "图片 4.jpg")
+    }
+
+    // MARK: - Paste routing
+
+    func testPasteRoutePrefersImageBytesOverText() {
+        let data = Data([0x89, 0x50, 0x4E, 0x47])
+        XCTAssertEqual(
+            ComposerPaste.route(imageData: [data], hasText: true),
+            .images([data])
+        )
+    }
+
+    func testPasteRouteKeepsTextWhenThereIsNoPicture() {
+        XCTAssertEqual(ComposerPaste.route(imageData: [], hasText: true), .text)
+        XCTAssertEqual(ComposerPaste.route(imageData: [], hasText: false), .none)
+    }
+
+    func testPasteImageDataReadsImageItemsAndIgnoresText() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image {
+            context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        guard let png = image.pngData() else {
+            return XCTFail("could not encode the test picture")
+        }
+        let payloads = ComposerPaste.imageData(from: [
+            [
+                UTType.utf8PlainText.identifier: "copied text",
+                UTType.png.identifier: png
+            ],
+            [UTType.utf8PlainText.identifier: "no picture here"]
+        ])
+        XCTAssertEqual(payloads.count, 1)
+        XCTAssertEqual(payloads.first, png)
+    }
+
+    func testPasteImageDataEncodesAUIKitImagePayload() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image {
+            context in
+            UIColor.systemRed.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let payloads = ComposerPaste.imageData(from: [
+            [UTType.tiff.identifier: image]
+        ])
+        XCTAssertEqual(payloads.count, 1)
+        XCTAssertNotNil(CGImageSourceCreateWithData(payloads[0] as CFData, nil))
     }
 
     // MARK: - Helpers

@@ -48,6 +48,7 @@ final class LocalCache: @unchecked Sendable {
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var pending: DispatchWorkItem?
+    private var pendingState: LocalCacheState?
 
     init(
         url: URL = LocalCache.defaultURL(),
@@ -87,12 +88,31 @@ final class LocalCache: @unchecked Sendable {
     func scheduleSave(_ state: LocalCacheState) {
         lock.lock()
         pending?.cancel()
-        let item = DispatchWorkItem { [url] in
-            LocalCache.write(state, to: url)
+        pendingState = state
+        let item = DispatchWorkItem { [weak self] in
+            self?.writePending()
         }
         pending = item
         lock.unlock()
         queue.asyncAfter(deadline: .now() + debounce, execute: item)
+    }
+
+    /// Writes the newest scheduled state immediately and waits for any write
+    /// already running. Used when the app leaves the foreground.
+    func flush() {
+        queue.sync { [weak self] in
+            self?.writePending()
+        }
+    }
+
+    private func writePending() {
+        lock.lock()
+        let state = pendingState
+        pendingState = nil
+        pending = nil
+        lock.unlock()
+        guard let state else { return }
+        LocalCache.write(state, to: url)
     }
 
     private static func write(_ state: LocalCacheState, to url: URL) {

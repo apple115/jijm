@@ -14,6 +14,24 @@ final class AppModel {
     private(set) var chats: [ChatSummary] = []
     private(set) var runs: [Run] = []
     private(set) var threads: [String: [ChatMessage]] = [:]
+    /// The newest authoritative thread per chat. Event handlers update this
+    /// immediately; `threads` is the observed presentation copy, republished
+    /// at a display cadence so a streaming burst cannot invalidate the chat
+    /// body once per delta.
+    @ObservationIgnored private var threadContents: [String: [ChatMessage]] = [:]
+    /// Bumped once per publish of `threads[chatID]`. Views observe this
+    /// instead of comparing the whole message array.
+    private(set) var threadRevisions: [String: Int] = [:]
+    @ObservationIgnored private var pendingThreadPublishes: Set<String> = []
+    @ObservationIgnored private var threadPublishTask: Task<Void, Never>?
+    @ObservationIgnored private var lastThreadPublishUptime: TimeInterval = 0
+    /// Per-chat memoized presentation of the thread. Keyed by the authoritative
+    /// revision, so repeated body passes reuse the same rows.
+    @ObservationIgnored private var threadProjections: [String: ThreadProjection] = [:]
+    @ObservationIgnored private var threadContentRevisions: [String: Int] = [:]
+    /// Build count for tests; proves the projection is memoized between
+    /// revisions rather than rebuilt per body pass.
+    @ObservationIgnored private(set) var threadProjectionBuilds: [String: Int] = [:]
     private(set) var projects: [ProjectSummary] = []
     private(set) var filters: [ChatFilter] = [.all]
 
@@ -168,7 +186,29 @@ final class AppModel {
     /// Insertion order of `chatImages`, used to evict the oldest entry.
     private var chatImageOrder: [String] = []
 
+    /// Serial writes of live chat rows. Nil when the document store could not
+    /// be opened.
+    private var chatPipeline: ChatDocWritePipeline?
+    /// Small on-disk cache for the chat versions and desktop epoch. It is only
+    /// used by the production initializer; tests inject their own or none.
+    private var localCache: LocalCache?
+    /// Versions known to be covered by a durable document batch. A relaunch
+    /// only asks for a delta when both these and the matching epoch survive.
+    @ObservationIgnored private var persistedChatVersions: [String: UInt64] = [:]
+    @ObservationIgnored private var persistedSyncEpoch: String?
+    /// A failed batch makes that chat's version unsafe to advertise until a
+    /// full snapshot succeeds; a relaunch then asks for the whole thread.
+    @ObservationIgnored private var versionBlockedChats: Set<String> = []
+
+    private static let threadPublishInterval: TimeInterval = 1.0 / 30.0
+
     static let chatImageLimit = 32
+
+    private struct ThreadProjection {
+        let revision: Int
+        let rows: [ThreadRow]
+        let needsAnswer: Bool
+    }
 
     init(
         client: (any JijmClientProtocol)? = nil,
@@ -177,12 +217,23 @@ final class AppModel {
         calendar: Calendar = .current,
         docs: LocalDocs? = nil,
         docsDirectory: URL? = nil,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        cache: LocalCache? = nil
     ) {
         self.client = client
         self.now = now
         self.calendar = calendar
         self.defaults = defaults
+        // Tests and previews pass a client, pool or document store; only the
+        // production initializer opts into the shared version cache. That
+        // keeps parallel test cases from reading each other's file.
+        if let cache {
+            self.localCache = cache
+        } else if docs == nil, docsDirectory == nil, pool == nil, client == nil {
+            self.localCache = LocalCache()
+        } else {
+            self.localCache = nil
+        }
         let storedProfile = defaults.string(forKey: Self.computerProfileKey)
         let profile = storedProfile.flatMap {
             Self.computerProfiles.contains($0) ? $0 : nil
@@ -239,6 +290,8 @@ final class AppModel {
         // Restore synchronously: the chat list and projects should exist on
         // the first frame, before the event loop or the network does anything.
         restoreFromDocs()
+        seedPersistedChatVersions()
+        chatPipeline = makeChatPipeline(docs: localDocs)
         startEventLoop()
         fetchedBlobsToken.value = NotificationCenter.default.addObserver(
             forName: .jijmSyncSessionFetchedBlobs,
@@ -295,6 +348,101 @@ final class AppModel {
         if let token = workspaceSyncToken.value {
             NotificationCenter.default.removeObserver(token)
         }
+    }
+
+    // MARK: - Document writes and chat-version cache
+
+    private func makeChatPipeline(docs: LocalDocs?) -> ChatDocWritePipeline? {
+        guard let docs else { return nil }
+        return ChatDocWritePipeline(
+            writer: { jobs in
+                ChatDocPersister.write(jobs, docs: docs)
+            },
+            onResult: { [weak self] failed, jobs in
+                Task { @MainActor [weak self] in
+                    self?.applyDocWriteResult(failed: failed, jobs: jobs)
+                }
+            }
+        )
+    }
+
+    /// Seeds the delta handshake from the last launch. Both the version and
+    /// the desktop process epoch must survive; a new desktop epoch makes the
+    /// host answer with a full snapshot instead.
+    private func seedPersistedChatVersions() {
+        guard let docs, let localCache, let cached = localCache.load() else { return }
+        let live = Set(
+            docs.workspaceSnapshot().chats.filter { !$0.value.deleted }.keys
+        )
+        chatVersions = cached.chatVersions.filter { live.contains($0.key) }
+        persistedChatVersions = chatVersions
+        persistedSyncEpoch = cached.syncEpoch
+        if let epoch = cached.syncEpoch {
+            syncEpoch = epoch
+        }
+    }
+
+    private func applyDocWriteResult(
+        failed: Set<String>,
+        jobs: [ChatDocPersistJob]
+    ) {
+        var versions: [String: UInt64] = [:]
+        for job in jobs where failed.contains(job.chatID) == false {
+            guard let version = job.version else { continue }
+            versions[job.chatID] = max(versions[job.chatID] ?? 0, version)
+        }
+        recordDocWriteOutcome(failed: failed, versions: versions)
+    }
+
+    private func applyFlushResult(_ result: ChatDocWritePipeline.FlushResult) {
+        recordDocWriteOutcome(failed: result.failed, versions: result.versions)
+    }
+
+    private func recordDocWriteOutcome(
+        failed: Set<String>,
+        versions: [String: UInt64]
+    ) {
+        if failed.isEmpty {
+            localDocsWriteFailed = false
+        } else {
+            // Never advertise a version whose preceding rows may be missing:
+            // a relaunch will ask for the full thread instead.
+            for chatID in failed {
+                versionBlockedChats.insert(chatID)
+                persistedChatVersions.removeValue(forKey: chatID)
+            }
+            noteLocalDocsWriteFailure()
+        }
+        for (chatID, version) in versions
+        where versionBlockedChats.contains(chatID) == false {
+            if let known = persistedChatVersions[chatID], known >= version {
+                continue
+            }
+            persistedChatVersions[chatID] = version
+        }
+        savePersistedChatVersions()
+        if !failed.isEmpty {
+            // The failure must also reach the tiny version cache now: a
+            // suspension must not leave a version that claims unwritten rows.
+            localCache?.flush()
+        }
+    }
+
+    private func savePersistedChatVersions() {
+        guard let localCache else { return }
+        let state = LocalCacheState(
+            chatVersions: persistedChatVersions,
+            syncEpoch: persistedSyncEpoch
+        )
+        localCache.scheduleSave(state)
+    }
+
+    /// Records the desktop epoch that came with hello, so a relaunch against
+    /// the same desktop process can still receive deltas.
+    private func rememberPersistedEpoch(_ epoch: String) {
+        guard persistedSyncEpoch != epoch else { return }
+        persistedSyncEpoch = epoch
+        savePersistedChatVersions()
     }
 
     /// The client for a chat: its bound host, or the last-used host for an
@@ -499,11 +647,23 @@ final class AppModel {
         restoreFromDocs()
 
         let live = Set(snapshot.chats.filter { !$0.value.deleted }.map(\.key))
-        let dropped = Set(threads.keys).union(chatVersions.keys)
+        let dropped = Set(threads.keys)
+            .union(threadContents.keys)
+            .union(chatVersions.keys)
             .subtracting(live)
         for chatID in dropped {
             threads.removeValue(forKey: chatID)
+            threadContents.removeValue(forKey: chatID)
+            threadRevisions.removeValue(forKey: chatID)
+            threadContentRevisions.removeValue(forKey: chatID)
+            threadProjections.removeValue(forKey: chatID)
+            threadProjectionBuilds.removeValue(forKey: chatID)
+            pendingThreadPublishes.remove(chatID)
+            persistedChatVersions.removeValue(forKey: chatID)
             loadedThreadIDs.remove(chatID)
+        }
+        if !dropped.isEmpty {
+            savePersistedChatVersions()
         }
         chatVersions = Dictionary(uniqueKeysWithValues:
             chatVersions.filter { live.contains($0.key) }
@@ -618,6 +778,7 @@ final class AppModel {
                 syncEpochByHost[hostID ?? ""] = epoch
                 if isPrimaryHost(hostID) {
                     syncEpoch = epoch
+                    rememberPersistedEpoch(epoch)
                 }
             }
             lastSync = now()
@@ -716,8 +877,17 @@ final class AppModel {
 
     private func applyChats(_ payload: ChatsEventPayload, from hostID: String? = nil) {
         // A payload from one host must not tombstone rows another host owns,
-        // so an omitted chat simply stays as it is.
-        let dtos = payload.chats.filter { chatBelongs($0.id, to: hostID) }
+        // so an omitted chat simply stays as it is. A locally deleted chat
+        // also stays gone even if the host still lists it until the tombstone
+        // reaches the desktop.
+        let tombstoned = Set(
+            (docs?.workspaceSnapshot().chats ?? [:])
+                .filter { $0.value.deleted }
+                .map { $0.key }
+        )
+        let dtos = payload.chats.filter {
+            chatBelongs($0.id, to: hostID) && !tombstoned.contains($0.id)
+        }
         if let docs {
             for dto in dtos {
                 do {
@@ -881,7 +1051,14 @@ final class AppModel {
     }
 
     private func applyChat(_ payload: ChatEventPayload) {
-        persist(items: payload.items, chatID: payload.chatID)
+        // A snapshot that was already in flight when the chat was deleted must
+        // not restore its thread or re-select it.
+        guard !isTombstoned(payload.chatID) else { return }
+        enqueuePersist(
+            items: payload.items,
+            chatID: payload.chatID,
+            version: payload.version
+        )
         if payload.truncated == true {
             mergeChatWindow(payload)
         } else {
@@ -892,7 +1069,7 @@ final class AppModel {
                 chatID: payload.chatID,
                 excluding: Set(payload.items.map(\.id))
             ))
-            threads[payload.chatID] = items
+            setThreadContents(items, for: payload.chatID, immediate: false)
         }
         loadedThreadIDs.insert(payload.chatID)
         if let version = payload.version {
@@ -910,7 +1087,7 @@ final class AppModel {
         if !loadedThreadIDs.contains(payload.chatID) {
             loadThread(payload.chatID)
         }
-        var items = threads[payload.chatID] ?? []
+        var items = threadContents[payload.chatID] ?? []
         var indexByID: [String: Int] = [:]
         for (index, item) in items.enumerated() {
             indexByID[item.id] = index
@@ -928,7 +1105,7 @@ final class AppModel {
             chatID: payload.chatID,
             excluding: Set(items.map(\.id))
         ))
-        threads[payload.chatID] = items
+        setThreadContents(items, for: payload.chatID, immediate: false)
     }
 
     /// Applies an incremental thread update. Items replace by ID, new IDs
@@ -936,7 +1113,12 @@ final class AppModel {
     /// only: the document model is grow-only, so stored history keeps them.
     /// A reset replaces the thread with the payload's full snapshot.
     private func applyChatDelta(_ payload: ChatDeltaPayload) {
-        persist(items: payload.upsert, chatID: payload.chatID)
+        guard !isTombstoned(payload.chatID) else { return }
+        enqueuePersist(
+            items: payload.upsert,
+            chatID: payload.chatID,
+            version: payload.version
+        )
         let removed = Set(payload.remove)
         var items: [ChatMessage]
         if payload.reset {
@@ -953,8 +1135,11 @@ final class AppModel {
             if !loadedThreadIDs.contains(payload.chatID) {
                 loadThread(payload.chatID)
             }
-            items = threads[payload.chatID] ?? []
+            // Merge into the authoritative copy: the presentation copy may
+            // still be one display tick behind a previous delta.
+            items = threadContents[payload.chatID] ?? []
             var indexByID: [String: Int] = [:]
+            indexByID.reserveCapacity(items.count + payload.upsert.count)
             for (index, item) in items.enumerated() {
                 indexByID[item.id] = index
             }
@@ -971,7 +1156,7 @@ final class AppModel {
                 items.removeAll { removed.contains($0.id) }
             }
         }
-        threads[payload.chatID] = items
+        setThreadContents(items, for: payload.chatID, immediate: false)
         loadedThreadIDs.insert(payload.chatID)
         chatVersions[payload.chatID] = payload.version
         currentChatID = payload.chatID
@@ -1067,81 +1252,121 @@ final class AppModel {
         }
     }
 
-    /// Writes the upserted rows into the chat document. New rows append;
-    /// existing rows update their text and only changed LWW fields, so a full
-    /// snapshot does not grow the op log with duplicate values.
-    private func persist(items: [ChatItemPayload], chatID: String) {
-        guard let docs else { return }
-        let author = itemAuthor(chatID: chatID, docs: docs)
-        let createdMs = Int64(now().timeIntervalSince1970 * 1000)
-        // Executions change far less often than the row list itself; reading
-        // the stored states once keeps an unchanged snapshot from growing the
-        // op log with a duplicate item.exec on every event.
-        var storedExec: [String: Exec] = [:]
-        if items.contains(where: { $0.execState != nil }),
-           let stored = try? docs.loadChatItems(chatID) {
-            for item in stored {
-                if let exec = item.exec { storedExec[item.id] = exec }
+    /// Hands the rows to the serial document writer. The in-memory thread is
+    /// already updated; the disk write coalesces with other deltas and runs
+    /// off the main actor in event order.
+    private func enqueuePersist(
+        items: [ChatItemPayload],
+        chatID: String,
+        version: UInt64?
+    ) {
+        guard !items.isEmpty || version != nil else { return }
+        chatPipeline?.enqueue(ChatDocPersistJob(
+            chatID: chatID,
+            items: items,
+            version: version,
+            createdMs: Int64(now().timeIntervalSince1970 * 1000)
+        ))
+    }
+
+    // MARK: - Thread presentation
+
+    /// Stores the authoritative thread and schedules one presentation update
+    /// for the next display tick. Bursts coalesce into the newest contents;
+    /// the last update is always published.
+    private func setThreadContents(
+        _ items: [ChatMessage],
+        for chatID: String,
+        immediate: Bool
+    ) {
+        threadContents[chatID] = items
+        threadContentRevisions[chatID, default: 0] &+= 1
+        if immediate {
+            publishThreads([chatID])
+            return
+        }
+        pendingThreadPublishes.insert(chatID)
+        scheduleThreadPublish()
+    }
+
+    private func scheduleThreadPublish() {
+        guard threadPublishTask == nil else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastThreadPublishUptime
+        let delay = max(0, Self.threadPublishInterval - elapsed)
+        threadPublishTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(delay * 1_000_000_000)
+                )
+            } else {
+                await Task.yield()
+            }
+            guard let self else { return }
+            self.threadPublishTask = nil
+            let ids = self.pendingThreadPublishes
+            self.pendingThreadPublishes.removeAll()
+            self.publishThreads(ids)
+            if !self.pendingThreadPublishes.isEmpty {
+                self.scheduleThreadPublish()
             }
         }
-        for item in items {
-            let fields = Self.fields(from: item)
-            do {
-                if let storedAuthor = try docs.chatItemAuthor(
-                    chatID, itemID: item.id
-                ) {
-                    // A row this phone queued keeps its chunk stream; a row
-                    // another device authored stores text in the LWW override
-                    // so its chunk never materializes twice beside the peer's.
-                    let peerAuthored = storedAuthor != docs.deviceID
-                    if let text = item.text {
-                        try docs.setChatItemText(
-                            chatID,
-                            itemID: item.id,
-                            text: text,
-                            asOverride: peerAuthored
-                        )
-                    }
-                    if !fields.isEmpty {
-                        try docs.setChatItemFields(chatID, itemID: item.id, fields: fields)
-                    }
-                } else {
-                    // Rows arrive from the host's live projection; only rows
-                    // this phone appended itself write a local text chunk.
-                    try docs.appendChatItem(
-                        chatID,
-                        id: item.id,
-                        kind: item.kind,
-                        author: author,
-                        createdMs: createdMs,
-                        text: item.text,
-                        fields: fields,
-                        textAsOverride: true
-                    )
-                }
-                if let state = item.execState {
-                    let current = storedExec[item.id]
-                    if current?.state != state
-                        || current?.attempt != item.execAttempt
-                        || current?.error != item.execError {
-                        try docs.setChatItemExec(
-                            chatID,
-                            itemID: item.id,
-                            state: state,
-                            hostID: author,
-                            attempt: item.execAttempt,
-                            error: item.execError
-                        )
-                    }
-                }
-                localDocsWriteFailed = false
-            } catch {
-                // The document is the offline copy; a failed write must not
-                // break the live projection, but it must not be silent either:
-                // this row will not survive a relaunch.
-                noteLocalDocsWriteFailure()
-            }
+    }
+
+    private func publishThreads(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for chatID in ids {
+            guard let items = threadContents[chatID] else { continue }
+            threads[chatID] = items
+            threadRevisions[chatID, default: 0] &+= 1
         }
+        lastThreadPublishUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Publishes every pending thread right away. Used by tests and by
+    /// transitions that must not wait for a display tick.
+    func flushThreadPresentation() {
+        threadPublishTask?.cancel()
+        threadPublishTask = nil
+        let ids = pendingThreadPublishes
+        pendingThreadPublishes.removeAll()
+        publishThreads(ids)
+    }
+
+    private func threadProjection(for chatID: String) -> ThreadProjection {
+        let messages = messages(for: chatID)
+        let revision = threadContentRevisions[chatID, default: 0]
+        if let cached = threadProjections[chatID], cached.revision == revision {
+            return cached
+        }
+        let rows = ThreadRow.rows(from: messages)
+        let needsAnswer = messages.contains { message in
+            guard case .question = message.kind else { return false }
+            return message.permissionState == nil || message.permissionState == .pending
+        }
+        let projection = ThreadProjection(
+            revision: revision,
+            rows: rows,
+            needsAnswer: needsAnswer
+        )
+        threadProjections[chatID] = projection
+        threadProjectionBuilds[chatID, default: 0] += 1
+        return projection
+    }
+
+    /// The conversation rows for one chat, rebuilt only when the authoritative
+    /// thread revision changes.
+    func threadRows(for chatID: String) -> [ThreadRow] {
+        threadProjection(for: chatID).rows
+    }
+
+    func threadNeedsAnswer(for chatID: String) -> Bool {
+        threadProjection(for: chatID).needsAnswer
+    }
+
+    /// A cheap change signal for the view: the whole message array is never
+    /// compared, and the value moves once per published display tick.
+    func threadRevision(for chatID: String) -> Int {
+        threadRevisions[chatID, default: 0]
     }
 
     /// One notice per failure streak: a successful write clears the flag, so a
@@ -1160,6 +1385,16 @@ final class AppModel {
         chatID: String,
         excluding payloadIDs: Set<String>
     ) -> [ChatMessage] {
+        // An already-loaded thread is the cheapest source: its pending-sync
+        // rows are exactly the local writes the host has not consumed. This
+        // avoids projecting and sorting the whole chat document on every
+        // snapshot.
+        if loadedThreadIDs.contains(chatID) {
+            return (threadContents[chatID] ?? []).filter { message in
+                message.itemStatus == .pendingSync
+                    && !payloadIDs.contains(message.id)
+            }
+        }
         guard let docs,
               let stored = try? docs.loadChatItems(chatID) else { return [] }
         return stored
@@ -1170,16 +1405,6 @@ final class AppModel {
                     && !payloadIDs.contains(item.id)
             }
             .map { message(fromStored: $0) }
-    }
-
-    /// The chat row's host, or "host" when the row only carries this phone's
-    /// placeholder id (a phone-created row defaults to the device id).
-    private func itemAuthor(chatID: String, docs: LocalDocs) -> String {
-        let hostID = docs.workspaceSnapshot().chats[chatID]?.hostId ?? ""
-        if !hostID.isEmpty, hostID != docs.deviceID {
-            return hostID
-        }
-        return "host"
     }
 
     /// Rebuilds a row from its chat document, with the same kind mapping as
@@ -1216,6 +1441,11 @@ final class AppModel {
         return ChatMessage(
             id: item.id,
             kind: kind,
+            toolState: ToolCallState(
+                done: item.bool("tool_done"),
+                ok: item.bool("tool_ok"),
+                unknown: item.bool("tool_unknown")
+            ),
             permissionID: item.int("permission_id"),
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
             images: Self.imageRefs(for: item),
@@ -1248,56 +1478,6 @@ final class AppModel {
         case "interrupted": return .interrupted
         default: return nil
         }
-    }
-
-    /// Wire payload fields stored as LWW item fields, so a relaunch can
-    /// rebuild the row without the desktop.
-    private static func fields(from item: ChatItemPayload) -> [String: JSONValue] {
-        var fields: [String: JSONValue] = [:]
-        if let value = item.runID { fields["run_id"] = .string(value) }
-        if let value = item.toolName { fields["tool_name"] = .string(value) }
-        if let value = item.toolDetail { fields["tool_detail"] = .string(value) }
-        if let value = item.toolSummary { fields["tool_summary"] = .string(value) }
-        if let value = item.toolDone { fields["tool_done"] = .bool(value) }
-        if let value = item.toolOK { fields["tool_ok"] = .bool(value) }
-        if let value = item.toolUnknown { fields["tool_unknown"] = .bool(value) }
-        if let value = item.permissionID { fields["permission_id"] = .int(value) }
-        if let value = item.permissionState { fields["permission_state"] = .string(value) }
-        if let value = item.permissionNote { fields["permission_note"] = .string(value) }
-        if let value = item.permissionError { fields["permission_error"] = .string(value) }
-        if let value = item.hasImages { fields["has_images"] = .bool(value) }
-        if let images = item.images {
-            fields["images"] = .array(images.map { image in
-                var object: [String: JSONValue] = [
-                    "index": .int(image.index),
-                    "name": .string(image.name),
-                ]
-                if let mediaType = image.mediaType {
-                    object["media_type"] = .string(mediaType)
-                }
-                return .object(object)
-            })
-        }
-        if let questions = item.questions {
-            fields["questions"] = .array(questions.map { question in
-                .object([
-                    "header": .string(question.header),
-                    "question": .string(question.question),
-                    "multi_select": .bool(question.multiSelect),
-                    "options": .array(question.options.map { option in
-                        var object: [String: JSONValue] = ["label": .string(option.label)]
-                        if let description = option.description {
-                            object["description"] = .string(description)
-                        }
-                        return .object(object)
-                    }),
-                ])
-            })
-        }
-        if let answers = item.questionAnswers {
-            fields["question_answers"] = .object(answers.mapValues { .string($0) })
-        }
-        return fields
     }
 
     /// Picture refs of a stored row. Host rows keep them as an LWW field; a
@@ -1426,6 +1606,11 @@ final class AppModel {
         return ChatMessage(
             id: item.id,
             kind: kind,
+            toolState: ToolCallState(
+                done: item.toolDone,
+                ok: item.toolOK,
+                unknown: item.toolUnknown
+            ),
             permissionID: item.permissionID,
             permissionState: item.permissionState.flatMap(ApprovalState.init(rawValue:)),
             images: item.images ?? [],
@@ -1446,19 +1631,26 @@ final class AppModel {
     }
 
     /// The thread, hydrated from the chat document on first access so stored
-    /// history is visible before any event. Later events update `threads`
-    /// incrementally and mark the thread loaded.
+    /// history is visible before any event. Reads return the authoritative
+    /// contents immediately; touching `threads`/`threadRevisions` is what
+    /// makes a view re-evaluate on each published display tick.
     func messages(for chatID: String) -> [ChatMessage] {
         if !loadedThreadIDs.contains(chatID) {
             loadThread(chatID)
         }
-        return threads[chatID] ?? []
+        _ = threads[chatID]
+        _ = threadRevisions[chatID]
+        return threadContents[chatID] ?? []
     }
 
     private func loadThread(_ chatID: String) {
         loadedThreadIDs.insert(chatID)
         guard let docs, let items = try? docs.loadChatItems(chatID) else { return }
-        threads[chatID] = items.map { message(fromStored: $0) }
+        let messages = items.map { message(fromStored: $0) }
+        // Coalesced like an event: the authoritative read is already correct,
+        // and publishing from inside a view update would mutate observed
+        // state mid-layout.
+        setThreadContents(messages, for: chatID, immediate: false)
     }
 
     /// Whether the composer may send the current draft. Offline, a text-only
@@ -1572,6 +1764,23 @@ final class AppModel {
     /// notification while the person is not already looking at the app.
     func setAppActive(_ active: Bool) {
         appIsActive = active
+        if !active {
+            Task { [weak self] in
+                await self?.flushPendingWrites()
+            }
+        }
+    }
+
+    /// Drains coalesced document writes and any leftover op batch. Called
+    /// when the app leaves the foreground so a suspension cannot strand the
+    /// newest rows in memory.
+    func flushPendingWrites() async {
+        if let result = await chatPipeline?.flush() {
+            applyFlushResult(result)
+        }
+        try? docs?.flushPendingWrites()
+        savePersistedChatVersions()
+        localCache?.flush()
     }
 
     func disconnect() {
@@ -1703,6 +1912,18 @@ final class AppModel {
         chats = []
         runs = []
         threads = [:]
+        threadContents = [:]
+        threadRevisions = [:]
+        threadContentRevisions = [:]
+        threadProjections = [:]
+        threadProjectionBuilds = [:]
+        pendingThreadPublishes = []
+        threadPublishTask?.cancel()
+        threadPublishTask = nil
+        persistedChatVersions = [:]
+        persistedSyncEpoch = nil
+        versionBlockedChats = []
+        savePersistedChatVersions()
         projects = []
         terminalTexts = [:]
         shellStatus = nil
@@ -1733,7 +1954,35 @@ final class AppModel {
         computerEffectiveProfile = computerProfile
     }
 
+    /// Deletes a chat through the local document's grow-only tombstone. The
+    /// tombstone is the source of truth for the projection and travels to the
+    /// host with the existing workspace sync, so this works offline as well as
+    /// online. The cached thread, settings, pictures and an open selection all
+    /// leave with the row.
+    @discardableResult
+    func deleteChat(id: String) -> Bool {
+        guard let docs else {
+            setNotice("本地文档不可用，无法删除对话")
+            return false
+        }
+        do {
+            try docs.deleteChat(id: id)
+        } catch {
+            setNotice("无法删除对话")
+            return false
+        }
+        applyWorkspaceProjection()
+        return true
+    }
+
+    /// Whether the local workspace already holds this chat's tombstone. A
+    /// late host snapshot or thread event must not revive it.
+    private func isTombstoned(_ chatID: String) -> Bool {
+        docs?.workspaceSnapshot().chats[chatID]?.deleted == true
+    }
+
     func openChat(_ chatID: String) async {
+        guard !isTombstoned(chatID) else { return }
         currentChatID = chatID
         // The client records the desired subscription even while offline and
         // replays it after reconnect; always tell it what the user is viewing.
@@ -1826,20 +2075,20 @@ final class AppModel {
                 text: text,
                 blobs: refs
             )
-            threads[chatID, default: []].append(
-                ChatMessage(
-                    id: itemID,
-                    kind: .user(text),
-                    images: images.enumerated().map { index, image in
-                        ChatImageRefPayload(
-                            index: index,
-                            name: image.name,
-                            mediaType: image.mediaType
-                        )
-                    },
-                    itemStatus: .pendingSync
-                )
-            )
+            var items = threadContents[chatID] ?? []
+            items.append(ChatMessage(
+                id: itemID,
+                kind: .user(text),
+                images: images.enumerated().map { index, image in
+                    ChatImageRefPayload(
+                        index: index,
+                        name: image.name,
+                        mediaType: image.mediaType
+                    )
+                },
+                itemStatus: .pendingSync
+            ))
+            setThreadContents(items, for: chatID, immediate: true)
             loadedThreadIDs.insert(chatID)
             // The write is the chat's newest activity; the list row must show
             // it now and after a relaunch, not only the thread.

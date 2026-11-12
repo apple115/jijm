@@ -26,8 +26,16 @@ enum DocStoreError: Error, LocalizedError {
 
 /// One document directory: a snapshot plus a JSONL op log per document.
 /// Snapshot writes are atomic and keep the previous snapshot as `.bak`.
-struct DocStore {
+///
+/// Op appends can be buffered with `beginBatch`/`endBatch`: a chat delta
+/// creates many small ops, and one append plus one fsync per batch is far
+/// cheaper than one per op.
+final class DocStore {
     let directory: String
+
+    private let batchLock = NSLock()
+    private var batchActive = false
+    private var batchedOps: [String: [Op]] = [:]
 
     init(directory: String) throws {
         guard !directory.isEmpty else { throw DocStoreError.emptyDirectory }
@@ -63,7 +71,53 @@ struct DocStore {
         guard op.doc == "workspace" else {
             throw DocStoreError.wrongDocument(expected: "workspace", got: op.doc)
         }
-        try appendOp(workspaceOpsPath, op)
+        try appendOps(workspaceOpsPath, [op])
+    }
+
+    /// Buffers every subsequent op until `endBatch`. A streaming delta can
+    /// produce dozens of ops; one file append and one fsync per batch keeps
+    /// that work off the per-op path. Reads merge the buffer, so a sync
+    /// session still sees the newest ops before they reach the log.
+    func beginBatch() {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        // Ops kept from a failed earlier batch stay at the front so the next
+        // successful flush preserves their order.
+        batchActive = true
+    }
+
+    func endBatch() throws {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        batchActive = false
+        var firstError: Error?
+        for path in Array(batchedOps.keys) {
+            guard let ops = batchedOps[path], !ops.isEmpty else { continue }
+            do {
+                try appendOpsLocked(path, ops)
+                batchedOps.removeValue(forKey: path)
+            } catch {
+                // Keep the buffer for the next attempt; the caller reports
+                // the failure and a later batch retries the same ops.
+                if firstError == nil { firstError = error }
+            }
+        }
+        if let firstError { throw firstError }
+    }
+
+    /// Drops buffered ops for a document that is being deleted or reset; its
+    /// snapshot is gone, so replaying them into a fresh file would be wrong.
+    func discardBatchedOps() {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        batchedOps.removeAll()
+    }
+
+    func discardBatchedChatOps(_ id: String) {
+        guard validChatID(id) else { return }
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        batchedOps.removeValue(forKey: chatOpsPath(id))
     }
 
     func readWorkspaceOps() throws -> [Op] {
@@ -103,7 +157,7 @@ struct DocStore {
         guard op.doc == expected else {
             throw DocStoreError.wrongDocument(expected: expected, got: op.doc)
         }
-        try appendOp(chatOpsPath(id), op)
+        try appendOps(chatOpsPath(id), [op])
     }
 
     func readChatOps(_ id: String) throws -> [Op] {
@@ -214,10 +268,30 @@ struct DocStore {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 
-    private func appendOp(_ path: String, _ op: Op) throws {
-        try repairOpLog(path)
-        var data = try makeOpEncoder().encode(op)
-        data.append(0x0A)
+    private func appendOps(_ path: String, _ ops: [Op]) throws {
+        guard !ops.isEmpty else { return }
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        if batchActive {
+            batchedOps[path, default: []].append(contentsOf: ops)
+            return
+        }
+        try appendOpsLocked(path, ops)
+    }
+
+    /// Caller holds `batchLock`. Buffered ops are still in `batchedOps`, so a
+    /// concurrent read sees them exactly once.
+    private func appendOpsLocked(_ path: String, _ ops: [Op]) throws {
+        guard !ops.isEmpty else { return }
+        // A crash can leave a partial final line. Check only the last byte
+        // here; the whole-log scan only runs for that rare torn tail.
+        try repairTornTail(path)
+        var data = Data()
+        let encoder = makeOpEncoder()
+        for op in ops {
+            data.append(try encoder.encode(op))
+            data.append(0x0A)
+        }
         if !FileManager.default.fileExists(atPath: path) {
             FileManager.default.createFile(
                 atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]
@@ -227,10 +301,38 @@ struct DocStore {
         defer { try? handle.close() }
         _ = try handle.seekToEnd()
         try handle.write(contentsOf: data)
+        // One fsync per batch, not per op.
         try handle.synchronize()
     }
 
+    /// A normal log always ends with a newline. Reading a single byte keeps
+    /// the common path cheap; `repairOpLog` is the recovery path only.
+    private func repairTornTail(_ path: String) throws {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let url = URL(fileURLWithPath: path)
+        let end: UInt64
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            end = try handle.seekToEnd()
+            guard end > 0 else { return }
+            try handle.seek(toOffset: end - 1)
+            if try handle.read(upToCount: 1) == Data([0x0A]) { return }
+        }
+        try repairOpLog(path)
+    }
+
     private func readOps(_ path: String) throws -> [Op] {
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        var ops = try readOpsLocked(path)
+        if let buffered = batchedOps[path], !buffered.isEmpty {
+            ops.append(contentsOf: buffered)
+        }
+        return ops
+    }
+
+    private func readOpsLocked(_ path: String) throws -> [Op] {
         guard FileManager.default.fileExists(atPath: path) else { return [] }
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         guard !data.isEmpty else { return [] }
@@ -278,6 +380,11 @@ struct DocStore {
     }
 
     private func writeOps(_ path: String, _ ops: [Op]) throws {
+        // The snapshot that accompanies a compaction already carries every
+        // applied op, so buffered ops for this path are superseded.
+        batchLock.lock()
+        defer { batchLock.unlock() }
+        batchedOps.removeValue(forKey: path)
         if ops.isEmpty {
             try truncateFile(path)
             return

@@ -147,6 +147,8 @@ final class LocalDocs: @unchecked Sendable {
     /// new op lose an LWW comparison.
     private var hlc = HLC(ms: 0, counter: 0)
     private var closed = false
+    /// Nesting depth of `withBatchedWrites`; guarded by `lock`.
+    private var batchDepth = 0
 
     /// `Application Support/JijmMobile/docs`, the phone's private document
     /// directory (spec 10.1).
@@ -235,6 +237,11 @@ final class LocalDocs: @unchecked Sendable {
         if closed { return }
         closed = true
         var firstError: Error?
+        do {
+            try store.endBatch()
+        } catch {
+            firstError = error
+        }
         do {
             try store.saveWorkspace(workspace)
         } catch {
@@ -401,6 +408,7 @@ final class LocalDocs: @unchecked Sendable {
         chats.removeValue(forKey: id)
         chatOps.removeValue(forKey: id)
         chatBytes.removeValue(forKey: id)
+        store.discardBatchedChatOps(id)
         removeChatFiles(id)
     }
 
@@ -1110,6 +1118,7 @@ final class LocalDocs: @unchecked Sendable {
             chats.removeValue(forKey: id)
             chatOps.removeValue(forKey: id)
             chatBytes.removeValue(forKey: id)
+            store.discardBatchedChatOps(id)
             removeChatFiles(id)
         }
     }
@@ -1125,6 +1134,7 @@ final class LocalDocs: @unchecked Sendable {
         chats.removeAll()
         chatOps.removeAll()
         chatBytes.removeAll()
+        store.discardBatchedOps()
         try store.compactWorkspace(fresh)
     }
 
@@ -1255,6 +1265,61 @@ final class LocalDocs: @unchecked Sendable {
 
     // MARK: - Op writing
 
+    /// Runs `body` with every op it creates buffered in the store, then writes
+    /// the whole set with one append and one fsync. A live delta that touches
+    /// twenty rows therefore reaches disk once. Reads inside the body still
+    /// see the applied in-memory documents, and the store's reads merge the
+    /// buffer, so a concurrent sync session is never behind.
+    func withBatchedWrites(_ body: () throws -> Void) throws {
+        lock.lock()
+        batchDepth += 1
+        let startBatch = batchDepth == 1
+        lock.unlock()
+        if startBatch { store.beginBatch() }
+
+        var bodyError: Error?
+        do {
+            try body()
+        } catch {
+            bodyError = error
+        }
+
+        lock.lock()
+        batchDepth -= 1
+        let endBatch = batchDepth == 0
+        lock.unlock()
+
+        var flushError: Error?
+        if endBatch {
+            do {
+                try store.endBatch()
+            } catch {
+                flushError = error
+            }
+        }
+        if let flushError { throw flushError }
+        if let bodyError { throw bodyError }
+    }
+
+    /// The item's stored execution state, without projecting or sorting the
+    /// whole chat. The live path uses it to skip redundant `item.exec` ops.
+    func chatItemExec(_ chatID: String, itemID: String) throws -> Exec? {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard Self.validChatID(chatID) else { throw LocalDocsError.invalidChatID(chatID) }
+        return try chatDocument(chatID).items[itemID]?.exec
+    }
+
+    /// Writes any op batch left by a failed flush. Normal callers end their
+    /// batch; this is the background/termination safety net.
+    func flushPendingWrites() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        try store.endBatch()
+    }
+
     private func appendWorkspaceOp(_ type: String, _ payload: Payload) throws {
         let seq = workspace.vv[deviceID, default: 0] + 1
         let op = Op(
@@ -1353,6 +1418,9 @@ final class LocalDocs: @unchecked Sendable {
     }
 
     private func maybeCompactWorkspace() {
+        // A compact rewrites the op log from the in-memory document, so it
+        // must not run while a batch still holds ops for that same file.
+        guard batchDepth == 0 else { return }
         guard workspaceOps >= compactOpLimit || workspaceBytes > compactByteLimit else {
             return
         }
@@ -1368,6 +1436,7 @@ final class LocalDocs: @unchecked Sendable {
     }
 
     private func maybeCompactChat(_ chatID: String) {
+        guard batchDepth == 0 else { return }
         let ops = chatOps[chatID, default: 0]
         let bytes = chatBytes[chatID, default: 0]
         guard ops >= compactOpLimit || bytes > compactByteLimit else { return }

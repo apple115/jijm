@@ -669,6 +669,7 @@ final class AppModelTests: XCTestCase {
             messages[2].kind,
             .tool(summary: "运行 go test", detail: "$ go test ./...")
         )
+        XCTAssertEqual(messages[2].toolState, .succeeded)
         XCTAssertEqual(messages[3].kind, .runCard(runID: "t7"))
         XCTAssertEqual(
             messages[4].kind,
@@ -679,6 +680,33 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(messages[5].kind, .system("远程连接已恢复"))
 
         XCTAssertEqual(model.currentChatID, "chat-a")
+    }
+
+    func testChatEventCarriesEveryToolStateIncludingNeutral() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(
+                id: "t-ok", kind: "tool", toolSummary: "ok",
+                toolDone: true, toolOK: true
+            ),
+            ChatItemPayload(
+                id: "t-failed", kind: "tool", toolSummary: "failed",
+                toolDone: true, toolOK: false
+            ),
+            ChatItemPayload(
+                id: "t-running", kind: "tool", toolSummary: "running",
+                toolDone: false
+            ),
+            ChatItemPayload(
+                id: "t-unknown", kind: "tool", toolSummary: "unknown",
+                toolDone: false, toolUnknown: true
+            ),
+            ChatItemPayload(id: "t-neutral", kind: "tool", toolSummary: "neutral")
+        ])))
+
+        XCTAssertEqual(
+            model.messages(for: "chat-a").map(\.toolState),
+            [.succeeded, .failed, .running, .unknown, nil]
+        )
     }
 
     func testPermissionWithQuestionsMapsToQuestionCard() {
@@ -776,6 +804,118 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.chatVersions["chat-a"], 9)
     }
 
+    func testThreadPresentationCoalescesBurstsAndKeepsTheTail() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 1, items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "first")
+        ])))
+        // The authoritative copy is immediate; the observed copy waits for
+        // the display tick.
+        XCTAssertEqual(
+            model.messages(for: "chat-a").map(\.kind),
+            [.orchestrator("first")]
+        )
+        XCTAssertNil(model.threads["chat-a"])
+        let before = model.threadRevision(for: "chat-a")
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 1,
+            version: 2,
+            upsert: [
+                ChatItemPayload(id: "i1", kind: "assistant", text: "first, second"),
+                ChatItemPayload(id: "i2", kind: "assistant", text: "third")
+            ],
+            remove: []
+        )))
+
+        // The second delta merges into the first before either is published.
+        XCTAssertEqual(model.messages(for: "chat-a").map(\.kind), [
+            .orchestrator("first, second"),
+            .orchestrator("third")
+        ])
+        model.flushThreadPresentation()
+        XCTAssertEqual(model.threads["chat-a"]?.map(\.kind), [
+            .orchestrator("first, second"),
+            .orchestrator("third")
+        ])
+        XCTAssertGreaterThan(model.threadRevision(for: "chat-a"), before)
+    }
+
+    func testThreadRowsAreMemoizedUntilTheThreadChanges() {
+        model.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 1, items: [
+            ChatItemPayload(id: "i1", kind: "user", text: "one"),
+            ChatItemPayload(id: "i2", kind: "tool", toolSummary: "run",
+                            toolDone: true, toolOK: true),
+            ChatItemPayload(id: "i3", kind: "tool", toolSummary: "test",
+                            toolDone: true, toolOK: true)
+        ])))
+        model.flushThreadPresentation()
+
+        let first = model.threadRows(for: "chat-a")
+        XCTAssertEqual(first.count, 2, "consecutive tools fold into one row")
+        XCTAssertEqual(model.threadProjectionBuilds["chat-a"], 1)
+
+        _ = model.threadRows(for: "chat-a")
+        XCTAssertEqual(
+            model.threadProjectionBuilds["chat-a"], 1,
+            "a body pass with unchanged content must not rebuild the rows"
+        )
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 1,
+            version: 2,
+            upsert: [ChatItemPayload(id: "i4", kind: "assistant", text: "done")],
+            remove: []
+        )))
+        let updated = model.threadRows(for: "chat-a")
+        XCTAssertEqual(updated.count, 3)
+        XCTAssertEqual(model.threadProjectionBuilds["chat-a"], 2)
+    }
+
+    func testChatVersionAndEpochSurviveRelaunchForDeltaOpen() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a",
+            title: "A",
+            createdAt: millis(now),
+            updatedAt: millis(now)
+        )
+        let cacheDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-cache-\(UUID().uuidString)")
+        let cacheURL = cacheDirectory.appendingPathComponent("cache.json")
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let cache = LocalCache(url: cacheURL, debounce: 0.01)
+
+        let first = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs,
+            cache: cache
+        )
+        first.handle(.hello(HelloEventPayload(syncEpoch: "epoch-a")))
+        first.handle(.chat(ChatEventPayload(chatID: "chat-a", version: 4, items: [
+            ChatItemPayload(id: "i1", kind: "assistant", text: "hello")
+        ])))
+        await first.flushPendingWrites()
+
+        // A relaunch against the same desktop process asks for a delta.
+        let client = FakeJijmClient()
+        let restored = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs(),
+            cache: LocalCache(url: cacheURL, debounce: 0.01)
+        )
+        await restored.openChat("chat-a")
+
+        let request = try XCTUnwrap(client.openChatRequests.first)
+        XCTAssertEqual(request.haveVersion, 4)
+        XCTAssertEqual(request.syncEpoch, "epoch-a")
+    }
+
     // MARK: - Local docs
 
     func testDocsRestoreChatsProjectsAndThreadBeforeAnyEvent() throws {
@@ -823,7 +963,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(restored.filters.contains { $0.id == "p1" })
     }
 
-    func testChatEventWritesThroughAndRestoresFields() throws {
+    func testChatEventWritesThroughAndRestoresFields() async throws {
         model.handle(.projects(ProjectsEventPayload(projects: [
             ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm")
         ])))
@@ -858,6 +998,9 @@ final class AppModelTests: XCTestCase {
             )
         ])))
 
+        // Document writes are coalesced off the main actor; wait for the
+        // batch before reopening the store.
+        await model.flushPendingWrites()
         let restored = AppModel(
             client: FakeJijmClient(),
             now: { [unowned self] in self.now },
@@ -867,6 +1010,7 @@ final class AppModelTests: XCTestCase {
         let messages = restored.messages(for: "chat-a")
         XCTAssertEqual(messages.map(\.id), ["i1", "i2", "i3"])
         XCTAssertEqual(messages[0].kind, .tool(summary: "运行测试", detail: "$ go test"))
+        XCTAssertEqual(messages[0].toolState, .succeeded)
         XCTAssertEqual(messages[1].kind, .question)
         XCTAssertEqual(messages[1].permissionID, 7)
         XCTAssertEqual(messages[1].permissionState, .allowed)
@@ -901,7 +1045,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(offline.notice, "本地文档写入失败，离线内容可能丢失")
     }
 
-    func testTruncatedChatSnapshotKeepsRestoredHistory() throws {
+    func testTruncatedChatSnapshotKeepsRestoredHistory() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
                 id: "chat-a", title: "A", projectID: "p1",
@@ -914,6 +1058,7 @@ final class AppModelTests: XCTestCase {
         ])))
 
         // A relaunch restores the stored thread before any host event.
+        await model.flushPendingWrites()
         let restored = AppModel(
             client: FakeJijmClient(),
             now: { [unowned self] in self.now },
@@ -936,7 +1081,7 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(restored.messages(for: "chat-a").map(\.id), ["i3"])
     }
 
-    func testDeltaUpsertUpdatesStoredTextAndFields() throws {
+    func testDeltaUpsertUpdatesStoredTextAndFields() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
                 id: "chat-a", title: "A", projectID: "p1",
@@ -964,6 +1109,7 @@ final class AppModelTests: XCTestCase {
             remove: []
         )))
 
+        await model.flushPendingWrites()
         let restored = AppModel(
             client: FakeJijmClient(),
             now: { [unowned self] in self.now },
@@ -981,6 +1127,39 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(item.bool("tool_done"), true)
         XCTAssertEqual(item.bool("tool_ok"), true)
         try docs.close()
+    }
+
+    func testStoredToolStateRestoresEveryStateIncludingNeutral() throws {
+        try docs.upsertChat(id: "chat-a", title: "A", createdAt: 1, updatedAt: 1)
+        try docs.appendChatItem(
+            "chat-a", id: "t-ok", kind: "tool",
+            fields: ["tool_done": .bool(true), "tool_ok": .bool(true)]
+        )
+        try docs.appendChatItem(
+            "chat-a", id: "t-failed", kind: "tool",
+            fields: ["tool_done": .bool(true), "tool_ok": .bool(false)]
+        )
+        try docs.appendChatItem(
+            "chat-a", id: "t-running", kind: "tool",
+            fields: ["tool_done": .bool(false)]
+        )
+        try docs.appendChatItem(
+            "chat-a", id: "t-unknown", kind: "tool",
+            fields: ["tool_done": .bool(false), "tool_unknown": .bool(true)]
+        )
+        try docs.appendChatItem("chat-a", id: "t-neutral", kind: "tool")
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+
+        XCTAssertEqual(
+            restored.messages(for: "chat-a").map(\.toolState),
+            [.succeeded, .failed, .running, .unknown, nil]
+        )
     }
 
     // MARK: - Live rows from another device
@@ -1117,6 +1296,99 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(model.threads["chat-x"])
     }
 
+    // MARK: - Local chat deletion
+
+    /// Deleting while the host is away still writes the grow-only tombstone:
+    /// the row, its cached thread and the open selection leave immediately,
+    /// and a relaunch cannot bring the chat back.
+    func testOfflineDeleteChatWritesTombstoneAndDropsProjection() async throws {
+        let chatID = "chat-offline-delete"
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: chatID, title: "Delete me", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        XCTAssertFalse(model.connection.isReady)
+        try docs.appendChatItem(
+            chatID, id: "cached-row", kind: "assistant", text: "cached"
+        )
+        XCTAssertEqual(model.messages(for: chatID).map(\.id), ["cached-row"])
+        await model.openChat(chatID)
+        XCTAssertEqual(model.currentChatID, chatID)
+
+        XCTAssertTrue(model.deleteChat(id: chatID))
+
+        XCTAssertNil(model.chat(id: chatID))
+        XCTAssertTrue(model.chats.isEmpty)
+        XCTAssertNil(model.currentChatID)
+        XCTAssertNil(model.threads[chatID])
+        XCTAssertTrue(docs.workspaceSnapshot().chats[chatID]?.deleted == true)
+        XCTAssertTrue(try docs.loadChatItems(chatID).isEmpty)
+
+        let restored = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: try openDocs()
+        )
+        XCTAssertNil(restored.chat(id: chatID))
+    }
+
+    /// Deletion while connected keeps the same local tombstone and also drops
+    /// the cached settings, pictures and selection. A host list or thread
+    /// snapshot already in flight must not revive any of them.
+    func testOnlineDeleteChatClearsCachesAndIgnoresLateHostSnapshots() async throws {
+        let chatID = "chat-online-delete"
+        model.handle(.state(.ready))
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: chatID, title: "Delete me", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        try docs.appendChatItem(
+            chatID, id: "cached-row", kind: "assistant", text: "cached"
+        )
+        XCTAssertEqual(model.messages(for: chatID).map(\.id), ["cached-row"])
+        await model.openChat(chatID)
+
+        fake.chatImageResult = ChatImagePayload(
+            mediaType: "image/png", width: 1, height: 1,
+            data: Data([0x89, 0x50, 0x4E, 0x47])
+        )
+        await model.loadChatImage(chatID: chatID, itemID: "cached-row", index: 0)
+        let imageKey = AppModel.chatImageKey(
+            chatID: chatID, itemID: "cached-row", index: 0
+        )
+        XCTAssertNotNil(model.chatImages[imageKey])
+
+        XCTAssertTrue(model.deleteChat(id: chatID))
+
+        XCTAssertNil(model.chat(id: chatID))
+        XCTAssertNil(model.currentChatID)
+        XCTAssertNil(model.threads[chatID])
+        XCTAssertNil(model.chatImages[imageKey])
+        XCTAssertTrue(docs.workspaceSnapshot().chats[chatID]?.deleted == true)
+
+        // The fixture's chats reply can still name the row before the
+        // tombstone reaches the host; the projection must keep it deleted.
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: chatID, title: "Delete me", projectID: "p1",
+                updatedMS: millis(now), status: "idle"
+            )
+        ])))
+        XCTAssertNil(model.chat(id: chatID))
+
+        // Likewise, a thread snapshot that started before the delete.
+        model.handle(.chat(ChatEventPayload(chatID: chatID, items: [
+            ChatItemPayload(id: "late-row", kind: "assistant", text: "late")
+        ])))
+        XCTAssertNil(model.threads[chatID])
+        XCTAssertNil(model.currentChatID)
+    }
+
     func testOfflineSendAppendsLocalItemAndSurvivesRelaunch() async throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
@@ -1198,6 +1470,9 @@ final class AppModelTests: XCTestCase {
         model.handle(.chat(ChatEventPayload(chatID: "chat-a", items: [
             ChatItemPayload(id: "i1", kind: "assistant", text: "live")
         ])))
+        // The batch runs off the main actor; the failure is reported when the
+        // writer drains.
+        await model.flushPendingWrites()
 
         XCTAssertEqual(model.notice, "本地文档写入失败，离线内容可能丢失")
         XCTAssertEqual(
@@ -1627,7 +1902,7 @@ final class AppModelTests: XCTestCase {
         )
     }
 
-    func testChatEventStoresHostExecState() throws {
+    func testChatEventStoresHostExecState() async throws {
         let docs = try openDocs()
         let model = AppModel(
             client: FakeJijmClient(),
@@ -1642,6 +1917,7 @@ final class AppModelTests: XCTestCase {
                 execState: "running", execAttempt: 1
             )
         ])))
+        await model.flushPendingWrites()
         var stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
         XCTAssertEqual(stored.exec?.state, "running")
         XCTAssertEqual(stored.exec?.attempt, 1)
@@ -1655,6 +1931,7 @@ final class AppModelTests: XCTestCase {
                 )
             ]
         )))
+        await model.flushPendingWrites()
         stored = try XCTUnwrap(try docs.loadChatItems("chat-a").first)
         XCTAssertEqual(stored.exec?.state, "done")
         XCTAssertEqual(model.messages(for: "chat-a").first?.itemStatus, .done)

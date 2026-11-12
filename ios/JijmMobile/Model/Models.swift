@@ -168,6 +168,34 @@ enum ItemSyncStatus: Hashable {
     }
 }
 
+/// The result of one tool call, independent of whether it arrived over the
+/// wire or came back from the local document cache. `nil` on a message means
+/// the source had no result flags at all: that call is neutral, never
+/// running. A call that is explicitly not done is running; a done call is
+/// successful only when the source says it is OK.
+enum ToolCallState: Hashable {
+    case running
+    case succeeded
+    case failed
+    case unknown
+
+    init?(done: Bool?, ok: Bool?, unknown: Bool?) {
+        guard let done else {
+            if unknown == true {
+                self = .unknown
+            } else {
+                return nil
+            }
+            return
+        }
+        if done {
+            self = ok == true ? .succeeded : .failed
+        } else {
+            self = unknown == true ? .unknown : .running
+        }
+    }
+}
+
 struct ChatMessage: Identifiable, Hashable {
     enum Kind: Hashable {
         case date(String)
@@ -185,6 +213,9 @@ struct ChatMessage: Identifiable, Hashable {
     let id: String
     let kind: Kind
     var accessibilityID: String?
+    /// Result flags of a `.tool` row. Kept beside the kind so every other
+    /// row keeps its existing shape; nil is the neutral, no-flags state.
+    var toolState: ToolCallState?
     var permissionID: Int?
     var permissionState: ApprovalState?
     /// Pictures attached to this item, in the desktop's display order.
@@ -200,6 +231,7 @@ struct ChatMessage: Identifiable, Hashable {
         id: String,
         kind: Kind,
         accessibilityID: String? = nil,
+        toolState: ToolCallState? = nil,
         permissionID: Int? = nil,
         permissionState: ApprovalState? = nil,
         images: [ChatImageRefPayload] = [],
@@ -210,6 +242,7 @@ struct ChatMessage: Identifiable, Hashable {
         self.id = id
         self.kind = kind
         self.accessibilityID = accessibilityID
+        self.toolState = toolState
         self.permissionID = permissionID
         self.permissionState = permissionState
         self.images = images

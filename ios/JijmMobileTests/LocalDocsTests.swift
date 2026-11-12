@@ -500,6 +500,41 @@ final class LocalDocsTests: XCTestCase {
             ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66)
         }
     }
+
+    /// A batched write is visible to document reads before it reaches disk,
+    /// and the whole batch survives a reopen as one ordered log.
+    func testBatchedWritesStayVisibleAndPersistInOrder() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 1)
+        let before = try docs.syncOpsSince(docID: "chat-c1", vv: [:]).ops.count
+
+        try docs.withBatchedWrites {
+            try docs.appendChatItem("c1", kind: "user", text: "one")
+            try docs.appendChatItem("c1", kind: "assistant", text: "two")
+            XCTAssertEqual(
+                try docs.loadChatItems("c1").map(\.text), ["one", "two"],
+                "the applied document is visible inside the batch"
+            )
+            XCTAssertEqual(
+                try docs.syncOpsSince(docID: "chat-c1", vv: [:]).ops.count,
+                before + 4,
+                "reads merge the buffered ops with the log"
+            )
+        }
+
+        XCTAssertEqual(try docs.loadChatItems("c1").map(\.text), ["one", "two"])
+        XCTAssertEqual(
+            try docs.syncOpsSince(docID: "chat-c1", vv: [:]).ops.count,
+            before + 4
+        )
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 1_760_000_000_001 })
+        XCTAssertEqual(try reopened.loadChatItems("c1").map(\.text), ["one", "two"])
+        try reopened.close()
+    }
 }
 
 /// One-shot flag: the injected clock parks the first reset inside the store

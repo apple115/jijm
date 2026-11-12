@@ -214,7 +214,8 @@ struct SampleDataSource: JijmDataSource {
                 kind: .tool(
                     summary: "读取 3 个文件 · 运行 go test",
                     detail: "读取 internal/app/shell.go\n读取 internal/app/view.go\n读取 internal/app/git_panel.go\n$ go test ./...\nok   jijm/internal/app   0.42s"
-                )
+                ),
+                toolState: .succeeded
             ),
             ChatMessage(id: "refine-run", kind: .runCard(runID: "t7")),
             ChatMessage(

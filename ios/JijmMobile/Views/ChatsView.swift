@@ -10,6 +10,8 @@ struct ChatsView: View {
     @State private var showConnection = false
     @State private var showHostPicker = false
     @State private var isCreatingChat = false
+    /// The row whose destructive delete is waiting for confirmation.
+    @State private var chatPendingDelete: ChatSummary?
     @FocusState private var searchFocused: Bool
 
     private var effectiveFilter: ChatFilter {
@@ -88,6 +90,26 @@ struct ChatsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("对话会绑定到所选的 host，之后不能切换。")
+        }
+        .alert(
+            "删除对话",
+            isPresented: Binding(
+                get: { chatPendingDelete != nil },
+                set: { if !$0 { chatPendingDelete = nil } }
+            ),
+            presenting: chatPendingDelete
+        ) { chat in
+            Button("删除", role: .destructive) {
+                chatPendingDelete = nil
+                model.deleteChat(id: chat.id)
+            }
+            .accessibilityIdentifier("chats.delete.confirm")
+            .accessibilityLabel("删除")
+            Button("取消", role: .cancel) {
+                chatPendingDelete = nil
+            }
+        } message: { _ in
+            Text("删除后无法恢复，对话会从所有设备移除。")
         }
     }
 
@@ -230,14 +252,20 @@ struct ChatsView: View {
         .onAppear { searchFocused = true }
     }
 
+    /// The chip strip scrolls on its own instead of compressing labels. The
+    /// page itself stays vertical: only this row moves horizontally.
     private var filterBar: some View {
-        HStack(spacing: 7) {
-            ForEach(model.filters) { candidate in
-                filterChip(candidate)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(model.filters) { candidate in
+                    filterChip(candidate)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
-            Spacer(minLength: 0)
+            // Padding lives inside the scroll content so the first chip is
+            // never clipped at the leading edge.
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
         .padding(.top, 7)
         .padding(.bottom, 10)
     }
@@ -284,11 +312,16 @@ struct ChatsView: View {
         PanelCard {
             VStack(spacing: 0) {
                 ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
-                    NavigationLink(value: AppRoute.chat(chat.id)) {
-                        chatRow(chat)
+                    HStack(spacing: 0) {
+                        NavigationLink(value: AppRoute.chat(chat.id)) {
+                            chatRow(chat)
+                        }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("chats.row.\(chat.id)")
+
+                        chatRowMenu(chat)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chats.row.\(chat.id)")
 
                     if index < chats.count - 1 {
                         Hairline()
@@ -356,6 +389,30 @@ struct ChatsView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel(for: chat))
+    }
+
+    /// The row's visible actions menu. Delete is destructive and asks for
+    /// confirmation; keeping it here means a whole-row swipe is not required
+    /// to find it.
+    private func chatRowMenu(_ chat: ChatSummary) -> some View {
+        Menu {
+            Button(role: .destructive) {
+                chatPendingDelete = chat
+            } label: {
+                Label("删除对话", systemImage: "trash")
+            }
+            .accessibilityIdentifier("chats.delete.\(chat.id)")
+            .accessibilityLabel("删除对话")
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.faint)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("chats.row.menu.\(chat.id)")
+        .accessibilityLabel("对话操作")
+        .padding(.trailing, 4)
     }
 
     /// A chat whose host is not connected has no live status to show: the

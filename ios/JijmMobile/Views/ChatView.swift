@@ -19,6 +19,9 @@ struct ChatView: View {
     @State private var showShell = false
     /// Expansion is per message, so one tool row never opens another.
     @State private var expandedTools: Set<String> = []
+    /// A folded run is keyed by its first tool id. Groups stay collapsed
+    /// until the person opens one, and several groups may be open at once.
+    @State private var expandedToolGroups: Set<String> = []
     @State private var activePicker: ComposerChipKind?
     @State private var composerHeight: CGFloat = 0
     @State private var viewerImage: ChatImageSelection?
@@ -26,14 +29,25 @@ struct ChatView: View {
     @State private var isSending = false
     @State private var resolvingApprovals: Set<Int> = []
     @State private var submittingQuestions: Set<Int> = []
-    @State private var distanceFromBottom: CGFloat = 0
+    // Not @State: the geometry callback fires inside scroll-view layout, and
+    // writing observed state there dirties the graph mid-layout. With a lazy
+    // list that re-measures on every pass, the update loop never settles
+    // (pegged CPU, empty accessibility snapshots). Nothing renders from this
+    // value; it is read imperatively when new content arrives.
+    @State private var scrollMetrics = ThreadScrollMetrics()
     @State private var showNewMessages = false
     @State private var justSent = false
     @State private var lastMessageCount = 0
+    @State private var showDeleteMissingAlert = false
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
     private var messages: [ChatMessage] { model.messages(for: chatID) }
+    /// Memoized in the model against the thread revision; a body pass with no
+    /// new thread content reuses the same rows instead of re-folding the
+    /// message array.
+    private var rows: [ThreadRow] { model.threadRows(for: chatID) }
+    private var threadRevision: Int { model.threadRevision(for: chatID) }
     private var run: Run? {
         guard let runID = chat?.runID else { return nil }
         return model.run(id: runID)
@@ -46,10 +60,7 @@ struct ChatView: View {
         // The list projection paints first; the thread confirms it as soon as
         // the snapshot or delta lands.
         if chat?.needsAnswer == true { return true }
-        return messages.contains { message in
-            guard case .question = message.kind else { return false }
-            return message.permissionState == nil || message.permissionState == .pending
-        }
+        return model.threadNeedsAnswer(for: chatID)
     }
 
     private var canSend: Bool {
@@ -73,13 +84,19 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if chat == nil {
+                missingChatState
+            } else {
             contextStrip
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(messages) { message in
-                            messageView(message)
+                    // Lazy rows: a long conversation builds only what is on
+                    // screen, so a streaming publish does not rebuild the
+                    // whole thread.
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(rows) { row in
+                            rowView(row)
                         }
 
                         if isSending {
@@ -109,7 +126,7 @@ struct ChatView: View {
                         contentHeight: geometry.contentSize.height
                     )
                 } action: { old, new in
-                    distanceFromBottom = new.distanceFromBottom
+                    scrollMetrics.distanceFromBottom = new.distanceFromBottom
                     if new.distanceFromBottom < 32, showNewMessages {
                         withAnimation(.easeOut(duration: 0.12)) {
                             showNewMessages = false
@@ -118,12 +135,13 @@ struct ChatView: View {
                     // Content can grow without a new message (images decode,
                     // a run snapshot fills in the approval card). Follow that
                     // growth only when the reader was already near the
-                    // bottom; history readers are left where they are.
+                    // bottom; history readers are left where they are. The
+                    // jump is unanimated on purpose: an animated scroll
+                    // restarts this callback on every lazy measurement pass
+                    // and never lets the list settle.
                     if new.contentHeight > old.contentHeight + 1,
                        old.distanceFromBottom < ThreadScroll.nearBottom {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("thread.bottom", anchor: .bottom)
-                        }
+                        proxy.scrollTo("thread.bottom", anchor: .bottom)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -143,12 +161,15 @@ struct ChatView: View {
                         landOnThreadBottom(proxy)
                     }
                 }
-                .onChange(of: messages) { _, newMessages in
+                // A cheap revision instead of an Equatable compare of the
+                // whole message array on every update.
+                .onChange(of: threadRevision) { _, _ in
+                    let newMessages = messages
                     let grew = newMessages.count > lastMessageCount
                     lastMessageCount = newMessages.count
                     guard !newMessages.isEmpty else { return }
                     if ThreadScroll.shouldFollow(
-                        distanceFromBottom: distanceFromBottom,
+                        distanceFromBottom: scrollMetrics.distanceFromBottom,
                         justSent: justSent
                     ) {
                         justSent = false
@@ -174,6 +195,7 @@ struct ChatView: View {
             shellEntry
 
             composer
+            }
         }
         .background(Theme.background.ignoresSafeArea())
         .leadingEdgeBackGesture(isEnabled: activePicker == nil && !composerFocused) {
@@ -221,6 +243,7 @@ struct ChatView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(chat == nil)
                 .accessibilityIdentifier("chat.panel")
                 .accessibilityLabel("运行信息")
             }
@@ -267,6 +290,68 @@ struct ChatView: View {
         }
         .onDisappear {
             Task { await model.closeChat() }
+        }
+    }
+
+    // MARK: - Missing chat
+
+    /// The workspace row can disappear while this screen is open, either
+    /// deleted on the Mac or on another phone. No live action remains, so the
+    /// page offers the one honest one: finish the deletion locally and leave.
+    private var missingChatState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "trash")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(Theme.faint)
+
+            Text("对话不存在")
+                .font(Theme.text(15, weight: .medium))
+                .foregroundStyle(Theme.text)
+
+            Text("它可能已在 Mac 上删除。你仍可以删除本地记录，这会同步到所有设备。")
+                .font(Theme.text(12.5))
+                .foregroundStyle(Theme.faint)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 32)
+
+            Button {
+                showDeleteMissingAlert = true
+            } label: {
+                Text("删除对话")
+                    .font(Theme.text(14, weight: .semibold))
+                    .foregroundStyle(Theme.danger)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 44)
+                    .background(
+                        Theme.dangerSoft,
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Theme.line, lineWidth: 0.5)
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+            .accessibilityIdentifier("chat.delete")
+            .accessibilityLabel("删除对话")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 24)
+        .accessibilityIdentifier("chat.missing")
+        .alert("删除对话", isPresented: $showDeleteMissingAlert) {
+            Button("删除", role: .destructive) {
+                if model.deleteChat(id: chatID) {
+                    dismiss()
+                }
+            }
+            .accessibilityIdentifier("chat.delete.confirm")
+            .accessibilityLabel("删除")
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后无法恢复，对话会从所有设备移除。")
         }
     }
 
@@ -488,6 +573,42 @@ struct ChatView: View {
     }
 
     @ViewBuilder
+    private func rowView(_ row: ThreadRow) -> some View {
+        switch row {
+        case .message(let message):
+            messageView(message)
+        case .toolGroup(let tools):
+            ToolGroupRow(
+                tools: tools,
+                expanded: expandedToolGroups.contains(tools.first?.id ?? ""),
+                expandedTools: expandedTools,
+                onToggle: { toggleToolGroup(tools.first?.id ?? "") },
+                onToggleTool: toggleTool
+            )
+        }
+    }
+
+    private func toggleTool(_ messageID: String) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if expandedTools.contains(messageID) {
+                expandedTools.remove(messageID)
+            } else {
+                expandedTools.insert(messageID)
+            }
+        }
+    }
+
+    private func toggleToolGroup(_ groupID: String) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            if expandedToolGroups.contains(groupID) {
+                expandedToolGroups.remove(groupID)
+            } else {
+                expandedToolGroups.insert(groupID)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func messageView(_ message: ChatMessage) -> some View {
         switch message.kind {
         case .date(let text):
@@ -537,16 +658,9 @@ struct ChatView: View {
                 messageID: message.id,
                 summary: summary,
                 detail: detail,
-                expanded: expandedTools.contains(message.id)
-            ) {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    if expandedTools.contains(message.id) {
-                        expandedTools.remove(message.id)
-                    } else {
-                        expandedTools.insert(message.id)
-                    }
-                }
-            }
+                expanded: expandedTools.contains(message.id),
+                onToggle: { toggleTool(message.id) }
+            )
 
         case .runCard(let runID):
             if let cardRun = model.run(id: runID) {
@@ -724,28 +838,20 @@ struct ChatView: View {
                 .accessibilityLabel("添加图片")
                 .padding(.bottom, 6)
 
-                TextField(
-                    model.composerPlaceholder(chatID: chatID),
+                ComposerTextView(
                     text: $draft,
-                    axis: .vertical
+                    placeholder: model.composerPlaceholder(chatID: chatID),
+                    isFocused: $composerFocused,
+                    onPasteImages: { sources in
+                        Task { await addPastedImages(sources) }
+                    },
+                    onSend: sendDraft
                 )
-                    .font(Theme.text(15))
-                    .foregroundStyle(Theme.text)
-                    .tint(Theme.accent)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...4)
-                    .submitLabel(.send)
-                    .onSubmit(sendDraft)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
                     .frame(minHeight: 42)
                     .background(Theme.surface, in: Capsule())
                     .overlay {
                         Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
                     }
-                    .focused($composerFocused)
-                    .accessibilityIdentifier("chat.composer.field")
-                    .accessibilityLabel("回复编排器")
 
                 Button(action: sendDraft) {
                     ZStack {
@@ -900,23 +1006,45 @@ struct ChatView: View {
         }
     }
 
-    /// Loads one pick, compresses it off the main actor, and appends it when
-    /// the remaining send budget still covers the result. A failed photo only
-    /// raises the inline note; the others are kept.
+    /// Loads one pick, then takes the same compression and budget path as a
+    /// pasted picture. A failed photo only raises the inline note; the others
+    /// are kept.
     private func addPickedPhoto(_ item: PhotosPickerItem) async {
         preparingCount += 1
         defer { preparingCount -= 1 }
 
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              !data.isEmpty else {
+            attachmentError = "无法读取所选图片"
+            return
+        }
+        await addImageData(data)
+    }
+
+    /// Paste delivers raw bytes instead of a `PhotosPickerItem`. Each one
+    /// still occupies a 44pt preparing slot, counts against the four-image
+    /// and 600 KiB limits, and reports the same inline errors. Extra pictures
+    /// beyond the free slots are dropped rather than silently replacing one.
+    private func addPastedImages(_ sources: [Data]) async {
+        attachmentError = nil
+        for data in sources {
+            guard ComposerImage.maxCount - attachmentCount > 0 else {
+                attachmentError = "最多只能添加 4 张图片"
+                break
+            }
+            preparingCount += 1
+            await addImageData(data)
+            preparingCount -= 1
+        }
+    }
+
+    /// Compresses one picture off the main actor and appends it when the
+    /// remaining send budget still covers the result.
+    private func addImageData(_ data: Data) async {
         let used = attachments.reduce(0) { $0 + $1.data.count }
         let budget = ComposerImage.maxTotalBytes - used
         guard budget > 0 else {
             attachmentError = "图片总大小已达到上限"
-            return
-        }
-
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              !data.isEmpty else {
-            attachmentError = "无法读取所选图片"
             return
         }
 
@@ -1114,6 +1242,13 @@ struct ChatView: View {
             submittingQuestions.remove(permissionID)
         }
     }
+}
+
+/// Scroll metrics kept for the follow rule. A plain reference type keeps the
+/// geometry callback's writes out of SwiftUI's observation graph, so a
+/// measuring pass does not invalidate the view it is measuring.
+private final class ThreadScrollMetrics {
+    var distanceFromBottom: CGFloat = 0
 }
 
 /// Decides whether an incoming thread update should follow the bottom. Kept
@@ -1355,11 +1490,112 @@ private struct ChatImageViewer: View {
     }
 }
 
+private struct ToolGroupRow: View {
+    let tools: [ChatMessage]
+    let expanded: Bool
+    let expandedTools: Set<String>
+    let onToggle: () -> Void
+    let onToggleTool: (String) -> Void
+
+    private var groupID: String { tools.first?.id ?? "" }
+    private var status: ToolGroupStatus { ThreadRow.status(of: tools) }
+    private var lastSummary: String { tools.last?.toolSummary ?? "" }
+    private var failureDetail: String { ThreadRow.failureDetail(of: tools) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button(action: onToggle) {
+                HStack(spacing: 7) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.faint)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+
+                    statusGlyph
+
+                    Image(systemName: "wrench.and.screwdriver")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.faint)
+
+                    Text("\(tools.count)")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.muted)
+
+                    Text(lastSummary)
+                        .font(Theme.mono(11.5))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.tool.group.\(groupID)")
+            .accessibilityLabel("工具活动，\(tools.count) 个调用")
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityHint(failureDetail)
+            .help(failureDetail)
+
+            if expanded {
+                ForEach(tools) { tool in
+                    Hairline()
+                        .padding(.horizontal, 11)
+
+                    ToolActivityRow(
+                        messageID: tool.id,
+                        summary: tool.toolSummary ?? "",
+                        detail: tool.toolDetail ?? "",
+                        expanded: expandedTools.contains(tool.id),
+                        showsCard: false,
+                        onToggle: { onToggleTool(tool.id) }
+                    )
+                }
+            }
+        }
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var statusGlyph: some View {
+        switch status {
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.danger)
+                .accessibilityHidden(true)
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.muted)
+                .frame(width: 12, height: 12)
+                .accessibilityHidden(true)
+        case .unknown:
+            Circle()
+                .fill(Theme.muted)
+                .frame(width: 5, height: 5)
+                .accessibilityHidden(true)
+        case .succeeded:
+            Image(systemName: "checkmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .accessibilityHidden(true)
+        case .neutral:
+            Circle()
+                .strokeBorder(Theme.faint, lineWidth: 1)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct ToolActivityRow: View {
     let messageID: String
     let summary: String
     let detail: String
     let expanded: Bool
+    var showsCard = true
     let onToggle: () -> Void
 
     @State private var detailHeight: CGFloat = 0
@@ -1420,7 +1656,10 @@ private struct ToolActivityRow: View {
                 .onPreferenceChange(ToolDetailHeightKey.self) { detailHeight = $0 }
             }
         }
-        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(
+            showsCard ? Theme.raise : Color.clear,
+            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+        )
     }
 }
 

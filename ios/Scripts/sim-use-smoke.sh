@@ -33,6 +33,19 @@ pick_fixture_port() {
     echo 47800
 }
 FIXTURE_PORT="${JIJM_FIXTURE_PORT:-$(pick_fixture_port)}"
+# JIJM_SMOKE_RELAY_ONLY=1 pairs without direct hosts, so every byte travels
+# through the loopback WS relay that stands in for the Cloudflare Worker.
+RELAY_ONLY="${JIJM_SMOKE_RELAY_ONLY:-0}"
+# JIJM_FIXTURE_RELAY_URL points the fixture at a deployed Worker instead of
+# its loopback stand-in, e.g. https://jijm-relay.<account>.workers.dev.
+FIXTURE_RELAY_URL="${JIJM_FIXTURE_RELAY_URL:-}"
+# The settings card names the relay by host; a deployed Worker's host comes
+# from its URL, the loopback stand-in is always 127.0.0.1.
+RELAY_HOST="127.0.0.1"
+if [[ -n "$FIXTURE_RELAY_URL" ]]; then
+    RELAY_HOST="${FIXTURE_RELAY_URL#*://}"
+    RELAY_HOST="${RELAY_HOST%%/*}"
+fi
 APP_VERSION="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' "$IOS_DIR/project.yml" | head -n 1)"
 APP_VERSION="${APP_VERSION:-0.1.0}"
 # The reply is deliberately ASCII: the simulator pasteboard bridge only
@@ -83,8 +96,14 @@ trap cleanup EXIT
 
 start_fixture() {
     : >"$FIXTURE_OUT"
-    "$FIXTURE_BIN" -state "$FIXTURE_STATE" -port "$FIXTURE_PORT" \
-        >"$FIXTURE_OUT" 2>>"$FIXTURE_ERR" &
+    local args=(-state "$FIXTURE_STATE" -port "$FIXTURE_PORT")
+    if [[ "$RELAY_ONLY" == "1" ]]; then
+        args+=(-relay-only)
+    fi
+    if [[ -n "$FIXTURE_RELAY_URL" ]]; then
+        args+=(-relay-url "$FIXTURE_RELAY_URL")
+    fi
+    "$FIXTURE_BIN" "${args[@]}" >"$FIXTURE_OUT" 2>>"$FIXTURE_ERR" &
     FIXTURE_PID=$!
 
     local deadline=$((SECONDS + 15))
@@ -97,7 +116,13 @@ start_fixture() {
         uri="$(head -n 1 "$FIXTURE_OUT" 2>/dev/null || true)"
         if [[ "$uri" == jijm://pair?* ]]; then
             FIXTURE_URI="$uri"
-            echo "    fixture ready on 127.0.0.1:$FIXTURE_PORT"
+            if [[ -n "$FIXTURE_RELAY_URL" ]]; then
+                echo "    fixture ready on 127.0.0.1:$FIXTURE_PORT (relay $FIXTURE_RELAY_URL)"
+            elif [[ "$RELAY_ONLY" == "1" ]]; then
+                echo "    fixture ready on 127.0.0.1:$FIXTURE_PORT (relay only)"
+            else
+                echo "    fixture ready on 127.0.0.1:$FIXTURE_PORT"
+            fi
             return 0
         fi
         sleep 0.1
@@ -625,7 +650,11 @@ wait_for_id "chats.row.refine-workspace"
 dismiss_notice
 describe
 assert_id "chats.title"
-pass "paired over QUIC and received the live chat list"
+if [[ "$RELAY_ONLY" == "1" ]]; then
+    pass "paired through the relay and received the live chat list"
+else
+    pass "paired over QUIC and received the live chat list"
+fi
 
 # MARK: - Chats
 
@@ -875,19 +904,38 @@ assert_label "chat.composer.permission" "计划"
 pass "permission picked from the floating panel and acknowledged by the desktop"
 
 step "Tool activity"
-# The full approval command and its working-directory row push the tool row
-# above the fold; bring it into view before tapping it.
-simu swipe --from 200,240 --to 200,390 --duration 0.25 >/dev/null || fail "could not scroll the thread to the tool row"
+# The two consecutive fixture tool calls fold into one group. The approval
+# command and its working-directory row push it above the fold; bring the
+# collapsed header into view first.
+simu swipe --from 200,240 --to 200,390 --duration 0.25 >/dev/null || fail "could not scroll the thread to the tool group"
 sleep 0.6
+describe
+assert_id "chat.tool.group.refine-tool"
+assert_label "chat.tool.group.refine-tool" "工具活动，2 个调用"
+assert_value "chat.tool.group.refine-tool" "已收起"
+assert_absent "chat.tool.row.refine-tool"
+pass "two consecutive tool calls fold into one collapsed group"
+shot "chat-tool-group.png"
+tap_id "chat.tool.group.refine-tool"
+describe
+assert_value "chat.tool.group.refine-tool" "已展开"
+assert_id "chat.tool.row.refine-tool"
+pass "tool group opens to its calls"
+shot "chat-tool-group-open.png"
 tap_id "chat.tool.row.refine-tool"
 describe
 assert_id "chat.tool.detail.refine-tool"
 assert_label "chat.tool.detail.refine-tool" "go test"
-pass "tool row expands to the live tool detail"
+pass "tool row inside the group expands to the live tool detail"
 tap_id "chat.tool.row.refine-tool"
 describe
 assert_absent "chat.tool.detail.refine-tool"
-pass "tool row collapsed"
+pass "tool row inside the group collapsed"
+tap_id "chat.tool.group.refine-tool"
+describe
+assert_value "chat.tool.group.refine-tool" "已收起"
+assert_absent "chat.tool.row.refine-tool"
+pass "tool group collapsed"
 
 step "Inspector sheet"
 tap_id "chat.panel"
@@ -1246,12 +1294,20 @@ tap_id "tab.settings"
 describe
 assert_label "settings.title" "设置"
 assert_id "settings.connection.detail"
-# Once the client knows its transport the card names it (直连 / 中转); the
-# server row below still carries the endpoint, so accept either form here.
-assert_label_matches "settings.connection.detail" "直连|127\\.0\\.0\\.1:$FIXTURE_PORT"
-assert_label "settings.connection.path" "直连"
+# Once the client knows its transport the card names it (直连 / 中转). In
+# relay-only mode there is no direct host, so the server row is absent and
+# the relay host is the only path the app can report.
+if [[ "$RELAY_ONLY" == "1" ]]; then
+    assert_label "settings.connection.detail" "中转：$RELAY_HOST"
+    assert_label "settings.connection.path" "中转：$RELAY_HOST"
+    assert_absent "settings.connection.server"
+else
+    # The server row carries the endpoint, so accept either detail form.
+    assert_label_matches "settings.connection.detail" "直连|127\\.0\\.0\\.1:$FIXTURE_PORT"
+    assert_label "settings.connection.path" "直连"
+    assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
+fi
 assert_label "settings.connection.state" "已连接"
-assert_label "settings.connection.server" "127.0.0.1:$FIXTURE_PORT"
 assert_id "settings.connection.sync"
 assert_label "settings.version" "$APP_VERSION"
 assert_label "settings.about" "jijm 随身伴侣"
@@ -1356,11 +1412,36 @@ assert_label "chats.title" "对话"
 assert_absent "chat.title"
 pass "left-edge swipe popped the chat back to the list"
 
+# MARK: - Delete
+
+step "Delete a chat from the list"
+describe
+assert_id "chats.row.docs-pass"
+assert_id "chats.row.menu.docs-pass"
+tap_id "chats.row.menu.docs-pass"
+describe
+assert_any_label "删除对话"
+tap_label "删除对话"
+describe
+# The confirmation is a native alert; its destructive button is labelled
+# 删除, while the alert title carries 删除对话.
+tap_label "删除"
+wait_for_absent "chats.row.docs-pass"
+describe
+assert_absent "chats.row.docs-pass"
+assert_id "chats.row.refine-workspace"
+pass "deleted a chat and its row left the list"
+shot "chats-deleted.png"
+
 echo ""
+TRANSPORT="QUIC"
+if [[ "$RELAY_ONLY" == "1" ]]; then
+    TRANSPORT="relay"
+fi
 if (( COMPUTER_ACTIVE )); then
-    echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
+    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
 else
-    echo "PASS: all live QUIC chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
+    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
     echo "SKIP: computer live mirror/input/re-watch/offline (fixture has no computer backend yet)."
 fi
 echo "Screenshots: $ARTIFACTS"
