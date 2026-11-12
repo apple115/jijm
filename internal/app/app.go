@@ -298,10 +298,11 @@ type App struct {
 	// inspector is the right column's tab state, terminal is the Terminal
 	// tab's live stream, files is the Files tab's own projection, browser
 	// is the window's WebViews, computer mirrors one window of this Mac,
-	// projectMemory is the Memory tab's read-only projection, and shell is
-	// the person's own terminal (inspector.go, terminal_panel.go,
-	// files_panel.go, browser_panel.go, computer_panel.go,
-	// project_memory_panel.go, shell.go).
+	// projectMemory is the Memory tab's read-only projection, github is the
+	// GitHub tab's repository snapshot, and shell is the person's own
+	// terminal (inspector.go, terminal_panel.go, files_panel.go,
+	// browser_panel.go, computer_panel.go, project_memory_panel.go,
+	// github_panel.go, shell.go).
 	inspector         inspectorState
 	terminal          terminalPanelState
 	terminalWorkspace terminalWorkspaceState
@@ -309,6 +310,9 @@ type App struct {
 	browser           browserPanelState
 	computer          computerPanelState
 	projectMemory     projectMemoryPanelState
+	// github is the account-level GitHub tab (github_panel.go). It reads
+	// local checkouts and gh, so it stays available for remote chats.
+	github githubPanelState
 	// mobileComputer is the phone's frame encoder and pending-frame handoff
 	// (mobile_computer.go). It shares computer's Manager.
 	mobileComputer mobileComputer

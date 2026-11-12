@@ -1672,6 +1672,15 @@ type settingsState struct {
 	// Notifications is nil when the setting was never written, which
 	// means on.
 	Notifications *bool `json:"notifications,omitempty"`
+	// GitHubReposDir is the folder whose immediate subdirectories are
+	// scanned for .git checkouts. Empty means ~/Develop.
+	GitHubReposDir string `json:"github_repos_dir,omitempty"`
+	// GitHubPath is an explicit gh executable; empty means autodetect.
+	GitHubPath string `json:"github_path,omitempty"`
+	// GitHubRecent is the repository picker's recent paths, newest first.
+	GitHubRecent []string `json:"github_recent,omitempty"`
+	// GitHubChatRepo maps a chat id to the repository it last showed.
+	GitHubChatRepo map[string]string `json:"github_chat_repo,omitempty"`
 }
 
 // settingsBrowserTab is one persisted Browser tab. Owner is empty for tabs

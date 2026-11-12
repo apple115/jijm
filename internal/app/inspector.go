@@ -12,8 +12,9 @@ import (
 // selected run or project (files_panel.go); Browser shows a page in
 // mygo's WebView (browser_panel.go); Capabilities manages the active chat's
 // Skills and MCP (capability_ui.go); Memory shows the selected project's
-// Claude Code memory read-only (project_memory_panel.go). The personal
-// Shell has its own popup.
+// Claude Code memory read-only (project_memory_panel.go); GitHub shows a
+// local checkout's pull request, Actions and issue snapshot
+// (github_panel.go). The personal Shell has its own popup.
 type inspectorTab uint8
 
 const (
@@ -24,6 +25,7 @@ const (
 	inspectorComputer
 	inspectorCapabilities
 	inspectorMemory
+	inspectorGitHub
 )
 
 // inspectorState is the tab the column shows. Whether the column is open
@@ -44,8 +46,9 @@ type chatPanelState struct {
 }
 
 // inspectorHostLocalTab reports whether a tab reads this machine's project,
-// files or a worker's terminal. Browser, Capabilities and Memory are local
-// UI state and stay available while a remote chat is active.
+// files or a worker's terminal. Browser, Capabilities, Memory and GitHub are
+// local or account-level UI state and stay available while a remote chat is
+// active.
 func inspectorHostLocalTab(tab inspectorTab) bool {
 	switch tab {
 	case inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer:
@@ -129,7 +132,7 @@ func (a *App) syncHostPanelsForActive() {
 	a.syncTerminalPanel()
 }
 
-// inspectorShortcutTabs is the order Cmd+1 through Cmd+7 selects.
+// inspectorShortcutTabs is the order Cmd+1 through Cmd+8 selects.
 var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorGit,
 	inspectorTerminal,
@@ -138,17 +141,18 @@ var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorComputer,
 	inspectorCapabilities,
 	inspectorMemory,
+	inspectorGitHub,
 }
 
 // registerInspectorShortcuts gives the inspector its window chords:
-// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+7 select a tab and
+// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+8 select a tab and
 // open the column when it is closed. The inspector's own view is built
 // only while it is open, so the chords ride the chat side's width helper,
 // which the window builds every frame. The chords carry Cmd: they never
 // type into a field, and text an input method composes keeps its keys.
 func (a *App) registerInspectorShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
-	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7}
+	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
 	for i, key := range keys {
 		tab := inspectorShortcutTabs[i]
 		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
@@ -203,6 +207,8 @@ func (a *App) inspectorView(c *ui.Context) {
 				a.capabilityPanelView(c)
 			case inspectorMemory:
 				a.projectMemoryPanelView(c)
+			case inspectorGitHub:
+				a.githubPanelView(c)
 			default:
 				a.gitPanelHeader(c)
 				a.gitPanelBody(c)
@@ -257,6 +263,7 @@ func (a *App) inspectorTabs(c *ui.Context) {
 		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
 		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "技能与 MCP（当前聊天或项目）", inspectorCapabilities, false)
 		a.inspectorTabButton(c, iconMemory, "memory tab", "项目记忆", inspectorMemory, false)
+		a.inspectorTabButton(c, iconGithub, "github tab", "GitHub", inspectorGitHub, false)
 		ui.Spacer(c)
 		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
@@ -323,6 +330,8 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.openCapabilities(a.capabilities.tab)
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
+	case inspectorGitHub:
+		a.ensureGitHubLoaded()
 	}
 	a.syncTerminalPanel()
 }
@@ -392,6 +401,8 @@ func (a *App) refreshInspectorBinding() {
 		a.browserBindChat(a.activeChatID)
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
+	case inspectorGitHub:
+		a.ensureGitHubLoaded()
 	}
 	// Exactly what selectInspectorTab does after changing tabs: a panel on
 	// another tab stops the previous chat's terminal, and a Terminal panel
