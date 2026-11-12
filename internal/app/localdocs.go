@@ -983,6 +983,30 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 	return err
 }
 
+// ClearChatSession forgets one chat's saved SDK session id in the workspace
+// document. The host owns session_id, so a host that can no longer resume
+// the id must remove it here; otherwise every restart, and every replica
+// that reads the row, would load the dead id again.
+func (s *localDocsService) ClearChatSession(chatID string) error {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	chat := s.workspace.Chats[chatID]
+	if chat == nil || chat.Deleted || chat.SessionID == "" {
+		s.mu.Unlock()
+		return nil
+	}
+	err := s.appendWorkspaceOpLocked("chat.session", localChatSession{ID: chatID, SessionID: ""})
+	s.mu.Unlock()
+	return err
+}
+
 // RebindChatHost moves one chat's workspace row to hostID. host_id is a
 // last-writer-wins field, so the chat.upsert itself carries the new binding
 // to every replica; the local projection follows through the normal apply

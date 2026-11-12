@@ -287,6 +287,14 @@ func TestResumeFailureOffersANewSessionWithoutTheOldID(t *testing.T) {
 	if last.Kind != ChatNotice || last.Action != chatActionNewSession {
 		t.Fatalf("the error row has no new-session action: %+v", last)
 	}
+	// The offer alone clears nothing: the id stays until the person acts.
+	if c.meta.SessionID != "sess-old" {
+		t.Fatalf("the offer already cleared the chat id: %q", c.meta.SessionID)
+	}
+	waitSettings()
+	if got := loadSettings().SessionID; got != "sess-old" {
+		t.Fatalf("the offer already cleared the settings id: %q", got)
+	}
 
 	// The offer clears both copies of the old id and starts without it.
 	a.startNewSessionFor(c)
