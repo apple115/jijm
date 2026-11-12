@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,41 @@ func TestProjectHostLabel(t *testing.T) {
 	}
 }
 
+// orphanHostTestID is a host the workspace document still names but
+// hosts.json no longer lists: the reinstall that left the Work row's
+// binding dead.
+const orphanHostTestID = "eeeeeeeeeeeeeeee"
+
+// TestProjectHostUnpaired covers the one dead-binding rule: only a remote
+// host id missing from the local pairing list is unpaired. An hc machine
+// keeps its existing label, and a local or empty binding is never flagged.
+func TestProjectHostUnpaired(t *testing.T) {
+	const (
+		localID  = "bbbbbbbbbbbbbbbb"
+		pairedID = "cccccccccccccccc"
+	)
+	states := []RemoteHostState{{HostID: pairedID, Name: "workspace", Connected: true}}
+	for _, tc := range []struct {
+		name   string
+		p      Project
+		states []RemoteHostState
+		want   bool
+	}{
+		{"remote id absent from states", Project{HostID: orphanHostTestID}, states, true},
+		{"remote id present in states", Project{HostID: pairedID}, states, false},
+		{"paired but offline", Project{HostID: pairedID},
+			[]RemoteHostState{{HostID: pairedID, Name: "workspace"}}, false},
+		{"local id", Project{HostID: localID}, states, false},
+		{"empty host id", Project{}, states, false},
+		{"hc machine", Project{HostID: orphanHostTestID, Machine: "studio"}, states, false},
+		{"no paired hosts", Project{HostID: pairedID}, nil, true},
+	} {
+		if got := projectHostUnpaired(tc.p, localID, tc.states); got != tc.want {
+			t.Errorf("%s: projectHostUnpaired = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestHostDisplayNamePrefersPairingName covers the one visible host name:
 // the name the person chose when pairing wins over the host row the remote
 // machine writes for itself, which is the host's own hostname.
@@ -144,5 +180,50 @@ func TestSidebarRemoteBoundProjectShowsHostName(t *testing.T) {
 	if ok && chip.X >= row.X && chip.X+chip.W <= row.X+row.W &&
 		chip.Y >= row.Y && chip.Y+chip.H <= row.Y+row.H {
 		t.Fatalf("the remote-bound project renders the local chip: %+v", chip)
+	}
+}
+
+// TestSidebarUnpairedRemoteProjectSaysSo is the dead-binding signal: Work's
+// host id survived a reinstall but is gone from hosts.json, so its row must
+// say 未配对 beside the name. A project on the paired live host keeps the
+// plain name, identical to today.
+func TestSidebarUnpairedRemoteProjectSaysSo(t *testing.T) {
+	settingsFile(t)
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	writeTestHost(t, svc, orphanHostTestID, "workspace")
+	a := New("")
+	a.localDocs = svc
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
+	a.projects = []Project{
+		{ID: "p2", Name: "Work", HostID: orphanHostTestID, Path: "/home/apple115/Work"},
+		{ID: "p3", Name: "VPS", HostID: remoteHostTestID, Path: "/srv/vps"},
+	}
+	a.projectsLoaded = true
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+
+	workRow, ok := tt.Find("sidebar project Work")
+	if !ok {
+		t.Fatalf("the Work row is missing: %q", tt.Texts())
+	}
+	dead, ok := tt.Find("workspace · 未配对")
+	if !ok || dead.X < workRow.X || dead.X+dead.W > workRow.X+workRow.W ||
+		dead.Y < workRow.Y || dead.Y+dead.H > workRow.Y+workRow.H {
+		t.Fatalf("the unpaired Work row does not say 未配对: host=%+v row=%+v texts=%q",
+			dead, workRow, tt.Texts())
+	}
+
+	liveRow, ok := tt.Find("sidebar project VPS")
+	if !ok {
+		t.Fatalf("the VPS row is missing: %q", tt.Texts())
+	}
+	live, ok := tt.Find("workspace")
+	if !ok || live.X < liveRow.X || live.X+live.W > liveRow.X+liveRow.W ||
+		live.Y < liveRow.Y || live.Y+live.H > liveRow.Y+liveRow.H {
+		t.Fatalf("the paired VPS row does not name the host plainly: host=%+v row=%+v texts=%q",
+			live, liveRow, tt.Texts())
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "未配对"); n != 1 {
+		t.Fatalf("未配对 appears %d times, want only on the unpaired row: %q", n, tt.Texts())
 	}
 }

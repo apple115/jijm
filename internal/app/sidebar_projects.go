@@ -383,6 +383,34 @@ func projectHostLabel(p Project, localID string, nameOf func(string) string) str
 	return hostID
 }
 
+// projectHostUnpaired reports whether a project is bound to a remote host
+// that is not in the local pairing list (hosts.json): the binding survived
+// a host reinstall, and new chats in this project would queue forever.
+func projectHostUnpaired(p Project, localID string, states []RemoteHostState) bool {
+	if strings.TrimSpace(p.Machine) != "" {
+		return false
+	}
+	hostID := strings.TrimSpace(p.HostID)
+	if hostID == "" || hostID == localID {
+		return false
+	}
+	for _, state := range states {
+		if state.HostID == hostID {
+			return false
+		}
+	}
+	return true
+}
+
+// A project whose bound host is gone from hosts.json says so beside the
+// host label; the tip explains the queueing and names the fix from the row
+// that can perform it.
+const (
+	projectHostUnpairedSuffix     = " · 未配对"
+	projectHostUnpairedSidebarTip = "绑定的 host 不在已配对列表中（可能已重装），新消息会一直排队；右键项目更换 host"
+	projectHostUnpairedModalTip   = "绑定的 host 不在已配对列表中（可能已重装），新消息会一直排队；用侧边栏右键更换 host"
+)
+
 // sidebarProjectRow is one project: the row that selects it. Clicking the
 // row selects the project and opens the group; a new chat in it lives in
 // the row's context menu (and Cmd+N follows the active project), so the
@@ -393,6 +421,12 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 	selected := p.ID == a.selectedProjectID
 	localID := a.localDeviceID()
 	hostLabel := projectHostLabel(p, localID, a.hostDisplayName)
+	unpaired := projectHostUnpaired(p, localID, a.remoteHostStates())
+	rowTip := p.Name + "\n" + hostLabel
+	if unpaired {
+		rowTip += "\n" + projectHostUnpairedSidebarTip
+	}
+	rowTip += "\n" + p.Path
 	// Only a project this device owns and runs here gets the local chip; a
 	// remote binding always shows the host as plain text.
 	localHost := strings.TrimSpace(p.Machine) == "" &&
@@ -400,7 +434,7 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(2).AlignItems(ui.Center)
 	row.Children(func() {
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Height(sidebarRowHeight).Padding(0, 8).Radius(6).Gap(6).
-			Label("sidebar project " + p.Name).Tooltip(p.Name + "\n" + hostLabel + "\n" + p.Path).Children(func() {
+			Label("sidebar project " + p.Name).Tooltip(rowTip).Children(func() {
 			_, weight := sidebarRowLook(t, selected, false)
 			ui.Text(c, p.Name).FontSize(13).FontWeight(weight).TextColor(t.Text).
 				SingleLine().MinWidth(0).Grow(1)
@@ -408,8 +442,14 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 				if localHost {
 					sidebarHostChip(c, hostLabel)
 				} else {
-					ui.Text(c, hostLabel).FontSize(11).TextColor(t.TextMuted).SingleLine().
-						MaxWidth(76).Tooltip(hostLabel)
+					hostText, hostTip, maxWidth := hostLabel, hostLabel, float32(76)
+					if unpaired {
+						hostText += projectHostUnpairedSuffix
+						hostTip = hostText + "\n" + projectHostUnpairedSidebarTip
+						maxWidth = 120
+					}
+					ui.Text(c, hostText).FontSize(11).TextColor(t.TextMuted).SingleLine().
+						MaxWidth(maxWidth).Tooltip(hostTip)
 				}
 			}
 		})

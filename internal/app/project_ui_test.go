@@ -427,6 +427,53 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	}
 }
 
+// TestProjectModalRowFlagsUnpairedRemoteHost is the modal's side of the
+// dead-binding signal: a project bound to a host that is no longer in
+// hosts.json appends 未配对, while the same host name on a paired binding
+// stays plain.
+func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
+	settingsFile(t)
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	writeTestHost(t, svc, orphanHostTestID, "workspace")
+	a := New("")
+	a.localDocs = svc
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
+	a.projects = []Project{
+		{ID: "abcdef01", Name: "Work", HostID: orphanHostTestID, Path: "/home/apple115/Work"},
+		{ID: "abcdef02", Name: "box", HostID: remoteHostTestID, Path: "/srv/box"},
+	}
+	a.projectsLoaded = true
+	a.projectModalOpen = true
+	a.sidebarWidth = minSidebarWidth
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+
+	deadRow, ok := tt.Find("project row Work")
+	if !ok {
+		t.Fatalf("the Work row is missing: %q", tt.Texts())
+	}
+	dead, ok := tt.Find("workspace · 未配对")
+	if !ok || dead.X < deadRow.X || dead.X+dead.W > deadRow.X+deadRow.W ||
+		dead.Y < deadRow.Y || dead.Y+dead.H > deadRow.Y+deadRow.H {
+		t.Fatalf("the unpaired Work row does not say 未配对: host=%+v row=%+v texts=%q",
+			dead, deadRow, tt.Texts())
+	}
+
+	liveRow, ok := tt.Find("project row box")
+	if !ok {
+		t.Fatalf("the box row is missing: %q", tt.Texts())
+	}
+	live, ok := tt.Find("workspace")
+	if !ok || live.X < liveRow.X || live.X+live.W > liveRow.X+liveRow.W ||
+		live.Y < liveRow.Y || live.Y+live.H > liveRow.Y+liveRow.H {
+		t.Fatalf("the paired box row does not name the host plainly: host=%+v row=%+v texts=%q",
+			live, liveRow, tt.Texts())
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "未配对"); n != 1 {
+		t.Fatalf("未配对 appears %d times, want only on the unpaired row: %q", n, tt.Texts())
+	}
+}
+
 func TestProjectPaneShowsTheActiveProject(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
