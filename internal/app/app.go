@@ -493,6 +493,11 @@ type App struct {
 	mobilePairing     mobilePairingState
 	mobileLastError   string
 	mobilePublishStop chan struct{}
+	// mobileRestore is the bounded in-run retry after a launch restore fails
+	// to bind (mobile.go). UI thread only.
+	mobileRestoreTimer    *time.Timer
+	mobileRestoreGen      int
+	mobileRestoreAttempts int
 	// mobileLoaded records that mobile.json was read, so the headless CLI can
 	// inspect or pair before Start without loading it twice.
 	mobileLoaded bool

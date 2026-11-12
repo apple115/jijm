@@ -1055,6 +1055,12 @@ type mobilePairingState struct {
 
 const mobilePublishEvery = 100 * time.Millisecond
 
+// mobileRestoreDelays is the bounded backoff after a launch restore fails to
+// bind. The previous instance can hold the UDP port for a few seconds while
+// it exits; the first attempt is immediate, and these delays schedule the
+// retries. It is a variable so a test can shorten the episode.
+var mobileRestoreDelays = []time.Duration{time.Second, 3 * time.Second, 10 * time.Second, 30 * time.Second}
+
 var (
 	errMobilePortLocked = errors.New("已配对设备时不能修改端口，请先移除全部配对设备")
 	errMobilePortRange  = fmt.Errorf("端口必须在 %d–%d 之间", remote.MinPort, remote.MaxPort)
@@ -1229,6 +1235,7 @@ func (a *App) startMobile() error {
 // quitting jijm must not disable the phone's automatic reconnect. Disabling
 // goes through setMobileEnabled, which clears the flag and saves.
 func (a *App) stopMobile() {
+	a.cancelMobileRestore()
 	a.stopMobileRelay()
 	if a.mobilePublishStop != nil {
 		close(a.mobilePublishStop)
@@ -1440,19 +1447,80 @@ func (a *App) mobileNotice(text string, isError bool) {
 }
 
 // startMobileIfEnabled restores the listener after a launch when the person
-// had enabled it. A failed restore keeps the saved switch on and reports why:
-// the port may be held by another process for a moment, and the next launch
-// must retry instead of silently turning mobile access off.
+// had enabled it. A failed restore keeps the saved switch on and reports why,
+// then retries a bounded number of times in-run: the previous jijm can hold
+// the UDP port for a few seconds while it exits, and giving up would leave
+// the phone unable to reach this Mac until the next launch.
 func (a *App) startMobileIfEnabled() {
 	if !a.mobile.Enabled || a.mobileServer != nil {
 		return
 	}
-	if err := a.startMobile(); err != nil {
-		a.mobile.Enabled = true
-		a.mobileLastError = err.Error()
-		_ = a.saveMobileConfig()
-		a.notify("移动端监听失败："+err.Error(), true)
+	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts > 0 {
+		// This restore episode is still waiting or already spent its budget;
+		// a repeated launch restore must not stack another timer.
+		return
 	}
+	a.mobileRestoreGen++
+	a.mobileRestoreTry(a.mobileRestoreGen)
+}
+
+// mobileRestoreTry makes one launch-restore bind attempt on the UI thread,
+// either directly from startMobileIfEnabled or from the retry timer. The
+// generation check drops a callback that stopMobile or a newer episode
+// cancelled.
+func (a *App) mobileRestoreTry(gen int) {
+	if gen != a.mobileRestoreGen {
+		return
+	}
+	a.mobileRestoreTimer = nil
+	if a.mobileServer != nil || !a.mobile.Enabled {
+		return
+	}
+	first := a.mobileRestoreAttempts == 0
+	err := a.startMobile()
+	if err == nil {
+		a.mobileRestoreAttempts = 0
+		return
+	}
+	// startMobile turns the saved switch off on failure; a restore keeps it
+	// on, so a transient bind error does not silently cut the phone off.
+	a.mobile.Enabled = true
+	a.mobileLastError = err.Error()
+	_ = a.saveMobileConfig()
+	if first {
+		a.notify("移动端监听失败："+err.Error(), true)
+	} else {
+		mobileLog().Printf("mobile listener restore retry failed: %v", err)
+	}
+	a.scheduleMobileRestore(gen)
+}
+
+// scheduleMobileRestore waits one backoff step before the next bind attempt,
+// or stops when the retry budget is spent. The switch stays on either way, so
+// the next launch tries again.
+func (a *App) scheduleMobileRestore(gen int) {
+	if gen != a.mobileRestoreGen || a.mobileServer != nil || !a.mobile.Enabled {
+		return
+	}
+	if a.mobileRestoreAttempts >= len(mobileRestoreDelays) {
+		return
+	}
+	delay := mobileRestoreDelays[a.mobileRestoreAttempts]
+	a.mobileRestoreAttempts++
+	a.mobileRestoreTimer = time.AfterFunc(delay, func() {
+		a.submit(func() { a.mobileRestoreTry(gen) })
+	})
+}
+
+// cancelMobileRestore ends a pending launch retry. The generation bump drops
+// a callback that already left the timer but has not reached the UI thread.
+func (a *App) cancelMobileRestore() {
+	a.mobileRestoreGen++
+	if a.mobileRestoreTimer != nil {
+		a.mobileRestoreTimer.Stop()
+		a.mobileRestoreTimer = nil
+	}
+	a.mobileRestoreAttempts = 0
 }
 
 // startMobilePublish runs the 100ms publish tick on the UI thread. Publish

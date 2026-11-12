@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"jijm/internal/remote"
 )
@@ -16,14 +17,15 @@ import (
 // fakeMobileServer records the lifecycle calls the app makes. The real
 // server is replaced through newMobileServer, so no socket is bound.
 type fakeMobileServer struct {
-	mu        sync.Mutex
-	cfg       remote.Config
-	devices   []remote.Device
-	started   int
-	stopped   int
-	published int
-	startErr  error
-	notices   []fakeMobileNotice
+	mu            sync.Mutex
+	cfg           remote.Config
+	devices       []remote.Device
+	started       int
+	startAttempts int
+	stopped       int
+	published     int
+	startErr      error
+	notices       []fakeMobileNotice
 }
 
 type fakeMobileNotice struct {
@@ -34,11 +36,26 @@ type fakeMobileNotice struct {
 func (f *fakeMobileServer) Start() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.startAttempts++
 	if f.startErr != nil {
 		return f.startErr
 	}
 	f.started++
 	return nil
+}
+
+// setStartErr lets a test fail or recover Start between retry attempts.
+func (f *fakeMobileServer) setStartErr(err error) {
+	f.mu.Lock()
+	f.startErr = err
+	f.mu.Unlock()
+}
+
+// startCounts reports every Start call and how many of them succeeded.
+func (f *fakeMobileServer) startCounts() (attempts, started int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.startAttempts, f.started
 }
 
 func (f *fakeMobileServer) Stop() {
@@ -173,6 +190,55 @@ func readMobileConfigFile(t *testing.T, path string) mobileConfig {
 		t.Fatalf("parse mobile.json: %v", err)
 	}
 	return cfg
+}
+
+// writeEnabledMobileConfig writes mobile.json the way a previous run leaves
+// it, with a certificate so the restore path only has to bind.
+func writeEnabledMobileConfig(t *testing.T, path string, port int) []byte {
+	t.Helper()
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		t.Fatalf("generate certificate: %v", err)
+	}
+	raw, err := json.Marshal(mobileConfig{
+		Enabled: true, Port: port, CertPEM: string(certPEM), KeyPEM: string(keyPEM),
+	})
+	if err != nil {
+		t.Fatalf("marshal mobile.json: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write mobile.json: %v", err)
+	}
+	return certPEM
+}
+
+// shrinkMobileRestoreDelays shortens the launch retry backoff for a test and
+// restores the real schedule afterwards.
+func shrinkMobileRestoreDelays(t *testing.T, delays []time.Duration) {
+	t.Helper()
+	old := mobileRestoreDelays
+	mobileRestoreDelays = delays
+	t.Cleanup(func() { mobileRestoreDelays = old })
+}
+
+// mobilePostQueue installs the UI-thread dispatcher the retry timer posts
+// through, so the test controls when each attempt runs.
+func mobilePostQueue(a *App) <-chan func() {
+	posts := make(chan func(), 16)
+	a.post = func(fn func()) { posts <- fn }
+	return posts
+}
+
+// runMobilePost runs one queued UI callback, so retry state is only touched
+// on the test goroutine.
+func runMobilePost(t *testing.T, posts <-chan func()) {
+	t.Helper()
+	select {
+	case fn := <-posts:
+		fn()
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for a restore retry")
+	}
 }
 
 func TestMobileEnableWritesConfigAndStarts(t *testing.T) {
@@ -359,20 +425,8 @@ func TestMobilePairingCreatesDeviceAndURI(t *testing.T) {
 
 func TestMobileLaunchAutoStartsWhenEnabled(t *testing.T) {
 	path := mobileConfigFile(t)
-	certPEM, keyPEM, err := remote.GenerateCertificate()
-	if err != nil {
-		t.Fatalf("generate certificate: %v", err)
-	}
 	const port = 47901
-	raw, err := json.Marshal(mobileConfig{
-		Enabled: true, Port: port, CertPEM: string(certPEM), KeyPEM: string(keyPEM),
-	})
-	if err != nil {
-		t.Fatalf("marshal mobile.json: %v", err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("write mobile.json: %v", err)
-	}
+	certPEM := writeEnabledMobileConfig(t, path, port)
 
 	fake := &fakeMobileServer{}
 	installFakeMobileServer(t, fake)
@@ -389,6 +443,162 @@ func TestMobileLaunchAutoStartsWhenEnabled(t *testing.T) {
 	}
 	if cfg.Port != port || string(cfg.CertPEM) != string(certPEM) {
 		t.Fatalf("server config port=%d", cfg.Port)
+	}
+}
+
+// TestMobileLaunchRetrySucceedsAfterBindFailure reproduces the launch race:
+// the previous jijm still holds the UDP port for a moment, so the first bind
+// fails but the next attempt succeeds.
+func TestMobileLaunchRetrySucceedsAfterBindFailure(t *testing.T) {
+	shrinkMobileRestoreDelays(t, []time.Duration{time.Millisecond})
+	path := mobileConfigFile(t)
+	writeEnabledMobileConfig(t, path, 47902)
+	fake := &fakeMobileServer{startErr: errors.New("listen udp :47800: bind: address already in use")}
+	installFakeMobileServer(t, fake)
+
+	a := New("")
+	posts := mobilePostQueue(a)
+	t.Cleanup(func() { a.stopMobile() })
+	a.loadMobileConfig()
+	a.startMobileIfEnabled()
+
+	if !a.mobile.Enabled || a.mobileServer != nil {
+		t.Fatalf("after the failed first bind: enabled=%v server=%v, want enabled with no server", a.mobile.Enabled, a.mobileServer)
+	}
+	if a.mobileRestoreTimer == nil {
+		t.Fatalf("a failed launch restore scheduled no retry")
+	}
+	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
+		t.Fatalf("mobile.json disabled after a failed launch restore")
+	}
+	if attempts, started := fake.startCounts(); attempts != 1 || started != 0 {
+		t.Fatalf("after the first failure: attempts=%d started=%d, want 1/0", attempts, started)
+	}
+
+	// A repeated launch restore while the retry is pending must not stack
+	// another attempt.
+	a.startMobileIfEnabled()
+	if attempts, _ := fake.startCounts(); attempts != 1 {
+		t.Fatalf("repeated launch restore stacked an attempt: attempts=%d", attempts)
+	}
+
+	fake.setStartErr(nil)
+	runMobilePost(t, posts)
+
+	if attempts, started := fake.startCounts(); attempts != 2 || started != 1 {
+		t.Fatalf("after the retry: attempts=%d started=%d, want 2/1", attempts, started)
+	}
+	if !a.mobile.Enabled || a.mobileServer == nil {
+		t.Fatalf("retry success left enabled=%v server=%v", a.mobile.Enabled, a.mobileServer)
+	}
+	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
+		t.Fatalf("mobile.json disabled after the retry succeeded")
+	}
+	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != 0 {
+		t.Fatalf("retry state after success: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "移动端监听失败：") {
+		t.Fatalf("notices = %+v, want one first-failure notice", a.notices)
+	}
+}
+
+// TestMobileLaunchRetryCanceledByDisable disables mobile while a retry
+// callback is already in flight; the generation check must drop it and no
+// later timer may resurrect the listener.
+func TestMobileLaunchRetryCanceledByDisable(t *testing.T) {
+	shrinkMobileRestoreDelays(t, []time.Duration{5 * time.Millisecond})
+	path := mobileConfigFile(t)
+	writeEnabledMobileConfig(t, path, 47903)
+	fake := &fakeMobileServer{startErr: errors.New("address already in use")}
+	installFakeMobileServer(t, fake)
+
+	a := New("")
+	posts := mobilePostQueue(a)
+	t.Cleanup(func() { a.stopMobile() })
+	a.loadMobileConfig()
+	a.startMobileIfEnabled()
+	if attempts, _ := fake.startCounts(); attempts != 1 {
+		t.Fatalf("launch attempts = %d, want 1", attempts)
+	}
+
+	// Wait for the timer to post its attempt, then disable before running it.
+	var inFlight func()
+	select {
+	case inFlight = <-posts:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("the retry timer never fired")
+	}
+	if err := a.setMobileEnabled(false); err != nil {
+		t.Fatalf("disable mobile: %v", err)
+	}
+	inFlight()
+
+	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != 0 {
+		t.Fatalf("disable left retry state: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	}
+	select {
+	case fn := <-posts:
+		fn()
+		t.Fatalf("a disabled listener ran another retry")
+	default:
+	}
+	if attempts, started := fake.startCounts(); attempts != 1 || started != 0 {
+		t.Fatalf("after disabling: attempts=%d started=%d, want 1/0", attempts, started)
+	}
+	if a.mobileServer != nil || a.mobile.Enabled {
+		t.Fatalf("disabled listener resurrected: server=%v enabled=%v", a.mobileServer, a.mobile.Enabled)
+	}
+	if cfg := readMobileConfigFile(t, path); cfg.Enabled {
+		t.Fatalf("mobile.json enabled = true after disabling")
+	}
+}
+
+// TestMobileLaunchRetryStopsAfterBudget keeps the bind failing: the launch
+// attempt plus one retry per backoff step run, then the episode ends with the
+// switch still on for the next launch and only the first failure announced.
+func TestMobileLaunchRetryStopsAfterBudget(t *testing.T) {
+	delays := []time.Duration{time.Millisecond, time.Millisecond}
+	shrinkMobileRestoreDelays(t, delays)
+	path := mobileConfigFile(t)
+	writeEnabledMobileConfig(t, path, 47904)
+	fake := &fakeMobileServer{startErr: errors.New("listen udp :47800: bind: address already in use")}
+	installFakeMobileServer(t, fake)
+
+	a := New("")
+	posts := mobilePostQueue(a)
+	t.Cleanup(func() { a.stopMobile() })
+	a.loadMobileConfig()
+	a.startMobileIfEnabled()
+
+	const launch = 1
+	for i := 0; i < len(delays); i++ {
+		runMobilePost(t, posts)
+		attempts, started := fake.startCounts()
+		if attempts != launch+i+1 || started != 0 {
+			t.Fatalf("retry %d: attempts=%d started=%d, want %d/0", i+1, attempts, started, launch+i+1)
+		}
+		if i < len(delays)-1 && a.mobileRestoreTimer == nil {
+			t.Fatalf("retry %d scheduled no next attempt", i+1)
+		}
+	}
+
+	if attempts, started := fake.startCounts(); attempts != launch+len(delays) || started != 0 {
+		t.Fatalf("attempts=%d started=%d, want %d/0", attempts, started, launch+len(delays))
+	}
+	if a.mobileRestoreTimer != nil || a.mobileRestoreAttempts != len(delays) {
+		t.Fatalf("exhausted retry state: timer=%v attempts=%d", a.mobileRestoreTimer, a.mobileRestoreAttempts)
+	}
+	if !a.mobile.Enabled || a.mobileServer != nil {
+		t.Fatalf("after the budget: enabled=%v server=%v, want enabled with no server", a.mobile.Enabled, a.mobileServer)
+	}
+	if a.mobileLastError == "" {
+		t.Fatalf("the last bind error was not kept")
+	}
+	if cfg := readMobileConfigFile(t, path); !cfg.Enabled {
+		t.Fatalf("mobile.json disabled after the retry budget")
+	}
+	if len(a.notices) != 1 || !strings.Contains(a.notices[0].text, "移动端监听失败：") {
+		t.Fatalf("notices = %+v, want exactly one first-failure notice", a.notices)
 	}
 }
 
