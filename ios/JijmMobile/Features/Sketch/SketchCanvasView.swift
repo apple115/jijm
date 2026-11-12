@@ -169,6 +169,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
 
     private var currentPage: SketchPage?
     private var appliedPageID: String?
+    private var lastContainerSize: CGSize = .zero
     private var appliedToolKey: String?
     private var appliedPolicy: PKCanvasViewDrawingPolicy?
     private var appliedGridVisible: Bool?
@@ -336,6 +337,14 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         }
         if appliedPageID != currentPage?.id {
             applyPageIfPossible()
+            return
+        }
+        guard appliedPageID != nil else { return }
+        if container.bounds.size != lastContainerSize {
+            // Rotation, a rail collapse or a safe-area change gives the paper
+            // a new available space; fit it like a fresh page (spec 6.1).
+            lastContainerSize = container.bounds.size
+            fitToContainer()
         } else {
             centerContent()
         }
@@ -361,16 +370,28 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
             : fitZoom()
         scrollView.setZoomScale(zoom, animated: false)
         centerContent()
+        lastContainerSize = container.bounds.size
 
         isApplyingPage = false
         controller.refreshUndoState()
     }
 
+    /// The default view: the paper fills the canvas with a 12 pt margin on
+    /// every side, still bounded by the page's zoom range (spec 6.1).
     private func fitZoom() -> CGFloat {
-        guard let container else { return 1 }
-        let available = min(container.bounds.width, container.bounds.height) - 48
-        guard available > 0 else { return 1 }
-        return min(1, available / SketchPage.paperSide)
+        guard let container else { return SketchPage.minZoom }
+        let available = min(container.bounds.width, container.bounds.height) - 24
+        guard available > 0 else { return SketchPage.minZoom }
+        return min(
+            max(available / SketchPage.paperSide, SketchPage.minZoom),
+            SketchPage.maxZoom
+        )
+    }
+
+    /// Refits a page that is already on screen after its space changed.
+    private func fitToContainer() {
+        scrollView.setZoomScale(fitZoom(), animated: false)
+        centerContent()
     }
 
     private func centerContent() {

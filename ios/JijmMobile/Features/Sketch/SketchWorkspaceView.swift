@@ -11,6 +11,7 @@ struct SketchWorkspaceView: View {
     @AppStorage("jijm.sketch.grid") private var gridVisible = true
     @AppStorage("jijm.sketch.fingerDrawing") private var fingerDrawingEnabled = false
     @AppStorage("jijm.sketch.pencilSeen") private var pencilSeen = false
+    @AppStorage("jijm.sketch.toolRailHidden") private var toolRailHidden = false
     @State private var controller = SketchCanvasController()
 
     var body: some View {
@@ -28,13 +29,13 @@ struct SketchWorkspaceView: View {
             }
             .overlay(alignment: .leading) {
                 if !narrow {
-                    rail(orientation: .vertical)
+                    toolStrip(orientation: .vertical)
                         .padding(.leading, 16)
                 }
             }
             .overlay(alignment: .bottom) {
                 if narrow {
-                    rail(orientation: .horizontal)
+                    toolStrip(orientation: .horizontal)
                         .padding(.bottom, 16)
                 }
             }
@@ -77,6 +78,22 @@ struct SketchWorkspaceView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
+        // The paper may use the home-indicator strip; the rail and send card
+        // stay inside the safe area (spec 6.1, 6.2).
+        .ignoresSafeArea(edges: .bottom)
+    }
+
+    /// The capsule, or its collapsed 44 pt handle in the same place. The
+    /// canvas never reflows, so the paper does not shift on toggle (spec 6.2).
+    @ViewBuilder
+    private func toolStrip(orientation: SketchToolRail.Orientation) -> some View {
+        if toolRailHidden {
+            SketchToolHandle(tool: controller.tool) {
+                toolRailHidden = false
+            }
+        } else {
+            rail(orientation: orientation)
+        }
     }
 
     private func rail(orientation: SketchToolRail.Orientation) -> some View {
@@ -87,7 +104,8 @@ struct SketchWorkspaceView: View {
             fingerDrawingEnabled: fingerDrawingEnabled,
             controller: controller,
             onToggleGrid: { gridVisible.toggle() },
-            onSetFingerDrawing: { fingerDrawingEnabled = $0 }
+            onSetFingerDrawing: { fingerDrawingEnabled = $0 },
+            onHide: { toolRailHidden = true }
         )
     }
 

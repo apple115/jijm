@@ -16,6 +16,7 @@ struct SketchToolRail: View {
     let controller: SketchCanvasController
     let onToggleGrid: () -> Void
     let onSetFingerDrawing: (Bool) -> Void
+    let onHide: () -> Void
 
     @State private var showPenWidths = false
 
@@ -50,6 +51,8 @@ struct SketchToolRail: View {
         undoButton
         redoButton
         overflowButton
+        divider
+        hideButton
     }
 
     private var divider: some View {
@@ -236,5 +239,49 @@ struct SketchToolRail: View {
         .menuOrder(.fixed)
         .accessibilityIdentifier("sketch.tool.overflow")
         .accessibilityLabel("更多")
+    }
+
+    private var hideButton: some View {
+        Button(action: onHide) {
+            Image(systemName: orientation == .vertical ? "chevron.left" : "chevron.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("sketch.toolRail.hide")
+        .accessibilityLabel("收起工具条")
+    }
+}
+
+/// The rail's collapsed state (spec 6.2): a 44 pt handle where the capsule
+/// was, carrying the active tool's icon. Tapping it restores the rail; the
+/// state itself is remembered by the workspace.
+struct SketchToolHandle: View {
+    let tool: SketchTool
+    let onShow: () -> Void
+
+    var body: some View {
+        Button(action: onShow) {
+            Image(systemName: tool.systemImage)
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 44, height: 44)
+                .background(
+                    Theme.surface,
+                    in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(Theme.line, lineWidth: 0.5)
+                }
+                .shadow(color: Theme.selectedShadow, radius: 8, y: 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("sketch.toolRail.show")
+        .accessibilityLabel("显示工具条")
+        .accessibilityHint("恢复笔、橡皮、网格和撤销")
     }
 }
