@@ -267,21 +267,16 @@ func (s *localDocsService) putChatBlobs(chatID string, images []ChatImage) error
 	if len(images) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	blobs, closed := s.blobs, s.closed
-	s.mu.Unlock()
-	if closed {
-		return errLocalDocsClosed
-	}
-	if blobs == nil {
-		return nil
-	}
 	stored := false
 	for _, image := range images {
 		if len(image.Data) == 0 {
 			continue
 		}
-		if _, err := blobs.Put(image.Data); err != nil {
+		// putBlob announces new bytes to the App, which clears the picture's
+		// "missing" mark so a row already drawn as a placeholder repaints.
+		// Writing through the store directly left that mark in place and the
+		// bubble stayed an icon until the chat was shown again.
+		if _, err := s.putBlob(image.Data); err != nil {
 			return err
 		}
 		stored = true

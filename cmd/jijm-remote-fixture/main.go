@@ -32,19 +32,30 @@ import (
 )
 
 const (
-	deviceName   = "iPhone"
-	stateFile    = "fixture.json"
-	publishEvery = 100 * time.Millisecond
+	deviceName     = "iPhone"
+	stateFile      = "fixture.json"
+	relayStateFile = "relay.json"
+	publishEvery   = 100 * time.Millisecond
 )
 
 func main() {
 	stateDir := flag.String("state", "", "directory that persists the fixture certificate and device across restarts")
 	port := flag.Int("port", remote.DefaultPort, "loopback UDP port")
+	relayOnly := flag.Bool("relay-only", false, "pair without direct hosts so the phone can only reach the relay")
+	relayURL := flag.String("relay-url", "", "serve through this deployed relay base instead of a loopback stand-in")
 	flag.Parse()
 
 	certPEM, keyPEM, device, err := loadOrCreateState(*stateDir)
 	if err != nil {
 		log.Fatalf("jijm-remote-fixture: %v", err)
+	}
+
+	// The fixture simulates a Mac whose phone is already paired. A device it
+	// creates starts as a pending QR entry with LastSeen zero; persisting that
+	// value makes a restarted fixture reject the already-paired phone once
+	// PendingPairingTTL has elapsed. Mark it seen so restarts stay valid.
+	if device.LastSeen == 0 {
+		device.LastSeen = time.Now().UnixMilli()
 	}
 
 	backend := newFixtureBackend()
@@ -54,20 +65,42 @@ func main() {
 		CertPEM: certPEM,
 		KeyPEM:  keyPEM,
 		Devices: []remote.Device{device},
+		// In a relay-only run the phone can only reach the Mac through the
+		// relay, so the fixture plays the person who enabled "中转时允许电脑
+		// 画面". The default-off gate itself is covered by unit tests.
+		AllowComputerOverRelay: *relayOnly,
 	}, backend, nil)
 	if err := server.Start(); err != nil {
 		log.Fatalf("jijm-remote-fixture: listen: %v", err)
 	}
 	// The loopback WS relay stands in for the Cloudflare Worker so the smoke
-	// test exercises the relay handshake without a deployment.
-	relayServer, err := startFixtureRelay(server)
+	// test exercises the relay handshake without a deployment. -relay-url
+	// points the same client at a deployed Worker instead. A restart reuses
+	// the room and host key so a paired phone reconnects.
+	var relayServer *fixtureRelayServer
+	if strings.TrimSpace(*relayURL) != "" {
+		relayServer, err = startRemoteRelay(server, *relayURL, loadRelayIdentity(*stateDir))
+	} else {
+		relayServer, err = startFixtureRelay(server, loadRelayIdentity(*stateDir))
+	}
 	if err != nil {
 		server.Stop()
 		log.Fatalf("jijm-remote-fixture: relay: %v", err)
 	}
+	if err := saveRelayIdentity(*stateDir, fixtureRelayIdentity{
+		Addr:    relayServer.Addr(),
+		Room:    relayServer.Room,
+		HostKey: relayServer.HostKey,
+	}); err != nil {
+		log.Printf("fixture relay: persist identity: %v", err)
+	}
 	server.SetRelay(relayServer.Base, relayServer.Room)
 
-	uri, err := server.PairingURI(device.ID, device.Name, []string{"127.0.0.1"})
+	var hosts []string
+	if !*relayOnly {
+		hosts = []string{"127.0.0.1"}
+	}
+	uri, err := server.PairingURI(device.ID, device.Name, hosts)
 	if err != nil {
 		server.Stop()
 		log.Fatalf("jijm-remote-fixture: pairing uri: %v", err)
@@ -149,6 +182,38 @@ type fixtureState struct {
 	CertPEM string        `json:"cert_pem"`
 	KeyPEM  string        `json:"key_pem"`
 	Device  remote.Device `json:"device"`
+}
+
+// loadRelayIdentity reads the relay a previous run used. A missing or
+// malformed file simply starts a fresh relay.
+func loadRelayIdentity(dir string) fixtureRelayIdentity {
+	if dir == "" {
+		return fixtureRelayIdentity{}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, relayStateFile))
+	if err != nil {
+		return fixtureRelayIdentity{}
+	}
+	var saved fixtureRelayIdentity
+	if err := json.Unmarshal(data, &saved); err != nil {
+		log.Printf("fixture relay: ignoring %s: %v", relayStateFile, err)
+		return fixtureRelayIdentity{}
+	}
+	return saved
+}
+
+func saveRelayIdentity(dir string, id fixtureRelayIdentity) error {
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(id, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, relayStateFile), data, 0o600)
 }
 
 // fixtureBackend is an in-memory remote.Backend. Its content mirrors the iOS
@@ -308,6 +373,13 @@ func newFixtureBackend() *fixtureBackend {
 			ToolName:    "Bash",
 			ToolSummary: "读取 3 个文件 · 运行 go test",
 			ToolDetail:  "读取 internal/app/shell.go\n读取 internal/app/view.go\n读取 internal/app/git_panel.go\n$ go test ./...\nok   jijm/internal/app   0.42s",
+			ToolDone:    true, ToolOK: true,
+		},
+		{
+			ID: "refine-tool-2", Kind: "tool",
+			ToolName:    "Bash",
+			ToolSummary: "运行 go test ./internal/remote",
+			ToolDetail:  "$ go test ./internal/remote/...\nok   jijm/internal/remote   0.18s",
 			ToolDone:    true, ToolOK: true,
 		},
 		{ID: "refine-run", Kind: "run", RunID: "t7"},

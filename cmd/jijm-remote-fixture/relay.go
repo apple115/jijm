@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -34,24 +35,54 @@ type fixtureRelayServer struct {
 	relay   *remote.Relay
 	httpSrv *http.Server
 	// Base is the pairing link's relay value, a ws:// loopback URL.
-	Base string
-	Room string
+	Base    string
+	Room    string
+	HostKey string
+
+	addr string
+}
+
+// Addr is the listener address, reused by the next run.
+func (f *fixtureRelayServer) Addr() string { return f.addr }
+
+// fixtureRelayIdentity is what a restarted fixture must keep: the phone's
+// pairing link pins the relay address and room, so a new port, room or host
+// key would strand a phone that is already paired.
+type fixtureRelayIdentity struct {
+	Addr    string `json:"addr"`
+	Room    string `json:"room"`
+	HostKey string `json:"host_key"`
 }
 
 // startFixtureRelay binds a loopback TCP listener, serves /v1/host and
 // /v1/device, and connects the real remote.Relay to it so devices pair with
 // the same server the QUIC path serves. The returned Base is what the pairing
-// link carries as relay.
-func startFixtureRelay(server *remote.Server) (*fixtureRelayServer, error) {
-	room, err := remote.GenerateRelayRoom()
-	if err != nil {
-		return nil, err
+// link carries as relay. saved reuses a previous run's listener address, room
+// and host key.
+func startFixtureRelay(server *remote.Server, saved fixtureRelayIdentity) (*fixtureRelayServer, error) {
+	room, hostKey := saved.Room, saved.HostKey
+	if !remote.ValidRelayRoom(room) || strings.TrimSpace(hostKey) == "" {
+		var err error
+		room, err = remote.GenerateRelayRoom()
+		if err != nil {
+			return nil, err
+		}
+		hostKey, err = remote.GenerateRelayHostKey()
+		if err != nil {
+			return nil, err
+		}
 	}
-	hostKey, err := remote.GenerateRelayHostKey()
-	if err != nil {
-		return nil, err
+	addr := strings.TrimSpace(saved.Addr)
+	if addr == "" {
+		addr = "127.0.0.1:0"
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", addr)
+	if err != nil && addr != "127.0.0.1:0" {
+		// The pinned port is taken. A different port means an already-paired
+		// phone cannot reconnect, so say why rather than failing silently.
+		log.Printf("fixture relay: cannot reuse %s: %v; using a new port", addr, err)
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +104,38 @@ func startFixtureRelay(server *remote.Server) (*fixtureRelayServer, error) {
 	}
 	relayBase := "ws://" + ln.Addr().String()
 	log.Printf("fixture relay: %s room=%s…", relayBase, room[:8])
-	return &fixtureRelayServer{relay: relay, httpSrv: httpSrv, Base: relayBase, Room: room}, nil
+	return &fixtureRelayServer{
+		relay:   relay,
+		httpSrv: httpSrv,
+		Base:    relayBase,
+		Room:    room,
+		HostKey: hostKey,
+		addr:    ln.Addr().String(),
+	}, nil
+}
+
+// startRemoteRelay connects the real host client to a deployed Worker (or
+// any compatible relay base) instead of the loopback stand-in.
+func startRemoteRelay(server *remote.Server, base string, saved fixtureRelayIdentity) (*fixtureRelayServer, error) {
+	room, hostKey := saved.Room, saved.HostKey
+	if !remote.ValidRelayRoom(room) || strings.TrimSpace(hostKey) == "" {
+		var err error
+		room, err = remote.GenerateRelayRoom()
+		if err != nil {
+			return nil, err
+		}
+		hostKey, err = remote.GenerateRelayHostKey()
+		if err != nil {
+			return nil, err
+		}
+	}
+	base = strings.TrimSpace(base)
+	relay := remote.NewRelay(remote.RelayConfig{URL: base, Room: room, HostKey: hostKey}, log.Printf)
+	if err := relay.Start(server.ServeStream); err != nil {
+		return nil, err
+	}
+	log.Printf("fixture relay: remote %s room=%s…", base, room[:8])
+	return &fixtureRelayServer{relay: relay, Base: base, Room: room, HostKey: hostKey}, nil
 }
 
 func (f *fixtureRelayServer) close() {
@@ -81,7 +143,9 @@ func (f *fixtureRelayServer) close() {
 		return
 	}
 	f.relay.Stop()
-	_ = f.httpSrv.Close()
+	if f.httpSrv != nil {
+		_ = f.httpSrv.Close()
+	}
 }
 
 func (d *fixtureRelay) handleHost(w http.ResponseWriter, r *http.Request) {

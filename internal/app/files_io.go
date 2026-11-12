@@ -17,10 +17,13 @@ const filesEditLimit = 128 * 1024
 // original revision before replacing an existing regular file.
 const filesHelper = `import os, sys, json, stat, hashlib, tempfile, fcntl, shutil
 LIMIT = 131072
+EXCLUDED = ('.git', 'node_modules', 'vendor', '.venv', 'dist', 'build')
 r = json.load(sys.stdin)
 root = os.path.realpath(r['root'])
 def inside(p):
     return os.path.commonpath([root, os.path.realpath(p)]) == root
+def walkerror(e):
+    raise e
 def revision(st, data):
     return ':'.join(str(v) for v in (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_mode)) + ':' + hashlib.sha256(data).hexdigest()
 def read(p):
@@ -90,13 +93,12 @@ try:
         hits, count, total, skipped = [], 0, 0, 0
         limited = False
         if not os.path.isdir(root): raise ValueError('项目目录不存在')
-        def walkerror(e): raise e
         for base, dirs, names in os.walk(r['root'], followlinks=False, onerror=walkerror):
             count += 1
             if count > 5000:
                 limited = True
                 break
-            dirs[:] = sorted(d for d in dirs if d not in ('.git', 'node_modules', 'vendor', '.venv', 'dist', 'build') and not os.path.islink(os.path.join(base, d)))
+            dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not os.path.islink(os.path.join(base, d)))
             for name in sorted(names):
                 p = os.path.join(base, name)
                 if os.path.islink(p): continue
@@ -131,6 +133,44 @@ try:
                     break
             if limited: break
         print(json.dumps(dict(hits=hits, limited=limited, skipped=skipped)))
+    elif op == 'find':
+        # A chat link may be written against a repository root deeper than
+        # the project root. Match the relative path suffix first, then the
+        # basename; never read contents, leave the root, or follow symlinks.
+        ref = r['query'].strip().replace('\\', '/').strip('/')
+        if not ref: raise ValueError('请输入搜索内容')
+        if '..' in ref.split('/'): raise ValueError('路径无效')
+        if not os.path.isdir(root): raise ValueError('项目目录不存在')
+        hits, fallback, count, limited = [], [], 0, False
+        for base, dirs, names in os.walk(r['root'], followlinks=False, onerror=walkerror):
+            count += 1
+            if count > 5000:
+                limited = True
+                break
+            dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and not os.path.islink(os.path.join(base, d)))
+            for name in sorted(names):
+                p = os.path.join(base, name)
+                if os.path.islink(p): continue
+                count += 1
+                if count > 5000:
+                    limited = True
+                    break
+                try: st = os.stat(p, follow_symlinks=False)
+                except OSError: continue
+                if not stat.S_ISREG(st.st_mode): continue
+                rel = os.path.relpath(p, r['root']).replace(os.sep, '/')
+                if rel == ref or rel.endswith('/' + ref):
+                    hits.append(dict(path=p, name=rel, line=0, snippet=''))
+                    if len(hits) >= 200:
+                        limited = True
+                        break
+                elif not hits and os.path.basename(rel) == os.path.basename(ref):
+                    fallback.append(dict(path=p, name=rel, line=0, snippet=''))
+                    if len(fallback) >= 200:
+                        limited = True
+                        break
+            if limited: break
+        print(json.dumps(dict(hits=hits or fallback, limited=limited, skipped=0)))
     else: raise ValueError('未知文件操作')
 except IsADirectoryError:
     print(json.dumps(dict(error='是一个目录', kind='dir')))

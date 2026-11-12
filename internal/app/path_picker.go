@@ -28,14 +28,18 @@ const (
 	pathPickerHCPath       = "settings.hc"
 	pathPickerNodePath     = "settings.node"
 	pathPickerSidecarPath  = "settings.sidecar"
+	pathPickerGitHubPath   = "settings.github.gh"
+	pathPickerGitHubRepos  = "settings.github.repos"
 )
 
-// pathPickerMode is what confirming writes: a directory or one file.
+// pathPickerMode is what confirming writes: a directory on hc's machine,
+// one local file, or one local directory.
 type pathPickerMode int
 
 const (
 	pathPickerModeDir pathPickerMode = iota
 	pathPickerModeFile
+	pathPickerModeLocalDir
 )
 
 // pathPickerRecent is one remembered directory. Paths are absolute on
@@ -48,6 +52,9 @@ type pathPickerRecent struct {
 
 // pathPickerModeFor is the mode a field confirms in.
 func pathPickerModeFor(field string) pathPickerMode {
+	if field == pathPickerGitHubRepos {
+		return pathPickerModeLocalDir
+	}
 	if pathPickerTarget(field) != "" {
 		return pathPickerModeFile
 	}
@@ -64,6 +71,10 @@ func pathPickerTarget(field string) string {
 		return pathTargetNode
 	case pathPickerSidecarPath:
 		return pathTargetSidecar
+	case pathPickerGitHubPath:
+		return pathTargetGitHub
+	case pathPickerGitHubRepos:
+		return pathTargetGitHubRepos
 	}
 	return ""
 }
@@ -75,6 +86,10 @@ func pathPickerField(target string) string {
 		return pathPickerNodePath
 	case pathTargetSidecar:
 		return pathPickerSidecarPath
+	case pathTargetGitHub:
+		return pathPickerGitHubPath
+	case pathTargetGitHubRepos:
+		return pathPickerGitHubRepos
 	default:
 		return pathPickerHCPath
 	}
@@ -429,6 +444,10 @@ func (a *App) pathPickerValue(field string) string {
 		return a.cfg.NodePath
 	case pathPickerSidecarPath:
 		return a.cfg.SidecarPath
+	case pathPickerGitHubPath:
+		return a.cfg.GitHubPath
+	case pathPickerGitHubRepos:
+		return a.cfg.GitHubReposDir
 	}
 	return ""
 }
@@ -472,6 +491,10 @@ func (a *App) openPathPicker(field, on string) {
 	value := strings.TrimSpace(a.pathPickerValue(field))
 	if p.mode == pathPickerModeFile {
 		a.openLocalFilePicker(value)
+		return
+	}
+	if p.mode == pathPickerModeLocalDir {
+		a.openLocalDirPicker(value)
 		return
 	}
 	a.seedRecents(on)
@@ -539,6 +562,41 @@ func (a *App) openLocalFilePicker(value string) {
 	}()
 }
 
+// openLocalDirPicker opens the same directory listing without hc: the
+// GitHub repos folder is on this Mac, and the picker itself only reads it.
+func (a *App) openLocalDirPicker(value string) {
+	p := &a.pathPicker
+	p.on = ""
+	a.seedRecents("")
+	p.path = localDirPickerStart(value)
+	if value != "" && !filepath.IsAbs(value) {
+		p.fieldErr = fmt.Sprintf("路径 %q 不是绝对路径", value)
+	}
+	seq, dir := p.seq, p.path
+	go func() {
+		entries, err := readLocalDir(dir)
+		a.submit(func() { a.applyPathListing(seq, dir, entries, err) })
+	}()
+}
+
+// localDirPickerStart prefers the configured directory, then this
+// process's home, then the root.
+func localDirPickerStart(value string) string {
+	value = strings.TrimSpace(value)
+	if value != "" && filepath.IsAbs(value) {
+		clean := filepath.Clean(value)
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if clean, cerr := cleanHome(home); cerr == nil {
+			return clean
+		}
+	}
+	return string(filepath.Separator)
+}
+
 // pathPickerRowsReset forgets the rows joined for the previous listing, so
 // a reused picker state never paints another directory for one frame.
 func (a *App) pathPickerRowsReset() {
@@ -592,7 +650,7 @@ func (a *App) loadPathPicker() {
 		p.err = fmt.Sprintf("路径 %q 不是绝对路径", path)
 		return
 	}
-	if p.mode == pathPickerModeFile {
+	if p.mode == pathPickerModeFile || p.mode == pathPickerModeLocalDir {
 		go func() {
 			entries, err := readLocalDir(path)
 			a.submit(func() { a.applyPathListing(seq, path, entries, err) })
@@ -679,18 +737,26 @@ func (a *App) confirmPathPicker() {
 	if !p.open || p.loading || p.err != "" {
 		return
 	}
-	if p.mode == pathPickerModeFile {
+	if p.mode == pathPickerModeFile || p.mode == pathPickerModeLocalDir {
 		target := pathPickerTarget(p.field)
-		if err := validatePathTarget(target, p.picked); err != nil {
+		chosen := p.picked
+		if p.mode == pathPickerModeLocalDir {
+			chosen = p.path
+		}
+		if err := validatePathTarget(target, chosen); err != nil {
 			p.fieldErr = err.Error()
 			return
 		}
-		if !a.applyPath(target, p.picked) {
+		if !a.applyPath(target, chosen) {
 			p.fieldErr = "路径不可用"
 			return
 		}
 		p.fieldErr = ""
-		p.rememberRecent(p.on, filepath.Dir(p.picked))
+		recent := chosen
+		if p.mode == pathPickerModeFile {
+			recent = filepath.Dir(chosen)
+		}
+		p.rememberRecent(p.on, recent)
 		p.open = false
 		a.clearSettingsPickerMirror()
 		return
@@ -715,7 +781,8 @@ func (a *App) pathField(c *ui.Context, field, label, machine string, value *stri
 		if path := strings.TrimSpace(*value); path != "" {
 			input.Tooltip(path)
 		}
-		iconButton(c, iconFolder, "browse "+label, "选择目录", a.hc == nil, func() {
+		browseDisabled := a.hc == nil && pathPickerModeFor(field) == pathPickerModeDir
+		iconButton(c, iconFolder, "browse "+label, "选择目录", browseDisabled, func() {
 			a.openPathPicker(field, pathPickerOn(machine))
 		})
 	})
@@ -787,7 +854,7 @@ func (a *App) drawPathPicker(c *ui.Context) {
 		}
 		inlineFieldError(c, "path picker error", errText)
 		reason := a.pathPickerConfirmReason()
-		refreshDisabled := p.loading || (p.mode != pathPickerModeFile && a.hc == nil)
+		refreshDisabled := p.loading || (p.mode == pathPickerModeDir && a.hc == nil)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().MinWidth(0).Grow(1).

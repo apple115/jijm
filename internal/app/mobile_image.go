@@ -87,7 +87,12 @@ func (a *App) remoteChatImageLookup(chatID, itemID string, index int) (chatImage
 		}
 		var found *ChatItem
 		for i := range c.items {
-			if c.items[i].ID == itemID {
+			// The phone names a row by the id it received on the wire, which
+			// is the document id (remoteChatItem). A live row keeps a local id
+			// (msg:12) and a replayed row is "doc:<id>", so both of those must
+			// also match on DocID.
+			if c.items[i].ID == itemID ||
+				(c.items[i].DocID != "" && c.items[i].DocID == itemID) {
 				found = &c.items[i]
 				break
 			}

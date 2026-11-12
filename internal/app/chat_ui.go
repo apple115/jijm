@@ -929,6 +929,19 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 		}
 	}
 	item.DocID = a.persistChatItem(c, item)
+	// A persisted attachment now has a durable copy in the document's blob
+	// store. Its content address is what the view resolves once the UI-thread
+	// decode is gone; the live row keeps Data too, for the turn and for
+	// chat.image. An unpersisted row (no document layer, or a failed write)
+	// has no address the store can answer.
+	if item.DocID != "" {
+		for i := range item.Images {
+			img := &item.Images[i]
+			if img.BlobID == "" && len(img.Data) > 0 {
+				img.BlobID = chatBlobID(*img, i)
+			}
+		}
+	}
 	c.items = append(c.items, item)
 	// The chat list orders by last activity, including mobile snapshots.
 	c.meta.Updated = time.Now().UnixMilli()

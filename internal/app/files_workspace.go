@@ -208,6 +208,7 @@ func (a *App) searchFiles() {
 	if strings.TrimSpace(w.query) == "" {
 		return
 	}
+	a.files.notice = ""
 	w.searchSeq++
 	seq, target, client := w.searchSeq, a.files.req.target, a.filesClient()
 	op := filesOperation{Op: "search", Query: w.query}
@@ -311,6 +312,13 @@ func (a *App) filesDocumentBar(c *ui.Context) {
 // under the document bar where the draft lives.
 func (a *App) filesNotices(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
+	if a.files.notice != "" {
+		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Label("files notice").Children(func() {
+			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, a.files.notice).FontSize(12).TextColor(t.TextMuted).
+				SingleLine().Grow(1).MinWidth(0).Tooltip(a.files.notice)
+		})
+	}
 	if w.next != nil {
 		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("当前文件未保存：保存或丢弃后继续，或取消切换")
@@ -370,6 +378,7 @@ func (a *App) filesSearchRow(c *ui.Context) {
 				w.focusSearch = false
 			}
 			if in.Changed() {
+				a.files.notice = ""
 				w.searchSeq++
 				w.searching, w.searched = false, false
 				w.hits, w.searchErr = nil, ""
@@ -699,8 +708,12 @@ func (a *App) filesSearchResults(c *ui.Context) {
 				w.selected, w.resultRow = -1, -1
 				// A search begun from a file returns to that file's
 				// directory; one begun while browsing only hides itself.
+				// A fallback's candidate page has no listing behind it, so
+				// hiding it loads the chat root it searched.
 				if a.files.req.file != "" {
 					a.beginFilesRequest(a.files.req.target, a.filesCurrentDir(), "")
+				} else if a.files.data.dir == "" && a.files.req.dir != "" {
+					a.beginFilesRequest(a.files.req.target, a.files.req.dir, "")
 				}
 			})
 		})

@@ -1889,3 +1889,135 @@ func TestRemoveWorktreeEmptyPath(t *testing.T) {
 		t.Errorf("an empty path ran %d commands", len(fake.calls))
 	}
 }
+
+// contextArgv is the global prefix every command shares, followed by the
+// subcommand and its own arguments. It keeps the context tests readable.
+func contextArgv(args ...string) []string {
+	return append([]string{
+		"git", "--no-pager",
+		"-c", "color.ui=false",
+		"-c", "core.quotePath=false",
+	}, args...)
+}
+
+// ContextLines puts --unified exactly between the subcommand's options and
+// the pathspec, so every patch read widens the same way.
+func TestContextLinesWidenDiffCommands(t *testing.T) {
+	t.Run("diff", func(t *testing.T) {
+		fake := &fakeRunner{}
+		repo := New(fake, "", "/w")
+		repo.ContextLines = 10
+		if _, err := repo.Diff(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv,
+			contextArgv("diff", "--no-color", "--unified=10"))
+	})
+
+	t.Run("commit", func(t *testing.T) {
+		fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+			if slices.Contains(argv, "show") {
+				return Result{}, nil
+			}
+			return Result{Stderr: "fatal: bad parent\n", Code: 128}, nil
+		}}
+		repo := New(fake, "", "/w")
+		repo.ContextLines = 10
+		if _, err := repo.CommitDiff(context.Background(), "abc123"); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.calls) != 2 {
+			t.Fatalf("calls = %d, want the parent diff then show", len(fake.calls))
+		}
+		assertArgv(t, fake.calls[0].argv,
+			contextArgv("diff", "--no-color", "--no-ext-diff", "--unified=10", "abc123^", "abc123"))
+		assertArgv(t, fake.calls[1].argv,
+			contextArgv("show", "--no-color", "--no-ext-diff", "--unified=10",
+				"--root", "--patch", "--format=", "abc123"))
+	})
+
+	t.Run("file staged and work", func(t *testing.T) {
+		fake := &fakeRunner{}
+		repo := New(fake, "", "/w")
+		repo.ContextLines = 10
+		if _, err := repo.FileDiff(context.Background(),
+			Entry{X: "M", Y: "M", Path: "a.go"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.calls) != 2 {
+			t.Fatalf("calls = %d, want staged then work", len(fake.calls))
+		}
+		assertArgv(t, fake.calls[0].argv,
+			contextArgv("diff", "--cached", "--no-color", "--no-ext-diff", "--unified=10", "--", "a.go"))
+		assertArgv(t, fake.calls[1].argv,
+			contextArgv("diff", "--no-color", "--no-ext-diff", "--unified=10", "--", "a.go"))
+	})
+
+	t.Run("file untracked", func(t *testing.T) {
+		fake := &fakeRunner{}
+		repo := New(fake, "", "/w")
+		repo.ContextLines = 10
+		if _, err := repo.FileDiff(context.Background(),
+			Entry{X: "?", Y: "?", Path: "notes.txt"}); err != nil {
+			t.Fatal(err)
+		}
+		assertArgv(t, fake.calls[0].argv,
+			contextArgv("diff", "--no-color", "--no-ext-diff", "--no-index", "--unified=10",
+				"--", "/dev/null", "notes.txt"))
+	})
+
+	t.Run("worktree and its untracked files", func(t *testing.T) {
+		fake := &fakeRunner{fn: func(argv []string) (Result, error) {
+			switch {
+			case slices.Contains(argv, "status"):
+				return Result{Stdout: "## main\x00?? new.txt\x00"}, nil
+			case slices.Contains(argv, "--no-index"):
+				return Result{Stdout: untrackedPatch, Code: 1}, nil
+			default:
+				return Result{}, nil
+			}
+		}}
+		repo := New(fake, "", "/w")
+		repo.ContextLines = 10
+		if _, err := repo.WorktreeDiff(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(fake.calls) != 4 {
+			t.Fatalf("calls = %d, want staged, work, status, untracked", len(fake.calls))
+		}
+		assertArgv(t, fake.calls[0].argv,
+			contextArgv("diff", "--cached", "--no-color", "--no-ext-diff", "--unified=10"))
+		assertArgv(t, fake.calls[1].argv,
+			contextArgv("diff", "--no-color", "--no-ext-diff", "--unified=10"))
+		assertArgv(t, fake.calls[3].argv,
+			contextArgv("diff", "--no-color", "--no-ext-diff", "--no-index", "--unified=10",
+				"--", "/dev/null", "new.txt"))
+	})
+}
+
+// Zero keeps git's own default, so every argv that worked before the
+// selector existed stays byte for byte the same.
+func TestContextLinesZeroKeepsGitDefault(t *testing.T) {
+	fake := &fakeRunner{}
+	repo := New(fake, "", "/w")
+	if _, err := repo.Diff(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv, contextArgv("diff", "--no-color"))
+	for _, arg := range fake.calls[0].argv {
+		if strings.HasPrefix(arg, "--unified") {
+			t.Errorf("argv = %q, want no unified flag for the default", fake.calls[0].argv)
+		}
+	}
+}
+
+// The stat view is a summary, not a patch: a context height never changes it.
+func TestContextLinesLeaveDiffStatAlone(t *testing.T) {
+	fake := &fakeRunner{}
+	repo := New(fake, "", "/w")
+	repo.ContextLines = 100
+	if _, err := repo.DiffStat(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertArgv(t, fake.calls[0].argv, contextArgv("diff", "--stat", "--no-color"))
+}

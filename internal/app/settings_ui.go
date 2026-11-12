@@ -14,23 +14,27 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/claude"
+	githubpkg "jijm/internal/github"
 	"jijm/internal/hc"
 )
 
-// findHCPath, findNodePath and findSidecarPath are the autodetect probes
-// with test seams: detect and reset use them and never read a configured
-// path.
+// findHCPath, findNodePath, findSidecarPath and findGitHubPath are the
+// autodetect probes with test seams: detect and reset use them and never
+// read a configured path.
 var (
 	findHCPath      = hc.FindPath
 	findNodePath    = func() string { p, _ := claude.FindNode(""); return p }
 	findSidecarPath = func() string { p, _ := claude.Find(); return p }
+	findGitHubPath  = func() string { p, _ := githubpkg.FindGH(""); return p }
 )
 
-// The read-only path fields and their file picker's target.
+// The read-only path fields and their picker's target.
 const (
-	pathTargetHC      = "hc"
-	pathTargetNode    = "node"
-	pathTargetSidecar = "sidecar"
+	pathTargetHC          = "hc"
+	pathTargetNode        = "node"
+	pathTargetSidecar     = "sidecar"
+	pathTargetGitHub      = "github"
+	pathTargetGitHubRepos = "github-repos"
 )
 
 var (
@@ -336,7 +340,6 @@ func (a *App) settingsView(c *ui.Context) {
 					settingsSectionTitle(c, "通知")
 					a.settingsNotifications(c)
 				})
-				dialogRule(c)
 				ui.Column(c).FillWidth().Children(func() {
 					settingsSectionTitle(c, "程序位置")
 					ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
@@ -359,6 +362,26 @@ func (a *App) settingsView(c *ui.Context) {
 							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
 					})
 				})
+				dialogRule(c)
+				ui.Column(c).FillWidth().Children(func() {
+					settingsSectionTitle(c, "GitHub")
+					ui.Column(c).FillWidth().Gap(0).Label("github paths").Children(func() {
+						ui.Text(c, "GitHub 标签页只读；gh 留空时自动检测").
+							FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 0, 4, 0)
+						a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
+							&a.cfg.GitHubPath,
+							func() { a.detectPath(pathTargetGitHub) },
+							func() { a.resetPath(pathTargetGitHub) }, false)
+						dialogRule(c)
+						a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
+							&a.cfg.GitHubReposDir,
+							func() { a.detectPath(pathTargetGitHubRepos) },
+							func() { a.resetPath(pathTargetGitHubRepos) }, false)
+						ui.Text(c, "仓库文件夹中的一级子目录会被扫描；默认 ~/Develop").
+							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
+					})
+				})
+				dialogRule(c)
 				dialogRule(c)
 				ui.Column(c).FillWidth().Children(func() {
 					settingsSectionTitle(c, "移动端")
@@ -910,9 +933,26 @@ func validatePathTarget(target, path string) error {
 		return validateSidecarPath(path)
 	case pathTargetNode:
 		return validateExecutablePath("Node", path)
+	case pathTargetGitHub:
+		return validateExecutablePath("gh", path)
+	case pathTargetGitHubRepos:
+		return validateGitHubReposPath(path)
 	default:
 		return validateHCPath(path)
 	}
+}
+
+// validateGitHubReposPath requires a directory: the panel scans its
+// immediate children for .git.
+func validateGitHubReposPath(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("GitHub 仓库文件夹不可用：%v", err)
+	}
+	if !info.IsDir() {
+		return errors.New("GitHub 仓库路径不是文件夹")
+	}
+	return nil
 }
 
 // openSettingsFilePicker opens the one path picker in file mode for a
@@ -981,7 +1021,11 @@ func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabe
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
 				Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
 		}
-		field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder("自动检测").
+		placeholder := "自动检测"
+		if target == pathTargetGitHubRepos {
+			placeholder = "默认 ~/Develop"
+		}
+		field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder(placeholder).
 			FontSize(12).Font("monospace").TextColor(t.TextMuted).
 			MinWidth(0).Grow(1).Height(26)
 		if path := strings.TrimSpace(*value); path != "" {
@@ -1155,6 +1199,10 @@ func (a *App) pathValue(target string) string {
 		return a.cfg.NodePath
 	case pathTargetSidecar:
 		return a.cfg.SidecarPath
+	case pathTargetGitHub:
+		return a.cfg.GitHubPath
+	case pathTargetGitHubRepos:
+		return a.cfg.GitHubReposDir
 	default:
 		return a.cfg.HCPath
 	}
@@ -1167,6 +1215,10 @@ func (a *App) setPathValue(target, path string) {
 		a.cfg.NodePath = path
 	case pathTargetSidecar:
 		a.cfg.SidecarPath = path
+	case pathTargetGitHub:
+		a.cfg.GitHubPath = path
+	case pathTargetGitHubRepos:
+		a.cfg.GitHubReposDir = path
 	default:
 		a.cfg.HCPath = path
 	}
@@ -1179,6 +1231,14 @@ func pathName(target string) string {
 		return "Node"
 	case pathTargetSidecar:
 		return "sidecar"
+	case pathTargetGitHub:
+		return "gh"
+	case pathTargetGitHubRepos:
+		return "GitHub 仓库文件夹"
+	case "gh":
+		return "gh"
+	case "repos":
+		return "仓库"
 	default:
 		return "hc"
 	}
@@ -1191,9 +1251,23 @@ func autodetectPath(target string) string {
 		return findNodePath()
 	case pathTargetSidecar:
 		return findSidecarPath()
+	case pathTargetGitHub:
+		return findGitHubPath()
+	case pathTargetGitHubRepos:
+		return defaultGitHubReposDir()
 	default:
 		return findHCPath()
 	}
+}
+
+// defaultGitHubReposDir is the folder the panel scans when nothing is
+// configured: ~/Develop.
+func defaultGitHubReposDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, "Develop")
 }
 
 // validateExecutablePath requires a regular executable file. A directory or
@@ -1261,6 +1335,33 @@ func (a *App) applyPath(target, path string) bool {
 		queueSettings(func(s *settingsState) { s.NodePath = path })
 		a.notify("Node 路径已保存，重启 jijm 后生效", false)
 		return true
+	case pathTargetGitHub:
+		if err := validateExecutablePath("gh", path); err != nil {
+			a.notify(err.Error(), true)
+			return false
+		}
+		a.cfg.GitHubPath = path
+		a.github.ghErr = ""
+		a.github.cache = nil
+		queueSettings(func(s *settingsState) { s.GitHubPath = path })
+		if a.inspector.tab == inspectorGitHub {
+			a.loadGitHub(true)
+		}
+		return true
+	case pathTargetGitHubRepos:
+		if err := validateGitHubReposPath(path); err != nil {
+			a.notify(err.Error(), true)
+			return false
+		}
+		a.cfg.GitHubReposDir = path
+		a.github.reposLoaded = false
+		a.github.selected = githubpkg.Repo{}
+		a.github.data = githubData{}
+		queueSettings(func(s *settingsState) { s.GitHubReposDir = path })
+		if a.inspector.tab == inspectorGitHub {
+			a.loadGitHubRepos()
+		}
+		return true
 	default:
 		if err := validateHCPath(path); err != nil {
 			a.notify(err.Error(), true)
@@ -1302,6 +1403,23 @@ func (a *App) resetPath(target string) {
 	case pathTargetSidecar:
 		queueSettings(func(s *settingsState) { s.SidecarPath = "" })
 		a.notify("sidecar 路径已重置为自动检测，重启 jijm 后生效", false)
+	case pathTargetGitHub:
+		queueSettings(func(s *settingsState) { s.GitHubPath = "" })
+		a.github.ghErr = ""
+		a.github.cache = nil
+		a.notify("gh 路径已重置为自动检测", false)
+		if a.inspector.tab == inspectorGitHub {
+			a.loadGitHub(true)
+		}
+	case pathTargetGitHubRepos:
+		queueSettings(func(s *settingsState) { s.GitHubReposDir = "" })
+		a.github.reposLoaded = false
+		a.github.selected = githubpkg.Repo{}
+		a.github.data = githubData{}
+		a.notify("GitHub 仓库文件夹已重置为 ~/Develop", false)
+		if a.inspector.tab == inspectorGitHub {
+			a.loadGitHubRepos()
+		}
 	default:
 		a.hcPath = findHCPath()
 		queueSettings(func(s *settingsState) { s.HCPath = "" })

@@ -23,7 +23,14 @@ const (
 	// gitLogLimit at a time, up to gitLogMax.
 	gitLogLimit = 20
 	gitLogMax   = 200
+	// gitDiffContextDefault is git's own unified context height. Choosing
+	// it stores zero, leaving default invocations unchanged.
+	gitDiffContextDefault = 3
 )
+
+// gitDiffContextOptions is the inline patch's context menu: git's default
+// plus three wider reads that stay readable in the page's scroll.
+var gitDiffContextOptions = []int{3, 10, 30, 100}
 
 // iconGitSync is the header's sync glyph: two arrows turning around each
 // other, distinct from the refresh action beside it.
@@ -143,6 +150,8 @@ type gitDiffRequest struct {
 	cwd    string
 	entry  git.Entry
 	commit string
+	// context is the unified diff context height; zero keeps git's default.
+	context int
 	// allChanges asks for every change in the working tree instead of one
 	// status entry's or one commit's patch.
 	allChanges bool
@@ -200,6 +209,10 @@ type gitPanelState struct {
 	// unstaged parts. It is the third exclusive choice beside a file and
 	// a commit.
 	allChanges bool
+
+	// contextLines is the unified diff context height the inline patch
+	// asks git for. Zero keeps git's default of three lines.
+	contextLines int
 
 	// worktreePath overrides the target cwd when the panel follows another
 	// worktree of the same repository. worktreeID is the base target the
@@ -742,11 +755,12 @@ func (a *App) loadGitDiff() {
 	a.git.sections = nil
 	a.git.diffLoading = true
 	a.git.diffReq = gitDiffRequest{
-		seq:   a.git.diffSeq,
-		runID: a.git.req.runID,
-		on:    a.git.req.on,
-		cwd:   a.git.req.cwd,
-		entry: entry,
+		seq:     a.git.diffSeq,
+		runID:   a.git.req.runID,
+		on:      a.git.req.on,
+		cwd:     a.git.req.cwd,
+		entry:   entry,
+		context: a.git.contextLines,
 	}
 	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
@@ -774,11 +788,12 @@ func (a *App) loadGitCommitDiff() {
 	a.git.sections = nil
 	a.git.diffLoading = true
 	a.git.diffReq = gitDiffRequest{
-		seq:    a.git.diffSeq,
-		runID:  a.git.req.runID,
-		on:     a.git.req.on,
-		cwd:    a.git.req.cwd,
-		commit: commit.Hash,
+		seq:     a.git.diffSeq,
+		runID:   a.git.req.runID,
+		on:      a.git.req.on,
+		cwd:     a.git.req.cwd,
+		commit:  commit.Hash,
+		context: a.git.contextLines,
 	}
 	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
@@ -810,6 +825,7 @@ func (a *App) loadGitWorktreeDiff() {
 		on:         a.git.req.on,
 		cwd:        a.git.req.cwd,
 		allChanges: true,
+		context:    a.git.contextLines,
 	}
 	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
@@ -842,6 +858,7 @@ func (a *App) startGitDiffLoad() {
 	a.git.diffPending = false
 	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
 	repo := git.New(runner, req.on, req.cwd)
+	repo.ContextLines = req.context
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
@@ -3294,9 +3311,12 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 		})
 		return
 	}
+	contextPlaced := false
 	for i := range a.git.sections {
 		section := &a.git.sections[i]
 		if section.label != "" || section.truncated {
+			firstBand := !contextPlaced
+			contextPlaced = true
 			ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(6).AlignItems(ui.Center).
 				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
 				BorderColor(t.Border).Children(func() {
@@ -3309,6 +3329,9 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 				if section.truncated {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 						Tooltip("diff 输出已截断")
+				}
+				if firstBand {
+					a.gitDiffContextSelector(c)
 				}
 			})
 		}
@@ -3329,6 +3352,62 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 		}
 		ui.Text(c, section.note).Font("monospace").FontSize(11.5).
 			TextColor(t.TextMuted).Selectable().FillWidth().Padding(6, 12)
+	}
+}
+
+// gitDiffContextSelector is the inline patch's context height choice. It
+// sits on the patch's first band, so a file's, the whole tree's and a
+// commit's diff share one control. Three lines is git's default and stores
+// zero; a wider choice reloads the same selection.
+func (a *App) gitDiffContextSelector(c *ui.Context) {
+	t := c.Theme()
+	choice := a.git.contextLines
+	if choice <= 0 {
+		choice = gitDiffContextDefault
+	}
+	sel := ui.SelectBase(c, &choice)
+	sel.Trigger.Height(22).Padding(0, 6).Radius(5).Gap(4).MinWidth(0).Shrink(0).
+		Label("git diff context").
+		Tooltip("显示更多上下文（当前 " + strconv.Itoa(choice) + " 行）")
+	sel.Trigger.Children(func() {
+		ui.Text(c, "上下文 "+strconv.Itoa(choice)).FontSize(11).TextColor(t.TextMuted).
+			SingleLine().Shrink(0)
+		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	})
+	if sel.Trigger.Hovered() {
+		sel.Trigger.Background(t.SurfaceHover)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+		for _, n := range gitDiffContextOptions {
+			item := sel.Item(n).Padding(4, 6).Radius(4).
+				Label("git diff context option " + strconv.Itoa(n)).
+				Tooltip(strconv.Itoa(n) + " 行上下文")
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			item.Children(func() {
+				if n == choice {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).
+						Label("current context").Shrink(0)
+				} else {
+					ui.Box(c).Width(12).Shrink(0)
+				}
+				color := t.Text
+				if n == choice {
+					color = t.Accent
+				}
+				ui.Text(c, strconv.Itoa(n)+" 行").FontSize(11.5).TextColor(color).
+					SingleLine().Grow(1)
+			})
+		}
+	})
+	if sel.Trigger.Changed() {
+		a.git.contextLines = 0
+		if choice != gitDiffContextDefault {
+			a.git.contextLines = choice
+		}
+		a.loadGitDiff()
 	}
 }
 

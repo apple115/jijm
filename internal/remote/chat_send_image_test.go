@@ -41,6 +41,40 @@ func TestServerChatSendImages(t *testing.T) {
 	}
 }
 
+// TestServerChatSendQueuedImageKeepsItemID covers the reconnect flush shape:
+// the phone re-sends a row it queued offline under its document id, with the
+// picture bytes attached, so the host can store them before executing it.
+func TestServerChatSendQueuedImageKeepsItemID(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	data := bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 16)
+	resp := client.request(t, "chat.send", map[string]any{
+		"chat_id": "chat-1",
+		"text":    "queued picture",
+		"item_id": "0123456789abcdef",
+		"images": []map[string]any{
+			{"name": "shot.png", "media_type": "image/png", "data": data},
+		},
+	})
+	if !resp.OK {
+		t.Fatalf("chat.send failed: %+v", resp.Error)
+	}
+
+	_, _, sends, _, _ := backend.calls()
+	if len(sends) != 1 {
+		t.Fatalf("sends = %+v", sends)
+	}
+	sent := sends[0]
+	if sent.itemID != "0123456789abcdef" || sent.text != "queued picture" {
+		t.Fatalf("send = %+v", sent)
+	}
+	want := []ChatImageUpload{{Name: "shot.png", MediaType: "image/png", Data: data}}
+	if !reflect.DeepEqual(sent.images, want) {
+		t.Fatalf("images = %+v, want %+v", sent.images, want)
+	}
+}
+
 // TestServerChatSendImageOnlyAtBudget sends an image-only turn at the byte
 // cap. The client seals the request, so a successful round trip also proves
 // the base64 body fits one encrypted frame.

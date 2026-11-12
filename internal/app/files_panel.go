@@ -85,6 +85,16 @@ type filesRequest struct {
 	// row. It is separate from link: a Git-opened file is not a chat link.
 	git  *gitFileBinding
 	diff *chatFileDiffRequest
+
+	// linkRef is the chat reference as written when it was relative. A
+	// missing exact path may be resolved by a bounded suffix search inside
+	// the chat's root; an empty value never searches. fallbackDone marks a
+	// request that already came from that search, so a second miss reports
+	// normally instead of searching again.
+	linkRef      string
+	fallbackDone bool
+	// notice is a one-line explanation installed with this navigation.
+	notice string
 }
 
 // filesData is one listing or preview. err keeps the failure text so the
@@ -106,6 +116,12 @@ type filesData struct {
 	// why it could not be decoded, so the placeholder can say that much.
 	image    ui.ImageSource
 	imageErr string
+
+	// fallback is a chat link's suffix search when the exact path was
+	// missing. One hit opens; several become search results.
+	fallback *filesFallback
+	// notice explains a resolved fallback above the page.
+	notice string
 }
 
 // filesPanelState is the Files tab's plain data. It lives on the UI
@@ -144,6 +160,10 @@ type filesPanelState struct {
 
 	workspace  filesWorkspace
 	navigation filesData
+
+	// notice explains the last chat-link fallback above the page. The next
+	// navigation without a notice clears it.
+	notice string
 
 	// rpc is a test seam. Production leaves it nil and uses a.hc.
 	rpc filesRPC
@@ -318,6 +338,7 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 		a.files.workspace.next = &req
 		return
 	}
+	a.files.notice = req.notice
 	// Browsing a directory or opening a file leaves the search page for
 	// the page the request names, and drops a search still in flight.
 	a.files.workspace.searchSeq++
@@ -446,7 +467,19 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 		}
 		reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "read", Path: req.file})
 		if err != nil {
-			return filesData{file: req.file, err: err.Error(), kind: reply.Kind}
+			data := filesData{file: req.file, err: err.Error(), kind: reply.Kind}
+			// A relative chat link may name a file under a repository root
+			// deeper than the project root. Search only after the exact
+			// read said the path does not exist, and only once.
+			if err.Error() == "路径不存在" && chatFileFallbackAllowed(req) {
+				if fb := fetchChatFileFallback(ctx, client, req); fb != nil {
+					data.err, data.fallback = "", fb
+					if len(fb.hits) == 0 {
+						data.err, data.fallback = chatFileNoMatch(fb), nil
+					}
+				}
+			}
+			return data
 		}
 		return filesData{file: req.file, text: reply.Text, size: reply.Size, binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
 	}
@@ -576,11 +609,26 @@ func (a *App) applyFilesResult(seq int, data filesData) {
 		a.beginFilesNavigation(filesRequest{target: req.target, dir: req.file, link: req.link, git: req.git})
 		return
 	}
+	// A chat link's missing exact path resolved to candidates or to one
+	// real file; this is not an ordinary listing or read.
+	if data.fallback != nil {
+		a.applyChatFileFallback(data.fallback)
+		return
+	}
 	// The listing changed even though its request's seq did not, so the
 	// rows cached from the previous one must not outlive it.
 	a.files.rows = nil
 	a.files.data = data
 	a.files.loading = false
+	if data.notice != "" {
+		a.files.notice = data.notice
+		if data.diff != nil {
+			// The diff ran on the resolved path; opening the file from it
+			// must name that path and must not search again.
+			a.files.req.file = data.file
+			a.files.req.linkRef, a.files.req.fallbackDone = "", true
+		}
+	}
 	if data.file == "" && data.err == "" {
 		a.files.navigation = data
 	}
@@ -597,6 +645,7 @@ func (a *App) resetFiles() {
 	}
 	a.files.gitFile = nil
 	a.files.remote = remoteFilesPanel{}
+	a.files.notice = ""
 	a.files.workspace.searchSeq++
 	a.files.workspace.searching, a.files.workspace.searched = false, false
 	a.files.workspace.hits, a.files.workspace.limited, a.files.workspace.skipped = nil, false, 0

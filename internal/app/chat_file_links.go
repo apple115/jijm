@@ -437,7 +437,15 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 		a.files.req.link = binding
 		return
 	}
-	a.beginFilesNavigation(filesRequest{target: target, file: path, line: ref.line, link: binding, diff: diff})
+	req := filesRequest{target: target, file: path, line: ref.line, link: binding, diff: diff}
+	// Remember the reference as written when it is relative and stays inside
+	// the chat's project root. Only that kind may be resolved by a bounded
+	// suffix search when the joined path is missing; an absolute path or one
+	// that leaves the root is never searched.
+	if !filepath.IsAbs(ref.path) && filesInside(origin.target.root, path) && (diff == nil || diff.workspace) {
+		req.linkRef = filepath.ToSlash(ref.path)
+	}
+	a.beginFilesNavigation(req)
 }
 
 // A chat switch invalidates pending reads and pending dirty-document actions.

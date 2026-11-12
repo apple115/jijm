@@ -377,6 +377,20 @@ func messageImageSize(w, h float32) (float32, float32) {
 	return w * scale, h * scale
 }
 
+// chatImageSource resolves the picture one sent row draws. A draft row or a
+// desktop-typed message carries a decoded Source. A row restored from a chat
+// document carries only a content address, which chatBlobImage reads from the
+// local store off the UI thread.
+func (a *App) chatImageSource(img *ChatImage) ui.ImageSource {
+	if img.Source != nil {
+		return img.Source
+	}
+	if img.BlobID != "" {
+		return a.chatBlobImage(img.BlobID)
+	}
+	return nil
+}
+
 // messageImageThumb is one attachment inside a sent bubble. The element
 // takes the scaled size, so a small picture does not reserve a large empty
 // box. A draft's Source is decoded when the attachment enters the composer;
@@ -387,10 +401,7 @@ func messageImageSize(w, h float32) (float32, float32) {
 // placeholder whose bytes are not ready stays the muted icon.
 func (a *App) messageImageThumb(c *ui.Context, img *ChatImage) ui.Element {
 	t := c.Theme()
-	src := img.Source
-	if src == nil && img.BlobID != "" {
-		src = a.chatBlobImage(img.BlobID)
-	}
+	src := a.chatImageSource(img)
 	w, h := ui.ImageSize(src)
 	w, h = messageImageSize(w, h)
 	if w == 0 || h == 0 {

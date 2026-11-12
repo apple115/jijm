@@ -38,6 +38,9 @@ type Repo struct {
 	Runner Runner
 	On     string // machine address; empty is local
 	Cwd    string
+	// ContextLines is the unified diff context height passed as
+	// --unified. Zero leaves git's default of three lines.
+	ContextLines int
 }
 
 // New returns a Repo for one working tree.
@@ -256,10 +259,20 @@ func (r *Repo) Status(ctx context.Context) (Status, error) {
 	return parseStatus(res.Stdout, res.Truncated)
 }
 
+// contextArgs is the --unified flag for the configured context height. A
+// non-positive ContextLines keeps git's default of three lines.
+func (r *Repo) contextArgs() []string {
+	if r == nil || r.ContextLines <= 0 {
+		return nil
+	}
+	return []string{"--unified=" + strconv.Itoa(r.ContextLines)}
+}
+
 // Diff reads the unstaged unified diff, capped at maxDiffBytes and
 // maxDiffLines.
 func (r *Repo) Diff(ctx context.Context) (Diff, error) {
-	res, err := r.run(ctx, argv("diff", "--no-color")...)
+	args := append([]string{"diff", "--no-color"}, r.contextArgs()...)
+	res, err := r.run(ctx, argv(args...)...)
 	if err != nil {
 		return Diff{}, err
 	}
@@ -286,9 +299,13 @@ func (r *Repo) CommitDiff(ctx context.Context, hash string) (Diff, error) {
 	if hash == "" {
 		return Diff{}, ErrEmptyCommit
 	}
-	res, err := r.run(ctx, argv("diff", "--no-color", "--no-ext-diff", hash+"^", hash)...)
+	diffArgs := append([]string{"diff", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+	diffArgs = append(diffArgs, hash+"^", hash)
+	res, err := r.run(ctx, argv(diffArgs...)...)
 	if err != nil {
-		res, err = r.run(ctx, argv("show", "--no-color", "--no-ext-diff", "--root", "--patch", "--format=", hash)...)
+		showArgs := append([]string{"show", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+		showArgs = append(showArgs, "--root", "--patch", "--format=", hash)
+		res, err = r.run(ctx, argv(showArgs...)...)
 		if err != nil {
 			return Diff{}, err
 		}
@@ -316,8 +333,9 @@ func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
 			fd.Staged = Diff{Note: "untracked directory"}
 			return fd, nil
 		}
-		text, truncated, err := r.diffOutput(ctx, true,
-			argv("diff", "--no-color", "--no-ext-diff", "--no-index", "--", devNull, e.Path)...)
+		args := append([]string{"diff", "--no-color", "--no-ext-diff", "--no-index"}, r.contextArgs()...)
+		args = append(args, "--", devNull, e.Path)
+		text, truncated, err := r.diffOutput(ctx, true, argv(args...)...)
 		fd.Staged = Diff{Text: text, Truncated: truncated}
 		if err != nil && text == "" {
 			fd.Staged.Note = diffFailureNote(err)
@@ -327,7 +345,8 @@ func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
 	var first error
 	paths := append([]string{"--"}, diffPaths(e)...)
 	if e.X != " " && e.X != "?" {
-		args := append([]string{"diff", "--cached", "--no-color", "--no-ext-diff"}, paths...)
+		args := append([]string{"diff", "--cached", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+		args = append(args, paths...)
 		text, truncated, err := r.diffOutput(ctx, false, argv(args...)...)
 		fd.Staged = Diff{Text: text, Truncated: truncated}
 		if err != nil {
@@ -335,7 +354,8 @@ func (r *Repo) FileDiff(ctx context.Context, e Entry) (FileDiff, error) {
 		}
 	}
 	if e.Y != " " && e.Y != "?" {
-		args := append([]string{"diff", "--no-color", "--no-ext-diff"}, paths...)
+		args := append([]string{"diff", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+		args = append(args, paths...)
 		text, truncated, err := r.diffOutput(ctx, false, argv(args...)...)
 		fd.Work = Diff{Text: text, Truncated: truncated}
 		if first == nil {
@@ -381,15 +401,15 @@ func (r *Repo) WorktreeDiff(ctx context.Context) (FileDiff, error) {
 	var fd FileDiff
 	var first error
 
-	text, truncated, err := r.diffOutput(ctx, false,
-		argv("diff", "--cached", "--no-color", "--no-ext-diff")...)
+	stagedArgs := append([]string{"diff", "--cached", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+	text, truncated, err := r.diffOutput(ctx, false, argv(stagedArgs...)...)
 	fd.Staged = Diff{Text: text, Truncated: truncated}
 	if err != nil {
 		first = err
 	}
 
-	text, truncated, err = r.diffOutput(ctx, false,
-		argv("diff", "--no-color", "--no-ext-diff")...)
+	workArgs := append([]string{"diff", "--no-color", "--no-ext-diff"}, r.contextArgs()...)
+	text, truncated, err = r.diffOutput(ctx, false, argv(workArgs...)...)
 	fd.Work = Diff{Text: text, Truncated: truncated}
 	if first == nil {
 		first = err
@@ -414,8 +434,9 @@ func (r *Repo) WorktreeDiff(ctx context.Context) (FileDiff, error) {
 			fd.UntrackedEntries = append(fd.UntrackedEntries, entry)
 			continue
 		}
-		text, truncated, err := r.diffOutput(ctx, true,
-			argv("diff", "--no-color", "--no-ext-diff", "--no-index", "--", devNull, e.Path)...)
+		args := append([]string{"diff", "--no-color", "--no-ext-diff", "--no-index"}, r.contextArgs()...)
+		args = append(args, "--", devNull, e.Path)
+		text, truncated, err := r.diffOutput(ctx, true, argv(args...)...)
 		entry.Diff = Diff{Text: text, Truncated: truncated}
 		if err != nil && text == "" {
 			entry.Diff.Note = diffFailureNote(err)
