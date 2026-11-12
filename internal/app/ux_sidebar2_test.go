@@ -163,47 +163,18 @@ func TestSidebarUXEmptyFilterKeepsArrowKeys(t *testing.T) {
 func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	for _, text := range []string{"项目", "会话", "运行", "机器"} {
+	for _, text := range []string{"项目", "会话", "运行"} {
 		if !tt.HasText(text) {
 			t.Fatalf("section label %q missing: %q", text, tt.Texts())
 		}
 	}
-	for _, label := range []string{"project section icon", "chats section", "runs section", "machines section"} {
+	for _, label := range []string{"project section icon", "chats section", "runs section"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
 	}
-	if !tt.HasText("已连接") {
-		t.Fatalf("machine state is not Chinese: %q", tt.Texts())
-	}
-}
-
-func TestSidebarUXMachineRowsActAndExplain(t *testing.T) {
-	a, tt, _, _ := sidebarUXFixture(t)
-	if err := tt.Click("machine local"); err != nil {
-		t.Fatal(err)
-	}
-	if !a.templateModalOpen || a.templateModalOn != localTemplateKey {
-		t.Fatal("clicking a machine row did not open its template dialog")
-	}
-	a.templateModalOpen = false
-
-	a.machines = []Machine{{Name: "box", State: "needs_login", Why: "token expired"}}
-	tt.Frame()
-	if !tt.HasText("需要登录") {
-		t.Fatalf("needs_login is not shown in Chinese: %q", tt.Texts())
-	}
-	tip := machineTip(a.machines[0])
-	for _, want := range []string{"需要登录", "needs_login", "token expired", "hc login"} {
-		if !strings.Contains(tip, want) {
-			t.Fatalf("machine tooltip %q lacks %q", tip, want)
-		}
-	}
-
-	a.machines = nil
-	tt.Frame()
-	if !tt.HasText("没有机器") || !tt.HasText("hc 未连接") {
-		t.Fatalf("empty machines lack a reason: %q", tt.Texts())
+	if _, ok := tt.Find("machines section"); ok || tt.HasText("机器") {
+		t.Fatalf("the retired machines section is still drawn: %q", tt.Texts())
 	}
 }
 
@@ -337,8 +308,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
 	for _, label := range []string{
-		"project section row", "chats section row", "runs section row", "machines section row",
-		"sidebar project jijm", "chat row alpha", "run row fix-auth", "machine local",
+		"project section row", "chats section row", "runs section row",
+		"sidebar project jijm", "chat row alpha", "run row fix-auth",
 	} {
 		r := requireSidebarRect(t, tt, label)
 		if math.Abs(float64(r.H-sidebarRowHeight)) > 0.01 {
@@ -346,8 +317,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		}
 	}
 	for _, label := range []string{
-		"project section icon", "chats section", "runs section", "machines section",
-		"chat working alpha", "run icon run-1", "machine icon local",
+		"project section icon", "chats section", "runs section",
+		"chat working alpha", "run icon run-1",
 	} {
 		r := requireSidebarRect(t, tt, label)
 		if r.W != sidebarIconCell || r.H != sidebarIconCell {
@@ -355,8 +326,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		}
 	}
 	base := requireSidebarRect(t, tt, "project section icon").X
-	for _, label := range []string{"chats section", "runs section", "machines section",
-		"chat working alpha", "run icon run-1", "machine icon local"} {
+	for _, label := range []string{"chats section", "runs section",
+		"chat working alpha", "run icon run-1"} {
 		if x := requireSidebarRect(t, tt, label).X; x != base {
 			t.Fatalf("%s starts at %.1f, project section at %.1f", label, x, base)
 		}

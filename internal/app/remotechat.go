@@ -57,6 +57,7 @@ type remoteChatLink struct {
 
 	// UI-thread state.
 	state      remoteChatState
+	lastErr    string
 	gen        int
 	version    uint64
 	hasVersion bool
@@ -128,8 +129,8 @@ func (a *App) syncRemoteChatLink() {
 }
 
 // stopRemoteChatLink closes the active chat's link. The connection is closed
-// off the UI thread; the projection keeps its last live rows (the sidebar and
-// status code own the "host 离线" claim).
+// off the UI thread; the projection keeps its last live rows (remoteChatHealth
+// owns the claim about the host).
 func (a *App) stopRemoteChatLink() {
 	l := a.remoteChat
 	if l == nil {
@@ -193,6 +194,16 @@ func (l *remoteChatLink) State() remoteChatState {
 	return l.state
 }
 
+// LastError is the most recent dial, open or transport failure, kept until a
+// connection actually opens. It is the text the UI names when the host is
+// offline.
+func (l *remoteChatLink) LastError() string {
+	if l == nil {
+		return ""
+	}
+	return l.lastErr
+}
+
 // Snapshot is the newest chat projection the host pushed.
 func (l *remoteChatLink) Snapshot() remote.ChatSnapshot {
 	if l == nil {
@@ -222,13 +233,23 @@ func (l *remoteChatLink) run(ctx context.Context) {
 	cfg := l.mgr.cfg
 	backoff := cfg.initialBackoff
 	gen := 0
+	failed := false
 	for {
 		if ctx.Err() != nil {
 			return
 		}
+		// The first dial starts in connecting, never in offline: the person
+		// who just switched to the chat is waiting for it. A retry after a
+		// failure keeps the offline state and its error until a connection
+		// actually opens, so the panels do not flip back and forth between
+		// 离线 and 连接中 every backoff step.
+		if !failed {
+			l.postState(remoteChatConnecting, "")
+		}
 		clientCfg, err := remoteClientConfig(l.record, cfg.dialTimeout)
 		if err != nil {
-			l.postState(remoteChatOffline)
+			failed = true
+			l.postState(remoteChatOffline, err.Error())
 			if !l.wait(ctx, backoff) {
 				return
 			}
@@ -240,7 +261,8 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			l.postState(remoteChatOffline)
+			failed = true
+			l.postState(remoteChatOffline, err.Error())
 			if !l.wait(ctx, backoff) {
 				return
 			}
@@ -255,7 +277,8 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			l.postState(remoteChatOffline)
+			failed = true
+			l.postState(remoteChatOffline, err.Error())
 			if !l.wait(ctx, backoff) {
 				return
 			}
@@ -263,6 +286,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			continue
 		}
 		backoff = cfg.initialBackoff
+		failed = false
 		gen++
 		l.postOpen(client, gen)
 		l.consume(ctx, client, gen)
@@ -276,8 +300,16 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			_ = client.Close()
 			return
 		}
+		// The connection ended. Name the transport error when there is one;
+		// a clean close carries no error and the UI falls back to the sync
+		// worker's last error.
+		cause := ""
+		if err := client.Err(); err != nil {
+			cause = err.Error()
+		}
 		_ = client.Close()
-		l.postState(remoteChatOffline)
+		failed = true
+		l.postState(remoteChatOffline, cause)
 		if !l.wait(ctx, backoff) {
 			return
 		}
@@ -317,6 +349,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		}
 		l.gen = gen
 		l.state = remoteChatOnline
+		l.lastErr = ""
 		l.version = 0
 		l.hasVersion = false
 		l.snapshot = remote.ChatSnapshot{}
@@ -331,13 +364,18 @@ func (l *remoteChatLink) projected() bool {
 	return l != nil && l.hasVersion
 }
 
-// postState moves the link's visible state, unless it has closed meanwhile.
-func (l *remoteChatLink) postState(state remoteChatState) {
+// postState moves the link's visible state and its last error, unless it has
+// closed meanwhile. An empty err keeps the previous error, so a connecting
+// attempt can still say what failed last time; postOpen clears it.
+func (l *remoteChatLink) postState(state remoteChatState, errText string) {
 	l.app.submit(func() {
 		if l.closed {
 			return
 		}
 		l.state = state
+		if errText != "" {
+			l.lastErr = truncateUTF8(errText, 2048)
+		}
 	})
 }
 
@@ -548,6 +586,133 @@ func remoteChatAnswersCopy(answers map[string]string) map[string]string {
 		out[question] = answer
 	}
 	return out
+}
+
+// remoteChatHealth is the one status every surface of a remote chat draws:
+// the header indicator, the inspector's host panels, the Terminal and
+// Computer tabs, the Shell entry and the person's-row state. It joins the
+// chat's own live link with the host's sync worker so two panels can never
+// disagree about the same conversation.
+type remoteChatHealth struct {
+	State remoteChatState
+	// Err is the last dial, open or transport error, empty while the link
+	// has opened at least once since the last failure.
+	Err string
+}
+
+func (h remoteChatHealth) Online() bool     { return h.State == remoteChatOnline }
+func (h remoteChatHealth) Connecting() bool { return h.State == remoteChatConnecting }
+
+// Word is the short phrase the surfaces print. A host that is only being
+// contacted is connecting, never offline.
+func (h remoteChatHealth) Word() string {
+	switch h.State {
+	case remoteChatOnline:
+		return "host 已连接"
+	case remoteChatConnecting:
+		return "正在连接 host"
+	default:
+		return "host 离线"
+	}
+}
+
+// Tip is the tooltip behind Word. A real failure carries its error text; a
+// connecting attempt may still name the failure that preceded it.
+func (h remoteChatHealth) Tip() string {
+	switch h.State {
+	case remoteChatOnline:
+		return "host 已连接"
+	case remoteChatConnecting:
+		if h.Err != "" {
+			return "正在连接 host\n上次错误：" + h.Err
+		}
+		return "正在连接 host"
+	default:
+		if h.Err != "" {
+			return "host 离线：" + h.Err
+		}
+		return "host 离线"
+	}
+}
+
+// remoteChatHealthInput is everything the one status rule may read, so the
+// rule itself stays pure and testable without a connection.
+type remoteChatHealthInput struct {
+	haveLink      bool
+	linkState     remoteChatState
+	linkErr       string
+	paired        bool
+	syncConnected bool
+	syncErr       string
+}
+
+// remoteChatHealthFor derives the chat's status from its own link first and
+// the host's sync worker second:
+//
+//   - an open link is online, even while the sync worker is between sessions;
+//   - a link that is dialing or opening is connecting;
+//   - a link that failed is offline with its own error. A sync worker that
+//     still looks connected never overrides that: it can sit on a dead
+//     connection until its next reconcile;
+//   - before a link exists, a connected sync worker means the host answers
+//     and the link is being established, so the chat is connecting;
+//   - offline is reserved for a host nothing can reach, and carries the last
+//     error when either half has one.
+func remoteChatHealthFor(in remoteChatHealthInput) remoteChatHealth {
+	switch {
+	case in.haveLink && in.linkState == remoteChatOnline:
+		return remoteChatHealth{State: remoteChatOnline}
+	case in.haveLink && in.linkState == remoteChatConnecting:
+		return remoteChatHealth{State: remoteChatConnecting, Err: in.linkErr}
+	case in.haveLink:
+		// The link is the authority once it exists: its dial or transport
+		// failed. A sync connection that still looks open cannot undo that —
+		// it may be waiting hours for its next reconcile.
+		errText := in.linkErr
+		if errText == "" {
+			errText = in.syncErr
+		}
+		return remoteChatHealth{State: remoteChatOffline, Err: errText}
+	case in.syncConnected:
+		// No link for this chat yet, but the host answers: the link is
+		// being established.
+		return remoteChatHealth{State: remoteChatConnecting, Err: in.syncErr}
+	}
+	errText := in.syncErr
+	if errText == "" && !in.paired {
+		errText = "host 未配对"
+	}
+	return remoteChatHealth{State: remoteChatOffline, Err: errText}
+}
+
+// remoteChatHealthForChat gathers one chat's inputs on the UI thread. A local
+// chat has no remote half and is always online.
+func (a *App) remoteChatHealthForChat(c *chatState) remoteChatHealth {
+	if !a.chatIsRemote(c) {
+		return remoteChatHealth{State: remoteChatOnline}
+	}
+	var in remoteChatHealthInput
+	if l := a.remoteChat; l != nil && l.chatID == c.meta.ID {
+		in.haveLink = true
+		in.linkState = l.state
+		in.linkErr = l.LastError()
+	}
+	if state, ok := a.remoteHostStateFor(strings.TrimSpace(c.meta.HostID)); ok {
+		in.paired = true
+		in.syncConnected = state.Connected
+		in.syncErr = trimHostError(state.LastError)
+	}
+	return remoteChatHealthFor(in)
+}
+
+// remoteChatHealth is the active chat's status.
+func (a *App) remoteChatHealth() remoteChatHealth {
+	return a.remoteChatHealthForChat(a.active())
+}
+
+// trimHostError shortens a sync worker's last error for a tooltip.
+func trimHostError(errText string) string {
+	return truncateUTF8(strings.TrimSpace(errText), 2048)
 }
 
 // appendRemoteNotice adds a local-only notice row to a remote chat. The chat

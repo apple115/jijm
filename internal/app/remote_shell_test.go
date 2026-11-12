@@ -335,20 +335,33 @@ func TestRemoteShellLocalChatUsesLocalDrawer(t *testing.T) {
 	}
 }
 
-// TestRemoteShellOfflineEntryAndNoWatch: with no online link the entry names
-// the unavailable host, the drawer says host 离线, and no watch is attempted.
-func TestRemoteShellOfflineEntryAndNoWatch(t *testing.T) {
+// TestRemoteShellConnectingEntryAndNoWatch: before the chat's link opens the
+// entry names the host as connecting (its sync connection is up), the drawer
+// says the same, and no watch is attempted.
+func TestRemoteShellConnectingEntryAndNoWatch(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
+	// A reachable host with no chat link yet is connecting, not offline.
+	waitFor(t, "the host's sync connection", 10*time.Second, func() bool {
+		var connected bool
+		f.ui.do(t, func() {
+			state, ok := f.app.remoteHostStateFor(f.hostID)
+			connected = ok && state.Connected
+		})
+		return connected
+	})
 
 	tt := f.shellTree()
 	f.shellFrame(tt)
-	if !tt.HasText("studio") || !tt.HasText("host 离线") {
-		t.Fatalf("the offline entry does not name the host and its state: %v", tt.Texts())
+	if !tt.HasText("studio") || !tt.HasText("正在连接 host") {
+		t.Fatalf("the entry does not name the host and its state: %v", tt.Texts())
+	}
+	if tt.HasText("host 离线") {
+		t.Fatalf("a connecting host reads offline: %v", tt.Texts())
 	}
 	f.shellClick(tt, "open shell")
 	f.shellFrame(tt)
-	if !tt.HasText("host 离线") {
-		t.Fatalf("the offline drawer does not say host 离线: %v", tt.Texts())
+	if !tt.HasText("正在连接 host") {
+		t.Fatalf("the drawer does not say it is connecting: %v", tt.Texts())
 	}
 	var started, live bool
 	var phase shellPhase

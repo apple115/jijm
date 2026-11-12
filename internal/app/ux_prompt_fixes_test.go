@@ -241,28 +241,18 @@ func TestComposerSendReadinessDrivesEnterAndTheButton(t *testing.T) {
 	a, chat, tt := composerFixture(t)
 	a.draft = "hello"
 	tt.Frame()
+	// No run context yet: the turn is still written and waits in pending
+	// until Start installs the context that can start its sidecar.
 	ready, note := a.composerSendReady(chat)
-	if ready || note == "" {
-		t.Fatalf("no run context reported ready: %v %q", ready, note)
-	}
-	if _, ok := tt.Find("send unavailable"); !ok {
-		t.Fatalf("the reason for the disabled send is not shown: %q", tt.Texts())
+	if !ready || !strings.Contains(note, "启动") {
+		t.Fatalf("a chat with no run context reported %v %q", ready, note)
 	}
 	_ = tt.Click("send")
-	if len(chat.items) != 0 || len(chat.pending) != 0 {
-		t.Fatalf("the disabled button delivered a turn: %+v", chat.items)
+	if len(chat.items) != 1 || len(chat.pending) != 1 {
+		t.Fatalf("the send button did not queue the turn: %+v pending=%+v", chat.items, chat.pending)
 	}
-	if err := tt.Click("message"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyEnter)
-	if len(chat.items) != 0 || len(chat.pending) != 0 {
-		t.Fatalf("Enter delivered without a run context: %+v pending=%+v", chat.items, chat.pending)
-	}
-	// The notice becomes a toast on the frame the key press settles.
-	if !tt.HasText(note) {
-		t.Fatalf("Enter did not explain the refusal %q: %q", note, tt.Texts())
-	}
+	chat.items, chat.pending, chat.sending = nil, nil, false
+	a.mirrorActive(chat)
 
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
@@ -270,10 +260,14 @@ func TestComposerSendReadinessDrivesEnterAndTheButton(t *testing.T) {
 		return nil, errors.New("stub start")
 	}
 	a.runCtx = context.Background()
+	a.draft = "hello"
 	tt.Frame()
 	ready, note = a.composerSendReady(chat)
 	if !ready || !strings.Contains(note, "启动") {
 		t.Fatalf("a startable sidecar reported %v %q", ready, note)
+	}
+	if err := tt.Click("message"); err != nil {
+		t.Fatal(err)
 	}
 	tt.Key(0, ui.KeyEnter)
 	if len(chat.items) != 1 || chat.items[0].Text != "hello" || len(chat.pending) != 1 {

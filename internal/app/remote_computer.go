@@ -464,8 +464,13 @@ func (a *App) retryRemoteComputer() {
 // an old one) alive for this tab.
 func (a *App) remoteComputerSelectWindow(windowID uint32) {
 	st := &a.computer.remote
-	if windowID == 0 || st.link == nil || st.link.State() != remoteChatOnline {
-		st.inputErr = "host 离线，无法镜像窗口"
+	health := a.remoteChatHealth()
+	if windowID == 0 || st.link == nil || !health.Online() {
+		if health.Connecting() {
+			st.inputErr = "正在连接 host，暂时无法镜像窗口"
+		} else {
+			st.inputErr = "host 离线，无法镜像窗口"
+		}
 		return
 	}
 	a.stopRemoteComputerWatch(true)
@@ -889,13 +894,21 @@ func (a *App) remoteComputerBody(c *ui.Context) {
 	t := c.Theme()
 	st := &a.computer.remote
 	host := a.remoteChatHostLabel(a.active())
-	l := a.remoteChatLink()
-	if l == nil || l.State() != remoteChatOnline {
-		ui.Column(c).Label("remote computer offline").Grow(1).Center().Gap(6).Padding(0, 24).
+	health := a.remoteChatHealth()
+	if !health.Online() {
+		color := t.Warning
+		if health.Connecting() {
+			color = t.TextMuted
+		}
+		ui.Column(c).Label("remote computer host status").Grow(1).Center().Gap(6).Padding(0, 24).
 			Children(func() {
-				ui.Icon(c, iconMonitor).FontSize(22).TextColor(t.TextMuted)
+				ui.Icon(c, iconMonitor).FontSize(22).TextColor(color)
 				ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
+				ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+				if health.Err != "" {
+					ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+						MaxWidth(320).Tooltip(health.Err)
+				}
 			})
 		return
 	}
@@ -1085,9 +1098,13 @@ func (a *App) remoteComputerZoomBy(factor float32) {
 func (a *App) remoteComputerInput(ev ui.InputEvent) bool {
 	st := &a.computer.remote
 	l := a.remoteChatLink()
-	if l == nil || l.State() != remoteChatOnline || st.link != l {
+	if l == nil || st.link != l || !a.remoteChatHealth().Online() {
 		if remoteComputerInputKind(ev.Kind) {
-			st.inputErr = "host 离线，无法发送输入"
+			if a.remoteChatHealth().Connecting() {
+				st.inputErr = "正在连接 host，暂时无法发送输入"
+			} else {
+				st.inputErr = "host 离线，无法发送输入"
+			}
 			return true
 		}
 		return false

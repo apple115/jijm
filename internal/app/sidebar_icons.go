@@ -135,11 +135,6 @@ var (
 	sbSectionProjects = sbFrames(sbSubW(sbCardBack, 1.4),
 		sidebarIconPart{art: sbPath(sbCardFront), hover: "translate(1.4 -1.4)"},
 	)
-	sbSectionMachines = sbFrames(sbRect(7, 7, 10, 10, 2, 1.5)+sbCircle(12, 12, 2, 1.3),
-		sidebarIconPart{art: sbPathW("M9.4 6.8V4.6M14.6 6.8V4.6", 1.4), hover: "translate(0 -0.7)"},
-		sidebarIconPart{art: sbPathW("M9.4 17.2v2.2M14.6 17.2v2.2", 1.4), hover: "translate(0 0.7)"},
-	)
-
 	// New is one sheet with a folded corner; hover lifts the sheet.
 	sbNew = sbFrames("",
 		sidebarIconPart{art: sbPath(sbSheet) + sbSubW(sbFold, 1.3), hover: "translate(0 -0.9)"},

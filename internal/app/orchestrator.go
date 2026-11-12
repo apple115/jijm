@@ -96,6 +96,26 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 	return prompt + ChatPrompt(c.meta), cwd, project
 }
 
+// startPendingChatOrchestrators starts the sidecar for every chat that queued
+// a turn before this App had a run context, so a message typed during startup
+// is delivered once the orchestrator can run. Each chat keeps its pending
+// turns; the ordinary ready flush delivers them exactly once.
+func (a *App) startPendingChatOrchestrators() {
+	if a.runCtx == nil || a.stopping {
+		return
+	}
+	for _, c := range a.chats {
+		if c == nil || len(c.pending) == 0 || c.orch != nil || c.orchStarting || a.chatIsRemote(c) {
+			continue
+		}
+		c.resultErrorShown = false
+		c.orchWorking, c.sending = true, true
+		a.startChatOrchestrator(c)
+		c.sendingGen = c.generation
+	}
+	a.mirrorActive(a.active())
+}
+
 // startChatOrchestrator lazily spawns one chat's SDK sidecar off the UI
 // thread. Its project supplies the system prompt and working directory;
 // its session id is resumed when present.

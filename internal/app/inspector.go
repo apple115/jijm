@@ -67,10 +67,10 @@ func inspectorRemoteReadyTab(tab inspectorTab) bool {
 }
 
 // inspectorHostUnavailableFor decides whether tab must decline for chat. A
-// remote chat's host-bound tabs are unavailable and name the host; when the
-// host is not connected they also read offline (spec 11.2). The pure form
-// takes the host list so the view and its tests share one rule.
-func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID string, states []RemoteHostState) (host string, online bool, blocked bool) {
+// remote chat's host-bound tabs are unavailable and name the host; only the
+// chat's own status may admit them. The pure form takes that status so the
+// view and its tests share one rule.
+func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID string, health remoteChatHealth) (host string, online bool, blocked bool) {
 	if chat == nil || !inspectorHostLocalTab(tab) {
 		return "", true, false
 	}
@@ -82,36 +82,26 @@ func inspectorHostUnavailableFor(chat *chatState, tab inspectorTab, localHostID 
 	if host == "" {
 		host = hostID
 	}
-	for _, state := range states {
-		if state.HostID != hostID {
-			continue
-		}
-		online = state.Connected
-		if name := strings.TrimSpace(state.Name); name != "" {
-			host = name
-		}
-		break
+	online = health.Online()
+	if online && inspectorRemoteReadyTab(tab) {
+		// The tab's remote panel asks the host through the same link.
+		return host, true, false
 	}
 	return host, online, true
 }
 
-// inspectorHostUnavailableForActive applies the rule to the active chat. The
-// live chat link is the authority on online state: the sync worker's
-// Connected flag lags a host that just stopped and says nothing about the
-// chat protocol the panels will use. While that link is online it admits the
-// tabs whose remote panel reads it; every other host tab keeps declining.
+// inspectorHostUnavailableForActive applies the rule to the active chat with
+// the one remote-chat status. A connecting host keeps its tabs closed and
+// says so; only an offline host reads 离线.
 func (a *App) inspectorHostUnavailableForActive(tab inspectorTab) (string, bool, bool) {
-	host, _, blocked := inspectorHostUnavailableFor(a.active(), tab, a.localDeviceID(), a.remoteHostStates())
-	if !blocked {
-		return host, true, false
+	c := a.active()
+	host, online, blocked := inspectorHostUnavailableFor(c, tab, a.localDeviceID(), a.remoteChatHealth())
+	if blocked {
+		if name := a.remoteChatHostLabel(c); name != "" {
+			host = name
+		}
 	}
-	l := a.remoteChatLink()
-	online := l != nil && l.State() == remoteChatOnline
-	if online && inspectorRemoteReadyTab(tab) {
-		// The tab's remote panel asks the host through this same link.
-		return host, true, false
-	}
-	return host, online, true
+	return host, online, blocked
 }
 
 // syncHostPanelsForActive refreshes the inspector's host-bound panels. A
@@ -196,8 +186,8 @@ func (a *App) inspectorView(c *ui.Context) {
 			// While the chat's live link is online, all four draw their
 			// remote panels; an offline link shows where the chat runs
 			// instead.
-			if host, online, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
-				a.inspectorHostUnavailableView(c, host, online)
+			if host, _, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
+				a.inspectorHostUnavailableView(c, host, a.remoteChatHealth())
 				return
 			}
 			switch a.inspector.tab {
@@ -221,19 +211,26 @@ func (a *App) inspectorView(c *ui.Context) {
 }
 
 // inspectorHostUnavailableView is the centered state a host-bound tab
-// draws for a remote chat: which host runs the conversation, and whether
-// that host is reachable.
-func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, online bool) {
+// draws for a remote chat: which host runs the conversation, and the one
+// status the chat has. A connecting host never reads as offline.
+func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health remoteChatHealth) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().FillHeight().Center().Gap(6).
 		Label("inspector host unavailable").Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(20).TextColor(t.TextMuted).
 			Label("remote host panel")
 		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
-		if !online {
-			ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
-		} else {
-			ui.Text(c, "host 已连接").FontSize(12).TextColor(t.Success)
+		color := t.Warning
+		switch {
+		case health.Online():
+			color = t.Success
+		case health.Connecting():
+			color = t.TextMuted
+		}
+		ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+		if !health.Online() && health.Err != "" {
+			ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+				MaxWidth(320).Tooltip(health.Err)
 		}
 	})
 }

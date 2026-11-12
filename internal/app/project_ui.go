@@ -1435,7 +1435,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
 			ui.Text(c, status).FontSize(12).
 				TextColor(a.projectTargetStatusColor(t, a.projectForm.Machine, a.projectForm.HostID)).
-				Shrink(0).SingleLine().Label("machine status").Tooltip(statusTip)
+				Shrink(0).SingleLine().Tooltip(statusTip)
 		})
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
 			a.projectDirectoryRow(c, "project path", "browse project path",

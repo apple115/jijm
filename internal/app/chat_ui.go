@@ -1091,36 +1091,33 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	a.saveChats()
 }
 
-// chatHostOnline reports whether the chat's bound host is connected. A
-// local chat is always online; a remote chat without a live pairing row is
-// offline until that host syncs again.
-func (a *App) chatHostOnline(c *chatState) bool {
-	if !a.chatIsRemote(c) {
-		return true
-	}
-	for _, state := range a.remoteHostStates() {
-		if state.HostID == c.meta.HostID {
-			return state.Connected
-		}
-	}
-	return false
-}
-
 // chatUserExecLabel is one person's row state in a remote chat: the
-// document's exec state (spec 9), or 等待 host while the bound host is
-// unreachable and the row has no recorded result yet. A failure or
-// interruption keeps the host's error in the tooltip.
-func chatUserExecLabel(item ChatItem, hostOnline bool) (label, tip string) {
+// document's exec state (spec 9), or the host status while the row has no
+// recorded result yet. The same remote-chat status the panels draw decides
+// whether the row waits for an offline host or for a link still connecting.
+// A failure or interruption keeps the host's error in the tooltip.
+func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip string) {
 	if item.Kind != ChatUser {
 		return "", ""
 	}
-	if !hostOnline {
+	if !health.Online() {
 		switch item.ExecState {
 		case "done", "error", "interrupted":
 			// A recorded result stays true even while the host is away.
 		default:
+			if health.Connecting() {
+				label = "连接中"
+				tip = "正在连接 host，连接后消息会送到"
+				if health.Err != "" {
+					tip += "\n上次错误：" + health.Err
+				}
+				return label, tip
+			}
 			label = "等待 host"
 			tip = "绑定的 host 离线；消息会在它上线后执行"
+			if health.Err != "" {
+				tip += "\n" + health.Err
+			}
 			if item.ExecError != "" {
 				tip += "\n" + item.ExecError
 			}
@@ -1162,7 +1159,7 @@ func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
 	if !a.chatIsRemote(c) {
 		return "", ""
 	}
-	return chatUserExecLabel(item, a.chatHostOnline(c))
+	return chatUserExecLabel(item, a.remoteChatHealthForChat(c))
 }
 
 // appendUser adds the person's message to the active conversation.

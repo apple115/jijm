@@ -221,7 +221,6 @@ type App struct {
 	runsShown        []Run
 	selectedShownIdx int
 	runsList         ui.ListState
-	machinesList     ui.ListState
 	chatList         ui.ListState
 	openCards        map[string]*bool
 	toolGroups       map[string]bool
@@ -564,9 +563,6 @@ func New(hcPath string) *App {
 	a.runsList.Key = func(i int) any { return a.runsShown[i].ID }
 	a.runsList.Label = func(i int) string { return a.runsShown[i].Title() }
 
-	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
-	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
-
 	a.chatList.Key = func(i int) any { return chatRowKey(a.chat, i) }
 	a.chatList.FollowEnd = true
 	a.chatList.FollowAnimation = &ui.Smooth
@@ -660,6 +656,9 @@ func (a *App) Start(parent context.Context) {
 	a.startRemoteHosts()
 	a.loadProjects()
 	a.loadChats()
+	// A turn typed before Start installed the run context is still pending;
+	// start the sidecars that can now deliver it.
+	a.startPendingChatOrchestrators()
 	a.startHCClient(ctx)
 	a.startMobileIfEnabled()
 	go a.reconcileLoop(ctx)
@@ -1284,9 +1283,12 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat.orch != nil || a.orch != nil {
 		return true, ""
 	}
-	if a.runCtx == nil || a.stopping {
-		return false, "编排器未就绪"
+	if a.stopping {
+		return false, "正在退出，无法发送"
 	}
+	// No sidecar yet: the turn waits in pending. A run context that is not
+	// installed yet (the App is still starting) only delays that start;
+	// Start kicks every queued chat once it has one.
 	return true, "将启动编排器"
 }
 
@@ -1321,8 +1323,8 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	if strings.TrimSpace(item.Text) == "" && len(item.Images) == 0 {
 		return
 	}
-	if c.orch == nil && (a.runCtx == nil || a.stopping) {
-		a.notify("Claude 编排器未就绪", true)
+	if c.orch == nil && a.stopping {
+		a.notify("正在退出，无法发送", true)
 		return
 	}
 	// A failed send keeps its turn in pending. Replace that copy instead of

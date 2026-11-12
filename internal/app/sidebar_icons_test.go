@@ -145,7 +145,6 @@ func TestSidebarIconsStayInOneDrawingLanguage(t *testing.T) {
 		"section runs":     sbSectionRuns,
 		"section chats":    sbSectionChats,
 		"section projects": sbSectionProjects,
-		"section machines": sbSectionMachines,
 		"new":              sbNew,
 		"working":          sbWorking,
 		"question":         sbQuestion,

@@ -73,13 +73,25 @@ func (a *App) remoteShellCaller(l *remoteChatLink) remotePanelCaller {
 	}
 }
 
-// syncRemoteShell watches the host shell while the drawer is open on an
-// online remote chat, re-watches after a reconnect, and stops when the
-// drawer closes, the chat changes or the link drops. It flushes a frame's
-// typed text once the projection is live.
+// remoteShellWanted reports whether a host shell screen is on view: the
+// personal Shell drawer is open, or the Terminal tab of a remote chat with no
+// run falls back to the host shell.
+func (a *App) remoteShellWanted() bool {
+	if !a.chatIsRemote(a.active()) {
+		return false
+	}
+	if a.shell.open {
+		return true
+	}
+	return a.git.open && a.inspector.tab == inspectorTerminal && a.remoteTerminalHostShell()
+}
+
+// syncRemoteShell watches the host shell while its screen is on view, re-watches
+// after a reconnect, and stops when it leaves view, the chat changes or the
+// link drops. It flushes a frame's typed text once the projection is live.
 func (a *App) syncRemoteShell() {
 	st := &a.shell.remote
-	if !a.chatIsRemote(a.active()) || !a.shell.open {
+	if !a.remoteShellWanted() {
 		a.stopRemoteShell()
 		return
 	}
@@ -363,12 +375,13 @@ func (a *App) pushRemoteShellKeys(key string) {
 	})
 }
 
-// remoteShellStatusText is the drawer's one-line state. The link decides
-// availability; its last projection names the host's own phase.
+// remoteShellStatusText is the drawer's one-line state. The chat's own host
+// status decides availability; the last projection names the host's phase.
 func (a *App) remoteShellStatusText() string {
 	st := &a.shell.remote
-	if st.link == nil || st.link.State() != remoteChatOnline {
-		return "host 离线"
+	health := a.remoteChatHealth()
+	if !health.Online() {
+		return health.Word()
 	}
 	if st.status.Status != "" {
 		return st.status.Status
@@ -399,10 +412,9 @@ func (a *App) openRemoteShellDrawer() {
 func (a *App) remoteShellEntry(c *ui.Context) {
 	t := c.Theme()
 	host := a.remoteChatHostLabel(a.active())
-	l := a.remoteChatLink()
-	online := l != nil && l.State() == remoteChatOnline
+	health := a.remoteChatHealth()
 	status := a.remoteShellStatusText()
-	tip := host + "\n" + status
+	tip := host + "\n" + health.Tip()
 	ui.Row(c).Width(a.chatColumnWidth(c)).
 		Margin(4, ui.Auto, 10, ui.Auto).Shrink(0).Children(func() {
 		b := ui.ButtonBase(c).Label("open shell").Tooltip(tip).
@@ -411,10 +423,13 @@ func (a *App) remoteShellEntry(c *ui.Context) {
 				ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
 				ui.Text(c, host).FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).
 					Label("shell entry target " + host).Tooltip(tip)
-				if online {
-					ui.Text(c, status).FontSize(12).TextColor(t.Success).SingleLine()
-				} else {
-					ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning).SingleLine()
+				switch {
+				case health.Online():
+					ui.Text(c, status).FontSize(12).TextColor(t.Success).SingleLine().Tooltip(tip)
+				case health.Connecting():
+					ui.Text(c, health.Word()).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
+				default:
+					ui.Text(c, health.Word()).FontSize(12).TextColor(t.Warning).SingleLine().Tooltip(tip)
 				}
 			})
 		})
@@ -464,14 +479,14 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 	t := c.Theme()
 	st := &a.shell.remote
 	host := a.remoteChatHostLabel(a.active())
-	l := st.link
-	online := l != nil && l.State() == remoteChatOnline
+	health := a.remoteChatHealth()
+	online := health.Online()
 	status := a.remoteShellStatusText()
 	ui.Row(c).Gap(8).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
 		ui.Text(c, host).FontSize(12).SingleLine().MinWidth(0).MaxWidthPercent(30).
-			Label("shell drawer target " + host).Tooltip(host + "\n" + status)
+			Label("shell drawer target " + host).Tooltip(host + "\n" + health.Tip())
 		if st.status.Cwd != "" {
 			ui.Text(c, st.status.Cwd).Font("monospace").FontSize(12).TextColor(t.TextMuted).
 				SingleLine().MinWidth(0).Grow(1).Tooltip(st.status.Cwd)
@@ -480,8 +495,10 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 		}
 		color := t.TextMuted
 		switch {
-		case !online:
+		case health.State == remoteChatOffline:
 			color = t.Warning
+		case !online:
+			// A connecting host is quiet, not a warning.
 		case st.status.State == "connected":
 			color = t.Success
 		case st.status.State == "starting" || st.status.State == "reconnecting":
@@ -489,7 +506,11 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 		case st.status.State == "failed":
 			color = t.Danger
 		}
-		ui.Text(c, status).FontSize(12).TextColor(color).SingleLine().Tooltip(status)
+		statusTip := status
+		if !online {
+			statusTip = health.Tip()
+		}
+		ui.Text(c, status).FontSize(12).TextColor(color).SingleLine().Tooltip(statusTip)
 		// Only a watched shell has a state worth starting from; before the
 		// reply (or after a failed watch) a 启动 would silently do nothing.
 		if online && st.watching && a.remoteShellCanStart() {
@@ -515,12 +536,20 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 func (a *App) remoteShellBody(c *ui.Context) {
 	t := c.Theme()
 	st := &a.shell.remote
-	l := st.link
-	if l == nil || l.State() != remoteChatOnline {
-		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote shell offline").Children(func() {
-			ui.Icon(c, iconPrompt).FontSize(22).TextColor(t.TextMuted)
+	health := a.remoteChatHealth()
+	if !health.Online() {
+		color := t.Warning
+		if health.Connecting() {
+			color = t.TextMuted
+		}
+		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote shell host status").Children(func() {
+			ui.Icon(c, iconPrompt).FontSize(22).TextColor(color)
 			ui.Text(c, a.remoteChatHostLabel(a.active())+" 上运行").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
+			ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+			if health.Err != "" {
+				ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+					MaxWidth(320).Tooltip(health.Err)
+			}
 		})
 		return
 	}
