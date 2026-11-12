@@ -44,9 +44,13 @@ Start a worker:
     --label jijm.run=<run-id> --label jijm.kind=<claude|codex|pi> \
     jijm-<kind> "<task>"
 
-- <run-id> is a fresh 16 lowercase hex value for every worker;
-  ` + "`hc exec openssl rand -hex 8`" + ` prints one (any fresh value works), and it
-  may be inline: ` + "`--label jijm.run=$(hc exec openssl rand -hex 8)`" + `.
+- <run-id> is a fresh 16 lowercase hex value for every worker. Get it in
+  its own ` + "`hc exec openssl rand -hex 8`" + ` call, then pass the value literally;
+  never write ` + "`--label jijm.run=$(...)`" + ` inside the hc run command.
+- Prefer one hc command per call. Do not put command substitutions,
+  backticks, redirection or a background ` + "`&`" + ` inside an hc command: a
+  headless host in don't-ask mode refuses the whole command. Only chain
+  complete hc commands with ` + "`&&`" + `, ` + "`;`" + ` or a pipe.
 - <unique-name> is 1-32 of a-z 0-9 - _ and unique among live terminals.
 - Always pass --cwd: hc defaults to its core's directory, not yours.
 - Use the jijm-<kind> template: it delivers <task> as the worker's first

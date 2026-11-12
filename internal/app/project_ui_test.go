@@ -383,6 +383,97 @@ func TestProjectsViewShowsNamesHostsAndPaths(t *testing.T) {
 	}
 }
 
+// TestProjectModalRowNamesRemoteHost is the projects modal's side of the
+// sidebar fix: a project bound to a paired host with no hc machine must
+// name that host in its row, never "local", while a project this device
+// owns still reads "local".
+func TestProjectModalRowNamesRemoteHost(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
+	a.projects = []Project{
+		{ID: "abcdef01", Name: "Work", HostID: remoteHostTestID, Path: "/home/apple115/Work"},
+		{ID: "abcdef02", Name: "jijm", Path: "/srv/jijm"},
+	}
+	a.projectsLoaded = true
+	a.projectModalOpen = true
+	// At the default width the sidebar row shows the same host name; a
+	// narrow sidebar keeps its copy out of the frame so these assertions
+	// see the modal rows alone.
+	a.sidebarWidth = minSidebarWidth
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+
+	remoteRow, ok := tt.Find("project row Work")
+	if !ok {
+		t.Fatalf("the Work row is missing: %q", tt.Texts())
+	}
+	host, ok := tt.Find("workspace")
+	if !ok || host.X < remoteRow.X || host.X+host.W > remoteRow.X+remoteRow.W ||
+		host.Y < remoteRow.Y || host.Y+host.H > remoteRow.Y+remoteRow.H {
+		t.Fatalf("the Work row does not name the bound host: host=%+v row=%+v texts=%q",
+			host, remoteRow, tt.Texts())
+	}
+
+	localRow, ok := tt.Find("project row jijm")
+	if !ok {
+		t.Fatalf("the local project row is missing: %q", tt.Texts())
+	}
+	local, ok := tt.Find("local")
+	if !ok || local.X < localRow.X || local.X+local.W > localRow.X+localRow.W ||
+		local.Y < localRow.Y || local.Y+local.H > localRow.Y+localRow.H {
+		t.Fatalf("the local project row does not read local: local=%+v row=%+v texts=%q",
+			local, localRow, tt.Texts())
+	}
+}
+
+// TestProjectModalRowFlagsUnpairedRemoteHost is the modal's side of the
+// dead-binding signal: a project bound to a host that is no longer in
+// hosts.json appends 未配对, while the same host name on a paired binding
+// stays plain.
+func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
+	settingsFile(t)
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	writeTestHost(t, svc, orphanHostTestID, "workspace")
+	a := New("")
+	a.localDocs = svc
+	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
+	a.projects = []Project{
+		{ID: "abcdef01", Name: "Work", HostID: orphanHostTestID, Path: "/home/apple115/Work"},
+		{ID: "abcdef02", Name: "box", HostID: remoteHostTestID, Path: "/srv/box"},
+	}
+	a.projectsLoaded = true
+	a.projectModalOpen = true
+	a.sidebarWidth = minSidebarWidth
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+
+	deadRow, ok := tt.Find("project row Work")
+	if !ok {
+		t.Fatalf("the Work row is missing: %q", tt.Texts())
+	}
+	dead, ok := tt.Find("workspace · 未配对")
+	if !ok || dead.X < deadRow.X || dead.X+dead.W > deadRow.X+deadRow.W ||
+		dead.Y < deadRow.Y || dead.Y+dead.H > deadRow.Y+deadRow.H {
+		t.Fatalf("the unpaired Work row does not say 未配对: host=%+v row=%+v texts=%q",
+			dead, deadRow, tt.Texts())
+	}
+
+	liveRow, ok := tt.Find("project row box")
+	if !ok {
+		t.Fatalf("the box row is missing: %q", tt.Texts())
+	}
+	live, ok := tt.Find("workspace")
+	if !ok || live.X < liveRow.X || live.X+live.W > liveRow.X+liveRow.W ||
+		live.Y < liveRow.Y || live.Y+live.H > liveRow.Y+liveRow.H {
+		t.Fatalf("the paired box row does not name the host plainly: host=%+v row=%+v texts=%q",
+			live, liveRow, tt.Texts())
+	}
+	if n := strings.Count(strings.Join(tt.Texts(), "\n"), "未配对"); n != 1 {
+		t.Fatalf("未配对 appears %d times, want only on the unpaired row: %q", n, tt.Texts())
+	}
+}
+
 func TestProjectPaneShowsTheActiveProject(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()

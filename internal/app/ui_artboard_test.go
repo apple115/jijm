@@ -172,26 +172,6 @@ func TestSidebarFilterIsAControl(t *testing.T) {
 	}
 }
 
-func TestMachinesSectionIsIconLed(t *testing.T) {
-	a, tt := artboardSidebarFixture(t)
-	a.machines = []Machine{{Name: "local", Local: true}}
-	tt.Frame()
-	icon, ok := tt.Find("machines section")
-	if !ok {
-		t.Fatalf("machines icon missing: %q", tt.Texts())
-	}
-	label, ok := tt.Find("机器")
-	if !ok || !tt.HasText("机器") {
-		t.Fatalf("machines label is not visible: %q", tt.Texts())
-	}
-	if icon.X+icon.W > label.X {
-		t.Fatalf("machines icon at %.1f is not left of the label at %.1f", icon.X, label.X)
-	}
-	if _, ok := tt.Find("machines section row"); !ok {
-		t.Fatalf("machines section missing: %q", tt.Texts())
-	}
-}
-
 func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
 	if inspectorHeaderHeight != 42 {
 		t.Fatalf("inspector header height = %v, want 42", inspectorHeaderHeight)

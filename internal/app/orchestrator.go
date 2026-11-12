@@ -96,6 +96,26 @@ func (a *App) chatPrompt(c *chatState) (prompt, cwd string, project *Project) {
 	return prompt + ChatPrompt(c.meta), cwd, project
 }
 
+// startPendingChatOrchestrators starts the sidecar for every chat that queued
+// a turn before this App had a run context, so a message typed during startup
+// is delivered once the orchestrator can run. Each chat keeps its pending
+// turns; the ordinary ready flush delivers them exactly once.
+func (a *App) startPendingChatOrchestrators() {
+	if a.runCtx == nil || a.stopping {
+		return
+	}
+	for _, c := range a.chats {
+		if c == nil || len(c.pending) == 0 || c.orch != nil || c.orchStarting || a.chatIsRemote(c) {
+			continue
+		}
+		c.resultErrorShown = false
+		c.orchWorking, c.sending = true, true
+		a.startChatOrchestrator(c)
+		c.sendingGen = c.generation
+	}
+	a.mirrorActive(a.active())
+}
+
 // startChatOrchestrator lazily spawns one chat's SDK sidecar off the UI
 // thread. Its project supplies the system prompt and working directory;
 // its session id is resumed when present.
@@ -108,6 +128,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	}
 	c.orchStarting = true
 	c.orchErr = ""
+	c.orchClosed = false
 
 	prompt, cwd, project := a.chatPromptBase(c)
 	// The chat scope is captured here so the goroutine never reads a.meta of
@@ -253,6 +274,20 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	c.modePending = false
 	// A start that never produced a sidecar cannot answer an approval card.
 	a.expirePermissionCardsFor(c)
+	// A document executor turn that failed on the resume while starting is
+	// recovered like a failed turn: forget the id and run the item once on a
+	// fresh sidecar. There is no person to offer "开始新会话" to, and leaving
+	// the item running would block the chat's queue.
+	if turn := a.chatExec.active[c.meta.ID]; turn != nil && turn.attempt <= 1 &&
+		resumeFailure(resume, err.Error()) {
+		for _, pending := range c.pending {
+			if pending.exec == nil {
+				a.markUndeliveredFor(c, pending.id)
+			}
+		}
+		a.recoverChatExecSession(c, turn)
+		return
+	}
 	action := chatActionOpenLog
 	switch {
 	case resumeFailure(resume, err.Error()):
@@ -299,10 +334,12 @@ func resumeFailure(resume, text string) bool {
 	return false
 }
 
-// startNewSessionFor drops the chat's saved SDK session id and starts a
-// fresh sidecar. The old chat history stays on screen; only the SDK's
-// continuation is gone.
-func (a *App) startNewSessionFor(c *chatState) {
+// forgetChatSession clears every in-process copy of one chat's SDK session
+// id, including the legacy settings fallback, and saves the chat list. A
+// host that clears the id must also write chat.session to the workspace
+// document (ClearChatSession); that path is separate because only the
+// document makes the change survive a restart.
+func (a *App) forgetChatSession(c *chatState) {
 	if c == nil {
 		return
 	}
@@ -313,6 +350,16 @@ func (a *App) startNewSessionFor(c *chatState) {
 	a.restoreSessionID = ""
 	queueSettings(func(s *settingsState) { s.SessionID = "" })
 	a.saveChats()
+}
+
+// startNewSessionFor drops the chat's saved SDK session id and starts a
+// fresh sidecar. The old chat history stays on screen; only the SDK's
+// continuation is gone.
+func (a *App) startNewSessionFor(c *chatState) {
+	if c == nil {
+		return
+	}
+	a.forgetChatSession(c)
 	c.orchErr = ""
 	c.resultErrorShown = false
 	a.mirrorActive(c)
@@ -692,16 +739,26 @@ func (a *App) syncOrchestratorProject() {
 	}
 
 	// A deleted project must not stay bound to any chat, not only the one
-	// on screen.
+	// on screen. A project this replica's list merely lacks is not deleted:
+	// the list can be stale, and clearing here wrote the empty binding back
+	// to every replica (the host that ungrouped Work's chats had not
+	// refreshed its list since it started). Only the workspace tombstone may
+	// unbind; an unknown id asks for a document read instead.
 	changed := false
+	stale := false
 	for _, ch := range a.chats {
 		if ch.meta.ProjectID == "" {
 			continue
 		}
-		if _, ok := a.projectByID(ch.meta.ProjectID); !ok {
+		if _, ok := a.projectByID(ch.meta.ProjectID); ok {
+			continue
+		}
+		if a.projectTombstoned(ch.meta.ProjectID) {
 			ch.meta.ProjectID = ""
 			changed = true
+			continue
 		}
+		stale = true
 	}
 	if a.selectedProjectID != "" {
 		if _, ok := a.projectByID(a.selectedProjectID); !ok {
@@ -709,6 +766,11 @@ func (a *App) syncOrchestratorProject() {
 			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
 			changed = true
 		}
+	}
+	if stale {
+		// Read the document again. A version change installs the list and
+		// this pass runs again with the row that was missing.
+		a.refreshProjects()
 	}
 	if changed {
 		a.persistActiveProject()
@@ -723,6 +785,13 @@ func (a *App) syncOrchestratorProject() {
 		a.syncChatOrchestratorProject(ch)
 		a.replayChatHistory(ch)
 	}
+}
+
+// projectTombstoned reports whether the workspace document itself marks one
+// project deleted. A project missing from the loaded list is not enough: that
+// list can be stale, and only the document's tombstone may unbind a chat.
+func (a *App) projectTombstoned(projectID string) bool {
+	return a.localDocs != nil && a.localDocs.ProjectDeleted(projectID)
 }
 
 // syncChatOrchestratorProject restarts an idle sidecar whose prompt does
@@ -961,7 +1030,15 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 			a.appendOrchErrorFor(c, c.orchErr, action)
 		}
 	case "closed":
-		// The reader loop's close callback adds the one notice.
+		// The sidecar's SDK session ended. Its process can linger on stdin,
+		// so Events never closes and this frame is the only signal that the
+		// chat has no orchestrator left. Settle a claimed item and reap the
+		// process; the reader loop's final callback is then a no-op.
+		old := c.orch
+		a.onChatOrchestratorClosed(c)
+		if old != nil {
+			go func() { _ = old.Close() }()
+		}
 	}
 	a.mirrorActive(c)
 }
@@ -977,6 +1054,13 @@ func (a *App) onOrchestratorClosed() {
 }
 
 func (a *App) onChatOrchestratorClosed(c *chatState) {
+	if c == nil || c.orchClosed {
+		// Already settled: the closed frame reaches this first when the
+		// process outlives its SDK session. A second pass would duplicate
+		// the exit notice and could clobber a replacement sidecar.
+		return
+	}
+	c.orchClosed = true
 	c.orch = nil
 	c.orchWorking = false
 	c.orchStarting = false
@@ -1001,10 +1085,10 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	if c.orchErr == "" {
 		c.orchErr = "Claude 编排器已退出"
 	}
-	// A document item claimed for the dead sidecar is not silently retried:
-	// an accepted turn is done, one the sidecar never took is an error the
-	// phone can retry. It leaves the pending queue so a restart does not run
-	// the same claim twice.
+	// A document item claimed for the dead sidecar never finishes: its
+	// turn_end cannot arrive, so it settles as an error the phone can retry.
+	// It leaves the pending queue so a restart does not run the same claim
+	// twice.
 	a.failPendingChatExec(c, c.orchErr)
 	action := chatActionOpenLog
 	if resumeFailure(c.meta.SessionID, c.orchErr) {
@@ -1017,6 +1101,9 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 		a.notify("后台聊天「"+c.meta.Title+"」的 Claude 编排器已退出："+c.orchErr, true)
 	}
 	a.mirrorActive(c)
+	// Items queued behind the dead sidecar must not wait for an unrelated
+	// document change: the next one starts a fresh sidecar.
+	a.pumpChatExec(c.meta.ID)
 }
 
 // noteChatSession remembers one chat's SDK session id so a restart

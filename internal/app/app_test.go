@@ -43,7 +43,7 @@ func TestEmptyShell(t *testing.T) {
 	}
 }
 
-func TestSnapshotRendersRunsCardsAndMachines(t *testing.T) {
+func TestSnapshotRendersRunRows(t *testing.T) {
 	a := New("")
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
 		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
@@ -58,11 +58,13 @@ func TestSnapshotRendersRunsCardsAndMachines(t *testing.T) {
 	for _, want := range []string{
 		"fix-auth", "review",
 		"t7", "box/t8",
-		"local", "box",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
+	}
+	if tt.HasText("机器") {
+		t.Errorf("the retired machines section is still drawn: %q", tt.Texts())
 	}
 	if len(a.runs) != 2 {
 		t.Fatalf("runs %+v", a.runs)

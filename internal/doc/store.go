@@ -1,10 +1,12 @@
 package doc
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +120,65 @@ func (s *Store) AppendWorkspaceOp(op Op) error {
 // treated as a partial write and ignored.
 func (s *Store) ReadWorkspaceOps() ([]Op, error) {
 	return readOps(s.workspaceOpsPath())
+}
+
+// ReadWorkspaceOpsTail reads at most the last maxBytes of the workspace op
+// log, streaming line by line. It is the bounded history scan the project
+// binding repair uses, not the state load: a window that starts inside a line
+// drops that fragment, and a malformed line is skipped rather than failing
+// the read. maxBytes <= 0 reads the whole log.
+func (s *Store) ReadWorkspaceOpsTail(maxBytes int64) ([]Op, error) {
+	f, err := os.Open(s.workspaceOpsPath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	skipPartial := false
+	if maxBytes > 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if start := info.Size() - maxBytes; start > 0 {
+			// A byte read before the window says whether the window begins on
+			// a line boundary; only a mid-line start drops its first line.
+			if _, err := f.Seek(start-1, io.SeekStart); err != nil {
+				return nil, err
+			}
+			var prev [1]byte
+			if _, err := io.ReadFull(f, prev[:]); err != nil {
+				return nil, err
+			}
+			skipPartial = prev[0] != '\n'
+		}
+	}
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	var ops []Op
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if skipPartial {
+			skipPartial = false
+			continue
+		}
+		if len(line) == 0 {
+			continue
+		}
+		var op Op
+		if err := json.Unmarshal(line, &op); err != nil {
+			continue
+		}
+		ops = append(ops, op)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return ops, nil
 }
 
 // CompactWorkspace writes a fresh snapshot and clears the applied op log.

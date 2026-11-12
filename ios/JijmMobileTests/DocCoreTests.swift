@@ -98,6 +98,68 @@ final class DocCoreTests: XCTestCase {
         XCTAssertEqual(workspace.vv, ["a": UInt64(2), "b": UInt64(1)])
     }
 
+    /// host_id is an ordinary last-writer-wins field on projects and chats:
+    /// a newer rebind wins, a stale old-host write loses, an unrelated update
+    /// leaves the binding alone, and an equal HLC resolves by device.
+    func testHostBindingLWW() throws {
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        func apply(
+            _ device: String, seq: UInt64, ms: Int64, counter: UInt32 = 0,
+            type: String, payload: Payload
+        ) throws {
+            try workspace.apply(Op(
+                v: 1, doc: "workspace", device: device, seq: seq,
+                hlc: HLC(ms: ms, counter: counter), type: type, payload: payload
+            ))
+        }
+
+        try apply("a", seq: 1, ms: 100, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: "h1", name: "site", path: "/p", createdAt: 1000))
+        try apply("a", seq: 2, ms: 101, type: "chat.upsert",
+                  payload: Payload(id: "c1", hostId: "h1", createdAt: 2000, title: "chat", projectId: "p1"))
+
+        // A delayed old-host write from another device loses to the creation.
+        try apply("b", seq: 1, ms: 99, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: "old"))
+        try apply("b", seq: 2, ms: 100, type: "chat.upsert",
+                  payload: Payload(id: "c1", hostId: "old"))
+        XCTAssertEqual(workspace.projects["p1"]?.hostId, "h1")
+        XCTAssertEqual(workspace.chats["c1"]?.hostId, "h1")
+
+        // A rebind with a newer HLC wins on both rows.
+        try apply("a", seq: 3, ms: 102, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: "h2"))
+        try apply("a", seq: 4, ms: 103, type: "chat.upsert",
+                  payload: Payload(id: "c1", hostId: "h2"))
+        XCTAssertEqual(workspace.projects["p1"]?.hostId, "h2")
+        XCTAssertEqual(workspace.chats["c1"]?.hostId, "h2")
+
+        // An unrelated update leaves the binding alone.
+        try apply("a", seq: 5, ms: 104, type: "project.upsert",
+                  payload: Payload(id: "p1", name: "renamed"))
+        try apply("a", seq: 6, ms: 104, counter: 1, type: "chat.upsert",
+                  payload: Payload(id: "c1", title: "renamed"))
+        XCTAssertEqual(workspace.projects["p1"]?.hostId, "h2")
+        XCTAssertEqual(workspace.chats["c1"]?.hostId, "h2")
+
+        // Equal HLC: the greater device id wins, on projects and chats.
+        try apply("a", seq: 7, ms: 105, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: "h3"))
+        try apply("b", seq: 3, ms: 105, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: "h4"))
+        XCTAssertEqual(workspace.projects["p1"]?.hostId, "h4")
+        try apply("a", seq: 8, ms: 106, type: "chat.upsert",
+                  payload: Payload(id: "c1", hostId: "h3"))
+        try apply("b", seq: 4, ms: 106, type: "chat.upsert",
+                  payload: Payload(id: "c1", hostId: "h4"))
+        XCTAssertEqual(workspace.chats["c1"]?.hostId, "h4")
+
+        // An explicit empty binding is a real write.
+        try apply("a", seq: 9, ms: 107, type: "project.upsert",
+                  payload: Payload(id: "p1", hostId: ""))
+        XCTAssertEqual(workspace.projects["p1"]?.hostId, "")
+    }
+
     func testChatTextOrder() throws {
         var chat = ChatDoc(chatId: "c1")
         try chat.apply(Op(

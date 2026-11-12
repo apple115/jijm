@@ -473,7 +473,60 @@ func (a *App) finishChatExecTurn(c *chatState, m claude.Message) {
 		state = "error"
 		errText = sdkErrorText(m.Subtype, "", m.Errors)
 	}
+	if state == "error" && turn.attempt <= 1 && resumeFailure(c.meta.SessionID, errText) {
+		// The session id came from another machine (a migrated chat) and
+		// cannot be resumed here. The item runs once more on a fresh session;
+		// only the first attempt is retried automatically.
+		a.recoverChatExecSession(c, turn)
+		return
+	}
 	a.settleChatExecTurn(c, turn, state, errText)
+}
+
+// recoverChatExecSession requeues one claimed item after the chat's saved
+// SDK session could not be resumed on this host. It forgets the id in every
+// place a restart could read it (workspace document, chat state, settings),
+// writes item.exec=queued for the next attempt, releases the executor slot
+// and replaces the sidecar that carried the stale session. The caller bounds
+// this to the first attempt.
+func (a *App) recoverChatExecSession(c *chatState, turn *chatExecTurn) {
+	if c == nil || turn == nil || a.chatExec.active[c.meta.ID] != turn {
+		return
+	}
+	delete(a.chatExec.active, c.meta.ID)
+	a.forgetChatSession(c)
+	if a.localDocs != nil {
+		if err := a.localDocs.ClearChatSession(c.meta.ID); err != nil {
+			a.notify("清除会话失败："+err.Error(), true)
+		}
+	}
+	// Item.exec=queued makes the normal pump claim the next attempt. The
+	// highest-attempt record stays at the failed attempt so the scan treats
+	// this as a fresh attempt rather than a stale retry to restore.
+	a.writeChatExec(c, turn.itemID, "queued", turn.attempt+1, "")
+	dropPendingExecTurn(c, turn)
+	a.mirrorActive(c)
+	if c.orch != nil || c.orchStarting {
+		// A sidecar that carried the stale id cannot run the retry.
+		a.forceRestartChatOrchestrator(c)
+	}
+	a.pumpChatExec(c.meta.ID)
+}
+
+// dropPendingExecTurn removes one claimed executor turn from the pending
+// queue so a retry cannot deliver the same message twice.
+func dropPendingExecTurn(c *chatState, turn *chatExecTurn) {
+	if c == nil || turn == nil {
+		return
+	}
+	kept := c.pending[:0]
+	for _, pending := range c.pending {
+		if pending.exec == turn {
+			continue
+		}
+		kept = append(kept, pending)
+	}
+	c.pending = kept
 }
 
 // settleChatExecTurn writes the terminal state of one claimed item and
@@ -531,27 +584,20 @@ func (a *App) updateChatExecRow(c *chatState, itemID, state string, attempt int,
 }
 
 // failPendingChatExec resolves the active item of a chat whose sidecar could
-// not start or went away. A turn the sidecar accepted is done, matching the
-// live path; one it never took becomes an error and leaves the pending queue,
-// so it only runs again when the person retries.
+// not start or went away. Even a turn the sidecar took is an error: its
+// turn_end will never arrive, so the item did not finish and the phone must
+// be able to retry it. The claim leaves the pending queue, so a restart does
+// not deliver the same item twice.
 func (a *App) failPendingChatExec(c *chatState, closeErr string) {
 	turn := a.chatExec.active[c.meta.ID]
 	if turn == nil {
 		return
 	}
-	state, errText := "error", closeErr
-	if turn.accepted.Load() {
-		state, errText = "done", ""
+	if closeErr == "" {
+		closeErr = "Claude 编排器已退出"
 	}
-	a.settleChatExecTurn(c, turn, state, errText)
-	kept := c.pending[:0]
-	for _, pending := range c.pending {
-		if pending.exec == turn {
-			continue
-		}
-		kept = append(kept, pending)
-	}
-	c.pending = kept
+	a.settleChatExecTurn(c, turn, "error", closeErr)
+	dropPendingExecTurn(c, turn)
 }
 
 // chatTurnInFlight reports whether the notification tracker believes a turn

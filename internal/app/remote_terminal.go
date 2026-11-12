@@ -466,11 +466,35 @@ func (a *App) pushRemoteTerminalKeys(key string) {
 
 // remoteTerminalPanelView is the Terminal tab for a remote chat: a head that
 // names the host and run, then the host's plain-text screen or the state its
-// link is in.
+// link is in. A chat with no run follows the host's personal shell instead,
+// so the tab stays usable rather than claiming there is no terminal.
 func (a *App) remoteTerminalPanelView(c *ui.Context) {
 	a.syncRemoteTerminal()
+	a.syncRemoteShell()
+	if a.remoteTerminalHostShell() {
+		if !a.shell.remote.live {
+			// The tab is the person's way into this shell; take the keyboard
+			// once its screen arrives.
+			a.shell.wantFocus = true
+		}
+		a.remoteTerminalShellHead(c)
+		a.remoteShellBody(c)
+		return
+	}
 	a.remoteTerminalHead(c)
 	a.remoteTerminalBody(c)
+}
+
+// remoteTerminalHostShell reports whether the Terminal tab falls back to the
+// host's personal shell: the link is online and the chat has no run to
+// follow. Until the link delivers its first projection no run is claimed, so
+// the tab waits rather than switching terminals.
+func (a *App) remoteTerminalHostShell() bool {
+	l := a.remoteChatLink()
+	if l == nil || l.State() != remoteChatOnline || !l.projected() {
+		return false
+	}
+	return a.remoteTerminalRunID(l) == ""
 }
 
 func (a *App) remoteTerminalHead(c *ui.Context) {
@@ -509,23 +533,68 @@ func (a *App) remoteTerminalStatusGlyph(c *ui.Context) {
 	}
 }
 
+// remoteTerminalShellHead heads the host shell the Terminal tab falls back
+// to: the host, the shell's own state, and the controls that restart it.
+func (a *App) remoteTerminalShellHead(c *ui.Context) {
+	t := c.Theme()
+	st := &a.shell.remote
+	host := a.remoteChatHostLabel(a.active())
+	status := a.remoteShellStatusText()
+	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconPrompt).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
+			Label("remote terminal host " + host)
+		if st.status.Cwd != "" {
+			terminalChip(c, st.status.Cwd)
+		}
+		ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(status)
+		ui.Spacer(c)
+		if st.watching && a.remoteShellCanStart() {
+			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("start remote shell").
+				Tooltip("在 " + host + " 上启动 Shell")
+			b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
+			}
+			b.Children(func() {
+				ui.Text(c, "启动").FontSize(12).TextColor(t.Accent)
+			})
+			if b.Clicked() {
+				a.startRemoteShell()
+			}
+		}
+		iconButton(c, iconRefresh, "restart shell", "重启远端 Shell", !st.watching,
+			a.restartRemoteShell)
+		iconButton(c, iconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
+	})
+}
+
 func (a *App) remoteTerminalBody(c *ui.Context) {
 	t := c.Theme()
 	st := &a.terminal.remote
 	host := a.remoteChatHostLabel(a.active())
-	l := a.remoteChatLink()
-	if l == nil || l.State() != remoteChatOnline {
-		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote terminal offline").Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(22).TextColor(t.TextMuted)
+	health := a.remoteChatHealth()
+	if !health.Online() {
+		color := t.Warning
+		if health.Connecting() {
+			color = t.TextMuted
+		}
+		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote terminal host status").Children(func() {
+			ui.Icon(c, iconTerminal).FontSize(22).TextColor(color)
 			ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, "host 离线").FontSize(12).TextColor(t.Warning)
+			ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+			if health.Err != "" {
+				ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+					MaxWidth(320).Tooltip(health.Err)
+			}
 		})
 		return
 	}
 	if st.runID == "" {
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(26).TextColor(t.TextMuted)
-			ui.Text(c, "此会话还没有运行终端").FontSize(12).TextColor(t.TextMuted)
+			a.spinner(c, "remote terminal", t.TextMuted)
+			ui.Text(c, "正在读取 "+host+" 的终端").FontSize(12).TextColor(t.TextMuted)
 		})
 		return
 	}

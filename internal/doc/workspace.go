@@ -184,9 +184,11 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 		proj.Fields = make(map[string]Stamp)
 	}
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	if proj.HostID == "" && p.HostID != nil && *p.HostID != "" {
+	// host_id is an ordinary last-writer-wins field: a reinstalled host
+	// mints a new id, and an explicit rebind must reach every replica. An
+	// empty value is a real write too (the legacy local binding).
+	if p.HostID != nil && setField(proj.Fields, "host_id", stamp) {
 		proj.HostID = *p.HostID
-		proj.Fields["host_id"] = stamp
 	}
 	if p.Name != nil && setField(proj.Fields, "name", stamp) {
 		proj.Name = *p.Name
@@ -232,9 +234,9 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 		chat.Fields = make(map[string]Stamp)
 	}
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	if chat.HostID == "" && p.HostID != nil && *p.HostID != "" {
+	// See applyProjectUpsert: the binding follows the newest write.
+	if p.HostID != nil && setField(chat.Fields, "host_id", stamp) {
 		chat.HostID = *p.HostID
-		chat.Fields["host_id"] = stamp
 	}
 	if p.Title != nil && setField(chat.Fields, "title", stamp) {
 		chat.Title = *p.Title

@@ -32,6 +32,12 @@ type Project struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Machine string `json:"machine,omitempty"`
+	// HostID is the jijm host that owns the project, read from the
+	// workspace document row. The document is the source of truth for the
+	// binding: it travels in the DocGet read shape (projectsWireDoc) and
+	// never in the projects document SaveProjects writes, so a settings or
+	// projects write cannot invent one.
+	HostID  string `json:"-"`
 	Path    string `json:"path"`
 	Created int64  `json:"created"`
 }
@@ -48,6 +54,33 @@ func (p Project) Host() string {
 // projectsDoc is the value stored under ProjectsDoc.
 type projectsDoc struct {
 	Projects []Project `json:"projects"`
+}
+
+// projectsWireDoc is the document shape DocGet returns and LoadProjects
+// decodes: the persisted project fields plus the workspace-owned host
+// binding. SaveProjects writes projectsDoc, whose Project has no host_id
+// field, so an ordinary projects save can never invent a binding and the
+// legacy hc document never gains one.
+type projectsWireDoc struct {
+	Projects []projectWire `json:"projects"`
+}
+
+// projectWire is one project on the read path. The embedded Project keeps
+// the persisted shape; HostID is the binding only the workspace document
+// owns, so it travels beside the persisted fields rather than inside them.
+type projectWire struct {
+	Project
+	HostID string `json:"host_id,omitempty"`
+}
+
+// projectWireList maps a project projection to the read shape, carrying the
+// workspace host binding the persisted project fields never hold.
+func projectWireList(projects []Project) []projectWire {
+	out := make([]projectWire, len(projects))
+	for i, p := range projects {
+		out[i] = projectWire{Project: p, HostID: p.HostID}
+	}
+	return out
 }
 
 // DocStore is the part of *hc.Client project storage needs. It is an
@@ -78,12 +111,14 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 			len(raw), projectsDocLimit)
 	}
 
-	var doc projectsDoc
+	var doc projectsWireDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, version, fmt.Errorf("decode projects: %w", err)
 	}
-	for i := range doc.Projects {
-		p := &doc.Projects[i]
+	var projects []Project
+	for _, wire := range doc.Projects {
+		p := wire.Project
+		p.HostID = strings.TrimSpace(wire.HostID)
 		p.ID = strings.TrimSpace(p.ID)
 		p.Name = strings.TrimSpace(p.Name)
 		p.Machine = strings.TrimSpace(p.Machine)
@@ -91,8 +126,9 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 		if p.Name == "" && p.Path != "" {
 			p.Name = filepath.Base(p.Path)
 		}
+		projects = append(projects, p)
 	}
-	return doc.Projects, version, nil
+	return projects, version, nil
 }
 
 // SaveProjects writes the list with the version LoadProjects returned. A

@@ -56,7 +56,17 @@ export function query({prompt, options}) {
       if (text === 'init') init();
       else if (text === 'change' || text === 'empty') push({type:'system',subtype:'commands_changed',commands:text === 'empty' ? [] : replacement,uuid:'change-id',session_id:'test-session'});
       else if (text === 'release commands') releaseCommands?.(commands);
-      else if (text === 'options') push({type:'test_options',options,has_can_use_tool:typeof options.canUseTool === 'function'});
+      else if (text === 'options') push({type:'test_options',options,has_can_use_tool:typeof options.canUseTool === 'function',has_hook:typeof options.hooks?.PreToolUse?.[0]?.hooks?.[0] === 'function'});
+      else if (typeof text === 'string' && text.startsWith('hook ')) {
+        // Drive the same PreToolUse hook the SDK runs before the Bash
+        // analyser. The command follows the prefix verbatim.
+        const hook = options.hooks?.PreToolUse?.find(entry => entry.matcher === 'Bash')?.hooks?.[0];
+        const command = text.slice('hook '.length);
+        const result = hook
+          ? await hook({hook_event_name:'PreToolUse', tool_name:'Bash', tool_input:{command}, tool_use_id:'call_hook'}, 'call_hook', {signal:new AbortController().signal})
+          : null;
+        push({type:'test_hook_result', command, result});
+      }
       else if (text === 'permission ask' || text === 'permission abort') {
         const controller = new AbortController();
         if (text === 'permission abort') setTimeout(() => controller.abort(), 30);
@@ -86,6 +96,15 @@ export function query({prompt, options}) {
           }],
         }, {signal: controller.signal, toolUseID: 'call_question'});
         push({type:'test_question_result',result});
+      }
+      else if (text === 'permission hc' || text === 'permission read') {
+        const hc = text === 'permission hc';
+        const result = await options.canUseTool(
+          hc ? 'Bash' : 'Read',
+          hc ? {command:'hc run --bg --label jijm.run=$(hc exec openssl rand -hex 8) jijm-claude "do it"'} : {file_path:'README.md'},
+          {},
+        );
+        push({type:'test_permission_result',result});
       }
       else if (text === 'permission mcp' || text === 'permission browser tool') {
         const browser = text === 'permission browser tool';
@@ -618,7 +637,7 @@ test("set_permission_mode reports SDK failure and leaves turns usable", async t 
 
 test("canUseTool forwards permission_request and resolves one-time allow and deny", async t => {
   const c = await launch(t);
-  start(c);
+  start(c, {permission_mode: 'default'});
   await c.wait(f => f.type === 'models');
   c.turn('permission ask');
   const first = await c.wait(f => f.type === 'permission_request');
@@ -647,9 +666,132 @@ test("canUseTool forwards permission_request and resolves one-time allow and den
   });
 });
 
-test("AskUserQuestion forwards structured questions and resolves the chosen answers", async t => {
+// hcOnly is the command corpus the PreToolUse hook must settle itself. The
+// inline run id is the shape the orchestrator's prompt used to recommend and
+// the reason the hook exists: allowedTools alone cannot match it.
+const hcOnly = [
+  'hc exec openssl rand -hex 8',
+  'hc run --bg --no-parent --name p --cwd /tmp --label jijm.run=$(hc exec openssl rand -hex 8) --label jijm.kind=claude jijm-claude "do it"',
+  'hc wait t7 && hc read t7 --lines 20',
+  'hc wait t7 || hc get t7',
+  'hc get t7; hc read t7',
+  'hc read t7 | hc send t7 "x"',
+  'hc run --label jijm.kind=claude jijm-claude "a b; c"',
+  '/opt/hc/bin/hc send t7 "hello"',
+  'hc run --label jijm.run=$(hc exec openssl rand -hex 8; hc exec openssl rand -hex 8) jijm-claude "x"',
+  'hc run "$(hc exec openssl rand -hex 8)" jijm-claude "x"',
+  'hc',
+];
+const notHc = [
+  'rm -rf /',
+  'git status',
+  'cd /tmp && git status',
+  'hc get t7 && rm -rf /',
+  'hc get t7; git status',
+  'hc get t7 | sh',
+  'hc get t7 > /tmp/out',
+  'hc get t7 < /tmp/in',
+  'hc get t7 & rm -rf /',
+  'hc get t7 `id`',
+  'hc run $(git status)',
+  'hc run --label jijm.run=$(rm -rf /) jijm-claude "x"',
+  '$(rm -rf /) hc get t7',
+  'hc\\ run',
+  '"hc" get t7',
+];
+
+test("the Bash hook pre-approves only hc-only commands in every permission mode", async t => {
+  for (const permission_mode of [undefined, 'dontAsk', 'default', 'acceptEdits', 'plan', 'auto']) {
+    const c = await launch(t);
+    start(c, permission_mode ? {permission_mode} : {});
+    c.turn('options');
+    const {has_hook} = (await c.wait(f => f.event?.type === 'test_options')).event;
+    assert.equal(has_hook, true, `no Bash hook for ${permission_mode || 'default startup'}`);
+
+    // The full corpus runs under dontAsk and default; the other modes prove
+    // the inline run-id form and a denial are mode-independent.
+    const allowed = permission_mode === 'acceptEdits' || permission_mode === 'plan' || permission_mode === 'auto'
+      ? [hcOnly[1]]
+      : hcOnly;
+    const denied = permission_mode === 'acceptEdits' || permission_mode === 'plan' || permission_mode === 'auto'
+      ? ['rm -rf /']
+      : notHc;
+    for (const command of allowed) {
+      c.turn('hook ' + command);
+      const result = (await c.wait(f => f.event?.type === 'test_hook_result' && f.event.command === command)).event.result;
+      assert.equal(result?.hookSpecificOutput?.permissionDecision, 'allow', `denied: ${command}`);
+    }
+    for (const command of denied) {
+      c.turn('hook ' + command);
+      const result = (await c.wait(f => f.event?.type === 'test_hook_result' && f.event.command === command)).event.result;
+      assert.deepEqual(result, {}, `unexpected decision for: ${command}`);
+    }
+    assert.ok(!c.frames.some(f => f.type === 'permission_request'), 'the hook asked the person');
+  }
+});
+
+test("dontAsk denies non-hc tools without a card while asking modes forward them", async t => {
   const c = await launch(t);
   start(c);
+  await c.wait(f => f.type === 'models');
+
+  const results = () => c.frames.filter(f => f.event?.type === 'test_permission_result').map(f => f.event.result);
+  c.turn('permission ask');
+  await c.wait(() => results().length === 1);
+  assert.deepEqual(results()[0], {
+    behavior: 'deny',
+    message: "Permission to use Bash has been denied because Claude Code is running in don't ask mode.",
+    decisionClassification: 'user_reject',
+  });
+  assert.ok(!c.frames.some(f => f.type === 'permission_request'));
+
+  c.turn('permission read');
+  await c.wait(() => results().length === 2);
+  assert.equal(results()[1].behavior, 'deny');
+  assert.equal(results()[1].message,
+    "Permission to use Read has been denied because Claude Code is running in don't ask mode.");
+
+  // hc-only Bash is pre-approved even when the callback is reached directly.
+  c.turn('permission hc');
+  await c.wait(() => results().length === 3);
+  assert.equal(results()[2].behavior, 'allow');
+  assert.ok(!c.frames.some(f => f.type === 'permission_request'));
+
+  // A live switch to an asking mode starts forwarding requests.
+  c.send({type: 'set_permission_mode', mode: 'default', request_id: 21});
+  await c.wait(f => f.type === 'permission_mode' && f.request_id === 21);
+  c.turn('permission ask');
+  const ask = await c.wait(f => f.type === 'permission_request');
+  c.send({type: 'permission_decision', request_id: ask.request_id, behavior: 'allow'});
+  await c.wait(() => results().length === 4);
+  assert.equal(results()[3].behavior, 'allow');
+
+  // And switching back denies again without a new card.
+  c.send({type: 'set_permission_mode', mode: 'dontAsk', request_id: 22});
+  await c.wait(f => f.type === 'permission_mode' && f.request_id === 22);
+  const cards = c.frames.filter(f => f.type === 'permission_request').length;
+  c.turn('permission ask');
+  await c.wait(() => results().length === 5);
+  assert.equal(results()[4].behavior, 'deny');
+  assert.equal(c.frames.filter(f => f.type === 'permission_request').length, cards);
+});
+
+test("every asking mode still forwards a non-hc approval to the person", async t => {
+  for (const permission_mode of ['default', 'acceptEdits', 'plan', 'auto']) {
+    const c = await launch(t);
+    start(c, {permission_mode});
+    await c.wait(f => f.type === 'models');
+    c.turn('permission ask');
+    const ask = await c.wait(f => f.type === 'permission_request');
+    assert.equal(ask.tool_name, 'Bash');
+    c.send({type: 'permission_decision', request_id: ask.request_id, behavior: 'deny'});
+    await c.wait(f => f.event?.type === 'test_permission_result');
+  }
+});
+
+test("AskUserQuestion forwards structured questions and resolves the chosen answers", async t => {
+  const c = await launch(t);
+  start(c, {permission_mode: 'default'});
   await c.wait(f => f.type === 'models');
   c.turn('question ask');
   const asked = await c.wait(f => f.type === 'question_request');
@@ -693,7 +835,7 @@ test("AskUserQuestion forwards structured questions and resolves the chosen answ
 
 test("an unanswered question expires on abort and leaves the approval path unchanged", async t => {
   const c = await launch(t);
-  start(c);
+  start(c, {permission_mode: 'default'});
   await c.wait(f => f.type === 'models');
   c.turn('question abort');
   const asked = await c.wait(f => f.type === 'question_request');
@@ -712,7 +854,7 @@ test("an unanswered question expires on abort and leaves the approval path uncha
 
 test("canUseTool hard-denies every MCP tool except the built-in tools without asking", async t => {
   const c = await launch(t);
-  start(c);
+  start(c, {permission_mode: 'default'});
   await c.wait(f => f.type === 'models');
   // Servers added at runtime or contributed by project settings are absent
   // from the startup disallowedTools list. The callback itself must deny them
@@ -769,7 +911,7 @@ test("canUseTool hard-denies every MCP tool except the built-in tools without as
 
 test("aborting or closing a pending approval resolves deny and sends permission_expired", async t => {
   const aborted = await launch(t);
-  start(aborted);
+  start(aborted, {permission_mode: 'default'});
   await aborted.wait(f => f.type === 'models');
   aborted.turn('permission abort');
   const first = await aborted.wait(f => f.type === 'permission_request');
@@ -778,7 +920,7 @@ test("aborting or closing a pending approval resolves deny and sends permission_
   assert.equal(aborted.frames.find(f => f.event?.type === 'test_permission_result').event.result.behavior, 'deny');
 
   const closed = await launch(t);
-  start(closed);
+  start(closed, {permission_mode: 'default'});
   await closed.wait(f => f.type === 'models');
   closed.turn('permission ask');
   const second = await closed.wait(f => f.type === 'permission_request');

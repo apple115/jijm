@@ -191,12 +191,17 @@ func TestMobileFilesRejectsEscapes(t *testing.T) {
 		filepath.Join(root, "hello.txt"),
 		"escape.txt",         // symlink to a file outside the root
 		"outside/secret.txt", // through a symlinked directory outside the root
-		"src",                // a directory is not readable as a file
 	} {
 		result, err := a.FilesRead("proj", path)
 		if !errors.Is(err, remote.ErrFileInvalid) {
 			t.Fatalf("read %q: result = %+v, err = %v, want ErrFileInvalid", path, result, err)
 		}
+	}
+
+	// A directory is not an escape: it is reported as non-regular so the
+	// client can browse it instead of treating it as a failed read.
+	if _, err := a.FilesRead("proj", "src"); !errors.Is(err, remote.ErrFileNotRegular) {
+		t.Fatalf("read directory: err = %v, want ErrFileNotRegular", err)
 	}
 
 	for _, dir := range []string{"../", "outside", "src/../.."} {

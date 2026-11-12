@@ -148,6 +148,7 @@ func (a *App) applyMigratedDocuments() {
 	a.projectsEpoch++
 	a.projectsLoading = false
 	a.projectSaving = false
+	a.projectSaveSeq++
 	a.chatsLoadSeq++
 	a.chatsLoading = false
 	a.chatsSaveSeq++

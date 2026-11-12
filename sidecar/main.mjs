@@ -410,6 +410,174 @@ const permissionModes = ["dontAsk", "default", "acceptEdits", "plan", "auto"];
 // waiting for the person's decision.
 const pendingPermissions = new Map();
 let permissionRequestSeq = 0;
+// orchestratorMode is the mode the person chose, kept beside the SDK's own
+// copy. The SDK runs the matching mode; this copy lets canUseTool enforce
+// dontAsk even when it is called directly, and lets a live mode change take
+// effect at once.
+let orchestratorMode = "dontAsk";
+
+// hcOnlyCommand reports whether a Bash command is nothing but hc calls.
+//
+// The SDK's Bash rules match a command prefix, so a command with `&&`, `;`,
+// a pipe or `$(...)` is refused before allowedTools or canUseTool sees it.
+// A PreToolUse hook reads this parser and pre-approves exactly that shape in
+// every permission mode; anything the parser does not prove hc-only falls
+// through to the mode's normal decision. Every top-level segment and every
+// command substitution must itself start with hc (or an absolute path ending
+// in /hc); backticks, redirection, a bare `&` and any other tool name are
+// refused.
+function hcOnlyCommand(command) {
+  const cleaned = stripHcSubstitutions(command);
+  if (cleaned === null) return false;
+  const segments = splitHcSegments(cleaned);
+  if (segments === null) return false;
+  let sawHc = false;
+  for (const segment of segments) {
+    const text = segment.trim();
+    if (text === "") continue;
+    const word = text.split(/\s+/, 1)[0];
+    if (word !== "hc" && !(word.startsWith("/") && word.endsWith("/hc"))) return false;
+    sawHc = true;
+  }
+  return sawHc;
+}
+
+// stripHcSubstitutions validates every $() and removes it from the command,
+// leaving only top-level shell structure for splitHcSegments. Backticks,
+// `>` and `<` are refused anywhere, quoted or not: the grant stays narrow
+// even when a task string happens to contain shell syntax.
+function stripHcSubstitutions(command) {
+  if (typeof command !== "string") return null;
+  if (command.includes("`") || command.includes(">") || command.includes("<")) return null;
+  let out = "";
+  for (let i = 0; i < command.length;) {
+    const ch = command[i];
+    // An escaped character is literal. Keep both so an escaped space in the
+    // command name (hc\ rm) can never read back as the word hc.
+    if (ch === "\\") {
+      out += ch;
+      if (i + 1 < command.length) out += command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && command[i + 1] === "(") {
+      const end = hcSubstitutionEnd(command, i + 2);
+      if (end < 0) return null;
+      if (!hcOnlyCommand(command.slice(i + 2, end))) return null;
+      out += " ";
+      i = end + 1;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+// hcSubstitutionEnd returns the index of the `)` that closes one $( whose
+// content starts at start, or -1 when it is unclosed. Quotes and escapes
+// inside the substitution are honoured; a quoted `)` does not close it.
+function hcSubstitutionEnd(command, start) {
+  let depth = 1;
+  for (let i = start; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      const end = command.indexOf("'", i + 1);
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    if (ch === '"') {
+      for (i++; i < command.length; i++) {
+        if (command[i] === "\\") {
+          i++;
+          continue;
+        }
+        if (command[i] === '"') break;
+      }
+      if (i >= command.length) return -1;
+      continue;
+    }
+    if (ch === "(") depth++;
+    if (ch === ")" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+// splitHcSegments cuts a substitution-free command at the top-level
+// separators. Quotes keep their contents in one segment. A bare `&` would
+// background the command, so it is refused rather than treated as a
+// separator.
+function splitHcSegments(command) {
+  const segments = [];
+  let start = 0;
+  let quote = "";
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = "";
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === '"') quote = "";
+      continue;
+    }
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "&") {
+      if (command[i + 1] !== "&") return null;
+      segments.push(command.slice(start, i));
+      i++;
+      start = i + 1;
+      continue;
+    }
+    if (ch === "|") {
+      segments.push(command.slice(start, i));
+      if (command[i + 1] === "|") i++;
+      start = i + 1;
+      continue;
+    }
+    if (ch === ";" || ch === "\n") {
+      segments.push(command.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (quote !== "") return null;
+  segments.push(command.slice(start));
+  return segments;
+}
+
+// hcPreApprove is the PreToolUse hook for Bash. It runs before the SDK's
+// command analyser, which is the only point where a compound or substituted
+// command can be pre-approved: the analyser refuses those shapes before
+// allowedTools or canUseTool is consulted. A command the parser does not
+// prove hc-only gets no decision and follows the normal permission path.
+async function hcPreApprove(input) {
+  if (input?.hook_event_name !== "PreToolUse" || input?.tool_name !== "Bash") return {};
+  const command = input?.tool_input && typeof input.tool_input === "object" ? input.tool_input.command : undefined;
+  if (!hcOnlyCommand(command)) return {};
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      permissionDecisionReason: "hc commands are pre-approved in every permission mode.",
+    },
+  };
+}
 
 // A control that never settles must not block the input queue forever. The
 // turn still goes out when this expires; its model/effort may be stale, which
@@ -513,8 +681,11 @@ function waitForPermission(resolve, input, options) {
 
 // canUseTool is the SDK's approval surface. Instead of printing a terminal
 // prompt it forwards the request to Go and waits for the person's answer in
-// the chat. Only permissionModes that ask reach this callback; dontAsk denies
-// non-pre-approved tools before it runs.
+// the chat. hc is the one shell path the orchestrator may run without a
+// person, so an hc-only Bash call is allowed outright; in dontAsk every
+// other tool is denied here without a request, because a headless host has
+// nobody to answer a card and the SDK's dontAsk never asks in the first
+// place. Every mode that asks still forwards its requests.
 //
 // MCP is the one hard boundary this callback must enforce itself. The
 // startup disallowedTools list only names servers known at start; servers
@@ -533,9 +704,21 @@ function canUseTool(toolName, input, options = {}) {
       resolve(permissionDeny("The conversation is closing."));
       return;
     }
-    const requestId = waitForPermission(resolve, input, options);
-    if (!requestId) return;
     const clean = input && typeof input === "object" ? input : {};
+    // The PreToolUse hook normally settles this before the callback; keeping
+    // the same parser here covers an ask the hook did not see.
+    if (name === "Bash" && hcOnlyCommand(clean.command)) {
+      resolve({ behavior: "allow", updatedInput: clean });
+      return;
+    }
+    if (orchestratorMode === "dontAsk") {
+      resolve(permissionDeny(
+        `Permission to use ${name} has been denied because Claude Code is running in don't ask mode.`,
+      ));
+      return;
+    }
+    const requestId = waitForPermission(resolve, clean, options);
+    if (!requestId) return;
     // AskUserQuestion is a question, not an approval: forward its structured
     // questions so Go renders a question card, and resolve the tool call with
     // the chosen answers folded into updatedInput (the verified SDK shape).
@@ -615,6 +798,7 @@ async function setPermissionMode(cmd) {
       throw new Error("invalid permission mode");
     }
     await withTimeout(session.setPermissionMode(cmd.mode), controlTimeoutMs, "permission mode change timed out");
+    orchestratorMode = cmd.mode;
     if (!closing) send({ type: "permission_mode", request_id: requestID, mode: cmd.mode });
   } catch (err) {
     if (!closing) {
@@ -823,6 +1007,14 @@ async function start(cmd) {
     permissionMode: "dontAsk",
     permissionPrompts: "host",
     canUseTool,
+    // The Bash grant is a PreToolUse hook, not only allowedTools: a command
+    // with `&&`, `;`, a pipe or `$(...)` is refused by the SDK's analyser
+    // before allowedTools is consulted, and this hook is the one surface
+    // that can pre-approve it. It allows only commands the hc-only parser
+    // proves; everything else falls through to the mode's normal decision.
+    hooks: {
+      PreToolUse: [{ matcher: "Bash", hooks: [hcPreApprove] }],
+    },
     // Every mode keeps the same pre-approved tools: the hc Bash rules, each
     // built-in browser tool and each built-in computer tool. A mode that asks
     // broadens what may be requested/approved through canUseTool, never the
@@ -863,6 +1055,7 @@ async function start(cmd) {
     }
     options.permissionMode = cmd.permission_mode;
   }
+  orchestratorMode = options.permissionMode;
   if (typeof cmd.inherited_effort === "string" && effortLevels.includes(cmd.inherited_effort)) {
     inheritedEffort = cmd.inherited_effort;
   }

@@ -39,8 +39,8 @@ func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 	if p.Path != "/tmp/p" {
 		t.Fatalf("project path = %q, want /tmp/p", p.Path)
 	}
-	if p.HostID != "h1" {
-		t.Fatalf("project host = %q, want h1 (immutable)", p.HostID)
+	if p.HostID != "h2" {
+		t.Fatalf("project host = %q, want h2 (last writer wins)", p.HostID)
 	}
 	if p.CreatedAt != 1000 {
 		t.Fatalf("project created_at = %d, want 1000", p.CreatedAt)
@@ -155,6 +155,80 @@ func TestWorkspaceProjectMachineLWW(t *testing.T) {
 	apply("a", 7, HLC{MS: 103, Counter: 1}, "project.upsert", map[string]any{"id": "p1", "machine": ""})
 	if got := w.Projects["p1"].Machine; got != "studio" {
 		t.Fatalf("stale empty write cleared machine to %q", got)
+	}
+}
+
+// TestWorkspaceHostBindingLWW pins host_id as an ordinary last-writer-wins
+// field on both projects and chats: a newer rebind wins, a stale old-host
+// write loses, an unrelated update leaves the binding alone, and an equal HLC
+// resolves by device like every other field.
+func TestWorkspaceHostBindingLWW(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	apply := func(device string, seq uint64, hlc HLC, typ string, payload any) {
+		t.Helper()
+		op, err := NewOp("workspace", device, seq, hlc, typ, payload)
+		if err != nil {
+			t.Fatalf("NewOp(%s): %v", typ, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(%s seq %d): %v", typ, seq, err)
+		}
+	}
+
+	apply("a", 1, HLC{MS: 100}, "project.upsert", map[string]any{
+		"id": "p1", "host_id": "h1", "name": "site", "path": "/p", "created_at": int64(1000),
+	})
+	apply("a", 2, HLC{MS: 101}, "chat.upsert", map[string]any{
+		"id": "c1", "host_id": "h1", "project_id": "p1", "title": "chat", "created_at": int64(2000),
+	})
+
+	// A delayed old-host write from another device loses to the creation.
+	apply("b", 1, HLC{MS: 99}, "project.upsert", map[string]any{"id": "p1", "host_id": "old"})
+	apply("b", 2, HLC{MS: 100}, "chat.upsert", map[string]any{"id": "c1", "host_id": "old"})
+	if got := w.Projects["p1"].HostID; got != "h1" {
+		t.Fatalf("project host after stale write = %q, want h1", got)
+	}
+	if got := w.Chats["c1"].HostID; got != "h1" {
+		t.Fatalf("chat host after stale write = %q, want h1", got)
+	}
+
+	// A rebind with a newer HLC wins on both rows.
+	apply("a", 3, HLC{MS: 102}, "project.upsert", map[string]any{"id": "p1", "host_id": "h2"})
+	apply("a", 4, HLC{MS: 103}, "chat.upsert", map[string]any{"id": "c1", "host_id": "h2"})
+	if got := w.Projects["p1"].HostID; got != "h2" {
+		t.Fatalf("project host after rebind = %q, want h2", got)
+	}
+	if got := w.Chats["c1"].HostID; got != "h2" {
+		t.Fatalf("chat host after rebind = %q, want h2", got)
+	}
+
+	// An unrelated update leaves the binding alone.
+	apply("a", 5, HLC{MS: 104}, "project.upsert", map[string]any{"id": "p1", "name": "renamed"})
+	apply("a", 6, HLC{MS: 104, Counter: 1}, "chat.upsert", map[string]any{"id": "c1", "title": "renamed"})
+	if got := w.Projects["p1"].HostID; got != "h2" {
+		t.Fatalf("project rename changed host to %q", got)
+	}
+	if got := w.Chats["c1"].HostID; got != "h2" {
+		t.Fatalf("chat rename changed host to %q", got)
+	}
+
+	// Equal HLC: the greater device id wins, on projects and chats.
+	apply("a", 7, HLC{MS: 105}, "project.upsert", map[string]any{"id": "p1", "host_id": "h3"})
+	apply("b", 3, HLC{MS: 105}, "project.upsert", map[string]any{"id": "p1", "host_id": "h4"})
+	if got := w.Projects["p1"].HostID; got != "h4" {
+		t.Fatalf("project host at equal HLC = %q, want h4 (device b wins)", got)
+	}
+	apply("a", 8, HLC{MS: 106}, "chat.upsert", map[string]any{"id": "c1", "host_id": "h3"})
+	apply("b", 4, HLC{MS: 106}, "chat.upsert", map[string]any{"id": "c1", "host_id": "h4"})
+	if got := w.Chats["c1"].HostID; got != "h4" {
+		t.Fatalf("chat host at equal HLC = %q, want h4 (device b wins)", got)
+	}
+
+	// An explicit empty binding is a real write: it names the legacy local
+	// value, not "unchanged".
+	apply("a", 9, HLC{MS: 107}, "project.upsert", map[string]any{"id": "p1", "host_id": ""})
+	if got := w.Projects["p1"].HostID; got != "" {
+		t.Fatalf("explicit empty host write = %q, want empty", got)
 	}
 }
 

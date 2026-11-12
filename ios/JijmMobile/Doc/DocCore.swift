@@ -336,9 +336,11 @@ struct WorkspaceDoc: Codable {
         guard !project.deleted else { return }
         var fields = project.fields ?? [:]
         let stamp = Stamp(hlc: op.hlc, device: op.device)
-        if project.hostId.isEmpty, let hostId = payload.hostId, !hostId.isEmpty {
+        // host_id is an ordinary last-writer-wins field: a reinstalled host
+        // mints a new id, and an explicit rebind must reach every replica. An
+        // empty value is a real write too (the legacy local binding).
+        if let hostId = payload.hostId, setField(&fields, "host_id", stamp) {
             project.hostId = hostId
-            fields["host_id"] = stamp
         }
         if let name = payload.name, setField(&fields, "name", stamp) {
             project.name = name
@@ -371,9 +373,9 @@ struct WorkspaceDoc: Codable {
         guard !chat.deleted else { return }
         var fields = chat.fields ?? [:]
         let stamp = Stamp(hlc: op.hlc, device: op.device)
-        if chat.hostId.isEmpty, let hostId = payload.hostId, !hostId.isEmpty {
+        // See applyProjectUpsert: the binding follows the newest write.
+        if let hostId = payload.hostId, setField(&fields, "host_id", stamp) {
             chat.hostId = hostId
-            fields["host_id"] = stamp
         }
         if let title = payload.title, setField(&fields, "title", stamp) {
             chat.title = title

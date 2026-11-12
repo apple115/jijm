@@ -592,6 +592,38 @@ func TestRemoteChatIgnoresOtherChatsAndStaleEvents(t *testing.T) {
 	}
 }
 
+// TestRemoteChatPermissionModeReachesTheHostLiveLink covers the chip on a
+// chat bound to a host: the choice is persisted and sent as
+// chat.set_permission over the live link, so the host can apply it to its
+// running sidecar instead of waiting for a document reconcile.
+func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	var mode string
+	var pending bool
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		f.app.setChatPermissionMode(c, "plan")
+		mode, pending = c.meta.Mode, c.modePending
+	})
+	if mode != "plan" || !pending {
+		t.Fatalf("mode=%q pending=%v, want plan and a pending write", mode, pending)
+	}
+	waitFor(t, "chat.set_permission at the host", 10*time.Second, func() bool {
+		return len(f.backend.permissionCalls()) == 1
+	})
+	if got := f.backend.permissionCalls()[0]; got != "plan" {
+		t.Fatalf("chat.set_permission = %q, want plan", got)
+	}
+	waitFor(t, "the pending marker to clear", 10*time.Second, func() bool {
+		var pendingNow bool
+		f.ui.do(t, func() { pendingNow = f.app.chatByID(f.chatID).modePending })
+		return !pendingNow
+	})
+}
+
 // reserveUDPAddr picks a free loopback UDP address for a server that a test
 // stops and restarts on the same port. It scans below the ephemeral range:
 // a client's dial socket must never be handed the port the restarted server

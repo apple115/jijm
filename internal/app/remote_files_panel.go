@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 
@@ -106,6 +107,17 @@ func (a *App) syncRemoteFilesPanel() {
 		a.files.remote.loaded = false
 		return
 	}
+	if a.files.req.target == panelTarget && (a.files.req.file != "" ||
+		(a.files.req.dir != "" && filepath.Clean(a.files.req.dir) != filepath.Clean(panelTarget.root))) {
+		// A chat link asked for one file or directory; the panel's first
+		// draw must not replace it with the project root. After a drop the
+		// same request is retried once the link is back.
+		a.files.remote.started = true
+		if same && !wasOnline {
+			a.retryRemoteFiles(panelTarget)
+		}
+		return
+	}
 	if same && a.files.remote.started && a.files.req.target == panelTarget {
 		if !wasOnline {
 			// The link came back: reload what the panel was showing.
@@ -207,6 +219,12 @@ func fetchRemoteFiles(ctx context.Context, link *remoteChatLink, projectID strin
 			"project_id": projectID,
 			"path":       path,
 		}, &res); err != nil {
+			// A path that turns out to be a directory browses it, like the
+			// local flow's read-then-list fallback.
+			var protocolErr *remote.ProtocolError
+			if errors.As(err, &protocolErr) && protocolErr.Code == remote.ErrorCodeFileNotRegular {
+				return filesData{file: file, kind: filesKindDir}
+			}
 			return filesData{file: file, err: err.Error()}
 		}
 		return filesData{

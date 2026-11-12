@@ -288,6 +288,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 
 	states := make([]*chatState, 0, len(merged)+1)
 	seen := make(map[string]bool, len(merged))
+	// A mode change that arrives only through the document (a replica's
+	// write, or a chip change whose live link was down) must still reach a
+	// running sidecar. Runtime chip changes take the direct path; this is
+	// the reconcile fallback.
+	var modeChanged []*chatState
 	for _, meta := range merged {
 		seen[meta.ID] = true
 		if c := previous[meta.ID]; c != nil {
@@ -297,7 +302,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 				states = append(states, c)
 				continue
 			}
+			before := permissionModeForChat(c.meta)
 			c.meta = meta
+			if c.orch != nil && permissionModeForChat(c.meta) != before {
+				modeChanged = append(modeChanged, c)
+			}
 			states = append(states, c)
 			continue
 		}
@@ -324,6 +333,9 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 		seen[c.meta.ID] = true
 	}
 	a.chats = states
+	for _, c := range modeChanged {
+		a.writeChatPermissionMode(c)
+	}
 	return added
 }
 
@@ -721,9 +733,92 @@ func (a *App) newChatWithHost(projectID, hostID string) {
 	a.syncHostPanelsForActive()
 }
 
-// bindNewChatHost fills a fresh chat's immutable host binding. A project
+// rebindChatHost moves one chat to another host. The workspace row is
+// written before the in-memory binding changes, so a sync session started by
+// the write already routes the chat to its new host. The active chat's live
+// link follows: a remote binding closes any local sidecar and opens the
+// link, a local binding closes the link and starts the sidecar.
+func (a *App) rebindChatHost(chatID, hostID string) {
+	c := a.chatByID(chatID)
+	if c == nil {
+		return
+	}
+	hostID = a.rebindHostID(hostID)
+	if c.meta.HostID == hostID {
+		return
+	}
+	if a.localDocs == nil {
+		a.notify("文档服务未就绪，无法更换 host", true)
+		return
+	}
+	if err := a.localDocs.RebindChatHost(chatID, hostID); err != nil {
+		a.notify("更换 host 失败："+err.Error(), true)
+		return
+	}
+	a.applyChatHostBinding(c, hostID)
+	a.saveChats()
+}
+
+// rebindProjectHost moves a project and the chats that follow it to another
+// host. Chats bound to a different host stay where their work lives.
+func (a *App) rebindProjectHost(projectID, hostID string) {
+	hostID = a.rebindHostID(hostID)
+	if a.localDocs == nil {
+		a.notify("文档服务未就绪，无法更换 host", true)
+		return
+	}
+	moved, err := a.localDocs.RebindProjectHost(projectID, hostID)
+	for _, id := range moved {
+		if c := a.chatByID(id); c != nil {
+			a.applyChatHostBinding(c, hostID)
+		}
+	}
+	if len(moved) > 0 {
+		a.saveChats()
+	}
+	if err != nil {
+		a.notify("更换 host 失败："+err.Error(), true)
+	}
+}
+
+// rebindHostID resolves an empty choice to this machine, the only host an
+// empty binding can mean.
+func (a *App) rebindHostID(hostID string) string {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return a.localDeviceID()
+	}
+	return hostID
+}
+
+// applyChatHostBinding updates one chat after its row moved and makes the
+// runtime follow. A chat executed on another host never keeps a local
+// sidecar; the active chat's live link is rebuilt for the new binding.
+func (a *App) applyChatHostBinding(c *chatState, hostID string) {
+	if c == nil {
+		return
+	}
+	c.meta.HostID = hostID
+	c.meta.Host = a.hostDisplayName(hostID)
+	if a.chatIsRemote(c) {
+		a.stopChat(c)
+	}
+	if c.meta.ID != a.activeChatID {
+		return
+	}
+	if a.chatIsRemote(c) {
+		a.syncRemoteChatLink()
+	} else {
+		a.stopRemoteChatLink()
+		a.startChatOrchestrator(c)
+	}
+	a.syncHostPanelsForActive()
+}
+
+// bindNewChatHost fills a fresh chat's initial host binding. A project
 // chat follows its project; a projectless chat follows the explicit choice
-// or the last used host. The local host's display name stays empty.
+// or the last used host. The local host's display name stays empty. A later
+// explicit rebind is the only thing that changes it.
 func (a *App) bindNewChatHost(c *chatState, projectID, hostID string) {
 	if c == nil {
 		return
@@ -773,14 +868,18 @@ func (a *App) hostDisplayName(hostID string) string {
 	if hostID == "" || hostID == a.localDeviceID() {
 		return ""
 	}
+	for _, state := range a.remoteHostStates() {
+		if state.HostID != hostID {
+			continue
+		}
+		if name := strings.TrimSpace(state.Name); name != "" {
+			return name
+		}
+		break
+	}
 	if a.localDocs != nil {
 		if name := a.localDocs.HostName(hostID); name != "" {
 			return name
-		}
-	}
-	for _, state := range a.remoteHostStates() {
-		if state.HostID == hostID && strings.TrimSpace(state.Name) != "" {
-			return strings.TrimSpace(state.Name)
 		}
 	}
 	return hostID
@@ -1001,36 +1100,33 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 	a.saveChats()
 }
 
-// chatHostOnline reports whether the chat's bound host is connected. A
-// local chat is always online; a remote chat without a live pairing row is
-// offline until that host syncs again.
-func (a *App) chatHostOnline(c *chatState) bool {
-	if !a.chatIsRemote(c) {
-		return true
-	}
-	for _, state := range a.remoteHostStates() {
-		if state.HostID == c.meta.HostID {
-			return state.Connected
-		}
-	}
-	return false
-}
-
 // chatUserExecLabel is one person's row state in a remote chat: the
-// document's exec state (spec 9), or 等待 host while the bound host is
-// unreachable and the row has no recorded result yet. A failure or
-// interruption keeps the host's error in the tooltip.
-func chatUserExecLabel(item ChatItem, hostOnline bool) (label, tip string) {
+// document's exec state (spec 9), or the host status while the row has no
+// recorded result yet. The same remote-chat status the panels draw decides
+// whether the row waits for an offline host or for a link still connecting.
+// A failure or interruption keeps the host's error in the tooltip.
+func chatUserExecLabel(item ChatItem, health remoteChatHealth) (label, tip string) {
 	if item.Kind != ChatUser {
 		return "", ""
 	}
-	if !hostOnline {
+	if !health.Online() {
 		switch item.ExecState {
 		case "done", "error", "interrupted":
 			// A recorded result stays true even while the host is away.
 		default:
+			if health.Connecting() {
+				label = "连接中"
+				tip = "正在连接 host，连接后消息会送到"
+				if health.Err != "" {
+					tip += "\n上次错误：" + health.Err
+				}
+				return label, tip
+			}
 			label = "等待 host"
 			tip = "绑定的 host 离线；消息会在它上线后执行"
+			if health.Err != "" {
+				tip += "\n" + health.Err
+			}
 			if item.ExecError != "" {
 				tip += "\n" + item.ExecError
 			}
@@ -1072,7 +1168,7 @@ func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
 	if !a.chatIsRemote(c) {
 		return "", ""
 	}
-	return chatUserExecLabel(item, a.chatHostOnline(c))
+	return chatUserExecLabel(item, a.remoteChatHealthForChat(c))
 }
 
 // appendUser adds the person's message to the active conversation.

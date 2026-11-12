@@ -63,11 +63,14 @@ type newWorkerForm struct {
 	Task string
 }
 
-// projectForm is the create form in the projects modal. Machine is the
-// Select's choice, "local" for this machine.
+// projectForm is the create form in the projects modal. Machine is a legacy
+// hc machine's name, "local" for this machine, and HostID is the paired jijm
+// host that owns the project. The two identity kinds are exclusive: a host
+// is never spelled as a machine name.
 type projectForm struct {
 	Name    string
 	Machine string
+	HostID  string
 	Path    string
 }
 
@@ -378,6 +381,11 @@ type App struct {
 	// bumps it so reads and writes still in flight from the old hc client
 	// cannot install their state or CAS token.
 	projectsEpoch uint64
+	// projectSaveSeq identifies the project write or path check holding
+	// projectSaving. A reconnect or a migration bumps it, so an old round's
+	// callback can neither release the new round's busy flag nor leave its
+	// own behind. It mirrors chatsSaveSeq for the project list.
+	projectSaveSeq int
 	// projectsLoadErrShown dedupes the load-failure toast for one streak.
 	projectsLoadErrShown bool
 
@@ -426,6 +434,9 @@ type App struct {
 	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
 	// every session before localDocs closes.
 	remoteHosts *remoteHostManager
+	// projectHost is the projects modal's connection to a paired host. It
+	// is separate from remoteChat because a project form may have no chat.
+	projectHost projectHostLink
 	// remoteChat is the active chat's live link to its remote host
 	// (remotechat.go). It is nil while the active chat is local or its host
 	// has no pairing record.
@@ -492,6 +503,11 @@ type App struct {
 	mobilePairing     mobilePairingState
 	mobileLastError   string
 	mobilePublishStop chan struct{}
+	// mobileRestore is the bounded in-run retry after a launch restore fails
+	// to bind (mobile.go). UI thread only.
+	mobileRestoreTimer    *time.Timer
+	mobileRestoreGen      int
+	mobileRestoreAttempts int
 	// mobileLoaded records that mobile.json was read, so the headless CLI can
 	// inspect or pair before Start without loading it twice.
 	mobileLoaded bool
@@ -648,6 +664,9 @@ func (a *App) Start(parent context.Context) {
 	a.startRemoteHosts()
 	a.loadProjects()
 	a.loadChats()
+	// A turn typed before Start installed the run context is still pending;
+	// start the sidecars that can now deliver it.
+	a.startPendingChatOrchestrators()
 	a.startHCClient(ctx)
 	a.startMobileIfEnabled()
 	go a.reconcileLoop(ctx)
@@ -1270,9 +1289,12 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat.orch != nil || a.orch != nil {
 		return true, ""
 	}
-	if a.runCtx == nil || a.stopping {
-		return false, "编排器未就绪"
+	if a.stopping {
+		return false, "正在退出，无法发送"
 	}
+	// No sidecar yet: the turn waits in pending. A run context that is not
+	// installed yet (the App is still starting) only delays that start;
+	// Start kicks every queued chat once it has one.
 	return true, "将启动编排器"
 }
 
@@ -1307,8 +1329,8 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	if strings.TrimSpace(item.Text) == "" && len(item.Images) == 0 {
 		return
 	}
-	if c.orch == nil && (a.runCtx == nil || a.stopping) {
-		a.notify("Claude 编排器未就绪", true)
+	if c.orch == nil && a.stopping {
+		a.notify("正在退出，无法发送", true)
 		return
 	}
 	// A failed send keeps its turn in pending. Replace that copy instead of

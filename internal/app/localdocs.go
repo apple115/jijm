@@ -36,6 +36,17 @@ const (
 	// its snapshot is rewritten and the applied ops are dropped.
 	localDocsCompactBytes = 4 << 20
 	localDocsCompactOps   = 4096
+	// localRepairScanBytes bounds the workspace history the project binding
+	// repair reads at open. Compaction keeps the log near localDocsCompactBytes,
+	// so this covers a full log with room to spare.
+	localRepairScanBytes = 8 << 20
+	// localHostTouchEvery bounds how often the sync path rewrites this
+	// host's own row. The phone sends one sync batch per document, so a
+	// refresh per batch wrote one identical host.upsert per document per
+	// round; in the reference workspace log 2293 of 2461 ops were host
+	// rows. last_seen_ms is informational (the host list's liveness comes
+	// from the live connection), so a five-minute floor costs nothing.
+	localHostTouchEvery = 5 * time.Minute
 )
 
 // errLocalDocsClosed is returned by a method called after Close.
@@ -59,6 +70,10 @@ type localDocsService struct {
 	// a peer (spec 7.2). A joined host never adopts another id, even while
 	// its document still has no project or chat rows.
 	joinedWorkspace bool
+	// lastHostTouchMS is when this process last wrote its own host row,
+	// through either RefreshLocalHost or TouchLocalHost. The sync path uses
+	// it to coalesce repeated refreshes; zero means the next touch is due.
+	lastHostTouchMS int64
 	chats           map[string]*doc.ChatDoc
 	// revisions are the CAS tokens DocGet hands out for the two document
 	// names the UI still uses. They are process-local because the UI reads
@@ -325,7 +340,9 @@ func (s *localDocsService) DocGet(ctx context.Context, name string) (json.RawMes
 	var value any
 	switch name {
 	case ProjectsDoc:
-		value = projectsDoc{Projects: s.projectListLocked()}
+		// The read shape carries the workspace host binding; the write shape
+		// (projectsDoc) never does, so an ordinary save cannot invent one.
+		value = projectsWireDoc{Projects: projectWireList(s.projectListLocked())}
 	case ChatsDoc:
 		value = chatsDoc{Chats: s.chatListLocked()}
 	default:
@@ -431,20 +448,54 @@ func localDocsHostKind() string {
 }
 
 // RefreshLocalHost upserts this host's row with its current name, kind and
-// last-seen time. Opening the documents and every successful device sync
-// call it, so a paired phone sees which host is alive.
+// last-seen time, and records the touch time. Opening the documents always
+// calls it, so a start corrects the row after an OS upgrade or rename; the
+// sync path uses TouchLocalHost, which applies the coalescing window.
 func (s *localDocsService) RefreshLocalHost() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errLocalDocsClosed
 	}
-	return s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
+	return s.appendHostUpsertLocked()
+}
+
+// TouchLocalHost refreshes this host's row for the sync path, at most once
+// per localHostTouchEvery. A name or kind that no longer matches the live
+// process identity is corrected immediately: those fields describe which
+// host this is, while last_seen_ms is only informational. A replaced
+// workspace projection clears the marker (syncImportWorkspaceLocked), so the
+// first sync after an import re-asserts the row.
+func (s *localDocsService) TouchLocalHost() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errLocalDocsClosed
+	}
+	if s.lastHostTouchMS != 0 &&
+		time.Now().UnixMilli()-s.lastHostTouchMS < localHostTouchEvery.Milliseconds() {
+		row := s.workspace.Hosts[s.deviceID]
+		if row != nil && row.Name == localHostname() && row.Kind == localDocsHostKind() {
+			return nil
+		}
+	}
+	return s.appendHostUpsertLocked()
+}
+
+// appendHostUpsertLocked writes this host's row from the live process
+// identity and marks the touch time.
+func (s *localDocsService) appendHostUpsertLocked() error {
+	now := time.Now().UnixMilli()
+	if err := s.appendWorkspaceOpLocked("host.upsert", localHostUpsert{
 		ID:         s.deviceID,
 		Name:       localHostname(),
 		Kind:       localDocsHostKind(),
-		LastSeenMS: time.Now().UnixMilli(),
-	})
+		LastSeenMS: now,
+	}); err != nil {
+		return err
+	}
+	s.lastHostTouchMS = now
+	return nil
 }
 
 // MigrationDone reports whether the legacy migration marker exists.
@@ -587,6 +638,7 @@ func (s *localDocsService) projectListLocked() []Project {
 			ID:      id,
 			Name:    project.Name,
 			Machine: project.Machine,
+			HostID:  project.HostID,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
 		})
@@ -658,6 +710,120 @@ func (s *localDocsService) ChatHostBinding(projectID string) (hostID, name strin
 	return hostID, s.chatHostNameLocked(hostID)
 }
 
+// ProjectHostBinding is the host a project's chats follow. Empty means the
+// row is missing or predates host bindings.
+func (s *localDocsService) ProjectHostBinding(projectID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if project := s.workspace.Projects[projectID]; project != nil && !project.Deleted {
+		return project.HostID
+	}
+	return ""
+}
+
+// ProjectDeleted reports whether the workspace document has a tombstone for
+// one project id. A project this replica has never seen is not deleted: only
+// the document's tombstone may unbind a chat, because the loaded project list
+// can be stale.
+func (s *localDocsService) ProjectDeleted(projectID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project := s.workspace.Projects[projectID]
+	return project != nil && project.Deleted
+}
+
+// RepairChatProjectBindings restores project bindings an earlier replica
+// wiped from a stale project list. A chat with no project is repaired only
+// when the workspace history still holds a non-empty project_id for it and
+// that project is live; history that ends at a deleted project, or holds no
+// binding at all, leaves the chat ungrouped. The scan is bounded to the tail
+// of the op log, and every repair is a normal chat.upsert, so a second launch
+// finds nothing to do.
+func (s *localDocsService) RepairChatProjectBindings() (int, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLocalDocsClosed
+	}
+	empty := make(map[string]bool)
+	for id, chat := range s.workspace.Chats {
+		if chat != nil && !chat.Deleted && strings.TrimSpace(chat.ProjectID) == "" {
+			empty[id] = true
+		}
+	}
+	s.mu.Unlock()
+	if len(empty) == 0 {
+		return 0, nil
+	}
+
+	ops, err := s.store.ReadWorkspaceOpsTail(localRepairScanBytes)
+	if err != nil {
+		return 0, fmt.Errorf("app: read workspace history: %w", err)
+	}
+	// The most recent non-empty project id per chat. An empty write is the
+	// loss this repair undoes, so it never replaces a non-empty one.
+	lastProject := make(map[string]string)
+	for _, op := range ops {
+		if op.Type != "chat.upsert" {
+			continue
+		}
+		var payload localChatUpsert
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			// History is best-effort; a bad line must not block a launch.
+			continue
+		}
+		if !empty[payload.ID] || payload.ProjectID == nil {
+			continue
+		}
+		if projectID := strings.TrimSpace(*payload.ProjectID); projectID != "" {
+			lastProject[payload.ID] = projectID
+		}
+	}
+	if len(lastProject) == 0 {
+		return 0, nil
+	}
+
+	ids := make([]string, 0, len(lastProject))
+	for id := range lastProject {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	repaired := 0
+	var firstErr error
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLocalDocsClosed
+	}
+	for _, id := range ids {
+		chat := s.workspace.Chats[id]
+		if chat == nil || chat.Deleted || strings.TrimSpace(chat.ProjectID) != "" {
+			// A sync may have restored the row while the scan ran.
+			continue
+		}
+		projectID := lastProject[id]
+		project := s.workspace.Projects[projectID]
+		if project == nil || project.Deleted {
+			continue
+		}
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID: id, ProjectID: &projectID,
+		}); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		repaired++
+	}
+	s.mu.Unlock()
+	if repaired > 0 {
+		s.docChanged("workspace")
+	}
+	return repaired, firstErr
+}
+
 // HostName is one host id's display name; empty for this device.
 func (s *localDocsService) HostName(hostID string) string {
 	s.mu.Lock()
@@ -710,12 +876,15 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			continue
 		}
 		if existing == nil {
-			// A project created through this app belongs to this jijm host.
-			// Its Machine names the hc machine the path lives on, which the
-			// sidecar and the Files/Git targets read; it is not a host
-			// binding, because no paired host can own an id derived from a
-			// machine name.
-			hostID := s.deviceID
+			// A project created through this app belongs to this jijm host
+			// unless the form chose a paired host explicitly. Its Machine
+			// names the hc machine the path lives on, which the sidecar and
+			// the Files/Git targets read; it is not a host binding, because
+			// no paired host can own an id derived from a machine name.
+			hostID := strings.TrimSpace(project.HostID)
+			if hostID == "" {
+				hostID = s.deviceID
+			}
 			name, path := project.Name, project.Path
 			createdAt := project.Created * 1000
 			payload := localProjectUpsert{
@@ -925,6 +1094,130 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 		s.docChanged("workspace")
 	}
 	return err
+}
+
+// ClearChatSession forgets one chat's saved SDK session id in the workspace
+// document. The host owns session_id, so a host that can no longer resume
+// the id must remove it here; otherwise every restart, and every replica
+// that reads the row, would load the dead id again.
+func (s *localDocsService) ClearChatSession(chatID string) error {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	chat := s.workspace.Chats[chatID]
+	if chat == nil || chat.Deleted || chat.SessionID == "" {
+		s.mu.Unlock()
+		return nil
+	}
+	err := s.appendWorkspaceOpLocked("chat.session", localChatSession{ID: chatID, SessionID: ""})
+	s.mu.Unlock()
+	return err
+}
+
+// RebindChatHost moves one chat's workspace row to hostID. host_id is a
+// last-writer-wins field, so the chat.upsert itself carries the new binding
+// to every replica; the local projection follows through the normal apply
+// path. A host reinstall mints a new id; the old binding would otherwise
+// never point at a live host again.
+func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
+	chatID = strings.TrimSpace(chatID)
+	hostID = strings.TrimSpace(hostID)
+	if chatID == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	if hostID == "" {
+		hostID = s.deviceID
+	}
+	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{ID: chatID, HostID: &hostID})
+	s.mu.Unlock()
+	if err == nil {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+// RebindProjectHost moves one project to hostID and every chat in it whose
+// binding followed the project, returning the moved chat ids. Both writes
+// carry host_id as the last-writer-wins field the doc core applies. A chat
+// bound to another host stays there: its work already lives on that host.
+func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string, error) {
+	projectID = strings.TrimSpace(projectID)
+	hostID = strings.TrimSpace(hostID)
+	if projectID == "" {
+		return nil, errors.New("app: project has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errLocalDocsClosed
+	}
+	if hostID == "" {
+		hostID = s.deviceID
+	}
+	project := s.workspace.Projects[projectID]
+	if project == nil || project.Deleted {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("app: project %s not found", projectID)
+	}
+	oldHost := project.HostID
+	if oldHost == hostID {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+		ID: projectID, HostID: &hostID,
+	}); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+
+	ids := make([]string, 0)
+	for id, chat := range s.workspace.Chats {
+		if chat == nil || chat.Deleted || chat.ProjectID != projectID {
+			continue
+		}
+		if s.chatFollowsProjectLocked(chat, oldHost) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	moved := make([]string, 0, len(ids))
+	var firstErr error
+	for _, id := range ids {
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID: id, HostID: &hostID,
+		}); err != nil {
+			firstErr = err
+			break
+		}
+		moved = append(moved, id)
+	}
+	s.mu.Unlock()
+	if firstErr == nil {
+		s.docChanged("workspace")
+	}
+	return moved, firstErr
+}
+
+// chatFollowsProjectLocked reports whether a chat's binding travels with a
+// project moving off oldHost. An empty binding is the local host for rows
+// written before chat bindings existed.
+func (s *localDocsService) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost string) bool {
+	if chat.HostID == oldHost {
+		return true
+	}
+	return chat.HostID == "" && oldHost == s.deviceID
 }
 
 // pruneDeletedChatsLocked removes the chat documents of tombstoned chats and
@@ -1181,6 +1474,14 @@ func (a *App) openLocalDocuments() error {
 	a.localDocsFailed = false
 	if err := service.LoadWarning(); err != nil {
 		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
+	}
+	// A stale replica once ungrouped chats by writing an empty project_id
+	// over their real one. Restore what the workspace history still proves
+	// before the UI reads the list; after the first repair this is a no-op.
+	if repaired, err := service.RepairChatProjectBindings(); err != nil {
+		a.notify("恢复会话的项目归属失败："+err.Error(), true)
+	} else if repaired > 0 {
+		a.notify(fmt.Sprintf("已恢复 %d 个会话的项目归属", repaired), false)
 	}
 	if err := service.MarkRunningItemsInterrupted(); err != nil {
 		a.notify("标记中断消息失败："+err.Error(), true)

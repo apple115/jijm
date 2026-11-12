@@ -71,7 +71,11 @@ type chatState struct {
 	orchStarting bool
 	orchWorking  bool
 	orchActing   bool
-	sending      bool
+	// orchClosed says the current sidecar's close was already applied. The
+	// closed frame can arrive while the process lingers, and the reader
+	// loop's final callback must not run the close path a second time.
+	orchClosed bool
+	sending    bool
 	// sendingGen is the generation whose turn owns sending. A callback
 	// from a replaced sidecar must not clear a flag a newer turn set.
 	sendingGen int
