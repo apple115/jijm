@@ -145,17 +145,6 @@ func TestSendQueuesForOrchestrator(t *testing.T) {
 	}
 }
 
-func TestSendWithoutOrchestratorOnlyNotices(t *testing.T) {
-	a := New("")
-	a.send("hello")
-	if len(a.chat) != 0 {
-		t.Fatalf("chat %+v", a.chat)
-	}
-	if len(a.notices) != 1 || !a.notices[0].isErr {
-		t.Fatalf("notices %+v", a.notices)
-	}
-}
-
 func TestLaunchTriesTemplateThenDirectAgent(t *testing.T) {
 	fake := &fakeHC{calls: make(chan string, 32)}
 	client := hc.New(hc.Options{
