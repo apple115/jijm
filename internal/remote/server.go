@@ -240,6 +240,21 @@ type FilesBackend interface {
 	FilesRead(projectID, path string) (FilesReadResult, error)
 }
 
+// DirBackend is implemented by a Backend that can browse the host's own
+// filesystem for a paired client's project picker. It is separate from
+// FilesBackend because dir.list names no project: the person is choosing
+// where a project will live, so the host's whole filesystem is the domain.
+//
+// DirList reads the host's disk and may block, so the server runs it on a
+// background goroutine. path is absolute; empty means the host user's home,
+// and the result carries the resolved absolute directory. A relative path,
+// a NUL byte or an unreadable directory is an error passed through to the
+// caller. Entries are one level, dirs first then by name, capped at
+// MaxFilesListEntries; a symlink to a directory is a directory.
+type DirBackend interface {
+	DirList(path string) (DirListResult, error)
+}
+
 // ComputerBackend is implemented by a Backend that also mirrors and controls
 // windows of this Mac. Backends that do not implement it answer every
 // computer.* method with unsupported.
@@ -396,6 +411,36 @@ func clampFilesList(result FilesListResult) FilesListResult {
 		candidate := FilesListResult{Path: result.Path, Entries: result.Entries[:mid]}
 		if candidate.Entries == nil {
 			candidate.Entries = []FileEntry{}
+		}
+		raw, err := json.Marshal(candidate)
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			best = candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
+
+// clampDirList keeps a directory listing inside one encrypted frame. The
+// backend caps the list at MaxFilesListEntries, but long names can still
+// encode past the frame; dropping the tail keeps the answer deliverable.
+func clampDirList(result DirListResult) DirListResult {
+	if result.Entries == nil {
+		result.Entries = []DirEntry{}
+	}
+	raw, err := json.Marshal(result)
+	if err == nil && len(raw) <= maxFilesResultBytes {
+		return result
+	}
+	best := DirListResult{Path: result.Path, Entries: []DirEntry{}}
+	lo, hi := 0, len(result.Entries)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := DirListResult{Path: result.Path, Entries: result.Entries[:mid]}
+		if candidate.Entries == nil {
+			candidate.Entries = []DirEntry{}
 		}
 		raw, err := json.Marshal(candidate)
 		if err == nil && len(raw) <= maxFilesResultBytes {
@@ -3062,6 +3107,35 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			c.respond(req.ID, clampFilesRead(result))
+		}()
+
+	case "dir.list":
+		backend, ok := s.backend.(DirBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "directory browsing is unavailable")
+			return
+		}
+		var params struct {
+			Path string `json:"path"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", err.Error())
+			return
+		}
+		if !ValidDirListPath(params.Path) {
+			c.respondError(req.ID, "bad_request", "absolute path required")
+			return
+		}
+		// A directory read can block on the filesystem. The goroutine keeps
+		// the read loop free to answer chat requests on this connection;
+		// sendMu still serializes the response with every other push.
+		go func() {
+			result, err := backend.DirList(params.Path)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampDirList(result))
 		}()
 
 	case "chat.image":

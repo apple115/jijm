@@ -3,6 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"strings"
 
 	"jijm/internal/localsync"
 )
@@ -85,6 +87,21 @@ const (
 	FilesBinarySampleBytes = 8 << 10
 )
 
+// ErrorCodeFileNotRegular is the wire code for ErrFileNotRegular. The
+// client turns it into a directory listing instead of an error, as the
+// desktop's local Files panel does.
+const ErrorCodeFileNotRegular = "file_not_regular"
+
+// ValidDirListPath reports whether raw is an acceptable dir.list argument:
+// empty (the host user's home) or an absolute path with no NUL bytes. The
+// host resolves empty to its own home.
+func ValidDirListPath(raw string) bool {
+	if strings.IndexByte(raw, 0) >= 0 {
+		return false
+	}
+	return raw == "" || filepath.IsAbs(raw)
+}
+
 // ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
 // ever names stored bytes, and anything else could escape the store
 // directory.
@@ -152,6 +169,11 @@ var (
 	// an absolute path, a ".." component, or a symlink whose resolved target
 	// leaves the project root. It travels as bad_request.
 	ErrFileInvalid = errors.New("invalid_file_request")
+	// ErrFileNotRegular means files.read named a directory or another
+	// non-regular file. It travels as file_not_regular so the client can
+	// list the directory instead of reporting an error, as the local Files
+	// panel does.
+	ErrFileNotRegular = errors.New("file_not_regular")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -437,6 +459,24 @@ type FilesListResult struct {
 	Entries []FileEntry `json:"entries"`
 }
 
+// DirEntry is one row of a dir.list result: a name inside the requested
+// directory, whether it is a directory (a symlink to one counts), and a
+// file's size. The name is a base name; the caller joins it.
+type DirEntry struct {
+	Name string `json:"name"`
+	Dir  bool   `json:"dir"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// DirListResult is one directory listing of the host's own filesystem.
+// Path echoes the resolved absolute directory: an empty request lists the
+// host user's home and answers with it. Entries is one level, dirs first
+// and then by name, capped at MaxFilesListEntries.
+type DirListResult struct {
+	Path    string     `json:"path"`
+	Entries []DirEntry `json:"entries"`
+}
+
 // FilesReadResult is one file's content. Size is the file's size on disk.
 // Binary means the first FilesBinarySampleBytes held a NUL byte or was not
 // valid UTF-8, in which case Text is empty. Truncated says the file was
@@ -691,6 +731,8 @@ func errorCode(err error) string {
 		return "sync_backlog"
 	case errors.Is(err, ErrFileInvalid):
 		return "bad_request"
+	case errors.Is(err, ErrFileNotRegular):
+		return ErrorCodeFileNotRegular
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

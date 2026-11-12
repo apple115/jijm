@@ -108,6 +108,112 @@ func (a *App) machineStatusColor(t *ui.Theme, machine string) ui.Color {
 	return t.TextMuted
 }
 
+// remoteProjectHostID is the paired host a project row is bound to. It is
+// empty for this device and for a legacy hc-machine row: a named machine
+// describes where the path lives, so it keeps the hc flow.
+func (a *App) remoteProjectHostID(machine, hostID string) string {
+	// "local" is the forms' name for this machine, not an hc machine.
+	machine = strings.TrimSpace(machine)
+	if machine != "" && machine != "local" {
+		return ""
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || hostID == a.localDeviceID() {
+		return ""
+	}
+	return hostID
+}
+
+// projectHostName names one paired host for the project surfaces. The raw id
+// is the last resort, as in hostDisplayName.
+func projectHostName(hostID string, nameOf func(string) string) string {
+	if nameOf != nil {
+		if name := strings.TrimSpace(nameOf(hostID)); name != "" {
+			return name
+		}
+	}
+	return hostID
+}
+
+// projectHostStatus is the host half of a project's target summary: the
+// paired host's state in the same words every project surface uses, or ok
+// false when the binding is local.
+func projectHostStatus(hostID, localID string, nameOf func(string) string, states []RemoteHostState) (word, tip string, ok bool) {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" || hostID == localID {
+		return "", "", false
+	}
+	name := projectHostName(hostID, nameOf)
+	for _, state := range states {
+		if state.HostID != hostID {
+			continue
+		}
+		if state.Connected {
+			return "在线", name + "\n已连接", true
+		}
+		tip = name + "\n未连接"
+		if err := strings.TrimSpace(state.LastError); err != "" {
+			tip += "\n" + err
+		}
+		return "离线", tip, true
+	}
+	return "未配对", name + "\n" + projectHostUnpairedModalTip, true
+}
+
+// projectHostSummary is one line for a project bound to a paired host:
+// "name · 在线", "name · 离线" or "name · 未配对".
+func projectHostSummary(hostID, localID string, nameOf func(string) string, states []RemoteHostState) (label, tip string, ok bool) {
+	word, tip, ok := projectHostStatus(hostID, localID, nameOf, states)
+	if !ok {
+		return "", "", false
+	}
+	return projectHostName(hostID, nameOf) + " · " + word, tip, true
+}
+
+// projectTargetSummary is the one line every project surface shows for a
+// project's execution target: the local/hc machine it always showed, or the
+// paired jijm host its workspace row binds.
+func (a *App) projectTargetSummary(machine, hostID string) (label, tip string) {
+	if id := a.remoteProjectHostID(machine, hostID); id != "" {
+		label, tip, _ := projectHostSummary(id, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
+		return label, tip
+	}
+	label, tip = a.machineStatus(machine)
+	return formMachine(machine) + " · " + label, tip
+}
+
+// projectTargetStatus is the status word drawn beside a project form's
+// target: the hc machine's state, or the paired host's 在线/离线/未配对.
+func (a *App) projectTargetStatus(machine, hostID string) (label, tip string) {
+	if id := a.remoteProjectHostID(machine, hostID); id != "" {
+		word, tip, _ := projectHostStatus(id, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
+		return word, tip
+	}
+	return a.machineStatus(machine)
+}
+
+// projectTargetStatusColor keeps a host status as quiet as a local one and
+// an hc machine's as loud as the sidebar draws it.
+func (a *App) projectTargetStatusColor(t *ui.Theme, machine, hostID string) ui.Color {
+	if a.remoteProjectHostID(machine, hostID) != "" {
+		return t.TextMuted
+	}
+	return a.machineStatusColor(t, machine)
+}
+
+// projectTargetReady reports whether a project form can browse and check a
+// path on its target, with the reason a disabled control shows.
+func (a *App) projectTargetReady(machine, hostID string) (bool, string) {
+	if id := a.remoteProjectHostID(machine, hostID); id != "" {
+		reason := a.projectHostActionReason(id)
+		return reason == "", reason
+	}
+	if a.hc == nil {
+		return false, "hc 未连接"
+	}
+	return true, ""
+}
+
 // projectNameFromPath is the name a directory suggests: its base name. An
 // unusable base (the root) suggests nothing.
 func projectNameFromPath(path string) string {
@@ -181,7 +287,17 @@ func (a *App) projectCreateReason() string {
 		return "正在读取项目列表"
 	case a.projectSaving:
 		return "正在创建项目"
-	case a.hc == nil:
+	}
+	f := &a.projectForm
+	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
+		// A paired host needs only the document store and its own link.
+		if a.docStore() == nil {
+			return "文档服务未就绪"
+		}
+		if reason := a.projectHostActionReason(id); reason != "" {
+			return reason
+		}
+	} else if a.hc == nil {
 		return "hc 未连接"
 	}
 	if err := a.projectCreateNameError(); err != "" {
@@ -225,6 +341,7 @@ func (a *App) projectRenameError() string {
 
 // projectRenameReason is why 保存 is disabled while renaming.
 func (a *App) projectRenameReason() string {
+	st := &a.projectPathEdit
 	switch {
 	case !a.projectsLoaded:
 		return "项目列表尚未加载"
@@ -233,6 +350,11 @@ func (a *App) projectRenameReason() string {
 	case a.projectSaving:
 		return "正在保存"
 	case a.docStore() == nil:
+		// A paired host's project only needs the document store to rename.
+		if p, ok := a.projectByID(st.renameID); ok &&
+			a.remoteProjectHostID(p.Machine, p.HostID) != "" {
+			return "文档服务未就绪"
+		}
 		return "hc 未连接"
 	}
 	return a.projectRenameError()
@@ -448,7 +570,7 @@ func (a *App) openProjectModal() {
 	// projects. Opening the manager starts from the full list.
 	a.sidebarFilter = ""
 	a.projectCreating = false
-	if a.projectForm.Machine == "" {
+	if a.projectForm.Machine == "" && a.projectForm.HostID == "" {
 		a.projectForm.Machine = "local"
 	}
 	a.projectModalOpen = true
@@ -462,6 +584,7 @@ type projectPathEditState struct {
 	open    bool
 	id      string
 	machine string
+	hostID  string
 	err     string
 	stash   projectForm
 
@@ -501,13 +624,18 @@ func (a *App) openProjectPathEdit(p Project) {
 	}
 	a.closeProjectRename()
 	machine := formMachine(p.Machine)
+	hostID := a.remoteProjectHostID(p.Machine, p.HostID)
 	stash := a.projectForm
-	a.projectForm = projectForm{Name: p.Name, Machine: machine, Path: p.Path}
+	a.projectForm = projectForm{Name: p.Name, Machine: machine, HostID: hostID, Path: p.Path}
 	a.projectPathEdit = projectPathEditState{
 		open:    true,
 		id:      p.ID,
 		machine: machine,
+		hostID:  hostID,
 		stash:   stash,
+	}
+	if hostID != "" {
+		a.ensureProjectHostLink(hostID)
 	}
 }
 
@@ -518,6 +646,7 @@ func (a *App) closeProjectPathEdit() {
 	}
 	a.projectForm = a.projectPathEdit.stash
 	a.projectPathEdit = projectPathEditState{}
+	a.releaseProjectHostLinkIfUnused()
 }
 
 // openProjectRename edits a project's name in the projects modal. The
@@ -587,10 +716,28 @@ func (a *App) saveProjectRename() {
 	})
 }
 
-// openProjectPathPicker browses the edited project's machine, never this
-// machine for a remote project.
+// openProjectPathPicker browses the edited project's target, never this
+// machine for a remote project: a paired host is browsed over the jijm
+// link, an hc machine through machine.exec.
 func (a *App) openProjectPathPicker() {
-	a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectPathEdit.machine))
+	d := &a.projectPathEdit
+	if id := a.remoteProjectHostID(d.machine, d.hostID); id != "" {
+		a.openHostPathPicker(pathPickerProjectPath, id)
+		return
+	}
+	a.openPathPicker(pathPickerProjectPath, pathPickerOn(d.machine))
+}
+
+// openCreatePathPicker browses the create form's target. A paired host is
+// browsed over its own link; hc machines and this machine keep the machine
+// picker.
+func (a *App) openCreatePathPicker() {
+	f := &a.projectForm
+	if id := a.remoteProjectHostID(f.Machine, f.HostID); id != "" {
+		a.openHostPathPicker(pathPickerProjectPath, id)
+		return
+	}
+	a.openPathPicker(pathPickerProjectPath, pathPickerOn(f.Machine))
 }
 
 // projectExec is the machine.exec caller the path check uses: hc in
@@ -631,10 +778,27 @@ func (a *App) saveProjectPath() {
 		d.err = "项目已不存在"
 		return
 	}
-	client := a.projectExec()
-	if client == nil || a.docStore() == nil {
-		d.err = "hc 未连接"
-		return
+	// A paired host is checked over its own link; hc and this machine keep
+	// the machine.exec path. A host check never falls back to hc.
+	hostID := a.remoteProjectHostID(d.machine, d.hostID)
+	var client execCaller
+	var caller projectHostCaller
+	if hostID != "" {
+		if a.docStore() == nil {
+			d.err = "文档服务未就绪"
+			return
+		}
+		if reason := a.projectHostActionReason(hostID); reason != "" {
+			d.err = reason
+			return
+		}
+		caller = a.projectHostCallerFor(hostID)
+	} else {
+		client = a.projectExec()
+		if client == nil || a.docStore() == nil {
+			d.err = "hc 未连接"
+			return
+		}
 	}
 
 	id := p.ID
@@ -653,7 +817,12 @@ func (a *App) saveProjectPath() {
 		ctx, cancel := context.WithTimeout(context.Background(),
 			projectExecTimeout+readTimeout)
 		defer cancel()
-		err := ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
+		var err error
+		if caller != nil {
+			err = validateProjectPathOnHost(ctx, caller, path)
+		} else {
+			err = ValidateProject(ctx, client, Project{ID: id, Machine: on, Path: path})
+		}
 		a.submit(func() {
 			if a.projectSaveSeq != seq {
 				// A reconnect or a newer round owns the busy flag now.
@@ -739,17 +908,22 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 	t := c.Theme()
 	d := &a.projectPathEdit
 	p, _ := a.projectByID(d.id)
+	if d.hostID != "" {
+		a.ensureProjectHostLink(d.hostID)
+	}
+	summary, summaryTip := a.projectTargetSummary(d.machine, d.hostID)
+	ready, _ := a.projectTargetReady(d.machine, d.hostID)
 
 	ui.Column(c).Gap(10).FillWidth().Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
 			ui.Text(c, p.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
 			ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
-			ui.Text(c, a.machineSummary(d.machine)).FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, summary).FontSize(12).TextColor(t.TextMuted).
 				SingleLine().MaxWidth(160).Label("project path machine").
-				Tooltip(a.machineSummary(d.machine))
+				Tooltip(summaryTip)
 		})
-		a.projectDirectoryRow(c, "project edit path", "browse project edit path", d.machine, a.openProjectPathPicker)
+		a.projectDirectoryRow(c, "project edit path", "browse project edit path", d.machine, d.hostID, a.openProjectPathPicker)
 		if d.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
@@ -761,7 +935,7 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 			iconButton(c, iconEsc, "cancel project path", "取消",
 				a.projectSaving, a.closeProjectPathEdit)
 			iconButton(c, iconCheck, "save project path", "保存",
-				a.projectSaving || a.hc == nil ||
+				a.projectSaving || !ready ||
 					strings.TrimSpace(a.projectForm.Path) == "",
 				a.saveProjectPath)
 		})
@@ -822,7 +996,11 @@ func (a *App) deleteProject(id string) {
 		return
 	}
 	if a.docStore() == nil {
-		a.notify("hc 未连接", true)
+		if a.remoteProjectHostID(p.Machine, p.HostID) != "" {
+			a.notify("文档服务未就绪", true)
+		} else {
+			a.notify("hc 未连接", true)
+		}
 		return
 	}
 
@@ -846,13 +1024,30 @@ func (a *App) createProject() {
 		a.notify("项目列表尚未加载", true)
 		return
 	}
-	client := a.projectExec()
-	if client == nil || a.docStore() == nil {
-		a.notify("hc 未连接", true)
-		return
+	f := &a.projectForm
+	hostID := a.remoteProjectHostID(f.Machine, f.HostID)
+	var client execCaller
+	var caller projectHostCaller
+	if hostID != "" {
+		// A paired host needs the document store and its own link; hc is
+		// not part of this path.
+		if a.docStore() == nil {
+			a.notify("文档服务未就绪", true)
+			return
+		}
+		if reason := a.projectHostActionReason(hostID); reason != "" {
+			a.notify(reason, true)
+			return
+		}
+		caller = a.projectHostCallerFor(hostID)
+	} else {
+		client = a.projectExec()
+		if client == nil || a.docStore() == nil {
+			a.notify("hc 未连接", true)
+			return
+		}
 	}
 
-	f := &a.projectForm
 	path := strings.TrimSpace(f.Path)
 	if path == "" {
 		a.projectPathEdit.createErr = "路径不能为空"
@@ -889,6 +1084,7 @@ func (a *App) createProject() {
 		ID:      newProjectID(),
 		Name:    name,
 		Machine: machine,
+		HostID:  hostID,
 		Path:    path,
 		Created: time.Now().Unix(),
 	}
@@ -906,7 +1102,13 @@ func (a *App) createProject() {
 		ctx, cancel := context.WithTimeout(context.Background(),
 			projectExecTimeout+readTimeout)
 		defer cancel()
-		if err := ValidateProject(ctx, client, p); err != nil {
+		var err error
+		if caller != nil {
+			err = validateProjectPathOnHost(ctx, caller, path)
+		} else {
+			err = ValidateProject(ctx, client, p)
+		}
+		if err != nil {
 			a.submit(func() {
 				if a.projectSaveSeq != seq {
 					// A reconnect or a newer round owns the busy flag now.
@@ -989,6 +1191,113 @@ func (a *App) machineOptions(current string) []string {
 // projectMachineOptions is the project form's machine Select list.
 func (a *App) projectMachineOptions() []string {
 	return a.machineOptions(a.projectForm.Machine)
+}
+
+// projectTargetOption is one choice in the project form's target chooser.
+// key carries the identity kind explicitly, so a paired host can never be
+// mistaken for an hc machine with the same name.
+type projectTargetOption struct {
+	key     string
+	label   string
+	machine string
+	hostID  string
+}
+
+// projectFormTargetKey is the chooser's value for the current form.
+func (a *App) projectFormTargetKey() string {
+	if id := a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID); id != "" {
+		return "host:" + id
+	}
+	if machine := strings.TrimSpace(a.projectForm.Machine); machine != "" && machine != "local" {
+		return "machine:" + machine
+	}
+	return "local"
+}
+
+// projectTargetOptions is the chooser's list: this machine, every paired
+// jijm host, then the legacy hc machines. A paired host whose record is
+// missing is not offered, and hosts keep their pairing identity rather than
+// becoming machine names.
+func (a *App) projectTargetOptions() []projectTargetOption {
+	opts := []projectTargetOption{{key: "local", label: "本机"}}
+	seen := map[string]bool{"local": true}
+	for _, state := range a.remoteHostStates() {
+		id := strings.TrimSpace(state.HostID)
+		if id == "" || id == a.localDeviceID() {
+			continue
+		}
+		key := "host:" + id
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		opts = append(opts, projectTargetOption{
+			key: key, label: a.hostDisplayName(id), hostID: id,
+		})
+	}
+	for _, machine := range a.machineOptions("") {
+		if machine == "local" {
+			continue
+		}
+		key := "machine:" + machine
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		opts = append(opts, projectTargetOption{key: key, label: machine, machine: machine})
+	}
+	return opts
+}
+
+// projectTargetOption finds one chooser value.
+func (a *App) projectTargetOption(key string) (projectTargetOption, bool) {
+	for _, opt := range a.projectTargetOptions() {
+		if opt.key == key {
+			return opt, true
+		}
+	}
+	return projectTargetOption{}, false
+}
+
+// projectTargetLabel is what the chooser's trigger shows for key, including
+// a current value that is no longer offered.
+func (a *App) projectTargetLabel(key string) string {
+	if id, ok := strings.CutPrefix(key, "host:"); ok {
+		if name := strings.TrimSpace(a.hostDisplayName(id)); name != "" {
+			return name
+		}
+		return id
+	}
+	if machine, ok := strings.CutPrefix(key, "machine:"); ok {
+		return machine
+	}
+	return "本机"
+}
+
+// applyProjectTarget writes one chooser choice into the form. A directory
+// only means something on the target it was chosen on, so a change clears
+// the path and the name the path suggested.
+func (a *App) applyProjectTarget(key string) {
+	opt, ok := a.projectTargetOption(key)
+	if !ok {
+		return
+	}
+	f := &a.projectForm
+	if f.Machine == opt.machine && f.HostID == opt.hostID {
+		return
+	}
+	f.Machine, f.HostID = opt.machine, opt.hostID
+	f.Path = ""
+	st := &a.projectPathEdit
+	st.createErr, st.createNameErr, st.createPathSeen = "", "", ""
+	if !st.createNameTouched {
+		f.Name = ""
+	}
+	if opt.hostID != "" {
+		a.ensureProjectHostLink(opt.hostID)
+		return
+	}
+	a.releaseProjectHostLinkIfUnused()
 }
 
 // workerMachineOptions is the new-worker host Select list.
@@ -1093,6 +1402,11 @@ func (a *App) projectsView(c *ui.Context) {
 			a.projectCreateForm(c, t)
 		}
 	})
+	if !a.projectModalOpen {
+		// The modal may be closed by Esc or its backdrop, not only its close
+		// glyph, so the host connection is released after the fact.
+		a.releaseProjectHostLinkIfUnused()
+	}
 }
 
 // projectCreateForm is the create body: name, machine, directory, then the
@@ -1117,26 +1431,15 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
-			// A directory is only valid on the machine it was chosen on.
-			if ui.Select(c, &a.projectForm.Machine, a.projectMachineOptions()).
-				Label("machine").Tooltip("机器").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
-				Disabled(a.projectSaving).Changed() {
-				a.projectForm.Path = ""
-				a.projectPathEdit.createErr = ""
-				a.projectPathEdit.createNameErr = ""
-				a.projectPathEdit.createPathSeen = ""
-				if !a.projectPathEdit.createNameTouched {
-					a.projectForm.Name = ""
-				}
-			}
-			status, statusTip := a.machineStatus(a.projectForm.Machine)
-			ui.Text(c, status).FontSize(12).TextColor(a.machineStatusColor(t, a.projectForm.Machine)).
+			a.projectTargetChooser(c, t)
+			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
+			ui.Text(c, status).FontSize(12).
+				TextColor(a.projectTargetStatusColor(t, a.projectForm.Machine, a.projectForm.HostID)).
 				Shrink(0).SingleLine().Label("machine status").Tooltip(statusTip)
 		})
 		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			a.projectDirectoryRow(c, "project path", "browse project path", a.projectForm.Machine, func() {
-				a.openPathPicker(pathPickerProjectPath, pathPickerOn(a.projectForm.Machine))
-			})
+			a.projectDirectoryRow(c, "project path", "browse project path",
+				a.projectForm.Machine, a.projectForm.HostID, a.openCreatePathPicker)
 			inlineFieldError(c, "project path error", a.projectCreatePathError())
 		})
 		reason := a.projectCreateReason()
@@ -1213,11 +1516,13 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 }
 
 // Keep directory values selectable and copyable, without an empty input box.
-func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine string, browse func()) {
+// The browse action is only offered where the directory can actually be
+// read: this machine, an hc machine, or a paired host that is online.
+func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine, hostID string, browse func()) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0)
-		summary := a.machineSummary(machine)
+		summary, summaryTip := a.projectTargetSummary(machine, hostID)
 		tip := strings.TrimSpace(a.projectForm.Path)
 		if tip == "" {
 			tip = "选择目录\n" + summary
@@ -1225,9 +1530,59 @@ func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine str
 		ui.TextInputBase(c, &a.projectForm.Path).Label(label).ReadOnly(true).
 			FontSize(12).Font("monospace").TextColor(t.TextMuted).Padding(5, 0).
 			MinWidth(0).Grow(1).Tooltip(tip)
-		iconButton(c, iconFolder, browseLabel, "选择目录\n"+summary,
-			a.projectSaving || a.hc == nil, browse)
+		ready, reason := a.projectTargetReady(machine, hostID)
+		browseTip := "选择目录\n" + summary
+		if detail := strings.TrimSpace(summaryTip); detail != "" {
+			browseTip = "选择目录\n" + detail
+		}
+		if reason != "" {
+			browseTip += "\n" + reason
+		}
+		iconButton(c, iconFolder, browseLabel, browseTip,
+			a.projectSaving || !ready, browse)
 	})
+}
+
+// projectTargetChooser is the create form's target control: this machine,
+// every paired jijm host, then legacy hc machines. The choice keeps its
+// identity kind, so a host is never stored as a machine name.
+func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
+	choice := a.projectFormTargetKey()
+	if id := a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID); id != "" {
+		a.ensureProjectHostLink(id)
+	}
+	sel := ui.SelectBase(c, &choice)
+	trigger := sel.Trigger.Label("machine").Tooltip("项目所在机器或 host").
+		FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Disabled(a.projectSaving)
+	trigger.Children(func() {
+		ui.Text(c, a.projectTargetLabel(choice)).FontSize(12).TextColor(t.Text).
+			SingleLine().MinWidth(0).Grow(1)
+		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	})
+	if trigger.Hovered() && !a.projectSaving {
+		trigger.Background(t.SurfaceHover)
+	}
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
+		for _, opt := range a.projectTargetOptions() {
+			item := sel.Item(opt.key).Padding(4, 6).Radius(4).
+				Label("project target " + opt.key).Tooltip(opt.label)
+			if item.Highlighted() {
+				item.Background(t.SurfaceHover)
+			}
+			item.Children(func() {
+				ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, opt.label).FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+				if opt.hostID != "" {
+					word, _, _ := projectHostStatus(opt.hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
+					ui.Text(c, word).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				}
+			})
+		}
+	})
+	if sel.Trigger.Changed() {
+		a.applyProjectTarget(choice)
+	}
 }
 
 // projectModalRow is one project plus its rename and delete glyphs. The
@@ -1250,6 +1605,15 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 		hostTip = hostText + "\n" + projectHostUnpairedModalTip
 		hostWidth = 130
 		rowTip += "\n" + projectHostUnpairedModalTip
+	}
+	if hostID := a.remoteProjectHostID(p.Machine, p.HostID); hostID != "" {
+		// The row's visible text keeps its host label; the state is one
+		// more line in the tooltip.
+		word, tip, _ := projectHostStatus(hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
+		rowTip += "\n" + word
+		if !unpaired {
+			hostTip = hostLabel + "\n" + tip
+		}
 	}
 	rowTip += "\n" + p.Path
 

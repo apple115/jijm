@@ -86,6 +86,10 @@ type fakeBackend struct {
 	filesReadErr   error
 	filesReadCalls []filesReadCall
 
+	dirList      DirListResult
+	dirListErr   error
+	dirListCalls []dirListCall
+
 	chatImage      ChatImageResult
 	chatImageErr   error
 	chatImageCalls []chatImageCall
@@ -130,6 +134,11 @@ type chatImageCall struct {
 	chatID string
 	itemID string
 	index  int
+}
+
+// dirListCall is one dir.list request as the backend saw it.
+type dirListCall struct {
+	path string
 }
 
 // filesListCall is one files.list request as the backend saw it.
@@ -445,6 +454,16 @@ func (b *fakeBackend) FilesRead(projectID, path string) (FilesReadResult, error)
 		return FilesReadResult{}, b.filesReadErr
 	}
 	return b.filesRead, nil
+}
+
+func (b *fakeBackend) DirList(path string) (DirListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dirListCalls = append(b.dirListCalls, dirListCall{path: path})
+	if b.dirListErr != nil {
+		return DirListResult{}, b.dirListErr
+	}
+	return b.dirList, nil
 }
 
 func (b *fakeBackend) ChatImage(chatID, itemID string, index int) (ChatImageResult, error) {

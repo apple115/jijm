@@ -767,12 +767,15 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 			continue
 		}
 		if existing == nil {
-			// A project created through this app belongs to this jijm host.
-			// Its Machine names the hc machine the path lives on, which the
-			// sidecar and the Files/Git targets read; it is not a host
-			// binding, because no paired host can own an id derived from a
-			// machine name.
-			hostID := s.deviceID
+			// A project created through this app belongs to this jijm host
+			// unless the form chose a paired host explicitly. Its Machine
+			// names the hc machine the path lives on, which the sidecar and
+			// the Files/Git targets read; it is not a host binding, because
+			// no paired host can own an id derived from a machine name.
+			hostID := strings.TrimSpace(project.HostID)
+			if hostID == "" {
+				hostID = s.deviceID
+			}
 			name, path := project.Name, project.Path
 			createdAt := project.Created * 1000
 			payload := localProjectUpsert{

@@ -63,11 +63,14 @@ type newWorkerForm struct {
 	Task string
 }
 
-// projectForm is the create form in the projects modal. Machine is the
-// Select's choice, "local" for this machine.
+// projectForm is the create form in the projects modal. Machine is a legacy
+// hc machine's name, "local" for this machine, and HostID is the paired jijm
+// host that owns the project. The two identity kinds are exclusive: a host
+// is never spelled as a machine name.
 type projectForm struct {
 	Name    string
 	Machine string
+	HostID  string
 	Path    string
 }
 
@@ -427,6 +430,9 @@ type App struct {
 	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
 	// every session before localDocs closes.
 	remoteHosts *remoteHostManager
+	// projectHost is the projects modal's connection to a paired host. It
+	// is separate from remoteChat because a project form may have no chat.
+	projectHost projectHostLink
 	// remoteChat is the active chat's live link to its remote host
 	// (remotechat.go). It is nil while the active chat is local or its host
 	// has no pairing record.
@@ -785,9 +791,11 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
-	// The live chat link holds a connection to a host; close it before the
-	// client sessions and the document service it reads.
+	// The live chat link and the projects modal's host link hold
+	// connections to a host; close them before the client sessions and the
+	// document service they read.
 	a.stopRemoteChatLink()
+	a.closeProjectHostLink()
 	// Client sessions write documents, so they stop before the service closes.
 	a.stopRemoteHosts()
 	if a.localDocs != nil {

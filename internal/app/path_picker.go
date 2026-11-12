@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/remote"
 )
 
 // Path fields the picker can write back. The picker never edits a field
@@ -93,6 +94,7 @@ type pathPickerState struct {
 	open    bool
 	field   string // pathPickerNewWorkerCwd or pathPickerProjectPath
 	on      string // "" is this machine
+	hostID  string // a paired jijm host; takes precedence over on
 	path    string // absolute path being shown
 	start   string // first readable directory, retained as a location
 	entries []pathEntry
@@ -373,6 +375,62 @@ func (a *App) seedRecents(on string) {
 	}
 }
 
+// recentKey is the identity recents are remembered under. A paired host is
+// a host, never a machine name, so the same path on two targets stays two
+// locations.
+func (p *pathPickerState) recentKey() string {
+	if p.hostID != "" {
+		return "host:" + p.hostID
+	}
+	return p.on
+}
+
+// seedHostRecents teaches the picker the projects already bound to hostID.
+func (a *App) seedHostRecents(hostID string) {
+	for _, project := range a.projects {
+		if project.Path == "" ||
+			a.remoteProjectHostID(project.Machine, project.HostID) != hostID {
+			continue
+		}
+		a.pathPicker.rememberRecent("host:"+hostID, project.Path)
+	}
+}
+
+// listHostPathDir lists one absolute directory on a paired host through
+// dir.list, never through this process's filesystem.
+func listHostPathDir(ctx context.Context, caller projectHostCaller, path string) (string, []pathEntry, error) {
+	var res remote.DirListResult
+	if err := caller.Call(ctx, "dir.list", map[string]any{"path": path}, &res); err != nil {
+		return "", nil, err
+	}
+	// The host already answers dirs first, then by name; re-sorting by name
+	// here would lose that order.
+	entries := make([]pathEntry, 0, len(res.Entries))
+	for _, entry := range res.Entries {
+		if entry.Name == "" {
+			continue
+		}
+		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir})
+	}
+	return res.Path, entries, nil
+}
+
+// pickerOpenHostPath is pickerOpenPath for a paired host: the field's value
+// is listed first, and the host's home is listed instead when that fails
+// once, so a path from another machine does not strand the picker.
+func pickerOpenHostPath(ctx context.Context, caller projectHostCaller, value string) (string, []pathEntry, error) {
+	value = strings.TrimSpace(value)
+	start, entries, err := listHostPathDir(ctx, caller, value)
+	if err == nil || value == "" {
+		return start, entries, err
+	}
+	home, entries, herr := listHostPathDir(ctx, caller, "")
+	if herr != nil {
+		return "", nil, herr
+	}
+	return home, entries, nil
+}
+
 // pickerOpenPath decides what the picker starts with. An absolute field
 // value is listed first; when the target machine cannot list it (a path
 // from another machine, for instance), the machine's home is listed
@@ -457,6 +515,7 @@ func (a *App) openPathPicker(field, on string) {
 	p.field = field
 	p.mode = pathPickerModeFor(field)
 	p.on = on
+	p.hostID = ""
 	p.seq++
 	p.path = ""
 	p.start = ""
@@ -518,6 +577,74 @@ func (a *App) openPathPicker(field, on string) {
 	}()
 }
 
+// openHostPathPicker opens the picker on a paired host. The field's
+// absolute value is listed first; when the field is empty dir.list answers
+// the host user's home, so this process's home is never substituted.
+func (a *App) openHostPathPicker(field, hostID string) {
+	p := &a.pathPicker
+	p.open = true
+	p.field = field
+	p.mode = pathPickerModeDir
+	p.on = ""
+	p.hostID = strings.TrimSpace(hostID)
+	p.seq++
+	p.path = ""
+	p.start = ""
+	p.entries = nil
+	p.err = ""
+	p.fieldErr = ""
+	p.picked = ""
+	p.loading = true
+	p.selected = -1
+	p.scrollTop = true
+	a.pathPickerRowsReset()
+
+	a.ensureProjectHostLink(p.hostID)
+	a.seedHostRecents(p.hostID)
+	value := strings.TrimSpace(a.pathPickerValue(field))
+	if value != "" && !filepath.IsAbs(value) {
+		p.loading = false
+		p.err = fmt.Sprintf("路径 %q 不是绝对路径", value)
+		return
+	}
+	if value != "" {
+		p.path = filepath.Clean(value)
+	}
+	a.loadHostPathPicker(value)
+}
+
+// loadHostPathPicker lists the current path on the picker's host. A link
+// that is not online yet leaves the reason on screen; the link's own
+// completion reloads the listing.
+func (a *App) loadHostPathPicker(value string) {
+	p := &a.pathPicker
+	if !p.open || p.hostID == "" {
+		return
+	}
+	p.seq++
+	seq := p.seq
+	p.loading = true
+	p.err = ""
+	p.fieldErr = ""
+	p.entries = nil
+
+	caller := a.projectHostCallerFor(p.hostID)
+	if caller == nil {
+		p.loading = false
+		p.err = a.projectHostActionReason(p.hostID)
+		if p.err == "" {
+			p.err = "host 离线"
+		}
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		defer cancel()
+		start, entries, err := pickerOpenHostPath(ctx, caller, value)
+		a.submit(func() { a.applyPathListing(seq, start, entries, err) })
+	}()
+}
+
 // openLocalFilePicker is the settings targets' open: this process lists
 // the configured file's directory, with no hc round trip. The configured
 // file is selected up front, so confirming an unchanged value stays one
@@ -525,6 +652,7 @@ func (a *App) openPathPicker(field, on string) {
 func (a *App) openLocalFilePicker(value string) {
 	p := &a.pathPicker
 	p.on = ""
+	p.hostID = ""
 	a.seedRecents("")
 	p.path = localPickerStart(value)
 	if value != "" && !filepath.IsAbs(value) {
@@ -599,6 +727,10 @@ func (a *App) loadPathPicker() {
 		}()
 		return
 	}
+	if p.hostID != "" {
+		a.loadHostPathPicker(path)
+		return
+	}
 	client := a.hc
 	if client == nil {
 		p.loading = false
@@ -620,6 +752,16 @@ func (a *App) loadPathPicker() {
 // directory is listed again.
 func (a *App) retryPathPicker() {
 	p := &a.pathPicker
+	if p.hostID != "" {
+		// A host that was offline is dialed again on an explicit retry.
+		a.retryProjectHostLink(p.hostID)
+		if p.path == "" {
+			a.openHostPathPicker(p.field, p.hostID)
+			return
+		}
+		a.loadHostPathPicker(p.path)
+		return
+	}
 	if p.path == "" {
 		a.openPathPicker(p.field, p.on)
 		return
@@ -659,6 +801,11 @@ func (a *App) pathPickerConfirmReason() string {
 	case p.fieldErr != "":
 		return "先修正所选的路径"
 	case p.err != "":
+		if p.hostID != "" {
+			if reason := a.projectHostActionReason(p.hostID); reason != "" {
+				return reason
+			}
+		}
 		return "路径不可用，先重试读取"
 	case p.mode == pathPickerModeFile && p.picked == "":
 		return "选择一个文件后可确认"
@@ -690,17 +837,19 @@ func (a *App) confirmPathPicker() {
 			return
 		}
 		p.fieldErr = ""
-		p.rememberRecent(p.on, filepath.Dir(p.picked))
+		p.rememberRecent(p.recentKey(), filepath.Dir(p.picked))
 		p.open = false
 		a.clearSettingsPickerMirror()
+		a.releaseProjectHostLinkIfUnused()
 		return
 	}
 	if p.path == "" || !filepath.IsAbs(p.path) {
 		return
 	}
 	a.setPathPickerValue(p.field, p.path)
-	p.rememberRecent(p.on, p.path)
+	p.rememberRecent(p.recentKey(), p.path)
 	p.open = false
+	a.releaseProjectHostLinkIfUnused()
 }
 
 // pathField draws a path the person may not type: a leading glyph, a
@@ -747,11 +896,30 @@ func (a *App) pathPickerInSettings(c *ui.Context) {
 	a.drawPathPicker(c)
 }
 
+// pathPickerSummary names the picker's target the way the project
+// surfaces do: a paired host with its state, or the machine as the forms
+// show it. A host is never called local.
+func (a *App) pathPickerSummary() string {
+	p := &a.pathPicker
+	if p.hostID != "" {
+		label, _, _ := projectHostSummary(p.hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
+		return label
+	}
+	return a.machineSummary(p.on)
+}
+
+// closePathPicker closes the picker and drops the host connection once no
+// project surface still names its host.
+func (a *App) closePathPicker() {
+	a.pathPicker.open = false
+	a.releaseProjectHostLinkIfUnused()
+}
+
 func (a *App) drawPathPicker(c *ui.Context) {
 	dialogPanel(c, &a.pathPicker.open, "path picker dialog", 420, func(width, height float32) {
 		t, p := c.Theme(), &a.pathPicker
-		dialogHeader(c, iconFolder, "选择路径", a.machineSummary(p.on), "close path picker",
-			func() { p.open = false })
+		dialogHeader(c, iconFolder, "选择路径", a.pathPickerSummary(), "close path picker",
+			a.closePathPicker)
 		if width < 560 {
 			ui.ScrollHorizontal(c).Height(34).FillWidth().Shrink(0).Children(func() {
 				ui.Row(c).Gap(4).Children(func() { a.pathPickerLocations(c) })
@@ -787,17 +955,18 @@ func (a *App) drawPathPicker(c *ui.Context) {
 		}
 		inlineFieldError(c, "path picker error", errText)
 		reason := a.pathPickerConfirmReason()
-		refreshDisabled := p.loading || (p.mode != pathPickerModeFile && a.hc == nil)
+		refreshDisabled := p.loading ||
+			(p.mode != pathPickerModeFile && p.hostID == "" && a.hc == nil)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().MinWidth(0).Grow(1).
-				Label("confirm path value").Tooltip(a.machineSummary(p.on) + ":" + p.path)
+				Label("confirm path value").Tooltip(a.pathPickerSummary() + ":" + p.path)
 			if reason != "" {
 				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(0).
 					Label("path picker reason").Tooltip(reason)
 			}
 			iconButton(c, iconRefresh, "refresh path picker", "刷新", refreshDisabled, a.retryPathPicker)
-			iconButton(c, iconCheck, "choose path", "选择 "+a.machineSummary(p.on)+":"+p.pickedOrPath(),
+			iconButton(c, iconCheck, "choose path", "选择 "+a.pathPickerSummary()+":"+p.pickedOrPath(),
 				reason != "", a.confirmPathPicker)
 		})
 	})
@@ -845,7 +1014,7 @@ func (a *App) pathPickerLocations(c *ui.Context) {
 	}
 	recent := 0
 	for _, entry := range p.recent {
-		if entry.on != p.on || seen[entry.path] {
+		if entry.on != p.recentKey() || seen[entry.path] {
 			continue
 		}
 		if recent == 0 {
@@ -863,7 +1032,7 @@ func (a *App) pathPickerLocationRow(c *ui.Context, path, label string) {
 	p := &a.pathPicker
 	b := ui.ButtonBase(c.Key(label + path)).FillWidth().MinWidth(0).Justify(ui.Start).
 		Padding(8).Gap(8).Radius(5).Label(label + path).
-		Tooltip(a.machineSummary(p.on) + ":" + path).Children(func() {
+		Tooltip(a.pathPickerSummary() + ":" + path).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
 		ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
 	})

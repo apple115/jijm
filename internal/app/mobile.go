@@ -655,6 +655,56 @@ func (a *App) FilesList(projectID, dir string) (remote.FilesListResult, error) {
 	return result, nil
 }
 
+// DirList lists one directory of the host's own filesystem for a paired
+// client choosing where a project will live. path is absolute; empty means
+// this user's home, and the answer carries the resolved directory. The
+// listing is one level, dirs first then by name, capped at
+// remote.MaxFilesListEntries. A symlink to a directory is a directory, so
+// the picker can enter it; a file carries its size.
+func (a *App) DirList(dir string) (remote.DirListResult, error) {
+	if !remote.ValidDirListPath(dir) {
+		return remote.DirListResult{}, remote.ErrFileInvalid
+	}
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return remote.DirListResult{}, err
+		}
+		dir = home
+	}
+	dir = filepath.Clean(dir)
+	raw, err := os.ReadDir(dir)
+	if err != nil {
+		return remote.DirListResult{}, err
+	}
+	entries := make([]remote.DirEntry, 0, min(len(raw), remote.MaxFilesListEntries))
+	for _, entry := range raw {
+		item := remote.DirEntry{Name: entry.Name(), Dir: entry.IsDir()}
+		if !item.Dir {
+			// os.Stat follows a symlink, so a link to a directory is
+			// browsable and a link to a file reports the target's size. A
+			// broken link stays a plain entry.
+			if info, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
+				item.Dir = info.IsDir()
+				if !item.Dir {
+					item.Size = info.Size()
+				}
+			}
+		}
+		entries = append(entries, item)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	if len(entries) > remote.MaxFilesListEntries {
+		entries = entries[:remote.MaxFilesListEntries]
+	}
+	return remote.DirListResult{Path: dir, Entries: entries}, nil
+}
+
 // FilesRead reads one project-relative file for a remote client. The first
 // remote.MaxFilesReadBytes are kept; a longer file is marked truncated. A file
 // whose first remote.FilesBinarySampleBytes holds a NUL byte or is not valid
@@ -679,7 +729,7 @@ func (a *App) FilesRead(projectID, filePath string) (remote.FilesReadResult, err
 		return remote.FilesReadResult{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return remote.FilesReadResult{}, remote.ErrFileInvalid
+		return remote.FilesReadResult{}, remote.ErrFileNotRegular
 	}
 	f, err := os.Open(real)
 	if err != nil {
@@ -689,7 +739,7 @@ func (a *App) FilesRead(projectID, filePath string) (remote.FilesReadResult, err
 	// Re-stat through the open handle so the size matches the bytes read.
 	if handleInfo, statErr := f.Stat(); statErr == nil {
 		if !handleInfo.Mode().IsRegular() {
-			return remote.FilesReadResult{}, remote.ErrFileInvalid
+			return remote.FilesReadResult{}, remote.ErrFileNotRegular
 		}
 		info = handleInfo
 	}
