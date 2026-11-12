@@ -196,12 +196,39 @@ func TestPermissionModeStartUsesChatSelectionAndAppliesLateChange(t *testing.T) 
 	if opts.PermissionMode != "plan" {
 		t.Fatalf("start options %+v", opts)
 	}
-	a.setChatPermissionMode(c, "auto")
+	// The choice arrives through the host backend, as a remote chip does,
+	// while startSidecar is still inside the gate.
+	if err := a.SetChatPermission(c.meta.ID, "auto"); err != nil {
+		t.Fatal(err)
+	}
 	close(gate)
 	waitCallback(t, posted)
 	late := waitPermissionMode(t, session.modes)
 	if late.mode != "auto" || c.generation != 1 {
 		t.Fatalf("late change %+v generation=%d", late, c.generation)
+	}
+}
+
+// TestAdoptedDocumentModeReachesTheLiveSidecar covers the reconcile
+// fallback: when a workspace read brings a new mode for a chat that is
+// already running, the sidecar receives set_permission_mode instead of
+// keeping its old mode until a restart.
+func TestAdoptedDocumentModeReachesTheLiveSidecar(t *testing.T) {
+	a := New("")
+	c := a.active()
+	s := &permissionSession{modes: make(chan permissionModeCall, 1)}
+	c.orch, c.generation = s, 2
+	a.mirrorActive(c)
+
+	sent := Chat{ID: c.meta.ID, Title: c.meta.Title, Mode: "dontAsk"}
+	c.meta = sent
+	merged := sent
+	merged.Mode = "plan"
+	a.adoptChatMetas([]Chat{merged}, []Chat{sent})
+
+	call := waitPermissionMode(t, s.modes)
+	if call.mode != "plan" || c.meta.Mode != "plan" || c.orch != s {
+		t.Fatalf("adopted mode %+v chat=%+v", call, c.meta)
 	}
 }
 

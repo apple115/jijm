@@ -47,10 +47,12 @@ type remoteHostTestBackend struct {
 	calls   int
 
 	chatSnapshot remote.ChatSnapshot
+	chatSettings remote.ChatSettings
 	chatOpened   []string
 	approvals    []remoteHostTestApproval
 	questions    []remoteHostTestQuestion
 	interrupts   []string
+	permissions  []string
 	approvalErr  error
 	questionErr  error
 }
@@ -89,7 +91,17 @@ func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error)
 }
 
 func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {
-	return remote.ChatSettings{}, nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.chatSettings, nil
+}
+
+// SetChatPermission records the live permission-mode choice the client sent.
+func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.permissions = append(b.permissions, value)
+	return nil
 }
 
 func (b *remoteHostTestBackend) ResolveApproval(chatID string, permissionID int, allow bool) error {
@@ -125,6 +137,12 @@ func (b *remoteHostTestBackend) chatOpens() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.chatOpened...)
+}
+
+func (b *remoteHostTestBackend) permissionCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.permissions...)
 }
 
 func (b *remoteHostTestBackend) approvalCalls() []remoteHostTestApproval {

@@ -228,11 +228,14 @@ func TestRemoteChatLinkOpensLiveChat(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveApprovalResolve covers the approval path: allow sends
+// TestRemoteChatLiveApprovalResolve covers the approval path: a pending
+// permission pushed by the host becomes a card, and allow sends
 // approval.resolve with the chat id, permission id and allow=true, and the
 // card settles immediately.
 func TestRemoteChatLiveApprovalResolve(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
 	f.backend.setChatSnapshot(remote.ChatSnapshot{
 		Version: 1,
 		Items: []remote.ChatItem{{
@@ -240,8 +243,7 @@ func TestRemoteChatLiveApprovalResolve(t *testing.T) {
 			PermissionID: 9, PermissionState: "pending",
 		}},
 	})
-	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
-	f.waitOnline()
+	f.server.Publish()
 	f.waitPermission(9)
 
 	f.ui.do(t, func() {
@@ -265,6 +267,38 @@ func TestRemoteChatLiveApprovalResolve(t *testing.T) {
 	if card, ok := f.permissionCard(9); !ok || card.PermissionState != permissionAllowed {
 		t.Fatalf("card after allow = %+v, want the optimistic allowed state", card)
 	}
+}
+
+// TestRemoteChatPermissionModeReachesTheHostLiveLink covers the chip on a
+// chat bound to a host: the choice is persisted and sent as
+// chat.set_permission over the live link, so the host can apply it to its
+// running sidecar instead of waiting for a document reconcile.
+func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	var mode string
+	var pending bool
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		f.app.setChatPermissionMode(c, "plan")
+		mode, pending = c.meta.Mode, c.modePending
+	})
+	if mode != "plan" || !pending {
+		t.Fatalf("mode=%q pending=%v, want plan and a pending write", mode, pending)
+	}
+	waitFor(t, "chat.set_permission at the host", 10*time.Second, func() bool {
+		return len(f.backend.permissionCalls()) == 1
+	})
+	if got := f.backend.permissionCalls()[0]; got != "plan" {
+		t.Fatalf("chat.set_permission = %q, want plan", got)
+	}
+	waitFor(t, "the pending marker to clear", 10*time.Second, func() bool {
+		var pendingNow bool
+		f.ui.do(t, func() { pendingNow = f.app.chatByID(f.chatID).modePending })
+		return !pendingNow
+	})
 }
 
 // TestRemoteChatLiveApprovalFailureKeepsCardPending covers the failure half:

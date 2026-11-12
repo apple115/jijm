@@ -184,6 +184,8 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 
 - 每个 chat 有可切换的 `permissionMode`，随 `jijm.chats` 的 `mode` 持久化；空或未知值按 `dontAsk`，保持旧行为。只提供五种：`dontAsk`（仅 hc，默认；未预授权直接拒绝、不弹窗）、`default`（询问；需要额外工具时在聊天里请求授权）、`acceptEdits`（自动编辑；文件编辑自动允许，其他敏感操作仍请求授权）、`plan`（计划；只读规划、不执行修改）、`auto`（自动；分类器判断，无法判断时请求授权）。**不提供 `bypassPermissions`**：它会绕过 hc 边界，且需要 SDK 的危险开关。
 - 所有模式都固定 `allowedTools: ["Bash(hc:*)", "Bash(hc *)", "mcp__jijm_browser__open", "mcp__jijm_browser__read", "mcp__jijm_browser__screenshot", "mcp__jijm_browser__click", "mcp__jijm_browser__type", "mcp__jijm_browser__keys", "mcp__jijm_browser__scroll", "mcp__jijm_browser__wait", "mcp__jijm_browser__navigate", "mcp__jijm_browser__eval"]`：`hc` 的 Bash 规则加内置 `jijm_browser` 的 `open`、`read`、`screenshot`、`click`、`type`、`keys`、`scroll`、`wait`、`navigate`、`eval` 工具（在 Browser 标签页打开网页并读取、操作当前页面）。`disallowedTools` 始终按用户配置的 MCP 服务器生成 `mcp__<name>__*`，配置或连接服务器不增加工具权限；用户 MCP 工具在所有模式下都被硬拒绝。权限模式只扩大“可请求/可批准”的范围，从不移动这条边界。
+- SDK 的 Bash 分析器会在 `allowedTools` 之前拒绝含 `&&`、`;`、管道或 `$()` 的复合命令（headless 的 `dontAsk` 直接拒绝整条命令，`default` 也会先报 “nested command can't be checked”）。因此 sidecar 注册一个 `PreToolUse` Bash hook：一个保守解析器把命令按顶层 `&&`/`||`/`;`/`|`/换行切段，并递归校验每个 `$()`，只有每段首个词都是 `hc`（或绝对路径 `/…/hc`）时才返回 `allow`，从而在**每个模式**都预批准 hc-only 命令；反引号、重定向、裸 `&`、其它命令一律不返回决定，交回模式的正常审批/拒绝。hook 与 `canUseTool` 共用同一解析器，`dontAsk` 下非 hc 工具在回调里也无卡片地按原 SDK 文案拒绝。
+- 绑定到 host 的 chat 在桌面端切换权限模式时，除了持久化到 chat 文档，还会通过 live link 发 `chat.set_permission`；host 的 `SetChatPermission` 走同一条 `setChatPermissionMode` 路径，对正在运行的 sidecar 发 `set_permission_mode`。启动中的 sidecar 在就绪后补发最新值；文档同步仍是链路离线时的回落路径（reconcile 合并到新 `mode` 时同样会补发），不重启 sidecar。
 - sidecar 固定 `permissionPrompts: "host"` 并提供 `canUseTool`。会询问的模式把请求发成 `permission_request`（工具、输入、SDK prompt/理由、blocked_path），等 Go 回 `permission_decision` 后才放行或拒绝；`allow` 返回 `updatedInput` + `decisionClassification: "user_temporary"`，`deny` 返回 `user_reject`，**不返回 `updatedPermissions`**，因此批准只对当次调用生效、不写持久规则。abort、close、shutdown 把未决请求按拒绝结算并发 `permission_expired`。`set_permission_mode` 与模型/推理强度/输入串行，成功发 `permission_mode` 确认，失败发 scope 错误；改模式不重启 sidecar。若在 sidecar 启动期间改模式，就绪后补发最新值。
 - `review.mjs` 是独立的只读审查 sidecar，仍为 `dontAsk` + `permissionPrompts: "none"` + 无工具；审批通道只属于聊天编排器。
 - system prompt 用 `{ type: "preset", preset: "claude_code", append: SUPERVISOR_PROMPT }` 注入编排器契约（见 7.3），不要替换掉 Claude Code 的基础能力。
@@ -535,9 +537,13 @@ Start a worker:
     --label jijm.run=<run-id> --label jijm.kind=<claude|codex|pi> \
     jijm-<kind> "<task>"
 
-- <run-id> is a fresh 16 lowercase hex value for every worker;
-  `hc exec openssl rand -hex 8` prints one (any fresh value works), and it
-  may be inline: `--label jijm.run=$(hc exec openssl rand -hex 8)`.
+- <run-id> is a fresh 16 lowercase hex value for every worker. Get it in
+  its own `hc exec openssl rand -hex 8` call, then pass the value literally;
+  never write `--label jijm.run=$(...)` inside the hc run command.
+- Prefer one hc command per call. Do not put command substitutions,
+  backticks, redirection or a background `&` inside an hc command: a
+  headless host in don't-ask mode refuses the whole command. Only chain
+  complete hc commands with `&&`, `;` or a pipe.
 - <unique-name> is 1-32 of a-z 0-9 - _ and unique among live terminals.
 - Always pass --cwd: hc defaults to its core's directory, not yours.
 - Use the jijm-<kind> template: it delivers <task> as the worker's first

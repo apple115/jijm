@@ -129,6 +129,54 @@ func TestChatSettingsUnknownChat(t *testing.T) {
 	}
 }
 
+// TestSetChatPermissionReachesTheLiveSidecar covers the host half of a
+// remote chip change: the backend setter writes the choice to the chat's
+// running sidecar through set_permission_mode.
+func TestSetChatPermissionReachesTheLiveSidecar(t *testing.T) {
+	a := New("")
+	c := a.active()
+	s := &permissionSession{modes: make(chan permissionModeCall, 1)}
+	c.orch, c.generation = s, 3
+	a.mirrorActive(c)
+
+	if err := a.SetChatPermission(c.meta.ID, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	call := waitPermissionMode(t, s.modes)
+	if call.mode != "plan" {
+		t.Fatalf("set_permission_mode = %q, want plan", call.mode)
+	}
+	if c.meta.Mode != "plan" || c.orch != s {
+		t.Fatalf("mode=%q orch=%v, want the live sidecar kept", c.meta.Mode, c.orch)
+	}
+}
+
+// TestChatSnapshotCarriesAHostPermissionCard covers the host projection the
+// client receives: a permission request from the sidecar is a pending card
+// with its permission id, so approval.resolve can answer it.
+func TestChatSnapshotCarriesAHostPermissionCard(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.onClaudeFor(c, claude.Message{
+		Type: "permission_request", RequestID: 7, ToolName: "Bash",
+		Input: json.RawMessage(`{"command":"make test"}`),
+	})
+	snapshot, err := a.Chat(c.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range snapshot.Items {
+		if item.Kind == string(ChatPermission) && item.PermissionID == 7 {
+			if item.PermissionState != permissionPending || item.ToolName != "Bash" ||
+				item.ToolDetail != "make test" {
+				t.Fatalf("card = %+v", item)
+			}
+			return
+		}
+	}
+	t.Fatalf("snapshot has no permission card: %+v", snapshot.Items)
+}
+
 func TestSetChatSettingsThroughBackend(t *testing.T) {
 	a, c := mobileTestApp(t)
 

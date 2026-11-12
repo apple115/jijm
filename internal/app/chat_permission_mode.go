@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/claude"
+	"jijm/internal/remote"
 )
 
 // permissionModeChoices is the exact set jijm offers. bypassPermissions is
@@ -122,9 +123,10 @@ func permissionModeStatus(c *chatState) (string, string) {
 	return label, tip
 }
 
-// setChatPermissionMode persists the person's choice. A live sidecar receives
-// a runtime command; a starting one reads the latest value when it becomes
-// ready. Neither path restarts the sidecar.
+// setChatPermissionMode persists the person's choice. A chat that executes on
+// a host sends the choice over the live link; a local live sidecar receives a
+// runtime command; a starting one reads the latest value when it becomes
+// ready. None of these paths restarts the sidecar.
 func (a *App) setChatPermissionMode(c *chatState, value string) {
 	if c == nil || !validPermissionMode(value) {
 		return
@@ -133,10 +135,53 @@ func (a *App) setChatPermissionMode(c *chatState, value string) {
 	c.noteUsed()
 	c.modeError = ""
 	a.saveChats()
+	if a.chatIsRemote(c) {
+		a.writeRemoteChatPermissionMode(c, value)
+		return
+	}
 	if c.orch == nil {
 		return
 	}
 	a.writeChatPermissionMode(c)
+}
+
+// writeRemoteChatPermissionMode sends the choice to the host that owns the
+// chat. The host applies it to its live sidecar through set_permission_mode,
+// so the chip works on a host chat exactly as it does locally. The mode is
+// already persisted in the chat document, which keeps an offline host's next
+// start on the same choice; there is no live sidecar to reach in that case.
+func (a *App) writeRemoteChatPermissionMode(c *chatState, value string) {
+	link := a.remoteChatLink()
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+		return
+	}
+	gen, mode := c.generation, c.meta.Mode
+	c.modePending = true
+	c.modeError = ""
+	a.mirrorActive(c)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
+		defer cancel()
+		var settings remote.ChatSettings
+		err := link.Call(ctx, "chat.set_permission", map[string]any{
+			"chat_id": c.meta.ID,
+			"value":   value,
+		}, &settings)
+		a.submit(func() {
+			if c.generation != gen || c.meta.Mode != mode {
+				// Another choice, or a replaced chat, owns the chip now.
+				return
+			}
+			c.modePending = false
+			if err != nil {
+				c.modeError = err.Error()
+				a.notify("设置权限模式失败："+err.Error(), true)
+			} else {
+				c.modeError = settings.ModeError
+			}
+			a.mirrorActive(c)
+		})
+	}()
 }
 
 // writeChatPermissionMode sends set_permission_mode off the UI thread. Writes

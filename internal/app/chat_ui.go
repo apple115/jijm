@@ -288,6 +288,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 
 	states := make([]*chatState, 0, len(merged)+1)
 	seen := make(map[string]bool, len(merged))
+	// A mode change that arrives only through the document (a replica's
+	// write, or a chip change whose live link was down) must still reach a
+	// running sidecar. Runtime chip changes take the direct path; this is
+	// the reconcile fallback.
+	var modeChanged []*chatState
 	for _, meta := range merged {
 		seen[meta.ID] = true
 		if c := previous[meta.ID]; c != nil {
@@ -297,7 +302,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 				states = append(states, c)
 				continue
 			}
+			before := permissionModeForChat(c.meta)
 			c.meta = meta
+			if c.orch != nil && permissionModeForChat(c.meta) != before {
+				modeChanged = append(modeChanged, c)
+			}
 			states = append(states, c)
 			continue
 		}
@@ -324,6 +333,9 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 		seen[c.meta.ID] = true
 	}
 	a.chats = states
+	for _, c := range modeChanged {
+		a.writeChatPermissionMode(c)
+	}
 	return added
 }
 

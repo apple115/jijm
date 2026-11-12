@@ -419,7 +419,10 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		"opens the Computer tab",
 		"act only on that mirrored window",
 		"hc run --bg --no-parent --name <unique-name> --cwd <cwd>",
-		"jijm.run=$(hc exec openssl rand -hex 8)",
+		"its own `hc exec openssl rand -hex 8` call",
+		"pass the value literally",
+		"never write `--label jijm.run=$(...)`",
+		"Only chain\n  complete hc commands",
 		"jijm.kind=<claude|codex|pi>",
 		"hc wait <address>",
 		"hc read <address> --lines N",
@@ -435,8 +438,13 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		}
 	}
 	// The orchestrator is not an hc terminal: it has no $HC_TERMINAL_ID and
-	// no children, so it must not be told to use either.
-	for _, bad := range []string{"$HC_TERMINAL_ID", "--children"} {
+	// no children, so it must not be told to use either. The inline run id
+	// is the shape a headless dontAsk host refuses, so the prompt must not
+	// recommend it.
+	for _, bad := range []string{
+		"$HC_TERMINAL_ID", "--children", "may be inline",
+		"--label jijm.run=$(hc exec openssl rand -hex 8)",
+	} {
 		if strings.Contains(SupervisorPrompt, bad) {
 			t.Errorf("prompt claims a facility the orchestrator lacks: %q", bad)
 		}
