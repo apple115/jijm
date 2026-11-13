@@ -132,16 +132,17 @@ struct ChatView: View {
                             showNewMessages = false
                         }
                     }
-                    // Content can grow without a new message (images decode,
-                    // a run snapshot fills in the approval card). Follow that
-                    // growth only when the reader was already near the
-                    // bottom; history readers are left where they are. The
-                    // jump is unanimated on purpose: an animated scroll
-                    // restarts this callback on every lazy measurement pass
-                    // and never lets the list settle.
+                    // Content can grow without a new message (a lazy row
+                    // materializes, images decode, a run snapshot fills in
+                    // the approval card). Follow that growth only when the
+                    // reader was already near the bottom. Never scroll from
+                    // inside this callback though: it runs during scroll-view
+                    // layout, and scrolling here re-dirties the graph being
+                    // measured, so the lazy list never settles (pegged CPU,
+                    // empty accessibility snapshots). Defer one tick instead.
                     if new.contentHeight > old.contentHeight + 1,
                        old.distanceFromBottom < ThreadScroll.nearBottom {
-                        proxy.scrollTo("thread.bottom", anchor: .bottom)
+                        scheduleGrowthFollow(proxy)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -520,6 +521,20 @@ struct ChatView: View {
         didLandOnThread = true
         // Let the cached rows lay out before asking for the bottom marker.
         DispatchQueue.main.async {
+            proxy.scrollTo("thread.bottom", anchor: .bottom)
+        }
+    }
+
+    /// A single deferred bottom pin per layout pass. Scrolling must happen
+    /// after the pass that reported the growth: doing it from inside the
+    /// geometry callback re-dirties the lazy list's measuring pass, which
+    /// then never settles. The near-bottom decision was made from the
+    /// pre-growth geometry, so it is not re-checked here.
+    private func scheduleGrowthFollow(_ proxy: ScrollViewProxy) {
+        guard !scrollMetrics.growthFollowScheduled else { return }
+        scrollMetrics.growthFollowScheduled = true
+        DispatchQueue.main.async {
+            scrollMetrics.growthFollowScheduled = false
             proxy.scrollTo("thread.bottom", anchor: .bottom)
         }
     }
@@ -1249,6 +1264,7 @@ struct ChatView: View {
 /// measuring pass does not invalidate the view it is measuring.
 private final class ThreadScrollMetrics {
     var distanceFromBottom: CGFloat = 0
+    var growthFollowScheduled = false
 }
 
 /// Decides whether an incoming thread update should follow the bottom. Kept
