@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -400,6 +402,124 @@ func TestRunningItemInterruptedOnOpenThenRetryRunsOnce(t *testing.T) {
 	}
 }
 
+// TestRetryTiedOnInterruptedStampRunsOnce pins the clock-tie path: the phone's
+// retry carries the same HLC millisecond and counter as the host's interrupted
+// write, so a stamp-only last-writer-wins rule would drop it by device id. The
+// document must apply the newer attempt anyway, and the executor must run it
+// exactly once.
+func TestRetryTiedOnInterruptedStampRunsOnce(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("JIJM_DOCS", dir)
+	// Fixed device ids: the host sorts after the phone, so the same-stamp
+	// retry loses the tie.
+	if err := os.WriteFile(filepath.Join(dir, "device"), []byte("ffffffffffffffff"), 0600); err != nil {
+		t.Fatalf("seed host device: %v", err)
+	}
+
+	before := mustOpenLocalDocs(t, dir)
+	const chatID = "9f8e7d6c"
+	const itemID = "4444444444444444"
+	writeLocalChats(t, before, []Chat{{
+		ID: chatID, Title: "tied chat", Created: 1762764000, Updated: 1762764000000,
+	}})
+
+	phoneDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(phoneDir, "device"), []byte("1111111111111111"), 0600); err != nil {
+		t.Fatalf("seed phone device: %v", err)
+	}
+	phone := mustOpenLocalDocs(t, phoneDir)
+	writeLocalChats(t, phone, []Chat{{
+		ID: chatID, Title: "tied chat", Created: 1762764000, Updated: 1762764000000,
+	}})
+	if _, err := phone.AppendChatItem(chatID, ChatItem{
+		DocID: itemID, Kind: ChatUser, Text: "tied retry",
+	}); err != nil {
+		t.Fatalf("phone append: %v", err)
+	}
+	ops, _, err := phone.SyncOpsSince("chat-"+chatID, doc.VV{})
+	if err != nil {
+		t.Fatalf("phone ops: %v", err)
+	}
+	if err := before.SyncApply("chat-"+chatID, ops); err != nil {
+		t.Fatalf("seed host document: %v", err)
+	}
+	if err := before.SetChatItemExec(chatID, itemID, "running", before.DeviceID(), 1, ""); err != nil {
+		t.Fatalf("seed running state: %v", err)
+	}
+	if err := before.Close(); err != nil {
+		t.Fatalf("close crashed host: %v", err)
+	}
+
+	orch := &fakeOrch{turns: make(chan string, 8)}
+	oldStart := startSidecar
+	t.Cleanup(func() { startSidecar = oldStart })
+	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
+		return orch, nil
+	}
+
+	a := New("")
+	a.runCtx = context.Background()
+	a.openLocalDocuments()
+	if a.localDocs == nil {
+		t.Fatal("the host documents did not open")
+	}
+	ui := newTestUILoop(a)
+	t.Cleanup(ui.stop)
+	ui.do(t, func() { a.onLocalDocumentChanged("") })
+	waitChatExecState(t, a.localDocs, chatID, itemID, "interrupted")
+
+	// The retry reuses the interrupted HLC exactly, so only the attempt number
+	// can tell the two apart: attempt 2 is a newer command and must apply.
+	a.localDocs.mu.Lock()
+	var tie doc.HLC
+	if ch := a.localDocs.chats[chatID]; ch != nil && ch.Items[itemID] != nil && ch.Items[itemID].Exec != nil {
+		tie = ch.Items[itemID].Exec.Stamp.HLC
+	}
+	a.localDocs.mu.Unlock()
+	if tie.MS == 0 {
+		t.Fatal("the interrupted row has no exec stamp")
+	}
+	if err := phone.appendChatOpLockedRetryAt(chatID, itemID, 2, tie); err != nil {
+		t.Fatalf("phone retry: %v", err)
+	}
+	ops, _, err = phone.SyncOpsSince("chat-"+chatID, doc.VV{})
+	if err != nil {
+		t.Fatalf("phone retry ops: %v", err)
+	}
+	push, err := localsync.NewMessage(localsync.TypePush, localsync.Push{Doc: "chat-" + chatID, Ops: ops})
+	if err != nil {
+		t.Fatalf("build push: %v", err)
+	}
+	ui.do(t, func() {
+		if _, err := a.Sync("phone-device", []localsync.Message{push}); err != nil {
+			t.Errorf("sync retry: %v", err)
+		}
+		// The tied retry must have been applied, not dropped. The scan the
+		// sync posted runs after this callback returns.
+		if state, attempt, _ := chatItemExecForTest(t, a.localDocs, chatID, itemID); state != "queued" || attempt != 2 {
+			t.Fatalf("exec after the tied retry = %q/%d, want queued/2", state, attempt)
+		}
+	})
+
+	expectTurn(t, orch, "tied retry")
+	expectNoTurn(t, orch)
+	ui.do(t, func() {
+		c := a.chatByID(chatID)
+		if c == nil {
+			t.Fatal("the executor chat is missing")
+		}
+		a.onClaudeFor(c, claude.Message{Type: "turn_end"})
+	})
+	waitChatExecState(t, a.localDocs, chatID, itemID, "done")
+	if state, attempt, _ := chatItemExecForTest(t, a.localDocs, chatID, itemID); state != "done" || attempt != 2 {
+		t.Fatalf("done exec = %q/%d, want done/2", state, attempt)
+	}
+
+	// Idempotence: another scan must not run the settled attempt again.
+	ui.do(t, func() { a.onLocalDocumentChanged("") })
+	expectNoTurn(t, orch)
+}
+
 // appendChatOpLockedRetry is the phone's item.retry writer. The phone's public
 // API has no retry method yet, so the test writes the same op its UI does.
 func (s *localDocsService) appendChatOpLockedRetry(chatID, itemID string, attempt int) error {
@@ -409,6 +529,28 @@ func (s *localDocsService) appendChatOpLockedRetry(chatID, itemID string, attemp
 		ItemID  string `json:"item_id"`
 		Attempt int    `json:"attempt"`
 	}{ItemID: itemID, Attempt: attempt})
+}
+
+// appendChatOpLockedRetryAt is the same writer with an explicit HLC, so a test
+// can pin the retry to the host's exact interrupted stamp.
+func (s *localDocsService) appendChatOpLockedRetryAt(chatID, itemID string, attempt int, hlc doc.HLC) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return err
+	}
+	op, err := doc.NewOp("chat-"+chatID, s.deviceID, chat.VV[s.deviceID]+1, hlc, "item.retry", struct {
+		ItemID  string `json:"item_id"`
+		Attempt int    `json:"attempt"`
+	}{ItemID: itemID, Attempt: attempt})
+	if err != nil {
+		return err
+	}
+	if err := s.store.AppendChatOp(chatID, op); err != nil {
+		return err
+	}
+	return chat.Apply(op)
 }
 
 func chatItemAttemptForTest(t *testing.T, svc *localDocsService, chatID, itemID string) int {

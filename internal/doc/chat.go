@@ -329,8 +329,24 @@ func (c *ChatDoc) applyItemExec(id string, op Op, p itemPayload) {
 func (c *ChatDoc) applyItemRetry(id string, op Op, p itemPayload) {
 	item := c.item(id)
 	stamp := Stamp{HLC: op.HLC, Device: op.Device}
-	if item.Exec != nil && !stamp.After(item.Exec.Stamp) {
-		return
+	// Attempt is a monotonic command counter, so a newer retry wins even when its
+	// wall-clock stamp ties or trails the state it replaces: the host marks a
+	// crashed running row interrupted with a fresh stamp at open, and a phone
+	// retry landing in the same millisecond would otherwise lose the tie by
+	// device id and vanish without an error. Ops without a counter (attempt 0,
+	// legacy writers) keep the stamp-only rule. Within one attempt the stamp
+	// still decides, so a replayed op never resurrects a row the host moved on.
+	if item.Exec != nil {
+		switch {
+		case *p.Attempt == 0:
+			if !stamp.After(item.Exec.Stamp) {
+				return
+			}
+		case *p.Attempt < item.Exec.Attempt:
+			return
+		case *p.Attempt == item.Exec.Attempt && !stamp.After(item.Exec.Stamp):
+			return
+		}
 	}
 	exec := &Exec{State: "queued", Attempt: *p.Attempt, Stamp: stamp}
 	if item.Exec != nil {
