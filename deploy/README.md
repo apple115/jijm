@@ -182,6 +182,39 @@ sudo install -m 0755 jijm-host-new /usr/local/bin/jijm-host
 sudo systemctl start jijm-host
 ```
 
+也可以直接用发布仓库的滚动构建 `host-latest`。在仓库检出目录运行：
+
+```sh
+sudo sh deploy/update-host.sh          # 备份 → 停服务 → 替换 → 启动
+sudo sh deploy/update-host.sh --check  # 只比较 SHA-256，不做修改
+```
+
+脚本按 `uname -m` 选择 `jijm-host-linux-amd64` / `jijm-host-linux-arm64`，从
+`https://github.com/apple115/jijm-releases/releases/download/host-latest`
+下载二进制和 `.sha256`，比对两者的 SHA-256，再把旧二进制备份为
+`<bin>.pre-<UTC 时间戳>`。服务启动后没有变成 active 时，脚本会恢复备份、
+重新启动，并打印 `journalctl -u jijm-host` 的尾部。`--check` 在已是最新时
+退出 0，有更新时退出 1。
+
+默认二进制路径取 `systemctl show -p ExecStart --value jijm-host` 里的
+`path=`，读不到时用 `/usr/local/bin/jijm-host`；服务名默认 `jijm-host`。
+非默认布局用环境变量覆盖：
+
+- `JIJM_HOST_BIN`：已安装二进制路径。例如服务用户 home 下的布局：
+
+  ```sh
+  sudo JIJM_HOST_BIN=/home/jijm/bin/jijm-host sh deploy/update-host.sh
+  ```
+
+- `JIJM_HOST_SERVICE`：systemd 单元名。
+- `JIJM_HOST_RELEASE_BASE`：asset 基础 URL（镜像或内部地址）。
+
+只想手动下载并校验（不安装）时，可以写成一条 curl 命令（仅 amd64 / arm64）：
+
+```sh
+arch=$(uname -m | sed 's/^x86_64$/amd64/;s/^aarch64$/arm64/'); base=https://github.com/apple115/jijm-releases/releases/download/host-latest; curl -fsSLo "/tmp/jijm-host-linux-$arch" "$base/jijm-host-linux-$arch" && curl -fsSLo "/tmp/jijm-host-linux-$arch.sha256" "$base/jijm-host-linux-$arch.sha256" && (cd /tmp && sha256sum -c "jijm-host-linux-$arch.sha256")
+```
+
 `docs/`、`mobile.json`、`settings.json` 都留在数据目录里，不动、不迁移；
 已配对设备不需要重新配对。保留上一版二进制即可回滚（同样的 stop →
 install → start）。升级时不要同时运行 `pair`。

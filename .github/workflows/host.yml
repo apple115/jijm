@@ -1,0 +1,266 @@
+name: Host
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # host-latest is one rolling release, so every publishing run must be
+  # serialized. Never cancel an in-flight run: it may be uploading assets.
+  group: host-latest
+  cancel-in-progress: false
+
+env:
+  # owner/repo of the public repository that hosts host releases.
+  # Set the repository variable HOST_REPO to override the default.
+  HOST_REPO: ${{ vars.HOST_REPO || 'apple115/jijm-releases' }}
+
+jobs:
+  host:
+    name: Linux host release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check release configuration
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::secret RELEASE_REPO_TOKEN is not set on this repository"
+            exit 1
+          fi
+          if ! printf '%s' "$HOST_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            echo "::error::HOST_REPO must be owner/repo, got: $HOST_REPO"
+            exit 1
+          fi
+
+          visibility="$(GH_TOKEN="$RELEASE_TOKEN" gh repo view "$HOST_REPO" \
+            --json visibility --jq '.visibility | ascii_downcase')"
+          echo "Release repository: $HOST_REPO ($visibility)"
+          if [ "$visibility" != "public" ]; then
+            echo "::error::$HOST_REPO must be public; host assets are downloaded without the private source repository's credentials"
+            exit 1
+          fi
+
+      - name: Read version
+        id: version
+        run: |
+          set -euo pipefail
+          APP_VERSION="$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mygo.config.ts | head -n 1)"
+          if [ -z "$APP_VERSION" ]; then
+            echo "::error::could not read the app version from mygo.config.ts"
+            exit 1
+          fi
+          if ! printf '%s' "$APP_VERSION" | grep -Eq '^[0-9A-Za-z][0-9A-Za-z._-]*$'; then
+            echo "::error::mygo.config.ts version is not a valid version string: $APP_VERSION"
+            exit 1
+          fi
+
+          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### jijm-host \`$APP_VERSION\`"
+            echo
+            echo "- Source commit: \`$GITHUB_SHA\`"
+            echo "- Rolling tag: \`host-latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Linux host binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            bin="dist/jijm-host-linux-$arch"
+            echo "Building $bin"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$bin" ./cmd/jijm-host
+
+            if [ ! -s "$bin" ]; then
+              echo "::error::$bin is missing or empty"
+              exit 1
+            fi
+            description="$(file -b "$bin")"
+            echo "$bin: $description"
+            case "$arch" in
+              amd64)
+                if ! printf '%s' "$description" | grep -Eq '^ELF 64-bit LSB (pie )?executable, x86-64,'; then
+                  echo "::error::$bin is not an x86-64 ELF"
+                  exit 1
+                fi
+                ;;
+              arm64)
+                if ! printf '%s' "$description" | grep -Eq '^ELF 64-bit LSB (pie )?executable, ARM aarch64,'; then
+                  echo "::error::$bin is not an ARM aarch64 ELF"
+                  exit 1
+                fi
+                ;;
+            esac
+          done
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum jijm-host-linux-amd64 > jijm-host-linux-amd64.sha256
+            sha256sum jijm-host-linux-arm64 > jijm-host-linux-arm64.sha256
+            sha256sum -c jijm-host-linux-amd64.sha256
+            sha256sum -c jijm-host-linux-arm64.sha256
+          )
+          cat dist/jijm-host-linux-amd64.sha256
+          cat dist/jijm-host-linux-arm64.sha256
+
+      - name: Write host manifest
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          release_url="${GITHUB_SERVER_URL}/${HOST_REPO}/releases/download/host-latest"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          amd64_sha256="$(cut -d ' ' -f 1 dist/jijm-host-linux-amd64.sha256)"
+          arm64_sha256="$(cut -d ' ' -f 1 dist/jijm-host-linux-arm64.sha256)"
+          amd64_size="$(wc -c < dist/jijm-host-linux-amd64 | tr -d ' ')"
+          arm64_size="$(wc -c < dist/jijm-host-linux-arm64 | tr -d ' ')"
+
+          jq -n \
+            --arg app "jijm-host" \
+            --arg version "$APP_VERSION" \
+            --arg commit "$GITHUB_SHA" \
+            --arg short_commit "$(git rev-parse --short=7 HEAD)" \
+            --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg run_url "$run_url" \
+            --arg amd64_name "jijm-host-linux-amd64" \
+            --arg amd64_sha256 "$amd64_sha256" \
+            --argjson amd64_size "$amd64_size" \
+            --arg amd64_url "${release_url}/jijm-host-linux-amd64" \
+            --arg arm64_name "jijm-host-linux-arm64" \
+            --arg arm64_sha256 "$arm64_sha256" \
+            --argjson arm64_size "$arm64_size" \
+            --arg arm64_url "${release_url}/jijm-host-linux-arm64" \
+            '{
+              app: $app,
+              version: $version,
+              commit: $commit,
+              short_commit: $short_commit,
+              built_at: $built_at,
+              run_url: $run_url,
+              architectures: {
+                amd64: {
+                  name: $amd64_name,
+                  sha256: $amd64_sha256,
+                  size: $amd64_size,
+                  url: $amd64_url
+                },
+                arm64: {
+                  name: $arm64_name,
+                  sha256: $arm64_sha256,
+                  size: $arm64_size,
+                  url: $arm64_url
+                }
+              }
+            }' > dist/jijm-host-manifest.json
+
+          jq -e '
+            .app == "jijm-host" and
+            (.architectures.amd64.sha256 | test("^[0-9a-f]{64}$")) and
+            (.architectures.arm64.sha256 | test("^[0-9a-f]{64}$"))
+          ' dist/jijm-host-manifest.json > /dev/null
+          cat dist/jijm-host-manifest.json
+
+      - name: Write release notes
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Rolling Linux jijm-host build \`$APP_VERSION\`."
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- Assets: \`jijm-host-linux-amd64\`, \`jijm-host-linux-arm64\`, their \`.sha256\` files, and \`jijm-host-manifest.json\`"
+            echo
+            echo "The tag \`host-latest\` is reused by every build; assets are replaced with \`--clobber\`."
+            echo "These binaries are unsigned and published publicly; verify them with the SHA-256 checksum before installing."
+          } > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      - name: Upload host artifacts
+        # Upload before publishing so a failed release upload still leaves the
+        # built binaries and manifest available from the workflow run.
+        uses: actions/upload-artifact@v7
+        with:
+          # Include the attempt so re-running a failed run can upload again.
+          name: jijm-host-linux-${{ steps.version.outputs.app_version }}-${{ github.run_attempt }}
+          path: |
+            dist/jijm-host-linux-amd64
+            dist/jijm-host-linux-arm64
+            dist/jijm-host-linux-amd64.sha256
+            dist/jijm-host-linux-arm64.sha256
+            dist/jijm-host-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish rolling host release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="host-latest"
+
+          # Create the release as a draft when it does not exist yet, then
+          # publish explicitly as a prerelease. Later runs reuse the published
+          # rolling release, so keep the payload-first order: checksums and
+          # the manifest must never point at an asset that is still missing or
+          # half-replaced.
+          if ! gh release view "$tag" --repo "$HOST_REPO" >/dev/null 2>&1; then
+            gh release create "$tag" \
+              --repo "$HOST_REPO" \
+              --draft \
+              --title "jijm-host rolling build" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+
+          # Upload the binaries before the checksums and manifest that
+          # describe them.
+          gh release upload "$tag" \
+            --repo "$HOST_REPO" \
+            --clobber \
+            dist/jijm-host-linux-amd64 \
+            dist/jijm-host-linux-arm64
+          gh release upload "$tag" \
+            --repo "$HOST_REPO" \
+            --clobber \
+            dist/jijm-host-linux-amd64.sha256 \
+            dist/jijm-host-linux-arm64.sha256
+          gh release upload "$tag" \
+            --repo "$HOST_REPO" \
+            --clobber \
+            dist/jijm-host-manifest.json
+
+          # The explicit --prerelease is required: a host build must never
+          # become the repository's latest stable release, so the macOS
+          # updater's releases/latest lookup cannot pick it up.
+          gh release edit "$tag" \
+            --repo "$HOST_REPO" \
+            --draft=false \
+            --prerelease \
+            --title "jijm-host rolling build" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+
+          {
+            echo "### Published rolling host release"
+            echo "${GITHUB_SERVER_URL}/${HOST_REPO}/releases/tag/${tag}"
+          } >> "$GITHUB_STEP_SUMMARY"

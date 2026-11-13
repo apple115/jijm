@@ -1,9 +1,10 @@
 # CI/CD
 
-两条 GitHub Actions 工作流：
+三条 GitHub Actions 工作流：
 
 - `.github/workflows/ci.yml`：push / PR 的静态检查、Go 测试与 sidecar 测试。
 - `.github/workflows/preview.yml`：`v*-preview*` tag 或手动触发，构建 updater-enabled 的 macOS arm64 `.app`，生成 mygo 签名更新产物与 preview manifest，发布到 public release 仓库的 **prerelease**。
+- `.github/workflows/host.yml`：push 到 `master` / `main` 或手动触发，构建 Linux amd64 / arm64 的 `jijm-host`，发布到 public release 仓库的滚动 prerelease `host-latest`。
 
 推荐布局：
 
@@ -56,7 +57,7 @@ CI 不做打包、不签名、不发布，也不需要 secret。
 ### 本地复现
 
 ```sh
-actionlint .github/workflows/ci.yml .github/workflows/preview.yml
+actionlint .github/workflows/ci.yml .github/workflows/preview.yml .github/workflows/host.yml
 gofmt -l $(git ls-files '*.go')
 git diff --check
 npm ci --prefix sidecar
@@ -250,6 +251,120 @@ preview-manifest.json                       本渠道的索引（zip 与 update 
 - 预览渠道没有 delta 更新：mygo 生成 delta 时读取 `releases/latest/download/update-*.json`，而 prerelease 不进入 `latest`，所以每次 preview 都上传完整归档。等有稳定 release 后才可能产生 delta。
 - `mygo build` 用 `CHANGELOG.md` 的 `## <version>` 段作为更新说明；仓库目前没有该文件，更新 manifest 的 notes 为空。若以后加入 `CHANGELOG.md`，必须为每个版本补对应段落，否则构建会失败。`preview-manifest.json` 的 `notes` 始终使用源 commit subject。
 
+## Host release（`host.yml`）
+
+### 触发与并发
+
+- push 到 `master` 或 `main`；
+- `workflow_dispatch`；
+- 不在 `pull_request` 上运行。
+
+runner 是 `ubuntu-latest`，job 超时 20 分钟。并发组固定为 `host-latest`，`cancel-in-progress: false`：同一时间只有一个 run 能发布滚动 release，后到的 run 排队等待；已经开始的上传不会被取消。
+
+### 目标仓库与 token
+
+复用 preview 的 public release 仓库和 `RELEASE_REPO_TOKEN`。目标仓库由 Actions variable `HOST_REPO` 指定，缺省是 `apple115/jijm-releases`，必须写成 `owner/repo`：
+
+```sh
+gh variable set HOST_REPO --repo apple115/jijm --body apple115/jijm-releases
+```
+
+通常不需要设置。工作流在构建前校验：`RELEASE_REPO_TOKEN` 非空；`HOST_REPO` 形如 `owner/repo`；用该 token 能读取目标仓库且仓库是 public。任一项不满足都在构建前失败。
+
+### 构建与发布
+
+1. checkout、`setup-go`（`go-version-file: go.mod`）。
+2. 读取 `mygo.config.ts` 的 `version`。
+3. 用 `CGO_ENABLED=0 GOOS=linux`，分别以 `GOARCH=amd64` / `GOARCH=arm64` 构建 `./cmd/jijm-host`，输出 `dist/jijm-host-linux-amd64` 和 `dist/jijm-host-linux-arm64`。
+4. 用 `file` 校验每个产物都是非空的 x86-64 / ARM aarch64 ELF。
+5. 在 `dist/` 里执行 `sha256sum <binary> > <binary>.sha256`，生成 `hash␠␠filename` 格式的校验文件，并立即用 `sha256sum -c` 自检。
+6. 生成 `dist/jijm-host-manifest.json`。
+7. tag `host-latest` 不存在 release 时先创建为 **draft**，已存在时直接复用。先上传两个二进制，再上传两个 `.sha256`，最后上传 manifest，随后显式执行 `gh release edit --draft=false --prerelease` 发布。
+8. 把二进制、校验文件和 manifest 作为 workflow artifact 保留 14 天。
+
+### 产物
+
+```text
+jijm-host-linux-amd64
+jijm-host-linux-arm64
+jijm-host-linux-amd64.sha256
+jijm-host-linux-arm64.sha256
+jijm-host-manifest.json
+```
+
+`jijm-host-manifest.json` 示例：
+
+```json
+{
+  "app": "jijm-host",
+  "version": "0.1.1-preview.4",
+  "commit": "<源码仓库 commit SHA>",
+  "short_commit": "<7 位短 SHA>",
+  "built_at": "2026-11-13T12:34:56Z",
+  "run_url": "https://github.com/apple115/jijm/actions/runs/<run id>",
+  "architectures": {
+    "amd64": {
+      "name": "jijm-host-linux-amd64",
+      "sha256": "<64 位十六进制>",
+      "size": 12345678,
+      "url": "https://github.com/apple115/jijm-releases/releases/download/host-latest/jijm-host-linux-amd64"
+    },
+    "arm64": {
+      "name": "jijm-host-linux-arm64",
+      "sha256": "<64 位十六进制>",
+      "size": 12345678,
+      "url": "https://github.com/apple115/jijm-releases/releases/download/host-latest/jijm-host-linux-arm64"
+    }
+  }
+}
+```
+
+所有 URL 都由 `GITHUB_SERVER_URL`、`HOST_REPO`、tag `host-latest` 和 asset 名拼出，没有硬编码地址。`version` 来自 `mygo.config.ts`，`built_at` 是 UTC 时间，`commit` / `short_commit` / `run_url` 记录源码位置。
+
+### `host-latest` 的语义
+
+- `host-latest` 是**滚动 tag**：每次运行都复用同一个 release，用 `gh release upload --clobber` 替换同名 asset。asset 名固定，因此下载 URL 长期稳定。
+- release 始终显式标记为 **prerelease**，不会成为仓库的 “latest release”。macOS updater 只查 `releases/latest`，所以 Linux host 构建不会干扰 app 的稳定更新。
+- 首次运行先创建 draft，上传完 payload 和校验文件后才显式发布为 prerelease。后续运行复用的是已经发布的滚动 release，无法再退回 draft；上传顺序固定为二进制 → `.sha256` → manifest，所以中途失败最多留下版本不一致的 asset（先校验再安装，`update-host.sh` 会拒绝不匹配的下载），重跑会覆盖修复。asset 名固定，不会累积旧架构文件。
+- release 仓库的 tag 不指向源码 commit；源码位置以 manifest 为准。
+- 每次 push 都会覆盖 `host-latest` 的内容。需要固定版本时，保存 manifest 里的 `sha256` / `commit`，或从 workflow artifact 取那一轮的产物。
+
+### 手动下载与校验
+
+amd64：
+
+```sh
+base=https://github.com/apple115/jijm-releases/releases/download/host-latest
+curl -fsSLO "$base/jijm-host-linux-amd64"
+curl -fsSLO "$base/jijm-host-linux-amd64.sha256"
+sha256sum -c jijm-host-linux-amd64.sha256
+```
+
+arm64：
+
+```sh
+base=https://github.com/apple115/jijm-releases/releases/download/host-latest
+curl -fsSLO "$base/jijm-host-linux-arm64"
+curl -fsSLO "$base/jijm-host-linux-arm64.sha256"
+sha256sum -c jijm-host-linux-arm64.sha256
+```
+
+手动安装：
+
+```sh
+sudo install -m 0755 jijm-host-linux-amd64 /usr/local/bin/jijm-host
+sudo systemctl restart jijm-host
+```
+
+已部署的 host 直接运行 [deploy/update-host.sh](../deploy/update-host.sh)：它按 `uname -m` 选择 asset，下载二进制和 `.sha256`，比对两者的 SHA-256，备份旧二进制，停服务、替换、重启；启动失败会恢复备份。`--check` 只下载 `.sha256` 并和已安装二进制比较，不做任何修改。用法和 `JIJM_HOST_BIN` 等覆盖项见 [deploy/README.md §6](../deploy/README.md#6-升级)。
+
+### 安全说明
+
+- 这些 asset 是**公开的、未签名的二进制**，只由同一 release 里的 SHA-256 校验文件验证。SHA-256 能发现下载损坏或被替换的单个文件，但**不是签名**：如果 release 仓库或 `RELEASE_REPO_TOKEN` 被攻破，攻击者可以同时替换二进制和校验文件。
+- 没有 Sigstore / cosign 签名、SBOM 或可复现构建证明。不要从第三方镜像或非本仓库 URL 安装。
+- macOS preview 的 Ed25519 更新签名只覆盖 `.app` 的更新归档，不适用于 Linux host。
+- 安装前确认 URL 指向 `apple115/jijm-releases` 的 `host-latest`，并保留 `sha256sum -c` 的校验输出。
+
 ## 限制
 
 - **ad-hoc 签名，未 notarize。** 预览包用 `-sign -`，没有 Developer ID 证书，也没有 Apple 公证。首次通过浏览器下载到其他 Mac 后会被 Gatekeeper 隔离；需要右键“打开”，或手动清除 quarantine：
@@ -277,5 +392,7 @@ preview-manifest.json                       本渠道的索引（zip 与 update 
 - **CI 不覆盖打包。** `ci.yml` 只做格式、测试和 `go build`；tag 触发 preview 时不会自动先跑 CI。打 tag 前应确保目标 commit 的 CI 已通过。
 
 - **GitHub 侧行为无法在本地完全验证。** actionlint 能校验 YAML、表达式类型和 shell 片段，但以下只能在 GitHub 上首次运行验证：`vars.PREVIEW_REPO` 求值、PAT 对 release 仓库的写权限、`macos-latest` 镜像与 Go/Node 版本、`gh release create/edit/upload` 的真实行为、上传大小/配额。本次没有创建 release 仓库、没有 push / upload、没有配置 secret，跨仓库发布路径尚未实际执行。
+
+- **Host release 的 GitHub 侧行为同样未执行。** 本地验证覆盖 actionlint、shellcheck、两个 Linux 交叉编译、校验文件和 manifest 生成；`ubuntu-latest` 上 `file` 的具体输出、`gh release create/upload/edit` 的真实行为、PAT 对 release 仓库的写权限、`host-latest` 的 draft/prerelease 状态，只能在 push 或手动运行后确认。本次没有 push / tag，也没有创建 release。
 
 - **运行成本。** private 仓库的 Actions 分钟数计费，macOS runner 单价高于 Linux；preview 构建包含 npm install 与约 320 MB 的 `.app` 打包。`macos-latest` 会随 GitHub 更新，若需可复现环境可固定具体 `macos-*` 标签。
