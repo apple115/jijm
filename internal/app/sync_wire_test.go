@@ -132,8 +132,11 @@ func TestSyncCoalescesLocalHostRefresh(t *testing.T) {
 	if got := hostOpsNamed(t, dir, localHostname()); got != afterFirst+1 {
 		t.Fatalf("host.upsert rows after the window expired = %d, want %d", got, afterFirst+1)
 	}
-	if got := lastSeen(); got <= firstSeen {
-		t.Fatalf("last_seen after the due refresh = %d, want newer than %d", got, firstSeen)
+	// The row count above proves the refresh ran. last_seen is written from the
+	// wall clock, so the refresh can land in the same millisecond as the open
+	// write; require monotonicity, not a strict increase.
+	if got := lastSeen(); got < firstSeen {
+		t.Fatalf("last_seen after the due refresh = %d, want at least %d", got, firstSeen)
 	}
 }
 
