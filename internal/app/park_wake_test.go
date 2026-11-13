@@ -61,6 +61,12 @@ func parkLabels(chatID string) map[string]string {
 	return map[string]string{"jijm.wait": "1", "jijm.chat": chatID}
 }
 
+// workerLabels mark an agent worker: jijm.kind alone is enough to wake the
+// chat it belongs to, with no jijm.wait.
+func workerLabels(chatID string) map[string]string {
+	return map[string]string{"jijm.kind": "claude", "jijm.chat": chatID}
+}
+
 func parkedTerminal(address, state string, turn uint64, labels map[string]string) hc.Terminal {
 	return hc.Terminal{Address: address, State: state, Turn: turn, Labels: labels}
 }
@@ -85,9 +91,9 @@ func requireNoParkWake(t *testing.T, s *parkWakeSession) {
 	}
 }
 
-// TestParkWakeIgnoresTerminalsWithoutTheWaitLabel: only an explicit
-// jijm.wait=1 plus a jijm.chat id is a parked wait.
-func TestParkWakeIgnoresTerminalsWithoutTheWaitLabel(t *testing.T) {
+// TestParkWakeIgnoresTerminalsWithoutAWakeLabel: a terminal needs either
+// jijm.wait=1 or jijm.kind, and either way a jijm.chat id to wake.
+func TestParkWakeIgnoresTerminalsWithoutAWakeLabel(t *testing.T) {
 	cases := []struct {
 		name   string
 		labels map[string]string
@@ -204,6 +210,105 @@ func TestParkWakeTurnEndWakesTheLabelledChatOnce(t *testing.T) {
 	a.applyEvent(hc.Event{Seq: 4, Type: "status", Terminal: "t8",
 		Data: json.RawMessage(`{"state":"done"}`)})
 	requireNoParkWake(t, workerSession)
+}
+
+// TestParkWakeWorkerTurnEndWakesWithoutTheWaitLabel: jijm.kind marks an
+// agent worker, so its jijm.chat label is its wake target even without
+// jijm.wait=1. The same turn again and a status event do not wake twice.
+func TestParkWakeWorkerTurnEndWakesWithoutTheWaitLabel(t *testing.T) {
+	a, c, s := parkWakeHarness(t)
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		parkedTerminal("t16z", "live", 1, workerLabels(c.meta.ID)),
+	}})
+	done := hc.Event{Seq: 2, Type: "turn", Terminal: "t16z",
+		Data: json.RawMessage(`{"state":"done","turn":2}`)}
+	a.applyEvent(done)
+
+	text := requireParkWake(t, s)
+	for _, want := range []string{"t16z", "turn 2", "done", "hc read t16z"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("worker turn wake lacks %q: %q", want, text)
+		}
+	}
+	if got := s.count(); got != 1 {
+		t.Fatalf("worker turn wake delivered %d turns, want exactly 1", got)
+	}
+
+	// The same turn again is the same wake, even with a newer sequence.
+	done.Seq = 3
+	a.applyEvent(done)
+	requireNoParkWake(t, s)
+
+	// A status event reporting done is not a turn end.
+	a.applyEvent(hc.Event{Seq: 4, Type: "status", Terminal: "t16z",
+		Data: json.RawMessage(`{"state":"done"}`)})
+	requireNoParkWake(t, s)
+}
+
+// TestParkWakeWorkerFinishedAndLostWake: a worker that finishes or is lost
+// wakes its chat, and the event names the address.
+func TestParkWakeWorkerFinishedAndLostWake(t *testing.T) {
+	for _, state := range []string{"finished", "lost"} {
+		t.Run(state, func(t *testing.T) {
+			a, c, s := parkWakeHarness(t)
+			a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+				parkedTerminal("box/t16z", "live", 2, workerLabels(c.meta.ID)),
+			}})
+			a.applyEvent(hc.Event{Seq: 2, Type: state, Terminal: "box/t16z"})
+
+			text := requireParkWake(t, s)
+			for _, want := range []string{"box/t16z", state, "hc read box/t16z"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("worker %s wake lacks %q: %q", state, want, text)
+				}
+			}
+		})
+	}
+}
+
+// TestParkWakeNeedsAKindOrWaitAndAChat: jijm.chat alone opts a terminal in
+// to neither wake kind, and a worker without a chat has no wake target.
+func TestParkWakeNeedsAKindOrWaitAndAChat(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+	}{
+		{"chat only", map[string]string{"jijm.chat": "abcdef01"}},
+		{"kind without chat", map[string]string{"jijm.kind": "claude"}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _, s := parkWakeHarness(t)
+			a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+				parkedTerminal("t16z", "live", 3, tt.labels),
+			}})
+			a.applyEvent(hc.Event{Seq: 2, Type: "finished", Terminal: "t16z"})
+			requireNoParkWake(t, s)
+		})
+	}
+}
+
+// TestParkWakeSnapshotSeedsTheCurrentWorkerTurn: a kind and chat worker
+// already at turn 2 when the app connects is baseline, so a replayed turn
+// 2 is ignored and the next turn wakes.
+func TestParkWakeSnapshotSeedsTheCurrentWorkerTurn(t *testing.T) {
+	a, c, s := parkWakeHarness(t)
+	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
+		parkedTerminal("t16z", "live", 2, workerLabels(c.meta.ID)),
+	}})
+
+	a.applyEvent(hc.Event{Seq: 2, Type: "turn", Terminal: "t16z",
+		Data: json.RawMessage(`{"state":"done","turn":2}`)})
+	requireNoParkWake(t, s)
+
+	a.applyEvent(hc.Event{Seq: 3, Type: "turn", Terminal: "t16z",
+		Data: json.RawMessage(`{"state":"done","turn":3}`)})
+	text := requireParkWake(t, s)
+	for _, want := range []string{"turn 3", "done", "hc read t16z"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("worker turn wake lacks %q: %q", want, text)
+		}
+	}
 }
 
 // TestParkWakeSnapshotSeedsTheCurrentTurn: a worker already at turn 2 when

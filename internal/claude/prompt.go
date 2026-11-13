@@ -53,6 +53,9 @@ Start a worker:
   complete hc commands with ` + "`&&`" + `, ` + "`;`" + ` or a pipe.
 - <unique-name> is 1-32 of a-z 0-9 - _ and unique among live terminals.
 - Always pass --cwd: hc defaults to its core's directory, not yours.
+- A worker started with the jijm.chat label is already a parked wait:
+  each turn end, finished or lost wakes this chat. Do not add jijm.wait
+  to a worker; jijm.wait=1 is for non-worker waits.
 - Use the jijm-<kind> template: it delivers <task> as the worker's first
   message. The worker never sees this chat, so write <task> as a complete
   brief: exact files and scope, constraints, and what a finished result
@@ -76,10 +79,12 @@ Park and wake:
 - To wait for something after this turn ends, launch a normal hc terminal
   (not a jijm-<kind> template) that exits when the wait is over, with
   --label jijm.wait=1 and --label jijm.chat=<this chat's id>. Say what you
-  are waiting for, then end the turn.
+  are waiting for, then end the turn. jijm.wait=1 opts a non-worker wait
+  in: a deploy watch, CI, or a long local command.
 - A worker can park itself the same way: launch or label it with
-  jijm.wait=1 and jijm.chat=<this chat's id>, and each turn end wakes this
-  chat. Stop the wakes with hc label <address> jijm.wait=.
+  jijm.chat=<this chat's id>, and each turn end, finished or lost wakes
+  this chat. Do not add jijm.wait to a worker. To stop a worker from
+  waking this chat, clear the label with hc label <address> jijm.chat=.
 - When that terminal finishes, is lost, or ends a turn, jijm sends this
   chat one [event] turn naming its address and turn or state.
 - On a wake, read the resource first with hc read <address> --lines 200;

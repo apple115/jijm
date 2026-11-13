@@ -8,26 +8,36 @@ import (
 	"jijm/internal/hc"
 )
 
-// A wait is a normal hc terminal the supervisor parked: it carries
-// jijm.wait=1 and the jijm.chat id it belongs to. When it finishes, is
-// lost, or ends a turn, that chat gets exactly one [event] turn naming the
-// address, state and read command. The turn goes through sendTurnFor, the
-// same path a typed message takes, so no new RPC, daemon or protocol frame
-// is needed (docs/companion.md 6.2, 7).
+// A wake is an hc terminal the supervisor parked or started: it carries
+// the jijm.chat id it belongs to plus either jijm.wait=1 or jijm.kind.
+// When it finishes, is lost, or ends a turn, that chat gets exactly one
+// [event] turn naming the address, state and read command. The turn goes
+// through sendTurnFor, the same path a typed message takes, so no new RPC,
+// daemon or protocol frame is needed (docs/companion.md 6.2, 7).
+
+// wakeEligible reports whether a terminal can wake its chat. jijm.wait=1
+// opts a non-worker wait in: a deploy watch, CI, or a long local command.
+// jijm.kind marks an agent worker, so its jijm.chat label is its wake
+// target and it needs no extra label. A terminal with only jijm.chat opts
+// in to neither and stays silent.
+func wakeEligible(t hc.Terminal) bool {
+	return t.Labels["jijm.wait"] == "1" || strings.TrimSpace(t.Labels["jijm.kind"]) != ""
+}
 
 // parkWaitKey is the wake identity: one turn per terminal turn and state.
 func parkWaitKey(address string, turn uint64, state string) string {
 	return fmt.Sprintf("%s|%d|%s", address, turn, state)
 }
 
-// seedParkWakes marks the waits a snapshot already shows as finished,
-// lost, or at a turn. A snapshot is baseline only, so a wait that ended
-// while jijm was not watching is not replayed. A live process is
-// deliberately not seeded as finished or lost: its later event must still
-// wake. Its current turn is seeded so a replayed turn event is not news.
+// seedParkWakes marks the waits and workers a snapshot already shows as
+// finished, lost, or at a turn. A snapshot is baseline only, so a
+// wake-eligible terminal that ended while jijm was not watching is not
+// replayed. A live process is deliberately not seeded as finished or lost:
+// its later event must still wake. Its current turn is seeded so a
+// replayed turn event is not news.
 func (a *App) seedParkWakes() {
 	for _, t := range a.state.Terminals {
-		if t.Labels["jijm.wait"] != "1" {
+		if !wakeEligible(t) {
 			continue
 		}
 		if t.State == "finished" || t.State == "lost" {
@@ -39,11 +49,13 @@ func (a *App) seedParkWakes() {
 	}
 }
 
-// wakeParkedWait turns one finished/lost/turn event for a labelled wait
-// into one event turn in its chat. It runs before the event is applied, so
-// the terminal still carries the labels from the snapshot. An unknown chat
-// was deleted; a remote chat has no local sidecar, so both are dropped
-// rather than queued forever.
+// wakeParkedWait turns one finished/lost/turn event for a wake-eligible
+// terminal into one event turn in its chat. A non-worker wait opts in with
+// jijm.wait=1; an agent worker opts in with jijm.kind, and its jijm.chat is
+// the wake target. It runs before the event is applied, so the terminal
+// still carries the labels from the snapshot. An unknown chat was deleted;
+// a remote chat has no local sidecar, so both are dropped rather than
+// queued forever.
 func (a *App) wakeParkedWait(ev hc.Event) {
 	var (
 		turn  uint64 // the turn a turn event ended
@@ -67,7 +79,7 @@ func (a *App) wakeParkedWait(ev hc.Event) {
 		return
 	}
 	t, ok := a.state.Terminals[ev.Terminal]
-	if !ok || t.Labels["jijm.wait"] != "1" {
+	if !ok || !wakeEligible(t) {
 		return
 	}
 	chatID := strings.TrimSpace(t.Labels["jijm.chat"])
