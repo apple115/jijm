@@ -5,7 +5,7 @@
 // SDK emits is forwarded verbatim as an "event" so the Go side can map it to
 // ChatItems without knowing the SDK's internals.
 import readline from "node:readline";
-import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, getSessionInfo, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 
 // stdout is the protocol. Anything else (SDK warnings, stray logs) goes to
@@ -593,6 +593,109 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// Chat auto-title. Claude Code's terminal title channel (OSC 0) is not
+// available over the SDK, so the sidecar asks the SDK session for one short
+// title after the first successful result. A failure, timeout or missing
+// internal API sends nothing and never fails the turn. The Go host applies
+// the title only to eligible chats and never lets it beat a manual rename
+// (docs/ryugi/specs/2026-11-13-chat-auto-title-design.md).
+const autoTitleAttempts = 3;
+// autoTitleDescriptionMax bounds the description sent to the title model.
+const autoTitleDescriptionMax = 4000;
+const title = {
+  enabled: false,
+  sessionId: "",
+  firstText: "",
+  firstPrompt: "",
+  restore: null,
+  requested: false,
+  attempts: 0,
+  sent: false,
+};
+
+// resetTitleState prepares the per-process title state for one start.
+// auto_title must be exactly true; anything else means the host does not
+// want this sidecar to touch titles at all.
+function resetTitleState(cmd) {
+  title.enabled = cmd.auto_title === true;
+  title.sessionId = "";
+  title.firstText = "";
+  title.firstPrompt = "";
+  title.restore = null;
+  title.requested = false;
+  title.attempts = 0;
+  title.sent = false;
+}
+
+// restoreSessionTitle looks the resumed session's metadata up once. An
+// existing custom (or AI) title is reported as "existing"; firstPrompt is
+// the fallback description when this process has not seen a user message.
+function restoreSessionTitle(sessionId, cwd) {
+  title.restore = (async () => {
+    // getSessionInfo is exported by 0.3.312 but may disappear; feature-detect.
+    if (typeof getSessionInfo !== "function") return;
+    try {
+      const info = await getSessionInfo(sessionId, { dir: cwd });
+      if (!info) return;
+      if (typeof info.firstPrompt === "string" && info.firstPrompt.trim() !== "") {
+        title.firstPrompt = info.firstPrompt;
+      }
+      const existing = typeof info.customTitle === "string" ? info.customTitle.trim() : "";
+      if (existing !== "" && !title.sent && !closing) {
+        title.sent = true;
+        send({ type: "title", title: existing, session_id: sessionId, source: "existing" });
+      }
+    } catch (err) {
+      console.error("title lookup:", err?.message || err);
+    }
+  })();
+}
+
+// generateChatTitle asks the SDK for one title after a successful result.
+// It never throws: failures are logged to stderr and retried by a later
+// result, at most autoTitleAttempts times per process. turn_end never waits
+// for it.
+async function generateChatTitle(sessionId) {
+  if (!title.enabled || title.sent || title.requested ||
+    title.attempts >= autoTitleAttempts) {
+    return;
+  }
+  if (typeof session?.generateSessionTitle !== "function") {
+    // An SDK upgrade removed the untyped internal API. Stop trying for the
+    // rest of the process rather than on every later turn.
+    title.attempts = autoTitleAttempts;
+    console.error("title generation is unavailable in this SDK");
+    return;
+  }
+  title.requested = true;
+  try {
+    // The resume lookup may still be pending; it can mark a title as
+    // already restored and that must win over generating a new one.
+    if (title.restore) await title.restore;
+    if (title.sent || closing) return;
+    const description = (title.firstText || title.firstPrompt || "")
+      .trim()
+      .slice(0, autoTitleDescriptionMax);
+    if (description === "") return;
+    const generated = await withTimeout(
+      session.generateSessionTitle(description, { persist: true }),
+      controlTimeoutMs,
+      "title generation timed out",
+    );
+    const text = typeof generated === "string" ? generated.trim() : "";
+    if (text === "") throw new Error("title generation returned an empty title");
+    title.sent = true;
+    if (!closing) {
+      send({ type: "title", title: text, session_id: sessionId, source: "generated" });
+    }
+  } catch (err) {
+    title.attempts++;
+    console.error("title generation failed:", err?.message || err);
+  } finally {
+    title.requested = false;
+  }
+}
+
 // waitForControls bounds a turn's wait for the controls queued before it.
 function waitForControls() {
   return Promise.race([
@@ -994,6 +1097,7 @@ async function start(cmd) {
     return;
   }
   started = true;
+  resetTitleState(cmd);
 
   const reserved = RESERVED_SERVERS.find(name => Object.hasOwn(cmd.mcp_servers || {}, name));
   if (reserved) {
@@ -1107,7 +1211,11 @@ async function start(cmd) {
     for await (const message of session) {
       if (message.type === "system" && message.subtype === "init") {
         if (message.session_id) {
+          title.sessionId = message.session_id;
           send({ type: "ready", session_id: message.session_id });
+          if (title.enabled && title.restore === null && !title.sent) {
+            restoreSessionTitle(message.session_id, options.cwd);
+          }
         }
         if (!capabilitiesStarted) {
           capabilitiesStarted = true;
@@ -1131,6 +1239,11 @@ async function start(cmd) {
           errors: Array.isArray(message.errors) ? message.errors : undefined,
           is_error: Boolean(message.is_error),
         });
+        if (message.is_error !== true && title.enabled) {
+          // Fire-and-forget: turn_end has already gone out and a title that
+          // never arrives costs nothing.
+          void generateChatTitle(message.session_id || title.sessionId || "");
+        }
       }
     }
     expireAllPermissions();
@@ -1190,6 +1303,11 @@ rl.on("line", (line) => {
       const text = typeof cmd.text === "string" ? cmd.text : "";
       const images = validImages(cmd.images);
       if (text.trim() === "" && images.length === 0) return;
+      // The first real user text is the title description. An image-only
+      // turn has none, so the resumed firstPrompt (or nothing) is used.
+      if (title.enabled && title.firstText === "" && text.trim() !== "") {
+        title.firstText = text;
+      }
       // A following input waits for earlier model and effort controls, while
       // a turn already running continues uninterrupted and the queue stays
       // open. The wait is bounded so a wedged control cannot drop the turn.
