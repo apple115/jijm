@@ -167,6 +167,9 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	model := a.wireChatModel(c)
 	effort := c.meta.Effort
 	permissionMode := permissionModeForChat(c.meta)
+	// Captured with the other meta values: the goroutine must not read a
+	// chat row that is replaced meanwhile.
+	autoTitle := c.meta.AutoTitle
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
 	hcPath := a.hcPath
@@ -207,6 +210,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			PermissionMode: permissionMode,
 			MCPServers:     capConfig.mcpServers(),
 			ManagedSkills:  skills,
+			AutoTitle:      autoTitle,
 			NodePath:       nodePath,
 			SidecarPath:    sidecarPath,
 			// The agent runs `hc ...` itself, so the resolved executable's
@@ -957,6 +961,8 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		if m.Queued != nil {
 			c.orchQueued = *m.Queued
 		}
+	case "title":
+		a.onChatTitle(c, m)
 	case "turn_end":
 		c.orchWorking = false
 		// The result frame before this one already showed its error. The
