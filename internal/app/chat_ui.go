@@ -443,6 +443,9 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if initial := a.chatByID(a.startupChatID); emptyDoc && initial != nil &&
 		initial.meta.SessionID == "" && a.restoreSessionID != "" {
 		initial.meta.SessionID = a.restoreSessionID
+		// That conversation predates automatic titles: adopting it must not
+		// make it eligible for a rename on its next turn.
+		initial.meta.AutoTitle = false
 		if initial == c {
 			a.sessionID = initial.meta.SessionID
 		}

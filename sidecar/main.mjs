@@ -5,7 +5,12 @@
 // SDK emits is forwarded verbatim as an "event" so the Go side can map it to
 // ChatItems without knowing the SDK's internals.
 import readline from "node:readline";
-import { createSdkMcpServer, getSessionInfo, query, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
+// getSessionInfo is an untyped internal export (not in sdk.d.ts). A named
+// import would make a future SDK that drops it fail at module link time,
+// taking every chat down with it; a namespace import keeps startup working
+// and lets the title lookup degrade to a feature-detect.
+import * as claudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 
 // stdout is the protocol. Anything else (SDK warnings, stray logs) goes to
@@ -633,9 +638,9 @@ function resetTitleState(cmd) {
 function restoreSessionTitle(sessionId, cwd) {
   title.restore = (async () => {
     // getSessionInfo is exported by 0.3.312 but may disappear; feature-detect.
-    if (typeof getSessionInfo !== "function") return;
+    if (typeof claudeSdk.getSessionInfo !== "function") return;
     try {
-      const info = await getSessionInfo(sessionId, { dir: cwd });
+      const info = await claudeSdk.getSessionInfo(sessionId, { dir: cwd });
       if (!info) return;
       if (typeof info.firstPrompt === "string" && info.firstPrompt.trim() !== "") {
         title.firstPrompt = info.firstPrompt;

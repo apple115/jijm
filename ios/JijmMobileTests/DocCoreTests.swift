@@ -238,6 +238,26 @@ final class DocCoreTests: XCTestCase {
         XCTAssertEqual(decoded.chats["c1"]?.autoTitle, true)
     }
 
+    /// A workspace snapshot written before auto_title existed has no such
+    /// key. Upgrading the app must still load it (local-first storage would
+    /// otherwise refuse the file as corrupt), and the missing field means
+    /// the chat stays ineligible.
+    func testSnapshotWithoutAutoTitleStillLoads() throws {
+        let json = """
+        {"schema":1,"workspace_id":"ws","created_at":1000,
+         "projects":{},"hosts":{},
+         "chats":{"c1":{"title":"chat 1","project_id":"","host_id":"","model":"",
+                        "effort":"","mode":"","session_id":"s1","created_at":2000,
+                        "updated_at":3000,"deleted":false}},
+         "vv":{}}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let workspace = try decoder.decode(WorkspaceDoc.self, from: Data(json.utf8))
+        XCTAssertEqual(workspace.chats["c1"]?.sessionId, "s1")
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, false)
+    }
+
     private func conformanceDirectory() throws -> URL {
         let bundle = Bundle(for: DocCoreTests.self)
         if let url = bundle.url(forResource: "conformance", withExtension: nil) {

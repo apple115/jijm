@@ -221,6 +221,42 @@ struct ChatMeta: Codable {
     var autoTitle: Bool = false
     var deleted: Bool = false
     var fields: [String: Stamp]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case projectId
+        case hostId
+        case model
+        case effort
+        case mode
+        case sessionId
+        case createdAt
+        case updatedAt
+        case autoTitle
+        case deleted
+        case fields
+    }
+}
+
+extension ChatMeta {
+    /// A snapshot written before auto_title existed has no such key; it must
+    /// still load, and the missing field means the chat is ineligible.
+    /// Every other key stays required, as the synthesized decoder had it.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        projectId = try container.decode(String.self, forKey: .projectId)
+        hostId = try container.decode(String.self, forKey: .hostId)
+        model = try container.decode(String.self, forKey: .model)
+        effort = try container.decode(String.self, forKey: .effort)
+        mode = try container.decode(String.self, forKey: .mode)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        createdAt = try container.decode(Int64.self, forKey: .createdAt)
+        updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
+        autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
+        deleted = try container.decode(Bool.self, forKey: .deleted)
+        fields = try container.decodeIfPresent([String: Stamp].self, forKey: .fields)
+    }
 }
 
 /// One executor in the workspace host list.

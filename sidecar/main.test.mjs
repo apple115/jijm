@@ -24,6 +24,21 @@ const builtinTools = [
 
 // The loader always replaces the SDK import. Tests cannot start the real SDK,
 // even on machines with credentials and node_modules installed.
+// The auto-title lookup. 'title-existing' stands for a resumed session
+// whose metadata already carries a custom (or AI) title; the other title
+// modes stand for a session with no saved title. Kept apart so the
+// 'title-no-info' mode can drop the export entirely, the way a future SDK
+// upgrade would.
+const mockGetSessionInfo = `
+export function getSessionInfo(sessionId) {
+  const mode = process.env.JIJM_PROTOCOL_TEST;
+  if (mode === 'title-existing') {
+    return Promise.resolve({sessionId, summary:'Fixture session', customTitle:'Restored title', firstPrompt:'first prompt from disk'});
+  }
+  if (mode === 'title-info-failure') return Promise.reject(new Error('session info unavailable'));
+  return Promise.resolve(undefined);
+}`;
+
 const mockSDK = `
 const commands = ${JSON.stringify(commands)};
 const models = ${JSON.stringify(models)};
@@ -34,17 +49,7 @@ export function createSdkMcpServer(options) {
 export function tool(name, description, schema, handler) {
   return {name, description, schema, handler};
 }
-// The auto-title lookup. 'title-existing' stands for a resumed session
-// whose metadata already carries a custom (or AI) title; the other title
-// modes stand for a session with no saved title.
-export function getSessionInfo(sessionId) {
-  const mode = process.env.JIJM_PROTOCOL_TEST;
-  if (mode === 'title-existing') {
-    return Promise.resolve({sessionId, summary:'Fixture session', customTitle:'Restored title', firstPrompt:'first prompt from disk'});
-  }
-  if (mode === 'title-info-failure') return Promise.reject(new Error('session info unavailable'));
-  return Promise.resolve(undefined);
-}
+${mockGetSessionInfo}
 export function query({prompt, options}) {
   const mode = process.env.JIJM_PROTOCOL_TEST;
   const items = [];
@@ -294,7 +299,9 @@ async function launch(t, mode = "normal", extraEnv = {}) {
   const mock = path.join(dir, "mock.mjs");
   const loader = path.join(dir, "loader.mjs");
   const bootstrap = path.join(dir, "bootstrap.mjs");
-  await writeFile(mock, mockSDK);
+  // 'title-no-info' simulates an SDK upgrade that removed the untyped
+  // getSessionInfo export; the sidecar must still start and title chats.
+  await writeFile(mock, mode === "title-no-info" ? mockSDK.replace(mockGetSessionInfo, "") : mockSDK);
   await writeFile(loader, `export async function resolve(specifier, context, next) {
     if (specifier === '@anthropic-ai/claude-agent-sdk') return {url:new URL('./mock.mjs',import.meta.url).href,shortCircuit:true};
     return next(specifier, context);
@@ -469,6 +476,21 @@ test("a blank generated title is treated as a failure", async t => {
   await c.wait(f => f.event?.type === "test_title_call");
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("an SDK without getSessionInfo still starts and generates titles", async t => {
+  // The export is untyped and may disappear in an SDK upgrade. Losing it
+  // must only skip the restore step, never the whole sidecar: every chat
+  // depends on this process starting.
+  const c = await launch(t, "title-no-info");
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  const title = await c.wait(f => f.type === "title");
+  assert.equal(title.source, "generated");
+  assert.equal(title.title, "Generated title");
   assert.ok(!c.frames.some(f => f.type === "error"));
 });
 
