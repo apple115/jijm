@@ -1,9 +1,10 @@
 import PencilKit
 import SwiftUI
 
-/// The canvas workspace that fills the left band of `PadRootView`: the paper,
-/// the floating tool capsule, the disabled send-card skeleton and the store's
-/// notices. Sending is Task 4's; the card stays a non-interactive placeholder.
+/// The full-screen sketch editor behind the panel's expand control: the big
+/// paper, the full floating tool capsule, the disabled send-card skeleton and
+/// the store's notices. Sending is Task 4's; the card stays a non-interactive
+/// placeholder.
 struct SketchWorkspaceView: View {
     let chat: ChatSummary?
     let store: SketchStore
@@ -23,7 +24,7 @@ struct SketchWorkspaceView: View {
 
                 canvas
 
-                sendCard
+                SketchSendCard(chat: chat)
                     .padding(.trailing, 24)
                     .padding(.bottom, narrow ? 84 : 24)
             }
@@ -43,6 +44,7 @@ struct SketchWorkspaceView: View {
                 notice
             }
         }
+        .sketchToolSync(controller)
         .task(id: store.notice) {
             guard let notice = store.notice else { return }
             let seconds = min(10, 4 + Double(notice.count) / 20)
@@ -128,31 +130,58 @@ struct SketchWorkspaceView: View {
             .padding(.top, 10)
         }
     }
+}
 
-    private var sendCard: some View {
+/// The full-screen sketch editor the panel expands into (spec 16.1): a 44 pt
+/// header with the page name, save state and close, then the big paper, the
+/// full hideable tool rail and the send card.
+struct SketchFullScreenView: View {
+    let chat: ChatSummary?
+    let store: SketchStore
+    let onClose: () -> Void
+
+    private var pageName: String { store.currentPage?.name ?? "草图" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            SketchWorkspaceView(chat: chat, store: store)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pad.sketch.full")
+    }
+
+    private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "paperplane")
-                .font(.system(size: 12))
+            Text(pageName)
+                .font(Theme.text(15, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .accessibilityIdentifier("pad.page.title")
 
-            Text(chat == nil ? "先选一个对话" : "发送")
-                .font(Theme.text(12, weight: .medium))
+            Text(store.saveState.label)
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.faint)
+                .lineLimit(1)
+                .accessibilityIdentifier("pad.page.saveState")
+
+            Spacer(minLength: 8)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("pad.sketch.close")
+            .accessibilityLabel("关闭草图")
         }
-        .foregroundStyle(Theme.faint)
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(
-            Theme.surface,
-            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Theme.line, lineWidth: 0.5)
-        }
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("pad.canvas.sendCard")
-        .accessibilityLabel(
-            chat == nil ? "发送，先选一个对话，占位" : "发送，占位"
-        )
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .frame(height: 44)
     }
 }

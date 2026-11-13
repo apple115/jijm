@@ -74,9 +74,23 @@ enum SketchPaper {
 
 /// Tool state shared by the rail and the canvas. Undo lives on PencilKit's own
 /// manager so Task 3 can register shapes and text into the same stack.
+///
+/// The chosen tool and width persist in `UserDefaults` (spec 16.1): the panel
+/// and the full-screen editor each own a controller, and both start from the
+/// same stored choice.
 @MainActor
 @Observable
 final class SketchCanvasController {
+    static let toolKey = "jijm.sketch.tool"
+    static let penWidthKey = "jijm.sketch.penWidth"
+
+    // These stay plain stored properties. Persisting in `didSet` pinned the
+    // main thread: `@State` re-evaluates this controller's initial value on
+    // every parent body pass, `init` restores the stored tool, and a write to
+    // `UserDefaults` (even of the same value) posts a change that invalidates
+    // every `@AppStorage` reader — including the panel — forever. The surfaces
+    // persist through `sketchToolSync` instead, which writes only on a real
+    // controller change.
     var tool: SketchTool = .pen
     var penWidth: SketchPenWidth = .regular
 
@@ -85,6 +99,15 @@ final class SketchCanvasController {
 
     @ObservationIgnored weak var canvasView: PKCanvasView?
     @ObservationIgnored private var previousTool: SketchTool = .pen
+
+    init() {
+        let rawTool = UserDefaults.standard.string(forKey: Self.toolKey) ?? ""
+        let tool = SketchTool(rawValue: rawTool) ?? .pen
+        let rawWidth = UserDefaults.standard.double(forKey: Self.penWidthKey)
+        self.tool = tool
+        self.penWidth = SketchPenWidth(rawValue: CGFloat(rawWidth)) ?? .regular
+        self.previousTool = tool == .eraser ? .pen : tool
+    }
 
     func select(_ tool: SketchTool) {
         if tool == .eraser, self.tool != .eraser {
@@ -115,8 +138,59 @@ final class SketchCanvasController {
 
     func refreshUndoState() {
         let manager = canvasView?.undoManager
-        canUndo = manager?.canUndo ?? false
-        canRedo = manager?.canRedo ?? false
+        let undo = manager?.canUndo ?? false
+        let redo = manager?.canRedo ?? false
+        // @Observable notifies on every assignment, equal or not; a no-op
+        // refresh must not invalidate the panel's body.
+        if canUndo != undo { canUndo = undo }
+        if canRedo != redo { canRedo = redo }
+    }
+}
+
+/// Keeps one surface's controller and the stored tool choice in step. The
+/// panel and the full-screen editor are never the same view, so each keeps its
+/// own controller and both read and write the same `@AppStorage` values; when
+/// one surface writes while the other is still mounted, the mounted one
+/// follows through `onChange`.
+private struct SketchToolSync: ViewModifier {
+    let controller: SketchCanvasController
+
+    @AppStorage(SketchCanvasController.toolKey)
+    private var storedTool = SketchTool.pen.rawValue
+    @AppStorage(SketchCanvasController.penWidthKey)
+    private var storedPenWidth = Double(SketchPenWidth.regular.rawValue)
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: storedTool, initial: true) { _, raw in
+                let tool = SketchTool(rawValue: raw) ?? .pen
+                if controller.tool != tool {
+                    controller.tool = tool
+                }
+            }
+            .onChange(of: storedPenWidth, initial: true) { _, raw in
+                let width = SketchPenWidth(rawValue: CGFloat(raw)) ?? .regular
+                if controller.penWidth != width {
+                    controller.penWidth = width
+                }
+            }
+            .onChange(of: controller.tool) { _, tool in
+                if storedTool != tool.rawValue {
+                    storedTool = tool.rawValue
+                }
+            }
+            .onChange(of: controller.penWidth) { _, width in
+                if storedPenWidth != Double(width.rawValue) {
+                    storedPenWidth = Double(width.rawValue)
+                }
+            }
+    }
+}
+
+extension View {
+    /// Mirrors a sketch surface's tool and width into the shared stored choice.
+    func sketchToolSync(_ controller: SketchCanvasController) -> some View {
+        modifier(SketchToolSync(controller: controller))
     }
 }
 
@@ -173,6 +247,17 @@ struct SketchCanvasView: UIViewRepresentable {
     }
 }
 
+/// The drawing surface. Its undo history belongs to the view instead of the
+/// responder chain: inside the panel, reading `undoManager` from `UIResponder`
+/// walked through nested SwiftUI hosting controllers and recursed until the
+/// main thread was pinned (spec 16.4). An owned manager also gives each canvas
+/// its own, page-scoped history.
+final class SketchPKCanvasView: PKCanvasView {
+    private let ownUndoManager = UndoManager()
+
+    override var undoManager: UndoManager? { ownUndoManager }
+}
+
 /// The paper container: a fixed-square sheet with its own zoom and pan.
 final class SketchCanvasContainerView: UIView {
     var onLayout: (() -> Void)?
@@ -190,7 +275,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
     private let scrollView = UIScrollView()
     private let paperView = UIView()
     private let gridView = SketchGridBackgroundView()
-    private let canvasView = PKCanvasView()
+    private let canvasView = SketchPKCanvasView()
     private let overlayEditor = SketchOverlayEditorView()
     private let hintLabel = UILabel()
     private let borderView = SketchPaperBorderView()
@@ -323,21 +408,30 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         }
         canvasView.addGestureRecognizer(pencilObserver)
 
-        for name in [
-            Notification.Name.NSUndoManagerDidUndoChange,
-            .NSUndoManagerDidRedoChange,
-            .NSUndoManagerCheckpoint,
-            .NSUndoManagerDidCloseUndoGroup,
-        ] {
-            undoObservers.append(NotificationCenter.default.addObserver(
-                forName: name,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.controller.refreshUndoState()
-                }
-            })
+        // Only this canvas's history matters; observing every undo manager in
+        // the app made unrelated text editing refresh the sketch tools.
+        //
+        // `NSUndoManagerCheckpoint` is deliberately absent: reading
+        // `canUndo`/`canRedo` posts that notification itself, so observing it
+        // and querying the manager from the observer re-fires forever and
+        // pins the main thread (spec 16.4). Undo changes, redo changes and
+        // closed groups are enough to keep the two buttons honest.
+        if let manager = canvasView.undoManager {
+            for name in [
+                Notification.Name.NSUndoManagerDidUndoChange,
+                .NSUndoManagerDidRedoChange,
+                .NSUndoManagerDidCloseUndoGroup,
+            ] {
+                undoObservers.append(NotificationCenter.default.addObserver(
+                    forName: name,
+                    object: manager,
+                    queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in
+                        self?.controller.refreshUndoState()
+                    }
+                })
+            }
         }
 
         return container

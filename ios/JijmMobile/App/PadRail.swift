@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// The four evidence segments of the iPad rail (spec 5.4). Each one projects
-/// an existing phone view; the rail never owns chat, diff, run or mirror
-/// business logic of its own.
+/// The four panel segments of the iPad shell (spec 16.1): the sketch comes
+/// first, then the evidence tabs. Each evidence tab projects an existing phone
+/// view; the rail never owns diff, run or mirror business logic of its own.
 enum PadRailTab: String, CaseIterable, Identifiable {
-    case chat
+    case sketch
     case diff
     case terminal
     case computer
@@ -13,7 +13,7 @@ enum PadRailTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .chat: return "对话"
+        case .sketch: return "草图"
         case .diff: return "Diff"
         case .terminal: return "终端"
         case .computer: return "电脑"
@@ -22,7 +22,7 @@ enum PadRailTab: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
-        case .chat: return "bubble.left"
+        case .sketch: return "pencil.tip"
         case .diff: return "plus.forwardslash.minus"
         case .terminal: return "terminal"
         case .computer: return "display"
@@ -52,6 +52,10 @@ struct PadRail: View {
 
     @Binding var tab: PadRailTab
     var style: PadRailStyle = .wide
+    /// The sketch tab's lazy store. It is only read while the sketch pane is
+    /// the selected tab, so the canvas never lives inside a hidden panel
+    /// (spec 16.4).
+    let sketchStore: SketchStore
     var onClose: () -> Void
     var onRequestSwitcher: () -> Void
     var onNewChat: () -> Void
@@ -60,6 +64,8 @@ struct PadRail: View {
     var onDismissDrag: (() -> Void)? = nil
 
     @State private var expandedTab: PadRailTab?
+    @State private var showPages = false
+    @State private var showSketchEditor = false
 
     private var chat: ChatSummary? {
         guard let chatID = model.currentChatID else { return nil }
@@ -78,6 +84,20 @@ struct PadRail: View {
         .fullScreenCover(item: $expandedTab) { expanded in
             PadExpandedTab(tab: expanded, chat: chat)
         }
+        // The pages sheet and the expanded sketch are presented by the rail
+        // itself: in the <700 pt band the rail already lives inside a
+        // full-screen cover, and a sibling cover/sheet presented from the root
+        // would be refused. Presenting from inside the panel works in every
+        // band (spec 16.2).
+        .sheet(isPresented: $showPages) {
+            SketchPagesSheet(store: sketchStore)
+                .presentationDetents([.large])
+        }
+        .fullScreenCover(isPresented: $showSketchEditor) {
+            SketchFullScreenView(chat: chat, store: sketchStore) {
+                showSketchEditor = false
+            }
+        }
     }
 
     // MARK: - Header
@@ -87,20 +107,24 @@ struct PadRail: View {
             segments
                 .frame(maxWidth: .infinity)
 
-            Button {
-                expandedTab = tab
-            } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
+            // The sketch pane carries its own page header with the expand
+            // control, so the rail's generic one would only duplicate it.
+            if tab != .sketch {
+                Button {
+                    expandedTab = tab
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canExpand)
+                .opacity(canExpand ? 1 : 0.35)
+                .accessibilityIdentifier("pad.rail.expandTab")
+                .accessibilityLabel("展开\(tab.title)")
             }
-            .buttonStyle(.plain)
-            .disabled(!canExpand)
-            .opacity(canExpand ? 1 : 0.35)
-            .accessibilityIdentifier("pad.rail.expandTab")
-            .accessibilityLabel("展开\(tab.title)")
 
             Button(action: onClose) {
                 Image(systemName: style.isDismissing ? "xmark" : "chevron.right")
@@ -166,7 +190,7 @@ struct PadRail: View {
 
     private var canExpand: Bool {
         switch tab {
-        case .chat: return model.currentChatID != nil
+        case .sketch: return true
         case .diff: return !(chat?.projectID.isEmpty ?? true)
         case .terminal: return chat?.runID != nil
         case .computer: return true
@@ -178,33 +202,20 @@ struct PadRail: View {
     @ViewBuilder
     private var content: some View {
         switch tab {
-        case .chat: chatPane
+        case .sketch: sketchPane
         case .diff: diffPane
         case .terminal: terminalPane
         case .computer: computerPane
         }
     }
 
-    @ViewBuilder
-    private var chatPane: some View {
-        if let chatID = model.currentChatID, model.chat(id: chatID) != nil {
-            NavigationStack {
-                ChatView(chatID: chatID)
-                    .toolbar(.hidden, for: .navigationBar)
-            }
-            .id(chatID)
-            .accessibilityIdentifier("pad.rail.chat")
-        } else {
-            emptyPane(
-                icon: "bubble.left",
-                title: "选择对话",
-                detail: "右栏跟着当前对话走。",
-                primaryTitle: "选择对话",
-                primaryAction: onRequestSwitcher,
-                secondaryTitle: "新建对话",
-                secondaryAction: onNewChat
-            )
-        }
+    private var sketchPane: some View {
+        SketchPanelView(
+            chat: chat,
+            store: sketchStore,
+            onOpenPages: { showPages = true },
+            onExpand: { showSketchEditor = true }
+        )
     }
 
     @ViewBuilder
@@ -347,14 +358,10 @@ private struct PadExpandedTab: View {
     var body: some View {
         Group {
             switch tab {
-            case .chat:
-                if let chatID = model.currentChatID {
-                    NavigationStack {
-                        ChatView(chatID: chatID)
-                    }
-                } else {
-                    missing
-                }
+            case .sketch:
+                // The sketch never comes through here: its pane header calls
+                // back into PadRootView, which presents the full-screen editor.
+                EmptyView()
             case .diff:
                 if let projectID = chat?.projectID, !projectID.isEmpty {
                     expandedPane(title: "Diff") {
@@ -422,13 +429,6 @@ private struct PadExpandedTab: View {
             Hairline()
             content()
         }
-    }
-
-    private var missing: some View {
-        Text("选择对话")
-            .font(Theme.text(13))
-            .foregroundStyle(Theme.muted)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

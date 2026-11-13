@@ -22,3 +22,15 @@ enum PadSessionState {
         }?.id
     }
 }
+
+/// The right-hand panel's remembered tab (spec 16.1). Whether the panel is
+/// open is stored separately; the tab itself is pure, so a value left over
+/// from an older build (the dropped chat tab) or a damaged default lands on
+/// the sketch tab instead of an empty panel.
+enum PadPanelState {
+    static let defaultTab: PadRailTab = .sketch
+
+    static func tab(from rawValue: String) -> PadRailTab {
+        PadRailTab(rawValue: rawValue) ?? defaultTab
+    }
+}

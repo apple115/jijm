@@ -42,4 +42,27 @@ final class PadSessionStateTests: XCTestCase {
             "an empty list resolves to no chat"
         )
     }
+
+    func testPanelTabDefaultsToSketchAndRemembersOthers() {
+        XCTAssertEqual(
+            PadPanelState.defaultTab, .sketch,
+            "the panel opens on the sketch tab on first launch"
+        )
+        XCTAssertEqual(PadPanelState.tab(from: "sketch"), .sketch)
+        XCTAssertEqual(
+            PadPanelState.tab(from: "diff"), .diff,
+            "an explicit tab choice is remembered"
+        )
+        XCTAssertEqual(PadPanelState.tab(from: "terminal"), .terminal)
+        XCTAssertEqual(PadPanelState.tab(from: "computer"), .computer)
+        XCTAssertEqual(
+            PadPanelState.tab(from: "chat"), .sketch,
+            "the dropped chat tab falls back to the sketch panel"
+        )
+        XCTAssertEqual(PadPanelState.tab(from: ""), .sketch)
+        XCTAssertEqual(
+            PadPanelState.tab(from: "nonsense"), .sketch,
+            "a damaged stored value never leaves the panel empty"
+        )
+    }
 }

@@ -92,7 +92,9 @@ struct SketchToolRail: View {
             isPresented: $showPenWidths,
             arrowEdge: orientation == .vertical ? .leading : .bottom
         ) {
-            penWidthPicker
+            SketchPenWidthPicker(controller: controller) {
+                showPenWidths = false
+            }
         }
     }
 
@@ -131,45 +133,6 @@ struct SketchToolRail: View {
                 }
             }
             .contentShape(Rectangle())
-    }
-
-    private var penWidthPicker: some View {
-        HStack(spacing: 2) {
-            ForEach(SketchPenWidth.allCases) { width in
-                Button {
-                    controller.penWidth = width
-                    showPenWidths = false
-                } label: {
-                    VStack(spacing: 6) {
-                        Capsule()
-                            .fill(
-                                controller.penWidth == width
-                                    ? Theme.accent
-                                    : Theme.muted
-                            )
-                            .frame(width: 26, height: max(width.rawValue, 1.5))
-
-                        Text(width.label)
-                            .font(Theme.text(11))
-                            .foregroundStyle(Theme.muted)
-                    }
-                    .frame(width: 56, height: 52)
-                    .background {
-                        if controller.penWidth == width {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Theme.accentSoft)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("sketch.tool.pen.width.\(width.label)")
-                .accessibilityLabel("笔粗 \(width.label) 点")
-                .accessibilityAddTraits(controller.penWidth == width ? .isSelected : [])
-            }
-        }
-        .padding(8)
-        .presentationCompactAdaptation(.popover)
     }
 
     // MARK: - View controls
@@ -267,6 +230,52 @@ struct SketchToolRail: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("sketch.toolRail.hide")
         .accessibilityLabel("收起工具条")
+    }
+}
+
+/// The three widths from spec 6.2, in the popover the pen opens on a second
+/// tap. Shared by the full rail and the panel's compact row.
+struct SketchPenWidthPicker: View {
+    let controller: SketchCanvasController
+    var onPick: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(SketchPenWidth.allCases) { width in
+                Button {
+                    controller.penWidth = width
+                    onPick()
+                } label: {
+                    VStack(spacing: 6) {
+                        Capsule()
+                            .fill(
+                                controller.penWidth == width
+                                    ? Theme.accent
+                                    : Theme.muted
+                            )
+                            .frame(width: 26, height: max(width.rawValue, 1.5))
+
+                        Text(width.label)
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .frame(width: 56, height: 52)
+                    .background {
+                        if controller.penWidth == width {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Theme.accentSoft)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("sketch.tool.pen.width.\(width.label)")
+                .accessibilityLabel("笔粗 \(width.label) 点")
+                .accessibilityAddTraits(controller.penWidth == width ? .isSelected : [])
+            }
+        }
+        .padding(8)
+        .presentationCompactAdaptation(.popover)
     }
 }
 

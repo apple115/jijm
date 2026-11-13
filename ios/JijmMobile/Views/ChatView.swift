@@ -3,6 +3,12 @@ import SwiftUI
 import Textual
 import UIKit
 
+/// The iPad's readable chat column (spec 16.3). A window narrower than the cap
+/// keeps the phone layout exactly as it was.
+enum ChatLayout {
+    static let maxColumnWidth: CGFloat = 760
+}
+
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -175,6 +181,12 @@ struct ChatView: View {
 
             composer
         }
+        // The iPad's readable column (spec 16.3): thread, cards, composer and
+        // the context strip share one 760 pt lane, centered in a wider band.
+        // Under 760 pt both frames are no-ops, so the phone layout is
+        // unchanged.
+        .frame(maxWidth: ChatLayout.maxColumnWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .leadingEdgeBackGesture(isEnabled: activePicker == nil && !composerFocused) {
             dismiss()
