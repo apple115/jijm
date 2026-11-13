@@ -611,6 +611,11 @@ func (a *App) remoteShellScreen(c *ui.Context) {
 	}
 	surface := ui.Box(c).Fill().Focusable().Label("remote shell terminal")
 	surface.HandleInput(func(ev ui.InputEvent) bool { return a.remoteShellInputEvent(ev) })
+	// The window sends typed text only to a focused element that takes text;
+	// without a caret every letter arrives as a key press and never reaches
+	// the host. The projection has no caret to place, so the element origin
+	// serves for input method candidates.
+	surface.TextCaret(ui.Rect{})
 	if a.shell.wantFocus {
 		surface.Focus()
 		a.shell.wantFocus = false

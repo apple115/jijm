@@ -126,6 +126,314 @@ func TestRemoteGitPanelShowsSelectedPatch(t *testing.T) {
 	}
 }
 
+// TestRemoteGitPanelDiscoversRepositories covers the container project: one
+// git.repos per online target fills the existing selector, the first
+// repository becomes the default, and the status read is retargeted to it.
+func TestRemoteGitPanelDiscoversRepositories(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{
+		Branch:  "main",
+		Entries: []remote.GitEntry{{X: " ", Y: "M", Path: "src/app.go"}},
+	})
+	f.online()
+
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the host's repository list", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+	f.waitGit("the first repository's status", func(a *App) bool {
+		return a.git.data.Status.Branch == "main"
+	})
+
+	var base gitRequest
+	var selected string
+	f.ui.do(t, func() {
+		base, selected = f.app.git.repositories.base, f.app.git.repositories.selected
+	})
+	if selected != "/work/repoA" {
+		t.Fatalf("selected = %q, want the first repository", selected)
+	}
+	if base.on != "host" || base.cwd != "/work" || base.runID == "" {
+		t.Fatalf("repository base = %+v, want the remote run, host and project root", base)
+	}
+	calls := f.backend.statusRequests()
+	if len(calls) != 1 || calls[0].Repo != "/work/repoA" {
+		t.Fatalf("git.status calls = %+v, want one for the selected repository", calls)
+	}
+	if repos := f.backend.reposRequests(); len(repos) != 1 || repos[0] != remoteGitFilesProjectID {
+		t.Fatalf("git.repos calls = %+v, want one discovery for the project", repos)
+	}
+
+	// Further frames keep the same discovery; only a reconnect re-reads it.
+	f.ui.do(t, func() {
+		f.app.syncRemotePanels()
+		f.app.syncRemotePanels()
+	})
+	if repos := f.backend.reposRequests(); len(repos) != 1 {
+		t.Fatalf("git.repos after more frames = %+v, want the first one only", repos)
+	}
+}
+
+// TestRemoteGitPanelRepositoryDefaultRoot prefers the project root when the
+// project is itself one of the discovered repositories.
+func TestRemoteGitPanelRepositoryDefaultRoot(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work", "/work/repoA"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the project root's status", func(a *App) bool {
+		return a.git.data.Status.Branch == "main"
+	})
+
+	var selected string
+	f.ui.do(t, func() { selected = f.app.git.repositories.selected })
+	if selected != "/work" {
+		t.Fatalf("selected = %q, want the project root", selected)
+	}
+	calls := f.backend.statusRequests()
+	if len(calls) != 1 || calls[0].Repo != "/work" {
+		t.Fatalf("git.status calls = %+v, want one for the project root", calls)
+	}
+}
+
+// TestRemoteGitPanelSelectionRetargets pins switching: choosing another
+// repository reads its status, and a selected file's patch is read from that
+// same repository.
+func TestRemoteGitPanelSelectionRetargets(t *testing.T) {
+	const patch = "diff --git a/src/app.go b/src/app.go\n--- a/src/app.go\n+++ b/src/app.go\n@@ -1 +1 @@\n-old\n+new\n"
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{
+		Branch:  "main",
+		Entries: []remote.GitEntry{{X: " ", Y: "M", Path: "src/app.go"}},
+	})
+	f.backend.setGitDiff("src/app.go", remote.GitFileDiffResult{Path: "src/app.go", Work: remote.GitText{Text: patch}})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the first repository's status", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2 && a.git.data.Status.Branch == "main"
+	})
+
+	f.ui.do(t, func() { f.app.selectGitRepository("/work/repoB") })
+	waitFor(t, "the second repository's status", 10*time.Second, func() bool {
+		calls := f.backend.statusRequests()
+		return len(calls) >= 2 && calls[len(calls)-1].Repo == "/work/repoB"
+	})
+	f.waitGit("the second repository's rows", func(a *App) bool {
+		return a.git.repositories.selected == "/work/repoB" &&
+			len(a.git.data.Status.Entries) == 1
+	})
+
+	f.ui.do(t, func() { f.app.selectGitEntry("src/app.go") })
+	waitFor(t, "the second repository's patch", 10*time.Second, func() bool {
+		calls := f.backend.diffRequests()
+		return len(calls) == 1 && calls[0].Repo == "/work/repoB" &&
+			calls[0].Entry == (remote.GitEntry{X: " ", Y: "M", Path: "src/app.go"})
+	})
+	f.waitGit("the host's patch", func(a *App) bool {
+		return !a.git.diffLoading && a.git.diff.Work.Text == patch
+	})
+}
+
+// TestRemoteGitPanelOfflineClearsRepositories follows the panel's link
+// rules: a dropped link clears the discovered list and its selection, and a
+// returning link discovers and reads once more.
+func TestRemoteGitPanelOfflineClearsRepositories(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the host's repositories and status", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2 && a.git.data.Status.Branch == "main"
+	})
+	statusCalls := len(f.backend.statusRequests())
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncRemotePanels()
+	})
+	var paths int
+	var selected, branch string
+	var loading bool
+	f.ui.do(t, func() {
+		paths, selected, branch = len(f.app.git.repositories.paths), f.app.git.repositories.selected, f.app.git.data.Status.Branch
+		loading = f.app.git.loading
+	})
+	if paths != 0 || selected != "" || branch != "" || loading {
+		t.Fatalf("offline repositories=%d selected=%q branch=%q loading=%v, want all empty", paths, selected, branch, loading)
+	}
+	if calls := len(f.backend.statusRequests()); calls != statusCalls {
+		t.Fatalf("git.status while offline = %d calls, want the earlier ones only", calls)
+	}
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncRemotePanels()
+		f.app.syncRemotePanels()
+	})
+	f.waitGit("the host's repositories after the link returned", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2 && a.git.data.Status.Branch == "main"
+	})
+	if repos := f.backend.reposRequests(); len(repos) != 2 {
+		t.Fatalf("git.repos after reconnecting = %d calls, want exactly one reload", len(repos))
+	}
+}
+
+// TestRemoteGitPanelIgnoresRepositoriesAboveRoot covers an old or stray host
+// that names a repository above the project: the panel must not select it,
+// so the status read keeps the project path.
+func TestRemoteGitPanelIgnoresRepositoriesAboveRoot(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work/sub",
+		Paths: []string{"/work"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the project's status", func(a *App) bool {
+		return a.git.data.Status.Branch == "main"
+	})
+
+	var paths int
+	var selected string
+	f.ui.do(t, func() {
+		paths, selected = len(f.app.git.repositories.paths), f.app.git.repositories.selected
+	})
+	if paths != 0 || selected != "" {
+		t.Fatalf("repositories=%d selected=%q, want an above-root path ignored", paths, selected)
+	}
+	calls := f.backend.statusRequests()
+	if len(calls) != 1 || calls[0].Repo != "" {
+		t.Fatalf("git.status calls = %+v, want the project path without a repo", calls)
+	}
+}
+
+// TestRemoteGitPanelCloseReopenDiscoversAgain covers the panel's close path:
+// reopening during the same online epoch must rediscover, not trust a
+// repository list the close already cleared.
+func TestRemoteGitPanelCloseReopenDiscoversAgain(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the first discovery", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2 && a.git.data.Status.Branch == "main"
+	})
+
+	f.ui.do(t, func() { f.app.toggleGitPanel() }) // close
+	f.ui.do(t, func() { f.app.toggleGitPanel() }) // reopen
+	f.waitGit("the repository list after reopening", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+	waitFor(t, "a second discovery after reopening", 10*time.Second, func() bool {
+		return len(f.backend.reposRequests()) == 2
+	})
+	waitFor(t, "a status read for the selected repository", 10*time.Second, func() bool {
+		calls := f.backend.statusRequests()
+		return len(calls) >= 2 && calls[len(calls)-1].Repo == "/work/repoA"
+	})
+}
+
+// TestRemoteGitPanelCloseDuringDiscoveryRecovers covers closing the panel
+// while git.repos is still in flight: the late reply must release the busy
+// flag and let the reopened panel discover again.
+func TestRemoteGitPanelCloseDuringDiscoveryRecovers(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+	release := f.backend.holdGitRepos()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	waitFor(t, "the held discovery", 10*time.Second, func() bool {
+		return len(f.backend.reposRequests()) == 1
+	})
+
+	f.ui.do(t, func() { f.app.toggleGitPanel() }) // close mid-flight
+	f.ui.do(t, func() { f.app.toggleGitPanel() }) // reopen
+	release()
+
+	f.waitGit("the repository list after the late reply", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+	waitFor(t, "a fresh discovery after the late reply", 10*time.Second, func() bool {
+		return len(f.backend.reposRequests()) >= 2
+	})
+}
+
+// TestRemoteGitPanelRefreshRediscovers makes the header refresh an explicit
+// way to recover from a failed or timed-out discovery, as the local panel's
+// refresh rescans the machine.
+func TestRemoteGitPanelRefreshRediscovers(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitStatus(remote.GitStatusResult{Branch: "main"})
+	f.online()
+	f.ui.do(t, func() {
+		f.app.git.open = true
+		f.app.loadGit()
+	})
+	f.waitGit("the first discovery", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+
+	f.ui.do(t, func() { f.app.refreshGitPanel() })
+	waitFor(t, "a discovery after refresh", 10*time.Second, func() bool {
+		return len(f.backend.reposRequests()) == 2
+	})
+	f.waitGit("the refreshed repository list", func(a *App) bool {
+		return len(a.git.repositories.paths) == 2
+	})
+}
+
 // TestRemoteGitPanelDropsReplyFromAnotherChat pins the reload rule: a reply
 // that belongs to the chat the panel left never reaches the new chat's data.
 func TestRemoteGitPanelDropsReplyFromAnotherChat(t *testing.T) {

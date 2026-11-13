@@ -459,7 +459,7 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 		hostID: hostSvc.DeviceID(), cancel: cancel,
 	}
 	t.Cleanup(func() {
-		f.ui.do(t, func() { a.stopRemoteChatLink() })
+		f.ui.do(t, func() { a.stopRemoteChatLinks() })
 		cancel()
 		mgr.stop()
 		loop.stop()

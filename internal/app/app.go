@@ -435,12 +435,12 @@ type App struct {
 	// every session before localDocs closes.
 	remoteHosts *remoteHostManager
 	// projectHost is the projects modal's connection to a paired host. It
-	// is separate from remoteChat because a project form may have no chat.
+	// is separate from remoteChats because a project form may have no chat.
 	projectHost projectHostLink
-	// remoteChat is the active chat's live link to its remote host
-	// (remotechat.go). It is nil while the active chat is local or its host
-	// has no pairing record.
-	remoteChat *remoteChatLink
+	// remoteChats holds one live link per paired host (remotechat.go),
+	// keyed by host id. A link follows its host's active chat; links whose
+	// host has no active chat stay connected.
+	remoteChats map[string]*remoteChatLink
 	// chatExec is the document-fed host executor (chat_executor.go). It is
 	// UI-thread only: document hooks post their scans through submit.
 	chatExec chatExecState
@@ -804,9 +804,9 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
-	// The live chat link holds a connection to a host; close it before the
-	// client sessions and the document service it reads.
-	a.stopRemoteChatLink()
+	// Every host link holds a connection; close them before the client
+	// sessions and the document service they read.
+	a.stopRemoteChatLinks()
 	// Client sessions write documents, so they stop before the service closes.
 	a.stopRemoteHosts()
 	if a.localDocs != nil {

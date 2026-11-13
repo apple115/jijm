@@ -83,9 +83,9 @@ func remoteStatusFixture(t *testing.T) (*App, *chatState, *remoteChatLink) {
 	a.chat = c.items
 	l := &remoteChatLink{
 		app: a, chatID: c.meta.ID, state: remoteChatConnecting,
-		liveRows: map[string]bool{},
+		liveRows: make(map[string]map[string]bool),
 	}
-	a.remoteChat = l
+	a.remoteChats = map[string]*remoteChatLink{remoteHostTestID: l}
 	return a, c, l
 }
 

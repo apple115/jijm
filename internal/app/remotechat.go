@@ -12,13 +12,14 @@ import (
 	"jijm/internal/remote"
 )
 
-// The live chat link (spec 11.2). A chat bound to a remote host has no local
+// The live chat links (spec 11.2). A chat bound to a remote host has no local
 // sidecar: its rows, approval cards and run state arrive over the host
-// protocol. One link follows the active chat, opens that chat, and posts
-// every pushed event to the UI loop, which merges it into the chat's
-// projection by item id. Leaving the chat, stopping the app or removing the
-// host's pairing record closes the link; a lost host is retried with the sync
-// worker's backoff ladder.
+// protocol. Every paired host keeps one link for as long as the app runs, so
+// switching between chats on that host never redials. The active chat's host
+// link opens that chat; a link whose host has no active chat sends chat.close
+// but keeps its connection, and a lost host is retried with the sync worker's
+// backoff ladder. Every pushed event is routed by its ChatID, so a late event
+// from a previously watched chat can never touch the active projection.
 
 // remoteChatState is one link's connection state.
 type remoteChatState string
@@ -40,12 +41,20 @@ const remoteRowPrefix = "remote:"
 // errRemoteChatOffline reports that a live-chat request has no connection.
 var errRemoteChatOffline = errors.New("远端聊天未连接")
 
-// remoteChatLink is one active remote chat's live connection.
+// remoteChatLink is one paired host's live connection. It follows at most
+// one chat (chatID); the host connection itself outlives every chat switch
+// and is only closed when the host is removed or the app stops.
 type remoteChatLink struct {
 	app    *App
 	mgr    *remoteHostManager
 	record remoteHostRecord
-	chatID string
+
+	// desired is the chat the open connection should watch, read by the
+	// background loop on any goroutine. nil means no chat. watchWake carries
+	// one pending change; the loop reads the latest desired value, so a
+	// switch while dialing never starts a second dial.
+	desired   atomic.Pointer[string]
+	watchWake chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -56,15 +65,23 @@ type remoteChatLink struct {
 	client atomic.Pointer[remote.Client]
 
 	// UI-thread state.
-	state      remoteChatState
-	lastErr    string
-	gen        int
-	version    uint64
-	hasVersion bool
-	// liveRows keys the rows this link installed, so a complete snapshot
-	// can drop the live rows it no longer names without touching document
-	// rows. A key is the row's document id, else its row id.
-	liveRows map[string]bool
+	chatID string // the chat this link wants to watch; "" when none
+	state  remoteChatState
+	// projectedChatID names the chat snapshot belongs to. It lags chatID
+	// while a switch is on the wire, so the old chat's rows are never read
+	// as the new chat's projection.
+	projectedChatID string
+	lastErr         string
+	gen             int
+	version         uint64
+	hasVersion      bool
+	// liveRows keys the rows this link installed per chat, so a complete
+	// snapshot can drop the live rows it no longer names without touching
+	// document rows. A key is the row's document id, else its row id. The
+	// per-chat split keeps one chat's rows out of another's snapshot and
+	// survives a reconnect, when the next full snapshot still has cleanup to
+	// do.
+	liveRows map[string]map[string]bool
 	snapshot remote.ChatSnapshot
 	closed   bool
 
@@ -75,69 +92,182 @@ type remoteChatLink struct {
 	nextSub int
 }
 
-// newRemoteChatLink starts one link for chatID. It must run on the UI loop.
-func (a *App) newRemoteChatLink(chatID string, record remoteHostRecord) *remoteChatLink {
+// newRemoteChatLink starts one host link with no watch. It must run on the UI
+// loop. The link dials immediately so a host with no active chat still owns
+// a live connection; watch selects the chat it should follow.
+func (a *App) newRemoteChatLink(record remoteHostRecord) *remoteChatLink {
 	parent := a.runCtx
 	if parent == nil {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
 	l := &remoteChatLink{
-		app:      a,
-		mgr:      a.remoteHosts,
-		record:   record,
-		chatID:   chatID,
-		ctx:      ctx,
-		cancel:   cancel,
-		state:    remoteChatConnecting,
-		liveRows: make(map[string]bool),
+		app:       a,
+		mgr:       a.remoteHosts,
+		record:    record,
+		watchWake: make(chan struct{}, 1),
+		ctx:       ctx,
+		cancel:    cancel,
+		state:     remoteChatConnecting,
+		liveRows:  make(map[string]map[string]bool),
 	}
 	go l.run(ctx)
 	return l
 }
 
+// remoteChatLinkForHost returns hostID's live link, if the host has one.
+func (a *App) remoteChatLinkForHost(hostID string) *remoteChatLink {
+	if a.remoteChats == nil {
+		return nil
+	}
+	return a.remoteChats[strings.TrimSpace(hostID)]
+}
+
 // remoteChatLink returns the active chat's live link; nil when the active
-// chat is not remote or has no pairing record.
+// chat is not remote, has no pairing record, or the link is not watching it.
 func (a *App) remoteChatLink() *remoteChatLink {
-	l := a.remoteChat
-	if l == nil || a.activeChatID != l.chatID {
+	c := a.active()
+	if c == nil || !a.chatIsRemote(c) {
+		return nil
+	}
+	l := a.remoteChatLinkForHost(c.meta.HostID)
+	if l == nil || l.chatID != c.meta.ID {
 		return nil
 	}
 	return l
 }
 
-// syncRemoteChatLink makes the live link follow the active chat. It is
-// idempotent: the same remote chat and host keep the connection they have.
+// syncRemoteChatLink keeps the per-host links in step with the active chat.
+// It is idempotent: an existing host link is reused, the active chat becomes
+// its watch, and every other link releases its watch without losing its
+// connection. It must run on the UI loop.
 func (a *App) syncRemoteChatLink() {
-	c := a.active()
-	var record remoteHostRecord
-	haveRecord := false
-	if a.remoteHosts != nil && !a.stopping && c != nil && a.chatIsRemote(c) {
-		if rec, ok := a.remoteHosts.registry.get(strings.TrimSpace(c.meta.HostID)); ok {
-			record, haveRecord = rec, true
+	if a.remoteChats == nil {
+		a.remoteChats = make(map[string]*remoteChatLink)
+	}
+	if a.remoteHosts == nil || a.stopping {
+		a.stopRemoteChatLinks()
+		return
+	}
+	// A host that lost its pairing record loses its link too.
+	for hostID, l := range a.remoteChats {
+		if _, ok := a.remoteHosts.registry.get(hostID); !ok {
+			delete(a.remoteChats, hostID)
+			l.close()
 		}
 	}
-	if !haveRecord {
-		a.stopRemoteChatLink()
-		return
+	// Every paired host owns a connection for as long as it stays paired,
+	// even while no chat on it is active.
+	for _, record := range a.remoteHosts.registry.list() {
+		if a.remoteChats[record.HostID] == nil {
+			a.remoteChats[record.HostID] = a.newRemoteChatLink(record)
+		}
 	}
-	if l := a.remoteChat; l != nil && l.chatID == c.meta.ID && l.record.HostID == record.HostID {
-		return
+	var active *remoteChatLink
+	if c := a.active(); c != nil && a.chatIsRemote(c) {
+		if record, ok := a.remoteHosts.registry.get(strings.TrimSpace(c.meta.HostID)); ok {
+			active = a.remoteChats[record.HostID]
+			if active == nil {
+				active = a.newRemoteChatLink(record)
+				a.remoteChats[record.HostID] = active
+			}
+			active.watch(c.meta.ID)
+		}
 	}
-	a.stopRemoteChatLink()
-	a.remoteChat = a.newRemoteChatLink(c.meta.ID, record)
+	// Hosts without the active chat stay connected but watch nothing.
+	for _, l := range a.remoteChats {
+		if l != active {
+			l.unwatch()
+		}
+	}
 }
 
-// stopRemoteChatLink closes the active chat's link. The connection is closed
-// off the UI thread; the projection keeps its last live rows (the sidebar and
-// status code own the "host 离线" claim).
-func (a *App) stopRemoteChatLink() {
-	l := a.remoteChat
+// closeRemoteChatLink closes and forgets one host's link. A re-pairing uses
+// it so the new secret never rides the old connection.
+func (a *App) closeRemoteChatLink(hostID string) {
+	hostID = strings.TrimSpace(hostID)
+	l := a.remoteChats[hostID]
 	if l == nil {
 		return
 	}
-	a.remoteChat = nil
+	delete(a.remoteChats, hostID)
 	l.close()
+}
+
+// stopRemoteChatLinks closes every host link. The app calls it on stop; a
+// host that stays paired keeps its link across chat switches.
+func (a *App) stopRemoteChatLinks() {
+	for hostID, l := range a.remoteChats {
+		delete(a.remoteChats, hostID)
+		l.close()
+	}
+}
+
+// watch points the link at chatID. It must run on the UI loop. The
+// background loop reuses the open connection: chat.close for the old watch,
+// then chat.open for this one, with no dial and no connecting state. While a
+// dial is in flight the request waits for that connection. The projection is
+// only reset when the loop actually changes the wire watch, so switching away
+// and back before the loop notices keeps the still-live snapshot.
+func (l *remoteChatLink) watch(chatID string) {
+	if l == nil || l.closed || chatID == "" || l.chatID == chatID {
+		return
+	}
+	l.chatID = chatID
+	l.desired.Store(&chatID)
+	l.wakeWatch()
+}
+
+// unwatch releases the current chat but keeps the connection alive, so a
+// later return to this host never redials.
+func (l *remoteChatLink) unwatch() {
+	if l == nil || l.closed || l.chatID == "" {
+		return
+	}
+	l.chatID = ""
+	l.desired.Store(nil)
+	l.wakeWatch()
+}
+
+// resetProjection forgets the chat this connection last pushed.
+func (l *remoteChatLink) resetProjection() {
+	l.projectedChatID = ""
+	l.version = 0
+	l.hasVersion = false
+	l.snapshot = remote.ChatSnapshot{}
+}
+
+// postWatchReset clears the projection once the loop actually closes or
+// opens a watch. It runs on the UI loop, after the reset's place in the
+// event order, so the new watch's first event always lands on a clean slate.
+func (l *remoteChatLink) postWatchReset(gen int) {
+	l.app.submit(func() {
+		if l.closed || gen != l.gen {
+			return
+		}
+		l.resetProjection()
+	})
+}
+
+// wakeWatch tells the connection loop that the desired watch changed. A
+// pending wake already carries the newest value, so one is enough.
+func (l *remoteChatLink) wakeWatch() {
+	if l == nil || l.watchWake == nil {
+		return
+	}
+	select {
+	case l.watchWake <- struct{}{}:
+	default:
+	}
+}
+
+// desiredChat is the chat the connection should watch, safe from any
+// goroutine.
+func (l *remoteChatLink) desiredChat() string {
+	if p := l.desired.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // close ends the link. It must run on the UI loop. The connection itself is
@@ -178,7 +308,8 @@ func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
 	}
 }
 
-// ChatID is the chat this link follows.
+// ChatID is the chat this link currently watches; empty when the host has no
+// active chat.
 func (l *remoteChatLink) ChatID() string {
 	if l == nil {
 		return ""
@@ -226,9 +357,11 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 	return client.Call(ctx, method, params, result)
 }
 
-// run is the link's connection loop: dial with backoff, open the chat, and
-// forward events until the connection dies. A successful open resets the
-// ladder, exactly like the sync worker.
+// run is the host link's connection loop: dial with backoff, then keep the
+// connection while the active chat changes. A reconnect opens whatever chat
+// is wanted at that moment, so the watch follows the person without a second
+// dial. A successful connection resets the ladder, exactly like the sync
+// worker.
 func (l *remoteChatLink) run(ctx context.Context) {
 	cfg := l.mgr.cfg
 	backoff := cfg.initialBackoff
@@ -269,10 +402,12 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
 			continue
 		}
-		openCtx, cancel := context.WithTimeout(ctx, remoteChatOpenTimeout)
-		err = client.Call(openCtx, "chat.open", map[string]any{"chat_id": l.chatID}, nil)
-		cancel()
-		if err != nil {
+		backoff = cfg.initialBackoff
+		failed = false
+		gen++
+		l.postOpen(client, gen)
+		opened := ""
+		if err := l.syncWatch(ctx, client, gen, &opened); err != nil {
 			_ = client.Close()
 			if ctx.Err() != nil {
 				return
@@ -285,28 +420,18 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
 			continue
 		}
-		backoff = cfg.initialBackoff
-		failed = false
-		gen++
-		l.postOpen(client, gen)
-		l.consume(ctx, client, gen)
+		cause := l.serve(ctx, client, gen, &opened)
 		l.client.CompareAndSwap(client, nil)
 		if ctx.Err() != nil {
 			// The link is closing: tell the host this chat is no longer
 			// watched before dropping the connection.
-			closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
-			_ = client.Call(closeCtx, "chat.close", map[string]any{"chat_id": l.chatID}, nil)
-			closeCancel()
+			l.closeWatch(client, &opened)
 			_ = client.Close()
 			return
 		}
 		// The connection ended. Name the transport error when there is one;
 		// a clean close carries no error and the UI falls back to the sync
 		// worker's last error.
-		cause := ""
-		if err := client.Err(); err != nil {
-			cause = err.Error()
-		}
 		_ = client.Close()
 		failed = true
 		l.postState(remoteChatOffline, cause)
@@ -317,24 +442,95 @@ func (l *remoteChatLink) run(ctx context.Context) {
 	}
 }
 
-// consume forwards pushed events to the UI loop until the connection or the
-// link ends. Events are queued with their connection generation so a late
-// event from a replaced connection cannot touch the projection.
-func (l *remoteChatLink) consume(ctx context.Context, client *remote.Client, gen int) {
+// serve forwards pushed events to the UI loop and applies watch changes on
+// the open connection. Events are queued with their connection generation so
+// a late event from a replaced connection cannot touch the projection. The
+// returned string is the transport cause for a failed connection, empty for
+// an intentional close or a link that is shutting down.
+func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen int, opened *string) string {
 	events := client.Events()
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return ""
 		case <-client.Done():
-			return
+			if err := client.Err(); err != nil {
+				return err.Error()
+			}
+			return ""
+		case <-l.watchWake:
+			if err := l.syncWatch(ctx, client, gen, opened); err != nil {
+				if ctx.Err() != nil {
+					return ""
+				}
+				return err.Error()
+			}
 		case ev, ok := <-events:
 			if !ok {
-				return
+				if err := client.Err(); err != nil {
+					return err.Error()
+				}
+				return ""
 			}
 			l.app.submit(func() { l.handleEvent(gen, ev) })
 		}
 	}
+}
+
+// syncWatch makes the open connection watch the latest desired chat: it
+// sends chat.close for the previous watch when there was one, then chat.open
+// for the newest target. It never dials. The loop re-reads the target after
+// every call, so a switch made while a call is in flight lands on the same
+// connection in order.
+func (l *remoteChatLink) syncWatch(ctx context.Context, client *remote.Client, gen int, opened *string) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		desired := l.desiredChat()
+		if desired == *opened {
+			return nil
+		}
+		if *opened != "" {
+			closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			err := client.Call(closeCtx, "chat.close", map[string]any{"chat_id": *opened}, nil)
+			cancel()
+			if err != nil {
+				return err
+			}
+			*opened = ""
+			// The host may have been pushing until this call; those rows
+			// stop being a live claim now.
+			l.postWatchReset(gen)
+			continue
+		}
+		if desired == "" {
+			return nil
+		}
+		openCtx, cancel := context.WithTimeout(ctx, remoteChatOpenTimeout)
+		err := client.Call(openCtx, "chat.open", map[string]any{"chat_id": desired}, nil)
+		cancel()
+		if err != nil {
+			return err
+		}
+		*opened = desired
+		// A chat's version numbering is its own; the new watch starts a
+		// fresh projection before its first pushed event lands.
+		l.postWatchReset(gen)
+	}
+}
+
+// closeWatch tells the host this connection no longer watches a chat. It is
+// best-effort: the connection is going away, and the host drops the watch
+// with it.
+func (l *remoteChatLink) closeWatch(client *remote.Client, opened *string) {
+	if client == nil || opened == nil || *opened == "" {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	_ = client.Call(closeCtx, "chat.close", map[string]any{"chat_id": *opened}, nil)
+	cancel()
+	*opened = ""
 }
 
 // postOpen installs a fresh connection on the UI loop. The version guard
@@ -350,6 +546,7 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.gen = gen
 		l.state = remoteChatOnline
 		l.lastErr = ""
+		l.projectedChatID = ""
 		l.version = 0
 		l.hasVersion = false
 		l.snapshot = remote.ChatSnapshot{}
@@ -357,11 +554,12 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 	})
 }
 
-// projected reports that the current connection has delivered a chat
-// projection. Before that, the link's snapshot and the chat's live rows
-// belong to an older connection and are not claims about the host's runs.
+// projected reports that the current connection has delivered a projection
+// for the chat this link now watches. Before that — or while a switch is on
+// the wire — the snapshot and the chat's live rows belong to another chat or
+// an older connection and are not claims about the host's runs.
 func (l *remoteChatLink) projected() bool {
-	return l != nil && l.hasVersion
+	return l != nil && l.hasVersion && l.chatID != "" && l.projectedChatID == l.chatID
 }
 
 // postState moves the link's visible state and its last error, unless it has
@@ -393,7 +591,9 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 
 // handleEvent applies one pushed event for the connection that delivered it.
 // The generation guard keeps an event from a replaced connection out of both
-// the chat projection and the fan-out.
+// the chat projection and the fan-out; a chat event is routed by its ChatID
+// and ignored unless this link is currently watching that chat, so a late
+// event from the previous watch can never touch the active projection.
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
@@ -429,34 +629,43 @@ func (l *remoteChatLink) dispatchEvent(ev remote.Event) {
 	}
 }
 
-// applyChatData merges one chat projection into the open chat. Items replace
-// rows with the same document id in place and append new ones in payload
-// order, the same rule the iPhone uses. An older version never overwrites a
-// newer row. A complete snapshot drops the live rows it no longer names; a
-// truncated one keeps them, because the window cannot say what left.
+// applyChatData merges one chat projection into the chat the event names.
+// Items replace rows with the same document id in place and append new ones
+// in payload order, the same rule the iPhone uses. An older version never
+// overwrites a newer row. A complete snapshot drops the live rows it no
+// longer names; a truncated one keeps them, because the window cannot say
+// what left. An event for a chat this link is not watching is ignored: a
+// link never shows or applies another chat's projection.
 func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []remote.ChatItem, truncated bool) {
-	if l == nil || chatID != l.chatID {
+	if l == nil || chatID == "" || chatID != l.chatID {
 		return
 	}
 	if l.hasVersion && version <= l.version {
 		return
 	}
 	l.version, l.hasVersion = version, true
+	l.projectedChatID = chatID
 	l.snapshot = remote.ChatSnapshot{Version: version, Items: items, Truncated: truncated}
 	incoming := make(map[string]bool, len(items))
 	for _, item := range items {
 		incoming[item.ID] = true
 	}
+	if l.liveRows == nil {
+		l.liveRows = make(map[string]map[string]bool)
+	}
+	rows := l.liveRows[chatID]
 
-	c := l.app.chatByID(l.chatID)
+	c := l.app.chatByID(chatID)
 	if c == nil {
-		l.liveRows = incoming
+		if !truncated {
+			l.liveRows[chatID] = incoming
+		}
 		return
 	}
 	if !truncated {
 		kept := c.items[:0]
 		for _, row := range c.items {
-			if key := liveRowKey(row); l.liveRows[key] && !incoming[key] {
+			if key := liveRowKey(row); rows[key] && !incoming[key] {
 				continue
 			}
 			kept = append(kept, row)
@@ -479,11 +688,15 @@ func (l *remoteChatLink) applyChatData(chatID string, version uint64, items []re
 		c.items[index] = mergeLiveRow(c.items[index], row)
 	}
 	if truncated {
-		for key := range incoming {
-			l.liveRows[key] = true
+		if rows == nil {
+			rows = make(map[string]bool)
 		}
+		for key := range incoming {
+			rows[key] = true
+		}
+		l.liveRows[chatID] = rows
 	} else {
-		l.liveRows = incoming
+		l.liveRows[chatID] = incoming
 	}
 	c.touchItems()
 	l.app.mirrorActive(c)
@@ -692,7 +905,7 @@ func (a *App) remoteChatHealthForChat(c *chatState) remoteChatHealth {
 		return remoteChatHealth{State: remoteChatOnline}
 	}
 	var in remoteChatHealthInput
-	if l := a.remoteChat; l != nil && l.chatID == c.meta.ID {
+	if l := a.remoteChatLinkForHost(c.meta.HostID); l != nil {
 		in.haveLink = true
 		in.linkState = l.state
 		in.linkErr = l.LastError()
@@ -715,15 +928,15 @@ func (a *App) remoteChatHealth() remoteChatHealth {
 // person's rows is running there. A queued or blob-bound row is waiting, not
 // running, so it is not busy yet. An offline or connecting link makes no
 // claim about the host at all — a projection left over from a dead
-// connection is history, and the status surfaces say offline instead. The
-// link follows the active chat, so a background chat has no live projection
-// to read and keeps its saved row. The sidebar and the header both read this
-// one signal, so they cannot disagree while a remote turn runs.
+// connection is history, and the status surfaces say offline instead. Only
+// the chat the host link currently watches has a live projection; another
+// chat on the same host keeps its saved row. The sidebar and the header both
+// read this one signal, so they cannot disagree while a remote turn runs.
 func (a *App) remoteChatWorking(c *chatState) bool {
 	if !a.chatIsRemote(c) {
 		return false
 	}
-	l := a.remoteChat
+	l := a.remoteChatLinkForHost(c.meta.HostID)
 	if l == nil || l.chatID != c.meta.ID || l.state != remoteChatOnline || !l.projected() {
 		return false
 	}

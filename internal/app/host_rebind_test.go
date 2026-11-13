@@ -196,8 +196,9 @@ func TestNewChatAfterProjectRebindInheritsNewHost(t *testing.T) {
 }
 
 // TestRebindActiveRemoteChatSwitchesLink covers the live runtime: moving the
-// active chat to this machine closes the remote link and starts a local
-// sidecar, and moving it back to the host opens a fresh link.
+// active chat to this machine releases the remote watch but keeps the host
+// connection and starts a local sidecar; moving it back reuses that same
+// link and watch without redialing.
 func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	if err := f.clientSvc.CreateChatRow(Chat{
@@ -217,18 +218,27 @@ func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	old := f.waitOnline()
 
-	var kept *remoteChatLink
+	var kept, hostLink *remoteChatLink
 	var oldState remoteChatState
+	var oldChatID string
 	f.ui.do(t, func() {
 		f.app.rebindChatHost(f.chatID, f.clientSvc.DeviceID())
 		kept = f.app.remoteChatLink()
+		hostLink = f.app.remoteChatLinkForHost(f.hostID)
 		oldState = old.State()
+		oldChatID = old.ChatID()
 	})
 	if kept != nil {
-		t.Fatalf("rebinding to this machine kept link %p", kept)
+		t.Fatalf("rebinding to this machine kept the chat linked to %p", kept)
 	}
-	if oldState != remoteChatOffline {
-		t.Fatalf("old link state = %q, want offline", oldState)
+	if oldState != remoteChatOnline {
+		t.Fatalf("old link state = %q, want the connection kept online", oldState)
+	}
+	if oldChatID != "" {
+		t.Fatalf("old link still watches chat %q after the rebind", oldChatID)
+	}
+	if hostLink != old {
+		t.Fatalf("host link = %p, want the kept connection %p", hostLink, old)
 	}
 
 	waitFor(t, "the local sidecar to start", 10*time.Second, func() bool {
@@ -245,11 +255,14 @@ func TestRebindActiveRemoteChatSwitchesLink(t *testing.T) {
 
 	f.ui.do(t, func() { f.app.rebindChatHost(f.chatID, f.hostID) })
 	var fresh *remoteChatLink
-	f.ui.do(t, func() { fresh = f.app.remoteChat })
-	if fresh == nil || fresh == old {
-		t.Fatalf("rebinding back to the host link = %p, want a replacement for %p", fresh, old)
+	f.ui.do(t, func() { fresh = f.app.remoteChatLink() })
+	if fresh != old {
+		t.Fatalf("rebinding back to the host link = %p, want the kept connection %p", fresh, old)
 	}
 	if got := f.waitOnline(); got != fresh {
-		t.Fatalf("online link = %p, want the replacement %p", got, fresh)
+		t.Fatalf("online link = %p, want the kept connection %p", got, fresh)
+	}
+	if got := old.ChatID(); got != f.chatID {
+		t.Fatalf("reused link watches chat %q, want %q", got, f.chatID)
 	}
 }

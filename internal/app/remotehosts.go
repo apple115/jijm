@@ -1030,8 +1030,10 @@ func (a *App) AddRemoteHost(uri string) (RemoteHostState, error) {
 			return
 		}
 		state = a.remoteHosts.stateFor(rec.HostID)
-		// The active chat may already be bound to this host: its live link
-		// waits for a pairing record.
+		// Re-pairing replaces the secret, so a link dialed with the old one
+		// must not survive. The active chat may already be bound to this
+		// host: sync dials the fresh record and watches its chat.
+		a.closeRemoteChatLink(rec.HostID)
 		a.syncRemoteChatLink()
 	})
 	return state, err
@@ -1047,7 +1049,7 @@ func (a *App) RemoveRemoteHost(hostID string) error {
 		}
 		err = a.remoteHosts.removeHost(hostID)
 		if err == nil {
-			// A lost record closes the active chat's link.
+			// A lost record closes and forgets that host's link.
 			a.syncRemoteChatLink()
 		}
 	})

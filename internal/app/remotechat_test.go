@@ -6,6 +6,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,12 @@ type remoteChatTestFixture struct {
 	chatID    string
 	hostID    string
 	cancel    context.CancelFunc
+	// dials counts every manager dial, sync worker and link alike. Hold the
+	// next one with holdNextDial to switch chats while a link is dialing.
+	dials *atomic.Int64
+	mu    sync.Mutex
+	gate  chan struct{}
+	began chan struct{}
 }
 
 // newRemoteChatTestFixture starts a host on addr and pairs one client with
@@ -49,6 +57,22 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 		reconcileEvery: time.Hour,
 		dialTimeout:    250 * time.Millisecond,
 	})
+	f := &remoteChatTestFixture{dials: new(atomic.Int64)}
+	baseDial := mgr.cfg.dial
+	mgr.cfg.dial = func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+		f.dials.Add(1)
+		f.mu.Lock()
+		gate, began := f.gate, f.began
+		f.gate, f.began = nil, nil
+		f.mu.Unlock()
+		if began != nil {
+			began <- struct{}{}
+		}
+		if gate != nil {
+			<-gate
+		}
+		return baseDial(ctx, cfg)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := mgr.start(ctx); err != nil {
 		cancel()
@@ -74,13 +98,12 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 	a.activeChatID = chatID
 	a.chat = c.items
 
-	f := &remoteChatTestFixture{
-		t: t, app: a, ui: loop, manager: mgr, server: srv, backend: backend,
-		hostSvc: hostSvc, clientSvc: clientSvc, chatID: chatID,
-		hostID: hostSvc.DeviceID(), cancel: cancel,
-	}
+	f.t, f.app, f.ui = t, a, loop
+	f.manager, f.server, f.backend = mgr, srv, backend
+	f.hostSvc, f.clientSvc = hostSvc, clientSvc
+	f.chatID, f.hostID, f.cancel = chatID, hostSvc.DeviceID(), cancel
 	t.Cleanup(func() {
-		f.ui.do(t, func() { a.stopRemoteChatLink() })
+		f.ui.do(t, func() { a.stopRemoteChatLinks() })
 		cancel()
 		mgr.stop()
 		loop.stop()
@@ -93,6 +116,90 @@ func (f *remoteChatTestFixture) link() *remoteChatLink {
 	var l *remoteChatLink
 	f.ui.do(f.t, func() { l = f.app.remoteChatLink() })
 	return l
+}
+
+// dialCount is how many dials the manager (sync workers and links) made.
+func (f *remoteChatTestFixture) dialCount() int64 {
+	return f.dials.Load()
+}
+
+// holdNextDial blocks the next dial until release runs and signals when that
+// dial has started.
+func (f *remoteChatTestFixture) holdNextDial() (began <-chan struct{}, release func()) {
+	f.mu.Lock()
+	gate := make(chan struct{})
+	beganCh := make(chan struct{}, 1)
+	f.gate, f.began = gate, beganCh
+	f.mu.Unlock()
+	return beganCh, func() { close(gate) }
+}
+
+// addSecondHost starts one more loopback host in the fixture's workspace and
+// pairs it, so a test can switch the active chat between hosts.
+func (f *remoteChatTestFixture) addSecondHost(t *testing.T) (string, *remoteHostTestBackend) {
+	t.Helper()
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	device, err := remote.NewDevice("Mac client 2")
+	if err != nil {
+		t.Fatalf("NewDevice: %v", err)
+	}
+	certPEM, keyPEM, err := remote.GenerateCertificate()
+	if err != nil {
+		t.Fatalf("GenerateCertificate: %v", err)
+	}
+	backend := newRemoteHostTestBackend(svc)
+	srv := remote.New(remote.Config{
+		Addr:        "127.0.0.1:0",
+		Port:        remote.DefaultPort,
+		CertPEM:     certPEM,
+		KeyPEM:      keyPEM,
+		Devices:     []remote.Device{device},
+		WorkspaceID: f.hostSvc.WorkspaceID(),
+		HostID:      svc.DeviceID(),
+		HostKind:    "macos",
+	}, backend, func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatalf("second host start: %v", err)
+	}
+	t.Cleanup(srv.Stop)
+	uri := remoteHostURIParts(t, srv, certPEM, f.hostSvc.WorkspaceID(), svc.DeviceID(), device)
+	record, err := f.manager.addHost(uri)
+	if err != nil {
+		t.Fatalf("pair the second host: %v", err)
+	}
+	return record.HostID, backend
+}
+
+// waitChatText waits for one row text in one chat's projection.
+func (f *remoteChatTestFixture) waitChatText(chatID, text string) {
+	f.t.Helper()
+	waitFor(f.t, "the live row "+text+" in "+chatID, 10*time.Second, func() bool {
+		var found bool
+		f.ui.do(f.t, func() {
+			c := f.app.chatByID(chatID)
+			if c == nil {
+				return
+			}
+			for _, item := range c.items {
+				if item.Text == text {
+					found = true
+					return
+				}
+			}
+		})
+		return found
+	})
+}
+
+// activeItems copies the active chat's projection on the UI loop.
+func (f *remoteChatTestFixture) activeItems() []ChatItem {
+	var items []ChatItem
+	f.ui.do(f.t, func() {
+		if c := f.app.active(); c != nil {
+			items = append([]ChatItem(nil), c.items...)
+		}
+	})
+	return items
 }
 
 // items copies the active chat's projection on the UI loop.
@@ -155,17 +262,10 @@ func (f *remoteChatTestFixture) waitPermission(permissionID int) ChatItem {
 	return found
 }
 
-// waitText waits for one row text in the projection.
+// waitText waits for one row text in the fixture chat's projection.
 func (f *remoteChatTestFixture) waitText(text string) {
 	f.t.Helper()
-	waitFor(f.t, "the live row "+text, 10*time.Second, func() bool {
-		for _, item := range f.items() {
-			if item.Text == text {
-				return true
-			}
-		}
-		return false
-	})
+	f.waitChatText(f.chatID, text)
 }
 
 // permissionCard returns a copy of one card on the UI loop.
@@ -207,14 +307,15 @@ func TestRemoteChatLinkOpensLiveChat(t *testing.T) {
 	if l.ChatID() != f.chatID {
 		t.Fatalf("link chat id = %q, want %q", l.ChatID(), f.chatID)
 	}
-	if opens := f.backend.chatOpens(); len(opens) == 0 || opens[0] != f.chatID {
-		t.Fatalf("chat.open calls = %v, want the active chat", opens)
-	}
+	waitFor(t, "the host to open the active chat", 10*time.Second, func() bool {
+		opens := f.backend.chatOpens()
+		return len(opens) > 0 && opens[0] == f.chatID
+	})
 	var version uint64
-	f.ui.do(t, func() { version = l.Snapshot().Version })
-	if version != 3 {
-		t.Fatalf("link snapshot version = %d, want 3", version)
-	}
+	waitFor(t, "the chat's first projection", 10*time.Second, func() bool {
+		f.ui.do(t, func() { version = l.Snapshot().Version })
+		return version == 3
+	})
 
 	card := f.waitPermission(7)
 	if card.PermissionState != permissionPending {
@@ -384,8 +485,9 @@ func TestRemoteChatLiveInterrupt(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLocalChatNeverOpensLink is the guard test: a local chat never
-// dials, even while a paired host record exists.
+// TestRemoteChatLocalChatNeverOpensLink is the guard test: a local chat
+// never watches anything, while the paired host still keeps the idle
+// connection requirement 1 asks for.
 func TestRemoteChatLocalChatNeverOpensLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() {
@@ -396,6 +498,19 @@ func TestRemoteChatLocalChatNeverOpensLink(t *testing.T) {
 	})
 	if l := f.link(); l != nil {
 		t.Fatalf("a local chat opened a live link: %+v", l)
+	}
+	var hostLink *remoteChatLink
+	f.ui.do(t, func() { hostLink = f.app.remoteChatLinkForHost(f.hostID) })
+	if hostLink == nil {
+		t.Fatal("the paired host lost its idle connection when the active chat became local")
+	}
+	waitFor(t, "the idle host link online", 10*time.Second, func() bool {
+		var state remoteChatState
+		f.ui.do(t, func() { state = hostLink.State() })
+		return state == remoteChatOnline
+	})
+	if got := hostLink.ChatID(); got != "" {
+		t.Fatalf("the idle host link watches %q, want no chat", got)
 	}
 	time.Sleep(150 * time.Millisecond)
 	if opens := f.backend.chatOpens(); len(opens) != 0 {
@@ -482,27 +597,324 @@ func TestRemoteChatLiveReconnectsAfterHostRestart(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSwitchClosesLink covers chat switching: the previous chat's
-// link closes, and returning to the chat opens a fresh one.
-func TestRemoteChatSwitchClosesLink(t *testing.T) {
+// TestRemoteChatReconnectReopensWatchAndResetsProjection covers a transport
+// drop: the reconnected link opens the active chat's watch again and claims
+// no projection until the host pushes the new connection's snapshot.
+func TestRemoteChatReconnectReopensWatchAndResetsProjection(t *testing.T) {
+	addr := reserveUDPAddr(t)
+	f := newRemoteChatTestFixture(t, addr)
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "first"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	link := f.waitOnline()
+	f.waitText("first")
+
+	f.server.Stop()
+	waitFor(t, "the link to read offline", 10*time.Second, func() bool {
+		var state remoteChatState
+		f.ui.do(t, func() { state = link.State() })
+		return state == remoteChatOffline
+	})
+
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 2,
+		Items:   []remote.ChatItem{{ID: "7777777777777777", Kind: "assistant", Text: "back online"}},
+	})
+	release := f.backend.holdChat()
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(release) }
+	defer unblock()
+	restartDeadline := time.Now().Add(3 * time.Second)
+	for {
+		err := f.server.Start()
+		if err == nil {
+			break
+		}
+		if time.Now().After(restartDeadline) {
+			t.Fatalf("restart host: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// The connection is open and chat.open is in flight: the new connection
+	// must claim no projection yet.
+	f.waitOnline()
+	var version uint64
+	var projected bool
+	f.ui.do(t, func() {
+		version, projected = link.Snapshot().Version, link.projected()
+	})
+	if version != 0 || projected {
+		t.Fatalf("the reconnected link kept projection version %d, want a clean slate", version)
+	}
+	unblock()
+	f.waitText("back online")
+	waitFor(t, "chat.open on the reconnected connection", 10*time.Second, func() bool {
+		opens := f.backend.chatOpens()
+		return len(opens) >= 2 && opens[1] == f.chatID
+	})
+}
+
+// TestRemoteChatSwitchReusesHostConnection covers switching between two chats
+// on one host: the link and its connection are reused, the host hears
+// chat.open for the new chat (with chat.close first, so the projection never
+// crosses), and switching back dials nothing and never shows connecting.
+func TestRemoteChatSwitchReusesHostConnection(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	const otherID = "abcdef22"
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "first chat"}},
+	})
+	f.backend.setChatSnapshotFor(otherID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "9999999999999999", Kind: "assistant", Text: "second chat"}},
+	})
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: otherID, Title: "other", HostID: f.hostID, Host: "host",
+		}})
+		f.app.syncRemoteChatLink()
+	})
+	link := f.waitOnline()
+	f.waitText("first chat")
+	waitFor(t, "the host sync session", 10*time.Second, func() bool {
+		return f.manager.stateFor(f.hostID).Connected
+	})
+	dials := f.dialCount()
+	client := link.client.Load()
+
+	f.ui.do(t, func() { f.app.selectChat(otherID) })
+	waitFor(t, "chat.open for the second chat", 10*time.Second, func() bool {
+		opens := f.backend.chatOpens()
+		return len(opens) == 2 && opens[1] == otherID
+	})
+	var state remoteChatState
+	var sameLink, sameClient bool
+	f.ui.do(t, func() {
+		sameLink = f.app.remoteChatLink() == link
+		sameClient = link.client.Load() == client
+		state = link.State()
+	})
+	if !sameLink || !sameClient {
+		t.Fatalf("switching replaced the link (sameLink=%v) or its connection (sameClient=%v)",
+			sameLink, sameClient)
+	}
+	if state != remoteChatOnline {
+		t.Fatalf("link state after switching = %q, want online", state)
+	}
+	f.waitChatText(otherID, "second chat")
+	for _, item := range f.activeItems() {
+		if item.Text == "first chat" {
+			t.Fatal("the previous chat's projection leaked into the new chat")
+		}
+	}
+
+	// Switching back reuses everything: same link, same connection, no dial,
+	// and no connecting state on the way.
+	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
+	waitFor(t, "chat.open for the first chat again", 10*time.Second, func() bool {
+		opens := f.backend.chatOpens()
+		return len(opens) == 3 && opens[2] == f.chatID
+	})
+	f.ui.do(t, func() { state = link.State() })
+	if state != remoteChatOnline {
+		t.Fatalf("link state after switching back = %q, want online", state)
+	}
+	f.waitText("first chat")
+	if got := f.dialCount(); got != dials {
+		t.Fatalf("chat switches dialed %d more times, want none", got-dials)
+	}
+}
+
+// TestRemoteChatProjectionBelongsToItsWatch covers the projection identity
+// during a switch: the previous chat's snapshot never reads as the new
+// chat's, and a switch reversed before the wire changes keeps the still-live
+// snapshot instead of waiting for a push the host will never send.
+func TestRemoteChatProjectionBelongsToItsWatch(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 2,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "kept"}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	link := f.waitOnline()
+	f.waitText("kept")
+
+	f.ui.do(t, func() {
+		link.watch("abcdef77")
+		if link.projected() {
+			t.Fatal("the previous chat's projection still reads as current")
+		}
+		link.watch(f.chatID)
+		if !link.projected() {
+			t.Fatal("an away-and-back switch dropped a still-live projection")
+		}
+	})
+}
+
+// TestRemoteChatSwitchWhileDialingWaitsForOpen covers the dialing window: a
+// chat switch made before the link connects does not start a second dial,
+// and the connection opens only the newest chat.
+func TestRemoteChatSwitchWhileDialingWaitsForOpen(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	const otherID = "abcdef23"
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "first chat"}},
+	})
+	f.backend.setChatSnapshotFor(otherID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "9999999999999999", Kind: "assistant", Text: "second chat"}},
+	})
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: otherID, Title: "other", HostID: f.hostID, Host: "host",
+		}})
+	})
+	// The sync worker's own dial must not be the one this test holds.
+	waitFor(t, "the host sync session", 10*time.Second, func() bool {
+		return f.manager.stateFor(f.hostID).Connected
+	})
+	before := f.dialCount()
+	began, release := f.holdNextDial()
+
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	select {
+	case <-began:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the link never started its dial")
+	}
+	f.ui.do(t, func() { f.app.selectChat(otherID) })
+	if got := f.dialCount(); got != before+1 {
+		t.Fatalf("the switch while dialing started %d dials, want one", got-before)
+	}
+	release()
+
+	f.waitOnline()
+	f.waitChatText(otherID, "second chat")
+	if opens := f.backend.chatOpens(); len(opens) != 1 || opens[0] != otherID {
+		t.Fatalf("chat.open calls = %v, want only the newest chat", opens)
+	}
+	if got := f.dialCount(); got != before+1 {
+		t.Fatalf("dial count = %d, want one for the whole switch", got-before)
+	}
+}
+
+// TestRemoteChatSwitchBetweenHostsKeepsBothLinks covers two hosts: each keeps
+// its own link and connection while the other chat is active, and each host
+// only ever hears about its own chat.
+func TestRemoteChatSwitchBetweenHostsKeepsBothLinks(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	hostB, backendB := f.addSecondHost(t)
+	const chatB = "abcdef33"
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "host one"}},
+	})
+	backendB.setChatSnapshotFor(chatB, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "9999999999999999", Kind: "assistant", Text: "host two"}},
+	})
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: chatB, Title: "second", HostID: hostB, Host: "studio-b",
+		}})
+		f.app.syncRemoteChatLink()
+	})
+	linkA := f.waitOnline()
+	f.waitText("host one")
+
+	f.ui.do(t, func() { f.app.selectChat(chatB) })
+	var linkB *remoteChatLink
+	waitFor(t, "the second host's link online", 10*time.Second, func() bool {
+		var state remoteChatState
+		f.ui.do(t, func() {
+			linkB = f.app.remoteChatLinkForHost(hostB)
+			if linkB != nil {
+				state = linkB.State()
+			}
+		})
+		return linkB != nil && state == remoteChatOnline
+	})
+	f.waitChatText(chatB, "host two")
+	var aState remoteChatState
+	var aChat string
+	f.ui.do(t, func() {
+		aState, aChat = linkA.State(), linkA.ChatID()
+	})
+	if aState != remoteChatOnline {
+		t.Fatalf("the first host's link state = %q, want online while its chat is backgrounded", aState)
+	}
+	if aChat != "" {
+		t.Fatalf("the first host's link still watches %q", aChat)
+	}
+	if opens := f.backend.chatOpens(); len(opens) != 1 || opens[0] != f.chatID {
+		t.Fatalf("first host chat.open calls = %v, want only its own chat", opens)
+	}
+	if opens := backendB.chatOpens(); len(opens) != 1 || opens[0] != chatB {
+		t.Fatalf("second host chat.open calls = %v, want only its own chat", opens)
+	}
+	clientA, clientB := linkA.client.Load(), linkB.client.Load()
+
+	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
+	waitFor(t, "chat.open for the first host again", 10*time.Second, func() bool {
+		opens := f.backend.chatOpens()
+		return len(opens) == 2 && opens[1] == f.chatID
+	})
+	f.waitText("host one")
+	var bState remoteChatState
+	var bChat string
+	f.ui.do(t, func() {
+		aState = linkA.State()
+		bState, bChat = linkB.State(), linkB.ChatID()
+	})
+	if aState != remoteChatOnline || bState != remoteChatOnline {
+		t.Fatalf("link states = %q/%q, want both online", aState, bState)
+	}
+	if bChat != "" {
+		t.Fatalf("the second host's link still watches %q", bChat)
+	}
+	if gets := []bool{linkA.client.Load() == clientA, linkB.client.Load() == clientB}; !gets[0] || !gets[1] {
+		t.Fatalf("a host switch redialed a kept link (first=%v second=%v)", gets[0], gets[1])
+	}
+	if opens := backendB.chatOpens(); len(opens) != 1 || opens[0] != chatB {
+		t.Fatalf("second host chat.open calls after switching back = %v, want unchanged", opens)
+	}
+}
+
+// TestRemoteChatSwitchToLocalKeepsHostConnected covers leaving for a local
+// chat: the host link releases its watch but keeps the connection, so
+// returning needs no dial and never shows connecting.
+func TestRemoteChatSwitchToLocalKeepsHostConnected(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const localID = "abcdef99"
 	f.ui.do(t, func() {
 		f.app.chats = append(f.app.chats, &chatState{meta: Chat{ID: localID, Title: "local"}})
 	})
-	f.backend.setChatSnapshot(remote.ChatSnapshot{
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
 		Version: 1,
 		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "remote"}},
 	})
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
-	previous := f.waitOnline()
+	link := f.waitOnline()
+	f.waitText("remote")
+	client := link.client.Load()
 
 	f.ui.do(t, func() { f.app.selectChat(localID) })
 	if l := f.link(); l != nil {
-		t.Fatalf("switching to a local chat kept a live link: %+v", l)
+		t.Fatalf("switching to a local chat kept the chat linked to %+v", l)
 	}
-	if state := f.linkState(previous); state != remoteChatOffline {
-		t.Fatalf("the previous link state = %q, want offline", state)
+	var state remoteChatState
+	var chatID string
+	f.ui.do(t, func() { state, chatID = link.State(), link.ChatID() })
+	if state != remoteChatOnline {
+		t.Fatalf("the host link state = %q, want online while no chat is active", state)
+	}
+	if chatID != "" {
+		t.Fatalf("the host link still watches %q", chatID)
 	}
 	time.Sleep(100 * time.Millisecond)
 	if opens := f.backend.chatOpens(); len(opens) != 1 {
@@ -512,8 +924,123 @@ func TestRemoteChatSwitchClosesLink(t *testing.T) {
 	f.ui.do(t, func() { f.app.selectChat(f.chatID) })
 	f.waitOnline()
 	waitFor(t, "the reopened chat", 10*time.Second, func() bool {
-		return len(f.backend.chatOpens()) == 2
+		opens := f.backend.chatOpens()
+		return len(opens) == 2 && opens[1] == f.chatID
 	})
+	f.ui.do(t, func() { state = link.State() })
+	if state != remoteChatOnline {
+		t.Fatalf("link state on return = %q, want online", state)
+	}
+	if link.client.Load() != client {
+		t.Fatal("returning to the remote chat dialed a new connection")
+	}
+}
+
+// TestRemoteChatHostRemovalClosesLink covers host removal: the link closes
+// off-screen and is forgotten, so no future switch can reuse it.
+func TestRemoteChatHostRemovalClosesLink(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	link := f.waitOnline()
+
+	if err := f.app.RemoveRemoteHost(f.hostID); err != nil {
+		t.Fatalf("RemoveRemoteHost: %v", err)
+	}
+	waitFor(t, "the removed host's link to close", 10*time.Second, func() bool {
+		var kept *remoteChatLink
+		var state remoteChatState
+		f.ui.do(t, func() {
+			kept = f.app.remoteChatLinkForHost(f.hostID)
+			state = link.State()
+		})
+		return kept == nil && state == remoteChatOffline
+	})
+	if l := f.link(); l != nil {
+		t.Fatalf("the removed host's chat still has a link: %+v", l)
+	}
+}
+
+// TestRemoteChatStopClosesAllLinks covers app shutdown: every host link, not
+// only the active chat's, is closed and forgotten.
+func TestRemoteChatStopClosesAllLinks(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	hostB, backendB := f.addSecondHost(t)
+	const chatB = "abcdef44"
+	backendB.setChatSnapshot(remote.ChatSnapshot{})
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: chatB, Title: "second", HostID: hostB, Host: "studio-b",
+		}})
+		f.app.syncRemoteChatLink()
+	})
+	linkA := f.waitOnline()
+	f.ui.do(t, func() { f.app.selectChat(chatB) })
+	var linkB *remoteChatLink
+	waitFor(t, "the second host's link online", 10*time.Second, func() bool {
+		var state remoteChatState
+		f.ui.do(t, func() {
+			linkB = f.app.remoteChatLinkForHost(hostB)
+			if linkB != nil {
+				state = linkB.State()
+			}
+		})
+		return linkB != nil && state == remoteChatOnline
+	})
+
+	f.ui.do(t, func() { f.app.stopRemoteChatLinks() })
+	var remaining int
+	var stateA, stateB remoteChatState
+	f.ui.do(t, func() {
+		remaining = len(f.app.remoteChats)
+		stateA, stateB = linkA.State(), linkB.State()
+	})
+	if remaining != 0 {
+		t.Fatalf("%d links survived the app stop", remaining)
+	}
+	if stateA != remoteChatOffline || stateB != remoteChatOffline {
+		t.Fatalf("link states after stop = %q/%q, want both offline", stateA, stateB)
+	}
+}
+
+// TestRemoteChatStaleWatchEventNeverTouchesTheActiveProjection covers the
+// switch window: a late push queued for the previously watched chat names a
+// real chat on the same host, and the link must drop it rather than merge it
+// into the active chat.
+func TestRemoteChatStaleWatchEventNeverTouchesTheActiveProjection(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	const otherID = "abcdef24"
+	f.backend.setChatSnapshotFor(f.chatID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "8888888888888888", Kind: "assistant", Text: "first"}},
+	})
+	f.backend.setChatSnapshotFor(otherID, remote.ChatSnapshot{
+		Version: 1,
+		Items:   []remote.ChatItem{{ID: "9999999999999999", Kind: "assistant", Text: "second"}},
+	})
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: otherID, Title: "other", HostID: f.hostID, Host: "host",
+		}})
+		f.app.syncRemoteChatLink()
+	})
+	link := f.waitOnline()
+	f.waitText("first")
+	f.ui.do(t, func() { f.app.selectChat(otherID) })
+	f.waitChatText(otherID, "second")
+
+	f.ui.do(t, func() {
+		link.handleEvent(link.gen, remote.Event{
+			Name: "chat", Data: chatEventData(t, f.chatID, 9, "stale first chat"),
+		})
+	})
+	for _, item := range f.activeItems() {
+		if item.Text == "stale first chat" {
+			t.Fatal("a stale event from the previous watch reached the active projection")
+		}
+	}
+	if items := f.items(); len(items) == 0 || items[0].Text != "first" {
+		t.Fatalf("the background chat's projection = %+v, want its own rows untouched", items)
+	}
 }
 
 // TestRemoteChatIgnoresOtherChatsAndStaleEvents pins the projection rules:

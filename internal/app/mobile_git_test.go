@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -185,6 +187,211 @@ func TestMobileGitDiffUntracked(t *testing.T) {
 	}
 	if result.Staged.Text != patch || result.Work.Text != "" || result.Error != "" {
 		t.Fatalf("sections = %+v", result)
+	}
+}
+
+// TestMobileGitReposContainerDiscovery covers the host's git.repos: a
+// project that is not itself a repository lists the repositories inside it,
+// sorted, with the project path as Root.
+func TestMobileGitReposContainerDiscovery(t *testing.T) {
+	a := remoteGitTestApp(t)
+	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		if spec.Argv[0] == "git" {
+			switch filepath.Clean(spec.Cwd) {
+			case "/work/repoA", "/work/repoB":
+				return execOK(spec.Cwd + "\n")
+			}
+			return hc.ExecResult{Code: testCode(128), Stderr: "fatal: not a git repository\n"}
+		}
+		switch filepath.Clean(spec.Cwd) {
+		case "/work":
+			return execOK("repoA/\nrepoB/\nREADME.md\n")
+		case "/work/repoA", "/work/repoB":
+			return execOK(".git\n")
+		}
+		return execOK("")
+	}}
+
+	result, err := a.GitRepos("proj-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ProjectID != "proj-1" || result.Root != "/work" || result.Error != "" || result.Limited {
+		t.Fatalf("repos = %+v", result)
+	}
+	if len(result.Paths) != 2 || result.Paths[0] != "/work/repoA" || result.Paths[1] != "/work/repoB" {
+		t.Fatalf("paths = %+v, want the sorted container roots", result.Paths)
+	}
+
+	if _, err := a.GitRepos("missing"); !errors.Is(err, remote.ErrUnknownProject) {
+		t.Fatalf("missing project err = %v, want ErrUnknownProject", err)
+	}
+	a.execOverride = nil
+	if _, err := a.GitRepos("proj-1"); !errors.Is(err, remote.ErrNotReady) {
+		t.Fatalf("no-client err = %v, want ErrNotReady", err)
+	}
+}
+
+// TestMobileGitReposSkipsRepositoryAboveRoot covers a project that is a
+// subdirectory of a repository: discovery finds the parent toplevel, but that
+// is not a target for this project. Reporting no repositories keeps the old
+// status read at the project path.
+func TestMobileGitReposSkipsRepositoryAboveRoot(t *testing.T) {
+	a := remoteGitTestApp(t)
+	a.projects = []Project{{ID: "proj-1", Name: "sub", Machine: "local", Path: "/work/sub"}}
+	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		if spec.Argv[0] == "git" {
+			// Git walks up from the project path to the parent repository.
+			return execOK("/work\n")
+		}
+		return execOK("")
+	}}
+
+	result, err := a.GitRepos("proj-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Root != "/work/sub" {
+		t.Fatalf("root = %q, want the project path", result.Root)
+	}
+	if len(result.Paths) != 0 {
+		t.Fatalf("paths = %+v, want no repository above the project root", result.Paths)
+	}
+}
+
+// TestMobileGitReposResolvesSymlinkedRoot covers a project reached through a
+// symlink: Git reports physical paths, so discovery and validation must name
+// the resolved root or every repository looks outside the project.
+func TestMobileGitReposResolvesSymlinkedRoot(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(real, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+
+	a := remoteGitTestApp(t)
+	a.projects = []Project{{ID: "proj-1", Name: "link", Machine: "local", Path: link}}
+	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		switch {
+		case spec.Argv[0] == "git" && strings.Contains(strings.Join(spec.Argv, " "), "rev-parse"):
+			return execOK(spec.Cwd + "\n")
+		case spec.Argv[0] == "git":
+			return execOK("## main\x00")
+		default:
+			return execOK(".git\n")
+		}
+	}}
+
+	physical, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos, err := a.GitRepos("proj-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repos.Root != physical || len(repos.Paths) != 1 || repos.Paths[0] != physical {
+		t.Fatalf("repos = %+v, want the resolved root %q", repos, physical)
+	}
+	if _, err := a.GitStatusRepo("proj-1", physical); err != nil {
+		t.Fatalf("status through the symlinked project: %v", err)
+	}
+}
+
+// TestMobileGitRepoValidationRejectsOutsideRoot pins the host's boundary: a
+// repo must be absolute and under the project root, and the host must not
+// even run git for a path that escapes.
+func TestMobileGitRepoValidationRejectsOutsideRoot(t *testing.T) {
+	a := remoteGitTestApp(t)
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return execOK(spec.Cwd + "\n")
+	}}
+	a.execOverride = exec
+	entry := remote.GitEntry{X: " ", Y: "M", Path: "a.go"}
+
+	for _, repo := range []string{"/elsewhere/repo", "../repo", "/work/../elsewhere", "repoA"} {
+		if _, err := a.GitStatusRepo("proj-1", repo); !errors.Is(err, remote.ErrGitRepoInvalid) {
+			t.Fatalf("status repo %q err = %v, want ErrGitRepoInvalid", repo, err)
+		}
+		if _, err := a.GitDiffRepo("proj-1", repo, entry); !errors.Is(err, remote.ErrGitRepoInvalid) {
+			t.Fatalf("diff repo %q err = %v, want ErrGitRepoInvalid", repo, err)
+		}
+	}
+	if len(exec.specs) != 0 {
+		t.Fatalf("validation ran git for a rejected path: %+v", exec.specs)
+	}
+}
+
+// TestMobileGitRepoValidationRejectsNonToplevel refuses a directory inside a
+// repository: Git's toplevel must be the requested path itself.
+func TestMobileGitRepoValidationRejectsNonToplevel(t *testing.T) {
+	a := remoteGitTestApp(t)
+	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return execOK("/work/repoA\n")
+	}}
+
+	_, err := a.GitStatusRepo("proj-1", "/work/repoA/sub")
+	if !errors.Is(err, remote.ErrGitRepoInvalid) {
+		t.Fatalf("subdirectory err = %v, want ErrGitRepoInvalid", err)
+	}
+	_, err = a.GitDiffRepo("proj-1", "/work/repoA/sub", remote.GitEntry{Path: "a.go"})
+	if !errors.Is(err, remote.ErrGitRepoInvalid) {
+		t.Fatalf("diff subdirectory err = %v, want ErrGitRepoInvalid", err)
+	}
+}
+
+// TestMobileGitRepoStatusAndDiffUseRepo proves a validated repository is the
+// working directory for the whole read, and that the project root validation
+// runs on the same machine.
+func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
+	a := remoteGitTestApp(t)
+	patch := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-old\n+new\n"
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		line := strings.Join(spec.Argv, " ")
+		switch {
+		case strings.Contains(line, "rev-parse"):
+			return execOK(spec.Cwd + "\n")
+		case strings.Contains(line, " status "):
+			return execOK("## repo-branch\x00 M b.go\x00")
+		case strings.Contains(line, " diff --stat "):
+			return execOK(" b.go | 2 +-\n")
+		case strings.Contains(line, " log "):
+			return execOK("abc1234\x1fabc\x1fAda\x1f1700000000\x1ffix\n")
+		default:
+			return execOK(patch)
+		}
+	}}
+	a.execOverride = exec
+
+	status, err := a.GitStatusRepo("proj-1", "/work/repoB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Branch != "repo-branch" || len(status.Entries) != 1 {
+		t.Fatalf("status = %+v", status)
+	}
+	for _, spec := range exec.specs {
+		if spec.Cwd != "/work/repoB" {
+			t.Fatalf("git ran outside the chosen repository: %+v", spec)
+		}
+	}
+
+	exec.specs = nil
+	diff, err := a.GitDiffRepo("proj-1", "/work/repoB", remote.GitEntry{X: " ", Y: "M", Path: "b.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff.Path != "b.go" || diff.Work.Text != patch || diff.Error != "" {
+		t.Fatalf("diff = %+v", diff)
+	}
+	for _, spec := range exec.specs {
+		if spec.Cwd != "/work/repoB" {
+			t.Fatalf("diff ran outside the chosen repository: %+v", spec)
+		}
 	}
 }
 

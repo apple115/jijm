@@ -76,8 +76,11 @@ type githubData struct {
 	errKind      githubErrorKind
 	errText      string
 	ghErr        string
-	loadedAt     time.Time
-	key          string
+	// remoteHost names the host a remote read came from; empty for a local
+	// read. The fatal states use it so their copy never points at this Mac.
+	remoteHost string
+	loadedAt   time.Time
+	key        string
 }
 
 // githubCacheEntry is one repository's cached snapshot.
@@ -119,6 +122,10 @@ type githubPanelState struct {
 	preferred string
 	recent    []string
 	ghErr     string
+
+	// remote is the loader bookkeeping for a chat bound to another host. It
+	// is unused for a local chat, whose reads keep the fields above.
+	remote remoteGitHubPanel
 
 	// runner is a test seam; production leaves it nil and uses
 	// github.ExecRunner.
@@ -286,6 +293,16 @@ func (a *App) selectGitHubRepo(path string) {
 	a.github.allRepos = false
 	a.github.repoQuery = ""
 	a.github.chatID = a.activeChatID
+	if a.remoteGitHubActive() {
+		// A host path is one chat's in-memory choice: it is not this
+		// machine's recent list and never reaches settings.
+		if changed {
+			a.github.data = githubData{}
+			a.github.checksOpen = true
+		}
+		a.loadRemoteGitHubSnapshot(repo.Path)
+		return
+	}
 	a.github.preferred = repo.Path
 	if changed {
 		a.github.data = githubData{}
@@ -342,14 +359,37 @@ func (a *App) rememberGitHubRepo(path string) {
 
 func (a *App) githubBindChat() {
 	chatID := a.activeChatID
-	if a.github.chatID == chatID && a.github.selected.Path != "" {
-		return
+	remote := a.remoteGitHubActive()
+	if a.github.chatID == chatID {
+		// A remote chat is bound once its target is known; a local chat
+		// keeps the repository it resolved from settings.
+		if remote && a.github.remote.known {
+			return
+		}
+		if !remote && a.github.selected.Path != "" {
+			return
+		}
 	}
 	if a.github.chatID != chatID {
 		// A read for the previous chat must not land in this one.
 		a.github.seq++
+		a.github.reposSeq++
 	}
 	a.github.chatID = chatID
+	if remote {
+		// Host paths are in-memory only: this chat's recent list and
+		// repository choice belong to the host, not to this machine.
+		a.github.remote = remoteGitHubPanel{}
+		a.resetRemoteGitHubData()
+		a.github.recent = nil
+		a.github.preferred = ""
+		return
+	}
+	a.github.remote = remoteGitHubPanel{}
+	if a.github.data.remoteHost != "" {
+		// A host's answer must not stay on screen for a local chat.
+		a.github.data = githubData{}
+	}
 	a.github.recent = append([]string(nil), a.cfg.GitHubRecent...)
 	a.github.selected = githubpkg.Repo{}
 	a.github.preferred = strings.TrimSpace(a.cfg.GitHubChatRepo[chatID])
@@ -437,6 +477,11 @@ func (a *App) githubOtherRepos() []githubpkg.Repo {
 // the active chat, scans the repos folder on first use, then reads.
 func (a *App) ensureGitHubLoaded() {
 	a.githubBindChat()
+	if a.remoteGitHubActive() {
+		// A remote chat reads its own host; nothing here scans this Mac.
+		a.syncRemoteGitHubPanel()
+		return
+	}
 	if !a.github.reposLoaded && !a.github.reposLoading {
 		a.loadGitHubRepos()
 		return
@@ -447,6 +492,16 @@ func (a *App) ensureGitHubLoaded() {
 	if a.github.selected.Path != "" {
 		a.loadGitHub(false)
 	}
+}
+
+// ensureGitHubRepos loads the repository list the switcher shows: the host's
+// list for a remote chat, this machine's scan otherwise.
+func (a *App) ensureGitHubRepos() {
+	if a.remoteGitHubActive() {
+		a.loadRemoteGitHub()
+		return
+	}
+	a.loadGitHubRepos()
 }
 
 func (a *App) loadGitHubRepos() {
@@ -699,6 +754,16 @@ func (a *App) refreshGitHub() {
 	if a.inspector.tab != inspectorGitHub {
 		return
 	}
+	if a.remoteGitHubActive() {
+		// Read the host's list and snapshot again. The sequence bump drops
+		// any reply already in flight for the previous epoch.
+		a.github.seq++
+		a.github.remote.reposLoaded = false
+		a.github.remote.reposBusy = false
+		a.github.remote.started = false
+		a.loadRemoteGitHub()
+		return
+	}
 	a.github.reposLoaded = false
 	a.loadGitHubRepos()
 	if a.github.selected.Path != "" && a.github.selected.Remote.String() != "" {
@@ -821,7 +886,7 @@ func (a *App) githubRepoSwitcher(c *ui.Context) {
 		a.github.repoOpen = !a.github.repoOpen
 		a.github.allRepos = false
 		if a.github.repoOpen && !a.github.reposLoaded && !a.github.reposLoading {
-			a.loadGitHubRepos()
+			a.ensureGitHubRepos()
 		}
 	}
 	ui.PopoverBase(c, b, &a.github.repoOpen, func(panel ui.Element) {
@@ -938,7 +1003,7 @@ func (a *App) githubRepoPopover(c *ui.Context, panel ui.Element) {
 					}
 				}
 				if len(other) > 0 {
-					githubPopLabel(c, "本地仓库", len(other))
+					githubPopLabel(c, a.githubReposGroupTitle(), len(other))
 					for _, repo := range other {
 						a.githubRepoPopoverRow(c, repo)
 					}
@@ -948,7 +1013,7 @@ func (a *App) githubRepoPopover(c *ui.Context, panel ui.Element) {
 		if a.github.reposLoading {
 			ui.Row(c).Padding(6, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 				a.spinner(c, "github-repos", t.TextMuted)
-				ui.Text(c, "正在扫描仓库…").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.githubReposLoadingText()).FontSize(11).TextColor(t.TextMuted)
 			})
 		}
 		if a.github.reposErr != "" {
@@ -1009,7 +1074,7 @@ func (a *App) githubRepoPopoverRow(c *ui.Context, repo githubpkg.Repo) {
 		ui.Icon(c, iconRepo).FontSize(12).TextColor(color)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 			ui.Text(c, repo.Name).FontSize(12).TextColor(t.Text).SingleLine()
-			ui.Text(c, githubRepoSubtitle(repo)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, a.githubRepoSubtitleText(repo)).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 		})
 		if selected {
 			ui.Icon(c, iconCheck).FontSize(12).TextColor(t.Accent)
@@ -1077,6 +1142,9 @@ func (a *App) githubSegment(c *ui.Context, tab githubTab, text, label string) {
 
 func (a *App) githubBody(c *ui.Context) {
 	switch {
+	case a.remoteGitHubOffline():
+		a.githubOfflineState(c)
+		return
 	case a.github.data.errKind == githubErrMissing || (a.github.ghErr != "" && a.github.selected.Path == ""):
 		a.githubMissingState(c)
 		return
@@ -1086,17 +1154,19 @@ func (a *App) githubBody(c *ui.Context) {
 	case a.github.selected.Path == "":
 		a.githubNoReposState(c)
 		return
-	case a.github.selected.Remote.String() == "":
-		a.githubNoRemoteState(c)
-		return
 	case a.github.data.errKind == githubErrGeneric:
 		a.githubErrorState(c)
 		return
+	// A host repository's remote is unknown until its snapshot arrives, so
+	// the loader must win over the no-remote state on a first remote read.
 	case a.github.loading && a.github.data.loadedAt.IsZero() && a.github.data.errKind == githubErrNone:
 		ui.Column(c).FillWidth().Grow(1).Center().Gap(6).Children(func() {
 			a.spinner(c, "github-body", c.Theme().TextMuted)
 			ui.Text(c, "正在读取 GitHub…").FontSize(12).TextColor(c.Theme().TextMuted)
 		})
+		return
+	case a.github.selected.Remote.String() == "":
+		a.githubNoRemoteState(c)
 		return
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("github content").Children(func() {
@@ -1487,6 +1557,7 @@ func (a *App) githubMissingState(c *ui.Context) {
 	if errText == "" {
 		errText = a.github.data.ghErr
 	}
+	remoteHost := strings.TrimSpace(a.github.data.remoteHost)
 	ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
@@ -1495,6 +1566,13 @@ func (a *App) githubMissingState(c *ui.Context) {
 		if errText != "" {
 			ui.Text(c, errText).Font("monospace").FontSize(10.5).TextColor(t.TextMuted).
 				FillWidth().Selectable()
+		}
+		if remoteHost != "" {
+			ui.Text(c, "在 "+remoteHost+" 上安装 GitHub CLI 并让 gh 出现在 PATH 中，然后刷新。").
+				FontSize(12).TextColor(t.TextMuted).FillWidth()
+			actionButton(c, actionNeutral, "重试", "retry github", "重新读取主机上的 gh",
+				false, a.refreshGitHub).BorderWidth(0.5).BorderColor(t.Border)
+			return
 		}
 		ui.Text(c, "安装 GitHub CLI，或在设置里指定 gh 路径。").
 			FontSize(12).TextColor(t.TextMuted).FillWidth()
@@ -1509,13 +1587,17 @@ func (a *App) githubMissingState(c *ui.Context) {
 
 func (a *App) githubLoginState(c *ui.Context) {
 	t := c.Theme()
+	remoteHost := strings.TrimSpace(a.github.data.remoteHost)
 	ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconGithub).FontSize(14).TextColor(t.Warning)
 			ui.Text(c, "gh 未登录").FontSize(13).FontWeight(600).TextColor(t.Text)
 		})
-		ui.Text(c, "运行以下命令登录 GitHub，然后刷新：").
-			FontSize(12).TextColor(t.TextMuted).FillWidth()
+		hint := "运行以下命令登录 GitHub，然后刷新："
+		if remoteHost != "" {
+			hint = "在 " + remoteHost + " 上运行以下命令登录 GitHub，然后刷新："
+		}
+		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).FillWidth()
 		ui.Row(c).FillWidth().Height(30).Padding(0, 4, 0, 8).Gap(6).Radius(6).
 			Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).AlignItems(ui.Center).
 			Children(func() {
@@ -1533,14 +1615,66 @@ func (a *App) githubLoginState(c *ui.Context) {
 		ui.Row(c).Gap(6).Children(func() {
 			actionButton(c, actionPrimary, "登录后刷新", "refresh github after login",
 				"重新读取 GitHub", false, a.refreshGitHub)
-			actionButton(c, actionNeutral, "打开设置", "open settings from github login",
-				"设置 gh 路径", false, a.openSettings).BorderWidth(0.5).BorderColor(t.Border)
+			if remoteHost == "" {
+				actionButton(c, actionNeutral, "打开设置", "open settings from github login",
+					"设置 gh 路径", false, a.openSettings).BorderWidth(0.5).BorderColor(t.Border)
+			}
 		})
 	})
 }
 
+func (a *App) githubOfflineState(c *ui.Context) {
+	t := c.Theme()
+	host := a.remoteGitHubHostLabel()
+	ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconGithub).FontSize(14).TextColor(t.TextMuted)
+			ui.Text(c, "主机离线").FontSize(13).FontWeight(600).TextColor(t.Text)
+		})
+		ui.Text(c, host+" 的连接已断开。重新连接后会自动读取 GitHub。").
+			FontSize(12).TextColor(t.TextMuted).FillWidth()
+	})
+}
+
+// remoteGitHubHostLabel names the host the GitHub tab reads.
+func (a *App) remoteGitHubHostLabel() string {
+	if name := strings.TrimSpace(a.github.remote.target.host); name != "" {
+		return name
+	}
+	if c := a.active(); c != nil {
+		if name := remoteHostName(c); name != "" {
+			return name
+		}
+	}
+	return "主机"
+}
+
 func (a *App) githubNoReposState(c *ui.Context) {
 	t := c.Theme()
+	if a.github.remote.known || a.github.data.remoteHost != "" || a.remoteGitHubActive() {
+		host := a.remoteGitHubHostLabel()
+		ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconRepo).FontSize(14).TextColor(t.TextMuted)
+				ui.Text(c, "没有找到主机仓库").FontSize(13).FontWeight(600).TextColor(t.Text)
+			})
+			if a.github.reposLoading {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					a.spinner(c, "github-empty-repos", t.TextMuted)
+					ui.Text(c, "正在读取主机仓库…").FontSize(12).TextColor(t.TextMuted)
+				})
+			}
+			if a.github.reposErr != "" {
+				ui.Text(c, a.github.reposErr).Font("monospace").FontSize(10.5).
+					TextColor(t.Danger).FillWidth().Selectable()
+			}
+			ui.Text(c, host+" 的项目中没有发现 Git 仓库。").
+				FontSize(12).TextColor(t.TextMuted).FillWidth()
+			actionButton(c, actionPrimary, "刷新", "refresh github repos", "重新读取主机仓库",
+				false, a.refreshGitHub)
+		})
+		return
+	}
 	root := a.githubReposDir()
 	ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -1655,9 +1789,23 @@ func (a *App) githubAllReposView(c *ui.Context) {
 		a.githubAllReposHeader(c)
 		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("github all repos").Children(func() {
 			ui.Column(c).FillWidth().Children(func() {
-				remote, local := githubpkg.GroupRepos(a.githubFilteredRepos())
-				githubRepoGroup(c, "GitHub", iconGithub, remote, a.github.selected.Path, a.selectGitHubRepo)
-				githubRepoGroup(c, "仅本地", iconRepo, local, a.github.selected.Path, a.selectGitHubRepo)
+				filtered := a.githubFilteredRepos()
+				if a.github.remote.known {
+					// Host repositories carry no per-repo remote until read,
+					// so the GitHub/local split would be a guess.
+					a.githubRepoGroup(c, "主机仓库", iconRepo, filtered, a.github.selected.Path, a.selectGitHubRepo)
+					if len(filtered) == 0 {
+						ui.Column(c).FillWidth().Padding(14, 12).Gap(5).Children(func() {
+							ui.Text(c, "没有匹配的仓库").FontSize(12).TextColor(t.Text)
+							ui.Text(c, "修改搜索，或刷新主机仓库。").
+								FontSize(11).TextColor(t.TextMuted)
+						})
+					}
+					return
+				}
+				remote, local := githubpkg.GroupRepos(filtered)
+				a.githubRepoGroup(c, "GitHub", iconGithub, remote, a.github.selected.Path, a.selectGitHubRepo)
+				a.githubRepoGroup(c, "仅本地", iconRepo, local, a.github.selected.Path, a.selectGitHubRepo)
 				if len(remote) == 0 && len(local) == 0 {
 					ui.Column(c).FillWidth().Padding(14, 12).Gap(5).Children(func() {
 						ui.Text(c, "没有匹配的仓库").FontSize(12).TextColor(t.Text)
@@ -1670,7 +1818,7 @@ func (a *App) githubAllReposView(c *ui.Context) {
 		if a.github.reposLoading {
 			ui.Row(c).Shrink(0).Padding(6, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 				a.spinner(c, "github-all-repos", t.TextMuted)
-				ui.Text(c, "正在扫描仓库…").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.githubReposLoadingText()).FontSize(11).TextColor(t.TextMuted)
 			})
 		}
 		if a.github.reposErr != "" {
@@ -1719,7 +1867,7 @@ func (a *App) githubFilteredRepos() []githubpkg.Repo {
 	return out
 }
 
-func githubRepoGroup(c *ui.Context, title string, glyph *ui.SVG, repos []githubpkg.Repo, selectedPath string, choose func(string)) {
+func (a *App) githubRepoGroup(c *ui.Context, title string, glyph *ui.SVG, repos []githubpkg.Repo, selectedPath string, choose func(string)) {
 	if len(repos) == 0 {
 		return
 	}
@@ -1742,7 +1890,7 @@ func githubRepoGroup(c *ui.Context, title string, glyph *ui.SVG, repos []githubp
 				ui.Icon(c, iconRepo).FontSize(12).TextColor(color)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 					ui.Text(c, repo.Name).FontSize(12).TextColor(t.Text).SingleLine()
-					ui.Text(c, githubRepoSubtitle(repo)).FontSize(10.5).
+					ui.Text(c, a.githubRepoSubtitleText(repo)).FontSize(10.5).
 						TextColor(t.TextMuted).SingleLine()
 				})
 				if selected {

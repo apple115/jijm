@@ -174,6 +174,11 @@ var (
 	// list the directory instead of reporting an error, as the local Files
 	// panel does.
 	ErrFileNotRegular = errors.New("file_not_regular")
+	// ErrGitRepoInvalid means a repo-aware git.status or git.diff named a
+	// repository that is not one of the project's: a relative or escaping
+	// path, a subdirectory of a repository, or a directory Git does not
+	// report as the worktree toplevel. It travels as bad_request.
+	ErrGitRepoInvalid = errors.New("invalid_git_repo")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -438,6 +443,105 @@ type GitFileDiffResult struct {
 	Staged    GitText `json:"staged"`
 	Work      GitText `json:"work"`
 	Error     string  `json:"error,omitempty"`
+}
+
+// GitReposResult is one project's repository discovery. Root is the
+// project's resolved path on the host. Paths are the absolute repository
+// roots found under it, sorted; a project that is itself a repository
+// reports that root. Limited says discovery stopped at its scan bounds.
+// Error carries a discovery failure's text; the paths found so far remain.
+type GitReposResult struct {
+	ProjectID string   `json:"project_id"`
+	Root      string   `json:"root"`
+	Paths     []string `json:"paths"`
+	Limited   bool     `json:"limited,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// GitHubRepo is one checkout as the host inspected it. Remote is owner/name
+// only when origin is a GitHub repository; HasRemote says an origin exists at
+// all. The host fills these fields itself, so a client never joins a local
+// path or remote.
+type GitHubRepo struct {
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Remote    string `json:"remote,omitempty"`
+	HasRemote bool   `json:"has_remote,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+}
+
+// GitHubCheck is one CI check or status context.
+type GitHubCheck struct {
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Bucket   string `json:"bucket"`
+	Event    string `json:"event,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Link     string `json:"link,omitempty"`
+}
+
+// GitHubPullRequest is one branch's pull request with the checks rollup gh
+// returned in the same read. UpdatedAtMS is Unix milliseconds.
+type GitHubPullRequest struct {
+	Number      int           `json:"number"`
+	Title       string        `json:"title"`
+	State       string        `json:"state"`
+	IsDraft     bool          `json:"is_draft,omitempty"`
+	Author      string        `json:"author,omitempty"`
+	URL         string        `json:"url,omitempty"`
+	HeadRefName string        `json:"head_ref_name,omitempty"`
+	BaseRefName string        `json:"base_ref_name,omitempty"`
+	UpdatedAtMS int64         `json:"updated_at_ms,omitempty"`
+	Checks      []GitHubCheck `json:"checks,omitempty"`
+}
+
+// GitHubRun is one recent Actions run. CreatedAtMS is Unix milliseconds.
+type GitHubRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	DisplayTitle string `json:"display_title,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Conclusion   string `json:"conclusion,omitempty"`
+	Event        string `json:"event,omitempty"`
+	CreatedAtMS  int64  `json:"created_at_ms,omitempty"`
+	URL          string `json:"url,omitempty"`
+}
+
+// GitHubIssue is one open issue row. UpdatedAtMS is Unix milliseconds.
+type GitHubIssue struct {
+	Number      int      `json:"number"`
+	Title       string   `json:"title"`
+	URL         string   `json:"url,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
+	Comments    int      `json:"comments"`
+	UpdatedAtMS int64    `json:"updated_at_ms,omitempty"`
+}
+
+// GitHubSnapshotResult is one host-side read of a repository's GitHub state.
+// Repo always describes the checkout the host inspected, even when a fatal
+// state stopped the gh reads. ErrCode carries the fatal states the client
+// renders specially ("gh_missing", "not_logged_in", "no_remote"); Error is
+// the host-specific text for them. The section errors stay in their own
+// fields, like github.Snapshot.
+type GitHubSnapshotResult struct {
+	ProjectID    string             `json:"project_id"`
+	Repo         GitHubRepo         `json:"repo"`
+	Login        string             `json:"login,omitempty"`
+	PR           *GitHubPullRequest `json:"pr,omitempty"`
+	Checks       []GitHubCheck      `json:"checks,omitempty"`
+	Runs         []GitHubRun        `json:"runs,omitempty"`
+	Issues       []GitHubIssue      `json:"issues,omitempty"`
+	BranchPushed bool               `json:"branch_pushed,omitempty"`
+	PushChecked  bool               `json:"push_checked,omitempty"`
+	PRErr        string             `json:"pr_error,omitempty"`
+	ChecksErr    string             `json:"checks_error,omitempty"`
+	RunsErr      string             `json:"runs_error,omitempty"`
+	IssuesErr    string             `json:"issues_error,omitempty"`
+	PushErr      string             `json:"push_error,omitempty"`
+	ErrCode      string             `json:"error_code,omitempty"`
+	Error        string             `json:"error,omitempty"`
 }
 
 // FileEntry is one row of a files.list result. Path is project-relative and
@@ -733,6 +837,8 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
 		return ErrorCodeFileNotRegular
+	case errors.Is(err, ErrGitRepoInvalid):
+		return "bad_request"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

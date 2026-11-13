@@ -1,0 +1,396 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	githubpkg "jijm/internal/github"
+	"jijm/internal/remote"
+)
+
+func remoteGitHubWireSnapshot(login string) remote.GitHubSnapshotResult {
+	return remote.GitHubSnapshotResult{
+		ProjectID: remoteGitFilesProjectID,
+		Repo: remote.GitHubRepo{
+			Name: "repoA", Path: "/work/repoA", Remote: "o/repoA",
+			HasRemote: true, Branch: "feat/gh",
+		},
+		Login: login,
+		PR: &remote.GitHubPullRequest{
+			Number: 12, Title: "Fix the thing", State: "OPEN", Author: "ada",
+			URL: "https://github.com/o/repoA/pull/12", HeadRefName: "feat/gh",
+			BaseRefName: "main", UpdatedAtMS: time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC).UnixMilli(),
+		},
+		Checks: []remote.GitHubCheck{{
+			Name: "CI", State: "SUCCESS", Bucket: "pass", Event: "push",
+			Workflow: "ci", Branch: "feat/gh", Link: "https://ci.example/1",
+		}},
+		Runs: []remote.GitHubRun{{
+			ID: 99, Name: "CI", DisplayTitle: "Fix the thing", Branch: "feat/gh",
+			Status: "completed", Conclusion: "success", Event: "push",
+			CreatedAtMS: time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC).UnixMilli(),
+			URL:         "https://github.com/o/repoA/actions/runs/99",
+		}},
+		Issues: []remote.GitHubIssue{{
+			Number: 7, Title: "Crash on empty sync", URL: "https://github.com/o/repoA/issues/7",
+			Labels: []string{"bug"}, Comments: 3,
+			UpdatedAtMS: time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC).UnixMilli(),
+		}},
+		BranchPushed: true,
+		PushChecked:  true,
+	}
+}
+
+// waitGitHub polls one condition against the GitHub panel on the UI loop.
+func (f *remoteGitFilesTestFixture) waitGitHub(what string, cond func(*App) bool) {
+	f.t.Helper()
+	waitFor(f.t, what, 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(f.t, func() { ok = cond(f.app) })
+		return ok
+	})
+}
+
+// openRemoteGitHub opens the GitHub tab for the fixture's remote chat and
+// keeps it open. The fixture already names one host project.
+func openRemoteGitHub(t *testing.T, f *remoteGitFilesTestFixture) {
+	t.Helper()
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGitHub
+		f.app.git.open = true
+		f.app.ensureGitHubLoaded()
+	})
+}
+
+// TestRemoteGitHubPanelLoadsHostSnapshot is the remote GitHub contract: the
+// host repository list decides the target, github.snapshot fills the existing
+// panel data, and nothing is read from this machine's checkouts or gh.
+func TestRemoteGitHubPanelLoadsHostSnapshot(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("octocat"))
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the host's snapshot", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+
+	var data githubData
+	var selected githubpkg.Repo
+	var repos []githubpkg.Repo
+	f.ui.do(t, func() {
+		data, selected = f.app.github.data, f.app.github.selected
+		repos = append([]githubpkg.Repo(nil), f.app.github.repos...)
+	})
+	if selected.Path != "/work/repoA" || selected.Remote.String() != "o/repoA" ||
+		selected.Branch != "feat/gh" || !selected.HasRemote {
+		t.Fatalf("selected = %+v, want the host-inspected repo", selected)
+	}
+	if len(repos) != 1 || repos[0].Path != "/work/repoA" {
+		t.Fatalf("repos = %+v, want the host root's repository", repos)
+	}
+	if data.pr == nil || data.pr.Number != 12 || data.pr.Author != "ada" ||
+		data.pr.UpdatedAt.UnixMilli() != time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC).UnixMilli() {
+		t.Fatalf("pr = %+v", data.pr)
+	}
+	if len(data.checks) != 1 || data.checks[0].Bucket != "pass" ||
+		len(data.runs) != 1 || data.runs[0].CreatedAt.UnixMilli() !=
+		time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC).UnixMilli() ||
+		len(data.issues) != 1 || data.issues[0].Comments != 3 {
+		t.Fatalf("sections = checks %+v runs %+v issues %+v", data.checks, data.runs, data.issues)
+	}
+	if !data.branchPushed || !data.pushChecked || data.errKind != githubErrNone {
+		t.Fatalf("state = %+v", data)
+	}
+	if data.remoteHost != "host" {
+		t.Fatalf("remote host = %q, want the chat's host", data.remoteHost)
+	}
+
+	calls := f.backend.snapshotRequests()
+	if len(calls) != 1 || calls[0] != (remoteGitFilesSnapshotCall{ProjectID: remoteGitFilesProjectID, Repo: "/work/repoA"}) {
+		t.Fatalf("github.snapshot calls = %+v", calls)
+	}
+	if repos := f.backend.reposRequests(); len(repos) != 1 || repos[0] != remoteGitFilesProjectID {
+		t.Fatalf("git.repos calls = %+v", repos)
+	}
+
+	var recent []string
+	var chatRepo map[string]string
+	f.ui.do(t, func() { recent, chatRepo = f.app.cfg.GitHubRecent, f.app.cfg.GitHubChatRepo })
+	if len(recent) != 0 || len(chatRepo) != 0 {
+		t.Fatalf("host paths were persisted: recent=%+v chatRepo=%+v", recent, chatRepo)
+	}
+}
+
+// TestRemoteGitHubPanelOfflineClearsAndReloadsOnce follows the panel's link
+// rules: a dropped link clears the host's data and draws the offline state;
+// a returning link reads the host once more.
+func TestRemoteGitHubPanelOfflineClearsAndReloadsOnce(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("octocat"))
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the host's snapshot", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncRemoteGitHubPanel()
+	})
+	var login, selected string
+	var repos int
+	var loading bool
+	f.ui.do(t, func() {
+		login, selected = f.app.github.data.login, f.app.github.selected.Path
+		repos, loading = len(f.app.github.repos), f.app.github.loading
+	})
+	if login != "" || selected != "" || repos != 0 || loading {
+		t.Fatalf("offline login=%q selected=%q repos=%d loading=%v, want all empty",
+			login, selected, repos, loading)
+	}
+	if calls := f.backend.snapshotRequests(); len(calls) != 1 {
+		t.Fatalf("github.snapshot while offline = %+v, want none new", calls)
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("主机离线") || !tt.HasText("host") {
+		t.Fatalf("offline state = %q, want the host named", tt.Texts())
+	}
+	if tt.HasText("~/Develop") || tt.HasText("仓库文件夹") {
+		t.Fatalf("offline state mentions this machine: %q", tt.Texts())
+	}
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncRemoteGitHubPanel()
+		f.app.syncRemoteGitHubPanel()
+	})
+	f.waitGitHub("the host's snapshot after the link returned", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+	if calls := f.backend.snapshotRequests(); len(calls) != 2 {
+		t.Fatalf("github.snapshot after reconnecting = %d calls, want one reload", len(calls))
+	}
+	if repos := f.backend.reposRequests(); len(repos) != 2 {
+		t.Fatalf("git.repos after reconnecting = %d calls, want one reload", len(repos))
+	}
+}
+
+// TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote pins the first remote
+// read: discovery names a repository but its remote is unknown until the
+// snapshot lands, so the panel shows the loader, not "没有 GitHub remote".
+func TestRemoteGitHubPanelLoadsBeforeClaimingNoRemote(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("octocat"))
+	f.online()
+	release := f.backend.holdGitHubSnapshot()
+	openRemoteGitHub(t, f)
+	waitFor(t, "the held github.snapshot", 10*time.Second, func() bool {
+		return len(f.backend.snapshotRequests()) == 1
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("正在读取 GitHub…") {
+		t.Fatalf("first read = %q, want the loader", tt.Texts())
+	}
+	if tt.HasText("没有 GitHub remote") {
+		t.Fatalf("first read claimed no remote before the host answered: %q", tt.Texts())
+	}
+	release()
+	f.waitGitHub("the host's snapshot", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+}
+
+// TestRemoteGitHubPanelFallsBackWhenDiscoveryUnsupported covers an older host
+// that cannot list a project's repositories: the panel asks github.snapshot
+// for the project root instead of guessing a path.
+func TestRemoteGitHubPanelFallsBackWhenDiscoveryUnsupported(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitReposErr(remote.ErrUnsupported)
+	rootSnap := remoteGitHubWireSnapshot("octocat")
+	rootSnap.Repo = remote.GitHubRepo{
+		Name: "work", Path: "/work", Remote: "o/work", HasRemote: true, Branch: "main",
+	}
+	f.backend.setGitHubSnapshot("", rootSnap)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the host root's snapshot", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+
+	calls := f.backend.snapshotRequests()
+	if len(calls) != 1 || calls[0].Repo != "" {
+		t.Fatalf("github.snapshot calls = %+v, want one for the project root", calls)
+	}
+	var selected githubpkg.Repo
+	f.ui.do(t, func() { selected = f.app.github.selected })
+	if selected.Path != "/work" || selected.Remote.String() != "o/work" {
+		t.Fatalf("selected = %+v, want the root the host inspected", selected)
+	}
+}
+
+// TestRemoteGitHubPanelGHMissingNamesHost pins the fatal host state: the
+// panel shows the host's own gh problem, never this machine's settings.
+func TestRemoteGitHubPanelGHMissingNamesHost(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	snap := remoteGitHubWireSnapshot("")
+	snap.ErrCode = "gh_missing"
+	snap.Error = "host 上未找到 gh；请在该主机安装 GitHub CLI"
+	f.backend.setGitHubSnapshot("/work/repoA", snap)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the host's gh_missing state", func(a *App) bool {
+		return a.github.data.errKind == githubErrMissing
+	})
+
+	var errText, remoteHost string
+	f.ui.do(t, func() {
+		errText, remoteHost = f.app.github.data.errText, f.app.github.data.remoteHost
+	})
+	if !strings.Contains(errText, "host") || remoteHost != "host" {
+		t.Fatalf("error = %q host = %q, want the host named", errText, remoteHost)
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("host 上未找到 gh") {
+		t.Fatalf("missing state = %q, want the host's own text", tt.Texts())
+	}
+	if tt.HasText("在设置里指定 gh 路径") {
+		t.Fatalf("missing state offers this machine's settings: %q", tt.Texts())
+	}
+}
+
+// TestRemoteGitHubPanelDropsReplyFromAnotherChat pins the stale-reply rule: a
+// snapshot answer for the chat the panel left never reaches the new chat.
+func TestRemoteGitHubPanelDropsReplyFromAnotherChat(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("stale-login"))
+	f.online()
+	release := f.backend.holdGitHubSnapshot()
+	openRemoteGitHub(t, f)
+	waitFor(t, "the held github.snapshot", 10*time.Second, func() bool {
+		return len(f.backend.snapshotRequests()) == 1
+	})
+
+	// The person leaves the remote chat for a local one.
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGit
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: "localchat", Title: "local", HostID: f.clientSvc.DeviceID(),
+		}})
+		f.app.selectChat("localchat")
+	})
+	release()
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if got := f.githubLogin(); got == "stale-login" {
+			t.Fatal("the other chat's snapshot landed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (f *remoteGitFilesTestFixture) githubLogin() string {
+	var login string
+	f.ui.do(f.t, func() { login = f.app.github.data.login })
+	return login
+}
+
+// TestRemoteGitHubSelectionStaysInMemory proves choosing another host repo
+// rereads that repo and never writes the host path into settings.
+func TestRemoteGitHubSelectionStaysInMemory(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("repo-a-login"))
+	second := remoteGitHubWireSnapshot("repo-b-login")
+	second.Repo = remote.GitHubRepo{
+		Name: "repoB", Path: "/work/repoB", Remote: "o/repoB", HasRemote: true, Branch: "main",
+	}
+	f.backend.setGitHubSnapshot("/work/repoB", second)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the first repository's snapshot", func(a *App) bool {
+		return a.github.data.login == "repo-a-login"
+	})
+
+	f.ui.do(t, func() { f.app.selectGitHubRepo("/work/repoB") })
+	f.waitGitHub("the second repository's snapshot", func(a *App) bool {
+		return a.github.data.login == "repo-b-login"
+	})
+
+	var selected string
+	var recent []string
+	var chatRepo map[string]string
+	f.ui.do(t, func() {
+		selected = f.app.github.selected.Path
+		recent, chatRepo = f.app.cfg.GitHubRecent, f.app.cfg.GitHubChatRepo
+	})
+	if selected != "/work/repoB" {
+		t.Fatalf("selected = %q, want the in-memory host selection", selected)
+	}
+	if len(recent) != 0 || len(chatRepo) != 0 {
+		t.Fatalf("host path persisted: recent=%+v chatRepo=%+v", recent, chatRepo)
+	}
+	calls := f.backend.snapshotRequests()
+	if len(calls) != 2 || calls[1].Repo != "/work/repoB" {
+		t.Fatalf("github.snapshot calls = %+v, want the selected repository", calls)
+	}
+}
+
+// TestGitHubPanelLocalChatKeepsLocalDiscovery holds the local behavior still:
+// a local chat reads the local cache and never claims a remote target.
+func TestGitHubPanelLocalChatKeepsLocalDiscovery(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.inspector.tab = inspectorGitHub
+	selected := githubpkg.Repo{
+		Name: "jijm", Path: "/w/jijm", Branch: "feat/sync", HasRemote: true,
+		Remote: githubpkg.Remote{Owner: "o", Name: "jijm"},
+	}
+	a.github.reposLoaded = true
+	a.github.repos = []githubpkg.Repo{selected}
+	a.github.selected = selected
+	key := githubRequestKey(selected.Path, selected.Remote, selected.Branch)
+	a.github.cache = map[string]githubCacheEntry{
+		key: {at: time.Now(), data: githubData{login: "cached", key: key}},
+	}
+
+	a.ensureGitHubLoaded()
+	if a.github.data.login != "cached" {
+		t.Fatalf("local cache was not used: %+v", a.github.data)
+	}
+	if a.github.remote.known {
+		t.Fatal("a local chat claimed a remote GitHub target")
+	}
+}

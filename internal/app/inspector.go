@@ -121,7 +121,13 @@ func (a *App) syncHostPanelsForActive() {
 			a.leaveComputerPanel()
 		}
 		a.syncRemotePanels()
+		if a.inspector.tab == inspectorGitHub {
+			a.syncRemoteGitHubPanel()
+		}
 		a.syncRemoteComputer()
+		// A chat switch leaves the previous watch without a projection, so
+		// the Terminal tab must release its old run before the next frame.
+		a.syncRemoteLivePanels()
 		return
 	}
 	// A chat that is not remote releases whatever the remote Computer tab

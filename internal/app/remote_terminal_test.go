@@ -260,6 +260,53 @@ func TestRemoteTerminalUnwatchOnTabCloseAndChatSwitch(t *testing.T) {
 	})
 }
 
+// TestRemoteTerminalDropsOldRunOnSameHostChatSwitch covers a switch between
+// two chats on one host: the previous run's watch ends before the new chat
+// has a projection, and the panel follows the new run once it arrives.
+func TestRemoteTerminalDropsOldRunOnSameHostChatSwitch(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	const runA = "0123456789abcdef"
+	const runB = "fedcba9876543210"
+	const chatB = "abcdef55"
+	f.backend.setRun(remote.RunSummary{ID: runA, Terminal: "studio/t7", State: "live"},
+		remote.TerminalText{Address: "studio/t7", Text: "boot a"})
+	f.online(runChatSnapshot(runA, "run it"))
+	f.waitRemoteRun(runA)
+	f.openRemoteTerminal()
+	waitFor(t, "the first run's watch", 10*time.Second, func() bool {
+		return len(f.backend.watchedRuns()) == 1 && f.backend.watchedRuns()[0] == runA
+	})
+
+	f.ui.do(t, func() {
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: chatB, Title: "second", ProjectID: remotePanelProjectID,
+			HostID: f.hostID, Host: "studio",
+		}, panel: chatPanelState{open: true, tab: inspectorTerminal, remembered: true}})
+		f.backend.setChatSnapshotFor(chatB, remote.ChatSnapshot{
+			Version: 1,
+			Items: []remote.ChatItem{
+				{ID: "1111111111111111", Kind: "user", Text: "second"},
+				{ID: "run:" + runB, Kind: "run", RunID: runB},
+			},
+		})
+		f.backend.setRun(remote.RunSummary{ID: runB, Terminal: "studio/t8", State: "live"},
+			remote.TerminalText{Address: "studio/t8", Text: "boot b"})
+
+		f.app.selectChat(chatB)
+		if st := &f.app.terminal.remote; st.started || st.runID != "" {
+			t.Fatalf("the previous run stayed watched across the switch: started=%v run=%q",
+				st.started, st.runID)
+		}
+	})
+
+	f.waitRemoteRun(runB)
+	f.ui.do(t, func() { f.app.syncRemoteLivePanels() })
+	waitFor(t, "the second run's watch", 10*time.Second, func() bool {
+		runs := f.backend.watchedRuns()
+		return len(runs) == 2 && runs[1] == runB
+	})
+}
+
 // remotePanelQueueGate blocks every queued request until it is released, so a
 // test can inspect what the queue holds while one request is in flight.
 type remotePanelQueueGate struct {

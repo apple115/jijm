@@ -240,6 +240,41 @@ type FilesBackend interface {
 	FilesRead(projectID, path string) (FilesReadResult, error)
 }
 
+// GitReposBackend is implemented by a Backend that can discover the Git
+// repositories a project contains and read one of them by absolute path. It
+// is optional so a minimal Backend (a fixture that serves canned Git reads)
+// still satisfies Backend; such a backend answers git.repos with unsupported
+// and accepts no repo parameter.
+//
+// GitRepos walks the host's disk and may block, so the server runs it on a
+// background goroutine. GitStatusRepo and GitDiffRepo read the named
+// repository and block like GitStatus and GitDiff. An unknown project
+// answers ErrUnknownProject; a repo that is not under the project root, or
+// that Git does not report as the worktree toplevel, answers
+// ErrGitRepoInvalid.
+type GitReposBackend interface {
+	GitRepos(projectID string) (GitReposResult, error)
+	GitStatusRepo(projectID, repo string) (GitStatusResult, error)
+	GitDiffRepo(projectID, repo string, entry GitEntry) (GitFileDiffResult, error)
+}
+
+// GitHubBackend is implemented by a Backend that can read a project's GitHub
+// state with the host's own gh and git. It is optional so a minimal Backend
+// (a fixture that serves canned Git reads) still satisfies Backend; such a
+// backend answers github.snapshot with unsupported. The client must never
+// read GitHub on its own machine for a remote chat.
+//
+// GitHubSnapshot runs gh and git on the host and may block, so the server
+// runs it on a background goroutine. repo is an absolute host path; empty
+// means the project root. An unknown project answers ErrUnknownProject; a
+// repo outside the project root, or one Git does not name as the worktree
+// toplevel, answers ErrGitRepoInvalid. A missing gh, an unauthenticated gh
+// and a checkout without a GitHub remote are not transport errors: they
+// travel in the result's ErrCode and Error.
+type GitHubBackend interface {
+	GitHubSnapshot(projectID, repo string) (GitHubSnapshotResult, error)
+}
+
 // DirBackend is implemented by a Backend that can browse the host's own
 // filesystem for a paired client's project picker. It is separate from
 // FilesBackend because dir.list names no project: the person is choosing
@@ -390,6 +425,42 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 // maxFilesResultBytes leaves room for the response envelope, the AEAD tag
 // and the frame header inside one encrypted frame.
 const maxFilesResultBytes = MaxFrameSize - aeadTagSize - 1024
+
+// clampGitRepos keeps a discovery result inside one encrypted frame. The
+// backend bounds the walk, but long paths can still encode past the frame;
+// dropping the tail keeps the answer deliverable and marks it limited.
+func clampGitRepos(result GitReposResult) GitReposResult {
+	if result.Paths == nil {
+		result.Paths = []string{}
+	}
+	raw, err := json.Marshal(result)
+	if err == nil && len(raw) <= maxFilesResultBytes {
+		return result
+	}
+	best := GitReposResult{
+		ProjectID: result.ProjectID, Root: result.Root,
+		Paths: []string{}, Limited: true, Error: result.Error,
+	}
+	lo, hi := 0, len(result.Paths)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := GitReposResult{
+			ProjectID: result.ProjectID, Root: result.Root,
+			Paths: result.Paths[:mid], Limited: true, Error: result.Error,
+		}
+		if candidate.Paths == nil {
+			candidate.Paths = []string{}
+		}
+		raw, err := json.Marshal(candidate)
+		if err == nil && len(raw) <= maxFilesResultBytes {
+			best = candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
 
 // clampFilesList keeps a listing inside one encrypted frame. The backend caps
 // the list at MaxFilesListEntries, but 2000 entries with very long names can
@@ -3018,9 +3089,35 @@ func (c *conn) handleRequest(req request) {
 			return backend.ComputerKeys(keys)
 		})
 
+	case "git.repos":
+		backend, ok := s.backend.(GitReposBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "git repository discovery is unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		// Discovery walks the host's disk. The goroutine keeps the read loop
+		// free to answer chat requests on this connection; sendMu serializes
+		// the response with every other push.
+		go func() {
+			result, err := backend.GitRepos(params.ProjectID)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampGitRepos(result))
+		}()
+
 	case "git.status":
 		var params struct {
 			ProjectID string `json:"project_id"`
+			Repo      string `json:"repo"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 			c.respondError(req.ID, "bad_request", "project_id required")
@@ -3030,7 +3127,18 @@ func (c *conn) handleRequest(req request) {
 		// read loop free to answer chat requests on this connection; sendMu
 		// serializes the response with every other push.
 		go func() {
-			result, err := s.backend.GitStatus(params.ProjectID)
+			var result GitStatusResult
+			var err error
+			if params.Repo != "" {
+				backend, ok := s.backend.(GitReposBackend)
+				if !ok {
+					c.respondError(req.ID, "unsupported", "git repositories are unavailable")
+					return
+				}
+				result, err = backend.GitStatusRepo(params.ProjectID, params.Repo)
+			} else {
+				result, err = s.backend.GitStatus(params.ProjectID)
+			}
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
 				return
@@ -3041,6 +3149,7 @@ func (c *conn) handleRequest(req request) {
 	case "git.diff":
 		var params struct {
 			ProjectID string   `json:"project_id"`
+			Repo      string   `json:"repo"`
 			Entry     GitEntry `json:"entry"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
@@ -3048,12 +3157,49 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		go func() {
-			result, err := s.backend.GitDiff(params.ProjectID, params.Entry)
+			var result GitFileDiffResult
+			var err error
+			if params.Repo != "" {
+				backend, ok := s.backend.(GitReposBackend)
+				if !ok {
+					c.respondError(req.ID, "unsupported", "git repositories are unavailable")
+					return
+				}
+				result, err = backend.GitDiffRepo(params.ProjectID, params.Repo, params.Entry)
+			} else {
+				result, err = s.backend.GitDiff(params.ProjectID, params.Entry)
+			}
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
 				return
 			}
 			c.respond(req.ID, clampGitDiffResult(result))
+		}()
+
+	case "github.snapshot":
+		backend, ok := s.backend.(GitHubBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "GitHub reads are unavailable")
+			return
+		}
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Repo      string `json:"repo"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		// gh and git run on the host and may block for tens of seconds. The
+		// goroutine keeps the read loop free to answer chat requests on this
+		// connection; sendMu serializes the response with every other push.
+		go func() {
+			result, err := backend.GitHubSnapshot(params.ProjectID, params.Repo)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, result)
 		}()
 
 	case "files.list":

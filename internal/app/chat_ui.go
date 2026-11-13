@@ -793,7 +793,8 @@ func (a *App) rebindHostID(hostID string) string {
 
 // applyChatHostBinding updates one chat after its row moved and makes the
 // runtime follow. A chat executed on another host never keeps a local
-// sidecar; the active chat's live link is rebuilt for the new binding.
+// sidecar; the active chat's live link is pointed at the new host's chat, or
+// released while its connection stays alive.
 func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	if c == nil {
 		return
@@ -806,10 +807,8 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	if c.meta.ID != a.activeChatID {
 		return
 	}
-	if a.chatIsRemote(c) {
-		a.syncRemoteChatLink()
-	} else {
-		a.stopRemoteChatLink()
+	a.syncRemoteChatLink()
+	if !a.chatIsRemote(c) {
 		a.startChatOrchestrator(c)
 	}
 	a.syncHostPanelsForActive()

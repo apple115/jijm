@@ -115,7 +115,7 @@ func TestRemoteChatEventFanout(t *testing.T) {
 	}
 
 	// A replaced link is closed and delivers nothing.
-	f.ui.do(t, func() { f.app.stopRemoteChatLink() })
+	f.ui.do(t, func() { f.app.stopRemoteChatLinks() })
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	current := f.waitOnline()
 	if current == link {

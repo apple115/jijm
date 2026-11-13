@@ -11,11 +11,11 @@ import (
 // ChatDoc is one chat's document: items, append-only text chunks, tool fields,
 // blob references, exec state, and the document version vector.
 type ChatDoc struct {
-	Schema int              `json:"schema"`
-	ChatID string           `json:"chat_id"`
-	VV     VV               `json:"vv"`
-	Items  map[string]*Item `json:"items"`
-	pending pendingOps      `json:"-"`
+	Schema  int              `json:"schema"`
+	ChatID  string           `json:"chat_id"`
+	VV      VV               `json:"vv"`
+	Items   map[string]*Item `json:"items"`
+	pending pendingOps       `json:"-"`
 }
 
 // Item is one transcript row. The map key is its id.

@@ -47,6 +47,12 @@ type remoteHostTestBackend struct {
 	calls   int
 
 	chatSnapshot remote.ChatSnapshot
+	// chatSnapshots overrides chatSnapshot for one chat id, so a host with
+	// two chats can serve a different projection to each.
+	chatSnapshots map[string]remote.ChatSnapshot
+	// chatGate blocks the next Chat call until released, so a test can hold
+	// chat.open in flight and observe the link before its projection lands.
+	chatGate     chan struct{}
 	chatSettings remote.ChatSettings
 	chatOpened   []string
 	approvals    []remoteHostTestApproval
@@ -61,11 +67,33 @@ func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
 	return &remoteHostTestBackend{svc: svc, engines: make(map[string]*localsync.Engine)}
 }
 
-// setChatSnapshot installs the projection chat.open and Publish serve.
+// setChatSnapshot installs the projection chat.open and Publish serve for
+// every chat without an explicit override.
 func (b *remoteHostTestBackend) setChatSnapshot(snapshot remote.ChatSnapshot) {
 	b.mu.Lock()
 	b.chatSnapshot = snapshot
 	b.mu.Unlock()
+}
+
+// setChatSnapshotFor installs one chat's projection, so a test can tell two
+// chats on the same host apart.
+func (b *remoteHostTestBackend) setChatSnapshotFor(chatID string, snapshot remote.ChatSnapshot) {
+	b.mu.Lock()
+	if b.chatSnapshots == nil {
+		b.chatSnapshots = make(map[string]remote.ChatSnapshot)
+	}
+	b.chatSnapshots[chatID] = snapshot
+	b.mu.Unlock()
+}
+
+// holdChat makes the next Chat call block until release runs, so a test can
+// observe the link between a fresh connection and its first projection.
+func (b *remoteHostTestBackend) holdChat() (release func()) {
+	b.mu.Lock()
+	gate := make(chan struct{})
+	b.chatGate = gate
+	b.mu.Unlock()
+	return func() { close(gate) }
 }
 
 // setApprovalError makes every approval.resolve fail with err.
@@ -86,8 +114,17 @@ func (b *remoteHostTestBackend) SubscribeChat(chatID string) error {
 
 func (b *remoteHostTestBackend) Chat(chatID string) (remote.ChatSnapshot, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.chatSnapshot, nil
+	gate := b.chatGate
+	b.chatGate = nil
+	snapshot := b.chatSnapshot
+	if s, ok := b.chatSnapshots[chatID]; ok {
+		snapshot = s
+	}
+	b.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return snapshot, nil
 }
 
 func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings, error) {

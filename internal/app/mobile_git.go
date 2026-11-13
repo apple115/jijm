@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"jijm/internal/git"
@@ -52,6 +55,75 @@ func (a *App) remoteGitTarget(projectID string) (execCaller, string, string, err
 	}
 }
 
+// GitRepos discovers the Git repositories one project contains. The project
+// may itself be a repository or a container of several; Root is the path the
+// host resolved and Paths are the repository roots found under it, sorted.
+// The walk uses the same bounds as the local panel's discovery.
+func (a *App) GitRepos(projectID string) (remote.GitReposResult, error) {
+	exec, on, cwd, err := a.remoteGitTarget(projectID)
+	if err != nil {
+		return remote.GitReposResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
+	defer cancel()
+	root := gitResolvedRoot(on, cwd)
+	discovery := discoverGitRepositories(ctx, exec, gitRequest{on: on, cwd: root})
+	// Discovery seeds itself from the project path, so a project inside a
+	// larger repository reports that parent. It is not a target this project
+	// may read: keep only repositories at or under the root.
+	paths := make([]string, 0, len(discovery.paths))
+	for _, path := range discovery.paths {
+		if pathWithin(root, path) {
+			paths = append(paths, path)
+		}
+	}
+	return remote.GitReposResult{
+		ProjectID: projectID,
+		Root:      root,
+		Paths:     paths,
+		Limited:   discovery.limited,
+		Error:     discovery.err,
+	}, nil
+}
+
+// gitResolvedRoot canonicalizes a local project root the way Git reports a
+// repository's toplevel. A project on another machine, or a path that cannot
+// be resolved here, keeps its cleaned configured form.
+func gitResolvedRoot(on, root string) string {
+	if on == "" {
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			return filepath.Clean(resolved)
+		}
+	}
+	return filepath.Clean(root)
+}
+
+// validateGitRepo checks one requested repository against the project the
+// host serves. The path must be absolute and stay under the project root,
+// and Git itself must name it as the worktree toplevel; a subdirectory of a
+// repository is not a repository target.
+func (a *App) validateGitRepo(ctx context.Context, exec execCaller, on, root, repo string) (string, error) {
+	if !filepath.IsAbs(repo) {
+		return "", fmt.Errorf("%w: repository path %q is not absolute", remote.ErrGitRepoInvalid, repo)
+	}
+	repo = filepath.Clean(repo)
+	root = gitResolvedRoot(on, root)
+	rel, err := filepath.Rel(root, repo)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%w: repository %q is outside project %q", remote.ErrGitRepoInvalid, repo, root)
+	}
+	runner := hcGitRunner{exec: exec, timeout: remoteGitExecTimeout}
+	res, err := runner.Exec(ctx, on, repo, []string{"git", "rev-parse", "--show-toplevel"})
+	if err != nil {
+		return "", err
+	}
+	top := filepath.Clean(strings.TrimSuffix(res.Stdout, "\n"))
+	if res.Code != 0 || res.Truncated || top == "." || top != repo {
+		return "", fmt.Errorf("%w: %q is not a repository root", remote.ErrGitRepoInvalid, repo)
+	}
+	return repo, nil
+}
+
 // GitStatus reads one project's working-tree state: status, the diffstat
 // and the newest 20 commits. The first command error's text goes to Error
 // while the other sections still fill, mirroring the Git panel.
@@ -62,6 +134,29 @@ func (a *App) GitStatus(projectID string) (remote.GitStatusResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
 	defer cancel()
+	return gitStatusAt(ctx, projectID, exec, on, cwd)
+}
+
+// GitStatusRepo is GitStatus for one discovered repository of a project. It
+// validates the path against the project root and the repository toplevel
+// before reading; an invalid target answers ErrGitRepoInvalid.
+func (a *App) GitStatusRepo(projectID, repo string) (remote.GitStatusResult, error) {
+	exec, on, root, err := a.remoteGitTarget(projectID)
+	if err != nil {
+		return remote.GitStatusResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
+	defer cancel()
+	cwd, err := a.validateGitRepo(ctx, exec, on, root, repo)
+	if err != nil {
+		return remote.GitStatusResult{}, err
+	}
+	return gitStatusAt(ctx, projectID, exec, on, cwd)
+}
+
+// gitStatusAt is the status read shared by the project root and one
+// repository target.
+func gitStatusAt(ctx context.Context, projectID string, exec execCaller, on, cwd string) (remote.GitStatusResult, error) {
 	repo := git.New(hcGitRunner{exec: exec, timeout: remoteGitExecTimeout}, on, cwd)
 
 	result := remote.GitStatusResult{
@@ -126,6 +221,28 @@ func (a *App) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
 	defer cancel()
+	return gitDiffAt(ctx, exec, on, cwd, entry)
+}
+
+// GitDiffRepo is GitDiff for one discovered repository of a project, with
+// the same validation as GitStatusRepo.
+func (a *App) GitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	exec, on, root, err := a.remoteGitTarget(projectID)
+	if err != nil {
+		return remote.GitFileDiffResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
+	defer cancel()
+	cwd, err := a.validateGitRepo(ctx, exec, on, root, repo)
+	if err != nil {
+		return remote.GitFileDiffResult{}, err
+	}
+	return gitDiffAt(ctx, exec, on, cwd, entry)
+}
+
+// gitDiffAt is the patch read shared by the project root and one repository
+// target.
+func gitDiffAt(ctx context.Context, exec execCaller, on, cwd string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
 	repo := git.New(hcGitRunner{exec: exec, timeout: remoteGitExecTimeout}, on, cwd)
 
 	fd, diffErr := repo.FileDiff(ctx, git.Entry{

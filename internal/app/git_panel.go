@@ -100,6 +100,9 @@ type gitRequest struct {
 	runID string
 	on    string
 	cwd   string
+	// repo is the host-side repository root a remote read targets; empty
+	// reads the project root as before.
+	repo string
 }
 
 // gitData is one complete panel load. Err is the first command error's
@@ -148,6 +151,7 @@ type gitDiffRequest struct {
 	runID  string
 	on     string
 	cwd    string
+	repo   string
 	entry  git.Entry
 	commit string
 	// context is the unified diff context height; zero keeps git's default.
@@ -1286,10 +1290,13 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	})
 }
 
-// refreshGitPanel is the header's refresh: a remote tab only re-reads the
-// host, while a local tab also rescans the machine's repositories.
+// refreshGitPanel is the header's refresh: a remote tab rediscoveries and
+// re-reads the host, while a local tab rescans the machine's repositories.
 func (a *App) refreshGitPanel() {
 	if a.remoteGitReadOnly() {
+		// An explicit refresh is the recovery path for a discovery that
+		// failed or timed out; the once-per-epoch rule still holds otherwise.
+		a.resetRemoteGitRepositories()
 		a.loadGit()
 		return
 	}

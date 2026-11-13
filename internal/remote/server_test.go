@@ -43,6 +43,12 @@ type keyCall struct {
 	keys  []string
 }
 
+// gitRepoCall is one repo-aware Git read as the backend saw it.
+type gitRepoCall struct {
+	projectID string
+	repo      string
+}
+
 type fakeBackend struct {
 	mu           sync.Mutex
 	snapshot     Snapshot
@@ -78,6 +84,20 @@ type fakeBackend struct {
 	gitDiff       GitFileDiffResult
 	gitDiffErr    error
 	gitDiffCalls  []GitEntry
+
+	gitRepos           GitReposResult
+	gitReposErr        error
+	gitReposCalls      []string
+	gitRepoStatus      GitStatusResult
+	gitRepoStatusErr   error
+	gitRepoStatusCalls []gitRepoCall
+	gitRepoDiff        GitFileDiffResult
+	gitRepoDiffErr     error
+	gitRepoDiffCalls   []gitRepoCall
+
+	githubSnapshot      GitHubSnapshotResult
+	githubSnapshotErr   error
+	githubSnapshotCalls []githubSnapshotCall
 
 	filesList      FilesListResult
 	filesListErr   error
@@ -434,6 +454,40 @@ func (b *fakeBackend) GitDiff(projectID string, entry GitEntry) (GitFileDiffResu
 		return GitFileDiffResult{}, b.gitDiffErr
 	}
 	return b.gitDiff, nil
+}
+
+func (b *fakeBackend) GitRepos(projectID string) (GitReposResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitReposCalls = append(b.gitReposCalls, projectID)
+	return b.gitRepos, b.gitReposErr
+}
+
+func (b *fakeBackend) GitStatusRepo(projectID, repo string) (GitStatusResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitRepoStatusCalls = append(b.gitRepoStatusCalls, gitRepoCall{projectID: projectID, repo: repo})
+	return b.gitRepoStatus, b.gitRepoStatusErr
+}
+
+func (b *fakeBackend) GitDiffRepo(projectID, repo string, entry GitEntry) (GitFileDiffResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitRepoDiffCalls = append(b.gitRepoDiffCalls, gitRepoCall{projectID: projectID, repo: repo})
+	return b.gitRepoDiff, b.gitRepoDiffErr
+}
+
+func (b *fakeBackend) GitHubSnapshot(projectID, repo string) (GitHubSnapshotResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.githubSnapshotCalls = append(b.githubSnapshotCalls, githubSnapshotCall{projectID: projectID, repo: repo})
+	return b.githubSnapshot, b.githubSnapshotErr
+}
+
+// githubSnapshotCall is one github.snapshot request as the backend saw it.
+type githubSnapshotCall struct {
+	projectID string
+	repo      string
 }
 
 func (b *fakeBackend) FilesList(projectID, dir string) (FilesListResult, error) {

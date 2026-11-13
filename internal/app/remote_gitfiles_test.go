@@ -25,6 +25,11 @@ type remoteGitFilesTestBackend struct {
 
 	panelMu sync.Mutex
 
+	repos      remote.GitReposResult
+	reposErr   error
+	reposCalls []string
+	holdRepos  chan struct{}
+
 	status      remote.GitStatusResult
 	statusErr   error
 	statusCalls []remoteGitFilesStatusCall
@@ -33,6 +38,11 @@ type remoteGitFilesTestBackend struct {
 	diffs     map[string]remote.GitFileDiffResult
 	diffErr   map[string]error
 	diffCalls []remoteGitFilesDiffCall
+
+	snapshots     map[string]remote.GitHubSnapshotResult
+	snapshotErr   map[string]error
+	snapshotCalls []remoteGitFilesSnapshotCall
+	holdSnapshot  chan struct{}
 
 	lists     map[string]remote.FilesListResult
 	listErr   map[string]error
@@ -45,10 +55,12 @@ type remoteGitFilesTestBackend struct {
 
 type remoteGitFilesStatusCall struct {
 	ProjectID string
+	Repo      string
 }
 
 type remoteGitFilesDiffCall struct {
 	ProjectID string
+	Repo      string
 	Entry     remote.GitEntry
 }
 
@@ -62,15 +74,54 @@ type remoteGitFilesReadCall struct {
 	Path      string
 }
 
+// remoteGitFilesSnapshotCall is one github.snapshot request as the host saw
+// it. Repo is empty when the client asked for the project root.
+type remoteGitFilesSnapshotCall struct {
+	ProjectID string
+	Repo      string
+}
+
 func newRemoteGitFilesTestBackend(svc *localDocsService) *remoteGitFilesTestBackend {
 	return &remoteGitFilesTestBackend{
 		remoteHostTestBackend: newRemoteHostTestBackend(svc),
 		diffs:                 make(map[string]remote.GitFileDiffResult),
 		diffErr:               make(map[string]error),
+		snapshots:             make(map[string]remote.GitHubSnapshotResult),
+		snapshotErr:           make(map[string]error),
 		lists:                 make(map[string]remote.FilesListResult),
 		listErr:               make(map[string]error),
 		reads:                 make(map[string]remote.FilesReadResult),
 		readErr:               make(map[string]error),
+	}
+}
+
+func (b *remoteGitFilesTestBackend) setGitRepos(repos remote.GitReposResult) {
+	b.panelMu.Lock()
+	b.repos = repos
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) reposRequests() []string {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]string(nil), b.reposCalls...)
+}
+
+// holdGitRepos makes the next git.repos wait in the host handler until the
+// returned release is called, so a test can close the panel mid-discovery.
+func (b *remoteGitFilesTestBackend) holdGitRepos() func() {
+	release := make(chan struct{})
+	b.panelMu.Lock()
+	b.holdRepos = release
+	b.panelMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.panelMu.Lock()
+			b.holdRepos = nil
+			b.panelMu.Unlock()
+			close(release)
+		})
 	}
 }
 
@@ -104,6 +155,65 @@ func (b *remoteGitFilesTestBackend) setGitDiff(path string, diff remote.GitFileD
 	b.panelMu.Unlock()
 }
 
+// setGitReposErr makes the next git.repos fail with err; ErrUnsupported is
+// how an older host answers the method.
+func (b *remoteGitFilesTestBackend) setGitReposErr(err error) {
+	b.panelMu.Lock()
+	b.reposErr = err
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) setGitHubSnapshot(repo string, snap remote.GitHubSnapshotResult) {
+	b.panelMu.Lock()
+	b.snapshots[repo] = snap
+	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) setGitHubSnapshotErr(repo string, err error) {
+	b.panelMu.Lock()
+	b.snapshotErr[repo] = err
+	b.panelMu.Unlock()
+}
+
+// holdGitHubSnapshot makes the next github.snapshot wait in the host handler
+// until the returned release is called, so a test can install a reply after
+// the panel moved to another chat.
+func (b *remoteGitFilesTestBackend) holdGitHubSnapshot() func() {
+	release := make(chan struct{})
+	b.panelMu.Lock()
+	b.holdSnapshot = release
+	b.panelMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.panelMu.Lock()
+			b.holdSnapshot = nil
+			b.panelMu.Unlock()
+			close(release)
+		})
+	}
+}
+
+func (b *remoteGitFilesTestBackend) GitHubSnapshot(projectID, repo string) (remote.GitHubSnapshotResult, error) {
+	b.panelMu.Lock()
+	b.snapshotCalls = append(b.snapshotCalls, remoteGitFilesSnapshotCall{ProjectID: projectID, Repo: repo})
+	snap, err, hold := b.snapshots[repo], b.snapshotErr[repo], b.holdSnapshot
+	b.panelMu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return snap, err
+}
+
+func (b *remoteGitFilesTestBackend) snapshotRequests() []remoteGitFilesSnapshotCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesSnapshotCall(nil), b.snapshotCalls...)
+}
+
 func (b *remoteGitFilesTestBackend) setFilesList(dir string, list remote.FilesListResult) {
 	b.panelMu.Lock()
 	b.lists[dir] = list
@@ -114,6 +224,20 @@ func (b *remoteGitFilesTestBackend) setFilesRead(path string, read remote.FilesR
 	b.panelMu.Lock()
 	b.reads[path] = read
 	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) GitRepos(projectID string) (remote.GitReposResult, error) {
+	b.panelMu.Lock()
+	b.reposCalls = append(b.reposCalls, projectID)
+	repos, err, hold := b.repos, b.reposErr, b.holdRepos
+	b.panelMu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return repos, err
 }
 
 func (b *remoteGitFilesTestBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
@@ -130,10 +254,24 @@ func (b *remoteGitFilesTestBackend) GitStatus(projectID string) (remote.GitStatu
 	return status, err
 }
 
+func (b *remoteGitFilesTestBackend) GitStatusRepo(projectID, repo string) (remote.GitStatusResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID, Repo: repo})
+	return b.status, b.statusErr
+}
+
 func (b *remoteGitFilesTestBackend) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
 	b.panelMu.Lock()
 	defer b.panelMu.Unlock()
 	b.diffCalls = append(b.diffCalls, remoteGitFilesDiffCall{ProjectID: projectID, Entry: entry})
+	return b.diffs[entry.Path], b.diffErr[entry.Path]
+}
+
+func (b *remoteGitFilesTestBackend) GitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	b.diffCalls = append(b.diffCalls, remoteGitFilesDiffCall{ProjectID: projectID, Repo: repo, Entry: entry})
 	return b.diffs[entry.Path], b.diffErr[entry.Path]
 }
 
@@ -239,7 +377,7 @@ func newRemoteGitFilesTestFixture(t *testing.T, addr string) *remoteGitFilesTest
 		hostSvc: hostSvc, clientSvc: clientSvc, cancel: cancel,
 	}
 	t.Cleanup(func() {
-		f.ui.do(t, func() { a.stopRemoteChatLink() })
+		f.ui.do(t, func() { a.stopRemoteChatLinks() })
 		cancel()
 		mgr.stop()
 		loop.stop()

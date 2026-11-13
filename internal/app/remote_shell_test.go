@@ -171,6 +171,27 @@ func TestRemoteShellTypingSendsInputAndKeys(t *testing.T) {
 	}
 }
 
+// TestRemoteShellScreenTakesTypedTextFromTheWindow is the guard for the fix:
+// the window only sends typed characters to a focused element that takes
+// text, so the screen must claim text or letters arrive as key presses only
+// and never reach the host.
+func TestRemoteShellScreenTakesTypedTextFromTheWindow(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	if !tt.Focused("remote shell terminal") {
+		t.Fatal("the remote shell did not take the keyboard")
+	}
+	var active bool
+	f.ui.do(t, func() { active, _ = tt.TextInputActive() })
+	if !active {
+		t.Fatal("the remote shell screen does not take text: typed characters never reach the host")
+	}
+}
+
 // TestRemoteShellStartButtonStartsHostShell: with no shell on the host the
 // drawer offers start, and pressing it asks the host to start one.
 func TestRemoteShellStartButtonStartsHostShell(t *testing.T) {

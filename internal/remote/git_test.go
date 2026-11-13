@@ -134,6 +134,203 @@ func TestServerGitDoesNotBlockChat(t *testing.T) {
 	}
 }
 
+// TestServerGitRepos covers the discovery RPC: a valid project returns the
+// container's repository roots, a missing id is a bad request, and a backend
+// error keeps its protocol code.
+func TestServerGitRepos(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	backend.mu.Lock()
+	backend.gitRepos = GitReposResult{
+		ProjectID: "proj-1", Root: "/work",
+		Paths: []string{"/work/repoA", "/work/repoB"},
+	}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.repos", map[string]any{"project_id": "proj-1"})
+	if !resp.OK {
+		t.Fatalf("git.repos failed: %+v", resp.Error)
+	}
+	var repos GitReposResult
+	if err := json.Unmarshal(resp.Result, &repos); err != nil {
+		t.Fatal(err)
+	}
+	if repos.ProjectID != "proj-1" || repos.Root != "/work" {
+		t.Fatalf("repos = %+v", repos)
+	}
+	if len(repos.Paths) != 2 || repos.Paths[0] != "/work/repoA" || repos.Paths[1] != "/work/repoB" {
+		t.Fatalf("paths = %+v", repos.Paths)
+	}
+	backend.mu.Lock()
+	calls := append([]string(nil), backend.gitReposCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0] != "proj-1" {
+		t.Fatalf("git.repos calls = %+v", calls)
+	}
+
+	resp = client.request(t, "git.repos", map[string]any{})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("missing project response = %+v", resp)
+	}
+
+	backend.mu.Lock()
+	backend.gitReposErr = ErrUnknownProject
+	backend.mu.Unlock()
+	resp = client.request(t, "git.repos", map[string]any{"project_id": "missing"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_project" {
+		t.Fatalf("unknown project response = %+v", resp)
+	}
+}
+
+// TestServerGitReposClampsPaths proves a large repository list still fits one
+// encrypted frame: the tail is dropped and the reply is marked limited.
+func TestServerGitReposClampsPaths(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	paths := make([]string, 128)
+	for i := range paths {
+		paths[i] = "/work/" + strings.Repeat("a", 10<<10) + string(rune('a'+i%26))
+	}
+	backend.mu.Lock()
+	backend.gitRepos = GitReposResult{ProjectID: "proj-1", Root: "/work", Paths: paths}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.repos", map[string]any{"project_id": "proj-1"})
+	if !resp.OK {
+		t.Fatalf("git.repos failed: %+v", resp.Error)
+	}
+	var repos GitReposResult
+	if err := json.Unmarshal(resp.Result, &repos); err != nil {
+		t.Fatal(err)
+	}
+	if repos.Paths == nil {
+		t.Fatal("clamped paths decoded as null")
+	}
+	if !repos.Limited || len(repos.Paths) == 0 || len(repos.Paths) >= len(paths) {
+		t.Fatalf("limited=%v paths=%d, want a non-empty clamped list below %d", repos.Limited, len(repos.Paths), len(paths))
+	}
+	if repos.Root != "/work" || repos.ProjectID != "proj-1" {
+		t.Fatalf("clamped identity = %+v", repos)
+	}
+}
+
+// noGitReposBackend is a Backend that predates repository discovery; the new
+// methods must answer unsupported instead of guessing.
+type noGitReposBackend struct{ Backend }
+
+func TestServerGitReposUnsupportedBackend(t *testing.T) {
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+	}, noGitReposBackend{}, func(fn func()) { fn() })
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "git.repos", map[string]any{"project_id": "proj-1"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("repos response = %+v, want unsupported", resp)
+	}
+
+	resp = client.request(t, "git.status", map[string]any{"project_id": "proj-1", "repo": "/work/repoA"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("repo status response = %+v, want unsupported", resp)
+	}
+}
+
+// TestServerGitStatusWithRepo proves the optional repo is forwarded to the
+// repo-aware backend method while the bare request keeps the old one.
+func TestServerGitStatusWithRepo(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	backend.mu.Lock()
+	backend.gitRepoStatus = GitStatusResult{
+		ProjectID: "proj-1", Branch: "repo-branch",
+		Entries: []GitEntry{{X: " ", Y: "M", Path: "b.go"}},
+	}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.status", map[string]any{
+		"project_id": "proj-1", "repo": "/work/repoB",
+	})
+	if !resp.OK {
+		t.Fatalf("git.status with repo failed: %+v", resp.Error)
+	}
+	var status GitStatusResult
+	if err := json.Unmarshal(resp.Result, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Branch != "repo-branch" {
+		t.Fatalf("status = %+v, want the repo-aware reply", status)
+	}
+	backend.mu.Lock()
+	calls := append([]gitRepoCall(nil), backend.gitRepoStatusCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0] != (gitRepoCall{projectID: "proj-1", repo: "/work/repoB"}) {
+		t.Fatalf("repo status calls = %+v", calls)
+	}
+
+	// Without repo the old backend method still answers.
+	resp = client.request(t, "git.status", map[string]any{"project_id": "proj-1"})
+	if !resp.OK {
+		t.Fatalf("plain git.status failed: %+v", resp.Error)
+	}
+	if err := json.Unmarshal(resp.Result, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Branch != "feat/mobile-delta" {
+		t.Fatalf("plain status = %+v, want the legacy reply", status)
+	}
+}
+
+// TestServerGitDiffWithRepo is the diff half of the repo-aware forwarding.
+func TestServerGitDiffWithRepo(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	backend.mu.Lock()
+	backend.gitRepoDiff = GitFileDiffResult{Path: "b.go", Work: GitText{Text: "repo patch\n"}}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.diff", map[string]any{
+		"project_id": "proj-1",
+		"repo":       "/work/repoB",
+		"entry":      map[string]any{"x": " ", "y": "M", "path": "b.go"},
+	})
+	if !resp.OK {
+		t.Fatalf("git.diff with repo failed: %+v", resp.Error)
+	}
+	var diff GitFileDiffResult
+	if err := json.Unmarshal(resp.Result, &diff); err != nil {
+		t.Fatal(err)
+	}
+	if diff.Path != "b.go" || diff.Work.Text != "repo patch\n" {
+		t.Fatalf("diff = %+v", diff)
+	}
+	backend.mu.Lock()
+	calls := append([]gitRepoCall(nil), backend.gitRepoDiffCalls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0] != (gitRepoCall{projectID: "proj-1", repo: "/work/repoB"}) {
+		t.Fatalf("repo diff calls = %+v", calls)
+	}
+}
+
 func TestServerGitStatusCapsText(t *testing.T) {
 	srv, backend, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
