@@ -506,6 +506,73 @@ func TestBrowserFramesDecode(t *testing.T) {
 	}
 }
 
+// TestTitleFrameDecodes checks the sidecar's best-effort title frame: the
+// host needs the text, the session it belongs to and whether it came from
+// this turn (generated) or a resumed session (existing).
+func TestTitleFrameDecodes(t *testing.T) {
+	var m Message
+	const frame = `{"type":"title","title":"Fix the login bug","session_id":"sess-9","source":"generated"}`
+	if err := json.Unmarshal([]byte(frame), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Type != "title" || m.Title != "Fix the login bug" || m.SessionID != "sess-9" ||
+		m.Source != "generated" {
+		t.Fatalf("title frame %+v", m)
+	}
+}
+
+// TestAutoTitleTravelsInStartCommand checks the start command's auto_title
+// gate: true reaches the sidecar, and false omits the key so a sidecar built
+// before the field behaves exactly as it did.
+func TestAutoTitleTravelsInStartCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "start-echo.sh")
+	script := `#!/bin/sh
+read line
+printf '{"type":"event","event":%s}\n' "$line"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		autoTitle bool
+		wantKey   bool
+	}{
+		{"enabled", true, true},
+		{"disabled", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			session, err := Start(ctx, Options{
+				NodePath:    "/bin/sh",
+				SidecarPath: path,
+				AutoTitle:   tc.autoTitle,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			echo := waitMessage(t, session.Events())
+			var start command
+			if err := json.Unmarshal(echo.Event, &start); err != nil {
+				t.Fatal(err)
+			}
+			if start.Type != "start" || start.AutoTitle != tc.autoTitle {
+				t.Fatalf("start command %+v", start)
+			}
+			if got := strings.Contains(string(echo.Event), `"auto_title":true`); got != tc.wantKey {
+				t.Fatalf("auto_title key present = %v, want %v: %s", got, tc.wantKey, echo.Event)
+			}
+		})
+	}
+}
+
 // TestBrowserResultEncodesThroughTheSession checks that an answer reaches
 // the sidecar with its request id, ok flag, payload and error text. A false
 // answer must still carry "ok":false rather than omitting it.
