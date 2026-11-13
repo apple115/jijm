@@ -25,12 +25,14 @@ struct SketchPage: Identifiable {
     /// The zoom scale to restore on open; 0 means "fit the window".
     var lastZoom: CGFloat
 
-    // Reserved for Tasks 3 and 4.
+    /// Shapes and text boxes, in page points (spec 6.2, 10.2).
+    var overlayItems: [SketchOverlayItem]
+
+    // Reserved for Task 4.
     var lastChatID: String?
     var lastMessageID: String?
     var sentAtMS: Int64?
     var ocrText: String?
-    var overlayItems: [JSONValue]
 
     init(
         id: String = UUID().uuidString.lowercased(),
@@ -43,7 +45,7 @@ struct SketchPage: Identifiable {
         lastMessageID: String? = nil,
         sentAtMS: Int64? = nil,
         ocrText: String? = nil,
-        overlayItems: [JSONValue] = []
+        overlayItems: [SketchOverlayItem] = []
     ) {
         self.id = id
         self.name = name
@@ -123,7 +125,9 @@ struct SketchPage: Identifiable {
 /// re-reading older pages into a broken shape; unknown future fields are
 /// ignored, missing ones get their slot defaults.
 struct SketchPageMeta: Codable, Sendable, Equatable {
-    static let currentVersion = 1
+    /// Version 2 replaces the Task 2 `JSONValue` placeholder with typed
+    /// overlay items; version 1 files still decode (their list was empty).
+    static let currentVersion = 2
 
     var version: Int
     var id: String
@@ -136,7 +140,7 @@ struct SketchPageMeta: Codable, Sendable, Equatable {
     var lastMessageID: String?
     var sentAtMS: Int64?
     var ocrText: String?
-    var overlayItems: [JSONValue]
+    var overlayItems: [SketchOverlayItem]
 
     init(
         version: Int = SketchPageMeta.currentVersion,
@@ -149,7 +153,7 @@ struct SketchPageMeta: Codable, Sendable, Equatable {
         lastMessageID: String? = nil,
         sentAtMS: Int64? = nil,
         ocrText: String? = nil,
-        overlayItems: [JSONValue] = []
+        overlayItems: [SketchOverlayItem] = []
     ) {
         self.version = version
         self.id = id
@@ -185,7 +189,17 @@ struct SketchPageMeta: Codable, Sendable, Equatable {
         lastMessageID = try container.decodeIfPresent(String.self, forKey: .lastMessageID)
         sentAtMS = try container.decodeIfPresent(Int64.self, forKey: .sentAtMS)
         ocrText = try container.decodeIfPresent(String.self, forKey: .ocrText)
-        overlayItems = try container.decodeIfPresent([JSONValue].self, forKey: .overlayItems) ?? []
+        // Task 2 wrote `overlayItems` as an untyped JSON array (always empty).
+        // An unreadable or absent list becomes an empty page, never a failed
+        // page load.
+        do {
+            overlayItems = try container.decodeIfPresent(
+                [SketchOverlayItem].self,
+                forKey: .overlayItems
+            ) ?? []
+        } catch {
+            overlayItems = []
+        }
     }
 }
 

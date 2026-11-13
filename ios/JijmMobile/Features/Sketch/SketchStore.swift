@@ -201,6 +201,21 @@ final class SketchStore {
         scheduleAutosave()
     }
 
+    /// Shapes and text live in `page.json`; changing them is page activity and
+    /// moves the page to the top of the sheet like a new stroke.
+    func updateOverlays(_ items: [SketchOverlayItem], for pageID: String? = nil) {
+        let id = pageID ?? currentPageID
+        guard let id, let index = pages.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        guard pages[index].overlayItems != items else { return }
+        pages[index].overlayItems = items
+        pages[index].updatedMS = nowMS()
+        markDirty(id)
+        pages.sort(by: Self.pageOrder)
+        scheduleAutosave()
+    }
+
     func updateZoom(_ scale: CGFloat, for pageID: String? = nil) {
         guard scale.isFinite else { return }
         let id = pageID ?? currentPageID
@@ -394,7 +409,10 @@ actor SketchDisk {
             options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         )
 
-        if let thumbnail = Self.thumbnailJPEG(drawing: drawing) {
+        if let thumbnail = Self.thumbnailJPEG(
+            drawing: drawing,
+            overlays: meta.overlayItems
+        ) {
             try thumbnail.write(
                 to: directory.appendingPathComponent("thumb.jpg"),
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
@@ -466,23 +484,18 @@ actor SketchDisk {
         return index.lastPageID
     }
 
-    /// White-backed square thumbnail: the ink only, no grid or UI (spec 6.5).
-    private static func thumbnailJPEG(drawing data: Data) -> Data? {
+    /// White-backed square thumbnail: ink plus shapes and text, no grid or UI
+    /// (spec 6.5). Same composition as the exported page, just smaller.
+    private static func thumbnailJPEG(
+        drawing data: Data,
+        overlays: [SketchOverlayItem]
+    ) -> Data? {
         guard let drawing = try? PKDrawing(data: data) else { return nil }
-        let side = SketchPage.paperSide
-        let ink = drawing.image(
-            from: CGRect(x: 0, y: 0, width: side, height: side),
-            scale: 1
-        )
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        format.opaque = true
-        let size = CGSize(width: 360, height: 360)
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
-            ink.draw(in: CGRect(origin: .zero, size: size))
-        }
-        return image.jpegData(compressionQuality: 0.82)
+        return SketchExporter.renderImage(
+            drawing: drawing,
+            overlays: overlays,
+            side: 360,
+            borderPixels: 0
+        )?.jpegData(compressionQuality: 0.82)
     }
 }

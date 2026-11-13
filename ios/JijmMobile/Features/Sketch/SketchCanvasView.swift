@@ -2,11 +2,16 @@ import PencilKit
 import SwiftUI
 import UIKit
 
-/// The three drawing tools Task 2 ships (spec 6.2). Shapes and text come in
-/// Task 3 and join this same enum.
+/// The drawing tools (spec 6.2): PencilKit's pen and vector eraser, the three
+/// hollow shapes and a text box. Shape and text tools drive the overlay editor;
+/// ink tools drive PencilKit.
 enum SketchTool: String, CaseIterable, Identifiable {
     case pen
     case eraser
+    case rectangle
+    case ellipse
+    case arrow
+    case text
 
     var id: String { rawValue }
 
@@ -14,6 +19,10 @@ enum SketchTool: String, CaseIterable, Identifiable {
         switch self {
         case .pen: return "笔"
         case .eraser: return "橡皮"
+        case .rectangle: return "矩形"
+        case .ellipse: return "椭圆"
+        case .arrow: return "箭头"
+        case .text: return "文字"
         }
     }
 
@@ -21,10 +30,27 @@ enum SketchTool: String, CaseIterable, Identifiable {
         switch self {
         case .pen: return "pencil.tip"
         case .eraser: return "eraser"
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        case .arrow: return "arrow.up.right"
+        case .text: return "textformat"
         }
     }
 
     var accessibilityID: String { "sketch.tool.\(rawValue)" }
+
+    /// The overlay kind a shape tool creates; nil for ink tools.
+    var overlayKind: SketchOverlayItem.Kind? {
+        switch self {
+        case .rectangle: return .rectangle
+        case .ellipse: return .ellipse
+        case .arrow: return .arrow
+        case .text: return .text
+        case .pen, .eraser: return nil
+        }
+    }
+
+    var editsOverlays: Bool { overlayKind != nil }
 }
 
 /// The three pen widths from spec 6.2.
@@ -113,6 +139,7 @@ struct SketchCanvasView: UIViewRepresentable {
     let controller: SketchCanvasController
 
     var onDrawingChanged: (PKDrawing) -> Void
+    var onOverlaysChanged: ([SketchOverlayItem], String) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onPencilSeen: () -> Void
 
@@ -132,6 +159,7 @@ struct SketchCanvasView: UIViewRepresentable {
             penWidth: penWidth,
             drawingPolicy: drawingPolicy,
             onDrawingChanged: onDrawingChanged,
+            onOverlaysChanged: onOverlaysChanged,
             onZoomChanged: onZoomChanged,
             onPencilSeen: onPencilSeen
         )
@@ -163,6 +191,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
     private let paperView = UIView()
     private let gridView = SketchGridBackgroundView()
     private let canvasView = PKCanvasView()
+    private let overlayEditor = SketchOverlayEditorView()
     private let hintLabel = UILabel()
     private let borderView = SketchPaperBorderView()
     private let pencilObserver = PencilTouchObserver()
@@ -178,6 +207,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
     private var reportedPencil = false
 
     private var onDrawingChanged: (PKDrawing) -> Void = { _ in }
+    private var onOverlaysChanged: ([SketchOverlayItem], String) -> Void = { _, _ in }
     private var onZoomChanged: (CGFloat) -> Void = { _ in }
     private var onPencilSeen: () -> Void = {}
 
@@ -254,6 +284,21 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         paperView.addSubview(canvasView)
         controller.canvasView = canvasView
 
+        // Vector items sit above the ink and scale with the paper. The editor
+        // registers its changes into the canvas's undo manager, so ink and
+        // shapes share one history (spec 6.4).
+        overlayEditor.frame = paperView.bounds
+        overlayEditor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        overlayEditor.onItemsChanged = { [weak self] items in
+            guard let self, let pageID = self.appliedPageID else { return }
+            self.updateHint(animated: true)
+            self.onOverlaysChanged(items, pageID)
+        }
+        overlayEditor.undoManagerProvider = { [weak self] in
+            self?.canvasView.undoManager
+        }
+        paperView.addSubview(overlayEditor)
+
         hintLabel.text = "用笔画第一笔"
         hintLabel.font = .systemFont(ofSize: 13)
         hintLabel.textColor = SketchPaper.ink.withAlphaComponent(0.16)
@@ -303,6 +348,8 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
             NotificationCenter.default.removeObserver(observer)
         }
         undoObservers = []
+        overlayEditor.onItemsChanged = nil
+        overlayEditor.undoManagerProvider = { nil }
         controller.canvasView = nil
     }
 
@@ -313,16 +360,23 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         penWidth: SketchPenWidth,
         drawingPolicy: PKCanvasViewDrawingPolicy,
         onDrawingChanged: @escaping (PKDrawing) -> Void,
+        onOverlaysChanged: @escaping ([SketchOverlayItem], String) -> Void,
         onZoomChanged: @escaping (CGFloat) -> Void,
         onPencilSeen: @escaping () -> Void
     ) {
         currentPage = page
         self.onDrawingChanged = onDrawingChanged
+        self.onOverlaysChanged = onOverlaysChanged
         self.onZoomChanged = onZoomChanged
         self.onPencilSeen = onPencilSeen
 
         if appliedPageID != page.id {
             applyPageIfPossible()
+        }
+        if !overlayEditor.isBusy, overlayEditor.items != page.overlayItems {
+            // The page is the source of truth: a page load, a store refresh or
+            // an undo applied outside the editor lands here.
+            overlayEditor.setItems(page.overlayItems)
         }
         applyGrid(gridVisible)
         applyTool(tool, penWidth: penWidth)
@@ -357,18 +411,25 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
               container.bounds.height > 0,
               appliedPageID != page.id else { return }
 
+        // A text box that was still open belongs to the page being left; commit
+        // it before the identifiers swap.
+        overlayEditor.finishTextEditing(commit: true)
+
         isApplyingPage = true
         appliedPageID = page.id
         canvasView.drawing = page.drawing
         // A new page starts a new undo history; you can never undo into the
-        // previous page's ink.
+        // previous page's ink or shapes.
         canvasView.undoManager?.removeAllActions()
+        overlayEditor.select(nil)
+        overlayEditor.setItems(page.overlayItems)
         updateHint(animated: false)
 
         let zoom = page.lastZoom > 0
             ? min(max(page.lastZoom, SketchPage.minZoom), SketchPage.maxZoom)
             : fitZoom()
         scrollView.setZoomScale(zoom, animated: false)
+        overlayEditor.zoomScale = zoom
         centerContent()
         lastContainerSize = container.bounds.size
 
@@ -424,7 +485,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         guard appliedToolKey != key else { return }
         appliedToolKey = key
         switch tool {
-        case .pen:
+        case .pen, .rectangle, .ellipse, .arrow, .text:
             canvasView.tool = PKInkingTool(
                 .pen,
                 color: SketchPaper.ink,
@@ -433,6 +494,15 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
         case .eraser:
             canvasView.tool = PKEraserTool(.vector)
         }
+
+        // Vector tools take the single finger (or Pencil) for draw/select;
+        // pinching and a two-finger pan still reach the scroll view. Ink tools
+        // leave every touch that PencilKit does not want to the scroll view.
+        let overlayTool = tool.editsOverlays
+        canvasView.isUserInteractionEnabled = !overlayTool
+        overlayEditor.tool = tool
+        overlayEditor.isUserInteractionEnabled = overlayTool
+        scrollView.panGestureRecognizer.minimumNumberOfTouches = overlayTool ? 2 : 1
     }
 
     private func applyPolicy(_ policy: PKCanvasViewDrawingPolicy) {
@@ -442,7 +512,10 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
     }
 
     private func updateHint(animated: Bool) {
-        let alpha: CGFloat = canvasView.drawing.strokes.isEmpty ? 1 : 0
+        let empty = canvasView.drawing.strokes.isEmpty
+            && overlayEditor.items.isEmpty
+            && !overlayEditor.isBusy
+        let alpha: CGFloat = empty ? 1 : 0
         guard animated else {
             hintLabel.alpha = alpha
             return
@@ -480,6 +553,7 @@ final class SketchCanvasCoordinator: NSObject, PKCanvasViewDelegate, UIScrollVie
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerContent()
+        overlayEditor.zoomScale = scrollView.zoomScale
         guard !isApplyingPage else { return }
         onZoomChanged(scrollView.zoomScale)
     }

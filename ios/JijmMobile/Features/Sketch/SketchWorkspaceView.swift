@@ -68,6 +68,9 @@ struct SketchWorkspaceView: View {
                         guard let pageID = store.currentPageID else { return }
                         store.updateDrawing(drawing, for: pageID)
                     },
+                    onOverlaysChanged: { items, pageID in
+                        store.updateOverlays(items, for: pageID)
+                    },
                     onZoomChanged: { scale in
                         guard let pageID = store.currentPageID else { return }
                         store.updateZoom(scale, for: pageID)

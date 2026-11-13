@@ -47,6 +47,11 @@ struct SketchToolRail: View {
         penButton
         toolButton(.eraser)
         divider
+        toolButton(.rectangle)
+        toolButton(.ellipse)
+        toolButton(.arrow)
+        toolButton(.text)
+        divider
         gridButton
         undoButton
         redoButton
@@ -100,8 +105,18 @@ struct SketchToolRail: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(tool.accessibilityID)
         .accessibilityLabel(tool.title)
-        .accessibilityHint(tool == .eraser ? "按笔画擦除，擦完回到笔" : "")
+        .accessibilityHint(toolHint(tool))
         .accessibilityAddTraits(controller.tool == tool ? .isSelected : [])
+    }
+
+    private func toolHint(_ tool: SketchTool) -> String {
+        switch tool {
+        case .eraser: return "按笔画擦除，擦完回到上一个工具"
+        case .rectangle, .ellipse, .arrow:
+            return "在画布上拖出\(tool.title)；点已有\(tool.title)选中"
+        case .text: return "点画布放一个文本框"
+        case .pen: return ""
+        }
     }
 
     private func toolIcon(_ tool: SketchTool) -> some View {
@@ -282,6 +297,6 @@ struct SketchToolHandle: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("sketch.toolRail.show")
         .accessibilityLabel("显示工具条")
-        .accessibilityHint("恢复笔、橡皮、网格和撤销")
+        .accessibilityHint("恢复笔、橡皮、形状、文字、网格和撤销")
     }
 }
