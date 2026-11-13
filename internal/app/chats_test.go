@@ -68,6 +68,66 @@ func TestChatsDocRoundTrip(t *testing.T) {
 	}
 }
 
+// TestChatsDocRoundTripsAutoTitle checks the persisted eligibility flag:
+// a chat created after the feature shipped keeps it through the document,
+// and an old row without it stays ineligible.
+func TestChatsDocRoundTripsAutoTitle(t *testing.T) {
+	store := &chatDocStore{version: 1}
+	want := []Chat{
+		{ID: "abcdef01", Title: "chat 1", AutoTitle: true, Created: 5},
+		{ID: "abcdef02", Title: "legacy", Created: 6},
+	}
+	if _, err := SaveChats(context.Background(), store, want, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(store.value), `"auto_title":true`) {
+		t.Fatalf("document lost auto_title: %s", store.value)
+	}
+	got, _, err := LoadChats(context.Background(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !got[0].AutoTitle || got[1].AutoTitle {
+		t.Fatalf("chats after round trip %+v", got)
+	}
+}
+
+// TestLegacyBackfillKeepsAutoTitleOff checks that the default-title fill a
+// legacy document needs never makes the chat eligible for auto titles.
+func TestLegacyBackfillKeepsAutoTitleOff(t *testing.T) {
+	store := &chatDocStore{
+		version: 3,
+		value:   json.RawMessage(`{"chats":[{"id":"1234abcd"}]}`),
+	}
+	chats, _, err := LoadChats(context.Background(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0].Title != "chat 1" {
+		t.Fatalf("chats %+v", chats)
+	}
+	if chats[0].AutoTitle {
+		t.Fatal("a legacy chat became auto-title eligible through the backfill")
+	}
+}
+
+// TestNewChatsAreAutoTitleEligible checks every runtime creation path: the
+// startup placeholder, a plain new chat state and the new-chat entry point
+// all participate; only chats read from a document can be ineligible.
+func TestNewChatsAreAutoTitleEligible(t *testing.T) {
+	a := New("")
+	if len(a.chats) != 1 || !a.chats[0].meta.AutoTitle {
+		t.Fatalf("startup chat %+v", a.chats)
+	}
+	if c := newChatState("chat 2", ""); !c.meta.AutoTitle {
+		t.Fatal("newChatState left the chat ineligible")
+	}
+	a.newChatWithHost("", "")
+	if got := a.active(); got == nil || !got.meta.AutoTitle {
+		t.Fatalf("newChatWithHost chat %+v", got)
+	}
+}
+
 func TestLoadChatsFiltersInvalidIDsAndFillsTitles(t *testing.T) {
 	store := &chatDocStore{
 		version: 3,

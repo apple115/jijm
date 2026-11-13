@@ -684,7 +684,21 @@ func (s *localDocsService) chatProjectionLocked(id string, chat *doc.ChatMeta) C
 		Host:      s.chatHostNameLocked(chat.HostID),
 		Created:   chat.CreatedAt / 1000,
 		Updated:   chat.UpdatedAt,
+		AutoTitle: chat.AutoTitle,
 	}
+}
+
+// ChatTitle reads one chat's title from the workspace projection and
+// reports whether a live row exists. onChatTitle compares it with the
+// in-memory title so a rename made on another replica is never overwritten.
+func (s *localDocsService) ChatTitle(chatID string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chat := s.workspace.Chats[chatID]
+	if chat == nil || chat.Deleted {
+		return "", false
+	}
+	return chat.Title, true
 }
 
 // chatHostNameLocked is a chat row's host label: empty for this device (the
@@ -976,6 +990,7 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			title, projectID := chat.Title, chat.ProjectID
 			model, effort, mode := chat.Model, chat.Effort, chat.Mode
 			createdAt, updatedAt := chat.Created*1000, chat.Updated
+			autoTitle := chat.AutoTitle
 			if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
 				ID:        chat.ID,
 				Title:     &title,
@@ -986,6 +1001,7 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 				Mode:      &mode,
 				CreatedAt: &createdAt,
 				UpdatedAt: &updatedAt,
+				AutoTitle: &autoTitle,
 			}); err != nil {
 				return err
 			}
@@ -1031,6 +1047,13 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			payload.UpdatedAt = &updatedAt
 			changed = true
 		}
+		// The flag is written once, so a difference only repairs a row whose
+		// value was lost (an old snapshot without the field).
+		if chat.AutoTitle != existing.AutoTitle {
+			autoTitle := chat.AutoTitle
+			payload.AutoTitle = &autoTitle
+			changed = true
+		}
 		if changed {
 			if err := s.appendWorkspaceOpLocked("chat.upsert", payload); err != nil {
 				return err
@@ -1071,6 +1094,7 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 	title, projectID := chat.Title, chat.ProjectID
 	model, effort, mode := chat.Model, chat.Effort, chat.Mode
 	createdAt, updatedAt := chat.Created*1000, chat.Updated
+	autoTitle := chat.AutoTitle
 	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
 		ID:        chat.ID,
 		Title:     &title,
@@ -1081,6 +1105,7 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 		Mode:      &mode,
 		CreatedAt: &createdAt,
 		UpdatedAt: &updatedAt,
+		AutoTitle: &autoTitle,
 	})
 	if err == nil && chat.SessionID != "" {
 		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{
@@ -1722,6 +1747,7 @@ type localChatUpsert struct {
 	Mode      *string `json:"mode,omitempty"`
 	CreatedAt *int64  `json:"created_at,omitempty"`
 	UpdatedAt *int64  `json:"updated_at,omitempty"`
+	AutoTitle *bool   `json:"auto_title,omitempty"`
 }
 
 type localChatSession struct {

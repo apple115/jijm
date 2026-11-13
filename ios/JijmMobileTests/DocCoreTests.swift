@@ -207,6 +207,37 @@ final class DocCoreTests: XCTestCase {
         XCTAssertFalse(text.contains("\"value\":1.0"), text)
     }
 
+    /// Chats created after auto titles shipped carry auto_title. The flag
+    /// must apply from an op and survive a snapshot encode/decode: this
+    /// device re-encodes the workspace when it pushes a snapshot, and an
+    /// unknown field would otherwise be dropped for every other replica.
+    func testAutoTitleSurvivesSnapshotRoundTrip() throws {
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "chat.upsert",
+            payload: Payload(id: "c1", title: "chat 1", autoTitle: true)
+        ))
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, true)
+
+        // An unrelated upsert leaves the immutable flag alone.
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "chat.upsert",
+            payload: Payload(id: "c1", title: "renamed")
+        ))
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, true)
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = try encoder.encode(workspace.snapshot())
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("\"auto_title\":true"))
+        let decoded = try decoder.decode(WorkspaceDoc.self, from: data)
+        XCTAssertEqual(decoded.chats["c1"]?.autoTitle, true)
+    }
+
     private func conformanceDirectory() throws -> URL {
         let bundle = Bundle(for: DocCoreTests.self)
         if let url = bundle.url(forResource: "conformance", withExtension: nil) {

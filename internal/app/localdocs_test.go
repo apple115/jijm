@@ -993,3 +993,82 @@ func TestLocalDocsOpenFailureKeepsHCReadOnly(t *testing.T) {
 		t.Fatalf("no warning that history will not be saved: %+v", a.notices)
 	}
 }
+
+// TestLocalDocsChatAutoTitleRoundTrip checks the eligibility flag through
+// the workspace layer: a new row writes it, the projection and ChatTitle
+// read it, an existing-row diff writes a later change, and a reopen keeps it.
+func TestLocalDocsChatAutoTitleRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+
+	eligible := Chat{
+		ID: "9f8e7d6c", Title: "chat 1", AutoTitle: true,
+		Created: 1762764002, Updated: 1762764002999,
+	}
+	legacy := Chat{
+		ID: "0a1b2c3d", Title: "legacy", Created: 1762764003, Updated: 1762764003000,
+	}
+	if err := svc.CreateChatRow(eligible); err != nil {
+		t.Fatalf("CreateChatRow(eligible): %v", err)
+	}
+	if err := svc.CreateChatRow(legacy); err != nil {
+		t.Fatalf("CreateChatRow(legacy): %v", err)
+	}
+	byID := func(chats []Chat) map[string]Chat {
+		out := make(map[string]Chat, len(chats))
+		for _, c := range chats {
+			out[c.ID] = c
+		}
+		return out
+	}
+	projection := byID(svc.ChatList())
+	if !projection[eligible.ID].AutoTitle {
+		t.Fatalf("new row projection %+v", projection[eligible.ID])
+	}
+	if projection[legacy.ID].AutoTitle {
+		t.Fatalf("legacy row projection %+v", projection[legacy.ID])
+	}
+	if title, ok := svc.ChatTitle(eligible.ID); !ok || title != "chat 1" {
+		t.Fatalf("ChatTitle = %q, %v", title, ok)
+	}
+	if _, ok := svc.ChatTitle("ffffffff"); ok {
+		t.Fatal("ChatTitle reported a chat this document does not hold")
+	}
+
+	// The persisted op carries the flag for the new row.
+	created := false
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type != "chat.upsert" {
+			continue
+		}
+		var payload localChatUpsert
+		if err := json.Unmarshal(op.Payload, &payload); err != nil {
+			t.Fatalf("decode chat.upsert: %v", err)
+		}
+		if payload.ID == eligible.ID && payload.AutoTitle != nil && *payload.AutoTitle {
+			created = true
+		}
+	}
+	if !created {
+		t.Fatal("the new chat row did not carry auto_title")
+	}
+
+	// A legacy row that becomes eligible later is an ordinary field diff.
+	legacy.AutoTitle = true
+	version := localChatsVersion(t, svc)
+	if _, err := svc.DocSet(context.Background(), ChatsDoc, chatsDoc{Chats: []Chat{eligible, legacy}}, version); err != nil {
+		t.Fatalf("DocSet(%s): %v", ChatsDoc, err)
+	}
+	if !byID(svc.ChatList())[legacy.ID].AutoTitle {
+		t.Fatal("the diff write did not apply auto_title")
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened := mustOpenLocalDocs(t, dir)
+	after := byID(reopened.ChatList())
+	if !after[eligible.ID].AutoTitle || !after[legacy.ID].AutoTitle {
+		t.Fatalf("chats after reopen %+v", after)
+	}
+}
