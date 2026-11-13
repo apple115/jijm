@@ -1071,8 +1071,10 @@ shot "chat-reply.png"
 step "Open run from the chat card"
 # The thread follows the newest reply, which can leave the card's center
 # under the floating context strip; pull the thread down first so the tap
-# lands on the card, not on the overlay above it.
-simu swipe --from 200,400 --to 200,520 --duration 0.25 >/dev/null || true
+# lands on the card, not on the overlay above it. Lazy rows settle the
+# bottom a little lower than the fully measured stack did, so the pull has
+# to clear more than one card height.
+simu swipe --from 200,300 --to 200,560 --duration 0.3 >/dev/null || true
 sleep 0.4
 tap_id "chat.run.card"
 describe
