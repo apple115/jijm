@@ -486,15 +486,75 @@ func nonNilGitStatus(result GitStatusResult) GitStatusResult {
 	return result
 }
 
-// clampGitDiffResult applies the per-section text cap to one file diff,
-// including every untracked entry of a whole-tree read.
+// gitDiffResultFits reports whether one file diff encodes inside one frame.
+func gitDiffResultFits(result GitFileDiffResult) bool {
+	raw, err := json.Marshal(result)
+	return err == nil && len(raw) <= maxFilesResultBytes
+}
+
+// clampGitDiffResult applies the per-section text cap to one file diff and
+// then bounds the whole encoded result. A whole-tree read can carry many
+// untracked entries, each under the per-text cap, and the total would still
+// encode past one frame; Seal would drop the reply and the panel would wait
+// out the read timeout. Dropping the trailing entries keeps the answer
+// deliverable, and Truncated tells the panel to say so.
 func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
 	for i := range result.UntrackedEntries {
 		result.UntrackedEntries[i].Diff = clampGitText(result.UntrackedEntries[i].Diff)
 	}
+	if gitDiffResultFits(result) {
+		return result
+	}
+	result.Truncated = true
+	entries := result.UntrackedEntries
+	result.UntrackedEntries = []GitUntrackedEntry{}
+	best := 0
+	lo, hi := 0, len(entries)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := result
+		candidate.UntrackedEntries = entries[:mid]
+		if gitDiffResultFits(candidate) {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	result.UntrackedEntries = append([]GitUntrackedEntry{}, entries[:best]...)
+	// The two diff texts alone can still encode past the frame once JSON
+	// escapes them. Cut the longer one until the whole result fits; an empty
+	// result always does, so this terminates.
+	for !gitDiffResultFits(result) {
+		switch {
+		case len(result.Work.Text) > 0 && len(result.Work.Text) >= len(result.Staged.Text):
+			result.Work.Text = cutGitTextAt(result.Work.Text, len(result.Work.Text)/2)
+			result.Work.Truncated = true
+		case len(result.Staged.Text) > 0:
+			result.Staged.Text = cutGitTextAt(result.Staged.Text, len(result.Staged.Text)/2)
+			result.Staged.Truncated = true
+		default:
+			result.UntrackedEntries = []GitUntrackedEntry{}
+			return result
+		}
+	}
 	return result
+}
+
+// cutGitTextAt cuts text to at most size bytes on a UTF-8 boundary.
+func cutGitTextAt(text string, size int) string {
+	if size >= len(text) {
+		return text
+	}
+	if size < 0 {
+		size = 0
+	}
+	for size > 0 && !utf8.RuneStart(text[size]) {
+		size--
+	}
+	return text[:size]
 }
 
 // clampGitCommitResult applies the one-section text cap to a commit patch.

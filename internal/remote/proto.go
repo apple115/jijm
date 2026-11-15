@@ -431,6 +431,9 @@ type GitStatusResult = host.StatusResult
 // is, like git.FileDiff.
 type GitFileDiffResult = host.FileDiffResult
 
+// GitUntrackedEntry is one untracked path of a whole-tree patch.
+type GitUntrackedEntry = host.UntrackedEntry
+
 // GitReposResult is one project's repository discovery.
 type GitReposResult = host.ReposResult
 
@@ -742,7 +745,8 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
 		return ErrorCodeFileNotRegular
-	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid):
+	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid),
+		errors.Is(err, host.ErrGitPathInvalid):
 		return "bad_request"
 	case errors.Is(err, host.ErrUnknownProject):
 		return "unknown_project"

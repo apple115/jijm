@@ -288,6 +288,17 @@ func (g localGit) Branches(ctx context.Context, project ProjectRef, repo string)
 // FileDiff reads one status entry's patch, split into its staged and
 // working-tree parts like the Git panel.
 func (g localGit) FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error) {
+	// A wire-supplied entry names paths git will read. Validate them before
+	// any command runs, so an untracked entry cannot turn git diff --no-index
+	// into a read of an arbitrary file outside the worktree.
+	if err := validateEntryPath(entry.Path); err != nil {
+		return FileDiffResult{}, err
+	}
+	if entry.Orig != "" {
+		if err := validateEntryPath(entry.Orig); err != nil {
+			return FileDiffResult{}, err
+		}
+	}
 	target, runner, err := g.host.repoCwd(ctx, project, repo)
 	if err != nil {
 		return FileDiffResult{}, err
@@ -343,6 +354,7 @@ func fileDiffResult(fd git.FileDiff) FileDiffResult {
 		Untracked: fd.Untracked,
 		Staged:    Text{Text: fd.Staged.Text, Truncated: fd.Staged.Truncated, Note: fd.Staged.Note},
 		Work:      Text{Text: fd.Work.Text, Truncated: fd.Work.Truncated, Note: fd.Work.Note},
+		Truncated: fd.Truncated,
 	}
 	for _, u := range fd.UntrackedEntries {
 		result.UntrackedEntries = append(result.UntrackedEntries, UntrackedEntry{
@@ -393,6 +405,10 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 			first = logErr
 		}
 	} else {
+		// The history's own cut is reported separately: a truncated status
+		// must not make the history banner claim the log was cut, and vice
+		// versa.
+		result.LogTruncated = log.Truncated
 		for _, commit := range log.Commits {
 			result.Log = append(result.Log, CommitSummary{
 				Hash:    commit.Hash,
@@ -425,6 +441,32 @@ func clampContext(contextLines int) int {
 		return 0
 	}
 	return min(contextLines, MaxContextLines)
+}
+
+// validateEntryPath refuses a status entry path that git must not receive:
+// an absolute path, a NUL byte, or anything that is not a clean, local,
+// repository-relative path. Git names an untracked directory with a trailing
+// slash, so that one form is accepted after trimming the separator.
+func validateEntryPath(entryPath string) error {
+	if entryPath == "" {
+		// An empty path is the panel's "nothing selected" read; git's own
+		// empty-path behavior stays unchanged.
+		return nil
+	}
+	if strings.IndexByte(entryPath, 0) >= 0 {
+		return fmt.Errorf("%w: path contains a NUL byte", ErrGitPathInvalid)
+	}
+	trimmed := strings.TrimSuffix(entryPath, "/")
+	if trimmed == "" || trimmed == "." {
+		return fmt.Errorf("%w: %q is not a file path", ErrGitPathInvalid, entryPath)
+	}
+	if filepath.IsAbs(entryPath) || strings.HasPrefix(entryPath, "/") {
+		return fmt.Errorf("%w: %q is absolute", ErrGitPathInvalid, entryPath)
+	}
+	if !filepath.IsLocal(trimmed) || filepath.Clean(trimmed) != trimmed {
+		return fmt.Errorf("%w: %q is not a clean repository path", ErrGitPathInvalid, entryPath)
+	}
+	return nil
 }
 
 // resolvedRoot canonicalizes a local project root the way Git reports a

@@ -174,8 +174,14 @@ func remoteGitRepositoryFor(r *gitRepositories, target remotePanelTarget) string
 	return r.selected
 }
 
-// resetRemoteGitData clears what the panel showed for another target.
+// resetRemoteGitData clears what the panel showed for another target. The
+// sequence bump and the cleared request invalidate a local read that is
+// still in flight: without them a reply from this machine could pass the
+// target check and install into the remote panel while discovery runs.
 func (a *App) resetRemoteGitData() {
+	a.git.seq++
+	a.git.req = gitRequest{}
+	a.git.pending = false
 	a.git.data = gitData{}
 	a.git.selectedPath = ""
 	a.git.selectedRow = -1

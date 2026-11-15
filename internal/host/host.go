@@ -46,6 +46,10 @@ var (
 	// under the project root, or Git does not name it as the worktree
 	// toplevel.
 	ErrGitRepoInvalid = errors.New("host: invalid git repository")
+	// ErrGitPathInvalid means a status entry's path is not a clean
+	// repository-relative path: an absolute path or one that escapes the
+	// worktree. It travels as bad_request.
+	ErrGitPathInvalid = errors.New("host: invalid git path")
 	// ErrFileInvalid means a Files path is absolute, carries a NUL byte or
 	// escapes the project root through "..".
 	ErrFileInvalid = errors.New("host: invalid file request")
@@ -150,17 +154,21 @@ type CommitSummary struct {
 // Error carries the first command failure's text; the other sections still
 // fill, exactly as the local Git panel has always behaved.
 type StatusResult struct {
-	ProjectID    string          `json:"project_id"`
-	Branch       string          `json:"branch"`
-	Upstream     string          `json:"upstream,omitempty"`
-	UpstreamGone bool            `json:"upstream_gone,omitempty"`
-	Detached     bool            `json:"detached,omitempty"`
-	NoCommits    bool            `json:"no_commits,omitempty"`
-	Ahead        int             `json:"ahead"`
-	Behind       int             `json:"behind"`
-	Changed      int             `json:"changed"`
-	Untracked    int             `json:"untracked"`
-	Truncated    bool            `json:"truncated,omitempty"`
+	ProjectID    string `json:"project_id"`
+	Branch       string `json:"branch"`
+	Upstream     string `json:"upstream,omitempty"`
+	UpstreamGone bool   `json:"upstream_gone,omitempty"`
+	Detached     bool   `json:"detached,omitempty"`
+	NoCommits    bool   `json:"no_commits,omitempty"`
+	Ahead        int    `json:"ahead"`
+	Behind       int    `json:"behind"`
+	Changed      int    `json:"changed"`
+	Untracked    int    `json:"untracked"`
+	Truncated    bool   `json:"truncated,omitempty"`
+	// LogTruncated says the history read itself was cut, which is separate
+	// from the working-tree status truncation above. The history banner and
+	// the review note follow this field, not Truncated.
+	LogTruncated bool            `json:"log_truncated,omitempty"`
 	Entries      []Entry         `json:"entries"`
 	Stat         Text            `json:"stat"`
 	Log          []CommitSummary `json:"log"`
@@ -176,7 +184,11 @@ type FileDiffResult struct {
 	Staged           Text             `json:"staged"`
 	Work             Text             `json:"work"`
 	UntrackedEntries []UntrackedEntry `json:"untracked_entries,omitempty"`
-	Error            string           `json:"error,omitempty"`
+	// Truncated says the whole result was cut to fit one protocol frame, not
+	// that one section's text was. A panel shows it as a "more changes were
+	// not shown" band.
+	Truncated bool   `json:"truncated,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A

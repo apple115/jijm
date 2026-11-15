@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,6 +15,10 @@ import (
 // fed the same repository state with no checkout on disk.
 type fixtureRunner struct {
 	calls []string
+	// statusTruncated and logTruncated let a test pin which of the two reads
+	// was cut.
+	statusTruncated bool
+	logTruncated    bool
 }
 
 func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (git.Result, error) {
@@ -21,11 +26,11 @@ func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (
 	f.calls = append(f.calls, on+" "+cwd+" "+line)
 	switch {
 	case strings.Contains(line, " status "):
-		return git.Result{Stdout: "## feat/parity...origin/feat/parity [ahead 2]\x00 M src/app.go\x00?? notes.md\x00"}, nil
+		return git.Result{Truncated: f.statusTruncated, Stdout: "## feat/parity...origin/feat/parity [ahead 2]\x00 M src/app.go\x00?? notes.md\x00"}, nil
 	case strings.Contains(line, " diff --stat "):
 		return git.Result{Stdout: " src/app.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"}, nil
 	case strings.Contains(line, " log "):
-		return git.Result{Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1f\x1fHEAD -> feat/parity\x1fremote commit\n"}, nil
+		return git.Result{Truncated: f.logTruncated, Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1f\x1fHEAD -> feat/parity\x1fremote commit\n"}, nil
 	case strings.Contains(line, "worktree list"):
 		return git.Result{Stdout: "worktree /work\nHEAD aaaabbbbccccdddd\nbranch refs/heads/feat/parity\n\nworktree /work-topic\nHEAD bbbbccccdddd0000\nbranch refs/heads/topic\n\n"}, nil
 	case strings.Contains(line, "branch "):
@@ -289,5 +294,76 @@ func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
 	_, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "/elsewhere", 0)
 	if err == nil || !strings.Contains(err.Error(), "outside project") {
 		t.Fatalf("err = %v, want the outside-project refusal", err)
+	}
+}
+
+// TestStatusKeepsLogTruncationSeparate pins the two truncation flags: the
+// history banner follows the log command's own cut, while the status
+// warning follows the working-tree read. One must not borrow the other's.
+func TestStatusKeepsLogTruncationSeparate(t *testing.T) {
+	ctx := context.Background()
+	logCut := NewLocalHost("local", &fixtureRunner{logTruncated: true}, nil, Caps{})
+	res, err := logCut.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.LogTruncated {
+		t.Fatal("the log cut was not reported as LogTruncated")
+	}
+	if res.Truncated {
+		t.Fatal("a truncated log made the status read claim truncation")
+	}
+
+	statusCut := NewLocalHost("local", &fixtureRunner{statusTruncated: true}, nil, Caps{})
+	res, err = statusCut.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated {
+		t.Fatal("the status cut was not reported as Truncated")
+	}
+	if res.LogTruncated {
+		t.Fatal("a truncated status made the log read claim truncation")
+	}
+}
+
+// TestFileDiffRejectsUnsafeEntryPaths is the argv boundary: a wire-supplied
+// status entry names paths git reads, so an absolute or escaping path must be
+// refused before any command runs.
+func TestFileDiffRejectsUnsafeEntryPaths(t *testing.T) {
+	ctx := context.Background()
+	runner := &fixtureRunner{}
+	local := NewLocalHost("local", runner, nil, Caps{})
+	ref := ProjectRef{Cwd: "/work"}
+	for _, path := range []string{
+		"/etc/passwd", "../outside.txt", "src/../../escape.txt",
+		"./src/app.go", "src//app.go", ".", "dir//",
+	} {
+		runner.calls = nil
+		_, err := local.Git().FileDiff(ctx, ref, "", Entry{X: "?", Y: "?", Path: path}, 0)
+		if !errors.Is(err, ErrGitPathInvalid) {
+			t.Errorf("path %q err = %v, want ErrGitPathInvalid", path, err)
+		}
+		if len(runner.calls) != 0 {
+			t.Errorf("path %q ran %d git commands before validation", path, len(runner.calls))
+		}
+	}
+	// A rename's previous path is argv too, so it is validated as well.
+	runner.calls = nil
+	if _, err := local.Git().FileDiff(ctx, ref, "", Entry{X: "R", Y: " ", Path: "src/app.go", Orig: "../old.go"}, 0); !errors.Is(err, ErrGitPathInvalid) {
+		t.Fatalf("rename orig err = %v, want ErrGitPathInvalid", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("a rejected rename ran %d git commands", len(runner.calls))
+	}
+
+	for _, path := range []string{"src/app.go", "notes/", "a/b.txt"} {
+		runner.calls = nil
+		if _, err := local.Git().FileDiff(ctx, ref, "", Entry{X: "M", Y: " ", Path: path}, 0); err != nil {
+			t.Fatalf("safe path %q err = %v", path, err)
+		}
+		if len(runner.calls) == 0 {
+			t.Fatalf("safe path %q ran no command", path)
+		}
 	}
 }

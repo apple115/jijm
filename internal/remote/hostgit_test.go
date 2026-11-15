@@ -185,10 +185,73 @@ func TestHostErrorCodes(t *testing.T) {
 		{host.ErrUnknownProject, "unknown_project"},
 		{host.ErrNotReady, "not_ready"},
 		{host.ErrGitRepoInvalid, "bad_request"},
+		{host.ErrGitPathInvalid, "bad_request"},
 	}
 	for _, tc := range cases {
 		if got := errorCode(tc.err); got != tc.want {
 			t.Errorf("errorCode(%v) = %q, want %q", tc.err, got, tc.want)
 		}
+	}
+}
+
+// TestClampGitDiffResultBoundsUntrackedTotal covers a whole-tree read with
+// many large untracked entries: every text is under the per-section cap, but
+// the encoded result would exceed one frame and Seal would drop it. The
+// clamp keeps a prefix that fits and marks the result truncated.
+func TestClampGitDiffResultBoundsUntrackedTotal(t *testing.T) {
+	large := strings.Repeat("+line with some text\n", 8000) // ~160 KiB
+	result := GitFileDiffResult{
+		Work: GitText{Text: "diff --git a/a b/a\n"},
+	}
+	for i := 0; i < 12; i++ {
+		result.UntrackedEntries = append(result.UntrackedEntries, GitUntrackedEntry{
+			Path: "notes/file" + string(rune('a'+i)) + ".txt",
+			Diff: GitText{Text: large},
+		})
+	}
+	if gitDiffResultFits(result) {
+		t.Fatal("the fixture already fits; the test proves nothing")
+	}
+	clamped := clampGitDiffResult(result)
+	if !gitDiffResultFits(clamped) {
+		raw, _ := json.Marshal(clamped)
+		t.Fatalf("clamped result is %d bytes, still over the %d-byte budget", len(raw), maxFilesResultBytes)
+	}
+	if !clamped.Truncated {
+		t.Fatal("clamped result is not marked truncated")
+	}
+	if len(clamped.UntrackedEntries) >= len(result.UntrackedEntries) {
+		t.Fatalf("kept %d untracked entries, want fewer than %d",
+			len(clamped.UntrackedEntries), len(result.UntrackedEntries))
+	}
+	if clamped.Work.Text != result.Work.Text {
+		t.Fatal("the clamp dropped the work text before the untracked tail")
+	}
+
+	fits := GitFileDiffResult{Work: GitText{Text: "diff --git a/a b/a\n"}}
+	if got := clampGitDiffResult(fits); got.Truncated {
+		t.Fatal("a result that fits was marked truncated")
+	}
+}
+
+// TestClampGitDiffResultCutsOversizeSections covers the fallback: two section
+// texts that each pass the per-text cap can still encode past the frame once
+// JSON escapes them, so the clamp cuts them until the whole result fits.
+func TestClampGitDiffResultCutsOversizeSections(t *testing.T) {
+	// Control characters encode as six-byte JSON escapes, so 300 KiB of them
+	// becomes far more than the per-text cap after encoding.
+	escaped := strings.Repeat("\x01", maxGitTextBytes)
+	result := GitFileDiffResult{
+		Staged: GitText{Text: escaped},
+		Work:   GitText{Text: escaped},
+	}
+	clamped := clampGitDiffResult(result)
+	if !gitDiffResultFits(clamped) {
+		raw, _ := json.Marshal(clamped)
+		t.Fatalf("clamped result is %d bytes, still over the %d-byte budget", len(raw), maxFilesResultBytes)
+	}
+	if !clamped.Truncated || !clamped.Work.Truncated || !clamped.Staged.Truncated {
+		t.Fatalf("truncation flags = result:%v work:%v staged:%v, want all true",
+			clamped.Truncated, clamped.Work.Truncated, clamped.Staged.Truncated)
 	}
 }

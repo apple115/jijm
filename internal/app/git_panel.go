@@ -1046,7 +1046,7 @@ func (a *App) startGitLogLoad() {
 					Time:    commit.TimeMS / 1000,
 				})
 			}
-			log.Truncated = res.Truncated
+			log.Truncated = res.LogTruncated
 			msg = res.Error
 		}
 		a.submit(func() {
@@ -1088,6 +1088,15 @@ func buildGitDiffSections(fd git.FileDiff) ([]gitDiffSection, error) {
 	sections = appendGitDiffSections(sections, "working tree", "", fd.Work)
 	for _, u := range fd.UntrackedEntries {
 		sections = appendGitDiffSections(sections, "untracked", u.Path, u.Diff)
+	}
+	if fd.Truncated {
+		// The transport kept only part of the whole-tree read. Say so once,
+		// after the parts that did arrive, instead of ending on a silent cut.
+		sections = append(sections, gitDiffSection{
+			label:     "truncated",
+			note:      "改动过多，部分内容未显示",
+			truncated: true,
+		})
 	}
 	return sections, nil
 }

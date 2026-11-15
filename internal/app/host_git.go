@@ -59,7 +59,7 @@ func (a *App) resolveHostGitTarget(_ context.Context, ref host.ProjectRef) (host
 	ch := make(chan resolved, 1)
 	a.submit(func() {
 		p, ok := a.projectByID(ref.ProjectID)
-		if !ok {
+		if !ok || !a.hostServesProject(ref.ProjectID) {
 			ch <- resolved{err: host.ErrUnknownProject}
 			return
 		}
@@ -79,6 +79,19 @@ func (a *App) resolveHostGitTarget(_ context.Context, ref host.ProjectRef) (host
 	case <-time.After(remoteGitCaptureTimeout):
 		return host.Target{}, host.ErrNotReady
 	}
+}
+
+// hostServesProject reports whether this device is the host a project's row
+// is bound to. Every device's document layer carries every workspace
+// project, so a project bound to another host is not one this host may serve
+// -- its path need not even exist here. A row with no binding predates the
+// field and belongs to this host.
+func (a *App) hostServesProject(projectID string) bool {
+	if a.localDocs == nil {
+		return true
+	}
+	binding := a.localDocs.ProjectHostBinding(projectID)
+	return binding == "" || binding == a.localDocs.DeviceID()
 }
 
 // remoteHost is one remote panel target's host, with the capabilities that
@@ -216,6 +229,7 @@ func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo str
 				Time: commit.TimeMS / 1000,
 			})
 		}
+		data.Log.Truncated = status.LogTruncated
 		data.Err = status.Error
 	}
 	if worktrees, err := g.Worktrees(ctx, ref, repo); err == nil && worktrees.Error == "" {
@@ -276,6 +290,7 @@ func gitFileDiffFromHost(res host.FileDiffResult, entry git.Entry, err error) (g
 		Untracked: res.Untracked,
 		Staged:    gitDiffFromHost(res.Staged),
 		Work:      gitDiffFromHost(res.Work),
+		Truncated: res.Truncated,
 	}
 	for _, u := range res.UntrackedEntries {
 		fd.UntrackedEntries = append(fd.UntrackedEntries, git.UntrackedEntry{
