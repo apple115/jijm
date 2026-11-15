@@ -299,7 +299,8 @@ func TestLocalChatKeepsLocalPanels(t *testing.T) {
 }
 
 // TestRemoteGitPanelIsReadOnly pins the version's ruling: a remote Git tab
-// reads status and patches, and every write path refuses even when a local
+// reads status, patches and the whole working tree, and every write path
+// refuses through the target host's CanWrite capability even when a local
 // project and machine client would otherwise let it run. The panel says so
 // and drops the controls it cannot honour.
 func TestRemoteGitPanelIsReadOnly(t *testing.T) {
@@ -322,36 +323,44 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 	probe := &remoteGuardExec{}
 	var ran bool
 	var mu sync.Mutex
+	var canWrite bool
 	f.ui.do(t, func() {
 		// A local project and client make the write path runnable on its
-		// own; only the remote read-only ruling may refuse it.
+		// own; only the target host's capability may refuse it.
 		f.app.projects = append(f.app.projects, Project{
 			ID: "localp", Name: "local", Path: t.TempDir(), Machine: f.clientSvc.DeviceID(),
 		})
 		f.app.selectedProjectID = "localp"
 		f.app.execOverride = probe
+		canWrite = f.app.gitCanWrite()
 		f.app.runGitWrite(func(context.Context, *git.Repo) error {
 			mu.Lock()
 			ran = true
 			mu.Unlock()
 			return nil
 		}, false, nil)
-		f.app.selectGitAll()
 	})
 	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
 	wrote := ran
 	mu.Unlock()
+	if canWrite {
+		t.Fatal("a remote Git target reports CanWrite true")
+	}
 	if wrote {
 		t.Fatal("a remote Git tab ran a write")
 	}
 	if probe.calls() != 0 {
 		t.Fatalf("a remote Git tab ran %d machine commands, want none", probe.calls())
 	}
+
+	// The whole-tree read has an RPC now, so it is a read the remote panel
+	// may take; only writes stay gated.
+	f.ui.do(t, func() { f.app.selectGitAll() })
 	var allChanges bool
 	f.ui.do(t, func() { allChanges = f.app.git.allChanges })
-	if allChanges {
-		t.Fatalf("remote Git selected allChanges=%v, want the unsupported choice refused", allChanges)
+	if !allChanges {
+		t.Fatal("a remote Git panel refused the whole-tree read")
 	}
 
 	// The header explains the state and hides the controls that cannot run.

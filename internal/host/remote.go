@@ -1,0 +1,178 @@
+package host
+
+import (
+	"context"
+)
+
+// Link is the request side of a live host connection. The app's remote chat
+// link implements it, so the same path serves a chat and a panel with no
+// extra adapter object.
+type Link interface {
+	Call(ctx context.Context, method string, params, result any) error
+}
+
+// RemoteHost is one paired machine. Every method speaks the existing wire
+// method names and maps the reply into the same types LocalHost returns, so a
+// panel cannot tell the two apart.
+type RemoteHost struct {
+	hostID string
+	link   Link
+	caps   Caps
+}
+
+// NewRemoteHost builds a host around one live link. Caps are what the host
+// announced in its hello event; the caller reads them from the link so a
+// reconnect with a different host build is reflected immediately.
+func NewRemoteHost(id string, link Link, caps Caps) *RemoteHost {
+	return &RemoteHost{hostID: id, link: link, caps: caps}
+}
+
+// ID names the host for display.
+func (h *RemoteHost) ID() string {
+	if h == nil {
+		return ""
+	}
+	return h.hostID
+}
+
+// Caps reports the host's advertised interface version and domains.
+func (h *RemoteHost) Caps() Caps {
+	if h == nil {
+		return Caps{}
+	}
+	return h.caps
+}
+
+// Git returns the Git domain.
+func (h *RemoteHost) Git() Git { return remoteGit{host: h} }
+
+type remoteGit struct {
+	host *RemoteHost
+}
+
+// CanWrite reports that this version's host protocol has no write RPC. Every
+// write entry point asks this, so a remote target can never mutate a
+// repository on this machine.
+func (remoteGit) CanWrite() bool { return false }
+
+func (g remoteGit) call(ctx context.Context, method string, params, result any) error {
+	if g.host == nil || g.host.link == nil {
+		return ErrNotReady
+	}
+	return g.host.link.Call(ctx, method, params, result)
+}
+
+// Repos discovers the repositories one project contains on the host.
+func (g remoteGit) Repos(ctx context.Context, project ProjectRef) (ReposResult, error) {
+	var result ReposResult
+	err := g.call(ctx, "git.repos", map[string]any{"project_id": project.ProjectID}, &result)
+	return result, err
+}
+
+// Status reads one project's working-tree state and a page of history.
+func (g remoteGit) Status(ctx context.Context, project ProjectRef, repo string, limit int) (StatusResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"limit":      limit,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result StatusResult
+	if err := g.call(ctx, "git.status", params, &result); err != nil {
+		return StatusResult{}, err
+	}
+	if result.Entries == nil {
+		result.Entries = []Entry{}
+	}
+	if result.Log == nil {
+		result.Log = []CommitSummary{}
+	}
+	return result, nil
+}
+
+// Worktrees lists every worktree of the repository on the host.
+func (g remoteGit) Worktrees(ctx context.Context, project ProjectRef, repo string) (WorktreesResult, error) {
+	params := map[string]any{"project_id": project.ProjectID}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result WorktreesResult
+	if err := g.call(ctx, "git.worktrees", params, &result); err != nil {
+		return WorktreesResult{}, err
+	}
+	if result.Worktrees == nil {
+		result.Worktrees = []Worktree{}
+	}
+	return result, nil
+}
+
+// Branches lists every local branch on the host.
+func (g remoteGit) Branches(ctx context.Context, project ProjectRef, repo string) (BranchesResult, error) {
+	params := map[string]any{"project_id": project.ProjectID}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result BranchesResult
+	if err := g.call(ctx, "git.branches", params, &result); err != nil {
+		return BranchesResult{}, err
+	}
+	if result.Branches == nil {
+		result.Branches = []Branch{}
+	}
+	return result, nil
+}
+
+// FileDiff reads one status entry's patch on the host.
+func (g remoteGit) FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"entry":      entry,
+		"context":    contextLines,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result FileDiffResult
+	if err := g.call(ctx, "git.diff", params, &result); err != nil {
+		return FileDiffResult{}, err
+	}
+	if result.Path == "" {
+		result.Path = entry.Path
+	}
+	return result, nil
+}
+
+// CommitDiff reads one commit's patch on the host.
+func (g remoteGit) CommitDiff(ctx context.Context, project ProjectRef, repo, hash string, contextLines int) (DiffResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"hash":       hash,
+		"context":    contextLines,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result CommitResult
+	if err := g.call(ctx, "git.commit", params, &result); err != nil {
+		return DiffResult{}, err
+	}
+	return DiffResult{
+		Text: result.Patch.Text, Truncated: result.Patch.Truncated,
+		Note: result.Patch.Note, Error: result.Error,
+	}, nil
+}
+
+// WorktreeDiff reads the whole working tree's patch on the host.
+func (g remoteGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo string, contextLines int) (FileDiffResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"context":    contextLines,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result FileDiffResult
+	err := g.call(ctx, "git.worktree", params, &result)
+	return result, err
+}

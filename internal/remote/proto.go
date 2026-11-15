@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
 
@@ -159,10 +160,13 @@ func validComputerProfile(profile string) bool {
 
 // Backend errors are translated to protocol error codes.
 var (
-	ErrUnknownChat    = errors.New("unknown_chat")
-	ErrUnknownProject = errors.New("unknown_project")
+	ErrUnknownChat = errors.New("unknown_chat")
+	// ErrUnknownProject and ErrNotReady are shared with the host package:
+	// a host-backed read and an older fixture answer resolve to the same
+	// error, so a caller checks one sentinel.
+	ErrUnknownProject = host.ErrUnknownProject
 	ErrBusy           = errors.New("busy")
-	ErrNotReady       = errors.New("not_ready")
+	ErrNotReady       = host.ErrNotReady
 	ErrStale          = errors.New("stale")
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
@@ -197,8 +201,10 @@ var (
 	// ErrGitRepoInvalid means a repo-aware git.status or git.diff named a
 	// repository that is not one of the project's: a relative or escaping
 	// path, a subdirectory of a repository, or a directory Git does not
-	// report as the worktree toplevel. It travels as bad_request.
-	ErrGitRepoInvalid = errors.New("invalid_git_repo")
+	// report as the worktree toplevel. It travels as bad_request. The shared
+	// host package defines it, so a host-backed read and a legacy fixture
+	// answer to the same check.
+	ErrGitRepoInvalid = host.ErrGitRepoInvalid
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -408,85 +414,43 @@ type ChatSettings struct {
 	ModeError     string               `json:"mode_error"`
 }
 
-// GitEntry is one porcelain v1 status row. Orig is the previous path of a
-// rename or copy and is omitted otherwise.
-type GitEntry struct {
-	X    string `json:"x"`
-	Y    string `json:"y"`
-	Path string `json:"path"`
-	Orig string `json:"orig,omitempty"`
-}
+// GitEntry is one porcelain v1 status row. The Git domain's types are the
+// wire types: the desktop panel, the host process and the phone all speak the
+// same shape, so a read has exactly one mapping.
+type GitEntry = host.Entry
 
-// GitText is one block of Git output. Truncated says the text was cut before
-// it could exceed one protocol frame; Note explains an empty text that still
-// has something to say, as an untracked directory.
-type GitText struct {
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
-	Note      string `json:"note,omitempty"`
-}
+// GitText is one block of Git output.
+type GitText = host.Text
 
 // GitCommitSummary is one row of the recent history.
-type GitCommitSummary struct {
-	Hash    string `json:"hash"`
-	Short   string `json:"short"`
-	Subject string `json:"subject"`
-	Author  string `json:"author"`
-	TimeMS  int64  `json:"time_ms"`
-}
+type GitCommitSummary = host.CommitSummary
 
 // GitStatusResult is one project's working-tree state. Error carries the
 // first command failure's text; the other sections still fill.
-type GitStatusResult struct {
-	ProjectID    string             `json:"project_id"`
-	Branch       string             `json:"branch"`
-	Upstream     string             `json:"upstream,omitempty"`
-	UpstreamGone bool               `json:"upstream_gone,omitempty"`
-	Detached     bool               `json:"detached,omitempty"`
-	NoCommits    bool               `json:"no_commits,omitempty"`
-	Ahead        int                `json:"ahead"`
-	Behind       int                `json:"behind"`
-	Changed      int                `json:"changed"`
-	Untracked    int                `json:"untracked"`
-	Truncated    bool               `json:"truncated,omitempty"`
-	Entries      []GitEntry         `json:"entries"`
-	Stat         GitText            `json:"stat"`
-	Log          []GitCommitSummary `json:"log"`
-	Error        string             `json:"error,omitempty"`
-}
+type GitStatusResult = host.StatusResult
 
 // GitFileDiffResult is one status entry's patch, split by where the change
 // is, like git.FileDiff.
-type GitFileDiffResult struct {
-	Path      string  `json:"path"`
-	Untracked bool    `json:"untracked,omitempty"`
-	Staged    GitText `json:"staged"`
-	Work      GitText `json:"work"`
-	Error     string  `json:"error,omitempty"`
-}
+type GitFileDiffResult = host.FileDiffResult
 
-// GitReposResult is one project's repository discovery. Root is the
-// project's resolved path on the host. Paths are the absolute repository
-// roots found under it, sorted; a project that is itself a repository
-// reports that root. Limited says discovery stopped at its scan bounds.
-// Error carries a discovery failure's text; the paths found so far remain.
-type GitReposResult struct {
-	ProjectID string   `json:"project_id"`
-	Root      string   `json:"root"`
-	Paths     []string `json:"paths"`
-	Limited   bool     `json:"limited,omitempty"`
-	Error     string   `json:"error,omitempty"`
-}
+// GitReposResult is one project's repository discovery.
+type GitReposResult = host.ReposResult
 
-// GitCommitResult is one commit's patch. The patch is the same unified text
-// the local panel shows, with git's own cap and note rules. Error carries the
-// failed read's text, as git.diff does for a file.
-type GitCommitResult struct {
-	ProjectID string  `json:"project_id"`
-	Hash      string  `json:"hash"`
-	Patch     GitText `json:"patch"`
-	Error     string  `json:"error,omitempty"`
-}
+// GitCommitResult is one commit's patch, the wire shape of the Git domain's
+// DiffResult.
+type GitCommitResult = host.CommitResult
+
+// GitWorktreesResult is every worktree of one repository, the main one first.
+type GitWorktreesResult = host.WorktreesResult
+
+// GitWorktree is one worktree row.
+type GitWorktree = host.Worktree
+
+// GitBranchesResult is every local branch of one repository.
+type GitBranchesResult = host.BranchesResult
+
+// GitBranch is one local branch row.
+type GitBranch = host.Branch
 
 // GitHubRepo is one checkout as the host inspected it. Remote is owner/name
 // only when origin is a GitHub repository; HasRemote says an origin exists at
@@ -818,6 +782,15 @@ type helloEvent struct {
 	ServerVersion string   `json:"server_version"`
 	DeviceName    string   `json:"device_name"`
 	Hosts         []string `json:"hosts,omitempty"`
+	// HostAPI is the host interface version this build implements. The
+	// client requires a minimum and tells the person once to upgrade when the
+	// host is older, instead of probing every feature. A host that predates
+	// the field omits it, which reads as version zero.
+	HostAPI int `json:"host_api,omitempty"`
+	// Domains names the panels this host serves. It is omitted when every
+	// domain this version defines is available; a same-version host with a
+	// missing domain clears that bit and the panel shows one disabled state.
+	Domains uint32 `json:"domains,omitempty"`
 	// SyncEpoch identifies this server process. A client echoes the epoch
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.
@@ -889,8 +862,12 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
 		return ErrorCodeFileNotRegular
-	case errors.Is(err, ErrGitRepoInvalid):
+	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid):
 		return "bad_request"
+	case errors.Is(err, host.ErrUnknownProject):
+		return "unknown_project"
+	case errors.Is(err, host.ErrNotReady):
+		return "not_ready"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 
 	"jijm/internal/git"
 	"jijm/internal/hc"
+	"jijm/internal/host"
+	"jijm/internal/remote"
 )
 
 const (
@@ -139,6 +142,7 @@ type gitLogRequest struct {
 	runID string
 	on    string
 	cwd   string
+	repo  string
 	limit int
 }
 
@@ -507,16 +511,17 @@ func (a *App) loadGit() {
 	a.startGitLoad()
 }
 
-// startGitLoad runs Status, DiffStat and Log sequentially in one
-// goroutine. It never holds a ui.Element; the result comes back as plain
-// data through submit.
+// startGitLoad reads the panel's five sections through the target host in
+// one goroutine. Local and remote targets take this same path; only the
+// implementation behind host.Git differs. It never holds a ui.Element; the
+// result comes back as plain data through submit.
 func (a *App) startGitLoad() {
 	if !a.git.open || a.git.busy {
 		return
 	}
 	req := a.git.req
-	client := a.gitExec()
-	if client == nil || req.runID == "" {
+	gitHost, ref, ok := a.gitReadSource(req.runID, req.on, req.cwd, req.repo)
+	if !ok || req.runID == "" {
 		a.git.pending = false
 		a.git.loading = false
 		return
@@ -524,17 +529,12 @@ func (a *App) startGitLoad() {
 
 	a.git.busy = true
 	a.git.pending = false
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	repo := git.New(runner, req.on, req.cwd)
-	limit := a.git.logLimit
-	if limit <= 0 {
-		limit = gitLogLimit
-	}
+	limit := a.currentLogLimit()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		data := fetchGit(ctx, repo, limit)
+		data := fetchGitHost(ctx, gitHost, ref, req.repo, limit)
 		a.submit(func() {
 			a.git.busy = false
 			a.applyGitResult(req.seq, data)
@@ -557,43 +557,24 @@ func (a *App) startGitLoad() {
 // other sections still load. Worktrees and Branches are best effort: a
 // missing or unsupported command only hides its selector.
 func fetchGit(ctx context.Context, repo *git.Repo, logLimit int) gitData {
-	var data gitData
-	if status, err := repo.Status(ctx); err != nil {
-		data.Err = err.Error()
-	} else {
-		data.Status = status
+	if repo == nil || repo.Runner == nil {
+		return gitData{Err: git.ErrNoRunner.Error()}
 	}
-	if stat, err := repo.DiffStat(ctx); err != nil {
-		if data.Err == "" {
-			data.Err = err.Error()
-		}
-	} else {
-		data.Stat = stat
-	}
-	if log, err := repo.Log(ctx, logLimit); err != nil {
-		if data.Err == "" {
-			data.Err = err.Error()
-		}
-	} else {
-		data.Log = log
-	}
-	if worktrees, err := repo.Worktrees(ctx); err == nil {
-		data.Worktrees = worktrees
-	}
-	if branches, err := repo.Branches(ctx); err == nil {
-		data.Branches = branches
-	}
-	return data
+	local := host.NewLocalHost("local", repo.Runner, nil, host.Caps{})
+	return fetchGitHost(ctx, local.Git(), host.ProjectRef{Machine: repo.On, Cwd: repo.Cwd}, "", logLimit)
 }
 
 // applyGitResult installs a result only when it belongs to the newest
 // request. This is what makes a run switch ignore the old run's reply.
 func (a *App) applyGitResult(seq int, data gitData) {
-	if seq != a.git.seq {
+	if seq != a.git.seq || !a.gitTargetCurrent(a.git.req.runID) {
 		return
 	}
 	a.git.data = data
 	a.git.loading = false
+	if a.chatIsRemote(a.active()) {
+		a.git.remote.loaded = true
+	}
 	if a.git.selectedCommit.Hash != "" {
 		// A refresh reads the commit patch again, as it does a file's.
 		a.loadGitCommitDiff()
@@ -651,10 +632,6 @@ func (a *App) selectGitEntry(path string) {
 // and closes it again on a second click. It is the third exclusive choice:
 // it clears the file and commit selections, which clear it in turn.
 func (a *App) selectGitAll() {
-	if a.remoteGitReadOnly() {
-		// The host protocol has no whole-tree diff RPC in this version.
-		return
-	}
 	if a.git.allChanges {
 		a.git.allChanges = false
 		a.git.selectedRow = -1
@@ -699,7 +676,7 @@ func (a *App) selectGitCommit(commit git.Commit) {
 // project base. The Git selection and its patch are untouched, so returning
 // to the Git tab finds them as they were.
 func (a *App) openGitFileInFiles(e git.Entry) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		// A remote entry's path is project-relative, not a local path; the
 		// Files tab already browses the same host project.
 		return
@@ -740,12 +717,6 @@ func (a *App) loadGitDiff() {
 	if !a.git.open {
 		return
 	}
-	// A remote chat's patch comes from its host's git.diff, never from a
-	// local repository.
-	if a.chatIsRemote(a.active()) {
-		a.loadRemoteGitDiff()
-		return
-	}
 	if a.git.selectedCommit.Hash != "" {
 		a.loadGitCommitDiff()
 		return
@@ -770,10 +741,11 @@ func (a *App) loadGitDiff() {
 		runID:   a.git.req.runID,
 		on:      a.git.req.on,
 		cwd:     a.git.req.cwd,
+		repo:    a.git.req.repo,
 		entry:   entry,
 		context: a.git.contextLines,
 	}
-	if a.gitExec() == nil || a.git.diffReq.runID == "" {
+	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -809,15 +781,7 @@ func (a *App) loadGitCommitDiff() {
 		commit:  commit.Hash,
 		context: a.git.contextLines,
 	}
-	if a.chatIsRemote(a.active()) {
-		if a.git.diffBusy {
-			a.git.diffPending = true
-			return
-		}
-		a.startRemoteGitDiffLoad()
-		return
-	}
-	if a.gitExec() == nil || a.git.diffReq.runID == "" {
+	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -846,10 +810,11 @@ func (a *App) loadGitWorktreeDiff() {
 		runID:      a.git.req.runID,
 		on:         a.git.req.on,
 		cwd:        a.git.req.cwd,
+		repo:       a.git.req.repo,
 		allChanges: true,
 		context:    a.git.contextLines,
 	}
-	if a.gitExec() == nil || a.git.diffReq.runID == "" {
+	if _, _, ok := a.gitReadSource(a.git.diffReq.runID, a.git.diffReq.on, a.git.diffReq.cwd, a.git.diffReq.repo); !ok || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -861,16 +826,16 @@ func (a *App) loadGitWorktreeDiff() {
 	a.startGitDiffLoad()
 }
 
-// startGitDiffLoad reads the selected file's or commit's patch in one
-// goroutine. It never holds a ui.Element; the result comes back as plain
-// data through submit.
+// startGitDiffLoad reads the selected file's, commit's or whole-tree patch
+// through the target host in one goroutine. It never holds a ui.Element; the
+// result comes back as plain data through submit.
 func (a *App) startGitDiffLoad() {
 	if !a.git.open || a.git.diffBusy {
 		return
 	}
 	req := a.git.diffReq
-	client := a.gitExec()
-	if client == nil || req.runID == "" {
+	gitHost, ref, ok := a.gitReadSource(req.runID, req.on, req.cwd, req.repo)
+	if !ok || req.runID == "" {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
@@ -878,22 +843,21 @@ func (a *App) startGitDiffLoad() {
 
 	a.git.diffBusy = true
 	a.git.diffPending = false
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	repo := git.New(runner, req.on, req.cwd)
-	repo.ContextLines = req.context
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
 		if req.commit != "" {
-			d, err := repo.CommitDiff(ctx, req.commit)
-			msg := ""
-			if err != nil {
-				msg = err.Error()
-			}
+			res, err := gitHost.CommitDiff(ctx, ref, req.repo, req.commit, req.context)
+			d, msg := gitCommitDiffFromHost(res, err)
+			unsupported := remoteUnsupported(err)
 			a.submit(func() {
 				a.git.diffBusy = false
-				a.applyGitCommitResult(req.seq, d, msg)
+				if unsupported {
+					a.applyGitCommitUnsupported(req.seq)
+				} else {
+					a.applyGitCommitResult(req.seq, d, msg)
+				}
 				if a.git.diffPending {
 					a.git.diffPending = false
 					a.startGitDiffLoad()
@@ -901,17 +865,14 @@ func (a *App) startGitDiffLoad() {
 			})
 			return
 		}
-		var fd git.FileDiff
+		var res host.FileDiffResult
 		var err error
 		if req.allChanges {
-			fd, err = repo.WorktreeDiff(ctx)
+			res, err = gitHost.WorktreeDiff(ctx, ref, req.repo, req.context)
 		} else {
-			fd, err = repo.FileDiff(ctx, req.entry)
+			res, err = gitHost.FileDiff(ctx, ref, req.repo, host.Entry(req.entry), req.context)
 		}
-		msg := ""
-		if err != nil {
-			msg = err.Error()
-		}
+		fd, msg := gitFileDiffFromHost(res, req.entry, err)
 		a.submit(func() {
 			a.git.diffBusy = false
 			a.applyGitDiffResult(req.seq, fd, msg)
@@ -923,11 +884,35 @@ func (a *App) startGitDiffLoad() {
 	}()
 }
 
+// remoteUnsupported reports that the host has no such method. It is the one
+// per-method answer still handled quietly, for a host from before the
+// interface version gate; an outdated host gets one upgrade prompt instead.
+func remoteUnsupported(err error) bool {
+	var protocolErr *remote.ProtocolError
+	return errors.As(err, &protocolErr) && protocolErr.Code == "unsupported"
+}
+
+// applyGitCommitUnsupported clears a commit selection the host cannot serve,
+// leaving the history a read-only list with a quiet reason instead of an
+// error banner.
+func (a *App) applyGitCommitUnsupported(seq int) {
+	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
+		return
+	}
+	a.git.selectedCommit = git.Commit{}
+	a.git.selectedCommitRow = -1
+	a.git.commitDiff = git.Diff{}
+	a.git.diffErr = ""
+	a.git.diffLoading = false
+	a.git.sections = nil
+	a.git.commitNote = remoteCommitUnsupportedNote(a.git.remote.target.host)
+}
+
 // applyGitDiffResult installs a patch only when it belongs to the newest
 // selection. Switching files, changing run and closing the panel each bump
 // diffSeq, so their replies are dropped here.
 func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
-	if seq != a.git.diffSeq {
+	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
 	}
 	a.git.diff = fd
@@ -946,7 +931,7 @@ func (a *App) applyGitDiffResult(seq int, fd git.FileDiff, errText string) {
 // newest selection. Switching commits or files, changing run and closing
 // the panel each bump diffSeq, so their replies are dropped here.
 func (a *App) applyGitCommitResult(seq int, d git.Diff, errText string) {
-	if seq != a.git.diffSeq {
+	if seq != a.git.diffSeq || !a.gitTargetCurrent(a.git.diffReq.runID) {
 		return
 	}
 	a.git.commitDiff = d
@@ -1001,10 +986,6 @@ func (a *App) loadGitLog() {
 	if !a.git.open {
 		return
 	}
-	if a.chatIsRemote(a.active()) {
-		a.loadRemoteGit()
-		return
-	}
 	if a.git.req.runID == "" {
 		return
 	}
@@ -1015,9 +996,10 @@ func (a *App) loadGitLog() {
 		runID: a.git.req.runID,
 		on:    a.git.req.on,
 		cwd:   a.git.req.cwd,
+		repo:  a.git.req.repo,
 		limit: a.currentLogLimit(),
 	}
-	if a.gitExec() == nil || a.git.logReq.runID == "" {
+	if _, _, ok := a.gitReadSource(a.git.logReq.runID, a.git.logReq.on, a.git.logReq.cwd, a.git.logReq.repo); !ok || a.git.logReq.runID == "" {
 		a.git.logPending = false
 		a.git.logLoading = false
 		return
@@ -1036,8 +1018,8 @@ func (a *App) startGitLogLoad() {
 		return
 	}
 	req := a.git.logReq
-	client := a.gitExec()
-	if client == nil || req.runID == "" {
+	gitHost, ref, ok := a.gitReadSource(req.runID, req.on, req.cwd, req.repo)
+	if !ok || req.runID == "" {
 		a.git.logPending = false
 		a.git.logLoading = false
 		return
@@ -1045,16 +1027,27 @@ func (a *App) startGitLogLoad() {
 
 	a.git.logBusy = true
 	a.git.logPending = false
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	repo := git.New(runner, req.on, req.cwd)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		log, err := repo.Log(ctx, req.limit)
+		res, err := gitHost.Status(ctx, ref, req.repo, req.limit)
+		log := git.Log{}
 		msg := ""
 		if err != nil {
 			msg = err.Error()
+		} else {
+			for _, commit := range res.Log {
+				log.Commits = append(log.Commits, git.Commit{
+					Hash:    commit.Hash,
+					Short:   commit.Short,
+					Subject: commit.Subject,
+					Author:  commit.Author,
+					Time:    commit.TimeMS / 1000,
+				})
+			}
+			log.Truncated = res.Truncated
+			msg = res.Error
 		}
 		a.submit(func() {
 			a.git.logBusy = false
@@ -1070,7 +1063,7 @@ func (a *App) startGitLogLoad() {
 // applyGitLogResult installs a page only when it belongs to the newest
 // request, so a target switch or a close drops a page still in flight.
 func (a *App) applyGitLogResult(seq int, log git.Log, errText string) {
-	if seq != a.git.logSeq {
+	if seq != a.git.logSeq || !a.gitTargetCurrent(a.git.logReq.runID) {
 		return
 	}
 	a.git.logLoading = false
@@ -1296,9 +1289,9 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
 					Tooltip("状态输出已截断")
 			}
-			if a.remoteGitReadOnly() {
+			if !a.gitCanWrite() {
 				a.remoteReadOnlyBadge(c, "git remote read-only",
-					"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
+					"远端 host 当前只提供读取；暂存、提交、推送与 Review 在这里不可用")
 			} else if width >= 360 {
 				// The default 380 DIP pane has room for the totals; a narrow
 				// pane keeps the branch and Review instead of clipping both.
@@ -1339,7 +1332,7 @@ func gitStatCounts(text string) (add, del string) {
 // the review page is open, where the rail and the page's own return action
 // take over, and on a remote host, whose panel is read-only.
 func (a *App) gitReviewHeaderButton(c *ui.Context) {
-	if a.git.review.open || a.remoteGitReadOnly() {
+	if a.git.review.open || !a.gitCanWrite() {
 		return
 	}
 	t := c.Theme()
@@ -1389,7 +1382,7 @@ func (a *App) gitMorePanel(c *ui.Context) {
 	staged := len(a.stagedGitEntries())
 	ui.Scroll(c).MaxHeight(460).Children(func() {
 		ui.Column(c).Width(230).Gap(1).Children(func() {
-			if !a.remoteGitReadOnly() {
+			if a.gitCanWrite() {
 				commitTip := "提交已暂存的改动"
 				if staged == 0 {
 					commitTip = "先暂存改动"
@@ -1407,7 +1400,7 @@ func (a *App) gitMorePanel(c *ui.Context) {
 			a.gitMoreRow(c, iconClock, "git history", "历史", "查看提交历史", false, func() {
 				a.git.historyTab = true
 			})
-			if !a.remoteGitReadOnly() {
+			if a.gitCanWrite() {
 				a.gitMoreRow(c, iconGitSync, "git sync fetch", "获取",
 					"更新远程分支引用，不改动工作区", busy, a.startGitFetch)
 				a.gitMoreRow(c, iconGitSync, "git sync pull", "拉取",
@@ -1515,7 +1508,7 @@ func (a *App) gitMoreRow(c *ui.Context, ic *ui.SVG, label, text, tip string, dis
 // refreshGitPanel is the header's refresh: a remote tab rediscoveries and
 // re-reads the host, while a local tab rescans the machine's repositories.
 func (a *App) refreshGitPanel() {
-	if a.remoteGitReadOnly() {
+	if a.chatIsRemote(a.active()) {
 		// An explicit refresh is the recovery path for a discovery that
 		// failed or timed out; the once-per-epoch rule still holds otherwise.
 		a.resetRemoteGitRepositories()
@@ -1776,16 +1769,29 @@ func worktreeName(w git.Worktree) string {
 // keeps the selected file or commit, whose patch is read again from the
 // new directory, and reloads status, stat and log.
 func (a *App) selectGitWorktree(path string) {
-	if a.remoteGitReadOnly() {
-		// Worktree switching reads the local repository; a remote tab has
-		// no worktree RPC and stays on the host's project.
+	if path == "" {
+		return
+	}
+	if current, ok := a.currentWorktree(); ok && samePath(path, current.Path) {
+		return
+	}
+	if a.chatIsRemote(a.active()) {
+		target, ok := a.remoteGitPanelTarget()
+		if !ok {
+			return
+		}
+		// A remote worktree's path is absolute on the host, so it becomes the
+		// read's repository target; empty means the project's own checkout.
+		if samePath(path, a.git.repositories.selected) || samePath(path, a.git.repositories.base.cwd) {
+			path = ""
+		}
+		a.git.worktreePath = path
+		a.git.worktreeID = remoteGitRunID(target)
+		a.loadGit()
 		return
 	}
 	base, ok := a.gitBaseTarget()
-	if !ok || path == "" {
-		return
-	}
-	if current, ok := a.gitTarget(); ok && samePath(path, current.cwd) {
+	if !ok {
 		return
 	}
 	repoPath := base.cwd
@@ -2049,7 +2055,7 @@ func (a *App) gitBranchName() string {
 // list and the worktree list follow the new branch. A failure keeps every
 // section as it was and puts git's stderr in the notice under the header.
 func (a *App) switchGitBranch(name string) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || name == "" || a.git.branchSwitching || a.git.write.busy {
@@ -2098,7 +2104,7 @@ func (a *App) switchGitBranch(name string) {
 // openGitBranchCreate opens the new branch dialog. It is reachable from the
 // branch popup's foot while no other write runs.
 func (a *App) openGitBranchCreate() {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
@@ -2136,7 +2142,7 @@ func (a *App) submitGitBranchCreate() {
 // branch and one checked out in any worktree are never offered: neither can
 // be deleted from here.
 func (a *App) requestGitBranchDelete(name string) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || name == "" || a.git.write.busy || a.git.branchSwitching {
@@ -2189,7 +2195,7 @@ func (a *App) confirmGitBranchDelete(force bool) {
 // openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
 // branch, whose name the person types, and a path derived from it.
 func (a *App) openGitWorktreeCreate() {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
@@ -2243,7 +2249,7 @@ func (a *App) submitGitWorktreeCreate() {
 // requestGitWorktreeRemove asks before a linked worktree leaves. The main
 // worktree and the one the panel shows are never offered.
 func (a *App) requestGitWorktreeRemove(path string) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
@@ -2336,7 +2342,7 @@ func (a *App) resetGitWrite() {
 // is set; a dialog that owns its error passes false and shows the callback's
 // text itself.
 func (a *App) runGitWrite(run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		// One funnel for every write: a remote host has no write RPC in
 		// this version, so no git command may run on this machine either.
 		return
@@ -2436,7 +2442,7 @@ func (a *App) unstageAllGit() {
 // openGitCommit opens the commit dialog only when something is staged; the
 // header button is disabled in that case too, so 先暂存改动 is the answer.
 func (a *App) openGitCommit() {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching || len(a.stagedGitEntries()) == 0 {
@@ -2473,7 +2479,7 @@ func (a *App) submitGitCommit() {
 // openGitStashConfirm asks before the tracked working-tree changes leave
 // for the stash.
 func (a *App) openGitStashConfirm() {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
@@ -2499,7 +2505,7 @@ func (a *App) confirmGitStash() {
 // restored. Untracked files have no such content to restore, so they never
 // reach the question.
 func (a *App) requestGitDiscard(path string) {
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		return
 	}
 	if !a.git.open || path == "" || a.git.write.busy || a.git.branchSwitching {
@@ -3139,6 +3145,20 @@ func (a *App) gitPanelBody(c *ui.Context) {
 				a.gitReviewView(c)
 				return
 			}
+			if a.gitHostNeedsUpgrade() {
+				// One prompt for the whole panel: an older host is not probed
+				// feature by feature.
+				a.gitEmptyState(c, "host 版本过旧",
+					"对方主机的 jijm 版本过旧，升级后才能使用 Git 面板")
+				return
+			}
+			if a.gitHostMissingDomain() {
+				// A same-version host that does not serve Git disables this
+				// panel as a whole, with the reason, instead of degrading each
+				// control separately.
+				a.gitEmptyState(c, "该主机未提供 Git", "对方主机没有提供 Git 面板")
+				return
+			}
 			if a.git.req.runID == "" {
 				a.gitEmptyState(c, "选择一个运行或项目", "在左侧选择运行或项目后查看变更")
 				return
@@ -3196,7 +3216,7 @@ func (a *App) gitNarrowBody(c *ui.Context) {
 // needs a message.
 func (a *App) gitChangesActions(c *ui.Context) {
 	t := c.Theme()
-	if a.remoteGitReadOnly() {
+	if !a.gitCanWrite() {
 		// No stage, commit or stash RPC exists on the host protocol yet, so
 		// the whole action band becomes one quiet read-only sentence.
 		ui.Row(c).FillWidth().Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).
@@ -3304,12 +3324,9 @@ func (a *App) gitChangesView(c *ui.Context) {
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("git change list").Children(func() {
 		ui.Column(c).FillWidth().Padding(6, 10, 10, 10).Gap(2).Children(func() {
-			if !a.remoteGitReadOnly() {
-				// The host has no whole-tree diff RPC in this version.
-				a.gitAllChangesRow(c, entries)
-				if a.git.allChanges {
-					a.gitChangeInlinePatch(c, "全部改动", "")
-				}
+			a.gitAllChangesRow(c, entries)
+			if a.git.allChanges {
+				a.gitChangeInlinePatch(c, "全部改动", "")
 			}
 			for _, e := range entries {
 				a.gitChangeRow(c, e, !a.git.allChanges && e.Path == a.git.selectedPath)
@@ -3379,7 +3396,7 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 			Text: name, Font: "monospace", Size: 11.5, Color: t.Text,
 		})
 		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
-		if a.remoteGitReadOnly() {
+		if !a.gitCanWrite() {
 			// A remote row is a reading row: its actions would all run
 			// against a local path or a local repository.
 			return

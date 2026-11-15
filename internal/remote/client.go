@@ -108,6 +108,15 @@ type callResult struct {
 	err    error
 }
 
+// ServerHello is what the host announced in its hello event. HostAPI and
+// Domains are the host interface contract: a host that predates them leaves
+// both zero, which the client reads as "older than this build requires".
+type ServerHello struct {
+	ServerVersion string `json:"server_version"`
+	HostAPI       int    `json:"host_api"`
+	Domains       uint32 `json:"domains"`
+}
+
 // Client is an authenticated connection to a remote jijm host. Call is safe
 // for concurrent use; every call gets its own request id and response. The
 // frame loop owns reading; Done and Err report why it stopped.
@@ -126,6 +135,8 @@ type Client struct {
 	closed      bool
 	intentional bool
 	loopErr     error
+	hello       ServerHello
+	helloSeen   bool
 
 	events    chan Event
 	done      chan struct{}
@@ -358,6 +369,18 @@ func (c *Client) Err() error {
 	return c.loopErr
 }
 
+// Hello is the last hello event's host contract, and whether one arrived.
+// Panels read it to decide a single upgrade prompt and one disabled state per
+// domain, without probing methods.
+func (c *Client) Hello() (ServerHello, bool) {
+	if c == nil {
+		return ServerHello{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hello, c.helloSeen
+}
+
 // Call sends one id-tagged request and decodes its response into result. It
 // is safe for concurrent callers. params may be nil; result may be nil when
 // the caller ignores the response. The configured RequestTimeout (and the
@@ -495,6 +518,14 @@ func (c *Client) dispatch(plaintext []byte) {
 		return
 	}
 	if envelope.Event != "" {
+		if envelope.Event == "hello" {
+			var hello ServerHello
+			if err := json.Unmarshal(envelope.Data, &hello); err == nil {
+				c.mu.Lock()
+				c.hello, c.helloSeen = hello, true
+				c.mu.Unlock()
+			}
+		}
 		c.emit(Event{Name: envelope.Event, Data: append(json.RawMessage(nil), envelope.Data...)})
 		return
 	}

@@ -415,13 +415,21 @@ type remoteGitFilesTestFixture struct {
 // with it, with the active chat bound to the host and to a project id.
 func newRemoteGitFilesTestFixture(t *testing.T, addr string) *remoteGitFilesTestFixture {
 	t.Helper()
+	return newRemoteGitFilesTestFixtureHostAPI(t, addr, 0)
+}
+
+// newRemoteGitFilesTestFixtureHostAPI is the same fixture with the host's
+// hello host_api chosen by the test. A negative value omits the field, the
+// way a host from before the field answers.
+func newRemoteGitFilesTestFixtureHostAPI(t *testing.T, addr string, hostAPI int) *remoteGitFilesTestFixture {
+	t.Helper()
 	hostSvc := mustOpenLocalDocs(t, t.TempDir())
 	device, err := remote.NewDevice("Mac client")
 	if err != nil {
 		t.Fatalf("NewDevice: %v", err)
 	}
 	backend := newRemoteGitFilesTestBackend(hostSvc)
-	srv, certPEM := startRemoteGitFilesTestServer(t, hostSvc, backend, device, addr)
+	srv, certPEM := startRemoteGitFilesTestServer(t, hostSvc, backend, device, addr, hostAPI)
 	uri := remoteHostURIForServer(t, srv, certPEM, hostSvc, device)
 
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
@@ -471,7 +479,7 @@ func newRemoteGitFilesTestFixture(t *testing.T, addr string) *remoteGitFilesTest
 
 // startRemoteGitFilesTestServer starts a real listener whose backend is the
 // panel fake, so the link's RPCs reach fixed fixtures.
-func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend remote.Backend, device remote.Device, addr string) (*remote.Server, []byte) {
+func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend remote.Backend, device remote.Device, addr string, hostAPI int) (*remote.Server, []byte) {
 	t.Helper()
 	certPEM, keyPEM, err := remote.GenerateCertificate()
 	if err != nil {
@@ -486,6 +494,7 @@ func startRemoteGitFilesTestServer(t *testing.T, svc *localDocsService, backend 
 		WorkspaceID: svc.WorkspaceID(),
 		HostID:      svc.DeviceID(),
 		HostKind:    "macos",
+		HostAPI:     hostAPI,
 	}, backend, func(fn func()) { fn() })
 	if err := srv.Start(); err != nil {
 		t.Fatalf("server start: %v", err)

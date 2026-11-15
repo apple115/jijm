@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -90,6 +91,13 @@ type remoteChatLink struct {
 	liveRows map[string]map[string]bool
 	snapshot remote.ChatSnapshot
 	closed   bool
+
+	// hostHello, hostAPI and hostDomains are what the host announced in its
+	// hello event. A panel reads them from a git goroutine, so they are
+	// atomic; the UI loop writes them when the event arrives.
+	hostHello   atomic.Bool
+	hostAPI     atomic.Int64
+	hostDomains atomic.Uint32
 
 	// subs are the panels listening to this link's pushed events. They are
 	// registered and unregistered on the UI loop and called there for every
@@ -329,6 +337,22 @@ func (l *remoteChatLink) State() remoteChatState {
 		return remoteChatOffline
 	}
 	return l.state
+}
+
+// Caps is the host interface contract the peer announced in hello. A host
+// that predates the field reports version zero, which every panel reads as
+// "older than this build requires".
+func (l *remoteChatLink) Caps() host.Caps {
+	if l == nil {
+		return host.Caps{}
+	}
+	return host.Caps{Version: int(l.hostAPI.Load()), Domains: l.hostDomains.Load()}
+}
+
+// HelloSeen reports that the current connection's hello event arrived,
+// separating "no contract yet" from an old host's omitted host_api.
+func (l *remoteChatLink) HelloSeen() bool {
+	return l != nil && l.hostHello.Load()
 }
 
 // LastError is the most recent dial, open or transport failure, kept until a
@@ -617,6 +641,17 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
+	}
+	if ev.Name == "hello" {
+		var payload struct {
+			HostAPI int    `json:"host_api"`
+			Domains uint32 `json:"domains"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err == nil {
+			l.hostAPI.Store(int64(payload.HostAPI))
+			l.hostDomains.Store(payload.Domains)
+			l.hostHello.Store(true)
+		}
 	}
 	switch ev.Name {
 	case "chat":

@@ -1,0 +1,244 @@
+// Package host is the app-layer capability interface. A panel asks a Host for
+// one domain at a time; a local target and a remote target answer the same
+// method names with the same types, so a panel never branches on where its
+// data comes from.
+//
+// Batch 1 covers Git only. Files, GitHub, Terminal and Computer still use
+// their older paths; their domain bits exist so a host can say, once, which
+// panels it serves.
+package host
+
+import (
+	"context"
+	"errors"
+)
+
+// HostAPIVersion is the host interface version this client requires. A host
+// reports its version in the hello event. Anything below this is told, once,
+// to upgrade instead of being probed feature by feature. Adding a method or
+// changing a result bumps this value; the client and the host ship in
+// lockstep.
+const HostAPIVersion = 1
+
+// Domain bits name the panels a host serves. A same-version host may omit a
+// domain (a Linux host has no macOS Computer, a host without gh has no
+// GitHub); its panels show one disabled state with the reason.
+const (
+	DomainGit uint32 = 1 << iota
+	DomainFiles
+	DomainGitHub
+	DomainTerminal
+	DomainComputer
+
+	// DomainsAll is every domain this build implements.
+	DomainsAll = DomainGit | DomainFiles | DomainGitHub | DomainTerminal | DomainComputer
+)
+
+// Errors a host implementation returns. The remote server maps them onto the
+// wire codes the client already knows.
+var (
+	// ErrUnknownProject means the host does not serve that project.
+	ErrUnknownProject = errors.New("host: unknown project")
+	// ErrNotReady means the host cannot answer yet, as before a machine
+	// connection exists.
+	ErrNotReady = errors.New("host: not ready")
+	// ErrGitRepoInvalid means a requested repository is not an absolute path
+	// under the project root, or Git does not name it as the worktree
+	// toplevel.
+	ErrGitRepoInvalid = errors.New("host: invalid git repository")
+)
+
+// Caps is what a host can do: its interface version and the domains it
+// serves.
+type Caps struct {
+	Version int    `json:"version"`
+	Domains uint32 `json:"domains"`
+}
+
+// Outdated reports that this client cannot use the host's interface. A host
+// that predates the hello field reports version zero, which is below every
+// version this client accepts.
+func (c Caps) Outdated() bool { return c.Version < HostAPIVersion }
+
+// Has reports whether the host serves one domain. A host that advertises no
+// domains at all is treated as serving every domain: omitting the field is
+// how a same-version host says "no exceptions".
+func (c Caps) Has(domain uint32) bool { return c.Domains == 0 || c.Domains&domain != 0 }
+
+// ProjectRef is the target a panel reads from, not only a project id: the
+// app chooses the LocalHost or one machine's RemoteHost from Machine, and Cwd
+// carries a panel's worktree choice. ProjectID and RunID are the two
+// selections the Git panel already follows.
+type ProjectRef struct {
+	ProjectID string
+	RunID     string
+	Machine   string
+	Cwd       string
+}
+
+// Host is one machine this app can read from.
+type Host interface {
+	ID() string
+	Caps() Caps
+	Git() Git
+}
+
+// Git is the Git domain. Every method is synchronous; the UI calls it on a
+// background goroutine and submits the result back to the UI thread.
+//
+// Repo is an absolute path on the host; empty means the project root.
+// Status reads a working-tree state with a history page of limit commits
+// (zero keeps the default, larger requests are clamped). Worktrees and
+// Branches are best-effort reads, as the local panel has always treated
+// them. CanWrite gates every mutating entry point: this version's remote
+// hosts answer false, so a remote panel can never stage, commit or push into
+// a repository on this machine.
+type Git interface {
+	Repos(ctx context.Context, project ProjectRef) (ReposResult, error)
+	Status(ctx context.Context, project ProjectRef, repo string, limit int) (StatusResult, error)
+	Worktrees(ctx context.Context, project ProjectRef, repo string) (WorktreesResult, error)
+	Branches(ctx context.Context, project ProjectRef, repo string) (BranchesResult, error)
+	FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error)
+	CommitDiff(ctx context.Context, project ProjectRef, repo, hash string, contextLines int) (DiffResult, error)
+	WorktreeDiff(ctx context.Context, project ProjectRef, repo string, contextLines int) (FileDiffResult, error)
+	CanWrite() bool
+}
+
+// Entry is one porcelain v1 status row. Orig is the previous path of a
+// rename or copy and is omitted otherwise.
+type Entry struct {
+	X    string `json:"x"`
+	Y    string `json:"y"`
+	Path string `json:"path"`
+	Orig string `json:"orig,omitempty"`
+}
+
+// Text is one block of Git output. Truncated says the text was cut before it
+// could exceed one protocol frame; Note explains an empty text that still has
+// something to say, as an untracked directory.
+type Text struct {
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"`
+	Note      string `json:"note,omitempty"`
+}
+
+// CommitSummary is one row of the recent history. TimeMS is Unix
+// milliseconds, the wire's unit; the panel converts to seconds.
+type CommitSummary struct {
+	Hash    string `json:"hash"`
+	Short   string `json:"short"`
+	Subject string `json:"subject"`
+	Author  string `json:"author"`
+	TimeMS  int64  `json:"time_ms"`
+}
+
+// StatusResult is one project's working-tree state with one page of history.
+// Error carries the first command failure's text; the other sections still
+// fill, exactly as the local Git panel has always behaved.
+type StatusResult struct {
+	ProjectID    string          `json:"project_id"`
+	Branch       string          `json:"branch"`
+	Upstream     string          `json:"upstream,omitempty"`
+	UpstreamGone bool            `json:"upstream_gone,omitempty"`
+	Detached     bool            `json:"detached,omitempty"`
+	NoCommits    bool            `json:"no_commits,omitempty"`
+	Ahead        int             `json:"ahead"`
+	Behind       int             `json:"behind"`
+	Changed      int             `json:"changed"`
+	Untracked    int             `json:"untracked"`
+	Truncated    bool            `json:"truncated,omitempty"`
+	Entries      []Entry         `json:"entries"`
+	Stat         Text            `json:"stat"`
+	Log          []CommitSummary `json:"log"`
+	Error        string          `json:"error,omitempty"`
+}
+
+// FileDiffResult is one status entry's patch, split by where the change is.
+// A whole-working-tree read also carries its untracked files here, so a
+// remote read shows exactly what a local one does.
+type FileDiffResult struct {
+	Path             string           `json:"path"`
+	Untracked        bool             `json:"untracked,omitempty"`
+	Staged           Text             `json:"staged"`
+	Work             Text             `json:"work"`
+	UntrackedEntries []UntrackedEntry `json:"untracked_entries,omitempty"`
+	Error            string           `json:"error,omitempty"`
+}
+
+// UntrackedEntry is one untracked path of a whole-working-tree read. A
+// directory has no patch: Dir is true and Diff.Note says why.
+type UntrackedEntry struct {
+	Path string `json:"path"`
+	Dir  bool   `json:"dir,omitempty"`
+	Diff Text   `json:"diff"`
+}
+
+// DiffResult is one commit's patch. Error carries the failed read's text, as
+// git.diff does for a file.
+type DiffResult struct {
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"`
+	Note      string `json:"note,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// CommitResult is the wire shape of one commit patch. The Git interface
+// returns a DiffResult; the remote server wraps it in this shape so the
+// existing git.commit response is unchanged.
+type CommitResult struct {
+	ProjectID string `json:"project_id"`
+	Hash      string `json:"hash"`
+	Patch     Text   `json:"patch"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ReposResult is one project's repository discovery. Root is the project's
+// resolved path on the host. Paths are the absolute repository roots found
+// under it, sorted; a project that is itself a repository reports that root.
+// Limited says discovery stopped at its scan bounds. Error carries a
+// discovery failure's text; the paths found so far remain.
+type ReposResult struct {
+	ProjectID string   `json:"project_id"`
+	Root      string   `json:"root"`
+	Paths     []string `json:"paths"`
+	Limited   bool     `json:"limited,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// Worktree is one entry of git worktree list --porcelain. Main marks the
+// first one, which is the worktree a clone starts with.
+type Worktree struct {
+	Path     string `json:"path"`
+	Head     string `json:"head,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Detached bool   `json:"detached,omitempty"`
+	Bare     bool   `json:"bare,omitempty"`
+	Locked   bool   `json:"locked,omitempty"`
+	Prunable bool   `json:"prunable,omitempty"`
+	Main     bool   `json:"main,omitempty"`
+}
+
+// Branch is one local branch. Current marks the branch HEAD is on; Upstream
+// is its short upstream name, empty when the branch tracks nothing.
+type Branch struct {
+	Name     string `json:"name"`
+	Current  bool   `json:"current,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+}
+
+// WorktreesResult is every worktree of a repository, the main one first. A
+// failed command leaves the list empty and puts its text in Error; the panel
+// hides the selector without touching the other sections.
+type WorktreesResult struct {
+	ProjectID string     `json:"project_id"`
+	Worktrees []Worktree `json:"worktrees"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// BranchesResult is every local branch, the current one marked. It is best
+// effort as WorktreesResult is.
+type BranchesResult struct {
+	ProjectID string   `json:"project_id"`
+	Branches  []Branch `json:"branches"`
+	Error     string   `json:"error,omitempty"`
+}

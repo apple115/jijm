@@ -1,0 +1,293 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"jijm/internal/git"
+)
+
+// fixtureRunner answers the Git commands a read issues, so both hosts can be
+// fed the same repository state with no checkout on disk.
+type fixtureRunner struct {
+	calls []string
+}
+
+func (f *fixtureRunner) Exec(_ context.Context, on, cwd string, argv []string) (git.Result, error) {
+	line := strings.Join(argv, " ")
+	f.calls = append(f.calls, on+" "+cwd+" "+line)
+	switch {
+	case strings.Contains(line, " status "):
+		return git.Result{Stdout: "## feat/parity...origin/feat/parity [ahead 2]\x00 M src/app.go\x00?? notes.md\x00"}, nil
+	case strings.Contains(line, " diff --stat "):
+		return git.Result{Stdout: " src/app.go | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"}, nil
+	case strings.Contains(line, " log "):
+		return git.Result{Stdout: "aaaabbbbccccdddd\x1faaaabbb\x1fAda\x1f1762764001\x1fada@example.com\x1f\x1fHEAD -> feat/parity\x1fremote commit\n"}, nil
+	case strings.Contains(line, "worktree list"):
+		return git.Result{Stdout: "worktree /work\nHEAD aaaabbbbccccdddd\nbranch refs/heads/feat/parity\n\nworktree /work-topic\nHEAD bbbbccccdddd0000\nbranch refs/heads/topic\n\n"}, nil
+	case strings.Contains(line, "branch "):
+		return git.Result{Stdout: "*\x00feat/parity\x00origin/feat/parity\x00\n \x00topic\x00\x00\n"}, nil
+	case strings.Contains(line, " diff --cached "):
+		return git.Result{Stdout: "diff --git a/src/app.go b/src/app.go\n--- a/src/app.go\n+++ b/src/app.go\n@@ -1 +1 @@\n-old\n+new\n"}, nil
+	case strings.Contains(line, " show "):
+		return git.Result{Stdout: "diff --git a/src/app.go b/src/app.go\n--- a/src/app.go\n+++ b/src/app.go\n@@ -1 +1 @@\n-old\n+new\n"}, nil
+	case strings.Contains(line, " rev-parse --show-toplevel"):
+		if strings.Contains(cwd, "not-a-repo") {
+			return git.Result{Stderr: "fatal: not a git repository\n", Code: 128}, nil
+		}
+		return git.Result{Stdout: cwd + "\n"}, nil
+	case strings.Contains(line, " ls "):
+		return git.Result{Stdout: ".git\nsrc/\n"}, nil
+	default:
+		return git.Result{Stderr: "unexpected " + line, Code: 1}, nil
+	}
+}
+
+// directLink answers a RemoteHost's calls from the same LocalHost, with the
+// wire's JSON round trip, so the test proves the remote mapping and the local
+// read agree without a network.
+type directLink struct {
+	host  *LocalHost
+	calls []string
+}
+
+func (l *directLink) Call(ctx context.Context, method string, params, result any) error {
+	l.calls = append(l.calls, method)
+	p, _ := params.(map[string]any)
+	projectID, _ := p["project_id"].(string)
+	repo, _ := p["repo"].(string)
+	ref := ProjectRef{ProjectID: projectID, Cwd: "/work"}
+	switch method {
+	case "git.repos":
+		res, err := l.host.Git().Repos(ctx, ref)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	case "git.status":
+		limit, _ := p["limit"].(int)
+		res, err := l.host.Git().Status(ctx, ref, repo, limit)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	case "git.worktrees":
+		res, err := l.host.Git().Worktrees(ctx, ref, repo)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	case "git.branches":
+		res, err := l.host.Git().Branches(ctx, ref, repo)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	case "git.diff":
+		entry, _ := decodeEntry(p["entry"])
+		contextLines, _ := p["context"].(int)
+		res, err := l.host.Git().FileDiff(ctx, ref, repo, entry, contextLines)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	case "git.commit":
+		hash, _ := p["hash"].(string)
+		contextLines, _ := p["context"].(int)
+		res, err := l.host.Git().CommitDiff(ctx, ref, repo, hash, contextLines)
+		if err != nil {
+			return err
+		}
+		return decodeVia(CommitResult{
+			ProjectID: projectID, Hash: hash,
+			Patch: Text{Text: res.Text, Truncated: res.Truncated, Note: res.Note},
+			Error: res.Error,
+		}, result)
+	case "git.worktree":
+		contextLines, _ := p["context"].(int)
+		res, err := l.host.Git().WorktreeDiff(ctx, ref, repo, contextLines)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
+	}
+	return ErrNotReady
+}
+
+// decodeVia sends one value through JSON, like the wire does.
+func decodeVia(in, out any) error {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func decodeEntry(v any) (Entry, bool) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return Entry{}, false
+	}
+	var entry Entry
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return Entry{}, false
+	}
+	return entry, true
+}
+
+// equalJSON compares two results the way the wire would carry them.
+func equalJSON(t *testing.T, a, b any) bool {
+	t.Helper()
+	return reflect.DeepEqual(a, b)
+}
+
+// TestLocalAndRemoteHostsAgree feeds one fixture to both implementations and
+// requires identical results from every Git read.
+func TestLocalAndRemoteHostsAgree(t *testing.T) {
+	ctx := context.Background()
+	runner := &fixtureRunner{}
+	local := NewLocalHost("local", runner, nil, Caps{})
+	remote := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostAPIVersion, Domains: DomainsAll})
+	ref := ProjectRef{ProjectID: "proj", Machine: "", Cwd: "/work"}
+
+	localRepos, err := local.Git().Repos(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteRepos, err := remote.Git().Repos(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localRepos, remoteRepos) {
+		t.Fatalf("repos local=%+v remote=%+v", localRepos, remoteRepos)
+	}
+
+	localStatus, err := local.Git().Status(ctx, ref, "", DefaultLogLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteStatus, err := remote.Git().Status(ctx, ref, "", DefaultLogLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localStatus, remoteStatus) {
+		t.Fatalf("status local=%+v remote=%+v", localStatus, remoteStatus)
+	}
+	if localStatus.Branch != "feat/parity" || len(localStatus.Entries) != 2 || len(localStatus.Log) != 1 {
+		t.Fatalf("fixture status = %+v", localStatus)
+	}
+	if localStatus.Log[0].TimeMS != 1762764001000 {
+		t.Fatalf("log time = %d, want Unix milliseconds", localStatus.Log[0].TimeMS)
+	}
+
+	localWorktrees, err := local.Git().Worktrees(ctx, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteWorktrees, err := remote.Git().Worktrees(ctx, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localWorktrees, remoteWorktrees) || len(localWorktrees.Worktrees) != 2 {
+		t.Fatalf("worktrees local=%+v remote=%+v", localWorktrees, remoteWorktrees)
+	}
+
+	localBranches, err := local.Git().Branches(ctx, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteBranches, err := remote.Git().Branches(ctx, ref, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localBranches, remoteBranches) || len(localBranches.Branches) != 2 {
+		t.Fatalf("branches local=%+v remote=%+v", localBranches, remoteBranches)
+	}
+
+	entry := Entry{X: "M", Y: " ", Path: "src/app.go"}
+	localDiff, err := local.Git().FileDiff(ctx, ref, "", entry, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteDiff, err := remote.Git().FileDiff(ctx, ref, "", entry, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localDiff, remoteDiff) {
+		t.Fatalf("file diff local=%+v remote=%+v", localDiff, remoteDiff)
+	}
+
+	localCommit, err := local.Git().CommitDiff(ctx, ref, "", "aaaabbbbccccdddd", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteCommit, err := remote.Git().CommitDiff(ctx, ref, "", "aaaabbbbccccdddd", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localCommit, remoteCommit) {
+		t.Fatalf("commit diff local=%+v remote=%+v", localCommit, remoteCommit)
+	}
+
+	localTree, err := local.Git().WorktreeDiff(ctx, ref, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteTree, err := remote.Git().WorktreeDiff(ctx, ref, "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalJSON(t, localTree, remoteTree) {
+		t.Fatalf("worktree diff local=%+v remote=%+v", localTree, remoteTree)
+	}
+}
+
+// TestRemoteHostCannotWrite pins the capability gate: the remote Git domain
+// never reports write access, while the local one does.
+func TestRemoteHostCannotWrite(t *testing.T) {
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	remote := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostAPIVersion, Domains: DomainsAll})
+	if remote.Git().CanWrite() {
+		t.Fatal("remote Git domain reports CanWrite true")
+	}
+	if !local.Git().CanWrite() {
+		t.Fatal("local Git domain reports CanWrite false")
+	}
+}
+
+// TestCapsMinimumVersion pins the hello contract's client side: a host with no
+// host_api (version zero) is outdated, and an omitted domain list means every
+// domain is served.
+func TestCapsMinimumVersion(t *testing.T) {
+	old := Caps{}
+	if !old.Outdated() {
+		t.Fatal("a host without host_api is not outdated")
+	}
+	current := Caps{Version: HostAPIVersion, Domains: DomainsAll}
+	if current.Outdated() {
+		t.Fatal("the current host api reads as outdated")
+	}
+	if !current.Has(DomainGit) {
+		t.Fatal("the current host does not serve Git")
+	}
+	if !old.Has(DomainGit) {
+		t.Fatal("an omitted domain list must mean every domain")
+	}
+	if (Caps{Version: HostAPIVersion, Domains: DomainFiles}).Has(DomainGit) {
+		t.Fatal("a host without the Git bit reports it serves Git")
+	}
+}
+
+// TestReposRejectsRepositoryOutsideProject keeps the server-side boundary:
+// a remote read may not name a repository outside the project root.
+func TestReposRejectsRepositoryOutsideProject(t *testing.T) {
+	ctx := context.Background()
+	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
+	_, err := local.Git().Status(ctx, ProjectRef{Cwd: "/work"}, "/elsewhere", 0)
+	if err == nil || !strings.Contains(err.Error(), "outside project") {
+		t.Fatalf("err = %v, want the outside-project refusal", err)
+	}
+}

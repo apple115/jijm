@@ -24,6 +24,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"jijm/internal/computer"
+	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
 
@@ -157,6 +158,14 @@ type Config struct {
 	// hello reports ServerVersion, the constant used by callers that do not
 	// run a packaged app.
 	Version string
+	// HostAPI is the host interface version announced in hello. Zero reports
+	// host.HostAPIVersion, the version this build implements; a negative
+	// value omits the field, which is how a test (or an older build) presents
+	// a host the client must ask to upgrade.
+	HostAPI int
+	// Domains names the panels this host serves. Zero reports every domain
+	// this build implements.
+	Domains uint32
 	// RelayURL and Room report the WSS relay in the hello event and in
 	// pairing links. Both empty means direct connections only.
 	RelayURL string
@@ -477,10 +486,14 @@ func nonNilGitStatus(result GitStatusResult) GitStatusResult {
 	return result
 }
 
-// clampGitDiffResult applies the per-section text cap to one file diff.
+// clampGitDiffResult applies the per-section text cap to one file diff,
+// including every untracked entry of a whole-tree read.
 func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
+	for i := range result.UntrackedEntries {
+		result.UntrackedEntries[i].Diff = clampGitText(result.UntrackedEntries[i].Diff)
+	}
 	return result
 }
 
@@ -1716,6 +1729,16 @@ func (s *Server) serveStream(c *conn, deadline time.Time) {
 		ServerVersion: version, DeviceName: deviceName, SyncEpoch: s.syncEpoch,
 		Relay: relayURL, Room: room,
 	}
+	if s.cfg.HostAPI >= 0 {
+		helloEv.HostAPI = s.cfg.HostAPI
+		if helloEv.HostAPI == 0 {
+			helloEv.HostAPI = host.HostAPIVersion
+		}
+	}
+	helloEv.Domains = s.cfg.Domains
+	if helloEv.Domains == 0 {
+		helloEv.Domains = host.DomainsAll
+	}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
 	}
@@ -2679,6 +2702,15 @@ func (c *conn) handleRequest(req request) {
 	if s.backend == nil {
 		c.respondError(req.ID, "not_ready", "desktop is not ready")
 		return
+	}
+	// A backend that serves Git through the shared host interface registers
+	// LocalHost's methods here, once: adding a method to the domain and its
+	// table entry is the whole server change. Fixture backends keep the older
+	// optional interfaces below.
+	if hb, ok := s.backend.(HostGitBackend); ok {
+		if h := hb.GitHost(); h != nil && c.handleHostGit(req, h) {
+			return
+		}
 	}
 	switch req.Method {
 	case "chat.open":
