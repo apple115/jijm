@@ -9,14 +9,15 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
 // The remote panel adapters (spec 11.2). A chat bound to another host has no
-// local project to read: its Git and Files panels take the same live link
-// the chat uses, ask the host for the project's data, and install it in the
-// existing panel state. The host resolves the project path on its own
-// machine, so nothing here ever joins a local path.
+// local project to read: its Git panel takes the same live link the chat
+// uses and reads through the remote host implementation. The panel state,
+// the loader and the staleness rules are the local ones; only the host behind
+// them differs.
 
 // remotePanelTarget identifies one remote panel's live source: the link it
 // reads through, the chat it follows, and the project the host serves.
@@ -41,10 +42,6 @@ type remoteGitPanel struct {
 	// clears both, so the list is read once per online epoch.
 	reposLoaded bool
 	reposBusy   bool
-	// busy and pending are separate from the local loader's: the two never
-	// share a connection, and a local reply must not release a remote slot.
-	busy    bool
-	pending bool
 }
 
 // remoteChatProject is the active remote chat's project id, empty when the
@@ -84,16 +81,9 @@ func remoteGitRunID(target remotePanelTarget) string {
 	return "remote:" + target.chatID + "\x00" + target.projectID
 }
 
-// remoteGitReadOnly reports whether the Git tab belongs to another host.
-// The host protocol exposes status and diffs but no write RPC in this
-// version, so every write path refuses here and the panel hides what it
-// cannot honour.
-func (a *App) remoteGitReadOnly() bool {
-	return a.git.open && a.chatIsRemote(a.active())
-}
-
 // remoteReadOnlyBadge is the panels' one read-only mark: a lock and a short
-// reason, so a remote tab never looks editable.
+// reason, so a remote tab never looks editable. It is drawn from the target
+// host's CanWrite capability, not from a feature probe.
 func (a *App) remoteReadOnlyBadge(c *ui.Context, label, reason string) {
 	t := c.Theme()
 	ui.Row(c).AlignItems(ui.Center).Gap(4).Shrink(0).Height(24).Padding(0, 7).
@@ -106,7 +96,9 @@ func (a *App) remoteReadOnlyBadge(c *ui.Context, label, reason string) {
 
 // loadRemoteGit starts or queues one host read for the active remote chat.
 // Only the online link is used; an offline link clears the panel instead of
-// keeping older rows that would read as live.
+// keeping older rows that would read as live. Once the target is known the
+// read goes through the shared loader, so a remote panel and a local one
+// install their data the same way.
 func (a *App) loadRemoteGit() {
 	target, ok := a.remoteGitPanelTarget()
 	if !ok {
@@ -149,6 +141,11 @@ func (a *App) loadRemoteGit() {
 	}
 
 	repo := remoteGitRepositoryFor(&a.git.repositories, target)
+	if a.git.worktreePath != "" && a.git.worktreeID == remoteGitRunID(target) {
+		// The worktree selector names another checkout of the same host
+		// repository; its absolute path is the read target.
+		repo = a.git.worktreePath
+	}
 	cwd := a.git.repositories.base.cwd
 	if repo != "" {
 		cwd = repo
@@ -156,12 +153,15 @@ func (a *App) loadRemoteGit() {
 	a.git.seq++
 	a.git.loading = true
 	a.git.pending = false
-	a.git.req = gitRequest{runID: remoteGitRunID(target), on: target.host, cwd: cwd, repo: repo}
-	if a.git.remote.busy {
-		a.git.remote.pending = true
+	a.git.req = gitRequest{
+		seq: a.git.seq, runID: remoteGitRunID(target), on: target.host,
+		cwd: cwd, repo: repo,
+	}
+	if a.git.busy {
+		a.git.pending = true
 		return
 	}
-	a.startRemoteGitLoad()
+	a.startGitLoad()
 }
 
 // remoteGitRepositoryFor is the repository the panel's selector shows when
@@ -174,14 +174,32 @@ func remoteGitRepositoryFor(r *gitRepositories, target remotePanelTarget) string
 	return r.selected
 }
 
-// resetRemoteGitData clears what the panel showed for another target.
+// resetRemoteGitData clears what the panel showed for another target. The
+// sequence bump and the cleared request invalidate a local read that is
+// still in flight: without them a reply from this machine could pass the
+// target check and install into the remote panel while discovery runs.
 func (a *App) resetRemoteGitData() {
+	a.git.seq++
+	a.git.req = gitRequest{}
+	a.git.pending = false
 	a.git.data = gitData{}
 	a.git.selectedPath = ""
 	a.git.selectedRow = -1
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
+	a.git.commitNote = ""
+	a.git.worktreePath = ""
+	a.git.worktreeID = ""
 	a.clearGitDiff()
+	// Another target starts at the first page of history, as a local target
+	// switch does; a page read for the old target carries an older seq.
+	a.git.logSeq++
+	a.git.logLimit = gitLogLimit
+	a.git.logBusy = false
+	a.git.logPending = false
+	a.git.logLoading = false
+	a.git.logErr = ""
+	a.git.logReq = gitLogRequest{}
 }
 
 // resetRemoteGitRepositories clears the discovered list when the link or the
@@ -193,8 +211,8 @@ func (a *App) resetRemoteGitRepositories() {
 	a.git.remote.reposBusy = false
 }
 
-// startRemoteGitReposLoad runs one git.repos on the link. It never holds a
-// ui.Element; the result comes back as plain data through submit.
+// startRemoteGitReposLoad runs one repository discovery on the host. It never
+// holds a ui.Element; the result comes back as plain data through submit.
 func (a *App) startRemoteGitReposLoad() {
 	if !a.git.open || a.git.remote.reposBusy {
 		return
@@ -209,13 +227,12 @@ func (a *App) startRemoteGitReposLoad() {
 	a.git.repositories.err = ""
 	a.git.remote.reposBusy = true
 	a.git.remote.started = true
-	link, projectID := target.link, target.projectID
+	hostGit := a.remoteHost(target).Git()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		var res remote.GitReposResult
-		err := link.Call(ctx, "git.repos", map[string]any{"project_id": projectID}, &res)
+		res, err := hostGit.Repos(ctx, host.ProjectRef{ProjectID: target.projectID})
 		a.submit(func() { a.applyRemoteGitReposResult(seq, target, res, err) })
 	}()
 }
@@ -224,7 +241,7 @@ func (a *App) startRemoteGitReposLoad() {
 // was read for. A stale reply leaves the newer target's state alone. A host
 // that predates git.repos answers unsupported; the status read then falls
 // back to the project root exactly as before.
-func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res remote.GitReposResult, err error) {
+func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res host.ReposResult, err error) {
 	r := &a.git.repositories
 	if seq != r.seq {
 		// A reset (the panel closed, the target changed) or a newer discovery
@@ -289,62 +306,6 @@ func (a *App) applyRemoteGitReposResult(seq int, target remotePanelTarget, res r
 	a.loadRemoteGit()
 }
 
-// startRemoteGitLoad runs one git.status on the link. It never holds a
-// ui.Element; the result comes back as plain data through submit.
-func (a *App) startRemoteGitLoad() {
-	if !a.git.open || a.git.remote.busy {
-		return
-	}
-	target, ok := a.remoteGitPanelTarget()
-	if !ok || target != a.git.remote.target || target.link.State() != remoteChatOnline {
-		a.git.remote.pending = false
-		a.git.loading = false
-		return
-	}
-	seq := a.git.seq
-	link, projectID := target.link, target.projectID
-	repo := a.git.req.repo
-	params := map[string]any{"project_id": projectID}
-	if repo != "" {
-		params["repo"] = repo
-	}
-	a.git.remote.busy = true
-	a.git.remote.pending = false
-	a.git.remote.started = true
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
-		defer cancel()
-		var res remote.GitStatusResult
-		err := link.Call(ctx, "git.status", params, &res)
-		data := remoteGitData(res, err)
-		a.submit(func() {
-			a.git.remote.busy = false
-			a.applyRemoteGitResult(seq, target, data)
-			if a.git.remote.pending {
-				a.git.remote.pending = false
-				a.startRemoteGitLoad()
-			}
-		})
-	}()
-}
-
-// applyRemoteGitResult installs a host status only for the target it was
-// read for and only while that link is still online. Another chat, a closed
-// panel or a dropped connection never reaches the panel's data.
-func (a *App) applyRemoteGitResult(seq int, target remotePanelTarget, data gitData) {
-	if seq != a.git.seq {
-		return
-	}
-	current, ok := a.remoteGitPanelTarget()
-	if !ok || current != target || target.link.State() != remoteChatOnline {
-		a.git.loading = false
-		return
-	}
-	a.git.remote.loaded = true
-	a.applyGitResult(seq, data)
-}
-
 // dropRemoteGitData clears the panel when the live link is gone, so nothing
 // on screen claims to be the host's current state.
 func (a *App) dropRemoteGitData() {
@@ -357,7 +318,15 @@ func (a *App) dropRemoteGitData() {
 	a.git.selectedRow = -1
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
+	a.git.commitNote = ""
 	a.clearGitDiff()
+	a.git.logSeq++
+	a.git.logLimit = gitLogLimit
+	a.git.logBusy = false
+	a.git.logPending = false
+	a.git.logLoading = false
+	a.git.logErr = ""
+	a.git.logReq = gitLogRequest{}
 	a.resetRemoteGitRepositories()
 }
 
@@ -414,158 +383,12 @@ func (a *App) syncRemotePanels() {
 	a.syncRemoteFilesPanel()
 }
 
-// loadRemoteGitDiff starts or queues one git.diff for the selected status
-// entry. The local selection rules already cleared the commit and whole-tree
-// choices, so this is the panel's one patch.
-func (a *App) loadRemoteGitDiff() {
-	target, ok := a.remoteGitPanelTarget()
-	if !ok || target.link.State() != remoteChatOnline {
-		a.clearGitDiff()
-		return
+// remoteCommitUnsupportedNote is the quiet reason the history page shows when
+// the host has no git.commit, so the panel keeps the older read-only list.
+func remoteCommitUnsupportedNote(host string) string {
+	name := strings.TrimSpace(host)
+	if name == "" {
+		name = "主机"
 	}
-	entry, ok := a.selectedGitEntry()
-	if !ok {
-		a.clearGitDiff()
-		return
-	}
-	a.git.diffSeq++
-	a.git.diff = git.FileDiff{}
-	a.git.commitDiff = git.Diff{}
-	a.git.diffErr = ""
-	a.git.sections = nil
-	a.git.diffLoading = true
-	a.git.diffReq = gitDiffRequest{
-		seq:   a.git.diffSeq,
-		runID: remoteGitRunID(target),
-		on:    target.host,
-		repo:  remoteGitRepositoryFor(&a.git.repositories, target),
-		entry: entry,
-	}
-	if a.git.diffBusy {
-		a.git.diffPending = true
-		return
-	}
-	a.startRemoteGitDiffLoad()
-}
-
-// startRemoteGitDiffLoad runs one git.diff on the link. It never holds a
-// ui.Element; the result comes back as plain data through submit.
-func (a *App) startRemoteGitDiffLoad() {
-	if !a.git.open || a.git.diffBusy {
-		return
-	}
-	req := a.git.diffReq
-	target, ok := a.remoteGitPanelTarget()
-	if !ok || target.link.State() != remoteChatOnline ||
-		req.runID != remoteGitRunID(target) || req.entry.Path == "" {
-		a.git.diffPending = false
-		a.git.diffLoading = false
-		return
-	}
-	seq := req.seq
-	link, projectID, entry, repo := target.link, target.projectID, req.entry, req.repo
-	params := map[string]any{
-		"project_id": projectID,
-		"entry": remote.GitEntry{
-			X: entry.X, Y: entry.Y, Path: entry.Path, Orig: entry.Orig,
-		},
-	}
-	if repo != "" {
-		params["repo"] = repo
-	}
-	a.git.diffBusy = true
-	a.git.diffPending = false
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
-		defer cancel()
-		var res remote.GitFileDiffResult
-		err := link.Call(ctx, "git.diff", params, &res)
-		diff, errText := remoteFileDiff(res, entry, err)
-		a.submit(func() {
-			a.git.diffBusy = false
-			a.applyRemoteGitDiffResult(seq, target, diff, errText)
-			if a.git.diffPending {
-				a.git.diffPending = false
-				a.startRemoteGitDiffLoad()
-			}
-		})
-	}()
-}
-
-// applyRemoteGitDiffResult installs a patch only for the target and
-// selection it was read for, and only while the link is online.
-func (a *App) applyRemoteGitDiffResult(seq int, target remotePanelTarget, diff git.FileDiff, errText string) {
-	if seq != a.git.diffSeq {
-		return
-	}
-	current, ok := a.remoteGitPanelTarget()
-	if !ok || current != target || target.link.State() != remoteChatOnline {
-		a.git.diffLoading = false
-		return
-	}
-	a.applyGitDiffResult(seq, diff, errText)
-}
-
-// remoteFileDiff maps one git.diff result into the panel's file diff. The
-// wire's error text is kept as the patch's failure, like git's stderr.
-func remoteFileDiff(res remote.GitFileDiffResult, entry git.Entry, err error) (git.FileDiff, string) {
-	if err != nil {
-		return git.FileDiff{}, err.Error()
-	}
-	path := res.Path
-	if path == "" {
-		path = entry.Path
-	}
-	return git.FileDiff{
-		Path:      path,
-		Untracked: res.Untracked,
-		Staged: git.Diff{
-			Text: res.Staged.Text, Truncated: res.Staged.Truncated, Note: res.Staged.Note,
-		},
-		Work: git.Diff{
-			Text: res.Work.Text, Truncated: res.Work.Truncated, Note: res.Work.Note,
-		},
-	}, res.Error
-}
-
-// remoteGitData maps one git.status result into the panel's existing data.
-// Worktrees and Branches have no RPC in this version and stay empty.
-func remoteGitData(res remote.GitStatusResult, err error) gitData {
-	if err != nil {
-		return gitData{Err: err.Error()}
-	}
-	data := gitData{
-		Status: git.Status{
-			Branch:       res.Branch,
-			Upstream:     res.Upstream,
-			UpstreamGone: res.UpstreamGone,
-			Detached:     res.Detached,
-			NoCommits:    res.NoCommits,
-			Ahead:        res.Ahead,
-			Behind:       res.Behind,
-			Changed:      res.Changed,
-			Untracked:    res.Untracked,
-			Truncated:    res.Truncated,
-		},
-		Stat: git.Diff{Text: res.Stat.Text, Truncated: res.Stat.Truncated, Note: res.Stat.Note},
-		Err:  res.Error,
-	}
-	for _, entry := range res.Entries {
-		data.Status.Entries = append(data.Status.Entries, git.Entry{
-			X: entry.X, Y: entry.Y, Path: entry.Path, Orig: entry.Orig,
-		})
-	}
-	for _, commit := range res.Log {
-		data.Log.Commits = append(data.Log.Commits, git.Commit{
-			Hash:    commit.Hash,
-			Short:   commit.Short,
-			Subject: commit.Subject,
-			Author:  commit.Author,
-			// The wire carries Unix milliseconds; the panel's commits are
-			// Unix seconds.
-			Time: commit.TimeMS / 1000,
-		})
-	}
-	return data
+	return name + " 上的 jijm 版本不支持提交详情，历史保持只读"
 }

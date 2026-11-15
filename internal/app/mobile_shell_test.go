@@ -6,6 +6,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/remote"
 )
 
@@ -195,5 +198,170 @@ func TestMobileShellStartRequiresHC(t *testing.T) {
 	}
 	if err := a.ShellRestart(); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("ShellRestart = %v, want not_ready", err)
+	}
+}
+
+// TestMobileShellAttachFramesTheLiveScreen: a client that attaches to the host
+// shell gets its own VT frames of the live screen, which another terminal shows
+// with the styles the plain-text projection strips, and detaching frees the
+// mirror.
+func TestMobileShellAttachFramesTheLiveScreen(t *testing.T) {
+	h := mobileShellHarness(t)
+	a := h.app
+	a.shell.newTerm = nil // the production emulator, so a mirror can frame it
+	a.openShellPanel()
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+
+	conn := h.connFor("t41")
+	conn.feed("\x1b[32m$ ls\x1b[0m\r\nREADME.md\r\n$ ")
+	waitShellText(t, a, "README.md")
+
+	attach, err := a.ShellAttach("c1", 90, 30)
+	if err != nil {
+		t.Fatalf("ShellAttach: %v", err)
+	}
+	if attach.Cols != 90 || attach.Rows != 30 {
+		t.Fatalf("attach size = %dx%d, want 90x30", attach.Cols, attach.Rows)
+	}
+	frame, ok := a.ShellFrame("c1")
+	if !ok || len(frame.Data) == 0 {
+		t.Fatal("the first frame of an attachment is empty")
+	}
+	if frame.Cols != 90 || frame.Rows != 30 {
+		t.Fatalf("frame size = %dx%d, want 90x30", frame.Cols, frame.Rows)
+	}
+
+	// A real terminal fed the frame shows the host's screen, styles and all.
+	dst, err := terminal.New(terminal.Options{Command: []string{"/bin/cat"}})
+	if err != nil {
+		t.Fatalf("destination terminal: %v", err)
+	}
+	defer dst.Close()
+	dst.Resize(frame.Cols, frame.Rows)
+	dst.Feed(frame.Data)
+	if got := dst.Text(); !strings.Contains(got, "README.md") || !strings.Contains(got, "$ ls") {
+		t.Fatalf("the frame does not carry the host screen: %q", got)
+	}
+	if styled := string(dst.Snapshot()); !strings.Contains(styled, "\x1b[38;5;2m") {
+		t.Fatalf("the frame does not carry the host's green: %q", styled)
+	}
+
+	// Two writes between frames coalesce into one frame carrying both: a frame
+	// shows what the screen shows now, not each write.
+	conn.feed("one\r\ntwo\r\n")
+	waitShellText(t, a, "two")
+	frame, ok = a.ShellFrame("c1")
+	if !ok {
+		t.Fatal("no frame after two writes")
+	}
+	dst.Feed(frame.Data)
+	if got := dst.Text(); !strings.Contains(got, "one") || !strings.Contains(got, "two") {
+		t.Fatalf("the coalesced frame misses a write: %q", got)
+	}
+
+	// Input and size reach the same pty the desktop types into.
+	mark := len(conn.written)
+	if err := a.ShellRaw([]byte("\x1b[A")); err != nil {
+		t.Fatalf("ShellRaw: %v", err)
+	}
+	if got := string(conn.written[mark:]); got != "\x1b[A" {
+		t.Fatalf("raw write = %q, want the arrow key", got)
+	}
+	if err := a.ShellResize(100, 40); err != nil {
+		t.Fatalf("ShellResize: %v", err)
+	}
+	if cols, rows := a.shell.screen.Size(); cols != 100 || rows != 40 {
+		t.Fatalf("host screen is %dx%d after resize, want 100x40", cols, rows)
+	}
+	if err := a.ShellResize(0, 0); !errors.Is(err, remote.ErrUnsupported) {
+		t.Fatalf("zero resize error = %v, want unsupported", err)
+	}
+
+	// Detaching frees the mirror: nothing frames that client any more.
+	a.ShellDetach("c1")
+	if _, ok := a.ShellFrame("c1"); ok {
+		t.Fatal("a detached client still gets frames")
+	}
+	if len(a.shell.mirrors) != 0 {
+		t.Fatalf("detach left %d mirrors", len(a.shell.mirrors))
+	}
+}
+
+// TestMobileShellAttachNeedsALiveMirrorableScreen: a shell that is not live, or
+// a screen that cannot be mirrored, refuses the stream instead of framing
+// nothing.
+func TestMobileShellAttachNeedsALiveMirrorableScreen(t *testing.T) {
+	h := mobileShellHarness(t)
+	a := h.app
+	if _, err := a.ShellAttach("c1", 80, 24); !errors.Is(err, remote.ErrNotReady) {
+		t.Fatalf("idle ShellAttach = %v, want not_ready", err)
+	}
+
+	a.openShellPanel()
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	// The harness's screens are fakes: no mirror, so the client keeps the
+	// text projection.
+	if _, err := a.ShellAttach("c1", 80, 24); !errors.Is(err, remote.ErrUnsupported) {
+		t.Fatalf("fake screen ShellAttach = %v, want unsupported", err)
+	}
+	if _, ok := a.ShellFrame("c1"); ok {
+		t.Fatal("an unsupported screen produced a frame")
+	}
+}
+
+// TestMobileShellAttachMirrorsAScreenItsViewAlsoDraws: the host's shell screen
+// is the one the desktop's own drawer draws, while terminal.Mirror documents
+// itself for a terminal no view shows. The frames stay correct anyway — a
+// mirror reads the terminal whole rather than taking its record of what
+// changed — and the desktop's view keeps drawing the same screen, so streaming
+// to a remote client costs the desktop nothing.
+func TestMobileShellAttachMirrorsAScreenItsViewAlsoDraws(t *testing.T) {
+	h := mobileShellHarness(t)
+	a := h.app
+	a.shell.newTerm = nil // the production emulator, the one a view draws
+	a.openShellPanel()
+	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	conn := h.connFor("t41")
+	screen := a.shell.screen.(termScreen)
+
+	// The desktop's own view draws the very terminal the stream mirrors.
+	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, screen.Terminal).Fill() }, 600, 300)
+	tt.Frame()
+	conn.feed("\x1b[31m$ ls\x1b[0m\r\nREADME.md\r\n")
+	waitShellText(t, a, "README.md")
+	tt.Frame()
+
+	if _, err := a.ShellAttach("c1", 60, 20); err != nil {
+		t.Fatalf("ShellAttach: %v", err)
+	}
+	frame, ok := a.ShellFrame("c1")
+	if !ok {
+		t.Fatal("no frame for the attached client")
+	}
+	dst, err := terminal.New(terminal.Options{Command: []string{"/bin/cat"}})
+	if err != nil {
+		t.Fatalf("destination terminal: %v", err)
+	}
+	defer dst.Close()
+	dst.Resize(frame.Cols, frame.Rows)
+	dst.Feed(frame.Data)
+	if got := dst.Text(); !strings.Contains(got, "README.md") {
+		t.Fatalf("the frame of a drawn screen misses it: %q", got)
+	}
+
+	// The view drawing in between does not take the change the mirror needs.
+	conn.feed("second\r\n")
+	waitShellText(t, a, "second")
+	tt.Frame()
+	frame, ok = a.ShellFrame("c1")
+	if !ok {
+		t.Fatal("the view's draw consumed the change the mirror had to frame")
+	}
+	dst.Feed(frame.Data)
+	if got := dst.Text(); !strings.Contains(got, "second") {
+		t.Fatalf("the frame after a view draw misses the change: %q", got)
+	}
+	if got := screen.Text(); !strings.Contains(got, "second") {
+		t.Fatalf("the desktop's own view lost the screen: %q", got)
 	}
 }

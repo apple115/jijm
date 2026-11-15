@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -91,11 +93,27 @@ type remoteChatLink struct {
 	snapshot remote.ChatSnapshot
 	closed   bool
 
+	// hostHello, hostAPI and hostDomains are what the host announced in its
+	// hello event. A panel reads them from a git goroutine, so they are
+	// atomic; the UI loop writes them when the event arrives.
+	hostHello   atomic.Bool
+	hostAPI     atomic.Int64
+	hostDomains atomic.Uint32
+
 	// subs are the panels listening to this link's pushed events. They are
 	// registered and unregistered on the UI loop and called there for every
 	// event of the current connection, after the chat projection merged it.
 	subs    map[int]func(remote.Event)
 	nextSub int
+
+	// frameSubs are the open terminal attachments listening to this link's
+	// pushed screen frames. Unlike subs they are registered from the
+	// attachment's own goroutine and called on the connection's reader
+	// goroutine, so an attachment queues frames without a trip through the
+	// UI loop; frameMu guards them.
+	frameMu      sync.Mutex
+	frameSubs    map[int]func(name string, data []byte)
+	nextFrameSub int
 }
 
 // newRemoteChatLink starts one host link with no watch. It must run on the UI
@@ -287,6 +305,9 @@ func (l *remoteChatLink) close() {
 	l.state = remoteChatOffline
 	l.client.Store(nil)
 	l.subs = nil
+	l.frameMu.Lock()
+	l.frameSubs = nil
+	l.frameMu.Unlock()
 	l.cancel()
 }
 
@@ -314,6 +335,49 @@ func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
 	}
 }
 
+// SubscribeFrames registers fn for the host's pushed screen frames. It is the
+// host.FrameSource seam: an open terminal attachment subscribes before it asks
+// for an attach, and the connection's reader goroutine calls fn with the
+// event's name and raw payload, so the frames reach the terminal's queue
+// without a trip through the UI loop. The returned stop is idempotent.
+func (l *remoteChatLink) SubscribeFrames(fn func(name string, data []byte)) (stop func()) {
+	if l == nil || fn == nil {
+		return func() {}
+	}
+	l.frameMu.Lock()
+	id := l.nextFrameSub
+	l.nextFrameSub++
+	if l.frameSubs == nil {
+		l.frameSubs = make(map[int]func(name string, data []byte))
+	}
+	l.frameSubs[id] = fn
+	l.frameMu.Unlock()
+	return func() {
+		l.frameMu.Lock()
+		delete(l.frameSubs, id)
+		l.frameMu.Unlock()
+	}
+}
+
+// deliverFrames hands one pushed screen frame to the open attachments. It runs
+// on the connection's reader goroutine, before the event reaches the UI loop,
+// because a frame is a delta of the one before and a queued wait would only
+// add latency to the terminal.
+func (l *remoteChatLink) deliverFrames(ev remote.Event) {
+	if l == nil || (ev.Name != "shell.frame" && ev.Name != "terminal.frame") {
+		return
+	}
+	l.frameMu.Lock()
+	subs := make([]func(name string, data []byte), 0, len(l.frameSubs))
+	for _, fn := range l.frameSubs {
+		subs = append(subs, fn)
+	}
+	l.frameMu.Unlock()
+	for _, fn := range subs {
+		fn(ev.Name, ev.Data)
+	}
+}
+
 // ChatID is the chat this link currently watches; empty when the host has no
 // active chat.
 func (l *remoteChatLink) ChatID() string {
@@ -329,6 +393,22 @@ func (l *remoteChatLink) State() remoteChatState {
 		return remoteChatOffline
 	}
 	return l.state
+}
+
+// Caps is the host interface contract the peer announced in hello. A host
+// that predates the field reports version zero, which every panel reads as
+// "older than this build requires".
+func (l *remoteChatLink) Caps() host.Caps {
+	if l == nil {
+		return host.Caps{}
+	}
+	return host.Caps{Version: int(l.hostAPI.Load()), Domains: l.hostDomains.Load()}
+}
+
+// HelloSeen reports that the current connection's hello event arrived,
+// separating "no contract yet" from an old host's omitted host_api.
+func (l *remoteChatLink) HelloSeen() bool {
+	return l != nil && l.hostHello.Load()
 }
 
 // LastError is the most recent dial, open or transport failure, kept until a
@@ -489,6 +569,9 @@ func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen i
 				}
 				return ""
 			}
+			// Screen frames feed the terminal attachments directly, in
+			// arrival order; the UI loop still sees every event.
+			l.deliverFrames(ev)
 			l.app.submit(func() { l.handleEvent(gen, ev) })
 		}
 	}
@@ -617,6 +700,17 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
+	}
+	if ev.Name == "hello" {
+		var payload struct {
+			HostAPI int    `json:"host_api"`
+			Domains uint32 `json:"domains"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err == nil {
+			l.hostAPI.Store(int64(payload.HostAPI))
+			l.hostDomains.Store(payload.Domains)
+			l.hostHello.Store(true)
+		}
 	}
 	switch ev.Name {
 	case "chat":

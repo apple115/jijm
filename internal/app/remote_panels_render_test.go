@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,9 +89,10 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 	t.Run("terminal", func(t *testing.T) {
 		f := newRemotePanelTestFixture(t)
 		const runID = "0123456789abcdef"
-		const screen = "$ go test ./internal/app\nok  \tjijm/internal/app\t0.42s\n$ "
+		const screen = "$ go test ./internal/app\r\nok  \tjijm/internal/app\t0.42s\r\n$ "
 		f.backend.setRun(remote.RunSummary{ID: runID, Terminal: "studio/t7", State: "live"},
 			remote.TerminalText{Address: "studio/t7", Text: screen})
+		f.backend.startRunVT(t, runID)
 		f.online(runChatSnapshot(runID, "run it"))
 		f.waitRemoteRun(runID)
 		f.ui.do(t, func() {
@@ -98,18 +100,22 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 			f.app.inspector.tab = inspectorTerminal
 		})
 
-		f.inspectorTester() // this frame starts the watch
-		waitFor(t, "terminal.watch through the rendered inspector", 10*time.Second, func() bool {
-			return len(f.backend.watchedRuns()) == 1
+		f.inspectorTester() // this frame starts the attach
+		waitFor(t, "terminal.attach through the rendered inspector", 10*time.Second, func() bool {
+			return f.backend.runVTAttachCalls(runID) == 1
 		})
-		f.server.Publish()
-		f.waitRemoteTerminalText(screen)
+		f.backend.runVTFeed(runID, screen)
+		f.waitRemoteShellVT(f.inspectorTester(), "the run's screen in the rendered inspector", func() bool {
+			vt := f.app.terminal.remote.vt
+			return vt != nil && vt.term != nil && strings.Contains(vt.term.Text(), "go test ./internal/app")
+		})
 
 		tt := f.inspectorTester()
-		for _, want := range []string{runID, "$ go test ./internal/app", "ok  \tjijm/internal/app\t0.42s"} {
-			if !tt.HasText(want) {
-				t.Fatalf("the rendered remote Terminal panel does not show %q: %q", want, tt.Texts())
-			}
+		if !tt.HasText(runID) {
+			t.Fatalf("the rendered remote Terminal panel does not name the run: %q", tt.Texts())
+		}
+		if _, ok := tt.Find("Terminal"); !ok {
+			t.Fatalf("the rendered remote Terminal panel draws no terminal: %q", tt.Texts())
 		}
 		assertNoOfflinePlaceholder(t, tt)
 		captureRenderEvidence(t, outDir, "remote-terminal.png", tt)
@@ -177,11 +183,21 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 	t.Run("shell", func(t *testing.T) {
 		f := newRemotePanelTestFixture(t)
 		f.backend.setShell(connectedShell())
+		f.backend.startShellVT(t)
 		f.online()
 
 		tt := f.shellTree()
 		f.openRemoteShell(tt) // this frames the entry, opens the drawer, and waits for the host's screen
-		for _, want := range []string{"shell boot", "studio", "/work"} {
+		f.backend.vtFeed("$ whoami\r\nstudio\r\n$ ")
+		f.waitRemoteShellVT(tt, "the host's screen in the rendered drawer", func() bool {
+			vt := f.app.shell.remote.vt
+			return vt != nil && vt.term != nil && strings.Contains(vt.term.Text(), "whoami")
+		})
+		f.ui.do(t, tt.Frame)
+		if _, ok := tt.Find("Terminal"); !ok {
+			t.Fatalf("the rendered remote Shell drawer draws no terminal: %q", tt.Texts())
+		}
+		for _, want := range []string{"studio", "/work"} {
 			if !tt.HasText(want) {
 				t.Fatalf("the rendered remote Shell drawer does not show %q: %q", want, tt.Texts())
 			}

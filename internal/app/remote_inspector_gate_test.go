@@ -91,12 +91,14 @@ func TestInspectorShowsRemoteFilesPanelWhileOnline(t *testing.T) {
 }
 
 // TestInspectorShowsRemoteTerminalWhileOnline is the Terminal half: the tab
-// renders the remote head for the newest run and watches it over the link.
+// renders the remote head for the newest run and attaches its terminal over
+// the link.
 func TestInspectorShowsRemoteTerminalWhileOnline(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	const runID = "0123456789abcdef"
 	f.backend.setRun(remote.RunSummary{ID: runID, Terminal: "studio/t7", State: "live"},
 		remote.TerminalText{Address: "studio/t7", Text: "boot"})
+	f.backend.startRunVT(t, runID)
 	f.online(runChatSnapshot(runID, "run it"))
 	f.waitRemoteRun(runID)
 	f.ui.do(t, func() {
@@ -104,13 +106,10 @@ func TestInspectorShowsRemoteTerminalWhileOnline(t *testing.T) {
 		f.app.inspector.tab = inspectorTerminal
 	})
 
-	f.inspectorTester() // this frame starts the watch
-	waitFor(t, "terminal.watch through the inspector", 10*time.Second, func() bool {
-		return len(f.backend.watchedRuns()) == 1
+	f.inspectorTester() // this frame starts the attach
+	waitFor(t, "terminal.attach through the inspector", 10*time.Second, func() bool {
+		return f.backend.runVTAttachCalls(runID) == 1
 	})
-	if got := f.backend.watchedRuns()[0]; got != runID {
-		t.Fatalf("terminal.watch run = %q, want the newest run %q", got, runID)
-	}
 	tt := f.inspectorTester()
 	if !tt.HasText(runID) {
 		t.Fatalf("the inspector did not admit the remote Terminal head: %q", tt.Texts())

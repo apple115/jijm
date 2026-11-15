@@ -9,6 +9,7 @@ import (
 	"time"
 
 	githubpkg "jijm/internal/github"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -37,10 +38,6 @@ type remoteGitHubPanel struct {
 	reposBusy   bool
 
 	root string // the host project root git.repos resolved
-	repo string // the repository the next queued snapshot wants
-
-	busy    bool
-	pending bool
 }
 
 // remoteGitHubActive reports whether the GitHub tab must read another host:
@@ -152,7 +149,7 @@ func (a *App) loadRemoteGitHub() {
 		a.startRemoteGitHubReposLoad()
 		return
 	}
-	a.loadRemoteGitHubSnapshot(a.remoteGitHubSnapshotRepo())
+	a.loadGitHub(false)
 }
 
 // remoteGitHubSnapshotRepo is the repository the next snapshot reads: the
@@ -288,104 +285,10 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 	a.loadRemoteGitHub()
 }
 
-// loadRemoteGitHubSnapshot starts or queues one github.snapshot. The
-// selection is kept on screen while the same target's refresh runs.
-func (a *App) loadRemoteGitHubSnapshot(repo string) {
-	target, ok := a.remoteGitHubPanelTarget()
-	if !ok || !a.github.remote.known || target != a.github.remote.target ||
-		target.link.State() != remoteChatOnline {
-		a.github.loading = false
-		a.github.remote.pending = false
-		return
-	}
-	key := remoteGitHubRequestKey(target, repo)
-	a.github.seq++
-	seq := a.github.seq
-	a.github.req = githubRequest{seq: seq, key: key, path: repo}
-	if a.github.data.key != key {
-		a.github.data = githubData{key: key, remoteHost: target.host}
-	}
-	a.github.loading = true
-	a.github.remote.started = true
-	a.github.remote.repo = repo
-	if a.github.remote.busy {
-		a.github.remote.pending = true
-		return
-	}
-	a.startRemoteGitHubSnapshot(seq, target, repo)
-}
-
 // remoteGitHubRequestKey identifies one host read; the prefix keeps it from
 // ever matching a local cache key.
 func remoteGitHubRequestKey(target remotePanelTarget, repo string) string {
 	return "remote-github:" + remoteGitRunID(target) + "\x00" + repo
-}
-
-// startRemoteGitHubSnapshot runs one github.snapshot on the link. It never
-// holds a ui.Element; the result comes back as plain data through submit.
-func (a *App) startRemoteGitHubSnapshot(seq int, target remotePanelTarget, repo string) {
-	if a.github.remote.busy {
-		return
-	}
-	link, projectID := target.link, target.projectID
-	params := map[string]any{"project_id": projectID}
-	if repo != "" {
-		params["repo"] = repo
-	}
-	a.github.remote.busy = true
-	a.github.remote.pending = false
-	a.github.remote.started = true
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), githubLoadTimeout)
-		defer cancel()
-		var res remote.GitHubSnapshotResult
-		err := link.Call(ctx, "github.snapshot", params, &res)
-		a.submit(func() {
-			a.github.remote.busy = false
-			a.applyRemoteGitHubResult(seq, target, repo, res, err)
-			if a.github.remote.pending {
-				a.github.remote.pending = false
-				a.loadRemoteGitHubSnapshot(a.github.remote.repo)
-			}
-		})
-	}()
-}
-
-// applyRemoteGitHubResult installs a host snapshot only for the target it was
-// read for and only while that link is still online. Another chat, a closed
-// panel or a dropped connection never reaches the panel's data.
-func (a *App) applyRemoteGitHubResult(seq int, target remotePanelTarget, repo string, res remote.GitHubSnapshotResult, err error) {
-	if seq != a.github.seq {
-		return
-	}
-	current, ok := a.remoteGitHubPanelTarget()
-	if !ok || current != target || target.link.State() != remoteChatOnline {
-		a.github.loading = false
-		return
-	}
-	a.github.loading = false
-	a.github.remote.loaded = true
-	if err != nil {
-		a.github.data = githubData{
-			errKind:    githubErrGeneric,
-			errText:    remoteGitHubErrorText(target.host, err),
-			remoteHost: target.host,
-			key:        a.github.req.key,
-		}
-		return
-	}
-	data := remoteGitHubData(res, target.host, a.github.req.key)
-	if res.Repo.Path != "" {
-		// The host inspected the checkout it actually read; its name, remote
-		// and branch are authoritative over discovery.
-		a.github.selected = remoteGitHubRepoFromWire(res.Repo)
-		a.installRemoteGitHubRepo(a.github.selected)
-	}
-	if a.github.data.pr == nil && data.pr != nil {
-		a.github.checksOpen = true
-	}
-	a.github.data = data
 }
 
 // installRemoteGitHubRepo folds the host-inspected fields into the switcher's
@@ -419,10 +322,7 @@ func (a *App) resetRemoteGitHubData() {
 	a.github.remote.loaded = false
 	a.github.remote.reposLoaded = false
 	a.github.remote.reposBusy = false
-	a.github.remote.busy = false
-	a.github.remote.pending = false
 	a.github.remote.root = ""
-	a.github.remote.repo = ""
 }
 
 // dropRemoteGitHubData clears the panel when the live link is gone, so
@@ -431,12 +331,12 @@ func (a *App) dropRemoteGitHubData() {
 	a.resetRemoteGitHubData()
 }
 
-// remoteGitHubErrorText is the client-side wording for a transport failure,
-// naming the host the read was sent to.
-func remoteGitHubErrorText(host string, err error) string {
+// githubReadErrorText is the panel's wording for a failed snapshot: a host
+// read names the host it was sent to, a local one keeps the error verbatim.
+func githubReadErrorText(host string, err error) string {
 	name := strings.TrimSpace(host)
 	if name == "" {
-		name = "主机"
+		return err.Error()
 	}
 	var protocolErr *remote.ProtocolError
 	if errors.As(err, &protocolErr) && protocolErr.Code == "unsupported" {
@@ -456,10 +356,11 @@ func remoteGitHubDiscoveryErrorText(host string, err error) string {
 	return name + " 上读取仓库列表失败：" + err.Error()
 }
 
-// remoteGitHubData maps one host snapshot into the panel's existing data.
-// Fatal host states become the panel's error kinds; section errors stay in
-// their own fields, exactly like the local Snapshot mapping.
-func remoteGitHubData(res remote.GitHubSnapshotResult, host, key string) githubData {
+// githubDataFromHost maps one host snapshot into the panel's data. The same
+// mapping serves a local and a remote target, so a fixture yields one panel
+// state. Fatal host states become the panel's error kinds; section errors
+// stay in their own fields.
+func githubDataFromHost(res host.GitHubSnapshotResult, err error, hostName, key string) githubData {
 	data := githubData{
 		login:        res.Login,
 		branchPushed: res.BranchPushed,
@@ -469,9 +370,14 @@ func remoteGitHubData(res remote.GitHubSnapshotResult, host, key string) githubD
 		runsErr:      res.RunsErr,
 		issuesErr:    res.IssuesErr,
 		pushErr:      res.PushErr,
-		remoteHost:   host,
+		remoteHost:   hostName,
 		loadedAt:     time.Now(),
 		key:          key,
+	}
+	if err != nil {
+		data.errKind = githubErrGeneric
+		data.errText = githubReadErrorText(hostName, err)
+		return data
 	}
 	switch res.ErrCode {
 	case "gh_missing":
@@ -493,16 +399,16 @@ func remoteGitHubData(res remote.GitHubSnapshotResult, host, key string) githubD
 		}
 	}
 	if res.PR != nil {
-		pr := remoteGitHubPullRequest(res.PR)
+		pr := githubPullRequestFromHost(res.PR)
 		data.pr = &pr
 	}
-	data.checks = remoteGitHubChecks(res.Checks)
-	data.runs = remoteGitHubRuns(res.Runs)
-	data.issues = remoteGitHubIssues(res.Issues)
+	data.checks = githubChecksFromHost(res.Checks)
+	data.runs = githubRunsFromHost(res.Runs)
+	data.issues = githubIssuesFromHost(res.Issues)
 	return data
 }
 
-func remoteGitHubRepoFromWire(repo remote.GitHubRepo) githubpkg.Repo {
+func githubRepoFromHost(repo host.GitHubRepo) githubpkg.Repo {
 	out := githubpkg.Repo{HasRemote: repo.HasRemote, Branch: repo.Branch}
 	if path := strings.TrimSpace(repo.Path); path != "" {
 		out.Path = filepath.Clean(path)
@@ -529,24 +435,24 @@ func remoteGitHubRepoFromWire(repo remote.GitHubRepo) githubpkg.Repo {
 	return out
 }
 
-func remoteGitHubTime(ms int64) time.Time {
+func githubTimeFromMS(ms int64) time.Time {
 	if ms == 0 {
 		return time.Time{}
 	}
 	return time.UnixMilli(ms)
 }
 
-func remoteGitHubPullRequest(pr *remote.GitHubPullRequest) githubpkg.PullRequest {
+func githubPullRequestFromHost(pr *remote.GitHubPullRequest) githubpkg.PullRequest {
 	out := githubpkg.PullRequest{
 		Number: pr.Number, Title: pr.Title, State: pr.State, IsDraft: pr.IsDraft,
 		Author: pr.Author, URL: pr.URL, HeadRefName: pr.HeadRefName,
-		BaseRefName: pr.BaseRefName, UpdatedAt: remoteGitHubTime(pr.UpdatedAtMS),
+		BaseRefName: pr.BaseRefName, UpdatedAt: githubTimeFromMS(pr.UpdatedAtMS),
 	}
-	out.Checks = remoteGitHubChecks(pr.Checks)
+	out.Checks = githubChecksFromHost(pr.Checks)
 	return out
 }
 
-func remoteGitHubChecks(checks []remote.GitHubCheck) []githubpkg.Check {
+func githubChecksFromHost(checks []remote.GitHubCheck) []githubpkg.Check {
 	if len(checks) == 0 {
 		return nil
 	}
@@ -561,7 +467,7 @@ func remoteGitHubChecks(checks []remote.GitHubCheck) []githubpkg.Check {
 	return out
 }
 
-func remoteGitHubRuns(runs []remote.GitHubRun) []githubpkg.WorkflowRun {
+func githubRunsFromHost(runs []remote.GitHubRun) []githubpkg.WorkflowRun {
 	if len(runs) == 0 {
 		return nil
 	}
@@ -570,13 +476,13 @@ func remoteGitHubRuns(runs []remote.GitHubRun) []githubpkg.WorkflowRun {
 		out = append(out, githubpkg.WorkflowRun{
 			ID: run.ID, Name: run.Name, DisplayTitle: run.DisplayTitle,
 			Branch: run.Branch, Status: run.Status, Conclusion: run.Conclusion,
-			Event: run.Event, CreatedAt: remoteGitHubTime(run.CreatedAtMS), URL: run.URL,
+			Event: run.Event, CreatedAt: githubTimeFromMS(run.CreatedAtMS), URL: run.URL,
 		})
 	}
 	return out
 }
 
-func remoteGitHubIssues(issues []remote.GitHubIssue) []githubpkg.Issue {
+func githubIssuesFromHost(issues []remote.GitHubIssue) []githubpkg.Issue {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -585,15 +491,12 @@ func remoteGitHubIssues(issues []remote.GitHubIssue) []githubpkg.Issue {
 		out = append(out, githubpkg.Issue{
 			Number: issue.Number, Title: issue.Title, URL: issue.URL,
 			Labels: issue.Labels, Comments: issue.Comments,
-			UpdatedAt: remoteGitHubTime(issue.UpdatedAtMS),
+			UpdatedAt: githubTimeFromMS(issue.UpdatedAtMS),
 		})
 	}
 	return out
 }
 
-// githubRepoSubtitleText is the row's second line. A host repository list is
-// not inspected until its row is read, so an unknown remote is shown as
-// unknown rather than as "no remote".
 // githubReposGroupTitle is the switcher group's heading: a host's
 // repositories are not this machine's local checkouts.
 func (a *App) githubReposGroupTitle() string {
@@ -610,6 +513,9 @@ func (a *App) githubReposLoadingText() string {
 	return "正在扫描仓库…"
 }
 
+// githubRepoSubtitleText is the row's second line. A host repository list is
+// not inspected until its row is read, so an unknown remote is shown as
+// unknown rather than as "no remote".
 func (a *App) githubRepoSubtitleText(repo githubpkg.Repo) string {
 	if !a.github.remote.known {
 		return githubRepoSubtitle(repo)

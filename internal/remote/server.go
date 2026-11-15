@@ -24,6 +24,7 @@ import (
 	"github.com/quic-go/quic-go"
 
 	"jijm/internal/computer"
+	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
 
@@ -68,6 +69,13 @@ var (
 	// The screen changes at typing speed, so a few Hz is plenty and keeps a
 	// large scrollback from flooding the wire.
 	shellPushInterval = 500 * time.Millisecond
+
+	// shellFrameInterval is the least time between two shell.frame events of
+	// one attachment. The frames ride Publish's tick, so this is a floor on
+	// top of that tick: output written in between coalesces into one frame,
+	// which is what keeps a program that redraws every line from sending
+	// every line. A variable so tests can drive frames without waiting.
+	shellFrameInterval = 50 * time.Millisecond
 
 	// syncReplyQueueBytes bounds the undrained tail of paged sync replies on
 	// one connection. A variable so tests can shrink the budget.
@@ -121,6 +129,15 @@ func validRunKeys(keys []string) bool {
 	return true
 }
 
+// validShellSize accepts a terminal size a client asks for, or 0×0 for "the
+// size the host's shell already has". Both halves must be given or neither.
+func validShellSize(cols, rows int) bool {
+	if cols == 0 && rows == 0 {
+		return true
+	}
+	return cols > 0 && cols <= MaxShellCols && rows > 0 && rows <= MaxShellRows
+}
+
 // Config configures the mobile listener.
 type Config struct {
 	// Addr overrides the listen address (host:port). When empty the server
@@ -141,6 +158,14 @@ type Config struct {
 	// hello reports ServerVersion, the constant used by callers that do not
 	// run a packaged app.
 	Version string
+	// HostAPI is the host interface version announced in hello. Zero reports
+	// host.HostAPIVersion, the version this build implements; a negative
+	// value omits the field, which is how a test (or an older build) presents
+	// a host the client must ask to upgrade.
+	HostAPI int
+	// Domains names the panels this host serves. Zero reports every domain
+	// this build implements.
+	Domains uint32
 	// RelayURL and Room report the WSS relay in the hello event and in
 	// pairing links. Both empty means direct connections only.
 	RelayURL string
@@ -163,11 +188,11 @@ type Config struct {
 
 // Backend is implemented by the desktop App. Except for the Git and Files
 // reads and ChatImage, its methods run on the UI thread and must only read
-// in-memory state or start asynchronous work. GitStatus and GitDiff block for
-// up to ~45s; FilesList and FilesRead read the host's disk; ChatImage reads a
-// file and may re-encode it. All of them must be called from a background
-// goroutine; their implementations post the chat or project lookup to the UI
-// thread themselves.
+// in-memory state or start asynchronous work. GitStatus, GitDiff and a
+// GitCommitBackend's GitCommit block for up to ~45s; FilesList and FilesRead
+// read the host's disk; ChatImage reads a file and may re-encode it. All of
+// them must be called from a background goroutine; their implementations
+// post the chat or project lookup to the UI thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
@@ -188,7 +213,10 @@ type Backend interface {
 	SendRunKeys(runID string, keys []string) error
 	Terminal(runID string) (TerminalText, bool)
 	RequestTerminal(runID string)
-	GitStatus(projectID string) (GitStatusResult, error)
+	// GitStatus reads the project's Git state. limit is the history page the
+	// client asked for; zero keeps the panel's default page, and the host
+	// clamps it to the panel cap.
+	GitStatus(projectID string, limit int) (GitStatusResult, error)
 	GitDiff(projectID string, entry GitEntry) (GitFileDiffResult, error)
 	ChatImage(chatID, itemID string, index int) (ChatImageResult, error)
 	// The personal shell methods project the "open shell" drawer: its state,
@@ -258,8 +286,22 @@ type FilesBackend interface {
 // ErrGitRepoInvalid.
 type GitReposBackend interface {
 	GitRepos(projectID string) (GitReposResult, error)
-	GitStatusRepo(projectID, repo string) (GitStatusResult, error)
+	GitStatusRepo(projectID, repo string, limit int) (GitStatusResult, error)
 	GitDiffRepo(projectID, repo string, entry GitEntry) (GitFileDiffResult, error)
+}
+
+// GitCommitBackend is implemented by a Backend that can read one commit's
+// patch. It is optional so a backend (or an older host) that has no such
+// read answers git.commit with unsupported; the client then keeps its
+// history a read-only list.
+//
+// GitCommit blocks like GitDiff. repo is an absolute host path; empty means
+// the project root, with the same semantics as git.status. An unknown
+// project answers ErrUnknownProject; a repo outside the project root, or one
+// Git does not name as the worktree toplevel, answers ErrGitRepoInvalid.
+// context is the unified diff height; zero keeps git's default.
+type GitCommitBackend interface {
+	GitCommit(projectID, repo, hash string, context int) (GitCommitResult, error)
 }
 
 // GitHubBackend is implemented by a Backend that can read a project's GitHub
@@ -314,6 +356,51 @@ type ComputerBackend interface {
 	ComputerScroll(x, y, dx, dy float64) error
 	ComputerType(text string, enter bool) error
 	ComputerKeys(keys []string) error
+}
+
+// ShellBackend is implemented by a Backend that can stream the personal
+// shell's terminal itself instead of its plain text. It is optional: a host
+// without it answers shell.attach with unsupported, and a lockstep client
+// shows that reason. shell.watch stays the state (and the phone's text)
+// projection every host serves.
+//
+// All of its methods run on the UI thread through callUI, because the
+// terminal they touch is the one the desktop's own drawer draws.
+//
+// ShellAttach starts (or starts over) one client's mirror of the host's
+// shell screen and reports the size it is drawn at. id names the connection
+// that asked: one connection attaches once, and a second attach on it starts
+// its mirror over. ShellFrame returns what brings that client's terminal to
+// what the host shows now and reports false when nothing changed. ShellRaw
+// writes input bytes to the shell's pty. ShellResize asks the host's screen to
+// take a size. ShellDetach frees one client's mirror once its connection is
+// gone, so a host does not hold a mirror for a phone that stopped watching.
+type ShellBackend interface {
+	ShellAttach(id string, cols, rows int) (ShellAttachResult, error)
+	ShellFrame(id string) (ShellFrame, bool)
+	ShellRaw(data []byte) error
+	ShellResize(cols, rows int) error
+	ShellDetach(id string)
+}
+
+// RunTerminalBackend is implemented by a Backend that can stream one run's
+// terminal screen as VT frames, exactly as ShellBackend streams the personal
+// shell. It is optional: a host without it answers terminal.attach with
+// unsupported, and the client shows one disabled state instead of probing.
+//
+// RunTerminalAttach starts (or starts over) one client's attachment to a run's
+// terminal and reports the size the screen is drawn at; id names the connection
+// that asked. RunTerminalFrame returns what brings that client's screen to what
+// the host shows now, and reports false when nothing changed. A frame with
+// Closed set ends the client's screen. RunTerminalRaw writes input bytes to the
+// run's pty, RunTerminalResize asks the host's screen to take a size, and
+// RunTerminalDetach frees one attachment.
+type RunTerminalBackend interface {
+	RunTerminalAttach(id, runID string, cols, rows int) (ShellAttachResult, error)
+	RunTerminalFrame(id, runID string) (ShellFrame, bool)
+	RunTerminalRaw(id, runID string, data []byte) error
+	RunTerminalResize(id, runID string, cols, rows int) error
+	RunTerminalDetach(id, runID string)
 }
 
 // The fixed vocabularies the setters accept. They mirror the desktop app's
@@ -419,11 +506,97 @@ func nonNilGitStatus(result GitStatusResult) GitStatusResult {
 	return result
 }
 
-// clampGitDiffResult applies the per-section text cap to one file diff.
+// gitDiffResultFits reports whether one file diff encodes inside one frame.
+func gitDiffResultFits(result GitFileDiffResult) bool {
+	raw, err := json.Marshal(result)
+	return err == nil && len(raw) <= maxFilesResultBytes
+}
+
+// clampGitDiffResult applies the per-section text cap to one file diff and
+// then bounds the whole encoded result. A whole-tree read can carry many
+// untracked entries, each under the per-text cap, and the total would still
+// encode past one frame; Seal would drop the reply and the panel would wait
+// out the read timeout. Dropping the trailing entries keeps the answer
+// deliverable, and Truncated tells the panel to say so.
 func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
+	for i := range result.UntrackedEntries {
+		result.UntrackedEntries[i].Diff = clampGitText(result.UntrackedEntries[i].Diff)
+	}
+	if gitDiffResultFits(result) {
+		return result
+	}
+	result.Truncated = true
+	entries := result.UntrackedEntries
+	result.UntrackedEntries = []GitUntrackedEntry{}
+	best := 0
+	lo, hi := 0, len(entries)
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		candidate := result
+		candidate.UntrackedEntries = entries[:mid]
+		if gitDiffResultFits(candidate) {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	result.UntrackedEntries = append([]GitUntrackedEntry{}, entries[:best]...)
+	// The two diff texts alone can still encode past the frame once JSON
+	// escapes them. Cut the longer one until the whole result fits; an empty
+	// result always does, so this terminates.
+	for !gitDiffResultFits(result) {
+		switch {
+		case len(result.Work.Text) > 0 && len(result.Work.Text) >= len(result.Staged.Text):
+			result.Work.Text = cutGitTextAt(result.Work.Text, len(result.Work.Text)/2)
+			result.Work.Truncated = true
+		case len(result.Staged.Text) > 0:
+			result.Staged.Text = cutGitTextAt(result.Staged.Text, len(result.Staged.Text)/2)
+			result.Staged.Truncated = true
+		default:
+			result.UntrackedEntries = []GitUntrackedEntry{}
+			return result
+		}
+	}
 	return result
+}
+
+// cutGitTextAt cuts text to at most size bytes on a UTF-8 boundary.
+func cutGitTextAt(text string, size int) string {
+	if size >= len(text) {
+		return text
+	}
+	if size < 0 {
+		size = 0
+	}
+	for size > 0 && !utf8.RuneStart(text[size]) {
+		size--
+	}
+	return text[:size]
+}
+
+// clampGitCommitResult applies the one-section text cap to a commit patch.
+func clampGitCommitResult(result GitCommitResult) GitCommitResult {
+	result.Patch = clampGitText(result.Patch)
+	return result
+}
+
+// gitCommitHashOK reports whether hash is a plain commit id rather than an
+// argv element: hex only, and long enough to name a commit. CommitDiff passes
+// it to git, so a leading "--" must never reach the command line.
+func gitCommitHashOK(hash string) bool {
+	if len(hash) < 4 || len(hash) > 64 {
+		return false
+	}
+	for _, r := range hash {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // maxFilesResultBytes leaves room for the response envelope, the AEAD tag
@@ -1008,6 +1181,12 @@ func (s *Server) Publish() {
 		}
 		c.publishTerminal(s.backend, now, resync)
 		c.publishShell(s.backend, now, resync)
+		if shellBackend, ok := s.backend.(ShellBackend); ok {
+			c.publishShellFrames(shellBackend, now)
+		}
+		if runBackend, ok := s.backend.(RunTerminalBackend); ok {
+			c.publishRunTerminalFrames(runBackend, now)
+		}
 		if computerBackend, ok := s.backend.(ComputerBackend); ok {
 			c.publishComputerState(computerBackend, resync)
 		}
@@ -1384,6 +1563,19 @@ type conn struct {
 	lastShellSig  string
 	lastShellText string
 
+	// shellAttached means this connection takes the shell as VT frames
+	// (shell.attach) instead of its plain text. While it is set the text is
+	// not read at all: only the status signature still travels, so a client
+	// that renders the frames still hears a shell exit or a cwd change.
+	shellAttached bool
+	shellFrameAt  time.Time
+
+	// runAttached keys the runs this connection streams as VT frames
+	// (terminal.attach), with the last frame time per run so each keeps the
+	// shared frame throttle. Only the connection's own read loop and the
+	// UI-thread Publish tick touch it, both under mu.
+	runAttached map[string]time.Time
+
 	// Computer stream state. computerWatched says this connection receives
 	// frames; computerReleased is set when the connection's watcher slot was
 	// handed back, so a ComputerWatch that finishes late cannot leak a slot.
@@ -1485,6 +1677,7 @@ func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), r
 		resync:         true,
 		computerInputs: make(chan computerInput, computerInputQueueSize),
 		blobTransfers:  make(map[string]*blobTransfer),
+		runAttached:    make(map[string]time.Time),
 	}
 }
 
@@ -1513,7 +1706,24 @@ func (s *Server) registerConn(c *conn) bool {
 func (s *Server) finishConn(c *conn) {
 	s.removeConn(c)
 	c.close()
+	s.releaseShellAttach(c)
+	s.releaseRunAttach(c)
 	s.releaseComputerWatcher(c)
+}
+
+// releaseShellAttach frees the shell mirror a connection owned. The detach is
+// posted rather than waited for: the connection is already gone, and the UI
+// thread may be stopping, where callUI would only stall the socket's teardown.
+func (s *Server) releaseShellAttach(c *conn) {
+	if !c.shellAttachment() {
+		return
+	}
+	c.clearShellAttach()
+	backend, ok := s.backend.(ShellBackend)
+	if !ok {
+		return
+	}
+	s.post(func() { backend.ShellDetach(c.id) })
 }
 
 // serveStream runs the pre-auth handshake and the authenticated frame loop on
@@ -1609,6 +1819,16 @@ func (s *Server) serveStream(c *conn, deadline time.Time) {
 	helloEv := helloEvent{
 		ServerVersion: version, DeviceName: deviceName, SyncEpoch: s.syncEpoch,
 		Relay: relayURL, Room: room,
+	}
+	if s.cfg.HostAPI >= 0 {
+		helloEv.HostAPI = s.cfg.HostAPI
+		if helloEv.HostAPI == 0 {
+			helloEv.HostAPI = host.HostAPIVersion
+		}
+	}
+	helloEv.Domains = s.cfg.Domains
+	if helloEv.Domains == 0 {
+		helloEv.Domains = host.DomainsAll
 	}
 	if s.cfg.Hosts != nil {
 		helloEv.Hosts = s.cfg.Hosts()
@@ -2061,21 +2281,159 @@ func (c *conn) clearShellWatch() {
 	c.mu.Unlock()
 }
 
+// setShellAttach marks this connection as taking the shell as VT frames. The
+// first frame comes on the next Publish tick and starts the client's terminal
+// over.
+func (c *conn) setShellAttach() {
+	c.mu.Lock()
+	c.shellAttached = true
+	c.shellFrameAt = time.Time{}
+	c.mu.Unlock()
+}
+
+func (c *conn) clearShellAttach() {
+	c.mu.Lock()
+	c.shellAttached = false
+	c.mu.Unlock()
+}
+
+// shellAttachment reports whether this connection takes VT frames of the
+// shell rather than its text.
+func (c *conn) shellAttachment() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.shellAttached
+}
+
+// setRunAttach marks this connection as streaming one run's terminal as VT
+// frames. The first frame comes on the next Publish tick and starts the
+// client's terminal over.
+func (c *conn) setRunAttach(runID string) {
+	c.mu.Lock()
+	if c.runAttached == nil {
+		c.runAttached = make(map[string]time.Time)
+	}
+	c.runAttached[runID] = time.Time{}
+	c.mu.Unlock()
+}
+
+// clearRunAttach stops streaming one run for this connection.
+func (c *conn) clearRunAttach(runID string) {
+	c.mu.Lock()
+	delete(c.runAttached, runID)
+	c.mu.Unlock()
+}
+
+// takeRunAttachments removes and returns every run this connection streams, so
+// a torn-down connection frees each host-side screen exactly once.
+func (c *conn) takeRunAttachments() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	runs := make([]string, 0, len(c.runAttached))
+	for runID := range c.runAttached {
+		runs = append(runs, runID)
+	}
+	c.runAttached = make(map[string]time.Time)
+	return runs
+}
+
+// releaseRunAttach frees the run screens a connection owned. Like the shell
+// mirror's release the detach is posted, not waited for.
+func (s *Server) releaseRunAttach(c *conn) {
+	runs := c.takeRunAttachments()
+	if len(runs) == 0 {
+		return
+	}
+	backend, ok := s.backend.(RunTerminalBackend)
+	if !ok {
+		return
+	}
+	for _, runID := range runs {
+		runID := runID
+		s.post(func() { backend.RunTerminalDetach(c.id, runID) })
+	}
+}
+
+// publishRunTerminalFrames pushes what brings each attached run's client
+// terminal to what the host shows now, at most once per shellFrameInterval per
+// run. A frame larger than one wire frame travels as consecutive events whose
+// Data the client's terminal reads as one stream, exactly as the personal
+// shell's frames do; only the first event names the size.
+func (c *conn) publishRunTerminalFrames(backend RunTerminalBackend, now time.Time) {
+	c.mu.Lock()
+	due := make([]string, 0, len(c.runAttached))
+	for runID, at := range c.runAttached {
+		if now.Sub(at) >= shellFrameInterval {
+			due = append(due, runID)
+		}
+	}
+	c.mu.Unlock()
+	for _, runID := range due {
+		frame, ok := backend.RunTerminalFrame(c.id, runID)
+		c.mu.Lock()
+		if _, still := c.runAttached[runID]; still {
+			c.runAttached[runID] = now
+		}
+		c.mu.Unlock()
+		if !ok {
+			continue
+		}
+		closed := frame.Closed
+		frame.Closed = false
+		first := true
+		for len(frame.Data) > 0 {
+			n := min(len(frame.Data), MaxShellFrameBytes)
+			part := ShellFrame{Data: frame.Data[:n], AtMS: frame.AtMS, RunID: runID}
+			if first {
+				part.Cols, part.Rows = frame.Cols, frame.Rows
+				first = false
+			}
+			frame.Data = frame.Data[n:]
+			if len(frame.Data) == 0 && closed {
+				part.Closed = true
+				part.ExitCode = frame.ExitCode
+				part.Error = frame.Error
+			}
+			c.pushEvent("terminal.frame", part)
+		}
+		if closed && first {
+			// The screen ended with nothing left to draw: the end travels as
+			// its own event, with the exit facts.
+			c.pushEvent("terminal.frame", ShellFrame{
+				RunID: runID, Closed: true, ExitCode: frame.ExitCode,
+				Error: frame.Error, AtMS: frame.AtMS,
+			})
+		}
+	}
+}
+
 // publishShell pushes the personal shell projection when it changed since
 // this connection's last event, at most once per shellPushInterval. It never
-// touches the run terminal subscription.
+// touches the run terminal subscription. An attached connection already gets
+// the screen as frames, so only the status travels: the host does not read
+// the emulator's text for it at all.
 func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
 	c.mu.Lock()
 	watched := c.shellWatched
+	attached := c.shellAttached
 	due := resync || now.Sub(c.lastShellAt) >= shellPushInterval
 	c.mu.Unlock()
 	if !watched || !due {
 		return
 	}
-	shell := backend.ShellText()
+	var shell ShellTextResult
+	if attached {
+		shell.ShellStatusResult = backend.ShellState()
+		shell.AtMS = now.UnixMilli()
+	} else {
+		shell = backend.ShellText()
+	}
 	sig := shellStatusSig(shell.ShellStatusResult)
 	c.mu.Lock()
-	changed := shell.Text != c.lastShellText || sig != c.lastShellSig
+	changed := sig != c.lastShellSig
+	if !attached {
+		changed = changed || shell.Text != c.lastShellText
+	}
 	c.lastShellAt = now
 	if changed {
 		c.lastShellText = shell.Text
@@ -2084,6 +2442,38 @@ func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
 	c.mu.Unlock()
 	if changed || resync {
 		c.pushEvent("shell", shell)
+	}
+}
+
+// publishShellFrames pushes what brings one attached client's terminal to
+// what the host's shell shows now. A frame that does not fit one wire frame
+// (a client starting over onto a long scrollback) travels as consecutive
+// events: the client's terminal reads them as one byte stream, so the split
+// changes nothing it shows. Only the first event of a frame names the size,
+// because the client resizes before it reads those bytes.
+func (c *conn) publishShellFrames(backend ShellBackend, now time.Time) {
+	c.mu.Lock()
+	attached := c.shellAttached
+	due := now.Sub(c.shellFrameAt) >= shellFrameInterval
+	c.mu.Unlock()
+	if !attached || !due {
+		return
+	}
+	frame, ok := backend.ShellFrame(c.id)
+	c.mu.Lock()
+	c.shellFrameAt = now
+	c.mu.Unlock()
+	if !ok || len(frame.Data) == 0 {
+		return
+	}
+	for first := true; len(frame.Data) > 0; first = false {
+		n := min(len(frame.Data), MaxShellFrameBytes)
+		part := ShellFrame{Data: frame.Data[:n], AtMS: frame.AtMS}
+		if first {
+			part.Cols, part.Rows = frame.Cols, frame.Rows
+		}
+		c.pushEvent("shell.frame", part)
+		frame.Data = frame.Data[n:]
 	}
 }
 
@@ -2506,6 +2896,15 @@ func (c *conn) handleRequest(req request) {
 		c.respondError(req.ID, "not_ready", "desktop is not ready")
 		return
 	}
+	// A backend that serves the host interface registers LocalHost's methods
+	// here, once: adding a method to a domain and its table entry is the whole
+	// server change. Fixture backends keep the older optional interfaces
+	// below.
+	if hb, ok := s.backend.(HostBackend); ok {
+		if h := hb.Host(); h != nil && c.handleHostMethod(req, h) {
+			return
+		}
+	}
 	switch req.Method {
 	case "chat.open":
 		var params struct {
@@ -2820,6 +3219,126 @@ func (c *conn) handleRequest(req request) {
 		c.clearRun()
 		c.respond(req.ID, map[string]any{})
 
+	case "terminal.attach":
+		// One run's terminal as VT frames. It is a separate family from
+		// shell.attach on purpose: an older host answers an unknown method
+		// with unsupported and an older client never sends it, so the
+		// personal shell's stream stays exactly what it was.
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Cols  int    `json:"cols"`
+			Rows  int    `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if !validShellSize(params.Cols, params.Rows) {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		// The host may open an hc stream here, so the read loop keeps serving
+		// the connection while the attach is on its way.
+		go func() {
+			result, err := backend.RunTerminalAttach(c.id, params.RunID, params.Cols, params.Rows)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.setRunAttach(params.RunID)
+			c.respond(req.ID, result)
+		}()
+
+	case "terminal.raw":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Data  []byte `json:"data"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if len(params.Data) == 0 {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		if len(params.Data) > MaxShellRawBytes {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("data exceeds %d KiB", MaxShellRawBytes>>10))
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.RunTerminalRaw(c.id, params.RunID, params.Data) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.resize":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Cols  int    `json:"cols"`
+			Rows  int    `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if params.Cols <= 0 || params.Rows <= 0 || params.Cols > MaxShellCols || params.Rows > MaxShellRows {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.RunTerminalResize(c.id, params.RunID, params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.detach":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		// The screen is freed through the UI thread before the reply, so an
+		// attach that follows starts from a fresh mirror.
+		c.clearRunAttach(params.RunID)
+		if !s.callUI(func() { backend.RunTerminalDetach(c.id, params.RunID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "shell.status":
 		var status ShellStatusResult
 		if !s.callUI(func() { status = s.backend.ShellState() }) {
@@ -2902,6 +3421,103 @@ func (c *conn) handleRequest(req request) {
 		}
 		if callErr != nil {
 			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.attach":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !validShellSize(params.Cols, params.Rows) {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var result ShellAttachResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.ShellAttach(c.id, params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.setShellAttach()
+		c.respond(req.ID, result)
+
+	case "shell.raw":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Data []byte `json:"data"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || len(params.Data) == 0 {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		if len(params.Data) > MaxShellRawBytes {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("data exceeds %d KiB", MaxShellRawBytes>>10))
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.ShellRaw(params.Data) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.resize":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			params.Cols <= 0 || params.Rows <= 0 || params.Cols > MaxShellCols || params.Rows > MaxShellRows {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.ShellResize(params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.detach":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		// The mirror is freed through the UI thread before the reply, so an
+		// attach that follows the detach starts from a fresh mirror instead
+		// of racing the one it replaces.
+		c.clearShellAttach()
+		if !s.callUI(func() { backend.ShellDetach(c.id) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
 		c.respond(req.ID, map[string]any{})
@@ -3141,6 +3757,7 @@ func (c *conn) handleRequest(req request) {
 		var params struct {
 			ProjectID string `json:"project_id"`
 			Repo      string `json:"repo"`
+			Limit     int    `json:"limit"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 			c.respondError(req.ID, "bad_request", "project_id required")
@@ -3158,9 +3775,9 @@ func (c *conn) handleRequest(req request) {
 					c.respondError(req.ID, "unsupported", "git repositories are unavailable")
 					return
 				}
-				result, err = backend.GitStatusRepo(params.ProjectID, params.Repo)
+				result, err = backend.GitStatusRepo(params.ProjectID, params.Repo, params.Limit)
 			} else {
-				result, err = s.backend.GitStatus(params.ProjectID)
+				result, err = s.backend.GitStatus(params.ProjectID, params.Limit)
 			}
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
@@ -3197,6 +3814,37 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			c.respond(req.ID, clampGitDiffResult(result))
+		}()
+
+	case "git.commit":
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Repo      string `json:"repo"`
+			Hash      string `json:"hash"`
+			Context   int    `json:"context"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		if !gitCommitHashOK(params.Hash) {
+			c.respondError(req.ID, "bad_request", "hash must be a commit id")
+			return
+		}
+		backend, ok := s.backend.(GitCommitBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "commit patches are unavailable")
+			return
+		}
+		// A commit patch runs git on the host and may block; the goroutine
+		// keeps the read loop free to answer chat requests on this connection.
+		go func() {
+			result, err := backend.GitCommit(params.ProjectID, params.Repo, params.Hash, params.Context)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampGitCommitResult(result))
 		}()
 
 	case "github.snapshot":

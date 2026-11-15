@@ -1072,13 +1072,14 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
 
 **协议**
 
-- 手机 → 桌面：`chat.open/close/send/new`、`approval.resolve`、`run.interrupt`、`terminal.watch/unwatch`、`shell.status/start/restart/watch/unwatch/input/keys`、`ping`。
+- 手机 → 桌面：`chat.open/close/send/new`、`approval.resolve`、`run.interrupt`、`terminal.watch/unwatch`、`shell.status/start/restart/watch/unwatch/input/keys`、`shell.attach/raw/resize/detach`、`ping`。
 - `chat.send` 可带 0–4 张图片（`images: [{name, media_type, data}]`，`data` 为 base64）；只接受 PNG/JPEG/GIF/WebP，单轮解码后总计 ≤600 KiB，base64 后仍装进一个加密帧。文字可为空，但文字与图片不能同时为空；桌面把字节留在内存，用户行再通过 `chat.image` 取回。
-- 桌面 → 手机：`chats`、`runs`、`projects`、`chat`、`terminal`、`shell`、`hello`、`notice`，均带版本；`chat.open` 后立即回一条聊天全量快照。
+- 桌面 → 手机：`chats`、`runs`、`projects`、`chat`、`terminal`、`shell`、`shell.frame`、`hello`、`notice`，均带版本；`chat.open` 后立即回一条聊天全量快照。
 - 快照上限：聊天最近 200 条、文本 16 KiB、工具摘要 2 KiB、终端 64 KiB、Shell 文本 64 KiB、单帧 1 MiB。
 - **个人 Shell（桌面“open shell”抽屉）**：`shell.status` 返回 `{state, status, host, cwd, running}`；`state` 为 `none|starting|connected|reconnecting|exited|failed`，`status` 是桌面原有的中文状态句，`running` 只在 `connected` 时为 true。`shell.start` / `shell.restart` 分别等同桌面启动和重启（`shell.start` 幂等），返回同一状态投影。`shell.watch` 返回同一投影再加 `text`、`at_ms`，并把这个连接标记为 Shell 镜像；之后服务端推送 `shell` 事件 `{state, status, host, cwd, running, text, at_ms}`，最多每 500ms 一次，只在文本或状态变化（或 resync）时发。`text` 来自桌面模拟器的纯文本 `Text()`，最多 64 KiB、保留尾部。
+- **个人 Shell 的终端串流（`shell.attach`）**：`shell.attach {cols, rows}` 让这个连接改收 VT 帧；`{0, 0}` 表示沿用桌面屏幕当前尺寸。桌面用 `terminal.Mirror` 把抽屉自己的模拟器映射成 VT 序列，返回 `{cols, rows}`（帧绘制时的尺寸），之后按发布节拍（≤10Hz，且两次之间至少 50ms）推送 `shell.frame {data, cols, rows, at_ms}`：`data` 是 base64 的原始字节，超过 192 KiB 的帧（首次附着或尺寸变化时要重画整个回滚缓冲）拆成连续多条事件，客户端终端按一个字节流读入，只有第一条带尺寸。因此客户端看到的是桌面模拟器的同一屏幕：颜色、光标、回滚、全屏程序的备用屏幕和程序设置的模式。`shell.raw {data}` 把终端产生的字节（按键序列、括号粘贴）写进 Shell 的 pty，单条 ≤4 KiB；`shell.resize {cols, rows}` 让桌面屏幕（连带 pty 的 SIGWINCH）取客户端布局的尺寸；`shell.detach` 释放该连接的镜像，连接断开时服务端也会释放。附着期间服务端不再读取模拟器文本，只推状态投影（`text` 为空），所以老客户端不受影响。`shell.attach` 由 `internal/remote.ShellBackend` 这个可选接口提供，没有它的宿主（旧版本、`cmd/jijm-remote-fixture` 之类的假宿主）返回 `unsupported`，客户端继续用 `shell.watch` 的纯文本投影。
 - `shell.input {text, enter}` 把 UTF-8 文字写进 Shell 的 pty（`enter` 追加 `\r`），单次文字 ≤4 KiB；`shell.keys {keys}` 复用 `terminal.keys` 的具名键（≤8 个，`enter`/`esc`/`tab`/方向键/`ctrl+*`），由桌面映射成 ANSI 字节。Shell 不在 `connected` 时两者都返回 `not_ready`。
-- **Shell v1 边界**：手机只镜像纯文本屏幕，发送任意命令行文字和少量具名键；它不是 ANSI/attach 终端仿真器，没有光标、颜色、滚动回放、鼠标事件或尺寸协商，也不替代 `terminal.watch` 对 worker 终端的订阅。`shell.input` 等于以该机器登录 shell 的权限执行文字，只有已配对设备能调用，权限与桌面抽屉本身相同。
+- **Shell 兼容边界**：桌面自己的远端聊天（抽屉和 Terminal 标签页里的宿主 Shell）附着 `shell.attach`，画的是真正的终端：颜色、光标、回滚、全屏程序和尺寸协商都在。旧客户端看不到 `shell.attach`，继续收到纯文本投影；旧宿主或无法镜像的屏幕返回 `unsupported`，客户端退回同一份纯文本投影，所以两个方向都能互通。手机端 v1 仍只显示纯文本屏幕（`shell.input` 与具名键）。`shell.input` 等于以该机器登录 shell 的权限执行文字，只有已配对设备能调用，权限与桌面抽屉本身相同。
 - 服务端每 100ms（最多 10Hz）比较 JSON 字节后只推变化；每连接 256 帧有界队列，溢出丢旧帧并置 `resync`，下一次推全量。
 
 **重连与生命周期**

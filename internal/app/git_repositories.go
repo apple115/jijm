@@ -4,17 +4,17 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
-	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
-const gitDiscoverDirs = 128
-const gitDiscoverEntries = 8192
-const gitDiscoverDepth = 5
+const (
+	gitDiscoverDirs    = host.DiscoverDirs
+	gitDiscoverEntries = host.DiscoverEntries
+	gitDiscoverDepth   = host.DiscoverDepth
+)
 
 type gitRepositories struct {
 	base     gitRequest
@@ -33,81 +33,13 @@ type gitDiscovery struct {
 	err     string
 }
 
-// Discovery uses the same machine.exec route locally and remotely. Plain ls -p
-// does not follow directory symlinks. Queue, depth, entry count and time are bounded.
+// discoverGitRepositories walks one project for repositories. The walk lives
+// in the shared host implementation so a local panel, a remote host and a
+// paired client all bound the same way.
 func discoverGitRepositories(ctx context.Context, client execCaller, base gitRequest) gitDiscovery {
-	result := gitDiscovery{}
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	seen := map[string]bool{}
-	add := func(dir string) {
-		res, err := runner.Exec(ctx, base.on, dir, []string{"git", "rev-parse", "--show-toplevel"})
-		root := strings.TrimSuffix(res.Stdout, "\n")
-		if err == nil && res.Code == 0 && !res.Truncated && root != "" && !seen[root] {
-			seen[root] = true
-			result.paths = append(result.paths, root)
-		}
-	}
-	add(base.cwd)
-	type directory struct {
-		path  string
-		depth int
-	}
-	queue := []directory{{base.cwd, 0}}
-	visited, entriesSeen := 0, 0
-	for len(queue) > 0 {
-		if ctx.Err() != nil || visited >= gitDiscoverDirs || entriesSeen >= gitDiscoverEntries {
-			result.limited = true
-			break
-		}
-		dir := queue[0]
-		queue = queue[1:]
-		visited++
-		res, err := client.Exec(ctx, hc.ExecSpec{On: base.on, Cwd: dir.path, Argv: []string{"ls", "-1Ap", "--", dir.path}, Timeout: 3 * time.Second})
-		entries, err := parseDirEntries(res, err)
-		if err != nil {
-			result.err = err.Error()
-			continue
-		}
-		if res.Truncated {
-			result.limited = true
-			continue
-		}
-		// Validate .git markers with Git itself, including linked worktree .git files.
-		for _, entry := range entries {
-			if entry.Name == ".git" {
-				add(dir.path)
-				break
-			}
-		}
-		for _, entry := range entries {
-			entriesSeen++
-			if entriesSeen >= gitDiscoverEntries {
-				result.limited = true
-				break
-			}
-			if !entry.Dir || skipGitDiscoveryDir(entry.Name) {
-				continue
-			}
-			if dir.depth >= gitDiscoverDepth || visited+len(queue) >= gitDiscoverDirs {
-				result.limited = true
-				continue
-			}
-			queue = append(queue, directory{filepath.Join(dir.path, entry.Name), dir.depth + 1})
-		}
-	}
-	sort.Strings(result.paths)
-	return result
-}
-
-func skipGitDiscoveryDir(name string) bool {
-	if strings.HasPrefix(name, ".") {
-		return true
-	}
-	switch name {
-	case "node_modules", "vendor", "target", "build", "dist", "coverage", "__pycache__":
-		return true
-	}
-	return false
+	paths, limited, errText := host.DiscoverGitRepositories(ctx,
+		hcGitRunner{exec: client, timeout: gitExecTimeout}, base.on, base.cwd)
+	return gitDiscovery{paths: paths, limited: limited, err: errText}
 }
 
 func sameGitBase(a, b gitRequest) bool { return a.runID == b.runID && a.on == b.on && a.cwd == b.cwd }
@@ -142,9 +74,20 @@ func (a *App) ensureGitRepositories(force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	r.cancel, r.loading = cancel, true
 	seq := r.seq
+	hostGit := host.NewLocalHost("local", hcGitRunner{exec: client, timeout: gitExecTimeout}, nil, host.Caps{}).Git()
+	ref := host.ProjectRef{
+		ProjectID: gitProjectID(base.runID),
+		RunID:     base.runID,
+		Machine:   base.on,
+		Cwd:       base.cwd,
+	}
 	go func() {
 		defer cancel()
-		result := discoverGitRepositories(ctx, client, base)
+		res, err := hostGit.Repos(ctx, ref)
+		result := gitDiscovery{paths: res.Paths, limited: res.Limited, err: res.Error}
+		if err != nil {
+			result = gitDiscovery{err: err.Error()}
+		}
 		a.submit(func() { a.applyGitRepositories(seq, base, result) })
 	}()
 }

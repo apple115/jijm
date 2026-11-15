@@ -1,7 +1,7 @@
 package app
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -530,274 +529,32 @@ func (a *App) remoteProjectName(projectID string) string {
 	return ""
 }
 
-// remoteFileProject resolves the local directory a files RPC may browse. The
-// App's project list is UI state, so the lookup is posted to the UI thread and
-// waited for, exactly like the Git reads. A project whose path lives on
-// another machine, or whose workspace row is bound to another host, is not
-// this host's to serve.
-func (a *App) remoteFileProject(projectID string) (string, error) {
-	type target struct {
-		root string
-		err  error
-	}
-	ch := make(chan target, 1)
-	a.submit(func() {
-		p, ok := a.projectByID(projectID)
-		if !ok || p.Host() != "local" || strings.TrimSpace(p.Path) == "" {
-			ch <- target{err: remote.ErrUnknownProject}
-			return
-		}
-		if hostID, _ := a.projectHostBinding(projectID); hostID != "" && hostID != a.localDeviceID() {
-			ch <- target{err: remote.ErrUnknownProject}
-			return
-		}
-		ch <- target{root: p.Path}
-	})
-	select {
-	case t := <-ch:
-		return t.root, t.err
-	case <-time.After(remoteGitCaptureTimeout):
-		return "", remote.ErrNotReady
-	}
-}
+// The Files RPC methods the host process serves. Like the Git adapters they
+// are thin: the shared LocalHost holds the read, so the desktop panel and a
+// paired client see the same answer. The production server registers Host's
+// methods through internal/remote's host table; these names stay so App keeps
+// satisfying remote.Backend.
 
-// projectHostBinding is localDocs.ChatHostBinding that tolerates a document
-// service that is not open: without one every project is this host's.
-func (a *App) projectHostBinding(projectID string) (hostID, name string) {
-	if a.localDocs == nil {
-		return "", ""
-	}
-	return a.localDocs.ChatHostBinding(projectID)
-}
-
-// filesRelPath validates a client-supplied project-relative path. It refuses
-// absolute paths, NUL bytes and any ".." component before the path reaches
-// the filesystem. The result is slash-separated and clean; empty means the
-// project root.
-func filesRelPath(raw string) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-	if strings.IndexByte(raw, 0) >= 0 || strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) {
-		return "", remote.ErrFileInvalid
-	}
-	for _, part := range strings.Split(raw, "/") {
-		if part == ".." {
-			return "", remote.ErrFileInvalid
-		}
-	}
-	clean := path.Clean(raw)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
-		return "", remote.ErrFileInvalid
-	}
-	return clean, nil
-}
-
-// filesRealPath resolves root and rel through symlinks and reports the real
-// path. A final target outside the project root is refused, so a symlink
-// planted in a checkout cannot serve files from elsewhere on the host.
-func filesRealPath(root, rel string) (string, error) {
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", err
-	}
-	full := realRoot
-	if rel != "" {
-		full = filepath.Join(realRoot, filepath.FromSlash(rel))
-	}
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		return "", err
-	}
-	if !filesPathWithin(realRoot, real) {
-		return "", remote.ErrFileInvalid
-	}
-	return real, nil
-}
-
-// filesPathWithin reports whether target, an absolute resolved path, is root
-// or below it.
-func filesPathWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-// FilesList lists one directory of a project's worktree for a remote client.
-// dir is project-relative; empty means the project root. The listing is one
-// level, dirs first and then by name, capped at remote.MaxFilesListEntries.
+// FilesList lists one project-relative directory for a paired client.
 func (a *App) FilesList(projectID, dir string) (remote.FilesListResult, error) {
-	root, err := a.remoteFileProject(projectID)
-	if err != nil {
-		return remote.FilesListResult{}, err
-	}
-	rel, err := filesRelPath(dir)
-	if err != nil {
-		return remote.FilesListResult{}, err
-	}
-	real, err := filesRealPath(root, rel)
-	if err != nil {
-		return remote.FilesListResult{}, err
-	}
-	entries, err := os.ReadDir(real)
-	if err != nil {
-		return remote.FilesListResult{}, err
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir() != entries[j].IsDir() {
-			return entries[i].IsDir()
-		}
-		return entries[i].Name() < entries[j].Name()
-	})
-	result := remote.FilesListResult{
-		Path:    rel,
-		Entries: make([]remote.FileEntry, 0, min(len(entries), remote.MaxFilesListEntries)),
-	}
-	for _, entry := range entries {
-		if len(result.Entries) >= remote.MaxFilesListEntries {
-			break
-		}
-		item := remote.FileEntry{
-			Name: entry.Name(),
-			Path: path.Join(rel, entry.Name()),
-			Dir:  entry.IsDir(),
-		}
-		if !item.Dir {
-			if info, infoErr := entry.Info(); infoErr == nil {
-				item.Size = info.Size()
-			}
-		}
-		result.Entries = append(result.Entries, item)
-	}
-	return result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+	defer cancel()
+	return a.Host().Files().List(ctx, host.ProjectRef{ProjectID: projectID}, dir)
 }
 
-// DirList lists one directory of the host's own filesystem for a paired
-// client choosing where a project will live. path is absolute; empty means
-// this user's home, and the answer carries the resolved directory. The
-// listing is one level, dirs first then by name, capped at
-// remote.MaxFilesListEntries. A symlink to a directory is a directory, so
-// the picker can enter it; a file carries its size.
-func (a *App) DirList(dir string) (remote.DirListResult, error) {
-	if !remote.ValidDirListPath(dir) {
-		return remote.DirListResult{}, remote.ErrFileInvalid
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return remote.DirListResult{}, err
-		}
-		dir = home
-	}
-	dir = filepath.Clean(dir)
-	raw, err := os.ReadDir(dir)
-	if err != nil {
-		return remote.DirListResult{}, err
-	}
-	entries := make([]remote.DirEntry, 0, min(len(raw), remote.MaxFilesListEntries))
-	for _, entry := range raw {
-		item := remote.DirEntry{Name: entry.Name(), Dir: entry.IsDir()}
-		if !item.Dir {
-			// os.Stat follows a symlink, so a link to a directory is
-			// browsable and a link to a file reports the target's size. A
-			// broken link stays a plain entry.
-			if info, statErr := os.Stat(filepath.Join(dir, entry.Name())); statErr == nil {
-				item.Dir = info.IsDir()
-				if !item.Dir {
-					item.Size = info.Size()
-				}
-			}
-		}
-		entries = append(entries, item)
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].Dir != entries[j].Dir {
-			return entries[i].Dir
-		}
-		return entries[i].Name < entries[j].Name
-	})
-	if len(entries) > remote.MaxFilesListEntries {
-		entries = entries[:remote.MaxFilesListEntries]
-	}
-	return remote.DirListResult{Path: dir, Entries: entries}, nil
-}
-
-// FilesRead reads one project-relative file for a remote client. The first
-// remote.MaxFilesReadBytes are kept; a longer file is marked truncated. A file
-// whose first remote.FilesBinarySampleBytes holds a NUL byte or is not valid
-// UTF-8 is binary and carries no text. Directories and other non-regular
-// files are refused.
+// FilesRead reads one project-relative file for a paired client.
 func (a *App) FilesRead(projectID, filePath string) (remote.FilesReadResult, error) {
-	root, err := a.remoteFileProject(projectID)
-	if err != nil {
-		return remote.FilesReadResult{}, err
-	}
-	rel, err := filesRelPath(filePath)
-	if err != nil || rel == "" {
-		return remote.FilesReadResult{}, remote.ErrFileInvalid
-	}
-	real, err := filesRealPath(root, rel)
-	if err != nil {
-		return remote.FilesReadResult{}, err
-	}
-	// Stat before opening: os.Open on a FIFO blocks until a writer appears.
-	info, err := os.Stat(real)
-	if err != nil {
-		return remote.FilesReadResult{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return remote.FilesReadResult{}, remote.ErrFileNotRegular
-	}
-	f, err := os.Open(real)
-	if err != nil {
-		return remote.FilesReadResult{}, err
-	}
-	defer f.Close()
-	// Re-stat through the open handle so the size matches the bytes read.
-	if handleInfo, statErr := f.Stat(); statErr == nil {
-		if !handleInfo.Mode().IsRegular() {
-			return remote.FilesReadResult{}, remote.ErrFileInvalid
-		}
-		info = handleInfo
-	}
-	limit := int64(remote.MaxFilesReadBytes)
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return remote.FilesReadResult{}, err
-	}
-	truncated := int64(len(data)) > limit
-	if truncated {
-		data = data[:limit]
-	}
-	result := remote.FilesReadResult{Path: rel, Size: info.Size(), Truncated: truncated}
-	sample := data
-	if len(sample) > remote.FilesBinarySampleBytes {
-		sample = sample[:remote.FilesBinarySampleBytes]
-	}
-	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
-		result.Binary = true
-		return result, nil
-	}
-	if truncated {
-		data = filesRuneCut(data)
-	}
-	result.Text = string(data)
-	return result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+	defer cancel()
+	return a.Host().Files().Read(ctx, host.ProjectRef{ProjectID: projectID}, filePath)
 }
 
-// filesRuneCut drops a partial rune at the end of a truncated read so the
-// text stays valid UTF-8. At most utf8.UTFMax-1 bytes are lost.
-func filesRuneCut(data []byte) []byte {
-	if utf8.Valid(data) {
-		return data
-	}
-	cut := len(data)
-	for cut > 0 && !utf8.RuneStart(data[cut-1]) {
-		cut--
-	}
-	return data[:cut]
+// DirList browses one directory of the host's own filesystem for a client
+// choosing where a project will live.
+func (a *App) DirList(dir string) (remote.DirListResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+	defer cancel()
+	return a.Host().Files().DirList(ctx, dir)
 }
 
 // remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion

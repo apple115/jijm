@@ -3,9 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
-	"path/filepath"
-	"strings"
 
+	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
 
@@ -39,6 +38,27 @@ const (
 	// MaxShellTextBytes caps one shell event's text. The tail is kept: the
 	// prompt and the newest output are what the phone mirrors.
 	MaxShellTextBytes = 64 << 10
+
+	// MaxShellFrameBytes caps one shell.frame event's VT data. A frame that
+	// starts a client over carries the host's whole scrollback, so it is
+	// split into as many consecutive events as it takes: base64 expands by
+	// 4/3 and the sealed frame must stay under MaxFrameSize with room for
+	// the event envelope. The client's terminal reads the events as one
+	// byte stream, so a split changes nothing it shows.
+	MaxShellFrameBytes = 192 << 10
+
+	// MaxShellRawBytes caps one shell.raw or terminal.raw request's bytes. It
+	// is the same budget as one shell.input: a client splits what it types or
+	// pastes at this bound, and a hostile client cannot spray a shell faster
+	// than shell.input lets it. The host's own Conn uses the same bound, so
+	// the client never sends a chunk the host would refuse.
+	MaxShellRawBytes = host.MaxTerminalRawBytes
+
+	// MaxShellCols and MaxShellRows bound a size a client may ask the host's
+	// screen to take, so a hostile client cannot make the host lay out an
+	// absurd grid. They are the host Conn's own bounds.
+	MaxShellCols = host.MaxTerminalCols
+	MaxShellRows = host.MaxTerminalRows
 
 	// MaxComputerFrameBytes caps one computer.frame payload. The binary
 	// envelope, the AEAD tag and the wire length prefix still fit
@@ -74,32 +94,30 @@ const (
 
 	// MaxFilesListEntries caps one files.list result. A larger directory
 	// still answers with its first entries, dirs first and then by name,
-	// without an error.
-	MaxFilesListEntries = 2000
+	// without an error. The host package owns the bound, so a host-backed
+	// read and the wire clamp agree.
+	MaxFilesListEntries = host.MaxFilesListEntries
 
 	// MaxFilesReadBytes caps one files.read's text. A longer file is cut to
 	// this many bytes and marked Truncated.
-	MaxFilesReadBytes = 1 << 20
+	MaxFilesReadBytes = host.MaxFilesReadBytes
 
 	// FilesBinarySampleBytes is how much of a file decides whether it is
 	// binary: a NUL byte or invalid UTF-8 in this prefix means files.read
 	// returns no text.
-	FilesBinarySampleBytes = 8 << 10
+	FilesBinarySampleBytes = host.FilesBinarySampleBytes
 )
 
 // ErrorCodeFileNotRegular is the wire code for ErrFileNotRegular. The
 // client turns it into a directory listing instead of an error, as the
 // desktop's local Files panel does.
-const ErrorCodeFileNotRegular = "file_not_regular"
+const ErrorCodeFileNotRegular = host.WireCodeFileNotRegular
 
 // ValidDirListPath reports whether raw is an acceptable dir.list argument:
 // empty (the host user's home) or an absolute path with no NUL bytes. The
 // host resolves empty to its own home.
 func ValidDirListPath(raw string) bool {
-	if strings.IndexByte(raw, 0) >= 0 {
-		return false
-	}
-	return raw == "" || filepath.IsAbs(raw)
+	return host.ValidDirListPath(raw)
 }
 
 // ValidBlobID accepts one blob id: a SHA-256 in lowercase hex. Nothing else
@@ -139,10 +157,13 @@ func validComputerProfile(profile string) bool {
 
 // Backend errors are translated to protocol error codes.
 var (
-	ErrUnknownChat    = errors.New("unknown_chat")
-	ErrUnknownProject = errors.New("unknown_project")
+	ErrUnknownChat = errors.New("unknown_chat")
+	// ErrUnknownProject and ErrNotReady are shared with the host package:
+	// a host-backed read and an older fixture answer resolve to the same
+	// error, so a caller checks one sentinel.
+	ErrUnknownProject = host.ErrUnknownProject
 	ErrBusy           = errors.New("busy")
-	ErrNotReady       = errors.New("not_ready")
+	ErrNotReady       = host.ErrNotReady
 	ErrStale          = errors.New("stale")
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
@@ -167,18 +188,22 @@ var (
 	ErrSyncBacklog = errors.New("sync_backlog")
 	// ErrFileInvalid means a files.list or files.read argument is malformed:
 	// an absolute path, a ".." component, or a symlink whose resolved target
-	// leaves the project root. It travels as bad_request.
-	ErrFileInvalid = errors.New("invalid_file_request")
+	// leaves the project root. It travels as bad_request. The shared host
+	// package defines it, so a host-backed read and a legacy fixture answer
+	// to the same check.
+	ErrFileInvalid = host.ErrFileInvalid
 	// ErrFileNotRegular means files.read named a directory or another
 	// non-regular file. It travels as file_not_regular so the client can
 	// list the directory instead of reporting an error, as the local Files
 	// panel does.
-	ErrFileNotRegular = errors.New("file_not_regular")
+	ErrFileNotRegular = host.ErrFileNotRegular
 	// ErrGitRepoInvalid means a repo-aware git.status or git.diff named a
 	// repository that is not one of the project's: a relative or escaping
 	// path, a subdirectory of a repository, or a directory Git does not
-	// report as the worktree toplevel. It travels as bad_request.
-	ErrGitRepoInvalid = errors.New("invalid_git_repo")
+	// report as the worktree toplevel. It travels as bad_request. The shared
+	// host package defines it, so a host-backed read and a legacy fixture
+	// answer to the same check.
+	ErrGitRepoInvalid = host.ErrGitRepoInvalid
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -388,210 +413,63 @@ type ChatSettings struct {
 	ModeError     string               `json:"mode_error"`
 }
 
-// GitEntry is one porcelain v1 status row. Orig is the previous path of a
-// rename or copy and is omitted otherwise.
-type GitEntry struct {
-	X    string `json:"x"`
-	Y    string `json:"y"`
-	Path string `json:"path"`
-	Orig string `json:"orig,omitempty"`
-}
+// GitEntry is one porcelain v1 status row. The Git domain's types are the
+// wire types: the desktop panel, the host process and the phone all speak the
+// same shape, so a read has exactly one mapping.
+type GitEntry = host.Entry
 
-// GitText is one block of Git output. Truncated says the text was cut before
-// it could exceed one protocol frame; Note explains an empty text that still
-// has something to say, as an untracked directory.
-type GitText struct {
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
-	Note      string `json:"note,omitempty"`
-}
+// GitText is one block of Git output.
+type GitText = host.Text
 
 // GitCommitSummary is one row of the recent history.
-type GitCommitSummary struct {
-	Hash    string `json:"hash"`
-	Short   string `json:"short"`
-	Subject string `json:"subject"`
-	Author  string `json:"author"`
-	TimeMS  int64  `json:"time_ms"`
-}
+type GitCommitSummary = host.CommitSummary
 
 // GitStatusResult is one project's working-tree state. Error carries the
 // first command failure's text; the other sections still fill.
-type GitStatusResult struct {
-	ProjectID    string             `json:"project_id"`
-	Branch       string             `json:"branch"`
-	Upstream     string             `json:"upstream,omitempty"`
-	UpstreamGone bool               `json:"upstream_gone,omitempty"`
-	Detached     bool               `json:"detached,omitempty"`
-	NoCommits    bool               `json:"no_commits,omitempty"`
-	Ahead        int                `json:"ahead"`
-	Behind       int                `json:"behind"`
-	Changed      int                `json:"changed"`
-	Untracked    int                `json:"untracked"`
-	Truncated    bool               `json:"truncated,omitempty"`
-	Entries      []GitEntry         `json:"entries"`
-	Stat         GitText            `json:"stat"`
-	Log          []GitCommitSummary `json:"log"`
-	Error        string             `json:"error,omitempty"`
-}
+type GitStatusResult = host.StatusResult
 
 // GitFileDiffResult is one status entry's patch, split by where the change
 // is, like git.FileDiff.
-type GitFileDiffResult struct {
-	Path      string  `json:"path"`
-	Untracked bool    `json:"untracked,omitempty"`
-	Staged    GitText `json:"staged"`
-	Work      GitText `json:"work"`
-	Error     string  `json:"error,omitempty"`
-}
+type GitFileDiffResult = host.FileDiffResult
 
-// GitReposResult is one project's repository discovery. Root is the
-// project's resolved path on the host. Paths are the absolute repository
-// roots found under it, sorted; a project that is itself a repository
-// reports that root. Limited says discovery stopped at its scan bounds.
-// Error carries a discovery failure's text; the paths found so far remain.
-type GitReposResult struct {
-	ProjectID string   `json:"project_id"`
-	Root      string   `json:"root"`
-	Paths     []string `json:"paths"`
-	Limited   bool     `json:"limited,omitempty"`
-	Error     string   `json:"error,omitempty"`
-}
+// GitUntrackedEntry is one untracked path of a whole-tree patch.
+type GitUntrackedEntry = host.UntrackedEntry
 
-// GitHubRepo is one checkout as the host inspected it. Remote is owner/name
-// only when origin is a GitHub repository; HasRemote says an origin exists at
-// all. The host fills these fields itself, so a client never joins a local
-// path or remote.
-type GitHubRepo struct {
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Remote    string `json:"remote,omitempty"`
-	HasRemote bool   `json:"has_remote,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-}
+// GitReposResult is one project's repository discovery.
+type GitReposResult = host.ReposResult
 
-// GitHubCheck is one CI check or status context.
-type GitHubCheck struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	Bucket   string `json:"bucket"`
-	Event    string `json:"event,omitempty"`
-	Workflow string `json:"workflow,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Link     string `json:"link,omitempty"`
-}
+// GitCommitResult is one commit's patch, the wire shape of the Git domain's
+// DiffResult.
+type GitCommitResult = host.CommitResult
 
-// GitHubPullRequest is one branch's pull request with the checks rollup gh
-// returned in the same read. UpdatedAtMS is Unix milliseconds.
-type GitHubPullRequest struct {
-	Number      int           `json:"number"`
-	Title       string        `json:"title"`
-	State       string        `json:"state"`
-	IsDraft     bool          `json:"is_draft,omitempty"`
-	Author      string        `json:"author,omitempty"`
-	URL         string        `json:"url,omitempty"`
-	HeadRefName string        `json:"head_ref_name,omitempty"`
-	BaseRefName string        `json:"base_ref_name,omitempty"`
-	UpdatedAtMS int64         `json:"updated_at_ms,omitempty"`
-	Checks      []GitHubCheck `json:"checks,omitempty"`
-}
+// GitWorktreesResult is every worktree of one repository, the main one first.
+type GitWorktreesResult = host.WorktreesResult
 
-// GitHubRun is one recent Actions run. CreatedAtMS is Unix milliseconds.
-type GitHubRun struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	DisplayTitle string `json:"display_title,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	Status       string `json:"status,omitempty"`
-	Conclusion   string `json:"conclusion,omitempty"`
-	Event        string `json:"event,omitempty"`
-	CreatedAtMS  int64  `json:"created_at_ms,omitempty"`
-	URL          string `json:"url,omitempty"`
-}
+// GitWorktree is one worktree row.
+type GitWorktree = host.Worktree
 
-// GitHubIssue is one open issue row. UpdatedAtMS is Unix milliseconds.
-type GitHubIssue struct {
-	Number      int      `json:"number"`
-	Title       string   `json:"title"`
-	URL         string   `json:"url,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
-	Comments    int      `json:"comments"`
-	UpdatedAtMS int64    `json:"updated_at_ms,omitempty"`
-}
+// GitBranchesResult is every local branch of one repository.
+type GitBranchesResult = host.BranchesResult
 
-// GitHubSnapshotResult is one host-side read of a repository's GitHub state.
-// Repo always describes the checkout the host inspected, even when a fatal
-// state stopped the gh reads. ErrCode carries the fatal states the client
-// renders specially ("gh_missing", "not_logged_in", "no_remote"); Error is
-// the host-specific text for them. The section errors stay in their own
-// fields, like github.Snapshot.
-type GitHubSnapshotResult struct {
-	ProjectID    string             `json:"project_id"`
-	Repo         GitHubRepo         `json:"repo"`
-	Login        string             `json:"login,omitempty"`
-	PR           *GitHubPullRequest `json:"pr,omitempty"`
-	Checks       []GitHubCheck      `json:"checks,omitempty"`
-	Runs         []GitHubRun        `json:"runs,omitempty"`
-	Issues       []GitHubIssue      `json:"issues,omitempty"`
-	BranchPushed bool               `json:"branch_pushed,omitempty"`
-	PushChecked  bool               `json:"push_checked,omitempty"`
-	PRErr        string             `json:"pr_error,omitempty"`
-	ChecksErr    string             `json:"checks_error,omitempty"`
-	RunsErr      string             `json:"runs_error,omitempty"`
-	IssuesErr    string             `json:"issues_error,omitempty"`
-	PushErr      string             `json:"push_error,omitempty"`
-	ErrCode      string             `json:"error_code,omitempty"`
-	Error        string             `json:"error,omitempty"`
-}
+// GitBranch is one local branch row.
+type GitBranch = host.Branch
 
-// FileEntry is one row of a files.list result. Path is project-relative and
-// slash-separated, so it can be passed unchanged to a later files.list dir or
-// files.read path. Size is the file's size in bytes; it is zero for a
-// directory.
-type FileEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Dir  bool   `json:"dir"`
-	Size int64  `json:"size"`
-}
-
-// FilesListResult is one directory's listing. Path echoes the requested
-// project-relative directory, empty for the project root. Entries is one
-// level, dirs first and then by name, capped at MaxFilesListEntries.
-type FilesListResult struct {
-	Path    string      `json:"path"`
-	Entries []FileEntry `json:"entries"`
-}
-
-// DirEntry is one row of a dir.list result: a name inside the requested
-// directory, whether it is a directory (a symlink to one counts), and a
-// file's size. The name is a base name; the caller joins it.
-type DirEntry struct {
-	Name string `json:"name"`
-	Dir  bool   `json:"dir"`
-	Size int64  `json:"size,omitempty"`
-}
-
-// DirListResult is one directory listing of the host's own filesystem.
-// Path echoes the resolved absolute directory: an empty request lists the
-// host user's home and answers with it. Entries is one level, dirs first
-// and then by name, capped at MaxFilesListEntries.
-type DirListResult struct {
-	Path    string     `json:"path"`
-	Entries []DirEntry `json:"entries"`
-}
-
-// FilesReadResult is one file's content. Size is the file's size on disk.
-// Binary means the first FilesBinarySampleBytes held a NUL byte or was not
-// valid UTF-8, in which case Text is empty. Truncated says the file was
-// longer than MaxFilesReadBytes, and Text holds its beginning.
-type FilesReadResult struct {
-	Path      string `json:"path"`
-	Size      int64  `json:"size"`
-	Binary    bool   `json:"binary"`
-	Truncated bool   `json:"truncated"`
-	Text      string `json:"text"`
-}
+// The GitHub and Files domains' types are the host types, exactly as the Git
+// domain's are: the desktop panel, the host process and the phone all speak
+// one shape, so a read has exactly one mapping.
+type (
+	GitHubRepo           = host.GitHubRepo
+	GitHubCheck          = host.GitHubCheck
+	GitHubPullRequest    = host.GitHubPullRequest
+	GitHubRun            = host.GitHubRun
+	GitHubIssue          = host.GitHubIssue
+	GitHubSnapshotResult = host.GitHubSnapshotResult
+	FileEntry            = host.FileEntry
+	FilesListResult      = host.FilesListResult
+	DirEntry             = host.DirEntry
+	DirListResult        = host.DirListResult
+	FilesReadResult      = host.FilesReadResult
+)
 
 // ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
 // window's frame in display points.
@@ -690,6 +568,38 @@ type ShellTextResult struct {
 	AtMS int64  `json:"at_ms"`
 }
 
+// ShellAttachResult is shell.attach's reply: the size the host's shell screen
+// is drawn at, which the client's terminal takes before it reads the frames.
+// A host that cannot stream its shell answers unsupported; a same-version
+// client shows that reason instead of falling back to text.
+type ShellAttachResult struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// ShellFrame is one shell.frame event: the VT sequences that bring the
+// client's terminal from the frames before to what the host shows now, with
+// the size they were drawn at. Data is raw bytes, so encoding/json renders it
+// as base64. A frame larger than MaxShellFrameBytes (a client starting over
+// onto a long scrollback) arrives as consecutive events whose Data the
+// client's terminal reads as one stream.
+type ShellFrame struct {
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
+	Data []byte `json:"data"`
+	AtMS int64  `json:"at_ms"`
+	// RunID names the run a terminal.frame belongs to, so a connection with
+	// more than one attached screen routes each frame. It is empty for the
+	// personal shell's shell.frame.
+	RunID string `json:"run_id,omitempty"`
+	// Closed ends the client's screen: the run's terminal ended, with its
+	// exit code when the host knows one. A frame carrying data and Closed
+	// together delivers the last screen and the end in one event.
+	Closed   bool   `json:"closed,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
 // Wire message envelopes.
 
 type request struct {
@@ -766,6 +676,15 @@ type helloEvent struct {
 	ServerVersion string   `json:"server_version"`
 	DeviceName    string   `json:"device_name"`
 	Hosts         []string `json:"hosts,omitempty"`
+	// HostAPI is the host interface version this build implements. The
+	// client requires a minimum and tells the person once to upgrade when the
+	// host is older, instead of probing every feature. A host that predates
+	// the field omits it, which reads as version zero.
+	HostAPI int `json:"host_api,omitempty"`
+	// Domains names the panels this host serves. It is omitted when every
+	// domain this version defines is available; a same-version host with a
+	// missing domain clears that bit and the panel shows one disabled state.
+	Domains uint32 `json:"domains,omitempty"`
 	// SyncEpoch identifies this server process. A client echoes the epoch
 	// with its cached chat versions to resume with a delta; a different
 	// epoch means a restart and a full snapshot.
@@ -837,8 +756,13 @@ func errorCode(err error) string {
 		return "bad_request"
 	case errors.Is(err, ErrFileNotRegular):
 		return ErrorCodeFileNotRegular
-	case errors.Is(err, ErrGitRepoInvalid):
+	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid),
+		errors.Is(err, host.ErrGitPathInvalid):
 		return "bad_request"
+	case errors.Is(err, host.ErrUnknownProject):
+		return "unknown_project"
+	case errors.Is(err, host.ErrNotReady):
+		return "not_ready"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

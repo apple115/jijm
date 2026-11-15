@@ -5,8 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 const (
@@ -207,6 +208,20 @@ func (a *App) filesTarget() (filesTarget, bool) {
 	return filesTarget{}, false
 }
 
+// filesCanWrite is the capability gate every Files write entry point asks.
+// The local host writes; this version's remote host cannot, so a remote tab
+// can never save into a file on this machine.
+func (a *App) filesCanWrite() bool {
+	if !isRemoteFilesTarget(a.files.req.target) {
+		return true
+	}
+	source, ok := a.filesSourceFor(a.files.req.target)
+	if !ok {
+		return false
+	}
+	return source.files.CanWrite()
+}
+
 func (a *App) filesClient() filesRPC {
 	if a.files.rpc != nil {
 		return a.files.rpc
@@ -376,84 +391,116 @@ func (a *App) beginFilesNavigation(req filesRequest) {
 	a.files.req = req
 	a.files.workspace.jumpPath, a.files.workspace.jumpLine = file, req.line
 
-	if req.diff != nil && !req.diff.workspace && !isRemoteFilesTarget(req.target) {
+	if req.diff != nil && !req.diff.workspace {
+		// A tool patch is already in the request; no host read is needed.
 		a.files.pending = nil
 		a.applyFilesResult(req.seq, fetchChatFileDiff(context.Background(), nil, req))
 		return
 	}
-	// A remote project reads through the live link, not hc; the same
-	// single-flight and pending rules still apply.
-	if isRemoteFilesTarget(req.target) {
-		if a.files.busy {
-			a.files.pending = &req
-			a.files.remote.started = true
-			return
-		}
-		a.startFilesLoad()
-		return
-	}
-	client := a.filesClient()
-	if client == nil {
+	// A local target without machine.exec has nothing to read; say so in
+	// place of the request instead of keeping the previous answer.
+	if req.diff == nil && !isRemoteFilesTarget(target) && a.filesClient() == nil {
 		a.files.loading = false
 		a.files.pending = nil
 		a.files.data = filesData{dir: dir, file: file, err: "hc 未连接"}
 		return
 	}
+	// One single-flight rule serves both targets. The busy flag is the
+	// panel's, not a loader's: a remote read and a local read never share a
+	// slot, and a reply only ever lands through the seq check.
 	if a.files.busy {
-		req := a.files.req
 		a.files.pending = &req
+		if isRemoteFilesTarget(req.target) {
+			a.files.remote.started = true
+		}
 		return
 	}
 	a.startFilesLoad()
 }
 
 // startFilesLoad runs one listing or file read. It never holds a
-// ui.Element; the result comes back as plain data through submit.
+// ui.Element; the result comes back as plain data through submit. One path
+// serves both targets: the source is a remote chat's host or this machine,
+// and both answer the same interface.
 func (a *App) startFilesLoad() {
 	if !a.git.open || a.files.busy {
 		return
 	}
 	req := a.files.req
-	if isRemoteFilesTarget(req.target) {
-		a.startRemoteFilesLoad()
-		return
-	}
-	client := a.filesClient()
-	if client == nil || req.target.root == "" || !a.filesRequestValid(req) {
+	if req.target.root == "" || !a.filesRequestValid(req) {
 		a.files.pending = nil
 		a.files.loading = false
 		return
 	}
+	// A tool patch needs no read: it is already in the request.
+	if req.diff != nil && !req.diff.workspace {
+		a.files.pending = nil
+		a.files.busy = true
+		go func() {
+			data := fetchFilesFrom(context.Background(), filesSource{}, req)
+			a.submit(func() {
+				a.files.busy = false
+				a.applyFilesResult(req.seq, data)
+				a.startPendingFilesLoad()
+			})
+		}()
+		return
+	}
+	source, ok := a.filesSourceFor(req.target)
+	if !ok {
+		a.files.pending = nil
+		a.files.loading = false
+		a.files.data = filesData{dir: req.dir, file: req.file, err: "hc 未连接"}
+		return
+	}
 
+	if isRemoteFilesTarget(req.target) {
+		a.files.remote.started = true
+	}
 	a.files.busy = true
 	a.files.pending = nil
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
 		defer cancel()
-		data := fetchFiles(ctx, client, req)
+		data := fetchFilesFrom(ctx, source, req)
 		a.submit(func() {
 			a.files.busy = false
 			a.applyFilesResult(req.seq, data)
-			if next := a.files.pending; next != nil {
-				a.files.pending = nil
-				a.files.req = *next
-				a.startFilesLoad()
-			}
+			a.startPendingFilesLoad()
 		})
 	}()
 }
 
-// fetchFiles reads one directory or one file on the target machine.
+// startPendingFilesLoad runs the request queued behind the one that finished.
+func (a *App) startPendingFilesLoad() {
+	if next := a.files.pending; next != nil {
+		a.files.pending = nil
+		a.files.req = *next
+		a.startFilesLoad()
+	}
+}
+
+// fetchFiles reads one directory or one file through this machine's
+// machine.exec caller. It is the local shorthand the loader's source builder
+// uses; a remote target builds its source from the chat's host.
 func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesData {
+	return fetchFilesFrom(ctx, localFilesSource(client, req.target), req)
+}
+
+// fetchFilesFrom reads one directory or one file through the target's host.
+// Panel paths stay rooted at the target, so every path sent is
+// project-relative and a remote read can never name a local file.
+func fetchFilesFrom(ctx context.Context, source filesSource, req filesRequest) filesData {
 	if req.diff != nil {
-		return fetchChatFileDiff(ctx, client, req)
+		return fetchChatFileDiff(ctx, source.rpc, req)
 	}
 	if req.file != "" {
 		// An explicit trailing slash means directory. Verify that on the
-		// target machine before listing: "ls" on a regular file succeeds and
-		// prints the file, which would look like a one-entry directory.
-		if req.dirHint {
-			reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "stat", Path: req.file})
+		// target machine before listing: a read on a regular file succeeds
+		// and would look like a one-entry directory. This stays on the
+		// panel's own machine.exec caller, which only a local chat link has.
+		if req.dirHint && source.rpc != nil {
+			reply, err := runFilesOperation(ctx, source.rpc, req.target, filesOperation{Op: "stat", Path: req.file})
 			if err != nil {
 				return filesData{file: req.file, err: err.Error()}
 			}
@@ -462,17 +509,23 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 			}
 			return filesData{file: req.file, kind: filesKindDir}
 		}
-		if _, ok := imageMime(req.file); ok {
-			return previewImageFile(ctx, client, req)
+		rel, ok := filesHostRel(req.target.root, req.file)
+		if !ok {
+			return filesData{file: req.file, err: "路径不在项目内"}
 		}
-		reply, err := runFilesOperation(ctx, client, req.target, filesOperation{Op: "read", Path: req.file})
+		reply, err := source.files.Read(ctx, source.ref, rel)
 		if err != nil {
-			data := filesData{file: req.file, err: err.Error(), kind: reply.Kind}
+			if errors.Is(err, host.ErrFileNotRegular) {
+				// A directory is browsed instead of shown as a file error.
+				return filesData{file: req.file, kind: filesKindDir}
+			}
+			data := filesData{file: req.file, err: err.Error()}
 			// A relative chat link may name a file under a repository root
 			// deeper than the project root. Search only after the exact
-			// read said the path does not exist, and only once.
-			if err.Error() == "路径不存在" && chatFileFallbackAllowed(req) {
-				if fb := fetchChatFileFallback(ctx, client, req); fb != nil {
+			// read said the path does not exist, and only once. The search
+			// runs here, so a remote target never performs it.
+			if err.Error() == "路径不存在" && chatFileFallbackAllowed(req) && source.rpc != nil {
+				if fb := fetchChatFileFallback(ctx, source.rpc, req); fb != nil {
 					data.err, data.fallback = "", fb
 					if len(fb.hits) == 0 {
 						data.err, data.fallback = chatFileNoMatch(fb), nil
@@ -481,61 +534,69 @@ func fetchFiles(ctx context.Context, client filesRPC, req filesRequest) filesDat
 			}
 			return data
 		}
-		return filesData{file: req.file, text: reply.Text, size: reply.Size, binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
+		if reply.Image {
+			return previewImageResult(req.file, reply)
+		}
+		return filesData{file: req.file, text: reply.Text, size: int(reply.Size), binary: reply.Binary, truncated: reply.Truncated, revision: reply.Revision}
 	}
-	entries, err := listPathDir(ctx, client, req.target.on, req.dir)
+	rel, ok := filesHostRel(req.target.root, req.dir)
+	if !ok {
+		return filesData{dir: req.dir, err: "路径不在项目内"}
+	}
+	listing, err := source.files.List(ctx, source.ref, rel)
 	if err != nil {
 		return filesData{dir: req.dir, err: err.Error()}
 	}
+	entries := make([]pathEntry, 0, len(listing.Entries))
+	for _, entry := range listing.Entries {
+		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return filesData{dir: req.dir, entries: entries}
 }
 
-// previewImageFile decodes a picture for the panel. A local file is read
-// from disk; a remote file comes back as base64 from machine.exec, because
-// file.read carries text over JSON and would corrupt binary bytes before
-// this side ever sees them. A picture that is too large or does not decode
-// keeps the binary placeholder and says why.
-func previewImageFile(ctx context.Context, client filesRPC, req filesRequest) filesData {
-	var data []byte
-	if req.target.on == "" {
-		info, err := os.Stat(req.file)
-		if err != nil {
-			return filesData{file: req.file, err: err.Error()}
-		}
-		if info.IsDir() {
-			return filesData{file: req.file, err: "是一个目录", kind: filesKindDir}
-		}
-		if info.Size() > maxImageBytes {
-			return filesData{file: req.file, binary: true, size: int(info.Size()), imageErr: errImageLarge.Error()}
-		}
-		data, err = os.ReadFile(req.file)
-		if err != nil {
-			return filesData{file: req.file, err: err.Error()}
-		}
-	} else {
-		var failure string
-		data, failure = readRemoteImage(ctx, client, req.target.on, req.file)
-		if failure != "" {
-			return filesData{file: req.file, binary: true, imageErr: failure}
-		}
+// filesHostRel maps one panel path to the project-relative path a host
+// serves. The panel root is the project root, so a path outside it is refused
+// rather than sent.
+func filesHostRel(root, panelPath string) (string, bool) {
+	root, panelPath = filepath.Clean(root), filepath.Clean(panelPath)
+	if root == "" || panelPath == "" || panelPath == "." {
+		return "", false
 	}
-	if len(data) > maxImageBytes {
-		return filesData{file: req.file, binary: true, size: len(data), imageErr: errImageLarge.Error()}
+	if panelPath == root {
+		return "", true
 	}
-	src, err := decodePicture(data)
+	rel, err := filepath.Rel(root, panelPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// previewImageResult decodes a picture the host read. A picture too large to
+// carry or to decode keeps the binary placeholder and says why.
+func previewImageResult(path string, reply host.FilesReadResult) filesData {
+	if reply.ImageErr != "" {
+		return filesData{file: path, binary: true, imageErr: reply.ImageErr}
+	}
+	if len(reply.Data) == 0 || reply.Size > maxImageBytes || len(reply.Data) > maxImageBytes {
+		return filesData{file: path, binary: true, size: int(reply.Size), imageErr: errImageLarge.Error()}
+	}
+	src, err := decodePicture(reply.Data)
 	if err != nil {
 		imageErr := "无法解码图片"
 		if errors.Is(err, errImagePixels) {
 			imageErr = errImagePixels.Error()
 		}
-		return filesData{file: req.file, binary: true, size: len(data), imageErr: imageErr}
+		return filesData{file: path, binary: true, size: len(reply.Data), imageErr: imageErr}
 	}
-	return filesData{file: req.file, size: len(data), image: src}
+	return filesData{file: path, size: len(reply.Data), image: src}
 }
 
 // readRemoteImage runs base64 on the target machine and decodes its answer.
 // Argv keeps the path out of a shell, so spaces and metacharacters stay
-// literal. A non-empty reason means no bytes could be recovered.
+// literal. A non-empty reason means no bytes could be recovered. Chat image
+// links use it for a file on another machine.
 func readRemoteImage(ctx context.Context, client filesRPC, on, path string) ([]byte, string) {
 	result, err := client.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"base64", path}})
 	if err != nil {
@@ -620,6 +681,9 @@ func (a *App) applyFilesResult(seq int, data filesData) {
 	a.files.rows = nil
 	a.files.data = data
 	a.files.loading = false
+	if isRemoteFilesTarget(a.files.req.target) {
+		a.files.remote.loaded = true
+	}
 	if data.notice != "" {
 		a.files.notice = data.notice
 		if data.diff != nil {
@@ -802,6 +866,19 @@ func (a *App) filesPanelView(c *ui.Context) {
 	// The remote tab follows the live link: a first sighting starts a read,
 	// an offline link drops the claim, and a returning link reloads once.
 	a.syncRemotePanels()
+	if a.remoteFilesActive() {
+		// One disabled state for the whole panel: an older host or a host
+		// that does not serve Files is not probed feature by feature.
+		if a.hostNeedsUpgrade() {
+			a.filesDisabledState(c, "host 版本过旧",
+				"对方主机的 jijm 版本过旧，升级后才能使用文件面板")
+			return
+		}
+		if a.hostMissingDomain(host.DomainFiles) {
+			a.filesDisabledState(c, "该主机未提供文件", "对方主机没有提供文件面板")
+			return
+		}
+	}
 	a.files.workspace.searchWide = true
 	panel := ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("files panel").Children(func() {
 		a.filesHeader(c)
@@ -846,7 +923,7 @@ func (a *App) filesHeader(c *ui.Context) {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 				Tooltip(filesTruncationTip())
 		}
-		if a.remoteFilesActive() {
+		if !a.filesCanWrite() {
 			a.remoteReadOnlyBadge(c, "files remote read-only",
 				"远端 host 的文件只读；搜索与写入在这里不可用")
 		}
@@ -871,6 +948,19 @@ func (a *App) filesHeader(c *ui.Context) {
 // actually truncates the read.
 func filesTruncationTip() string {
 	return fmt.Sprintf("只读预览：超过 %d KiB", filesPreviewLimit/1024)
+}
+
+// filesDisabledState is the one body a host-bound Files tab draws when the
+// host cannot serve it: an older interface, or a host without the domain.
+func (a *App) filesDisabledState(c *ui.Context, title, hint string) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
+		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).Label("files disabled").Tooltip(hint)
+		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
+		if hint != "" {
+			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
+		}
+	})
 }
 
 func (a *App) filesEmptyState(c *ui.Context) {

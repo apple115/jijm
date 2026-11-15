@@ -113,6 +113,12 @@ func (a *App) saveFilesDocument() {
 	if w.saving || !w.dirty() || doc.revision == "" {
 		return
 	}
+	// Writing is a host capability, not a per-panel exception: a remote tab
+	// never reaches this machine's filesystem.
+	if !a.filesCanWrite() {
+		w.saveErr = "远端 host 的文件只读"
+		return
+	}
 	if len(doc.text) > filesEditLimit || !utf8.ValidString(doc.text) || strings.ContainsRune(doc.text, 0) {
 		w.saveErr = "仅支持不含 NUL、128 KiB 以内的 UTF-8 文本"
 		return
@@ -206,6 +212,11 @@ func (a *App) discardFilesDocument() {
 func (a *App) searchFiles() {
 	w := &a.files.workspace
 	if strings.TrimSpace(w.query) == "" {
+		return
+	}
+	// This version's host protocol has no search RPC, and a search must
+	// never run here for a remote target.
+	if isRemoteFilesTarget(a.files.req.target) {
 		return
 	}
 	a.files.notice = ""

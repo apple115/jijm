@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	githubpkg "jijm/internal/github"
+	"jijm/internal/host"
 )
 
 const (
@@ -51,11 +51,12 @@ const (
 
 // githubRequest names one repository read. key is what the cache stores.
 type githubRequest struct {
-	seq    int
-	key    string
-	path   string
-	remote githubpkg.Remote
-	branch string
+	seq int
+	key string
+	// hostTarget names the remote chat and link a host read follows, so a
+	// reply lands only for the target it was sent to. It is zero for a local
+	// read.
+	hostTarget remotePanelTarget
 }
 
 // githubData is one complete GitHub read. Section errors are independent;
@@ -300,7 +301,7 @@ func (a *App) selectGitHubRepo(path string) {
 			a.github.data = githubData{}
 			a.github.checksOpen = true
 		}
-		a.loadRemoteGitHubSnapshot(repo.Path)
+		a.loadGitHub(false)
 		return
 	}
 	a.github.preferred = repo.Path
@@ -632,68 +633,45 @@ func (a *App) githubGitClient() *githubpkg.Client {
 	}
 }
 
-func (a *App) githubReadClient() (*githubpkg.Client, error) {
-	ghPath, err := githubpkg.FindGH(a.githubPath())
-	if err != nil {
-		return nil, err
-	}
-	gitPath, _ := githubpkg.FindGit()
-	return &githubpkg.Client{
-		GHPath: ghPath, GitPath: gitPath, Runner: a.github.runner,
-		Timeout: githubCommandTimeout,
-	}, nil
-}
-
 func (a *App) loadGitHub(force bool) {
-	if a.github.selected.Path == "" || a.github.selected.Remote.String() == "" {
+	source, ok := a.githubSourceFor()
+	if !ok {
 		a.github.seq++
 		a.github.loading = false
 		a.github.data = githubData{}
 		return
 	}
-	key := githubRequestKey(a.github.selected.Path, a.github.selected.Remote, a.github.selected.Branch)
-	if !force {
+	key := source.key
+	// A local snapshot is cached for a tab visit. A host read is not: its
+	// link and its selection are live state, and a reconnect must show the
+	// host's current answer.
+	if !source.remote && !force {
 		if entry, ok := a.github.cache[key]; ok && githubCacheFresh(entry, time.Now()) {
 			a.github.data = entry.data
 			a.github.loading = false
 			return
 		}
 	}
-	if _, err := githubpkg.FindGH(a.githubPath()); err != nil {
-		a.github.seq++
-		a.github.loading = false
-		a.github.busy = false
-		a.github.pending = false
-		a.github.ghErr = err.Error()
-		a.github.data = githubData{errKind: githubErrMissing, ghErr: err.Error()}
-		return
-	}
 	a.github.seq++
-	seq := a.github.seq
-	req := githubRequest{
-		seq: seq, key: key, path: a.github.selected.Path,
-		remote: a.github.selected.Remote, branch: a.github.selected.Branch,
+	req := githubRequest{seq: a.github.seq, key: key}
+	if source.remote {
+		req.hostTarget, _ = a.remoteGitHubPanelTarget()
 	}
 	a.github.req = req
 	if a.github.data.key != key {
-		a.github.data = githubData{key: key}
+		a.github.data = githubData{key: key, remoteHost: source.name}
 	}
 	a.github.loading = true
 	if a.github.busy {
 		a.github.pending = true
 		return
 	}
-	client, err := a.githubReadClient()
-	if err != nil {
-		a.github.loading = false
-		a.github.data = githubData{errKind: githubErrMissing, ghErr: err.Error(), key: key}
-		a.github.ghErr = err.Error()
-		return
-	}
-	a.startGitHubLoad(req, client)
+	a.startGitHubLoad(source, req)
 }
 
-func (a *App) startGitHubLoad(req githubRequest, client *githubpkg.Client) {
+// startGitHubLoad runs one snapshot through the target's host. It never holds
+// a ui.Element; the result comes back as plain data through submit.
+func (a *App) startGitHubLoad(source githubSource, req githubRequest) {
 	if a.github.busy {
 		return
 	}
@@ -702,59 +680,49 @@ func (a *App) startGitHubLoad(req githubRequest, client *githubpkg.Client) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), githubLoadTimeout)
 		defer cancel()
-		data := fetchGitHubSnapshot(ctx, client, req)
+		res, err := source.host.Snapshot(ctx, source.ref, source.repo)
+		data := githubDataFromHost(res, err, source.name, source.key)
 		a.submit(func() {
 			a.github.busy = false
-			a.applyGitHubResult(req.seq, data)
+			a.applyGitHubResult(req, source, res, data)
 			if a.github.pending {
 				a.github.pending = false
-				a.startGitHubLoad(a.github.req, client)
+				a.loadGitHub(true)
 			}
 		})
 	}()
 }
 
-func fetchGitHubSnapshot(ctx context.Context, client *githubpkg.Client, req githubRequest) githubData {
-	data := githubData{key: req.key}
-	snap, err := client.Snapshot(ctx, req.path, req.remote, req.branch)
-	if err != nil {
-		data.errText = err.Error()
-		if errors.Is(err, githubpkg.ErrNotLoggedIn) {
-			data.errKind = githubErrNotLoggedIn
-		} else {
-			data.errKind = githubErrGeneric
-		}
-		return data
-	}
-	data.login = snap.Login
-	data.pr = snap.PR
-	data.checks = snap.Checks
-	data.runs = snap.Runs
-	data.issues = snap.Issues
-	data.branchPushed = snap.BranchPushed
-	data.pushChecked = snap.PushChecked
-	data.prErr = snap.PRErr
-	data.checksErr = snap.ChecksErr
-	data.runsErr = snap.RunsErr
-	data.issuesErr = snap.IssuesErr
-	data.pushErr = snap.PushErr
-	data.loadedAt = time.Now()
-	return data
-}
-
-// applyGitHubResult installs data only for the newest request, so a repo
-// switch drops the previous checkout's late answer.
-func (a *App) applyGitHubResult(seq int, data githubData) {
-	if seq != a.github.seq {
+// applyGitHubResult installs data only for the newest request and only while
+// the target it was read for is still current, so a repo switch, another chat
+// or a dropped link drops the reply.
+func (a *App) applyGitHubResult(req githubRequest, source githubSource, res host.GitHubSnapshotResult, data githubData) {
+	if req.seq != a.github.seq {
 		return
+	}
+	if source.remote {
+		current, ok := a.remoteGitHubPanelTarget()
+		if !ok || current != req.hostTarget || req.hostTarget.link.State() != remoteChatOnline {
+			a.github.loading = false
+			return
+		}
 	}
 	// A freshly arrived PR opens its checks, as the artboard shows. A
 	// refresh keeps the person's collapsed state.
 	if a.github.data.pr == nil && data.pr != nil {
 		a.github.checksOpen = true
 	}
-	a.github.data = data
 	a.github.loading = false
+	a.github.data = data
+	if source.remote && res.Repo.Path != "" {
+		// The host inspected the checkout it actually read; its name, remote
+		// and branch are authoritative over discovery.
+		a.github.selected = githubRepoFromHost(res.Repo)
+		a.installRemoteGitHubRepo(a.github.selected)
+	}
+	if source.remote {
+		return
+	}
 	if data.errKind == githubErrNone && data.key != "" {
 		if a.github.cache == nil {
 			a.github.cache = make(map[string]githubCacheEntry)
@@ -1156,6 +1124,18 @@ func (a *App) githubSegment(c *ui.Context, tab githubTab, text, label string) {
 
 func (a *App) githubBody(c *ui.Context) {
 	switch {
+	case a.remoteGitHubActive() && a.hostNeedsUpgrade():
+		// One prompt for the whole panel: an older host is not probed
+		// feature by feature.
+		a.githubDisabledState(c, "host 版本过旧",
+			"对方主机的 jijm 版本过旧，升级后才能使用 GitHub 面板")
+		return
+	case a.remoteGitHubActive() && a.hostMissingDomain(host.DomainGitHub):
+		// A same-version host without gh has no GitHub domain; the panel
+		// says so once instead of degrading every section.
+		a.githubDisabledState(c, "该主机未提供 GitHub",
+			"对方主机没有 GitHub 面板（没有 gh 或该平台不提供）")
+		return
 	case a.remoteGitHubOffline():
 		a.githubOfflineState(c)
 		return
@@ -1634,6 +1614,21 @@ func (a *App) githubLoginState(c *ui.Context) {
 					"设置 gh 路径", false, a.openSettings).BorderWidth(0.5).BorderColor(t.Border)
 			}
 		})
+	})
+}
+
+// githubDisabledState is the one body a host-bound GitHub tab draws when the
+// host cannot serve it: an older interface, or a host without the domain.
+func (a *App) githubDisabledState(c *ui.Context, title, hint string) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, iconGithub).FontSize(14).TextColor(t.TextMuted)
+			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text)
+		})
+		if hint != "" {
+			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).FillWidth()
+		}
 	})
 }
 

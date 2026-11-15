@@ -4,13 +4,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/plugins/terminal"
+
 	"jijm/internal/remote"
 )
 
 // The mobile Shell projection mirrors the desktop's "open shell" drawer: its
-// phase, its target, and the emulator's plain text. It is deliberately not an
-// ANSI/attach terminal; the phone renders text and sends arbitrary command
-// input or a few named keys, exactly like typing in the drawer.
+// phase, its target, and the emulator's plain text for the phone. The desktop
+// client attaches to the same screen instead (ShellAttach and the methods after
+// it), so it sees colors, the cursor, the scrollback and full-screen programs
+// rather than a projection. Both travel over the same link: shell.watch stays
+// the state (and the phone's text) projection every host serves.
 
 // ShellState projects the active scope's personal shell for the phone. It runs
 // on the UI thread and only reads in-memory state.
@@ -140,6 +144,119 @@ func (a *App) ShellKeys(keys []string) error {
 		return remote.ErrNotReady
 	}
 	return nil
+}
+
+// shellMirrors holds one attached client's mirror of the host's shell
+// screen, keyed by the connection id the server names. It lives on the UI
+// thread, as the emulator it mirrors does.
+func (a *App) shellMirrors() map[string]*terminal.Mirror {
+	if a.shell.mirrors == nil {
+		a.shell.mirrors = make(map[string]*terminal.Mirror)
+	}
+	return a.shell.mirrors
+}
+
+// closeShellMirrors frees every attached client's mirror. It runs when the
+// screen they mirror is replaced or closed: a mirror of a freed terminal has
+// nothing left to frame, and the next attach starts over on the new screen.
+// A client keeps its terminal; it stops hearing frames until it attaches
+// again, which the shell's own state change makes it do.
+func (a *App) closeShellMirrors() {
+	for id, m := range a.shell.mirrors {
+		m.Close()
+		delete(a.shell.mirrors, id)
+	}
+}
+
+// ShellAttach starts (or starts over) one client's mirror of the host's own
+// shell screen and reports the size it is drawn at. The mirror frames the
+// desktop's emulator as the desktop's own terminal does, so the client sees
+// the same cells. While the desktop drawer is open its view owns the size, so
+// a phone's resize is taken here and the desktop's next layout puts it back;
+// with the drawer closed the phone's size is the screen's.
+func (a *App) ShellAttach(id string, cols, rows int) (remote.ShellAttachResult, error) {
+	screen := a.shell.screen
+	if screen == nil || a.shell.phase != shellLive {
+		return remote.ShellAttachResult{}, remote.ErrNotReady
+	}
+	mirrorer, ok := screen.(terminalMirrorer)
+	if !ok {
+		// A screen that cannot be mirrored (a test fake, an emulator without
+		// libghostty-vt) leaves the client one disabled state with the reason.
+		return remote.ShellAttachResult{}, remote.ErrUnsupported
+	}
+	mirrors := a.shellMirrors()
+	m := mirrors[id]
+	if m != nil {
+		// A client that attaches again restarts its terminal, so its next
+		// frame has to be a whole screen rather than a delta.
+		m.Reset()
+	} else {
+		fresh, err := mirrorer.NewMirror()
+		if err != nil {
+			return remote.ShellAttachResult{}, remote.ErrUnsupported
+		}
+		m = fresh
+		mirrors[id] = m
+	}
+	if cols > 0 && rows > 0 {
+		screen.Resize(cols, rows)
+	}
+	c, r := screen.Size()
+	return remote.ShellAttachResult{Cols: c, Rows: r}, nil
+}
+
+// ShellFrame returns what brings one attached client's terminal to what the
+// host's shell shows now, with the size it was drawn at. ok is false when
+// nothing changed, so an idle shell pushes nothing.
+func (a *App) ShellFrame(id string) (remote.ShellFrame, bool) {
+	m := a.shell.mirrors[id]
+	if m == nil {
+		return remote.ShellFrame{}, false
+	}
+	data, _ := m.Frame()
+	if len(data) == 0 {
+		return remote.ShellFrame{}, false
+	}
+	frame := remote.ShellFrame{Data: data, AtMS: time.Now().UnixMilli()}
+	if screen := a.shell.screen; screen != nil {
+		frame.Cols, frame.Rows = screen.Size()
+	}
+	return frame, true
+}
+
+// ShellRaw writes input bytes a client's terminal produced to the shell's
+// pty, the same wire a desktop keystroke reaches. A terminal sends whole key
+// sequences and bracketed pastes this way, which the named-key vocabulary
+// cannot express.
+func (a *App) ShellRaw(data []byte) error {
+	if len(data) == 0 {
+		return nil
+	}
+	return a.ShellInput(string(data), false)
+}
+
+// ShellResize resizes the host's shell screen to what an attached client laid
+// out. A size outside the protocol's bounds is refused rather than resizing
+// the desktop's screen to something absurd.
+func (a *App) ShellResize(cols, rows int) error {
+	screen := a.shell.screen
+	if screen == nil || a.shell.phase != shellLive {
+		return remote.ErrNotReady
+	}
+	if cols <= 0 || rows <= 0 || cols > remote.MaxShellCols || rows > remote.MaxShellRows {
+		return remote.ErrUnsupported
+	}
+	screen.Resize(cols, rows)
+	return nil
+}
+
+// ShellDetach frees the mirror of a connection that stopped watching.
+func (a *App) ShellDetach(id string) {
+	if m := a.shell.mirrors[id]; m != nil {
+		m.Close()
+		delete(a.shell.mirrors, id)
+	}
 }
 
 // truncateUTF8Tail cuts s to its last limit bytes without splitting a rune.

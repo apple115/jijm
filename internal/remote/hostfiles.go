@@ -1,0 +1,85 @@
+package remote
+
+import (
+	"context"
+
+	"jijm/internal/host"
+)
+
+// The Files domain's wire handlers. They are thin: every read runs through
+// the host's own Files implementation, so a panel and the phone see one
+// answer, and only a fixture backend without a host keeps the legacy code.
+
+// hostFilesList serves files.list: one project-relative directory listing.
+func hostFilesList(c *conn, h *host.LocalHost, req request) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+		Dir       string `json:"dir"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		defer cancel()
+		result, err := h.Files().List(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Dir)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, clampFilesList(result))
+	}()
+}
+
+// hostFilesRead serves files.read: one project-relative file's content.
+func hostFilesRead(c *conn, h *host.LocalHost, req request) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+		Path      string `json:"path"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	if params.Path == "" {
+		c.respondError(req.ID, "bad_request", "path required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		defer cancel()
+		result, err := h.Files().Read(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Path)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, clampFilesRead(result))
+	}()
+}
+
+// hostDirList serves dir.list: one directory of the host's own filesystem for
+// a client choosing where a project will live.
+func hostDirList(c *conn, h *host.LocalHost, req request) {
+	var params struct {
+		Path string `json:"path"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", err.Error())
+		return
+	}
+	if !ValidDirListPath(params.Path) {
+		c.respondError(req.ID, "bad_request", "absolute path required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		defer cancel()
+		result, err := h.Files().DirList(ctx, params.Path)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, clampDirList(result))
+	}()
+}

@@ -155,6 +155,9 @@ type FileDiff struct {
 	// found, in status order. A whole-tree read has no Path of its own, so
 	// each entry's patch lives here rather than in Staged or Work.
 	UntrackedEntries []UntrackedEntry
+	// Truncated says a transport or caller cut the whole result, not one
+	// section's text. A panel shows a quiet "not every change is shown" note.
+	Truncated bool
 }
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A

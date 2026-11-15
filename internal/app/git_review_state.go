@@ -108,6 +108,11 @@ func (a *App) gitReviewOwner() (review.Owner, gitRequest, bool) {
 }
 
 func (a *App) openGitReview() {
+	if !a.gitCanWrite() {
+		// Review reads snapshots on this machine; a remote target has no
+		// write capability and never opens it.
+		return
+	}
 	owner, target, ok := a.gitReviewOwner()
 	if !ok {
 		return

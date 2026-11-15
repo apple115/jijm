@@ -328,6 +328,10 @@ type App struct {
 	// (mobile_computer.go). It shares computer's Manager.
 	mobileComputer mobileComputer
 	shell          shellPanelState
+	// runTerminals are the screens this Mac streams to paired clients'
+	// run-terminal attachments, keyed by connection and run
+	// (mobile_runterm.go).
+	runTerminals map[string]*runTerminalHost
 
 	draft       string
 	draftImages []ChatImage // attached to the active chat's composer
@@ -785,6 +789,7 @@ func (a *App) Stop() {
 	// flag, so the phone reconnects on the next launch.
 	a.stopMobile()
 	a.stopTerminal()
+	a.closeRunTerminals()
 	a.stopBrowser()
 	a.stopComputer()
 	a.stopShell()

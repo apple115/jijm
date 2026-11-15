@@ -218,6 +218,11 @@ type shellPanelState struct {
 	font   terminalFontState
 	cancel context.CancelFunc
 
+	// mirrors are the attached clients' mirrors of screen, keyed by the
+	// remote connection id that asked for one (shell.attach). They live and
+	// die with the screen.
+	mirrors map[string]*terminal.Mirror
+
 	// starts are the Runs that have not settled yet. They are registered on
 	// the UI thread and finish on their own goroutine; a close uses them to
 	// end a terminal the panel does not have an address for, and Stop waits
@@ -586,6 +591,7 @@ func (a *App) resetShellActive() {
 		s.cancel()
 		s.cancel = nil
 	}
+	a.closeShellMirrors()
 	if s.screen != nil {
 		_ = s.screen.Close()
 	}
@@ -981,6 +987,7 @@ func (a *App) finishShellStart(gen int, start *shellStart, address string, conn 
 		return
 	}
 	start.settle()
+	a.closeShellMirrors()
 	s.address, s.conn, s.screen = address, conn, screen
 	s.font = terminalFontState{}
 	a.applyTerminalFont(screen, &s.font)
@@ -1204,6 +1211,7 @@ func (a *App) finishShellReattach(gen int, conn terminalConn, screen terminalScr
 	}
 	// The old screen showed the dropped stream. Replace it with the one that
 	// speaks for the same terminal; address, name, target and cwd are kept.
+	a.closeShellMirrors()
 	if s.screen != nil {
 		_ = s.screen.Close()
 	}
