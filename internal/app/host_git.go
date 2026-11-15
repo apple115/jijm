@@ -38,7 +38,8 @@ func gitRunnerFor(exec execCaller) git.Runner {
 // this host's own disk, because a server has no machine.exec caller of its own.
 func (a *App) Host() *host.LocalHost {
 	return host.NewLocalHost("local", nil, a.resolveHostGitTarget, host.Caps{}).
-		WithGitHub(a.hostGitHubDeps())
+		WithGitHub(a.hostGitHubDeps()).
+		WithTerminal(hostTerminalConnector{app: a})
 }
 
 // resolveHostGitTarget resolves one server-side Git read. A target that

@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -86,20 +89,19 @@ func (f *remotePanelTestFixture) openRemoteShell(tt *ui.Tester) {
 	f.shellFrame(tt)
 }
 
-// TestRemoteShellDrawerWatchesAndShowsPushedText: opening the drawer on an
-// online remote chat watches the host shell, the watch reply and later pushes
-// fill the drawer, and no local shell is started.
-func TestRemoteShellDrawerWatchesAndShowsPushedText(t *testing.T) {
+// TestRemoteShellDrawerDrawsTheHostTerminal: opening the drawer on an online
+// remote chat watches the host shell and draws the screen it streams. The
+// pushed text projection is not a screen any more: the drawer has exactly one,
+// the attached terminal.
+func TestRemoteShellDrawerDrawsTheHostTerminal(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
 	f.online()
 
 	tt := f.shellTree()
-	f.openRemoteShell(tt)
+	f.openRemoteShellVT(tt, "$ ls\r\nREADME.md\r\n$ ", "README.md")
 
-	if !tt.HasText("shell boot") {
-		t.Fatalf("the drawer does not show the host screen: %v", tt.Texts())
-	}
 	if !tt.HasText("studio") || !tt.HasText("/work") {
 		t.Fatalf("the drawer does not name its host and cwd: %v", tt.Texts())
 	}
@@ -115,122 +117,62 @@ func TestRemoteShellDrawerWatchesAndShowsPushedText(t *testing.T) {
 	if phase != shellIdle {
 		t.Fatalf("a remote chat started a local shell: phase %v", phase)
 	}
+	if _, ok := tt.Find("Terminal"); !ok {
+		t.Fatalf("the drawer does not draw a real terminal: %v", tt.Texts())
+	}
 
-	// A pushed change replaces the drawer's screen.
-	f.backend.setShellText("ls output")
+	// A shell event still carries a text projection, and the drawer ignores
+	// it: there is no second screen behind the terminal.
+	f.backend.setShellText("not a screen")
 	f.server.Publish()
-	waitFor(t, "the pushed shell text", 10*time.Second, func() bool {
-		var text string
-		f.ui.do(t, func() { text = f.app.shell.remote.text })
-		return text == "ls output"
-	})
 	f.shellFrame(tt)
-	if !tt.HasText("ls output") || tt.HasText("shell boot") {
-		t.Fatalf("the drawer did not take the pushed screen: %v", tt.Texts())
+	if tt.HasText("not a screen") {
+		t.Fatalf("the drawer still projects the shell text: %v", tt.Texts())
 	}
 }
 
-// TestRemoteShellTypingSendsInputAndKeys: printable text is coalesced into
-// shell.input, Enter is its own shell.input, and a named special key goes as
-// shell.keys.
-func TestRemoteShellTypingSendsInputAndKeys(t *testing.T) {
+// TestRemoteShellTypingSendsRawBytes: the attached terminal writes what the
+// keyboard produced to the host's pty as shell.raw. The named-key and text
+// input paths of the old projection are gone, so a letter reaches the program
+// that a run terminal's allowlist could never express.
+func TestRemoteShellTypingSendsRawBytes(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
 	f.online()
 
 	tt := f.shellTree()
-	f.openRemoteShell(tt)
-	if !tt.Focused("remote shell terminal") {
-		t.Fatal("the remote shell did not take the keyboard")
-	}
+	f.openRemoteShellVT(tt, "$ ", "$")
 
 	f.shellType(tt, "ls")
-	f.shellFrame(tt)
-	waitFor(t, "one coalesced shell.input", 10*time.Second, func() bool {
-		return len(f.backend.shellInputs()) == 1
-	})
-	input := f.backend.shellInputs()[0]
-	if input.Text != "ls" || input.Enter {
-		t.Fatalf("typed text sent %+v, want one text batch", input)
-	}
-
 	f.shellKey(tt, 0, ui.KeyEnter)
-	waitFor(t, "the Enter shell.input", 10*time.Second, func() bool {
-		return len(f.backend.shellInputs()) == 2
+	waitFor(t, "the typed text at the host's pty", 10*time.Second, func() bool {
+		return bytes.Contains(bytes.Join(f.backend.vtRaw(), nil), []byte("ls\r"))
 	})
-	enter := f.backend.shellInputs()[1]
-	if enter.Text != "" || !enter.Enter {
-		t.Fatalf("Enter sent %+v, want enter-only input", enter)
+	if got := f.backend.shellInputs(); len(got) != 0 {
+		t.Fatalf("typing fell back to shell.input: %+v", got)
 	}
-
-	f.shellKey(tt, 0, ui.KeyUp)
-	waitFor(t, "the named special key", 10*time.Second, func() bool {
-		return len(f.backend.shellKeyCalls()) == 1
-	})
-	if keys := f.backend.shellKeyCalls()[0]; len(keys) != 1 || keys[0] != "up" {
-		t.Fatalf("shell.keys = %v, want up", keys)
+	if got := f.backend.shellKeyCalls(); len(got) != 0 {
+		t.Fatalf("typing fell back to shell.keys: %+v", got)
 	}
 }
 
-// TestRemoteShellScreenTakesTypedTextFromTheWindow is the guard for the fix:
-// the window only sends typed characters to a focused element that takes
-// text, so the screen must claim text or letters arrive as key presses only
-// and never reach the host.
-func TestRemoteShellScreenTakesTypedTextFromTheWindow(t *testing.T) {
+// TestRemoteShellPersonalShellHasNoTextProjection is the guard for the
+// lockstep rule: the drawer draws the host's terminal and nothing else. The old
+// plain-text surface, its label and the input method it needed are gone.
+func TestRemoteShellPersonalShellHasNoTextProjection(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
 	f.online()
 
 	tt := f.shellTree()
-	f.openRemoteShell(tt)
-	if !tt.Focused("remote shell terminal") {
-		t.Fatal("the remote shell did not take the keyboard")
+	f.openRemoteShellVT(tt, "$ ready\r\n$ ", "ready")
+	if f.shellFind(tt, "remote shell terminal") {
+		t.Fatalf("the drawer still draws the text projection: %v", tt.Texts())
 	}
-	var active bool
-	f.ui.do(t, func() { active, _ = tt.TextInputActive() })
-	if !active {
-		t.Fatal("the remote shell screen does not take text: typed characters never reach the host")
-	}
-}
-
-// TestRemoteShellCompositionIsTakenAndCommitted is the guard for the fix: an
-// input method composes before it commits, and the window's surface discards a
-// composition the focused element refuses, so the screen must take the
-// composition for the text to reach the host.
-func TestRemoteShellCompositionIsTakenAndCommitted(t *testing.T) {
-	f := newRemotePanelTestFixture(t)
-	f.backend.setShell(connectedShell())
-	f.online()
-
-	tt := f.shellTree()
-	f.openRemoteShell(tt)
-	if !tt.Focused("remote shell terminal") {
-		t.Fatal("the remote shell did not take the keyboard")
-	}
-
-	f.ui.do(t, func() { tt.Compose("ni", 2) })
-	var preedit string
-	f.ui.do(t, func() { preedit = f.app.shell.remote.preedit })
-	if preedit != "ni" {
-		t.Fatalf("the composition is %q, want the input method's preedit shown", preedit)
-	}
-	f.shellFrame(tt)
-	if !tt.HasText("shell bootni") {
-		t.Fatalf("the drawer does not show the composition at the prompt: %v", tt.Texts())
-	}
-
-	f.shellType(tt, "你")
-	f.shellFrame(tt)
-	waitFor(t, "the committed composition as one shell.input", 10*time.Second, func() bool {
-		return len(f.backend.shellInputs()) == 1
-	})
-	input := f.backend.shellInputs()[0]
-	if input.Text != "你" || input.Enter {
-		t.Fatalf("the committed composition sent %+v, want one text batch", input)
-	}
-	f.ui.do(t, func() { preedit = f.app.shell.remote.preedit })
-	if preedit != "" {
-		t.Fatalf("the committed composition left preedit %q", preedit)
+	if got := f.remoteShellVTText(); !strings.Contains(got, "ready") {
+		t.Fatalf("the drawer does not show the host's screen: %q", got)
 	}
 }
 
@@ -306,10 +248,10 @@ func TestRemoteShellUnwatchesWatchInFlight(t *testing.T) {
 		link.handleEvent(link.gen, remote.Event{Name: "shell", Data: data})
 	})
 	time.Sleep(50 * time.Millisecond)
-	var text string
-	f.ui.do(t, func() { text = f.app.shell.remote.text })
-	if text != "" {
-		t.Fatalf("a stopped shell applied a late push: %q", text)
+	var live bool
+	f.ui.do(t, func() { live = f.app.shell.remote.live })
+	if live {
+		t.Fatal("a stopped shell claimed a live projection after a late push")
 	}
 }
 
@@ -363,6 +305,55 @@ func TestRemoteShellExitedStateOffersWorkingStart(t *testing.T) {
 		starts, _ := f.backend.shellStartCount()
 		return starts == 1
 	})
+}
+
+// TestRemoteShellOldHostShowsOneUpgradeState is the lockstep rule: a host that
+// predates the Terminal domain is told once to upgrade. The drawer neither
+// asks it for a screen nor falls back to a text projection.
+func TestRemoteShellOldHostShowsOneUpgradeState(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
+	f.online()
+	f.ui.do(t, func() { f.app.remoteChatLink().hostAPI.Store(-1) })
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	f.shellFrame(tt)
+	if !tt.HasText("host 版本过旧") {
+		t.Fatalf("an old host shows no upgrade state: %v", tt.Texts())
+	}
+	if tt.HasText("shell boot") {
+		t.Fatalf("an old host still projects text: %v", tt.Texts())
+	}
+	var attached bool
+	f.ui.do(t, func() { attached = f.app.shell.remote.vt != nil })
+	if attached {
+		t.Fatal("the drawer attached to an old host")
+	}
+	if got := f.backend.vtAttachCalls(); got != 0 {
+		t.Fatalf("an old host was asked for its screen %d times", got)
+	}
+}
+
+// TestRemoteShellMissingDomainDisablesTheDrawer: a same-version host without
+// the Terminal domain disables the drawer as a whole with one reason.
+func TestRemoteShellMissingDomainDisablesTheDrawer(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
+	f.online()
+	f.ui.do(t, func() { f.app.remoteChatLink().hostDomains.Store(host.DomainGit) })
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	f.shellFrame(tt)
+	if !tt.HasText("该主机未提供终端") {
+		t.Fatalf("a host without the Terminal domain shows no reason: %v", tt.Texts())
+	}
+	if got := f.backend.vtAttachCalls(); got != 0 {
+		t.Fatalf("a host without the domain was asked for its screen %d times", got)
+	}
 }
 
 // TestRemoteShellLocalChatUsesLocalDrawer is the guard: a local chat has no

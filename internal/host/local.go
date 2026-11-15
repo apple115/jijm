@@ -45,12 +45,13 @@ type Resolver func(ctx context.Context, project ProjectRef) (Target, error)
 // the one the host process registers on the wire. It runs the same commands
 // the desktop panel always ran.
 type LocalHost struct {
-	id      string
-	runner  git.Runner
-	files   FilesRunner
-	github  GitHubDeps
-	resolve Resolver
-	caps    Caps
+	id       string
+	runner   git.Runner
+	files    FilesRunner
+	github   GitHubDeps
+	terminal TerminalConnector
+	resolve  Resolver
+	caps     Caps
 }
 
 // NewLocalHost builds a host. A nil runner means every resolver call must
@@ -86,6 +87,16 @@ func (h *LocalHost) WithGitHub(deps GitHubDeps) *LocalHost {
 	return h
 }
 
+// WithTerminal gives the host the app's terminal: the personal shell of this
+// machine and the hc attach path its panels already use. A server-side host
+// leaves it unset and answers ErrNotReady.
+func (h *LocalHost) WithTerminal(terminal TerminalConnector) *LocalHost {
+	if h != nil {
+		h.terminal = terminal
+	}
+	return h
+}
+
 // ID names the host for display.
 func (h *LocalHost) ID() string {
 	if h == nil {
@@ -110,6 +121,9 @@ func (h *LocalHost) Files() Files { return localFiles{host: h} }
 
 // GitHub returns the GitHub domain.
 func (h *LocalHost) GitHub() GitHub { return localGitHub{host: h} }
+
+// Terminal returns the Terminal domain.
+func (h *LocalHost) Terminal() Terminal { return localTerminal{host: h} }
 
 // filesTarget resolves one Files read's machine and root. It does not require
 // a Git runner: the Files domain answers with its own runner or this process's

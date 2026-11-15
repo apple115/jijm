@@ -35,7 +35,7 @@ func (f *remotePanelTestFixture) waitRemoteShellVT(tt *ui.Tester, what string, c
 func (f *remotePanelTestFixture) remoteShellVTText() string {
 	var text string
 	f.ui.do(f.t, func() {
-		if vt := f.app.shell.remote.vt; vt != nil {
+		if vt := f.app.shell.remote.vt; vt != nil && vt.term != nil {
 			text = vt.term.Text()
 		}
 	})
@@ -50,7 +50,7 @@ func (f *remotePanelTestFixture) openRemoteShellVT(tt *ui.Tester, screen, want s
 	f.backend.vtFeed(screen)
 	f.waitRemoteShellVT(tt, "the host's screen as VT frames", func() bool {
 		vt := f.app.shell.remote.vt
-		return vt != nil && vt.frames > 0 && strings.Contains(vt.term.Text(), want)
+		return vt != nil && vt.term != nil && strings.Contains(vt.term.Text(), want)
 	})
 	// The wait's last frame may have been built before the event that ended
 	// it arrived; draw once more so the drawer shows the terminal it now has.
@@ -91,11 +91,11 @@ func TestRemoteShellDrawerAttachesTheHostTerminal(t *testing.T) {
 	if !strings.Contains(styled, "\x1b[38;5;2m") {
 		t.Fatalf("the drawer's terminal lost the host's colors: %q", styled)
 	}
-	// The drawer took the keys: the terminal shows input, not the text box.
-	var refused bool
-	f.ui.do(t, func() { refused = f.app.shell.remote.vtRefused })
-	if refused {
-		t.Fatal("the drawer fell back although the host streams its shell")
+	// The drawer took the keys: the terminal shows input, not a text box.
+	var attachErr string
+	f.ui.do(t, func() { attachErr = f.app.shell.remote.vtErr })
+	if attachErr != "" {
+		t.Fatalf("the drawer reported %q although the host streams its shell", attachErr)
 	}
 }
 
@@ -160,10 +160,11 @@ func TestRemoteShellVTDetachesOnClose(t *testing.T) {
 	}
 }
 
-// TestRemoteShellFallbackWhenAttachRefused: a host that refuses shell.attach (an
-// older build) leaves the drawer on the plain-text projection, and typing still
-// reaches the host as shell.input.
-func TestRemoteShellFallbackWhenAttachRefused(t *testing.T) {
+// TestRemoteShellRefusedAttachShowsItsReason: a same-version host that cannot
+// stream its shell (it answers unsupported) shows that reason with a retry. No
+// text projection takes over, and typing is not sent down a path that host
+// might not hear.
+func TestRemoteShellRefusedAttachShowsItsReason(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
 	f.backend.refuseShellVT()
@@ -172,11 +173,14 @@ func TestRemoteShellFallbackWhenAttachRefused(t *testing.T) {
 	tt := f.shellTree()
 	f.openRemoteShell(tt)
 	f.waitRemoteShellVT(tt, "the host to refuse the stream", func() bool {
-		return f.app.shell.remote.vtRefused
+		return f.app.shell.remote.vtErr != ""
 	})
 
-	if !tt.HasText("shell boot") {
-		t.Fatalf("the drawer does not show the text projection: %v", tt.Texts())
+	if !tt.HasText("unsupported") && !tt.HasText("终端") {
+		t.Fatalf("the drawer does not say why it has no terminal: %v", tt.Texts())
+	}
+	if tt.HasText("shell boot") {
+		t.Fatalf("the refused stream fell back to the text projection: %v", tt.Texts())
 	}
 	var attached bool
 	f.ui.do(t, func() { attached = f.app.shell.remote.vt != nil })
@@ -184,17 +188,6 @@ func TestRemoteShellFallbackWhenAttachRefused(t *testing.T) {
 		t.Fatal("a refused stream left a terminal attached")
 	}
 
-	f.shellType(tt, "ls")
-	f.shellFrame(tt)
-	waitFor(t, "the typed text as shell.input", 10*time.Second, func() bool {
-		var inputs []remotePanelShellInput
-		for _, input := range f.backend.shellInputs() {
-			if !input.Enter {
-				inputs = append(inputs, input)
-			}
-		}
-		return len(inputs) > 0 && inputs[len(inputs)-1].Text == "ls"
-	})
 	// The refusal is remembered: no frame asks the host again.
 	calls := f.backend.vtAttachCalls()
 	f.shellFrame(tt)
@@ -203,10 +196,10 @@ func TestRemoteShellFallbackWhenAttachRefused(t *testing.T) {
 	}
 }
 
-// TestRemoteShellFallbackWithoutAnEmulator: a client whose terminal cannot be
-// built keeps the text projection instead of showing an empty screen, and never
-// asks the host for the stream.
-func TestRemoteShellFallbackWithoutAnEmulator(t *testing.T) {
+// TestRemoteShellWithoutAnEmulatorShowsItsReason: a client whose terminal
+// cannot be built says so with a retry instead of an empty screen or a text
+// stand-in.
+func TestRemoteShellWithoutAnEmulatorShowsItsReason(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
 	f.backend.startShellVT(t)
@@ -219,14 +212,20 @@ func TestRemoteShellFallbackWithoutAnEmulator(t *testing.T) {
 
 	tt := f.shellTree()
 	f.openRemoteShell(tt)
-	f.waitRemoteShellVT(tt, "the drawer to fall back to its text projection", func() bool {
-		return f.app.shell.remote.vtRefused
+	f.waitRemoteShellVT(tt, "the drawer to report the emulator", func() bool {
+		return f.app.shell.remote.vtErr != ""
 	})
-	if !tt.HasText("shell boot") {
-		t.Fatalf("the drawer has no screen after the terminal failed: %v", tt.Texts())
+	f.shellFrame(tt)
+	if !tt.HasText("libghostty-vt is not loaded") {
+		t.Fatalf("the drawer hides why it has no terminal: %v", tt.Texts())
 	}
-	if got := f.backend.vtAttachCalls(); got != 0 {
-		t.Fatalf("the drawer attached %d times without an emulator", got)
+	if tt.HasText("shell boot") {
+		t.Fatalf("the drawer fell back to the text projection: %v", tt.Texts())
+	}
+	var attached bool
+	f.ui.do(t, func() { attached = f.app.shell.remote.vt != nil })
+	if attached {
+		t.Fatal("a failed emulator left an attachment open")
 	}
 }
 
@@ -246,7 +245,7 @@ func TestRemoteTerminalTabShowsTheHostTerminal(t *testing.T) {
 	f.backend.vtFeed("\x1b[36m$ whoami\x1b[0m\r\nstudio\r\n")
 	f.waitRemoteShellVT(tt, "the host's screen in the Terminal tab", func() bool {
 		vt := f.app.shell.remote.vt
-		return vt != nil && vt.frames > 0 && strings.Contains(vt.term.Text(), "whoami")
+		return vt != nil && vt.term != nil && strings.Contains(vt.term.Text(), "whoami")
 	})
 	f.ui.do(t, tt.Frame)
 	if _, ok := tt.Find("Terminal"); !ok {

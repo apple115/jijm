@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -104,6 +105,15 @@ type remoteChatLink struct {
 	// event of the current connection, after the chat projection merged it.
 	subs    map[int]func(remote.Event)
 	nextSub int
+
+	// frameSubs are the open terminal attachments listening to this link's
+	// pushed screen frames. Unlike subs they are registered from the
+	// attachment's own goroutine and called on the connection's reader
+	// goroutine, so an attachment queues frames without a trip through the
+	// UI loop; frameMu guards them.
+	frameMu      sync.Mutex
+	frameSubs    map[int]func(name string, data []byte)
+	nextFrameSub int
 }
 
 // newRemoteChatLink starts one host link with no watch. It must run on the UI
@@ -295,6 +305,9 @@ func (l *remoteChatLink) close() {
 	l.state = remoteChatOffline
 	l.client.Store(nil)
 	l.subs = nil
+	l.frameMu.Lock()
+	l.frameSubs = nil
+	l.frameMu.Unlock()
 	l.cancel()
 }
 
@@ -319,6 +332,49 @@ func (l *remoteChatLink) onEvent(fn func(remote.Event)) (stop func()) {
 			return
 		}
 		delete(l.subs, id)
+	}
+}
+
+// SubscribeFrames registers fn for the host's pushed screen frames. It is the
+// host.FrameSource seam: an open terminal attachment subscribes before it asks
+// for an attach, and the connection's reader goroutine calls fn with the
+// event's name and raw payload, so the frames reach the terminal's queue
+// without a trip through the UI loop. The returned stop is idempotent.
+func (l *remoteChatLink) SubscribeFrames(fn func(name string, data []byte)) (stop func()) {
+	if l == nil || fn == nil {
+		return func() {}
+	}
+	l.frameMu.Lock()
+	id := l.nextFrameSub
+	l.nextFrameSub++
+	if l.frameSubs == nil {
+		l.frameSubs = make(map[int]func(name string, data []byte))
+	}
+	l.frameSubs[id] = fn
+	l.frameMu.Unlock()
+	return func() {
+		l.frameMu.Lock()
+		delete(l.frameSubs, id)
+		l.frameMu.Unlock()
+	}
+}
+
+// deliverFrames hands one pushed screen frame to the open attachments. It runs
+// on the connection's reader goroutine, before the event reaches the UI loop,
+// because a frame is a delta of the one before and a queued wait would only
+// add latency to the terminal.
+func (l *remoteChatLink) deliverFrames(ev remote.Event) {
+	if l == nil || (ev.Name != "shell.frame" && ev.Name != "terminal.frame") {
+		return
+	}
+	l.frameMu.Lock()
+	subs := make([]func(name string, data []byte), 0, len(l.frameSubs))
+	for _, fn := range l.frameSubs {
+		subs = append(subs, fn)
+	}
+	l.frameMu.Unlock()
+	for _, fn := range subs {
+		fn(ev.Name, ev.Data)
 	}
 }
 
@@ -513,6 +569,9 @@ func (l *remoteChatLink) serve(ctx context.Context, client *remote.Client, gen i
 				}
 				return ""
 			}
+			// Screen frames feed the terminal attachments directly, in
+			// arrival order; the UI loop still sees every event.
+			l.deliverFrames(ev)
 			l.app.submit(func() { l.handleEvent(gen, ev) })
 		}
 	}

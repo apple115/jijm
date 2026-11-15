@@ -475,7 +475,7 @@ func (a *App) remoteTerminalPanelView(c *ui.Context) {
 		if !a.shell.remote.live {
 			// The tab is the person's way into this shell; take the keyboard
 			// once its screen arrives.
-			a.shell.wantFocus = true
+			a.shell.remote.vtWantFocus = true
 		}
 		a.remoteTerminalShellHead(c)
 		a.remoteShellBody(c)

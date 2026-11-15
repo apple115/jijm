@@ -3,9 +3,9 @@
 // method names with the same types, so a panel never branches on where its
 // data comes from.
 //
-// Batch 1 covered Git; batch 2 adds Files and GitHub. Terminal and Computer
-// still use their older paths; their domain bits exist so a host can say,
-// once, which panels it serves.
+// Batch 1 covered Git, batch 2 Files and GitHub, batch 3 Terminal. Computer
+// still uses its older path; its domain bit exists so a host can say, once,
+// which panels it serves.
 package host
 
 import (
@@ -18,7 +18,7 @@ import (
 // to upgrade instead of being probed feature by feature. Adding a method or
 // changing a result bumps this value; the client and the host ship in
 // lockstep.
-const HostAPIVersion = 1
+const HostAPIVersion = 2
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no
@@ -99,6 +99,7 @@ type Host interface {
 	Git() Git
 	Files() Files
 	GitHub() GitHub
+	Terminal() Terminal
 }
 
 // Git is the Git domain. Every method is synchronous; the UI calls it on a

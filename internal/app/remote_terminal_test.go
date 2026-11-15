@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -566,37 +567,36 @@ func (f *remotePanelTestFixture) remoteTerminalTabTree() *ui.Tester {
 }
 
 // TestRemoteTerminalTabFallsBackToTheHostShell: a remote chat with no run
-// still gets a usable Terminal tab. It watches the host's personal shell,
-// takes the keyboard and sends typing there, with no local shell and no run
-// watch.
+// still gets a usable Terminal tab. It attaches the host's personal shell,
+// draws it as a real terminal, takes the keyboard and writes the typed bytes
+// to the host's pty, with no local shell and no run watch.
 func TestRemoteTerminalTabFallsBackToTheHostShell(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
+	f.backend.startShellVT(t)
 	f.online()
 	f.openRemoteTerminal()
 
 	tt := f.remoteTerminalTabTree()
 	f.ui.do(t, tt.Frame)
 	f.waitRemoteShellLive()
+	f.backend.vtFeed("$ ")
+	f.waitRemoteShellVT(tt, "the host shell's terminal in the tab", func() bool {
+		vt := f.app.shell.remote.vt
+		return vt != nil && vt.term != nil
+	})
 	f.ui.do(t, tt.Frame)
-	if !tt.HasText("shell boot") {
-		t.Fatalf("the terminal tab does not show the host shell: %v", tt.Texts())
-	}
-	if !tt.Focused("remote shell terminal") {
-		t.Fatalf("the host shell did not take the keyboard: %v", tt.Texts())
+	if _, ok := tt.Find("Terminal"); !ok {
+		t.Fatalf("the terminal tab does not draw the host shell: %v", tt.Texts())
 	}
 	if got := len(f.backend.watchedRuns()); got != 0 {
 		t.Fatalf("the chat has no run but the tab watched %d", got)
 	}
 
 	f.shellType(tt, "ls")
-	f.ui.do(t, tt.Frame)
-	waitFor(t, "one shell.input from the terminal tab", 10*time.Second, func() bool {
-		return len(f.backend.shellInputs()) == 1
+	waitFor(t, "the typed text at the host's pty", 10*time.Second, func() bool {
+		return bytes.Contains(bytes.Join(f.backend.vtRaw(), nil), []byte("ls"))
 	})
-	if input := f.backend.shellInputs()[0]; input.Text != "ls" || input.Enter {
-		t.Fatalf("typed text sent %+v, want one text batch", input)
-	}
 	var phase shellPhase
 	f.ui.do(t, func() { phase = f.app.shell.phase })
 	if phase != shellIdle {

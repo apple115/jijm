@@ -47,17 +47,18 @@ const (
 	// byte stream, so a split changes nothing it shows.
 	MaxShellFrameBytes = 192 << 10
 
-	// MaxShellRawBytes caps one shell.raw request's bytes. It is the same
-	// budget as one shell.input: a client splits what it types or pastes at
-	// this bound, and a hostile client cannot spray a shell faster than
-	// shell.input lets it.
-	MaxShellRawBytes = MaxShellInputBytes
+	// MaxShellRawBytes caps one shell.raw or terminal.raw request's bytes. It
+	// is the same budget as one shell.input: a client splits what it types or
+	// pastes at this bound, and a hostile client cannot spray a shell faster
+	// than shell.input lets it. The host's own Conn uses the same bound, so
+	// the client never sends a chunk the host would refuse.
+	MaxShellRawBytes = host.MaxTerminalRawBytes
 
 	// MaxShellCols and MaxShellRows bound a size a client may ask the host's
-	// shell screen to take, so a hostile client cannot make the host lay out
-	// an absurd grid.
-	MaxShellCols = 1000
-	MaxShellRows = 500
+	// screen to take, so a hostile client cannot make the host lay out an
+	// absurd grid. They are the host Conn's own bounds.
+	MaxShellCols = host.MaxTerminalCols
+	MaxShellRows = host.MaxTerminalRows
 
 	// MaxComputerFrameBytes caps one computer.frame payload. The binary
 	// envelope, the AEAD tag and the wire length prefix still fit

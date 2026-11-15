@@ -52,6 +52,9 @@ func (h *RemoteHost) Files() Files { return remoteFiles{host: h} }
 // GitHub returns the GitHub domain.
 func (h *RemoteHost) GitHub() GitHub { return remoteGitHub{host: h} }
 
+// Terminal returns the Terminal domain.
+func (h *RemoteHost) Terminal() Terminal { return remoteTerminal{host: h} }
+
 // call forwards one method over the live link, answering ErrNotReady before a
 // connection exists.
 func (h *RemoteHost) call(ctx context.Context, method string, params, result any) error {
