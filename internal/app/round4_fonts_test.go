@@ -70,7 +70,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		b.applyTheme(c)
 		themeFont = c.Theme().Font
-		b.settingsFonts(c, 220)
+		b.settingsFonts(c)
 	}, 400, 220)
 	tt.Frame()
 	if themeFont != proportional || b.fontFamily(fontBody) != mono || b.fontFamily(fontTerminal) != "monospace" || b.cfg.Fonts != seed.Fonts {
@@ -123,9 +123,11 @@ func TestRound4FontsNarrowSettingsKeyboard(t *testing.T) {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			settingsFile(t)
 			a := managementFixture("settings", "light")
+			a.openSettings()
 			a.draft = "keep composer draft"
 			tt := ui.NewTester(a.View, size[0], size[1])
 			tt.Frame()
+			settingsGoTo(t, tt, "appearance")
 			for _, row := range []struct {
 				label  string
 				target fontTarget
@@ -164,11 +166,10 @@ func TestRound4FontsNarrowSettingsKeyboard(t *testing.T) {
 					t.Fatal("keyboard reset did not restore the default")
 				}
 			}
+			settingsGoTo(t, tt, "paths")
+			managementScrollSettings(t, tt, 1000)
 			round4TabTo(t, tt, "browse sidecar")
 			round4VisibleSetting(t, tt, "browse sidecar")
-			managementScrollSettings(t, tt, -1000)
-			round4VisibleSetting(t, tt, "model")
-			managementScrollSettings(t, tt, 1000)
 			round4VisibleSetting(t, tt, "sidecar path")
 			// Native tooltips appear on keyboard focus and take Escape before
 			// their dialog, so first verify that only the hint is dismissed.

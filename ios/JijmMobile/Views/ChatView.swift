@@ -15,7 +15,6 @@ struct ChatView: View {
     @State private var attachmentError: String?
     @State private var nextAttachmentNumber = 1
     @State private var photoPickerItems: [PhotosPickerItem] = []
-    @State private var showPanel = false
     @State private var showShell = false
     /// Expansion is per message, so one tool row never opens another.
     @State private var expandedTools: Set<String> = []
@@ -234,31 +233,23 @@ struct ChatView: View {
             }
 
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showPanel = true
-                } label: {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 20))
+                NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 19))
                         .foregroundStyle(Theme.accent)
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(chat == nil)
-                .accessibilityIdentifier("chat.panel")
-                .accessibilityLabel("运行信息")
+                .accessibilityIdentifier("chat.workbench")
+                .accessibilityLabel("工作区")
             }
             .jijmPlainBackground()
         }
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .sheet(isPresented: $showPanel) {
-            InspectorSheet(chat: chat, run: run)
-                .jijmNoticeBanner()
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-        }
         .fullScreenCover(item: $viewerImage) { selection in
             ChatImageViewer(
                 data: model.chatImages[selection.id],
@@ -679,12 +670,12 @@ struct ChatView: View {
 
         case .runCard(let runID):
             if let cardRun = model.run(id: runID) {
-                NavigationLink(value: AppRoute.run(runID: cardRun.id, backTitle: "对话")) {
+                NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
                     RunCard(run: cardRun)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("chat.run.card")
-                .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，查看终端")
+                .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，打开工作区")
             }
 
         case .approval(let command, let hint):
@@ -2596,78 +2587,3 @@ private struct ComposerHeightPreferenceKey: PreferenceKey {
     }
 }
 
-// MARK: - Inspector
-
-private struct InspectorSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    let chat: ChatSummary?
-    let run: Run?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("运行信息")
-                    .font(Theme.text(15, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .accessibilityIdentifier("chat.panel.title")
-
-                Spacer()
-
-                Button("完成") {
-                    dismiss()
-                }
-                .font(Theme.text(15, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .accessibilityIdentifier("chat.panel.close")
-                .accessibilityLabel("关闭运行信息")
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 48)
-
-            Hairline()
-
-            ScrollView {
-                PanelCard {
-                    VStack(spacing: 0) {
-                        factRow("项目", chat?.project ?? "—", identifier: "chat.panel.project")
-                        Hairline().padding(.leading, 14)
-                        factRow("运行", run?.name ?? "—", identifier: "chat.panel.run")
-                        Hairline().padding(.leading, 14)
-                        factRow("终端", run?.terminalID ?? "—", mono: true, identifier: "chat.panel.terminal")
-                        Hairline().padding(.leading, 14)
-                        factRow("分支", run?.branch ?? "—", mono: true, identifier: "chat.panel.branch")
-                        Hairline().padding(.leading, 14)
-                        factRow("机器", run?.machine ?? "—", identifier: "chat.panel.machine")
-                        Hairline().padding(.leading, 14)
-                        factRow("状态", run?.status.label ?? "—", identifier: "chat.panel.status")
-                        Hairline().padding(.leading, 14)
-                        factRow("已用", run?.elapsed ?? "—", mono: true, identifier: "chat.panel.elapsed")
-                    }
-                }
-                .padding(16)
-            }
-        }
-        .background(Theme.background.ignoresSafeArea())
-    }
-
-    private func factRow(_ key: String, _ value: String, mono: Bool = false, identifier: String) -> some View {
-        HStack(spacing: 12) {
-            Text(key)
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.faint)
-                .frame(width: 42, alignment: .leading)
-
-            Text(value)
-                .font(mono ? Theme.mono(13) : Theme.text(14))
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier(identifier)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-    }
-}

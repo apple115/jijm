@@ -101,8 +101,8 @@ func (a *App) chatFileDiffView(c *ui.Context) {
 	ui.Row(c).Gap(6).Padding(6, 10).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(13).Label("chat diff scope").Tooltip(scope)
 		if data.counted {
-			ui.Text(c, fmt.Sprintf("+%d", data.added)).FontSize(12).TextColor(t.Success).Tooltip(scope)
-			ui.Text(c, fmt.Sprintf("-%d", data.deleted)).FontSize(12).TextColor(t.Danger).Tooltip(scope)
+			ui.Text(c, fmt.Sprintf("+%d", data.added)).FontSize(textSize(textInterface, 0)).TextColor(t.Success).Tooltip(scope)
+			ui.Text(c, fmt.Sprintf("-%d", data.deleted)).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Tooltip(scope)
 		}
 		ui.Spacer(c)
 		iconButton(c, iconFile, "chat diff open file", "打开文件", false, func() {
@@ -127,7 +127,7 @@ func (a *App) chatFileDiffView(c *ui.Context) {
 		for i := range *sections {
 			s := &(*sections)[i]
 			if s.label != "" {
-				ui.Text(c, s.label).SingleLine().FontSize(12).Padding(3, 10).Tooltip(scope)
+				ui.Text(c, s.label).SingleLine().FontSize(textSize(textInterface, 0)).Padding(3, 10).Tooltip(scope)
 			}
 			if s.truncated {
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip("diff 输出已截断；统计来自独立 numstat")
@@ -135,7 +135,7 @@ func (a *App) chatFileDiffView(c *ui.Context) {
 			if s.state != nil {
 				editor.DiffView(c, s.state).Grow(1).FillWidth()
 			} else if s.raw != "" {
-				ui.TextArea(c, &s.raw).ReadOnly(true).Grow(1).FillWidth().Font("monospace").FontSize(12).Label("chat patch")
+				ui.TextArea(c, &s.raw).ReadOnly(true).Grow(1).FillWidth().Font("monospace").FontSize(textSize(textCode, 0)).Label("chat patch")
 			} else {
 				ui.Icon(c, iconFile).FontSize(16).TextColor(t.TextMuted).Tooltip(s.note)
 			}

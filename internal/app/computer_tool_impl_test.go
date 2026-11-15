@@ -396,12 +396,21 @@ func TestComputerToolWindowInfo(t *testing.T) {
 	}
 
 	fake.emit(computerTestFrame(8, 9, 5))
+	if _, err := a.computerTool(ctx, "zoom_in", map[string]any{"factor": 2.0}); err != nil {
+		t.Fatal(err)
+	}
 	payload, err = a.computerTool(ctx, "window_info", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, _ := payload["text"].(string); !strings.Contains(text, "frame: 8x9 seq 5") {
-		t.Fatalf("frame line missing: %q", text)
+	text, _ = payload["text"].(string)
+	for _, want := range []string{
+		"frame: 8x9 seq 5", "zoom: 2.00", "pan: 0.000,0.000",
+		"visible: 0.250,0.250 0.500x0.500",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("window_info %q lacks %q", text, want)
+		}
 	}
 }
 
@@ -410,6 +419,9 @@ func TestComputerToolInputNeedsMirror(t *testing.T) {
 	ctx := context.Background()
 	for op, args := range map[string]map[string]any{
 		"window_info": nil,
+		"zoom_in":     nil,
+		"zoom_out":    nil,
+		"move":        {"dx": 0.1, "dy": 0.0},
 		"click":       {"x": 0.5, "y": 0.5},
 		"type":        {"text": "hi"},
 		"keys":        {"keys": "enter"},

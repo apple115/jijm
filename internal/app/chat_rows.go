@@ -200,24 +200,15 @@ func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
 	return s.result()
 }
 
-// toolGroupKeys returns the keys of every folded group in items, following
-// chatRows' grouping rule. It is used to drop open states for groups whose
-// rows no longer exist.
-func toolGroupKeys(items []ChatItem) map[string]bool {
+// chatToolKeys returns the keys of every tool row in items: a lone call's
+// own id, and a folded group's first id. The open-state map holds both, so
+// a cleared conversation drops each one.
+func chatToolKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
-	for i := 0; i < len(items); {
-		if items[i].Kind != ChatTool {
-			i++
-			continue
+	for _, item := range items {
+		if item.Kind == ChatTool {
+			keys[item.ID] = true
 		}
-		j := i + 1
-		for j < len(items) && items[j].Kind == ChatTool {
-			j++
-		}
-		if j-i > 1 {
-			keys[items[i].ID] = true
-		}
-		i = j
 	}
 	return keys
 }
@@ -241,10 +232,10 @@ func (a *App) pruneChatRowState() {
 	if len(a.toolGroups) == 0 && len(a.fileMore) == 0 {
 		return
 	}
-	liveTools := toolGroupKeys(a.chat)
+	liveTools := chatToolKeys(a.chat)
 	liveAssistant := assistantItemKeys(a.chat)
 	for _, c := range a.chats {
-		for key := range toolGroupKeys(c.items) {
+		for key := range chatToolKeys(c.items) {
 			liveTools[key] = true
 		}
 		for key := range assistantItemKeys(c.items) {
@@ -253,7 +244,7 @@ func (a *App) pruneChatRowState() {
 	}
 	for key := range a.toolGroups {
 		if !liveTools[key] {
-			delete(a.toolGroups, key)
+			a.forgetToolFold(key)
 		}
 	}
 	for key := range a.fileMore {

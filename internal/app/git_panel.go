@@ -182,6 +182,7 @@ type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
+	moreOpen     bool // the header's overflow menu is open
 	open         bool
 	loading      bool
 	pending      bool // a newer request waited while one was in flight
@@ -1243,51 +1244,252 @@ func newGitDiffState() *editor.DiffState {
 	return &editor.DiffState{
 		Layout: editor.DiffUnified,
 		Wrap:   true,
-		Font:   ui.Font{Family: "monospace", Size: 11.5},
+		Font:   ui.Font{Family: "monospace", Size: textSize(textCode, -0.5)},
 		// The artboard's 20 DIP diff rhythm at this size.
 		LineHeight: 1.74,
 	}
 }
 
+// gitPanelHeader is the tool pane's one 36 DIP row: the branch and its
+// ahead count, the change totals, Review, and the overflow that holds every
+// action the old tab, action and summary rows carried. It lines up with the
+// sidebar's window cell and the chat header.
 func (a *App) gitPanelHeader(c *ui.Context) {
 	// The remote tab follows the live link: a first sighting starts a read,
 	// an offline link drops the claim, and a returning link reloads once.
 	a.syncRemotePanels()
 	t := c.Theme()
 	st := a.git.data.Status
-	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
-		AlignItems(ui.Center).Background(raisedSurface(t)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconGit).FontSize(12).TextColor(t.TextMuted)
-		a.gitBranchTrack(c)
-		if st.Truncated {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
-		}
-		if a.remoteGitReadOnly() {
-			// The host's Git is read-only in this version: the sync,
-			// worktree and Review controls have no RPC behind them.
-			a.remoteReadOnlyBadge(c, "git remote read-only",
-				"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
-		} else {
-			a.gitWorktreeSelector(c)
-			a.gitSyncControl(c)
-			if !a.git.review.open {
-				_, _, available := a.gitReviewOwner()
-				if ui.Button(c, "Review").FontSize(12).Height(26).Padding(0, 9).Radius(6).
-					Border(0.5, t.Border).Label("open git review").
-					Tooltip("审查当前选择的固定快照").Disabled(!available).Clicked() {
-					a.openGitReview()
+	width := a.inspectorWidth(c)
+	entries := len(st.Entries)
+	add, del := gitStatCounts(a.git.data.Stat.Text)
+	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(5).
+		Height(inspectorHeaderHeight).Padding(0, 10).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			a.gitBranchTrack(c)
+			if st.Ahead > 0 {
+				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)).Font("monospace").FontSize(textSize(textCode, -1.5)).
+					TextColor(t.Success).SingleLine().Shrink(0)
+			}
+			if st.Truncated {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
+					Tooltip("状态输出已截断")
+			}
+			if a.remoteGitReadOnly() {
+				a.remoteReadOnlyBadge(c, "git remote read-only",
+					"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
+			} else if width >= 360 {
+				// The default 380 DIP pane has room for the totals; a narrow
+				// pane keeps the branch and Review instead of clipping both.
+				if entries > 0 {
+					ui.Text(c, strconv.Itoa(entries)+" 文件").Font("monospace").FontSize(textSize(textCode, -1.5)).
+						TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip("变更文件数")
+				}
+				if add != "" {
+					ui.Text(c, "+"+add).Font("monospace").FontSize(textSize(textCode, -1.5)).
+						TextColor(t.Success).SingleLine().Shrink(0)
+				}
+				if del != "" {
+					ui.Text(c, "−"+del).Font("monospace").FontSize(textSize(textCode, -1.5)).
+						TextColor(t.Danger).SingleLine().Shrink(0)
 				}
 			}
-		}
-		if a.git.loading {
-			a.spinner(c, "git", t.TextMuted)
-		}
-		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.refreshGitPanel).
-			Width(26).Height(26)
-		iconButton(c, iconEsc, "close git", "收起检查器", false, a.toggleGitPanel).
-			Width(26).Height(26)
+			if a.git.loading {
+				a.spinner(c, "git", t.TextMuted)
+			}
+			ui.Spacer(c)
+			a.gitReviewHeaderButton(c)
+			a.gitOverflowButton(c)
+		})
+}
+
+// gitStatCounts reads the additions and deletions from git's closing
+// diffstat line. The file count comes from the status entries instead, so
+// a truncated stat never makes the header's total smaller than the list.
+func gitStatCounts(text string) (add, del string) {
+	m := gitStatLine.FindStringSubmatch(gitStatSummary(text))
+	if m == nil {
+		return "", ""
+	}
+	return m[2], m[3]
+}
+
+// gitReviewHeaderButton is the header's one filled action. It hides while
+// the review page is open, where the rail and the page's own return action
+// take over, and on a remote host, whose panel is read-only.
+func (a *App) gitReviewHeaderButton(c *ui.Context) {
+	if a.git.review.open || a.remoteGitReadOnly() {
+		return
+	}
+	t := c.Theme()
+	_, _, available := a.gitReviewOwner()
+	tip := "审查当前选择的固定快照"
+	b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(6).
+		Label("open git review").Tooltip(tip).Children(func() {
+		ui.Text(c, "Review").FontSize(textSize(textInterface, -0.5)).TextColor(t.Background).SingleLine()
 	})
+	if !available {
+		b.Opacity(0.35)
+	} else {
+		b.Background(t.Text)
+		if b.Hovered() {
+			b.Background(t.TextMuted)
+		}
+	}
+	if b.Clicked() && available {
+		a.openGitReview()
+	}
+}
+
+// gitOverflowButton anchors the header's menu: every bulk action, history,
+// sync, worktree switching and the pane's close live there now.
+func (a *App) gitOverflowButton(c *ui.Context) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
+		Label("git overflow").Tooltip("更多 Git 操作")
+	b.Children(func() {
+		ui.Icon(c, iconMore).FontSize(13).TextColor(t.TextMuted)
+	})
+	if a.git.moreOpen || b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.git.moreOpen = !a.git.moreOpen
+	}
+	ui.Popover(c, b, &a.git.moreOpen, func() { a.gitMorePanel(c) })
+}
+
+// gitMorePanel is the header's overflow list. The first group is the old
+// action row (now including commit, which had no other home), then history,
+// sync and worktree, then refresh and close.
+func (a *App) gitMorePanel(c *ui.Context) {
+	t := c.Theme()
+	busy := a.git.write.busy || a.git.branchSwitching
+	staged := len(a.stagedGitEntries())
+	ui.Scroll(c).MaxHeight(460).Children(func() {
+		ui.Column(c).Width(230).Gap(1).Children(func() {
+			if !a.remoteGitReadOnly() {
+				commitTip := "提交已暂存的改动"
+				if staged == 0 {
+					commitTip = "先暂存改动"
+				}
+				a.gitMoreRow(c, iconCheck, "commit staged changes", "提交", commitTip,
+					staged == 0 || busy, a.openGitCommit)
+				a.gitMoreRow(c, iconPlus, "stage all changes", "全部暂存", "暂存工作区的全部改动",
+					busy, a.stageAllGit)
+				a.gitMoreRow(c, iconMinus, "unstage all changes", "全部取消暂存", "取消暂存全部已暂存改动",
+					busy, a.unstageAllGit)
+				a.gitMoreRow(c, iconDownload, "stash changes", "全部 stash",
+					"把未提交的已跟踪改动收进 stash（不含未跟踪文件）", busy, a.openGitStashConfirm)
+				hairline(c, t.Border, false)
+			}
+			a.gitMoreRow(c, iconClock, "git history", "历史", "查看提交历史", false, func() {
+				a.git.historyTab = true
+			})
+			if !a.remoteGitReadOnly() {
+				a.gitMoreRow(c, iconGitSync, "git sync fetch", "获取",
+					"更新远程分支引用，不改动工作区", busy, a.startGitFetch)
+				a.gitMoreRow(c, iconGitSync, "git sync pull", "拉取",
+					"仅快进；分叉时需手动处理", busy, a.openGitPullConfirm)
+				a.gitMoreRow(c, iconGitSync, "git sync push", "推送",
+					gitPushHint(a), busy, a.openGitPushConfirm)
+				a.gitMoreWorktrees(c, busy)
+			}
+			hairline(c, t.Border, false)
+			a.gitMoreRow(c, iconRefresh, "refresh git", "刷新", "刷新 Git", a.git.loading,
+				a.refreshGitPanel)
+			a.gitMoreRow(c, iconEsc, "close git", "关闭检查器", "收起检查器", false,
+				a.toggleGitPanel)
+		})
+	})
+}
+
+// gitPushHint names the upstream a push would land on.
+func gitPushHint(a *App) string {
+	if up := a.gitUpstreamName(); up != "" {
+		return "推送到 " + up
+	}
+	return "未配置 upstream 时 git 会拒绝"
+}
+
+// gitMoreWorktrees lists the repository's worktrees in the overflow, with
+// the current one checked, and the one way to create another.
+func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
+	if len(a.git.data.Worktrees) == 0 {
+		return
+	}
+	current, ok := a.currentWorktree()
+	if !ok {
+		return
+	}
+	t := c.Theme()
+	for _, w := range a.git.data.Worktrees {
+		w := w
+		selected := samePath(w.Path, current.Path)
+		label := "worktree " + w.Path
+		ui.Row(c).FillWidth().Gap(1).AlignItems(ui.Center).Children(func() {
+			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(6, 8).Radius(4).Gap(7).
+				Label(label).Tooltip(w.Path).Disabled(selected || busy)
+			b.Children(func() {
+				if selected {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).
+						Label("current worktree").Shrink(0)
+				} else {
+					ui.Box(c).Width(10).Shrink(0)
+				}
+				ui.Icon(c, iconFolder).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(textSize(textCode, -0.5)).
+					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+				if w.Branch != "" {
+					ui.Text(c, w.Branch).Font("monospace").FontSize(textSize(textCode, -2)).
+						TextColor(t.TextMuted).SingleLine().MaxWidth(90).Shrink(0)
+				}
+			})
+			switch {
+			case selected || busy:
+				b.Opacity(0.5)
+			case b.Hovered():
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() && !selected && !busy {
+				a.git.moreOpen = false
+				a.selectGitWorktree(w.Path)
+			}
+			// A linked, non-current worktree keeps its removal here, where the
+			// old header selector used to hide it behind a hover.
+			if !w.Main && !selected {
+				gitRowAction(c, iconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
+					a.git.moreOpen = false
+					a.requestGitWorktreeRemove(w.Path)
+				})
+			}
+		})
+	}
+	a.gitMoreRow(c, iconPlus, "new worktree", "新建 worktree",
+		"新建一个 worktree 并切换过去", busy, a.openGitWorktreeCreate)
+}
+
+// gitMoreRow is one quiet row in the Git overflow. Choosing one closes the
+// menu before the action runs so a dialog never opens under the popover.
+func (a *App) gitMoreRow(c *ui.Context, ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(4).Gap(8).
+		Label(label).Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
+	})
+	switch {
+	case disabled:
+		b.Opacity(0.35)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !disabled {
+		a.git.moreOpen = false
+		fn()
+	}
 }
 
 // refreshGitPanel is the header's refresh: a remote tab rediscoveries and
@@ -1311,17 +1513,11 @@ func (a *App) gitBranchTrack(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
 	if len(a.git.data.Branches) == 0 || a.gitBranchName() == "" {
-		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Grow(1).
-			Tooltip(gitTrackText(st))
+		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Shrink(1).
+			MaxWidth(180).Tooltip(gitTrackText(st))
 		return
 	}
 	a.gitBranchSelector(c)
-	if tail := gitTrackTailParts(st); len(tail) > 0 {
-		ui.RichText(c, gitTrackSpansFor(t, tail)...).SingleLine().MinWidth(0).Grow(1).
-			Tooltip(gitTrackText(st))
-		return
-	}
-	ui.Spacer(c)
 }
 
 // gitBranchSelector makes the branch name a drop-down of the local
@@ -1336,8 +1532,8 @@ func (a *App) gitBranchSelector(c *ui.Context) {
 	trigger := sel.Trigger.Height(24).Padding(0, 6).Radius(6).Gap(4).MinWidth(0).Shrink(1).
 		Label("git branch").Tooltip("切换分支").Disabled(branchBusy)
 	trigger.Children(func() {
-		ui.Text(c, a.gitBranchName()).Font("monospace").FontSize(11.5).
-			TextColor(t.Text).SingleLine().MaxWidth(140).MinWidth(0)
+		ui.Text(c, a.gitBranchName()).Font("monospace").FontSize(textSize(textCode, -0.5)).
+			TextColor(t.Text).SingleLine().MaxWidth(110).MinWidth(0)
 		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
 	if !branchBusy && trigger.Hovered() {
@@ -1362,10 +1558,10 @@ func (a *App) gitBranchSelector(c *ui.Context) {
 				if b.Current {
 					nameColor = t.Accent
 				}
-				ui.Text(c, b.Name).Font("monospace").FontSize(12).
+				ui.Text(c, b.Name).Font("monospace").FontSize(textSize(textCode, 0)).
 					TextColor(nameColor).SingleLine().Grow(1)
 				if b.Upstream != "" {
-					ui.Text(c, b.Upstream).Font("monospace").FontSize(11).
+					ui.Text(c, b.Upstream).Font("monospace").FontSize(textSize(textCode, -1)).
 						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
 				}
 				if !b.Current {
@@ -1378,7 +1574,7 @@ func (a *App) gitBranchSelector(c *ui.Context) {
 			Label("new branch").Tooltip("从当前 HEAD 新建分支并切换").Disabled(branchBusy)
 		newBtn.Children(func() {
 			ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "新建分支").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+			ui.Text(c, "新建分支").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
 		})
 		switch {
 		case branchBusy:
@@ -1466,7 +1662,7 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 			ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
 			// The header shares its width with the branch and the actions;
 			// a long directory name ellipsizes instead of crowding them out.
-			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(11.5).
+			ui.Text(c, worktreeName(current)).Font("monospace").FontSize(textSize(textCode, -0.5)).
 				TextColor(t.Text).SingleLine().MaxWidth(100).MinWidth(0)
 			ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 		})
@@ -1493,12 +1689,12 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 				if isCurrent {
 					nameColor = t.Accent
 				}
-				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(12).
+				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(textSize(textCode, 0)).
 					TextColor(nameColor).SingleLine().Grow(1)
 				if w.Branch != "" {
 					// The branch each worktree has checked out, dim, so the
 					// list says what a switch would land on.
-					ui.Text(c, w.Branch).Font("monospace").FontSize(11).
+					ui.Text(c, w.Branch).Font("monospace").FontSize(textSize(textCode, -1)).
 						TextColor(t.TextMuted).SingleLine().MaxWidth(120)
 				}
 				if !w.Main && !isCurrent {
@@ -1511,7 +1707,7 @@ func (a *App) gitWorktreeSelector(c *ui.Context) {
 			Label("new worktree").Tooltip("新建一个 worktree 并切换过去").Disabled(busy)
 		newBtn.Children(func() {
 			ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "新建 worktree").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+			ui.Text(c, "新建 worktree").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
 		})
 		switch {
 		case busy:
@@ -1631,8 +1827,8 @@ func (a *App) gitSyncControl(c *ui.Context) {
 			}
 			item.Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, action.title).FontSize(12).TextColor(t.Text).SingleLine()
-					ui.Text(c, action.hint).FontSize(11).TextColor(t.TextMuted).
+					ui.Text(c, action.title).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine()
+					ui.Text(c, action.hint).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 						SingleLine().MaxWidth(240)
 				})
 				if a.git.syncBusy == action.kind {
@@ -2338,30 +2534,30 @@ func (a *App) gitCommitDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconGit).FontSize(15).TextColor(t.TextMuted)
-				ui.Text(c, "提交已暂存的改动").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "提交已暂存的改动").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 				iconButton(c, iconEsc, "close commit dialog", "关闭", false, func() {
 					a.git.commitOpen = false
 				})
 			})
 			dialogRule(c)
-			ui.Text(c, strconv.Itoa(len(staged))+" 个已暂存文件").FontSize(11).
+			ui.Text(c, strconv.Itoa(len(staged))+" 个已暂存文件").FontSize(textSize(textInterface, -1)).
 				TextColor(t.TextMuted).SingleLine()
 			ui.Scroll(c).FillWidth().MaxHeight(120).Shrink(0).Label("git commit files").
 				Children(func() {
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
 						for _, e := range staged {
-							ui.Text(c, e.Path).Font("monospace").FontSize(11.5).
+							ui.Text(c, e.Path).Font("monospace").FontSize(textSize(textCode, -0.5)).
 								TextColor(t.Text).SingleLine().FillWidth().Tooltip(e.Path)
 						}
 					})
 				})
-			ui.Text(c, "提交信息").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "提交信息").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
 				BorderWidth(0.5).BorderColor(t.Border).Radius(6).
 				Background(raisedSurface(t)).Label("git commit message field").Children(func() {
 				in := ui.TextInputBase(c, &a.git.commitMessage).Grow(1).MinWidth(0).
-					FontSize(12).TextColor(t.Text).Label("commit message").
+					FontSize(textSize(textInterface, 0)).TextColor(t.Text).Label("commit message").
 					Placeholder("提交信息").AutoFocus()
 				if in.Changed() && a.git.commitErr != "" {
 					a.git.commitErr = ""
@@ -2373,7 +2569,7 @@ func (a *App) gitCommitDialog(c *ui.Context) {
 			if a.git.commitErr != "" {
 				ui.Column(c).FillWidth().Gap(1).Children(func() {
 					for _, line := range strings.Split(strings.TrimRight(a.git.commitErr, "\n"), "\n") {
-						ui.Text(c, line).Font("monospace").FontSize(11.5).
+						ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
 							TextColor(t.Danger).Selectable().FillWidth()
 					}
 				})
@@ -2406,11 +2602,11 @@ func (a *App) gitStashConfirmDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
-				ui.Text(c, "收进 stash？").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "收进 stash？").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
 			ui.Text(c, "把当前未提交的已跟踪改动收进 stash？未跟踪文件不会包含在内。").
-				FontSize(12).TextColor(t.TextMuted).FillWidth()
+				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				actionButton(c, actionNeutral, "取消", "cancel git stash", "保留工作区",
 					false, func() { a.git.stashConfirm = false }).AutoFocus()
@@ -2438,13 +2634,13 @@ func (a *App) gitDiscardConfirmDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Warning)
-				ui.Text(c, "丢弃未暂存的修改？").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "丢弃未暂存的修改？").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
-			ui.Text(c, path).Font("monospace").FontSize(12).TextColor(t.Text).
+			ui.Text(c, path).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text).
 				Selectable().FillWidth().Tooltip(path)
 			ui.Text(c, "将丢弃该文件在工作区中的修改，已暂存的内容不受影响。此操作无法撤销。").
-				FontSize(12).TextColor(t.TextMuted).FillWidth()
+				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				actionButton(c, actionNeutral, "取消", "cancel git discard", "保留修改",
 					false, func() {
@@ -2476,16 +2672,16 @@ func (a *App) gitPullConfirmDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconGitSync).FontSize(14).TextColor(t.TextMuted)
-				ui.Text(c, "拉取当前分支？").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "拉取当前分支？").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
 			if branch != "" {
-				ui.Text(c, branch).Font("monospace").FontSize(12).TextColor(t.Text).
+				ui.Text(c, branch).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text).
 					Selectable().FillWidth().Tooltip(branch)
 			}
-			ui.Text(c, "拉取会更新当前分支的工作区。").FontSize(12).
+			ui.Text(c, "拉取会更新当前分支的工作区。").FontSize(textSize(textInterface, 0)).
 				TextColor(t.TextMuted).FillWidth()
-			ui.Text(c, "仅快进，分叉时需手动处理。").FontSize(12).
+			ui.Text(c, "仅快进，分叉时需手动处理。").FontSize(textSize(textInterface, 0)).
 				TextColor(t.TextMuted).FillWidth().Tooltip("git pull --ff-only")
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 				actionButton(c, actionNeutral, "取消", "cancel git pull", "保留工作区",
@@ -2515,18 +2711,18 @@ func (a *App) gitPushConfirmDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconGitSync).FontSize(14).TextColor(t.TextMuted)
-				ui.Text(c, "推送当前分支？").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "推送当前分支？").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
 			if branch != "" {
-				ui.Text(c, branch).Font("monospace").FontSize(12).TextColor(t.Text).
+				ui.Text(c, branch).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text).
 					Selectable().FillWidth().Tooltip(branch)
 			}
 			if upstream != "" {
-				ui.Text(c, "推送到 "+upstream).Font("monospace").FontSize(12).
+				ui.Text(c, "推送到 "+upstream).Font("monospace").FontSize(textSize(textCode, 0)).
 					TextColor(t.Text).Selectable().FillWidth().Tooltip(upstream)
 			} else {
-				ui.Text(c, "当前分支没有 upstream，git 会拒绝并给出提示。").FontSize(12).
+				ui.Text(c, "当前分支没有 upstream，git 会拒绝并给出提示。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.TextMuted).FillWidth()
 			}
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
@@ -2548,7 +2744,7 @@ func gitWriteErrorLines(c *ui.Context, text string) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(1).Children(func() {
 		for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
-			ui.Text(c, line).Font("monospace").FontSize(11.5).
+			ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
 				TextColor(t.Danger).Selectable().FillWidth()
 		}
 	})
@@ -2571,21 +2767,21 @@ func (a *App) gitBranchCreateDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconGit).FontSize(15).TextColor(t.TextMuted)
-				ui.Text(c, "新建分支").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "新建分支").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 				iconButton(c, iconEsc, "close branch dialog", "关闭", false, func() {
 					a.git.branchCreateOpen = false
 				})
 			})
 			dialogRule(c)
-			ui.Text(c, "从当前 HEAD 创建并切换。").FontSize(11).
+			ui.Text(c, "从当前 HEAD 创建并切换。").FontSize(textSize(textInterface, -1)).
 				TextColor(t.TextMuted).SingleLine()
-			ui.Text(c, "分支名称").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "分支名称").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
 				BorderWidth(0.5).BorderColor(t.Border).Radius(6).
 				Background(raisedSurface(t)).Label("git branch name field").Children(func() {
 				in := ui.TextInputBase(c, &a.git.branchCreateName).Grow(1).MinWidth(0).
-					FontSize(12).TextColor(t.Text).Label("branch name").
+					FontSize(textSize(textInterface, 0)).TextColor(t.Text).Label("branch name").
 					Placeholder("例如 feat/relay-go").AutoFocus()
 				if in.Changed() && a.git.branchCreateErr != "" {
 					a.git.branchCreateErr = ""
@@ -2632,16 +2828,16 @@ func (a *App) gitBranchDeleteDialog(c *ui.Context) {
 				if force {
 					title = "强制删除分支？"
 				}
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
-			ui.Text(c, name).Font("monospace").FontSize(12).TextColor(t.Text).
+			ui.Text(c, name).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text).
 				Selectable().FillWidth().Tooltip(name)
 			if force {
-				ui.Text(c, "未合并的提交会丢失，此操作无法撤销。").FontSize(12).
+				ui.Text(c, "未合并的提交会丢失，此操作无法撤销。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.Danger).FillWidth()
 			} else {
-				ui.Text(c, "git branch -d 只删除已合并的分支。").FontSize(12).
+				ui.Text(c, "git branch -d 只删除已合并的分支。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.TextMuted).FillWidth()
 			}
 			gitWriteErrorLines(c, a.git.branchDeleteErr)
@@ -2700,14 +2896,14 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconFolder).FontSize(14).TextColor(t.TextMuted)
-				ui.Text(c, "新建 worktree").FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, "新建 worktree").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 				iconButton(c, iconEsc, "close worktree dialog", "关闭", false, func() {
 					a.git.worktreeCreateOpen = false
 				})
 			})
 			dialogRule(c)
-			ui.Text(c, "分支").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "分支").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			sel := ui.SelectBase(c, &a.git.worktreeCreateChoice)
 			trigger := sel.Trigger.FillWidth().Height(30).Padding(0, 8).Gap(6).
 				AlignItems(ui.Center).BorderWidth(0.5).BorderColor(t.Border).Radius(6).
@@ -2719,7 +2915,7 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 				if choice != gitNewBranchChoice {
 					text, mono = choice, true
 				}
-				label := ui.Text(c, text).FontSize(12).TextColor(t.Text).
+				label := ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 				if mono {
 					label.Font("monospace")
@@ -2738,7 +2934,7 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 				}
 				newItem.Children(func() {
 					ui.Icon(c, iconPlus).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-					ui.Text(c, "新建分支").FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+					ui.Text(c, "新建分支").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
 				})
 				for _, b := range a.gitAvailableWorktreeBranches() {
 					item := sel.Item(b.Name).Padding(4, 6).Radius(4).
@@ -2748,22 +2944,22 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 					}
 					item.Children(func() {
 						ui.Icon(c, iconGit).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-						ui.Text(c, b.Name).Font("monospace").FontSize(12).
+						ui.Text(c, b.Name).Font("monospace").FontSize(textSize(textCode, 0)).
 							TextColor(t.Text).SingleLine().Grow(1)
 						if b.Upstream != "" {
-							ui.Text(c, b.Upstream).Font("monospace").FontSize(11).
+							ui.Text(c, b.Upstream).Font("monospace").FontSize(textSize(textCode, -1)).
 								TextColor(t.TextMuted).SingleLine().MaxWidth(120)
 						}
 					})
 				}
 			})
 			if create {
-				ui.Text(c, "新分支名称").FontSize(11).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, "新分支名称").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 				ui.Row(c).FillWidth().Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).
 					BorderWidth(0.5).BorderColor(t.Border).Radius(6).
 					Background(raisedSurface(t)).Label("worktree branch name field").Children(func() {
 					in := ui.TextInputBase(c, &a.git.worktreeCreateName).Grow(1).MinWidth(0).
-						FontSize(12).TextColor(t.Text).Label("worktree branch name").
+						FontSize(textSize(textInterface, 0)).TextColor(t.Text).Label("worktree branch name").
 						Placeholder("例如 feat/relay-go").AutoFocus()
 					if in.Changed() && a.git.worktreeCreateErr != "" {
 						a.git.worktreeCreateErr = ""
@@ -2773,12 +2969,12 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 					}
 				})
 			}
-			ui.Text(c, "路径").FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "路径").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			pathText, pathColor := path, t.Text
 			if pathText == "" {
 				pathText, pathColor = "输入分支名称后自动生成", t.TextMuted
 			}
-			ui.Text(c, pathText).Font("monospace").FontSize(11.5).TextColor(pathColor).
+			ui.Text(c, pathText).Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(pathColor).
 				Selectable().FillWidth().Tooltip("路径由仓库目录与分支名自动生成，不可编辑")
 			gitWriteErrorLines(c, a.git.worktreeCreateErr)
 			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
@@ -2818,21 +3014,21 @@ func (a *App) gitWorktreeRemoveDialog(c *ui.Context) {
 				if force {
 					title = "强制移除 worktree？"
 				}
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text).
+				ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
 					SingleLine().Grow(1).MinWidth(0)
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconFolder).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, name).Font("monospace").FontSize(12).TextColor(t.Text).
+				ui.Text(c, name).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text).
 					SingleLine().Shrink(0).Tooltip(path)
 			})
-			ui.Text(c, path).Font("monospace").FontSize(11.5).TextColor(t.TextMuted).
+			ui.Text(c, path).Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(t.TextMuted).
 				Selectable().FillWidth().Tooltip(path)
 			if force {
-				ui.Text(c, "未提交的改动会丢失，此操作无法撤销。").FontSize(12).
+				ui.Text(c, "未提交的改动会丢失，此操作无法撤销。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.Danger).FillWidth()
 			} else {
-				ui.Text(c, "该目录会被删除；未提交的改动会阻止移除。").FontSize(12).
+				ui.Text(c, "该目录会被删除；未提交的改动会阻止移除。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.TextMuted).FillWidth()
 			}
 			gitWriteErrorLines(c, a.git.worktreeRemoveErr)
@@ -2888,7 +3084,7 @@ func (a *App) gitActionNotice(c *ui.Context) {
 		ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Shrink(0)
 		ui.Column(c).Gap(1).Grow(1).MinWidth(0).Children(func() {
 			for _, line := range strings.Split(strings.TrimRight(msg, "\n"), "\n") {
-				ui.Text(c, line).Font("monospace").FontSize(11.5).
+				ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
 					TextColor(t.Danger).Selectable().FillWidth()
 			}
 		})
@@ -2947,9 +3143,9 @@ func (a *App) gitEmptyState(c *ui.Context, title, hint string) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconGit).FontSize(26).TextColor(t.TextMuted).Label("git empty").Tooltip(hint)
-		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
+		ui.Text(c, title).FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip(hint)
 		if hint != "" {
-			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
+			ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Tooltip(hint)
 		}
 	})
 }
@@ -2958,7 +3154,7 @@ func (a *App) gitLoadingState(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 		a.spinner(c, "git loading", t.TextMuted)
-		ui.Text(c, "正在读取 Git…").FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "正在读取 Git…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 }
 
@@ -2967,13 +3163,10 @@ func (a *App) gitLoadingState(c *ui.Context) {
 // the single-column body the panel used to fold into; no width splits it.
 func (a *App) gitNarrowBody(c *ui.Context) {
 	a.gitErrorText(c)
-	a.gitTabBar(c)
 	if a.git.historyTab {
 		a.gitLogView(c)
 		return
 	}
-	a.gitChangesActions(c)
-	a.gitStatView(c)
 	a.gitChangesView(c)
 }
 
@@ -2991,7 +3184,7 @@ func (a *App) gitChangesActions(c *ui.Context) {
 			Label("git remote read-only").
 			Tooltip("远端 host 只提供读取；暂存、提交、stash 与同步在这里不可用").Children(func() {
 			ui.Icon(c, iconLock).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "远端 host 只读").FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
+			ui.Text(c, "远端 host 只读").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Grow(1)
 		})
 		return
 	}
@@ -3027,7 +3220,7 @@ func (a *App) gitHeaderButton(c *ui.Context, text, label, tip string, disabled, 
 	var row ui.Element
 	row = ui.Row(c).AlignItems(ui.Center).Shrink(0).Tooltip(tip).Children(func() {
 		b := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Label(label).Children(func() {
-			ui.Text(c, text).FontSize(12).SingleLine().TextColor(t.Text)
+			ui.Text(c, text).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(t.Text)
 		})
 		if bordered {
 			b.BorderWidth(0.5).BorderColor(t.Border)
@@ -3086,7 +3279,7 @@ func (a *App) gitChangesView(c *ui.Context) {
 		}
 	}
 	if len(entries) == 0 {
-		ui.Text(c, "没有变更").FontSize(12).TextColor(t.TextMuted).Padding(10, 12)
+		ui.Text(c, "没有变更").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
 		return
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("git change list").Children(func() {
@@ -3116,7 +3309,7 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(7).
 		Label(gitAllChangesText(entries)).Tooltip("全部改动").Children(func() {
 		gitChevron(c, a.git.allChanges, t.TextMuted)
-		ui.Text(c, "全部改动").FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, "全部改动").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().Grow(1).MinWidth(0)
 	})
 	switch {
@@ -3151,16 +3344,19 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 		Label("git change row " + e.Path).Tooltip(tip)
 	row.Children(func() {
 		gitChevron(c, selected, t.TextMuted)
-		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(11).
-			TextColor(gitEntryColor(t, e)).Width(16).Shrink(0)
+		// The marker column is a quiet index: the filename carries the
+		// change, and the status letter stays the same muted ink for every
+		// kind so the list reads as one surface.
+		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(textSize(textCode, -1)).
+			TextColor(t.TextMuted).Width(16).Shrink(0)
 		spans := make([]ui.Span, 0, 2)
 		if dir != "" {
 			spans = append(spans, ui.Span{
-				Text: dir, Font: "monospace", Size: 11, Color: t.TextMuted,
+				Text: dir, Font: "monospace", Size: textSize(textCode, -1), Color: t.TextMuted,
 			})
 		}
 		spans = append(spans, ui.Span{
-			Text: name, Font: "monospace", Size: 11.5, Color: t.Text,
+			Text: name, Font: "monospace", Size: textSize(textCode, -0.5), Color: t.Text,
 		})
 		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
 		if a.remoteGitReadOnly() {
@@ -3299,13 +3495,13 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 	if a.git.diffErr != "" {
 		ui.Column(c).FillWidth().Gap(2).Padding(6, 12, 6, 12).Children(func() {
 			for _, line := range strings.Split(a.git.diffErr, "\n") {
-				ui.Text(c, line).Font("monospace").FontSize(11.5).
+				ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -0.5)).
 					TextColor(t.Danger).Selectable().FillWidth()
 			}
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				iconButton(c, iconRefresh, "retry diff", "重试 diff", false, a.loadGitDiff).
 					Width(24).Height(24)
-				ui.Text(c, "重试").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, "重试").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 			})
 		})
 		return
@@ -3314,7 +3510,7 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 		ui.Row(c).FillWidth().Height(28).Padding(0, 12).Gap(7).
 			AlignItems(ui.Center).Children(func() {
 			a.spinner(c, "git-diff", t.TextMuted)
-			ui.Text(c, "正在读取 diff…").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "正在读取 diff…").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -3328,10 +3524,10 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 				Background(gitSubsurface(t)).BorderWidth(0, 0, 0.5, 0).
 				BorderColor(t.Border).Children(func() {
 				label, mono := gitSectionLabel(section, title)
-				text := ui.Text(c, label).FontSize(11).TextColor(t.TextMuted).
+				text := ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 					SingleLine().Grow(1).MinWidth(0)
 				if mono {
-					text.Font("monospace").FontSize(11.5)
+					text.Font("monospace").FontSize(textSize(textCode, -0.5))
 				}
 				if section.truncated {
 					ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
@@ -3353,11 +3549,11 @@ func (a *App) gitPatchSections(c *ui.Context, title string) {
 			// inside its first hunk leaves. Keep the text readable rather
 			// than dropping it.
 			ui.TextArea(c, &section.raw).ReadOnly(true).FillWidth().
-				Font("monospace").FontSize(11.5).TextColor(t.Text).
+				Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(t.Text).
 				BorderWidth(0).Background(ui.Transparent).Padding(4, 12)
 			continue
 		}
-		ui.Text(c, section.note).Font("monospace").FontSize(11.5).
+		ui.Text(c, section.note).Font("monospace").FontSize(textSize(textCode, -0.5)).
 			TextColor(t.TextMuted).Selectable().FillWidth().Padding(6, 12)
 	}
 }
@@ -3377,7 +3573,7 @@ func (a *App) gitDiffContextSelector(c *ui.Context) {
 		Label("git diff context").
 		Tooltip("显示更多上下文（当前 " + strconv.Itoa(choice) + " 行）")
 	sel.Trigger.Children(func() {
-		ui.Text(c, "上下文 "+strconv.Itoa(choice)).FontSize(11).TextColor(t.TextMuted).
+		ui.Text(c, "上下文 "+strconv.Itoa(choice)).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 			SingleLine().Shrink(0)
 		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
@@ -3404,7 +3600,7 @@ func (a *App) gitDiffContextSelector(c *ui.Context) {
 				if n == choice {
 					color = t.Accent
 				}
-				ui.Text(c, strconv.Itoa(n)+" 行").FontSize(11.5).TextColor(color).
+				ui.Text(c, strconv.Itoa(n)+" 行").FontSize(textSize(textInterface, -0.5)).TextColor(color).
 					SingleLine().Grow(1)
 			})
 		}
@@ -3586,7 +3782,7 @@ func gitTrackSpansFor(t *ui.Theme, parts []gitTrackPart) []ui.Span {
 			color = t.Success
 		}
 		spans = append(spans, ui.Span{
-			Text: p.text, Font: "monospace", Size: 11.5, Weight: weight, Color: color,
+			Text: p.text, Font: "monospace", Size: textSize(textCode, -0.5), Weight: weight, Color: color,
 		})
 	}
 	return spans
@@ -3638,16 +3834,16 @@ func (a *App) gitStatView(c *ui.Context) {
 			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
 				Shrink(0).Tooltip("diff 输出已截断")
 		}
-		ui.Text(c, "合计").FontSize(11).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, "合计").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
 		if m := gitStatLine.FindStringSubmatch(summary); m != nil {
-			ui.Text(c, m[1]+" 个文件").Font("monospace").FontSize(11).
+			ui.Text(c, m[1]+" 个文件").Font("monospace").FontSize(textSize(textCode, -1)).
 				TextColor(t.TextMuted).SingleLine().Shrink(0)
 			if m[2] != "" {
-				ui.Text(c, "+"+m[2]).Font("monospace").FontSize(11).
+				ui.Text(c, "+"+m[2]).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(t.Success).SingleLine().Shrink(0)
 			}
 			if m[3] != "" {
-				ui.Text(c, "−"+m[3]).Font("monospace").FontSize(11).
+				ui.Text(c, "−"+m[3]).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(t.Danger).SingleLine().Shrink(0)
 			}
 			return
@@ -3664,7 +3860,7 @@ func gitStatSpans(t *ui.Theme, summary string) []ui.Span {
 	add := func(text string, color ui.Color) {
 		if text != "" {
 			spans = append(spans, ui.Span{
-				Text: text, Font: "monospace", Size: 11, Color: color,
+				Text: text, Font: "monospace", Size: textSize(textCode, -1), Color: color,
 			})
 		}
 	}
@@ -3698,15 +3894,15 @@ func (a *App) gitLogView(c *ui.Context) {
 		if a.git.data.Log.Truncated {
 			ui.Row(c).FillWidth().Padding(4, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0)
-				ui.Text(c, "log 输出已截断").FontSize(11).TextColor(t.Warning)
+				ui.Text(c, "log 输出已截断").FontSize(textSize(textInterface, -1)).TextColor(t.Warning)
 			})
 		}
 		if a.git.logErr != "" {
-			ui.Text(c, a.git.logErr).FontSize(12).TextColor(t.Danger).
+			ui.Text(c, a.git.logErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 				FillWidth().Selectable().Padding(4, 12)
 		}
 		if len(commits) == 0 {
-			ui.Text(c, "没有历史").FontSize(12).TextColor(t.TextMuted).Padding(10, 12)
+			ui.Text(c, "没有历史").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(10, 12)
 			a.gitLogMore(c, 0)
 			return
 		}
@@ -3736,7 +3932,7 @@ func (a *App) gitLogMore(c *ui.Context, loaded int) {
 	ui.Row(c).Gap(6).Padding(2, 12, 4, 12).AlignItems(ui.Center).Children(func() {
 		if a.git.logLoading {
 			a.spinner(c, "git-log", t.TextMuted)
-			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(12).
+			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(textSize(textCode, 0)).
 				TextColor(t.TextMuted).SingleLine().Grow(1)
 			return
 		}
@@ -3793,7 +3989,7 @@ func (a *App) gitErrorText(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(2).Padding(6, 12, 4, 12).Children(func() {
 		for _, line := range strings.Split(a.git.data.Err, "\n") {
-			ui.Text(c, line).Font("monospace").FontSize(12).TextColor(t.Danger).
+			ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Danger).
 				Selectable().FillWidth()
 		}
 	})

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -60,10 +61,9 @@ func (a *App) shellStatusIcon(c *ui.Context, key string) {
 	}
 }
 
-// shellEntry sits outside the composer surface. It describes only the
-// active scope: switching chat/project detaches the previous scope's shell
-// and reattaches this scope's, so the machine and cwd here never name
-// another project's terminal.
+// shellEntry draws the composer's shell row for a remote chat only. A local
+// chat's shell is the header tabs (chatHeaderTabs), so this row no longer
+// exists for it.
 func (a *App) shellEntry(c *ui.Context) {
 	// The chat column builds this row every frame, so the remote Terminal
 	// and Shell projections notice a reconnect, a run change or a closed
@@ -71,38 +71,106 @@ func (a *App) shellEntry(c *ui.Context) {
 	a.syncRemoteLivePanels()
 	if a.chatIsRemote(a.active()) {
 		a.remoteShellEntry(c)
-		return
 	}
+}
+
+// chatHeaderTabs is the chat header's pair of peer tabs: 对话 shows the
+// conversation and 本地 shows the local terminal. Exactly one is active, and
+// clicking the active tab is a no-op; leaving the terminal is 对话's or the
+// bar's ⌄ control's job, never a toggle on 本地.
+func (a *App) chatHeaderTabs(c *ui.Context) {
+	terminal := a.shellTabOpen()
+	ui.Row(c).Label("chat header tabs").Gap(2).Children(func() {
+		a.chatHeaderTab(c, "chat tab", "对话", "回到对话", iconChat, !terminal, a.collapseShellTab)
+		a.chatHeaderTab(c, "local terminal tab", "本地", "本地终端", iconPrompt, terminal, a.expandShellTab)
+	})
+}
+
+// chatHeaderTab is one 36 DIP peer tab. Its label carries the active state
+// so a test can observe it, because a headless frame has no style query; the
+// visible text is the click target. The accent rule sits on the header's own
+// 0.5 border.
+func (a *App) chatHeaderTab(c *ui.Context, label, text, tip string, ic *ui.SVG, active bool, fn func()) {
+	t := c.Theme()
+	state := "idle"
+	color := t.TextMuted
+	if active {
+		state = "active"
+		color = t.Accent
+	}
+	b := ui.ButtonBase(c).Label(label+" "+state).Tooltip(tip).
+		Height(chatHeaderHeight).Padding(0, 8).Radius(6).Gap(6).AlignItems(ui.Center).
+		Children(func() {
+			ui.Icon(c, ic).FontSize(12).TextColor(color)
+			ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
+		})
+	if active {
+		b.BorderWidth(0, 0, 1.5, 0).BorderColor(t.Accent)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !active {
+		fn()
+	}
+}
+
+// shellTabView is the expanded local terminal: the tab's full-width surface
+// below the chat header. A slim bar keeps the target, the connection state
+// and restart reachable; the live screen fills the rest and owns the
+// keyboard, so Escape and every other key stay the terminal's.
+func (a *App) shellTabView(c *ui.Context) {
+	// Follow the active chat's shell every frame, as the old entry row did:
+	// a project/chat switch parks the previous scope's terminal and
+	// restores this scope's own.
 	a.syncShellScope()
 	t := c.Theme()
-	host, cwd := a.shellDisplayTarget()
-	tip := host + ":" + cwd + "\n" + a.shellConnectionStatus()
-	disabled := a.shellClient() == nil && a.shell.phase == shellIdle
-	if disabled {
-		tip += "\nhc 不可用"
-	}
-	ui.Row(c).Width(a.chatColumnWidth(c)).
-		Margin(4, ui.Auto, 10, ui.Auto).Shrink(0).Children(func() {
-		b := ui.ButtonBase(c).Label("open shell").Tooltip(tip).
-			Disabled(disabled).Padding(4, 6).Radius(6).MaxWidthPercent(100).Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
-				ui.Text(c, host).FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).
-					Label("shell entry target " + host).Tooltip(tip)
-				a.shellStatusIcon(c, "shell entry connection")
-			})
+	ui.Column(c).Label("local terminal").FillWidth().Grow(1).MinHeight(0).
+		Background(t.Background).Children(func() {
+		a.shellTabBar(c)
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			a.shellBody(c)
 		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
-			if a.shell.open {
-				a.hideShellPanel()
-			} else {
-				a.openShellPanel()
-			}
-		}
 	})
+}
+
+// shellTabBar is the terminal's one quiet row: cwd on the left, then the
+// 本地 · cols×rows · 已连接 status, restart and collapse on the right.
+func (a *App) shellTabBar(c *ui.Context) {
+	t := c.Theme()
+	host, cwd := a.shellDisplayTarget()
+	statusTip := host + ":" + cwd + "\n" + a.shellConnectionStatus()
+	ui.Row(c).Height(28).FillWidth().Shrink(0).Gap(6).Padding(0, 12).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Icon(c, iconPrompt).FontSize(11).TextColor(t.TextMuted)
+		ui.Row(c).Label("local terminal cwd").Grow(1).MinWidth(0).Children(func() {
+			ui.Text(c, cwd).Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
+				SingleLine().MinWidth(0).Shrink(1).Tooltip(statusTip)
+		})
+		a.shellStatusIcon(c, "local terminal connection")
+		// A failure to end an old terminal is shown, not silently dropped.
+		if msg := a.shellCleanupError(); msg != "" {
+			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
+		}
+		ui.Row(c).Label("local terminal status").Shrink(0).Children(func() {
+			ui.Text(c, a.shellTabStatus(host)).Font("monospace").FontSize(textSize(textCode, -1.5)).
+				TextColor(t.TextMuted).SingleLine().Tooltip("本地终端\n" + statusTip)
+		})
+		iconButton(c, iconRefresh, "restart shell", "重启到 "+host+":"+cwd, a.stopping, a.restartShell)
+		iconButton(c, iconDown, "close shell", "收起终端", false, a.collapseShellTab)
+	})
+}
+
+// shellTabStatus is the approved quiet line: 本地 · cols×rows · 已连接.
+// A shell on another machine names that machine instead of 本地.
+func (a *App) shellTabStatus(host string) string {
+	if host == "" || host == "local" {
+		host = "本地"
+	}
+	cols, rows := a.shell.cols, a.shell.rows
+	if cols <= 0 || rows <= 0 {
+		cols, rows = terminalDefaultCols, terminalDefaultRows
+	}
+	return host + " · " + strconv.Itoa(cols) + "×" + strconv.Itoa(rows) + " · " + a.shellConnectionStatus()
 }
 
 func (a *App) shellDrawerHeight(c *ui.Context, requested float32) float32 {
@@ -114,42 +182,14 @@ func (a *App) shellDrawerHeight(c *ui.Context, requested float32) float32 {
 	return min(max(100, requested), limit)
 }
 
-// The drawer participates in the chat column's layout. Its height can shrink
-// further when a multiline draft or attachments need the space above it.
+// shellDrawerView is the remote chat's host-shell drawer. A local chat has
+// no drawer: its terminal is the header tab, which fills the chat column and
+// participates in that layout instead.
 func (a *App) shellDrawerView(c *ui.Context) {
 	if !a.shell.open {
 		return
 	}
 	if a.chatIsRemote(a.active()) {
 		a.remoteShellDrawerView(c)
-		return
 	}
-	t := c.Theme()
-	height := a.shellDrawerHeight(c, a.shell.height)
-	panel := ui.Column(c).FillWidth().Height(height).MinHeight(0).Shrink(1).
-		Clip().Background(t.Background).Focusable().Label("personal shell drawer")
-	// While connecting, focus the container once. A later connection only
-	// takes the keyboard if the person has not clicked back into the composer.
-	if a.shell.wantFocus && a.shell.phase != shellLive {
-		panel.Focus()
-		a.shell.wantFocus = false
-	}
-	if panel.Focused() && a.shell.phase == shellLive {
-		a.shell.wantFocus = true
-	}
-	panel.Children(func() {
-		d := ui.Box(c).FillWidth().Height(5).Shrink(0).Label("resize shell drawer").
-			Cursor(ui.CursorResizeNS).Tooltip("拖动调整终端高度")
-		_, dy, held := d.Dragged()
-		if held && dy != 0 {
-			a.shell.height = a.shellDrawerHeight(c, height-dy)
-			panel.Height(a.shell.height)
-		}
-		color := t.Border
-		if held || d.Hovered() {
-			color = t.Accent
-		}
-		d.Background(color)
-		a.shellPanelView(c)
-	})
 }

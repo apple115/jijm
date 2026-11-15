@@ -127,21 +127,6 @@ func (a *App) filteredChats() []*chatState {
 	return out
 }
 
-// filteredRuns is the run list under the filter: the address, the run's
-// name, its id and its cwd all count.
-func (a *App) filteredRuns() []Run {
-	if cleanName(a.sidebarFilter) == "" {
-		return a.runs
-	}
-	out := make([]Run, 0, len(a.runs))
-	for _, r := range a.runs {
-		if filterMatch(a.sidebarFilter, r.Terminal, r.Title(), r.ID, r.Cwd) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 // chatRowActivity is what a chat row says about its workers.
 type chatRowActivity int
 
@@ -227,12 +212,12 @@ func (a *App) newWorkerView(c *ui.Context) {
 func (a *App) newWorkerConfig(c *ui.Context) {
 	t, f := c.Theme(), &a.newWorker
 	fieldLabel := func(text string) {
-		ui.Text(c, text).FontSize(12).TextColor(t.TextMuted).Width(52).Shrink(0)
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Width(52).Shrink(0)
 	}
 	ui.Column(c).Gap(10).FillWidth().Label("worker configuration").Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			fieldLabel("名称")
-			ui.TextInput(c, &f.Name).Label("name").FontSize(12).MinWidth(0).Grow(1).AutoFocus()
+			ui.TextInput(c, &f.Name).Label("name").FontSize(textSize(textInterface, 0)).MinWidth(0).Grow(1).AutoFocus()
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			fieldLabel("类型")
@@ -257,8 +242,8 @@ func (a *App) newWorkerTask(c *ui.Context) ui.Element {
 	t := c.Theme()
 	task := ui.Column(c).FillWidth().MinHeight(0).Gap(4).Label("worker task")
 	task.Children(func() {
-		ui.Text(c, "任务").FontSize(12).TextColor(t.TextMuted)
-		ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(13).Lines(4, 8).
+		ui.Text(c, "任务").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+		ui.TextArea(c, &a.newWorker.Task).Label("task").FontSize(textSize(textBody, 0)).Lines(4, 8).
 			Placeholder("描述交给 worker 的第一条消息：要做什么、验收标准").
 			MinWidth(0).MinHeight(0).Grow(1).FillWidth().Padding(12).
 			Background(t.Surface).BorderWidth(0).Radius(7)
@@ -286,7 +271,7 @@ func (a *App) newWorkerTemplateStatus(c *ui.Context) {
 		if string(status.Kind) == a.newWorker.Kind {
 			glyph, color, tip := templateStatusAppearance(c.Theme(), status, state.homeErr)
 			ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip)
-			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().MinWidth(0)
+			ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().MinWidth(0)
 			return
 		}
 	}
@@ -433,7 +418,7 @@ func (a *App) renameView(c *ui.Context) {
 		if d.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-				ui.Text(c, d.err).FontSize(12).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
+				ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
 			})
 		}
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
@@ -441,7 +426,7 @@ func (a *App) renameView(c *ui.Context) {
 			if count > limit || d.err != "" {
 				color = t.Danger
 			}
-			ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(12).TextColor(color).
+			ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(textSize(textInterface, 0)).TextColor(color).
 				SingleLine().Shrink(0).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
 			actionButton(c, actionNeutral, "取消", "cancel rename", "取消并关闭", false, a.cancelRename)
 			actionButton(c, actionPrimary, "保存", "confirm rename", "保存名称", false, a.confirmRename)
@@ -553,9 +538,9 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
 		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
-		ui.Text(c, d.name).FontSize(13).Bold().SingleLine()
+		ui.Text(c, d.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
 		if d.impact != "" {
-			ui.Text(c, d.impact).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, d.impact).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		}
 		reason, refused := a.deleteRefusal()
 		destructiveFooter(c, "cancel delete", "删除", "confirm delete action",
@@ -573,7 +558,7 @@ func (a *App) forgetChatPanels(c *chatState) {
 	for _, item := range c.items {
 		switch item.Kind {
 		case ChatTool:
-			delete(a.toolGroups, item.ID)
+			a.forgetToolFold(item.ID)
 		case ChatAssistant:
 			delete(a.fileMore, item.ID)
 		}

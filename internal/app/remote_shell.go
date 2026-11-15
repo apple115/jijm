@@ -44,6 +44,9 @@ type shellRemoteState struct {
 	// pendingText is what the person typed in this frame, waiting for the
 	// frame to end so one shell.input carries it.
 	pendingText string
+	// preedit is the input method's composition, shown while it lasts
+	// because the host gets committed text only.
+	preedit string
 
 	scroll ui.ScrollState
 	queue  *remotePanelQueue
@@ -125,7 +128,7 @@ func (a *App) startRemoteShellWatch(l *remoteChatLink) {
 	st.err = ""
 	st.status = remote.ShellStatusResult{}
 	st.text, st.atMS = "", 0
-	st.pendingText = ""
+	st.pendingText, st.preedit = "", ""
 	st.stop = l.onEvent(func(ev remote.Event) { a.handleRemoteShellEvent(l, ev) })
 
 	caller := a.remoteShellCaller(l)
@@ -169,7 +172,7 @@ func (a *App) stopRemoteShell() {
 	st.link, st.chatID = nil, ""
 	st.started, st.watching, st.live, st.watchSent = false, false, false, false
 	st.err = ""
-	st.pendingText = ""
+	st.pendingText, st.preedit = "", ""
 }
 
 // retryRemoteShell re-watches the host shell after a failed watch.
@@ -249,10 +252,18 @@ func (a *App) remoteShellInputEvent(ev ui.InputEvent) bool {
 	if !st.status.Running {
 		// A shell that is not connected takes no input; claim the event so
 		// typing cannot fall through to another control.
-		return ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown
+		return ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputKeyDown
 	}
 	switch ev.Kind {
+	case ui.InputCompose:
+		// An element that takes text is offered the input method's
+		// composition before its commit, and macOS discards a composition
+		// the element refuses, so the screen must take it too.
+		st.preedit = ev.Text
+		return true
 	case ui.InputText:
+		// Committed text ends the composition it came from.
+		st.preedit = ""
 		if ev.Text != "" {
 			st.pendingText += ev.Text
 		}
@@ -402,6 +413,7 @@ func (a *App) remoteShellCanStart() bool {
 // openRemoteShellDrawer opens the drawer without starting a local shell.
 func (a *App) openRemoteShellDrawer() {
 	a.shell.open = true
+	a.shell.expanded = false
 	a.shell.restoreComposer = false
 	a.shell.wantFocus = true
 }
@@ -421,15 +433,15 @@ func (a *App) remoteShellEntry(c *ui.Context) {
 			Padding(4, 6).Radius(6).MaxWidthPercent(100).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
-				ui.Text(c, host).FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).
+				ui.Text(c, host).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).
 					Label("shell entry target " + host).Tooltip(tip)
 				switch {
 				case health.Online():
-					ui.Text(c, status).FontSize(12).TextColor(t.Success).SingleLine().Tooltip(tip)
+					ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.Success).SingleLine().Tooltip(tip)
 				case health.Connecting():
-					ui.Text(c, health.Word()).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
+					ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
 				default:
-					ui.Text(c, health.Word()).FontSize(12).TextColor(t.Warning).SingleLine().Tooltip(tip)
+					ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(t.Warning).SingleLine().Tooltip(tip)
 				}
 			})
 		})
@@ -485,10 +497,10 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 	ui.Row(c).Gap(8).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).SingleLine().MinWidth(0).MaxWidthPercent(30).
+		ui.Text(c, host).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).MaxWidthPercent(30).
 			Label("shell drawer target " + host).Tooltip(host + "\n" + health.Tip())
 		if st.status.Cwd != "" {
-			ui.Text(c, st.status.Cwd).Font("monospace").FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, st.status.Cwd).Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
 				SingleLine().MinWidth(0).Grow(1).Tooltip(st.status.Cwd)
 		} else {
 			ui.Spacer(c)
@@ -510,7 +522,7 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 		if !online {
 			statusTip = health.Tip()
 		}
-		ui.Text(c, status).FontSize(12).TextColor(color).SingleLine().Tooltip(statusTip)
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine().Tooltip(statusTip)
 		// Only a watched shell has a state worth starting from; before the
 		// reply (or after a failed watch) a 启动 would silently do nothing.
 		if online && st.watching && a.remoteShellCanStart() {
@@ -521,7 +533,7 @@ func (a *App) remoteShellHeader(c *ui.Context) {
 				b.Background(t.SurfaceHover)
 			}
 			b.Children(func() {
-				ui.Text(c, "启动").FontSize(12).TextColor(t.Accent)
+				ui.Text(c, "启动").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
 			})
 			if b.Clicked() {
 				a.startRemoteShell()
@@ -544,10 +556,10 @@ func (a *App) remoteShellBody(c *ui.Context) {
 		}
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote shell host status").Children(func() {
 			ui.Icon(c, iconPrompt).FontSize(22).TextColor(color)
-			ui.Text(c, a.remoteChatHostLabel(a.active())+" 上运行").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+			ui.Text(c, a.remoteChatHostLabel(a.active())+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+			ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
 			if health.Err != "" {
-				ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+				ui.Text(c, health.Err).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
 					MaxWidth(320).Tooltip(health.Err)
 			}
 		})
@@ -556,7 +568,7 @@ func (a *App) remoteShellBody(c *ui.Context) {
 	if st.err != "" {
 		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-			ui.Text(c, st.err).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.err)
+			ui.Text(c, st.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.err)
 			iconButton(c, iconRefresh, "retry remote shell", "重试", false, a.retryRemoteShell)
 		})
 		return
@@ -565,19 +577,19 @@ func (a *App) remoteShellBody(c *ui.Context) {
 	case "none", "":
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconPrompt).FontSize(26).TextColor(t.TextMuted)
-			ui.Text(c, "host 上没有运行 Shell").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "host 上没有运行 Shell").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			a.remoteShellStartButton(c)
 		})
 	case "exited":
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconCheck).FontSize(22).TextColor(t.TextMuted)
-			ui.Text(c, st.status.Status).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, st.status.Status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			a.remoteShellStartButton(c)
 		})
 	case "starting", "reconnecting":
 		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 			a.spinner(c, "remote shell", t.TextMuted)
-			ui.Text(c, st.status.Status).FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
+			ui.Text(c, st.status.Status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Grow(1)
 		})
 	default:
 		a.remoteShellScreen(c)
@@ -593,7 +605,7 @@ func (a *App) remoteShellStartButton(c *ui.Context) {
 		b.Background(t.SurfaceHover)
 	}
 	b.Children(func() {
-		ui.Text(c, "启动").FontSize(12).TextColor(t.Accent)
+		ui.Text(c, "启动").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
 	})
 	if b.Clicked() {
 		a.startRemoteShell()
@@ -628,7 +640,12 @@ func (a *App) remoteShellScreen(c *ui.Context) {
 				if text == "" {
 					text = "$"
 				}
-				ui.Text(c, text).Font("monospace").FontSize(12).TextColor(t.Text)
+				// The projection ends at the shell's prompt, so the input
+				// method's composition appended to it reads as typing there.
+				if st.preedit != "" {
+					text += st.preedit
+				}
+				ui.Text(c, text).Font("monospace").FontSize(textSize(textTerminal, -1)).TextColor(t.Text)
 			})
 		})
 	})

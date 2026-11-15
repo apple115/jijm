@@ -66,17 +66,17 @@ func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 8, 4, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, iconTemplate).FontSize(14).TextColor(t.TextMuted)
-		ui.Text(c, "Skills 与 MCP").FontSize(13).SingleLine().Grow(1).MinWidth(0)
+		ui.Text(c, "Skills 与 MCP").FontSize(textSize(textInterface, 1)).SingleLine().Grow(1).MinWidth(0)
 		iconButton(c, iconRefresh, "refresh capability manager", "刷新配置与 SDK 状态", m.loading || m.saving, a.refreshManagedCapabilities)
 	})
 	ui.Row(c).Gap(6).Padding(0, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("本机编排器项目配置")
-		ui.Text(c, m.scope.Path).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(capabilityPath(m.scope))
+		ui.Text(c, m.scope.Path).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(capabilityPath(m.scope))
 	})
 	if chat != nil {
 		ui.Row(c).Gap(6).Padding(0, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("当前 chat")
-			ui.Text(c, chat.meta.Title).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(chat.meta.Title)
+			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(chat.meta.Title)
 			model := a.chatModel(chat)
 			if model == "" {
 				model = "default"
@@ -119,7 +119,7 @@ func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 			ui.Icon(c, iconLoader).FontSize(14).Label("capability loading")
 		}
 		if m.tab == "skills" {
-			if ui.Button(c, "导入").FontSize(12).Padding(4, 8).Label("add managed skill").
+			if ui.Button(c, "导入").FontSize(textSize(textInterface, 0)).Padding(4, 8).Label("add managed skill").
 				Tooltip(capabilityImportTip).Disabled(m.loading || m.saving).Clicked() {
 				a.browseCapabilityPath(true)
 			}
@@ -174,7 +174,7 @@ func (a *App) capabilityNarrowView(c *ui.Context, chat *chatState) {
 func capabilityError(c *ui.Context, text string) {
 	ui.Row(c).Gap(6).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).Shrink(0).TextColor(c.Theme().Danger)
-		ui.Text(c, text).FontSize(12).TextColor(c.Theme().Danger).Grow(1).MinWidth(0)
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).Grow(1).MinWidth(0)
 	})
 }
 
@@ -183,7 +183,7 @@ func capabilityError(c *ui.Context, text string) {
 func capabilityData(c *ui.Context, glyph *ui.SVG, label, value string) {
 	ui.Row(c).Gap(7).AlignItems(ui.Center).Padding(3, 0).Children(func() {
 		ui.Icon(c, glyph).FontSize(12).Shrink(0).TextColor(c.Theme().TextMuted).Tooltip(label)
-		ui.Text(c, value).FontSize(12).Label(label).SingleLine().MinWidth(0).Grow(1).Tooltip(value)
+		ui.Text(c, value).FontSize(textSize(textInterface, 0)).Label(label).SingleLine().MinWidth(0).Grow(1).Tooltip(value)
 	})
 }
 
@@ -200,7 +200,7 @@ func (a *App) capabilityList(c *ui.Context, chat *chatState) {
 			m.selected, m.editor = id, false
 		}
 		status, _, _ := a.managedMCPStatus(chat, server)
-		ui.Text(c, status).FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 8, 8, 8)
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Padding(0, 8, 8, 8)
 	}
 }
 
@@ -226,13 +226,13 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 			capabilityListRow(c, "managed skill "+skill.Name, m.selected == id, func() {
 				m.selected, m.editor = id, false
 			}, func() {
-				ui.Text(c, skill.Name).FontSize(13).SingleLine().MinWidth(0).Grow(1).Tooltip(skill.Name)
-				ui.Text(c, status).FontSize(12).TextColor(color).SingleLine()
+				ui.Text(c, skill.Name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip(skill.Name)
+				ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
 			})
 		}
 		capabilityGroupHeader(c, "SDK 命令", commands)
 		ui.Text(c, "来自 Claude Code / SDK；jijm 仅展示，不可编辑").
-			FontSize(12).TextColor(t.TextMuted).FillWidth().Padding(0, 8, 3, 8)
+			FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth().Padding(0, 8, 3, 8)
 		switch {
 		case chat == nil:
 			capabilityEmptyListLine(c, "没有打开的聊天会话")
@@ -249,7 +249,7 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 			capabilityListRow(c, "sdk command "+cmd.Name, m.selected == id, func() {
 				m.selected, m.editor = id, false
 			}, func() {
-				ui.Text(c, "/"+cmd.Name).FontSize(13).SingleLine().MinWidth(0).Grow(1).Tooltip("/" + cmd.Name)
+				ui.Text(c, "/"+cmd.Name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip("/" + cmd.Name)
 			})
 		}
 	})
@@ -258,13 +258,13 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 func capabilityGroupHeader(c *ui.Context, title string, count int) {
 	t := c.Theme()
 	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(7, 8, 2, 8).Children(func() {
-		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
-		ui.Text(c, fmt.Sprint(count)).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
+		ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
 	})
 }
 
 func capabilityEmptyListLine(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(12).TextColor(c.Theme().TextMuted).Padding(3, 8)
+	ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Padding(3, 8)
 }
 
 func capabilityListRow(c *ui.Context, label string, selected bool, choose func(), body func()) {
@@ -287,7 +287,7 @@ func (a *App) capabilityImportRow(c *ui.Context) {
 		Disabled(m.loading || m.saving)
 	row.Children(func() {
 		ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, "导入 Skill…").FontSize(12)
+		ui.Text(c, "导入 Skill…").FontSize(textSize(textInterface, 0))
 	})
 	if row.Hovered() && !m.loading && !m.saving {
 		row.Background(t.SurfaceHover)
@@ -360,7 +360,7 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		if m.selected != "skill:"+skill.ID {
 			continue
 		}
-		ui.Text(c, skill.Name).FontSize(16).SingleLine().MinWidth(0).Tooltip(skill.Name)
+		ui.Text(c, skill.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip(skill.Name)
 		capabilityData(c, iconFolder, "local source directory", skill.Source)
 		capabilityData(c, iconChat, "scope", m.scope.Label)
 		capabilityData(c, iconCheck, "skill availability", a.skillAvailability(chat, skill))
@@ -374,7 +374,7 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 			ui.Spacer(c)
 			iconButton(c, iconTrash, "remove managed capability", "移除 jijm 快照，保留原目录", m.saving || m.loading, a.removeManagedCapability)
 		})
-		ui.Text(c, skill.Description).FontSize(12).Padding(8, 0)
+		ui.Text(c, skill.Description).FontSize(textSize(textInterface, 0)).Padding(8, 0)
 		doc := skill.Document
 		ui.TextArea(c, &doc).ReadOnly(true).Label("managed skill document").FillWidth().Height(230)
 		return
@@ -383,7 +383,7 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		if m.selected != "mcp:"+server.Name {
 			continue
 		}
-		ui.Text(c, server.Name).FontSize(16).SingleLine().MinWidth(0).Tooltip(server.Name)
+		ui.Text(c, server.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip(server.Name)
 		capabilityData(c, iconChat, "scope", m.scope.Label+" (local supervisor)")
 		capabilityData(c, iconPlug, "transport", server.Config.Type)
 		if server.Config.Command != "" {
@@ -419,10 +419,10 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 			if m.selected != "command:"+cmd.Name {
 				continue
 			}
-			ui.Text(c, "/"+cmd.Name).FontSize(16).SingleLine().MinWidth(0).Tooltip("/" + cmd.Name)
+			ui.Text(c, "/"+cmd.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip("/" + cmd.Name)
 			ui.Row(c).Gap(7).AlignItems(ui.Start).Padding(4, 0).Children(func() {
 				ui.Icon(c, iconLock).FontSize(12).Shrink(0).TextColor(c.Theme().TextMuted)
-				ui.Text(c, capabilitySDKReadOnlyNotice).FontSize(12).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
+				ui.Text(c, capabilitySDKReadOnlyNotice).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
 			})
 			source := "SDK (source not exposed)"
 			if cmd.Builtin {
@@ -436,21 +436,21 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 			capabilityData(c, iconFolder, "command source", source)
 			capabilityData(c, iconCheck, "command availability", "reported in current session")
 			if cmd.Description != "" {
-				ui.Text(c, cmd.Description).FontSize(12).Padding(8, 0)
+				ui.Text(c, cmd.Description).FontSize(textSize(textInterface, 0)).Padding(8, 0)
 			}
 			if cmd.ArgumentHint != "" {
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Padding(3, 0).Children(func() {
 					ui.Icon(c, iconPrompt).FontSize(12).Shrink(0).TextColor(c.Theme().TextMuted).Tooltip("argument hint")
-					ui.Text(c, "argument hint").FontSize(12).TextColor(c.Theme().TextMuted).Shrink(0)
-					ui.Text(c, cmd.ArgumentHint).FontSize(12).SingleLine().MinWidth(0).Grow(1).Tooltip(cmd.ArgumentHint)
+					ui.Text(c, "argument hint").FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Shrink(0)
+					ui.Text(c, cmd.ArgumentHint).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1).Tooltip(cmd.ArgumentHint)
 				})
 			}
 			return
 		}
 	}
 	ui.Column(c).FillWidth().Gap(6).Padding(8).Children(func() {
-		ui.Text(c, capabilityEmptyDetailTitle).FontSize(13)
-		ui.Text(c, capabilityEmptyDetailBody).FontSize(12).TextColor(c.Theme().TextMuted).FillWidth()
+		ui.Text(c, capabilityEmptyDetailTitle).FontSize(textSize(textInterface, 1))
+		ui.Text(c, capabilityEmptyDetailBody).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).FillWidth()
 	})
 }
 

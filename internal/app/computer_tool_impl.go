@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"math"
 	"strconv"
@@ -56,6 +57,12 @@ func (a *App) computerToolFor(chatID, ownerChatID string, ctx context.Context, o
 		return a.computerToolScreenshot(ctx)
 	case "window_info":
 		return a.computerToolWindowInfo(ctx)
+	case "zoom_in":
+		return a.computerToolZoom(ctx, args, false)
+	case "zoom_out":
+		return a.computerToolZoom(ctx, args, true)
+	case "move":
+		return a.computerToolMove(ctx, args)
 	case "click":
 		if err := computerInputOwnerError(chatID, ownerChatID); err != nil {
 			return nil, err
@@ -164,7 +171,33 @@ func (a *App) computerToolScreenshot(ctx context.Context) (map[string]any, error
 	if pix == nil {
 		return nil, errors.New("the newest frame's planes are incomplete")
 	}
-	return computerScreenshotPayload(pix, frame.W, frame.H, computerToolMaxImageBytes)
+	view, err := a.computerToolView(ctx, frame.W, frame.H, nil)
+	if err != nil {
+		return nil, err
+	}
+	pix, width, height := computerVisibleFrame(pix, frame.W, frame.H, view)
+	return computerScreenshotPayload(pix, width, height, computerToolMaxImageBytes)
+}
+
+// computerVisibleFrame crops a frame to the part the mirror currently shows.
+// Inverting the panel's fit, zoom and pan math keeps a fit view at the whole
+// frame, while a zoomed view returns only its visible pixels.
+func computerVisibleFrame(pix []byte, width, height int, view computerViewState) ([]byte, int, int) {
+	if width <= 0 || height <= 0 || len(pix) < 4*width*height {
+		return pix, width, height
+	}
+	x, y, w, h := view.computerVisibleRect()
+	left := min(max(int(math.Round(x*float64(width))), 0), width-1)
+	top := min(max(int(math.Round(y*float64(height))), 0), height-1)
+	right := min(max(int(math.Round((x+w)*float64(width))), left+1), width)
+	bottom := min(max(int(math.Round((y+h)*float64(height))), top+1), height)
+	if left == 0 && top == 0 && right == width && bottom == height {
+		return pix, width, height
+	}
+	source := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}
+	cropped := image.NewRGBA(image.Rect(0, 0, right-left, bottom-top))
+	draw.Draw(cropped, cropped.Bounds(), source, image.Pt(left, top), draw.Src)
+	return cropped.Pix, cropped.Rect.Dx(), cropped.Rect.Dy()
 }
 
 // computerScreenshotMaxShrinks bounds the retry loop after a PNG overruns
@@ -236,9 +269,16 @@ func (a *App) computerToolWindowInfo(ctx context.Context) (map[string]any, error
 		status = "ok"
 	}
 	frame := "none"
+	frameW, frameH := 0, 0
 	if latest, ok := manager.LatestFrame(); ok {
 		frame = fmt.Sprintf("%dx%d seq %d", latest.W, latest.H, latest.Seq)
+		frameW, frameH = latest.W, latest.H
 	}
+	view, err := a.computerToolView(ctx, frameW, frameH, nil)
+	if err != nil {
+		return nil, err
+	}
+	visibleX, visibleY, visibleW, visibleH := view.computerVisibleRect()
 	lines := []string{
 		fmt.Sprintf("id: %d", window.ID),
 		fmt.Sprintf("pid: %d", window.PID),
@@ -247,12 +287,134 @@ func (a *App) computerToolWindowInfo(ctx context.Context) (map[string]any, error
 		fmt.Sprintf("bounds: %g,%g %gx%g", window.X, window.Y, window.W, window.H),
 		fmt.Sprintf("on_screen: %t", window.OnScreen),
 		"frame: " + frame,
+		fmt.Sprintf("zoom: %.2f", view.zoom),
+		fmt.Sprintf("pan: %.3f,%.3f", view.panX, view.panY),
+		fmt.Sprintf("visible: %.3f,%.3f %.3fx%.3f", visibleX, visibleY, visibleW, visibleH),
 		fmt.Sprintf("screen_capture: %t", permissions.ScreenCapture),
 		fmt.Sprintf("accessibility: %t", permissions.Accessibility),
 		fmt.Sprintf("post_event: %t", permissions.PostEvent),
 		"status: " + status,
 	}
 	return map[string]any{"text": strings.Join(lines, "\n")}, nil
+}
+
+// computerToolView runs one view operation on the UI thread and returns the
+// resulting view. A tool handler runs on a goroutine while the panel owns
+// the view state, so every read and write crosses computerPostUI; the
+// buffered result lets the post finish even if the request already expired.
+func (a *App) computerToolView(ctx context.Context, frameW, frameH int,
+	fn func(*computerPanelState, computerViewState)) (computerViewState, error) {
+	result := make(chan computerViewState, 1)
+	a.computerPostUI(func() {
+		view := a.computer.computerViewState(frameW, frameH)
+		if fn != nil {
+			fn(&a.computer, view)
+			view = a.computer.computerViewState(frameW, frameH)
+		}
+		result <- view
+	})
+	select {
+	case view := <-result:
+		return view, nil
+	case <-ctx.Done():
+		return computerViewState{}, ctx.Err()
+	}
+}
+
+func computerToolFrameSize(manager *computer.Manager) (int, int) {
+	if frame, ok := manager.LatestFrame(); ok {
+		return frame.W, frame.H
+	}
+	return 0, 0
+}
+
+func (a *App) computerToolZoom(ctx context.Context, args map[string]any, zoomOut bool) (map[string]any, error) {
+	manager := a.computerManager()
+	if _, ok := manager.Window(); !ok {
+		return nil, computer.ErrNoWindow
+	}
+	factor := 1.5
+	if value, err := computerOptionalNumber(args, "factor"); err != nil {
+		return nil, err
+	} else if value != nil {
+		factor = *value
+	}
+	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor <= 0 {
+		return nil, errors.New("factor must be a positive number")
+	}
+	if zoomOut {
+		factor = 1 / factor
+	}
+	x, hasX, err := computerOptionalFractionArg(args, "x")
+	if err != nil {
+		return nil, err
+	}
+	y, hasY, err := computerOptionalFractionArg(args, "y")
+	if err != nil {
+		return nil, err
+	}
+	if hasX != hasY {
+		return nil, errors.New("x and y must be provided together")
+	}
+	frameW, frameH := computerToolFrameSize(manager)
+	view, err := a.computerToolView(ctx, frameW, frameH, func(p *computerPanelState, view computerViewState) {
+		atX, atY := view.boxW/2, view.boxH/2
+		if hasX {
+			picture := view.computerPictureRect()
+			atX = picture.X + float32(x)*picture.W
+			atY = picture.Y + float32(y)*picture.H
+		}
+		scratch := computerPanelState{
+			frameW: view.frameW, frameH: view.frameH,
+			zoom: view.zoom, panX: view.panX, panY: view.panY,
+		}
+		scratch.computerZoomAt(view.boxW, view.boxH, atX, atY, float32(factor))
+		if scratch.zoom <= 1 {
+			scratch.zoom, scratch.panX, scratch.panY = 1, 0, 0
+		}
+		p.zoom, p.panX, p.panY = scratch.zoom, scratch.panX, scratch.panY
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": fmt.Sprintf(
+		"zoomed to %.2fx (pan %.3f, %.3f); take a screenshot to see the visible view",
+		view.zoom, view.panX, view.panY)}, nil
+}
+
+func (a *App) computerToolMove(ctx context.Context, args map[string]any) (map[string]any, error) {
+	manager := a.computerManager()
+	if _, ok := manager.Window(); !ok {
+		return nil, computer.ErrNoWindow
+	}
+	dx, err := computerRequiredDeltaArg(args, "dx")
+	if err != nil {
+		return nil, err
+	}
+	dy, err := computerRequiredDeltaArg(args, "dy")
+	if err != nil {
+		return nil, err
+	}
+	frameW, frameH := computerToolFrameSize(manager)
+	view, err := a.computerToolView(ctx, frameW, frameH, func(p *computerPanelState, view computerViewState) {
+		scratch := computerPanelState{
+			frameW: view.frameW, frameH: view.frameH,
+			zoom: view.zoom, panX: view.panX, panY: view.panY,
+		}
+		picture := scratch.computerPictureRect(view.boxW, view.boxH)
+		// Positive dx moves the view right over the frame, so the picture
+		// itself shifts left by the same fraction of its drawn width.
+		scratch.panX -= float32(dx) * picture.W
+		scratch.panY -= float32(dy) * picture.H
+		scratch.computerConstrain(view.boxW, view.boxH)
+		p.zoom, p.panX, p.panY = scratch.zoom, scratch.panX, scratch.panY
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": fmt.Sprintf(
+		"moved the view by %.3f, %.3f (pan %.3f, %.3f); take a screenshot to see the visible view",
+		dx, dy, view.panX, view.panY)}, nil
 }
 
 func (a *App) computerToolClick(ctx context.Context, args map[string]any) (map[string]any, error) {
@@ -477,6 +639,35 @@ func computerDeltaArg(args map[string]any, name string) (float64, error) {
 		return 0, nil
 	}
 	return *value, nil
+}
+
+func computerRequiredDeltaArg(args map[string]any, name string) (float64, error) {
+	value, err := computerOptionalNumber(args, name)
+	if err != nil {
+		return 0, err
+	}
+	if value == nil {
+		return 0, fmt.Errorf("%s is required and normalized to frame fractions", name)
+	}
+	if math.IsNaN(*value) || math.IsInf(*value, 0) {
+		return 0, fmt.Errorf("%s must be a finite number", name)
+	}
+	return *value, nil
+}
+
+func computerOptionalFractionArg(args map[string]any, name string) (float64, bool, error) {
+	value, err := computerOptionalNumber(args, name)
+	if err != nil {
+		return 0, false, err
+	}
+	if value == nil {
+		return 0, false, nil
+	}
+	number := *value
+	if math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number > 1 {
+		return 0, false, fmt.Errorf("%s must be normalized to 0..1", name)
+	}
+	return number, true, nil
 }
 
 func computerOptionalNumber(args map[string]any, name string) (*float64, error) {

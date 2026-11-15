@@ -21,8 +21,8 @@ func (a *App) composerDiscoveryHeader(c *ui.Context, query, status string, pendi
 	t := c.Theme()
 	ui.Row(c).FillWidth().Height(36).Shrink(0).Padding(3, 8).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Tooltip("↑ ↓ 选择；Enter / Tab 插入；Esc 关闭")
-		ui.Text(c, query).Font("monospace").FontSize(12).SingleLine().MinWidth(0).Grow(1)
-		ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, query).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().MinWidth(0).Grow(1)
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 		if pending {
 			a.spinner(c, retryLabel+" loading", t.TextMuted)
 		}
@@ -51,7 +51,7 @@ func composerEmptyState(c *ui.Context, status, failure string) {
 			glyph, tint, status = iconAlert, t.Danger, failure
 		}
 		ui.Icon(c, glyph).FontSize(12).TextColor(tint)
-		ui.Text(c, status).FontSize(12).TextColor(tint).MinWidth(0).Grow(1).SingleLine().Tooltip(status)
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(tint).MinWidth(0).Grow(1).SingleLine().Tooltip(status)
 	})
 }
 
@@ -160,7 +160,7 @@ func (a *App) composerDiscoveryView(c *ui.Context, chat *chatState, in, box ui.E
 				if machine == "" {
 					machine = "local"
 				}
-				ui.Text(c, machine+":"+s.target.root).FontSize(12).TextColor(t.TextMuted).SingleLine().
+				ui.Text(c, machine+":"+s.target.root).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
 					Margin(0, 8, 6, 8).Tooltip(machine + ":" + s.target.root)
 			}
 			ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -175,7 +175,7 @@ func (a *App) composerDiscoveryView(c *ui.Context, chat *chatState, in, box ui.E
 					}
 					row.Children(func() {
 						ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted)
-						ui.Text(c, hit.Name).Font("monospace").FontSize(12).SingleLine().MinWidth(0).Grow(1)
+						ui.Text(c, hit.Name).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().MinWidth(0).Grow(1)
 					})
 					if i == s.cursor && s.reveal {
 						row.ScrollIntoView()

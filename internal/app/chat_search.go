@@ -207,7 +207,10 @@ func (a *App) refreshChatSearch(rows []chatRow) {
 func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	t := c.Theme()
 	s := &a.chatSearch
-	bar := ui.Row(c).Gap(6).Padding(6, 16).AlignItems(ui.Center).
+	// The bar's controls stop left of the floating tool card, which sits over
+	// the thread's top-right corner: its inset, its width and one gap.
+	barRight := toolRailInset + toolRailWidth + 8
+	bar := ui.Row(c).Gap(6).Height(chatSearchBarHeight).Padding(6, barRight, 6, 16).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	bar.Children(func() {
 		ui.Icon(c, iconSearch).FontSize(11).TextColor(t.TextMuted).Tooltip("聊天内搜索")
@@ -237,7 +240,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 			return false
 		})
 		if count := s.count(); count != "" {
-			ui.Text(c, count).FontSize(12).Font("monospace").TextColor(t.TextMuted)
+			ui.Text(c, count).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted)
 		}
 		none := len(s.matches) == 0
 		// The click leaves the keyboard on the button it pressed; hand it

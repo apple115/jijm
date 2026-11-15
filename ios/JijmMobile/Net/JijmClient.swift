@@ -279,6 +279,8 @@ protocol JijmClientProtocol: Sendable {
     func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload
     func gitStatus(projectID: String) async throws -> GitStatusPayload
     func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload
+    func filesList(projectID: String, dir: String) async throws -> FilesListPayload
+    func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
 
     func computerWindows() async throws -> ComputerWindowsResultPayload
@@ -1919,6 +1921,30 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ]
         )
         return try result.decode(GitFileDiffPayload.self)
+    }
+
+    // MARK: Project files
+
+    /// `dir` is project-relative and empty for the project root, matching the
+    /// host's files.list contract.
+    func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
+        var params: [String: JSONValue] = ["project_id": .string(projectID)]
+        if !dir.isEmpty {
+            params["dir"] = .string(dir)
+        }
+        let result = try await request("files.list", params: params)
+        return try result.decode(FilesListPayload.self)
+    }
+
+    func filesRead(projectID: String, path: String) async throws -> FilesReadPayload {
+        let result = try await request(
+            "files.read",
+            params: [
+                "project_id": .string(projectID),
+                "path": .string(path)
+            ]
+        )
+        return try result.decode(FilesReadPayload.self)
     }
 
     // MARK: Computer

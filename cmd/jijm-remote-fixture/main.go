@@ -801,6 +801,17 @@ func (b *fixtureBackend) Interrupt(runID string) error {
 // canned, so there is no live worker to type the named keys into.
 func (b *fixtureBackend) SendRunKeys(runID string, keys []string) error { return nil }
 
+// InterruptChat implements remote.Backend. The fixture has no live sidecar
+// turn to interrupt, so it only validates the chat id.
+func (b *fixtureBackend) InterruptChat(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	return nil
+}
+
 // Terminal implements remote.Backend.
 func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 	b.mu.Lock()
@@ -1114,6 +1125,73 @@ func (b *fixtureBackend) GitDiff(projectID string, entry remote.GitEntry) (remot
 		result.Work = remote.GitText{Text: patch}
 	}
 	return result, nil
+}
+
+// The fixture's read-only project tree, served by files.list and files.read.
+// It stays in memory so the smoke test exercises the real encrypted frames
+// without depending on this repository's working tree.
+const (
+	fixtureReadmeText = "# jijm fixture\n\nThis README is served by the fixture's files.read.\n"
+	fixtureMainGoText = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello from the fixture\")\n}\n"
+)
+
+var fixtureFileTexts = map[string]string{
+	"README.md":   fixtureReadmeText,
+	"src/main.go": fixtureMainGoText,
+}
+
+// FilesList implements remote.FilesBackend with a small deterministic tree:
+// the project root holds README.md and src/, and src/ holds main.go.
+func (b *fixtureBackend) FilesList(projectID, dir string) (remote.FilesListResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasProjectLocked(projectID) {
+		return remote.FilesListResult{}, remote.ErrUnknownProject
+	}
+	if strings.Contains(dir, "..") {
+		return remote.FilesListResult{}, remote.ErrFileInvalid
+	}
+	switch strings.Trim(strings.TrimSpace(dir), "/") {
+	case "":
+		return remote.FilesListResult{
+			Path: "",
+			Entries: []remote.FileEntry{
+				{Name: "src", Path: "src", Dir: true},
+				{Name: "README.md", Path: "README.md", Size: int64(len(fixtureReadmeText))},
+			},
+		}, nil
+	case "src":
+		return remote.FilesListResult{
+			Path: "src",
+			Entries: []remote.FileEntry{
+				{Name: "main.go", Path: "src/main.go", Size: int64(len(fixtureMainGoText))},
+			},
+		}, nil
+	default:
+		return remote.FilesListResult{}, remote.ErrFileInvalid
+	}
+}
+
+// FilesRead implements remote.FilesBackend from the same in-memory tree.
+func (b *fixtureBackend) FilesRead(projectID, filePath string) (remote.FilesReadResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasProjectLocked(projectID) {
+		return remote.FilesReadResult{}, remote.ErrUnknownProject
+	}
+	if strings.Contains(filePath, "..") {
+		return remote.FilesReadResult{}, remote.ErrFileInvalid
+	}
+	rel := strings.Trim(strings.TrimSpace(filePath), "/")
+	text, ok := fixtureFileTexts[rel]
+	if !ok {
+		return remote.FilesReadResult{}, remote.ErrFileInvalid
+	}
+	return remote.FilesReadResult{
+		Path: rel,
+		Size: int64(len(text)),
+		Text: text,
+	}, nil
 }
 
 // ChatImage implements remote.Backend: the fixture's pictures are generated

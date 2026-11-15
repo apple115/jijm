@@ -344,8 +344,8 @@ func (a *App) questionMessage(c *ui.Context, item ChatItem) {
 			Background(t.Surface).BorderWidth(0.5).BorderColor(border).Gap(8).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconHelp).FontSize(12).TextColor(t.Accent)
-				ui.Text(c, "Claude 提问").FontSize(12).TextColor(t.Text).Grow(1).SingleLine()
-				ui.Text(c, permissionStateName(state)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, "Claude 提问").FontSize(textSize(textInterface, 0)).TextColor(t.Text).Grow(1).SingleLine()
+				ui.Text(c, permissionStateName(state)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			})
 			for i, q := range item.Questions {
 				if i > 0 {
@@ -354,20 +354,20 @@ func (a *App) questionMessage(c *ui.Context, item ChatItem) {
 				a.questionBlock(c, chat, item, i, q, state)
 			}
 			if item.PermissionError != "" {
-				ui.Text(c, item.PermissionError).FontSize(12).TextColor(t.Danger).SingleLine()
+				ui.Text(c, item.PermissionError).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine()
 			}
 			if state != permissionPending {
 				return
 			}
 			ready := item.questionReady()
 			if !ready {
-				ui.Text(c, "回答全部问题后提交").FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, "回答全部问题后提交").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			}
 			submit := ui.ButtonBase(c.Key("question submit "+item.ID)).KeepFocus().Padding(5, 10).Radius(6).
 				Label("question submit").Tooltip("把这些回答发给 Claude")
 			submit.Disabled(!ready)
 			submit.Children(func() {
-				ui.Text(c, "提交").FontSize(12).TextColor(t.Accent)
+				ui.Text(c, "提交").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
 			})
 			if submit.Hovered() && ready {
 				submit.Background(t.SurfaceHover)
@@ -388,13 +388,13 @@ func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index
 			chip := ui.Row(c).Shrink(0).Padding(2, 6).Radius(4).Background(t.SurfaceHover).
 				BorderWidth(0.5).BorderColor(t.Border)
 			chip.Children(func() {
-				ui.Text(c, header).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, header).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 			})
 		}
-		ui.Text(c, q.Question).FontSize(13).TextColor(t.Text).FillWidth()
+		ui.Text(c, q.Question).FontSize(textSize(textBody, 0)).TextColor(t.Text).FillWidth()
 		if state != permissionPending {
 			if answer := item.QuestionAnswers[q.Question]; answer != "" {
-				ui.Text(c, answer).FontSize(12).TextColor(t.Text).FillWidth()
+				ui.Text(c, answer).FontSize(textSize(textInterface, 0)).TextColor(t.Text).FillWidth()
 			}
 			return
 		}
@@ -430,9 +430,9 @@ func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index
 			row.Children(func() {
 				questionMark(c, selected, q.MultiSelect, t)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, option.Label).FontSize(12).TextColor(t.Text).FillWidth()
+					ui.Text(c, option.Label).FontSize(textSize(textInterface, 0)).TextColor(t.Text).FillWidth()
 					if option.Description != "" {
-						ui.Text(c, option.Description).FontSize(12).TextColor(t.TextMuted).FillWidth()
+						ui.Text(c, option.Description).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
 					}
 				})
 			})
@@ -447,10 +447,10 @@ func (a *App) questionBlock(c *ui.Context, chat *chatState, item ChatItem, index
 		}
 		if index < len(draft.Other) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "其他").FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, "其他").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
 				input := ui.TextInput(c, &draft.Other[index]).
 					Label(fmt.Sprintf("question other %s %d", item.ID, index)).
-					Placeholder("输入自定义回答").FontSize(12).Grow(1)
+					Placeholder("输入自定义回答").FontSize(textSize(textInterface, 0)).Grow(1)
 				// Window shortcuts must not settle the card under an input
 				// method that is still composing the answer.
 				if input.Focused() && input.Composing() {

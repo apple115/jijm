@@ -258,6 +258,7 @@ func TestSettingsMobilePortCommitsOnClose(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
+	settingsGoTo(t, tt, "connections")
 	r, ok := tt.Find("settings content")
 	if !ok {
 		t.Fatal("missing settings content")

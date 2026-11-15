@@ -192,35 +192,6 @@ func TestSidebarIconsStayInOneDrawingLanguage(t *testing.T) {
 	}
 }
 
-// A run row only wears a status glyph while something is happening or a
-// person is needed. Finished and idle runs leave the 16 DIP slot empty, the
-// same quiet rule the chat rows follow.
-func TestSidebarRunRowsHideQuietStatusGlyphs(t *testing.T) {
-	a := New("")
-	a.runs = []Run{
-		{ID: "done-run", Name: "done run", State: "finished", Status: "done"},
-		{ID: "idle-run", Name: "idle run", State: "live", Status: "idle"},
-		{ID: "blocked-run", Name: "blocked run", State: "live", Status: "blocked"},
-		{ID: "working-run", Name: "working run", State: "live", Status: "working"},
-	}
-	a.sidebarView().runsOpen = true
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-	for _, id := range []string{"done-run", "idle-run"} {
-		if _, ok := tt.Find("run icon " + id); ok {
-			t.Fatalf("%s still draws a status glyph", id)
-		}
-		if _, ok := tt.Find("run status " + id); !ok {
-			t.Fatalf("%s has no empty status slot: %q", id, tt.Texts())
-		}
-	}
-	for _, id := range []string{"blocked-run", "working-run"} {
-		if _, ok := tt.Find("run icon " + id); !ok {
-			t.Fatalf("%s lost its status glyph", id)
-		}
-	}
-}
-
 func TestRunStatusGlyphsMapToSidebarSet(t *testing.T) {
 	for _, sample := range []struct {
 		status string

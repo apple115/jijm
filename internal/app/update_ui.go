@@ -57,12 +57,12 @@ func (a *App) updatePane(c *ui.Context) {
 	b.Children(func() {
 		if narrow {
 			ui.Icon(c, iconDownload).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, version).FontSize(11).TextColor(t.TextMuted).
+			ui.Text(c, version).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 				SingleLine().MinWidth(0).Grow(1)
 			return
 		}
 		ui.Icon(c, iconDownload).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, version).FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, version).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().MinWidth(0).Grow(1)
 		ui.Icon(c, iconRefresh).FontSize(11).TextColor(t.TextMuted)
 	})
@@ -130,7 +130,7 @@ func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, narrow bool, 
 		} else {
 			ui.Icon(c, ic).FontSize(11).TextColor(color).Tooltip(tip)
 		}
-		ui.Text(c, text).FontSize(12).TextColor(color).SingleLine().
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine().
 			MinWidth(0).Grow(1).Ellipsis("…").Tooltip(tip)
 		switch {
 		case st.failed:

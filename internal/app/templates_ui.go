@@ -413,18 +413,18 @@ func (a *App) templatesView(c *ui.Context) {
 					a.spinner(c, "templates:"+key, t.TextMuted)
 				case state.homeErr != "":
 					ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-						ui.Text(c, state.homeErr).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+						ui.Text(c, state.homeErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
 					})
 				case a.hc == nil:
 					// Without hc the precheck never runs, so the body would be
 					// blank with no clue why.
 					ui.Column(c).Grow(1).Center().Children(func() {
-						ui.Text(c, "hc 未连接，无法读取模板").FontSize(12).
+						ui.Text(c, "hc 未连接，无法读取模板").FontSize(textSize(textInterface, 0)).
 							TextColor(t.TextMuted).Label("templates need hc")
 					})
 				default:
 					ui.Column(c).Grow(1).Center().Children(func() {
-						ui.Text(c, "没有可安装的模板").FontSize(12).
+						ui.Text(c, "没有可安装的模板").FontSize(textSize(textInterface, 0)).
 							TextColor(t.TextMuted).Label("no templates")
 					})
 				}
@@ -504,8 +504,8 @@ func (a *App) templateChoices(c *ui.Context, state *templateCheckState) {
 				Radius(6).Label("select template " + string(status.Kind)).Tooltip(tip).Children(func() {
 				ui.Icon(c, glyph).FontSize(12).TextColor(color)
 				ui.Column(c).Gap(1).MinWidth(0).Grow(1).Children(func() {
-					ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine()
-					ui.Text(c, templateKindDescription(status.Kind)).FontSize(12).
+					ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).SingleLine()
+					ui.Text(c, templateKindDescription(status.Kind)).FontSize(textSize(textInterface, 0)).
 						TextColor(c.Theme().TextMuted).SingleLine()
 				})
 			})
@@ -527,18 +527,18 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 		ui.Column(c).Gap(2).FillWidth().Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, glyph).FontSize(12).TextColor(color).Tooltip(tip).Label("template status")
-				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+				ui.Text(c, "jijm-"+string(status.Kind)).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
 			})
-			ui.Text(c, templateKindDescription(status.Kind)).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, templateKindDescription(status.Kind)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		if state.installErr != "" {
 			ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-				ui.Text(c, state.installErr).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+				ui.Text(c, state.installErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
 			})
 		}
 		if status.Path != "" {
-			ui.Text(c, status.Path).FontSize(12).Font("monospace").TextColor(t.TextMuted).
+			ui.Text(c, status.Path).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).
 				FillWidth().Tooltip(status.Path).Selectable()
 		}
 		errText := state.homeErr
@@ -547,19 +547,19 @@ func (a *App) templateDetails(c *ui.Context, status TemplateStatus, state *templ
 		}
 		switch {
 		case errText != "":
-			ui.Text(c, errText).FontSize(12).TextColor(t.Danger).FillWidth().Selectable()
+			ui.Text(c, errText).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).FillWidth().Selectable()
 		case status.Missing:
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "未安装").FontSize(12).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, "未安装").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
 				actionButton(c, actionPrimary, "安装缺失模板", "install missing templates",
 					installTip(summary, state.loading, state.installing),
 					!installEnabled(summary, state.loading, state.installing),
 					func() { a.installTemplates(a.templateModalOn) })
 			})
 		case status.Content == "":
-			ui.Text(c, "模板文件为空").FontSize(12).TextColor(t.TextMuted).FillWidth()
+			ui.Text(c, "模板文件为空").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
 		default:
-			ui.Text(c, status.Content).FontSize(12).Font("monospace").FillWidth().Selectable()
+			ui.Text(c, status.Content).FontSize(textSize(textCode, 0)).Font("monospace").FillWidth().Selectable()
 		}
 	})
 }

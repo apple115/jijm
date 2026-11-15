@@ -461,7 +461,8 @@ func TestBrowserHeadlessRendersAnEmptyStateAndSwitchesTabs(t *testing.T) {
 	a.inspector.tab = inspectorGit
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("browser tab"); err != nil {
+	railTools(t, tt)
+	if err := tt.Click("rail tool browser"); err != nil {
 		t.Fatal(err)
 	}
 	if a.inspector.tab != inspectorBrowser {
@@ -478,7 +479,7 @@ func TestBrowserHeadlessRendersAnEmptyStateAndSwitchesTabs(t *testing.T) {
 		t.Fatalf("address bar missing: %q", tt.Texts())
 	}
 
-	if err := tt.Click("files tab"); err != nil {
+	if err := tt.Click("rail files"); err != nil {
 		t.Fatal(err)
 	}
 	if a.inspector.tab != inspectorFiles {

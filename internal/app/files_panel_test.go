@@ -315,7 +315,7 @@ func TestRetryFilesRepeatsTheLastRequest(t *testing.T) {
 	}
 }
 
-func TestInspectorTabsSwitchAndRenderGit(t *testing.T) {
+func TestToolRailSwitchesAndRendersGit(t *testing.T) {
 	a := New("")
 	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
 		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
@@ -324,13 +324,13 @@ func TestInspectorTabsSwitchAndRenderGit(t *testing.T) {
 	a.git.data = gitData{Status: git.Status{Branch: "main"}}
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if !tt.HasText("git tab") || !tt.HasText("files tab") {
-		t.Fatalf("tabs missing: %q", tt.Texts())
+	if !tt.HasText("rail changes") || !tt.HasText("rail files") {
+		t.Fatalf("rail entries missing: %q", tt.Texts())
 	}
 	if !tt.HasText("main") {
 		t.Fatalf("git content missing: %q", tt.Texts())
 	}
-	if err := tt.Click("files tab"); err != nil {
+	if err := tt.Click("rail files"); err != nil {
 		t.Fatal(err)
 	}
 	if a.inspector.tab != inspectorFiles {

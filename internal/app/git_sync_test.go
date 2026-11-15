@@ -3,11 +3,24 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
 )
+
+// openGitOverflow opens the header's overflow and lays out its rows. The
+// frame before the click makes sure the header has laid out at the current
+// size.
+func openGitOverflow(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	tt.Frame()
+	if err := tt.Click("git overflow"); err != nil {
+		t.Fatalf("open git overflow: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+}
 
 // gitSyncFixture is the write fixture with a branch that tracks main's
 // upstream, so the push confirmation has a name to show.
@@ -23,9 +36,9 @@ func gitSyncFixture(t *testing.T) (*App, *gitWriteExec, chan func()) {
 	return a, exec, posted
 }
 
-// The header keeps one compact sync entry point at the panel's default
-// width: the branch and worktree selectors still render with room, and the
-// popup names all three actions with what each does.
+// The header keeps one compact entry point at the panel's default width:
+// the branch still renders with room, and the overflow names all three sync
+// actions with what each does.
 func TestGitSyncControlAtPanelWidth(t *testing.T) {
 	a, _, _ := gitSyncFixture(t)
 	a.inspector.width = 380
@@ -36,47 +49,51 @@ func TestGitSyncControlAtPanelWidth(t *testing.T) {
 	if !ok {
 		t.Fatalf("header missing: %v", tt.Texts())
 	}
-	sync, ok := tt.Find("git sync")
+	overflow, ok := tt.Find("git overflow")
 	if !ok {
-		t.Fatalf("sync control missing: %v", tt.Texts())
+		t.Fatalf("sync entry point missing: %v", tt.Texts())
 	}
 	branch, ok := tt.Find("git branch")
 	if !ok {
 		t.Fatalf("branch selector missing: %v", tt.Texts())
 	}
-	worktree, ok := tt.Find("worktree")
-	if !ok {
-		t.Fatalf("worktree selector missing: %v", tt.Texts())
-	}
 	for name, r := range map[string]ui.Rect{
-		"sync": sync, "branch": branch, "worktree": worktree,
+		"overflow": overflow, "branch": branch,
 	} {
 		if r.W <= 0 || r.X < header.X-0.5 || r.X+r.W > header.X+header.W+0.5 {
 			t.Errorf("%s does not fit the 380 DIP header: %+v (header %+v)", name, r, header)
 		}
 	}
-	if sync.W > 48 {
-		t.Errorf("sync trigger = %v wide, want a compact glyph trigger", sync.W)
+	if overflow.W > 24.5 {
+		t.Errorf("overflow trigger = %v wide, want the compact glyph trigger", overflow.W)
 	}
-	// The compact trigger must not squeeze either selector away.
-	if branch.W < 40 || worktree.W < 60 {
-		t.Errorf("selectors squeezed at 380: branch=%+v worktree=%+v", branch, worktree)
+	// The compact trigger must not squeeze the branch away.
+	if branch.W < 40 {
+		t.Errorf("branch squeezed at 380: %+v", branch)
 	}
 
-	if err := tt.Click("git sync"); err != nil {
-		t.Fatalf("open sync popup: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	for _, want := range []string{"git sync fetch", "git sync pull", "git sync push"} {
 		if _, ok := tt.Find(want); !ok {
 			t.Errorf("sync action %q missing: %v", want, tt.Texts())
 		}
 	}
-	for _, text := range []string{"获取", "拉取", "推送", "仅快进；分叉时需手动处理"} {
+	for _, text := range []string{"获取", "拉取", "推送"} {
 		if !tt.HasText(text) {
-			t.Errorf("popup does not say %q: %v", text, tt.Texts())
+			t.Errorf("overflow does not say %q: %v", text, tt.Texts())
 		}
 	}
+	pull, _ := tt.Find("git sync pull")
+	tt.Move(pull.X+pull.W/2, pull.Y+pull.H/2)
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
+	if !tt.HasText("仅快进；分叉时需手动处理") {
+		t.Errorf("pull row does not explain its fast-forward rule: %v", tt.Texts())
+	}
+	push, _ := tt.Find("git sync push")
+	tt.Move(push.X+push.W/2, push.Y+push.H/2)
+	tt.Advance(700 * time.Millisecond)
+	tt.Frame()
 	if !tt.HasText("推送到 origin/main") {
 		t.Errorf("push row does not name the upstream: %v", tt.Texts())
 	}
@@ -93,10 +110,7 @@ func TestGitFetchRunsDirectlyAndReloads(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git sync"); err != nil {
-		t.Fatalf("open sync popup: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if err := tt.Click("git sync fetch"); err != nil {
 		t.Fatalf("fetch action: %v", err)
 	}
@@ -147,10 +161,7 @@ func TestGitPullConfirmsAndRunsFastForwardOnly(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git sync"); err != nil {
-		t.Fatalf("open sync popup: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if err := tt.Click("git sync pull"); err != nil {
 		t.Fatalf("pull action: %v", err)
 	}
@@ -217,10 +228,7 @@ func TestGitPushConfirmsBranchAndUpstream(t *testing.T) {
 	a, exec, posted := gitSyncFixture(t)
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git sync"); err != nil {
-		t.Fatalf("open sync popup: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if err := tt.Click("git sync push"); err != nil {
 		t.Fatalf("push action: %v", err)
 	}

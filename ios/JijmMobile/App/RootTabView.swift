@@ -2,7 +2,6 @@ import SwiftUI
 
 enum RootTab: Hashable {
     case chats
-    case runs
     case computer
     case settings
 }
@@ -21,13 +20,6 @@ struct RootTabView: View {
                         .accessibilityIdentifier("tab.chats")
                 }
                 .tag(RootTab.chats)
-
-            RunsTab()
-                .tabItem {
-                    Label("运行", systemImage: "play.rectangle")
-                        .accessibilityIdentifier("tab.runs")
-                }
-                .tag(RootTab.runs)
 
             ComputerTab()
                 .tabItem {
@@ -179,26 +171,9 @@ struct ChatsTab: View {
         switch route {
         case .chat(let chatID):
             ChatView(chatID: chatID)
-        case .run(let runID, let backTitle):
-            RunView(runID: runID, backTitle: backTitle)
+        case .workbench(let chatID):
+            WorkbenchView(chatID: chatID)
         }
-    }
-}
-
-struct RunsTab: View {
-    var body: some View {
-        NavigationStack {
-            RunsView()
-                .navigationDestination(for: AppRoute.self) { route in
-                    switch route {
-                    case .chat(let chatID):
-                        ChatView(chatID: chatID)
-                    case .run(let runID, let backTitle):
-                        RunView(runID: runID, backTitle: backTitle)
-                    }
-                }
-        }
-        .tint(Theme.accent)
     }
 }
 

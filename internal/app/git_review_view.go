@@ -18,11 +18,11 @@ var gitReviewViews = []string{"Diff", "讲解", "问题", "关系"}
 const gitReviewRefreshConfirm = "刷新会取消当前分析并替换现有结果。再次点击“刷新快照”确认。"
 
 func gitReviewText(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(13).FillWidth().Selectable()
+	ui.Text(c, text).FontSize(textSize(textBody, 0)).FillWidth().Selectable()
 }
 
 func gitReviewButton(c *ui.Context, label, id string, disabled bool) bool {
-	return ui.Button(c, label).FontSize(12).Padding(4, 6).Label(id).Disabled(disabled).Clicked()
+	return ui.Button(c, label).FontSize(textSize(textInterface, 0)).Padding(4, 6).Label(id).Disabled(disabled).Clicked()
 }
 
 func (a *App) gitReviewView(c *ui.Context) {
@@ -30,7 +30,7 @@ func (a *App) gitReviewView(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Label("git review workspace").Children(func() {
 		ui.Row(c).FillWidth().Gap(6).Padding(6, 12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Review").FontSize(16).Grow(1)
+			ui.Text(c, "Review").FontSize(textSize(textInterface, 4)).Grow(1)
 			if gitReviewButton(c, "范围", "review scope", s.loading) {
 				s.scope = !s.scope
 			}
@@ -51,7 +51,7 @@ func (a *App) gitReviewView(c *ui.Context) {
 						color = t.Accent
 					}
 					b := ui.ButtonBase(c).Padding(5, 8).Label("review view " + name).Children(func() {
-						ui.Text(c, name).FontSize(13).TextColor(color)
+						ui.Text(c, name).FontSize(textSize(textInterface, 1)).TextColor(color)
 					})
 					switch {
 					case selected:
@@ -67,16 +67,16 @@ func (a *App) gitReviewView(c *ui.Context) {
 			})
 		}
 		if s.err != "" {
-			ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).Padding(4, 12).FillWidth().Selectable()
+			ui.Text(c, s.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Padding(4, 12).FillWidth().Selectable()
 		}
 		if s.notice != "" {
-			ui.Text(c, s.notice).FontSize(12).Padding(4, 12).FillWidth().Selectable()
+			ui.Text(c, s.notice).FontSize(textSize(textInterface, 0)).Padding(4, 12).FillWidth().Selectable()
 		}
 		if s.loading {
-			ui.Text(c, "正在采集固定快照…").FontSize(12).Padding(4, 12)
+			ui.Text(c, "正在采集固定快照…").FontSize(textSize(textInterface, 0)).Padding(4, 12)
 		}
 		if s.snapshot == nil {
-			ui.Text(c, "选择范围并采集快照后可查看 Diff；分析由你单独启动。").FontSize(13).Padding(12).FillWidth()
+			ui.Text(c, "选择范围并采集快照后可查看 Diff；分析由你单独启动。").FontSize(textSize(textInterface, 1)).Padding(12).FillWidth()
 			return
 		}
 		switch s.view {
@@ -95,16 +95,16 @@ func (a *App) gitReviewView(c *ui.Context) {
 func (a *App) gitReviewScope(c *ui.Context) {
 	s := &a.git.review
 	ui.Column(c).FillWidth().Gap(5).Padding(6, 12).BorderWidth(0, 0, 0.5, 0).BorderColor(c.Theme().Border).Children(func() {
-		ui.Text(c, s.target.cwd).FontSize(12).SingleLine().FillWidth().Tooltip(s.target.on + "\n" + s.target.cwd)
+		ui.Text(c, s.target.cwd).FontSize(textSize(textInterface, 0)).SingleLine().FillWidth().Tooltip(s.target.on + "\n" + s.target.cwd)
 		choice := string(s.request.Mode)
 		sel := ui.SelectBase(c, &choice)
 		sel.Trigger.Label("review comparison").Disabled(s.loading).Padding(4, 6).Children(func() {
-			ui.Text(c, gitReviewModeLabel(s.request.Mode)).FontSize(13)
+			ui.Text(c, gitReviewModeLabel(s.request.Mode)).FontSize(textSize(textInterface, 1))
 		})
 		sel.Popup(func(panel ui.Element) {
 			panel.Padding(4).Background(c.Theme().Surface).Border(0.5, c.Theme().Border)
 			for _, mode := range []review.Mode{review.Workspace, review.Staged, review.Commit, review.Range} {
-				sel.Item(string(mode)).Padding(5, 8).Children(func() { ui.Text(c, gitReviewModeLabel(mode)).FontSize(13) })
+				sel.Item(string(mode)).Padding(5, 8).Children(func() { ui.Text(c, gitReviewModeLabel(mode)).FontSize(textSize(textInterface, 1)) })
 			}
 		})
 		if sel.Trigger.Changed() {
@@ -117,7 +117,7 @@ func (a *App) gitReviewScope(c *ui.Context) {
 		if s.request.Mode == review.Range {
 			a.gitReviewCommitPicker(c, &s.request.Base, "选择基线", "review base")
 			a.gitReviewCommitPicker(c, &s.request.Target, "选择目标", "review target")
-			ui.Checkbox(c, &s.request.MergeBase, "从共同祖先比较").FontSize(12).Disabled(s.loading).Label("review merge base")
+			ui.Checkbox(c, &s.request.MergeBase, "从共同祖先比较").FontSize(textSize(textInterface, 0)).Disabled(s.loading).Label("review merge base")
 		}
 		path := ""
 		if len(s.request.Paths) == 1 {
@@ -139,7 +139,7 @@ func (a *App) gitReviewScope(c *ui.Context) {
 			if label == "" {
 				label = "全部变更文件"
 			}
-			ui.Text(c, label).FontSize(12).SingleLine().Grow(1)
+			ui.Text(c, label).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1)
 		})
 		ps.Popup(func(panel ui.Element) {
 			panel.Padding(4).Background(c.Theme().Surface).Border(0.5, c.Theme().Border).MaxHeight(280)
@@ -149,7 +149,7 @@ func (a *App) gitReviewScope(c *ui.Context) {
 					if label == "" {
 						label = "全部变更文件"
 					}
-					ps.Item(p).Padding(4, 6).Children(func() { ui.Text(c, label).FontSize(12).SingleLine() })
+					ps.Item(p).Padding(4, 6).Children(func() { ui.Text(c, label).FontSize(textSize(textInterface, 0)).SingleLine() })
 				}
 			})
 		})
@@ -178,20 +178,20 @@ func (a *App) gitReviewCommitPicker(c *ui.Context, value *string, placeholder, i
 		label = *value
 	}
 	sel.Trigger.Label(id).Disabled(a.git.review.loading).Padding(4, 6).FillWidth().Children(func() {
-		ui.Text(c, label).FontSize(12).SingleLine().Grow(1)
+		ui.Text(c, label).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1)
 	})
 	sel.Popup(func(panel ui.Element) {
 		panel.Background(c.Theme().Surface).Border(0.5, c.Theme().Border).Padding(4).MaxHeight(300)
 		ui.Scroll(c).MaxHeight(280).Children(func() {
 			for _, commit := range a.git.data.Log.Commits {
 				sel.Item(commit.Hash).Label(id+" "+commit.Hash).Padding(4, 6).Tooltip(commit.Hash).Children(func() {
-					ui.Text(c, commit.Short+" "+commit.Subject).FontSize(12).SingleLine()
+					ui.Text(c, commit.Short+" "+commit.Subject).FontSize(textSize(textInterface, 0)).SingleLine()
 				})
 			}
 		})
 	})
 	if a.git.data.Log.Truncated || len(a.git.data.Log.Commits) >= gitLogMax {
-		ui.Text(c, fmt.Sprintf("当前仅列出 %d 个提交，历史未全部加载", len(a.git.data.Log.Commits))).FontSize(12).FillWidth()
+		ui.Text(c, fmt.Sprintf("当前仅列出 %d 个提交，历史未全部加载", len(a.git.data.Log.Commits))).FontSize(textSize(textInterface, 0)).FillWidth()
 	}
 	if len(a.git.data.Log.Commits) >= a.currentLogLimit() && a.currentLogLimit() < gitLogMax {
 		if gitReviewButton(c, "更多提交", id+" more", a.git.logLoading) {
@@ -216,9 +216,9 @@ func gitReviewModeLabel(mode review.Mode) string {
 func (a *App) gitReviewStatus(c *ui.Context) {
 	s, snap := &a.git.review, a.git.review.snapshot
 	ui.Column(c).FillWidth().Gap(4).Padding(6, 12).Children(func() {
-		ui.Text(c, gitReviewModeLabel(snap.Request.Mode)).FontSize(12).FillWidth()
+		ui.Text(c, gitReviewModeLabel(snap.Request.Mode)).FontSize(textSize(textInterface, 0)).FillWidth()
 		baseline := snap.BaseSHA + " → " + snap.TargetSHA
-		ui.Text(c, baseline).FontSize(12).Font("monospace").SingleLine().FillWidth().Tooltip(baseline)
+		ui.Text(c, baseline).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().FillWidth().Tooltip(baseline)
 		label := "固定快照 " + snap.CapturedAt.Local().Format("15:04:05")
 		switch s.freshness {
 		case git.ReviewStale:
@@ -228,9 +228,9 @@ func (a *App) gitReviewStatus(c *ui.Context) {
 		case git.ReviewCurrent:
 			label += "  已核对版本"
 		}
-		ui.Text(c, label).FontSize(12).FillWidth().Tooltip(s.freshErr)
+		ui.Text(c, label).FontSize(textSize(textInterface, 0)).FillWidth().Tooltip(s.freshErr)
 		if !snap.Coverage.Complete {
-			ui.Text(c, fmt.Sprintf("采集未覆盖全部内容，%d 项限制", len(snap.Coverage.Omitted))).FontSize(12).FillWidth()
+			ui.Text(c, fmt.Sprintf("采集未覆盖全部内容，%d 项限制", len(snap.Coverage.Omitted))).FontSize(textSize(textInterface, 0)).FillWidth()
 		}
 		ui.Row(c).Gap(4).FillWidth().Children(func() {
 			if gitReviewButton(c, "检查变化", "check review freshness", s.checking || s.loading) {
@@ -273,7 +273,7 @@ func (a *App) gitReviewStatus(c *ui.Context) {
 		})
 		if s.status != "" {
 			status := map[string]string{"running": "分析中", "canceling": "取消中，等待进程退出", "canceled": "已取消", "failed": "分析失败，Diff 仍可查看", "completed": "分析完成，问题均待验证"}[s.status]
-			ui.Text(c, status).FontSize(12).FillWidth()
+			ui.Text(c, status).FontSize(textSize(textInterface, 0)).FillWidth()
 		}
 	})
 }
@@ -287,7 +287,7 @@ func (a *App) gitReviewFilePicker(c *ui.Context) {
 	sel := ui.SelectBase(c, &choice)
 	sel.Trigger.Label("review file").FillWidth().Padding(5, 12).Children(func() {
 		if file := s.snapshot.File(s.fileID); file != nil {
-			ui.Text(c, file.Path()).FontSize(12).SingleLine().Grow(1).Tooltip(file.Path())
+			ui.Text(c, file.Path()).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).Tooltip(file.Path())
 		}
 	})
 	sel.Popup(func(panel ui.Element) {
@@ -295,7 +295,7 @@ func (a *App) gitReviewFilePicker(c *ui.Context) {
 		ui.Scroll(c).MaxHeight(280).Children(func() {
 			for _, file := range s.snapshot.Files {
 				sel.Item(file.ID).Label("review file "+file.ID).Padding(4, 6).Children(func() {
-					ui.Text(c, file.Status+" "+file.Path()).FontSize(12).SingleLine()
+					ui.Text(c, file.Status+" "+file.Path()).FontSize(textSize(textInterface, 0)).SingleLine()
 				})
 			}
 		})
@@ -321,7 +321,7 @@ func (a *App) gitReviewDiff(c *ui.Context) {
 			ui.Scroll(c).Width(180).FillHeight().TrackScroll(&s.fileScroll).Label("review file navigation").Children(func() {
 				ui.Column(c).FillWidth().Children(func() {
 					for _, file := range s.snapshot.Files {
-						b := ui.Button(c, file.Path()).FontSize(12).FillWidth().Padding(6).Label("review file " + file.ID).Tooltip(file.Path())
+						b := ui.Button(c, file.Path()).FontSize(textSize(textInterface, 0)).FillWidth().Padding(6).Label("review file " + file.ID).Tooltip(file.Path())
 						if s.fileID == file.ID {
 							b.Background(c.Theme().SurfaceHover)
 						}
@@ -338,29 +338,29 @@ func (a *App) gitReviewDiff(c *ui.Context) {
 				gitReviewText(c, "所选范围没有变更文件")
 				return
 			}
-			ui.Text(c, file.Old.Path+" → "+file.New.Path).FontSize(12).SingleLine().FillWidth().Tooltip(file.Old.Path + "\n" + file.New.Path)
-			ui.Text(c, fmt.Sprintf("%s  %s → %s  暂存 %s  工作区 %s", file.Status, file.Old.Mode, file.New.Mode, file.IndexStatus, file.WorkStatus)).FontSize(12).FillWidth()
+			ui.Text(c, file.Old.Path+" → "+file.New.Path).FontSize(textSize(textInterface, 0)).SingleLine().FillWidth().Tooltip(file.Old.Path + "\n" + file.New.Path)
+			ui.Text(c, fmt.Sprintf("%s  %s → %s  暂存 %s  工作区 %s", file.Status, file.Old.Mode, file.New.Mode, file.IndexStatus, file.WorkStatus)).FontSize(textSize(textInterface, 0)).FillWidth()
 			if !file.Covered() {
 				reason := file.Omission
 				if reason == "" {
 					reason = "文件内容未完整采集"
 				}
-				ui.Text(c, "未完整覆盖："+reason).FontSize(12).FillWidth()
+				ui.Text(c, "未完整覆盖："+reason).FontSize(textSize(textInterface, 0)).FillWidth()
 			} else if file.PatchOmission != "" {
-				ui.Text(c, "显示限制："+file.PatchOmission).FontSize(12).FillWidth()
+				ui.Text(c, "显示限制："+file.PatchOmission).FontSize(textSize(textInterface, 0)).FillWidth()
 			}
 			available := a.inspectorWidth(c)
 			if wide {
 				available -= 180
 			}
 			ui.Row(c).Gap(5).Padding(4, 6).Children(func() {
-				ui.Checkbox(c, &s.wrap, "换行").FontSize(12).Label("review wrap")
-				ui.Checkbox(c, &s.split, "并排").FontSize(12).Disabled(available < 760).Label("review split")
-				ui.Checkbox(c, &s.noInline, "关闭行内高亮").FontSize(12).Label("review inline")
+				ui.Checkbox(c, &s.wrap, "换行").FontSize(textSize(textInterface, 0)).Label("review wrap")
+				ui.Checkbox(c, &s.split, "并排").FontSize(textSize(textInterface, 0)).Disabled(available < 760).Label("review split")
+				ui.Checkbox(c, &s.noInline, "关闭行内高亮").FontSize(textSize(textInterface, 0)).Label("review inline")
 			})
 			f := s.currentFile()
 			if s.source != nil && s.evidence != nil && s.evidence.FileID == s.fileID {
-				ui.Text(c, fmt.Sprintf("已采集源码  %s %d–%d", s.evidence.Side, s.evidence.StartLine, s.evidence.EndLine)).FontSize(12).FillWidth()
+				ui.Text(c, fmt.Sprintf("已采集源码  %s %d–%d", s.evidence.Side, s.evidence.StartLine, s.evidence.EndLine)).FontSize(textSize(textInterface, 0)).FillWidth()
 				if gitReviewButton(c, "返回 patch", "review return patch", false) {
 					s.source = nil
 				}
@@ -402,7 +402,7 @@ func (a *App) gitReviewEvidenceButtons(c *ui.Context, ids []string, refs []revie
 				path, side = file.Old.Path, "旧"
 			}
 			label := fmt.Sprintf("%s  %s %d–%d", path, side, e.StartLine, e.EndLine)
-			if ui.Button(c, label).FontSize(12).FillWidth().Padding(4, 6).Label("review evidence " + id).Tooltip(label).Clicked() {
+			if ui.Button(c, label).FontSize(textSize(textInterface, 0)).FillWidth().Padding(4, 6).Label("review evidence " + id).Tooltip(label).Clicked() {
 				a.showGitReviewEvidence(e)
 			}
 		}
@@ -455,7 +455,7 @@ func (a *App) gitReviewFindings(c *ui.Context) {
 		}
 	})
 	if a.gitReviewDraftChat() == nil && s.result != nil {
-		ui.Text(c, "所属项目或聊天不可用，无法添加草稿").FontSize(12).Padding(4, 12).FillWidth()
+		ui.Text(c, "所属项目或聊天不可用，无法添加草稿").FontSize(textSize(textInterface, 0)).Padding(4, 12).FillWidth()
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&s.scroll[2]).Label("review findings scroll").Children(func() {
 		ui.Column(c).FillWidth().Gap(8).Padding(12).Children(func() {
@@ -472,7 +472,7 @@ func (a *App) gitReviewFindings(c *ui.Context) {
 			for _, f := range findings {
 				ui.Column(c).FillWidth().Gap(5).Padding(0, 0, 10, 0).BorderWidth(0, 0, 0.5, 0).BorderColor(c.Theme().Border).Children(func() {
 					selected := s.selected[f.ID]
-					if ui.Checkbox(c, &selected, f.Severity+"  待验证").FontSize(12).Label("review finding " + f.ID).Changed() {
+					if ui.Checkbox(c, &selected, f.Severity+"  待验证").FontSize(textSize(textInterface, 0)).Label("review finding " + f.ID).Changed() {
 						s.selected[f.ID] = selected
 					}
 					gitReviewText(c, f.Claim)
@@ -519,7 +519,7 @@ func (a *App) gitReviewRelations(c *ui.Context) {
 				from, to := nodes[edge.From], nodes[edge.To]
 				ui.Column(c).FillWidth().Gap(4).Padding(0, 0, 8, 0).Children(func() {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-						if ui.Button(c, from.Label+" ("+string(from.Side)+")").FontSize(12).Grow(1).MinWidth(0).Label("review node " + from.ID).Tooltip(from.Label).Clicked() {
+						if ui.Button(c, from.Label+" ("+string(from.Side)+")").FontSize(textSize(textInterface, 0)).Grow(1).MinWidth(0).Label("review node " + from.ID).Tooltip(from.Label).Clicked() {
 							s.fileID, s.view, s.evidence = from.FileID, "Diff", nil
 						}
 						ui.Box(c).Width(28).Height(24).Draw(func(p *ui.Painter, r ui.Rect) {
@@ -528,11 +528,11 @@ func (a *App) gitReviewRelations(c *ui.Context) {
 							p.Line(r.X+r.W-5, y-3, r.X+r.W, y, 0.5, c.Theme().TextMuted)
 							p.Line(r.X+r.W-5, y+3, r.X+r.W, y, 0.5, c.Theme().TextMuted)
 						})
-						if ui.Button(c, to.Label).FontSize(12).Grow(1).MinWidth(0).Label("review module " + edge.ID).Tooltip("字面模块名：" + to.Label).Clicked() {
+						if ui.Button(c, to.Label).FontSize(textSize(textInterface, 0)).Grow(1).MinWidth(0).Label("review module " + edge.ID).Tooltip("字面模块名：" + to.Label).Clicked() {
 							s.notice = "模块名未解析为本地文件：" + to.Label
 						}
 					})
-					ui.Text(c, strings.ReplaceAll(edge.Basis, "-", " ")).FontSize(12).FillWidth()
+					ui.Text(c, strings.ReplaceAll(edge.Basis, "-", " ")).FontSize(textSize(textInterface, 0)).FillWidth()
 					a.gitReviewEvidenceButtons(c, edge.EvidenceIDs, s.graph.Evidence)
 				})
 			}
@@ -543,7 +543,7 @@ func (a *App) gitReviewRelations(c *ui.Context) {
 				if node.Kind != "file" {
 					continue
 				}
-				if ui.Button(c, node.Label+" ("+string(node.Side)+")").FontSize(12).FillWidth().Label("review file node " + node.ID).Clicked() {
+				if ui.Button(c, node.Label+" ("+string(node.Side)+")").FontSize(textSize(textInterface, 0)).FillWidth().Label("review file node " + node.ID).Clicked() {
 					s.fileID, s.view, s.evidence = node.FileID, "Diff", nil
 				}
 			}

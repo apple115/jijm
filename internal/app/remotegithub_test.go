@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -365,6 +366,217 @@ func TestRemoteGitHubSelectionStaysInMemory(t *testing.T) {
 	calls := f.backend.snapshotRequests()
 	if len(calls) != 2 || calls[1].Repo != "/work/repoB" {
 		t.Fatalf("github.snapshot calls = %+v, want the selected repository", calls)
+	}
+}
+
+// TestRemoteGitHubPanelReloadsAfterHiddenReconnect pins the link bookkeeping:
+// a drop and a reconnect that happen while another inspector tab is shown
+// still clear and reread the host, so switching back never revives the
+// pre-disconnect snapshot.
+func TestRemoteGitHubPanelReloadsAfterHiddenReconnect(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("first"))
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the first snapshot", func(a *App) bool {
+		return a.github.data.login == "first"
+	})
+
+	// The person moves to the Git tab while the inspector stays open.
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGit
+		f.app.github.checksOpen = false
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("second"))
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.syncHostPanelsForActive()
+	})
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.syncHostPanelsForActive()
+	})
+
+	// Back on the GitHub tab the panel must already show the new read.
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGitHub
+		f.app.ensureGitHubLoaded()
+	})
+	f.waitGitHub("a fresh read after the hidden reconnect", func(a *App) bool {
+		return a.github.data.login == "second"
+	})
+	if calls := f.backend.snapshotRequests(); len(calls) != 2 {
+		t.Fatalf("github.snapshot calls = %d, want the initial read and one reload", len(calls))
+	}
+}
+
+// TestRemoteGitHubHostReposDoNotSurviveLocalChat pins the transition back:
+// host paths are dropped with the remote binding, so a local chat can neither
+// select nor persist them.
+func TestRemoteGitHubHostReposDoNotSurviveLocalChat(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	f.backend.setGitHubSnapshot("/work/repoA", remoteGitHubWireSnapshot("octocat"))
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the host's snapshot", func(a *App) bool {
+		return a.github.data.login == "octocat"
+	})
+
+	f.ui.do(t, func() {
+		f.app.inspector.tab = inspectorGit
+		f.app.chats = append(f.app.chats, &chatState{meta: Chat{
+			ID: "localchat", Title: "local", HostID: f.clientSvc.DeviceID(),
+		}})
+		f.app.selectChat("localchat")
+		f.app.githubBindChat()
+	})
+
+	var repos []githubpkg.Repo
+	var selected string
+	f.ui.do(t, func() {
+		repos = append([]githubpkg.Repo(nil), f.app.github.repos...)
+		selected = f.app.github.selected.Path
+	})
+	if selected == "/work/repoA" {
+		t.Fatalf("selected = %q, want the local chat to forget the host repository", selected)
+	}
+	for _, repo := range repos {
+		if repo.Path == "/work/repoA" {
+			t.Fatalf("repos = %+v, want no host repository in local mode", repos)
+		}
+	}
+
+	// Even a stale click on the host path cannot write it into settings.
+	f.ui.do(t, func() { f.app.selectGitHubRepo("/work/repoA") })
+	var recent []string
+	var chatRepo map[string]string
+	f.ui.do(t, func() {
+		recent, chatRepo = f.app.cfg.GitHubRecent, f.app.cfg.GitHubChatRepo
+	})
+	if len(recent) != 0 || len(chatRepo) != 0 {
+		t.Fatalf("host path persisted: recent=%+v chatRepo=%+v", recent, chatRepo)
+	}
+}
+
+// TestRemoteGitHubPanelSurfacesDiscoveryFailure pins a failed repository
+// discovery: only an older host's unsupported answer falls back to the
+// project root. Any other failure stays visible instead of claiming the host
+// has no repositories or no remote.
+func TestRemoteGitHubPanelSurfacesDiscoveryFailure(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitReposErr(errors.New("host discovery timed out"))
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the discovery error", func(a *App) bool {
+		return a.github.reposErr != ""
+	})
+	if calls := f.backend.snapshotRequests(); len(calls) != 0 {
+		t.Fatalf("github.snapshot calls = %+v, want no project-root fallback", calls)
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("读取主机仓库失败") {
+		t.Fatalf("discovery state = %q, want it labelled as a failure", tt.Texts())
+	}
+	if !tt.HasText("host") || !tt.HasText("host discovery timed out") {
+		t.Fatalf("discovery state = %q, want the host and its error", tt.Texts())
+	}
+	if tt.HasText("没有找到主机仓库") || tt.HasText("没有 GitHub remote") {
+		t.Fatalf("discovery state = %q, want neither a no-repos nor a no-remote claim", tt.Texts())
+	}
+}
+
+// TestRemoteGitHubPanelNoRemoteNamesHost pins the no_remote copy: the client
+// names the host that read the checkout, never "本机".
+func TestRemoteGitHubPanelNoRemoteNamesHost(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	snap := remoteGitHubWireSnapshot("")
+	snap.ErrCode = "no_remote"
+	snap.Repo.Remote, snap.Repo.HasRemote = "", false
+	snap.Error = "主机上的仓库没有 origin，或 origin 不是 github.com"
+	f.backend.setGitHubSnapshot("/work/repoA", snap)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the no_remote state", func(a *App) bool {
+		return !a.github.data.loadedAt.IsZero()
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("没有 GitHub remote") || !tt.HasText("host") {
+		t.Fatalf("no_remote state = %q, want the host named", tt.Texts())
+	}
+	if tt.HasText("本机") {
+		t.Fatalf("no_remote state names this Mac: %q", tt.Texts())
+	}
+}
+
+// TestRemoteGitHubPanelGenericErrorNamesHost pins the generic fatal state: a
+// host tool or project failure names the host the read ran on.
+func TestRemoteGitHubPanelGenericErrorNamesHost(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	snap := remoteGitHubWireSnapshot("")
+	snap.ErrCode = "git_missing"
+	snap.Error = "主机上未找到 git；请在该主机安装 git"
+	f.backend.setGitHubSnapshot("/work/repoA", snap)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the missing-git state", func(a *App) bool {
+		return a.github.data.errKind == githubErrGeneric
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("host") || !tt.HasText("主机上未找到 git") {
+		t.Fatalf("generic state = %q, want the host and its error", tt.Texts())
+	}
+	if tt.HasText("本机") || tt.HasText("没有 GitHub remote") {
+		t.Fatalf("generic state = %q, want no this-Mac or no-remote claim", tt.Texts())
+	}
+}
+
+// TestRemoteGitHubPanelNotLoggedInNamesHost holds the login state's copy to
+// the host that owns gh.
+func TestRemoteGitHubPanelNotLoggedInNamesHost(t *testing.T) {
+	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f.backend.setGitRepos(remote.GitReposResult{
+		ProjectID: remoteGitFilesProjectID, Root: "/work",
+		Paths: []string{"/work/repoA"},
+	})
+	snap := remoteGitHubWireSnapshot("")
+	snap.ErrCode = "not_logged_in"
+	snap.Error = "主机上的 gh 未登录；请在该主机运行 gh auth login"
+	f.backend.setGitHubSnapshot("/work/repoA", snap)
+	f.online()
+	openRemoteGitHub(t, f)
+	f.waitGitHub("the login state", func(a *App) bool {
+		return a.github.data.errKind == githubErrNotLoggedIn
+	})
+
+	tt := ui.NewTester(func(c *ui.Context) { f.app.githubPanelView(c) }, 400, 700)
+	tt.Frame()
+	if !tt.HasText("host") || !tt.HasText("gh auth login") {
+		t.Fatalf("login state = %q, want the host named", tt.Texts())
+	}
+	if tt.HasText("本机") {
+		t.Fatalf("login state names this Mac: %q", tt.Texts())
 	}
 }
 

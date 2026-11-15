@@ -206,12 +206,16 @@ func TestMobileGitHubSnapshotGHMissing(t *testing.T) {
 	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
 		line := strings.Join(spec.Argv, " ")
 		switch {
-		case spec.Argv[0] == "git":
-			return execOK(spec.Cwd + "\n")
+		case line == "git --version":
+			return execOK("git version 2.50.0\n")
+		case line == "gh --version":
+			return hc.ExecResult{Code: testCode(1), Stderr: `exec: "gh": executable file not found in $PATH`}
 		case strings.Contains(line, " remote get-url origin"):
 			return execOK("git@github.com:o/repoA.git\n")
 		case strings.Contains(line, " branch --show-current"):
 			return execOK("main\n")
+		case spec.Argv[0] == "git":
+			return execOK(spec.Cwd + "\n")
 		default:
 			return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
 		}
@@ -250,13 +254,15 @@ func TestMobileGitHubSnapshotNotLoggedIn(t *testing.T) {
 	a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
 		line := strings.Join(spec.Argv, " ")
 		switch {
-		case spec.Argv[0] == "git":
-			return execOK(spec.Cwd + "\n")
+		case line == "git --version", line == "gh --version":
+			return execOK("2.50.0\n")
 		case strings.Contains(line, " remote get-url origin"):
 			return execOK("git@github.com:o/repoA.git\n")
 		case strings.Contains(line, " branch --show-current"):
 			return execOK("main\n")
-		case line == testHostGH+" api user":
+		case spec.Argv[0] == "git":
+			return execOK(spec.Cwd + "\n")
+		case line == "gh api user":
 			return hc.ExecResult{
 				Code:   testCode(1),
 				Stderr: "To get started with GitHub CLI, please run: gh auth login",
@@ -286,12 +292,16 @@ func TestMobileGitHubSnapshotNoRemote(t *testing.T) {
 	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
 		line := strings.Join(spec.Argv, " ")
 		switch {
-		case spec.Argv[0] == "git":
-			return execOK(spec.Cwd + "\n")
+		case line == "git --version", line == "gh --version":
+			return execOK("2.50.0\n")
+		case strings.HasSuffix(line, " -C /work --version"):
+			return execOK("git version 2.50.0\n")
 		case strings.Contains(line, " remote get-url origin"):
 			return hc.ExecResult{Code: testCode(2), Stderr: "error: No such remote 'origin'"}
 		case strings.Contains(line, " branch --show-current"):
 			return execOK("main\n")
+		case spec.Argv[0] == "git":
+			return execOK(spec.Cwd + "\n")
 		default:
 			return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
 		}
@@ -339,6 +349,295 @@ func TestMobileGitHubSnapshotInvalidRepo(t *testing.T) {
 	if _, err := a.GitHubSnapshot("missing", ""); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("unknown project err = %v", err)
 	}
+}
+
+// TestMobileGitHubSnapshotRemoteTargetUsesBareTools pins the other-machine
+// rule: this process's executable paths need not exist on the target, so a
+// remote project runs bare gh and git and the target resolves them itself.
+func TestMobileGitHubSnapshotRemoteTargetUsesBareTools(t *testing.T) {
+	oldGH, oldGit := hostFindGH, hostFindGit
+	hostFindGH = func(string) (string, error) {
+		t.Error("a remote target resolved gh on this process")
+		return testHostGH, nil
+	}
+	hostFindGit = func() (string, error) {
+		t.Error("a remote target resolved git on this process")
+		return testHostGit, nil
+	}
+	t.Cleanup(func() { hostFindGH, hostFindGit = oldGH, oldGit })
+
+	a := remoteGitTestApp(t)
+	a.projects = []Project{{ID: "proj-1", Name: "jijm", Machine: "workspace", Path: "/work"}}
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		line := strings.Join(spec.Argv, " ")
+		switch {
+		case line == "git --version":
+			return execOK("git version 2.50.0\n")
+		case line == "git rev-parse --show-toplevel":
+			return execOK(spec.Cwd + "\n")
+		case strings.HasPrefix(line, "git -C ") && strings.Contains(line, " remote get-url origin"):
+			return execOK("git@github.com:o/repoA.git\n")
+		case strings.HasPrefix(line, "git -C ") && strings.Contains(line, " branch --show-current"):
+			return execOK("feat/gh\n")
+		case line == "gh --version":
+			return execOK("gh version 2.60.0\n")
+		case line == "gh api user":
+			return execOK(`{"login":"octocat"}`)
+		case strings.Contains(line, " pr list "):
+			return execOK(testGitHubPRJSON)
+		case strings.Contains(line, " pr checks "):
+			return execOK(testGitHubChecksJSON)
+		case strings.Contains(line, " run list "):
+			return execOK(testGitHubRunsJSON)
+		case strings.Contains(line, " issue list "):
+			return execOK(testGitHubIssuesJSON)
+		default:
+			return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+		}
+	}}
+	a.execOverride = exec
+
+	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.ErrCode != "" || snap.Login != "octocat" || snap.Repo.Remote != "o/repoA" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	for _, spec := range exec.specs {
+		if spec.On != "workspace" {
+			t.Fatalf("command reached %q, want the project's machine: %+v", spec.On, spec)
+		}
+		if spec.Argv[0] != "git" && spec.Argv[0] != "gh" {
+			t.Fatalf("remote argv[0] = %q, want the bare tool name: %+v", spec.Argv[0], spec)
+		}
+	}
+}
+
+// TestMobileGitHubSnapshotRemoteToolMissing keeps a bare command the target
+// does not have in the result, not in the transport.
+func TestMobileGitHubSnapshotRemoteToolMissing(t *testing.T) {
+	oldGH, oldGit := hostFindGH, hostFindGit
+	hostFindGH = func(string) (string, error) { t.Error("resolved gh locally"); return "", nil }
+	hostFindGit = func() (string, error) { t.Error("resolved git locally"); return "", nil }
+	t.Cleanup(func() { hostFindGH, hostFindGit = oldGH, oldGit })
+
+	a := remoteGitTestApp(t)
+	a.projects = []Project{{ID: "proj-1", Name: "jijm", Machine: "workspace", Path: "/work"}}
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		line := strings.Join(spec.Argv, " ")
+		switch {
+		case line == "git --version":
+			return execOK("git version 2.50.0\n")
+		case line == "git rev-parse --show-toplevel":
+			return execOK(spec.Cwd + "\n")
+		case strings.HasPrefix(line, "git -C ") && strings.Contains(line, " remote get-url origin"):
+			return execOK("git@github.com:o/repoA.git\n")
+		case strings.HasPrefix(line, "git -C ") && strings.Contains(line, " branch --show-current"):
+			return execOK("main\n")
+		default:
+			return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+		}
+	}}
+	exec.errFn = func(spec hc.ExecSpec) error {
+		if spec.Argv[0] == "gh" {
+			return errors.New(`exec: "gh": executable file not found in $PATH`)
+		}
+		return nil
+	}
+	a.execOverride = exec
+
+	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	if err != nil {
+		t.Fatalf("a missing remote gh became a transport error: %v", err)
+	}
+	if snap.ErrCode != "gh_missing" {
+		t.Fatalf("error code = %q, want gh_missing", snap.ErrCode)
+	}
+	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "本机") {
+		t.Fatalf("error = %q, want the host named and never this Mac", snap.Error)
+	}
+	if snap.Repo.Remote != "o/repoA" {
+		t.Fatalf("repo = %+v, want the inspected checkout", snap.Repo)
+	}
+}
+
+// TestMobileGitHubSnapshotRemoteGitMissing keeps a bare git the target does
+// not have in the result: the probe fails before inspection can mistake the
+// empty checkout for a repository without an origin.
+func TestMobileGitHubSnapshotRemoteGitMissing(t *testing.T) {
+	oldGH, oldGit := hostFindGH, hostFindGit
+	hostFindGH = func(string) (string, error) { t.Error("resolved gh locally"); return "", nil }
+	hostFindGit = func() (string, error) { t.Error("resolved git locally"); return "", nil }
+	t.Cleanup(func() { hostFindGH, hostFindGit = oldGH, oldGit })
+
+	a := remoteGitTestApp(t)
+	a.projects = []Project{{ID: "proj-1", Name: "jijm", Machine: "workspace", Path: "/work"}}
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + strings.Join(spec.Argv, " ")}
+	}}
+	exec.errFn = func(spec hc.ExecSpec) error {
+		if spec.Argv[0] == "git" {
+			return errors.New(`exec: "git": executable file not found in $PATH`)
+		}
+		return nil
+	}
+	a.execOverride = exec
+
+	snap, err := a.GitHubSnapshot("proj-1", "")
+	if err != nil {
+		t.Fatalf("a missing remote git became a transport error: %v", err)
+	}
+	if snap.ErrCode != "git_missing" {
+		t.Fatalf("error code = %q, want git_missing", snap.ErrCode)
+	}
+	if !strings.Contains(snap.Error, "workspace") || strings.Contains(snap.Error, "本机") {
+		t.Fatalf("error = %q, want the host named and never this Mac", snap.Error)
+	}
+}
+
+// TestMobileGitHubSnapshotLocalGitMissing makes a missing local git a fatal
+// result for both the project root and an explicit repository, never a silent
+// no_remote or a transport error.
+func TestMobileGitHubSnapshotLocalGitMissing(t *testing.T) {
+	stubHostGitHubTools(t, testHostGH, "", nil, errors.New("未找到 git；已搜索：PATH"))
+	a := remoteGitTestApp(t)
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + strings.Join(spec.Argv, " ")}
+	}}
+	a.execOverride = exec
+
+	for _, repo := range []string{"", "/work/repoA"} {
+		snap, err := a.GitHubSnapshot("proj-1", repo)
+		if err != nil {
+			t.Fatalf("repo %q: %v, want a fatal result", repo, err)
+		}
+		if snap.ErrCode != "git_missing" {
+			t.Fatalf("repo %q error code = %q, want git_missing", repo, snap.ErrCode)
+		}
+		if !strings.Contains(snap.Error, "主机") || strings.Contains(snap.Error, "本机") {
+			t.Fatalf("repo %q error = %q, want the host named and never this Mac", repo, snap.Error)
+		}
+	}
+	if len(exec.specs) != 0 {
+		t.Fatalf("commands ran without git: %+v", exec.specs)
+	}
+}
+
+// TestMobileGitHubSnapshotProjectUnreadable distinguishes a project path the
+// host cannot enter from a checkout without a GitHub remote.
+func TestMobileGitHubSnapshotProjectUnreadable(t *testing.T) {
+	stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
+	a := remoteGitTestApp(t)
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		line := strings.Join(spec.Argv, " ")
+		switch {
+		case strings.HasSuffix(line, " -C /work --version"):
+			return hc.ExecResult{Code: testCode(128), Stderr: "fatal: cannot change to '/work'"}
+		case strings.HasPrefix(line, testHostGit+" "):
+			return hc.ExecResult{Code: testCode(128), Stderr: "fatal: cannot change to '/work'"}
+		default:
+			return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+		}
+	}}
+	a.execOverride = exec
+
+	snap, err := a.GitHubSnapshot("proj-1", "")
+	if err != nil {
+		t.Fatalf("an unreadable project became a transport error: %v", err)
+	}
+	if snap.ErrCode != "project_missing" {
+		t.Fatalf("error code = %q, want project_missing", snap.ErrCode)
+	}
+	if !strings.Contains(snap.Error, "/work") || !strings.Contains(snap.Error, "主机") ||
+		strings.Contains(snap.Error, "本机") {
+		t.Fatalf("error = %q, want the path and the host named, never this Mac", snap.Error)
+	}
+}
+
+// TestMobileGitHubSnapshotHostTextNeverNamesThisMac pins the wording of every
+// fatal state for a project this process serves: a client must read it as the
+// host's problem, never its own machine's.
+func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
+	t.Run("gh missing", func(t *testing.T) {
+		stubHostGitHubTools(t, "", testHostGit, errors.New("未找到 gh"), nil)
+		a := remoteGitTestApp(t)
+		a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+			line := strings.Join(spec.Argv, " ")
+			switch {
+			case spec.Argv[0] == "git":
+				return execOK(spec.Cwd + "\n")
+			case strings.Contains(line, " remote get-url origin"):
+				return execOK("git@github.com:o/repoA.git\n")
+			case strings.Contains(line, " branch --show-current"):
+				return execOK("main\n")
+			default:
+				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+			}
+		}}
+		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.ErrCode != "gh_missing" || !strings.Contains(snap.Error, "主机") ||
+			strings.Contains(snap.Error, "本机") {
+			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
+		}
+	})
+	t.Run("not logged in", func(t *testing.T) {
+		stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
+		a := remoteGitTestApp(t)
+		a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+			line := strings.Join(spec.Argv, " ")
+			switch {
+			case spec.Argv[0] == "git":
+				return execOK(spec.Cwd + "\n")
+			case strings.Contains(line, " remote get-url origin"):
+				return execOK("git@github.com:o/repoA.git\n")
+			case strings.Contains(line, " branch --show-current"):
+				return execOK("main\n")
+			case line == testHostGH+" api user":
+				return hc.ExecResult{Code: testCode(1), Stderr: "please run gh auth login"}
+			default:
+				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+			}
+		}}
+		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.ErrCode != "not_logged_in" || !strings.Contains(snap.Error, "主机") ||
+			strings.Contains(snap.Error, "本机") {
+			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
+		}
+	})
+	t.Run("no remote", func(t *testing.T) {
+		stubHostGitHubTools(t, testHostGH, testHostGit, nil, nil)
+		a := remoteGitTestApp(t)
+		a.execOverride = &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+			line := strings.Join(spec.Argv, " ")
+			switch {
+			case strings.HasSuffix(line, " -C /work --version"):
+				return execOK("git version 2.50.0\n")
+			case spec.Argv[0] == "git":
+				return execOK(spec.Cwd + "\n")
+			case strings.Contains(line, " remote get-url origin"):
+				return hc.ExecResult{Code: testCode(2), Stderr: "error: No such remote 'origin'"}
+			case strings.Contains(line, " branch --show-current"):
+				return execOK("main\n")
+			default:
+				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
+			}
+		}}
+		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.ErrCode != "no_remote" || !strings.Contains(snap.Error, "主机") ||
+			strings.Contains(snap.Error, "本机") {
+			t.Fatalf("state = %q %q, want the host named and never this Mac", snap.ErrCode, snap.Error)
+		}
+	})
 }
 
 // TestMobileGitHubSnapshotSectionErrorsStayIndependent pins the local

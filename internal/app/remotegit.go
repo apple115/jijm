@@ -100,7 +100,7 @@ func (a *App) remoteReadOnlyBadge(c *ui.Context, label, reason string) {
 		Radius(6).BorderWidth(0.5).BorderColor(t.Border).Label(label).Tooltip(reason).
 		Children(func() {
 			ui.Icon(c, iconLock).FontSize(10).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, "远端只读").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+			ui.Text(c, "远端只读").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().Shrink(0)
 		})
 }
 

@@ -26,7 +26,11 @@ func (a *App) filesMarkdownView(c *ui.Context, path, text string) {
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("files markdown view").Children(func() {
 		ui.Column(c).FillWidth().Padding(14, 18).Children(func() {
 			box := ui.Column(c).FillWidth()
-			o := &markdown.Options{Theme: &markdown.Theme{CodeFont: "monospace"}}
+			o := &markdown.Options{Theme: &markdown.Theme{
+				FontSize: textSize(textBody, 0),
+				CodeFont: "monospace",
+				CodeSize: markdownCodeSize(textSize(textBody, 0)),
+			}}
 			o.Theme.Font = a.fontFamily(fontBody)
 			o.Anchor = w.markdownAnchor
 			o.AnchorVersion = w.markdownAnchorVersion

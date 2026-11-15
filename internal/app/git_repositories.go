@@ -248,7 +248,7 @@ func (a *App) gitRepositorySelector(c *ui.Context) {
 			if rel, err := filepath.Rel(r.base.cwd, choice); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 				label = rel
 			}
-			ui.Text(c, label).SingleLine().Font("monospace").FontSize(12).Grow(1)
+			ui.Text(c, label).SingleLine().Font("monospace").FontSize(textSize(textCode, 0)).Grow(1)
 		})
 		sel.Popup(func(panel ui.Element) {
 			panel.Padding(4).Radius(6).Background(t.Surface).Border(0.5, t.Border)
@@ -257,7 +257,7 @@ func (a *App) gitRepositorySelector(c *ui.Context) {
 				if item.Highlighted() {
 					item.Background(t.SurfaceHover)
 				}
-				item.Children(func() { ui.Text(c, path).SingleLine().Font("monospace").FontSize(12) })
+				item.Children(func() { ui.Text(c, path).SingleLine().Font("monospace").FontSize(textSize(textCode, 0)) })
 			}
 		})
 		if sel.Trigger.Changed() {

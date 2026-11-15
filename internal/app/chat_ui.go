@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -97,7 +100,17 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.syncShellScope()
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneChatRowState()
+	if a.localDocs != nil {
+		// Pin the shown chat's document against LRU eviction; a remote chat
+		// id simply never matches a resident document. Not gated on switched:
+		// the restored startup chat is installed by assigning activeChatID
+		// first, so its first loadActiveMirror sees switched=false.
+		a.localDocs.SetActiveChatDoc(c.meta.ID)
+	}
 	if switched {
+		// Pictures belong to the chat that showed them; give the previous
+		// chat's decoded bytes back now rather than at the next eviction.
+		a.releaseChatImageCaches()
 		a.applyChatPanel(c, prev)
 	}
 	// The live link follows the active chat: a remote chat opens one, any
@@ -144,6 +157,12 @@ func (a *App) loadChats() { a.fetchChats(loadOnce) }
 // instance shows up without overriding local state every tick.
 func (a *App) refreshChats() { a.fetchChats(loadOnChange) }
 
+// refreshChatsThen reads the document like refreshChats and runs after on
+// the UI thread once the newest read has been installed. A workspace change
+// uses it so a queued executor turn starts under the mode the document just
+// brought, not the old one.
+func (a *App) refreshChatsThen(after func()) { a.fetchChatsThen(loadOnChange, after) }
+
 // reloadChats re-reads after a reconnect even when the version is
 // unchanged, then merges the result with the local list.
 func (a *App) reloadChats() { a.fetchChats(loadAlways) }
@@ -151,12 +170,27 @@ func (a *App) reloadChats() { a.fetchChats(loadAlways) }
 // fetchChats reads jijm.chats in the background. mode decides whether an
 // already loaded list is read again and whether an unchanged version is
 // installed anyway.
-func (a *App) fetchChats(mode docLoadMode) {
+func (a *App) fetchChats(mode docLoadMode) { a.fetchChatsThen(mode, nil) }
+
+// fetchChatsThen is fetchChats with a completion hook. A call that arrives
+// while a read is in flight is coalesced into one follow-up read, so a
+// document change during a load is not lost; after waits for that follow-up
+// too. All callbacks run on the UI thread.
+func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 	if a.chatsLoading {
+		if mode > a.chatsLoadAgain {
+			a.chatsLoadAgain = mode
+		}
+		if after != nil {
+			a.chatsLoadAfter = append(a.chatsLoadAfter, after)
+		}
 		return
 	}
 	client := a.docStore()
 	if client == nil || (mode == loadOnce && a.chatsLoaded) {
+		if after != nil {
+			after()
+		}
 		return
 	}
 	a.chatsLoading = true
@@ -170,7 +204,8 @@ func (a *App) fetchChats(mode docLoadMode) {
 		a.submit(func() {
 			if a.chatsLoadSeq != seq {
 				// A reconnect started a newer read; that read owns the
-				// loading flag and the document state.
+				// loading flag and the document state. Its completion runs
+				// the callbacks queued here.
 				return
 			}
 			a.chatsLoading = false
@@ -179,6 +214,7 @@ func (a *App) fetchChats(mode docLoadMode) {
 				// and its version belong to the old server; installing
 				// them would make the next write target the new server
 				// with old state.
+				a.finishChatsLoad(after)
 				return
 			}
 			if err != nil {
@@ -189,6 +225,7 @@ func (a *App) fetchChats(mode docLoadMode) {
 					a.chatsLoadErrShown = true
 					a.notify("读取聊天列表失败："+err.Error(), true)
 				}
+				a.finishChatsLoad(after)
 				return
 			}
 			a.chatsLoadErrShown = false
@@ -198,8 +235,35 @@ func (a *App) fetchChats(mode docLoadMode) {
 			case mode == loadAlways || version != a.chatsVersion:
 				a.applyReloadedChats(chats, version)
 			}
+			a.finishChatsLoad(after)
 		})
 	}()
+}
+
+// finishChatsLoad runs this read's completion hooks after any coalesced
+// follow-up read. The follow-up inherits the callbacks, so a workspace change
+// during a load still pumps only after its mode has been installed.
+func (a *App) finishChatsLoad(after func()) {
+	if after != nil {
+		a.chatsLoadAfter = append(a.chatsLoadAfter, after)
+	}
+	again := a.chatsLoadAgain
+	a.chatsLoadAgain = loadOnce
+	if again != loadOnce {
+		callbacks := a.chatsLoadAfter
+		a.chatsLoadAfter = nil
+		a.fetchChatsThen(again, func() {
+			for _, fn := range callbacks {
+				fn()
+			}
+		})
+		return
+	}
+	callbacks := a.chatsLoadAfter
+	a.chatsLoadAfter = nil
+	for _, fn := range callbacks {
+		fn()
+	}
 }
 
 // resetChatDocuments forgets what was read from the previous document
@@ -211,6 +275,8 @@ func (a *App) resetChatDocuments() {
 	a.chatsVersion = 0
 	a.chatsBaseline = nil
 	a.chatsLoading = false
+	a.chatsLoadAgain = loadOnce
+	a.chatsLoadAfter = nil
 	a.chatsSaving = false
 	a.chatsLoadErrShown = false
 	a.chatsSaveRetried = false
@@ -1260,43 +1326,449 @@ func chatDisclosureAngle(open bool) float32 {
 	return -90
 }
 
-// chatHeaderAge is the age a message or run group header shows: 刚刚 under
-// a minute, N 分钟前 under an hour, the clock time later the same day,
-// 昨天 14:32 for the day before, and a date before that. The absolute time
-// stays in chatAgeTip, so the header gains a few characters rather than a
-// second timestamp column. A zero time means the row recorded none.
+// chatHeaderAge is the one relative format a transcript timestamp uses:
+// now, 5m, 3h, 2d, 4w, 6mo, 1y. The absolute time stays in chatAgeTip, so
+// a tooltip can still name the exact moment. A zero time means the row
+// recorded none.
 func chatHeaderAge(at, now time.Time) string {
 	if at.IsZero() {
 		return ""
 	}
 	// A clock that jumped backwards must not read as a negative age; the
-	// row is still "just now".
-	at, now = at.Local(), now.Local()
+	// row is still "now".
 	if at.After(now) {
 		at = now
 	}
-	age := now.Sub(at)
+	return relativeTime(at.Unix(), now)
+}
+
+// chatToolVerbName is the raw tool name with a fallback, for the expanded
+// row's heading. It is a name, not a sentence.
+func chatToolVerbName(item ChatItem) string {
+	if name := strings.TrimSpace(item.ToolName); name != "" {
+		return name
+	}
+	return "tool"
+}
+
+// chatToolFoldLine is one tool call's collapsed line: the verb and a short
+// target. Bash speaks its command; every other tool names what it acted on.
+func chatToolFoldLine(item ChatItem) string {
+	verb := chatToolVerbName(item)
+	if strings.EqualFold(verb, "Bash") {
+		if command := chatOutboxFirstLine(chatToolCommand(item)); command != "" {
+			return command
+		}
+	}
+	target := chatToolTarget(item)
+	if target == "" || target == verb {
+		return verb
+	}
+	return verb + " · " + target
+}
+
+// chatToolRowFoldLine is a lone call's line with its own duration.
+func chatToolRowFoldLine(item ChatItem) string {
+	line := chatToolFoldLine(item)
+	if duration := chatToolDuration([]ChatItem{item}); duration != "" {
+		line += " · " + duration
+	}
+	return line
+}
+
+// chatToolGroupFoldLine is a folded run's line: the last call says what the
+// run was doing, the count says how many steps it took, and the span says
+// how long it ran. A run with no final duration simply omits it.
+func chatToolGroupFoldLine(tools []ChatItem) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	line := chatToolFoldLine(tools[len(tools)-1])
+	if len(tools) > 1 {
+		line += fmt.Sprintf(" · %d 步", len(tools))
+	}
+	if duration := chatToolDuration(tools); duration != "" {
+		line += " · " + duration
+	}
+	return line
+}
+
+// chatToolCommand is the Bash command itself. The raw input keeps the whole
+// command even when the stored detail line was shortened for the document.
+func chatToolCommand(item ChatItem) string {
+	if command, ok := chatToolInputString(item, "command"); ok {
+		return command
+	}
+	return strings.TrimSpace(item.ToolDetail)
+}
+
+// chatToolTarget is the short object of a non-Bash call: a basename, a
+// pattern, a description, or the first file the row already tracked. Raw
+// JSON never becomes the target.
+func chatToolTarget(item ChatItem) string {
+	if strings.EqualFold(item.ToolName, "Bash") {
+		return ""
+	}
+	if path, ok := chatToolInputString(item, "file_path", "notebook_path", "path"); ok {
+		return chatToolTargetBase(path)
+	}
+	if value, ok := chatToolInputString(item, "pattern", "query"); ok {
+		return truncate(chatOutboxFirstLine(value), 48)
+	}
+	if value, ok := chatToolInputString(item, "url"); ok {
+		return truncate(chatToolURLTarget(value), 48)
+	}
+	if value, ok := chatToolInputString(item, "command"); ok {
+		return truncate(chatOutboxFirstLine(value), 72)
+	}
+	if value, ok := chatToolInputString(item, "description", "subject", "prompt"); ok {
+		return truncate(chatOutboxFirstLine(value), 60)
+	}
+	if detail := chatOutboxFirstLine(item.ToolDetail); detail != "" && !strings.HasPrefix(detail, "{") {
+		if strings.ContainsAny(detail, `/\`) {
+			return chatToolTargetBase(detail)
+		}
+		return truncate(detail, 60)
+	}
+	for _, file := range item.Files {
+		if file.path != "" {
+			return chatToolTargetBase(file.path)
+		}
+	}
+	return ""
+}
+
+// chatToolTargetBase names a file by its basename. An index or instruction
+// file is better named by its folder: reading a worktree's README is about
+// the worktree, not the word README.
+func chatToolTargetBase(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	base := filepath.Base(path)
+	if base == "." || base == string(filepath.Separator) || base == "" {
+		return ""
+	}
+	if chatToolIndexFile(base) {
+		if dir := filepath.Base(filepath.Dir(path)); dir != "." && dir != string(filepath.Separator) && dir != "" {
+			return truncate(chatToolTargetDir(dir), 48)
+		}
+	}
+	return truncate(base, 48)
+}
+
+// chatToolTargetDir shortens a Claude worktree folder to the worktree's own
+// name: ...--claude-worktrees-ipad-sketch-works reads as ipad-sketch-works.
+func chatToolTargetDir(dir string) string {
+	const marker = "--claude-worktrees-"
+	if i := strings.LastIndex(dir, marker); i >= 0 {
+		if rest := strings.TrimSpace(dir[i+len(marker):]); rest != "" {
+			return rest
+		}
+	}
+	return dir
+}
+
+func chatToolIndexFile(name string) bool {
+	switch strings.ToLower(name) {
+	case "readme", "readme.md", "skill.md", "claude.md", "agents.md":
+		return true
+	}
+	return false
+}
+
+// chatToolURLTarget keeps the last path segment of a URL, which is the part
+// a person recognizes; a bare host stays whole.
+func chatToolURLTarget(raw string) string {
+	value := strings.TrimSpace(raw)
+	if i := strings.Index(value, "://"); i >= 0 {
+		value = value[i+3:]
+	}
+	if i := strings.IndexAny(value, "?#"); i >= 0 {
+		value = value[:i]
+	}
+	value = strings.TrimSuffix(value, "/")
+	parts := strings.Split(value, "/")
+	if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+		return last
+	}
+	return value
+}
+
+// chatToolInputObject parses the call's input. The raw input is complete;
+// the detail line is the fallback for an older row.
+func chatToolInputObject(item ChatItem) map[string]any {
+	if len(item.ToolInput) > 0 {
+		var object map[string]any
+		if json.Unmarshal(item.ToolInput, &object) == nil {
+			return object
+		}
+	}
+	detail := strings.TrimSpace(item.ToolDetail)
+	if strings.HasPrefix(detail, "{") {
+		var object map[string]any
+		if json.Unmarshal([]byte(detail), &object) == nil {
+			return object
+		}
+	}
+	return nil
+}
+
+func chatToolInputString(item ChatItem, keys ...string) (string, bool) {
+	object := chatToolInputObject(item)
+	for _, key := range keys {
+		if value, ok := object[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value), true
+		}
+	}
+	return "", false
+}
+
+// chatToolRawInput is the complete input as indented JSON, for the expanded
+// row only.
+func chatToolRawInput(item ChatItem) string {
+	var raw []byte
+	if len(item.ToolInput) > 0 {
+		raw = item.ToolInput
+	} else if detail := strings.TrimSpace(item.ToolDetail); strings.HasPrefix(detail, "{") {
+		raw = []byte(detail)
+	}
+	if len(raw) == 0 {
+		return ""
+	}
+	var buf bytes.Buffer
+	if json.Indent(&buf, raw, "", "  ") != nil {
+		return strings.TrimSpace(string(raw))
+	}
+	return strings.TrimSpace(buf.String())
+}
+
+// chatToolDuration is the span a call or a folded run took. A run with a
+// call still working, or a row whose result recorded no finish time, has no
+// final duration and draws none rather than guessing one.
+func chatToolDuration(tools []ChatItem) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	for _, tool := range tools {
+		if !tool.ToolDone {
+			return ""
+		}
+	}
+	start := tools[0].Time
+	end := tools[len(tools)-1].ToolEnd
+	if start.IsZero() || end.IsZero() || end.Before(start) {
+		return ""
+	}
+	return chatDurationLabel(end.Sub(start))
+}
+
+// chatDurationLabel is the compact duration a fold line shows: 0.4s, 12s,
+// 13m, 2h, 3d. It never invents a unit it does not have.
+func chatDurationLabel(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
 	switch {
-	case age < time.Minute:
-		return "刚刚"
-	case age < time.Hour:
-		return fmt.Sprintf("%d 分钟前", int(age/time.Minute))
+	case d < time.Second:
+		ms := d.Milliseconds()
+		if ms < 100 {
+			ms = 100
+		}
+		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
 	}
-	ay, am, ad := at.Date()
-	ny, nm, nd := now.Date()
-	if ay == ny && am == nm && ad == nd {
-		return at.Format("15:04")
+}
+
+// chatToolFailureLine is the one command a failure card names: Bash keeps
+// its command word, every other tool its verb and target.
+func chatToolFailureLine(tools []ChatItem) string {
+	for _, tool := range tools {
+		if !tool.ToolDone || tool.ToolOK {
+			continue
+		}
+		if strings.EqualFold(tool.ToolName, "Bash") {
+			if command := chatOutboxFirstLine(chatToolCommand(tool)); command != "" {
+				return "Bash " + command
+			}
+		}
+		if line := chatToolFoldLine(tool); line != "" {
+			return line
+		}
 	}
-	// Yesterday is the calendar day before, not twenty-four hours ago: a
-	// message at 23:50 is still yesterday's at 00:10.
-	yy, ym, yd := now.AddDate(0, 0, -1).Date()
-	if ay == yy && am == ym && ad == yd {
-		return "昨天 " + at.Format("15:04")
+	return ""
+}
+
+// chatToolFailureTime is the first failed call's start, so the card's age
+// matches the failure it names.
+func chatToolFailureTime(tools []ChatItem) time.Time {
+	for _, tool := range tools {
+		if tool.ToolDone && !tool.ToolOK && !tool.Time.IsZero() {
+			return tool.Time
+		}
 	}
-	if ay == ny {
-		return fmt.Sprintf("%d月%d日", int(am), ad)
+	return time.Time{}
+}
+
+// chatToolStateLabel is the expanded row's state word. Success says
+// nothing: a quiet row is the success signal.
+func chatToolStateLabel(item ChatItem) string {
+	switch {
+	case !item.ToolDone && item.ToolUnknown:
+		return "状态未知"
+	case !item.ToolDone:
+		return "运行中"
+	case !item.ToolOK:
+		return "失败"
+	default:
+		return ""
 	}
-	return at.Format("2006-01-02")
+}
+
+func chatToolStateColor(t *ui.Theme, item ChatItem) ui.Color {
+	if item.ToolDone && !item.ToolOK {
+		return t.Danger
+	}
+	return t.TextMuted
+}
+
+// chatParkedEvent is a raw [event] parked wait turn translated into the
+// words the transcript shows. Raw stays available for the tooltip.
+type chatParkedEvent struct {
+	Name   string
+	State  string
+	Failed bool
+	Raw    string
+}
+
+// chatParkedEventOf recognizes the supervisor's parked-wait turn. The
+// generated text is the contract with park_wake.go; a line with the prefix
+// but an unexpected shape is still a machine event, never person prose.
+func chatParkedEventOf(text string) (chatParkedEvent, bool) {
+	raw := strings.TrimSpace(text)
+	const prefix = "[event] parked wait "
+	if !strings.HasPrefix(raw, prefix) {
+		return chatParkedEvent{}, false
+	}
+	rest := raw[len(prefix):]
+	var address, state string
+	switch {
+	case strings.Contains(rest, " is "):
+		if i := strings.Index(rest, " is "); i > 0 {
+			address = strings.TrimSpace(rest[:i])
+			after := rest[i+len(" is "):]
+			if j := strings.Index(after, " (turn "); j >= 0 {
+				state = after[:j]
+			} else if j := strings.IndexByte(after, '.'); j >= 0 {
+				state = after[:j]
+			}
+		}
+	case strings.Contains(rest, " ended turn "):
+		if i := strings.Index(rest, " ended turn "); i > 0 {
+			address = strings.TrimSpace(rest[:i])
+			after := rest[i+len(" ended turn "):]
+			if j := strings.Index(after, " ("); j >= 0 {
+				state = after[j+2:]
+				if k := strings.IndexByte(state, ')'); k >= 0 {
+					state = state[:k]
+				}
+			}
+		}
+	default:
+		if i := strings.IndexByte(rest, ' '); i > 0 {
+			address = strings.TrimSpace(rest[:i])
+		}
+	}
+
+	name := ""
+	if i := strings.Index(rest, " Name: "); i >= 0 {
+		name = rest[i+len(" Name: "):]
+		if j := strings.Index(name, ". Read the resource first"); j >= 0 {
+			name = name[:j]
+		} else if j := strings.IndexByte(name, '.'); j >= 0 {
+			name = name[:j]
+		}
+		name = strings.TrimSpace(name)
+	}
+	if name == "" {
+		name = address
+	}
+	if name == "" {
+		name = "worker"
+	}
+	label, failed := chatParkedStateLabel(state)
+	return chatParkedEvent{Name: name, State: label, Failed: failed, Raw: raw}, true
+}
+
+// chatParkedStateLabel maps the supervisor's state word onto the product's.
+// A turn that reports no state still says it ended.
+func chatParkedStateLabel(state string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "done", "finished", "complete", "completed", "success", "succeeded", "ok":
+		return "完成", false
+	case "error", "failed", "failure", "interrupted":
+		return "失败", true
+	case "lost":
+		return "已丢失", true
+	case "removed":
+		return "已移除", true
+	case "blocked", "waiting", "needs_input":
+		return "等待", false
+	case "working", "running":
+		return "运行中", false
+	case "":
+		return "已结束", false
+	default:
+		return state, false
+	}
+}
+
+func chatParkedEventColor(t *ui.Theme, ev chatParkedEvent) ui.Color {
+	switch {
+	case ev.Failed:
+		return t.Danger
+	case ev.State == "运行中" || ev.State == "等待":
+		return t.Warning
+	default:
+		return t.TextMuted
+	}
+}
+
+// chatRunStateLabel names a worker's state in the transcript's vocabulary.
+func chatRunStateLabel(r Run) string {
+	if r.Status == "blocked" {
+		switch r.StatusKind {
+		case "permission":
+			return "等待批准"
+		case "question":
+			return "等待回答"
+		case "auth":
+			return "等待登录"
+		}
+		return "阻塞"
+	}
+	switch r.Status {
+	case "working":
+		return "运行中"
+	case "done":
+		return "完成"
+	case "error":
+		return "失败"
+	case "lost":
+		return "已丢失"
+	case "removed":
+		return "已移除"
+	default:
+		return "未知"
+	}
 }
 
 // chatAgeTip is the hover text behind chatHeaderAge: the absolute local

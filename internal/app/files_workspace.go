@@ -287,7 +287,7 @@ func (a *App) filesDocumentBar(c *ui.Context) {
 			default:
 				ui.Icon(c, iconCheck).FontSize(12).TextColor(t.Success).Label("files saved").Tooltip("已保存")
 			}
-			ui.Text(c, state+" · "+host).FontSize(12).TextColor(t.TextMuted).SingleLine().
+			ui.Text(c, state+" · "+host).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
 				Grow(1).MinWidth(0).Tooltip(w.document.path)
 		})
 		if a.files.req.diff == nil && filesMarkdownPath(w.document.path) {
@@ -315,7 +315,7 @@ func (a *App) filesNotices(c *ui.Context) {
 	if a.files.notice != "" {
 		ui.Row(c).Padding(5, 12).Gap(6).AlignItems(ui.Center).Label("files notice").Children(func() {
 			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, a.files.notice).FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, a.files.notice).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 				SingleLine().Grow(1).MinWidth(0).Tooltip(a.files.notice)
 		})
 	}
@@ -326,12 +326,12 @@ func (a *App) filesNotices(c *ui.Context) {
 			if path == "" {
 				path = w.next.dir
 			}
-			ui.Text(c, path).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(w.next.target.on + ":" + path)
+			ui.Text(c, path).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(w.next.target.on + ":" + path)
 			filesIconButton(c, iconEsc, "cancel file navigation", "取消切换并保留草稿", w.saving, func() { w.next = nil })
 		})
 	}
 	if w.saveErr != "" {
-		ui.Text(c, w.saveErr).FontSize(12).TextColor(t.Danger).Padding(5, 12).
+		ui.Text(c, w.saveErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Padding(5, 12).
 			Tooltip(w.saveErr).Label("files save error")
 	}
 	if w.discardPrompt != nil && (!w.discardPrompt.matches(w.document) || !w.dirty() || w.saving) {
@@ -352,7 +352,7 @@ func (a *App) filesDiscardConfirm(c *ui.Context) {
 	ui.Row(c).FillWidth().Padding(5, 12).Gap(6).AlignItems(ui.Center).
 		Label("files discard confirm").Children(func() {
 		ui.Icon(c, iconAlert).FontSize(13).TextColor(t.Warning).Tooltip("未保存的修改将被丢弃")
-		ui.Text(c, "丢弃未保存的修改？").FontSize(12).TextColor(t.Text).
+		ui.Text(c, "丢弃未保存的修改？").FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 			SingleLine().Grow(1).MinWidth(0)
 		actionButton(c, actionNeutral, "取消", "cancel file discard", "保留草稿", false, a.cancelFilesDiscard).AutoFocus()
 		actionButton(c, actionDanger, "丢弃", "confirm file discard", "丢弃草稿并重新加载", false, a.confirmFilesDiscard)
@@ -370,7 +370,7 @@ func (a *App) filesSearchRow(c *ui.Context) {
 			BorderWidth(0.5).BorderColor(t.Border).Radius(6).
 			Background(raisedSurface(t)).Label("files search field").Children(func() {
 			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(12).
+			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(textSize(textInterface, 0)).
 				Label("files search").Placeholder("搜索文件名或内容").TextColor(t.Text).
 				Tooltip("匹配文件名；同时扫描 UTF-8 文本内容（单文件 ≤128 KiB）")
 			if w.focusSearch {
@@ -387,7 +387,7 @@ func (a *App) filesSearchRow(c *ui.Context) {
 			if in.Submitted() {
 				a.searchFiles()
 			}
-			ui.Text(c, "⌘F").Font("monospace").FontSize(10.5).TextColor(t.TextMuted).
+			ui.Text(c, "⌘F").Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
 				Padding(1, 4).Radius(4).Background(t.Surface).
 				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 		})
@@ -449,7 +449,7 @@ func (a *App) filesEditorView(c *ui.Context, path, text string, readOnly bool, l
 			NoFolding:      true,
 			NoIndentGuides: true,
 			NoActiveLine:   true,
-			Font:           ui.Font{Family: "monospace", Size: 12},
+			Font:           ui.Font{Family: "monospace", Size: textSize(textCode, 0)},
 			Label:          label,
 			Theme:          filesEditorTheme(t),
 			OnInput:        a.filesEditorKeys,
@@ -589,7 +589,7 @@ func filesMatchPattern(query string) *regexp.Regexp {
 // color with the matched text tinted by the accent's soft wash, as the
 // artboard highlights it.
 func filesSnippetSpans(t *ui.Theme, snippet string, pattern *regexp.Regexp) []ui.Span {
-	base := ui.Span{Font: "monospace", Size: 12, Color: t.TextMuted}
+	base := ui.Span{Font: "monospace", Size: textSize(textCode, 0), Color: t.TextMuted}
 	if snippet == "" {
 		return nil
 	}
@@ -633,9 +633,9 @@ func filesSearchGroupHead(c *ui.Context, row filesSearchRow, t *ui.Theme) {
 		Background(t.Surface).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 		Label("file result group " + row.name).Tooltip(row.path).Children(func() {
 		ui.Icon(c, iconFile).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, row.name).Font("monospace").FontSize(11.5).TextColor(t.Text).
+		ui.Text(c, row.name).Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(t.Text).
 			SingleLine().Grow(1).MinWidth(0)
-		ui.Text(c, fmt.Sprintf("%d", row.count)).Font("monospace").FontSize(10.5).
+		ui.Text(c, fmt.Sprintf("%d", row.count)).Font("monospace").FontSize(textSize(textCode, -1.5)).
 			TextColor(t.TextMuted).Shrink(0).Tooltip("该文件的匹配数")
 	})
 }
@@ -665,7 +665,7 @@ func filesSearchHitRow(c *ui.Context, row filesSearchRow, hit filesHit, selected
 			ui.Box(c).Width(2).FillHeight().Background(t.Accent).Shrink(0)
 		}
 		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, line).Font("monospace").FontSize(11).TextColor(lineColor).
+			ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, -1)).TextColor(lineColor).
 				Width(42).TextAlign(ui.End).Shrink(0)
 			ui.RichText(c, filesSnippetSpans(t, snippet, pattern)...).SingleLine().
 				Grow(1).MinWidth(0)
@@ -682,8 +682,8 @@ func (a *App) filesSearchResults(c *ui.Context) {
 		ui.Row(c).Height(30).FillWidth().Padding(0, 14).Gap(6).AlignItems(ui.Center).
 			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 			Label("files search results head").Children(func() {
-			ui.Text(c, "搜索结果").FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, fmt.Sprintf("%d", len(w.hits))).Font("monospace").FontSize(11).
+			ui.Text(c, "搜索结果").FontSize(textSize(textInterface, -0.5)).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, fmt.Sprintf("%d", len(w.hits))).Font("monospace").FontSize(textSize(textCode, -1)).
 				TextColor(t.TextMuted).Shrink(0).Tooltip("搜索结果数")
 			if w.searching {
 				a.spinner(c, "files searching", t.TextMuted)
@@ -718,7 +718,7 @@ func (a *App) filesSearchResults(c *ui.Context) {
 			})
 		})
 		if w.searchErr != "" {
-			ui.Text(c, w.searchErr).FontSize(12).TextColor(t.Danger).Padding(6, 14).
+			ui.Text(c, w.searchErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Padding(6, 14).
 				Tooltip(w.searchErr)
 			return
 		}
@@ -729,7 +729,7 @@ func (a *App) filesSearchResults(c *ui.Context) {
 				if w.searching {
 					message = "正在搜索…"
 				}
-				ui.Text(c, message).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, message).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			})
 			return
 		}

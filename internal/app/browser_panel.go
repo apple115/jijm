@@ -1126,7 +1126,7 @@ func (a *App) browserTabStrip(c *ui.Context) {
 					}
 					label := ui.ButtonBase(c).Padding(4, 6).Label("browser tab " + strconv.Itoa(i)).
 						Tooltip(browserTabTip(tab)).Children(func() {
-						ui.Text(c, labels[i]).FontSize(12).SingleLine().TextColor(color)
+						ui.Text(c, labels[i]).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(color)
 					})
 					if active {
 						label.BorderWidth(0, 0, 1, 0).BorderColor(t.Accent)
@@ -1279,11 +1279,11 @@ func (a *App) browserErrorState(c *ui.Context) {
 	err := tab.err
 	ui.Row(c).Gap(8).Padding(8, 12).FillWidth().AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-		ui.Text(c, err).FontSize(12).TextColor(t.Danger).
+		ui.Text(c, err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().Grow(1).MinWidth(0).Tooltip(err)
 		b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("retry browser").
 			Tooltip("重新加载此页").Children(func() {
-			ui.Text(c, "重试").FontSize(12).TextColor(t.Danger)
+			ui.Text(c, "重试").FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
 		})
 		b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 		if b.Hovered() {
@@ -1302,9 +1302,9 @@ func (a *App) browserEmptyState(c *ui.Context, title, hint string) {
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconGlobe).FontSize(26).TextColor(t.TextMuted).
 			Label("no browser page").Tooltip(hint)
-		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(hint)
+		ui.Text(c, title).FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip(hint)
 		if hint != "" {
-			ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(hint)
+			ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Tooltip(hint)
 		}
 	})
 }

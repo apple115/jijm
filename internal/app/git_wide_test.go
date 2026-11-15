@@ -74,12 +74,15 @@ func TestGitSinglePageAtEveryInspectorWidth(t *testing.T) {
 			t.Fatalf("width %v: single page body missing: %v", width, tt.Texts())
 		}
 		gitAssertNoSplit(t, tt, fmt.Sprintf("changes at %v", width))
-		tabs, ok := tt.Find("git tabs")
-		if !ok {
-			t.Fatalf("width %v: tab bar missing", width)
+		if _, ok := tt.Find("git tabs"); ok {
+			t.Fatalf("width %v: the separate tab row is still rendered", width)
 		}
-		if math.Abs(float64(tabs.W-body.W)) > 1 {
-			t.Errorf("width %v: tab bar %v does not span the body %v", width, tabs.W, body.W)
+		rail, ok := tt.Find("tool rail")
+		if !ok {
+			t.Fatalf("width %v: the tool rail is missing", width)
+		}
+		if math.Abs(float64(rail.W-toolRailWidth)) > 1 {
+			t.Errorf("width %v: rail %v does not keep its %v DIP width", width, rail.W, toolRailWidth)
 		}
 		list, ok := tt.Find("git change list")
 		if !ok {
@@ -220,7 +223,7 @@ func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 	a.inspector.width = 380
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git history"); err != nil {
+	if err := tt.Click("rail history"); err != nil {
 		t.Fatalf("history tab: %v", err)
 	}
 	tt.Frame()
@@ -264,7 +267,7 @@ func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 
 	// Selecting a file clears the commit, and the change page opens that
 	// file's patch inline.
-	if err := tt.Click("git changes"); err != nil {
+	if err := tt.Click("rail changes"); err != nil {
 		t.Fatalf("changes tab: %v", err)
 	}
 	tt.Frame()
@@ -280,7 +283,7 @@ func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 	}
 
 	// Selecting a commit clears the file in turn.
-	if err := tt.Click("git history"); err != nil {
+	if err := tt.Click("rail history"); err != nil {
 		t.Fatalf("history tab again: %v", err)
 	}
 	tt.Frame()
@@ -313,7 +316,7 @@ func TestGitHistoryWideStaysSingleColumn(t *testing.T) {
 	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git history"); err != nil {
+	if err := tt.Click("rail history"); err != nil {
 		t.Fatalf("history tab: %v", err)
 	}
 	tt.Frame()
@@ -345,8 +348,9 @@ func TestGitWorktreeOnlyHidesRepositorySelector(t *testing.T) {
 	if _, ok := tt.Find("git repository"); ok {
 		t.Errorf("repository selector repeats the worktree list: %v", tt.Texts())
 	}
-	if _, ok := tt.Find("worktree"); !ok {
-		t.Fatalf("worktree selector missing: %v", tt.Texts())
+	openGitOverflow(t, tt)
+	if _, ok := tt.Find("worktree " + base.cwd); !ok {
+		t.Fatalf("worktree targets missing from the overflow: %v", tt.Texts())
 	}
 	// A repository outside the worktree list keeps the picker.
 	a.git.repositories.paths = append(a.git.repositories.paths, base.cwd+"/services/api")
@@ -384,9 +388,6 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 		if _, ok := tt.Find("git repository"); ok {
 			t.Errorf("width %v: single repository selector rendered", width)
 		}
-		if _, ok := tt.Find("worktree"); !ok {
-			t.Errorf("width %v: worktree selector missing its create entry point", width)
-		}
 		if n := countMain(); n != 1 {
 			t.Errorf("width %v: branch label appears %d times: %v", width, n, tt.Texts())
 		}
@@ -395,6 +396,14 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 		}
 		gitAssertNoSplit(t, tt, "single target")
 	}
+	// The overflow still holds the one worktree and the create entry point.
+	openGitOverflow(t, tt)
+	if _, ok := tt.Find("worktree " + base.cwd); !ok {
+		t.Errorf("worktree target missing from the overflow: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("new worktree"); !ok {
+		t.Errorf("worktree create entry point missing from the overflow: %v", tt.Texts())
+	}
 }
 
 func TestGitHistoryGraphRowsAreContinuous(t *testing.T) {
@@ -402,7 +411,7 @@ func TestGitHistoryGraphRowsAreContinuous(t *testing.T) {
 	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("git history"); err != nil {
+	if err := tt.Click("rail history"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -479,28 +488,31 @@ func gitFourWorktreeFixture() *App {
 	return a
 }
 
-// The selector names every worktree with its folder glyph, its name and a
-// chevron, marks the current one, and each popup row carries the branch a
-// switch would land on.
+// The overflow names every worktree with its folder glyph and branch, marks
+// the current one, and each row carries the branch a switch would land on.
 func TestGitWorktreeSelectorFourWorktreesSwitches(t *testing.T) {
 	a := gitFourWorktreeFixture()
 	base, _ := a.gitBaseTarget()
 	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if _, ok := tt.Find("worktree"); !ok {
-		t.Fatalf("worktree selector missing: %v", tt.Texts())
+	for _, path := range []string{
+		base.cwd, base.cwd + "/wt/relay-go", base.cwd + "/wt/relay-ios", base.cwd + "/wt/relay-worker",
+	} {
+		if _, ok := tt.Find("worktree " + path); ok {
+			t.Fatalf("worktree %q is visible before the overflow opens", path)
+		}
 	}
-	if err := tt.Click("worktree"); err != nil {
-		t.Fatalf("open worktree popup: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	for _, want := range []string{
-		"relay-go", "relay-ios", "relay-worker",
+		"worktree " + base.cwd,
+		"worktree " + base.cwd + "/wt/relay-go",
+		"worktree " + base.cwd + "/wt/relay-ios",
+		"worktree " + base.cwd + "/wt/relay-worker",
 		"feat/relay-go", "feat/relay-ios", "feat/relay-worker",
 	} {
 		if _, ok := tt.Find(want); !ok {
-			t.Errorf("worktree popup row %q missing: %v", want, tt.Texts())
+			t.Errorf("worktree overflow row %q missing: %v", want, tt.Texts())
 		}
 	}
 	current := 0
@@ -512,7 +524,7 @@ func TestGitWorktreeSelectorFourWorktreesSwitches(t *testing.T) {
 	if current != 1 {
 		t.Errorf("current worktree is marked %d times, want once: %v", current, tt.Texts())
 	}
-	if err := tt.Click("relay-go"); err != nil {
+	if err := tt.Click("worktree " + base.cwd + "/wt/relay-go"); err != nil {
 		t.Fatalf("worktree row click: %v", err)
 	}
 	target, ok := a.gitTarget()

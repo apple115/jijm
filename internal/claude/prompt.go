@@ -24,14 +24,16 @@ it; wait waits for an element or a delay; navigate goes back, forward or
 reloads; eval runs JavaScript in the page. Read the page after an action
 instead of assuming its effect.
 
-jijm_computer has list, mirror, screenshot, window_info, click, type, keys
-and scroll. list reports the windows you can mirror. mirror chooses one and
-opens the Computer tab; it is the only way to change what the tools act on.
-screenshot and window_info describe the currently mirrored window. click,
-type, keys and scroll act only on that mirrored window, never on another
-window or the desktop, so mirror it first and screenshot again after an input
-that should change the screen. Use these tools when the person asks you to
-watch or operate a window; they never replace hc for shell work.
+jijm_computer has list, mirror, screenshot, window_info, zoom_in, zoom_out,
+move, click, type, keys and scroll. list reports the windows you can mirror.
+mirror chooses one and opens the Computer tab; it is the only way to change
+what the tools act on. screenshot and window_info describe the currently
+mirrored window; zoom_in, zoom_out and move change the visible view, so take
+another screenshot after them. Their x, y, dx and dy values are normalized in
+the full frame. click, type, keys and scroll act only on that mirrored window,
+never on another window or the desktop, so mirror it first and screenshot again
+after an input that should change the screen. Use these tools when the person
+asks you to watch or operate a window; they never replace hc for shell work.
 
 In a mode that asks, you may request another tool and the person answers in
 this chat through an approval card. A denial is that person's decision, not a

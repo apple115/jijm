@@ -365,7 +365,7 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(3, 4).Radius(4).
 				Label("chat file " + ref.path).Tooltip(origin.target.on + ":" + resolvedChatFile(origin.target.root, ref.path)).Children(func() {
 				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, label).Font("monospace").FontSize(12).SingleLine().Grow(1)
+				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().Grow(1)
 			})
 			if b.Hovered() {
 				b.Background(t.SurfaceHover)
@@ -377,8 +377,8 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 				b := ui.ButtonBase(c).Gap(5).Padding(3, 4).Radius(4).Label("chat tool diff " + ref.path).
 					Tooltip("本次工具改动，按次累计；不代表工作区净差异").Children(func() {
 					ui.Icon(c, iconChatDiff).FontSize(12).TextColor(t.TextMuted)
-					ui.Text(c, fmt.Sprintf("+%d", ref.added)).FontSize(12).TextColor(t.Success)
-					ui.Text(c, fmt.Sprintf("-%d", ref.deleted)).FontSize(12).TextColor(t.Danger)
+					ui.Text(c, fmt.Sprintf("+%d", ref.added)).FontSize(textSize(textInterface, 0)).TextColor(t.Success)
+					ui.Text(c, fmt.Sprintf("-%d", ref.deleted)).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
 				})
 				if b.Clicked() {
 					a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
@@ -388,7 +388,7 @@ func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFile
 				// The diff chip is gone because the combined patch passed
 				// the limit. Without this word the file row would look like
 				// a read and hide that an edit happened.
-				ui.Text(c, "差异过大").FontSize(12).TextColor(t.TextMuted).Shrink(0).
+				ui.Text(c, "差异过大").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0).
 					Tooltip("本次工具改动超过显示上限，未保留完整差异；可在检查器中查看工作区差异")
 			}
 			if !ref.dir {
@@ -423,7 +423,7 @@ func (a *App) chatFileRowsMore(c *ui.Context, id string, hidden int, open bool) 
 		}
 		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).
 			Rotate(chatDisclosureAngle(open)).Shrink(0)
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 	if trigger.Hovered() {
 		trigger.Background(t.SurfaceHover)

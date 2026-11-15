@@ -181,6 +181,10 @@ type Backend interface {
 	ResolveApproval(chatID string, permissionID int, allow bool) error
 	AnswerQuestion(chatID string, permissionID int, answers map[string]string) error
 	Interrupt(runID string) error
+	// InterruptChat interrupts the current turn of one chat's own sidecar,
+	// leaving its workers alive. It is the remote equivalent of the
+	// desktop's stop control; Interrupt only interrupts a worker run.
+	InterruptChat(chatID string) error
 	SendRunKeys(runID string, keys []string) error
 	Terminal(runID string) (TerminalText, bool)
 	RequestTerminal(runID string)
@@ -2569,6 +2573,25 @@ func (c *conn) handleRequest(req request) {
 		}
 		var callErr error
 		if !s.callUI(func() { callErr = s.backend.Send(params.ChatID, params.Text, params.ItemID, params.Images) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.interrupt":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = s.backend.InterruptChat(params.ChatID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}

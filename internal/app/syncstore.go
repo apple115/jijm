@@ -294,6 +294,8 @@ func (s *localDocsService) syncApplyChatLocked(chatID, docID string, ops []doc.O
 	if err != nil {
 		return err
 	}
+	hadPending := len(chat.PendingOps()) > 0
+	execChanged := false
 	pending := make(map[syncOpKey]bool)
 	for _, op := range chat.PendingOps() {
 		pending[syncOpKey{device: op.Device, seq: op.Seq}] = true
@@ -301,6 +303,9 @@ func (s *localDocsService) syncApplyChatLocked(chatID, docID string, ops []doc.O
 	for _, op := range ops {
 		if err := checkSyncOp(op, docID); err != nil {
 			return fmt.Errorf("app: sync chat %s: %w", chatID, err)
+		}
+		if op.Type == "item.exec" || op.Type == "item.retry" {
+			execChanged = true
 		}
 		key := syncOpKey{device: op.Device, seq: op.Seq}
 		if op.Seq <= chat.VV[op.Device] || pending[key] {
@@ -324,6 +329,11 @@ func (s *localDocsService) syncApplyChatLocked(chatID, docID string, ops []doc.O
 		s.noteChatOpLocked(chatID, op)
 	}
 	s.maybeCompactChatLocked(chatID)
+	if execChanged || hadPending {
+		// A gap op that filled can carry a waiting_blob state, and an exec
+		// op changes it directly; refresh the blob wait index (design 5.5).
+		s.reindexChatBlobWaitsLocked(chatID)
+	}
 	return nil
 }
 
@@ -477,11 +487,13 @@ func (s *localDocsService) syncImportChatLocked(chatID string, data json.RawMess
 	if err := s.store.CompactChat(&snapshot); err != nil {
 		return fmt.Errorf("app: persist chat %s snapshot: %w", chatID, err)
 	}
-	s.chats[chatID] = &snapshot
-	s.observeChat(&snapshot)
 	pending := snapshot.PendingOps()
 	s.chatOps[chatID] = len(pending)
 	s.chatBytes[chatID] = localOpsBytes(pending)
+	// Register through the shared path so the imported document is touched
+	// and the resident set is evicted back to the limit (design 5.4).
+	s.registerChatDocLocked(chatID, &snapshot)
+	s.evictChatDocsLocked()
 	return nil
 }
 

@@ -4,17 +4,38 @@ import "github.com/egoist/mygo/ui"
 
 const (
 	chatContentWidth float32 = 720
-	// bandHeight is the window's own top band: the sidebar's first cell
-	// with the traffic lights and the wordmark, and the toolbar beside it.
-	bandHeight float32 = 52
+	// bandHeight is the window's one top row: the sidebar's first cell with
+	// the traffic lights and the wordmark, the chat header, and the tool
+	// pane's header all share it.
+	bandHeight float32 = 36
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
 	chatMessageGap     float32 = 22
 	chatMessagePadding float32 = 28
+	// Machine events hang behind a light guide, inset from the message
+	// column so they read as subordinate log output.
+	chatGuideWidth float32 = 2
+	chatGuideInset float32 = 12
+	// composerBottomInset is the air under the composer block: the input and
+	// its capability line are the last thing in the chat column, so they
+	// keep this much room from the window's bottom edge.
+	composerBottomInset float32 = 12
 	// inspectorHeaderHeight is the one header row every inspector page
-	// shares, below the icon tabs.
-	inspectorHeaderHeight float32 = 42
+	// shares, aligned with the chat header at the window's top edge.
+	inspectorHeaderHeight float32 = 36
+	// toolRailWidth is the chat pane's floating tool card and the turn
+	// ruler below it: one vertical column at the thread's right edge.
+	toolRailWidth float32 = 30
+	// toolRailInset is that column's distance from the pane's edges.
+	toolRailInset float32 = 10
+	// toolRailCardHeight is the floating card's height: ten tools plus the
+	// collapse row, 22 DIP each, one DIP between them, and 4 DIP padding
+	// above and below. The turn ruler starts below it in the same column.
+	toolRailCardHeight float32 = 11*22 + 10*1 + 2*4
+	// chatSearchBarHeight is the search bar's one row; the ruler inside the
+	// list subtracts it so it still starts under the card when the bar is up.
+	chatSearchBarHeight float32 = 40
 )
 
 var (
@@ -61,6 +82,18 @@ func raisedSurface(t *ui.Theme) ui.Color {
 		return t.Surface
 	}
 	return ui.Hex("#ffffff")
+}
+
+// chatGuideColor is the light neutral rule behind tool rows and worker
+// events: a border faded toward the page so it guides without competing.
+func chatGuideColor(t *ui.Theme) ui.Color {
+	return t.Border.Mix(t.Background, 0.5)
+}
+
+// chatFailureSurface is the one tinted container in the transcript: a soft
+// red card for a failed call. Everything else stays on the page.
+func chatFailureSurface(t *ui.Theme) ui.Color {
+	return t.Danger.Mix(t.Background, 0.93)
 }
 
 // Reserve a full layout pixel so a half-pixel stroke survives 1x snapping.

@@ -559,6 +559,23 @@ print(f"{px:.0f},{py:.0f} {dx:.0f},{dy:.0f}")
 PY
 }
 
+# Same targets as picker_points, derived from the device screen instead. It is
+# only used when the picker's remote accessibility tree comes back empty, a
+# state observed on iOS 26.5 after repeated runs: the Done check mark is at
+# the top right and the first grid cell sits below the private-access banner.
+picker_points_fallback() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+screen = (data.get("data") or {}).get("screen") or {}
+width = float(screen.get("width", 402))
+height = float(screen.get("height", 874))
+print(f"{width * 0.165:.0f},{height * 0.472:.0f} "
+      f"{width * 0.905:.0f},{height * 0.165:.0f}")
+PY
+}
+
 dismiss_notice() {
     describe
     if has_id "app.notice"; then
@@ -663,8 +680,10 @@ describe
 assert_id "chats.title"
 assert_label "chats.title" "对话"
 assert_id "tab.chats"
-assert_id "tab.runs"
+assert_id "tab.computer"
 assert_id "tab.settings"
+# The former 运行 tab is gone; the workbench replaces it.
+assert_absent "tab.runs"
 assert_label "chats.filter.all" "7"
 assert_label "chats.filter.jijm" "5"
 assert_label "chats.filter.design-system" "2"
@@ -712,7 +731,23 @@ pass "opened a chat with no pictures"
 
 tap_id "chat.composer.attach"
 wait_for_label "Select up to 4 photos."
-picker="$(picker_points)" || fail "could not read the system photo picker geometry"
+# The picker's remote view service is intermittently invisible to sim-use
+# while its private-access banner animates in; poll briefly, then fall back
+# to the screen's own geometry rather than failing the whole run.
+picker=""
+for _ in $(seq 1 12); do
+    describe
+    if picker="$(picker_points)"; then
+        break
+    fi
+    picker=""
+    sleep 0.5
+done
+if [[ -z "$picker" ]]; then
+    picker="$(picker_points_fallback)" || picker=""
+    [[ -n "$picker" ]] || fail "could not read the system photo picker geometry"
+    echo "    warn: photo picker accessibility tree was empty; using its screen geometry"
+fi
 photo_point="${picker% *}"
 done_point="${picker#* }"
 [[ -n "$photo_point" && -n "$done_point" && "$photo_point" != "$done_point" ]] \
@@ -937,25 +972,6 @@ assert_value "chat.tool.group.refine-tool" "已收起"
 assert_absent "chat.tool.row.refine-tool"
 pass "tool group collapsed"
 
-step "Inspector sheet"
-tap_id "chat.panel"
-describe
-assert_id "chat.panel.title"
-assert_label "chat.panel.project" "jijm"
-assert_label "chat.panel.terminal" "t7"
-assert_label "chat.panel.status" "运行中"
-assert_label "chat.panel.machine" "local"
-# No branch in the live run snapshot; the row is empty and not exposed.
-assert_absent "chat.panel.branch"
-# Elapsed is computed from the fixture's creation time at render time, so it
-# may legitimately tick past 12m before the inspector opens.
-assert_label_matches "chat.panel.elapsed" '^[0-9]+(s|m|h|d)$'
-tap_id "chat.panel.close"
-wait_for_absent "chat.panel.title"
-describe
-assert_id "chat.title"
-pass "panel facts and close"
-
 step "Resolve approval"
 tap_id "chat.approval.allow"
 wait_for_id "chat.approval.state"
@@ -1066,20 +1082,16 @@ assert_any_label "$FIXTURE_REPLY"
 pass "sent bubble and fixture reply arrived as chat snapshots"
 shot "chat-reply.png"
 
-# MARK: - Run
+# MARK: - Workbench
 
-step "Open run from the chat card"
-# The thread follows the newest reply, which can leave the card's center
-# under the floating context strip; pull the thread down first so the tap
-# lands on the card, not on the overlay above it. Lazy rows settle the
-# bottom a little lower than the fully measured stack did, so the pull has
-# to clear more than one card height.
-simu swipe --from 200,300 --to 200,560 --duration 0.3 >/dev/null || true
-sleep 0.4
-tap_id "chat.run.card"
+step "Open the workbench from the chat"
+tap_id "chat.workbench"
+wait_for_id "workbench.title"
 describe
-assert_id "run.title"
-assert_label "run.title" "ui-refine"
+assert_label "workbench.title" "工作区"
+assert_id "workbench.segment.terminal"
+assert_id "workbench.segment.changes"
+assert_id "workbench.segment.files"
 assert_label "run.status" "运行中"
 assert_label "run.subtitle" "正在检查小窗口布局"
 assert_id "run.elapsed"
@@ -1092,13 +1104,11 @@ assert_label "run.terminal.output" "Welcome to Claude Code"
 assert_label "run.terminal.output" "正在检查小窗口布局"
 assert_id "run.interrupt"
 assert_id "run.openTerminal"
-assert_id "git.segment.terminal"
-assert_id "git.segment.changes"
-pass "live metadata and terminal projection with terminal/changes segments"
-shot "run.png"
+pass "workbench opened on the live terminal projection"
+shot "workbench-terminal.png"
 
 step "Read-only Git changes"
-tap_id "git.segment.changes"
+tap_id "workbench.segment.changes"
 wait_for_id "git.row.internal/remote/server.go"
 describe
 assert_id "git.branch"
@@ -1110,7 +1120,7 @@ assert_label "git.total" "全部改动"
 assert_any_label "历史"
 assert_any_label "只读视图 · 不会在手机上执行 git 命令"
 pass "branch, file rows, totals, history and the read-only note came from git.status"
-shot "run-git-changes.png"
+shot "workbench-changes.png"
 
 step "Per-file diff"
 tap_id "git.row.internal/remote/server.go"
@@ -1119,18 +1129,78 @@ describe
 assert_id "git.diff.close"
 assert_any_label "+import ("
 pass "git.diff rendered the working-tree patch"
-shot "run-git-diff.png"
+shot "workbench-diff.png"
 tap_id "git.diff.close"
 wait_for_absent "git.diff.internal/remote/server.go"
 describe
 assert_id "git.row.internal/remote/server.go"
 pass "diff sheet closed back to the file list"
-tap_id "git.segment.terminal"
+
+step "Project files"
+tap_id "workbench.segment.files"
+wait_for_id "files.list"
+wait_for_id "files.row.src"
 describe
-assert_id "run.terminal.card"
-pass "terminal segment restored"
+assert_label "files.path" "项目根目录"
+assert_id "files.row.src"
+assert_id "files.row.README.md"
+assert_absent "files.back"
+pass "root listing came from files.list, dirs first"
+shot "workbench-files.png"
+
+tap_id "files.row.src"
+wait_for_id "files.row.main.go"
+describe
+assert_label "files.path" "src"
+assert_id "files.back"
+assert_id "files.row.main.go"
+pass "folder tap listed src/ through files.list"
+
+tap_id "files.row.main.go"
+wait_for_id "file.view.src/main.go"
+describe
+assert_id "file.view.src/main.go"
+assert_id "file.close"
+assert_label "file.path" "src/main.go"
+assert_label "file.text" "package main"
+assert_label "file.text" "hello from the fixture"
+pass "file sheet read main.go through files.read"
+shot "workbench-file.png"
+
+tap_id "file.close"
+wait_for_absent "file.view.src/main.go"
+describe
+assert_id "files.row.main.go"
+pass "file sheet closed back to src/"
+
+tap_id "files.back"
+wait_for_id "files.row.README.md"
+describe
+assert_label "files.path" "项目根目录"
+assert_absent "files.back"
+pass "breadcrumb returned to the project root"
+
+step "Back remembers the files pane"
+tap_id "workbench.back"
+describe
+assert_label "chat.title" "Refine the workspace"
+# The thread follows the newest reply, which can leave the card's center
+# under the floating context strip; pull the thread down first so the tap
+# lands on the card, not on the overlay above it.
+simu swipe --from 200,300 --to 200,560 --duration 0.3 >/dev/null || true
+sleep 0.4
+tap_id "chat.run.card"
+wait_for_id "workbench.title"
+describe
+assert_id "files.list"
+assert_id "files.row.README.md"
+assert_absent "run.terminal.card"
+pass "reopening through the run card landed on the remembered files pane"
 
 step "Full-screen terminal"
+tap_id "workbench.segment.terminal"
+describe
+assert_id "run.terminal.card"
 tap_id "run.openTerminal"
 describe
 assert_id "run.terminal.fullscreen"
@@ -1138,46 +1208,21 @@ assert_id "run.terminal.close"
 assert_label "run.terminal.fullscreen" "全屏终端"
 assert_label "run.terminal.output" "Welcome to Claude Code"
 pass "full-screen terminal opened"
-shot "run-terminal-full.png"
+shot "workbench-terminal-full.png"
 tap_id "run.terminal.close"
 describe
 assert_id "run.openTerminal"
-assert_id "run.title"
+assert_id "workbench.title"
 pass "full-screen terminal closed"
 
 step "Navigate back"
-tap_id "run.back"
+tap_id "workbench.back"
 describe
 assert_label "chat.title" "Refine the workspace"
 tap_id "chat.back"
 describe
 assert_label "chats.title" "对话"
-pass "run -> chat -> chats navigation"
-
-# MARK: - Runs tab
-
-step "Runs tab"
-tap_id "tab.runs"
-describe
-assert_label "runs.title" "运行"
-assert_id "runs.group.running"
-assert_id "runs.group.awaitingApproval"
-assert_id "runs.group.completed"
-assert_id "runs.row.terminal-7"
-assert_id "runs.row.terminal-9"
-assert_id "runs.row.terminal-5"
-assert_id "runs.row.terminal-3"
-pass "status-grouped run list from live run snapshots"
-shot "runs.png"
-
-tap_id "runs.row.terminal-7"
-describe
-assert_label "run.title" "ui-refine"
-assert_id "run.back"
-tap_id "run.back"
-describe
-assert_label "runs.title" "运行"
-pass "run list navigation and back"
+pass "workbench -> chat -> chats navigation"
 
 # MARK: - Computer
 
@@ -1441,9 +1486,9 @@ if [[ "$RELAY_ONLY" == "1" ]]; then
     TRANSPORT="relay"
 fi
 if (( COMPUTER_ACTIVE )); then
-    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
+    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, workbench terminal/changes/files, git, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
 else
-    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, run, git, runs, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
+    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, workbench terminal/changes/files, git, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
     echo "SKIP: computer live mirror/input/re-watch/offline (fixture has no computer backend yet)."
 fi
 echo "Screenshots: $ARTIFACTS"

@@ -484,16 +484,16 @@ func (a *App) workerSendView(c *ui.Context) {
 	ui.Modal(c, &s.open, func() {
 		t := c.Theme()
 		ui.Icon(c, iconSend).FontSize(18).TextColor(t.Accent).Label("send worker message")
-		ui.Text(c, s.name).FontSize(13).Bold().SingleLine()
+		ui.Text(c, s.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, s.terminal).FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, s.terminal).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		})
 		if s.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(s.err)
-				ui.Text(c, s.err).FontSize(12).TextColor(t.Danger).
+				ui.Text(c, s.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					Selectable().Tooltip(s.err)
 			})
 		}
@@ -541,7 +541,7 @@ func (a *App) runActionLine(c *ui.Context, line workerLine) {
 	}
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(10).TextColor(color).Tooltip(line.text)
-		ui.Text(c, line.text).FontSize(12).TextColor(color).
+		ui.Text(c, line.text).FontSize(textSize(textInterface, 0)).TextColor(color).
 			SingleLine().Tooltip(line.text)
 	})
 }
@@ -559,7 +559,7 @@ func (a *App) runConfirmRow(c *ui.Context, r Run) {
 	}
 	ui.Row(c).FillWidth().Padding(4, 0, 0, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, ic).FontSize(11).TextColor(t.Warning).Tooltip(tip)
-		ui.Text(c, r.Terminal).FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, r.Terminal).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
 			Font("monospace").SingleLine().Grow(1).MinWidth(0)
 		actionButton(c, actionNeutral, "取消", "cancel worker action", "保留 worker", false,
 			a.cancelRunConfirm).AutoFocus()

@@ -559,7 +559,7 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		Children(func() {
 			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().MinWidth(0).Grow(1)
+			ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine().MinWidth(0).Grow(1)
 			ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
 		})
 	if sel.Open() {
@@ -570,7 +570,7 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 			Border(0.5, t.Border).MaxHeight(320)
 		windows := computerVisibleWindows(p.windows)
 		if len(windows) == 0 {
-			ui.Text(c, "没有可镜像的窗口").FontSize(12).Padding(6, 8)
+			ui.Text(c, "没有可镜像的窗口").FontSize(textSize(textInterface, 0)).Padding(6, 8)
 			return
 		}
 		ui.Scroll(c).MaxHeight(300).Children(func() {
@@ -579,9 +579,9 @@ func (a *App) computerWindowPicker(c *ui.Context) {
 				sel.Item(id).Padding(4, 6).Gap(4).Label("computer window " + id).
 					Tooltip(fmt.Sprintf("%s · %d×%d", computerWindowLabel(w), int(w.W), int(w.H))).
 					Children(func() {
-						ui.Text(c, computerWindowLabel(w)).FontSize(12).SingleLine()
+						ui.Text(c, computerWindowLabel(w)).FontSize(textSize(textInterface, 0)).SingleLine()
 						if !w.OnScreen {
-							ui.Text(c, "· 不可见").FontSize(12).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, "· 不可见").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 						}
 					})
 			}
@@ -645,7 +645,7 @@ func (a *App) computerPermissionRow(c *ui.Context, perms computer.Permissions) {
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Warning).Shrink(0).
 			Tooltip("镜像与键鼠转发需要这些权限；授权后会自动消失")
-		ui.Text(c, missing).FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, missing).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().MinWidth(0).Grow(1).Tooltip(missing)
 		if !perms.ScreenCapture {
 			computerPermissionLink(c, "screen recording permission", "屏幕录制",
@@ -667,7 +667,7 @@ func (a *App) computerPermissionRow(c *ui.Context, perms computer.Permissions) {
 func computerPermissionLink(c *ui.Context, label, text, tip string, open func()) {
 	t := c.Theme()
 	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label(label).Tooltip(tip).Children(func() {
-		ui.Text(c, text).FontSize(12).TextColor(t.Accent).SingleLine()
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Accent).SingleLine()
 	})
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
@@ -701,7 +701,7 @@ func (a *App) computerMirror(c *ui.Context) {
 					ui.Column(c).Fill().Center().Gap(8).Children(func() {
 						ink := ui.RGBA(235, 235, 238, 0.7)
 						a.spinner(c, "computer mirror", ink)
-						ui.Text(c, "等待画面…").FontSize(12).TextColor(ink)
+						ui.Text(c, "等待画面…").FontSize(textSize(textInterface, 0)).TextColor(ink)
 					})
 				})
 				return
@@ -738,7 +738,7 @@ func (a *App) computerLiveBadge(c *ui.Context) {
 		BorderWidth(0.5).BorderColor(ui.RGBA(255, 255, 255, 0.18)).IgnoreInput(true).
 		Children(func() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(t.Success)
-			ui.Text(c, "实时").FontSize(11).TextColor(ui.RGBA(235, 235, 238, 0.9))
+			ui.Text(c, "实时").FontSize(textSize(textInterface, -1)).TextColor(ui.RGBA(235, 235, 238, 0.9))
 		})
 }
 
@@ -749,10 +749,10 @@ func (a *App) computerStoppedOverlay(c *ui.Context) {
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).
 		Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(22).TextColor(t.Warning)
-		ui.Text(c, "画面已停止").FontSize(13).TextColor(ui.RGBA(235, 235, 238, 0.95))
+		ui.Text(c, "画面已停止").FontSize(textSize(textInterface, 1)).TextColor(ui.RGBA(235, 235, 238, 0.95))
 		b := ui.ButtonBase(c).Padding(4, 12).Radius(6).Label("restart computer mirror").
 			Tooltip("重新连接这个窗口").Children(func() {
-			ui.Text(c, "重新开始").FontSize(12).TextColor(t.Text)
+			ui.Text(c, "重新开始").FontSize(textSize(textInterface, 0)).TextColor(t.Text)
 		})
 		b.Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 		if b.Hovered() {
@@ -780,7 +780,7 @@ func (a *App) computerZoomControl(c *ui.Context) {
 		percent := ui.ButtonBase(c).Height(18).MinWidth(38).Padding(0, 2).Radius(6).
 			Label("computer zoom reset").Tooltip("适应窗口").Children(func() {
 			ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(p.zoom)*100)))).
-				FontSize(12).TextColor(t.TextMuted)
+				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		if percent.Hovered() {
 			percent.Background(t.SurfaceHover)
@@ -961,9 +961,9 @@ func (a *App) computerEmptyState(c *ui.Context, title, hint, tip string) {
 		Children(func() {
 			ui.Icon(c, iconMonitor).FontSize(28).TextColor(t.TextMuted).
 				Label("no computer window").Tooltip(tip)
-			ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(tip)
+			ui.Text(c, title).FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip(tip)
 			if hint != "" {
-				ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).Tooltip(tip)
+				ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Tooltip(tip)
 			}
 		})
 }
@@ -998,7 +998,7 @@ func (a *App) computerOwnerNotice(c *ui.Context, title string) {
 	ui.Row(c).Label("computer owner notice").Gap(8).Padding(7, 12).Shrink(0).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, "「"+title+"」正在镜像").FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, "「"+title+"」正在镜像").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().MinWidth(0).Grow(1).Tooltip("「" + title + "」正在镜像")
 	})
 }
@@ -1007,12 +1007,12 @@ func (a *App) computerNotice(c *ui.Context, text string, retry func()) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Padding(7, 12).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-		ui.Text(c, text).FontSize(12).TextColor(t.Danger).
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().MinWidth(0).Grow(1).Tooltip(text)
 		if retry != nil {
 			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("retry computer windows").
 				Tooltip("重新列出可镜像的窗口").Children(func() {
-				ui.Text(c, "重试").FontSize(12).TextColor(t.Danger)
+				ui.Text(c, "重试").FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
 			})
 			b.BorderWidth(0.5).BorderColor(t.Border)
 			if b.Hovered() {
@@ -1109,6 +1109,71 @@ func (p *computerPanelState) computerPictureRect(w, h float32) ui.Rect {
 	}
 	iw, ih := fit.W*zoom, fit.H*zoom
 	return ui.Rect{X: (w-iw)/2 + p.panX, Y: (h-ih)/2 + p.panY, W: iw, H: ih}
+}
+
+// computerViewState is the mirror view as an MCP tool sees it: the zoom and
+// pan the panel draws, plus the box and frame they apply to. It is captured
+// on the UI thread so a tool goroutine never reads panel state.
+type computerViewState struct {
+	zoom       float32
+	panX, panY float32
+	boxW, boxH float32
+	frameW     int
+	frameH     int
+}
+
+// computerViewState snapshots the current view. frameW and frameH are the
+// newest captured frame, or zero to fall back to the panel's last frame. The
+// pan is constrained on a scratch state, so a frame-size change is reflected
+// before the next paint without mutating the panel here.
+func (p *computerPanelState) computerViewState(frameW, frameH int) computerViewState {
+	if frameW <= 0 || frameH <= 0 {
+		frameW, frameH = p.frameW, p.frameH
+	}
+	if frameW <= 0 || frameH <= 0 {
+		frameW, frameH = 1, 1
+	}
+	boxW, boxH := p.viewBox.W, p.viewBox.H
+	if boxW <= 0 || boxH <= 0 {
+		// No draw yet: use the frame's own shape, which is the same
+		// fitted view a square box would show.
+		boxW, boxH = float32(frameW), float32(frameH)
+	}
+	view := computerViewState{
+		zoom: p.zoom, panX: p.panX, panY: p.panY,
+		boxW: boxW, boxH: boxH, frameW: frameW, frameH: frameH,
+	}
+	if view.zoom < 1 {
+		view.zoom = 1
+	}
+	clamped := computerPanelState{frameW: frameW, frameH: frameH, zoom: view.zoom, panX: view.panX, panY: view.panY}
+	clamped.computerConstrain(boxW, boxH)
+	view.panX, view.panY = clamped.panX, clamped.panY
+	return view
+}
+
+// computerPictureRect maps this view's picture into its mirror box.
+func (v computerViewState) computerPictureRect() ui.Rect {
+	p := computerPanelState{frameW: v.frameW, frameH: v.frameH, zoom: v.zoom, panX: v.panX, panY: v.panY}
+	return p.computerPictureRect(v.boxW, v.boxH)
+}
+
+// computerVisibleRect is the part of the full frame visible inside the
+// mirror box, normalized 0..1. Inverting computerPictureRect makes the fit
+// view the whole frame and a zoomed, panned view its visible crop.
+func (v computerViewState) computerVisibleRect() (x, y, w, h float64) {
+	picture := v.computerPictureRect()
+	if picture.W <= 0 || picture.H <= 0 {
+		return 0, 0, 1, 1
+	}
+	left := min(1, max(0, float64((0-picture.X)/picture.W)))
+	right := min(1, max(0, float64((v.boxW-picture.X)/picture.W)))
+	top := min(1, max(0, float64((0-picture.Y)/picture.H)))
+	bottom := min(1, max(0, float64((v.boxH-picture.Y)/picture.H)))
+	if right <= left || bottom <= top {
+		return 0, 0, 1, 1
+	}
+	return left, top, right - left, bottom - top
 }
 
 // computerKeyCode translates the keys the mirror forwards to macOS virtual

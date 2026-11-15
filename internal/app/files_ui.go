@@ -92,10 +92,10 @@ func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 		}
 		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).FontSize(14).TextColor(iconColor).Shrink(0)
-			ui.Text(c, row.name).FontSize(13).SingleLine().TextColor(nameColor).
+			ui.Text(c, row.name).FontSize(textSize(textInterface, 1)).SingleLine().TextColor(nameColor).
 				Grow(1).MinWidth(0)
 			if kind := filesRowKind(row); kind != "" {
-				ui.Text(c, kind).Font("monospace").FontSize(10.5).
+				ui.Text(c, kind).Font("monospace").FontSize(textSize(textCode, -1.5)).
 					TextColor(t.TextMuted).Shrink(0)
 			}
 			if row.dir && !row.up {
@@ -125,9 +125,9 @@ func filesNavHead(c *ui.Context, root, dir string, count int) {
 	t := c.Theme()
 	ui.Row(c).Height(28).FillWidth().Padding(0, 14).Gap(8).AlignItems(ui.Center).
 		Label("files directory head").Children(func() {
-		ui.Text(c, filesDirLabel(root, dir)).FontSize(12).
+		ui.Text(c, filesDirLabel(root, dir)).FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(dir)
-		ui.Text(c, fmt.Sprintf("%d 项", count)).Font("monospace").FontSize(11).
+		ui.Text(c, fmt.Sprintf("%d 项", count)).Font("monospace").FontSize(textSize(textCode, -1)).
 			TextColor(t.TextMuted).Shrink(0)
 	})
 }
@@ -192,22 +192,22 @@ func (a *App) filesBreadcrumb(c *ui.Context) {
 		Tooltip(full).Label("files breadcrumb").Children(func() {
 		for i, crumb := range crumbs {
 			if i > 0 {
-				ui.Text(c, "/").FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, "/").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
 			}
 			if crumb.current {
-				ui.Text(c, crumb.label).FontSize(12).SingleLine().TextColor(t.Text).
+				ui.Text(c, crumb.label).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(t.Text).
 					FontWeight(500).Shrink(0).Tooltip(full)
 				continue
 			}
 			if crumb.ellipsis {
-				ui.Text(c, crumb.label).FontSize(12).TextColor(t.TextMuted).
+				ui.Text(c, crumb.label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					Shrink(0).Tooltip(full)
 				continue
 			}
 			dir := crumb.dir
 			b := ui.ButtonBase(c).Padding(1, 3).Radius(4).Label("files crumb " + dir).
 				Tooltip(dir).Children(func() {
-				ui.Text(c, crumb.label).FontSize(12).SingleLine().
+				ui.Text(c, crumb.label).FontSize(textSize(textInterface, 0)).SingleLine().
 					TextColor(t.TextMuted).Shrink(0)
 			})
 			if b.Hovered() {
@@ -366,10 +366,10 @@ func filesStatusBar(c *ui.Context, path, text string) {
 	ui.Row(c).Height(24).FillWidth().Padding(0, 12).Gap(10).AlignItems(ui.Center).
 		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Label("files status").Children(func() {
 		for _, label := range []string{filesLanguage(path), "UTF-8", ending} {
-			ui.Text(c, label).Font("monospace").FontSize(11).TextColor(t.TextMuted).Shrink(0)
+			ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).Shrink(0)
 		}
 		ui.Spacer(c)
 		ui.Text(c, fmt.Sprintf("%d 行", filesLineCount(text))).Font("monospace").
-			FontSize(11).TextColor(t.TextMuted).Shrink(0)
+			FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).Shrink(0)
 	})
 }

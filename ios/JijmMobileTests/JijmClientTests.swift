@@ -2382,6 +2382,111 @@ final class JijmClientTests: XCTestCase {
         await client.disconnect()
     }
 
+    func testFilesListRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "path": "",
+            "entries": [
+                ["name": "src", "path": "src", "dir": true, "size": 0],
+                ["name": "README.md", "path": "README.md", "dir": false, "size": 42]
+            ]
+        ], for: "files.list")
+
+        let listing = try await client.filesList(projectID: "p1", dir: "")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "files.list" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        // The root request omits dir entirely.
+        XCTAssertNil(request.params?["dir"])
+
+        XCTAssertEqual(listing.path, "")
+        XCTAssertEqual(listing.entries.count, 2)
+        XCTAssertEqual(listing.entries[0].name, "src")
+        XCTAssertTrue(listing.entries[0].dir)
+        XCTAssertEqual(listing.entries[1].path, "README.md")
+        XCTAssertFalse(listing.entries[1].dir)
+        XCTAssertEqual(listing.entries[1].size, 42)
+
+        _ = try await client.filesList(projectID: "p1", dir: "src")
+        let nested = try XCTUnwrap(
+            transport.capturedRequests.last { $0.method == "files.list" }
+        )
+        XCTAssertEqual(nested.params?["dir"] as? String, "src")
+
+        // A minimal payload still decodes to empty defaults.
+        let bare = try JSONDecoder().decode(FilesListPayload.self, from: Data("{}".utf8))
+        XCTAssertEqual(bare, FilesListPayload())
+        await client.disconnect()
+    }
+
+    func testFilesReadRequestAndResponseShape() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult([
+            "path": "src/main.go",
+            "size": 1234,
+            "binary": true,
+            "truncated": true,
+            "text": ""
+        ], for: "files.read")
+
+        let file = try await client.filesRead(projectID: "p1", path: "src/main.go")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "files.read" }
+        )
+        XCTAssertEqual(request.params?["project_id"] as? String, "p1")
+        XCTAssertEqual(request.params?["path"] as? String, "src/main.go")
+
+        XCTAssertEqual(file.path, "src/main.go")
+        XCTAssertEqual(file.size, 1234)
+        XCTAssertTrue(file.binary)
+        XCTAssertTrue(file.truncated)
+        XCTAssertEqual(file.text, "")
+
+        // A minimal payload still decodes to empty defaults.
+        let bare = try JSONDecoder().decode(FilesReadPayload.self, from: Data("{}".utf8))
+        XCTAssertEqual(bare, FilesReadPayload())
+        await client.disconnect()
+    }
+
+    func testFilesWhileNotReadyThrowNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            _ = try await client.filesList(projectID: "p1", dir: "")
+            XCTFail("files.list must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await client.filesRead(projectID: "p1", path: "README.md")
+            XCTFail("files.read must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
     func testChatImageRequestAndResponseShape() async throws {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)

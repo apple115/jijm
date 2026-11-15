@@ -269,6 +269,48 @@ func TestLaunchDirectCodexKeepsNoDaemon(t *testing.T) {
 	}
 }
 
+func TestNewWorkerKindDefaultsToPi(t *testing.T) {
+	if got := New("").newWorker.Kind; got != "pi" {
+		t.Fatalf("new worker kind = %q, want pi", got)
+	}
+}
+
+func TestStartWorkerEmptyKindLaunchesPi(t *testing.T) {
+	fake := &fakeHC{calls: make(chan string, 32), argvs: make(chan []string, 8)}
+	client := startFakeHC(t, fake)
+	a := New("")
+	a.hc = client
+	a.newWorker = newWorkerForm{Name: "worker", Task: "do it", Cwd: "/tmp", Kind: ""}
+	a.startWorker()
+
+	var runs [][]string
+	deadline := time.After(3 * time.Second)
+	for sent := false; !sent; {
+		select {
+		case call := <-fake.calls:
+			if call == "terminal.run" {
+				select {
+				case argv := <-fake.argvs:
+					runs = append(runs, argv)
+				case <-time.After(2 * time.Second):
+					t.Fatal("terminal.run did not report its argv")
+				}
+			}
+			if call == "terminal.send" {
+				sent = true
+			}
+		case <-deadline:
+			t.Fatalf("the launch never sent the task: %q", runs)
+		}
+	}
+	if len(runs) != 2 {
+		t.Fatalf("terminal.run calls %q, want template then direct", runs)
+	}
+	if !slices.Equal(runs[1], []string{"pi"}) {
+		t.Fatalf("direct argv %q, want [pi]", runs[1])
+	}
+}
+
 func TestSendWhileSendingShowsOneToast(t *testing.T) {
 	a := New("")
 	c := newChatState("chat 1", "")

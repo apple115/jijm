@@ -23,7 +23,11 @@ func (a *App) chatMarkdown(c *ui.Context, text string) {
 func (a *App) chatMarkdownFor(c *ui.Context, text string, origin chatFileOrigin) {
 	box := ui.Column(c).FillWidth()
 	o := ui.Local(box, "image links", func() markdown.Options {
-		return markdown.Options{Theme: &markdown.Theme{CodeFont: "monospace"}}
+		return markdown.Options{Theme: &markdown.Theme{
+			FontSize: textSize(textBody, 0),
+			CodeFont: "monospace",
+			CodeSize: markdownCodeSize(textSize(textBody, 0)),
+		}}
 	})
 	o.Theme.Font = a.fontFamily(fontBody)
 	o.OnLink = func(dest string) {

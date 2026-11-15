@@ -39,7 +39,7 @@ func inlineFieldError(c *ui.Context, label, text string) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Label(label).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-		ui.Text(c, text).FontSize(12).TextColor(t.Danger).SingleLine().
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().
 			MinWidth(0).Grow(1).Tooltip(text)
 	})
 }
@@ -917,9 +917,9 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 	ui.Column(c).Gap(10).FillWidth().Shrink(0).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("编辑路径")
-			ui.Text(c, p.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
+			ui.Text(c, p.Name).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1).Tooltip(p.Name)
 			ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).Tooltip("机器")
-			ui.Text(c, summary).FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, summary).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 				SingleLine().MaxWidth(160).Label("project path machine").
 				Tooltip(summaryTip)
 		})
@@ -927,7 +927,7 @@ func (a *App) projectPathEditPanel(c *ui.Context) {
 		if d.err != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-				ui.Text(c, d.err).FontSize(12).TextColor(t.Danger).
+				ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					SingleLine().MinWidth(0).Grow(1).Label("project path error").Tooltip(d.err)
 			})
 		}
@@ -1348,7 +1348,7 @@ func (a *App) projectsView(c *ui.Context) {
 		*wasSaving = a.projectSaving
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(17).TextColor(t.TextMuted).Label("projects")
-			ui.Text(c, "项目").FontSize(13).FontWeight(600).TextColor(t.Text)
+			ui.Text(c, "项目").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
 			ui.Spacer(c)
 			iconButton(c, iconPlus, "new project", "新建项目",
 				a.projectSaving || *creating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
@@ -1373,14 +1373,14 @@ func (a *App) projectsView(c *ui.Context) {
 							a.spinner(c, "projects", t.TextMuted)
 						case cleanName(a.sidebarFilter) != "":
 							ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
-							ui.Text(c, "没有匹配的项目").FontSize(12).TextColor(t.TextMuted)
+							ui.Text(c, "没有匹配的项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 							if ui.Button(c, "清空过滤").Label("clear project filter").
-								FontSize(12).Padding(3, 8).Radius(6).Clicked() {
+								FontSize(textSize(textInterface, 0)).Padding(3, 8).Radius(6).Clicked() {
 								a.sidebarFilter = ""
 							}
 						default:
 							ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
-							ui.Text(c, "还没有项目").FontSize(12).TextColor(t.TextMuted)
+							ui.Text(c, "还没有项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 						}
 					})
 				}
@@ -1420,7 +1420,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 				ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("名称")
 				nameInput := ui.TextInput(c, &a.projectForm.Name).Label("project name").
 					Tooltip("名称；留空时使用目录名").Placeholder("目录名").
-					FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
+					FontSize(textSize(textInterface, 0)).BorderWidth(0.5).MinWidth(0).Grow(1).AutoFocus().Disabled(a.projectSaving)
 				if nameInput.Changed() {
 					a.projectPathEdit.createNameTouched = true
 					a.projectPathEdit.createNameErr = ""
@@ -1433,7 +1433,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("机器")
 			a.projectTargetChooser(c, t)
 			status, statusTip := a.projectTargetStatus(a.projectForm.Machine, a.projectForm.HostID)
-			ui.Text(c, status).FontSize(12).
+			ui.Text(c, status).FontSize(textSize(textInterface, 0)).
 				TextColor(a.projectTargetStatusColor(t, a.projectForm.Machine, a.projectForm.HostID)).
 				Shrink(0).SingleLine().Tooltip(statusTip)
 		})
@@ -1451,7 +1451,7 @@ func (a *App) projectCreateForm(c *ui.Context, t *ui.Theme) {
 				a.spinner(c, "saving-project", t.TextMuted)
 			}
 			if reason != "" {
-				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().
+				ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Label("create project reason").Tooltip(reason)
 			} else {
 				ui.Spacer(c)
@@ -1478,7 +1478,7 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconPencil).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip("重命名")
 				in := ui.TextInput(c, &st.renameName).Label("rename project name").
-					Tooltip("项目名称").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).
+					Tooltip("项目名称").FontSize(textSize(textInterface, 0)).BorderWidth(0.5).MinWidth(0).Grow(1).
 					AutoFocus().Disabled(a.projectSaving)
 				if in.Changed() {
 					st.renameErr = ""
@@ -1499,7 +1499,7 @@ func (a *App) projectRenamePanel(c *ui.Context) {
 				a.spinner(c, "saving-project", t.TextMuted)
 			}
 			if reason != "" {
-				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().
+				ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Label("rename project reason").Tooltip(reason)
 			} else {
 				ui.Spacer(c)
@@ -1528,7 +1528,7 @@ func (a *App) projectDirectoryRow(c *ui.Context, label, browseLabel, machine, ho
 			tip = "选择目录\n" + summary
 		}
 		ui.TextInputBase(c, &a.projectForm.Path).Label(label).ReadOnly(true).
-			FontSize(12).Font("monospace").TextColor(t.TextMuted).Padding(5, 0).
+			FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).Padding(5, 0).
 			MinWidth(0).Grow(1).Tooltip(tip)
 		ready, reason := a.projectTargetReady(machine, hostID)
 		browseTip := "选择目录\n" + summary
@@ -1553,9 +1553,9 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 	}
 	sel := ui.SelectBase(c, &choice)
 	trigger := sel.Trigger.Label("machine").Tooltip("项目所在机器或 host").
-		FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Disabled(a.projectSaving)
+		FontSize(textSize(textInterface, 0)).BorderWidth(0.5).MinWidth(0).Grow(1).Disabled(a.projectSaving)
 	trigger.Children(func() {
-		ui.Text(c, a.projectTargetLabel(choice)).FontSize(12).TextColor(t.Text).
+		ui.Text(c, a.projectTargetLabel(choice)).FontSize(textSize(textInterface, 0)).TextColor(t.Text).
 			SingleLine().MinWidth(0).Grow(1)
 		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
@@ -1572,10 +1572,10 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 			}
 			item.Children(func() {
 				ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, opt.label).FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+				ui.Text(c, opt.label).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().Grow(1)
 				if opt.hostID != "" {
 					word, _, _ := projectHostStatus(opt.hostID, a.localDeviceID(), a.hostDisplayName, a.remoteHostStates())
-					ui.Text(c, word).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+					ui.Text(c, word).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
 				}
 			})
 		}
@@ -1627,11 +1627,17 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 			ui.Icon(c, glyph).FontSize(14).TextColor(color).Shrink(0)
 			ui.Column(c).Gap(5).MinWidth(0).Grow(1).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-					ui.Text(c, hostText).FontSize(12).TextColor(t.TextMuted).
+					ui.Text(c, p.Name).FontSize(textSize(textInterface, 1)).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+					host := ui.Text(c, hostText).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 						SingleLine().MaxWidth(hostWidth).Tooltip(hostTip)
+					// "local" also names the composer's host; give this
+					// row's copy its own accessibility handle so it stays
+					// scoped to the project.
+					if hostText == "local" {
+						host.Label("project host " + p.Name)
+					}
 				})
-				ui.Text(c, p.Path).FontSize(12).TextColor(t.TextMuted).
+				ui.Text(c, p.Path).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
 					Font("monospace").SingleLine().MinWidth(0).Tooltip(p.Path)
 			})
 		})

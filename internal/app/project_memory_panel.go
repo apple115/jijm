@@ -612,7 +612,7 @@ func (a *App) projectMemoryPanelView(c *ui.Context) {
 		t := c.Theme()
 		ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 			a.spinner(c, "project memory loading", t.TextMuted)
-			ui.Text(c, "正在读取项目记忆…").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "正在读取项目记忆…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -631,7 +631,7 @@ func (a *App) projectMemoryHeader(c *ui.Context, target projectMemoryTarget, has
 	ui.Row(c).Label("project memory header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMemory).FontSize(14).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, "项目记忆").FontSize(13).SingleLine().Grow(1).MinWidth(0)
+		ui.Text(c, "项目记忆").FontSize(textSize(textInterface, 1)).SingleLine().Grow(1).MinWidth(0)
 		if m.loading {
 			a.spinner(c, "project memory", t.TextMuted)
 		}
@@ -661,7 +661,7 @@ func (a *App) projectMemoryHeader(c *ui.Context, target projectMemoryTarget, has
 		AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, iconServer).FontSize(11).TextColor(t.TextMuted).Shrink(0).
 			Tooltip("记忆目录所在的机器")
-		ui.Text(c, where).FontSize(12).TextColor(t.TextMuted).SingleLine().
+		ui.Text(c, where).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
 			Grow(1).MinWidth(0).Tooltip(where)
 	})
 }
@@ -671,7 +671,7 @@ func (a *App) projectMemoryError(c *ui.Context) {
 	text := a.projectMemory.data.err
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, text).FontSize(12).TextColor(t.Danger).Grow(1).MinWidth(0).Tooltip(text)
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).Grow(1).MinWidth(0).Tooltip(text)
 		iconButton(c, iconRefresh, "retry project memory", "重试", false, a.retryProjectMemory)
 	})
 }
@@ -680,8 +680,8 @@ func projectMemoryNotice(c *ui.Context, ic *ui.SVG, title, detail string) {
 	t := c.Theme()
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, ic).FontSize(26).TextColor(t.TextMuted)
-		ui.Text(c, title).FontSize(13).TextColor(t.Text)
-		ui.Text(c, detail).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, title).FontSize(textSize(textInterface, 1)).TextColor(t.Text)
+		ui.Text(c, detail).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 }
 
@@ -730,8 +730,8 @@ func (a *App) projectMemoryList(c *ui.Context) {
 				a.openProjectMemoryFile(name)
 			}, func() {
 				ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, name).FontSize(13).SingleLine().Grow(1).MinWidth(0).Tooltip(name)
-				ui.Text(c, formatBytes(int(entry.size))).Font("monospace").FontSize(11).
+				ui.Text(c, name).FontSize(textSize(textInterface, 1)).SingleLine().Grow(1).MinWidth(0).Tooltip(name)
+				ui.Text(c, formatBytes(int(entry.size))).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(t.TextMuted).Shrink(0)
 			})
 		}
@@ -748,7 +748,7 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Label("project memory document").Children(func() {
 		ui.Row(c).Height(28).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			ui.Text(c, name).FontSize(12).FontWeight(500).SingleLine().
+			ui.Text(c, name).FontSize(textSize(textInterface, 0)).FontWeight(500).SingleLine().
 				Grow(1).MinWidth(0).Tooltip(name)
 			if m.loading {
 				a.spinner(c, "project memory file", t.TextMuted)
@@ -758,7 +758,7 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 					Tooltip(projectMemoryTruncationTip())
 			}
 			if m.data.size > 0 {
-				ui.Text(c, formatBytes(int(m.data.size))).Font("monospace").FontSize(11).
+				ui.Text(c, formatBytes(int(m.data.size))).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(t.TextMuted).Shrink(0)
 			}
 		})
@@ -766,24 +766,24 @@ func (a *App) projectMemoryDocument(c *ui.Context) {
 		case m.data.err != "":
 			ui.Row(c).Gap(6).Padding(6, 2).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-				ui.Text(c, m.data.err).FontSize(12).TextColor(t.Danger).
+				ui.Text(c, m.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					Grow(1).MinWidth(0).Tooltip(m.data.err)
 				iconButton(c, iconRefresh, "retry project memory file", "重试", false, a.retryProjectMemory)
 			})
 		case m.loading && m.data.text == "":
 			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 				a.spinner(c, "project memory file", t.TextMuted)
-				ui.Text(c, "正在读取文件…").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, "正在读取文件…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			})
 		case m.data.text == "":
 			ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 				ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
-				ui.Text(c, "空文件").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 			})
 		default:
 			text := m.data.text
 			ui.TextArea(c, &text).ReadOnly(true).Grow(1).FillWidth().MinHeight(0).
-				Font("monospace").FontSize(12).Label("project memory text")
+				Font("monospace").FontSize(textSize(textCode, 0)).Label("project memory text")
 		}
 	})
 }

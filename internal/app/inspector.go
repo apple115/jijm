@@ -32,8 +32,9 @@ const (
 // stays on gitPanelState.open, because that is also the Git load's
 // lifetime.
 type inspectorState struct {
-	tab   inspectorTab
-	width float32 // requested width; a small window only clamps the displayed width
+	tab        inspectorTab
+	width      float32 // requested width; a small window only clamps the displayed width
+	railHidden bool    // the floating tool card is folded to its arrow
 }
 
 // chatPanelState is one chat's inspector column. remembered is false until
@@ -121,7 +122,11 @@ func (a *App) syncHostPanelsForActive() {
 			a.leaveComputerPanel()
 		}
 		a.syncRemotePanels()
-		if a.inspector.tab == inspectorGitHub {
+		// The GitHub panel follows the same rule as Git and Files: once it
+		// has a target, its link bookkeeping runs whichever tab is shown, so
+		// a drop and reconnect behind another tab still reload it. A panel
+		// that was never opened has no stale data and starts no host read.
+		if a.git.open && (a.inspector.tab == inspectorGitHub || a.github.remote.known) {
 			a.syncRemoteGitHubPanel()
 		}
 		a.syncRemoteComputer()
@@ -222,6 +227,159 @@ func (a *App) inspectorView(c *ui.Context) {
 		})
 }
 
+// railView is one of the four Git page switches the rail keeps on its face.
+// The remaining tools follow them on the card.
+type railView uint8
+
+const (
+	railChanges railView = iota
+	railHistory
+	railReview
+	railFiles
+)
+
+// toolRail is the chat pane's floating tool window: a compact vertical card
+// at the thread's top-right corner, above the messages, so the conversation
+// keeps the pane's full width. It folds to one arrow at the same corner.
+// Changes, history, review and files stay on the face; every other tool
+// moves under the more button.
+func (a *App) toolRail(c *ui.Context) {
+	t := c.Theme()
+	if a.inspector.railHidden {
+		b := ui.ButtonBase(c).Width(toolRailWidth).Height(toolRailWidth).Radius(8).Center().
+			Label("rail expand").Tooltip("展开工具栏").
+			Absolute().Top(toolRailInset).Right(toolRailInset).
+			Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+		b.Children(func() {
+			ui.Icon(c, iconChevronLeft).FontSize(11).TextColor(t.TextMuted)
+		})
+		if b.Hovered() {
+			b.Background(t.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.inspector.railHidden = false
+		}
+		return
+	}
+	rail := ui.Column(c).Label("tool rail").
+		Absolute().Top(toolRailInset).Right(toolRailInset).
+		Width(toolRailWidth).Gap(1).Padding(4, 0).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Radius(8)
+	rail.Children(func() {
+		a.railButton(c, iconChevronRight, "rail collapse", "收起工具栏", false, false,
+			func() { a.inspector.railHidden = true })
+		a.railButton(c, iconFile, "rail changes", "更改", a.railActive(railChanges), false,
+			func() { a.showRailGitView(false) })
+		a.railButton(c, iconClock, "rail history", "历史", a.railActive(railHistory), false,
+			func() { a.showRailGitView(true) })
+		available, tip := a.railReviewAvailability()
+		a.railButton(c, iconReview, "rail review", tip, a.railActive(railReview), !available,
+			a.showRailReview)
+		a.railButton(c, iconFolder, "rail files", "文件", a.railActive(railFiles), false,
+			func() { a.showInspectorTab(inspectorFiles) })
+		// Every tool is on the card: the set is small enough that hiding
+		// half of it behind an overflow costs more than it saves.
+		for _, tool := range []struct {
+			icon  *ui.SVG
+			label string
+			tip   string
+			tab   inspectorTab
+		}{
+			{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
+			{iconGlobe, "rail tool browser", "浏览器", inspectorBrowser},
+			{iconMonitor, "rail tool computer", "电脑", inspectorComputer},
+			{iconTemplate, "rail tool capabilities", "技能与 MCP（当前聊天或项目）", inspectorCapabilities},
+			{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
+			{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
+		} {
+			tip := tool.tip
+			if tool.tab == inspectorBrowser {
+				if tab := a.browserActiveTab(); tab != nil && tab.err != "" {
+					tip = "浏览器（" + tab.err + "）"
+				}
+			}
+			active := a.git.open && a.inspector.tab == tool.tab
+			a.railButton(c, tool.icon, tool.label, tip, active, false,
+				func() { a.showInspectorTab(tool.tab) })
+		}
+	})
+}
+
+// railButton is one 22 DIP glyph in the 30 DIP rail. The active view gets
+// a light filled box; an inactive one only washes on hover.
+func (a *App) railButton(c *ui.Context, ic *ui.SVG, label, tip string, active, disabled bool, fn func()) ui.Element {
+	t := c.Theme()
+	color := t.TextMuted
+	if active {
+		color = t.Text
+	}
+	b := ui.ButtonBase(c).Width(22).Height(22).Radius(5).Center().
+		Label(label).Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(color)
+	})
+	switch {
+	case disabled:
+		b.Opacity(0.35)
+	case active:
+		b.Background(t.SurfaceHover)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !disabled {
+		fn()
+	}
+	return b
+}
+
+func (a *App) railActive(v railView) bool {
+	if !a.git.open {
+		return false
+	}
+	switch v {
+	case railChanges:
+		return a.inspector.tab == inspectorGit && !a.git.historyTab && !a.git.review.open
+	case railHistory:
+		return a.inspector.tab == inspectorGit && a.git.historyTab && !a.git.review.open
+	case railReview:
+		return a.inspector.tab == inspectorGit && a.git.review.open
+	case railFiles:
+		return a.inspector.tab == inspectorFiles
+	}
+	return false
+}
+
+// railReviewAvailability is the review button's enabled state and the line
+// its tooltip gives when it cannot open.
+func (a *App) railReviewAvailability() (bool, string) {
+	if a.remoteGitReadOnly() {
+		return false, "远端 host 当前只读，无法审查"
+	}
+	if _, _, ok := a.gitReviewOwner(); !ok {
+		return false, "选择项目后可审查"
+	}
+	return true, "审查当前选择的固定快照"
+}
+
+// showRailGitView switches the Git page between changes and history. It
+// opens the tool pane when it was closed and leaves review for the page.
+func (a *App) showRailGitView(history bool) {
+	a.showInspectorTab(inspectorGit)
+	a.git.historyTab = history
+	if a.git.review.open {
+		a.closeGitReview()
+	}
+}
+
+// showRailReview opens the review page for the current selection. An
+// already-open review keeps its scope instead of toggling it.
+func (a *App) showRailReview() {
+	a.showInspectorTab(inspectorGit)
+	if !a.git.review.open {
+		a.openGitReview()
+	}
+}
+
 // inspectorHostUnavailableView is the centered state a host-bound tab
 // draws for a remote chat: which host runs the conversation, and the one
 // status the chat has. A connecting host never reads as offline.
@@ -231,7 +389,7 @@ func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health re
 		Label("inspector host unavailable").Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(20).TextColor(t.TextMuted).
 			Label("remote host panel")
-		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "此会话在 "+host+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		color := t.Warning
 		switch {
 		case health.Online():
@@ -239,9 +397,9 @@ func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health re
 		case health.Connecting():
 			color = t.TextMuted
 		}
-		ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+		ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
 		if !health.Online() && health.Err != "" {
-			ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+			ui.Text(c, health.Err).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
 				MaxWidth(320).Tooltip(health.Err)
 		}
 	})
@@ -453,7 +611,7 @@ const (
 // Split also writes sidebarWidth when dragged, so constrain it each frame.
 func (a *App) constrainSidebar(width float32) {
 	reserved := minChatPaneWidth + 1
-	if a.git.open {
+	if a.git.open && !a.shellTabOpen() {
 		reserved += minInspectorWidth + inspectorDividerWidth
 	}
 	limit := max(0, width-reserved)
@@ -512,7 +670,9 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	a.registerInspectorShortcuts(c)
 	width, _ := c.Size()
 	width -= a.sidebarWidth + 1
-	if a.git.open {
+	// The expanded local terminal takes the whole column, so the inspector
+	// it hides must not narrow it.
+	if a.git.open && !a.shellTabOpen() {
 		width -= a.inspectorWidth(c) + inspectorDividerWidth
 	}
 	return max(0, width)

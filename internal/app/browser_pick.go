@@ -370,7 +370,7 @@ func (a *App) browserPickResult(c *ui.Context) {
 	ui.Row(c).Label("browser picked element").Gap(6).Padding(6, 12).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconCheck).FontSize(12).TextColor(t.Accent).Tooltip("已加入当前聊天草稿，尚未发送")
-		ui.Text(c, e.Selector).SingleLine().Grow(1).Font("monospace").FontSize(12).
+		ui.Text(c, e.Selector).SingleLine().Grow(1).Font("monospace").FontSize(textSize(textCode, 0)).
 			Tooltip(e.Selector + "\n" + e.Text)
 		iconButton(c, iconEsc, "dismiss browser picked element", "收起元素摘要", false, func() {
 			a.browser.pick.last = nil

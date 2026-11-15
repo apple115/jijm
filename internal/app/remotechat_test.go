@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/remote"
 )
 
@@ -35,6 +37,9 @@ type remoteChatTestFixture struct {
 	mu    sync.Mutex
 	gate  chan struct{}
 	began chan struct{}
+	// configs records every dial config the manager handed to its dial seam,
+	// so a test can tell the live link's budget from the sync worker's.
+	configs []remote.ClientConfig
 }
 
 // newRemoteChatTestFixture starts a host on addr and pairs one client with
@@ -62,6 +67,7 @@ func newRemoteChatTestFixture(t *testing.T, addr string) *remoteChatTestFixture 
 	mgr.cfg.dial = func(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
 		f.dials.Add(1)
 		f.mu.Lock()
+		f.configs = append(f.configs, cfg)
 		gate, began := f.gate, f.began
 		f.gate, f.began = nil, nil
 		f.mu.Unlock()
@@ -132,6 +138,51 @@ func (f *remoteChatTestFixture) holdNextDial() (began <-chan struct{}, release f
 	f.gate, f.began = gate, beganCh
 	f.mu.Unlock()
 	return beganCh, func() { close(gate) }
+}
+
+// dialConfigs copies the configs the manager dialled with.
+func (f *remoteChatTestFixture) dialConfigs() []remote.ClientConfig {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]remote.ClientConfig(nil), f.configs...)
+}
+
+// TestRemoteChatLinkRequestTimeoutCoversHostReads pins the live link's own
+// request budget: a github.snapshot may legitimately run for
+// githubLoadTimeout, so the 10s client default would abort a slow-but-valid
+// host read while the host keeps working. The sync worker keeps that default.
+func TestRemoteChatLinkRequestTimeoutCoversHostReads(t *testing.T) {
+	if remoteChatRequestTimeout <= githubLoadTimeout {
+		t.Fatalf("remoteChatRequestTimeout = %v, want more than githubLoadTimeout = %v",
+			remoteChatRequestTimeout, githubLoadTimeout)
+	}
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	linkDialed := false
+	for _, cfg := range f.dialConfigs() {
+		if cfg.RequestTimeout == remoteChatRequestTimeout {
+			linkDialed = true
+		}
+	}
+	if !linkDialed {
+		t.Fatalf("dial configs = %+v, want the live link's %v request timeout",
+			f.dialConfigs(), remoteChatRequestTimeout)
+	}
+
+	record, ok := f.manager.registry.get(f.hostID)
+	if !ok {
+		t.Fatal("the paired host record disappeared")
+	}
+	workerCfg, err := remoteClientConfig(record, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if workerCfg.RequestTimeout != 0 {
+		t.Fatalf("sync worker request timeout = %v, want the 10s default untouched",
+			workerCfg.RequestTimeout)
+	}
 }
 
 // addSecondHost starts one more loopback host in the fixture's workspace and
@@ -452,8 +503,9 @@ func TestRemoteChatLiveQuestionAnswer(t *testing.T) {
 	}
 }
 
-// TestRemoteChatLiveInterrupt covers run.interrupt: stopping a remote chat
-// interrupts the run its live card names, without touching a local sidecar.
+// TestRemoteChatLiveInterrupt covers chat.interrupt: stopping a remote chat
+// interrupts the host's running chat turn, without touching a local sidecar,
+// and leaves the run cards (the host's workers) alone.
 func TestRemoteChatLiveInterrupt(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	const runID = "0123456789abcdef"
@@ -477,11 +529,89 @@ func TestRemoteChatLiveInterrupt(t *testing.T) {
 
 	f.ui.do(t, func() { f.app.stopOrchestrator() })
 
-	waitFor(t, "the host to receive run.interrupt", 10*time.Second, func() bool {
-		return len(f.backend.interruptCalls()) == 1
+	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
+		return len(f.backend.chatInterruptCalls()) == 1
 	})
-	if got := f.backend.interruptCalls()[0]; got != runID {
-		t.Fatalf("run.interrupt = %q, want %q", got, runID)
+	if got := f.backend.chatInterruptCalls()[0]; got != f.chatID {
+		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
+	}
+	if calls := f.backend.interruptCalls(); len(calls) != 0 {
+		t.Fatalf("stopping a remote chat interrupted a worker run: %v", calls)
+	}
+}
+
+// TestRemoteChatComposerStopReady pins the stop control's remote answer: the
+// host turn can be interrupted only while the link is online and has
+// delivered this chat's projection, and an offline link says why.
+func TestRemoteChatComposerStopReady(t *testing.T) {
+	a, c, l := remoteStatusFixture(t)
+	l.state = remoteChatOffline
+	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "host 未连接") {
+		t.Fatalf("offline remote stop reported %v %q", ready, tip)
+	}
+	l.state = remoteChatOnline
+	if ready, tip := a.composerStopReady(c); ready || !strings.Contains(tip, "等待 host 同步") {
+		t.Fatalf("an unprojected remote stop reported %v %q", ready, tip)
+	}
+	pushRemoteExec(t, l, 1, "running")
+	if ready, tip := a.composerStopReady(c); !ready || !strings.Contains(tip, "中断 host") {
+		t.Fatalf("a projected remote stop reported %v %q", ready, tip)
+	}
+	l.state = remoteChatOffline
+	if ready, _ := a.composerStopReady(c); ready {
+		t.Fatal("an offline link offered to interrupt the host")
+	}
+}
+
+// TestRemoteChatComposerDrawsStop draws the composer for a remote chat whose
+// host reports a running row: the same stop control as a local turn, and
+// clicking it reaches the host. A local chat with no sidecar still has no
+// control to draw.
+func TestRemoteChatComposerDrawsStop(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.backend.setChatSnapshot(remote.ChatSnapshot{
+		Version: 1,
+		Items: []remote.ChatItem{{
+			ID: "5555555555555555", Kind: "user", Text: "run it", ExecState: "running",
+		}},
+	})
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	waitFor(t, "the host to report a running row", 10*time.Second, func() bool {
+		var working bool
+		f.ui.do(t, func() { working = f.app.remoteChatWorking(f.app.chatByID(f.chatID)) })
+		return working
+	})
+
+	tt := ui.NewTester(f.app.View, 1100, 720)
+	tt.Frame()
+	if _, ok := tt.Find("stop"); !ok {
+		t.Fatalf("a running remote chat has no stop control: %q", tt.Texts())
+	}
+	var ready bool
+	f.ui.do(t, func() { ready, _ = f.app.composerStopReady(f.app.chatByID(f.chatID)) })
+	if !ready {
+		t.Fatal("the drawn remote stop control is disabled")
+	}
+	if err := tt.Click("stop"); err != nil {
+		t.Fatalf("clicking the remote stop control: %v", err)
+	}
+	waitFor(t, "the host to receive chat.interrupt", 10*time.Second, func() bool {
+		return len(f.backend.chatInterruptCalls()) == 1
+	})
+	if got := f.backend.chatInterruptCalls()[0]; got != f.chatID {
+		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
+	}
+
+	// A local chat with no sidecar has nothing to stop, so it draws no
+	// control at all instead of a dead one.
+	a, chat, localTT := composerFixture(t)
+	if chat.orch != nil || a.orch != nil {
+		t.Fatal("the local fixture grew a sidecar")
+	}
+	localTT.Frame()
+	if _, ok := localTT.Find("stop"); ok {
+		t.Fatalf("a local chat with no sidecar drew a stop control: %q", localTT.Texts())
 	}
 }
 
@@ -1127,6 +1257,9 @@ func TestRemoteChatPermissionModeReachesTheHostLiveLink(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
+	f.backend.mu.Lock()
+	f.backend.chatSettings.Mode = "plan"
+	f.backend.mu.Unlock()
 
 	var mode string
 	var pending bool

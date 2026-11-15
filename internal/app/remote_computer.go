@@ -793,7 +793,7 @@ func (a *App) remoteComputerHeader(c *ui.Context) {
 		AlignItems(ui.Center).Shrink(0).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(120).
+		ui.Text(c, host).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(120).
 			Label("remote computer host " + host).Tooltip("此会话运行在 " + host)
 		a.remoteComputerWindowPicker(c)
 		computerToolbarButton(c, iconRefresh, "refresh remote computer windows", "刷新 host 的窗口列表",
@@ -827,7 +827,7 @@ func (a *App) remoteComputerWindowPicker(c *ui.Context) {
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		Children(func() {
 			ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, label).FontSize(12).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+			ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
 			ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
 		})
 	if sel.Open() {
@@ -838,7 +838,7 @@ func (a *App) remoteComputerWindowPicker(c *ui.Context) {
 			Border(0.5, t.Border).MaxHeight(320)
 		windows := remoteComputerVisibleWindows(st.windows)
 		if len(windows) == 0 {
-			ui.Text(c, "host 没有可镜像的窗口").FontSize(12).Padding(6, 8)
+			ui.Text(c, "host 没有可镜像的窗口").FontSize(textSize(textInterface, 0)).Padding(6, 8)
 			return
 		}
 		ui.Scroll(c).MaxHeight(300).Children(func() {
@@ -847,9 +847,9 @@ func (a *App) remoteComputerWindowPicker(c *ui.Context) {
 				sel.Item(id).Padding(4, 6).Gap(4).Label("remote computer window " + id).
 					Tooltip(fmt.Sprintf("%s · %d×%d", computerWindowLabel(w), int(w.W), int(w.H))).
 					Children(func() {
-						ui.Text(c, computerWindowLabel(w)).FontSize(12).SingleLine()
+						ui.Text(c, computerWindowLabel(w)).FontSize(textSize(textInterface, 0)).SingleLine()
 						if !w.OnScreen {
-							ui.Text(c, "· 不可见").FontSize(12).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, "· 不可见").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 						}
 					})
 			}
@@ -903,10 +903,10 @@ func (a *App) remoteComputerBody(c *ui.Context) {
 		ui.Column(c).Label("remote computer host status").Grow(1).Center().Gap(6).Padding(0, 24).
 			Children(func() {
 				ui.Icon(c, iconMonitor).FontSize(22).TextColor(color)
-				ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+				ui.Text(c, "此会话在 "+host+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+				ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
 				if health.Err != "" {
-					ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+					ui.Text(c, health.Err).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
 						MaxWidth(320).Tooltip(health.Err)
 				}
 			})
@@ -957,7 +957,7 @@ func (a *App) remoteComputerPermissionRow(c *ui.Context) {
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Warning).Shrink(0).
 			Tooltip("镜像与键鼠转发需要 host 上的这些权限；授权后会自动消失")
-		ui.Text(c, missing).FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, missing).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().MinWidth(0).Grow(1).Tooltip(missing)
 	})
 }
@@ -969,7 +969,7 @@ func (a *App) remoteComputerStatusRow(c *ui.Context, status string) {
 	ui.Row(c).Label("remote computer status").Gap(8).Padding(7, 12).Shrink(0).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().MinWidth(0).Grow(1).Tooltip(status)
 	})
 }
@@ -999,7 +999,7 @@ func (a *App) remoteComputerMirror(c *ui.Context) {
 				ui.Column(c).Fill().Center().Gap(8).Children(func() {
 					ink := ui.RGBA(235, 235, 238, 0.7)
 					a.spinner(c, "remote computer mirror", ink)
-					ui.Text(c, "等待画面…").FontSize(12).TextColor(ink)
+					ui.Text(c, "等待画面…").FontSize(textSize(textInterface, 0)).TextColor(ink)
 				})
 			})
 			return
@@ -1034,10 +1034,10 @@ func (a *App) remoteComputerStoppedOverlay(c *ui.Context) {
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).
 		Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(22).TextColor(t.Warning)
-		ui.Text(c, "画面已停止").FontSize(13).TextColor(ui.RGBA(235, 235, 238, 0.95))
+		ui.Text(c, "画面已停止").FontSize(textSize(textInterface, 1)).TextColor(ui.RGBA(235, 235, 238, 0.95))
 		b := ui.ButtonBase(c).Padding(4, 12).Radius(6).Label("restart remote computer mirror").
 			Tooltip("重新观看这个 host 窗口").Children(func() {
-			ui.Text(c, "重新开始").FontSize(12).TextColor(t.Text)
+			ui.Text(c, "重新开始").FontSize(textSize(textInterface, 0)).TextColor(t.Text)
 		})
 		b.Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 		if b.Hovered() {
@@ -1065,7 +1065,7 @@ func (a *App) remoteComputerZoomControl(c *ui.Context) {
 		percent := ui.ButtonBase(c).Height(18).MinWidth(38).Padding(0, 2).Radius(6).
 			Label("remote computer zoom reset").Tooltip("适应窗口").Children(func() {
 			ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(st.view.zoom)*100)))).
-				FontSize(12).TextColor(t.TextMuted)
+				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		if percent.Hovered() {
 			percent.Background(t.SurfaceHover)

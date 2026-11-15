@@ -47,6 +47,24 @@ func inspectorCapabilityFixture(t *testing.T) (*App, *ui.Tester, chan func()) {
 	return a, ui.NewTester(a.View, 1400, 800), posted
 }
 
+// railTools lays the floating tool card out before a test clicks one of
+// its buttons; every tool is on the card itself.
+func railTools(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	tt.Frame()
+}
+
+// enterCapabilityRail enters the capability manager from its home on the
+// floating tool card.
+func enterCapabilityRail(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	railTools(t, tt)
+	if err := tt.Click("rail tool capabilities"); err != nil {
+		t.Fatalf("open capabilities from the rail: %v; texts=%v", err, tt.Texts())
+	}
+	tt.Frame()
+}
+
 func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 	a, tt, posted := inspectorCapabilityFixture(t)
 	for _, projectID := range []string{"current", ""} {
@@ -54,10 +72,7 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 		for _, tab := range []string{"skills", "mcp"} {
 			// A previous choice is kept when the tab is entered again.
 			a.capabilities.tab = tab
-			tt.Frame()
-			if err := tt.Click("capabilities tab"); err != nil {
-				t.Fatal(err)
-			}
+			enterCapabilityRail(t, tt)
 			waitCallback(t, posted)
 			tt.Frame()
 			m := &a.capabilities
@@ -80,7 +95,7 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 			if _, ok := tt.Find("close capability manager"); ok {
 				t.Fatal("dialog close control still renders")
 			}
-			if err := tt.Click("git tab"); err != nil {
+			if err := tt.Click("rail changes"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()
@@ -89,22 +104,20 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 			}
 		}
 	}
-	if err := tt.Click("capabilities tab"); err != nil {
-		t.Fatal(err)
-	}
+	enterCapabilityRail(t, tt)
 	waitCallback(t, posted)
-	tt.Frame()
-	if err := tt.Click("close inspector"); err != nil {
+	railTools(t, tt)
+	if err := tt.Click("toggle inspector"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.git.open || a.capabilities.open {
 		t.Fatalf("closing the inspector left the panel open: git=%v capabilities=%v", a.git.open, a.capabilities.open)
 	}
-	for _, label := range []string{"capabilities tab", "close inspector"} {
-		if _, ok := tt.Find(label); ok {
-			t.Fatalf("%q remains outside the closed inspector", label)
-		}
+	// The card keeps every tool visible while the pane is closed; it is the
+	// way back in.
+	if _, ok := tt.Find("rail tool capabilities"); !ok {
+		t.Fatalf("the tool card vanished with the closed inspector: %q", tt.Texts())
 	}
 	// Opening the inspector still lands on Git, and entering the capability
 	// tab reloads the last subtab choice.
@@ -115,9 +128,7 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 	if a.inspector.tab != inspectorGit {
 		t.Fatal("reopening the inspector did not select Git")
 	}
-	if err := tt.Click("capabilities tab"); err != nil {
-		t.Fatal(err)
-	}
+	enterCapabilityRail(t, tt)
 	waitCallback(t, posted)
 	tt.Frame()
 	if !a.git.open || !a.capabilities.open || a.capabilities.tab != "mcp" || a.capabilities.chatID != a.activeChatID {
@@ -125,7 +136,7 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 	}
 }
 
-func TestInspectorCapabilityToolbarFits(t *testing.T) {
+func TestInspectorToolRailFits(t *testing.T) {
 	for _, sample := range []struct {
 		name          string
 		width, height int
@@ -141,18 +152,24 @@ func TestInspectorCapabilityToolbarFits(t *testing.T) {
 			a.inspector.width = sample.panel
 			tt.SetSize(sample.width, sample.height)
 			tt.Frame()
-			toolbar, ok := tt.Find("inspector toolbar")
+			rail, ok := tt.Find("tool rail")
 			if !ok {
-				t.Fatal("missing inspector toolbar")
+				t.Fatal("missing tool rail")
 			}
-			pane, _ := tt.Find("inspector pane")
-			previous := toolbar.X
-			for _, label := range []string{"git tab", "terminal tab", "files tab", "browser tab", "capabilities tab", "close inspector"} {
+			if rail.W < toolRailWidth-0.5 || rail.W > toolRailWidth+0.5 {
+				t.Fatalf("rail width = %v, want %v", rail.W, toolRailWidth)
+			}
+			previous := rail.Y
+			for _, label := range []string{
+				"rail changes", "rail history", "rail review", "rail files",
+				"rail tool terminal", "rail tool browser", "rail tool computer",
+				"rail tool capabilities", "rail tool memory", "rail tool github",
+			} {
 				rect, ok := tt.Find(label)
-				if !ok || rect.W < 23 || rect.H < 23 || rect.X < previous || rect.X+rect.W > pane.X+pane.W || rect.Y < toolbar.Y || rect.Y+rect.H > toolbar.Y+toolbar.H {
-					t.Fatalf("%q clipped or overlaps: rect=%+v toolbar=%+v pane=%+v previous=%v", label, rect, toolbar, pane, previous)
+				if !ok || rect.W < 21 || rect.H < 21 || rect.X < rail.X-0.5 || rect.X+rect.W > rail.X+rail.W+0.5 || rect.Y < previous || rect.Y+rect.H > rail.Y+rail.H {
+					t.Fatalf("%q clipped or overlaps: rect=%+v rail=%+v previous=%v", label, rect, rail, previous)
 				}
-				previous = rect.X + rect.W
+				previous = rect.Y + rect.H
 				count := 0
 				for _, text := range tt.Texts() {
 					if text == label {
@@ -168,22 +185,33 @@ func TestInspectorCapabilityToolbarFits(t *testing.T) {
 					t.Fatalf("removed manager control %q still renders", label)
 				}
 			}
-			if err := tt.Click("close inspector"); err != nil {
+			railTools(t, tt)
+			for _, label := range []string{
+				"rail tool terminal", "rail tool browser", "rail tool computer",
+				"rail tool capabilities", "rail tool memory", "rail tool github",
+			} {
+				rect, ok := tt.Find(label)
+				if !ok || rect.W <= 0 || rect.H <= 0 {
+					t.Fatalf("tool button %q missing: %v", label, tt.Texts())
+				}
+			}
+			if err := tt.Click("toggle inspector"); err != nil {
 				t.Fatal(err)
 			}
 			if a.git.open {
-				t.Fatal("close control is not clickable")
+				t.Fatal("inspector toggle is not clickable")
 			}
 		})
 	}
 }
 
-func TestInspectorCapabilityTabTooltipAndKeyboard(t *testing.T) {
+func TestInspectorCapabilityEntryTooltipAndKeyboard(t *testing.T) {
 	a, tt, posted := inspectorCapabilityFixture(t)
 	tt.Frame()
-	capabilities, ok := tt.Find("capabilities tab")
+	railTools(t, tt)
+	capabilities, ok := tt.Find("rail tool capabilities")
 	if !ok {
-		t.Fatal("missing capabilities tab")
+		t.Fatalf("missing capability entry: %v", tt.Texts())
 	}
 	tt.Move(capabilities.X+capabilities.W/2, capabilities.Y+capabilities.H/2)
 	tt.Advance(700 * time.Millisecond)
@@ -191,14 +219,17 @@ func TestInspectorCapabilityTabTooltipAndKeyboard(t *testing.T) {
 	if !tt.HasText("技能与 MCP（当前聊天或项目）") {
 		t.Fatalf("missing capabilities tooltip: %q", tt.Texts())
 	}
-	// Browser and Computer precede Capabilities, so two Tabs reach it.
-	if err := tt.Click("browser tab"); err != nil {
-		t.Fatal(err)
+	// The capability row is reachable with the keyboard from the rail's
+	// overflow and opens on Enter like any button.
+	reached := false
+	for i := 0; i < 80 && !reached; i++ {
+		reached = tt.Focused("rail tool capabilities")
+		if !reached {
+			tt.Key(0, ui.KeyTab)
+		}
 	}
-	tt.Key(0, ui.KeyTab)
-	tt.Key(0, ui.KeyTab)
-	if !tt.Focused("capabilities tab") {
-		t.Fatal("keyboard did not reach the capabilities tab")
+	if !reached {
+		t.Fatalf("keyboard did not reach the capability row: %v", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEnter)
 	waitCallback(t, posted)
@@ -211,9 +242,7 @@ func TestInspectorCapabilityTabTooltipAndKeyboard(t *testing.T) {
 func TestInspectorCapabilityNarrowDrillIn(t *testing.T) {
 	a, tt, posted := inspectorCapabilityFixture(t)
 	tt.Frame()
-	if err := tt.Click("capabilities tab"); err != nil {
-		t.Fatal(err)
-	}
+	enterCapabilityRail(t, tt)
 	waitCallback(t, posted)
 	tt.Frame()
 	pane, _ := tt.Find("inspector pane")
@@ -298,10 +327,7 @@ func TestInspectorCapabilityPanelFitsNarrowWidths(t *testing.T) {
 		t.Run(fmt.Sprint(int(width)), func(t *testing.T) {
 			a, tt, posted := inspectorCapabilityFixture(t)
 			a.inspector.width = width
-			tt.Frame()
-			if err := tt.Click("capabilities tab"); err != nil {
-				t.Fatal(err)
-			}
+			enterCapabilityRail(t, tt)
 			waitCallback(t, posted)
 			tt.Frame()
 			pane, ok := tt.Find("inspector pane")
@@ -348,9 +374,7 @@ func TestInspectorCapabilityTabFollowsActiveChat(t *testing.T) {
 	a, tt, posted := inspectorCapabilityFixture(t)
 	first := a.active()
 	tt.Frame()
-	if err := tt.Click("capabilities tab"); err != nil {
-		t.Fatal(err)
-	}
+	enterCapabilityRail(t, tt)
 	waitCallback(t, posted)
 	tt.Frame()
 	if a.capabilities.chatID != first.meta.ID {

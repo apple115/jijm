@@ -156,10 +156,10 @@ type terminalPanelState struct {
 	err     string
 	exitErr error
 
-	conn       terminalConn
-	screen     terminalScreen
-	fontFamily string
-	cancel     context.CancelFunc
+	conn   terminalConn
+	screen terminalScreen
+	font   terminalFontState
+	cancel context.CancelFunc
 
 	// cols and rows are the last size the view actually laid out at, so a
 	// re-attach keeps the worker's screen the size the person sees.
@@ -406,8 +406,8 @@ func (a *App) finishTerminalAttachFor(t *terminalPanelState, gen int, runID, add
 		return
 	}
 	t.conn, t.screen = conn, screen
-	t.fontFamily = ""
-	a.applyTerminalFont(screen, &t.fontFamily)
+	t.font = terminalFontState{}
+	a.applyTerminalFont(screen, &t.font)
 	t.phase = terminalLive
 	t.retrying = false
 	t.retries = 0
@@ -643,7 +643,7 @@ func (a *App) terminalRunPicker(c *ui.Context, st *terminalPanelState) {
 	t := c.Theme()
 	runs := a.terminalWorkspaceRuns()
 	if len(runs) == 0 {
-		ui.Text(c, "选择 run").FontSize(12).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, "选择 run").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine()
 		return
 	}
 	choice := st.runID
@@ -663,7 +663,7 @@ func (a *App) terminalRunPicker(c *ui.Context, st *terminalPanelState) {
 		if r, ok := terminalRunByID(runs, choice); ok {
 			title = r.Title()
 		}
-		ui.Text(c, title).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(180)
+		ui.Text(c, title).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(180)
 		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted)
 	})
 	if sel.Trigger.Hovered() {
@@ -681,7 +681,7 @@ func (a *App) terminalRunPicker(c *ui.Context, st *terminalPanelState) {
 						item.Background(t.SurfaceHover)
 					}
 					item.Children(func() {
-						ui.Text(c, run.Title()).FontSize(12).SingleLine().Grow(1)
+						ui.Text(c, run.Title()).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1)
 						terminalChip(c, run.Terminal)
 					})
 					if a.terminalWorkspace.wide {
@@ -732,7 +732,7 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 			a.terminalEmptyStateFor(t, c)
 			return
 		}
-		a.applyTerminalFont(t.screen, &t.fontFamily)
+		a.applyTerminalFont(t.screen, &t.font)
 		theme := c.Theme()
 		screen := t.screen
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
@@ -758,7 +758,7 @@ func (a *App) terminalPaneView(c *ui.Context, t *terminalPanelState) {
 				// stream is actually laid out at.
 				if cols, rows := screen.Size(); cols > 0 && rows > 0 && t.address != "" {
 					ui.Text(c, fmt.Sprintf("%s · %d×%d", t.address, cols, rows)).
-						Font("monospace").FontSize(10.5).TextColor(theme.TextMuted).
+						Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(theme.TextMuted).
 						SingleLine().Absolute().Top(10).Right(12).Shrink(0)
 				}
 			})
@@ -845,11 +845,11 @@ func (a *App) terminalExitedBanner(c *ui.Context, t *terminalPanelState) {
 	ui.Row(c).Gap(8).Padding(6, 12).FillWidth().Shrink(0).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color).Shrink(0)
-		ui.Text(c, terminalExitText(t.exitErr)).FontSize(12).TextColor(theme.Text).
+		ui.Text(c, terminalExitText(t.exitErr)).FontSize(textSize(textInterface, 0)).TextColor(theme.Text).
 			SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
 		b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("reconnect terminal").
 			Tooltip("重新连接这个终端").Children(func() {
-			ui.Text(c, "重新连接").FontSize(12).TextColor(theme.Accent)
+			ui.Text(c, "重新连接").FontSize(textSize(textInterface, 0)).TextColor(theme.Accent)
 		})
 		b.BorderWidth(0.5).BorderColor(theme.Border).Shrink(0)
 		if b.Hovered() {
@@ -867,7 +867,7 @@ func (a *App) terminalRetryingStateFor(t *terminalPanelState, c *ui.Context) {
 	theme := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		a.spinner(c, "terminal", theme.Warning)
-		ui.Text(c, "重连中…").FontSize(12).TextColor(theme.TextMuted).
+		ui.Text(c, "重连中…").FontSize(textSize(textInterface, 0)).TextColor(theme.TextMuted).
 			SingleLine().Grow(1).Tooltip(t.err)
 	})
 }
@@ -876,7 +876,7 @@ func (a *App) terminalFailedStateFor(t *terminalPanelState, c *ui.Context) {
 	theme := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger)
-		ui.Text(c, t.err).FontSize(12).TextColor(theme.Danger).
+		ui.Text(c, t.err).FontSize(textSize(textInterface, 0)).TextColor(theme.Danger).
 			SingleLine().Grow(1).Tooltip(t.err)
 		iconButton(c, iconRefresh, "retry terminal", "重试", false, func() { a.retryTerminalFor(t) })
 	})
@@ -887,7 +887,7 @@ func (a *App) terminalEmptyStateFor(t *terminalPanelState, c *ui.Context) {
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(26).TextColor(theme.TextMuted).
 			Label("no terminal target").Tooltip("选择一个运行")
-		ui.Text(c, "终端").FontSize(13).TextColor(theme.Text).Tooltip("选择一个运行")
-		ui.Text(c, "选择一个运行").FontSize(12).TextColor(theme.TextMuted)
+		ui.Text(c, "终端").FontSize(textSize(textInterface, 1)).TextColor(theme.Text).Tooltip("选择一个运行")
+		ui.Text(c, "选择一个运行").FontSize(textSize(textInterface, 0)).TextColor(theme.TextMuted)
 	})
 }

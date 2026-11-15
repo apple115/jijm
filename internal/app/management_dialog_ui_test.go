@@ -38,6 +38,11 @@ func managementClick(t *testing.T, tt *ui.Tester, label string) {
 	tt.Frame()
 }
 
+func settingsGoTo(t *testing.T, tt *ui.Tester, section string) {
+	t.Helper()
+	managementClick(t, tt, "settings nav "+section)
+}
+
 func managementScrollSettings(t *testing.T, tt *ui.Tester, dy float32) {
 	t.Helper()
 	r, ok := tt.Find("settings content")
@@ -90,9 +95,14 @@ func TestManagementDialogLayouts(t *testing.T) {
 						tt.Frame()
 						requireDialogBounds(t, tt, "projects dialog", "project edit path", "browse project edit path", "project path error", "cancel project path", "save project path", "close projects")
 					case "settings":
-						requireDialogBounds(t, tt, "settings dialog", "model", "theme", "interface font", "body font", "terminal font", "reset interface font", "reset body font", "reset terminal font", "notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings", "close settings")
+						requireDialogBounds(t, tt, "settings frame", "settings nav", "close settings", "model", "theme")
+						settingsGoTo(t, tt, "appearance")
+						requireDialogBounds(t, tt, "settings frame", "interface font", "body font", "reset interface font", "reset body font")
+						settingsGoTo(t, tt, "notifications")
+						requireDialogBounds(t, tt, "settings frame", "notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings")
+						settingsGoTo(t, tt, "paths")
 						managementScrollSettings(t, tt, 1000)
-						requireDialogBounds(t, tt, "settings dialog", "hc path", "node path", "sidecar path", "browse hc", "browse node", "browse sidecar", "reset sidecar", "close settings")
+						requireDialogBounds(t, tt, "settings frame", "hc path", "node path", "sidecar path", "browse hc", "browse node", "browse sidecar", "reset sidecar")
 						for _, action := range []string{"browse", "detect", "reset"} {
 							base, _ := tt.Find(action + " hc")
 							for _, name := range []string{"node", "sidecar"} {
@@ -211,14 +221,8 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 600, 520)
 	tt.Frame()
-	// The About section is last: scroll the settings content to its end.
-	r, ok := tt.Find("settings content")
-	if !ok {
-		t.Fatal("missing settings scroll container")
-	}
-	tt.Scroll(r.X+r.W/2, r.Y+r.H/2, 0, 10000)
-	tt.Frame()
-	requireDialogBounds(t, tt, "settings dialog", "settings version 1.2.3-test")
+	settingsGoTo(t, tt, "about")
+	requireDialogBounds(t, tt, "settings frame", "settings version 1.2.3-test")
 	if !tt.HasText("版本") || !tt.HasText("1.2.3-test") {
 		t.Fatalf("version row missing: %q", tt.Texts())
 	}
@@ -233,6 +237,7 @@ func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
 			a.setPathValue(target, path)
 			tt := ui.NewTester(a.View, 600, 520)
 			tt.Frame()
+			settingsGoTo(t, tt, "paths")
 			managementScrollSettings(t, tt, 1000)
 			managementClick(t, tt, target+" path")
 			tt.Type("/typed")
@@ -255,10 +260,11 @@ func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
 	a.settingsForm.modelErr = "模型 id 不能包含空格"
 	tt := ui.NewTester(a.View, 390, 360)
 	tt.Frame()
-	requireDialogBounds(t, tt, "settings dialog", "model", "model id", "apply model", "close settings")
+	requireDialogBounds(t, tt, "settings frame", "model", "model id", "apply model", "close settings")
 	if !tt.HasText(a.settingsForm.modelErr) {
 		t.Fatal("custom model error is missing")
 	}
+	settingsGoTo(t, tt, "paths")
 	managementScrollSettings(t, tt, 1000)
-	requireDialogBounds(t, tt, "settings dialog", "sidecar path", "browse sidecar", "detect sidecar", "reset sidecar", "close settings")
+	requireDialogBounds(t, tt, "settings frame", "sidecar path", "browse sidecar", "detect sidecar", "reset sidecar")
 }

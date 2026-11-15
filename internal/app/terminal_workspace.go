@@ -139,7 +139,7 @@ func (a *App) terminalSecondaryHeader(c *ui.Context) {
 		AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted)
 		if title != "" {
-			ui.Text(c, title).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(180)
+			ui.Text(c, title).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(180)
 		}
 		if st.address != "" {
 			terminalChip(c, st.address)

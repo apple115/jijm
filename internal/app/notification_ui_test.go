@@ -13,6 +13,7 @@ func TestNotificationSettingsControlsUseFakeService(t *testing.T) {
 	notificationPost(t, posted)
 	tt := ui.NewTester(a.View, 820, 520)
 	tt.Frame()
+	settingsGoTo(t, tt, "notifications")
 	for _, label := range []string{"notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("missing control %q", label)
@@ -64,6 +65,7 @@ func TestNotificationSettingsStatusLayouts(t *testing.T) {
 				a.notifications.access, a.notifications.err, a.notifications.tested = scene.access, scene.err, scene.tested
 				tt := ui.NewTester(a.View, 820, 520)
 				tt.Frame()
+				settingsGoTo(t, tt, "notifications")
 				status, _, _ := a.notificationStatusText()
 				for _, label := range []string{"notifications", "notification status " + status, "test notification", "refresh notification status", "system notification settings"} {
 					bounds, ok := tt.Find(label)

@@ -20,20 +20,15 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 	t, s := c.Theme(), &chat.composer
 	label, tip := permissionModeStatus(chat)
 	chip := ui.ButtonBase(c.Key("permission chip")).KeepFocus().Label("chat permission").
-		Tooltip(tip).Padding(5, 7).Radius(6).Gap(5)
+		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
 		if chat.modePending {
 			a.spinner(c, "permission pending", t.TextMuted)
 		} else if chat.modeError != "" {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-		} else {
-			ui.Icon(c, iconDown).FontSize(9).TextColor(t.TextMuted)
+			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
-	if chip.Hovered() || s.permissionOpen {
-		chip.Background(t.SurfaceHover)
-	}
 	if chip.Clicked() {
 		s.permissionOpen = !s.permissionOpen
 		s.restoreFocus = true
@@ -68,8 +63,8 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 					// The label alone is jargon; the description under it says
 					// what the mode actually changes before it is chosen.
 					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						ui.Text(c, permissionModeName(value)).FontSize(12)
-						ui.Text(c, permissionModeDescription(value)).FontSize(12).
+						ui.Text(c, permissionModeName(value)).FontSize(textSize(textInterface, 0))
+						ui.Text(c, permissionModeDescription(value)).FontSize(textSize(textInterface, 0)).
 							TextColor(t.TextMuted).FillWidth()
 					})
 					if value == current {

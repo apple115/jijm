@@ -49,10 +49,10 @@ func dialogHeader(c *ui.Context, glyph *ui.SVG, label, machine, closeLabel strin
 	t := c.Theme()
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, glyph).FontSize(17).TextColor(t.TextMuted)
-		ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
+		ui.Text(c, label).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
 		if machine != "" {
 			ui.Icon(c, iconServer).FontSize(12).TextColor(t.TextMuted).Tooltip("host")
-			ui.Text(c, machine).FontSize(12).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(machine)
+			ui.Text(c, machine).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1).Tooltip(machine)
 		} else {
 			ui.Spacer(c)
 		}
@@ -79,7 +79,7 @@ func actionButton(c *ui.Context, kind actionKind, text, label, tip string, disab
 	t := c.Theme()
 	b := ui.ButtonBase(c).Padding(5, 12).Radius(6).Label(label).Tooltip(tip).Disabled(disabled)
 	b.Children(func() {
-		ui.Text(c, text).FontSize(13).SingleLine()
+		ui.Text(c, text).FontSize(textSize(textInterface, 1)).SingleLine()
 	})
 	switch kind {
 	case actionPrimary:
@@ -108,7 +108,7 @@ func actionButton(c *ui.Context, kind actionKind, text, label, tip string, disab
 // says why the action is unavailable instead of letting prose predict it.
 func destructiveFooter(c *ui.Context, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
 	if reason != "" {
-		ui.Text(c, reason).FontSize(12).TextColor(c.Theme().Danger).FillWidth()
+		ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).FillWidth()
 	}
 	ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
 		actionButton(c, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()

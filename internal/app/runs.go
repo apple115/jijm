@@ -214,7 +214,7 @@ func runAgeLabel(c *ui.Context, r Run, now time.Time) {
 	if age == "" {
 		return
 	}
-	ui.Text(c, age).FontSize(11).TextColor(c.Theme().TextMuted).Shrink(0).
+	ui.Text(c, age).FontSize(textSize(textInterface, -1)).TextColor(c.Theme().TextMuted).Shrink(0).
 		Label("run age " + r.ID).Tooltip(r.ageTip())
 }
 
@@ -277,7 +277,7 @@ func (a *App) runActionRow(c *ui.Context, r Run) {
 		more := ui.ButtonBase(c).Padding(5).Radius(6).
 			Label("more worker actions").Tooltip("更多操作")
 		more.Children(func() {
-			ui.Text(c, "…").FontSize(14).TextColor(t.TextMuted)
+			ui.Text(c, "…").FontSize(textSize(textInterface, 2)).TextColor(t.TextMuted)
 		})
 		if more.Hovered() {
 			more.Background(t.SurfaceHover)

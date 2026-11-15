@@ -78,7 +78,7 @@ func TestFontMissingSavedFamilyFallsBackWithoutRewriting(t *testing.T) {
 	if a.fontFamily(fontInterface) != "system-ui" || a.fontFamily(fontBody) != "system-ui" || a.fontFamily(fontTerminal) != "monospace" {
 		t.Fatal("missing family did not fall back independently")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.applyTheme(c); a.settingsFonts(c, 240) }, 400, 240)
+	tt := ui.NewTester(func(c *ui.Context) { a.applyTheme(c); a.settingsFonts(c) }, 400, 240)
 	tt.Frame()
 	if a.cfg.Fonts != missing || loadSettings().Fonts != missing {
 		t.Fatal("rendering a missing font rewrote preferences")
@@ -103,6 +103,7 @@ func TestFontPickerSearchCommitCancelAndReset(t *testing.T) {
 	a := managementFixture("settings", "light")
 	tt := ui.NewTester(a.View, 600, 800)
 	tt.Frame()
+	settingsGoTo(t, tt, "appearance")
 	for _, row := range []struct {
 		target fontTarget
 		label  string

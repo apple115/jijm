@@ -270,6 +270,7 @@ func TestUxProject2SettingsBrowseUsesTheSharedPicker(t *testing.T) {
 	a.post = func(func()) {}
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
+	settingsGoTo(t, tt, "paths")
 	managementScrollSettings(t, tt, 1000)
 
 	if err := tt.Click("browse hc"); err != nil {

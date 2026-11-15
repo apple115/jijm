@@ -415,6 +415,7 @@ func TestSupervisorPromptKeepsTheContractUnambiguous(t *testing.T) {
 		"acts on the current page of the active Browser tab",
 		"eval runs JavaScript in the page",
 		"jijm_computer's tools",
+		"zoom_in, zoom_out and move change the visible view",
 		"mirror chooses one",
 		"opens the Computer tab",
 		"act only on that mirrored window",

@@ -1,31 +1,51 @@
 import SwiftUI
 
-/// v1 shows the terminal projection only: there is no change or browser data
-/// over the mobile protocol, so no dead segments are offered (spec §10.3).
-struct RunView: View {
+/// One chat's read-only workbench. The terminal is the worker run, changes are
+/// the project's Git working tree and files browse the project on the Mac; all
+/// three read the facts the desktop already projects, nothing is written from
+/// the phone. The page is reached with the chat's 工作区 button, so Back always
+/// returns to the conversation.
+struct WorkbenchView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    let runID: String
-    let backTitle: String
+    let chatID: String
 
-    @State private var showFullTerminal = false
-    @State private var showInterruptConfirm = false
-    @State private var followTerminal = true
-    @State private var segment: RunSegment = .terminal
+    @State private var segment: WorkbenchSegment = .terminal
 
-    private var run: Run? { model.run(id: runID) }
+    private var chat: ChatSummary? { model.chat(id: chatID) }
+
+    private var run: Run? {
+        guard let runID = chat?.runID else { return nil }
+        return model.run(id: runID)
+    }
+
+    /// The chat's project is authoritative; a run carries its own project id
+    /// when the chat projection is missing it.
+    private var projectID: String {
+        if let id = chat?.projectID, !id.isEmpty {
+            return id
+        }
+        return run?.projectID ?? ""
+    }
 
     var body: some View {
-        Group {
-            if let run {
-                content(run)
-            } else {
-                Text("找不到这次运行")
-                    .font(Theme.text(15))
-                    .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("run.missing")
+        VStack(spacing: 0) {
+            segmentControl
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            switch segment {
+            case .terminal:
+                if let run {
+                    RunTerminalPane(run: run)
+                } else {
+                    emptyTerminal
+                }
+            case .changes:
+                GitChangesView(projectID: projectID)
+            case .files:
+                ChatFilesPane(projectID: projectID)
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -39,7 +59,7 @@ struct RunView: View {
                     HStack(spacing: 1) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 18, weight: .semibold))
-                        Text(backTitle)
+                        Text("对话")
                             .font(Theme.text(16))
                     }
                     .foregroundStyle(Theme.accent)
@@ -47,40 +67,27 @@ struct RunView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("run.back")
-                .accessibilityLabel("返回\(backTitle)")
+                .accessibilityIdentifier("workbench.back")
+                .accessibilityLabel("返回对话")
             }
             .jijmPlainBackground()
 
             ToolbarItem(placement: .principal) {
-                Text(run?.name ?? "运行")
+                Text("工作区")
                     .font(Theme.text(15, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                    .accessibilityIdentifier("run.title")
+                    .accessibilityIdentifier("workbench.title")
             }
         }
         .toolbarBackground(Theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
-        .fullScreenCover(isPresented: $showFullTerminal) {
-            if let run {
-                FullScreenTerminal(run: run)
-            }
+        .onAppear {
+            segment = model.workbenchSegment(for: chatID)
         }
-        .confirmationDialog(
-            "中断这次运行？",
-            isPresented: $showInterruptConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("中断运行", role: .destructive) {
-                Task { await model.interrupt(runID: runID) }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("运行中的 worker 会被要求停止。")
-        }
-        .task {
+        .task(id: run?.id) {
+            guard let runID = run?.id else { return }
             await model.watchTerminal(runID: runID)
         }
         .onDisappear {
@@ -88,28 +95,14 @@ struct RunView: View {
         }
     }
 
-    private func content(_ run: Run) -> some View {
-        VStack(spacing: 0) {
-            segmentControl
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-
-            switch segment {
-            case .terminal:
-                terminalPane(run)
-            case .changes:
-                GitChangesView(projectID: run.projectID)
-            }
-        }
-    }
-
     private var segmentControl: some View {
         HStack(spacing: 2) {
-            ForEach(RunSegment.allCases) { item in
+            ForEach(WorkbenchSegment.allCases) { item in
                 Button {
                     withAnimation(.easeOut(duration: 0.12)) {
                         segment = item
                     }
+                    model.rememberWorkbenchSegment(item, chatID: chatID)
                 } label: {
                     Text(item.title)
                         .font(Theme.text(13, weight: segment == item ? .semibold : .regular))
@@ -140,7 +133,37 @@ struct RunView: View {
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private func terminalPane(_ run: Run) -> some View {
+    private var emptyTerminal: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "terminal")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(Theme.faint)
+
+            Text("还没有运行")
+                .font(Theme.text(15, weight: .medium))
+                .foregroundStyle(Theme.text)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("workbench.empty")
+    }
+}
+
+// MARK: - Terminal pane
+
+/// The run's terminal projection: status, metadata, the tail and the two
+/// terminal actions. Extracted from the old run page so the workbench can host
+/// it beside the changes and files panes.
+struct RunTerminalPane: View {
+    @Environment(AppModel.self) private var model
+
+    let run: Run
+
+    @State private var showFullTerminal = false
+    @State private var showInterruptConfirm = false
+    @State private var followTerminal = true
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             statusRow(run)
             metaCard(run)
@@ -196,6 +219,21 @@ struct RunView: View {
         .padding(.horizontal, 16)
         .padding(.top, 14)
         .padding(.bottom, 14)
+        .fullScreenCover(isPresented: $showFullTerminal) {
+            FullScreenTerminal(run: run)
+        }
+        .confirmationDialog(
+            "中断这次运行？",
+            isPresented: $showInterruptConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("中断运行", role: .destructive) {
+                Task { await model.interrupt(runID: run.id) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("运行中的 worker 会被要求停止。")
+        }
     }
 
     private func canInterrupt(_ run: Run) -> Bool {
@@ -301,27 +339,6 @@ struct RunView: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54, alignment: .leading)
-    }
-}
-
-private enum RunSegment: String, CaseIterable, Identifiable {
-    case terminal
-    case changes
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .terminal: return "终端"
-        case .changes: return "变更"
-        }
-    }
-
-    var accessibilityID: String {
-        switch self {
-        case .terminal: return "git.segment.terminal"
-        case .changes: return "git.segment.changes"
-        }
     }
 }
 

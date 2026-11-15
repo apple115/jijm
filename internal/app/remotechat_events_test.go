@@ -188,15 +188,17 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		t.Fatalf("the reconnected panel watched a run from the old projection: %+v", call.params)
 	}
 
-	// Nor may an interrupt in that window target the old run.
+	// Nor may an interrupt in that window reach the host: the chat link has
+	// no projection for the new connection, so the stop control would be
+	// asking about runs it cannot see.
 	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
 	time.Sleep(150 * time.Millisecond)
-	if calls := f.backend.interruptCalls(); len(calls) != 0 {
-		t.Fatalf("an interrupt before the first projection targeted %v", calls)
+	if calls := f.backend.chatInterruptCalls(); len(calls) != 0 {
+		t.Fatalf("an interrupt before the first projection reached the host: %v", calls)
 	}
 
 	// The first pushed projection names the new run; the panel follows it and
-	// an interrupt now targets it.
+	// an interrupt now asks the host to stop that chat's turn.
 	f.ui.do(t, func() {
 		link.handleEvent(link.gen, remote.Event{
 			Name: "chat", Data: remoteChatRunEventData(t, f.chatID, 1, newRun),
@@ -213,10 +215,10 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 	})
 
 	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
-	waitFor(t, "run.interrupt for the new run", 10*time.Second, func() bool {
-		return len(f.backend.interruptCalls()) == 1
+	waitFor(t, "chat.interrupt for the new connection", 10*time.Second, func() bool {
+		return len(f.backend.chatInterruptCalls()) == 1
 	})
-	if got := f.backend.interruptCalls()[0]; got != newRun {
-		t.Fatalf("run.interrupt = %q, want %q", got, newRun)
+	if got := f.backend.chatInterruptCalls()[0]; got != f.chatID {
+		t.Fatalf("chat.interrupt = %q, want %q", got, f.chatID)
 	}
 }

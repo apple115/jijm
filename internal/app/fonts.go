@@ -87,40 +87,54 @@ func (a *App) applySettingsFont(target fontTarget, choice string) {
 	*value = family
 	queueSettings(func(s *settingsState) { *s.Fonts.value(target) = family })
 	if target == fontTerminal {
-		a.applyTerminalFont(a.shell.screen, &a.shell.fontFamily)
-		a.applyTerminalFont(a.terminal.screen, &a.terminal.fontFamily)
-		a.applyTerminalFont(a.terminalWorkspace.second.screen, &a.terminalWorkspace.second.fontFamily)
+		a.applyTerminalFontSizes()
 	}
 }
 
-// SetFont redraws the existing emulator. Calling it only for a new screen or
-// family also leaves terminal zoom alone during ordinary frames.
-func (a *App) applyTerminalFont(screen terminalScreen, applied *string) {
+// terminalFontState is what an emulator currently has. Both fields are
+// compared, so a text-size change reapplies SetFont even when the family
+// is unchanged.
+type terminalFontState struct {
+	family string
+	size   float32
+}
+
+// SetFont redraws the existing emulator. Calling it only when the applied
+// font actually differs also leaves terminal zoom alone during ordinary
+// frames.
+func (a *App) applyTerminalFont(screen terminalScreen, applied *terminalFontState) {
 	if screen == nil {
 		return
 	}
-	family := a.fontFamily(fontTerminal)
-	if *applied == family {
+	font := terminal.Font{Family: a.fontFamily(fontTerminal), Size: textSize(textTerminal, 0)}
+	if *applied == (terminalFontState{family: font.Family, size: font.Size}) {
 		return
 	}
 	if screen, ok := screen.(interface{ SetFont(terminal.Font) }); ok {
-		screen.SetFont(terminal.Font{Family: family, Size: 13})
-		*applied = family
+		screen.SetFont(font)
+		*applied = terminalFontState{family: font.Family, size: font.Size}
 	}
 }
 
-func (a *App) settingsFonts(c *ui.Context, height float32) {
-	// Samples need their own room. A short window keeps the selectors
-	// above the fold and drops the previews rather than the controls.
-	preview := height >= 500
-	ui.Column(c).FillWidth().Gap(10).Label("font settings").Children(func() {
-		a.settingsFontRow(c, fontInterface, "界面字体", "interface font", preview)
-		a.settingsFontRow(c, fontBody, "正文字体", "body font", preview)
-		a.settingsFontRow(c, fontTerminal, "终端字体", "terminal font", preview)
+// applyTerminalFontSizes keeps every live emulator on the terminal size.
+// applyTheme calls it each frame; the state comparison makes that a no-op
+// until the setting changes.
+func (a *App) applyTerminalFontSizes() {
+	a.applyTerminalFont(a.shell.screen, &a.shell.font)
+	a.applyTerminalFont(a.terminal.screen, &a.terminal.font)
+	a.applyTerminalFont(a.terminalWorkspace.second.screen, &a.terminalWorkspace.second.font)
+}
+
+func (a *App) settingsFonts(c *ui.Context) {
+	ui.Column(c).FillWidth().Gap(16).Label("font settings").Children(func() {
+		settingsGroupHeading(c, "字体")
+		a.settingsFontRow(c, fontInterface, "界面字体", "interface font")
+		a.settingsFontRow(c, fontBody, "正文字体", "body font")
+		a.settingsFontRow(c, fontTerminal, "终端字体", "terminal font")
 	})
 }
 
-func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label string, preview bool) {
+func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label string) {
 	t := c.Theme()
 	fonts := availableFonts()
 	options := fonts.all
@@ -132,11 +146,15 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 	if choice == "" {
 		choice = fontDefaultLabel
 	}
-	ui.Column(c).FillWidth().Gap(4).Label(label + " row").Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(12).Width(72).Shrink(0)
+	a.settingsFormRow(c, label, title, func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			color := t.Text
+			if choice == fontDefaultLabel {
+				color = t.TextMuted
+			}
 			if ui.Combobox(c, &choice, options).Label(label).Tooltip(title).
-				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				FontSize(textSize(textInterface, 1)).TextColor(color).
+				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
 				a.applySettingsFont(target, choice)
 			}
 			settingsIconButton(c, iconRefresh, "reset "+label, "恢复系统默认", value == "", func() {
@@ -145,20 +163,17 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 		})
 		// Choosing a font by name asks people to imagine it. The sample
 		// shows the decision already made, in the font it applies to.
-		if preview {
-			// The inset matches the label column, so the box starts at the
-			// select's left edge and still ends at the panel's content edge.
-			ui.Column(c).FillWidth().Padding(0, 0, 0, 82).Children(func() {
-				ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).
-					Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Radius(6).Children(func() {
-					ui.Text(c, fontSample(target)).FontSize(12).Font(a.fontFamily(target)).
-						TextColor(t.Text).SingleLine().MinWidth(0).Grow(1).
-						Padding(0, 10)
-					ui.Text(c, "预览").FontSize(10).Font("monospace").TextColor(t.TextMuted).
-						Shrink(0).Padding(0, 10, 0, 0)
-				})
-			})
+		category := textInterface
+		if target == fontBody {
+			category = textBody
+		} else if target == fontTerminal {
+			category = textTerminal
 		}
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fontSample(target)).FontSize(textSize(category, 0)).Font(a.fontFamily(target)).
+				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
+			ui.Text(c, "预览").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+		})
 	})
 }
 
@@ -169,6 +184,6 @@ func fontSample(target fontTarget) string {
 	case fontBody:
 		return "正文预览：让聊天成为主角"
 	default:
-		return "$ hc server start · ok jijm/internal/app 1.42s"
+		return "$ hc server start · ok"
 	}
 }

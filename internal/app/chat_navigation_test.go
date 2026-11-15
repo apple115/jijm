@@ -195,6 +195,14 @@ func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 		if !ok {
 			t.Fatal("missing rail")
 		}
+		if rail.H <= 0 {
+			// The shared column needs room for the tool card plus a tick
+			// ruler; a pane shorter than that keeps the card and waits.
+			if sample.height > 480 {
+				t.Fatalf("%+v: the ruler collapsed though the pane has room: %+v", sample, rail)
+			}
+			continue
+		}
 		list, _ := tt.Find("chat messages")
 		composer, _ := tt.Find("composer")
 		if rail.X < list.X || rail.X+rail.W > list.X+list.W || rail.Y < list.Y || rail.Y+rail.H > composer.Y+1 {

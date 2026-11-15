@@ -514,15 +514,19 @@ func TestHCPathFieldIsReadOnlyAndRenders(t *testing.T) {
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 
-	for _, want := range []string{"设置", "model", "theme", "notifications", "hc path"} {
+	for _, want := range []string{"设置", "model", "theme", "settings nav paths"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
+			t.Errorf("%q missing from the settings frame: %q", want, tt.Texts())
 		}
 	}
 	if !tt.HasText("默认") || !tt.HasText("跟随系统") {
 		t.Errorf("choices missing: %q", tt.Texts())
 	}
 
+	settingsGoTo(t, tt, "paths")
+	if _, ok := tt.Find("hc path"); !ok {
+		t.Errorf("hc path missing from the paths section: %q", tt.Texts())
+	}
 	if err := tt.Click("hc path"); err != nil {
 		t.Fatal(err)
 	}
@@ -606,9 +610,10 @@ func TestNodeAndSidecarPathsSaveAndRenderReadOnly(t *testing.T) {
 	a.openSettings()
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
+	settingsGoTo(t, tt, "paths")
 	for _, want := range []string{"node path", "sidecar path"} {
 		if _, ok := tt.Find(want); !ok {
-			t.Errorf("%q missing from the settings modal: %q", want, tt.Texts())
+			t.Errorf("%q missing from the paths section: %q", want, tt.Texts())
 		}
 	}
 

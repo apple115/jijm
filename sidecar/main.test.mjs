@@ -15,7 +15,7 @@ const replacement = [{ name: "review", description: "Review", argumentHint: "<fi
 // browser and computer families are listed tool by tool, never as a server
 // wildcard.
 const browserNames = ["open", "read", "screenshot", "click", "type", "keys", "scroll", "wait", "navigate", "eval"];
-const computerNames = ["list", "mirror", "screenshot", "window_info", "click", "type", "keys", "scroll"];
+const computerNames = ["list", "mirror", "screenshot", "window_info", "zoom_in", "zoom_out", "move", "click", "type", "keys", "scroll"];
 const builtinTools = [
   "Bash(hc:*)", "Bash(hc *)",
   ...browserNames.map(name => `mcp__jijm_browser__${name}`),
@@ -170,17 +170,32 @@ export function query({prompt, options}) {
         const server = mcp?.jijm_computer;
         const click = server?.tools?.find(entry => entry.name === 'click');
         const scroll = server?.tools?.find(entry => entry.name === 'scroll');
+        const zoomIn = server?.tools?.find(entry => entry.name === 'zoom_in');
+        const zoomOut = server?.tools?.find(entry => entry.name === 'zoom_out');
+        const move = server?.tools?.find(entry => entry.name === 'move');
         if (text === 'computer schema') {
           // The SDK serves a raw zod shape as JSON Schema; mirror its
           // draft-07 input conversion so the test sees the served form.
           const { z } = await import('zod');
           const json = entry => z.toJSONSchema(z.object(entry.schema), {target:'draft-7', io:'input'});
           const parsed = z.object(click.schema).safeParse({x:0.5, y:0.25});
-          push({type:'test_computer_schema', click:json(click), scroll:json(scroll), parsed});
+          push({type:'test_computer_schema', click:json(click), scroll:json(scroll),
+            zoomIn:json(zoomIn), zoomOut:json(zoomOut), move:json(move), parsed});
         } else {
           const result = await click.handler({x:0.5, y:0.25, button:'left'});
           push({type:'test_computer_click', result});
         }
+      }
+      else if (text === 'computer view') {
+        const server = mcp?.jijm_computer;
+        const call = async (name, args) => {
+          const entry = server?.tools?.find(item => item.name === name);
+          const result = await entry.handler(args);
+          push({type:'test_computer_view', name, result});
+        };
+        await call('zoom_in', {x:0.25, y:0.75, factor:2});
+        await call('zoom_out', {factor:1.5});
+        await call('move', {dx:0.1, dy:-0.2});
       }
       else if (text === 'computer call' || text === 'computer fail') {
         const server = mcp?.jijm_computer;
@@ -340,7 +355,7 @@ test("init capabilities map SDK fields and preserve settings and normal events",
   assert.equal(options.mcpServers.jijm_browser.name, "jijm_browser");
   assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
   assert.equal(options.mcpServers.jijm_computer.type, "sdk");
-  assert.equal(options.mcpServers.jijm_computer.tools.length, 8);
+  assert.equal(options.mcpServers.jijm_computer.tools.length, 11);
   assert.equal(options.systemPrompt.append, "append me");
 });
 
@@ -1163,12 +1178,38 @@ test("computer tools round-trip as computer_request and computer_result", async 
   assert.ok(!c.frames.some(f => f.type === 'closed'));
 });
 
+
+test("computer view tools forward zoom and pan requests", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === 'models');
+  c.turn('computer view');
+
+  const zoomIn = await c.wait(f => f.type === 'computer_request' && f.op === 'zoom_in');
+  assert.deepEqual(zoomIn.args, {x:0.25, y:0.75, factor:2});
+  c.send({type:'computer_result', request_id:zoomIn.request_id, ok:true, payload:{text:'zoomed to 2.00x'}});
+  const zoomedIn = await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'zoom_in');
+  assert.equal(zoomedIn.event.result.isError, undefined);
+  assert.equal(zoomedIn.event.result.content[0].text, 'zoomed to 2.00x');
+
+  const zoomOut = await c.wait(f => f.type === 'computer_request' && f.op === 'zoom_out');
+  assert.deepEqual(zoomOut.args, {factor:1.5});
+  c.send({type:'computer_result', request_id:zoomOut.request_id, ok:true, payload:{text:'zoomed to 1.33x'}});
+  await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'zoom_out');
+
+  const move = await c.wait(f => f.type === 'computer_request' && f.op === 'move');
+  assert.deepEqual(move.args, {dx:0.1, dy:-0.2});
+  c.send({type:'computer_result', request_id:move.request_id, ok:true, payload:{text:'moved the view'}});
+  const moved = await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'move');
+  assert.equal(moved.event.result.content[0].text, 'moved the view');
+});
+
 test("computer input schemas advertise numbers that accept normalized fractions", async t => {
   const c = await launch(t);
   start(c);
   await c.wait(f => f.type === "models");
   c.turn('computer schema');
-  const {click, scroll, parsed} = (await c.wait(f => f.event?.type === 'test_computer_schema')).event;
+  const {click, scroll, zoomIn, zoomOut, move, parsed} = (await c.wait(f => f.event?.type === 'test_computer_schema')).event;
   // A normalized fraction parses against the same shape the SDK serves.
   assert.equal(parsed.success, true);
   assert.deepEqual(parsed.data, {x:0.5, y:0.25});
@@ -1183,6 +1224,17 @@ test("computer input schemas advertise numbers that accept normalized fractions"
   assert.equal(scroll.properties.x, undefined);
   assert.equal(scroll.properties.y, undefined);
   assert.equal(scroll.properties.delta_y.type, "number");
+  // Zoom anchors and pan deltas stay plain numbers, normalized in the full
+  // frame; Go enforces the 0..1 range and all edge clamping.
+  for (const schema of [zoomIn, zoomOut]) {
+    assert.equal(schema.properties.x.type, "number");
+    assert.equal(schema.properties.y.type, "number");
+    assert.equal(schema.properties.factor.type, "number");
+    assert.ok(!schema.required || schema.required.length === 0);
+  }
+  assert.equal(move.properties.dx.type, "number");
+  assert.equal(move.properties.dy.type, "number");
+  assert.deepEqual(move.required, ["dx", "dy"]);
 
   // The handler forwards the fraction to Go unchanged.
   c.turn('computer click');

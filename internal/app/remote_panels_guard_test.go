@@ -373,7 +373,7 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 			t.Errorf("remote Git shows %q, want it hidden", name)
 		}
 	}
-	if !tt.HasText("远端 host 只读") {
+	if !tt.HasText("远端只读") {
 		t.Errorf("remote Git does not say it is read-only: %q", tt.Texts())
 	}
 }

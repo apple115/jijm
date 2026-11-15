@@ -926,7 +926,7 @@ func (a *App) pathField(c *ui.Context, field, label, machine string, value *stri
 	row := ui.Row(c).Gap(6).AlignItems(ui.Center)
 	row.Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Width(16)
-		input := ui.TextInput(c, value).Label(label).ReadOnly(true).FontSize(12).MinWidth(0).Grow(1)
+		input := ui.TextInput(c, value).Label(label).ReadOnly(true).FontSize(textSize(textInterface, 0)).MinWidth(0).Grow(1)
 		if path := strings.TrimSpace(*value); path != "" {
 			input.Tooltip(path)
 		}
@@ -1011,8 +1011,8 @@ func (a *App) drawPathPicker(c *ui.Context) {
 		if p.mode == pathPickerModeFile && p.picked != "" {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Icon(c, iconFile).FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, "已选择").FontSize(12).TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, p.picked).FontSize(12).Font("monospace").TextColor(t.Text).
+				ui.Text(c, "已选择").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, p.picked).FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.Text).
 					SingleLine().MinWidth(0).Grow(1).Label("picker selected file").Tooltip(p.picked)
 			})
 		}
@@ -1026,10 +1026,10 @@ func (a *App) drawPathPicker(c *ui.Context) {
 			(p.mode != pathPickerModeFile && p.hostID == "" && a.hc == nil)
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, p.path).FontSize(12).Font("monospace").SingleLine().MinWidth(0).Grow(1).
+			ui.Text(c, p.path).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().MinWidth(0).Grow(1).
 				Label("confirm path value").Tooltip(a.pathPickerSummary() + ":" + p.path)
 			if reason != "" {
-				ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().Shrink(0).
+				ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Shrink(0).
 					Label("path picker reason").Tooltip(reason)
 			}
 			iconButton(c, iconRefresh, "refresh path picker", "刷新", refreshDisabled, a.retryPathPicker)
@@ -1085,7 +1085,7 @@ func (a *App) pathPickerLocations(c *ui.Context) {
 			continue
 		}
 		if recent == 0 {
-			ui.Text(c, "最近").FontSize(11).FontWeight(600).TextColor(c.Theme().TextMuted).
+			ui.Text(c, "最近").FontSize(textSize(textInterface, -1)).FontWeight(600).TextColor(c.Theme().TextMuted).
 				Padding(8, 4, 2, 4).Label("recent paths")
 		}
 		seen[entry.path] = true
@@ -1101,7 +1101,7 @@ func (a *App) pathPickerLocationRow(c *ui.Context, path, label string) {
 		Padding(8).Gap(8).Radius(5).Label(label + path).
 		Tooltip(a.pathPickerSummary() + ":" + path).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(12).TextColor(c.Theme().TextMuted)
-		ui.Text(c, filepath.Base(path)).FontSize(12).SingleLine().MinWidth(0).Grow(1)
+		ui.Text(c, filepath.Base(path)).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
 	})
 	if path == p.path || b.Hovered() {
 		b.Background(c.Theme().SurfaceHover)
@@ -1126,7 +1126,7 @@ func (a *App) pathPickerNavigation(c *ui.Context) {
 				for _, path := range paths {
 					b := ui.ButtonBase(c.Key(path)).Padding(4, 5).Radius(4).
 						Label("breadcrumb " + path).Tooltip(path).Disabled(p.path == "").Children(func() {
-						ui.Text(c, filepath.Base(path)).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
+						ui.Text(c, filepath.Base(path)).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine()
 					})
 					if b.Clicked() {
 						a.navigatePathPicker(path)
@@ -1148,7 +1148,7 @@ func (a *App) pathPickerDirectory(c *ui.Context) {
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).Gap(8).FillWidth().Children(func() {
 					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-					ui.Text(c, "目录不可读取").FontSize(12).TextColor(t.Danger).
+					ui.Text(c, "目录不可读取").FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 						FillWidth().Label("path picker listing failed")
 					iconButton(c, iconRefresh, "retry listing", "重试", false, a.retryPathPicker)
 				})
@@ -1266,7 +1266,7 @@ func pathEntryRow(c *ui.Context, name string, dir, enabled, selected bool) {
 	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.Start).
 		Padding(3, 6).Gap(8).Label("path entry " + name).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
-		text := ui.Text(c, name).FontSize(12).SingleLine()
+		text := ui.Text(c, name).FontSize(textSize(textInterface, 0)).SingleLine()
 		if selected {
 			text.TextColor(t.Accent)
 		}

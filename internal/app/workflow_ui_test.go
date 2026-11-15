@@ -327,14 +327,10 @@ func TestDeleteProjectAsksFirstAndNamesItsWorkers(t *testing.T) {
 	}
 }
 
-func TestFilterMatchesProjectsChatsAndRunAddresses(t *testing.T) {
+func TestFilterMatchesProjectsAndChats(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
 	loadedChats(a, "alpha chat", "beta chat")
-	a.runs = []Run{
-		{ID: "r1", Terminal: "box/t7", Name: "fix-auth", State: "live"},
-		{ID: "r2", Terminal: "t8", Name: "review", State: "live"},
-	}
 
 	a.sidebarFilter = "docs"
 	if got := a.filteredProjects(); len(got) != 1 || got[0].Name != "docs" {
@@ -348,25 +344,11 @@ func TestFilterMatchesProjectsChatsAndRunAddresses(t *testing.T) {
 	if got := a.filteredChats(); len(got) != 1 || got[0].meta.Title != "beta chat" {
 		t.Fatalf("chats %+v", got)
 	}
-
-	a.sidebarFilter = "box/t7"
-	if got := a.filteredRuns(); len(got) != 1 || got[0].ID != "r1" {
-		t.Fatalf("runs %+v", got)
-	}
-
-	a.sidebarFilter = ""
-	if got := a.filteredRuns(); len(got) != 2 {
-		t.Fatalf("an empty filter must show every run: %+v", got)
-	}
 }
 
-func TestSidebarFilterNarrowsChatsAndRunsAndEscClears(t *testing.T) {
+func TestSidebarFilterNarrowsChatsAndEscClears(t *testing.T) {
 	a := New("")
 	loadedChats(a, "alpha chat", "beta chat")
-	a.runs = []Run{
-		{ID: "r1", Terminal: "t7", Name: "fix-auth", State: "live"},
-		{ID: "r2", Terminal: "box/t8", Name: "review", State: "live"},
-	}
 	tt := ui.NewTester(a.View, 1100, 720)
 
 	if !tt.HasText("chat row alpha chat") || !tt.HasText("chat row beta chat") {
@@ -403,8 +385,8 @@ func TestSidebarFilterShowsEmptyStatesAndFiltersProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Type("nothing-matches")
-	if !tt.HasText("no matching chats") || !tt.HasText("no matching runs") {
-		t.Fatalf("empty states missing: %q", tt.Texts())
+	if !tt.HasText("no matching chats") {
+		t.Fatalf("empty state missing: %q", tt.Texts())
 	}
 
 	a.projectModalOpen = true

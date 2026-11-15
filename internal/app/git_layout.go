@@ -31,9 +31,9 @@ func gitNavButton(c *ui.Context, ic *ui.SVG, label, text string, count int, sele
 	b := ui.ButtonBase(c).Height(26).Padding(0, 9).Radius(6).Gap(5).Label(label).Tooltip(text).
 		Children(func() {
 			ui.Icon(c, ic).FontSize(11).TextColor(color)
-			ui.Text(c, text).FontSize(12).TextColor(color).SingleLine()
+			ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
 			if count > 0 {
-				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(11).
+				ui.Text(c, strconv.Itoa(count)).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(color.Alpha(0.6)).SingleLine()
 			}
 		})
@@ -90,11 +90,11 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 				} else {
 					gitChevron(c, open, t.TextMuted)
 				}
-				ui.Text(c, commit.Graph).Font("monospace").FontSize(12).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
-				ui.Text(c, commit.Short).Font("monospace").FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, commit.Subject).FontSize(12).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
-				ui.Text(c, commit.Author).FontSize(12).SingleLine().MaxWidth(64).TextColor(t.TextMuted).Tooltip(gitAuthor(commit))
-				ui.Text(c, relativeTime(commit.Time, now)).FontSize(12).SingleLine().TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, commit.Graph).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
+				ui.Text(c, commit.Short).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, commit.Subject).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
+				ui.Text(c, commit.Author).FontSize(textSize(textInterface, 0)).SingleLine().MaxWidth(64).TextColor(t.TextMuted).Tooltip(gitAuthor(commit))
+				ui.Text(c, relativeTime(commit.Time, now)).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(t.TextMuted).Shrink(0)
 			})
 			if open {
 				row.Background(t.SurfaceHover)
@@ -109,7 +109,7 @@ func (a *App) gitHistoryRows(c *ui.Context) {
 					// connector glyphs sit under the row's graph glyphs.
 					ui.Row(c).FillWidth().Children(func() {
 						ui.Box(c).Width(gitChevronWidth + 5).Shrink(0)
-						ui.Text(c, line).Font("monospace").FontSize(12).SingleLine().TextColor(t.Text)
+						ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().TextColor(t.Text)
 					})
 				}
 			}
@@ -130,14 +130,14 @@ func (a *App) gitCommitInlinePatch(c *ui.Context, commit git.Commit) {
 		Label("git commit diff " + commit.Hash).Children(func() {
 		ui.Row(c).FillWidth().Height(26).Padding(0, 12).Gap(8).AlignItems(ui.Center).
 			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-			ui.Text(c, gitAuthor(commit)).FontSize(11).TextColor(t.TextMuted).
+			ui.Text(c, gitAuthor(commit)).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 				SingleLine().MinWidth(0).Grow(1).Tooltip(commitTimeTip(commit))
 			if commit.Time > 0 {
 				ui.Text(c, time.Unix(commit.Time, 0).Format("2006-01-02 15:04")).
-					Font("monospace").FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+					Font("monospace").FontSize(textSize(textCode, -1)).TextColor(t.TextMuted).SingleLine().Shrink(0)
 			}
 			if commit.Refs != "" {
-				ui.Text(c, commit.Refs).FontSize(11).TextColor(t.TextMuted).
+				ui.Text(c, commit.Refs).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 					SingleLine().MaxWidth(200)
 			}
 		})

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -91,15 +92,41 @@ var (
 )
 
 // installChatExecutor connects the document service to this executor and
-// scans every chat this host owns. Sync apply, snapshot import and a stored
-// picture call back later; nothing polls the filesystem.
+// pumps every chat this host owns. Sync apply, snapshot import and a stored
+// picture call back later; nothing polls the filesystem. The list comes from
+// the workspace rows, so it never loads a chat document by itself.
 func (a *App) installChatExecutor(svc *localDocsService) {
+	if svc == nil {
+		return
+	}
+	a.installChatExecutorAtStart(svc, svc.execChatIDs())
+}
+
+// installChatExecutorAtStart connects the document service and pumps the
+// chats a startup scan already found runnable, so opening the workspace costs
+// one document walk instead of a second full scan. Candidates are
+// deduplicated and pumped in chat-id order.
+func (a *App) installChatExecutorAtStart(svc *localDocsService, candidates []string) {
 	if svc == nil {
 		return
 	}
 	svc.setDocumentChangeHook(a.onLocalDocumentChanged)
 	svc.setChatPrunedHook(a.onRemoteChatDeleted)
-	a.onLocalDocumentChanged("")
+	ids := append([]string(nil), candidates...)
+	sort.Strings(ids)
+	a.submit(func() {
+		if a.localDocs == nil || a.stopping {
+			return
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, chatID := range ids {
+			if seen[chatID] {
+				continue
+			}
+			seen[chatID] = true
+			a.pumpChatExec(chatID)
+		}
+	})
 }
 
 // onRemoteChatDeleted stops a chat a peer tombstoned. The local delete path
@@ -130,7 +157,12 @@ func (a *App) onLocalDocumentChanged(docID string) {
 			return
 		}
 		if docID == "" || docID == syncWorkspaceDoc {
-			a.pumpAllChatExec()
+			// A synced mode or host binding is chat metadata, not only exec
+			// state. Install the document's list before pumping so a queued
+			// turn cannot start under the previous permission mode. The read
+			// is coalesced with any load already in flight, and a sync batch
+			// triggers at most one.
+			a.refreshChatsThen(a.pumpAllChatExec)
 			return
 		}
 		if chatID, ok := syncChatID(docID); ok {

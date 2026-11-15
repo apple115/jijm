@@ -50,6 +50,11 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var gitDiffResult = GitFileDiffPayload()
     var gitDiffRequests: [(projectID: String, entry: GitEntryPayload)] = []
     var nextGitError: JijmClientError?
+    var filesListResult = FilesListPayload()
+    var filesListRequests: [(projectID: String, dir: String)] = []
+    var filesReadResult = FilesReadPayload()
+    var filesReadRequests: [(projectID: String, path: String)] = []
+    var nextFilesError: JijmClientError?
     var chatImageResult = ChatImagePayload()
     var chatImageRequests: [(chatID: String, itemID: String, index: Int)] = []
     var nextChatImageError: JijmClientError?
@@ -303,6 +308,24 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         }
         gitDiffRequests.append((projectID, entry))
         return gitDiffResult
+    }
+
+    func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
+        if let nextFilesError {
+            self.nextFilesError = nil
+            throw nextFilesError
+        }
+        filesListRequests.append((projectID, dir))
+        return filesListResult
+    }
+
+    func filesRead(projectID: String, path: String) async throws -> FilesReadPayload {
+        if let nextFilesError {
+            self.nextFilesError = nil
+            throw nextFilesError
+        }
+        filesReadRequests.append((projectID, path))
+        return filesReadResult
     }
 
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload {
@@ -2002,6 +2025,88 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(client.sent.first?.itemID, queuedID)
     }
 
+    /// The host answers `not_ready` until the document sync lands the queued
+    /// row. That is a retryable refusal: the row must stay queued and a
+    /// bounded backoff must try again without another chat event.
+    func testQueuedFlushRetriesRetryableNotReadyWithoutLosingTheRow() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID,
+            text: "没看懂这个 讲解一下"
+        )
+        let client = FakeJijmClient()
+        client.nextError = JijmClientError(
+            code: "not_ready", message: "host document lacks the item"
+        )
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        model.flushRetryBaseDelay = 0.05
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertTrue(client.sent.isEmpty)
+        XCTAssertEqual(
+            model.messages(for: "chat-a").first?.itemStatus, .pendingSync,
+            "a retryable failure must not delete or clear the queued row"
+        )
+
+        await waitUntil("the backoff retry delivers the queued item") {
+            client.sent.count == 1
+        }
+        XCTAssertEqual(client.sent.first?.itemID, itemID)
+        XCTAssertEqual(client.sent.first?.text, "没看懂这个 讲解一下")
+        XCTAssertEqual(try docs.loadChatItems("chat-a").first { $0.id == itemID }?.exec, nil)
+    }
+
+    /// A completed document sync is the signal the host now holds the row;
+    /// it must trigger an immediate flush instead of waiting for the next
+    /// chat event or the backoff timer.
+    func testSyncCompletionNotificationFlushesQueuedRowsImmediately() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID,
+            text: "没看懂这个 讲解一下"
+        )
+        let client = FakeJijmClient()
+        client.nextError = JijmClientError(code: "not_ready")
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        // Keep the backoff far away, so only the notification can deliver.
+        model.flushRetryBaseDelay = 60
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        XCTAssertTrue(client.sent.isEmpty)
+
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionCompleted,
+            object: nil,
+            userInfo: ["workspaceID": docs.workspaceID]
+        )
+
+        await waitUntil("the sync completion notification flushes the row") {
+            client.sent.count == 1
+        }
+        XCTAssertEqual(client.sent.first?.itemID, itemID)
+    }
+
     func testRetryMessageWritesNextAttemptAndLeavesTheStatus() throws {
         let docs = try openDocs()
         try docs.upsertChat(
@@ -2776,6 +2881,57 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.chatSettings.isEmpty)
         XCTAssertTrue(model.gitStates.isEmpty)
         XCTAssertTrue(model.gitDiffs.isEmpty)
+    }
+
+    // MARK: - Workbench
+
+    func testWorkbenchSegmentDefaultsToTerminalAndRemembersPerChat() {
+        XCTAssertEqual(model.workbenchSegment(for: "chat-a"), .terminal)
+
+        model.rememberWorkbenchSegment(.files, chatID: "chat-a")
+
+        XCTAssertEqual(model.workbenchSegment(for: "chat-a"), .files)
+        XCTAssertEqual(model.workbenchSegment(for: "chat-b"), .terminal)
+    }
+
+    func testFilesListAndReadDelegateToTheClient() async throws {
+        model.handle(.state(.ready))
+        fake.filesListResult = FilesListPayload(
+            path: "",
+            entries: [
+                FileEntryPayload(name: "src", path: "src", dir: true),
+                FileEntryPayload(name: "README.md", path: "README.md", size: 12)
+            ]
+        )
+
+        let listing = try await model.filesList(projectID: "p1", dir: "")
+
+        XCTAssertEqual(fake.filesListRequests.map(\.projectID), ["p1"])
+        XCTAssertEqual(fake.filesListRequests.map(\.dir), [""])
+        XCTAssertEqual(listing.entries.first?.name, "src")
+
+        fake.filesReadResult = FilesReadPayload(
+            path: "src/main.go",
+            size: 13,
+            text: "package main\n"
+        )
+
+        let file = try await model.filesRead(projectID: "p1", path: "src/main.go")
+
+        XCTAssertEqual(fake.filesReadRequests.map(\.path), ["src/main.go"])
+        XCTAssertEqual(file.text, "package main\n")
+    }
+
+    func testFilesListOfflineThrowsNotConnected() async {
+        do {
+            _ = try await model.filesList(projectID: "p1", dir: "")
+            XCTFail("files.list must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+        XCTAssertTrue(fake.filesListRequests.isEmpty)
     }
 
     // MARK: - Images

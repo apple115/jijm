@@ -220,11 +220,20 @@ func (a *App) applyRemoteGitHubReposResult(seq int, target remotePanelTarget, re
 	a.github.remote.root = ""
 
 	if err != nil {
-		// An older host has no git.repos; the root read below still works.
 		var protocolErr *remote.ProtocolError
 		if !errors.As(err, &protocolErr) || protocolErr.Code != "unsupported" {
-			a.github.reposErr = err.Error()
+			// A failed discovery is not "no repositories". Keep its error on
+			// screen instead of reading the project root as a guess, which
+			// would replace the failure with a misleading no_remote state.
+			text := remoteGitHubDiscoveryErrorText(target.host, err)
+			a.github.reposErr = text
+			a.github.data = githubData{
+				errKind: githubErrGeneric, errText: text,
+				remoteHost: target.host, key: a.github.req.key,
+			}
+			return
 		}
+		// An older host has no git.repos; the root read below still works.
 	}
 	if err == nil {
 		root := strings.TrimSpace(res.Root)
@@ -436,6 +445,17 @@ func remoteGitHubErrorText(host string, err error) string {
 	return name + " 上读取 GitHub 失败：" + err.Error()
 }
 
+// remoteGitHubDiscoveryErrorText is the client-side wording for a failed
+// repository discovery. A discovery failure is not "no repositories", so it
+// names the step that failed instead of reusing the snapshot's wording.
+func remoteGitHubDiscoveryErrorText(host string, err error) string {
+	name := strings.TrimSpace(host)
+	if name == "" {
+		name = "主机"
+	}
+	return name + " 上读取仓库列表失败：" + err.Error()
+}
+
 // remoteGitHubData maps one host snapshot into the panel's existing data.
 // Fatal host states become the panel's error kinds; section errors stay in
 // their own fields, exactly like the local Snapshot mapping.
@@ -463,7 +483,9 @@ func remoteGitHubData(res remote.GitHubSnapshotResult, host, key string) githubD
 		data.errText = res.Error
 	case "no_remote":
 		// The selected repository has no GitHub remote; the body's no-remote
-		// state renders it, as the local panel does.
+		// state renders it, as the local panel does. Keep the host's text so
+		// the state can name why the checkout was rejected.
+		data.errText = res.Error
 	default:
 		if res.Error != "" {
 			data.errKind = githubErrGeneric

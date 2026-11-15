@@ -167,6 +167,9 @@ const COMPUTER_TOOLS = [
   "mcp__jijm_computer__mirror",
   "mcp__jijm_computer__screenshot",
   "mcp__jijm_computer__window_info",
+  "mcp__jijm_computer__zoom_in",
+  "mcp__jijm_computer__zoom_out",
+  "mcp__jijm_computer__move",
   "mcp__jijm_computer__click",
   "mcp__jijm_computer__type",
   "mcp__jijm_computer__keys",
@@ -247,14 +250,28 @@ function computerTool(name, description, schema, op) {
 const computerServer = createSdkMcpServer({
   name: COMPUTER_SERVER,
   version: "1.0.0",
-  instructions: "Inspect and drive the window mirrored in jijm's Computer tab. Input tools act only on that window; mirror chooses it and opens the tab.",
+  instructions: "Inspect and drive the window mirrored in jijm's Computer tab. Input tools act only on that window; mirror chooses it and opens the tab. Zoom and pan change what screenshot shows, so take a screenshot after zoom_in, zoom_out or move. x, y, dx and dy are normalized in the full captured frame.",
   tools: [
     computerTool("list", "List the windows available to mirror. Does not change the mirrored window.", {}, "list"),
     computerTool("mirror", "Mirror one window in jijm's Computer tab and open the panel. Input tools act only on this window.", {
       window: z.string().describe("window id or title returned by list"),
     }, "mirror"),
     computerTool("screenshot", "Capture the currently mirrored window as an image.", {}, "screenshot"),
-    computerTool("window_info", "Describe the currently mirrored window.", {}, "window_info"),
+    computerTool("window_info", "Describe the currently mirrored window, including its current zoom and pan.", {}, "window_info"),
+    computerTool("zoom_in", "Zoom the mirrored view in and leave the screenshot showing that view. x and y are normalized in the full captured frame; omit them to zoom about the center of the current view. Take a screenshot afterwards.", {
+      x: z.number().optional().describe("normalized x in the full frame, 0 at its left edge and 1 at its right edge"),
+      y: z.number().optional().describe("normalized y in the full frame, 0 at its top edge and 1 at its bottom edge"),
+      factor: z.number().optional().describe("zoom factor, 1.5 by default; zoom is clamped to 1x..8x"),
+    }, "zoom_in"),
+    computerTool("zoom_out", "Zoom the mirrored view out and leave the screenshot showing that view. x and y are normalized in the full captured frame; omit them to zoom about the center of the current view. Take a screenshot afterwards.", {
+      x: z.number().optional().describe("normalized x in the full frame, 0 at its left edge and 1 at its right edge"),
+      y: z.number().optional().describe("normalized y in the full frame, 0 at its top edge and 1 at its bottom edge"),
+      factor: z.number().optional().describe("zoom-out factor, 1.5 by default; zoom is clamped to 1x..8x"),
+    }, "zoom_out"),
+    computerTool("move", "Pan the mirrored view and leave the screenshot showing that view. dx and dy are normalized fractions of the full captured frame; positive dx moves the view right and positive dy moves the view down. Take a screenshot afterwards.", {
+      dx: z.number().describe("normalized horizontal pan, positive moves the view right"),
+      dy: z.number().describe("normalized vertical pan, positive moves the view down"),
+    }, "move"),
     computerTool("click", "Click inside the currently mirrored window.", {
       // Plain numbers, not number().min(0).max(1): the served JSON Schema must
       // stay {"type":"number"} so a normalized fraction such as 0.5 is accepted.

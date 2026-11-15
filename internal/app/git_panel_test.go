@@ -191,14 +191,14 @@ func TestGitPanelRendersReadOnlyData(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	for _, want := range []string{"main", "a.go", "1 file changed"} {
+	for _, want := range []string{"main", "a.go", "1 文件"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
-	// History has its own page behind the tab; the log data is still one
+	// History has its own page on the rail; the log data is still one
 	// click away and needs no second column.
-	if err := tt.Click("git history"); err != nil {
+	if err := tt.Click("rail history"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -893,20 +893,24 @@ func TestGitWorktreeSelectorVisibility(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1400, 800)
 	tt.Frame()
-	// The selector is also the popup's new-worktree entry point, so a
-	// repository with one checkout still shows it.
-	if _, ok := tt.Find("worktree"); !ok {
-		t.Errorf("selector missing with a single worktree in %q", tt.Texts())
+	// The overflow is also the new-worktree entry point, so a repository
+	// with one checkout still offers both there.
+	openGitOverflow(t, tt)
+	if _, ok := tt.Find("worktree /src/main"); !ok {
+		t.Errorf("worktree row missing with a single checkout in %q", tt.Texts())
+	}
+	if _, ok := tt.Find("new worktree"); !ok {
+		t.Errorf("new-worktree entry missing with a single checkout in %q", tt.Texts())
 	}
 
 	a.git.data.Worktrees = append(a.git.data.Worktrees,
 		git.Worktree{Path: "/src/wt", Branch: "feature"})
 	tt.Frame()
-	if _, ok := tt.Find("worktree"); !ok {
-		t.Errorf("selector missing with two worktrees in %q", tt.Texts())
+	if _, ok := tt.Find("worktree /src/wt"); !ok {
+		t.Errorf("second worktree row missing in %q", tt.Texts())
 	}
-	if !tt.HasText("main") {
-		t.Errorf("missing the current worktree name in %q", tt.Texts())
+	if !tt.HasText("feature") {
+		t.Errorf("missing the second worktree's branch in %q", tt.Texts())
 	}
 }
 

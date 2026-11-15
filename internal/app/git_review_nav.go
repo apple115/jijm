@@ -105,7 +105,7 @@ func gitReviewEvidenceSource(snapshot *review.ReviewSnapshot, e review.EvidenceR
 	}
 	state := &editor.State{
 		Buffer: editor.NewBuffer(v.Content), ReadOnly: true, SoftWrap: true,
-		Font: ui.Font{Family: "monospace", Size: 12}, NoFolding: true,
+		Font: ui.Font{Family: "monospace", Size: textSize(textCode, 0)}, NoFolding: true,
 		Label: string(e.Side) + " snapshot " + v.Path,
 	}
 	if language := editor.LanguageFor(v.Path); language != nil {

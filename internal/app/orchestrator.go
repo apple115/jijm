@@ -1308,8 +1308,10 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 		}
 		ok := !isErr
 		summary := truncate(stripANSI(contentText(content)), 2000)
+		finished := time.Now()
 		c.items[i].ToolDone = true
 		c.items[i].ToolOK = ok
+		c.items[i].ToolEnd = finished
 		c.items[i].ToolSummary = summary
 		var structured json.RawMessage
 		if len(result) == 1 {
@@ -1323,6 +1325,7 @@ func (a *App) finishToolFor(c *chatState, toolUseID string, content json.RawMess
 			"tool_ok":      ok,
 			"tool_unknown": false,
 			"tool_summary": summary,
+			"tool_end_ms":  finished.UnixMilli(),
 			"files":        chatFilesFieldValue(c.items[i].Files),
 		})
 		c.touchItems()
@@ -1411,6 +1414,17 @@ func (a *App) stopOrchestrator() {
 	// the stop action asks the host instead (remotechat.go).
 	if a.chatIsRemote(c) {
 		a.interruptRemoteChatTurn(c)
+		return
+	}
+	a.interruptChatTurn(c)
+}
+
+// interruptChatTurn interrupts one local chat's current turn on the UI
+// thread; it only marks the turn as acting and starts the interrupt in the
+// background. The sidecar, and every worker it started, stays alive
+// (docs/architecture.md 5.3).
+func (a *App) interruptChatTurn(c *chatState) {
+	if c == nil {
 		return
 	}
 	a.adoptLegacyOrch(c)
@@ -1661,6 +1675,9 @@ type settingsState struct {
 	// Theme is "light" or "dark"; empty follows the system.
 	Theme string          `json:"theme,omitempty"`
 	Fonts fontPreferences `json:"fonts,omitempty"`
+	// Sizes are each text category's offset from its standard size. A
+	// missing or zero field is Standard.
+	Sizes textSizePreferences `json:"sizes,omitempty"`
 	// HCPath is an explicit hc executable; empty means autodetect.
 	HCPath string `json:"hc_path,omitempty"`
 	// NodePath is an explicit Node executable for the Claude sidecar;

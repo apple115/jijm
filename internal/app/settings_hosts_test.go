@@ -210,6 +210,7 @@ func TestSettingsHostSectionRendersEmptyState(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1200, 2000)
 	tt.Frame()
+	settingsGoTo(t, tt, "connections")
 	for _, want := range []string{"远端 host", "还没有添加远端 host", "添加 host…"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing from the host section: %q", want, tt.Texts())
@@ -230,6 +231,7 @@ func TestSettingsHostSectionRendersHostRow(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1200, 2000)
 	tt.Frame()
+	settingsGoTo(t, tt, "connections")
 	for _, want := range []string{"远端 host", "VPS", "Linux", "从未同步"} {
 		if !tt.HasText(want) {
 			t.Errorf("%q missing from the host row: %q", want, tt.Texts())

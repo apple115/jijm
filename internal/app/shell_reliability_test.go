@@ -124,7 +124,7 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 		t.Fatal("native EOF marker was not reproduced")
 	}
 	tt.Frame()
-	if !tt.HasText("shell 连接已断开，重连中") || !tt.HasText("local") {
+	if !tt.HasText("shell 连接已断开，重连中") || !tt.HasText("本地") {
 		t.Fatalf("missing reconnect state: %v", tt.Texts())
 	}
 	if err := tt.Click("close shell"); err != nil {
@@ -142,7 +142,7 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 	waitShellText(t, a, "pwd")
 	tt.Frame()
 	requireFocused(t, tt, "message", "recovery while hidden")
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

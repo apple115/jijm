@@ -76,7 +76,9 @@ type settingsFormState struct {
 	// listener keeps running until the person accepts the warning.
 	mobileOffConfirm bool
 	// hosts is the 远端 host section's add/remove state.
-	hosts         settingsHostsForm
+	hosts settingsHostsForm
+	// section is the page shown in the content frame.
+	section       settingsSection
 	openLastFrame bool
 }
 
@@ -113,6 +115,7 @@ type filePickerState struct {
 // applyTheme installs the saved light or dark theme. With no choice the
 // frame keeps mygo's system theme.
 func (a *App) applyTheme(c *ui.Context) {
+	setTextSizePreferences(a.cfg.Sizes)
 	dark := c.Theme().Dark
 	switch a.cfg.Theme {
 	case "light":
@@ -125,13 +128,19 @@ func (a *App) applyTheme(c *ui.Context) {
 		theme = *darkAppearance
 	}
 	theme.Font = a.fontFamily(fontInterface)
+	// Body text is the window's baseline: Markdown headings and inherited
+	// text derive from it, while explicit interface tiers resolve on their
+	// own category.
+	theme.FontSize = textSize(textBody, 0)
 	c.SetTheme(&theme)
+	a.applyTerminalFontSizes()
 }
 
 // openSettings shows the modal with the form filled from the live config.
 func (a *App) openSettings() {
 	a.settingsOpen = true
 	f := &a.settingsForm
+	f.section = settingsSectionAppearance
 	f.modelChoice, f.modelCustom = modelSelection(a.cfg.Model)
 	f.modelFocused = false
 	f.modelErr = ""
@@ -305,13 +314,15 @@ func (a *App) commitMobileRelayURLDraft() bool {
 	return f.mobileRelayErr == ""
 }
 
-// settingsView groups choices, notification access and program locations.
+// settingsView keeps the settings drafts and draws the overlays that sit
+// above the content frame. The frame itself is drawn by View in the chat
+// area, so the sidebar stays live while Settings is open.
 func (a *App) settingsView(c *ui.Context) {
 	f := &a.settingsForm
 	a.syncSettingsPickerMirror()
-	// A close the header did not see (the backdrop, Escape) still commits
-	// the port: the draft is a setting like every other field, never
-	// silently discarded.
+	// A close the header did not see (Escape or a sidebar shortcut) still
+	// commits the port: the draft is a setting like every other field,
+	// never silently discarded.
 	if f.openLastFrame && !a.settingsOpen && !(a.commitMobilePortDraft() && a.commitMobileRelayURLDraft()) {
 		err := f.mobileErr
 		if err == "" {
@@ -320,98 +331,27 @@ func (a *App) settingsView(c *ui.Context) {
 		a.notify(err, true)
 	}
 	f.openLastFrame = a.settingsOpen
-	managementDialog(c, &a.settingsOpen, "settings dialog", func(width, height float32, panel ui.Element) {
-		dialogHeader(c, iconGear, "设置", "", "close settings", a.closeSettings)
-		ui.Scroll(c).FillWidth().MaxHeight(height - 48).MinHeight(0).Label("settings content").Children(func() {
-			// Keep the rightmost buttons clear of the overlay scrollbar's
-			// press area once the sections overflow a short window.
-			ui.Column(c).FillWidth().Padding(0, 12, 0, 0).Gap(16).Children(func() {
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "模型与外观")
-					a.settingsChoices(c)
-				})
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "字体")
-					a.settingsFonts(c, height)
-				})
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "通知")
-					a.settingsNotifications(c)
-				})
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "程序位置")
-					ui.Column(c).FillWidth().Gap(0).Label("program paths").Children(func() {
-						ui.Text(c, "路径只通过文件选择器修改").
-							FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 0, 4, 0)
-						a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
-							&a.cfg.HCPath, a.detectHCPath, a.resetHCPath,
-							a.runCtx == nil)
-						dialogRule(c)
-						a.settingsPathRow(c, iconTerminal, "node", pathTargetNode, "node path", "选择 Node 可执行文件",
-							&a.cfg.NodePath,
-							func() { a.detectPath(pathTargetNode) },
-							func() { a.resetPath(pathTargetNode) }, true)
-						dialogRule(c)
-						a.settingsPathRow(c, iconFile, "sidecar", pathTargetSidecar, "sidecar path", "选择 sidecar/main.mjs",
-							&a.cfg.SidecarPath,
-							func() { a.detectPath(pathTargetSidecar) },
-							func() { a.resetPath(pathTargetSidecar) }, true)
-						ui.Text(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效").
-							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
-					})
-				})
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "GitHub")
-					ui.Column(c).FillWidth().Gap(0).Label("github paths").Children(func() {
-						ui.Text(c, "GitHub 标签页只读；gh 留空时自动检测").
-							FontSize(12).TextColor(c.Theme().TextMuted).Padding(0, 0, 4, 0)
-						a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
-							&a.cfg.GitHubPath,
-							func() { a.detectPath(pathTargetGitHub) },
-							func() { a.resetPath(pathTargetGitHub) }, false)
-						dialogRule(c)
-						a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
-							&a.cfg.GitHubReposDir,
-							func() { a.detectPath(pathTargetGitHubRepos) },
-							func() { a.resetPath(pathTargetGitHubRepos) }, false)
-						ui.Text(c, "仓库文件夹中的一级子目录会被扫描；默认 ~/Develop").
-							FontSize(12).TextColor(c.Theme().TextMuted).Padding(6, 0)
-					})
-				})
-				dialogRule(c)
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "移动端")
-					a.settingsMobile(c)
-				})
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "远端 host")
-					a.settingsRemoteHosts(c)
-				})
-				dialogRule(c)
-				ui.Column(c).FillWidth().Children(func() {
-					settingsSectionTitle(c, "关于")
-					version := a.runningVersion()
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).
-						Label("settings version " + version).Children(func() {
-						ui.Icon(c, iconHelp).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
-						ui.Text(c, "版本").FontSize(12).SingleLine().Shrink(0)
-						ui.Text(c, version).FontSize(12).TextColor(c.Theme().TextMuted).
-							SingleLine().MinWidth(0).Grow(1)
-					})
-				})
-			})
-		})
-	})
 	a.addRemoteHostView(c)
 	a.filePickerView(c)
-	// The settings dialog is drawn after the window's global picker call,
-	// so its file chooser is drawn here to stay on top.
+	// The settings file chooser is drawn after the frame, so it stays above
+	// the content it belongs to.
 	a.pathPickerInSettings(c)
+}
+
+// settingsOverlayOpen reports whether a modal or picker owns Escape above
+// the settings frame. Escape must close that overlay first.
+func (a *App) settingsOverlayOpen() bool {
+	return a.pathPicker.open || a.settingsForm.picker.open ||
+		a.mobilePairing.open || a.renameDialog.open || a.confirmDialog.open ||
+		a.worker.send.open || a.imagePreview.open || a.settingsForm.hosts.addOpen ||
+		a.settingsForm.hosts.removeHostID != "" || a.projectModalOpen || a.templateModalOpen
+}
+
+func (a *App) closeSettingsFromEscape() {
+	if !a.settingsOpen || a.settingsOverlayOpen() {
+		return
+	}
+	a.closeSettings()
 }
 
 // settingsMobile draws the mobile listener switch, status, port and the
@@ -419,164 +359,158 @@ func (a *App) settingsView(c *ui.Context) {
 func (a *App) settingsMobile(c *ui.Context) {
 	t, f := c.Theme(), &a.settingsForm
 	locked := len(a.mobile.Devices) > 0
-	ui.Column(c).FillWidth().Gap(8).Label("mobile settings").Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconPhone).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("移动端")
-			enabled := a.mobile.Enabled
-			if ui.Switch(c, &enabled).Label("mobile access").Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
-				a.changeHostRole(enabled)
-			}
-			label, color, glyph := a.mobileStatusText(t)
-			ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
-				ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().
-					MinWidth(0).Grow(1).Label("mobile status " + label)
+	ui.Column(c).FillWidth().Gap(24).Children(func() {
+		ui.Column(c).FillWidth().Gap(16).Label("mobile settings").Children(func() {
+			a.settingsFormRow(c, "mobile access row", "移动端", func() {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					enabled := a.mobile.Enabled
+					if ui.Switch(c, &enabled).Label("mobile access").
+						Tooltip("允许手机通过局域网或 Tailscale 连接").Changed() {
+						a.changeHostRole(enabled)
+					}
+					label, color, glyph := a.mobileStatusText(t)
+					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
+						ui.Text(c, label).FontSize(textSize(textInterface, 1)).TextColor(color).SingleLine().
+							MinWidth(0).Grow(1).Label("mobile status " + label)
+					})
+					pairTip := "配对设备…"
+					if !a.mobileListening() {
+						pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
+					}
+					iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
+				})
+				if f.mobileOffConfirm {
+					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
+						Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+						ui.Text(c, "关闭本机 host？").FontSize(textSize(textInterface, 1)).Bold().FillWidth()
+						ui.Text(c, hostRoleOffWarning).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
+						destructiveFooter(c, "cancel disable host", "关闭 host", "confirm disable host",
+							"关闭本机 host 角色", "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
+					})
+				}
 			})
-			pairTip := "配对设备…"
-			if !a.mobileListening() {
-				// The button stays usable: the modal still shows paired
-				// devices and explains that the listener must be enabled.
-				pairTip = "移动端未监听：打开可查看设备，启用移动端后才能新建设备"
-			}
-			iconButton(c, iconKey, "pair devices", pairTip, false, a.openMobilePairing)
+			a.settingsFormRow(c, "mobile port row", "端口", func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c, &f.mobilePort).Label("mobile port").
+						FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
+						MinWidth(0).Grow(1).Height(30)
+					if locked {
+						in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
+					}
+					switch {
+					case in.Submitted():
+						a.applyMobilePort()
+					case f.mobilePortFocused && !in.Focused():
+						a.commitMobilePortDraft()
+					}
+					f.mobilePortFocused = in.Focused() && !locked
+					iconButton(c, iconCheck, "apply mobile port", "应用端口", locked, a.applyMobilePort)
+				})
+				if locked {
+					settingsFormHelp(c, "已配对设备时端口锁定；移除全部设备后可修改")
+				}
+				if f.mobileErr != "" {
+					ui.Text(c, f.mobileErr).FontSize(textSize(textInterface, -1)).
+						TextColor(t.Danger).FillWidth()
+				}
+			})
+			settingsFormHelp(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开")
 		})
-		if f.mobileOffConfirm {
-			ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
-				Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-				ui.Text(c, "关闭本机 host？").FontSize(13).Bold().FillWidth()
-				ui.Text(c, hostRoleOffWarning).FontSize(12).TextColor(t.TextMuted).FillWidth()
-				destructiveFooter(c, "cancel disable host", "关闭 host", "confirm disable host",
-					"关闭本机 host 角色", "", false, a.cancelHostRoleOff, a.confirmHostRoleOff)
-			})
-		}
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconServer).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("监听端口")
-			ui.Text(c, "端口").FontSize(12).SingleLine().Shrink(0)
-			in := ui.TextInput(c, &f.mobilePort).Label("mobile port").FontSize(12).
-				BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
-			if locked {
-				in.Disabled(true).Tooltip("先移除全部配对设备，再修改端口")
-			}
-			switch {
-			case in.Submitted():
-				a.applyMobilePort()
-			case f.mobilePortFocused && !in.Focused():
-				// Leaving the field commits it, like every other setting.
-				a.commitMobilePortDraft()
-			}
-			f.mobilePortFocused = in.Focused() && !locked
-			iconButton(c, iconCheck, "apply mobile port", "应用端口",
-				locked, a.applyMobilePort)
-		})
-		if locked {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconLock).FontSize(11).TextColor(t.TextMuted).Width(18).Shrink(0)
-				ui.Text(c, "已配对设备时端口锁定；移除全部设备后可修改").
-					FontSize(12).TextColor(t.TextMuted).MinWidth(0).Grow(1)
-			})
-		}
-		ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
-			FontSize(12).TextColor(t.TextMuted)
-		if f.mobileErr != "" {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
-				ui.Text(c, f.mobileErr).FontSize(12).TextColor(t.Danger).
-					SingleLine().MinWidth(0).Grow(1).Tooltip(f.mobileErr)
-			})
-		}
 
-		dialogRule(c)
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconCloud).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("Cloudflare 中转")
-			ui.Text(c, "Cloudflare 中转").FontSize(12).TextColor(t.TextMuted).Shrink(0)
-			enabled := a.mobile.Relay.Enabled
-			if ui.Switch(c, &enabled).Label("relay enabled").
-				Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
-				f.mobileRelayErr = ""
-				if err := a.setMobileRelayEnabled(enabled); err != nil {
-					f.mobileRelayErr = err.Error()
-				}
-				f.mobileRelayURL = a.mobile.Relay.URL
-			}
-			label, color, glyph := a.mobileRelayStatusText(t)
-			ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
-				status := ui.Text(c, label).FontSize(12).TextColor(color).SingleLine().
-					MinWidth(0).Grow(1).Label("relay status " + label)
-				if msg := a.mobileRelayError(); msg != "" {
-					status.Tooltip(msg)
-				}
-			})
-		})
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconGlobe).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("中转地址")
-			in := ui.TextInput(c, &f.mobileRelayURL).Label("relay url").FontSize(12).
-				Placeholder("https://<name>.workers.dev").BorderWidth(0.5).
-				MinWidth(0).Grow(1).Height(26)
-			if in.Changed() {
-				f.mobileRelayErr = ""
-			}
-			switch {
-			case in.Submitted():
-				a.applyMobileRelayURL()
-			case f.mobileRelayFocused && !in.Focused():
-				a.commitMobileRelayURLDraft()
-			}
-			f.mobileRelayFocused = in.Focused()
-			iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
-		})
-		if room := a.mobile.Relay.Room; room != "" {
-			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconKey).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("房间")
-				ui.Text(c, "房间").FontSize(12).SingleLine().Shrink(0)
-				ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).FontSize(11).
-					Font("monospace").TextColor(t.TextMuted).BorderWidth(0.5).
-					MinWidth(0).Grow(1).Height(26)
-				iconButton(c, iconClipboard, "copy relay room", "复制房间号", false, func() {
-					c.WriteClipboard(room)
-					c.Toast("已复制房间号")
-				})
-				iconButton(c, iconRefresh, "regenerate relay room", "重新生成房间", false, func() {
-					f.relayResetOpen = true
+		ui.Column(c).FillWidth().Gap(16).Label("relay settings").Children(func() {
+			settingsGroupHeading(c, "Cloudflare 中转")
+			a.settingsFormRow(c, "relay enabled row", "中转", func() {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					enabled := a.mobile.Relay.Enabled
+					if ui.Switch(c, &enabled).Label("relay enabled").
+						Tooltip("Cloudflare 中转：手机离开局域网和 Tailscale 时仍可连接").Changed() {
+						f.mobileRelayErr = ""
+						if err := a.setMobileRelayEnabled(enabled); err != nil {
+							f.mobileRelayErr = err.Error()
+						}
+						f.mobileRelayURL = a.mobile.Relay.URL
+					}
+					label, color, glyph := a.mobileRelayStatusText(t)
+					ui.Row(c).Gap(6).MinWidth(0).Grow(1).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, glyph).FontSize(12).TextColor(color).Shrink(0)
+						status := ui.Text(c, label).FontSize(textSize(textInterface, 1)).TextColor(color).SingleLine().
+							MinWidth(0).Grow(1).Label("relay status " + label)
+						if msg := a.mobileRelayError(); msg != "" {
+							status.Tooltip(msg)
+						}
+					})
 				})
 			})
-			if f.relayResetOpen {
-				ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
-					Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
-					ui.Text(c, "重新生成房间？").FontSize(13).Bold().FillWidth()
-					destructiveFooter(c, "cancel regenerate room", "重新生成", "confirm regenerate relay room",
-						"旧配对链接与已配对手机将无法再通过中转连接",
-						"房间与主机密钥都会轮换；直连配对不受影响", false,
-						func() { f.relayResetOpen = false },
-						func() {
-							f.relayResetOpen = false
-							if err := a.regenerateMobileRelayRoom(); err != nil {
-								f.mobileRelayErr = err.Error()
-							}
+			a.settingsFormRow(c, "relay url row", "中转地址", func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c, &f.mobileRelayURL).Label("relay url").
+						FontSize(textSize(textInterface, 1)).
+						Placeholder("https://<name>.workers.dev").BorderWidth(0.5).
+						MinWidth(0).Grow(1).Height(30)
+					if in.Changed() {
+						f.mobileRelayErr = ""
+					}
+					switch {
+					case in.Submitted():
+						a.applyMobileRelayURL()
+					case f.mobileRelayFocused && !in.Focused():
+						a.commitMobileRelayURLDraft()
+					}
+					f.mobileRelayFocused = in.Focused()
+					iconButton(c, iconCheck, "apply relay url", "应用中转地址", false, a.applyMobileRelayURL)
+				})
+			})
+			if room := a.mobile.Relay.Room; room != "" {
+				a.settingsFormRow(c, "relay room row", "房间", func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.TextInputBase(c, &room).Label("relay room").ReadOnly(true).
+							FontSize(textSize(textCode, 0)).Font("monospace").TextColor(t.TextMuted).
+							BorderWidth(0.5).MinWidth(0).Grow(1).Height(30)
+						iconButton(c, iconClipboard, "copy relay room", "复制房间号", false, func() {
+							c.WriteClipboard(room)
+							c.Toast("已复制房间号")
 						})
+						iconButton(c, iconRefresh, "regenerate relay room", "重新生成房间", false, func() {
+							f.relayResetOpen = true
+						})
+					})
 				})
-			}
-		}
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconMonitor).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).
-				Tooltip("中转时允许电脑画面")
-			ui.Text(c, "中转时允许电脑画面").FontSize(12).SingleLine().Shrink(0)
-			allow := a.mobile.Relay.AllowComputer
-			if ui.Switch(c, &allow).Label("allow computer over relay").
-				Tooltip("每帧消耗一次中转额度，默认关闭").Changed() {
-				f.mobileRelayErr = ""
-				if err := a.setMobileRelayAllowComputer(allow); err != nil {
-					f.mobileRelayErr = err.Error()
+				if f.relayResetOpen {
+					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
+						Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+						ui.Text(c, "重新生成房间？").FontSize(textSize(textInterface, 1)).Bold().FillWidth()
+						destructiveFooter(c, "cancel regenerate room", "重新生成", "confirm regenerate relay room",
+							"旧配对链接与已配对手机将无法再通过中转连接",
+							"房间与主机密钥都会轮换；直连配对不受影响", false,
+							func() { f.relayResetOpen = false },
+							func() {
+								f.relayResetOpen = false
+								if err := a.regenerateMobileRelayRoom(); err != nil {
+									f.mobileRelayErr = err.Error()
+								}
+							})
+					})
 				}
 			}
-		})
-		if f.mobileRelayErr != "" {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Width(18).Shrink(0)
-				ui.Text(c, f.mobileRelayErr).FontSize(12).TextColor(t.Danger).
-					SingleLine().MinWidth(0).Grow(1).Tooltip(f.mobileRelayErr)
+			a.settingsFormRow(c, "allow computer over relay row", "电脑画面", func() {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					allow := a.mobile.Relay.AllowComputer
+					if ui.Switch(c, &allow).Label("allow computer over relay").
+						Tooltip("每帧消耗一次中转额度，默认关闭").Changed() {
+						f.mobileRelayErr = ""
+						if err := a.setMobileRelayAllowComputer(allow); err != nil {
+							f.mobileRelayErr = err.Error()
+						}
+					}
+					settingsFormHelp(c, "中转时允许电脑画面；每帧消耗一次中转额度，默认关闭。")
+				})
 			})
-		}
+			if f.mobileRelayErr != "" {
+				ui.Text(c, f.mobileRelayErr).FontSize(textSize(textInterface, -1)).
+					TextColor(t.Danger).FillWidth()
+			}
+		})
 	})
 }
 
@@ -689,13 +623,13 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				} else {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconPhone).FontSize(36).TextColor(c.Theme().TextMuted)
-						ui.Text(c, "新建设备后显示二维码").FontSize(12).TextColor(c.Theme().TextMuted)
+						ui.Text(c, "新建设备后显示二维码").FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted)
 					})
 				}
 
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.TextInputBase(c, &p.uri).Label("pairing link").ReadOnly(true).
-						FontSize(11).Font("monospace").TextColor(c.Theme().TextMuted).
+						FontSize(textSize(textCode, -1)).Font("monospace").TextColor(c.Theme().TextMuted).
 						MinWidth(0).Grow(1).Height(26).Placeholder("先启用移动端连接")
 					iconButton(c, iconClipboard, "copy pairing link", "复制配对链接", p.uri == "", func() {
 						c.WriteClipboard(p.uri)
@@ -705,7 +639,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, iconPhone).FontSize(13).TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
-					in := ui.TextInput(c, &p.deviceName).Label("device name").FontSize(12).
+					in := ui.TextInput(c, &p.deviceName).Label("device name").FontSize(textSize(textInterface, 0)).
 						Placeholder("设备名称").BorderWidth(0.5).MinWidth(0).Grow(1).Height(26)
 					if in.Submitted() {
 						_ = a.newMobileDevice()
@@ -719,7 +653,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				if p.err != "" {
 					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconAlert).FontSize(12).TextColor(c.Theme().Danger).Width(18).Shrink(0)
-						ui.Text(c, p.err).FontSize(12).TextColor(c.Theme().Danger).
+						ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).
 							SingleLine().MinWidth(0).Grow(1).Tooltip(p.err)
 					})
 				}
@@ -733,8 +667,8 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 								AlignItems(ui.Center).Children(func() {
 								ui.Icon(c, iconPhone).FontSize(12).
 									TextColor(c.Theme().TextMuted).Width(18).Shrink(0)
-								ui.Text(c, d.Name).FontSize(12).SingleLine().MinWidth(0).Grow(1)
-								ui.Text(c, mobileLastSeenLabel(d.LastSeen)).FontSize(12).
+								ui.Text(c, d.Name).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1)
+								ui.Text(c, mobileLastSeenLabel(d.LastSeen)).FontSize(textSize(textInterface, 0)).
 									TextColor(c.Theme().TextMuted).Shrink(0)
 								iconButton(c, iconTrash, "remove device "+d.Name,
 									"移除 "+d.Name, false, func() { _ = a.removeMobileDevice(d.ID) })
@@ -744,14 +678,14 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				}
 
 				ui.Text(c, "手机用系统相机扫码；需同一局域网或 Tailscale；jijm 退出后断开").
-					FontSize(12).TextColor(c.Theme().TextMuted).SingleLine().
+					FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).SingleLine().
 					MinWidth(0).Grow(1).Tooltip("配对链接包含密钥，不要发送给他人")
 				if p.resetOpen && len(a.mobile.Devices) > 0 {
 					ui.Column(c).FillWidth().Gap(8).Padding(10).Radius(8).
 						Background(c.Theme().Surface).BorderWidth(0.5).
 						BorderColor(c.Theme().Border).Children(func() {
 						ui.Text(c, fmt.Sprintf("移除全部 %d 台设备？", len(a.mobile.Devices))).
-							FontSize(13).Bold().FillWidth()
+							FontSize(textSize(textInterface, 1)).Bold().FillWidth()
 						destructiveFooter(c, "cancel reset pairing", "重置", "confirm reset pairing",
 							"移除全部配对设备，旧连接立即断开",
 							"旧连接会立即断开，需要重新扫码配对", false,
@@ -760,7 +694,7 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 				} else {
 					ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 						ui.Spacer(c)
-						b := ui.Button(c, "重置配对").FontSize(12).Padding(4, 9).Radius(6).
+						b := ui.Button(c, "重置配对").FontSize(textSize(textInterface, 0)).Padding(4, 9).Radius(6).
 							Label("reset pairing").Disabled(len(a.mobile.Devices) == 0).
 							Tooltip("移除全部配对设备，旧连接立即断开")
 						if b.Clicked() {
@@ -773,57 +707,52 @@ func (a *App) mobilePairingView(c *ui.Context, width, height float32) {
 	})
 }
 
-// settingsSectionTitle is the quiet heading above one group of settings.
-func settingsSectionTitle(c *ui.Context, text string) {
-	t := c.Theme()
-	ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(t.TextMuted).Padding(0, 0, 8, 0)
-}
-
 func (a *App) settingsChoices(c *ui.Context) {
-	t, f := c.Theme(), &a.settingsForm
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("模型")
-			ui.Text(c, "模型").FontSize(12).TextColor(t.TextMuted).Width(32).Shrink(0)
+	f := &a.settingsForm
+	ui.Column(c).FillWidth().Gap(16).Children(func() {
+		a.settingsFormRow(c, "model", "模型", func() {
 			label := settingsModelLabel(f.modelChoice)
+			color := c.Theme().Text
+			if f.modelChoice == "default" {
+				color = c.Theme().TextMuted
+			}
 			if ui.Select(c, &label, settingsModelLabels).Label("model").Tooltip("模型").
-				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				FontSize(textSize(textInterface, 1)).TextColor(color).
+				BorderWidth(0.5).MinWidth(0).Grow(1).Height(30).Changed() {
 				f.modelChoice = settingsModelValue(label)
 				a.onModelChoiceChanged()
 			}
 		})
 		if f.modelChoice == "custom" {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconHash).FontSize(13).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("model id")
-				in := ui.TextInput(c, &f.modelCustom).Label("model id").FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1)
-				// Typing only edits the draft. Enter, blur and the check commit it.
-				if in.Changed() {
-					f.modelErr = ""
-				}
-				switch {
-				case in.Submitted():
-					a.applySettingsModel()
-				case f.modelFocused && !in.Focused():
-					a.applySettingsModel()
-				}
-				f.modelFocused = in.Focused()
-				iconButton(c, iconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
-					func() { a.applySettingsModel() })
-			})
-			if f.modelErr != "" {
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, iconAlert).FontSize(12).Width(18).Shrink(0).TextColor(t.Danger).Tooltip(f.modelErr)
-					ui.Text(c, f.modelErr).FontSize(12).TextColor(t.Danger).
-						SingleLine().MinWidth(0).Grow(1).Tooltip(f.modelErr)
+			a.settingsFormRow(c, "model id row", "模型 id", func() {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					in := ui.TextInput(c, &f.modelCustom).Label("model id").
+						FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
+						MinWidth(0).Grow(1).Height(30)
+					// Typing only edits the draft. Enter, blur and the check commit it.
+					if in.Changed() {
+						f.modelErr = ""
+					}
+					switch {
+					case in.Submitted():
+						a.applySettingsModel()
+					case f.modelFocused && !in.Focused():
+						a.applySettingsModel()
+					}
+					f.modelFocused = in.Focused()
+					iconButton(c, iconCheck, "apply model", "应用模型", a.modelChoiceApplied(),
+						func() { a.applySettingsModel() })
 				})
-			}
+				if f.modelErr != "" {
+					settingsFormHelp(c, f.modelErr)
+				}
+			})
 		}
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconMonitor).FontSize(14).TextColor(t.TextMuted).Width(18).Shrink(0).Tooltip("外观")
-			ui.Text(c, "外观").FontSize(12).TextColor(t.TextMuted).Width(32).Shrink(0)
+		a.settingsFormRow(c, "theme", "外观", func() {
 			label := settingsThemeLabel(f.theme)
 			if ui.Select(c, &label, settingsThemeLabels).Label("theme").Tooltip("外观").
-				FontSize(12).BorderWidth(0.5).MinWidth(0).Grow(1).Changed() {
+				FontSize(textSize(textInterface, 1)).BorderWidth(0.5).
+				MinWidth(0).Grow(1).Height(30).Changed() {
 				f.theme = settingsThemeValue(label)
 				a.applySettingsTheme()
 			}
@@ -1010,32 +939,67 @@ func (a *App) clearSettingsPickerMirror() {
 func (a *App) settingsPathRow(c *ui.Context, ic *ui.SVG, name, target, fieldLabel, browseTip string, value *string, detect, reset func(), restart bool) {
 	t := c.Theme()
 	configured := strings.TrimSpace(*value) != ""
-	// The path shares the project form's row: name, one read-only field,
-	// then its actions. Keeping the value in the field is what makes the
-	// two screens read as the same control. A clipped value keeps its
-	// whole path in a tooltip.
-	ui.Row(c).FillWidth().Height(34).Gap(8).AlignItems(ui.Center).Label(name + " path row").Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
-		ui.Text(c, pathName(name)).FontSize(12).SingleLine().Width(50).Shrink(0)
-		if restart {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.TextMuted).
-				Label(name + " restart required").Tooltip("修改路径后需重启 jijm 生效")
-		}
-		placeholder := "自动检测"
-		if target == pathTargetGitHubRepos {
-			placeholder = "默认 ~/Develop"
-		}
-		field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder(placeholder).
-			FontSize(12).Font("monospace").TextColor(t.TextMuted).
-			MinWidth(0).Grow(1).Height(26)
-		if path := strings.TrimSpace(*value); path != "" {
-			field.Tooltip(path)
-		}
-		settingsIconButton(c, iconFolder, "browse "+name, browseTip, false, func() {
-			a.openSettingsFilePicker(target)
+	a.settingsFormRow(c, name+" path row", pathName(name)+" 路径", func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted).Width(16).Shrink(0).Tooltip(fieldLabel)
+			placeholder := "自动检测"
+			if target == pathTargetGitHubRepos {
+				placeholder = "默认 ~/Develop"
+			}
+			color := t.TextMuted
+			if configured {
+				color = t.Text
+			}
+			field := ui.TextInputBase(c, value).Label(fieldLabel).ReadOnly(true).Placeholder(placeholder).
+				FontSize(textSize(textInterface, 1)).Font("monospace").TextColor(color).
+				BorderWidth(0.5).BorderColor(t.Border).Radius(6).Padding(0, 8).
+				MinWidth(0).Grow(1).Height(30)
+			if path := strings.TrimSpace(*value); path != "" {
+				field.Tooltip(path)
+			}
+			settingsIconButton(c, iconFolder, "browse "+name, browseTip, false, func() {
+				a.openSettingsFilePicker(target)
+			})
+			settingsIconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
+			settingsIconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
 		})
-		settingsIconButton(c, iconRefresh, "detect "+name, "自动检测 "+pathName(name), false, detect)
-		settingsIconButton(c, iconTrash, "reset "+name, "重置 "+pathName(name)+" 为自动检测", !configured, reset)
+		if restart {
+			settingsFormHelp(c, "修改后需重启 jijm 生效")
+		} else if !configured {
+			settingsFormHelp(c, "留空时自动检测")
+		}
+	})
+}
+
+// settingsProgramPaths is the 程序位置 page.
+func (a *App) settingsProgramPaths(c *ui.Context) {
+	ui.Column(c).FillWidth().Gap(16).Label("program paths").Children(func() {
+		a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
+			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
+		a.settingsPathRow(c, iconTerminal, "node", pathTargetNode, "node path", "选择 Node 可执行文件",
+			&a.cfg.NodePath,
+			func() { a.detectPath(pathTargetNode) },
+			func() { a.resetPath(pathTargetNode) }, true)
+		a.settingsPathRow(c, iconFile, "sidecar", pathTargetSidecar, "sidecar path", "选择 sidecar/main.mjs",
+			&a.cfg.SidecarPath,
+			func() { a.detectPath(pathTargetSidecar) },
+			func() { a.resetPath(pathTargetSidecar) }, true)
+		settingsFormHelp(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效")
+	})
+}
+
+// settingsGitHubPaths is the GitHub page.
+func (a *App) settingsGitHubPaths(c *ui.Context) {
+	ui.Column(c).FillWidth().Gap(16).Label("github paths").Children(func() {
+		a.settingsPathRow(c, iconGithub, "gh", pathTargetGitHub, "gh path", "选择 gh 可执行文件",
+			&a.cfg.GitHubPath,
+			func() { a.detectPath(pathTargetGitHub) },
+			func() { a.resetPath(pathTargetGitHub) }, false)
+		a.settingsPathRow(c, iconRepo, "repos", pathTargetGitHubRepos, "github repos path", "选择仓库文件夹",
+			&a.cfg.GitHubReposDir,
+			func() { a.detectPath(pathTargetGitHubRepos) },
+			func() { a.resetPath(pathTargetGitHubRepos) }, false)
+		settingsFormHelp(c, "仓库文件夹中的一级子目录会被扫描；默认 ~/Develop")
 	})
 }
 
@@ -1562,10 +1526,10 @@ func (a *App) filePickerView(c *ui.Context) {
 
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
-			ui.Text(c, p.dir).FontSize(12).Font("monospace").SingleLine().Grow(1)
+			ui.Text(c, p.dir).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().Grow(1)
 		})
 		if p.selected != "" {
-			ui.Text(c, p.selected).FontSize(12).TextColor(t.TextMuted).
+			ui.Text(c, p.selected).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
 				Font("monospace").SingleLine()
 		}
 
@@ -1577,7 +1541,7 @@ func (a *App) filePickerView(c *ui.Context) {
 		case p.err != "":
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-				ui.Text(c, p.err).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1)
+				ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1)
 				iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
 					a.requestFilePickerListing)
 			})
@@ -1649,7 +1613,7 @@ func (a *App) filePickerRow(c *ui.Context, name string, dir, selected, enabled b
 		Padding(3, 6).Gap(8).
 		Label(a.pickerName() + " entry " + name).Children(func() {
 		ui.Icon(c, ic).FontSize(12).TextColor(color)
-		text := ui.Text(c, name).FontSize(12).SingleLine()
+		text := ui.Text(c, name).FontSize(textSize(textInterface, 0)).SingleLine()
 		if selected {
 			text.TextColor(t.Accent)
 		}

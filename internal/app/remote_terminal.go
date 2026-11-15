@@ -504,7 +504,7 @@ func (a *App) remoteTerminalHead(c *ui.Context) {
 	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
+		ui.Text(c, host).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(150).
 			Label("remote terminal host " + host)
 		if st.runID != "" {
 			terminalChip(c, st.runID)
@@ -543,12 +543,12 @@ func (a *App) remoteTerminalShellHead(c *ui.Context) {
 	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconPrompt).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
+		ui.Text(c, host).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(150).
 			Label("remote terminal host " + host)
 		if st.status.Cwd != "" {
 			terminalChip(c, st.status.Cwd)
 		}
-		ui.Text(c, status).FontSize(12).TextColor(t.TextMuted).SingleLine().Tooltip(status)
+		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Tooltip(status)
 		ui.Spacer(c)
 		if st.watching && a.remoteShellCanStart() {
 			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("start remote shell").
@@ -558,7 +558,7 @@ func (a *App) remoteTerminalShellHead(c *ui.Context) {
 				b.Background(t.SurfaceHover)
 			}
 			b.Children(func() {
-				ui.Text(c, "启动").FontSize(12).TextColor(t.Accent)
+				ui.Text(c, "启动").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
 			})
 			if b.Clicked() {
 				a.startRemoteShell()
@@ -582,10 +582,10 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 		}
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote terminal host status").Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(22).TextColor(color)
-			ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
+			ui.Text(c, "此会话在 "+host+" 上运行").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+			ui.Text(c, health.Word()).FontSize(textSize(textInterface, 0)).TextColor(color).Tooltip(health.Tip())
 			if health.Err != "" {
-				ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
+				ui.Text(c, health.Err).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
 					MaxWidth(320).Tooltip(health.Err)
 			}
 		})
@@ -594,14 +594,14 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 	if st.runID == "" {
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 			a.spinner(c, "remote terminal", t.TextMuted)
-			ui.Text(c, "正在读取 "+host+" 的终端").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "正在读取 "+host+" 的终端").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return
 	}
 	if st.err != "" {
 		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-			ui.Text(c, st.err).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.err)
+			ui.Text(c, st.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.err)
 			iconButton(c, iconRefresh, "retry remote terminal", "重试", false, a.retryRemoteTerminal)
 		})
 		return
@@ -632,7 +632,7 @@ func (a *App) remoteTerminalScreen(c *ui.Context) {
 					if text == "" {
 						text = remoteTerminalWaitingText
 					}
-					ui.Text(c, text).Font("monospace").FontSize(11.5).TextColor(t.Text)
+					ui.Text(c, text).Font("monospace").FontSize(textSize(textTerminal, -1.5)).TextColor(t.Text)
 				})
 			})
 		})

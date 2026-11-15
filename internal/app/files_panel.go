@@ -878,8 +878,8 @@ func (a *App) filesEmptyState(c *ui.Context) {
 	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 		ui.Icon(c, iconFolder).FontSize(26).TextColor(t.TextMuted).
 			Label("no files target").Tooltip("选择一个运行或项目")
-		ui.Text(c, "文件").FontSize(13).TextColor(t.Text).Tooltip("选择一个运行或项目")
-		ui.Text(c, "选择一个运行或项目").FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "文件").FontSize(textSize(textInterface, 1)).TextColor(t.Text).Tooltip("选择一个运行或项目")
+		ui.Text(c, "选择一个运行或项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 }
 
@@ -887,7 +887,7 @@ func (a *App) filesErrorState(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 		ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-		ui.Text(c, a.files.data.err).FontSize(12).TextColor(t.Danger).
+		ui.Text(c, a.files.data.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 			SingleLine().Grow(1).Tooltip(a.files.data.err)
 		iconButton(c, iconRefresh, "retry files", "重试", false, a.retryFiles)
 	})
@@ -966,7 +966,7 @@ func (a *App) filesListBody(c *ui.Context, loading bool) {
 	if len(rows) == 0 {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
-			ui.Text(c, "空目录").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "空目录").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return
 	}
@@ -1008,7 +1008,7 @@ func (a *App) filesLoadingView(c *ui.Context) {
 		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
 			ui.Row(c).Height(28).Padding(0, 12).Gap(6).AlignItems(ui.Center).Children(func() {
 				a.spinner(c, "files loading", t.TextMuted)
-				ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).
+				ui.Text(c, label).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					SingleLine().Tooltip(a.files.req.target.on + ":" + path)
 			})
 			a.filesListBody(c, true)
@@ -1017,7 +1017,7 @@ func (a *App) filesLoadingView(c *ui.Context) {
 	}
 	ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
 		a.spinner(c, "files loading", t.TextMuted)
-		ui.Text(c, "正在读取…").FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "正在读取…").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 }
 
@@ -1035,10 +1035,10 @@ func (a *App) filesPreviewView(c *ui.Context) {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFile).FontSize(26).TextColor(t.TextMuted).
 				Tooltip("二进制文件（含 NUL 字节）")
-			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(12).
+			ui.Text(c, formatBytes(data.size)).Font("monospace").FontSize(textSize(textCode, 0)).
 				TextColor(t.TextMuted)
 			if data.imageErr != "" {
-				ui.Text(c, data.imageErr).FontSize(12).TextColor(t.Danger).
+				ui.Text(c, data.imageErr).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					Tooltip(data.imageErr)
 			}
 		})
@@ -1051,7 +1051,7 @@ func (a *App) filesPreviewView(c *ui.Context) {
 	if text == "" {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFile).FontSize(24).TextColor(t.TextMuted).Tooltip("空文件")
-			ui.Text(c, "空文件").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "空文件").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 		})
 		return
 	}

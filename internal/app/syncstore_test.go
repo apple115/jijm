@@ -947,6 +947,9 @@ func TestSyncUnreadableChatDoesNotBlockSession(t *testing.T) {
 	}
 
 	reopened := mustOpenLocalDocs(t, dir)
+	if _, err := reopened.StartupChatExecScan(); err != nil {
+		t.Fatalf("StartupChatExecScan: %v", err)
+	}
 	if reopened.LoadWarning() == nil {
 		t.Fatal("the corrupt chat did not produce a load warning")
 	}

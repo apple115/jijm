@@ -782,6 +782,95 @@ struct GitFileDiffPayload: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Project files (remote protocol)
+
+/// One row of a `files.list` answer. `path` is project-relative, so a folder
+/// tap loads it directly and a file tap reads it without joining names.
+struct FileEntryPayload: Codable, Equatable, Sendable {
+    let name: String
+    let path: String
+    let dir: Bool
+    let size: Int64
+
+    init(name: String = "", path: String = "", dir: Bool = false, size: Int64 = 0) {
+        self.name = name
+        self.path = path
+        self.dir = dir
+        self.size = size
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, path, dir, size
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        dir = try container.decodeIfPresent(Bool.self, forKey: .dir) ?? false
+        size = try container.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+    }
+}
+
+/// One directory's listing. `path` echoes the requested project-relative
+/// directory, empty for the project root.
+struct FilesListPayload: Codable, Equatable, Sendable {
+    let path: String
+    let entries: [FileEntryPayload]
+
+    init(path: String = "", entries: [FileEntryPayload] = []) {
+        self.path = path
+        self.entries = entries
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path, entries
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        entries = try container.decodeIfPresent([FileEntryPayload].self, forKey: .entries) ?? []
+    }
+}
+
+/// One file's content. `size` is the size on disk; `binary` means the host
+/// withheld the text; `truncated` says only the first bytes are included.
+struct FilesReadPayload: Codable, Equatable, Sendable {
+    let path: String
+    let size: Int64
+    let binary: Bool
+    let truncated: Bool
+    let text: String
+
+    init(
+        path: String = "",
+        size: Int64 = 0,
+        binary: Bool = false,
+        truncated: Bool = false,
+        text: String = ""
+    ) {
+        self.path = path
+        self.size = size
+        self.binary = binary
+        self.truncated = truncated
+        self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case path, size, binary, truncated, text
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        size = try container.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        binary = try container.decodeIfPresent(Bool.self, forKey: .binary) ?? false
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+}
+
 // MARK: - Personal shell (remote protocol)
 
 /// The personal shell's state projection. `state` is one of none, starting,

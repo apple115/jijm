@@ -278,7 +278,31 @@ enum ApprovalDecision: String, Hashable {
 
 enum AppRoute: Hashable {
     case chat(String)
-    case run(runID: String, backTitle: String)
+    /// One chat's read-only workspace: terminal, changes and files. It is
+    /// pushed from the chat, so the chat is always the screen behind it.
+    case workbench(chatID: String)
+}
+
+/// The workbench's three read-only panes. The last one opened is remembered
+/// per chat for the session, so returning lands where the person left off.
+enum WorkbenchSegment: String, CaseIterable, Identifiable {
+    case terminal
+    case changes
+    case files
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .terminal: return "终端"
+        case .changes: return "变更"
+        case .files: return "文件"
+        }
+    }
+
+    var accessibilityID: String {
+        "workbench.segment.\(rawValue)"
+    }
 }
 
 enum AppearanceMode: String, CaseIterable, Identifiable {

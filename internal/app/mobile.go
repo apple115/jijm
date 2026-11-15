@@ -471,6 +471,25 @@ func (a *App) Interrupt(runID string) error {
 	return nil
 }
 
+// InterruptChat stops one chat's current turn on this host, exactly like the
+// desktop's stop control: the chat's sidecar is interrupted, and every
+// worker it started stays alive. It runs on the UI thread and only starts
+// the interrupt, so the server can call it synchronously.
+func (a *App) InterruptChat(chatID string) error {
+	c := a.chatByID(strings.TrimSpace(chatID))
+	if c == nil {
+		return remote.ErrUnknownChat
+	}
+	if a.chatIsRemote(c) {
+		return remote.ErrUnsupported
+	}
+	if !c.orchWorking && !c.sending && c.orch == nil {
+		return remote.ErrNotReady
+	}
+	a.interruptChatTurn(c)
+	return nil
+}
+
 // Terminal returns the latest cached terminal projection and whether a read
 // is in flight. The returned Address is empty when hc is unavailable, which
 // the server maps to not_ready.

@@ -191,7 +191,7 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 		t.Fatalf("an unchanged frame read %d items", visits)
 	}
 
-	if err := tt.Click("tool group 2 go test ./..."); err != nil {
+	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -206,7 +206,7 @@ func TestChatRowsMemoSurvivesGroupToggle(t *testing.T) {
 		t.Fatalf("an open group misses a command: %q", tt.Texts())
 	}
 
-	if err := tt.Click("tool group 2 go test ./..."); err != nil {
+	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
