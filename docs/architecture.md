@@ -174,8 +174,8 @@ GUI (Go) ──stdio JSON lines──▶ jijm-claude-sdk (Node/Bun sidecar)
 - 每个 chat 有自己的 sidecar 进程（4.7）；协议和生命周期规则相同。
 - sidecar 里 `import { query } from "@anthropic-ai/claude-agent-sdk"`。
 - Go ↔ sidecar 用最小的行分隔 JSON 协议，不引完整 JSON-RPC 框架：
-  - Go → sidecar：`start`（resume、cwd、system prompt、权限模式、显式 Skills/MCP 配置）、`turn`、`interrupt`、`close`；运行时另有 `set_model`、`set_effort`、`set_permission_mode`、`permission_decision`；能力管理另有 `refresh_capabilities`、`mcp_status`、`set_mcp_servers`、`reconnect_mcp`。
-  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission_request` / `permission_expired`（`canUseTool` 审批通道）、`permission_mode`（模式确认）、`turn_end`、`error`、`closed`，以及 `commands` / `models` / `mcp_status` 能力帧。
+  - Go → sidecar：`start`（resume、cwd、system prompt、权限模式、显式 Skills/MCP 配置、`auto_title`）、`turn`、`interrupt`、`close`；运行时另有 `set_model`、`set_effort`、`set_permission_mode`、`permission_decision`；能力管理另有 `refresh_capabilities`、`mcp_status`、`set_mcp_servers`、`reconnect_mcp`。
+  - sidecar → Go：`ready`（含 session_id 时更新 resume 点）、`event`（原样转发 SDK 消息）、`permission_request` / `permission_expired`（`canUseTool` 审批通道）、`permission_mode`（模式确认）、`turn_end`、`title`（best-effort 自动标题，4.7）、`error`、`closed`，以及 `commands` / `models` / `mcp_status` 能力帧。
 - 实现：`sidecar/main.mjs` 用了一个跨 turn 的异步输入队列（streaming input），因此 `interrupt()` 可用；`result` 到来时发 `turn_end`，进程 stdout 只放协议帧，SDK 日志走 stderr。
 - sidecar 负责：`query()`、权限策略、命令发现与刷新、受管 Skills 指令快照、显式 MCP 配置/状态/重连、session id、错误归一化。
 - Go 只负责：进程生命周期、把事件映射成 ChatItem、把用户操作转成 sidecar 命令。
@@ -330,12 +330,13 @@ type Project struct {
 ```go
 type Chat struct {
     ID        string // 8 位小写 hex
-    Title     string // 默认 "chat N"；首条消息后取前 24 个字符
+    Title     string // 默认 "chat N"；首条消息后取前 24 个字符；首轮成功后可能被自动标题替换一次
     SessionID string // Claude session id，resume 用
     ProjectID string // 可选；活动项目
     Model     string // 可选；模型覆盖
     Effort    string // 可选；推理强度覆盖
     Mode      string // 可选；权限模式，空 = dontAsk
+    AutoTitle bool   // 只有自动标题上线后新建的 chat 为 true；旧文档缺省为 false
     Created   int64
 }
 ```
@@ -354,6 +355,11 @@ type Chat struct {
 - **Run 路由**：run 按 `jijm.chat` 标签归属 chat，每个 chat 只显示自己的 run 卡片；没有标签的 run 只出现在侧栏（`jijm.chats` 到达前，为兼容旧行为，活动 chat 临时纳入无标签 run）。卡片由 hc 事件更新，切 tab 不丢。
 - **消息**：只在内存，不写 doc（同 8.4）。编排器及其 transcript 始终在本机，重启后从本机 Claude transcript 回放：目录按该 chat 的 sidecar cwd 编码（本机项目用项目 path，远端项目或无项目用 jijm 的 cwd），只读尾部 8 MiB。回放只对还没有对话行的 chat 生效，run 卡片与失败提示不算行；编码、失败分类与重试见 4.10。
 - **管理**：侧栏 chat 列表、Runs 和项目共用顶部过滤框；空白分词，所有词都命中才显示，Esc 清空。chat 双击或右键菜单重命名，名称折叠空白、最多 64 字符，空名拒绝。关闭图标或右键删除先弹确认，确认框写明仍在运行的 worker 数量和「消息、草稿和面板将移除」；删除只关闭该 chat 的 sidecar 并从 `jijm.chats` 移除元数据，worker 继续留在 hc。删除活动 chat 后选相邻 chat；列表为空时新建默认 chat。项目删除同理；删除当前项目时若有编排器 turn 在跑则拒绝。
+- **自动标题**：`AutoTitle`（JSON `auto_title`）为 true 的 chat 在首轮成功结束后由 sidecar 生成一次标题，之后固定不变；手动重命名永远优先。旧 chat（字段缺省为 false）永不自动改名，不回填、不迁移。
+  - 资格随 `jijm.chats` 保存，并经 workspace `doc.ChatMeta` 与 `chat.upsert` 同步；只在用户主动新建 chat 时写一次 true，旧文档补默认标题的路径保持 false。sidecar 的 `start` 带 `auto_title`，为 false 时完全不恢复、不生成，省掉旧 chat 的一次模型调用。
+  - sidecar 行为：resume 时从 `getSessionInfo(sessionId, {dir}).customTitle` 恢复已有标题并发 `source:"existing"`；首轮非 error `result` 后异步调用 SDK 内部 `generateSessionTitle(description, {persist:true})`，description 取本进程首条用户文本、否则取会话的 `firstPrompt`（截断 4000 字符），每进程最多 3 次尝试，空或纯空白标题也算失败。生成不阻塞 turn、不推迟 `turn_end`；失败、超时或 SDK 不带该内部方法时只写 stderr，不发 `error` 帧。内部 API 未写进 `sdk.d.ts`，升级 SDK 必须复查并保持 feature-detect。
+  - 帧：`{"type":"title","title":"...","session_id":"...","source":"generated"|"existing"}`（4.3 帧列表）。`result` 之后才异步生成，此时 `turn_end` 可能已触发 sidecar 重启；迟到的 title 帧由 generation guard 丢弃，接受偶尔少生成一次、由后续轮次补。
+  - Go 应用规则（`internal/app/chat_title.go`）：`AutoTitle` 为 false、`session_id` 与 `c.meta.SessionID` 都非空且不相等、规整（`cleanName` + 64 rune 截断）后为空或与当前标题相同，都忽略。仅当标题仍是默认 `chat N`/空，或仍是首条用户消息的派生标题（第一条 `ChatUser` 且文本非空的行的 `shortChatTitle`；没有这样的行视为不可替换）才替换——其余都按人工命名处理。能从 localDocs 读到 workspace 投影时，两处标题任一不可替换就忽略，避免覆盖尚未到达 `jijm.chats` 的改名。`generated` 把 `Updated` 设为当前毫秒，`existing` 不改。应用后 `saveChats()`，标题变化经 localdocs 的 title diff 生成 `chat.upsert` 进入同步。跨副本的改名 op 仍在同步途中时，LWW 仍可能让生成标题覆盖人工名，接受为已知局限。
 - **并行**：tab 切走只换视图，后台 chat 的 sidecar、事件流和 working 状态继续；每个 chat 的 sidecar 只关自己的会话，不触碰其它 chat 或 worker。
 
 ### 4.8 Shell（自有终端）

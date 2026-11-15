@@ -80,6 +80,7 @@ struct Payload: Codable {
     var mode: String? = nil
     var updatedAt: Int64? = nil
     var sessionId: String? = nil
+    var autoTitle: Bool? = nil
     var kind: String? = nil
     var author: String? = nil
     var hlc: HLC? = nil
@@ -112,6 +113,7 @@ struct Payload: Codable {
         case mode
         case updatedAt
         case sessionId
+        case autoTitle
         case kind
         case author
         case hlc
@@ -149,6 +151,7 @@ extension Payload {
         mode = try container.decodeIfPresent(String.self, forKey: .mode)
         updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
         sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
+        autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle)
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         author = try container.decodeIfPresent(String.self, forKey: .author)
         hlc = try container.decodeIfPresent(HLC.self, forKey: .hlc)
@@ -212,8 +215,48 @@ struct ChatMeta: Codable {
     var sessionId: String = ""
     var createdAt: Int64 = 0
     var updatedAt: Int64 = 0
+    /// Written once by the host at creation; a row from before the field
+    /// exists decodes as false. This device only carries it so a snapshot
+    /// re-encode cannot drop the host's eligibility flag.
+    var autoTitle: Bool = false
     var deleted: Bool = false
     var fields: [String: Stamp]? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case projectId
+        case hostId
+        case model
+        case effort
+        case mode
+        case sessionId
+        case createdAt
+        case updatedAt
+        case autoTitle
+        case deleted
+        case fields
+    }
+}
+
+extension ChatMeta {
+    /// A snapshot written before auto_title existed has no such key; it must
+    /// still load, and the missing field means the chat is ineligible.
+    /// Every other key stays required, as the synthesized decoder had it.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        projectId = try container.decode(String.self, forKey: .projectId)
+        hostId = try container.decode(String.self, forKey: .hostId)
+        model = try container.decode(String.self, forKey: .model)
+        effort = try container.decode(String.self, forKey: .effort)
+        mode = try container.decode(String.self, forKey: .mode)
+        sessionId = try container.decode(String.self, forKey: .sessionId)
+        createdAt = try container.decode(Int64.self, forKey: .createdAt)
+        updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
+        autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
+        deleted = try container.decode(Bool.self, forKey: .deleted)
+        fields = try container.decodeIfPresent([String: Stamp].self, forKey: .fields)
+    }
 }
 
 /// One executor in the workspace host list.
@@ -398,6 +441,9 @@ struct WorkspaceDoc: Codable {
         }
         if let updatedAt = payload.updatedAt, setField(&fields, "updated_at", stamp) {
             chat.updatedAt = updatedAt
+        }
+        if let autoTitle = payload.autoTitle, setField(&fields, "auto_title", stamp) {
+            chat.autoTitle = autoTitle
         }
         if !fields.isEmpty {
             chat.fields = fields

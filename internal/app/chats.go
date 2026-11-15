@@ -49,6 +49,11 @@ type Chat struct {
 	// in unix milliseconds. It orders the mobile chat list; documents
 	// written before the field existed fall back to Created.
 	Updated int64 `json:"updated"`
+	// AutoTitle marks a chat created after automatic titles shipped. It is
+	// written once at creation and never changes; a document row without it
+	// decodes as false, so every pre-feature chat stays ineligible and no
+	// migration is needed (docs/architecture.md 4.7).
+	AutoTitle bool `json:"auto_title,omitempty"`
 }
 
 // chatsDoc is the value stored under ChatsDoc.
@@ -209,7 +214,9 @@ type pendingTurn struct {
 	exec *chatExecTurn
 }
 
-// newChatState makes a chat with a fresh 8-hex id.
+// newChatState makes a chat with a fresh 8-hex id. Every chat this build
+// creates participates in automatic titles; only a chat read back from a
+// document written before the field existed is ineligible.
 func newChatState(title, projectID string) *chatState {
 	now := time.Now()
 	c := &chatState{meta: Chat{
@@ -218,6 +225,7 @@ func newChatState(title, projectID string) *chatState {
 		ProjectID: projectID,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
+		AutoTitle: true,
 	}}
 	c.list.FollowEnd = true
 	c.list.FollowAnimation = &ui.Smooth

@@ -437,6 +437,24 @@ func TestLegacySessionSeedsTheDefaultChat(t *testing.T) {
 	}
 }
 
+// TestLegacySessionSeedsAnIneligibleChat checks the chat that adopts the
+// single-chat settings' session: that conversation predates automatic
+// titles, so it must never rename itself even though this build created the
+// row.
+func TestLegacySessionSeedsAnIneligibleChat(t *testing.T) {
+	a := New("")
+	a.restoreSettings(settingsState{SessionID: "sess-old"})
+
+	a.applyLoadedChats(nil, 0)
+
+	if got := a.chats[0].meta.SessionID; got != "sess-old" {
+		t.Fatalf("default chat session %q", got)
+	}
+	if a.chats[0].meta.AutoTitle {
+		t.Fatal("a legacy session became auto-title eligible")
+	}
+}
+
 func TestDeletedProjectIsClearedFromEveryChat(t *testing.T) {
 	settingsFile(t)
 	// Only the workspace tombstone unbinds a chat; a project missing from a

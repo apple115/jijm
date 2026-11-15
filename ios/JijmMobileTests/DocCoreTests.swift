@@ -207,6 +207,57 @@ final class DocCoreTests: XCTestCase {
         XCTAssertFalse(text.contains("\"value\":1.0"), text)
     }
 
+    /// Chats created after auto titles shipped carry auto_title. The flag
+    /// must apply from an op and survive a snapshot encode/decode: this
+    /// device re-encodes the workspace when it pushes a snapshot, and an
+    /// unknown field would otherwise be dropped for every other replica.
+    func testAutoTitleSurvivesSnapshotRoundTrip() throws {
+        var workspace = WorkspaceDoc(workspaceId: "ws", createdAt: 1000)
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 1, hlc: HLC(ms: 100, counter: 0),
+            type: "chat.upsert",
+            payload: Payload(id: "c1", title: "chat 1", autoTitle: true)
+        ))
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, true)
+
+        // An unrelated upsert leaves the immutable flag alone.
+        try workspace.apply(Op(
+            v: 1, doc: "workspace", device: "a", seq: 2, hlc: HLC(ms: 101, counter: 0),
+            type: "chat.upsert",
+            payload: Payload(id: "c1", title: "renamed")
+        ))
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, true)
+
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let data = try encoder.encode(workspace.snapshot())
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("\"auto_title\":true"))
+        let decoded = try decoder.decode(WorkspaceDoc.self, from: data)
+        XCTAssertEqual(decoded.chats["c1"]?.autoTitle, true)
+    }
+
+    /// A workspace snapshot written before auto_title existed has no such
+    /// key. Upgrading the app must still load it (local-first storage would
+    /// otherwise refuse the file as corrupt), and the missing field means
+    /// the chat stays ineligible.
+    func testSnapshotWithoutAutoTitleStillLoads() throws {
+        let json = """
+        {"schema":1,"workspace_id":"ws","created_at":1000,
+         "projects":{},"hosts":{},
+         "chats":{"c1":{"title":"chat 1","project_id":"","host_id":"","model":"",
+                        "effort":"","mode":"","session_id":"s1","created_at":2000,
+                        "updated_at":3000,"deleted":false}},
+         "vv":{}}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let workspace = try decoder.decode(WorkspaceDoc.self, from: Data(json.utf8))
+        XCTAssertEqual(workspace.chats["c1"]?.sessionId, "s1")
+        XCTAssertEqual(workspace.chats["c1"]?.autoTitle, false)
+    }
+
     private func conformanceDirectory() throws -> URL {
         let bundle = Bundle(for: DocCoreTests.self)
         if let url = bundle.url(forResource: "conformance", withExtension: nil) {

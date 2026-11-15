@@ -24,6 +24,21 @@ const builtinTools = [
 
 // The loader always replaces the SDK import. Tests cannot start the real SDK,
 // even on machines with credentials and node_modules installed.
+// The auto-title lookup. 'title-existing' stands for a resumed session
+// whose metadata already carries a custom (or AI) title; the other title
+// modes stand for a session with no saved title. Kept apart so the
+// 'title-no-info' mode can drop the export entirely, the way a future SDK
+// upgrade would.
+const mockGetSessionInfo = `
+export function getSessionInfo(sessionId) {
+  const mode = process.env.JIJM_PROTOCOL_TEST;
+  if (mode === 'title-existing') {
+    return Promise.resolve({sessionId, summary:'Fixture session', customTitle:'Restored title', firstPrompt:'first prompt from disk'});
+  }
+  if (mode === 'title-info-failure') return Promise.reject(new Error('session info unavailable'));
+  return Promise.resolve(undefined);
+}`;
+
 const mockSDK = `
 const commands = ${JSON.stringify(commands)};
 const models = ${JSON.stringify(models)};
@@ -34,6 +49,7 @@ export function createSdkMcpServer(options) {
 export function tool(name, description, schema, handler) {
   return {name, description, schema, handler};
 }
+${mockGetSessionInfo}
 export function query({prompt, options}) {
   const mode = process.env.JIJM_PROTOCOL_TEST;
   const items = [];
@@ -211,10 +227,23 @@ export function query({prompt, options}) {
           push({type:'test_computer_failure',result});
         }
       }
+      else if (text === 'result') push({type:'result', subtype:'success', session_id:'test-session'});
       else push({type:'user',message:turn.message});
     }
   })();
+  const titleMethod = mode === 'title-unsupported' ? {} : {
+    // The SDK exposes this only at runtime (not in sdk.d.ts). The mock
+    // reports each call as an event so a test can assert the description
+    // and persist option the sidecar used.
+    generateSessionTitle(description, titleOptions) {
+      push({type:'test_title_call', description, persist: titleOptions?.persist === true});
+      if (mode === 'title-failure') return Promise.reject(new Error('title unavailable'));
+      if (mode === 'title-empty') return Promise.resolve('   ');
+      return Promise.resolve('Generated title');
+    },
+  };
   return {
+    ...titleMethod,
     [Symbol.asyncIterator]() { return this; },
     next() {
       if (items.length) return Promise.resolve({value:items.shift(),done:false});
@@ -285,7 +314,9 @@ async function launch(t, mode = "normal", extraEnv = {}) {
   const mock = path.join(dir, "mock.mjs");
   const loader = path.join(dir, "loader.mjs");
   const bootstrap = path.join(dir, "bootstrap.mjs");
-  await writeFile(mock, mockSDK);
+  // 'title-no-info' simulates an SDK upgrade that removed the untyped
+  // getSessionInfo export; the sidecar must still start and title chats.
+  await writeFile(mock, mode === "title-no-info" ? mockSDK.replace(mockGetSessionInfo, "") : mockSDK);
   await writeFile(loader, `export async function resolve(specifier, context, next) {
     if (specifier === '@anthropic-ai/claude-agent-sdk') return {url:new URL('./mock.mjs',import.meta.url).href,shortCircuit:true};
     return next(specifier, context);
@@ -376,6 +407,117 @@ test("capabilities start with the session instead of waiting for a turn", async 
   await c.wait(f => f.event?.message?.content === "barrier");
   assert.equal(c.frames.filter(f => f.type === "models").length, 1);
   assert.equal(c.frames.filter(f => f.type === "commands").length, 1);
+  assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("auto_title absent leaves titles to the client", async t => {
+  const c = await launch(t);
+  start(c);
+  await c.wait(f => f.type === "turn_end");
+  c.turn("hello");
+  c.turn("result");
+  await c.wait(f => f.event?.message?.content === "hello");
+  await c.wait(() => c.frames.filter(f => f.type === "turn_end").length >= 2);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.event?.type === "test_title_call"));
+});
+
+test("auto_title generates one title after the first successful result", async t => {
+  const c = await launch(t);
+  start(c, { auto_title: true });
+  // The mock's start-time result carries no user text yet; wait for it so
+  // the next result is the one that triggers generation.
+  await c.wait(f => f.type === "turn_end");
+  c.turn("fix the login bug");
+  c.turn("result");
+  const call = await c.wait(f => f.event?.type === "test_title_call");
+  assert.equal(call.event.description, "fix the login bug");
+  assert.equal(call.event.persist, true);
+  const title = await c.wait(f => f.type === "title");
+  assert.deepEqual(title, {
+    type: "title", title: "Generated title", session_id: "test-session", source: "generated",
+  });
+  // turn_end is never delayed by the title call: every result's turn_end
+  // reaches the host before the generated title frame.
+  const titleIndex = c.frames.findIndex(f => f.type === "title");
+  const turnEnds = c.frames.flatMap((f, index) => f.type === "turn_end" ? [index] : []);
+  assert.ok(titleIndex > turnEnds[turnEnds.length - 1]);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(c.frames.filter(f => f.type === "title").length, 1);
+  assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 1);
+});
+
+test("resume restores an existing session title without generating", async t => {
+  const c = await launch(t, "title-existing");
+  start(c, { auto_title: true });
+  const frame = await c.wait(f => f.type === "title");
+  assert.equal(frame.source, "existing");
+  assert.equal(frame.title, "Restored title");
+  assert.equal(frame.session_id, "test-session");
+  c.turn("hello");
+  c.turn("result");
+  await c.wait(f => f.event?.message?.content === "hello");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(c.frames.filter(f => f.type === "title").length, 1);
+  assert.ok(!c.frames.some(f => f.event?.type === "test_title_call"));
+});
+
+test("title generation failures stay silent and are retried at most three times", async t => {
+  const c = await launch(t, "title-failure");
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  // One result at a time: a result that lands while a request is in flight
+  // is skipped by design, and this test counts settled attempts.
+  for (let i = 0; i < 4; i++) {
+    c.turn("result");
+    await c.wait(() => c.frames.filter(f => f.type === "turn_end").length >= i + 2);
+    await new Promise(resolve => setTimeout(resolve, 60));
+  }
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 3);
+  assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.type === "error"));
+  assert.match(c.stderr(), /title/i);
+});
+
+test("a blank generated title is treated as a failure", async t => {
+  const c = await launch(t, "title-empty");
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  await c.wait(f => f.event?.type === "test_title_call");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("an SDK without getSessionInfo still starts and generates titles", async t => {
+  // The export is untyped and may disappear in an SDK upgrade. Losing it
+  // must only skip the restore step, never the whole sidecar: every chat
+  // depends on this process starting.
+  const c = await launch(t, "title-no-info");
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  const title = await c.wait(f => f.type === "title");
+  assert.equal(title.source, "generated");
+  assert.equal(title.title, "Generated title");
+  assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("a session without generateSessionTitle degrades silently", async t => {
+  const c = await launch(t, "title-unsupported");
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  await c.wait(f => f.event?.message?.content === "name this chat");
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!c.frames.some(f => f.type === "title"));
   assert.ok(!c.frames.some(f => f.type === "error"));
 });
 

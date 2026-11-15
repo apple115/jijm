@@ -2,8 +2,49 @@ package doc
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
+
+// TestWorkspaceAutoTitleOp checks the eligibility flag's workspace
+// round trip: an explicit value applies, an upsert that omits it leaves the
+// row alone, an explicit false is a real write, and the snapshot JSON keeps
+// the field.
+func TestWorkspaceAutoTitleOp(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	apply := func(seq uint64, payload map[string]any) {
+		t.Helper()
+		op, err := NewOp("workspace", "a", seq, HLC{MS: 100 + int64(seq)}, "chat.upsert", payload)
+		if err != nil {
+			t.Fatalf("NewOp(seq %d): %v", seq, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(seq %d): %v", seq, err)
+		}
+	}
+
+	apply(1, map[string]any{"id": "c1", "title": "chat 1", "auto_title": true})
+	if chat := w.Chats["c1"]; chat == nil || !chat.AutoTitle {
+		t.Fatalf("chat after create %+v", chat)
+	}
+	// A later upsert that does not mention the field must not clear it.
+	apply(2, map[string]any{"id": "c1", "title": "renamed"})
+	if !w.Chats["c1"].AutoTitle {
+		t.Fatal("a title-only upsert cleared auto_title")
+	}
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"auto_title":true`) {
+		t.Fatalf("snapshot lost auto_title: %s", raw)
+	}
+	// The pointer payload makes an explicit false a real write too.
+	apply(3, map[string]any{"id": "c1", "auto_title": false})
+	if w.Chats["c1"].AutoTitle {
+		t.Fatal("an explicit false did not clear auto_title")
+	}
+}
 
 func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
