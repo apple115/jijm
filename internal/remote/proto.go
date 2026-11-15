@@ -40,6 +40,26 @@ const (
 	// prompt and the newest output are what the phone mirrors.
 	MaxShellTextBytes = 64 << 10
 
+	// MaxShellFrameBytes caps one shell.frame event's VT data. A frame that
+	// starts a client over carries the host's whole scrollback, so it is
+	// split into as many consecutive events as it takes: base64 expands by
+	// 4/3 and the sealed frame must stay under MaxFrameSize with room for
+	// the event envelope. The client's terminal reads the events as one
+	// byte stream, so a split changes nothing it shows.
+	MaxShellFrameBytes = 192 << 10
+
+	// MaxShellRawBytes caps one shell.raw request's bytes. It is the same
+	// budget as one shell.input: a client splits what it types or pastes at
+	// this bound, and a hostile client cannot spray a shell faster than
+	// shell.input lets it.
+	MaxShellRawBytes = MaxShellInputBytes
+
+	// MaxShellCols and MaxShellRows bound a size a client may ask the host's
+	// shell screen to take, so a hostile client cannot make the host lay out
+	// an absurd grid.
+	MaxShellCols = 1000
+	MaxShellRows = 500
+
 	// MaxComputerFrameBytes caps one computer.frame payload. The binary
 	// envelope, the AEAD tag and the wire length prefix still fit
 	// MaxFrameSize with room to spare, so an encoded picture never hits the
@@ -458,6 +478,16 @@ type GitReposResult struct {
 	Error     string   `json:"error,omitempty"`
 }
 
+// GitCommitResult is one commit's patch. The patch is the same unified text
+// the local panel shows, with git's own cap and note rules. Error carries the
+// failed read's text, as git.diff does for a file.
+type GitCommitResult struct {
+	ProjectID string  `json:"project_id"`
+	Hash      string  `json:"hash"`
+	Patch     GitText `json:"patch"`
+	Error     string  `json:"error,omitempty"`
+}
+
 // GitHubRepo is one checkout as the host inspected it. Remote is owner/name
 // only when origin is a GitHub repository; HasRemote says an origin exists at
 // all. The host fills these fields itself, so a client never joins a local
@@ -687,6 +717,28 @@ type ShellStatusResult struct {
 type ShellTextResult struct {
 	ShellStatusResult
 	Text string `json:"text"`
+	AtMS int64  `json:"at_ms"`
+}
+
+// ShellAttachResult is shell.attach's reply: the size the host's shell screen
+// is drawn at, which the client's terminal takes before it reads the frames.
+// A host that cannot stream its shell at all answers unsupported instead, and
+// the client keeps the plain-text projection it already watched.
+type ShellAttachResult struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// ShellFrame is one shell.frame event: the VT sequences that bring the
+// client's terminal from the frames before to what the host shows now, with
+// the size they were drawn at. Data is raw bytes, so encoding/json renders it
+// as base64. A frame larger than MaxShellFrameBytes (a client starting over
+// onto a long scrollback) arrives as consecutive events whose Data the
+// client's terminal reads as one stream.
+type ShellFrame struct {
+	Cols int    `json:"cols"`
+	Rows int    `json:"rows"`
+	Data []byte `json:"data"`
 	AtMS int64  `json:"at_ms"`
 }
 

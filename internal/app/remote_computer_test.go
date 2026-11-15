@@ -63,7 +63,7 @@ type remoteComputerTestType struct {
 // drives while the Computer tab is drawn. The Computer tests never inspect
 // them, but the catch-all backend below is nil, so an un-answered call would
 // panic instead of reading as an empty host projection.
-func (b *remoteComputerTestBackend) GitStatus(string) (remote.GitStatusResult, error) {
+func (b *remoteComputerTestBackend) GitStatus(string, int) (remote.GitStatusResult, error) {
 	return remote.GitStatusResult{}, nil
 }
 

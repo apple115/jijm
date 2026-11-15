@@ -65,7 +65,7 @@ func TestMobileGitStatusProjection(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	result, err := a.GitStatus("proj-1")
+	result, err := a.GitStatus("proj-1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestMobileGitStatusRemoteMachine(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	if _, err := a.GitStatus("proj-2"); err != nil {
+	if _, err := a.GitStatus("proj-2", 0); err != nil {
 		t.Fatal(err)
 	}
 	if exec.specs[0].On != "box" || exec.specs[0].Cwd != "/srv/box" {
@@ -144,7 +144,7 @@ func TestMobileGitStatusKeepsFirstError(t *testing.T) {
 		}
 	}}
 
-	result, err := a.GitStatus("proj-1")
+	result, err := a.GitStatus("proj-1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMobileGitReposResolvesSymlinkedRoot(t *testing.T) {
 	if repos.Root != physical || len(repos.Paths) != 1 || repos.Paths[0] != physical {
 		t.Fatalf("repos = %+v, want the resolved root %q", repos, physical)
 	}
-	if _, err := a.GitStatusRepo("proj-1", physical); err != nil {
+	if _, err := a.GitStatusRepo("proj-1", physical, 0); err != nil {
 		t.Fatalf("status through the symlinked project: %v", err)
 	}
 }
@@ -322,7 +322,7 @@ func TestMobileGitRepoValidationRejectsOutsideRoot(t *testing.T) {
 	entry := remote.GitEntry{X: " ", Y: "M", Path: "a.go"}
 
 	for _, repo := range []string{"/elsewhere/repo", "../repo", "/work/../elsewhere", "repoA"} {
-		if _, err := a.GitStatusRepo("proj-1", repo); !errors.Is(err, remote.ErrGitRepoInvalid) {
+		if _, err := a.GitStatusRepo("proj-1", repo, 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
 			t.Fatalf("status repo %q err = %v, want ErrGitRepoInvalid", repo, err)
 		}
 		if _, err := a.GitDiffRepo("proj-1", repo, entry); !errors.Is(err, remote.ErrGitRepoInvalid) {
@@ -342,7 +342,7 @@ func TestMobileGitRepoValidationRejectsNonToplevel(t *testing.T) {
 		return execOK("/work/repoA\n")
 	}}
 
-	_, err := a.GitStatusRepo("proj-1", "/work/repoA/sub")
+	_, err := a.GitStatusRepo("proj-1", "/work/repoA/sub", 0)
 	if !errors.Is(err, remote.ErrGitRepoInvalid) {
 		t.Fatalf("subdirectory err = %v, want ErrGitRepoInvalid", err)
 	}
@@ -375,7 +375,7 @@ func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	status, err := a.GitStatusRepo("proj-1", "/work/repoB")
+	status, err := a.GitStatusRepo("proj-1", "/work/repoB", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,16 +405,134 @@ func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 
 func TestMobileGitUnknownProjectAndNoClient(t *testing.T) {
 	a := remoteGitTestApp(t)
-	if _, err := a.GitStatus("missing"); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := a.GitStatus("missing", 0); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("status err = %v, want ErrUnknownProject", err)
 	}
 	if _, err := a.GitDiff("missing", remote.GitEntry{Path: "a.go"}); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("diff err = %v, want ErrUnknownProject", err)
 	}
+	if _, err := a.GitCommit("missing", "", "abc1234", 0); !errors.Is(err, remote.ErrUnknownProject) {
+		t.Fatalf("commit err = %v, want ErrUnknownProject", err)
+	}
 
 	a.execOverride = nil
 	a.hc = nil
-	if _, err := a.GitStatus("proj-1"); !errors.Is(err, remote.ErrNotReady) {
+	if _, err := a.GitStatus("proj-1", 0); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("no-client err = %v, want ErrNotReady", err)
+	}
+}
+
+// TestMobileGitStatusLogLimit proves the history page the client asks for
+// reaches repo.Log: an omitted limit keeps the panel's first page, and a
+// larger one is clamped to the panel's cap.
+func TestMobileGitStatusLogLimit(t *testing.T) {
+	a := remoteGitTestApp(t)
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return execOK("")
+	}}
+	a.execOverride = exec
+
+	logLimit := func() string {
+		t.Helper()
+		for _, spec := range exec.specs {
+			for i, arg := range spec.Argv {
+				if arg == "log" && i+2 < len(spec.Argv) && spec.Argv[i+1] == "-n" {
+					return spec.Argv[i+2]
+				}
+			}
+		}
+		t.Fatalf("no log command ran: %+v", exec.specs)
+		return ""
+	}
+
+	for _, test := range []struct {
+		name  string
+		limit int
+		want  string
+	}{
+		{"omitted", 0, "20"},
+		{"one page", gitLogLimit, "20"},
+		{"two pages", 2 * gitLogLimit, "40"},
+		{"past the cap", gitLogMax + 50, "200"},
+	} {
+		exec.specs = nil
+		if _, err := a.GitStatus("proj-1", test.limit); err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if got := logLimit(); got != test.want {
+			t.Fatalf("%s: log -n %s, want %s", test.name, got, test.want)
+		}
+	}
+}
+
+// TestMobileGitCommitProjection covers git.commit: a valid repository is
+// validated and then read with the client's context height, and the patch
+// keeps the same projection git.diff uses.
+func TestMobileGitCommitProjection(t *testing.T) {
+	a := remoteGitTestApp(t)
+	patch := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-old\n+new\n"
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		line := strings.Join(spec.Argv, " ")
+		if strings.Contains(line, "rev-parse") {
+			return execOK(spec.Cwd + "\n")
+		}
+		return execOK(patch)
+	}}
+	a.execOverride = exec
+
+	result, err := a.GitCommit("proj-1", "/work/repoB", "abc1234", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ProjectID != "proj-1" || result.Hash != "abc1234" || result.Error != "" {
+		t.Fatalf("commit = %+v", result)
+	}
+	if result.Patch.Text != patch || result.Patch.Truncated || result.Patch.Note != "" {
+		t.Fatalf("patch = %+v", result.Patch)
+	}
+	var sawUnified bool
+	for _, spec := range exec.specs {
+		if spec.Cwd != "/work/repoB" {
+			t.Fatalf("commit ran outside the chosen repository: %+v", spec)
+		}
+		if strings.Contains(strings.Join(spec.Argv, " "), "--unified=10") {
+			sawUnified = true
+		}
+	}
+	if !sawUnified {
+		t.Fatalf("commit did not use the requested context: %+v", exec.specs)
+	}
+
+	// The project root is the target when the client names no repository.
+	exec.specs = nil
+	if _, err := a.GitCommit("proj-1", "", "abc1234", 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range exec.specs {
+		if spec.Cwd != "/work" {
+			t.Fatalf("commit ran outside the project root: %+v", spec)
+		}
+		if strings.Contains(strings.Join(spec.Argv, " "), "--unified") {
+			t.Fatalf("zero context still passed --unified: %+v", spec)
+		}
+	}
+}
+
+// TestMobileGitCommitRejectsInvalidRepo pins git.commit's boundary: the same
+// validation git.status and git.diff use, before any commit is read.
+func TestMobileGitCommitRejectsInvalidRepo(t *testing.T) {
+	a := remoteGitTestApp(t)
+	exec := &scriptedExecClient{fn: func(spec hc.ExecSpec) hc.ExecResult {
+		return execOK(spec.Cwd + "\n")
+	}}
+	a.execOverride = exec
+
+	for _, repo := range []string{"/elsewhere/repo", "../repo", "/work/../elsewhere", "repoA"} {
+		if _, err := a.GitCommit("proj-1", repo, "abc1234", 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
+			t.Fatalf("commit repo %q err = %v, want ErrGitRepoInvalid", repo, err)
+		}
+	}
+	if len(exec.specs) != 0 {
+		t.Fatalf("validation ran git for a rejected path: %+v", exec.specs)
 	}
 }

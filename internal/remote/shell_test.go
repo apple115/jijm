@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -311,5 +312,270 @@ func TestServerShellInputKeysRequireLiveShell(t *testing.T) {
 	resp = client.request(t, "shell.keys", map[string]any{"keys": []string{"enter"}})
 	if resp.OK || resp.Error == nil || resp.Error.Code != "not_ready" {
 		t.Fatalf("keys response = %+v, want not_ready", resp)
+	}
+}
+
+// shellFrameBackend is a fakeBackend that also streams its shell as VT frames,
+// the way the app does once it can mirror its own emulator.
+type shellFrameBackend struct {
+	*fakeBackend
+	attachArgs []shellAttachCall
+	frames     [][]byte
+	frameCols  int
+	frameRows  int
+	raw        [][]byte
+	resizes    [][2]int
+	detaches   []string
+}
+
+// shellAttachCall is one shell.attach the server passed to the backend.
+type shellAttachCall struct {
+	ID         string
+	Cols, Rows int
+}
+
+func (b *shellFrameBackend) ShellAttach(id string, cols, rows int) (ShellAttachResult, error) {
+	b.mu.Lock()
+	b.attachArgs = append(b.attachArgs, shellAttachCall{ID: id, Cols: cols, Rows: rows})
+	b.mu.Unlock()
+	return ShellAttachResult{Cols: cols, Rows: rows}, nil
+}
+
+func (b *shellFrameBackend) ShellFrame(id string) (ShellFrame, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.frames) == 0 {
+		return ShellFrame{}, false
+	}
+	data := b.frames[0]
+	b.frames = b.frames[1:]
+	cols, rows := b.frameCols, b.frameRows
+	if cols == 0 {
+		cols, rows = 80, 24
+	}
+	return ShellFrame{Cols: cols, Rows: rows, Data: data, AtMS: 7}, true
+}
+
+func (b *shellFrameBackend) ShellRaw(data []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.raw = append(b.raw, append([]byte(nil), data...))
+	return nil
+}
+
+func (b *shellFrameBackend) ShellResize(cols, rows int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.resizes = append(b.resizes, [2]int{cols, rows})
+	return nil
+}
+
+func (b *shellFrameBackend) ShellDetach(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.detaches = append(b.detaches, id)
+}
+
+// queueFrame makes the next Publish push data as one frame of the shell.
+func (b *shellFrameBackend) queueFrame(data []byte, cols, rows int) {
+	b.mu.Lock()
+	b.frames = append(b.frames, append([]byte(nil), data...))
+	b.frameCols, b.frameRows = cols, rows
+	b.mu.Unlock()
+}
+
+func (b *shellFrameBackend) streamState() (attach []shellAttachCall, raw [][]byte, resizes [][2]int, detaches []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]shellAttachCall(nil), b.attachArgs...),
+		append([][]byte(nil), b.raw...),
+		append([][2]int(nil), b.resizes...),
+		append([]string(nil), b.detaches...)
+}
+
+// TestServerShellAttachStreamsFrames: shell.attach starts an attachment whose
+// frames arrive as shell.frame events, split at the wire budget but read as one
+// stream, and shell.raw, shell.resize and shell.detach reach the host.
+func TestServerShellAttachStreamsFrames(t *testing.T) {
+	oldFrame, oldPush := shellFrameInterval, shellPushInterval
+	shellFrameInterval, shellPushInterval = time.Millisecond, time.Millisecond
+	defer func() { shellFrameInterval, shellPushInterval = oldFrame, oldPush }()
+
+	backend := &shellFrameBackend{fakeBackend: newFakeBackend()}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+	srv.Publish()
+	client.readEvent(t, "chats", 2*time.Second)
+	client.readEvent(t, "runs", 2*time.Second)
+	client.readEvent(t, "projects", 2*time.Second)
+
+	if resp := client.request(t, "shell.watch", nil); !resp.OK {
+		t.Fatalf("shell.watch failed: %+v", resp.Error)
+	}
+	resp := client.request(t, "shell.attach", map[string]any{"cols": 90, "rows": 30})
+	if !resp.OK {
+		t.Fatalf("shell.attach failed: %+v", resp.Error)
+	}
+	var attach ShellAttachResult
+	if err := json.Unmarshal(resp.Result, &attach); err != nil || attach.Cols != 90 || attach.Rows != 30 {
+		t.Fatalf("attach result = %s (%v)", resp.Result, err)
+	}
+	attaches, _, _, _ := backend.streamState()
+	if len(attaches) != 1 || attaches[0].Cols != 90 || attaches[0].Rows != 30 || attaches[0].ID == "" {
+		t.Fatalf("attach calls = %+v", attaches)
+	}
+
+	// A frame over the wire budget arrives as consecutive events whose bytes
+	// the client's terminal reads as one stream.
+	big := bytes.Repeat([]byte("x"), MaxShellFrameBytes+10)
+	backend.queueFrame(big, 90, 30)
+	time.Sleep(2 * time.Millisecond)
+	srv.Publish()
+	var got []byte
+	cols, rows := 0, 0
+	for len(got) < len(big) {
+		var part ShellFrame
+		if err := json.Unmarshal(client.readEvent(t, "shell.frame", 2*time.Second), &part); err != nil {
+			t.Fatalf("frame event: %v", err)
+		}
+		if len(got) == 0 {
+			cols, rows = part.Cols, part.Rows
+		} else if part.Cols != 0 || part.Rows != 0 {
+			t.Fatalf("a continued frame named a size: %+v", part)
+		}
+		got = append(got, part.Data...)
+	}
+	if !bytes.Equal(got, big) {
+		t.Fatalf("the frame's bytes do not reassemble: %d bytes", len(got))
+	}
+	if cols != 90 || rows != 30 {
+		t.Fatalf("frame size = %dx%d, want 90x30", cols, rows)
+	}
+
+	// Attached, the host is not asked for its text: a text change pushes
+	// nothing at all, and only the state still travels.
+	_, _, readsBefore := backend.shellCounts()
+	backend.setShellText("$ changed\n")
+	time.Sleep(2 * time.Millisecond)
+	srv.Publish()
+	if raw, err := client.readFrame(200 * time.Millisecond); err == nil {
+		t.Fatalf("an attached client was sent the host's text: %s", raw)
+	}
+	if _, _, readsAfter := backend.shellCounts(); readsAfter != readsBefore {
+		t.Fatalf("the host read its shell text %d times while attached", readsAfter-readsBefore)
+	}
+
+	backend.setShellStatus(ShellStatusResult{
+		State: "exited", Status: "已断开，Shell 已退出", Host: "local",
+		Cwd: "/tmp/jijm", Running: false,
+	})
+	time.Sleep(2 * time.Millisecond)
+	srv.Publish()
+	var pushed ShellTextResult
+	if err := json.Unmarshal(client.readEvent(t, "shell", 2*time.Second), &pushed); err != nil {
+		t.Fatal(err)
+	}
+	if pushed.Text != "" || pushed.State != "exited" {
+		t.Fatalf("attached state event = %+v", pushed)
+	}
+
+	if resp := client.request(t, "shell.raw", map[string]any{"data": []byte("\x1b[A")}); !resp.OK {
+		t.Fatalf("shell.raw failed: %+v", resp.Error)
+	}
+	if resp := client.request(t, "shell.resize", map[string]any{"cols": 100, "rows": 40}); !resp.OK {
+		t.Fatalf("shell.resize failed: %+v", resp.Error)
+	}
+	if resp := client.request(t, "shell.detach", nil); !resp.OK {
+		t.Fatalf("shell.detach failed: %+v", resp.Error)
+	}
+	_, raw, resizes, detaches := backend.streamState()
+	if len(raw) != 1 || string(raw[0]) != "\x1b[A" {
+		t.Fatalf("raw writes = %q", raw)
+	}
+	if len(resizes) != 1 || resizes[0] != [2]int{100, 40} {
+		t.Fatalf("resizes = %+v", resizes)
+	}
+	if len(detaches) != 1 || detaches[0] != attaches[0].ID {
+		t.Fatalf("detaches = %+v, want %q", detaches, attaches[0].ID)
+	}
+}
+
+// TestServerShellAttachDetachesOnClose: a connection that goes away frees the
+// mirror it attached, without the client sending shell.detach.
+func TestServerShellAttachDetachesOnClose(t *testing.T) {
+	old := shellFrameInterval
+	shellFrameInterval = time.Millisecond
+	defer func() { shellFrameInterval = old }()
+
+	backend := &shellFrameBackend{fakeBackend: newFakeBackend()}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+	client.readEvent(t, "hello", 2*time.Second)
+
+	if resp := client.request(t, "shell.attach", map[string]any{"cols": 0, "rows": 0}); !resp.OK {
+		t.Fatalf("shell.attach failed: %+v", resp.Error)
+	}
+	attaches, _, _, _ := backend.streamState()
+	client.close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, _, detaches := backend.streamState()
+		if len(detaches) == 1 {
+			if detaches[0] != attaches[0].ID {
+				t.Fatalf("detached %q, want %q", detaches[0], attaches[0].ID)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("a closed connection left its shell mirror attached")
+}
+
+// TestServerShellAttachRejectsBadSize: a size outside the protocol bounds, or
+// half of one, is refused rather than resizing the host's screen.
+func TestServerShellAttachRejectsBadSize(t *testing.T) {
+	backend := &shellFrameBackend{fakeBackend: newFakeBackend()}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	for _, params := range []map[string]any{
+		{"cols": 90},
+		{"cols": -1, "rows": 30},
+		{"cols": MaxShellCols + 1, "rows": 30},
+		{"cols": 90, "rows": MaxShellRows + 1},
+	} {
+		resp := client.request(t, "shell.attach", params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("attach %v = %+v, want bad_request", params, resp)
+		}
+	}
+	if attaches, _, _, _ := backend.streamState(); len(attaches) != 0 {
+		t.Fatalf("an invalid attach reached the backend: %+v", attaches)
+	}
+}
+
+// TestServerShellStreamUnsupportedWithoutBackend: a host whose backend does not
+// stream its shell answers every shell stream method with unsupported, which is
+// what a client older than this stream sees as "keep the text projection".
+func TestServerShellStreamUnsupportedWithoutBackend(t *testing.T) {
+	srv, _, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	cases := []struct {
+		method string
+		params any
+	}{
+		{"shell.attach", map[string]any{"cols": 80, "rows": 24}},
+		{"shell.raw", map[string]any{"data": []byte("ls")}},
+		{"shell.resize", map[string]any{"cols": 80, "rows": 24}},
+		{"shell.detach", nil},
+	}
+	for _, tc := range cases {
+		resp := client.request(t, tc.method, tc.params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+			t.Fatalf("%s = %+v, want unsupported", tc.method, resp)
+		}
 	}
 }

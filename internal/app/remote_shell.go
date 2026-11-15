@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"unicode/utf8"
 
@@ -12,10 +13,14 @@ import (
 )
 
 // The personal Shell drawer on a remote chat (spec 11.2). The shell runs on
-// the chat's host, so the drawer mirrors the host's status and plain-text
-// screen over the live link instead of attaching a local hc terminal. Typing
-// goes out as shell.input text, Enter as shell.input with enter=true, and the
-// named special keys the drawer handles as shell.keys. A remote chat never
+// the chat's host, so the drawer mirrors the host's status and screen over the
+// live link instead of attaching a local hc terminal. The watch is the state
+// and the plain-text projection every host serves; a host that streams its
+// shell too (ShellBackend, see remote_shell_vt.go) gives the drawer a real
+// terminal showing the host's own emulator, colors, cursor, scrollback and
+// full-screen programs included. Typing goes out as shell.raw on that stream
+// and as shell.input text, Enter as shell.input with enter=true, and the named
+// special keys the text projection handles as shell.keys. A remote chat never
 // starts a local shell: the remote projection wins while the link is online,
 // and a local chat restores the ordinary drawer unchanged.
 
@@ -48,11 +53,23 @@ type shellRemoteState struct {
 	// because the host gets committed text only.
 	preedit string
 
+	// vt is the attached terminal showing the host's own screen, and
+	// vtRefused means the host would not stream it for this link (an older
+	// host, or a screen it cannot mirror), so the text projection is the
+	// drawer's screen. vtWantFocus is the attached terminal's own request for
+	// the keyboard: it takes it when it first draws, after the text
+	// projection the drawer opened on.
+	vt          *remoteShellVT
+	vtRefused   bool
+	vtWantFocus bool
+
 	scroll ui.ScrollState
 	queue  *remotePanelQueue
 
 	// call is the request seam; nil uses the link.
 	call remotePanelCaller
+	// newTerm builds the terminal that shows the frames; nil uses mygo's.
+	newTerm func(io.ReadWriteCloser) (terminalScreen, error)
 }
 
 // remoteShellQueue is the drawer's ordered request queue.
@@ -91,8 +108,10 @@ func (a *App) remoteShellWanted() bool {
 
 // syncRemoteShell watches the host shell while its screen is on view, re-watches
 // after a reconnect, and stops when it leaves view, the chat changes or the
-// link drops. It flushes a frame's typed text once the projection is live.
+// link drops. It flushes a frame's typed text once the projection is live, and
+// follows the watch with an attached terminal when the host streams one.
 func (a *App) syncRemoteShell() {
+	a.syncRemoteShellVT()
 	st := &a.shell.remote
 	if !a.remoteShellWanted() {
 		a.stopRemoteShell()
@@ -129,6 +148,7 @@ func (a *App) startRemoteShellWatch(l *remoteChatLink) {
 	st.status = remote.ShellStatusResult{}
 	st.text, st.atMS = "", 0
 	st.pendingText, st.preedit = "", ""
+	st.vtRefused = false
 	st.stop = l.onEvent(func(ev remote.Event) { a.handleRemoteShellEvent(l, ev) })
 
 	caller := a.remoteShellCaller(l)
@@ -159,6 +179,7 @@ func (a *App) finishRemoteShellWatch(gen int, result remote.ShellTextResult, err
 // may stay in memory, but nothing presents it as current.
 func (a *App) stopRemoteShell() {
 	st := &a.shell.remote
+	a.stopRemoteShellVT(false)
 	if st.stop != nil {
 		st.stop()
 		st.stop = nil
@@ -612,11 +633,16 @@ func (a *App) remoteShellStartButton(c *ui.Context) {
 	}
 }
 
-// remoteShellScreen draws the host's plain-text shell screen, following the
-// bottom until the person scrolls up, and takes the keyboard while the shell
-// accepts input.
+// remoteShellScreen draws the host's screen: the attached terminal while the
+// host streams one and frames have arrived, else its plain-text projection,
+// following the bottom until the person scrolls up. Either way the screen takes
+// the keyboard while the shell accepts input.
 func (a *App) remoteShellScreen(c *ui.Context) {
 	st := &a.shell.remote
+	if vt := st.vt; vt != nil && vt.frames > 0 {
+		a.remoteShellTerminal(c)
+		return
+	}
 	t := c.Theme()
 	if st.scroll.Y >= st.scroll.MaxY {
 		st.scroll.Y = math.MaxFloat32

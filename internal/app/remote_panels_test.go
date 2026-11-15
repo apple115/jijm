@@ -1,10 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/terminal"
 
 	"jijm/internal/git"
 	"jijm/internal/remote"
@@ -70,6 +74,15 @@ type remotePanelTestBackend struct {
 	gitDiffs      map[string]remote.GitFileDiffResult
 	statusCalls   []remotePanelGitStatusCall
 	diffCalls     []remotePanelGitDiffCall
+
+	// shellVT is the fake host's own shell screen, which a client attaches to
+	// with shell.attach. Nil until a test starts it, and nil means the host
+	// cannot stream its shell.
+	shellVT *remotePanelVTHost
+	// shellVTRefuse makes shell.attach answer unsupported, as a host build
+	// that predates the stream does.
+	shellVTRefuse bool
+	attachCalls   int
 
 	filesLists map[string]remote.FilesListResult
 	filesReads map[string]remote.FilesReadResult
@@ -142,6 +155,14 @@ func (b *remotePanelTestBackend) setShellText(text string) {
 	b.mu.Unlock()
 }
 
+// refuseShellVT makes shell.attach answer unsupported, as a host build that
+// predates the stream does.
+func (b *remotePanelTestBackend) refuseShellVT() {
+	b.mu.Lock()
+	b.shellVTRefuse = true
+	b.mu.Unlock()
+}
+
 func (b *remotePanelTestBackend) ShellState() remote.ShellStatusResult {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -208,7 +229,7 @@ func (b *remotePanelTestBackend) setGitDiff(path string, diff remote.GitFileDiff
 	b.mu.Unlock()
 }
 
-func (b *remotePanelTestBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
+func (b *remotePanelTestBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	b.mu.Lock()
 	b.statusCalls = append(b.statusCalls, remotePanelGitStatusCall{ProjectID: projectID})
 	status, gate := b.gitStatus, b.gitStatusGate
@@ -259,6 +280,232 @@ func (b *remotePanelTestBackend) watchedRuns() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.requested...)
+}
+
+// remotePanelVTConn is the program side of the fake host's shell terminal. A
+// test scripts the host's screen with terminal.Feed, so the conn records what
+// the terminal writes and otherwise stays silent until it is closed.
+type remotePanelVTConn struct {
+	mu     sync.Mutex
+	writes bytes.Buffer
+	closed bool
+	done   chan struct{}
+}
+
+func newRemotePanelVTConn() *remotePanelVTConn {
+	return &remotePanelVTConn{done: make(chan struct{})}
+}
+
+func (c *remotePanelVTConn) Read([]byte) (int, error) {
+	<-c.done
+	return 0, io.EOF
+}
+
+func (c *remotePanelVTConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return 0, io.ErrClosedPipe
+	}
+	return c.writes.Write(p)
+}
+
+func (c *remotePanelVTConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	close(c.done)
+	return nil
+}
+
+// remotePanelVTHost is the fake host's own shell screen: a real mygo terminal,
+// which the fixture's shell.attach mirrors exactly as the app mirrors the shell
+// it draws. The frames a client receives are therefore the library's own VT
+// for a screen the test wrote.
+type remotePanelVTHost struct {
+	mu       sync.Mutex
+	term     *terminal.Terminal
+	conn     *remotePanelVTConn
+	mirrors  map[string]*terminal.Mirror
+	raw      [][]byte
+	resizes  [][2]int
+	detaches []string
+}
+
+// startShellVT builds the fake host's shell screen, so a client can attach.
+func (b *remotePanelTestBackend) startShellVT(t *testing.T) *remotePanelVTHost {
+	t.Helper()
+	conn := newRemotePanelVTConn()
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Fatalf("host shell terminal: %v", err)
+	}
+	host := &remotePanelVTHost{term: term, conn: conn, mirrors: make(map[string]*terminal.Mirror)}
+	t.Cleanup(func() {
+		_ = term.Close()
+		_ = conn.Close()
+	})
+	b.mu.Lock()
+	b.shellVT = host
+	b.mu.Unlock()
+	return host
+}
+
+// shellVTHost copies the fake host's shell screen on the UI loop.
+func (b *remotePanelTestBackend) shellVTHost() *remotePanelVTHost {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.shellVT
+}
+
+// vtFeed writes to the fake host's screen, as its shell program would.
+func (b *remotePanelTestBackend) vtFeed(data string) {
+	host := b.shellVTHost()
+	if host == nil {
+		return
+	}
+	host.term.Feed([]byte(data))
+}
+
+// vtRaw returns every shell.raw write the fake host received.
+func (b *remotePanelTestBackend) vtRaw() [][]byte {
+	host := b.shellVTHost()
+	if host == nil {
+		return nil
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	out := make([][]byte, len(host.raw))
+	for i, data := range host.raw {
+		out[i] = append([]byte(nil), data...)
+	}
+	return out
+}
+
+// vtResizes returns every shell.resize the fake host received.
+func (b *remotePanelTestBackend) vtResizes() [][2]int {
+	host := b.shellVTHost()
+	if host == nil {
+		return nil
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	return append([][2]int(nil), host.resizes...)
+}
+
+// vtDetaches returns every shell.detach the fake host received.
+func (b *remotePanelTestBackend) vtDetaches() []string {
+	host := b.shellVTHost()
+	if host == nil {
+		return nil
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	return append([]string(nil), host.detaches...)
+}
+
+// vtMirrors reports how many mirrors the fake host holds for clients.
+func (b *remotePanelTestBackend) vtMirrors() int {
+	host := b.shellVTHost()
+	if host == nil {
+		return 0
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	return len(host.mirrors)
+}
+
+// vtAttachCalls counts the shell.attach requests the fake host received.
+func (b *remotePanelTestBackend) vtAttachCalls() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.attachCalls
+}
+
+func (b *remotePanelTestBackend) ShellAttach(id string, cols, rows int) (remote.ShellAttachResult, error) {
+	b.mu.Lock()
+	b.attachCalls++
+	host, refuse := b.shellVT, b.shellVTRefuse
+	b.mu.Unlock()
+	if refuse || host == nil {
+		return remote.ShellAttachResult{}, remote.ErrUnsupported
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	existing := host.mirrors[id]
+	if existing != nil {
+		existing.Reset()
+	} else {
+		mirror, err := host.term.NewMirror()
+		if err != nil {
+			return remote.ShellAttachResult{}, remote.ErrUnsupported
+		}
+		host.mirrors[id] = mirror
+	}
+	if cols > 0 && rows > 0 {
+		host.term.Resize(cols, rows)
+	}
+	c, r := host.term.Size()
+	return remote.ShellAttachResult{Cols: c, Rows: r}, nil
+}
+
+func (b *remotePanelTestBackend) ShellFrame(id string) (remote.ShellFrame, bool) {
+	host := b.shellVTHost()
+	if host == nil {
+		return remote.ShellFrame{}, false
+	}
+	host.mu.Lock()
+	mirror := host.mirrors[id]
+	host.mu.Unlock()
+	if mirror == nil {
+		return remote.ShellFrame{}, false
+	}
+	data, _ := mirror.Frame()
+	if len(data) == 0 {
+		return remote.ShellFrame{}, false
+	}
+	cols, rows := host.term.Size()
+	return remote.ShellFrame{Cols: cols, Rows: rows, Data: data, AtMS: time.Now().UnixMilli()}, true
+}
+
+func (b *remotePanelTestBackend) ShellRaw(data []byte) error {
+	host := b.shellVTHost()
+	if host == nil {
+		return remote.ErrNotReady
+	}
+	host.mu.Lock()
+	host.raw = append(host.raw, append([]byte(nil), data...))
+	host.mu.Unlock()
+	return nil
+}
+
+func (b *remotePanelTestBackend) ShellResize(cols, rows int) error {
+	host := b.shellVTHost()
+	if host == nil {
+		return remote.ErrNotReady
+	}
+	host.mu.Lock()
+	host.resizes = append(host.resizes, [2]int{cols, rows})
+	host.mu.Unlock()
+	host.term.Resize(cols, rows)
+	return nil
+}
+
+func (b *remotePanelTestBackend) ShellDetach(id string) {
+	host := b.shellVTHost()
+	if host == nil {
+		return
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	host.detaches = append(host.detaches, id)
+	if mirror := host.mirrors[id]; mirror != nil {
+		mirror.Close()
+		delete(host.mirrors, id)
+	}
 }
 
 func (b *remotePanelTestBackend) keyCalls() []remotePanelRunKeys {
@@ -459,7 +706,12 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 		hostID: hostSvc.DeviceID(), cancel: cancel,
 	}
 	t.Cleanup(func() {
-		f.ui.do(t, func() { a.stopRemoteChatLinks() })
+		f.ui.do(t, func() {
+			// The drawer's attachment holds a real terminal and a host-side
+			// mirror; a test that never closed the drawer leaves both here.
+			f.app.stopRemoteShell()
+			a.stopRemoteChatLinks()
+		})
 		cancel()
 		mgr.stop()
 		loop.stop()

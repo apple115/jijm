@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"jijm/internal/git"
 	"jijm/internal/remote"
 )
@@ -39,6 +41,11 @@ type remoteGitFilesTestBackend struct {
 	diffErr   map[string]error
 	diffCalls []remoteGitFilesDiffCall
 
+	commits     map[string]remote.GitCommitResult
+	commitErr   map[string]error
+	commitCalls []remoteGitFilesCommitCall
+	holdCommit  chan struct{}
+
 	snapshots     map[string]remote.GitHubSnapshotResult
 	snapshotErr   map[string]error
 	snapshotCalls []remoteGitFilesSnapshotCall
@@ -56,12 +63,21 @@ type remoteGitFilesTestBackend struct {
 type remoteGitFilesStatusCall struct {
 	ProjectID string
 	Repo      string
+	Limit     int
 }
 
 type remoteGitFilesDiffCall struct {
 	ProjectID string
 	Repo      string
 	Entry     remote.GitEntry
+}
+
+// remoteGitFilesCommitCall is one git.commit request as the host saw it.
+type remoteGitFilesCommitCall struct {
+	ProjectID string
+	Repo      string
+	Hash      string
+	Context   int
 }
 
 type remoteGitFilesListCall struct {
@@ -86,6 +102,8 @@ func newRemoteGitFilesTestBackend(svc *localDocsService) *remoteGitFilesTestBack
 		remoteHostTestBackend: newRemoteHostTestBackend(svc),
 		diffs:                 make(map[string]remote.GitFileDiffResult),
 		diffErr:               make(map[string]error),
+		commits:               make(map[string]remote.GitCommitResult),
+		commitErr:             make(map[string]error),
 		snapshots:             make(map[string]remote.GitHubSnapshotResult),
 		snapshotErr:           make(map[string]error),
 		lists:                 make(map[string]remote.FilesListResult),
@@ -153,6 +171,39 @@ func (b *remoteGitFilesTestBackend) setGitDiff(path string, diff remote.GitFileD
 	b.panelMu.Lock()
 	b.diffs[path] = diff
 	b.panelMu.Unlock()
+}
+
+func (b *remoteGitFilesTestBackend) setGitCommit(hash string, commit remote.GitCommitResult) {
+	b.panelMu.Lock()
+	b.commits[hash] = commit
+	b.panelMu.Unlock()
+}
+
+// setGitCommitErr makes git.commit for hash fail with err; ErrUnsupported is
+// how a host that predates the method answers it.
+func (b *remoteGitFilesTestBackend) setGitCommitErr(hash string, err error) {
+	b.panelMu.Lock()
+	b.commitErr[hash] = err
+	b.panelMu.Unlock()
+}
+
+// holdGitCommit makes the next git.commit wait in the host handler until the
+// returned release is called, so a test can race a slow patch against a
+// target switch.
+func (b *remoteGitFilesTestBackend) holdGitCommit() func() {
+	release := make(chan struct{})
+	b.panelMu.Lock()
+	b.holdCommit = release
+	b.panelMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.panelMu.Lock()
+			b.holdCommit = nil
+			b.panelMu.Unlock()
+			close(release)
+		})
+	}
 }
 
 // setGitReposErr makes the next git.repos fail with err; ErrUnsupported is
@@ -240,9 +291,9 @@ func (b *remoteGitFilesTestBackend) GitRepos(projectID string) (remote.GitReposR
 	return repos, err
 }
 
-func (b *remoteGitFilesTestBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
+func (b *remoteGitFilesTestBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	b.panelMu.Lock()
-	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID})
+	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID, Limit: limit})
 	status, err, hold := b.status, b.statusErr, b.holdStatus
 	b.panelMu.Unlock()
 	if hold != nil {
@@ -251,14 +302,25 @@ func (b *remoteGitFilesTestBackend) GitStatus(projectID string) (remote.GitStatu
 		case <-time.After(5 * time.Second):
 		}
 	}
-	return status, err
+	return pageGitStatus(status, limit), err
 }
 
-func (b *remoteGitFilesTestBackend) GitStatusRepo(projectID, repo string) (remote.GitStatusResult, error) {
+func (b *remoteGitFilesTestBackend) GitStatusRepo(projectID, repo string, limit int) (remote.GitStatusResult, error) {
 	b.panelMu.Lock()
 	defer b.panelMu.Unlock()
-	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID, Repo: repo})
-	return b.status, b.statusErr
+	b.statusCalls = append(b.statusCalls, remoteGitFilesStatusCall{ProjectID: projectID, Repo: repo, Limit: limit})
+	return pageGitStatus(b.status, limit), b.statusErr
+}
+
+// pageGitStatus emulates the host's history page: a request for a smaller
+// page returns that many commits, so "load more" has to raise the limit to
+// see more rows, exactly as repo.Log does on the host.
+func pageGitStatus(status remote.GitStatusResult, limit int) remote.GitStatusResult {
+	if limit <= 0 || limit >= len(status.Log) {
+		return status
+	}
+	status.Log = status.Log[:limit]
+	return status
 }
 
 func (b *remoteGitFilesTestBackend) GitDiff(projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
@@ -273,6 +335,22 @@ func (b *remoteGitFilesTestBackend) GitDiffRepo(projectID, repo string, entry re
 	defer b.panelMu.Unlock()
 	b.diffCalls = append(b.diffCalls, remoteGitFilesDiffCall{ProjectID: projectID, Repo: repo, Entry: entry})
 	return b.diffs[entry.Path], b.diffErr[entry.Path]
+}
+
+func (b *remoteGitFilesTestBackend) GitCommit(projectID, repo, hash string, context int) (remote.GitCommitResult, error) {
+	b.panelMu.Lock()
+	b.commitCalls = append(b.commitCalls, remoteGitFilesCommitCall{
+		ProjectID: projectID, Repo: repo, Hash: hash, Context: context,
+	})
+	commit, err, hold := b.commits[hash], b.commitErr[hash], b.holdCommit
+	b.panelMu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return commit, err
 }
 
 func (b *remoteGitFilesTestBackend) FilesList(projectID, dir string) (remote.FilesListResult, error) {
@@ -299,6 +377,12 @@ func (b *remoteGitFilesTestBackend) diffRequests() []remoteGitFilesDiffCall {
 	b.panelMu.Lock()
 	defer b.panelMu.Unlock()
 	return append([]remoteGitFilesDiffCall(nil), b.diffCalls...)
+}
+
+func (b *remoteGitFilesTestBackend) commitRequests() []remoteGitFilesCommitCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesCommitCall(nil), b.commitCalls...)
 }
 
 func (b *remoteGitFilesTestBackend) listRequests() []remoteGitFilesListCall {
@@ -457,6 +541,23 @@ func (f *remoteGitFilesTestFixture) waitGit(what string, cond func(*App) bool) {
 		f.ui.do(f.t, func() { ok = cond(f.app) })
 		return ok
 	})
+}
+
+// gitHistoryTester renders the Git panel's history page on the UI loop, so a
+// row click runs the production handler against the live host.
+func (f *remoteGitFilesTestFixture) gitHistoryTester() *ui.Tester {
+	f.t.Helper()
+	var tt *ui.Tester
+	f.ui.do(f.t, func() {
+		f.app.git.open = true
+		f.app.git.historyTab = true
+		tt = ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).FillWidth().FillHeight().Children(func() {
+				f.app.gitLogView(c)
+			})
+		}, 900, 700)
+	})
+	return tt
 }
 
 // waitFiles polls one condition against the Files panel on the UI loop.

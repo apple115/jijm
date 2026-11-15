@@ -1040,13 +1040,32 @@ func fixtureModeName(value string) string {
 
 // GitStatus implements remote.Backend with a canned working tree that
 // matches the design's mobile Git rows.
-func (b *fixtureBackend) GitStatus(projectID string) (remote.GitStatusResult, error) {
+func (b *fixtureBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.hasProjectLocked(projectID) {
 		return remote.GitStatusResult{}, remote.ErrUnknownProject
 	}
 	now := time.Now()
+	commits := []remote.GitCommitSummary{
+		{
+			Hash: "9f2c1ab7d3e4f5061728394a5b6c7d8e9f0a1b2c", Short: "9f2c1ab",
+			Subject: "feat(mobile): sync open chats with deltas and a local cache",
+			Author:  "apple115", TimeMS: now.Add(-90 * time.Minute).UnixMilli(),
+		},
+		{
+			Hash: "07c7db21c3d4e5f60718293a4b5c6d7e8f901234", Short: "07c7db2",
+			Subject: "feat(ios): send shortcut keys from the full-screen terminal",
+			Author:  "apple115", TimeMS: now.Add(-4 * time.Hour).UnixMilli(),
+		},
+	}
+	// The page follows the client's limit the way the host clamps it.
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit < len(commits) {
+		commits = commits[:limit]
+	}
 	return remote.GitStatusResult{
 		ProjectID: projectID,
 		Branch:    "feat/mobile-delta",
@@ -1066,18 +1085,38 @@ func (b *fixtureBackend) GitStatus(projectID string) (remote.GitStatusResult, er
 			" ios/JijmMobile/Views/ChatView.swift   | 11 ++--",
 			" 4 files changed, 158 insertions(+), 13 deletions(-)",
 		}, "\n") + "\n"},
-		Log: []remote.GitCommitSummary{
-			{
-				Hash: "9f2c1ab7d3e4f5061728394a5b6c7d8e9f0a1b2c", Short: "9f2c1ab",
-				Subject: "feat(mobile): sync open chats with deltas and a local cache",
-				Author:  "apple115", TimeMS: now.Add(-90 * time.Minute).UnixMilli(),
-			},
-			{
-				Hash: "07c7db21c3d4e5f60718293a4b5c6d7e8f901234", Short: "07c7db2",
-				Subject: "feat(ios): send shortcut keys from the full-screen terminal",
-				Author:  "apple115", TimeMS: now.Add(-4 * time.Hour).UnixMilli(),
-			},
-		},
+		Log: commits,
+	}, nil
+}
+
+// GitCommit implements remote.Backend: the fixture commits carry a small
+// plausible patch, so a remote history row expands like a local one.
+func (b *fixtureBackend) GitCommit(projectID, repo, hash string, context int) (remote.GitCommitResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasProjectLocked(projectID) {
+		return remote.GitCommitResult{}, remote.ErrUnknownProject
+	}
+	path := "internal/remote/proto.go"
+	if strings.HasPrefix(hash, "07c7db2") {
+		path = "ios/JijmMobile/Views/TerminalView.swift"
+	}
+	return remote.GitCommitResult{
+		ProjectID: projectID,
+		Hash:      hash,
+		Patch: remote.GitText{Text: strings.Join([]string{
+			"diff --git a/" + path + " b/" + path,
+			"--- a/" + path,
+			"+++ b/" + path,
+			"@@ -1,4 +1,6 @@",
+			" package fixture",
+			" ",
+			`-import "fmt"`,
+			"+import (",
+			`+\t"fmt"`,
+			`+\t"strings"`,
+			"+)",
+		}, "\n") + "\n"},
 	}, nil
 }
 

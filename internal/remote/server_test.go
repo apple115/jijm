@@ -49,6 +49,14 @@ type gitRepoCall struct {
 	repo      string
 }
 
+// gitCommitCall is one git.commit request as the backend saw it.
+type gitCommitCall struct {
+	projectID string
+	repo      string
+	hash      string
+	context   int
+}
+
 type fakeBackend struct {
 	mu           sync.Mutex
 	snapshot     Snapshot
@@ -96,6 +104,10 @@ type fakeBackend struct {
 	gitRepoDiff        GitFileDiffResult
 	gitRepoDiffErr     error
 	gitRepoDiffCalls   []gitRepoCall
+
+	gitCommit      GitCommitResult
+	gitCommitErr   error
+	gitCommitCalls []gitCommitCall
 
 	githubSnapshot      GitHubSnapshotResult
 	githubSnapshotErr   error
@@ -452,7 +464,7 @@ func (b *fakeBackend) SetChatPermission(chatID, value string) error {
 	return nil
 }
 
-func (b *fakeBackend) GitStatus(projectID string) (GitStatusResult, error) {
+func (b *fakeBackend) GitStatus(projectID string, limit int) (GitStatusResult, error) {
 	b.mu.Lock()
 	gate := b.gitStatusGate
 	err := b.gitStatusErr
@@ -484,7 +496,7 @@ func (b *fakeBackend) GitRepos(projectID string) (GitReposResult, error) {
 	return b.gitRepos, b.gitReposErr
 }
 
-func (b *fakeBackend) GitStatusRepo(projectID, repo string) (GitStatusResult, error) {
+func (b *fakeBackend) GitStatusRepo(projectID, repo string, limit int) (GitStatusResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.gitRepoStatusCalls = append(b.gitRepoStatusCalls, gitRepoCall{projectID: projectID, repo: repo})
@@ -496,6 +508,15 @@ func (b *fakeBackend) GitDiffRepo(projectID, repo string, entry GitEntry) (GitFi
 	defer b.mu.Unlock()
 	b.gitRepoDiffCalls = append(b.gitRepoDiffCalls, gitRepoCall{projectID: projectID, repo: repo})
 	return b.gitRepoDiff, b.gitRepoDiffErr
+}
+
+func (b *fakeBackend) GitCommit(projectID, repo, hash string, context int) (GitCommitResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gitCommitCalls = append(b.gitCommitCalls, gitCommitCall{
+		projectID: projectID, repo: repo, hash: hash, context: context,
+	})
+	return b.gitCommit, b.gitCommitErr
 }
 
 func (b *fakeBackend) GitHubSnapshot(projectID, repo string) (GitHubSnapshotResult, error) {
@@ -697,6 +718,16 @@ func (b *fakeBackend) calls() (subscribed []string, requested []string, sends []
 
 func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
 	t.Helper()
+	backend := newFakeBackend()
+	srv, device, certPEM := newTestServerWith(t, backend)
+	return srv, backend, device, certPEM
+}
+
+// newTestServerWith starts a loopback host serving backend. A backend that
+// implements an optional interface (ShellBackend, ComputerBackend, …) makes
+// the host answer those methods.
+func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) {
+	t.Helper()
 	certPEM, keyPEM, err := GenerateCertificate()
 	if err != nil {
 		t.Fatal(err)
@@ -705,7 +736,6 @@ func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := newFakeBackend()
 	srv := New(Config{
 		Addr:    "127.0.0.1:0",
 		Port:    DefaultPort,
@@ -717,7 +747,7 @@ func newTestServer(t *testing.T) (*Server, *fakeBackend, Device, []byte) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Stop)
-	return srv, backend, device, certPEM
+	return srv, device, certPEM
 }
 
 type testClient struct {

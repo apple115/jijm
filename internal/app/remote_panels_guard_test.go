@@ -337,7 +337,6 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 			return nil
 		}, false, nil)
 		f.app.selectGitAll()
-		f.app.selectGitCommit(remoteCommitForGuard("aaaa"))
 	})
 	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
@@ -350,12 +349,9 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 		t.Fatalf("a remote Git tab ran %d machine commands, want none", probe.calls())
 	}
 	var allChanges bool
-	var commit string
-	f.ui.do(t, func() {
-		allChanges, commit = f.app.git.allChanges, f.app.git.selectedCommit.Hash
-	})
-	if allChanges || commit != "" {
-		t.Fatalf("remote Git selected allChanges=%v commit=%q, want the unsupported choices refused", allChanges, commit)
+	f.ui.do(t, func() { allChanges = f.app.git.allChanges })
+	if allChanges {
+		t.Fatalf("remote Git selected allChanges=%v, want the unsupported choice refused", allChanges)
 	}
 
 	// The header explains the state and hides the controls that cannot run.

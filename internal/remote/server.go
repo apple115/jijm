@@ -69,6 +69,13 @@ var (
 	// large scrollback from flooding the wire.
 	shellPushInterval = 500 * time.Millisecond
 
+	// shellFrameInterval is the least time between two shell.frame events of
+	// one attachment. The frames ride Publish's tick, so this is a floor on
+	// top of that tick: output written in between coalesces into one frame,
+	// which is what keeps a program that redraws every line from sending
+	// every line. A variable so tests can drive frames without waiting.
+	shellFrameInterval = 50 * time.Millisecond
+
 	// syncReplyQueueBytes bounds the undrained tail of paged sync replies on
 	// one connection. A variable so tests can shrink the budget.
 	syncReplyQueueBytes = 64 << 20
@@ -121,6 +128,15 @@ func validRunKeys(keys []string) bool {
 	return true
 }
 
+// validShellSize accepts a terminal size a client asks for, or 0×0 for "the
+// size the host's shell already has". Both halves must be given or neither.
+func validShellSize(cols, rows int) bool {
+	if cols == 0 && rows == 0 {
+		return true
+	}
+	return cols > 0 && cols <= MaxShellCols && rows > 0 && rows <= MaxShellRows
+}
+
 // Config configures the mobile listener.
 type Config struct {
 	// Addr overrides the listen address (host:port). When empty the server
@@ -163,11 +179,11 @@ type Config struct {
 
 // Backend is implemented by the desktop App. Except for the Git and Files
 // reads and ChatImage, its methods run on the UI thread and must only read
-// in-memory state or start asynchronous work. GitStatus and GitDiff block for
-// up to ~45s; FilesList and FilesRead read the host's disk; ChatImage reads a
-// file and may re-encode it. All of them must be called from a background
-// goroutine; their implementations post the chat or project lookup to the UI
-// thread themselves.
+// in-memory state or start asynchronous work. GitStatus, GitDiff and a
+// GitCommitBackend's GitCommit block for up to ~45s; FilesList and FilesRead
+// read the host's disk; ChatImage reads a file and may re-encode it. All of
+// them must be called from a background goroutine; their implementations
+// post the chat or project lookup to the UI thread themselves.
 type Backend interface {
 	Snapshot() Snapshot
 	Chat(chatID string) (ChatSnapshot, error)
@@ -188,7 +204,10 @@ type Backend interface {
 	SendRunKeys(runID string, keys []string) error
 	Terminal(runID string) (TerminalText, bool)
 	RequestTerminal(runID string)
-	GitStatus(projectID string) (GitStatusResult, error)
+	// GitStatus reads the project's Git state. limit is the history page the
+	// client asked for; zero keeps the panel's default page, and the host
+	// clamps it to the panel cap.
+	GitStatus(projectID string, limit int) (GitStatusResult, error)
 	GitDiff(projectID string, entry GitEntry) (GitFileDiffResult, error)
 	ChatImage(chatID, itemID string, index int) (ChatImageResult, error)
 	// The personal shell methods project the "open shell" drawer: its state,
@@ -258,8 +277,22 @@ type FilesBackend interface {
 // ErrGitRepoInvalid.
 type GitReposBackend interface {
 	GitRepos(projectID string) (GitReposResult, error)
-	GitStatusRepo(projectID, repo string) (GitStatusResult, error)
+	GitStatusRepo(projectID, repo string, limit int) (GitStatusResult, error)
 	GitDiffRepo(projectID, repo string, entry GitEntry) (GitFileDiffResult, error)
+}
+
+// GitCommitBackend is implemented by a Backend that can read one commit's
+// patch. It is optional so a backend (or an older host) that has no such
+// read answers git.commit with unsupported; the client then keeps its
+// history a read-only list.
+//
+// GitCommit blocks like GitDiff. repo is an absolute host path; empty means
+// the project root, with the same semantics as git.status. An unknown
+// project answers ErrUnknownProject; a repo outside the project root, or one
+// Git does not name as the worktree toplevel, answers ErrGitRepoInvalid.
+// context is the unified diff height; zero keeps git's default.
+type GitCommitBackend interface {
+	GitCommit(projectID, repo, hash string, context int) (GitCommitResult, error)
 }
 
 // GitHubBackend is implemented by a Backend that can read a project's GitHub
@@ -314,6 +347,31 @@ type ComputerBackend interface {
 	ComputerScroll(x, y, dx, dy float64) error
 	ComputerType(text string, enter bool) error
 	ComputerKeys(keys []string) error
+}
+
+// ShellBackend is implemented by a Backend that can stream the personal
+// shell's terminal itself instead of its plain text. It is optional: a host
+// without it (an older build, or a fixture that serves canned text) answers
+// shell.attach with unsupported, and the client keeps the shell.watch text
+// projection, exactly as every host did before this stream existed.
+//
+// All of its methods run on the UI thread through callUI, because the
+// terminal they touch is the one the desktop's own drawer draws.
+//
+// ShellAttach starts (or starts over) one client's mirror of the host's
+// shell screen and reports the size it is drawn at. id names the connection
+// that asked: one connection attaches once, and a second attach on it starts
+// its mirror over. ShellFrame returns what brings that client's terminal to
+// what the host shows now and reports false when nothing changed. ShellRaw
+// writes input bytes to the shell's pty. ShellResize asks the host's screen to
+// take a size. ShellDetach frees one client's mirror once its connection is
+// gone, so a host does not hold a mirror for a phone that stopped watching.
+type ShellBackend interface {
+	ShellAttach(id string, cols, rows int) (ShellAttachResult, error)
+	ShellFrame(id string) (ShellFrame, bool)
+	ShellRaw(data []byte) error
+	ShellResize(cols, rows int) error
+	ShellDetach(id string)
 }
 
 // The fixed vocabularies the setters accept. They mirror the desktop app's
@@ -424,6 +482,28 @@ func clampGitDiffResult(result GitFileDiffResult) GitFileDiffResult {
 	result.Staged = clampGitText(result.Staged)
 	result.Work = clampGitText(result.Work)
 	return result
+}
+
+// clampGitCommitResult applies the one-section text cap to a commit patch.
+func clampGitCommitResult(result GitCommitResult) GitCommitResult {
+	result.Patch = clampGitText(result.Patch)
+	return result
+}
+
+// gitCommitHashOK reports whether hash is a plain commit id rather than an
+// argv element: hex only, and long enough to name a commit. CommitDiff passes
+// it to git, so a leading "--" must never reach the command line.
+func gitCommitHashOK(hash string) bool {
+	if len(hash) < 4 || len(hash) > 64 {
+		return false
+	}
+	for _, r := range hash {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // maxFilesResultBytes leaves room for the response envelope, the AEAD tag
@@ -1008,6 +1088,9 @@ func (s *Server) Publish() {
 		}
 		c.publishTerminal(s.backend, now, resync)
 		c.publishShell(s.backend, now, resync)
+		if shellBackend, ok := s.backend.(ShellBackend); ok {
+			c.publishShellFrames(shellBackend, now)
+		}
 		if computerBackend, ok := s.backend.(ComputerBackend); ok {
 			c.publishComputerState(computerBackend, resync)
 		}
@@ -1384,6 +1467,13 @@ type conn struct {
 	lastShellSig  string
 	lastShellText string
 
+	// shellAttached means this connection takes the shell as VT frames
+	// (shell.attach) instead of its plain text. While it is set the text is
+	// not read at all: only the status signature still travels, so a client
+	// that renders the frames still hears a shell exit or a cwd change.
+	shellAttached bool
+	shellFrameAt  time.Time
+
 	// Computer stream state. computerWatched says this connection receives
 	// frames; computerReleased is set when the connection's watcher slot was
 	// handed back, so a ComputerWatch that finishes late cannot leak a slot.
@@ -1513,7 +1603,23 @@ func (s *Server) registerConn(c *conn) bool {
 func (s *Server) finishConn(c *conn) {
 	s.removeConn(c)
 	c.close()
+	s.releaseShellAttach(c)
 	s.releaseComputerWatcher(c)
+}
+
+// releaseShellAttach frees the shell mirror a connection owned. The detach is
+// posted rather than waited for: the connection is already gone, and the UI
+// thread may be stopping, where callUI would only stall the socket's teardown.
+func (s *Server) releaseShellAttach(c *conn) {
+	if !c.shellAttachment() {
+		return
+	}
+	c.clearShellAttach()
+	backend, ok := s.backend.(ShellBackend)
+	if !ok {
+		return
+	}
+	s.post(func() { backend.ShellDetach(c.id) })
 }
 
 // serveStream runs the pre-auth handshake and the authenticated frame loop on
@@ -2061,21 +2167,57 @@ func (c *conn) clearShellWatch() {
 	c.mu.Unlock()
 }
 
+// setShellAttach marks this connection as taking the shell as VT frames. The
+// first frame comes on the next Publish tick and starts the client's terminal
+// over.
+func (c *conn) setShellAttach() {
+	c.mu.Lock()
+	c.shellAttached = true
+	c.shellFrameAt = time.Time{}
+	c.mu.Unlock()
+}
+
+func (c *conn) clearShellAttach() {
+	c.mu.Lock()
+	c.shellAttached = false
+	c.mu.Unlock()
+}
+
+// shellAttachment reports whether this connection takes VT frames of the
+// shell rather than its text.
+func (c *conn) shellAttachment() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.shellAttached
+}
+
 // publishShell pushes the personal shell projection when it changed since
 // this connection's last event, at most once per shellPushInterval. It never
-// touches the run terminal subscription.
+// touches the run terminal subscription. An attached connection already gets
+// the screen as frames, so only the status travels: the host does not read
+// the emulator's text for it at all.
 func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
 	c.mu.Lock()
 	watched := c.shellWatched
+	attached := c.shellAttached
 	due := resync || now.Sub(c.lastShellAt) >= shellPushInterval
 	c.mu.Unlock()
 	if !watched || !due {
 		return
 	}
-	shell := backend.ShellText()
+	var shell ShellTextResult
+	if attached {
+		shell.ShellStatusResult = backend.ShellState()
+		shell.AtMS = now.UnixMilli()
+	} else {
+		shell = backend.ShellText()
+	}
 	sig := shellStatusSig(shell.ShellStatusResult)
 	c.mu.Lock()
-	changed := shell.Text != c.lastShellText || sig != c.lastShellSig
+	changed := sig != c.lastShellSig
+	if !attached {
+		changed = changed || shell.Text != c.lastShellText
+	}
 	c.lastShellAt = now
 	if changed {
 		c.lastShellText = shell.Text
@@ -2084,6 +2226,38 @@ func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
 	c.mu.Unlock()
 	if changed || resync {
 		c.pushEvent("shell", shell)
+	}
+}
+
+// publishShellFrames pushes what brings one attached client's terminal to
+// what the host's shell shows now. A frame that does not fit one wire frame
+// (a client starting over onto a long scrollback) travels as consecutive
+// events: the client's terminal reads them as one byte stream, so the split
+// changes nothing it shows. Only the first event of a frame names the size,
+// because the client resizes before it reads those bytes.
+func (c *conn) publishShellFrames(backend ShellBackend, now time.Time) {
+	c.mu.Lock()
+	attached := c.shellAttached
+	due := now.Sub(c.shellFrameAt) >= shellFrameInterval
+	c.mu.Unlock()
+	if !attached || !due {
+		return
+	}
+	frame, ok := backend.ShellFrame(c.id)
+	c.mu.Lock()
+	c.shellFrameAt = now
+	c.mu.Unlock()
+	if !ok || len(frame.Data) == 0 {
+		return
+	}
+	for first := true; len(frame.Data) > 0; first = false {
+		n := min(len(frame.Data), MaxShellFrameBytes)
+		part := ShellFrame{Data: frame.Data[:n], AtMS: frame.AtMS}
+		if first {
+			part.Cols, part.Rows = frame.Cols, frame.Rows
+		}
+		c.pushEvent("shell.frame", part)
+		frame.Data = frame.Data[n:]
 	}
 }
 
@@ -2906,6 +3080,103 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, map[string]any{})
 
+	case "shell.attach":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || !validShellSize(params.Cols, params.Rows) {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var result ShellAttachResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.ShellAttach(c.id, params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.setShellAttach()
+		c.respond(req.ID, result)
+
+	case "shell.raw":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Data []byte `json:"data"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || len(params.Data) == 0 {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		if len(params.Data) > MaxShellRawBytes {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("data exceeds %d KiB", MaxShellRawBytes>>10))
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.ShellRaw(params.Data) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.resize":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		var params struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil ||
+			params.Cols <= 0 || params.Rows <= 0 || params.Cols > MaxShellCols || params.Rows > MaxShellRows {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.ShellResize(params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "shell.detach":
+		backend, ok := s.backend.(ShellBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream its shell terminal")
+			return
+		}
+		// The mirror is freed through the UI thread before the reply, so an
+		// attach that follows the detach starts from a fresh mirror instead
+		// of racing the one it replaces.
+		c.clearShellAttach()
+		if !s.callUI(func() { backend.ShellDetach(c.id) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "computer.windows":
 		backend, ok := s.backend.(ComputerBackend)
 		if !ok {
@@ -3141,6 +3412,7 @@ func (c *conn) handleRequest(req request) {
 		var params struct {
 			ProjectID string `json:"project_id"`
 			Repo      string `json:"repo"`
+			Limit     int    `json:"limit"`
 		}
 		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 			c.respondError(req.ID, "bad_request", "project_id required")
@@ -3158,9 +3430,9 @@ func (c *conn) handleRequest(req request) {
 					c.respondError(req.ID, "unsupported", "git repositories are unavailable")
 					return
 				}
-				result, err = backend.GitStatusRepo(params.ProjectID, params.Repo)
+				result, err = backend.GitStatusRepo(params.ProjectID, params.Repo, params.Limit)
 			} else {
-				result, err = s.backend.GitStatus(params.ProjectID)
+				result, err = s.backend.GitStatus(params.ProjectID, params.Limit)
 			}
 			if err != nil {
 				c.respondError(req.ID, errorCode(err), err.Error())
@@ -3197,6 +3469,37 @@ func (c *conn) handleRequest(req request) {
 				return
 			}
 			c.respond(req.ID, clampGitDiffResult(result))
+		}()
+
+	case "git.commit":
+		var params struct {
+			ProjectID string `json:"project_id"`
+			Repo      string `json:"repo"`
+			Hash      string `json:"hash"`
+			Context   int    `json:"context"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+			c.respondError(req.ID, "bad_request", "project_id required")
+			return
+		}
+		if !gitCommitHashOK(params.Hash) {
+			c.respondError(req.ID, "bad_request", "hash must be a commit id")
+			return
+		}
+		backend, ok := s.backend.(GitCommitBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "commit patches are unavailable")
+			return
+		}
+		// A commit patch runs git on the host and may block; the goroutine
+		// keeps the read loop free to answer chat requests on this connection.
+		go func() {
+			result, err := backend.GitCommit(params.ProjectID, params.Repo, params.Hash, params.Context)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.respond(req.ID, clampGitCommitResult(result))
 		}()
 
 	case "github.snapshot":

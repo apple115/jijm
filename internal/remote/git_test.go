@@ -251,6 +251,13 @@ func TestServerGitReposUnsupportedBackend(t *testing.T) {
 	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
 		t.Fatalf("repo status response = %+v, want unsupported", resp)
 	}
+
+	// The commit patch is a newer optional method; a backend without it must
+	// say unsupported so the client keeps its history read-only.
+	resp = client.request(t, "git.commit", map[string]any{"project_id": "proj-1", "hash": "abc1234"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("commit response = %+v, want unsupported", resp)
+	}
 }
 
 // TestServerGitStatusWithRepo proves the optional repo is forwarded to the
@@ -361,5 +368,105 @@ func TestServerGitStatusCapsText(t *testing.T) {
 	}
 	if status.Stat.Text != text[:maxGitTextBytes-1] {
 		t.Fatalf("stat text ended at %d, want the rune boundary at %d", len(status.Stat.Text), maxGitTextBytes-1)
+	}
+}
+
+// TestServerGitCommit covers the commit patch RPC: a valid repository and
+// hash reach the backend with the panel's context height, an invalid
+// repository keeps its bad_request code, and an unknown project keeps
+// unknown_project.
+func TestServerGitCommit(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	backend.mu.Lock()
+	backend.gitCommit = GitCommitResult{
+		ProjectID: "proj-1",
+		Hash:      "abc1234",
+		Patch:     GitText{Text: "@@ -1 +1 @@\n-old\n+new\n"},
+	}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.commit", map[string]any{
+		"project_id": "proj-1", "repo": "/work/repoA", "hash": "abc1234", "context": 10,
+	})
+	if !resp.OK {
+		t.Fatalf("git.commit failed: %+v", resp.Error)
+	}
+	var commit GitCommitResult
+	if err := json.Unmarshal(resp.Result, &commit); err != nil {
+		t.Fatal(err)
+	}
+	if commit.Hash != "abc1234" || commit.Patch.Text != "@@ -1 +1 @@\n-old\n+new\n" || commit.Error != "" {
+		t.Fatalf("commit = %+v", commit)
+	}
+	backend.mu.Lock()
+	calls := append([]gitCommitCall(nil), backend.gitCommitCalls...)
+	backend.mu.Unlock()
+	want := gitCommitCall{projectID: "proj-1", repo: "/work/repoA", hash: "abc1234", context: 10}
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("commit calls = %+v, want %+v", calls, want)
+	}
+
+	// A hash that is not a commit id never reaches git.
+	for _, hash := range []string{"", "--output=/tmp/x", "not-a-hash"} {
+		resp = client.request(t, "git.commit", map[string]any{
+			"project_id": "proj-1", "hash": hash,
+		})
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("hash %q response = %+v, want bad_request", hash, resp)
+		}
+	}
+
+	backend.mu.Lock()
+	backend.gitCommitErr = ErrGitRepoInvalid
+	backend.mu.Unlock()
+	resp = client.request(t, "git.commit", map[string]any{
+		"project_id": "proj-1", "repo": "/elsewhere/repo", "hash": "abc1234",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+		t.Fatalf("invalid repo response = %+v, want bad_request", resp)
+	}
+
+	backend.mu.Lock()
+	backend.gitCommitErr = ErrUnknownProject
+	backend.mu.Unlock()
+	resp = client.request(t, "git.commit", map[string]any{
+		"project_id": "missing", "hash": "abc1234",
+	})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_project" {
+		t.Fatalf("unknown project response = %+v, want unknown_project", resp)
+	}
+}
+
+// TestServerGitCommitCapsText proves an oversize commit patch still fits one
+// encrypted frame and is marked truncated.
+func TestServerGitCommitCapsText(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	text := strings.Repeat("a", maxGitTextBytes-1) + "é" + strings.Repeat("b", 1024)
+	backend.mu.Lock()
+	backend.gitCommit = GitCommitResult{ProjectID: "proj-1", Hash: "abc1234", Patch: GitText{Text: text}}
+	backend.mu.Unlock()
+
+	resp := client.request(t, "git.commit", map[string]any{
+		"project_id": "proj-1", "hash": "abc1234",
+	})
+	if !resp.OK {
+		t.Fatalf("git.commit failed: %+v", resp.Error)
+	}
+	var commit GitCommitResult
+	if err := json.Unmarshal(resp.Result, &commit); err != nil {
+		t.Fatal(err)
+	}
+	if !commit.Patch.Truncated {
+		t.Fatal("oversize patch was not marked truncated")
+	}
+	if len(commit.Patch.Text) > maxGitTextBytes || !utf8.ValidString(commit.Patch.Text) {
+		t.Fatalf("patch text is %d bytes and valid=%v", len(commit.Patch.Text), utf8.ValidString(commit.Patch.Text))
+	}
+	if commit.Patch.Text != text[:maxGitTextBytes-1] {
+		t.Fatalf("patch text ended at %d, want the rune boundary at %d", len(commit.Patch.Text), maxGitTextBytes-1)
 	}
 }

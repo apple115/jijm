@@ -85,9 +85,9 @@ func remoteGitRunID(target remotePanelTarget) string {
 }
 
 // remoteGitReadOnly reports whether the Git tab belongs to another host.
-// The host protocol exposes status and diffs but no write RPC in this
-// version, so every write path refuses here and the panel hides what it
-// cannot honour.
+// The host protocol exposes status, diffs and commit patches but no write
+// RPC in this version, so every write path refuses here and the panel hides
+// what it cannot honour.
 func (a *App) remoteGitReadOnly() bool {
 	return a.git.open && a.chatIsRemote(a.active())
 }
@@ -181,7 +181,17 @@ func (a *App) resetRemoteGitData() {
 	a.git.selectedRow = -1
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
+	a.git.commitNote = ""
 	a.clearGitDiff()
+	// Another target starts at the first page of history, as a local target
+	// switch does; a page read for the old target carries an older seq.
+	a.git.logSeq++
+	a.git.logLimit = gitLogLimit
+	a.git.logBusy = false
+	a.git.logPending = false
+	a.git.logLoading = false
+	a.git.logErr = ""
+	a.git.logReq = gitLogRequest{}
 }
 
 // resetRemoteGitRepositories clears the discovered list when the link or the
@@ -304,7 +314,10 @@ func (a *App) startRemoteGitLoad() {
 	seq := a.git.seq
 	link, projectID := target.link, target.projectID
 	repo := a.git.req.repo
-	params := map[string]any{"project_id": projectID}
+	params := map[string]any{
+		"project_id": projectID,
+		"limit":      a.currentLogLimit(),
+	}
 	if repo != "" {
 		params["repo"] = repo
 	}
@@ -357,7 +370,15 @@ func (a *App) dropRemoteGitData() {
 	a.git.selectedRow = -1
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
+	a.git.commitNote = ""
 	a.clearGitDiff()
+	a.git.logSeq++
+	a.git.logLimit = gitLogLimit
+	a.git.logBusy = false
+	a.git.logPending = false
+	a.git.logLoading = false
+	a.git.logErr = ""
+	a.git.logReq = gitLogRequest{}
 	a.resetRemoteGitRepositories()
 }
 
@@ -432,6 +453,7 @@ func (a *App) loadRemoteGitDiff() {
 	a.git.diff = git.FileDiff{}
 	a.git.commitDiff = git.Diff{}
 	a.git.diffErr = ""
+	a.git.commitNote = ""
 	a.git.sections = nil
 	a.git.diffLoading = true
 	a.git.diffReq = gitDiffRequest{
@@ -448,8 +470,9 @@ func (a *App) loadRemoteGitDiff() {
 	a.startRemoteGitDiffLoad()
 }
 
-// startRemoteGitDiffLoad runs one git.diff on the link. It never holds a
-// ui.Element; the result comes back as plain data through submit.
+// startRemoteGitDiffLoad runs one git.diff or git.commit on the link. It
+// never holds a ui.Element; the result comes back as plain data through
+// submit.
 func (a *App) startRemoteGitDiffLoad() {
 	if !a.git.open || a.git.diffBusy {
 		return
@@ -457,28 +480,53 @@ func (a *App) startRemoteGitDiffLoad() {
 	req := a.git.diffReq
 	target, ok := a.remoteGitPanelTarget()
 	if !ok || target.link.State() != remoteChatOnline ||
-		req.runID != remoteGitRunID(target) || req.entry.Path == "" {
+		req.runID != remoteGitRunID(target) || (req.entry.Path == "" && req.commit == "") {
 		a.git.diffPending = false
 		a.git.diffLoading = false
 		return
 	}
 	seq := req.seq
-	link, projectID, entry, repo := target.link, target.projectID, req.entry, req.repo
-	params := map[string]any{
-		"project_id": projectID,
-		"entry": remote.GitEntry{
-			X: entry.X, Y: entry.Y, Path: entry.Path, Orig: entry.Orig,
-		},
-	}
-	if repo != "" {
-		params["repo"] = repo
-	}
+	link, projectID, repo := target.link, target.projectID, req.repo
 	a.git.diffBusy = true
 	a.git.diffPending = false
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
+		if req.commit != "" {
+			// The patch read follows the local one: same repository target and
+			// the same context height the panel's menu holds.
+			params := map[string]any{
+				"project_id": projectID,
+				"hash":       req.commit,
+				"context":    req.context,
+			}
+			if repo != "" {
+				params["repo"] = repo
+			}
+			var res remote.GitCommitResult
+			err := link.Call(ctx, "git.commit", params, &res)
+			diff, errText, unsupported := remoteCommitDiff(res, err)
+			a.submit(func() {
+				a.git.diffBusy = false
+				a.applyRemoteGitCommitResult(seq, target, diff, errText, unsupported)
+				if a.git.diffPending {
+					a.git.diffPending = false
+					a.startRemoteGitDiffLoad()
+				}
+			})
+			return
+		}
+		entry := req.entry
+		params := map[string]any{
+			"project_id": projectID,
+			"entry": remote.GitEntry{
+				X: entry.X, Y: entry.Y, Path: entry.Path, Orig: entry.Orig,
+			},
+		}
+		if repo != "" {
+			params["repo"] = repo
+		}
 		var res remote.GitFileDiffResult
 		err := link.Call(ctx, "git.diff", params, &res)
 		diff, errText := remoteFileDiff(res, entry, err)
@@ -505,6 +553,60 @@ func (a *App) applyRemoteGitDiffResult(seq int, target remotePanelTarget, diff g
 		return
 	}
 	a.applyGitDiffResult(seq, diff, errText)
+}
+
+// applyRemoteGitCommitResult installs a commit patch only for the target and
+// selection it was read for. A host that predates git.commit answers
+// unsupported: the commit is deselected again and the history page states,
+// quietly, why the rows stay a read-only list.
+func (a *App) applyRemoteGitCommitResult(seq int, target remotePanelTarget, diff git.Diff, errText string, unsupported bool) {
+	if seq != a.git.diffSeq {
+		return
+	}
+	current, ok := a.remoteGitPanelTarget()
+	if !ok || current != target || target.link.State() != remoteChatOnline {
+		a.git.diffLoading = false
+		return
+	}
+	if unsupported {
+		a.git.selectedCommit = git.Commit{}
+		a.git.selectedCommitRow = -1
+		a.git.commitDiff = git.Diff{}
+		a.git.diffErr = ""
+		a.git.diffLoading = false
+		a.git.sections = nil
+		a.git.commitNote = remoteCommitUnsupportedNote(target.host)
+		return
+	}
+	a.git.commitNote = ""
+	a.applyGitCommitResult(seq, diff, errText)
+}
+
+// remoteCommitUnsupportedNote is the quiet reason the history page shows when
+// the host has no git.commit, so the panel keeps the older read-only list.
+func remoteCommitUnsupportedNote(host string) string {
+	name := strings.TrimSpace(host)
+	if name == "" {
+		name = "主机"
+	}
+	return name + " 上的 jijm 版本不支持提交详情，历史保持只读"
+}
+
+// remoteCommitDiff maps one git.commit result into the panel's commit patch.
+// The wire's error text is kept as the patch's failure, like git's stderr. An
+// unsupported reply is reported separately so the panel can stay read-only
+// without showing an error banner.
+func remoteCommitDiff(res remote.GitCommitResult, err error) (git.Diff, string, bool) {
+	if err != nil {
+		var protocolErr *remote.ProtocolError
+		if errors.As(err, &protocolErr) && protocolErr.Code == "unsupported" {
+			return git.Diff{}, "", true
+		}
+		return git.Diff{}, err.Error(), false
+	}
+	return git.Diff{
+		Text: res.Patch.Text, Truncated: res.Patch.Truncated, Note: res.Patch.Note,
+	}, res.Error, false
 }
 
 // remoteFileDiff maps one git.diff result into the panel's file diff. The

@@ -125,22 +125,25 @@ func (a *App) validateGitRepo(ctx context.Context, exec execCaller, on, root, re
 }
 
 // GitStatus reads one project's working-tree state: status, the diffstat
-// and the newest 20 commits. The first command error's text goes to Error
-// while the other sections still fill, mirroring the Git panel.
-func (a *App) GitStatus(projectID string) (remote.GitStatusResult, error) {
+// and one page of commits. limit is that page's size: zero keeps the
+// panel's default, and a larger request is clamped to the panel's cap, so an
+// old client still gets the page it always did. The first command error's
+// text goes to Error while the other sections still fill, mirroring the Git
+// panel.
+func (a *App) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	exec, on, cwd, err := a.remoteGitTarget(projectID)
 	if err != nil {
 		return remote.GitStatusResult{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
 	defer cancel()
-	return gitStatusAt(ctx, projectID, exec, on, cwd)
+	return gitStatusAt(ctx, projectID, exec, on, cwd, limit)
 }
 
 // GitStatusRepo is GitStatus for one discovered repository of a project. It
 // validates the path against the project root and the repository toplevel
 // before reading; an invalid target answers ErrGitRepoInvalid.
-func (a *App) GitStatusRepo(projectID, repo string) (remote.GitStatusResult, error) {
+func (a *App) GitStatusRepo(projectID, repo string, limit int) (remote.GitStatusResult, error) {
 	exec, on, root, err := a.remoteGitTarget(projectID)
 	if err != nil {
 		return remote.GitStatusResult{}, err
@@ -151,12 +154,21 @@ func (a *App) GitStatusRepo(projectID, repo string) (remote.GitStatusResult, err
 	if err != nil {
 		return remote.GitStatusResult{}, err
 	}
-	return gitStatusAt(ctx, projectID, exec, on, cwd)
+	return gitStatusAt(ctx, projectID, exec, on, cwd, limit)
+}
+
+// clampGitLogLimit keeps a requested page inside the panel's own bounds: a
+// missing limit is the default first page, and no request outgrows the cap.
+func clampGitLogLimit(limit int) int {
+	if limit <= 0 {
+		return gitLogLimit
+	}
+	return min(limit, gitLogMax)
 }
 
 // gitStatusAt is the status read shared by the project root and one
 // repository target.
-func gitStatusAt(ctx context.Context, projectID string, exec execCaller, on, cwd string) (remote.GitStatusResult, error) {
+func gitStatusAt(ctx context.Context, projectID string, exec execCaller, on, cwd string, limit int) (remote.GitStatusResult, error) {
 	repo := git.New(hcGitRunner{exec: exec, timeout: remoteGitExecTimeout}, on, cwd)
 
 	result := remote.GitStatusResult{
@@ -191,7 +203,7 @@ func gitStatusAt(ctx context.Context, projectID string, exec execCaller, on, cwd
 	} else {
 		result.Stat = remote.GitText{Text: stat.Text, Truncated: stat.Truncated, Note: stat.Note}
 	}
-	if log, logErr := repo.Log(ctx, gitLogLimit); logErr != nil {
+	if log, logErr := repo.Log(ctx, clampGitLogLimit(limit)); logErr != nil {
 		if first == nil {
 			first = logErr
 		}
@@ -238,6 +250,57 @@ func (a *App) GitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote
 		return remote.GitFileDiffResult{}, err
 	}
 	return gitDiffAt(ctx, exec, on, cwd, entry)
+}
+
+// GitCommit reads one commit's patch, against the project root when repo is
+// empty and against a validated repository otherwise, the same targets
+// git.status accepts. context is the unified diff height the client's inline
+// patch asked for; zero keeps git's default. A failed read keeps git's stderr
+// in Error, as git.diff does, so the panel shows the patch row's failure
+// instead of dropping the whole history.
+func (a *App) GitCommit(projectID, repo, hash string, contextLines int) (remote.GitCommitResult, error) {
+	exec, on, root, err := a.remoteGitTarget(projectID)
+	if err != nil {
+		return remote.GitCommitResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteGitLoadTimeout)
+	defer cancel()
+	cwd := root
+	if repo != "" {
+		cwd, err = a.validateGitRepo(ctx, exec, on, root, repo)
+		if err != nil {
+			return remote.GitCommitResult{}, err
+		}
+	}
+	return gitCommitAt(ctx, projectID, exec, on, cwd, hash, contextLines)
+}
+
+// clampGitContext keeps a requested patch context height inside the panel's
+// own choices, so a host never passes an unbounded --unified value through.
+func clampGitContext(contextLines int) int {
+	if contextLines <= 0 {
+		return 0
+	}
+	widest := gitDiffContextOptions[len(gitDiffContextOptions)-1]
+	return min(contextLines, widest)
+}
+
+// gitCommitAt is the commit patch read shared by the project root and one
+// repository target.
+func gitCommitAt(ctx context.Context, projectID string, exec execCaller, on, cwd, hash string, contextLines int) (remote.GitCommitResult, error) {
+	repo := git.New(hcGitRunner{exec: exec, timeout: remoteGitExecTimeout}, on, cwd)
+	repo.ContextLines = clampGitContext(contextLines)
+
+	d, diffErr := repo.CommitDiff(ctx, hash)
+	result := remote.GitCommitResult{
+		ProjectID: projectID,
+		Hash:      hash,
+		Patch:     remote.GitText{Text: d.Text, Truncated: d.Truncated, Note: d.Note},
+	}
+	if diffErr != nil {
+		result.Error = diffErr.Error()
+	}
+	return result, nil
 }
 
 // gitDiffAt is the patch read shared by the project root and one repository

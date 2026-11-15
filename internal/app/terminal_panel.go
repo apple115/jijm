@@ -102,6 +102,15 @@ type termScreen struct{ *terminal.Terminal }
 
 func (s termScreen) View(c *ui.Context) ui.Element { return terminal.View(c, s.Terminal) }
 
+// terminalMirrorer is a terminalScreen whose terminal can be mirrored to
+// another terminal: the remote host's shell stream (terminal.Mirror). The
+// real emulator implements it by embedding *terminal.Terminal; a fake screen
+// does not, and a host with only fakes answers shell.attach with unsupported
+// and keeps the plain-text projection.
+type terminalMirrorer interface {
+	NewMirror() (*terminal.Mirror, error)
+}
+
 // terminalAttachFunc opens one attach stream. The default uses a.hc.
 type terminalAttachFunc func(ctx context.Context, address string, opts hc.AttachOptions) (terminalConn, error)
 

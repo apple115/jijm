@@ -317,6 +317,10 @@ type gitPanelState struct {
 	commitDiff  git.Diff
 	diffErr     string
 	sections    []gitDiffSection
+	// commitNote is a quiet reason the history page shows in place of a
+	// commit patch, as when the host predates git.commit. It is muted text,
+	// not the patch's error band, and the next selection clears it.
+	commitNote string
 }
 
 // toggleGitPanel opens or closes the inspector. Opening returns to the
@@ -340,6 +344,7 @@ func (a *App) toggleGitPanel() {
 	a.git.selectedPath = ""
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
+	a.git.commitNote = ""
 	a.git.worktreePath = ""
 	a.git.worktreeID = ""
 	a.git.branchSeq++
@@ -466,6 +471,7 @@ func (a *App) loadGit() {
 		a.git.selectedCommit = git.Commit{}
 		a.git.allChanges = false
 		a.clearGitDiff()
+		a.git.commitNote = ""
 		a.git.logSeq++
 		a.git.logLimit = gitLogLimit
 		a.git.logPending = false
@@ -637,6 +643,7 @@ func (a *App) selectGitEntry(path string) {
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = false
 	a.git.selectedPath = path
+	a.git.commitNote = ""
 	a.loadGitDiff()
 }
 
@@ -658,18 +665,16 @@ func (a *App) selectGitAll() {
 	a.git.selectedRow = 0
 	a.git.selectedCommit = git.Commit{}
 	a.git.allChanges = true
+	a.git.commitNote = ""
 	a.loadGitDiff()
 }
 
 // selectGitCommit opens one log commit's patch inline under its row, and
 // closes it again on a second click. It clears the status file and
-// whole-tree selections, the mirror of selectGitEntry.
+// whole-tree selections, the mirror of selectGitEntry. A remote target reads
+// the patch through git.commit, the same way it reads a file's through
+// git.diff.
 func (a *App) selectGitCommit(commit git.Commit) {
-	if a.remoteGitReadOnly() {
-		// Commit patches have no host RPC in this version; the log stays a
-		// read-only list of the host's commits.
-		return
-	}
 	if commit.Hash == "" {
 		return
 	}
@@ -683,6 +688,7 @@ func (a *App) selectGitCommit(commit git.Commit) {
 	a.git.selectedRow = -1
 	a.git.allChanges = false
 	a.git.selectedCommit = commit
+	a.git.commitNote = ""
 	a.loadGitCommitDiff()
 }
 
@@ -780,7 +786,9 @@ func (a *App) loadGitDiff() {
 }
 
 // loadGitCommitDiff starts or queues one patch load for the selected
-// commit, with the same single-flight rule as a file's.
+// commit, with the same single-flight rule as a file's. A remote target's
+// request carries the host run id the panel's status read installed, so its
+// reply is dropped on a target switch exactly like a local one.
 func (a *App) loadGitCommitDiff() {
 	commit := a.git.selectedCommit
 	if !a.git.open || commit.Hash == "" {
@@ -797,8 +805,17 @@ func (a *App) loadGitCommitDiff() {
 		runID:   a.git.req.runID,
 		on:      a.git.req.on,
 		cwd:     a.git.req.cwd,
+		repo:    a.git.req.repo,
 		commit:  commit.Hash,
 		context: a.git.contextLines,
+	}
+	if a.chatIsRemote(a.active()) {
+		if a.git.diffBusy {
+			a.git.diffPending = true
+			return
+		}
+		a.startRemoteGitDiffLoad()
+		return
 	}
 	if a.gitExec() == nil || a.git.diffReq.runID == "" {
 		a.git.diffPending = false
@@ -952,12 +969,10 @@ func (a *App) currentLogLimit() int {
 }
 
 // loadMoreGitLog asks for the next page: one gitLogLimit more, never past
-// gitLogMax. The rows already shown stay until the new page arrives.
+// gitLogMax. The rows already shown stay until the new page arrives. A
+// remote target pages the same way: the raised limit rides on the host's
+// next git.status, and its single-flight slot and seq drop a stale page.
 func (a *App) loadMoreGitLog() {
-	if a.remoteGitReadOnly() {
-		// The host sends one page of history; there is no paging RPC.
-		return
-	}
 	if !a.git.open {
 		return
 	}
@@ -980,12 +995,17 @@ func (a *App) loadMoreGitLog() {
 
 // loadGitLog starts or queues one page of history on the panel's current
 // target. The page only replaces the log, so a selection and the rows
-// already shown survive the read.
+// already shown survive the read. A remote host sends its page with
+// git.status, so the same read serves the larger limit.
 func (a *App) loadGitLog() {
-	if a.remoteGitReadOnly() {
+	if !a.git.open {
 		return
 	}
-	if !a.git.open || a.git.req.runID == "" {
+	if a.chatIsRemote(a.active()) {
+		a.loadRemoteGit()
+		return
+	}
+	if a.git.req.runID == "" {
 		return
 	}
 	a.git.logSeq++
@@ -3901,6 +3921,10 @@ func (a *App) gitLogView(c *ui.Context) {
 			ui.Text(c, a.git.logErr).FontSize(12).TextColor(t.Danger).
 				FillWidth().Selectable().Padding(4, 12)
 		}
+		if a.git.commitNote != "" {
+			ui.Text(c, a.git.commitNote).FontSize(11).TextColor(t.TextMuted).
+				FillWidth().Padding(4, 12)
+		}
 		if len(commits) == 0 {
 			ui.Text(c, "没有历史").FontSize(12).TextColor(t.TextMuted).Padding(10, 12)
 			a.gitLogMore(c, 0)
@@ -3917,20 +3941,21 @@ func (a *App) gitLogView(c *ui.Context) {
 
 // gitLogMore draws the next page's button under the log. It is there
 // while the last page filled the limit and the cap has not been reached;
-// while the read runs it turns into a spinner.
+// while the read runs it turns into a spinner. A remote page is the
+// git.status read itself, so its panel load flag is the one that spins.
 func (a *App) gitLogMore(c *ui.Context, loaded int) {
-	if a.remoteGitReadOnly() {
-		// The host sends one page of history; there is no paging RPC.
-		return
-	}
 	limit := a.currentLogLimit()
-	if !a.git.logLoading && a.git.logErr == "" &&
+	loading := a.git.logLoading
+	if a.chatIsRemote(a.active()) {
+		loading = a.git.loading
+	}
+	if !loading && a.git.logErr == "" &&
 		(limit >= gitLogMax || loaded < limit) {
 		return
 	}
 	t := c.Theme()
 	ui.Row(c).Gap(6).Padding(2, 12, 4, 12).AlignItems(ui.Center).Children(func() {
-		if a.git.logLoading {
+		if loading {
 			a.spinner(c, "git-log", t.TextMuted)
 			ui.Text(c, strconv.Itoa(loaded)).Font("monospace").FontSize(12).
 				TextColor(t.TextMuted).SingleLine().Grow(1)
