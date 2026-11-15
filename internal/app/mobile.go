@@ -781,8 +781,6 @@ func filesRuneCut(data []byte) []byte {
 	return data[:cut]
 }
 
-// remoteChatStatus maps a chat's runs and pending permissions onto the
-// mobile status vocabulary.
 // remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion
 // card rather than a plain approval. Such a row is still a pending
 // permission; the question payload is the distinguishing part.
@@ -796,6 +794,12 @@ func remoteChatNeedsAnswer(c *chatState) bool {
 	return false
 }
 
+// remoteChatStatus maps a chat's runs, its own in-flight turn and pending
+// permissions onto the mobile status vocabulary. A turn the host executes
+// from this chat's own sidecar (typed on the desktop, or queued by the phone
+// and claimed by the document executor) creates no Run, so sending and
+// orchWorking are the only evidence it is still running. A pending card
+// outranks both, exactly as it does for a live run.
 func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
 	needsApproval := false
 	for _, item := range c.items {
@@ -821,10 +825,14 @@ func remoteChatStatus(c *chatState, runs []Run) (string, bool) {
 			blocked = true
 		}
 	}
+	// sending covers a turn queued or still being written to the sidecar,
+	// and orchWorking covers the whole turn it runs; both are cleared as the
+	// turn settles, so neither outlives it.
+	ownTurn := c.sending || c.orchWorking
 	switch {
 	case needsApproval || blocked:
 		return "blocked", needsApproval
-	case working:
+	case working || ownTurn:
 		return "running", false
 	case live:
 		return "idle", false

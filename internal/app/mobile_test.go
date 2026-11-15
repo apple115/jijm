@@ -110,6 +110,53 @@ func TestMobileSnapshotMapsState(t *testing.T) {
 	}
 }
 
+func TestMobileChatStatusReportsItsOwnTurn(t *testing.T) {
+	a, c := mobileTestApp(t)
+	if got := a.Snapshot().Chats[0].Status; got != "idle" {
+		t.Fatalf("quiet chat status = %q, want idle", got)
+	}
+
+	// A chat executing its own sidecar turn has no Run: the desktop typed the
+	// turn, or the phone queued it and this host's executor claimed it. The
+	// run from an earlier turn is finished, so it must not mask the new one.
+	a.runs = []Run{{ID: "run-old", ChatID: c.meta.ID, State: "finished", Status: "done"}}
+	c.orchWorking = true
+	c.sending = true
+	if status, needs := remoteChatStatus(c, a.runs); status != "running" || needs {
+		t.Fatalf("own turn status = %q needsApproval = %v, want running", status, needs)
+	}
+	if got := a.Snapshot().Chats[0].Status; got != "running" {
+		t.Fatalf("own turn snapshot status = %q, want running", got)
+	}
+
+	// A pending card still outranks the turn that is running behind it.
+	a.appendChatItem(c, ChatItem{
+		ID: "perm-1", Kind: ChatPermission, ToolName: "Bash",
+		PermissionID: 3, PermissionState: permissionPending,
+	})
+	if status, needs := remoteChatStatus(c, a.runs); status != "blocked" || !needs {
+		t.Fatalf("own turn with approval status = %q needsApproval = %v, want blocked", status, needs)
+	}
+	chat := a.Snapshot().Chats[0]
+	if chat.Status != "blocked" || !chat.NeedsApproval {
+		t.Fatalf("own turn with approval snapshot = %+v", chat)
+	}
+
+	// Settling the card leaves the same turn running, not done because of
+	// the old run.
+	c.items[0].PermissionState = permissionAnswered
+	if got := a.Snapshot().Chats[0].Status; got != "running" {
+		t.Fatalf("settled approval with own turn status = %q, want running", got)
+	}
+
+	// Once the turn ends the finished run is all that is left to report.
+	c.orchWorking = false
+	c.sending = false
+	if got := a.Snapshot().Chats[0].Status; got != "done" {
+		t.Fatalf("finished chat status = %q, want done", got)
+	}
+}
+
 func TestMobileSnapshotDistinguishesNeedsAnswer(t *testing.T) {
 	a, c := mobileTestApp(t)
 	a.appendChatItem(c, ChatItem{
