@@ -14,7 +14,15 @@ struct JijmMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
+            Group {
+                // iPad is a canvas-first client of its own (spec 5); the phone
+                // keeps its existing four-tab root untouched.
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    PadRootView()
+                } else {
+                    RootTabView()
+                }
+            }
                 .environment(model)
                 .preferredColorScheme(appearance.colorScheme)
                 .task {
