@@ -47,6 +47,8 @@ type Resolver func(ctx context.Context, project ProjectRef) (Target, error)
 type LocalHost struct {
 	id      string
 	runner  git.Runner
+	files   FilesRunner
+	github  GitHubDeps
 	resolve Resolver
 	caps    Caps
 }
@@ -62,6 +64,26 @@ func NewLocalHost(id string, runner git.Runner, resolve Resolver, caps Caps) *Lo
 		caps.Domains = DomainsAll
 	}
 	return &LocalHost{id: id, runner: runner, resolve: resolve, caps: caps}
+}
+
+// WithFiles gives the host a machine.exec runner for its Files domain. The
+// desktop Files tab supplies one, so its reads run on the target machine
+// exactly as they always have; a server-side host leaves it nil and reads its
+// own disk.
+func (h *LocalHost) WithFiles(files FilesRunner) *LocalHost {
+	if h != nil {
+		h.files = files
+	}
+	return h
+}
+
+// WithGitHub gives the host the machine its GitHub reads run on. The desktop
+// tab and the server both pass this host's own resolution.
+func (h *LocalHost) WithGitHub(deps GitHubDeps) *LocalHost {
+	if h != nil {
+		h.github = deps
+	}
+	return h
 }
 
 // ID names the host for display.
@@ -82,6 +104,57 @@ func (h *LocalHost) Caps() Caps {
 
 // Git returns the Git domain.
 func (h *LocalHost) Git() Git { return localGit{host: h} }
+
+// Files returns the Files domain.
+func (h *LocalHost) Files() Files { return localFiles{host: h} }
+
+// GitHub returns the GitHub domain.
+func (h *LocalHost) GitHub() GitHub { return localGitHub{host: h} }
+
+// filesTarget resolves one Files read's machine and root. It does not require
+// a Git runner: the Files domain answers with its own runner or this process's
+// filesystem, and only this machine can answer without one.
+func (h *LocalHost) filesTarget(ctx context.Context, project ProjectRef) (Target, error) {
+	var target Target
+	var err error
+	if h.resolve != nil {
+		target, err = h.resolve(ctx, project)
+		if err != nil {
+			return Target{}, err
+		}
+	} else {
+		target = Target{On: project.Machine, Cwd: project.Cwd}
+	}
+	if strings.TrimSpace(target.Cwd) == "" {
+		return Target{}, ErrUnknownProject
+	}
+	if h.files == nil && strings.TrimSpace(target.On) != "" {
+		// Without a runner this host can only read its own disk, so a project
+		// on another machine is not one it serves.
+		return Target{}, ErrUnknownProject
+	}
+	return target, nil
+}
+
+// githubTarget resolves one GitHub read's machine and project path. A named
+// repository is checked by the snapshot after the host's git resolution, so a
+// missing git is reported as such instead of as a bad repository.
+func (h *LocalHost) githubTarget(ctx context.Context, project ProjectRef) (Target, error) {
+	var target Target
+	var err error
+	if h.resolve != nil {
+		target, err = h.resolve(ctx, project)
+		if err != nil {
+			return Target{}, err
+		}
+	} else {
+		target = Target{On: project.Machine, Cwd: project.Cwd}
+	}
+	if strings.TrimSpace(target.Cwd) == "" {
+		return Target{}, ErrUnknownProject
+	}
+	return target, nil
+}
 
 // target resolves one read's machine and path, and picks the runner.
 func (h *LocalHost) target(ctx context.Context, project ProjectRef) (Target, git.Runner, error) {

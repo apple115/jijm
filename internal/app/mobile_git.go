@@ -41,7 +41,7 @@ func (a *App) validateGitRepo(ctx context.Context, exec execCaller, on, root, re
 func (a *App) GitRepos(projectID string) (remote.GitReposResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	defer cancel()
-	return a.GitHost().Git().Repos(ctx, host.ProjectRef{ProjectID: projectID})
+	return a.Host().Git().Repos(ctx, host.ProjectRef{ProjectID: projectID})
 }
 
 // GitStatus reads the project root's Git state.
@@ -57,7 +57,7 @@ func (a *App) GitStatusRepo(projectID, repo string, limit int) (remote.GitStatus
 func (a *App) gitStatusRepo(projectID, repo string, limit int) (remote.GitStatusResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	defer cancel()
-	return a.GitHost().Git().Status(ctx, host.ProjectRef{ProjectID: projectID}, repo, limit)
+	return a.Host().Git().Status(ctx, host.ProjectRef{ProjectID: projectID}, repo, limit)
 }
 
 // GitDiff reads the project root's patch for one status entry.
@@ -73,7 +73,7 @@ func (a *App) GitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote
 func (a *App) gitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	defer cancel()
-	return a.GitHost().Git().FileDiff(ctx, host.ProjectRef{ProjectID: projectID}, repo, entry, 0)
+	return a.Host().Git().FileDiff(ctx, host.ProjectRef{ProjectID: projectID}, repo, entry, 0)
 }
 
 // GitCommit reads one commit's patch in the response shape the phone already
@@ -81,7 +81,7 @@ func (a *App) gitDiffRepo(projectID, repo string, entry remote.GitEntry) (remote
 func (a *App) GitCommit(projectID, repo, hash string, contextLines int) (remote.GitCommitResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 	defer cancel()
-	res, err := a.GitHost().Git().CommitDiff(ctx, host.ProjectRef{ProjectID: projectID}, repo, hash, contextLines)
+	res, err := a.Host().Git().CommitDiff(ctx, host.ProjectRef{ProjectID: projectID}, repo, hash, contextLines)
 	if err != nil {
 		return remote.GitCommitResult{}, err
 	}

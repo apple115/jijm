@@ -46,6 +46,92 @@ func (h *RemoteHost) Caps() Caps {
 // Git returns the Git domain.
 func (h *RemoteHost) Git() Git { return remoteGit{host: h} }
 
+// Files returns the Files domain.
+func (h *RemoteHost) Files() Files { return remoteFiles{host: h} }
+
+// GitHub returns the GitHub domain.
+func (h *RemoteHost) GitHub() GitHub { return remoteGitHub{host: h} }
+
+// call forwards one method over the live link, answering ErrNotReady before a
+// connection exists.
+func (h *RemoteHost) call(ctx context.Context, method string, params, result any) error {
+	if h == nil || h.link == nil {
+		return ErrNotReady
+	}
+	return h.link.Call(ctx, method, params, result)
+}
+
+type remoteFiles struct {
+	host *RemoteHost
+}
+
+// CanWrite reports that this version's host protocol has no write RPC. The
+// Files tab asks it before saving, so a remote target can never write a file
+// on this machine.
+func (remoteFiles) CanWrite() bool { return false }
+
+// List lists one project-relative directory on the host.
+func (f remoteFiles) List(ctx context.Context, project ProjectRef, dir string) (FilesListResult, error) {
+	var result FilesListResult
+	if err := f.host.call(ctx, "files.list", map[string]any{
+		"project_id": project.ProjectID,
+		"dir":        dir,
+	}, &result); err != nil {
+		return FilesListResult{}, err
+	}
+	if result.Entries == nil {
+		result.Entries = []FileEntry{}
+	}
+	return result, nil
+}
+
+// Read reads one project-relative file on the host.
+func (f remoteFiles) Read(ctx context.Context, project ProjectRef, file string) (FilesReadResult, error) {
+	var result FilesReadResult
+	if err := f.host.call(ctx, "files.read", map[string]any{
+		"project_id": project.ProjectID,
+		"path":       file,
+	}, &result); err != nil {
+		// A directory is one panel state, not an error: map the wire's code
+		// back to the same sentinel LocalHost returns.
+		if coded, ok := err.(interface{ ErrorCode() string }); ok && coded.ErrorCode() == WireCodeFileNotRegular {
+			return FilesReadResult{}, ErrFileNotRegular
+		}
+		return FilesReadResult{}, err
+	}
+	return result, nil
+}
+
+// DirList browses the host's own filesystem for the project picker.
+func (f remoteFiles) DirList(ctx context.Context, dir string) (DirListResult, error) {
+	var result DirListResult
+	if err := f.host.call(ctx, "dir.list", map[string]any{"path": dir}, &result); err != nil {
+		return DirListResult{}, err
+	}
+	if result.Entries == nil {
+		result.Entries = []DirEntry{}
+	}
+	return result, nil
+}
+
+type remoteGitHub struct {
+	host *RemoteHost
+}
+
+// Snapshot reads one checkout's GitHub state on the host. Repo is an absolute
+// path on that host; empty reads the project root.
+func (g remoteGitHub) Snapshot(ctx context.Context, project ProjectRef, repo string) (GitHubSnapshotResult, error) {
+	params := map[string]any{"project_id": project.ProjectID}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result GitHubSnapshotResult
+	if err := g.host.call(ctx, "github.snapshot", params, &result); err != nil {
+		return GitHubSnapshotResult{}, err
+	}
+	return result, nil
+}
+
 type remoteGit struct {
 	host *RemoteHost
 }

@@ -2703,12 +2703,12 @@ func (c *conn) handleRequest(req request) {
 		c.respondError(req.ID, "not_ready", "desktop is not ready")
 		return
 	}
-	// A backend that serves Git through the shared host interface registers
-	// LocalHost's methods here, once: adding a method to the domain and its
-	// table entry is the whole server change. Fixture backends keep the older
-	// optional interfaces below.
-	if hb, ok := s.backend.(HostGitBackend); ok {
-		if h := hb.GitHost(); h != nil && c.handleHostGit(req, h) {
+	// A backend that serves the host interface registers LocalHost's methods
+	// here, once: adding a method to a domain and its table entry is the whole
+	// server change. Fixture backends keep the older optional interfaces
+	// below.
+	if hb, ok := s.backend.(HostBackend); ok {
+		if h := hb.Host(); h != nil && c.handleHostMethod(req, h) {
 			return
 		}
 	}

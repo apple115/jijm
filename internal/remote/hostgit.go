@@ -12,38 +12,44 @@ import (
 // several git commands.
 const hostGitReadTimeout = 45 * time.Second
 
-// HostGitBackend is implemented by a Backend that serves Git through the
-// shared host interface: the desktop app and the jijm-host process both
-// register the same LocalHost. When a backend implements it, the Git methods
-// below run through one table and there is no per-feature server logic.
+// HostBackend is implemented by a Backend that serves the host interface: the
+// desktop app and the jijm-host process both register the same LocalHost.
+// When a backend implements it, the Git, Files and GitHub methods below run
+// through one table and there is no per-feature server logic.
 //
-// The older optional interfaces (GitReposBackend, GitCommitBackend, ...) stay
-// for test fixtures, whose canned answers are not a host implementation.
-type HostGitBackend interface {
-	GitHost() *host.LocalHost
+// The older optional interfaces (GitReposBackend, FilesBackend, GitHubBackend,
+// ...) stay for test fixtures, whose canned answers are not a host
+// implementation.
+type HostBackend interface {
+	Host() *host.LocalHost
 }
 
-// hostGitMethod is one RPC served by the host's own Git implementation.
-type hostGitMethod func(c *conn, h *host.LocalHost, req request)
+// hostMethod is one RPC served by the host's own implementation.
+type hostMethod func(c *conn, h *host.LocalHost, req request)
 
-// hostGitMethods is the one method table for the Git domain. Adding a read to
-// host.Git means adding its entry here; a missing entry fails the host table
-// test instead of silently degrading a remote panel.
-var hostGitMethods = map[string]hostGitMethod{
-	"git.repos":     hostGitRepos,
-	"git.status":    hostGitStatus,
-	"git.diff":      hostGitDiff,
-	"git.commit":    hostGitCommit,
-	"git.worktree":  hostGitWorktree,
-	"git.worktrees": hostGitWorktrees,
-	"git.branches":  hostGitBranches,
+// hostMethods is the one method table for every domain the host serves.
+// Adding a read to host.Git, host.Files or host.GitHub means adding its entry
+// here; a missing entry fails the host table test instead of silently
+// degrading a remote panel.
+var hostMethods = map[string]hostMethod{
+	"git.repos":       hostGitRepos,
+	"git.status":      hostGitStatus,
+	"git.diff":        hostGitDiff,
+	"git.commit":      hostGitCommit,
+	"git.worktree":    hostGitWorktree,
+	"git.worktrees":   hostGitWorktrees,
+	"git.branches":    hostGitBranches,
+	"files.list":      hostFilesList,
+	"files.read":      hostFilesRead,
+	"dir.list":        hostDirList,
+	"github.snapshot": hostGitHubSnapshot,
 }
 
-// handleHostGit dispatches one request through the table. It reports false
-// when the method is not a host Git read, so the caller can keep the legacy
+// handleHostMethod dispatches one request through the table. It reports false
+// when the method is not a host read, so the caller can keep the legacy
 // fixture path.
-func (c *conn) handleHostGit(req request, h *host.LocalHost) bool {
-	method := hostGitMethods[req.Method]
+func (c *conn) handleHostMethod(req request, h *host.LocalHost) bool {
+	method := hostMethods[req.Method]
 	if method == nil {
 		return false
 	}

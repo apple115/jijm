@@ -3,9 +3,9 @@
 // method names with the same types, so a panel never branches on where its
 // data comes from.
 //
-// Batch 1 covers Git only. Files, GitHub, Terminal and Computer still use
-// their older paths; their domain bits exist so a host can say, once, which
-// panels it serves.
+// Batch 1 covered Git; batch 2 adds Files and GitHub. Terminal and Computer
+// still use their older paths; their domain bits exist so a host can say,
+// once, which panels it serves.
 package host
 
 import (
@@ -46,7 +46,19 @@ var (
 	// under the project root, or Git does not name it as the worktree
 	// toplevel.
 	ErrGitRepoInvalid = errors.New("host: invalid git repository")
+	// ErrFileInvalid means a Files path is absolute, carries a NUL byte or
+	// escapes the project root through "..".
+	ErrFileInvalid = errors.New("host: invalid file request")
+	// ErrFileNotRegular means a Files read named a directory or another
+	// non-regular file. A panel browses the directory instead of showing an
+	// error.
+	ErrFileNotRegular = errors.New("host: file is not regular")
 )
+
+// WireCodeFileNotRegular is the code a link returns for ErrFileNotRegular.
+// The RemoteHost maps it back to the sentinel without importing the protocol
+// package, so a panel sees one error either way.
+const WireCodeFileNotRegular = "file_not_regular"
 
 // Caps is what a host can do: its interface version and the domains it
 // serves.
@@ -81,6 +93,8 @@ type Host interface {
 	ID() string
 	Caps() Caps
 	Git() Git
+	Files() Files
+	GitHub() GitHub
 }
 
 // Git is the Git domain. Every method is synchronous; the UI calls it on a

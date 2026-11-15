@@ -45,7 +45,7 @@ type hostGitTestBackend struct {
 	local *host.LocalHost
 }
 
-func (b *hostGitTestBackend) GitHost() *host.LocalHost { return b.local }
+func (b *hostGitTestBackend) Host() *host.LocalHost { return b.local }
 
 // newHostGitBackend wires one LocalHost whose resolver names /work, so no
 // project list is needed on the test machine.
@@ -161,15 +161,16 @@ func TestServerServesHostGitTable(t *testing.T) {
 	}
 }
 
-// TestHostGitTableCoversTheDomain fails when a Git method gains no table
+// TestHostGitTableCoversTheDomain fails when a host method gains no table
 // entry, so a remote panel cannot silently lose a read.
 func TestHostGitTableCoversTheDomain(t *testing.T) {
 	for _, method := range []string{
 		"git.repos", "git.status", "git.worktrees", "git.branches",
 		"git.diff", "git.commit", "git.worktree",
+		"files.list", "files.read", "dir.list", "github.snapshot",
 	} {
-		if hostGitMethods[method] == nil {
-			t.Errorf("host Git table has no %s handler", method)
+		if hostMethods[method] == nil {
+			t.Errorf("host table has no %s handler", method)
 		}
 	}
 }

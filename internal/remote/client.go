@@ -92,6 +92,15 @@ type ProtocolError struct {
 	Message string
 }
 
+// ErrorCode names the wire code, so a host implementation can map a shared
+// sentinel back without importing this package.
+func (e *ProtocolError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
+
 func (e *ProtocolError) Error() string {
 	if e == nil {
 		return "remote: protocol error"

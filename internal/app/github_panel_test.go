@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	githubpkg "jijm/internal/github"
+	"jijm/internal/host"
 )
 
 func githubFixtureApp(t *testing.T) *App {
@@ -117,17 +118,17 @@ func TestGitHubSequenceGuardAndCache(t *testing.T) {
 	a := New("")
 	a.github.seq = 2
 	stale := githubData{login: "stale"}
-	a.applyGitHubResult(1, stale)
+	a.applyGitHubResult(githubRequest{seq: 1}, githubSource{}, host.GitHubSnapshotResult{}, stale)
 	if a.github.data.login != "" {
 		t.Fatalf("stale result installed: %+v", a.github.data)
 	}
 	fresh := githubData{login: "fresh"}
-	a.applyGitHubResult(2, fresh)
+	a.applyGitHubResult(githubRequest{seq: 2}, githubSource{}, host.GitHubSnapshotResult{}, fresh)
 	if a.github.data.login != "fresh" {
 		t.Fatalf("fresh result dropped: %+v", a.github.data)
 	}
 	a.github.checksOpen = false
-	a.applyGitHubResult(2, githubData{pr: &githubpkg.PullRequest{Number: 1}})
+	a.applyGitHubResult(githubRequest{seq: 2}, githubSource{}, host.GitHubSnapshotResult{}, githubData{pr: &githubpkg.PullRequest{Number: 1}})
 	if !a.github.checksOpen {
 		t.Fatal("a freshly loaded PR did not open its checks")
 	}

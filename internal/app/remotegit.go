@@ -221,7 +221,7 @@ func (a *App) startRemoteGitReposLoad() {
 	a.git.repositories.err = ""
 	a.git.remote.reposBusy = true
 	a.git.remote.started = true
-	hostGit := a.remoteGitHost(target).Git()
+	hostGit := a.remoteHost(target).Git()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
