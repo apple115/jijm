@@ -33,6 +33,12 @@ const (
 // remoteChatOpenTimeout bounds one chat.open on a fresh connection.
 const remoteChatOpenTimeout = 5 * time.Second
 
+// remoteChatRequestTimeout bounds one Call on a live chat link. Panel reads
+// (github.snapshot runs githubLoadTimeout, git.repos and git.status run
+// gitLoadTimeout) are legitimately longer than the client's 10s default, so
+// the link sets its own budget. The sync worker keeps the default.
+const remoteChatRequestTimeout = 120 * time.Second
+
 // remoteRowPrefix marks a live row whose wire id is a chat-document item id.
 // The doc: prefix belongs to document projections; keeping the two apart lets
 // mergeDocRefreshRows prefer the live copy for the same document id.
@@ -357,6 +363,17 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 	return client.Call(ctx, method, params, result)
 }
 
+// remoteChatClientConfig is the dial config for the live chat link. It is the
+// shared pairing config plus this link's longer request budget.
+func remoteChatClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+	cfg, err := remoteClientConfig(record, dialTimeout)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.RequestTimeout = remoteChatRequestTimeout
+	return cfg, nil
+}
+
 // run is the host link's connection loop: dial with backoff, then keep the
 // connection while the active chat changes. A reconnect opens whatever chat
 // is wanted at that moment, so the watch follows the person without a second
@@ -379,7 +396,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 		if !failed {
 			l.postState(remoteChatConnecting, "")
 		}
-		clientCfg, err := remoteClientConfig(l.record, cfg.dialTimeout)
+		clientCfg, err := remoteChatClientConfig(l.record, cfg.dialTimeout)
 		if err != nil {
 			failed = true
 			l.postState(remoteChatOffline, err.Error())
@@ -551,6 +568,9 @@ func (l *remoteChatLink) postOpen(client *remote.Client, gen int) {
 		l.hasVersion = false
 		l.snapshot = remote.ChatSnapshot{}
 		l.client.Store(client)
+		// A chip choice made while the host was offline waits for this
+		// connection. Retry it now, before the next reconcile tick.
+		l.app.flushRemoteChatPermissionModes()
 	})
 }
 
@@ -990,23 +1010,21 @@ func (l *remoteChatLink) latestRunID() string {
 	return ""
 }
 
-// interruptRemoteChatTurn asks the host to interrupt its live run. The run
-// card's own id is not enough: the projection may have rebuilt its run rows,
-// so the newest run in the host's snapshot is the fallback.
+// interruptRemoteChatTurn asks the host to interrupt the chat's current turn
+// in the sidecar that owns it; the host keeps every worker it started, just
+// like the local stop control. No run id is involved: only the host can stop
+// its own chat turn, and its projection already says whether one is running.
 func (a *App) interruptRemoteChatTurn(c *chatState) {
 	link := a.remoteChatLink()
-	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline || !link.projected() {
 		a.appendRemoteNotice(c, "host 未连接，无法中断运行", true)
 		return
 	}
-	runID := a.remoteRunID(link, c)
-	if runID == "" {
-		return
-	}
+	chatID := c.meta.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		if err := link.Call(ctx, "run.interrupt", map[string]any{"run_id": runID}, nil); err != nil {
+		if err := link.Call(ctx, "chat.interrupt", map[string]any{"chat_id": chatID}, nil); err != nil {
 			a.submit(func() { a.appendRemoteNotice(c, "中断运行失败："+err.Error(), true) })
 		}
 	}()

@@ -170,7 +170,7 @@ func TestSidebarEmptyProjectSelectionAndFilteredNewChat(t *testing.T) {
 	}
 }
 
-func TestSidebarProjectFilterKeepsParentsAndLegacyRuns(t *testing.T) {
+func TestSidebarProjectFilterKeepsParentsAndLegacyChats(t *testing.T) {
 	a := New("")
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/app"}, {ID: "p2", Name: "Work", Machine: "workspace", Path: "/srv/work"}}
 	first, second := newChatState("alpha", "p1"), newChatState("beta", "p2")
@@ -178,8 +178,6 @@ func TestSidebarProjectFilterKeepsParentsAndLegacyRuns(t *testing.T) {
 	a.chats = []*chatState{first, second, legacy}
 	a.loadActiveMirror(first)
 	a.runs = []Run{{ID: "legacy-run", Name: "old worker", Terminal: "t7", State: "live"}}
-	// The run row is the subject after the filter clears.
-	a.sidebarView().runsOpen = true
 	tt := ui.NewTester(a.View, 1100, 720)
 	project, _ := tt.Find("sidebar project jijm")
 	child, _ := tt.Find("chat row alpha")
@@ -213,14 +211,8 @@ func TestSidebarProjectFilterKeepsParentsAndLegacyRuns(t *testing.T) {
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
-	if !tt.HasText("run row old worker") || !tt.HasText("chat row legacy chat") || a.sidebarFilter != "" {
-		t.Fatal("clearing the filter lost legacy chats or unlabelled runs")
-	}
-	if err := tt.Click("run row old worker"); err != nil {
-		t.Fatal(err)
-	}
-	if a.selectedRun != "legacy-run" {
-		t.Fatal("unlabelled worker cannot be selected")
+	if !tt.HasText("chat row legacy chat") || a.sidebarFilter != "" {
+		t.Fatal("clearing the filter lost legacy chats")
 	}
 }
 
@@ -252,10 +244,10 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
 	}
 	scroll, _ := tt.Find("sidebar scroll")
-	runsSection, _ := tt.Find("runs section")
-	if scroll.H <= 0 || runsSection.Y <= scroll.Y {
-		t.Fatalf("runs do not follow the project tree in one scroll: scroll=%+v runs=%+v",
-			scroll, runsSection)
+	chatsSection, _ := tt.Find("chats section")
+	if scroll.H <= 0 || chatsSection.Y <= scroll.Y {
+		t.Fatalf("chats do not follow the project tree in one scroll: scroll=%+v chats=%+v",
+			scroll, chatsSection)
 	}
 	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 5000)
 	if err := tt.Click("sidebar project Project p23"); err != nil {

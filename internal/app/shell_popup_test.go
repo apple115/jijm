@@ -29,16 +29,12 @@ func TestShellDrawerSwitchesScopeWithProjectAndChat(t *testing.T) {
 				{ID: "second", Name: "Second", Machine: other, Path: "/second"},
 			}
 			a.selectProject("first")
-			firstHost := machine
-			if firstHost == "" {
-				firstHost = "local"
-			}
 			tt := ui.NewTester(a.View, 1000, 700)
-			if !tt.HasText(firstHost) || !tt.HasText("shell 未连接") {
-				t.Fatalf("idle target missing: %v", tt.Texts())
+			if _, ok := tt.Find("local terminal tab idle"); !ok {
+				t.Fatalf("the local terminal tab is missing: %v", tt.Texts())
 			}
 			release := h.blockRuns()
-			if err := tt.Click("open shell"); err != nil {
+			if err := tt.Click("本地"); err != nil {
 				t.Fatal(err)
 			}
 			h.waitRunEntered()
@@ -71,7 +67,7 @@ func TestShellDrawerSwitchesScopeWithProjectAndChat(t *testing.T) {
 				t.Fatalf("second scope address %q", address)
 			}
 			tt.Frame()
-			if !tt.HasText(secondHost) || !tt.HasText("/second") || !tt.HasText("shell 已连接") {
+			if !tt.HasText("/second") || !tt.HasText("shell 已连接") {
 				t.Fatalf("second scope not shown: %v", tt.Texts())
 			}
 
@@ -115,11 +111,11 @@ func TestShellDrawerHidesWhileStartingAndReconnecting(t *testing.T) {
 	a.selectProject("remote")
 	release := h.blockRuns()
 	tt := ui.NewTester(a.View, 1000, 700)
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	h.waitRunEntered()
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("对话"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -132,7 +128,7 @@ func TestShellDrawerHidesWhileStartingAndReconnecting(t *testing.T) {
 	if a.shell.open {
 		t.Fatal("start reopened the drawer")
 	}
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	releaseAttach := h.blockAttach()
@@ -160,7 +156,7 @@ func TestShellDrawerHidesWhileStartingAndReconnecting(t *testing.T) {
 	if len(specs) != 1 || len(kills) != 0 || len(rms) != 0 {
 		t.Fatalf("hiding restarted/killed shell: specs=%v kills=%v rms=%v", specs, kills, rms)
 	}
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -185,12 +181,12 @@ func TestShellDrawerNativeTerminal(t *testing.T) {
 		return termScreen{term}, nil
 	}
 	tt := ui.NewTester(a.View, 1200, 800)
-	entry, ok := tt.Find("open shell")
-	composer, _ := tt.Find("composer")
-	if !ok || entry.Y < composer.Y+composer.H || entry.X < composer.X {
-		t.Fatalf("entry not below composer: entry=%+v composer=%+v", entry, composer)
+	tab, ok := tt.Find("local terminal tab idle")
+	header, _ := tt.Find("chat header")
+	if !ok || tab.Y < header.Y || tab.Y+tab.H > header.Y+header.H {
+		t.Fatalf("tab not in the header: tab=%+v header=%+v", tab, header)
 	}
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	h.waitFor("live", func() bool { return a.shell.phase == shellLive })
@@ -219,42 +215,41 @@ func TestShellDrawerNativeTerminal(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	wideCols, _ := a.shell.screen.Size()
-	drawer, _ := tt.Find("personal shell drawer")
-	handle, _ := tt.Find("resize shell drawer")
-	tt.Press(handle.X+handle.W/2, handle.Y+2)
-	tt.Move(handle.X+handle.W/2, handle.Y-78)
-	tt.Release(handle.X+handle.W/2, handle.Y-78)
-	tt.Frame()
-	grown, _ := tt.Find("personal shell drawer")
-	if grown.H < drawer.H+79 {
-		t.Fatalf("drag did not grow drawer: before=%+v after=%+v", drawer, grown)
-	}
+	// The terminal fills the chat column and hides the inspector, however
+	// wide the window was before.
 	a.appendUser("检查当前项目目录")
-	a.appendAssistant("shell-preview", "可以继续在上方输入消息。")
+	a.appendAssistant("shell-preview", "可以继续在上方输入内容。")
 	a.draft = "检查测试结果"
 	a.git.open = true
 	a.inspector.tab = inspectorBrowser
 	a.browser.address = "http://localhost:3000"
 	tt.Frame()
-	inspector, _ := tt.Find("inspector pane")
-	drawer, _ = tt.Find("personal shell drawer")
-	if drawer.X+drawer.W > inspector.X || inspector.H < 700 {
-		t.Fatalf("drawer changed inspector layout: drawer=%+v inspector=%+v", drawer, inspector)
+	if _, ok := tt.Find("inspector pane"); ok {
+		t.Fatalf("the inspector returned beside the terminal: %q", tt.Texts())
+	}
+	pane, _ := tt.Find("chat pane")
+	surface, ok := tt.Find("local terminal")
+	if !ok || surface.X < pane.X-1 || surface.X+surface.W > pane.X+pane.W+1 {
+		t.Fatalf("terminal does not fill the chat pane: surface=%+v pane=%+v", surface, pane)
 	}
 	a.git.open = false
 	for _, size := range [][2]int{{620, 480}, {390, 420}, {390, 320}} {
 		tt.SetSize(size[0], size[1])
 		tt.Frame()
 		tt.Frame()
-		drawer, ok := tt.Find("personal shell drawer")
+		surface, ok := tt.Find("local terminal")
 		closeButton, _ := tt.Find("close shell")
-		composer, _ := tt.Find("composer")
-		entry, _ := tt.Find("open shell")
-		message, _ := tt.Find("message")
-		if !ok || drawer.X < 0 || drawer.Y < entry.Y+entry.H || drawer.X+drawer.W > float32(size[0]) ||
-			drawer.Y+drawer.H > float32(size[1])+1 || closeButton.X+closeButton.W > drawer.X+drawer.W ||
-			composer.Y < 0 || composer.Y+composer.H > entry.Y || message.H < 36 {
-			t.Fatalf("drawer unusable at %v: drawer=%+v composer=%+v entry=%+v close=%+v", size, drawer, composer, entry, closeButton)
+		header, _ := tt.Find("chat header")
+		if !ok || surface.X < 0 || surface.Y < header.Y+header.H-1 ||
+			surface.X+surface.W > float32(size[0])+1 ||
+			surface.Y+surface.H > float32(size[1])+1 ||
+			closeButton.X+closeButton.W > surface.X+surface.W {
+			t.Fatalf("terminal unusable at %v: surface=%+v header=%+v close=%+v", size, surface, header, closeButton)
+		}
+		for _, gone := range []string{"composer", "message", "open shell"} {
+			if _, ok := tt.Find(gone); ok {
+				t.Fatalf("the expanded terminal still draws %q at %v: %q", gone, size, tt.Texts())
+			}
 		}
 		cols, rows := a.shell.screen.Size()
 		if cols >= wideCols || cols < 10 || rows < 1 {
@@ -292,12 +287,12 @@ func TestShellDrawerNativeTerminal(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("对话"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	requireFocused(t, tt, "message", "entry collapses drawer")
-	if err := tt.Click("open shell"); err != nil {
+	requireFocused(t, tt, "message", "对话 collapses the terminal")
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

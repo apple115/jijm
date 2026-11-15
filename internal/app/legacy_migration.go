@@ -151,6 +151,8 @@ func (a *App) applyMigratedDocuments() {
 	a.projectSaveSeq++
 	a.chatsLoadSeq++
 	a.chatsLoading = false
+	a.chatsLoadAgain = loadOnce
+	a.chatsLoadAfter = nil
 	a.chatsSaveSeq++
 	a.chatsSaving = false
 

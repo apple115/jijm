@@ -17,9 +17,6 @@ func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.runs = []Run{{ID: "r1", Terminal: "t7", State: "working", Project: "p1", ChatID: chat.meta.ID}}
-	// The artboard tests draw the opened Runs section; the folded default
-	// has its own tests.
-	a.sidebarView().runsOpen = true
 	return a, tt
 }
 
@@ -43,7 +40,7 @@ func TestSidebarSectionsAreIconLed(t *testing.T) {
 	tt.Frame()
 	for _, section := range []struct{ icon, label string }{
 		{"project section icon", "项目"},
-		{"runs section", "运行"},
+		{"chats section", "未分组会话"},
 	} {
 		icon, ok := tt.Find(section.icon)
 		if !ok {
@@ -60,7 +57,7 @@ func TestSidebarSectionsAreIconLed(t *testing.T) {
 			t.Fatalf("%s and %q are not on one row", section.icon, section.label)
 		}
 	}
-	for _, label := range []string{"project section row", "runs section row"} {
+	for _, label := range []string{"project section row", "chats section row"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
@@ -130,15 +127,6 @@ func TestSidebarRowsUseArtboardHeight(t *testing.T) {
 	}
 }
 
-func TestRunRowsShowCwdUnderTheChip(t *testing.T) {
-	a, tt := artboardSidebarFixture(t)
-	a.runs[0].Cwd = "/srv/site"
-	tt.Frame()
-	if !tt.HasText("t7") || !tt.HasText("/srv/site") {
-		t.Fatalf("run chip or cwd missing: %q", tt.Texts())
-	}
-}
-
 func TestComposerSendIsThePrimaryAction(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
@@ -170,11 +158,18 @@ func TestSidebarFilterIsAControl(t *testing.T) {
 	if _, ok := tt.Find("filter"); !ok {
 		t.Fatalf("filter input missing: %q", tt.Texts())
 	}
+	// An empty, unfocused field shows the ⌘K shortcut at its right end.
+	if _, ok := tt.Find("filter shortcut"); !ok {
+		t.Fatalf("idle filter shortcut missing: %q", tt.Texts())
+	}
 }
 
 func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
-	if inspectorHeaderHeight != 42 {
-		t.Fatalf("inspector header height = %v, want 42", inspectorHeaderHeight)
+	if inspectorHeaderHeight != 36 {
+		t.Fatalf("inspector header height = %v, want 36", inspectorHeaderHeight)
+	}
+	if chatHeaderHeight != bandHeight || inspectorHeaderHeight != bandHeight {
+		t.Fatalf("header heights = chat %v, inspector %v, band %v", chatHeaderHeight, inspectorHeaderHeight, bandHeight)
 	}
 	a, tt := artboardSidebarFixture(t)
 	a.git.open = true
@@ -183,27 +178,46 @@ func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
 	if !ok || header.H != inspectorHeaderHeight {
 		t.Fatalf("git header = %+v, want %v high: %q", header, inspectorHeaderHeight, tt.Texts())
 	}
+	chatHeader, ok := tt.Find("chat header")
+	if !ok || chatHeader.Y != header.Y || chatHeader.H != header.H {
+		t.Fatalf("chat header = %+v does not align with git header = %+v", chatHeader, header)
+	}
 }
 
-func TestInspectorTabsUseArtboardMetrics(t *testing.T) {
+func TestToolRailUsesArtboardMetrics(t *testing.T) {
+	if toolRailWidth != 30 {
+		t.Fatalf("tool rail width = %v, want 30", toolRailWidth)
+	}
 	a, tt := artboardSidebarFixture(t)
 	a.git.open = true
 	tt.Frame()
-	toolbar, ok := tt.Find("inspector toolbar")
-	if !ok || toolbar.H != bandHeight {
-		t.Fatalf("inspector toolbar = %+v, want %v high: %q", toolbar, bandHeight, tt.Texts())
+	rail, ok := tt.Find("tool rail")
+	if !ok || rail.W != toolRailWidth {
+		t.Fatalf("tool rail = %+v, want %v wide: %q", rail, toolRailWidth, tt.Texts())
 	}
-	tab, ok := tt.Find("git tab")
-	if !ok || tab.W != 24 || tab.H != 24 {
-		t.Fatalf("git tab = %+v, want 24x24: %q", tab, tt.Texts())
+	button, ok := tt.Find("rail changes")
+	if !ok || button.W != 22 || button.H != 22 {
+		t.Fatalf("rail button = %+v, want 22x22: %q", button, tt.Texts())
+	}
+	for _, label := range []string{
+		"rail changes", "rail history", "rail review", "rail files",
+		"rail tool terminal", "rail tool browser", "rail tool computer",
+		"rail tool capabilities", "rail tool memory", "rail tool github",
+	} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("rail entry %q missing: %q", label, tt.Texts())
+		}
+	}
+	if _, ok := tt.Find("inspector toolbar"); ok {
+		t.Fatalf("the old inspector toolbar still renders: %q", tt.Texts())
 	}
 }
 
-// TestWindowBandHoldsLightsWordmarkAndTabs pins the window's own top
-// band: the sidebar's first cell clears the traffic lights, the chat
-// toolbar starts at the window's top edge, and the inspector's tabs sit
-// over the column they control.
-func TestWindowBandHoldsLightsWordmarkAndTabs(t *testing.T) {
+// TestWindowBandHoldsLightsWordmarkAndHeaders pins the window's one top
+// row: the sidebar's first cell clears the traffic lights, and the chat
+// and tool panes each start with their own 36 DIP header at the window's
+// top edge, with no shared toolbar or tab strip between them.
+func TestWindowBandHoldsLightsWordmarkAndHeaders(t *testing.T) {
 	a, tt := artboardSidebarFixture(t)
 	a.git.open = true
 	tt.SetTitleBar(ui.TitleBar{Height: bandHeight, Left: 62})
@@ -223,13 +237,16 @@ func TestWindowBandHoldsLightsWordmarkAndTabs(t *testing.T) {
 		t.Fatalf("chat header = %+v, want the top %v: %q", header, bandHeight, tt.Texts())
 	}
 	pane, ok := tt.Find("inspector pane")
-	if !ok || pane.Y != bandHeight {
-		t.Fatalf("inspector pane = %+v, want to start below the band: %q", pane, tt.Texts())
+	if !ok || pane.Y != 0 {
+		t.Fatalf("inspector pane = %+v, want to start at the top edge: %q", pane, tt.Texts())
 	}
-	for _, label := range []string{"git tab", "terminal tab", "files tab", "browser tab", "computer tab", "capabilities tab"} {
-		rect, ok := tt.Find(label)
-		if !ok || rect.Y < 0 || rect.Y+rect.H > bandHeight || rect.X < header.X+header.W {
-			t.Fatalf("%s = %+v, want inside the band right of the chat zone %+v: %q", label, rect, header, tt.Texts())
+	gitHeader, ok := tt.Find("git panel header")
+	if !ok || gitHeader.Y != 0 || gitHeader.H != inspectorHeaderHeight {
+		t.Fatalf("git header = %+v, want the top %v: %q", gitHeader, inspectorHeaderHeight, tt.Texts())
+	}
+	for _, label := range []string{"git tabs", "inspector toolbar"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("the old %s row still renders: %q", label, tt.Texts())
 		}
 	}
 	messages, ok := tt.Find("chat messages")
@@ -257,7 +274,10 @@ func TestWindowBandHoldsLightsWordmarkAndTabs(t *testing.T) {
 	}
 }
 
-func TestGitStatShowsOneSummaryLine(t *testing.T) {
+// TestGitHeaderShowsTheSummaryCounts pins the diffstat totals to the one
+// header row: the file count and additions/deletions, with no separate
+// summary row and no per-file diffstat in the body.
+func TestGitHeaderShowsTheSummaryCounts(t *testing.T) {
 	a := gitAppWithEntries(
 		git.Entry{X: "M", Y: " ", Path: "src/server.go"},
 	)
@@ -267,7 +287,20 @@ func TestGitStatShowsOneSummaryLine(t *testing.T) {
 	if tt.HasText(" src/server.go | 10 +++++++---") {
 		t.Fatalf("per-file diffstat still rendered: %q", tt.Texts())
 	}
-	if !tt.HasText("1 file changed, 7 insertions(+), 3 deletions(-)") {
-		t.Fatalf("summary line missing: %q", tt.Texts())
+	if tt.HasText("1 file changed, 7 insertions(+), 3 deletions(-)") {
+		t.Fatalf("the old summary row still renders: %q", tt.Texts())
+	}
+	header, ok := tt.Find("git panel header")
+	if !ok {
+		t.Fatalf("git header missing: %q", tt.Texts())
+	}
+	for _, want := range []string{"1 文件", "+7", "−3"} {
+		rect, ok := tt.Find(want)
+		if !ok {
+			t.Fatalf("header count %q missing: %q", want, tt.Texts())
+		}
+		if rect.Y < header.Y || rect.Y+rect.H > header.Y+header.H {
+			t.Fatalf("header count %q leaves the header row: %+v header=%+v", want, rect, header)
+		}
 	}
 }

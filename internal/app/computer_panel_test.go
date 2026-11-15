@@ -272,16 +272,21 @@ func TestComputerPanelSmoke(t *testing.T) {
 	a, fake, panes := newComputerPanelHarness(t)
 	tt := ui.NewTester(a.View, 1600, 900)
 
-	tab, ok := tt.Find("computer tab")
+	railTools(t, tt)
+	tab, ok := tt.Find("rail tool computer")
 	if !ok {
-		t.Fatalf("computer tab missing: %v", tt.Texts())
+		t.Fatalf("computer tool missing: %v", tt.Texts())
 	}
 	tt.Move(tab.X+tab.W/2, tab.Y+tab.H/2)
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
 	if !tt.HasText("电脑") {
-		t.Fatalf("computer tab tooltip missing: %v", tt.Texts())
+		t.Fatalf("computer tool tooltip missing: %v", tt.Texts())
 	}
+	if err := tt.Click("rail tool computer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 
 	if _, ok := tt.Find("computer window picker"); !ok {
 		t.Fatalf("window picker missing: %v", tt.Texts())
@@ -429,7 +434,7 @@ func TestComputerPanelLeavingTheTabStopsTheMirror(t *testing.T) {
 	if err := tt.Click("computer window 42"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("files tab"); err != nil {
+	if err := tt.Click("rail files"); err != nil {
 		t.Fatal(err)
 	}
 	if a.inspector.tab != inspectorFiles {
@@ -442,7 +447,8 @@ func TestComputerPanelLeavingTheTabStopsTheMirror(t *testing.T) {
 		t.Fatal("leaving the tab kept the panel mirroring")
 	}
 
-	if err := tt.Click("computer tab"); err != nil {
+	railTools(t, tt)
+	if err := tt.Click("rail tool computer"); err != nil {
 		t.Fatal(err)
 	}
 	if a.inspector.tab != inspectorComputer {

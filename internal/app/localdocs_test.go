@@ -768,8 +768,27 @@ func TestLocalDocsClockRollback(t *testing.T) {
 	if latest.Type != "project.upsert" {
 		t.Fatal("no project.upsert op was written")
 	}
-	if latest.HLC.Compare(futureChat) <= 0 {
-		t.Fatalf("project op HLC %+v did not advance past the loaded chat HLC %+v", latest.HLC, futureChat)
+	if latest.HLC.Compare(futureWorkspace) <= 0 {
+		t.Fatalf("project op HLC %+v did not advance past the loaded workspace HLC %+v", latest.HLC, futureWorkspace)
+	}
+
+	// Chat documents now load lazily, so the workspace op above never saw the
+	// chat's stamp. The invariant is per document: writing into the chat
+	// loads it first and stamps the op above the chat's own HLCs.
+	if err := svc.SetChatItemText("abcdef01", "item-1", "after rollback"); err != nil {
+		t.Fatalf("SetChatItemText: %v", err)
+	}
+	var chatLatest doc.Op
+	for _, op := range readChatOpsFile(t, dir, "abcdef01") {
+		if op.Device == svc.DeviceID() {
+			chatLatest = op
+		}
+	}
+	if chatLatest.Type == "" {
+		t.Fatal("no local chat op was written")
+	}
+	if chatLatest.HLC.Compare(futureChat) <= 0 {
+		t.Fatalf("chat op HLC %+v did not advance past the loaded chat HLC %+v", chatLatest.HLC, futureChat)
 	}
 }
 
@@ -945,6 +964,12 @@ func TestLocalDocsSkipsUnreadableChatDoc(t *testing.T) {
 		t.Fatalf("one unreadable chat document blocked the local layer: %v", err)
 	}
 	defer reopened.Close()
+	if reopened.LoadWarning() != nil {
+		t.Fatalf("open reported a load warning before the startup scan: %v", reopened.LoadWarning())
+	}
+	if _, err := reopened.StartupChatExecScan(); err != nil {
+		t.Fatalf("StartupChatExecScan: %v", err)
+	}
 	if reopened.LoadWarning() == nil {
 		t.Fatal("the unreadable chat document was not reported")
 	}

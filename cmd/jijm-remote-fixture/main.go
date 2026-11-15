@@ -801,6 +801,17 @@ func (b *fixtureBackend) Interrupt(runID string) error {
 // canned, so there is no live worker to type the named keys into.
 func (b *fixtureBackend) SendRunKeys(runID string, keys []string) error { return nil }
 
+// InterruptChat implements remote.Backend. The fixture has no live sidecar
+// turn to interrupt, so it only validates the chat id.
+func (b *fixtureBackend) InterruptChat(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.items[chatID]; !ok {
+		return remote.ErrUnknownChat
+	}
+	return nil
+}
+
 // Terminal implements remote.Backend.
 func (b *fixtureBackend) Terminal(runID string) (remote.TerminalText, bool) {
 	b.mu.Lock()

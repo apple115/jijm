@@ -24,7 +24,6 @@ type sidebarProjectGroup struct {
 // sidebarNavItem is one row the filter's arrow keys can open.
 type sidebarNavItem struct {
 	chatID string
-	runID  string
 }
 
 // sidebarViewState is the sidebar's transient state: which projects are
@@ -33,13 +32,9 @@ type sidebarNavItem struct {
 type sidebarViewState struct {
 	collapsed   map[string]bool
 	filterFocus bool
-	// runsOpen is the person's own fold choice for the Runs section. It
-	// starts folded each launch and a search forces the section open
-	// without changing this choice.
-	runsOpen bool
-	nav      []sidebarNavItem
-	navIdx   int
-	navOn    bool
+	nav         []sidebarNavItem
+	navIdx      int
+	navOn       bool
 	// rebind names the row whose context menu asked for a new host; the
 	// picker is anchored to that row's button.
 	rebind hostRebindState
@@ -118,10 +113,7 @@ func (s *sidebarViewState) navAt(item sidebarNavItem) bool {
 	if !ok {
 		return false
 	}
-	if item.chatID != "" {
-		return cur.chatID == item.chatID
-	}
-	return item.runID != "" && cur.runID == item.runID
+	return item.chatID != "" && cur.chatID == item.chatID
 }
 
 // Group only by the saved project ID. Missing project documents and removed
@@ -808,17 +800,14 @@ func (a *App) chatRowStatusGlyph(c *ui.Context, chat *chatState) (sidebarGlyphLa
 	t := c.Theme()
 	title := chat.meta.Title
 	activity, run := a.chatActivityFor(chat)
-	switch activity {
-	case chatRowQuestion:
-		return sidebarGlyph(c, sbQuestion, 16, sidebarIconCell, t.TextMuted,
-			"chat needs answer "+title, "需要你回答"), true, false
-	case chatRowApproval:
-		return sidebarGlyph(c, sbApproval, 16, sidebarIconCell, t.TextMuted,
-			"chat needs approval "+title, "等待批准"), true, false
+	if activity == chatRowQuestion {
+		return sidebarAttentionGlyph(c, "chat needs answer "+title, "需要你回答"), true, false
+	}
+	if activity == chatRowApproval {
+		return sidebarAttentionGlyph(c, "chat needs approval "+title, "等待批准"), true, false
 	}
 	if tip, lost := chatOrchAlert(chat); lost {
-		return sidebarGlyph(c, sbError, 16, sidebarIconCell, t.TextMuted,
-			"chat error "+title, tip), true, false
+		return sidebarAttentionGlyph(c, "chat error "+title, tip), true, false
 	}
 	switch activity {
 	case chatRowBlocked:
@@ -826,8 +815,7 @@ func (a *App) chatRowStatusGlyph(c *ui.Context, chat *chatState) (sidebarGlyphLa
 		if tip == "" {
 			tip = "worker 被阻塞"
 		}
-		return sidebarGlyph(c, sbBlocked, 16, sidebarIconCell, t.TextMuted,
-			"chat blocked "+title, tip), true, false
+		return sidebarAttentionGlyph(c, "chat blocked "+title, tip), true, false
 	case chatRowWorking:
 		return sidebarGlyphLayers{box: sidebarWorkingGlyph(c, sbWorking, 16, sidebarIconCell,
 			t.TextMuted, "chat working "+title, "worker 正在运行", "chat:"+chat.meta.ID)}, false, false
@@ -843,6 +831,14 @@ func (a *App) chatRowStatusGlyph(c *ui.Context, chat *chatState) (sidebarGlyphLa
 			t.TextMuted, "chat working "+title, "编排器正在运行", "side:"+chat.meta.ID)}, false, false
 	}
 	return sidebarGlyphLayers{}, false, true
+}
+
+// sidebarAttentionGlyph is the shared red attention dot in a chat row's
+// leading cell. It is the same glyph and ink as the chat header and the
+// failure rows; the tooltip names the reason.
+func sidebarAttentionGlyph(c *ui.Context, label, tip string) sidebarGlyphLayers {
+	return sidebarGlyph(c, sidebarIconFrames{rest: iconDot, hover: iconDot},
+		6, sidebarIconCell, c.Theme().Danger, label, tip)
 }
 
 // sidebarChatAge is the row's compact age: now, 12m, 1h, 2d. It follows the
@@ -931,13 +927,17 @@ func sidebarChatTip(chat *chatState) string {
 // sidebarFilterPane is the sidebar's search box. Cmd+K hands it the
 // keyboard; with a query in it, the arrows walk the visible conversations
 // and runs, Enter opens one, and Esc clears and hands the keyboard back to
-// the composer. An empty query keeps the arrows for text editing.
+// the composer. An empty query keeps the arrows for text editing. Idle, a
+// ⌘K keycap at its right end takes a click too, and keeps the keyboard
+// reachable while the field is empty; while the field has the keyboard the
+// row's border takes the theme's focus color, since the input itself has no
+// border to ring.
 func (a *App) sidebarFilterPane(c *ui.Context) {
 	t := c.Theme()
 	state := a.sidebarView()
 	var search sidebarGlyphLayers
 	row := ui.Row(c).Label("filter field").Height(30).Gap(7).
-		Margin(10, 10, 2, 10).Padding(0, 8).Radius(7).
+		Margin(8, 8, 4, 8).Padding(0, 8).Radius(6).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		AlignItems(ui.Center)
 	var in ui.Element
@@ -945,7 +945,7 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 		search = sidebarGlyph(c, sbSearch, 12, 12, t.TextMuted, "sidebar search", "过滤")
 		in = ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
 			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).FontSize(12).
-			Placeholder("过滤项目、聊天、运行")
+			Placeholder("过滤项目、聊天")
 		if state.filterFocus {
 			if in.Focused() {
 				state.filterFocus = false
@@ -982,6 +982,15 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 			}
 			return false
 		})
+		// The shortcut stays in reach while the field is idle and the pane
+		// has room for it; a click moves the keyboard there.
+		if a.sidebarFilter == "" && !in.Focused() && a.sidebarWidth >= 200 {
+			key := ui.Text(c, "⌘K").Label("filter shortcut").
+				Font("monospace").FontSize(10.5).TextColor(t.TextMuted).
+				Padding(1, 4).Radius(4).Background(t.Surface).
+				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+			key.OnClick(func() { state.filterFocus = true })
+		}
 		if a.sidebarFilter != "" {
 			clear := ui.ButtonBase(c).Padding(2, 6).Radius(5).Label("clear filter").
 				Tooltip("清空过滤").Children(func() {
@@ -997,8 +1006,11 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 		}
 	})
 	search.fade(row, "filter-search", row.Hovered())
+	// The input paints no border of its own, so the row carries the focus
+	// hint. Focus keeps the theme's accent, which sidebarAppearance leaves
+	// alone while it neutralizes Accent for list selection.
 	if in.Focused() {
-		row.BorderColor(t.Accent)
+		row.BorderColor(t.Focus)
 	}
 }
 
@@ -1010,8 +1022,8 @@ func (a *App) focusComposerFromSidebar() {
 	}
 }
 
-// openSidebarNav opens the row the filter's arrows chose: a chat becomes
-// active, a run is revealed in its chat with its card open.
+// openSidebarNav opens the row the filter's arrows chose: its chat becomes
+// active.
 func (a *App) openSidebarNav() {
 	state := a.sidebarView()
 	item, ok := state.currentNav()
@@ -1026,9 +1038,5 @@ func (a *App) openSidebarNav() {
 			state.collapsed[chat.meta.ProjectID] = false
 			a.selectChat(item.chatID)
 		}
-		return
-	}
-	if item.runID != "" {
-		a.revealRunInChat(item.runID)
 	}
 }

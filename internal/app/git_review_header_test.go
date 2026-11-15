@@ -12,7 +12,7 @@ import (
 
 // TestGitReviewActionBelongsToHeader pins the review entry point to the
 // panel header, not a standalone row in the body: it shares the header
-// band with refresh and close, the body starts directly with the one-page
+// band with the overflow, the body starts directly with the one-page
 // workspace, and opening review hides the action in favor of the review
 // view's own return to Git.
 func TestGitReviewActionBelongsToHeader(t *testing.T) {
@@ -55,17 +55,9 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	if !ok {
 		t.Fatalf("header review action missing: %v", tt.Texts())
 	}
-	refresh, ok := tt.Find("refresh git")
+	overflow, ok := tt.Find("git overflow")
 	if !ok {
-		t.Fatalf("refresh action missing: %v", tt.Texts())
-	}
-	closeButton, ok := tt.Find("close git")
-	if !ok {
-		t.Fatalf("close action missing: %v", tt.Texts())
-	}
-	worktree, ok := tt.Find("worktree")
-	if !ok {
-		t.Fatalf("worktree selector missing: %v", tt.Texts())
+		t.Fatalf("header overflow missing: %v", tt.Texts())
 	}
 	branch, ok := tt.Find(branchText)
 	if !ok {
@@ -76,25 +68,21 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 		t.Fatalf("change list missing: %v", tt.Texts())
 	}
 
-	// The action sits in the header band, after the worktree selector and
-	// before the icon buttons.
+	// Review and the overflow sit in the header band, after the branch.
 	reviewCenter := review.Y + review.H/2
-	refreshCenter := refresh.Y + refresh.H/2
-	if math.Abs(float64(reviewCenter-refreshCenter)) > 1 {
-		t.Fatalf("review action is not in the header band: review=%+v refresh=%+v", review, refresh)
+	overflowCenter := overflow.Y + overflow.H/2
+	if math.Abs(float64(reviewCenter-overflowCenter)) > 1 {
+		t.Fatalf("header controls are not in one band: review=%+v overflow=%+v", review, overflow)
 	}
-	if review.X <= worktree.X || review.X >= refresh.X || refresh.X >= closeButton.X {
-		t.Fatalf("header order wrong: worktree=%+v review=%+v refresh=%+v close=%+v", worktree, review, refresh, closeButton)
+	if review.X <= branch.X || review.X >= overflow.X {
+		t.Fatalf("header order wrong: branch=%+v review=%+v overflow=%+v", branch, review, overflow)
 	}
 
-	// At 389 DIP the header shows every control inside the pane, and the
-	// branch text still has room; an ellipsis is fine.
+	// The header fits every control inside the pane; the branch ellipsizes.
 	for name, r := range map[string]ui.Rect{
 		"branch":   branch,
-		"worktree": worktree,
 		"review":   review,
-		"refresh":  refresh,
-		"close":    closeButton,
+		"overflow": overflow,
 	} {
 		if r.W <= 0 || r.X < 0 || r.X+r.W > 389.5 {
 			t.Fatalf("%s does not fit the 389 DIP header: %+v", name, r)
@@ -102,6 +90,35 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	}
 	if change.Y < review.Y+review.H {
 		t.Fatalf("change list overlaps the header: review=%+v change=%+v", review, change)
+	}
+
+	// Refresh, close and the worktree targets keep their home in the
+	// overflow instead of adding rows or icons to the header.
+	if err := tt.Click("git overflow"); err != nil {
+		t.Fatalf("open overflow: %v", err)
+	}
+	tt.Frame()
+	refresh, ok := tt.Find("refresh git")
+	if !ok {
+		t.Fatalf("refresh action missing from the overflow: %v", tt.Texts())
+	}
+	closeButton, ok := tt.Find("close git")
+	if !ok {
+		t.Fatalf("close action missing from the overflow: %v", tt.Texts())
+	}
+	worktree, ok := tt.Find("worktree " + worktreePath)
+	if !ok {
+		t.Fatalf("worktree target missing from the overflow: %v", tt.Texts())
+	}
+	for name, r := range map[string]ui.Rect{"refresh": refresh, "close": closeButton, "worktree": worktree} {
+		if r.W <= 0 || r.H <= 0 {
+			t.Fatalf("overflow %s row is not rendered: %+v", name, r)
+		}
+	}
+	// The long worktree path stays inside its row rather than widening the
+	// menu past the pane.
+	if worktree.W > 230.5 {
+		t.Fatalf("overflow worktree row is wider than its menu: %+v", worktree)
 	}
 
 	// Opening review still works from the header; the header then hides the
@@ -129,8 +146,12 @@ func TestGitReviewHeaderStartsSinglePage(t *testing.T) {
 	tt := reviewUITester(a, 480)
 	tt.Frame()
 
+	if err := tt.Click("git overflow"); err != nil {
+		t.Fatalf("open overflow: %v", err)
+	}
+	tt.Frame()
 	if _, ok := tt.Find("refresh git"); !ok {
-		t.Fatalf("refresh action missing: %v", tt.Texts())
+		t.Fatalf("refresh action missing from the overflow: %v", tt.Texts())
 	}
 	if _, ok := tt.Find("open git review"); !ok {
 		t.Fatalf("header review action missing: %v", tt.Texts())
@@ -154,7 +175,7 @@ func TestGitReviewHeaderStartsSinglePage(t *testing.T) {
 	if _, ok := tt.Find("git detail"); ok {
 		t.Fatalf("wide workspace still has a detail column: %v", tt.Texts())
 	}
-	if _, ok := tt.Find("git tabs"); !ok {
-		t.Fatalf("single-page tab bar missing: %v", tt.Texts())
+	if _, ok := tt.Find("git tabs"); ok {
+		t.Fatalf("the separate tab row is still rendered: %v", tt.Texts())
 	}
 }

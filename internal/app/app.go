@@ -119,10 +119,14 @@ type ChatItem struct {
 	ToolDetail  string // the command
 	ToolSummary string // shortened tool result
 	// ToolInput is the raw tool_use input kept in the chat document so the
-	// detail and file refs can be recomputed. It is not drawn.
+	// detail and file refs can be recomputed. It is drawn only in an
+	// expanded tool row.
 	ToolInput json.RawMessage
 	ToolDone  bool
 	ToolOK    bool
+	// ToolEnd is when the call's result arrived. With Time it gives the
+	// fold line's duration; it is zero for a call with no recorded finish.
+	ToolEnd time.Time
 	// ToolUnknown marks a replayed call whose transcript has no result.
 	// It is not running, so the view must not spin forever.
 	ToolUnknown bool
@@ -216,17 +220,20 @@ type App struct {
 	restoringSelection bool   // pendingSelect came from the saved settings
 	savedSelection     string // the last run id written to disk
 	selectedIdx        int
-	// runsShown is a.runs under the sidebar filter, and selectedShownIdx
-	// is the chosen row within it (workflow_ui.go).
-	runsShown        []Run
-	selectedShownIdx int
-	runsList         ui.ListState
-	machinesList     ui.ListState
-	chatList         ui.ListState
-	openCards        map[string]*bool
-	toolGroups       map[string]bool
-	fileMore         map[string]bool
-	sidebarWidth     float32
+	machinesList       ui.ListState
+	chatList           ui.ListState
+	openCards          map[string]*bool
+	toolGroups         map[string]bool
+	// lastToolFold is the fold the person opened most recently: Escape
+	// closes it while it is still open. kind names the row that owns key,
+	// so the fold can be described without searching the transcript.
+	lastToolFold toolFoldRef
+	// holdChatList asks the next chat frame to keep the list's place
+	// instead of following its end, as a fold closing under the pointer
+	// removes rows above the footer.
+	holdChatList bool
+	fileMore     map[string]bool
+	sidebarWidth float32
 	// sidebarState is the tree's transient state: folded projects, the
 	// filter's keyboard handoff and its arrow-key choice. It is rebuilt
 	// each frame, so it lives here rather than in a document.
@@ -257,13 +264,16 @@ type App struct {
 	// and chatImageLoading the paths a background decode is reading.
 	// chatImageSem bounds how many of those decodes run at once.
 	// chatImageBudget overrides the byte budget in tests; zero uses the
-	// default. UI thread only.
+	// default. chatImageGen moves when a chat switch releases the caches,
+	// so a decode started before the release cannot install its result.
+	// UI thread only.
 	chatImageCache   map[string]chatImageEntry
 	chatImageOrder   []string
 	chatImageBytes   int
 	chatImageLoading map[string]bool
 	chatImageSem     chan struct{}
 	chatImageBudget  int
+	chatImageGen     uint64
 
 	// chatBlobImages caches decoded pictures restored from chat documents,
 	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list
@@ -414,6 +424,8 @@ type App struct {
 	chatsBaseline     []Chat
 	chatsVersion      uint64
 	chatsLoading      bool
+	chatsLoadAgain    docLoadMode
+	chatsLoadAfter    []func()
 	chatsLoaded       bool
 	chatsSaving       bool
 	chatsDirty        bool
@@ -545,7 +557,6 @@ func New(hcPath string) *App {
 		hcPath:           hcPath,
 		state:            hc.EmptyState(),
 		selectedIdx:      -1,
-		selectedShownIdx: -1,
 		openCards:        make(map[string]*bool),
 		toolGroups:       make(map[string]bool),
 		fileMore:         make(map[string]bool),
@@ -558,7 +569,7 @@ func New(hcPath string) *App {
 		parkWoken:        make(map[string]bool),
 		historyTried:     make(map[string]bool),
 		templates:        make(map[string]*templateCheckState),
-		newWorker:        newWorkerForm{Kind: "claude"},
+		newWorker:        newWorkerForm{Kind: "pi"},
 		projectForm:      projectForm{Machine: "local"},
 		chatImageCache:   make(map[string]chatImageEntry),
 		orchLog:          &sidecarLog{},
@@ -569,10 +580,6 @@ func New(hcPath string) *App {
 		deleteDwell:      260 * time.Millisecond,
 		deleting:         make(map[string]*chatDeleteState),
 	}
-
-	a.runsList.Selected = &a.selectedShownIdx
-	a.runsList.Key = func(i int) any { return a.runsShown[i].ID }
-	a.runsList.Label = func(i int) string { return a.runsShown[i].Title() }
 
 	a.machinesList.Key = func(i int) any { return a.machines[i].Name }
 	a.machinesList.Label = func(i int) string { return a.machines[i].Name }
@@ -849,13 +856,30 @@ func (a *App) reconcileLoop(ctx context.Context) {
 func (a *App) reconcileTick(ctx context.Context) {
 	client := a.hc
 	if client == nil {
+		// A headless host may have no hc connection at all. Its document
+		// still changes through sync, so the chat metadata reconcile must
+		// not depend on terminal.list answering.
+		a.submit(func() {
+			a.refreshChats()
+			a.flushRemoteChatPermissionModes()
+		})
 		return
 	}
 	callCtx, cancel := context.WithTimeout(ctx, listTimeout)
 	result, err := client.List(callCtx)
 	cancel()
 	if err != nil {
-		return // the events stream keeps the UI current
+		// The events stream keeps the UI current; the document list is
+		// independent. A mode written by another replica must still reach
+		// a live sidecar when hc is unavailable.
+		a.submit(func() {
+			if a.hc != client {
+				return
+			}
+			a.refreshChats()
+			a.flushRemoteChatPermissionModes()
+		})
+		return
 	}
 	a.submit(func() {
 		if a.hc != client || result.Seq < a.state.Seq {
@@ -874,6 +898,7 @@ func (a *App) reconcileTick(ctx context.Context) {
 		}
 		a.refreshProjects()
 		a.refreshChats()
+		a.flushRemoteChatPermissionModes()
 	})
 }
 
@@ -1079,13 +1104,6 @@ func (a *App) persistSelection() {
 	id := a.selectedRun
 	a.savedSelection = id
 	queueSettings(func(s *settingsState) { s.SelectedRun = id })
-}
-
-func (a *App) chooseSelectedRun() {
-	if a.selectedShownIdx < 0 || a.selectedShownIdx >= len(a.runsShown) {
-		return
-	}
-	a.revealRunInChat(a.runsShown[a.selectedShownIdx].ID)
 }
 
 // revealRunInChat shows a run where it belongs: the run's own chat becomes
@@ -1310,8 +1328,20 @@ func (a *App) composerSendReady(chat *chatState) (bool, string) {
 
 // composerStopReady says whether the stop control has a live sidecar to
 // interrupt. While one is starting there is nothing to cancel, so the
-// control is disabled rather than silently doing nothing.
+// control is disabled rather than silently doing nothing. A remote chat's
+// turn lives on its host: the link must be online and must have delivered
+// this chat's projection before the control can promise anything.
 func (a *App) composerStopReady(chat *chatState) (bool, string) {
+	if chat != nil && a.chatIsRemote(chat) {
+		l := a.remoteChatLinkForHost(chat.meta.HostID)
+		if l == nil || l.ChatID() != chat.meta.ID || l.State() != remoteChatOnline {
+			return false, "host 未连接，无法中断"
+		}
+		if !l.projected() {
+			return false, "等待 host 同步，无法中断"
+		}
+		return true, "中断 host 上正在运行的任务"
+	}
 	if chat == nil || (chat.orch == nil && a.orch == nil) {
 		return false, "编排器启动中，无法中断"
 	}
@@ -1686,7 +1716,7 @@ func (a *App) startWorker() {
 	}
 	kind := strings.TrimSpace(f.Kind)
 	if kind == "" {
-		kind = "claude"
+		kind = "pi"
 	}
 	a.launch(launchSpec{
 		kind: kind,

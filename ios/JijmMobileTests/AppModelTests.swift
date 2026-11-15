@@ -2002,6 +2002,88 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(client.sent.first?.itemID, queuedID)
     }
 
+    /// The host answers `not_ready` until the document sync lands the queued
+    /// row. That is a retryable refusal: the row must stay queued and a
+    /// bounded backoff must try again without another chat event.
+    func testQueuedFlushRetriesRetryableNotReadyWithoutLosingTheRow() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID,
+            text: "没看懂这个 讲解一下"
+        )
+        let client = FakeJijmClient()
+        client.nextError = JijmClientError(
+            code: "not_ready", message: "host document lacks the item"
+        )
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        model.flushRetryBaseDelay = 0.05
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        XCTAssertTrue(client.sent.isEmpty)
+        XCTAssertEqual(
+            model.messages(for: "chat-a").first?.itemStatus, .pendingSync,
+            "a retryable failure must not delete or clear the queued row"
+        )
+
+        await waitUntil("the backoff retry delivers the queued item") {
+            client.sent.count == 1
+        }
+        XCTAssertEqual(client.sent.first?.itemID, itemID)
+        XCTAssertEqual(client.sent.first?.text, "没看懂这个 讲解一下")
+        XCTAssertEqual(try docs.loadChatItems("chat-a").first { $0.id == itemID }?.exec, nil)
+    }
+
+    /// A completed document sync is the signal the host now holds the row;
+    /// it must trigger an immediate flush instead of waiting for the next
+    /// chat event or the backoff timer.
+    func testSyncCompletionNotificationFlushesQueuedRowsImmediately() async throws {
+        let docs = try openDocs()
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let itemID = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID,
+            text: "没看懂这个 讲解一下"
+        )
+        let client = FakeJijmClient()
+        client.nextError = JijmClientError(code: "not_ready")
+        let model = AppModel(
+            client: client,
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+        // Keep the backoff far away, so only the notification can deliver.
+        model.flushRetryBaseDelay = 60
+
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        XCTAssertTrue(client.sent.isEmpty)
+
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionCompleted,
+            object: nil,
+            userInfo: ["workspaceID": docs.workspaceID]
+        )
+
+        await waitUntil("the sync completion notification flushes the row") {
+            client.sent.count == 1
+        }
+        XCTAssertEqual(client.sent.first?.itemID, itemID)
+    }
+
     func testRetryMessageWritesNextAttemptAndLeavesTheStatus() throws {
         let docs = try openDocs()
         try docs.upsertChat(

@@ -127,21 +127,6 @@ func (a *App) filteredChats() []*chatState {
 	return out
 }
 
-// filteredRuns is the run list under the filter: the address, the run's
-// name, its id and its cwd all count.
-func (a *App) filteredRuns() []Run {
-	if cleanName(a.sidebarFilter) == "" {
-		return a.runs
-	}
-	out := make([]Run, 0, len(a.runs))
-	for _, r := range a.runs {
-		if filterMatch(a.sidebarFilter, r.Terminal, r.Title(), r.ID, r.Cwd) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 // chatRowActivity is what a chat row says about its workers.
 type chatRowActivity int
 
@@ -573,7 +558,7 @@ func (a *App) forgetChatPanels(c *chatState) {
 	for _, item := range c.items {
 		switch item.Kind {
 		case ChatTool:
-			delete(a.toolGroups, item.ID)
+			a.forgetToolFold(item.ID)
 		case ChatAssistant:
 			delete(a.fileMore, item.ID)
 		}

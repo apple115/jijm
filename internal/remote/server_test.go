@@ -66,6 +66,8 @@ type fakeBackend struct {
 	answerErr    error
 	interrupts   []string
 	interruptErr error
+	chatStops    []string
+	chatStopErr  error
 	keyCalls     []keyCall
 	keysErr      error
 	terminals    map[string]TerminalText
@@ -332,6 +334,25 @@ func (b *fakeBackend) Interrupt(runID string) error {
 	}
 	b.interrupts = append(b.interrupts, runID)
 	return nil
+}
+
+func (b *fakeBackend) InterruptChat(chatID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chatStops = append(b.chatStops, chatID)
+	return b.chatStopErr
+}
+
+func (b *fakeBackend) setChatInterruptErr(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.chatStopErr = err
+}
+
+func (b *fakeBackend) chatInterruptCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.chatStops...)
 }
 
 func (b *fakeBackend) SendRunKeys(runID string, keys []string) error {
@@ -1146,6 +1167,45 @@ func TestServerApprovalNewChatInterrupt(t *testing.T) {
 	_, _, _, _, interrupts := backend.calls()
 	if len(interrupts) != 1 || interrupts[0] != "run-1" {
 		t.Fatalf("interrupts = %v", interrupts)
+	}
+}
+
+func TestServerChatInterrupt(t *testing.T) {
+	srv, backend, device, certPEM := newTestServer(t)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "chat.interrupt", map[string]any{"chat_id": "chat-1"})
+	if !resp.OK || resp.Error != nil {
+		t.Fatalf("chat.interrupt failed: ok=%v error=%+v", resp.OK, resp.Error)
+	}
+	if string(resp.Result) != "{}" {
+		t.Fatalf("chat.interrupt result = %s, want {}", resp.Result)
+	}
+	if calls := backend.chatInterruptCalls(); len(calls) != 1 || calls[0] != "chat-1" {
+		t.Fatalf("chat interrupt calls = %v", calls)
+	}
+
+	// A missing chat id is a bad request and never reaches the backend.
+	for _, params := range []map[string]any{{}, {"chat_id": ""}} {
+		resp = client.request(t, "chat.interrupt", params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("params %+v response = %+v", params, resp)
+		}
+	}
+	if calls := backend.chatInterruptCalls(); len(calls) != 1 {
+		t.Fatalf("rejected interrupts reached the backend: %v", calls)
+	}
+
+	// Backend errors map onto the protocol codes like chat.send.
+	backend.setChatInterruptErr(ErrNotReady)
+	resp = client.request(t, "chat.interrupt", map[string]any{"chat_id": "chat-1"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "not_ready" {
+		t.Fatalf("not ready response = %+v", resp)
+	}
+	backend.setChatInterruptErr(ErrUnknownChat)
+	resp = client.request(t, "chat.interrupt", map[string]any{"chat_id": "chat-1"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unknown_chat" {
+		t.Fatalf("unknown chat response = %+v", resp)
 	}
 }
 

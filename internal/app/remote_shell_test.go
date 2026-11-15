@@ -28,6 +28,7 @@ func (f *remotePanelTestFixture) shellTree() *ui.Tester {
 	var tt *ui.Tester
 	f.ui.do(f.t, func() {
 		tt = ui.NewTester(func(c *ui.Context) {
+			f.app.syncShellSurface()
 			f.app.shellEntry(c)
 			f.app.shellDrawerView(c)
 		}, 900, 800)
@@ -192,6 +193,47 @@ func TestRemoteShellScreenTakesTypedTextFromTheWindow(t *testing.T) {
 	}
 }
 
+// TestRemoteShellCompositionIsTakenAndCommitted is the guard for the fix: an
+// input method composes before it commits, and the window's surface discards a
+// composition the focused element refuses, so the screen must take the
+// composition for the text to reach the host.
+func TestRemoteShellCompositionIsTakenAndCommitted(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.backend.setShell(connectedShell())
+	f.online()
+
+	tt := f.shellTree()
+	f.openRemoteShell(tt)
+	if !tt.Focused("remote shell terminal") {
+		t.Fatal("the remote shell did not take the keyboard")
+	}
+
+	f.ui.do(t, func() { tt.Compose("ni", 2) })
+	var preedit string
+	f.ui.do(t, func() { preedit = f.app.shell.remote.preedit })
+	if preedit != "ni" {
+		t.Fatalf("the composition is %q, want the input method's preedit shown", preedit)
+	}
+	f.shellFrame(tt)
+	if !tt.HasText("shell bootni") {
+		t.Fatalf("the drawer does not show the composition at the prompt: %v", tt.Texts())
+	}
+
+	f.shellType(tt, "你")
+	f.shellFrame(tt)
+	waitFor(t, "the committed composition as one shell.input", 10*time.Second, func() bool {
+		return len(f.backend.shellInputs()) == 1
+	})
+	input := f.backend.shellInputs()[0]
+	if input.Text != "你" || input.Enter {
+		t.Fatalf("the committed composition sent %+v, want one text batch", input)
+	}
+	f.ui.do(t, func() { preedit = f.app.shell.remote.preedit })
+	if preedit != "" {
+		t.Fatalf("the committed composition left preedit %q", preedit)
+	}
+}
+
 // TestRemoteShellStartButtonStartsHostShell: with no shell on the host the
 // drawer offers start, and pressing it asks the host to start one.
 func TestRemoteShellStartButtonStartsHostShell(t *testing.T) {
@@ -323,8 +365,9 @@ func TestRemoteShellExitedStateOffersWorkingStart(t *testing.T) {
 	})
 }
 
-// TestRemoteShellLocalChatUsesLocalDrawer is the guard: a local chat keeps
-// today's drawer, and the remote projection is stopped.
+// TestRemoteShellLocalChatUsesLocalDrawer is the guard: a local chat has no
+// remote drawer (its shell is the header tab), and the remote projection is
+// stopped.
 func TestRemoteShellLocalChatUsesLocalDrawer(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.backend.setShell(connectedShell())
@@ -346,8 +389,13 @@ func TestRemoteShellLocalChatUsesLocalDrawer(t *testing.T) {
 		f.ui.do(t, func() { link = f.app.shell.remote.link })
 		return link == nil
 	})
-	if !tt.HasText("local") {
-		t.Fatalf("the local chat's drawer does not name the local shell: %v", tt.Texts())
+	if f.shellFind(tt, "personal shell drawer") || f.shellFind(tt, "open shell") {
+		t.Fatalf("a local chat still draws the remote shell: %v", tt.Texts())
+	}
+	var open bool
+	f.ui.do(t, func() { open = f.app.shell.open })
+	if open {
+		t.Fatal("the remote drawer stayed open on a local chat")
 	}
 	var live bool
 	f.ui.do(t, func() { live = f.app.shell.remote.live })

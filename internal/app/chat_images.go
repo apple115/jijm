@@ -37,7 +37,7 @@ const (
 	// many files; without eviction the cache only ever grows. The byte
 	// budget counts decoded pixels too, not only the files.
 	chatImageCacheMaxEntries = 64
-	chatImageCacheMaxBytes   = 256 << 20
+	chatImageCacheMaxBytes   = 64 << 20
 
 	// chatImageDecodeWorkers bounds decodes that run at once. Scrolling a
 	// conversation can name dozens of pictures in one frame; decoding all
@@ -258,18 +258,45 @@ func (a *App) startChatImageLoad(path string, size int64, mod time.Time) {
 	}
 	sem := a.chatImageSem
 	a.chatImageLoading[path] = true
+	gen := a.chatImageGen
 	go func() {
 		sem <- struct{}{}
 		entry := decodeChatImage(path, size, mod)
 		<-sem
-		a.submit(func() {
-			delete(a.chatImageLoading, path)
-			a.putChatImageCache(path, entry)
-			if errors.Is(entry.err, errImagePixels) {
-				a.notify(filepath.Base(path)+"："+errImagePixels.Error(), true)
-			}
-		})
+		a.submit(func() { a.installChatImageLoad(path, gen, entry) })
 	}()
+}
+
+// installChatImageLoad lands one background decode on the UI thread. A
+// release that happened while the decode ran (a chat switch) invalidates it:
+// the result is dropped and the new chat's frames ask for their own paths.
+func (a *App) installChatImageLoad(path string, gen uint64, entry chatImageEntry) {
+	if gen != a.chatImageGen {
+		return
+	}
+	delete(a.chatImageLoading, path)
+	a.putChatImageCache(path, entry)
+	if errors.Is(entry.err, errImagePixels) {
+		a.notify(filepath.Base(path)+"："+errImagePixels.Error(), true)
+	}
+}
+
+// releaseChatImageCaches empties both decoded picture caches when the shown
+// chat changes. The byte budgets alone would let pictures from every visited
+// chat accumulate; releasing on a switch gives the memory back deterministically.
+// The failure throttle is kept: a broken file stays broken across a switch.
+func (a *App) releaseChatImageCaches() {
+	a.chatImageCache = make(map[string]chatImageEntry)
+	a.chatImageOrder = nil
+	a.chatImageBytes = 0
+	a.chatImageLoading = make(map[string]bool)
+	a.chatBlobImages = make(map[string]chatBlobImageEntry)
+	a.chatBlobImageOrder = nil
+	a.chatBlobImageBytes = 0
+	a.chatBlobImageLoading = make(map[string]bool)
+	a.chatBlobImageWaiting = make(map[string]bool)
+	a.chatImageGen++
+	a.chatBlobImageGen++
 }
 
 // decodeChatImage reads and decodes one file. It runs off the UI thread.

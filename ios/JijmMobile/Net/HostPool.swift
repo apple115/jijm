@@ -421,6 +421,13 @@ final class HostPool {
         coordinator.connectionBecameReady()
     }
 
+    /// A workspace id mismatch is only a hard refusal when local content
+    /// cannot safely join the host's workspace: more than one paired host
+    /// (v1 never merges two workspaces), or content owned by another host.
+    /// A single-host phone whose content belongs to that host lets
+    /// `SyncSession` adopt the host workspace; `LocalDocs` journals any
+    /// queued message and refuses with an exact reason when it cannot
+    /// preserve one.
     private func syncTargetAllowed(_ connection: HostConnection) -> Bool {
         guard let docs else { return false }
         guard let target = connection.pairing.workspaceID, !target.isEmpty else {
@@ -429,15 +436,53 @@ final class HostPool {
         }
         if target == docs.workspaceID { return true }
         let snapshot = docs.workspaceSnapshot()
-        let hasLocalContent = !snapshot.chats.isEmpty || !snapshot.projects.isEmpty
+        let hasLocalContent = snapshot.chats.contains { !$0.value.deleted }
+            || snapshot.projects.contains { !$0.value.deleted }
         guard hasLocalContent else { return true }
-        if mismatchNoticed.insert(connection.id).inserted {
-            onNotice?(SyncNotice("工作区不匹配，请重新生成配对链接"))
-            ConnectionLog.shared.error(
-                "host pool skipped sync host=\(connection.id) workspace mismatch"
-            )
+
+        let refusal: String?
+        if pairings.count > 1 {
+            refusal = "工作区不匹配：手机已配对多个 host，自动合并会混入其他 host 的内容；请重新生成配对链接"
+        } else if !localContentBelongsToHost(
+            connection.pairing.hostKey,
+            snapshot: snapshot,
+            deviceID: docs.deviceID
+        ) {
+            refusal = "工作区不匹配：本地对话或项目属于其他 host，不能自动合并；请重新生成配对链接"
+        } else {
+            refusal = nil
         }
-        return false
+        if let refusal {
+            if mismatchNoticed.insert(connection.id).inserted {
+                onNotice?(SyncNotice(refusal))
+                ConnectionLog.shared.error(
+                    "host pool skipped sync host=\(connection.id) workspace mismatch reason=\(refusal)"
+                )
+            }
+            return false
+        }
+        ConnectionLog.shared.info(
+            "host pool adopting host workspace=\(target) local=\(docs.workspaceID) host=\(connection.id)"
+        )
+        return true
+    }
+
+    /// True when every live local chat and project belongs to this phone, is
+    /// unbound, or belongs to the paired host. Content bound to another host
+    /// must never be folded into this host's workspace.
+    private func localContentBelongsToHost(
+        _ hostKey: String,
+        snapshot: WorkspaceDoc,
+        deviceID: String
+    ) -> Bool {
+        func ownedByThisHost(_ hostID: String) -> Bool {
+            hostID.isEmpty || hostID == hostKey || hostID == deviceID
+        }
+        return snapshot.chats.values.allSatisfy {
+            $0.deleted || ownedByThisHost($0.hostId)
+        } && snapshot.projects.values.allSatisfy {
+            $0.deleted || ownedByThisHost($0.hostId)
+        }
     }
 
     private func resolvedLastUsedID() -> String? {

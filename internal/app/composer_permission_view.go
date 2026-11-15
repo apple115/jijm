@@ -20,20 +20,15 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 	t, s := c.Theme(), &chat.composer
 	label, tip := permissionModeStatus(chat)
 	chip := ui.ButtonBase(c.Key("permission chip")).KeepFocus().Label("chat permission").
-		Tooltip(tip).Padding(5, 7).Radius(6).Gap(5)
+		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 		if chat.modePending {
 			a.spinner(c, "permission pending", t.TextMuted)
 		} else if chat.modeError != "" {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-		} else {
-			ui.Icon(c, iconDown).FontSize(9).TextColor(t.TextMuted)
+			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
-	if chip.Hovered() || s.permissionOpen {
-		chip.Background(t.SurfaceHover)
-	}
 	if chip.Clicked() {
 		s.permissionOpen = !s.permissionOpen
 		s.restoreFocus = true

@@ -1628,8 +1628,14 @@ func (a *App) projectModalRow(c *ui.Context, p Project) {
 			ui.Column(c).Gap(5).MinWidth(0).Grow(1).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, p.Name).FontSize(13).TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
-					ui.Text(c, hostText).FontSize(12).TextColor(t.TextMuted).
+					host := ui.Text(c, hostText).FontSize(12).TextColor(t.TextMuted).
 						SingleLine().MaxWidth(hostWidth).Tooltip(hostTip)
+					// "local" also names the composer's host; give this
+					// row's copy its own accessibility handle so it stays
+					// scoped to the project.
+					if hostText == "local" {
+						host.Label("project host " + p.Name)
+					}
 				})
 				ui.Text(c, p.Path).FontSize(12).TextColor(t.TextMuted).
 					Font("monospace").SingleLine().MinWidth(0).Tooltip(p.Path)

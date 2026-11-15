@@ -159,18 +159,16 @@ func TestRound3EscapeFromMenusAndManagersKeepsDraft(t *testing.T) {
 	}
 	a.draft = "Draft with attachment"
 	tt.Frame()
-	// The capability manager is an inspector tab now: entering it keeps the
-	// composer's draft and attachments, and switching back to Git resumes
-	// typing.
-	if err := tt.Click("capabilities tab"); err != nil {
-		t.Fatal(err)
-	}
+	// The capability manager lives in the rail's overflow now: entering it
+	// keeps the composer's draft and attachments, and switching back to Git
+	// resumes typing.
+	enterCapabilityRail(t, tt)
 	waitCallback(t, posted)
 	tt.Frame()
 	if !a.capabilities.open || a.capabilities.chatID != chat.meta.ID || a.capabilities.scope.Path != "/fixture/current" {
-		t.Fatalf("capability tab followed the worker: %+v", a.capabilities)
+		t.Fatalf("capability tool followed the worker: %+v", a.capabilities)
 	}
-	if err := tt.Click("git tab"); err != nil {
+	if err := tt.Click("rail changes"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

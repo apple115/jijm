@@ -1,7 +1,9 @@
 package app
 
 import (
+	"fmt"
 	"sort"
+	"strings"
 
 	"jijm/internal/doc"
 )
@@ -72,6 +74,12 @@ func (s *localDocsService) chatExecCandidates(chatID string) (items []chatExecIt
 	if s.closed {
 		return nil, false, errLocalDocsClosed
 	}
+	return s.chatExecCandidatesLocked(chatID)
+}
+
+// chatExecCandidatesLocked is chatExecCandidates under the service lock, so
+// the startup scan can share the same runnable-item rule (design 5.3).
+func (s *localDocsService) chatExecCandidatesLocked(chatID string) (items []chatExecItem, bound bool, err error) {
 	if !s.chatExecBoundLocked(chatID) {
 		return nil, false, nil
 	}
@@ -240,6 +248,70 @@ func (s *localDocsService) execChatIDs() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// StartupChatExecScan is the open-time walk of the chat documents: it turns
+// every running item this host owns into interrupted, reports documents that
+// cannot be read, and returns the chats that still have runnable items for
+// the executor pump. Documents load one at a time through chatDocLocked, so
+// the resident set never exceeds maxLoadedChatDocs even here (design 5.3).
+func (s *localDocsService) StartupChatExecScan() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errLocalDocsClosed
+	}
+	chatIDs, err := localChatDocIDs(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]string, 0)
+	var unreadable []string
+	var firstErr error
+	for _, chatID := range chatIDs {
+		if meta := s.workspace.Chats[chatID]; meta != nil && meta.Deleted {
+			continue
+		}
+		if !s.chatExecRecoverableLocked(chatID) {
+			// Another host owns this chat's execution; this device must not
+			// rewrite its running state (spec 9).
+			continue
+		}
+		chat, err := s.chatDocLocked(chatID)
+		if err != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", chatID, err))
+			continue
+		}
+		for itemID, item := range chat.Items {
+			if item.Exec == nil || item.Exec.State != "running" {
+				continue
+			}
+			err := s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
+				ItemID: itemID, State: "interrupted", HostID: s.deviceID,
+				Attempt: item.Exec.Attempt,
+			})
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		items, bound, err := s.chatExecCandidatesLocked(chatID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if bound && len(items) > 0 {
+			candidates = append(candidates, chatID)
+		}
+	}
+	if len(unreadable) > 0 {
+		// One damaged chat must not take down the workspace and every other
+		// chat. The document stays out of s.chats, so a later access still
+		// reports the error instead of starting an empty replacement.
+		s.loadWarning = fmt.Errorf("app: unreadable chat documents: %s", strings.Join(unreadable, "; "))
+	}
+	return candidates, firstErr
 }
 
 // chatMeta returns one live chat row as the UI uses it.

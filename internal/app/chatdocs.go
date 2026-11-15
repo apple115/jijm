@@ -90,6 +90,9 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 	if value, ok := docBoolField(item, "tool_unknown"); ok {
 		out.ToolUnknown = value
 	}
+	if value, ok := docIntField(item, "tool_end_ms"); ok && value > 0 {
+		out.ToolEnd = time.UnixMilli(int64(value))
+	}
 	if value, ok := docBoolField(item, "is_err"); ok {
 		out.IsErr = value
 	}
@@ -339,34 +342,11 @@ func (s *localDocsService) SetChatItemExec(chatID, itemID, state, hostID string,
 
 // MarkRunningItemsInterrupted turns every running item into interrupted at
 // startup: the sidecar generation that owned it is gone, and the person must
-// press retry instead of the host silently running it twice (spec 9).
+// press retry instead of the host silently running it twice (spec 9). It is
+// the recovery half of the startup scan.
 func (s *localDocsService) MarkRunningItemsInterrupted() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return errLocalDocsClosed
-	}
-	var firstErr error
-	for chatID, chat := range s.chats {
-		if !s.chatExecRecoverableLocked(chatID) {
-			// Another host owns this chat's execution; this device must not
-			// rewrite its running state (spec 9).
-			continue
-		}
-		for itemID, item := range chat.Items {
-			if item.Exec == nil || item.Exec.State != "running" {
-				continue
-			}
-			err := s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
-				ItemID: itemID, State: "interrupted", HostID: s.deviceID,
-				Attempt: item.Exec.Attempt,
-			})
-			if err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	return firstErr
+	_, err := s.StartupChatExecScan()
+	return err
 }
 
 // ChatItemExec reports whether a chat document holds an item and its exec
@@ -428,6 +408,12 @@ func (s *localDocsService) appendChatOpLocked(chatID, typ string, payload any) e
 	}
 	s.noteChatOpLocked(chatID, op)
 	s.maybeCompactChatLocked(chatID)
+	switch typ {
+	case "item.exec", "item.retry":
+		// The blob wait index is derived from exec state; keep it in step
+		// while the document is resident (design 5.5).
+		s.reindexChatBlobWaitsLocked(chatID)
+	}
 	return nil
 }
 
@@ -458,6 +444,9 @@ func chatItemDocFields(item ChatItem) map[string]any {
 		}
 		if item.ToolUnknown {
 			fields["tool_unknown"] = true
+		}
+		if !item.ToolEnd.IsZero() {
+			fields["tool_end_ms"] = item.ToolEnd.UnixMilli()
 		}
 	case ChatNotice:
 		if item.IsErr {

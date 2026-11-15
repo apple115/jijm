@@ -44,6 +44,11 @@ func navigationAnchors(rows []chatRow) []chatNavigationAnchor {
 		if len(row.tools) != 0 || item.Kind != ChatUser || item.ID == "" {
 			continue
 		}
+		// A parked wait is the supervisor waking the chat, not a person's
+		// turn; it gets no navigation mark and no raw protocol in its tip.
+		if _, ok := chatParkedEventOf(item.Text); ok {
+			continue
+		}
 		text := navigationQuestion(item.Text)
 		if text == "" && len(item.Images) == 0 {
 			continue
@@ -173,13 +178,24 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	first, last := a.chatList.Visible()
 	current := currentNavigationAnchor(anchors, first, last, a.chatList.AtEnd())
 	chatID := a.activeChatID
+	// The ruler shares the floating tool card's column and continues right
+	// under it, so the two read as one stack at the thread's right edge. It
+	// lives inside the list, whose top is the search bar's bottom when that
+	// bar is open.
+	top := toolRailInset + toolRailCardHeight + toolRailInset
+	if a.inspector.railHidden {
+		top = toolRailInset + toolRailWidth + toolRailInset
+	}
+	if a.chatSearch.open {
+		top -= chatSearchBarHeight
+	}
 	ui.Column(c.Key("chat-navigation:" + chatID)).Label("chat navigation").
-		Absolute().Right(0).Top(16).Bottom(16).Width(28).MaxHeight(480).
-		MarginY(ui.Auto).Center().Children(func() {
+		Absolute().Right(toolRailInset).Top(top).Bottom(16).Width(toolRailWidth).MaxHeight(480).
+		AlignItems(ui.Center).Children(func() {
 		for _, index := range navigationWindow(len(anchors), current) {
 			anchor := anchors[index]
 			button := ui.ButtonBase(c.Key(anchor.key)).Label("chat turn " + anchor.key).
-				Tooltip(anchor.tip).FontSize(12).Width(28).Height(12).MinHeight(0).Shrink(1).KeepFocus()
+				Tooltip(anchor.tip).FontSize(12).Width(toolRailWidth).Height(12).MinHeight(0).Shrink(1).KeepFocus()
 			color, width, thickness := t.TextMuted, float32(16), float32(0.5)
 			if index == current {
 				color, width, thickness = t.Text, 22, 0.5

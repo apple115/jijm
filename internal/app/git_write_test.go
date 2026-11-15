@@ -267,6 +267,7 @@ func TestGitCommitDialogOpensOnlyWithStagedContent(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
+	openGitOverflow(t, tt)
 	if _, ok := tt.Find("commit staged changes"); !ok {
 		t.Fatalf("commit control missing: %v", tt.Texts())
 	}
@@ -354,6 +355,7 @@ func TestGitStashConfirmsAndRunsPush(t *testing.T) {
 	a, exec, posted := gitWriteFixture(t)
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
+	openGitOverflow(t, tt)
 	if _, ok := tt.Find("stash changes"); !ok {
 		t.Fatalf("stash control missing: %v", tt.Texts())
 	}

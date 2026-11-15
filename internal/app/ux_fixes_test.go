@@ -7,42 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestSidebarRunClickRevealsItsOwnChatAndCard is the sidebar half of a
-// notification reveal: a run owned by a background chat must switch to that
-// chat and open its card, not select the run behind another conversation.
-func TestSidebarRunClickRevealsItsOwnChatAndCard(t *testing.T) {
-	settingsFile(t)
-	a := New("")
-	first := newChatState("first chat", "")
-	second := newChatState("second chat", "")
-	a.chats = []*chatState{first, second}
-	a.activeChatID = first.meta.ID
-	a.loadActiveMirror(first)
-	a.runs = []Run{{ID: "r1", ChatID: second.meta.ID, Terminal: "t7", Name: "worker",
-		State: "live", Status: "done", Turn: 1}}
-	a.syncChats()
-	a.sidebarView().runsOpen = true
-
-	tt := ui.NewTester(a.View, 1100, 720)
-	if a.activeChatID != first.meta.ID {
-		t.Fatalf("active chat before click = %q", a.activeChatID)
-	}
-	if err := tt.Click("run row worker"); err != nil {
-		t.Fatal(err)
-	}
-	if a.activeChatID != second.meta.ID {
-		t.Fatalf("sidebar click left chat %q active, want the run's own %q",
-			a.activeChatID, second.meta.ID)
-	}
-	if a.selectedRun != "r1" || !a.cardOpen("r1") {
-		t.Fatalf("run selection = %q, card open %v", a.selectedRun, a.cardOpen("r1"))
-	}
-	tt.Frame()
-	if !tt.HasText("refresh worker screen") {
-		t.Fatalf("the revealed card did not open: %q", tt.Texts())
-	}
-}
-
 // TestSidebarProjectChatsSortByRecency puts recent conversations first
 // inside each project group, with Created as the fallback for an old
 // document and the id as the tiebreak.
@@ -129,13 +93,13 @@ func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 	if !ok {
 		t.Fatalf("project icon missing: %q", tt.Texts())
 	}
-	runsIcon, ok := tt.Find("runs section")
+	chatsIcon, ok := tt.Find("chats section")
 	if !ok {
-		t.Fatal("runs icon missing")
+		t.Fatal("chats icon missing")
 	}
-	if math.Abs(float64(icon.X-runsIcon.X)) > 0.5 {
-		t.Fatalf("project icon at %.1f, runs icon at %.1f: the headers do not share a left edge",
-			icon.X, runsIcon.X)
+	if math.Abs(float64(icon.X-chatsIcon.X)) > 0.5 {
+		t.Fatalf("project icon at %.1f, chats icon at %.1f: the headers do not share a left edge",
+			icon.X, chatsIcon.X)
 	}
 	button, _ := tt.Find("project section")
 	if icon.X > button.X+button.W/2 {
@@ -228,37 +192,20 @@ func TestEmptyChatShowsGuidanceAndComposerPlaceholder(t *testing.T) {
 	}
 }
 
-// TestRunsSectionOrdersActionNeededFirst orders the sidebar for a
+// TestWorkerCountLineOrdersActionNeededFirst orders the workers for a
 // supervisor: blocked before working before the rest, newest first within a
-// rank, with the filter still narrowing the list.
-func TestRunsSectionOrdersActionNeededFirst(t *testing.T) {
-	a := New("")
-	a.sidebarFilter = "keep-"
-	a.runs = []Run{
+// rank.
+func TestWorkerCountLineOrdersActionNeededFirst(t *testing.T) {
+	runs := []Run{
 		{ID: "done", Terminal: "t1", Name: "keep-done", State: "live", Status: "done", CreatedMS: 500},
-		{ID: "hidden", Terminal: "t2", Name: "hidden", State: "live", Status: "blocked", CreatedMS: 999},
 		{ID: "working", Terminal: "t3", Name: "keep-working", State: "live", Status: "working", CreatedMS: 100},
 		{ID: "blocked-old", Terminal: "t4", Name: "keep-blocked-old", State: "live", Status: "blocked", CreatedMS: 100},
 		{ID: "blocked-new", Terminal: "t5", Name: "keep-blocked-new", State: "live", Status: "blocked", CreatedMS: 300},
 	}
-	tt := ui.NewTester(a.View, 1100, 720)
-
 	want := []string{"keep-blocked-new", "keep-blocked-old", "keep-working", "keep-done"}
-	lastY := float32(-1)
-	for _, name := range want {
-		row, ok := tt.Find("run row " + name)
-		if !ok {
-			t.Fatalf("%s missing: %q", name, tt.Texts())
+	for i, r := range sidebarRuns(runs) {
+		if r.Name != want[i] {
+			t.Fatalf("order %d = %q, want %q", i, r.Name, want[i])
 		}
-		if row.Y <= lastY {
-			t.Fatalf("%s at Y=%.1f is not below the previous run at %.1f", name, row.Y, lastY)
-		}
-		lastY = row.Y
-	}
-	if _, ok := tt.Find("run row hidden"); ok {
-		t.Fatal("the sidebar filter stopped narrowing the runs")
-	}
-	if _, ok := tt.Find("blocked runs count"); !ok {
-		t.Fatal("the blocked count is missing next to the section count")
 	}
 }

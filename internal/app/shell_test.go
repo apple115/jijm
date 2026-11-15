@@ -387,7 +387,7 @@ func TestShellStartsOnProjectTarget(t *testing.T) {
 	}
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"personal shell drawer", "box", "/srv/app", "restart shell", "close shell"} {
+	for _, want := range []string{"local terminal", "box", "/srv/app", "restart shell", "close shell"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}
@@ -501,8 +501,7 @@ func TestShellKeepsRunningAcrossTabsAndSelection(t *testing.T) {
 
 // A project's shell survives a switch away: the local stream and screen
 // close, the hc terminal keeps its address, and returning asks hc for it
-// before attaching again. The entry and drawer only ever describe the
-// active scope.
+// before attaching again. The tab only ever describes the active scope.
 func TestShellParksPerProjectAndReattachesOnReturn(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -540,11 +539,11 @@ func TestShellParksPerProjectAndReattachesOnReturn(t *testing.T) {
 	// its own target; nothing shows or starts A's shell.
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	if _, ok := tt.Find("shell entry target boxb"); !ok {
-		t.Fatalf("entry does not preview B: %v", tt.Texts())
+	if _, ok := tt.Find("local terminal tab idle"); !ok {
+		t.Fatalf("the local terminal tab is missing: %v", tt.Texts())
 	}
-	if _, ok := tt.Find("shell entry target boxa"); ok {
-		t.Fatal("entry still names A's machine")
+	if _, ok := tt.Find("open shell"); ok {
+		t.Fatalf("a local chat still draws the old shell entry: %v", tt.Texts())
 	}
 	if host, cwd := a.shellDisplayTarget(); host != "boxb" || cwd != "/proj/b" {
 		t.Fatalf("display target %s:%s, want B", host, cwd)
@@ -1557,7 +1556,7 @@ func TestShellFailureShowsErrorAndRetries(t *testing.T) {
 
 func TestShellWithoutHCIsAnErrorState(t *testing.T) {
 	a := New("")
-	a.shell.open = true
+	a.openShellPanel()
 	a.startShell()
 	if a.shell.phase != shellFailed || !strings.Contains(a.shell.err, "hc") {
 		t.Fatalf("phase %d err %q", a.shell.phase, a.shell.err)
@@ -1602,7 +1601,7 @@ func TestShellTerminalIsNotARun(t *testing.T) {
 	}
 }
 
-// The entry opens the personal popup without changing the inspector.
+// The header tab opens the personal shell without changing the inspector.
 func TestComposerShellButtonOpensPopup(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -1610,12 +1609,12 @@ func TestComposerShellButtonOpensPopup(t *testing.T) {
 	a.inspector.tab = inspectorGit
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("open shell button: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("本地 tab: %v", err)
 	}
 
-	if !a.shell.open {
-		t.Fatal("the personal shell popup stayed closed")
+	if !a.shell.open || !a.shell.expanded {
+		t.Fatal("the local terminal stayed collapsed")
 	}
 	if a.git.open || a.inspector.tab != inspectorGit {
 		t.Fatal("the shell changed the inspector")
@@ -1625,25 +1624,30 @@ func TestComposerShellButtonOpensPopup(t *testing.T) {
 	if len(specs) != 1 {
 		t.Fatalf("shell runs %d, want 1", len(specs))
 	}
-	if !tt.HasText("open shell") {
-		t.Fatalf("the button is not rendered: %q", tt.Texts())
+	if _, ok := tt.Find("local terminal tab active"); !ok {
+		t.Fatalf("the tab is not rendered: %q", tt.Texts())
 	}
 }
 
-// TestComposerShellButtonDisabledWithoutHC: no shell client means no button:
-// clicking it changes nothing.
+// TestComposerShellButtonDisabledWithoutHC: without an hc client the tab
+// still opens and shows the failure with its retry, rather than doing
+// nothing.
 func TestComposerShellButtonDisabledWithoutHC(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if _, ok := tt.Find("open shell"); !ok {
-		t.Fatalf("the disabled shell button is missing: %q", tt.Texts())
+	if _, ok := tt.Find("local terminal tab idle"); !ok {
+		t.Fatalf("the local terminal tab is missing: %q", tt.Texts())
 	}
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("open shell button: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("本地 tab: %v", err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("retry shell"); !ok {
+		t.Fatalf("the no-hc failure state is not shown: %q", tt.Texts())
 	}
 	if a.git.open || a.inspector.tab != inspectorGit {
-		t.Fatal("a disabled shell button opened the inspector")
+		t.Fatal("the shell changed the inspector")
 	}
 }

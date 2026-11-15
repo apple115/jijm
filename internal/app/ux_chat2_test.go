@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -8,9 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestChatHeaderAgeAndTip pins the relative/absolute pair a message or run
-// group header uses: the default stays short, and the hover keeps the full
-// timestamp with its year.
+// TestChatHeaderAgeAndTip pins the one relative format the transcript uses:
+// now/5m/6h/1d/1w and so on, with the full timestamp in the hover.
 func TestChatHeaderAgeAndTip(t *testing.T) {
 	now := time.Date(2026, 11, 9, 15, 30, 0, 0, time.Local)
 	cases := []struct {
@@ -19,14 +19,14 @@ func TestChatHeaderAgeAndTip(t *testing.T) {
 		want string
 	}{
 		{"zero", time.Time{}, ""},
-		{"under a minute", now.Add(-30 * time.Second), "刚刚"},
-		{"future clock skew", now.Add(2 * time.Minute), "刚刚"},
-		{"minutes", now.Add(-5 * time.Minute), "5 分钟前"},
-		{"last minute of the hour", now.Add(-59 * time.Minute), "59 分钟前"},
-		{"earlier today", time.Date(2026, 11, 9, 9, 5, 0, 0, time.Local), "09:05"},
-		{"yesterday", time.Date(2026, 11, 8, 14, 32, 0, 0, time.Local), "昨天 14:32"},
-		{"same year", time.Date(2026, 11, 1, 8, 0, 0, 0, time.Local), "11月1日"},
-		{"older year", time.Date(2025, 12, 31, 23, 59, 0, 0, time.Local), "2025-12-31"},
+		{"under a minute", now.Add(-30 * time.Second), "now"},
+		{"future clock skew", now.Add(2 * time.Minute), "now"},
+		{"minutes", now.Add(-5 * time.Minute), "5m"},
+		{"last minute of the hour", now.Add(-59 * time.Minute), "59m"},
+		{"earlier today", time.Date(2026, 11, 9, 9, 5, 0, 0, time.Local), "6h"},
+		{"yesterday", time.Date(2026, 11, 8, 14, 32, 0, 0, time.Local), "1d"},
+		{"same month", time.Date(2026, 11, 1, 8, 0, 0, 0, time.Local), "1w"},
+		{"older year", time.Date(2025, 12, 31, 23, 59, 0, 0, time.Local), "10mo"},
 	}
 	for _, tc := range cases {
 		if got := chatHeaderAge(tc.at, now); got != tc.want {
@@ -38,6 +38,240 @@ func TestChatHeaderAgeAndTip(t *testing.T) {
 	}
 	if got := chatAgeTip(time.Time{}); got != "" {
 		t.Errorf("zero chatAgeTip = %q, want empty", got)
+	}
+}
+
+// TestChatToolFoldLines pins the one-line shape of a tool call: verb,
+// short target, and the duration the call or run actually took.
+func TestChatToolFoldLines(t *testing.T) {
+	start := time.Date(2026, 11, 9, 15, 0, 0, 0, time.Local)
+	read := ChatItem{
+		Kind: ChatTool, ToolName: "Read",
+		ToolDetail: `{"file_path":"/private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"}`,
+		ToolDone:   true, ToolOK: true, Time: start, ToolEnd: start.Add(420 * time.Millisecond),
+	}
+	if got, want := chatToolRowFoldLine(read), "Read · ipad-sketch-works · 0.4s"; got != want {
+		t.Errorf("lone read line = %q, want %q", got, want)
+	}
+	bash := ChatItem{
+		Kind: ChatTool, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"hc wait t17d"}`),
+		ToolDetail: "hc wait t17d", ToolDone: true, ToolOK: true,
+		Time: start.Add(time.Minute), ToolEnd: start.Add(14 * time.Minute),
+	}
+	if got, want := chatToolRowFoldLine(bash), "hc wait t17d · 13m"; got != want {
+		t.Errorf("lone bash line = %q, want %q", got, want)
+	}
+	group := []ChatItem{
+		{Kind: ChatTool, ToolName: "Bash", ToolDetail: "hc read t17d", ToolDone: true, ToolOK: true,
+			Time: start.Add(time.Minute), ToolEnd: start.Add(2 * time.Second)},
+		bash,
+	}
+	if got, want := chatToolGroupFoldLine(group), "hc wait t17d · 2 步 · 13m"; got != want {
+		t.Errorf("group line = %q, want %q", got, want)
+	}
+	// A run with a call still working has no final duration.
+	group[1].ToolDone, group[1].ToolOK = false, false
+	if got, want := chatToolGroupFoldLine(group), "hc wait t17d · 2 步"; got != want {
+		t.Errorf("running group line = %q, want %q", got, want)
+	}
+}
+
+// TestChatParkedEventVocabulary keeps the supervisor's raw event turn in
+// product words; the raw text stays available but is never the line.
+func TestChatParkedEventVocabulary(t *testing.T) {
+	raw := "[event] parked wait t17d ended turn 1 (done). Name: ipad-install-a80. " +
+		"Read the resource first: hc read t17d --lines 200. Then decide what to report."
+	ev, ok := chatParkedEventOf(raw)
+	if !ok || ev.Name != "ipad-install-a80" || ev.State != "完成" || ev.Failed || ev.Raw != raw {
+		t.Fatalf("done event = %+v ok=%v", ev, ok)
+	}
+	lost, ok := chatParkedEventOf("[event] parked wait t7 is lost (turn 3).")
+	if !ok || lost.Name != "t7" || lost.State != "已丢失" || !lost.Failed {
+		t.Fatalf("lost event = %+v ok=%v", lost, ok)
+	}
+	if _, ok := chatParkedEventOf("普通消息"); ok {
+		t.Fatal("a person's message was read as a parked event")
+	}
+}
+
+// TestLoneToolFoldsAndExpands keeps a call on one line until the person
+// opens it: the raw JSON waits behind the disclosure.
+func TestLoneToolFoldsAndExpands(t *testing.T) {
+	a := New("")
+	a.chat = []ChatItem{{
+		ID: "tool:read", Kind: ChatTool, ToolName: "Read",
+		ToolInput:  json.RawMessage(`{"file_path":"/private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"}`),
+		ToolDetail: `{"file_path":"/private/tmp/claude-501/-Users-me-Develop-jijm--claude-worktrees-ipad-sketch-works/README.md"}`,
+		ToolDone:   true, ToolOK: true,
+	}}
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	const header = "tool row Read · ipad-sketch-works"
+	if _, ok := tt.Find(header); !ok {
+		t.Fatalf("fold line missing: %q", tt.Texts())
+	}
+	if tt.HasText("file_path") {
+		t.Fatalf("raw JSON is visible while collapsed: %q", tt.Texts())
+	}
+	if err := tt.Click(header); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("file_path") {
+		t.Fatalf("raw JSON is missing when expanded: %q", tt.Texts())
+	}
+}
+
+// twoToolGroups puts two folds in one chat, each on its own row, so a test
+// can tell which one Escape closed.
+func twoToolGroups(t *testing.T) (*App, *ui.Tester) {
+	t.Helper()
+	a := New("")
+	a.chat = []ChatItem{
+		toolItem("tool:a1", "alpha-1", true, true),
+		toolItem("tool:a2", "alpha-2", true, true),
+		{ID: "msg:between", Kind: ChatAssistant, Text: "between"},
+		toolItem("tool:b1", "beta-1", true, true),
+		toolItem("tool:b2", "beta-2", true, true),
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	return a, tt
+}
+
+// TestEscapeClosesMostRecentlyOpenedToolFold opens two groups and presses
+// Escape: the one opened last closes, and the earlier one stays open.
+func TestEscapeClosesMostRecentlyOpenedToolFold(t *testing.T) {
+	a, tt := twoToolGroups(t)
+	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.toolGroups["tool:a1"] || !a.toolGroups["tool:b1"] {
+		t.Fatalf("both groups should be open: %+v", a.toolGroups)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.toolGroups["tool:b1"] {
+		t.Fatalf("Escape left the most recent fold open: %+v", a.toolGroups)
+	}
+	if !a.toolGroups["tool:a1"] {
+		t.Fatalf("Escape closed an older fold: %+v", a.toolGroups)
+	}
+	if !tt.HasText("alpha-1") || tt.HasText("beta-1") {
+		t.Fatalf("wrong group's detail remains: %q", tt.Texts())
+	}
+}
+
+// TestEscapeDoesNothingAfterTrackedFoldClosed closes the most recent fold
+// by its own header, then presses Escape: the older fold stays open.
+func TestEscapeDoesNothingAfterTrackedFoldClosed(t *testing.T) {
+	a, tt := twoToolGroups(t)
+	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if a.toolGroups["tool:b1"] || !a.toolGroups["tool:a1"] {
+		t.Fatalf("fixture did not close only the newer fold: %+v", a.toolGroups)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.toolGroups["tool:a1"] || a.toolGroups["tool:b1"] {
+		t.Fatalf("Escape acted on an already closed fold: %+v", a.toolGroups)
+	}
+}
+
+// TestEscapeDefersToChatSearchAndComposer proves the fold stays out of the
+// way of the existing Escape owners: the search input closes first, and the
+// composer's text field keeps Escape for itself.
+func TestEscapeDefersToChatSearchAndComposer(t *testing.T) {
+	a, tt := twoToolGroups(t)
+	if err := tt.Click("tool group alpha-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.toolGroups["tool:a1"] {
+		t.Fatal("fixture did not open the group")
+	}
+	openSearch(t, a, tt)
+	tt.Type("alpha")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.chatSearch.open {
+		t.Fatal("Escape did not close the search bar")
+	}
+	if !a.toolGroups["tool:a1"] {
+		t.Fatalf("Escape also collapsed the fold behind the search bar: %+v", a.toolGroups)
+	}
+	if !tt.Focused("message") {
+		t.Fatalf("the composer did not get the keyboard back: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if !a.toolGroups["tool:a1"] {
+		t.Fatalf("Escape collapsed a fold while the composer owned the keyboard: %+v", a.toolGroups)
+	}
+	// With the keyboard on a fold header, rather than in a text field, the
+	// same key closes the fold: the priority above is not "Escape never".
+	if err := tt.Click("tool group beta-2 · 2 步"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.toolGroups["tool:b1"] {
+		t.Fatalf("Escape did not close the fold holding the keyboard: %+v", a.toolGroups)
+	}
+}
+
+// TestParkedEventRendersInProductWords draws the wake line: the raw
+// protocol turn never appears, and its worker, state and age do.
+func TestParkedEventRendersInProductWords(t *testing.T) {
+	a := New("")
+	raw := "[event] parked wait t17d ended turn 1 (done). Name: ipad-install-a80. " +
+		"Read the resource first: hc read t17d --lines 200. Then decide what to report."
+	a.chat = []ChatItem{{ID: "event:1", Kind: ChatUser, Text: raw, Time: time.Now()}}
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	if tt.HasText("[event]") || tt.HasText("parked wait") {
+		t.Fatalf("raw protocol text is visible: %q", tt.Texts())
+	}
+	if !tt.HasText("ipad-install-a80") || !tt.HasText("完成") {
+		t.Fatalf("worker event is missing its product words: %q", tt.Texts())
+	}
+}
+
+// TestUserTurnKeepsOneTimestamp draws a turn divider and a tool group: the
+// turn header carries the only relative time, and the group's chips no
+// longer repeat it.
+func TestUserTurnKeepsOneTimestamp(t *testing.T) {
+	a := New("")
+	at := time.Now().Add(-13 * time.Minute)
+	a.chat = []ChatItem{
+		{ID: "msg:1", Kind: ChatUser, Text: "可以了", Time: at},
+		{ID: "tool:1", Kind: ChatTool, ToolName: "Bash", ToolDetail: "git status",
+			ToolDone: true, ToolOK: true, Time: at},
+		{ID: "tool:2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "go build ./...",
+			ToolDone: true, ToolOK: true, Time: at},
+	}
+	tt := ui.NewTester(a.View, 1100, 720)
+	tt.Frame()
+	stamps := 0
+	for _, text := range tt.Texts() {
+		if text == "13m" {
+			stamps++
+		}
+	}
+	if stamps != 1 {
+		t.Fatalf("turn has %d timestamps, want one: %q", stamps, tt.Texts())
+	}
+	if !tt.HasText("可以了") || !tt.HasText("go build ./... · 2 步") {
+		t.Fatalf("turn or fold line missing: %q", tt.Texts())
 	}
 }
 

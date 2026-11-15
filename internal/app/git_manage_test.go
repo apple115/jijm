@@ -421,10 +421,7 @@ func TestGitWorktreeCreateWithNewBranch(t *testing.T) {
 	a.git.data.Worktrees = []git.Worktree{{Path: "/workspace", Branch: "main", Main: true}}
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("worktree"); err != nil {
-		t.Fatalf("worktree trigger: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if _, ok := tt.Find("new worktree"); !ok {
 		t.Fatalf("new worktree action missing from the popup: %v", tt.Texts())
 	}
@@ -538,10 +535,7 @@ func TestGitWorktreeRemoveConfirmsAndRunsRemove(t *testing.T) {
 	a.git.data.Worktrees = gitManageWorktrees()
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("worktree"); err != nil {
-		t.Fatalf("worktree trigger: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if _, ok := tt.Find("remove worktree /workspace"); ok {
 		t.Error("the main worktree offered a remove glyph")
 	}
@@ -630,10 +624,7 @@ func TestGitWorktreeRemoveNeverOfferedForMainOrCurrent(t *testing.T) {
 	a.git.req.cwd = "/workspace/wt/current"
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if err := tt.Click("worktree"); err != nil {
-		t.Fatalf("worktree trigger: %v", err)
-	}
-	tt.Frame()
+	openGitOverflow(t, tt)
 	if _, ok := tt.Find("remove worktree /workspace"); ok {
 		t.Error("the main worktree offered a remove glyph")
 	}

@@ -58,6 +58,7 @@ type remoteHostTestBackend struct {
 	approvals    []remoteHostTestApproval
 	questions    []remoteHostTestQuestion
 	interrupts   []string
+	chatStops    []string
 	permissions  []string
 	approvalErr  error
 	questionErr  error
@@ -168,6 +169,19 @@ func (b *remoteHostTestBackend) Interrupt(runID string) error {
 	b.interrupts = append(b.interrupts, runID)
 	b.mu.Unlock()
 	return nil
+}
+
+func (b *remoteHostTestBackend) InterruptChat(chatID string) error {
+	b.mu.Lock()
+	b.chatStops = append(b.chatStops, chatID)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *remoteHostTestBackend) chatInterruptCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.chatStops...)
 }
 
 func (b *remoteHostTestBackend) chatOpens() []string {

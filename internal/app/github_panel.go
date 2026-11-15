@@ -385,7 +385,21 @@ func (a *App) githubBindChat() {
 		a.github.preferred = ""
 		return
 	}
+	// A host's repository list and selection belong to that chat. Leaving
+	// them in place would let a local scan resolve a host path, and a later
+	// local selection would persist it into this machine's settings.
+	hadRemote := a.github.remote.known || a.github.remote.started ||
+		a.github.data.remoteHost != ""
 	a.github.remote = remoteGitHubPanel{}
+	if hadRemote {
+		a.github.seq++
+		a.github.reposSeq++
+		a.github.repos = nil
+		a.github.reposLoaded = false
+		a.github.reposLoading = false
+		a.github.reposBusy = false
+		a.github.reposErr = ""
+	}
 	if a.github.data.remoteHost != "" {
 		// A host's answer must not stay on screen for a local chat.
 		a.github.data = githubData{}
@@ -1653,10 +1667,15 @@ func (a *App) githubNoReposState(c *ui.Context) {
 	t := c.Theme()
 	if a.github.remote.known || a.github.data.remoteHost != "" || a.remoteGitHubActive() {
 		host := a.remoteGitHubHostLabel()
+		title := "没有找到主机仓库"
+		if a.github.reposErr != "" {
+			// A failed discovery is not an empty project.
+			title = "读取主机仓库失败"
+		}
 		ui.Column(c).FillWidth().Grow(1).Padding(14, 12).Gap(6).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconRepo).FontSize(14).TextColor(t.TextMuted)
-				ui.Text(c, "没有找到主机仓库").FontSize(13).FontWeight(600).TextColor(t.Text)
+				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(t.Text)
 			})
 			if a.github.reposLoading {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -1667,9 +1686,12 @@ func (a *App) githubNoReposState(c *ui.Context) {
 			if a.github.reposErr != "" {
 				ui.Text(c, a.github.reposErr).Font("monospace").FontSize(10.5).
 					TextColor(t.Danger).FillWidth().Selectable()
+				ui.Text(c, "检查 "+host+" 的连接后重试。").
+					FontSize(12).TextColor(t.TextMuted).FillWidth()
+			} else {
+				ui.Text(c, host+" 的项目中没有发现 Git 仓库。").
+					FontSize(12).TextColor(t.TextMuted).FillWidth()
 			}
-			ui.Text(c, host+" 的项目中没有发现 Git 仓库。").
-				FontSize(12).TextColor(t.TextMuted).FillWidth()
 			actionButton(c, actionPrimary, "刷新", "refresh github repos", "重新读取主机仓库",
 				false, a.refreshGitHub)
 		})
@@ -1713,8 +1735,11 @@ func (a *App) githubNoRemoteState(c *ui.Context) {
 		})
 		ui.Text(c, a.github.selected.Path).Font("monospace").FontSize(10.5).
 			TextColor(t.TextMuted).FillWidth().Selectable()
-		ui.Text(c, "这个仓库没有 origin，或 origin 不是 github.com。").
-			FontSize(12).TextColor(t.TextMuted).FillWidth()
+		hint := "这个仓库没有 origin，或 origin 不是 github.com。"
+		if host := strings.TrimSpace(a.github.data.remoteHost); host != "" {
+			hint = host + " 上的仓库没有 origin，或 origin 不是 github.com。"
+		}
+		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted).FillWidth()
 		ui.Row(c).Gap(6).Children(func() {
 			actionButton(c, actionNeutral, "选择仓库", "choose another github repo",
 				"打开仓库切换器", false, func() {
@@ -1733,6 +1758,9 @@ func (a *App) githubErrorState(c *ui.Context) {
 			ui.Icon(c, iconAlert).FontSize(14).TextColor(t.Danger)
 			ui.Text(c, "读取 GitHub 失败").FontSize(13).FontWeight(600).TextColor(t.Text)
 		})
+		if host := strings.TrimSpace(a.github.data.remoteHost); host != "" {
+			ui.Text(c, "在 "+host+" 上读取失败。").FontSize(12).TextColor(t.TextMuted).FillWidth()
+		}
 		ui.Text(c, a.github.data.errText).Font("monospace").FontSize(10.5).
 			TextColor(t.TextMuted).FillWidth().Selectable()
 		actionButton(c, actionNeutral, "重试", "retry github error", "重新读取",

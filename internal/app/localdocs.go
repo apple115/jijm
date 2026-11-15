@@ -47,6 +47,11 @@ const (
 	// rows. last_seen_ms is informational (the host list's liveness comes
 	// from the live connection), so a five-minute floor costs nothing.
 	localHostTouchEvery = 5 * time.Minute
+	// maxLoadedChatDocs bounds the chat documents resident at once: the
+	// shown chat plus the two most recently touched. The op log is the
+	// authority, so an evicted document reloads on demand
+	// (docs/ryugi/specs/2026-11-13-memory-lazy-docs-design.md 5.1).
+	maxLoadedChatDocs = 3
 )
 
 // errLocalDocsClosed is returned by a method called after Close.
@@ -75,6 +80,15 @@ type localDocsService struct {
 	// it to coalesce repeated refreshes; zero means the next touch is due.
 	lastHostTouchMS int64
 	chats           map[string]*doc.ChatDoc
+	// docUse and docUseSeq order the resident chat documents for the lazy
+	// load's LRU eviction; activeChat (the shown chat) is never evicted.
+	docUse     map[string]uint64
+	docUseSeq  uint64
+	activeChat string
+	// blobWaiters maps one blob id to the chats whose waiting_blob items
+	// name it. Unlike s.chats it survives eviction, so a blob that lands
+	// can still wake a chat whose document is not resident (design 5.5).
+	blobWaiters map[string]map[string]bool
 	// revisions are the CAS tokens DocGet hands out for the two document
 	// names the UI still uses. They are process-local because the UI reads
 	// before it writes on every start.
@@ -116,8 +130,9 @@ type localDocsService struct {
 }
 
 // openLocalDocs opens (creating on first use) the document directory, loads
-// the workspace and every chat snapshot, and makes sure this device is in
-// the host list.
+// the workspace, and makes sure this device is in the host list. Chat
+// documents load on demand; StartupChatExecScan touches each of them once
+// for startup recovery.
 func openLocalDocs(dir string) (*localDocsService, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("app: empty local docs directory")
@@ -141,15 +156,17 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 		return nil, err
 	}
 	s := &localDocsService{
-		store:     store,
-		dir:       dir,
-		deviceID:  deviceID,
-		blobs:     blobs,
-		chats:     make(map[string]*doc.ChatDoc),
-		revisions: map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
-		chatOps:   make(map[string]int),
-		chatBytes: make(map[string]int64),
-		lock:      lock,
+		store:       store,
+		dir:         dir,
+		deviceID:    deviceID,
+		blobs:       blobs,
+		chats:       make(map[string]*doc.ChatDoc),
+		docUse:      make(map[string]uint64),
+		blobWaiters: make(map[string]map[string]bool),
+		revisions:   map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
+		chatOps:     make(map[string]int),
+		chatBytes:   make(map[string]int64),
+		lock:        lock,
 	}
 	if err := s.load(); err != nil {
 		_ = lock.Close()
@@ -176,8 +193,10 @@ func lockLocalDocs(dir string) (*os.File, error) {
 	return f, nil
 }
 
-// load reads the workspace and chat documents and initialises the clock and
-// the compaction counters from them.
+// load reads the workspace document and initialises the clock and the
+// workspace compaction counters from it. Chat documents stay on disk until an
+// access asks for one; StartupChatExecScan loads each once for startup
+// recovery without keeping them resident.
 func (s *localDocsService) load() error {
 	workspace, err := s.store.LoadWorkspace()
 	if err != nil {
@@ -212,7 +231,6 @@ func (s *localDocsService) load() error {
 	if err != nil {
 		return err
 	}
-	var unreadable []string
 	for _, id := range chatIDs {
 		if meta := s.workspace.Chats[id]; meta != nil && meta.Deleted {
 			// A deleted chat's document is history the person asked to
@@ -220,31 +238,7 @@ func (s *localDocsService) load() error {
 			// chat written just before a crash and still waiting for its
 			// metadata row.
 			_ = s.store.DeleteChat(id)
-			continue
 		}
-		chat, err := s.store.LoadChat(id)
-		if err != nil {
-			unreadable = append(unreadable, fmt.Sprintf("%s: %v", id, err))
-			continue
-		}
-		ops, err := s.store.ReadChatOps(id)
-		if err != nil {
-			unreadable = append(unreadable, fmt.Sprintf("%s: %v", id, err))
-			continue
-		}
-		s.chats[id] = chat
-		s.observeChat(chat)
-		s.chatOps[id] = len(ops)
-		s.chatBytes[id] = localOpsBytes(ops)
-		for _, op := range ops {
-			s.observeHLC(op.HLC)
-		}
-	}
-	if len(unreadable) > 0 {
-		// One damaged chat must not take down the workspace and every other
-		// chat. The document stays out of s.chats, so a later access still
-		// reports the error instead of starting an empty replacement.
-		s.loadWarning = fmt.Errorf("app: unreadable chat documents: %s", strings.Join(unreadable, "; "))
 	}
 
 	// Refresh, not just insert: the machine name, host kind and last-seen
@@ -611,6 +605,7 @@ func (s *localDocsService) ImportChatOps(chatID string, ops []doc.Op) error {
 		s.noteChatOpLocked(chatID, op)
 	}
 	s.maybeCompactChatLocked(chatID)
+	s.reindexChatBlobWaitsLocked(chatID)
 	return nil
 }
 
@@ -1231,8 +1226,10 @@ func (s *localDocsService) pruneDeletedChatsLocked() []string {
 			continue
 		}
 		delete(s.chats, id)
+		delete(s.docUse, id)
 		delete(s.chatOps, id)
 		delete(s.chatBytes, id)
+		s.removeChatBlobWaitsLocked(id)
 		_ = s.store.DeleteChat(id)
 		pruned = append(pruned, id)
 	}
@@ -1276,9 +1273,13 @@ func (s *localDocsService) chatHostLocked(projectID string) string {
 	return s.deviceID
 }
 
-// chatDocLocked loads a chat document on first use.
+// chatDocLocked returns a chat document, loading it on first use. A hit
+// refreshes its LRU position; a miss loads, registers and then evicts down to
+// maxLoadedChatDocs. The op log is the authority, so an evicted document is
+// not lost: the next access rebuilds it from disk (design 5.4).
 func (s *localDocsService) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	if chat := s.chats[chatID]; chat != nil {
+		s.touchChatDocLocked(chatID)
 		return chat, nil
 	}
 	chat, err := s.store.LoadChat(chatID)
@@ -1289,16 +1290,69 @@ func (s *localDocsService) chatDocLocked(chatID string) (*doc.ChatDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: read chat %s ops: %w", chatID, err)
 	}
-	// Cache only after both reads succeed: a half-loaded document must keep
-	// failing on access instead of looking like an empty chat.
-	s.chats[chatID] = chat
-	s.observeChat(chat)
+	// Register only after both reads succeed: a half-loaded document must
+	// keep failing on access instead of looking like an empty chat.
 	s.chatOps[chatID] = len(ops)
 	s.chatBytes[chatID] = localOpsBytes(ops)
 	for _, op := range ops {
 		s.observeHLC(op.HLC)
 	}
+	s.registerChatDocLocked(chatID, chat)
+	s.evictChatDocsLocked()
 	return chat, nil
+}
+
+// registerChatDocLocked installs a loaded document and refreshes the indexes
+// derived from it. The caller owns the compaction counters.
+func (s *localDocsService) registerChatDocLocked(chatID string, chat *doc.ChatDoc) {
+	s.chats[chatID] = chat
+	s.observeChat(chat)
+	s.reindexChatBlobWaitsLocked(chatID)
+	s.touchChatDocLocked(chatID)
+}
+
+// touchChatDocLocked marks one resident document as the most recently used.
+func (s *localDocsService) touchChatDocLocked(chatID string) {
+	s.docUseSeq++
+	s.docUse[chatID] = s.docUseSeq
+}
+
+// SetActiveChatDoc pins the shown chat: eviction skips it until another chat
+// replaces it. A remote chat id is harmless; it just never matches a
+// resident local document.
+func (s *localDocsService) SetActiveChatDoc(chatID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activeChat = chatID
+	s.evictChatDocsLocked()
+}
+
+// evictChatDocsLocked drops the least recently used chat documents until at
+// most maxLoadedChatDocs are resident. It never writes a snapshot: every
+// change is already durable in the op log (design 5.4).
+func (s *localDocsService) evictChatDocsLocked() {
+	for len(s.chats) > maxLoadedChatDocs {
+		victim := ""
+		var oldest uint64
+		for id := range s.chats {
+			if id == s.activeChat {
+				continue
+			}
+			use := s.docUse[id]
+			if victim == "" || use < oldest {
+				victim, oldest = id, use
+			}
+		}
+		if victim == "" {
+			// Only the active chat is left; the limit is a budget, not a
+			// guarantee, and the shown chat wins.
+			return
+		}
+		delete(s.chats, victim)
+		delete(s.docUse, victim)
+		delete(s.chatOps, victim)
+		delete(s.chatBytes, victim)
+	}
 }
 
 // appendWorkspaceOpLocked builds, logs and applies one op. Logging first
@@ -1472,9 +1526,6 @@ func (a *App) openLocalDocuments() error {
 	}
 	a.localDocs = service
 	a.localDocsFailed = false
-	if err := service.LoadWarning(); err != nil {
-		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
-	}
 	// A stale replica once ungrouped chats by writing an empty project_id
 	// over their real one. Restore what the workspace history still proves
 	// before the UI reads the list; after the first repair this is a no-op.
@@ -1483,14 +1534,21 @@ func (a *App) openLocalDocuments() error {
 	} else if repaired > 0 {
 		a.notify(fmt.Sprintf("已恢复 %d 个会话的项目归属", repaired), false)
 	}
-	if err := service.MarkRunningItemsInterrupted(); err != nil {
+	// One walk of the chat documents recovers crashed turns, reports
+	// unreadable documents and collects the queues that already have
+	// runnable items. Documents load one at a time, so the walk does not
+	// make every chat resident (design 5.3).
+	candidates, err := service.StartupChatExecScan()
+	if err != nil {
 		a.notify("标记中断消息失败："+err.Error(), true)
 	}
-	// From here on, document writes feed the host executor. The initial scan
-	// queues items that arrived while this process was down; it runs on the
-	// UI thread after the open returns, so a window or the headless executor
-	// can take it.
-	a.installChatExecutor(service)
+	if err := service.LoadWarning(); err != nil {
+		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
+	}
+	// From here on, document writes feed the host executor. The startup
+	// candidates run on the UI thread after the open returns, so a window or
+	// the headless executor can take them.
+	a.installChatExecutorAtStart(service, candidates)
 	// The marker decides whether the startup chat may be saved: before the
 	// migration runs it must stay in memory so it cannot become a phantom
 	// chat beside the imported ones.
@@ -1668,37 +1726,63 @@ func (s *localDocsService) blobRange(blobID string, offset, length int64) ([]byt
 	return blobs.GetRange(blobID, offset, length)
 }
 
-// chatsReferencingBlob lists the loaded chats whose items name blobID,
+// reindexChatBlobWaitsLocked rebuilds one chat's entries in blobWaiters from
+// its resident document. Only waiting_blob items count: they are the queues a
+// new blob can unblock. The index outlives eviction, so a chat whose
+// document is not resident still gets rescanned (design 5.5).
+func (s *localDocsService) reindexChatBlobWaitsLocked(chatID string) {
+	s.removeChatBlobWaitsLocked(chatID)
+	chat := s.chats[chatID]
+	if chat == nil {
+		return
+	}
+	for _, item := range chat.Items {
+		if item.Exec == nil || item.Exec.State != "waiting_blob" {
+			continue
+		}
+		for _, ref := range item.Blobs {
+			if ref.BlobID == "" {
+				continue
+			}
+			set := s.blobWaiters[ref.BlobID]
+			if set == nil {
+				set = make(map[string]bool)
+				s.blobWaiters[ref.BlobID] = set
+			}
+			set[chatID] = true
+		}
+	}
+}
+
+// removeChatBlobWaitsLocked drops one chat from every waiting entry.
+func (s *localDocsService) removeChatBlobWaitsLocked(chatID string) {
+	for blobID, set := range s.blobWaiters {
+		if !set[chatID] {
+			continue
+		}
+		delete(set, chatID)
+		if len(set) == 0 {
+			delete(s.blobWaiters, blobID)
+		}
+	}
+}
+
+// chatsReferencingBlob lists the chats whose waiting_blob items name blobID,
 // sorted. blob.put uses it to rescan only the queues a new blob can unblock.
+// The index survives eviction, unlike the documents it was built from.
 func (s *localDocsService) chatsReferencingBlob(blobID string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || blobID == "" {
 		return nil
 	}
-	var out []string
-	for chatID, chat := range s.chats {
-		if chatReferencesBlob(chat, blobID) {
-			out = append(out, chatID)
-		}
+	set := s.blobWaiters[blobID]
+	out := make([]string, 0, len(set))
+	for chatID := range set {
+		out = append(out, chatID)
 	}
 	sort.Strings(out)
 	return out
-}
-
-// chatReferencesBlob reports whether any item of one chat carries blobID.
-func chatReferencesBlob(chat *doc.ChatDoc, blobID string) bool {
-	if chat == nil {
-		return false
-	}
-	for _, item := range chat.Items {
-		for _, ref := range item.Blobs {
-			if ref.BlobID == blobID {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // The payloads below are the workspace op shapes in doc/workspace.go. The

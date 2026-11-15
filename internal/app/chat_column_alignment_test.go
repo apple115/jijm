@@ -42,7 +42,7 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 820, 720)
 	tt.Frame()
-	group, ok := tt.Find("tool group 2 go test ./...")
+	group, ok := tt.Find("tool group go test ./... · 2 步")
 	if !ok {
 		t.Fatalf("tool group missing: %q", tt.Texts())
 	}
@@ -53,11 +53,32 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 	if group.W <= 0 || composer.W <= 0 {
 		t.Fatalf("empty column: group=%+v composer=%+v", group, composer)
 	}
-	if diff := group.X - composer.X; diff < -0.01 || diff > 0.01 {
-		t.Fatalf("composer X %.1f is off the message column X %.1f", composer.X, group.X)
+	// The tool rail takes its width from the thread column, not from the
+	// composer, so the list's inner width is the guide every transcript row
+	// follows. Machine events sit behind the guide line, inset from that
+	// message column; the composer still shares its left edge.
+	list, ok := tt.Find("chat messages")
+	if !ok {
+		t.Fatalf("chat list missing: %q", tt.Texts())
 	}
-	if diff := group.W - composer.W; diff < -0.01 || diff > 0.01 {
-		t.Fatalf("composer width %.1f is off the message column width %.1f", composer.W, group.W)
+	columnX := list.X + chatMessagePadding
+	columnW := list.W - 2*chatMessagePadding
+	if diff := composer.X - columnX; diff < -0.01 || diff > 0.01 {
+		t.Fatalf("composer X %.1f is off the message column X %.1f", composer.X, columnX)
+	}
+	guide := chatGuideWidth + chatGuideInset
+	if diff := group.X - (columnX + guide); diff < -0.01 || diff > 0.01 {
+		t.Fatalf("tool group X %.1f is off the guide line at %.1f", group.X, columnX+guide)
+	}
+	if diff := group.W - (columnW - guide); diff < -0.01 || diff > 0.01 {
+		t.Fatalf("tool group width %.1f is off the guided column width %.1f", group.W, columnW-guide)
+	}
+	turn, ok := tt.Find("check the column")
+	if !ok {
+		t.Fatalf("turn divider missing: %q", tt.Texts())
+	}
+	if diff := turn.X - composer.X; diff < -0.01 || diff > 0.01 {
+		t.Fatalf("turn text X %.1f is off the message column X %.1f", turn.X, composer.X)
 	}
 	pane, ok := tt.Find("chat pane")
 	if !ok {
@@ -67,10 +88,12 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 	if !ok {
 		t.Fatalf("turn navigation missing: %q", tt.Texts())
 	}
-	if right := group.X + group.W; nav.X < right-0.01 {
-		t.Fatalf("turn navigation %+v overlaps the message column ending at %.1f", nav, right)
+	// The turn ruler shares the floating tool card's column at the thread's
+	// right edge instead of owning a second strip beside it.
+	if edge := pane.X + pane.W; nav.X+nav.W > edge-toolRailInset+0.5 || nav.X+nav.W < edge-toolRailInset-0.5 {
+		t.Fatalf("turn navigation %+v is not %v in from the pane ending at %.1f", nav, toolRailInset, edge)
 	}
-	if edge := pane.X + pane.W; nav.X+nav.W > edge+0.01 {
-		t.Fatalf("turn navigation %+v leaves the pane ending at %.1f", nav, edge)
+	if nav.W != toolRailWidth {
+		t.Fatalf("turn navigation %+v does not keep the tool column width %v", nav, toolRailWidth)
 	}
 }

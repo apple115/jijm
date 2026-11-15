@@ -44,6 +44,9 @@ type shellRemoteState struct {
 	// pendingText is what the person typed in this frame, waiting for the
 	// frame to end so one shell.input carries it.
 	pendingText string
+	// preedit is the input method's composition, shown while it lasts
+	// because the host gets committed text only.
+	preedit string
 
 	scroll ui.ScrollState
 	queue  *remotePanelQueue
@@ -125,7 +128,7 @@ func (a *App) startRemoteShellWatch(l *remoteChatLink) {
 	st.err = ""
 	st.status = remote.ShellStatusResult{}
 	st.text, st.atMS = "", 0
-	st.pendingText = ""
+	st.pendingText, st.preedit = "", ""
 	st.stop = l.onEvent(func(ev remote.Event) { a.handleRemoteShellEvent(l, ev) })
 
 	caller := a.remoteShellCaller(l)
@@ -169,7 +172,7 @@ func (a *App) stopRemoteShell() {
 	st.link, st.chatID = nil, ""
 	st.started, st.watching, st.live, st.watchSent = false, false, false, false
 	st.err = ""
-	st.pendingText = ""
+	st.pendingText, st.preedit = "", ""
 }
 
 // retryRemoteShell re-watches the host shell after a failed watch.
@@ -249,10 +252,18 @@ func (a *App) remoteShellInputEvent(ev ui.InputEvent) bool {
 	if !st.status.Running {
 		// A shell that is not connected takes no input; claim the event so
 		// typing cannot fall through to another control.
-		return ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown
+		return ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputKeyDown
 	}
 	switch ev.Kind {
+	case ui.InputCompose:
+		// An element that takes text is offered the input method's
+		// composition before its commit, and macOS discards a composition
+		// the element refuses, so the screen must take it too.
+		st.preedit = ev.Text
+		return true
 	case ui.InputText:
+		// Committed text ends the composition it came from.
+		st.preedit = ""
 		if ev.Text != "" {
 			st.pendingText += ev.Text
 		}
@@ -402,6 +413,7 @@ func (a *App) remoteShellCanStart() bool {
 // openRemoteShellDrawer opens the drawer without starting a local shell.
 func (a *App) openRemoteShellDrawer() {
 	a.shell.open = true
+	a.shell.expanded = false
 	a.shell.restoreComposer = false
 	a.shell.wantFocus = true
 }
@@ -627,6 +639,11 @@ func (a *App) remoteShellScreen(c *ui.Context) {
 				text := st.text
 				if text == "" {
 					text = "$"
+				}
+				// The projection ends at the shell's prompt, so the input
+				// method's composition appended to it reads as typing there.
+				if st.preedit != "" {
+					text += st.preedit
 				}
 				ui.Text(c, text).Font("monospace").FontSize(12).TextColor(t.Text)
 			})

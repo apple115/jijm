@@ -11,6 +11,13 @@ extension Notification.Name {
     /// `userInfo["workspaceID"]` names the workspace that changed.
     static let jijmSyncSessionAppliedWorkspace =
         Notification.Name("jijm.sync.sessionAppliedWorkspace")
+    /// Posted after a sync session finished pushing local documents,
+    /// including queued messages restored by workspace adoption. The app model
+    /// flushes queued `chat.send` calls on this signal: the host can only
+    /// execute a send whose document row has already arrived.
+    /// `userInfo["workspaceID"]` and `userInfo["hostID"]` name the exchange.
+    static let jijmSyncSessionCompleted =
+        Notification.Name("jijm.sync.sessionCompleted")
 }
 
 /// One sequential sync session with the paired host (spec 8.3). A session
@@ -153,6 +160,14 @@ actor SyncSession {
             await transferBlobs()
             ConnectionLog.shared.info(
                 "sync session complete workspace=\(workspaceID) docs=\(plan.docs.count) adopted=\(adopting)"
+            )
+            NotificationCenter.default.post(
+                name: .jijmSyncSessionCompleted,
+                object: nil,
+                userInfo: [
+                    "workspaceID": workspaceID,
+                    "hostID": hostID ?? "",
+                ]
             )
         } catch let error as JijmClientError {
             handle(error)

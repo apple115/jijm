@@ -148,6 +148,16 @@ final class AppModel {
     /// The in-flight flush of queued local writes. One at a time keeps the
     /// host's chat order and avoids two sends racing on the same row.
     private var flushTask: Task<Void, Never>?
+    /// A scheduled retry of a flush that hit a retryable host refusal. Only
+    /// one timer runs at a time; a new failure doubles the wait up to the cap.
+    private var flushRetryTask: Task<Void, Never>?
+    private var flushRetryAttempt = 0
+    /// Whether the persistent-failure notice was already shown for the
+    /// current failure streak.
+    private var flushFailureNoticed = false
+    /// Base delay for a retryable flush failure. Production starts at 3 s and
+    /// doubles up to 48 s; tests shorten it.
+    @ObservationIgnored var flushRetryBaseDelay: TimeInterval = 3
     /// Items this phone already sent during the current connection. The host
     /// dedupes by item id anyway; the set keeps a chat event from re-sending
     /// a row whose exec state has not reached this phone yet.
@@ -178,6 +188,10 @@ final class AppModel {
     /// Holds the workspace-applied notification token, so a remote delete
     /// re-projects the running app instead of waiting for a relaunch.
     private let workspaceSyncToken = NotificationToken()
+    /// Holds the sync-completed token. The host can only execute a queued
+    /// `chat.send` after document sync lands its row, so that is the moment
+    /// to retry the flush instead of waiting for another chat event.
+    private let syncCompletedToken = NotificationToken()
 
     private enum ChatAttention: Equatable {
         case approval
@@ -312,6 +326,15 @@ final class AppModel {
                 self?.applyWorkspaceProjection()
             }
         }
+        syncCompletedToken.value = NotificationCenter.default.addObserver(
+            forName: .jijmSyncSessionCompleted,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.startQueuedFlush()
+            }
+        }
         if resolvedPool == nil, let localDocs, let client,
            let syncClient = client as? any SyncClient {
             syncCoordinator = SyncCoordinator(
@@ -346,6 +369,9 @@ final class AppModel {
             NotificationCenter.default.removeObserver(token)
         }
         if let token = workspaceSyncToken.value {
+            NotificationCenter.default.removeObserver(token)
+        }
+        if let token = syncCompletedToken.value {
             NotificationCenter.default.removeObserver(token)
         }
     }
@@ -808,6 +834,7 @@ final class AppModel {
             // A new connection is a new chance to deliver a row whose earlier
             // reply was lost.
             flushedItemIDs.removeAll()
+            resetFlushRetry()
             connectionPath = nil
             // Both projections describe the live desktop; do not show them as
             // current while the connection is down. The last computer frame
@@ -2122,6 +2149,10 @@ final class AppModel {
     /// without exec state is still waiting to be delivered.
     private func startQueuedFlush() {
         guard connection.isReady, docs != nil, flushTask == nil else { return }
+        // This pass replaces the scheduled retry: a failure of this pass
+        // schedules the next one, so two timers must never race a flush.
+        flushRetryTask?.cancel()
+        flushRetryTask = nil
         flushTask = Task { [weak self] in
             guard let self else { return }
             await self.flushQueuedMessages()
@@ -2137,9 +2168,11 @@ final class AppModel {
     /// Delivers every queued local user row, oldest first, with its document
     /// id. The host is idempotent by that id, so a retry after a lost reply
     /// never duplicates the message. A failed send stops the pass and leaves
-    /// the row queued for the next ready state or chat event.
+    /// the row queued; a retryable refusal is retried on a bounded backoff,
+    /// while the row stays visibly waiting.
     func flushQueuedMessages() async {
         guard let docs else { return }
+        var retryableFailure = false
         let chatIDs = docs.workspaceSnapshot().chats
             .filter { !$0.value.deleted }
             .keys
@@ -2170,11 +2203,72 @@ final class AppModel {
                     flushedItemIDs.insert(item.id)
                     lastSync = now()
                 } catch {
+                    let code = (error as? JijmClientError)?.code
+                        ?? String(describing: error)
+                    ConnectionLog.shared.error(
+                        "flush queued message failed chat=\(chatID) item=\(item.id) code=\(code)"
+                    )
+                    if Self.isRetryableFlushError(error) {
+                        retryableFailure = true
+                    }
                     break
                 }
             }
         }
         try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs))
+        if retryableFailure {
+            scheduleFlushRetry()
+        } else {
+            resetFlushRetry()
+        }
+    }
+
+    /// Host refusals that mean "not yet", not "never": the document row has
+    /// not arrived, the desktop is busy, or the request timed out. The row is
+    /// still queued, so retrying cannot lose or duplicate a message.
+    private static func isRetryableFlushError(_ error: Error) -> Bool {
+        guard let error = error as? JijmClientError else { return false }
+        switch error.code {
+        case "not_ready", "timeout", "busy", "not_connected", "disconnected",
+             "connect_failed":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Retries a flush that hit a retryable refusal. The wait starts at
+    /// `flushRetryBaseDelay` and doubles, capped at 48 s; only one timer runs.
+    private func scheduleFlushRetry() {
+        guard connection.isReady, flushRetryTask == nil else { return }
+        flushRetryAttempt += 1
+        let exponent = Double(max(flushRetryAttempt - 1, 0))
+        let delay = min(flushRetryBaseDelay * pow(2, exponent), 48)
+        if flushRetryAttempt >= 3, !flushFailureNoticed {
+            flushFailureNoticed = true
+            // Once is enough: the row itself already shows 待同步, and the
+            // log carries every individual failure. Say why it is stuck.
+            setNotice("消息仍未送达 host，正在自动重试")
+        }
+        ConnectionLog.shared.info(
+            "flush retry scheduled attempt=\(flushRetryAttempt) delay=\(Int(delay))s"
+        )
+        flushRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.flushRetryTask = nil
+            guard self.connection.isReady else { return }
+            self.startQueuedFlush()
+        }
+    }
+
+    /// A clean pass (or a lost connection) ends the failure streak, so a new
+    /// episode can notify again and starts again from the shortest wait.
+    private func resetFlushRetry() {
+        flushRetryTask?.cancel()
+        flushRetryTask = nil
+        flushRetryAttempt = 0
+        flushFailureNoticed = false
     }
 
     /// Loads a queued row's picture bytes. Nil means at least one blob is

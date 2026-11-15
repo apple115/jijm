@@ -126,6 +126,18 @@ type chatState struct {
 	modePending   bool
 	modeError     string
 	modeWriteDone <-chan struct{}
+	// modeTarget is the exact mode a remote chip write is waiting to have
+	// acknowledged. It survives a document reconcile that still carries the
+	// host's older value.
+	modeTarget string
+	// modeAck is the last permission mode the host acknowledged for a remote
+	// chat. It keeps a pending choice from being resent after an unrelated
+	// document reconcile, while a different choice still gets one send.
+	modeAck string
+	// modeRemoteSeq identifies the current remote mode write so an older
+	// response cannot clear the in-flight marker of a newer one.
+	modeRemoteSeq      int
+	modeRemoteInFlight bool
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn

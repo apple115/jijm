@@ -255,9 +255,12 @@ func TestInstallResultText(t *testing.T) {
 func TestTemplateDetailsShowsReadContent(t *testing.T) {
 	ctx := context.Background()
 	custom := "---\ncommand: custom-claude --model custom\n---\nUser instructions.\n"
-	files := &fakeTemplateFiles{files: map[string]string{
-		TemplatePath(testHome, TemplateClaude): custom,
-	}}
+	files := &fakeTemplateFiles{
+		files: map[string]string{
+			TemplatePath(testHome, TemplateClaude): custom,
+		},
+		execPaths: map[string]string{"codex": testCodexBin, "pi": testPiBin},
+	}
 	precheck := PrecheckTemplates(ctx, files, "", testHome)
 	if precheck.Statuses[0].Content != custom {
 		t.Fatalf("custom content lost: %+v", precheck.Statuses[0])

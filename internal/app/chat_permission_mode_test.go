@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/doc"
+	"jijm/internal/hc"
 )
 
 func TestPermissionModeLabelMapping(t *testing.T) {
@@ -229,6 +231,161 @@ func TestAdoptedDocumentModeReachesTheLiveSidecar(t *testing.T) {
 	call := waitPermissionMode(t, s.modes)
 	if call.mode != "plan" || c.meta.Mode != "plan" || c.orch != s {
 		t.Fatalf("adopted mode %+v chat=%+v", call, c.meta)
+	}
+}
+
+// permissionSyncFixture installs one live local chat and returns the posted
+// UI callbacks, so a test can drive a document sync through the app without a
+// real window.
+func permissionSyncFixture(t *testing.T, svc *localDocsService) (*App, *chatState, *permissionSession, chan func()) {
+	t.Helper()
+	const chatID = "6dbdea9f"
+	seed := mustWorkspaceOpForTest(t, "seed-device", 1, "chat.upsert", map[string]any{
+		"id": chatID, "title": "synced", "updated_at": int64(1000),
+	})
+	if err := svc.SyncApply(syncWorkspaceDoc, []doc.Op{seed}); err != nil {
+		t.Fatalf("seed chat: %v", err)
+	}
+
+	a := New("")
+	a.localDocs = svc
+	posted := make(chan func(), 64)
+	a.post = func(fn func()) { posted <- fn }
+	chats, version, err := LoadChats(context.Background(), svc)
+	if err != nil {
+		t.Fatalf("LoadChats: %v", err)
+	}
+	var c *chatState
+	for _, meta := range chats {
+		if meta.ID == chatID {
+			c = &chatState{meta: meta}
+			break
+		}
+	}
+	if c == nil {
+		t.Fatalf("chat %s missing from %+v", chatID, chats)
+	}
+	c.list.FollowEnd = true
+	a.chats = []*chatState{c}
+	a.activeChatID = chatID
+	a.chat = c.items
+	a.chatsLoaded = true
+	a.chatsVersion = version
+	a.chatsBaseline = cloneChats(chats)
+	s := &permissionSession{modes: make(chan permissionModeCall, 8)}
+	c.orch, c.generation = s, 2
+	a.mirrorActive(c)
+	return a, c, s, posted
+}
+
+// TestWorkspaceSyncAppliesModeToLiveSidecarWithoutReconcile locks in the
+// document hook: a mode changed by another replica reaches an already running
+// sidecar as soon as the batch applies, not on the next 30s tick.
+func TestWorkspaceSyncAppliesModeToLiveSidecarWithoutReconcile(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	a, c, session, posted := permissionSyncFixture(t, svc)
+	svc.setDocumentChangeHook(a.onLocalDocumentChanged)
+
+	op := mustWorkspaceOpForTest(t, "e6963910f70c6a91", 1, "chat.upsert", map[string]any{
+		"id": c.meta.ID, "mode": "auto",
+	})
+	if err := svc.SyncApply(syncWorkspaceDoc, []doc.Op{op}); err != nil {
+		t.Fatalf("SyncApply: %v", err)
+	}
+	waitPosted(t, posted, func() bool { return len(session.modes) > 0 })
+	call := <-session.modes
+	if call.mode != "auto" || c.meta.Mode != "auto" {
+		t.Fatalf("sidecar mode = %q, chat mode = %q; want auto without a reconcile tick", call.mode, c.meta.Mode)
+	}
+}
+
+// TestSyncedChatModeReachesLiveSidecarOnNextReconcile is the host's document
+// fallback: one chat.upsert mode change arrives through sync while hc cannot
+// answer terminal.list (the headless case), and the next reconcile pass still
+// reads the workspace and writes the mode to the live sidecar.
+func TestSyncedChatModeReachesLiveSidecarOnNextReconcile(t *testing.T) {
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	a, c, session, posted := permissionSyncFixture(t, svc)
+	// No document hook here: this test isolates the periodic reconcile.
+	a.hc = &hc.Client{}
+
+	op := mustWorkspaceOpForTest(t, "e6963910f70c6a91", 1, "chat.upsert", map[string]any{
+		"id": c.meta.ID, "mode": "auto",
+	})
+	if err := svc.SyncApply(syncWorkspaceDoc, []doc.Op{op}); err != nil {
+		t.Fatalf("SyncApply: %v", err)
+	}
+	a.reconcileTick(context.Background())
+	waitPosted(t, posted, func() bool { return len(session.modes) > 0 })
+	call := <-session.modes
+	if call.mode != "auto" || c.meta.Mode != "auto" {
+		t.Fatalf("sidecar mode = %q, chat mode = %q; want auto after the reconcile pass", call.mode, c.meta.Mode)
+	}
+}
+
+// TestRemotePermissionModeWaitsForOnlineLinkAndAcksOnce covers the desktop
+// half: an offline link leaves pending set, coming online delivers exactly
+// once, the host's matching settings response clears it, and repeated
+// reconciles do not resend an already acknowledged mode.
+func TestRemotePermissionModeWaitsForOnlineLinkAndAcksOnce(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.backend.mu.Lock()
+	f.backend.chatSettings.Mode = "auto"
+	f.backend.mu.Unlock()
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOffline
+		f.app.setChatPermissionMode(f.app.chatByID(f.chatID), "auto")
+	})
+	if calls := f.backend.permissionCalls(); len(calls) != 0 {
+		t.Fatalf("an offline link sent %v", calls)
+	}
+	var pending bool
+	var ack string
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		pending, ack = c.modePending, c.modeAck
+	})
+	if !pending || ack != "" {
+		t.Fatalf("offline choice pending=%v ack=%q, want pending with no acknowledgement", pending, ack)
+	}
+
+	f.ui.do(t, func() {
+		f.app.remoteChatLink().state = remoteChatOnline
+		f.app.flushRemoteChatPermissionModes()
+	})
+	waitFor(t, "the retried permission mode at the host", 10*time.Second, func() bool {
+		return len(f.backend.permissionCalls()) == 1
+	})
+	if got := f.backend.permissionCalls()[0]; got != "auto" {
+		t.Fatalf("retried chat.set_permission = %q, want auto", got)
+	}
+	waitFor(t, "the matching acknowledgement to clear pending", 10*time.Second, func() bool {
+		var ok bool
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			ok = !c.modePending && c.modeAck == "auto"
+		})
+		return ok
+	})
+
+	// A reconcile after the ack is a no-op, even if a stray pending marker
+	// appears for the same mode.
+	f.ui.do(t, func() { f.app.chatByID(f.chatID).modePending = true })
+	f.ui.do(t, func() {
+		for i := 0; i < 3; i++ {
+			f.app.flushRemoteChatPermissionModes()
+		}
+	})
+	if calls := f.backend.permissionCalls(); len(calls) != 1 {
+		t.Fatalf("an acknowledged mode was resent: %v", calls)
+	}
+	var settled bool
+	f.ui.do(t, func() { settled = !f.app.chatByID(f.chatID).modePending })
+	if !settled {
+		t.Fatal("the matching acknowledged mode did not clear pending")
 	}
 }
 

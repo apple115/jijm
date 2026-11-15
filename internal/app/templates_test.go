@@ -16,6 +16,14 @@ import (
 // machine's $HOME.
 const testHome = "/home/worker"
 
+// The absolute agent paths the fake machine.exec reports. They live outside
+// hc's minimal PATH, which is the point of resolving them.
+const (
+	testClaudeBin = "/home/worker/.local/bin/claude"
+	testCodexBin  = "/home/worker/.local/bin/codex"
+	testPiBin     = "/home/worker/.local/bin/pi"
+)
+
 type templateRead struct {
 	on   string
 	path string
@@ -29,13 +37,17 @@ type templateWrite struct {
 
 // fakeTemplateFiles is an in-memory TemplateFileClient. A path not in
 // files reads as hc's not_found, and readErrs/writeErrs replace that with
-// a transport failure.
+// a transport failure. Exec answers machine.exec from execPaths by agent
+// name; an agent with no path exits 1 as command -v does.
 type fakeTemplateFiles struct {
 	files     map[string]string
 	readErrs  map[string]error
 	writeErrs map[string]error
+	execPaths map[string]string
+	execErrs  map[string]error
 	reads     []templateRead
 	writes    []templateWrite
+	execs     []hc.ExecSpec
 }
 
 func (f *fakeTemplateFiles) FileRead(_ context.Context, on, path string) (string, error) {
@@ -60,6 +72,24 @@ func (f *fakeTemplateFiles) FileWrite(_ context.Context, on, path, content strin
 	}
 	f.files[path] = content
 	return nil
+}
+
+func (f *fakeTemplateFiles) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
+	f.execs = append(f.execs, spec)
+	agent := ""
+	if i := strings.LastIndex(spec.Line, "command -v "); i >= 0 {
+		agent = strings.TrimSpace(spec.Line[i+len("command -v "):])
+	}
+	if err := f.execErrs[agent]; err != nil {
+		return hc.ExecResult{}, err
+	}
+	path := f.execPaths[agent]
+	if path == "" {
+		code := int32(1)
+		return hc.ExecResult{Code: &code, Stderr: "sh: " + agent + ": command not found"}, nil
+	}
+	code := int32(0)
+	return hc.ExecResult{Code: &code, Stdout: path + "\n"}, nil
 }
 
 func TestTemplatePathAndContent(t *testing.T) {
@@ -233,7 +263,10 @@ func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	claudePath := TemplatePath(testHome, TemplateClaude)
 	codexPath := TemplatePath(testHome, TemplateCodex)
 	piPath := TemplatePath(testHome, TemplatePi)
-	files := &fakeTemplateFiles{files: map[string]string{claudePath: "user edited"}}
+	files := &fakeTemplateFiles{
+		files:     map[string]string{claudePath: "user edited"},
+		execPaths: map[string]string{"codex": testCodexBin, "pi": testPiBin},
+	}
 
 	installed, err := InstallTemplates(context.Background(), files, "box", testHome)
 	if err != nil {
@@ -245,18 +278,52 @@ func TestInstallTemplatesWritesOnlyMissing(t *testing.T) {
 	if len(files.writes) != 2 {
 		t.Fatalf("writes %+v", files.writes)
 	}
-	if files.writes[0] != (templateWrite{on: "box", path: codexPath, content: TemplateCodexContent}) {
+	// codex keeps --no-daemon, and only the resolved path replaces the
+	// bare command in the front matter.
+	wantCodex := TemplateContentForCommand(TemplateCodex, testCodexBin+" --no-daemon")
+	wantPi := TemplateContentForCommand(TemplatePi, testPiBin)
+	if files.writes[0] != (templateWrite{on: "box", path: codexPath, content: wantCodex}) {
 		t.Fatalf("codex write %+v", files.writes[0])
 	}
-	if files.writes[1] != (templateWrite{on: "box", path: piPath, content: TemplatePiContent}) {
+	if files.writes[1] != (templateWrite{on: "box", path: piPath, content: wantPi}) {
 		t.Fatalf("pi write %+v", files.writes[1])
+	}
+	if !strings.Contains(files.writes[0].content, "command: "+testCodexBin+" --no-daemon\n") {
+		t.Fatalf("codex lost the absolute path or --no-daemon: %q", files.writes[0].content)
 	}
 	// An installed template is never overwritten.
 	if files.files[claudePath] != "user edited" {
 		t.Fatalf("claude overwritten: %q", files.files[claudePath])
 	}
-	if files.files[codexPath] != TemplateCodexContent {
+	if files.files[codexPath] != wantCodex {
 		t.Fatalf("codex content %q", files.files[codexPath])
+	}
+	// Only the missing templates were resolved, each on box.
+	if len(files.execs) != 2 {
+		t.Fatalf("execs %+v", files.execs)
+	}
+	for _, spec := range files.execs {
+		if spec.On != "box" || !strings.Contains(spec.Line, `/usr/local/bin`) {
+			t.Fatalf("exec spec %+v", spec)
+		}
+	}
+}
+
+func TestInstallTemplatesUnresolvedAgentWritesNothing(t *testing.T) {
+	files := &fakeTemplateFiles{files: map[string]string{}, execPaths: map[string]string{}}
+
+	installed, err := InstallTemplates(context.Background(), files, "box", testHome)
+	if err == nil || !strings.Contains(err.Error(), "claude") || !strings.Contains(err.Error(), "box") {
+		t.Fatalf("error %v, want claude on box", err)
+	}
+	if len(installed) != 0 || len(files.writes) != 0 {
+		t.Fatalf("unresolved agent wrote templates: installed=%v writes=%+v", installed, files.writes)
+	}
+	// The first missing kind is resolved, then the install stops before
+	// writing anything, so no bare command can reach a template.
+	if len(files.execs) != 1 || files.execs[0].On != "box" ||
+		!strings.Contains(files.execs[0].Line, "command -v claude") {
+		t.Fatalf("execs %+v", files.execs)
 	}
 }
 
@@ -302,6 +369,7 @@ func TestInstallTemplatesReportsPartialWrite(t *testing.T) {
 	files := &fakeTemplateFiles{
 		files:     map[string]string{},
 		writeErrs: map[string]error{piPath: errors.New("disk full")},
+		execPaths: map[string]string{"claude": testClaudeBin, "codex": testCodexBin, "pi": testPiBin},
 	}
 
 	installed, err := InstallTemplates(context.Background(), files, "box", testHome)

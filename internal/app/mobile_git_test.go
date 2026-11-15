@@ -15,12 +15,20 @@ import (
 // scriptedExecClient answers machine.exec by inspecting the argv, so one
 // test can cover a whole Git read.
 type scriptedExecClient struct {
-	fn    func(spec hc.ExecSpec) hc.ExecResult
+	fn func(spec hc.ExecSpec) hc.ExecResult
+	// errFn, when set, can fail a command the way a machine.exec spawn
+	// failure does: hc reports it as an error instead of an exit code.
+	errFn func(spec hc.ExecSpec) error
 	specs []hc.ExecSpec
 }
 
 func (f *scriptedExecClient) Exec(_ context.Context, spec hc.ExecSpec) (hc.ExecResult, error) {
 	f.specs = append(f.specs, spec)
+	if f.errFn != nil {
+		if err := f.errFn(spec); err != nil {
+			return hc.ExecResult{}, err
+		}
+	}
 	return f.fn(spec), nil
 }
 

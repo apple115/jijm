@@ -35,9 +35,6 @@ func sidebarUXFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState) {
 		CreatedMS: uint64(time.Now().Add(-5 * time.Minute).UnixMilli()),
 	}}
 	a.machines = []Machine{{Name: "local", Local: true, State: "connected"}}
-	// These tests exercise the opened Runs section; its folded default is
-	// covered by sidebar_runs_collapse_test.go.
-	a.sidebarView().runsOpen = true
 	tt := ui.NewTester(a.View, 1100, 720)
 	return a, tt, alpha, beta
 }
@@ -97,7 +94,7 @@ func TestSidebarUXNewSessionEntryStartsAndFocuses(t *testing.T) {
 	}
 }
 
-func TestSidebarUXFilterKeyboardWalksChatsAndRuns(t *testing.T) {
+func TestSidebarUXFilterKeyboardWalksChats(t *testing.T) {
 	a, tt, alpha, beta := sidebarUXFixture(t)
 	a.activeChatID = beta.meta.ID
 	a.loadActiveMirror(beta)
@@ -120,17 +117,6 @@ func TestSidebarUXFilterKeyboardWalksChatsAndRuns(t *testing.T) {
 	}
 	if !tt.Focused("message") {
 		t.Fatal("opening a conversation from the filter did not focus the composer")
-	}
-
-	a.sidebarFilter = "fix"
-	tt.Frame()
-	tt.Key(ui.Cmd, ui.KeyK)
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if a.selectedRun != "run-1" || !a.cardOpen("run-1") {
-		t.Fatalf("Enter did not open the filtered run: selected=%q open=%v", a.selectedRun, a.cardOpen("run-1"))
 	}
 
 	a.sidebarFilter = "a"
@@ -163,12 +149,12 @@ func TestSidebarUXEmptyFilterKeepsArrowKeys(t *testing.T) {
 func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	for _, text := range []string{"项目", "会话", "运行"} {
+	for _, text := range []string{"项目", "会话"} {
 		if !tt.HasText(text) {
 			t.Fatalf("section label %q missing: %q", text, tt.Texts())
 		}
 	}
-	for _, label := range []string{"project section icon", "chats section", "runs section"} {
+	for _, label := range []string{"project section icon", "chats section"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
@@ -179,7 +165,7 @@ func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 }
 
 func TestSidebarUXProjectFoldsFromContextMenuAndAlignsChats(t *testing.T) {
-	a, tt, alpha, beta := sidebarUXFixture(t)
+	a, tt, alpha, _ := sidebarUXFixture(t)
 	tt.Frame()
 	if !tt.HasText("chat row alpha") {
 		t.Fatalf("projects start folded: %q", tt.Texts())
@@ -234,11 +220,6 @@ func TestSidebarUXProjectFoldsFromContextMenuAndAlignsChats(t *testing.T) {
 	if _, ok := tt.Find("chat icon " + alpha.meta.ID); ok {
 		t.Fatal("the chat row regained its conversation glyph")
 	}
-	status := requireSidebarRect(t, tt, "chat status "+beta.meta.ID)
-	run := requireSidebarRect(t, tt, "run icon run-1")
-	if math.Abs(float64(status.X-run.X)) > 0.01 {
-		t.Fatalf("chat status at %.1f is not in the run icon column at %.1f", status.X, run.X)
-	}
 }
 
 func TestSidebarUXSelectionUsesOneLook(t *testing.T) {
@@ -247,12 +228,11 @@ func TestSidebarUXSelectionUsesOneLook(t *testing.T) {
 	tt.Frame()
 	project := requireSidebarRect(t, tt, "sidebar project jijm")
 	chat := requireSidebarRect(t, tt, "chat row alpha")
-	run := requireSidebarRect(t, tt, "run row fix-auth")
-	pc, cc, rc := sidebarPixel(tt, project), sidebarPixel(tt, chat), sidebarPixel(tt, run)
+	pc, cc := sidebarPixel(tt, project), sidebarPixel(tt, chat)
 	want := lightAppearance.SurfacePressed
-	if !sidebarSameColor(pc, want) || !sidebarSameColor(cc, want) || !sidebarSameColor(rc, want) {
-		t.Fatalf("selected rows are not the shared fill: project=%v chat=%v run=%v",
-			sidebarSameColor(pc, want), sidebarSameColor(cc, want), sidebarSameColor(rc, want))
+	if !sidebarSameColor(pc, want) || !sidebarSameColor(cc, want) {
+		t.Fatalf("selected rows are not the shared fill: project=%v chat=%v",
+			sidebarSameColor(pc, want), sidebarSameColor(cc, want))
 	}
 
 	r := requireSidebarRect(t, tt, "chat row "+beta.meta.Title)
@@ -308,8 +288,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
 	for _, label := range []string{
-		"project section row", "chats section row", "runs section row",
-		"sidebar project jijm", "chat row alpha", "run row fix-auth",
+		"project section row", "chats section row",
+		"sidebar project jijm", "chat row alpha",
 	} {
 		r := requireSidebarRect(t, tt, label)
 		if math.Abs(float64(r.H-sidebarRowHeight)) > 0.01 {
@@ -317,8 +297,8 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		}
 	}
 	for _, label := range []string{
-		"project section icon", "chats section", "runs section",
-		"chat working alpha", "run icon run-1",
+		"project section icon", "chats section",
+		"chat working alpha",
 	} {
 		r := requireSidebarRect(t, tt, label)
 		if r.W != sidebarIconCell || r.H != sidebarIconCell {
@@ -326,15 +306,15 @@ func TestSidebarUXRowsShareGeometry(t *testing.T) {
 		}
 	}
 	base := requireSidebarRect(t, tt, "project section icon").X
-	for _, label := range []string{"chats section", "runs section",
-		"chat working alpha", "run icon run-1"} {
+	for _, label := range []string{"chats section",
+		"chat working alpha"} {
 		if x := requireSidebarRect(t, tt, label).X; x != base {
 			t.Fatalf("%s starts at %.1f, project section at %.1f", label, x, base)
 		}
 	}
 }
 
-func TestSidebarUXFilterFindsPromptRunAndProjectDetails(t *testing.T) {
+func TestSidebarUXFilterFindsPromptAndProjectDetails(t *testing.T) {
 	a, tt, alpha, beta := sidebarUXFixture(t)
 	a.sidebarView().collapsed["p1"] = true
 	alpha.items = []ChatItem{{ID: "u1", Kind: ChatUser, Text: "a needle prompt"}}
@@ -345,12 +325,6 @@ func TestSidebarUXFilterFindsPromptRunAndProjectDetails(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("chat row alpha") {
 		t.Fatalf("a prompt match stayed hidden in the folded project: %q", tt.Texts())
-	}
-
-	a.sidebarFilter = "fix-auth"
-	tt.Frame()
-	if tt.HasText("chat row alpha") || !tt.HasText("run row fix-auth") {
-		t.Fatalf("run-card title did not match: %q", tt.Texts())
 	}
 
 	a.sidebarFilter = "box"
@@ -381,25 +355,25 @@ func TestSidebarUXToolGroupShowsFailuresAndAge(t *testing.T) {
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
 	tt.Frame()
-	group := "tool group 2 true-cmd"
-	if _, ok := tt.Find(group); !ok {
-		t.Fatalf("%s missing: %q", group, tt.Texts())
+	card := "tool group failure t1"
+	if _, ok := tt.Find(card); !ok {
+		t.Fatalf("%s missing: %q", card, tt.Texts())
 	}
-	if !tt.HasText("1 个失败") || !tt.HasText("2 分钟前") {
-		t.Fatalf("failure count or age missing: %q", tt.Texts())
+	if !tt.HasText("1 个失败") || !tt.HasText("2m") || !tt.HasText("Bash false-cmd") {
+		t.Fatalf("failure count, age or command missing: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("tool group disclosure"); !ok {
-		t.Fatalf("tool group has no disclosure arrow: %q", tt.Texts())
+	if tt.HasText("true-cmd") {
+		t.Fatalf("a collapsed failure card shows the successful call: %q", tt.Texts())
 	}
 	if tip := chatToolGroupFailureTip(alpha.items); !strings.Contains(tip, "false-cmd") {
 		t.Fatalf("failure tooltip lacks the failed command: %q", tip)
 	}
-	if err := tt.Click(group); err != nil {
+	if err := tt.Click(card); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("tool group disclosure"); !ok {
-		t.Fatalf("disclosure arrow disappeared when opened: %q", tt.Texts())
+	if !tt.HasText("true-cmd") {
+		t.Fatalf("opening the failure card did not reveal the run: %q", tt.Texts())
 	}
 }
 
@@ -423,7 +397,7 @@ func TestSidebarUXRunCardUsesSharedActionRow(t *testing.T) {
 	alpha.touchItems()
 	a.loadActiveMirror(alpha)
 	tt.Frame()
-	if err := tt.Click("run row fix-auth"); err != nil {
+	if err := tt.Click("run card fix-auth"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(500 * time.Millisecond)

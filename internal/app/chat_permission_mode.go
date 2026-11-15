@@ -145,43 +145,108 @@ func (a *App) setChatPermissionMode(c *chatState, value string) {
 	a.writeChatPermissionMode(c)
 }
 
-// writeRemoteChatPermissionMode sends the choice to the host that owns the
-// chat. The host applies it to its live sidecar through set_permission_mode,
-// so the chip works on a host chat exactly as it does locally. The mode is
-// already persisted in the chat document, which keeps an offline host's next
-// start on the same choice; there is no live sidecar to reach in that case.
+// writeRemoteChatPermissionMode marks the choice pending and sends it to the
+// host that owns the chat when the live link can carry it now. The host
+// applies it to its sidecar through set_permission_mode. The mode is already
+// persisted in the chat document, so an offline link must not make the chip
+// look applied: the pending marker stays until the host acknowledges this
+// exact mode, and a later online link or reconcile retries it.
 func (a *App) writeRemoteChatPermissionMode(c *chatState, value string) {
-	link := a.remoteChatLink()
-	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+	if c == nil || !validPermissionMode(value) {
 		return
 	}
-	gen, mode := c.generation, c.meta.Mode
+	c.modeTarget = value
 	c.modePending = true
 	c.modeError = ""
 	a.mirrorActive(c)
+	a.sendRemoteChatPermissionMode(c)
+}
+
+// sendRemoteChatPermissionMode attempts one pending delivery over the chat's
+// current live link. It is called by the chip write, when a link comes
+// online and by the reconcile pass. Only an acknowledgement naming the exact
+// mode clears pending, and a mode already acknowledged is never resent.
+func (a *App) sendRemoteChatPermissionMode(c *chatState) {
+	if c == nil || !c.modePending || !a.chatIsRemote(c) {
+		return
+	}
+	mode := c.modeTarget
+	if !validPermissionMode(mode) {
+		mode = permissionModeForChat(c.meta)
+	}
+	if c.modeAck == mode {
+		c.modePending = false
+		a.mirrorActive(c)
+		return
+	}
+	if c.modeRemoteInFlight {
+		return
+	}
+	link := a.remoteChatLinkForHost(c.meta.HostID)
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline {
+		return
+	}
+	c.modeRemoteSeq++
+	seq := c.modeRemoteSeq
+	c.modeRemoteInFlight = true
+	chatID, gen := c.meta.ID, c.generation
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
 		var settings remote.ChatSettings
 		err := link.Call(ctx, "chat.set_permission", map[string]any{
-			"chat_id": c.meta.ID,
-			"value":   value,
+			"chat_id": chatID,
+			"value":   mode,
 		}, &settings)
 		a.submit(func() {
-			if c.generation != gen || c.meta.Mode != mode {
-				// Another choice, or a replaced chat, owns the chip now.
+			if seq != c.modeRemoteSeq {
+				// A newer send owns the in-flight marker.
 				return
 			}
-			c.modePending = false
+			c.modeRemoteInFlight = false
+			if c.meta.ID != chatID || c.generation != gen || c.modeTarget != mode {
+				// The chat, its sidecar or the person's choice was replaced
+				// while this request was on the wire. A newer pending choice
+				// still needs its own delivery.
+				if c.modePending {
+					a.sendRemoteChatPermissionMode(c)
+				}
+				return
+			}
 			if err != nil {
 				c.modeError = err.Error()
 				a.notify("设置权限模式失败："+err.Error(), true)
-			} else {
-				c.modeError = settings.ModeError
+				a.mirrorActive(c)
+				return
 			}
+			if settings.Mode != mode || settings.ModeError != "" {
+				// The host did not acknowledge this exact mode as applied.
+				// Keep pending so the online/reconcile retry runs, but do
+				// not spin on a matching response.
+				c.modeError = settings.ModeError
+				if c.modeError != "" {
+					a.notify("设置权限模式失败："+c.modeError, true)
+				}
+				a.mirrorActive(c)
+				return
+			}
+			c.modeAck = mode
+			c.modePending = false
 			a.mirrorActive(c)
 		})
 	}()
+}
+
+// flushRemoteChatPermissionModes retries every pending remote choice whose
+// link is now watching that chat and online. A matching acknowledged mode is
+// settled without a request, so reconcile cannot resend it forever.
+func (a *App) flushRemoteChatPermissionModes() {
+	for _, c := range a.chats {
+		if c == nil || !c.modePending || !a.chatIsRemote(c) {
+			continue
+		}
+		a.sendRemoteChatPermissionMode(c)
+	}
 }
 
 // writeChatPermissionMode sends set_permission_mode off the UI thread. Writes

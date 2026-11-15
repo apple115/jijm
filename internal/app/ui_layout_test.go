@@ -29,7 +29,7 @@ func TestSidebarResizeKeepsComposerActionsWithinChat(t *testing.T) {
 				}
 				previous = bounds
 			}
-			if err := tt.Click("close inspector"); err != nil {
+			if err := tt.Click("toggle inspector"); err != nil {
 				t.Fatal(err)
 			}
 			if a.git.open {

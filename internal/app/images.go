@@ -40,7 +40,7 @@ const (
 	// like chatImageEntryBytes, so a highly compressible picture cannot
 	// pass for its file size.
 	chatBlobImageCacheMaxEntries = 64
-	chatBlobImageCacheMaxBytes   = 128 << 20
+	chatBlobImageCacheMaxBytes   = 32 << 20
 )
 
 var (

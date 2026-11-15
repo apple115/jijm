@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -130,12 +131,14 @@ func TestChatListKeysStayWithRowsAcrossInteraction(t *testing.T) {
 	sel := -1
 	a.chatList.Selected = &sel
 	tt.Frame()
-	// Click the row, not the selectable text in it.
+	// Click the row's empty right side, just past the selectable turn text
+	// and before the timestamp. A click on the text would start a selection
+	// instead of choosing the row.
 	r, ok := tt.Find("message 59")
 	if !ok {
 		t.Fatal("message 59 is not shown")
 	}
-	tt.ClickAt(1050, r.Y+r.H/2)
+	tt.ClickAt(r.X+r.W+8, r.Y+r.H/2)
 	tt.Frame()
 	if sel < 0 {
 		t.Fatalf("click did not choose a row: %d", sel)
@@ -143,7 +146,7 @@ func TestChatListKeysStayWithRowsAcrossInteraction(t *testing.T) {
 	check("row choice")
 
 	// Opening and closing a folded group redraws its row, not its identity.
-	group := "tool group 2 go test ./..."
+	group := "tool group go test ./... · 2 步"
 	if err := tt.Click(group); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +244,7 @@ func TestToolGroupExpandsAndCollapses(t *testing.T) {
 	if !tt.HasText("go test ./...") {
 		t.Fatalf("the header should summarize the last command: %q", tt.Texts())
 	}
-	if err := tt.Click("tool group 2 go test ./..."); err != nil {
+	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	if !tt.HasText("git status") || !tt.HasText("go test ./...") {
@@ -251,7 +254,7 @@ func TestToolGroupExpandsAndCollapses(t *testing.T) {
 		t.Fatalf("the group's open state was not stored: %+v", a.toolGroups)
 	}
 
-	if err := tt.Click("tool group 2 go test ./..."); err != nil {
+	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	if tt.HasText("git status") {
@@ -260,6 +263,107 @@ func TestToolGroupExpandsAndCollapses(t *testing.T) {
 	if a.toolGroups["tool:1"] {
 		t.Fatalf("the group's closed state was not stored: %+v", a.toolGroups)
 	}
+}
+
+// TestToolFoldFootersCollapseEachKind gives every open fold one quiet way
+// out at its end: the group, a lone call, and the failure card all close
+// from the footer, and the header still toggles afterwards.
+func TestToolFoldFootersCollapseEachKind(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		a := New("")
+		a.chat = []ChatItem{
+			toolItem("tool:1", "git status", true, true),
+			toolItem("tool:2", "go test ./...", true, true),
+		}
+		tt := ui.NewTester(a.View, 1100, 720)
+		tt.Frame()
+		const header = "tool group go test ./... · 2 步"
+		const footer = "collapse tool group tool:1"
+		if _, ok := tt.Find(footer); ok {
+			t.Fatalf("a closed group drew its footer: %q", tt.Texts())
+		}
+		if err := tt.Click(header); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("git status") || !tt.HasText("收起") {
+			t.Fatalf("open group misses a detail or its footer: %q", tt.Texts())
+		}
+		if _, ok := tt.Find(footer); !ok {
+			t.Fatalf("open group misses its footer: %q", tt.Texts())
+		}
+		if err := tt.Click(footer); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if a.toolGroups["tool:1"] || tt.HasText("git status") || tt.HasText("收起") {
+			t.Fatalf("footer did not close the group: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+		}
+		if _, ok := tt.Find(footer); ok {
+			t.Fatalf("closed group kept its footer: %q", tt.Texts())
+		}
+		// The header keeps doing what it did before the footer existed.
+		if err := tt.Click(header); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !a.toolGroups["tool:1"] || !tt.HasText("git status") {
+			t.Fatalf("header no longer opens the group: %q", tt.Texts())
+		}
+	})
+
+	t.Run("lone tool", func(t *testing.T) {
+		a := New("")
+		item := toolItem("tool:1", "cat README.md", true, true)
+		item.ToolSummary = "secret output"
+		a.chat = []ChatItem{item}
+		tt := ui.NewTester(a.View, 1100, 720)
+		tt.Frame()
+		const header = "tool row cat README.md"
+		const footer = "collapse tool row tool:1"
+		if err := tt.Click(header); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("secret output") || !tt.HasText("收起") {
+			t.Fatalf("open lone call misses its detail or footer: %q", tt.Texts())
+		}
+		if err := tt.Click(footer); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if a.toolGroups["tool:1"] || tt.HasText("secret output") || tt.HasText("收起") {
+			t.Fatalf("footer did not close the lone call: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+		}
+	})
+
+	t.Run("failure", func(t *testing.T) {
+		a := New("")
+		a.chat = []ChatItem{
+			{ID: "tool:1", Kind: ChatTool, ToolName: "Bash", ToolDetail: "false-cmd",
+				ToolDone: true, ToolOK: false},
+			{ID: "tool:2", Kind: ChatTool, ToolName: "Bash", ToolDetail: "true-cmd",
+				ToolDone: true, ToolOK: true},
+		}
+		tt := ui.NewTester(a.View, 1100, 720)
+		tt.Frame()
+		const header = "tool group failure tool:1"
+		const footer = "collapse tool failure tool:1"
+		if err := tt.Click(header); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("true-cmd") || !tt.HasText("收起") {
+			t.Fatalf("open failure card misses its detail or footer: %q", tt.Texts())
+		}
+		if err := tt.Click(footer); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(300 * time.Millisecond)
+		if a.toolGroups["tool:1"] || tt.HasText("true-cmd") || tt.HasText("收起") {
+			t.Fatalf("footer did not close the failure card: open=%v texts=%q", a.toolGroups["tool:1"], tt.Texts())
+		}
+	})
 }
 
 func TestToolGroupHeaderShowsWorkWhileCollapsed(t *testing.T) {
@@ -339,7 +443,7 @@ func TestToolGroupOpenStateSurvivesChatSwitchAndReplay(t *testing.T) {
 	a.loadActiveMirror(first)
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("tool group 2 go test ./..."); err != nil {
+	if err := tt.Click("tool group go test ./... · 2 步"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.toolGroups["hist:tool:u1:0"] {

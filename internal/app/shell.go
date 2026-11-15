@@ -179,7 +179,11 @@ func (st *shellStart) settled() bool {
 // thread; the background Run/attach hands results back through post. gen
 // invalidates results from a shell the panel has already left.
 type shellPanelState struct {
-	open            bool
+	open bool
+	// expanded is the chat header's 本地 tab: the local terminal replaces
+	// the chat column below the header instead of sitting in a drawer. A
+	// remote chat's drawer uses open without expanded.
+	expanded        bool
 	restoreComposer bool
 	height          float32
 
@@ -663,14 +667,13 @@ func (a *App) closeShellScope(scope string) {
 	s.closedScopes[scope] = true
 }
 
-// openShellPanel reopens the same personal session without touching the
-// inspector's worker stream. Only first use of a scope starts a shell.
+// openShellPanel opens the same personal session without touching the
+// inspector's worker stream. Only first use of a scope starts a shell. The
+// local surface is the header tab, so opening also expands it.
 func (a *App) openShellPanel() {
 	a.syncShellScope()
-	if a.shellClient() == nil && a.shell.phase == shellIdle {
-		return
-	}
 	a.shell.open = true
+	a.shell.expanded = true
 	a.shell.restoreComposer = false
 	a.focusShellPanel()
 	a.ensureShell()
@@ -678,8 +681,48 @@ func (a *App) openShellPanel() {
 
 func (a *App) hideShellPanel() {
 	a.shell.open = false
+	a.shell.expanded = false
 	a.shell.wantFocus = false
 	a.shell.restoreComposer = true
+}
+
+// shellTabOpen reports whether the 本地 tab is expanded over the chat
+// column. A remote chat's personal shell is its own drawer, never this
+// machine's terminal.
+func (a *App) shellTabOpen() bool {
+	return a.shell.expanded && !a.chatIsRemote(a.active())
+}
+
+// syncShellSurface keeps the local tab honest about the active chat. A
+// remote chat has no local tab, so an expanded terminal collapses rather
+// than drawing this machine's shell over another host's conversation. A
+// remote drawer does not follow into a local chat either, because a local
+// chat's shell is only ever the header tab.
+func (a *App) syncShellSurface() {
+	if a.shell.expanded && a.chatIsRemote(a.active()) {
+		a.collapseShellTab()
+		return
+	}
+	if a.shell.open && !a.shell.expanded && !a.chatIsRemote(a.active()) {
+		a.hideShellPanel()
+	}
+}
+
+// expandShellTab opens the local terminal over the chat column. The
+// inspector is not toggled: the view hides it while the tab is expanded,
+// so its open state and tab come back untouched on collapse.
+func (a *App) expandShellTab() {
+	if a.shell.expanded {
+		return
+	}
+	a.openShellPanel()
+}
+
+// collapseShellTab returns the chat column and gives the composer the
+// keyboard. The shell keeps running in hc, exactly as hiding the drawer
+// did before.
+func (a *App) collapseShellTab() {
+	a.hideShellPanel()
 }
 
 // focusShellPanel requests focus once, on the live terminal or its container
@@ -1451,9 +1494,9 @@ func (a *App) shellKillRmAsync(address string) {
 	}()
 }
 
-// shellPanelView shows one header row, then the live screen or current state.
-func (a *App) shellPanelView(c *ui.Context) {
-	a.shellHeader(c)
+// shellBody is the local shell's live surface: the emulator when it runs,
+// and the state that explains a start, failure or exit otherwise.
+func (a *App) shellBody(c *ui.Context) {
 	s := &a.shell
 	switch s.phase {
 	case shellStarting:
@@ -1502,27 +1545,6 @@ func (a *App) shellScreen(c *ui.Context, focus bool) {
 	if cols, rows := s.screen.Size(); cols > 0 && rows > 0 {
 		s.cols, s.rows = cols, rows
 	}
-}
-
-func (a *App) shellHeader(c *ui.Context) {
-	t := c.Theme()
-	host, cwd := a.shellDisplayTarget()
-	ui.Row(c).Gap(8).Padding(8, 12).AlignItems(ui.Center).Shrink(0).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconPrompt).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).SingleLine().MinWidth(0).MaxWidthPercent(40).
-			Label("shell drawer target " + host).Tooltip(host + "\n" + a.shellConnectionStatus())
-		ui.Text(c, cwd).Font("monospace").FontSize(12).TextColor(t.TextMuted).
-			SingleLine().MinWidth(0).Grow(1).Tooltip(cwd)
-		a.shellStatusIcon(c, "shell drawer connection")
-		// A failure to end an old terminal is shown, not silently dropped.
-		if msg := a.shellCleanupError(); msg != "" {
-			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).Tooltip(msg)
-		}
-		on, dir := a.shellDisplayTarget()
-		iconButton(c, iconRefresh, "restart shell", "重启到 "+on+":"+dir, a.stopping, a.restartShell)
-		iconButton(c, iconEsc, "close shell", "收起终端", false, a.hideShellPanel)
-	})
 }
 
 // shellExitSummary says how the shell ended. "ok" marks a clean exit.

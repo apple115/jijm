@@ -20,7 +20,7 @@ func (a *App) runMatchesActiveChat(r Run) bool {
 func (a *App) syncChatSelection() {
 	if r, ok := a.selected(); !ok || !a.runMatchesActiveChat(r) {
 		a.selectedRun = ""
-		a.selectedIdx, a.selectedShownIdx = -1, -1
+		a.selectedIdx = -1
 	}
 	if r, ok := a.runByID(a.pendingSelect); !ok || !a.runMatchesActiveChat(r) {
 		a.pendingSelect = ""

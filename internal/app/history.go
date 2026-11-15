@@ -640,6 +640,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 			out[row].ToolDone = true
 			out[row].ToolOK = it.ToolOK
 			out[row].ToolUnknown = false
+			out[row].ToolEnd = it.Time
 			out[row].ToolSummary = truncate(stripANSI(it.ToolResult), 2000)
 			content, _ := json.Marshal(it.ToolResult)
 			updateChatToolFiles(&out[row], content, nil)

@@ -7,9 +7,15 @@ import XCTest
 /// M3 sync entry point.
 final class FakeHostClient: FakeJijmClient, SyncClient, @unchecked Sendable {
     private(set) var syncCallCount = 0
+    /// When set, the host half of sync runs against this peer's document
+    /// store. Without it the client answers an empty plan.
+    var syncPeer: FakeSyncPeer?
 
     func sync(messages: [SyncMessage]) async throws -> [SyncMessage] {
         syncCallCount += 1
+        if let syncPeer {
+            return try await syncPeer.sync(messages: messages)
+        }
         if messages.contains(where: { $0.type == SyncMessageType.hello }) {
             return [try SyncMessage.make(SyncMessageType.plan, SyncPlan(docs: []))]
         }
@@ -68,6 +74,32 @@ final class HostPoolTests: XCTestCase {
         try LocalDocs(directory: directory)
     }
 
+    private func makeDocs(_ label: String) throws -> LocalDocs {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "jijm-host-pool-\(label)-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return try LocalDocs(directory: url)
+    }
+
+    /// Polls a main-actor condition until it holds or the timeout expires.
+    /// The pool starts sync sessions fire-and-forget, so a ready state alone
+    /// does not prove the session finished.
+    private func waitUntil(
+        _ description: String,
+        timeout: TimeInterval = 5,
+        _ condition: @escaping @MainActor () -> Bool
+    ) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(condition(), description)
+    }
+
     private func pairing(
         host: String,
         device: String,
@@ -91,7 +123,8 @@ final class HostPoolTests: XCTestCase {
     private func makePool(
         _ pairings: [JijmPairing],
         docs: LocalDocs? = nil,
-        lastUsed: String? = nil
+        lastUsed: String? = nil,
+        peers: [String: FakeSyncPeer] = [:]
     ) -> (pool: HostPool, vault: MemoryHostVault, clients: ClientBox, notices: NoticeBox) {
         let vault = MemoryHostVault()
         for pairing in pairings {
@@ -111,6 +144,7 @@ final class HostPoolTests: XCTestCase {
                 let client = FakeHostClient()
                 client.pairing = pairing
                 client.connectState = .ready
+                client.syncPeer = peers[pairing.hostKey]
                 clients.set(pairing.hostKey, client)
                 return client
             },
@@ -251,10 +285,109 @@ final class HostPoolTests: XCTestCase {
         XCTAssertEqual(try vault.loadAll(), [])
     }
 
-    func testWorkspaceMismatchOnNonEmptyDocsNoticesOnceAndSkipsSync() async throws {
+    /// A phone whose only host disagrees with the locally-created workspace
+    /// must join the host's workspace: adoption is the designed path, and it
+    /// preserves the queued offline message.
+    func testSingleHostAdoptsMismatchedWorkspaceAndPushesQueuedItem() async throws {
+        let hostKey = "0123456789abcdef"
+        let hostDocs = try makeDocs("host")
+        try hostDocs.upsertChat(
+            id: "chat-a", title: "Host chat", hostID: hostKey,
+            createdAt: 10, updatedAt: 20
+        )
+
+        let phone = try makeDocs()
+        try phone.upsertChat(
+            id: "chat-a", title: "Phone copy", hostID: hostKey,
+            createdAt: 1, updatedAt: 2
+        )
+        let queuedID = try phone.appendChatItem(
+            "chat-a", kind: "user", author: phone.deviceID,
+            text: "没看懂这个 讲解一下"
+        )
+        XCTAssertNotEqual(phone.workspaceID, hostDocs.workspaceID)
+
+        let host = pairing(
+            host: hostKey, device: "device-1", workspace: hostDocs.workspaceID
+        )
+        let peer = FakeSyncPeer(docs: hostDocs)
+        peer.hostKey = hostKey
+        let (pool, _, clients, notices) = makePool(
+            [host], docs: phone, peers: [hostKey: peer]
+        )
+
+        await pool.connect()
+
+        XCTAssertEqual(pool.aggregateState, .ready)
+        await waitUntil("adoption rewrites the phone workspace") {
+            phone.workspaceID == hostDocs.workspaceID
+        }
+        await waitUntil("the preserved item reaches the host document") {
+            (try? hostDocs.loadChatItems("chat-a").contains { $0.id == queuedID }) == true
+        }
+
+        XCTAssertFalse(
+            notices.messages.contains { $0.text.contains("工作区不匹配") },
+            "a self-healed single host must not show the mismatch notice"
+        )
+        let phoneItems = try phone.loadChatItems("chat-a")
+        XCTAssertEqual(
+            phoneItems.first { $0.id == queuedID }?.text,
+            "没看懂这个 讲解一下"
+        )
+        XCTAssertNil(phoneItems.first { $0.id == queuedID }?.exec)
+        let hostItem = try XCTUnwrap(
+            try hostDocs.loadChatItems("chat-a").first { $0.id == queuedID }
+        )
+        XCTAssertEqual(hostItem.text, "没看懂这个 讲解一下")
+        XCTAssertEqual(hostItem.author, phone.deviceID)
+        XCTAssertGreaterThan(clients.client(hostKey)?.syncCallCount ?? 0, 0)
+
+        try phone.close()
+        try hostDocs.close()
+    }
+
+    /// v1 never merges two workspaces: a second pairing makes the mismatch a
+    /// refusal, and the notice must say why.
+    func testMultiHostWorkspaceMismatchIsRefusedWithReason() async throws {
+        let docs = try makeDocs()
+        let first = pairing(host: "0123456789abcdef", device: "device-1")
+        try docs.upsertChat(id: "chat-local", title: "Local", hostID: first.hostKey)
+        let otherWorkspace = "1111111111111111"
+        XCTAssertNotEqual(otherWorkspace, docs.workspaceID)
+        let mismatched = pairing(
+            host: first.hostKey, device: first.deviceID,
+            workspace: otherWorkspace
+        )
+        let matching = pairing(
+            host: "fedcba9876543210", device: "device-2",
+            workspace: docs.workspaceID
+        )
+        let (pool, _, clients, notices) = makePool([mismatched, matching], docs: docs)
+        await pool.connect()
+
+        XCTAssertEqual(pool.aggregateState, .ready)
+        XCTAssertEqual(clients.client(mismatched.hostKey)?.syncCallCount, 0)
+        let mismatchNotices = notices.messages.filter { $0.text.contains("工作区不匹配") }
+        XCTAssertEqual(mismatchNotices.count, 1)
+        XCTAssertTrue(mismatchNotices[0].text.contains("多个 host"))
+
+        // Another ready event must not repeat the notice.
+        await pool.connect()
+        XCTAssertEqual(
+            notices.messages.filter { $0.text.contains("工作区不匹配") }.count, 1
+        )
+        try docs.close()
+    }
+
+    /// A chat bound to a different host cannot be folded into this host's
+    /// workspace, even when this is the only pairing.
+    func testSingleHostRefusesLocalContentOwnedByAnotherHost() async throws {
         let docs = try makeDocs()
         let host = pairing(host: "0123456789abcdef", device: "device-1")
-        try docs.upsertChat(id: "chat-local", title: "Local", hostID: host.hostKey)
+        try docs.upsertChat(
+            id: "chat-other", title: "Other", hostID: "fedcba9876543210"
+        )
         let otherWorkspace = "1111111111111111"
         XCTAssertNotEqual(otherWorkspace, docs.workspaceID)
         let mismatched = pairing(
@@ -265,13 +398,10 @@ final class HostPoolTests: XCTestCase {
         await pool.connect()
 
         XCTAssertEqual(pool.aggregateState, .ready)
-        XCTAssertEqual(notices.messages.count, 1)
-        XCTAssertTrue(notices.messages[0].text.contains("工作区不匹配"))
         XCTAssertEqual(clients.client(mismatched.hostKey)?.syncCallCount, 0)
-
-        // Another ready event must not repeat the notice.
-        await pool.connect()
-        XCTAssertEqual(notices.messages.count, 1)
+        let notice = try XCTUnwrap(notices.messages.first)
+        XCTAssertTrue(notice.text.contains("工作区不匹配"))
+        XCTAssertTrue(notice.text.contains("其他 host"))
         try docs.close()
     }
 }

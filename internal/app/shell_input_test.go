@@ -107,8 +107,8 @@ func (h *shellFocusHarness) waitTerminal(what string, cond func() bool) {
 	}
 }
 
-// openShellFromComposer starts the shell the way the composer icon does and
-// returns the tester on its first live frame.
+// openShellFromComposer starts the shell from the header tab, as a person
+// does, and returns the tester on its first live frame.
 func (h *shellFocusHarness) openShellFromComposer(t *testing.T) *ui.Tester {
 	t.Helper()
 	a := h.app
@@ -116,8 +116,8 @@ func (h *shellFocusHarness) openShellFromComposer(t *testing.T) *ui.Tester {
 	a.git.open = false
 	a.inspector.tab = inspectorGit
 	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("open shell button: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
 	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
 	tt.Frame()
@@ -131,9 +131,9 @@ func requireFocused(t *testing.T, tt *ui.Tester, label, when string) {
 	}
 }
 
-// TestShellFromComposerTakesTypingAndEnter: the composer's shell icon opens
-// a terminal that takes the keys and Enter, rather than leaving them in the
-// composer where Enter would send a chat turn.
+// TestShellFromComposerTakesTypingAndEnter: the header tab opens a terminal
+// that takes the keys and Enter, rather than leaving them in the composer
+// where Enter would send a chat turn.
 func TestShellFromComposerTakesTypingAndEnter(t *testing.T) {
 	h := newShellFocusHarness(t)
 	tt := h.openShellFromComposer(t)
@@ -158,7 +158,7 @@ func TestShellFromComposerTakesTypingAndEnter(t *testing.T) {
 	}
 }
 
-// A personal drawer leaves the worker's stream and selected inspector intact.
+// The local terminal leaves the worker's stream and selected inspector intact.
 func TestShellDrawerPreservesWorkerTerminal(t *testing.T) {
 	h := newShellFocusHarness(t)
 	a := h.app
@@ -177,7 +177,7 @@ func TestShellDrawerPreservesWorkerTerminal(t *testing.T) {
 	tt.Frame()
 	workerConn, workerScreen := a.terminal.conn, a.terminal.screen
 
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("本地"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -186,7 +186,7 @@ func TestShellDrawerPreservesWorkerTerminal(t *testing.T) {
 		t.Fatal("personal drawer replaced or closed the worker terminal")
 	}
 
-	requireFocused(t, tt, "Shell terminal", "after reopening above the worker terminal")
+	requireFocused(t, tt, "Shell terminal", "after reopening over the worker terminal")
 	tt.Type("ls")
 	if got := h.shellScreen().text(); got != "ls" {
 		t.Fatalf("the shell typed %q, want %q", got, "ls")
@@ -196,9 +196,8 @@ func TestShellDrawerPreservesWorkerTerminal(t *testing.T) {
 	}
 }
 
-// TestShellComposerEntryTakesKeyboardBack: the composer's shell icon on an
-// already open Shell panel asks to type there. The click focuses its button,
-// so the terminal must take the keyboard back.
+// TestShellComposerEntryTakesKeyboardBack: opening the tab after the
+// composer had the keyboard must give it back to the terminal.
 func TestShellComposerEntryTakesKeyboardBack(t *testing.T) {
 	h := newShellFocusHarness(t)
 	a := h.app
@@ -216,8 +215,8 @@ func TestShellComposerEntryTakesKeyboardBack(t *testing.T) {
 		t.Fatalf("the composer did not take the text: %q", a.draft)
 	}
 
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("composer shell entry: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
 	tt.Frame()
 	requireFocused(t, tt, "Shell terminal", "after the composer shell entry")
@@ -230,7 +229,8 @@ func TestShellComposerEntryTakesKeyboardBack(t *testing.T) {
 	}
 }
 
-// Reopening from the entry returns keys to the shell and preserves the draft.
+// Reopening from the header tab returns keys to the shell and preserves the
+// draft.
 func TestShellDrawerEntryReturnsKeyboard(t *testing.T) {
 	h := newShellFocusHarness(t)
 	a := h.app
@@ -252,11 +252,11 @@ func TestShellDrawerEntryReturnsKeyboard(t *testing.T) {
 		t.Fatalf("the composer did not take the text: %q", a.draft)
 	}
 
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("shell entry: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
 	tt.Frame()
-	requireFocused(t, tt, "Shell terminal", "after clicking the open Shell tab")
+	requireFocused(t, tt, "Shell terminal", "after clicking the local terminal tab")
 	tt.Type("x")
 	if got := h.shellScreen().text(); got != "x" {
 		t.Fatalf("the shell typed %q, want %q", got, "x")
@@ -266,7 +266,7 @@ func TestShellDrawerEntryReturnsKeyboard(t *testing.T) {
 	}
 }
 
-// The drawer's focus request is spent once; dismissal returns keys to chat.
+// The terminal's focus request is spent once; dismissal returns keys to chat.
 func TestShellDrawerFocusDoesNotStick(t *testing.T) {
 	h := newShellFocusHarness(t)
 	a := h.app
@@ -288,16 +288,16 @@ func TestShellDrawerFocusDoesNotStick(t *testing.T) {
 		t.Fatalf("the composer did not take the text: %q", a.draft)
 	}
 
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("shell entry: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
-	requireFocused(t, tt, "Shell terminal", "after clicking the Shell tab")
+	requireFocused(t, tt, "Shell terminal", "after clicking the local terminal tab")
 
-	if err := tt.Click("open shell"); err != nil {
+	if err := tt.Click("对话"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	requireFocused(t, tt, "message", "after dismissing the drawer")
+	requireFocused(t, tt, "message", "after collapsing the terminal")
 	tt.Type(" chat")
 	if a.draft != "draft chat" {
 		t.Fatalf("the composer draft %q, want %q", a.draft, "draft chat")
@@ -307,8 +307,9 @@ func TestShellDrawerFocusDoesNotStick(t *testing.T) {
 	}
 }
 
-// TestShellComposerAndTerminalSwapKeyboard: clicking each panel gives it
-// the keys, and neither loses its own text to the other.
+// TestShellComposerAndTerminalSwapKeyboard: the terminal keeps Escape and
+// the keys while expanded; collapsing hands them to the composer and
+// expanding again hands them back without losing either text.
 func TestShellComposerAndTerminalSwapKeyboard(t *testing.T) {
 	h := newShellFocusHarness(t)
 	a := h.app
@@ -317,23 +318,27 @@ func TestShellComposerAndTerminalSwapKeyboard(t *testing.T) {
 
 	tt.Key(0, ui.KeyEscape)
 	if !a.shell.open || !screen.pressed(ui.KeyEscape) {
-		t.Fatal("Escape must reach the terminal without hiding the drawer")
+		t.Fatal("Escape must reach the terminal without collapsing the tab")
 	}
+	if err := tt.Click("对话"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("message"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	requireFocused(t, tt, "message", "while the drawer stays open")
+	requireFocused(t, tt, "message", "after collapsing the terminal")
 	tt.Type("hello")
 	if a.draft != "hello" || screen.text() != "" {
 		t.Fatalf("composer draft %q, shell typed %q", a.draft, screen.text())
 	}
 
-	if err := tt.Click("Shell terminal"); err != nil {
-		t.Fatalf("shell terminal: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
 	tt.Frame()
-	requireFocused(t, tt, "Shell terminal", "after clicking the terminal")
+	requireFocused(t, tt, "Shell terminal", "after expanding the terminal again")
 	tt.Type("xyz")
 	if screen.text() != "xyz" {
 		t.Fatalf("the shell typed %q, want %q", screen.text(), "xyz")
@@ -400,8 +405,8 @@ func TestShellReopenTakesKeyboard(t *testing.T) {
 	if len(kills) != 0 || len(rms) != 0 || len(specs) != 1 {
 		t.Fatalf("closing touched the process: kills=%v rms=%v starts=%d", kills, rms, len(specs))
 	}
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("open shell after closing: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab after closing: %v", err)
 	}
 	h.waitFor("the reopened shell is live", func() bool { return a.shell.phase == shellLive })
 	tt.Frame()
@@ -451,8 +456,8 @@ func TestShellFailedStartRetryTakesKeyboard(t *testing.T) {
 	h.runner.mu.Unlock()
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("open shell"); err != nil {
-		t.Fatalf("open shell: %v", err)
+	if err := tt.Click("本地"); err != nil {
+		t.Fatalf("local terminal tab: %v", err)
 	}
 	h.waitFor("failed", func() bool { return a.shell.phase == shellFailed })
 	tt.Frame()

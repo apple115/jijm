@@ -31,7 +31,7 @@ func workingTerminal(address, title, kind, runID string) hc.Terminal {
 func TestEmptyShell(t *testing.T) {
 	a := New("")
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"new session sidebar", "toggle inspector", "运行", "empty chat", "new worker", "send", "hc status"} {
+	for _, want := range []string{"new session sidebar", "toggle inspector", "empty chat", "new worker", "send", "hc status"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
@@ -173,26 +173,6 @@ func TestStatusEventUpdatesCardAndDetail(t *testing.T) {
 	}
 	if a.runs[0].Turn != 2 {
 		t.Fatalf("turn %+v", a.runs[0])
-	}
-}
-
-func TestClickingRunSelectsIt(t *testing.T) {
-	a := New("")
-	a.applySnapshot(hc.Snapshot{Seq: 1, Terminals: []hc.Terminal{
-		workingTerminal("t7", "fix-auth", "claude", "0123456789abcdef"),
-		workingTerminal("t8", "review", "codex", "fedcba9876543210"),
-	}})
-	// The Runs section opens on its header; this test clicks a run row.
-	a.sidebarView().runsOpen = true
-	tt := ui.NewTester(a.View, 1100, 720)
-	if a.selectedRun != "0123456789abcdef" {
-		t.Fatalf("initial selection %q", a.selectedRun)
-	}
-	if err := tt.Click("run row review"); err != nil {
-		t.Fatal(err)
-	}
-	if a.selectedRun != "fedcba9876543210" {
-		t.Fatalf("selection %q", a.selectedRun)
 	}
 }
 
@@ -356,8 +336,9 @@ func TestInspectorOpensWithoutHC(t *testing.T) {
 		t.Fatalf("Git did not say why it is empty: %q", tt.Texts())
 	}
 
-	// The Browser tab lives in the same column and needs no connection.
-	if err := tt.Click("browser tab"); err != nil {
+	// The Browser tool lives in the rail's overflow and needs no connection.
+	railTools(t, tt)
+	if err := tt.Click("rail tool browser"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

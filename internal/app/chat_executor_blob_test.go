@@ -43,8 +43,11 @@ func chatItemExecForTest(t *testing.T, svc *localDocsService, chatID, itemID str
 	t.Helper()
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
-	chat := svc.chats[chatID]
-	if chat == nil || chat.Items[itemID] == nil {
+	chat, err := svc.chatDocLocked(chatID)
+	if err != nil {
+		t.Fatalf("load chat %s: %v", chatID, err)
+	}
+	if chat.Items[itemID] == nil {
 		t.Fatalf("item %s is not in chat %s", itemID, chatID)
 	}
 	item := chat.Items[itemID]

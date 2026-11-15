@@ -419,7 +419,7 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 	if !ok {
 		t.Fatalf("the local project row is missing: %q", tt.Texts())
 	}
-	local, ok := tt.Find("local")
+	local, ok := tt.Find("project host jijm")
 	if !ok || local.X < localRow.X || local.X+local.W > localRow.X+localRow.W ||
 		local.Y < localRow.Y || local.Y+local.H > localRow.Y+localRow.H {
 		t.Fatalf("the local project row does not read local: local=%+v row=%+v texts=%q",

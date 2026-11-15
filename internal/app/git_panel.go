@@ -182,6 +182,7 @@ type gitPanelState struct {
 	review       gitReviewState
 	repositories gitRepositories
 	historyTab   bool
+	moreOpen     bool // the header's overflow menu is open
 	open         bool
 	loading      bool
 	pending      bool // a newer request waited while one was in flight
@@ -1249,45 +1250,246 @@ func newGitDiffState() *editor.DiffState {
 	}
 }
 
+// gitPanelHeader is the tool pane's one 36 DIP row: the branch and its
+// ahead count, the change totals, Review, and the overflow that holds every
+// action the old tab, action and summary rows carried. It lines up with the
+// sidebar's window cell and the chat header.
 func (a *App) gitPanelHeader(c *ui.Context) {
 	// The remote tab follows the live link: a first sighting starts a read,
 	// an offline link drops the claim, and a returning link reloads once.
 	a.syncRemotePanels()
 	t := c.Theme()
 	st := a.git.data.Status
-	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(6).Height(inspectorHeaderHeight).Padding(0, 14).
-		AlignItems(ui.Center).Background(raisedSurface(t)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconGit).FontSize(12).TextColor(t.TextMuted)
-		a.gitBranchTrack(c)
-		if st.Truncated {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Tooltip("状态输出已截断")
-		}
-		if a.remoteGitReadOnly() {
-			// The host's Git is read-only in this version: the sync,
-			// worktree and Review controls have no RPC behind them.
-			a.remoteReadOnlyBadge(c, "git remote read-only",
-				"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
-		} else {
-			a.gitWorktreeSelector(c)
-			a.gitSyncControl(c)
-			if !a.git.review.open {
-				_, _, available := a.gitReviewOwner()
-				if ui.Button(c, "Review").FontSize(12).Height(26).Padding(0, 9).Radius(6).
-					Border(0.5, t.Border).Label("open git review").
-					Tooltip("审查当前选择的固定快照").Disabled(!available).Clicked() {
-					a.openGitReview()
+	width := a.inspectorWidth(c)
+	entries := len(st.Entries)
+	add, del := gitStatCounts(a.git.data.Stat.Text)
+	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(5).
+		Height(inspectorHeaderHeight).Padding(0, 10).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Children(func() {
+			a.gitBranchTrack(c)
+			if st.Ahead > 0 {
+				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)).Font("monospace").FontSize(10.5).
+					TextColor(t.Success).SingleLine().Shrink(0)
+			}
+			if st.Truncated {
+				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
+					Tooltip("状态输出已截断")
+			}
+			if a.remoteGitReadOnly() {
+				a.remoteReadOnlyBadge(c, "git remote read-only",
+					"远端 host 当前只提供读取；同步、worktree 与 Review 在这里不可用")
+			} else if width >= 360 {
+				// The default 380 DIP pane has room for the totals; a narrow
+				// pane keeps the branch and Review instead of clipping both.
+				if entries > 0 {
+					ui.Text(c, strconv.Itoa(entries)+" 文件").Font("monospace").FontSize(10.5).
+						TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip("变更文件数")
+				}
+				if add != "" {
+					ui.Text(c, "+"+add).Font("monospace").FontSize(10.5).
+						TextColor(t.Success).SingleLine().Shrink(0)
+				}
+				if del != "" {
+					ui.Text(c, "−"+del).Font("monospace").FontSize(10.5).
+						TextColor(t.Danger).SingleLine().Shrink(0)
 				}
 			}
-		}
-		if a.git.loading {
-			a.spinner(c, "git", t.TextMuted)
-		}
-		iconButton(c, iconRefresh, "refresh git", "刷新 Git", a.git.loading, a.refreshGitPanel).
-			Width(26).Height(26)
-		iconButton(c, iconEsc, "close git", "收起检查器", false, a.toggleGitPanel).
-			Width(26).Height(26)
+			if a.git.loading {
+				a.spinner(c, "git", t.TextMuted)
+			}
+			ui.Spacer(c)
+			a.gitReviewHeaderButton(c)
+			a.gitOverflowButton(c)
+		})
+}
+
+// gitStatCounts reads the additions and deletions from git's closing
+// diffstat line. The file count comes from the status entries instead, so
+// a truncated stat never makes the header's total smaller than the list.
+func gitStatCounts(text string) (add, del string) {
+	m := gitStatLine.FindStringSubmatch(gitStatSummary(text))
+	if m == nil {
+		return "", ""
+	}
+	return m[2], m[3]
+}
+
+// gitReviewHeaderButton is the header's one filled action. It hides while
+// the review page is open, where the rail and the page's own return action
+// take over, and on a remote host, whose panel is read-only.
+func (a *App) gitReviewHeaderButton(c *ui.Context) {
+	if a.git.review.open || a.remoteGitReadOnly() {
+		return
+	}
+	t := c.Theme()
+	_, _, available := a.gitReviewOwner()
+	tip := "审查当前选择的固定快照"
+	b := ui.ButtonBase(c).Height(24).Padding(0, 9).Radius(6).
+		Label("open git review").Tooltip(tip).Children(func() {
+		ui.Text(c, "Review").FontSize(11.5).TextColor(t.Background).SingleLine()
 	})
+	if !available {
+		b.Opacity(0.35)
+	} else {
+		b.Background(t.Text)
+		if b.Hovered() {
+			b.Background(t.TextMuted)
+		}
+	}
+	if b.Clicked() && available {
+		a.openGitReview()
+	}
+}
+
+// gitOverflowButton anchors the header's menu: every bulk action, history,
+// sync, worktree switching and the pane's close live there now.
+func (a *App) gitOverflowButton(c *ui.Context) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Center().
+		Label("git overflow").Tooltip("更多 Git 操作")
+	b.Children(func() {
+		ui.Icon(c, iconMore).FontSize(13).TextColor(t.TextMuted)
+	})
+	if a.git.moreOpen || b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.git.moreOpen = !a.git.moreOpen
+	}
+	ui.Popover(c, b, &a.git.moreOpen, func() { a.gitMorePanel(c) })
+}
+
+// gitMorePanel is the header's overflow list. The first group is the old
+// action row (now including commit, which had no other home), then history,
+// sync and worktree, then refresh and close.
+func (a *App) gitMorePanel(c *ui.Context) {
+	t := c.Theme()
+	busy := a.git.write.busy || a.git.branchSwitching
+	staged := len(a.stagedGitEntries())
+	ui.Scroll(c).MaxHeight(460).Children(func() {
+		ui.Column(c).Width(230).Gap(1).Children(func() {
+			if !a.remoteGitReadOnly() {
+				commitTip := "提交已暂存的改动"
+				if staged == 0 {
+					commitTip = "先暂存改动"
+				}
+				a.gitMoreRow(c, iconCheck, "commit staged changes", "提交", commitTip,
+					staged == 0 || busy, a.openGitCommit)
+				a.gitMoreRow(c, iconPlus, "stage all changes", "全部暂存", "暂存工作区的全部改动",
+					busy, a.stageAllGit)
+				a.gitMoreRow(c, iconMinus, "unstage all changes", "全部取消暂存", "取消暂存全部已暂存改动",
+					busy, a.unstageAllGit)
+				a.gitMoreRow(c, iconDownload, "stash changes", "全部 stash",
+					"把未提交的已跟踪改动收进 stash（不含未跟踪文件）", busy, a.openGitStashConfirm)
+				hairline(c, t.Border, false)
+			}
+			a.gitMoreRow(c, iconClock, "git history", "历史", "查看提交历史", false, func() {
+				a.git.historyTab = true
+			})
+			if !a.remoteGitReadOnly() {
+				a.gitMoreRow(c, iconGitSync, "git sync fetch", "获取",
+					"更新远程分支引用，不改动工作区", busy, a.startGitFetch)
+				a.gitMoreRow(c, iconGitSync, "git sync pull", "拉取",
+					"仅快进；分叉时需手动处理", busy, a.openGitPullConfirm)
+				a.gitMoreRow(c, iconGitSync, "git sync push", "推送",
+					gitPushHint(a), busy, a.openGitPushConfirm)
+				a.gitMoreWorktrees(c, busy)
+			}
+			hairline(c, t.Border, false)
+			a.gitMoreRow(c, iconRefresh, "refresh git", "刷新", "刷新 Git", a.git.loading,
+				a.refreshGitPanel)
+			a.gitMoreRow(c, iconEsc, "close git", "关闭检查器", "收起检查器", false,
+				a.toggleGitPanel)
+		})
+	})
+}
+
+// gitPushHint names the upstream a push would land on.
+func gitPushHint(a *App) string {
+	if up := a.gitUpstreamName(); up != "" {
+		return "推送到 " + up
+	}
+	return "未配置 upstream 时 git 会拒绝"
+}
+
+// gitMoreWorktrees lists the repository's worktrees in the overflow, with
+// the current one checked, and the one way to create another.
+func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
+	if len(a.git.data.Worktrees) == 0 {
+		return
+	}
+	current, ok := a.currentWorktree()
+	if !ok {
+		return
+	}
+	t := c.Theme()
+	for _, w := range a.git.data.Worktrees {
+		w := w
+		selected := samePath(w.Path, current.Path)
+		label := "worktree " + w.Path
+		ui.Row(c).FillWidth().Gap(1).AlignItems(ui.Center).Children(func() {
+			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(6, 8).Radius(4).Gap(7).
+				Label(label).Tooltip(w.Path).Disabled(selected || busy)
+			b.Children(func() {
+				if selected {
+					ui.Icon(c, iconCheck).FontSize(10).TextColor(t.Accent).
+						Label("current worktree").Shrink(0)
+				} else {
+					ui.Box(c).Width(10).Shrink(0)
+				}
+				ui.Icon(c, iconFolder).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+				ui.Text(c, worktreeName(w)).Font("monospace").FontSize(11.5).
+					TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+				if w.Branch != "" {
+					ui.Text(c, w.Branch).Font("monospace").FontSize(10).
+						TextColor(t.TextMuted).SingleLine().MaxWidth(90).Shrink(0)
+				}
+			})
+			switch {
+			case selected || busy:
+				b.Opacity(0.5)
+			case b.Hovered():
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() && !selected && !busy {
+				a.git.moreOpen = false
+				a.selectGitWorktree(w.Path)
+			}
+			// A linked, non-current worktree keeps its removal here, where the
+			// old header selector used to hide it behind a hover.
+			if !w.Main && !selected {
+				gitRowAction(c, iconTrash, "remove worktree "+w.Path, "移除 worktree", busy, func() {
+					a.git.moreOpen = false
+					a.requestGitWorktreeRemove(w.Path)
+				})
+			}
+		})
+	}
+	a.gitMoreRow(c, iconPlus, "new worktree", "新建 worktree",
+		"新建一个 worktree 并切换过去", busy, a.openGitWorktreeCreate)
+}
+
+// gitMoreRow is one quiet row in the Git overflow. Choosing one closes the
+// menu before the action runs so a dialog never opens under the popover.
+func (a *App) gitMoreRow(c *ui.Context, ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(4).Gap(8).
+		Label(label).Tooltip(tip).Disabled(disabled)
+	b.Children(func() {
+		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, text).FontSize(12).TextColor(t.Text).SingleLine().Grow(1)
+	})
+	switch {
+	case disabled:
+		b.Opacity(0.35)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && !disabled {
+		a.git.moreOpen = false
+		fn()
+	}
 }
 
 // refreshGitPanel is the header's refresh: a remote tab rediscoveries and
@@ -1311,17 +1513,11 @@ func (a *App) gitBranchTrack(c *ui.Context) {
 	t := c.Theme()
 	st := a.git.data.Status
 	if len(a.git.data.Branches) == 0 || a.gitBranchName() == "" {
-		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Grow(1).
-			Tooltip(gitTrackText(st))
+		ui.RichText(c, gitTrackSpans(t, st)...).SingleLine().MinWidth(0).Shrink(1).
+			MaxWidth(180).Tooltip(gitTrackText(st))
 		return
 	}
 	a.gitBranchSelector(c)
-	if tail := gitTrackTailParts(st); len(tail) > 0 {
-		ui.RichText(c, gitTrackSpansFor(t, tail)...).SingleLine().MinWidth(0).Grow(1).
-			Tooltip(gitTrackText(st))
-		return
-	}
-	ui.Spacer(c)
 }
 
 // gitBranchSelector makes the branch name a drop-down of the local
@@ -1337,7 +1533,7 @@ func (a *App) gitBranchSelector(c *ui.Context) {
 		Label("git branch").Tooltip("切换分支").Disabled(branchBusy)
 	trigger.Children(func() {
 		ui.Text(c, a.gitBranchName()).Font("monospace").FontSize(11.5).
-			TextColor(t.Text).SingleLine().MaxWidth(140).MinWidth(0)
+			TextColor(t.Text).SingleLine().MaxWidth(110).MinWidth(0)
 		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
 	if !branchBusy && trigger.Hovered() {
@@ -2967,13 +3163,10 @@ func (a *App) gitLoadingState(c *ui.Context) {
 // the single-column body the panel used to fold into; no width splits it.
 func (a *App) gitNarrowBody(c *ui.Context) {
 	a.gitErrorText(c)
-	a.gitTabBar(c)
 	if a.git.historyTab {
 		a.gitLogView(c)
 		return
 	}
-	a.gitChangesActions(c)
-	a.gitStatView(c)
 	a.gitChangesView(c)
 }
 
@@ -3151,8 +3344,11 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 		Label("git change row " + e.Path).Tooltip(tip)
 	row.Children(func() {
 		gitChevron(c, selected, t.TextMuted)
+		// The marker column is a quiet index: the filename carries the
+		// change, and the status letter stays the same muted ink for every
+		// kind so the list reads as one surface.
 		ui.Text(c, gitEntryMark(e)).Font("monospace").FontSize(11).
-			TextColor(gitEntryColor(t, e)).Width(16).Shrink(0)
+			TextColor(t.TextMuted).Width(16).Shrink(0)
 		spans := make([]ui.Span, 0, 2)
 		if dir != "" {
 			spans = append(spans, ui.Span{

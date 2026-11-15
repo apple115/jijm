@@ -324,20 +324,15 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 	modelLabel, modelTip := a.modelStatus(chat)
 	ui.Row(c).MinWidth(0).MaxWidth(modelWidth).Children(func() {
 		chip := ui.ButtonBase(c).KeepFocus().MaxWidth(modelWidth).
-			Label("chat model").Tooltip(modelTip).Padding(5, 7).Radius(6).Gap(6)
+			Label("chat model").Tooltip(modelTip).Padding(0).Radius(0).Gap(3)
 		chip.Children(func() {
-			ui.Text(c, modelLabel).FontSize(12).MinWidth(0).Grow(1).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, modelLabel).FontSize(10.5).MinWidth(0).Grow(1).TextColor(t.TextMuted).SingleLine()
 			if chat.modelPending {
 				a.spinner(c, "model pending", t.TextMuted)
 			} else if chat.modelError != "" {
-				ui.Icon(c, iconAlert).FontSize(10).Shrink(0).TextColor(t.Danger)
-			} else {
-				ui.Icon(c, iconDown).FontSize(9).Shrink(0).TextColor(t.TextMuted)
+				ui.Icon(c, iconAlert).FontSize(9).Shrink(0).TextColor(t.Danger)
 			}
 		})
-		if chip.Hovered() || s.modelOpen {
-			chip.Background(t.SurfaceHover)
-		}
 		if chip.Clicked() {
 			s.modelOpen = !s.modelOpen
 			s.restoreFocus = true
@@ -412,20 +407,15 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 	t, s := c.Theme(), &chat.composer
 	label, tip := effortStatus(chat)
 	chip := ui.ButtonBase(c.Key("effort chip")).KeepFocus().Label("chat effort").
-		Tooltip(tip).Padding(5, 7).Radius(6).Gap(5)
+		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, label).FontSize(10.5).TextColor(t.TextMuted).SingleLine()
 		if chat.effortPending {
 			a.spinner(c, "effort pending", t.TextMuted)
 		} else if chat.effortError != "" {
-			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Danger)
-		} else {
-			ui.Icon(c, iconDown).FontSize(9).TextColor(t.TextMuted)
+			ui.Icon(c, iconAlert).FontSize(9).TextColor(t.Danger)
 		}
 	})
-	if chip.Hovered() || s.effortOpen {
-		chip.Background(t.SurfaceHover)
-	}
 	if chip.Clicked() {
 		s.effortOpen = !s.effortOpen
 		s.restoreFocus = true
