@@ -570,8 +570,8 @@ type ShellTextResult struct {
 
 // ShellAttachResult is shell.attach's reply: the size the host's shell screen
 // is drawn at, which the client's terminal takes before it reads the frames.
-// A host that cannot stream its shell at all answers unsupported instead, and
-// the client keeps the plain-text projection it already watched.
+// A host that cannot stream its shell answers unsupported; a same-version
+// client shows that reason instead of falling back to text.
 type ShellAttachResult struct {
 	Cols int `json:"cols"`
 	Rows int `json:"rows"`
@@ -588,6 +588,16 @@ type ShellFrame struct {
 	Rows int    `json:"rows"`
 	Data []byte `json:"data"`
 	AtMS int64  `json:"at_ms"`
+	// RunID names the run a terminal.frame belongs to, so a connection with
+	// more than one attached screen routes each frame. It is empty for the
+	// personal shell's shell.frame.
+	RunID string `json:"run_id,omitempty"`
+	// Closed ends the client's screen: the run's terminal ended, with its
+	// exit code when the host knows one. A frame carrying data and Closed
+	// together delivers the last screen and the end in one event.
+	Closed   bool   `json:"closed,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Wire message envelopes.

@@ -18,7 +18,7 @@ import (
 // to upgrade instead of being probed feature by feature. Adding a method or
 // changing a result bumps this value; the client and the host ship in
 // lockstep.
-const HostAPIVersion = 2
+const HostAPIVersion = 3
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no

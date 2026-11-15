@@ -10,12 +10,11 @@ import (
 )
 
 // The mobile Shell projection mirrors the desktop's "open shell" drawer: its
-// phase, its target, and the emulator's plain text. The plain text is what
-// every client can read; a client that renders VT sequences attaches to the
-// same screen instead (ShellAttach and the methods after it), so it sees
-// colors, the cursor, the scrollback and full-screen programs rather than a
-// projection. Both travel over the same link: shell.watch stays the state and
-// text projection every host and client understands.
+// phase, its target, and the emulator's plain text for the phone. The desktop
+// client attaches to the same screen instead (ShellAttach and the methods after
+// it), so it sees colors, the cursor, the scrollback and full-screen programs
+// rather than a projection. Both travel over the same link: shell.watch stays
+// the state (and the phone's text) projection every host serves.
 
 // ShellState projects the active scope's personal shell for the phone. It runs
 // on the UI thread and only reads in-memory state.
@@ -183,7 +182,7 @@ func (a *App) ShellAttach(id string, cols, rows int) (remote.ShellAttachResult, 
 	mirrorer, ok := screen.(terminalMirrorer)
 	if !ok {
 		// A screen that cannot be mirrored (a test fake, an emulator without
-		// libghostty-vt) leaves the client its text projection.
+		// libghostty-vt) leaves the client one disabled state with the reason.
 		return remote.ShellAttachResult{}, remote.ErrUnsupported
 	}
 	mirrors := a.shellMirrors()

@@ -35,6 +35,13 @@ type Conn interface {
 	Done() <-chan struct{}
 }
 
+// ExitInfo is a Conn that reports why its screen ended, for a panel that keeps
+// a run's last screen with its exit state. Code is the program's exit code when
+// the host knows one; message is the reason's own text.
+type ExitInfo interface {
+	Exit() (code int, hasCode bool, message string)
+}
+
 // FrameResizer is a Conn that carries the host's screen as framed VT, each
 // frame at the size it was drawn. A terminal that draws at the host's size
 // (mygo's ResizeByConn) binds its own Resize here before it reads, so every
@@ -300,11 +307,27 @@ func (c *remoteTermConn) BindFrameSize(resize func(cols, rows int)) {
 	c.mu.Unlock()
 }
 
-// push queues one frame from the host, in arrival order.
+// push queues one frame from the host, in arrival order. A frame that closes
+// the screen ends the attachment when it arrives, not when the terminal next
+// reads: the frames already queued still read out first, and a reader that
+// stopped cannot keep the attachment alive.
 func (c *remoteTermConn) push(frame terminalFrame) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		return
+	}
+	if frame.Closed {
+		c.closed = true
+		c.exitErr = terminalExitError(frame)
+		stop := c.stop
+		c.stop = nil
+		c.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
+		close(c.done)
+		go func() { _ = c.call(c.family+".detach", c.detachParams()) }()
 		return
 	}
 	if len(c.pending) >= remoteTermQueueMax {
@@ -348,13 +371,6 @@ func (c *remoteTermConn) Read(p []byte) (int, error) {
 				continue
 			}
 			c.pending = c.pending[1:]
-			if frame.Closed {
-				c.pending = nil
-				c.exitErr = terminalExitError(frame)
-				c.mu.Unlock()
-				_ = c.Close()
-				continue
-			}
 			c.mu.Unlock()
 			if frame.Cols > 0 && frame.Rows > 0 {
 				resize(frame.Cols, frame.Rows)
@@ -421,6 +437,23 @@ func (c *remoteTermConn) Err() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.exitErr
+}
+
+// Exit reports the end facts of a screen the host closed.
+func (c *remoteTermConn) Exit() (int, bool, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exitErr == nil {
+		return 0, false, ""
+	}
+	var closeErr *terminalCloseError
+	if errors.As(c.exitErr, &closeErr) {
+		if code, ok := closeErr.ExitCode(); ok {
+			return code, true, closeErr.Error()
+		}
+		return 0, false, closeErr.Error()
+	}
+	return 0, false, c.exitErr.Error()
 }
 
 // Write sends what the terminal produced, split at the protocol's per-request

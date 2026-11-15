@@ -360,9 +360,9 @@ type ComputerBackend interface {
 
 // ShellBackend is implemented by a Backend that can stream the personal
 // shell's terminal itself instead of its plain text. It is optional: a host
-// without it (an older build, or a fixture that serves canned text) answers
-// shell.attach with unsupported, and the client keeps the shell.watch text
-// projection, exactly as every host did before this stream existed.
+// without it answers shell.attach with unsupported, and a lockstep client
+// shows that reason. shell.watch stays the state (and the phone's text)
+// projection every host serves.
 //
 // All of its methods run on the UI thread through callUI, because the
 // terminal they touch is the one the desktop's own drawer draws.
@@ -381,6 +381,26 @@ type ShellBackend interface {
 	ShellRaw(data []byte) error
 	ShellResize(cols, rows int) error
 	ShellDetach(id string)
+}
+
+// RunTerminalBackend is implemented by a Backend that can stream one run's
+// terminal screen as VT frames, exactly as ShellBackend streams the personal
+// shell. It is optional: a host without it answers terminal.attach with
+// unsupported, and the client shows one disabled state instead of probing.
+//
+// RunTerminalAttach starts (or starts over) one client's attachment to a run's
+// terminal and reports the size the screen is drawn at; id names the connection
+// that asked. RunTerminalFrame returns what brings that client's screen to what
+// the host shows now, and reports false when nothing changed. A frame with
+// Closed set ends the client's screen. RunTerminalRaw writes input bytes to the
+// run's pty, RunTerminalResize asks the host's screen to take a size, and
+// RunTerminalDetach frees one attachment.
+type RunTerminalBackend interface {
+	RunTerminalAttach(id, runID string, cols, rows int) (ShellAttachResult, error)
+	RunTerminalFrame(id, runID string) (ShellFrame, bool)
+	RunTerminalRaw(id, runID string, data []byte) error
+	RunTerminalResize(id, runID string, cols, rows int) error
+	RunTerminalDetach(id, runID string)
 }
 
 // The fixed vocabularies the setters accept. They mirror the desktop app's
@@ -1164,6 +1184,9 @@ func (s *Server) Publish() {
 		if shellBackend, ok := s.backend.(ShellBackend); ok {
 			c.publishShellFrames(shellBackend, now)
 		}
+		if runBackend, ok := s.backend.(RunTerminalBackend); ok {
+			c.publishRunTerminalFrames(runBackend, now)
+		}
 		if computerBackend, ok := s.backend.(ComputerBackend); ok {
 			c.publishComputerState(computerBackend, resync)
 		}
@@ -1547,6 +1570,12 @@ type conn struct {
 	shellAttached bool
 	shellFrameAt  time.Time
 
+	// runAttached keys the runs this connection streams as VT frames
+	// (terminal.attach), with the last frame time per run so each keeps the
+	// shared frame throttle. Only the connection's own read loop and the
+	// UI-thread Publish tick touch it, both under mu.
+	runAttached map[string]time.Time
+
 	// Computer stream state. computerWatched says this connection receives
 	// frames; computerReleased is set when the connection's watcher slot was
 	// handed back, so a ComputerWatch that finishes late cannot leak a slot.
@@ -1648,6 +1677,7 @@ func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), r
 		resync:         true,
 		computerInputs: make(chan computerInput, computerInputQueueSize),
 		blobTransfers:  make(map[string]*blobTransfer),
+		runAttached:    make(map[string]time.Time),
 	}
 }
 
@@ -1677,6 +1707,7 @@ func (s *Server) finishConn(c *conn) {
 	s.removeConn(c)
 	c.close()
 	s.releaseShellAttach(c)
+	s.releaseRunAttach(c)
 	s.releaseComputerWatcher(c)
 }
 
@@ -2272,6 +2303,108 @@ func (c *conn) shellAttachment() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.shellAttached
+}
+
+// setRunAttach marks this connection as streaming one run's terminal as VT
+// frames. The first frame comes on the next Publish tick and starts the
+// client's terminal over.
+func (c *conn) setRunAttach(runID string) {
+	c.mu.Lock()
+	if c.runAttached == nil {
+		c.runAttached = make(map[string]time.Time)
+	}
+	c.runAttached[runID] = time.Time{}
+	c.mu.Unlock()
+}
+
+// clearRunAttach stops streaming one run for this connection.
+func (c *conn) clearRunAttach(runID string) {
+	c.mu.Lock()
+	delete(c.runAttached, runID)
+	c.mu.Unlock()
+}
+
+// takeRunAttachments removes and returns every run this connection streams, so
+// a torn-down connection frees each host-side screen exactly once.
+func (c *conn) takeRunAttachments() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	runs := make([]string, 0, len(c.runAttached))
+	for runID := range c.runAttached {
+		runs = append(runs, runID)
+	}
+	c.runAttached = make(map[string]time.Time)
+	return runs
+}
+
+// releaseRunAttach frees the run screens a connection owned. Like the shell
+// mirror's release the detach is posted, not waited for.
+func (s *Server) releaseRunAttach(c *conn) {
+	runs := c.takeRunAttachments()
+	if len(runs) == 0 {
+		return
+	}
+	backend, ok := s.backend.(RunTerminalBackend)
+	if !ok {
+		return
+	}
+	for _, runID := range runs {
+		runID := runID
+		s.post(func() { backend.RunTerminalDetach(c.id, runID) })
+	}
+}
+
+// publishRunTerminalFrames pushes what brings each attached run's client
+// terminal to what the host shows now, at most once per shellFrameInterval per
+// run. A frame larger than one wire frame travels as consecutive events whose
+// Data the client's terminal reads as one stream, exactly as the personal
+// shell's frames do; only the first event names the size.
+func (c *conn) publishRunTerminalFrames(backend RunTerminalBackend, now time.Time) {
+	c.mu.Lock()
+	due := make([]string, 0, len(c.runAttached))
+	for runID, at := range c.runAttached {
+		if now.Sub(at) >= shellFrameInterval {
+			due = append(due, runID)
+		}
+	}
+	c.mu.Unlock()
+	for _, runID := range due {
+		frame, ok := backend.RunTerminalFrame(c.id, runID)
+		c.mu.Lock()
+		if _, still := c.runAttached[runID]; still {
+			c.runAttached[runID] = now
+		}
+		c.mu.Unlock()
+		if !ok {
+			continue
+		}
+		closed := frame.Closed
+		frame.Closed = false
+		first := true
+		for len(frame.Data) > 0 {
+			n := min(len(frame.Data), MaxShellFrameBytes)
+			part := ShellFrame{Data: frame.Data[:n], AtMS: frame.AtMS, RunID: runID}
+			if first {
+				part.Cols, part.Rows = frame.Cols, frame.Rows
+				first = false
+			}
+			frame.Data = frame.Data[n:]
+			if len(frame.Data) == 0 && closed {
+				part.Closed = true
+				part.ExitCode = frame.ExitCode
+				part.Error = frame.Error
+			}
+			c.pushEvent("terminal.frame", part)
+		}
+		if closed && first {
+			// The screen ended with nothing left to draw: the end travels as
+			// its own event, with the exit facts.
+			c.pushEvent("terminal.frame", ShellFrame{
+				RunID: runID, Closed: true, ExitCode: frame.ExitCode,
+				Error: frame.Error, AtMS: frame.AtMS,
+			})
+		}
+	}
 }
 
 // publishShell pushes the personal shell projection when it changed since
@@ -3084,6 +3217,126 @@ func (c *conn) handleRequest(req request) {
 
 	case "terminal.unwatch":
 		c.clearRun()
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.attach":
+		// One run's terminal as VT frames. It is a separate family from
+		// shell.attach on purpose: an older host answers an unknown method
+		// with unsupported and an older client never sends it, so the
+		// personal shell's stream stays exactly what it was.
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Cols  int    `json:"cols"`
+			Rows  int    `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if !validShellSize(params.Cols, params.Rows) {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		// The host may open an hc stream here, so the read loop keeps serving
+		// the connection while the attach is on its way.
+		go func() {
+			result, err := backend.RunTerminalAttach(c.id, params.RunID, params.Cols, params.Rows)
+			if err != nil {
+				c.respondError(req.ID, errorCode(err), err.Error())
+				return
+			}
+			c.setRunAttach(params.RunID)
+			c.respond(req.ID, result)
+		}()
+
+	case "terminal.raw":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Data  []byte `json:"data"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if len(params.Data) == 0 {
+			c.respondError(req.ID, "bad_request", "malformed params")
+			return
+		}
+		if len(params.Data) > MaxShellRawBytes {
+			c.respondError(req.ID, "bad_request", fmt.Sprintf("data exceeds %d KiB", MaxShellRawBytes>>10))
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.RunTerminalRaw(c.id, params.RunID, params.Data) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.resize":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+			Cols  int    `json:"cols"`
+			Rows  int    `json:"rows"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		if params.Cols <= 0 || params.Rows <= 0 || params.Cols > MaxShellCols || params.Rows > MaxShellRows {
+			c.respondError(req.ID, "bad_request", "cols and rows must be a terminal size")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.RunTerminalResize(c.id, params.RunID, params.Cols, params.Rows) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "terminal.detach":
+		backend, ok := s.backend.(RunTerminalBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not stream run terminals")
+			return
+		}
+		var params struct {
+			RunID string `json:"run_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.RunID == "" {
+			c.respondError(req.ID, "bad_request", "run_id required")
+			return
+		}
+		// The screen is freed through the UI thread before the reply, so an
+		// attach that follows starts from a fresh mirror.
+		c.clearRunAttach(params.RunID)
+		if !s.callUI(func() { backend.RunTerminalDetach(c.id, params.RunID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
 		c.respond(req.ID, map[string]any{})
 
 	case "shell.status":

@@ -180,15 +180,7 @@ func (a *App) stopRemoteShellVT() {
 	}
 	st.vt = nil
 	st.vtWantFocus = false
-	if vt.cancel != nil {
-		vt.cancel()
-	}
-	if vt.conn != nil {
-		_ = vt.conn.Close()
-	}
-	if vt.term != nil {
-		_ = vt.term.Close()
-	}
+	a.closeRemoteAttach(vt)
 }
 
 // remoteShellTerminal draws the attached terminal. It takes the keyboard once

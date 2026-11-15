@@ -2,29 +2,34 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	"math"
+	"errors"
+	"io"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/remote"
+	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 // The Terminal tab on a remote chat (spec 11.2). The run executes on the
-// chat's host, so the tab watches the newest run over the live link and
-// renders the host's plain-text screen. A run terminal takes named keys
-// only: raw text has no protocol representation here, so typing letters
-// never reaches the worker; Enter, Escape, Tab, the arrows and the Ctrl
-// shortcuts map onto the allowlist the host validates.
+// chat's host, so the tab attaches that run's terminal through
+// host.Terminal().Attach and draws it as a real terminal: the host frames its
+// own screen with terminal.Mirror and the client's emulator shows the same
+// cells, with the keyboard written back to the run's pty and the size it lays
+// out as the attachment's Resize. A chat with no run follows the host's
+// personal shell instead, through the same Conn and the same view.
+//
+// There is no plain-text projection for a run terminal any more. An older host
+// shows the one upgrade state; a same-version host without the Terminal domain
+// shows one disabled state.
 const (
 	// remotePanelCallTimeout bounds one panel request on the live link, so
-	// a half-open host cannot keep a watch or a key queued forever.
+	// a half-open host cannot keep a watch queued forever.
 	remotePanelCallTimeout = 5 * time.Second
-
-	remoteTerminalWaitingText = "等待终端输出…"
 )
 
 // remotePanelCaller sends one panel request. Production uses the link; a
@@ -35,23 +40,16 @@ type remotePanelCaller func(method string, params, result any) error
 // slow link cannot grow the backlog without bound.
 const remotePanelQueueMax = 64
 
-// remotePanelKeysMax mirrors the host's per-request terminal.keys bound
-// (maxRunKeys in internal/remote).
-const remotePanelKeysMax = 8
-
-// remotePanelQueueCall is one request waiting for the link. A named-key
-// batch keeps its method and keys so a later batch of the same method can
-// merge into it instead of paying another round trip.
+// remotePanelQueueCall is one request waiting for the link.
 type remotePanelQueueCall struct {
 	method  string
-	keys    []string
-	send    func(keys []string)
+	send    func()
 	dropped func()
 }
 
-// remotePanelQueue runs panel requests one at a time, in the order they
-// were queued. A terminal needs that: ctrl-c then enter must reach the
-// worker as one burst, and a watch must precede the keys it enables.
+// remotePanelQueue runs panel requests one at a time, in the order they were
+// queued, so a watch always precedes the keys it enables and a stop can unwind
+// what it started.
 type remotePanelQueue struct {
 	mu      sync.Mutex
 	calls   []*remotePanelQueueCall
@@ -63,54 +61,19 @@ func (q *remotePanelQueue) push(fn func()) bool {
 }
 
 func (q *remotePanelQueue) pushDropping(fn, dropped func()) bool {
-	return q.pushCall(&remotePanelQueueCall{send: func([]string) { fn() }, dropped: dropped})
-}
-
-func (q *remotePanelQueue) pushKeys(method, key string, send func(keys []string)) bool {
-	return q.pushCall(&remotePanelQueueCall{method: method, keys: []string{key}, send: send})
+	return q.pushCall(&remotePanelQueueCall{send: fn, dropped: dropped})
 }
 
 func (q *remotePanelQueue) pushCall(call *remotePanelQueueCall) bool {
 	q.mu.Lock()
-	// A held key joins the batch already at the tail, in press order, up to
-	// the host's per-request bound. Excess repeats are dropped: a repeat has
-	// no distinct meaning once its neighbour is in the same batch. Only the
-	// tail may merge, so a batch never overtakes a request queued before it.
-	if n := len(q.calls); n > 0 && call.method != "" && q.calls[n-1].method == call.method {
-		last := q.calls[n-1]
-		if room := remotePanelKeysMax - len(last.keys); room > 0 {
-			keys := call.keys
-			if len(keys) > room {
-				keys = keys[:room]
-			}
-			last.keys = append(last.keys, keys...)
-		}
-		q.mu.Unlock()
-		return true
-	}
 	var dropped func()
 	start := false
 	if len(q.calls) >= remotePanelQueueMax {
-		// A full queue drops its newest non-key request and reports it,
-		// instead of growing without bound. A key batch is never evicted:
-		// its order relative to the watch and input requests is the point.
-		evict := -1
-		for i := len(q.calls) - 1; i >= 0; i-- {
-			if q.calls[i].method == "" {
-				evict = i
-				break
-			}
-		}
-		if evict < 0 {
-			q.mu.Unlock()
-			if call.dropped != nil {
-				call.dropped()
-			}
-			return false
-		}
+		// A full queue drops its newest request and reports it, instead of
+		// growing without bound.
+		evict := len(q.calls) - 1
 		dropped = q.calls[evict].dropped
-		copy(q.calls[evict:], q.calls[evict+1:])
-		q.calls = q.calls[:len(q.calls)-1]
+		q.calls = q.calls[:evict]
 	}
 	q.calls = append(q.calls, call)
 	if !q.running {
@@ -153,77 +116,33 @@ func (q *remotePanelQueue) drain() {
 		call := q.calls[0]
 		q.calls = q.calls[1:]
 		q.mu.Unlock()
-		call.send(call.keys)
+		call.send()
 	}
 }
 
-// remoteTerminalState is the Terminal tab's remote projection. It lives on
-// the UI thread; requests run through queue and report back through post.
+// remoteTerminalState is the Terminal tab's remote attachment. It lives on the
+// UI thread; the Conn and the terminal run on their own goroutines.
 type remoteTerminalState struct {
 	link   *remoteChatLink
-	stop   func()
 	chatID string
 	runID  string
-	// address is the host's hc address for the run, as terminal.watch
-	// reported it.
-	address  string
-	text     string
-	complete bool
-	atMS     int64
-	// started means a watch was attempted for link+run, so a failed reply
-	// is not retried every frame; the retry button clears it.
-	started  bool
-	watching bool
-	// watchSent means a watch request was queued for this link+run, whether
-	// or not its reply has arrived. A stop unwatches even while that reply
-	// is in flight, or the host keeps requesting this run until the link
-	// closes.
-	watchSent bool
-	// live is true once the current run's text arrived, so an old screen is
-	// never presented as the live one.
-	live      bool
-	err       string
-	gen       int
-	wantFocus bool
+	// started means an attach was attempted for link+run, so a failure is not
+	// retried every frame; the retry button clears it.
+	started bool
+	// vt is the attached terminal, vtErr why no terminal arrived, and
+	// vtWantFocus its own request for the keyboard. vtCols and vtRows are the
+	// last size it drew at.
+	vt          *remoteShellVT
+	vtErr       string
+	vtWantFocus bool
+	vtCols      int
+	vtRows      int
+	// exitErr is how the run's terminal ended, shown over its last screen.
+	exitErr error
+	gen     int
 
-	scroll ui.ScrollState
-	// queue orders this panel's requests; it is a pointer so the state
-	// stays copyable for the test helpers that print it.
-	queue *remotePanelQueue
-
-	// call is the request seam; nil uses the link.
-	call remotePanelCaller
-}
-
-// remoteTerminalQueue is the panel's ordered request queue.
-func (a *App) remoteTerminalQueue() *remotePanelQueue {
-	st := &a.terminal.remote
-	if st.queue == nil {
-		st.queue = &remotePanelQueue{}
-	}
-	return st.queue
-}
-
-// remoteTerminalCaller is the request function for one link.
-func (a *App) remoteTerminalCaller(l *remoteChatLink) remotePanelCaller {
-	if call := a.terminal.remote.call; call != nil {
-		return call
-	}
-	return func(method string, params, result any) error {
-		ctx, cancel := context.WithTimeout(context.Background(), remotePanelCallTimeout)
-		defer cancel()
-		return l.Call(ctx, method, params, result)
-	}
-}
-
-// syncRemoteLivePanels follows the active chat's live projections for the
-// Terminal tab and the Shell drawer. The chat column builds the shell entry
-// every frame, so this is where a reconnect, a run change or a closed tab is
-// noticed without a timer. Git and Files have their own sync in the remote
-// panel adapter.
-func (a *App) syncRemoteLivePanels() {
-	a.syncRemoteTerminal()
-	a.syncRemoteShell()
+	// newTerm builds the terminal that shows the frames; nil uses mygo's.
+	newTerm func(io.ReadWriteCloser) (terminalScreen, error)
 }
 
 // remoteTerminalRunID is the run the Terminal tab follows.
@@ -257,10 +176,19 @@ func (a *App) remoteRunID(l *remoteChatLink, c *chatState) string {
 	return ""
 }
 
-// syncRemoteTerminal watches the newest run of the active remote chat while
-// the Terminal tab is open and the link is online, re-watches when the run
-// or the connection changes, and stops when the tab, the chat or the link
-// goes away.
+// syncRemoteLivePanels follows the active chat's live projections for the
+// Terminal tab and the Shell drawer. The chat column builds the shell entry
+// every frame, so this is where a reconnect, a run change or a closed tab is
+// noticed without a timer.
+func (a *App) syncRemoteLivePanels() {
+	a.syncRemoteTerminal()
+	a.syncRemoteShell()
+}
+
+// syncRemoteTerminal attaches the newest run of the active remote chat while
+// the Terminal tab is open and the link is online, re-attaches when the run or
+// the connection changes, and stops when the tab, the chat or the link goes
+// away.
 func (a *App) syncRemoteTerminal() {
 	st := &a.terminal.remote
 	if !a.chatIsRemote(a.active()) {
@@ -281,193 +209,190 @@ func (a *App) syncRemoteTerminal() {
 		return
 	}
 	if st.link != nil {
-		// Another run or a replaced link: the old watch ends first.
+		// Another run or a replaced link: the old attachment ends first.
 		a.stopRemoteTerminal()
 	}
-	a.startRemoteTerminalWatch(l, runID)
+	a.startRemoteTerminalAttach(l, runID)
 }
 
-// startRemoteTerminalWatch subscribes to the link and asks the host to
-// watch one run. The event subscription is installed before the request so
-// no push can be missed between the reply and the first change.
-func (a *App) startRemoteTerminalWatch(l *remoteChatLink, runID string) {
+// remoteTerminalNewTermFunc builds the terminal that shows a run's frames.
+func (a *App) remoteTerminalNewTermFunc() func(io.ReadWriteCloser) (terminalScreen, error) {
+	if newTerm := a.terminal.remote.newTerm; newTerm != nil {
+		return newTerm
+	}
+	return func(conn io.ReadWriteCloser) (terminalScreen, error) {
+		// The host's frames carry the size, so the view draws at the size the
+		// frames set instead of resizing the run's pty to its own layout.
+		term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: true})
+		if err != nil {
+			return nil, err
+		}
+		return termScreen{term}, nil
+	}
+}
+
+// startRemoteTerminalAttach attaches one terminal to a run's screen. The attach
+// is a request and the emulator starts a reader, so both run off the UI thread.
+func (a *App) startRemoteTerminalAttach(l *remoteChatLink, runID string) {
 	st := &a.terminal.remote
 	st.gen++
 	gen := st.gen
 	st.link, st.chatID, st.runID = l, l.ChatID(), runID
-	st.address = ""
-	st.text, st.complete, st.atMS = "", false, 0
-	st.started, st.watching, st.live = true, false, false
-	st.watchSent = true
-	st.err = ""
-	st.wantFocus = true
-	st.stop = l.onEvent(func(ev remote.Event) { a.handleRemoteTerminalEvent(l, ev) })
-
-	caller := a.remoteTerminalCaller(l)
-	a.remoteTerminalQueue().push(func() {
-		var result struct {
-			Address string `json:"address"`
+	st.started = true
+	st.vtErr = ""
+	st.exitErr = nil
+	// An old host and a host without the Terminal domain are named once by
+	// the tab's own state; attaching would only fail per frame.
+	if a.hostNeedsUpgrade() || a.hostMissingDomain(host.DomainTerminal) {
+		return
+	}
+	cols, rows := st.vtCols, st.vtRows
+	if cols <= 0 || rows <= 0 {
+		cols, rows = terminalDefaultCols, terminalDefaultRows
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	vt := &remoteShellVT{cancel: cancel, pending: true}
+	st.vt = vt
+	termHost := a.remoteTerminalHost(l)
+	newTerm := a.remoteTerminalNewTermFunc()
+	target := host.ProjectRef{RunID: runID}
+	go func() {
+		conn, err := termHost.Terminal().Attach(ctx, target, cols, rows)
+		if err != nil {
+			cancel()
+			a.submit(func() { a.finishRemoteTerminalFailed(vt, gen, err) })
+			return
 		}
-		err := caller("terminal.watch", map[string]any{"run_id": runID}, &result)
-		a.submit(func() { a.finishRemoteTerminalWatch(gen, runID, result.Address, err) })
-	})
+		screen, err := newTerm(conn)
+		if err != nil {
+			_ = conn.Close()
+			cancel()
+			a.submit(func() { a.finishRemoteTerminalFailed(vt, gen, err) })
+			return
+		}
+		if sized, ok := conn.(host.FrameResizer); ok {
+			sized.BindFrameSize(screen.Resize)
+		}
+		a.submit(func() { a.finishRemoteTerminalAttach(vt, gen, conn, screen) })
+	}()
 }
 
-// finishRemoteTerminalWatch installs a watch reply only for the run and
-// generation that asked for it.
-func (a *App) finishRemoteTerminalWatch(gen int, runID, address string, err error) {
+// finishRemoteTerminalAttach installs the attachment only for the run and tab
+// that asked for it; a late reply is closed instead of shown.
+func (a *App) finishRemoteTerminalAttach(vt *remoteShellVT, gen int, conn host.Conn, screen terminalScreen) {
 	st := &a.terminal.remote
-	if gen != st.gen || st.runID != runID {
+	if st.vt != vt || gen != st.gen {
+		closeRemoteAttachParts(conn, screen)
 		return
 	}
-	if err != nil {
-		st.watching, st.live = false, false
-		st.err = err.Error()
-		return
-	}
-	st.watching, st.address, st.err = true, address, ""
+	vt.conn, vt.term = conn, screen
+	vt.pending = false
+	vt.fontFamily = ""
+	a.applyTerminalFont(screen, &vt.fontFamily)
+	st.vtWantFocus = true
+	// A run's screen ends when the run does: record how, so the tab keeps the
+	// last screen with its exit state.
+	go func() {
+		<-conn.Done()
+		err := remoteTerminalExitError(conn)
+		a.submit(func() { a.finishRemoteTerminalExit(vt, gen, err) })
+	}()
 }
 
-// stopRemoteTerminal ends the watch and drops the projection's live claim.
-// The last text may stay in memory, but nothing presents it as current.
+// finishRemoteTerminalFailed records why no terminal arrived.
+func (a *App) finishRemoteTerminalFailed(vt *remoteShellVT, gen int, err error) {
+	st := &a.terminal.remote
+	if st.vt != vt || gen != st.gen {
+		return
+	}
+	st.vt = nil
+	if vt.cancel != nil {
+		vt.cancel()
+	}
+	if err == nil {
+		err = errors.New("终端不可用")
+	}
+	st.vtErr = err.Error()
+}
+
+// finishRemoteTerminalExit keeps the run's last screen and records the exit.
+func (a *App) finishRemoteTerminalExit(vt *remoteShellVT, gen int, err error) {
+	st := &a.terminal.remote
+	if st.vt != vt || gen != st.gen {
+		return
+	}
+	st.exitErr = err
+}
+
+// remoteTerminalExitError shapes a host Conn's end facts like hc's own close
+// reason, so the panel's exit text works for a local and a remote run alike.
+func remoteTerminalExitError(conn host.Conn) error {
+	info, ok := conn.(host.ExitInfo)
+	if !ok {
+		return nil
+	}
+	code, hasCode, message := info.Exit()
+	if hasCode {
+		exit := int32(code)
+		return &hc.AttachCloseError{ExitCode: &exit, Reason: message}
+	}
+	if message != "" {
+		return errors.New(message)
+	}
+	return nil
+}
+
+// stopRemoteTerminal ends the attachment and drops the tab's claim on the run.
 func (a *App) stopRemoteTerminal() {
 	st := &a.terminal.remote
-	if st.stop != nil {
-		st.stop()
-		st.stop = nil
-	}
-	if st.link != nil && (st.watching || st.watchSent) {
-		l := st.link
-		caller := a.remoteTerminalCaller(l)
-		a.remoteTerminalQueue().push(func() { _ = caller("terminal.unwatch", map[string]any{}, nil) })
-	}
+	vt := st.vt
 	st.gen++
-	st.link, st.chatID, st.runID, st.address = nil, "", "", ""
-	st.started, st.watching, st.live, st.watchSent = false, false, false, false
-	st.err = ""
+	st.link, st.chatID, st.runID = nil, "", ""
+	st.started = false
+	st.vtErr = ""
+	st.exitErr = nil
+	st.vt = nil
+	st.vtWantFocus = false
+	a.closeRemoteAttach(vt)
 }
 
-// retryRemoteTerminal re-watches the current run after a failed watch.
+// closeRemoteAttach ends one attachment: its pending attach, its Conn (which
+// frees the host's screen) and its terminal.
+func (a *App) closeRemoteAttach(vt *remoteShellVT) {
+	if vt == nil {
+		return
+	}
+	if vt.cancel != nil {
+		vt.cancel()
+	}
+	if vt.conn != nil {
+		_ = vt.conn.Close()
+	}
+	if vt.term != nil {
+		_ = vt.term.Close()
+	}
+}
+
+// closeRemoteAttachParts closes an attachment that never reached the UI state.
+func closeRemoteAttachParts(conn host.Conn, screen terminalScreen) {
+	if screen != nil {
+		_ = screen.Close()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+// retryRemoteTerminal re-attaches the current run after a failure.
 func (a *App) retryRemoteTerminal() {
 	a.stopRemoteTerminal()
 	a.syncRemoteTerminal()
 }
 
-// handleRemoteTerminalEvent applies one pushed terminal screen for the run
-// this panel watches. Another run's event is not this tab's screen.
-func (a *App) handleRemoteTerminalEvent(l *remoteChatLink, ev remote.Event) {
-	st := &a.terminal.remote
-	if st.link != l || ev.Name != "terminal" {
-		return
-	}
-	var payload struct {
-		RunID    string `json:"run_id"`
-		Text     string `json:"text"`
-		Complete bool   `json:"complete"`
-		AtMS     int64  `json:"at_ms"`
-	}
-	if err := json.Unmarshal(ev.Data, &payload); err != nil {
-		return
-	}
-	if payload.RunID != st.runID {
-		return
-	}
-	st.text, st.complete, st.atMS = payload.Text, payload.Complete, payload.AtMS
-	st.live = true
-}
-
-// remoteTerminalInput maps keys typed in the panel onto the protocol's named
-// keys. It never sends raw text: a run terminal in this protocol takes only
-// the allowlist's names, and a key it cannot express is dropped.
-func (a *App) remoteTerminalInput(ev ui.InputEvent) bool {
-	st := &a.terminal.remote
-	switch ev.Kind {
-	case ui.InputText:
-		// Printable text has no representation on a run terminal. Claim it
-		// so it cannot fall through to another control.
-		return st.live
-	case ui.InputKeyDown:
-		if !st.live {
-			return false
-		}
-		if key, ok := remoteRunKeyName(ev); ok {
-			a.pushRemoteTerminalKeys(key)
-		}
-		return true
-	}
-	return false
-}
-
-// remoteRunKeyName maps one key press to an allowlisted name. A modifier the
-// protocol cannot carry, or a key the allowlist does not name, is refused.
-func remoteRunKeyName(ev ui.InputEvent) (string, bool) {
-	if ev.Mods&ui.Super != 0 {
-		return "", false
-	}
-	if ev.Mods&ui.Ctrl != 0 {
-		switch ev.Key {
-		case ui.KeyA:
-			return "ctrl+a", true
-		case ui.KeyC:
-			return "ctrl+c", true
-		case ui.KeyD:
-			return "ctrl+d", true
-		case ui.KeyE:
-			return "ctrl+e", true
-		case ui.KeyK:
-			return "ctrl+k", true
-		case ui.KeyL:
-			return "ctrl+l", true
-		case ui.KeyR:
-			return "ctrl+r", true
-		case ui.KeyU:
-			return "ctrl+u", true
-		case ui.KeyW:
-			return "ctrl+w", true
-		case ui.KeyZ:
-			return "ctrl+z", true
-		}
-		return "", false
-	}
-	switch ev.Key {
-	case ui.KeyEnter:
-		return "enter", true
-	case ui.KeyEscape:
-		return "esc", true
-	case ui.KeyTab:
-		return "tab", true
-	case ui.KeyUp:
-		return "up", true
-	case ui.KeyDown:
-		return "down", true
-	case ui.KeyLeft:
-		return "left", true
-	case ui.KeyRight:
-		return "right", true
-	}
-	return "", false
-}
-
-// pushRemoteTerminalKeys sends one named key through the ordered queue.
-func (a *App) pushRemoteTerminalKeys(key string) {
-	st := &a.terminal.remote
-	l, runID := st.link, st.runID
-	if l == nil || runID == "" {
-		return
-	}
-	caller := a.remoteTerminalCaller(l)
-	a.remoteTerminalQueue().pushKeys("terminal.keys", key, func(keys []string) {
-		_ = caller("terminal.keys", map[string]any{
-			"run_id": runID,
-			"keys":   keys,
-		}, nil)
-	})
-}
-
 // remoteTerminalPanelView is the Terminal tab for a remote chat: a head that
-// names the host and run, then the host's plain-text screen or the state its
-// link is in. A chat with no run follows the host's personal shell instead,
-// so the tab stays usable rather than claiming there is no terminal.
+// names the host and run, then the attached terminal or the state its link is
+// in. A chat with no run follows the host's personal shell instead, so the tab
+// stays usable rather than claiming there is no terminal.
 func (a *App) remoteTerminalPanelView(c *ui.Context) {
 	a.syncRemoteTerminal()
 	a.syncRemoteShell()
@@ -500,21 +425,18 @@ func (a *App) remoteTerminalHostShell() bool {
 func (a *App) remoteTerminalHead(c *ui.Context) {
 	t := c.Theme()
 	st := &a.terminal.remote
-	host := a.remoteChatHostLabel(a.active())
+	hostName := a.remoteChatHostLabel(a.active())
 	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconMonitor).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
-			Label("remote terminal host " + host)
+		ui.Text(c, hostName).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
+			Label("remote terminal host " + hostName)
 		if st.runID != "" {
 			terminalChip(c, st.runID)
 		}
-		if st.address != "" {
-			terminalChip(c, st.address)
-		}
 		a.remoteTerminalStatusGlyph(c)
 		ui.Spacer(c)
-		iconButton(c, iconRefresh, "retry remote terminal", "重新连接终端", st.started && !st.watching,
+		iconButton(c, iconRefresh, "retry remote terminal", "重新连接终端", !st.started || st.link == nil,
 			a.retryRemoteTerminal)
 		iconButton(c, iconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
 	})
@@ -524,12 +446,13 @@ func (a *App) remoteTerminalStatusGlyph(c *ui.Context) {
 	st := &a.terminal.remote
 	theme := c.Theme()
 	switch {
-	case st.err != "":
-		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger).Tooltip(st.err)
-	case st.started && !st.watching:
+	case st.vtErr != "":
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger).Tooltip(st.vtErr)
+	case st.exitErr != nil:
+		ic, color, tip := terminalExitIcon(theme, st.exitErr)
+		ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
+	case st.started && (st.vt == nil || st.vt.pending):
 		a.spinner(c, "remote terminal", theme.TextMuted)
-	case st.live:
-		// The live screen is the state; the head stays quiet.
 	}
 }
 
@@ -538,13 +461,13 @@ func (a *App) remoteTerminalStatusGlyph(c *ui.Context) {
 func (a *App) remoteTerminalShellHead(c *ui.Context) {
 	t := c.Theme()
 	st := &a.shell.remote
-	host := a.remoteChatHostLabel(a.active())
+	hostName := a.remoteChatHostLabel(a.active())
 	status := a.remoteShellStatusText()
 	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Icon(c, iconPrompt).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, host).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
-			Label("remote terminal host " + host)
+		ui.Text(c, hostName).FontSize(12).TextColor(t.Text).SingleLine().MaxWidth(150).
+			Label("remote terminal host " + hostName)
 		if st.status.Cwd != "" {
 			terminalChip(c, st.status.Cwd)
 		}
@@ -552,7 +475,7 @@ func (a *App) remoteTerminalShellHead(c *ui.Context) {
 		ui.Spacer(c)
 		if st.watching && a.remoteShellCanStart() {
 			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("start remote shell").
-				Tooltip("在 " + host + " 上启动 Shell")
+				Tooltip("在 " + hostName + " 上启动 Shell")
 			b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
 			if b.Hovered() {
 				b.Background(t.SurfaceHover)
@@ -573,7 +496,7 @@ func (a *App) remoteTerminalShellHead(c *ui.Context) {
 func (a *App) remoteTerminalBody(c *ui.Context) {
 	t := c.Theme()
 	st := &a.terminal.remote
-	host := a.remoteChatHostLabel(a.active())
+	hostName := a.remoteChatHostLabel(a.active())
 	health := a.remoteChatHealth()
 	if !health.Online() {
 		color := t.Warning
@@ -582,7 +505,7 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 		}
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Label("remote terminal host status").Children(func() {
 			ui.Icon(c, iconTerminal).FontSize(22).TextColor(color)
-			ui.Text(c, "此会话在 "+host+" 上运行").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "此会话在 "+hostName+" 上运行").FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, health.Word()).FontSize(12).TextColor(color).Tooltip(health.Tip())
 			if health.Err != "" {
 				ui.Text(c, health.Err).FontSize(11).TextColor(t.TextMuted).SingleLine().
@@ -591,51 +514,99 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 		})
 		return
 	}
+	if a.hostNeedsUpgrade() {
+		// One prompt for the whole tab: an older host is not probed feature by
+		// feature and has no text projection to fall back on.
+		a.remoteShellState(c, iconTerminal, "host 版本过旧",
+			"对方主机的 jijm 版本过旧，升级后才能使用终端")
+		return
+	}
+	if a.hostMissingDomain(host.DomainTerminal) {
+		a.remoteShellState(c, iconTerminal, "该主机未提供终端", "对方主机没有提供终端面板")
+		return
+	}
 	if st.runID == "" {
 		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
 			a.spinner(c, "remote terminal", t.TextMuted)
-			ui.Text(c, "正在读取 "+host+" 的终端").FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "正在读取 "+hostName+" 的终端").FontSize(12).TextColor(t.TextMuted)
 		})
 		return
 	}
-	if st.err != "" {
+	if st.vtErr != "" {
 		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger)
-			ui.Text(c, st.err).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.err)
+			ui.Text(c, st.vtErr).FontSize(12).TextColor(t.Danger).SingleLine().Grow(1).Tooltip(st.vtErr)
 			iconButton(c, iconRefresh, "retry remote terminal", "重试", false, a.retryRemoteTerminal)
+		})
+		return
+	}
+	if st.vt == nil || st.vt.pending {
+		ui.Row(c).Gap(6).Padding(8, 12).AlignItems(ui.Center).Children(func() {
+			a.spinner(c, "remote terminal", t.TextMuted)
+			ui.Text(c, "正在连接终端…").FontSize(12).TextColor(t.TextMuted).SingleLine().Grow(1)
 		})
 		return
 	}
 	a.remoteTerminalScreen(c)
 }
 
-// remoteTerminalScreen draws the host's screen as monospace text, following
-// the bottom until the person scrolls up.
+// remoteTerminalScreen draws the run's attached terminal. An ended run keeps
+// its last screen, read-only, with the exit state above it.
 func (a *App) remoteTerminalScreen(c *ui.Context) {
 	st := &a.terminal.remote
-	t := c.Theme()
-	if st.scroll.Y >= st.scroll.MaxY {
-		st.scroll.Y = math.MaxFloat32
+	vt := st.vt
+	if vt == nil || vt.term == nil {
+		return
 	}
+	a.applyTerminalFont(vt.term, &vt.fontFamily)
 	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		surface := ui.Box(c).Fill().Focusable().Label("remote terminal")
-		surface.HandleInput(func(ev ui.InputEvent) bool { return a.remoteTerminalInput(ev) })
-		if st.wantFocus {
-			surface.Focus()
-			st.wantFocus = false
+		if st.exitErr != nil {
+			a.remoteTerminalExitBanner(c)
+			if st.vt == nil || st.vt.term == nil {
+				// The banner's reconnect ran during this build and dropped the
+				// old screen; the connecting state is the whole tab now.
+				return
+			}
+			vt = st.vt
 		}
-		surface.Children(func() {
-			ui.Column(c).FillWidth().FillHeight().Padding(8).Children(func() {
-				ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&st.scroll).
-					Label("remote terminal scroll").Children(func() {
-					text := st.text
-					if text == "" {
-						text = remoteTerminalWaitingText
-					}
-					ui.Text(c, text).Font("monospace").FontSize(11.5).TextColor(t.Text)
-				})
-			})
+		view := vt.term.View(c).Fill()
+		switch {
+		case st.exitErr != nil:
+			// The screen is a record now: it takes no focus and no keys.
+			view.IgnoreInput(true)
+		case st.vtWantFocus:
+			view.Focus()
+			st.vtWantFocus = false
+		}
+	})
+	if cols, rows := vt.term.Size(); cols > 0 && rows > 0 {
+		st.vtCols, st.vtRows = cols, rows
+	}
+}
+
+// remoteTerminalExitBanner puts the run's exit visible in the body, where the
+// last screen stays readable, with the reconnect a finished run needs before
+// typing means anything again.
+func (a *App) remoteTerminalExitBanner(c *ui.Context) {
+	st := &a.terminal.remote
+	theme := c.Theme()
+	ic, color, tip := terminalExitIcon(theme, st.exitErr)
+	ui.Row(c).Gap(8).Padding(6, 12).FillWidth().Shrink(0).AlignItems(ui.Center).
+		BorderWidth(0, 0, 0.5, 0).BorderColor(theme.Border).Children(func() {
+		ui.Icon(c, ic).FontSize(12).TextColor(color).Shrink(0)
+		ui.Text(c, terminalExitText(st.exitErr)).FontSize(12).TextColor(theme.Text).
+			SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
+		b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("reconnect remote terminal").
+			Tooltip("重新连接这个终端").Children(func() {
+			ui.Text(c, "重新连接").FontSize(12).TextColor(theme.Accent)
 		})
+		b.BorderWidth(0.5).BorderColor(theme.Border).Shrink(0)
+		if b.Hovered() {
+			b.Background(theme.SurfaceHover)
+		}
+		if b.Clicked() {
+			a.retryRemoteTerminal()
+		}
 	})
 }
 

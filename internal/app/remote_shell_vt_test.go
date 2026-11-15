@@ -14,7 +14,7 @@ import (
 // The personal Shell drawer on a remote chat with a host that streams its own
 // screen: the drawer shows a real terminal fed by the host's VT frames, typing
 // and resizing reach the host, closing the drawer detaches, and a host that
-// refuses the stream leaves the plain-text projection in place.
+// refuses the stream shows that reason instead of a text stand-in.
 
 // waitRemoteShellVT pulses the host's publish tick and the drawer's frame until
 // cond holds. shell.frame events only leave the host on a publish tick, and the

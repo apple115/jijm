@@ -69,6 +69,21 @@ func (f *remotePanelTestFixture) shellType(tt *ui.Tester, text string) {
 	f.ui.do(f.t, func() { tt.Type(text) })
 }
 
+// waitRemoteHello waits for the host's hello, which carries the interface
+// version and domains. A test that overrides them must not race it.
+func (f *remotePanelTestFixture) waitRemoteHello() {
+	f.t.Helper()
+	waitFor(f.t, "the host's hello", 10*time.Second, func() bool {
+		var seen bool
+		f.ui.do(f.t, func() {
+			if l := f.app.remoteChatLink(); l != nil {
+				seen = l.HelloSeen()
+			}
+		})
+		return seen
+	})
+}
+
 // waitRemoteShellLive waits for the drawer's watch reply.
 func (f *remotePanelTestFixture) waitRemoteShellLive() {
 	f.t.Helper()
@@ -315,6 +330,7 @@ func TestRemoteShellOldHostShowsOneUpgradeState(t *testing.T) {
 	f.backend.setShell(connectedShell())
 	f.backend.startShellVT(t)
 	f.online()
+	f.waitRemoteHello()
 	f.ui.do(t, func() { f.app.remoteChatLink().hostAPI.Store(-1) })
 
 	tt := f.shellTree()
@@ -343,6 +359,7 @@ func TestRemoteShellMissingDomainDisablesTheDrawer(t *testing.T) {
 	f.backend.setShell(connectedShell())
 	f.backend.startShellVT(t)
 	f.online()
+	f.waitRemoteHello()
 	f.ui.do(t, func() { f.app.remoteChatLink().hostDomains.Store(host.DomainGit) })
 
 	tt := f.shellTree()

@@ -437,6 +437,35 @@ func TestRemoteTerminalAttachCarriesTheRun(t *testing.T) {
 	}
 }
 
+// TestRemoteTerminalRunEnd: a run's screen that ends closes the Conn and
+// reports the exit through ExitInfo, so a panel can keep the last screen with
+// the run's state.
+func TestRemoteTerminalRunEnd(t *testing.T) {
+	link := newTerminalLink()
+	remote := NewRemoteHost("box", link, Caps{Version: HostAPIVersion, Domains: DomainsAll})
+	conn, err := remote.Terminal().Attach(context.Background(), ProjectRef{RunID: "r1"}, 80, 24)
+	if err != nil {
+		t.Fatalf("run attach: %v", err)
+	}
+	defer conn.Close()
+	conn.(FrameResizer).BindFrameSize(func(int, int) {})
+	link.pushFrame("terminal.frame", `{"run_id":"r1","closed":true,"exit_code":7,"error":"done"}`)
+
+	select {
+	case <-conn.Done():
+	case <-time.After(time.Second):
+		t.Fatal("the host's end did not close the attachment")
+	}
+	info, ok := conn.(ExitInfo)
+	if !ok {
+		t.Fatal("a Conn that ends reports no exit facts")
+	}
+	code, hasCode, message := info.Exit()
+	if !hasCode || code != 7 || message != "done" {
+		t.Fatalf("exit = %d (%v) %q, want 7 done", code, hasCode, message)
+	}
+}
+
 // TestAttachParity: one host screen fed the same frames yields the same bytes
 // through a local Conn and a remote one. Only the transport differs.
 func TestAttachParity(t *testing.T) {

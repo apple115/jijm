@@ -175,17 +175,22 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		return gen == oldGen+1 && state == remoteChatOnline
 	})
 
-	recorder := &remoteCallRecorder{}
 	f.ui.do(t, func() {
-		f.app.terminal.remote.call = recorder.call
 		f.app.git.open = true
 		f.app.inspector.tab = inspectorTerminal
 		f.app.syncRemoteLivePanels()
 	})
-	// The window belongs to the old projection: no watch may name its run.
+	// The window belongs to the old projection: no attachment may name its
+	// run, and no run at all is claimed before the first projection arrives.
 	time.Sleep(250 * time.Millisecond)
-	if call, ok := recorder.find("terminal.watch"); ok {
-		t.Fatalf("the reconnected panel watched a run from the old projection: %+v", call.params)
+	var attachedRun string
+	var attached bool
+	f.ui.do(t, func() {
+		attachedRun = f.app.terminal.remote.runID
+		attached = f.app.terminal.remote.started
+	})
+	if attached || attachedRun != "" {
+		t.Fatalf("the reconnected panel attached a run from the old projection: %q", attachedRun)
 	}
 
 	// Nor may an interrupt in that window reach the host: the chat link has
@@ -205,13 +210,10 @@ func TestRemoteChatReconnectForgetsStaleRuns(t *testing.T) {
 		})
 	})
 	f.ui.do(t, func() { f.app.syncRemoteLivePanels() })
-	waitFor(t, "terminal.watch for the new run", 10*time.Second, func() bool {
-		call, ok := recorder.find("terminal.watch")
-		if !ok {
-			return false
-		}
-		params, _ := call.params.(map[string]any)
-		return params["run_id"] == newRun
+	waitFor(t, "the terminal attachment for the new run", 10*time.Second, func() bool {
+		var runID string
+		f.ui.do(t, func() { runID = f.app.terminal.remote.runID })
+		return runID == newRun
 	})
 
 	f.ui.do(t, func() { f.app.interruptRemoteChatTurn(f.app.chatByID(f.chatID)) })
