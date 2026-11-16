@@ -157,6 +157,14 @@ func (a *App) onLocalDocumentChanged(docID string) {
 			return
 		}
 		if docID == "" || docID == syncWorkspaceDoc {
+			// A synced row may carry a host binding a replica invented while it
+			// lacked the row. Move such a chat back to its session's owner
+			// before any executor claim, so a remote transcript is never
+			// resumed here. The scan is a no-op once every row matches, and the
+			// open-time call already reported the count, so a sync stays quiet.
+			if _, err := a.localDocs.RepairChatSessionHosts(); err != nil {
+				a.notify("恢复会话的 host 归属失败："+err.Error(), true)
+			}
 			// A synced mode or host binding is chat metadata, not only exec
 			// state. Install the document's list before pumping so a queued
 			// turn cannot start under the previous permission mode. The read

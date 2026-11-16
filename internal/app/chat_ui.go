@@ -359,6 +359,10 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	// running sidecar. Runtime chip changes take the direct path; this is
 	// the reconcile fallback.
 	var modeChanged []*chatState
+	// A synced row can move a chat to another host. The runtime has to
+	// follow after the install: a local sidecar cannot run remote work, and
+	// the active chat's live link has to point at the new host.
+	var hostMoved []*chatState
 	for _, meta := range merged {
 		seen[meta.ID] = true
 		if c := previous[meta.ID]; c != nil {
@@ -369,7 +373,11 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 				continue
 			}
 			before := permissionModeForChat(c.meta)
+			beforeHost := c.meta.HostID
 			c.meta = meta
+			if a.chatHostChanged(beforeHost, c.meta.HostID) {
+				hostMoved = append(hostMoved, c)
+			}
 			if c.orch != nil && permissionModeForChat(c.meta) != before {
 				modeChanged = append(modeChanged, c)
 			}
@@ -401,6 +409,20 @@ func (a *App) adoptChatMetas(merged, sent []Chat) (added []string) {
 	a.chats = states
 	for _, c := range modeChanged {
 		a.writeChatPermissionMode(c)
+	}
+	if len(hostMoved) > 0 {
+		for _, c := range hostMoved {
+			if a.chatIsRemote(c) {
+				// The row moved this chat off this machine; its local sidecar
+				// has no transcript for the remote work.
+				a.stopChat(c)
+			}
+		}
+		// applyReloadedChats starts the active chat right after this, so the
+		// live link must already name the new host. The session is not
+		// cleared here: RepairChatSessionHosts may be moving the row back to
+		// the host that owns its session.
+		a.syncRemoteChatLink()
 	}
 	return added
 }
@@ -868,8 +890,16 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 	if c == nil {
 		return
 	}
+	hostChanged := a.chatHostChanged(c.meta.HostID, hostID)
 	c.meta.HostID = hostID
 	c.meta.Host = a.hostDisplayName(hostID)
+	if hostChanged {
+		// A saved SDK session belongs to the host the chat leaves and v1 has
+		// no session migration; the next start here must be fresh. This also
+		// drops the legacy settings fallback, which pointed at the same
+		// transcript.
+		a.forgetChatSession(c)
+	}
 	if a.chatIsRemote(c) {
 		a.stopChat(c)
 	}
@@ -881,6 +911,17 @@ func (a *App) applyChatHostBinding(c *chatState, hostID string) {
 		a.startChatOrchestrator(c)
 	}
 	a.syncHostPanelsForActive()
+}
+
+// chatHostChanged reports whether a binding change really moves a chat. An
+// empty binding is this device for rows written before chat bindings
+// existed, so an explicit "local" choice on such a row is not a move.
+func (a *App) chatHostChanged(before, after string) bool {
+	before = strings.TrimSpace(before)
+	if before == "" {
+		before = a.localDeviceID()
+	}
+	return before != strings.TrimSpace(after)
 }
 
 // bindNewChatHost fills a fresh chat's initial host binding. A project

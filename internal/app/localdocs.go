@@ -833,6 +833,96 @@ func (s *localDocsService) RepairChatProjectBindings() (int, error) {
 	return repaired, firstErr
 }
 
+// RepairChatSessionHosts re-binds a chat row to the host that owns the SDK
+// session it carries. session_id is written only by the executing host
+// (spec 7.7), so the device stamp on that field names the chat's real owner.
+// A replica that lacks the row can otherwise create it locally from its
+// in-memory binding, and this machine then tries to resume a transcript that
+// only exists on the remote host. The repair is conservative: it acts only
+// when the session's owner is a remote host, the chat has a live project,
+// and that project is bound to the same host. Each repair is a normal
+// chat.upsert, so a second call finds nothing to do and a row a sync already
+// repaired stops it too.
+func (s *localDocsService) RepairChatSessionHosts() (int, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLocalDocsClosed
+	}
+	owners := make(map[string]string)
+	for id, chat := range s.workspace.Chats {
+		if chat == nil || chat.Deleted {
+			continue
+		}
+		if strings.TrimSpace(chat.SessionID) == "" || strings.TrimSpace(chat.ProjectID) == "" {
+			continue
+		}
+		owner := s.sessionOwnerLocked(chat)
+		if owner == "" || owner == s.deviceID {
+			continue
+		}
+		project := s.workspace.Projects[chat.ProjectID]
+		if project == nil || project.Deleted {
+			continue
+		}
+		if strings.TrimSpace(project.HostID) != owner {
+			continue
+		}
+		if strings.TrimSpace(chat.HostID) == owner {
+			continue
+		}
+		owners[id] = owner
+	}
+	if len(owners) == 0 {
+		s.mu.Unlock()
+		return 0, nil
+	}
+	ids := make([]string, 0, len(owners))
+	for id := range owners {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	repaired := 0
+	var firstErr error
+	for _, id := range ids {
+		owner := owners[id]
+		chat := s.workspace.Chats[id]
+		if chat == nil || chat.Deleted || s.sessionOwnerLocked(chat) != owner ||
+			strings.TrimSpace(chat.HostID) == owner {
+			// A sync may have repaired the row while the scan ran.
+			continue
+		}
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID: id, HostID: &owner,
+		}); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		repaired++
+	}
+	s.mu.Unlock()
+	if repaired > 0 {
+		s.docChanged("workspace")
+	}
+	return repaired, firstErr
+}
+
+// sessionOwnerLocked names the device that wrote a chat's session_id stamp;
+// empty when the row has no session field at all.
+func (s *localDocsService) sessionOwnerLocked(chat *doc.ChatMeta) string {
+	if chat == nil || chat.Fields == nil {
+		return ""
+	}
+	stamp, ok := chat.Fields["session_id"]
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(stamp.Device)
+}
+
 // HostName is one host id's display name; empty for this device.
 func (s *localDocsService) HostName(hostID string) string {
 	s.mu.Lock()
@@ -976,12 +1066,10 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			continue
 		}
 		if existing == nil {
-			// A new chat keeps the host it was created with. The project
-			// rule only fills an unbound creation row.
-			hostID := strings.TrimSpace(chat.HostID)
-			if hostID == "" {
-				hostID = s.chatHostLocked(chat.ProjectID)
-			}
+			// A new row follows its project, not the binding the client
+			// remembers: a replica that lacks the row must not invent a local
+			// host for a chat whose project lives elsewhere.
+			hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
 			title, projectID := chat.Title, chat.ProjectID
 			model, effort, mode := chat.Model, chat.Effort, chat.Mode
 			createdAt, updatedAt := chat.Created*1000, chat.Updated
@@ -1067,8 +1155,10 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 
 // CreateChatRow writes one new chat's workspace row synchronously, host
 // binding included, so the first chat document write cannot reach a sync
-// session before the binding does. The host is written once (spec 7.7): an
-// existing row is never rewritten.
+// session before the binding does. A project chat takes its project's host,
+// not the binding its creator guessed: a replica that never saw the row
+// would otherwise bind a remote project's chat to itself. The host is
+// written once (spec 7.7): an existing row is never rewritten.
 func (s *localDocsService) CreateChatRow(chat Chat) error {
 	if chat.ID == "" {
 		return errors.New("app: chat has an empty id")
@@ -1082,10 +1172,7 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 		s.mu.Unlock()
 		return nil
 	}
-	hostID := strings.TrimSpace(chat.HostID)
-	if hostID == "" {
-		hostID = s.chatHostLocked(chat.ProjectID)
-	}
+	hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
 	title, projectID := chat.Title, chat.ProjectID
 	model, effort, mode := chat.Model, chat.Effort, chat.Mode
 	createdAt, updatedAt := chat.Created*1000, chat.Updated
@@ -1144,7 +1231,8 @@ func (s *localDocsService) ClearChatSession(chatID string) error {
 // last-writer-wins field, so the chat.upsert itself carries the new binding
 // to every replica; the local projection follows through the normal apply
 // path. A host reinstall mints a new id; the old binding would otherwise
-// never point at a live host again.
+// never point at a live host again. A saved session belongs to the host the
+// chat leaves and v1 has no session migration, so the move clears it.
 func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 	chatID = strings.TrimSpace(chatID)
 	hostID = strings.TrimSpace(hostID)
@@ -1159,7 +1247,15 @@ func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 	if hostID == "" {
 		hostID = s.deviceID
 	}
+	chat := s.workspace.Chats[chatID]
+	clearSession := chat != nil && !chat.Deleted &&
+		strings.TrimSpace(chat.SessionID) != "" && s.chatHostChangeLocked(chat, hostID)
 	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{ID: chatID, HostID: &hostID})
+	if err == nil && clearSession {
+		// The old host owns the transcript; resuming its id on the new host
+		// fails every turn.
+		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{ID: chatID, SessionID: ""})
+	}
 	s.mu.Unlock()
 	if err == nil {
 		s.docChanged("workspace")
@@ -1171,6 +1267,8 @@ func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 // binding followed the project, returning the moved chat ids. Both writes
 // carry host_id as the last-writer-wins field the doc core applies. A chat
 // bound to another host stays there: its work already lives on that host.
+// Every chat that actually moves loses its session id, which belongs to the
+// host it left.
 func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string, error) {
 	projectID = strings.TrimSpace(projectID)
 	hostID = strings.TrimSpace(hostID)
@@ -1215,6 +1313,11 @@ func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string
 	moved := make([]string, 0, len(ids))
 	var firstErr error
 	for _, id := range ids {
+		chat := s.workspace.Chats[id]
+		// A moved chat leaves its session behind too: only the old host can
+		// resume that transcript (spec 7.7).
+		clearSession := chat != nil && !chat.Deleted &&
+			strings.TrimSpace(chat.SessionID) != "" && s.chatHostChangeLocked(chat, hostID)
 		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
 			ID: id, HostID: &hostID,
 		}); err != nil {
@@ -1222,6 +1325,14 @@ func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string
 			break
 		}
 		moved = append(moved, id)
+		if clearSession {
+			if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+				ID: id, SessionID: "",
+			}); err != nil {
+				firstErr = err
+				break
+			}
+		}
 	}
 	s.mu.Unlock()
 	if firstErr == nil {
@@ -1238,6 +1349,20 @@ func (s *localDocsService) chatFollowsProjectLocked(chat *doc.ChatMeta, oldHost 
 		return true
 	}
 	return chat.HostID == "" && oldHost == s.deviceID
+}
+
+// chatHostChangeLocked reports whether writing hostID onto a chat row really
+// moves it. An empty row binding is this device for rows written before chat
+// bindings existed.
+func (s *localDocsService) chatHostChangeLocked(chat *doc.ChatMeta, hostID string) bool {
+	if chat == nil {
+		return false
+	}
+	current := strings.TrimSpace(chat.HostID)
+	if current == "" {
+		current = s.deviceID
+	}
+	return current != strings.TrimSpace(hostID)
 }
 
 // pruneDeletedChatsLocked removes the chat documents of tombstoned chats and
@@ -1296,6 +1421,28 @@ func (s *localDocsService) chatHostLocked(projectID string) string {
 		}
 	}
 	return s.deviceID
+}
+
+// newChatHostLocked picks the host for a chat row that does not exist yet.
+// A project chat follows its live project row, because the project owns where
+// the work runs and a client's remembered binding may be stale (a replica
+// without the row invents one). The projectless rule is unchanged, and an
+// unknown project keeps the caller's binding so a later repair can restore
+// the real one.
+func (s *localDocsService) newChatHostLocked(projectID, hostID string) string {
+	if projectID != "" {
+		if project := s.workspace.Projects[projectID]; project != nil && !project.Deleted {
+			if host := strings.TrimSpace(project.HostID); host != "" {
+				return host
+			}
+			return s.deviceID
+		}
+	}
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		hostID = s.chatHostLocked(projectID)
+	}
+	return hostID
 }
 
 // chatDocLocked returns a chat document, loading it on first use. A hit
@@ -1558,6 +1705,14 @@ func (a *App) openLocalDocuments() error {
 		a.notify("恢复会话的项目归属失败："+err.Error(), true)
 	} else if repaired > 0 {
 		a.notify(fmt.Sprintf("已恢复 %d 个会话的项目归属", repaired), false)
+	}
+	// A replica that lacked a chat row once invented one with its own host.
+	// The session stamp names the real owner, so move those rows back before
+	// the sidecar of this machine tries to resume another host's transcript.
+	if repaired, err := service.RepairChatSessionHosts(); err != nil {
+		a.notify("恢复会话的 host 归属失败："+err.Error(), true)
+	} else if repaired > 0 {
+		a.notify(fmt.Sprintf("已恢复 %d 个会话的 host 归属", repaired), false)
 	}
 	// One walk of the chat documents recovers crashed turns, reports
 	// unreadable documents and collects the queues that already have

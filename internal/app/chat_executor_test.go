@@ -269,12 +269,12 @@ func TestSyncedUserItemsRunInHLCOrder(t *testing.T) {
 // to another host is never queued or executed by this one.
 func TestSyncedItemForAnotherHostIsNotExecuted(t *testing.T) {
 	f := newExecFixtures(t)
-	// A chat created for a paired host carries that host's binding, and the
+	// A chat created for a paired host takes its project's binding, and the
 	// binding is immutable after creation.
 	const chatID = "cccccccc"
 	const remoteHost = "bbbbbbbbbbbbbbbb"
 	writeLocalProjects(t, f.svc, []Project{{
-		ID: "aaaaaaaa", Name: "remote", Machine: "vps", Path: "/srv/app", Created: 1762764000,
+		ID: "aaaaaaaa", Name: "remote", Machine: "vps", Path: "/srv/app", HostID: remoteHost, Created: 1762764000,
 	}})
 	writeLocalChats(t, f.svc, []Chat{
 		{ID: f.chat.meta.ID, Title: f.chat.meta.Title, Created: f.chat.meta.Created},

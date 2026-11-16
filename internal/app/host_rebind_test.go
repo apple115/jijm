@@ -108,14 +108,16 @@ func TestRebindProjectHostMovesProjectAndItsOwnChats(t *testing.T) {
 	svc := mustOpenLocalDocs(t, dir)
 	writeTestHost(t, svc, remoteHostTestID, "VPS")
 	writeTestHost(t, svc, otherHostTestID, "Studio")
-	writeTestProjects(t, svc, []Project{{
-		ID: "12345678", Name: "proj", Path: "/srv/proj",
-	}})
+	// The chats are written before the project so the one bound to another
+	// host keeps that binding: a new project chat takes the project's host.
 	writeLocalChats(t, svc, []Chat{
 		{ID: "abcdef41", Title: "own", ProjectID: "12345678"},
 		{ID: "abcdef42", Title: "elsewhere", ProjectID: "12345678", HostID: otherHostTestID},
 		{ID: "abcdef43", Title: "another project"},
 	})
+	writeTestProjects(t, svc, []Project{{
+		ID: "12345678", Name: "proj", Path: "/srv/proj",
+	}})
 
 	ownOps := workspaceChatOpCount(t, dir, "abcdef41")
 	elsewhereOps := workspaceChatOpCount(t, dir, "abcdef42")
