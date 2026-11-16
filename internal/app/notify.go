@@ -122,12 +122,14 @@ func (a *App) windowInFront() bool {
 }
 
 // watchNotifications notifies once per (address, turn, status) when a
-// worker enters blocked, error, done, lost or removed
-// (docs/architecture.md 9.3). The first snapshot after start or reconnect
-// only seeds the table: existing states are not news. Working, idle and
-// heartbeat never notify. Repeated reports of the same status at the same
-// turn are silent; a different status is news again, so lost and the
-// removed that follows it each notify once.
+// worker enters blocked, error, lost or removed (docs/architecture.md 9.3).
+// A worker finishing its turn (done) is not news of its own: the chat
+// turn_end notification already covers that turn, so done would only be a
+// duplicate. The first snapshot after start or reconnect only seeds the
+// table: existing states are not news. Working, idle and heartbeat never
+// notify. Repeated reports of the same status at the same turn are silent;
+// a different status is news again, so lost and the removed that follows it
+// each notify once.
 func (a *App) watchNotifications(reset bool) {
 	seed := reset || !a.notifySeeded
 	if seed || a.notified == nil {
@@ -138,6 +140,13 @@ func (a *App) watchNotifications(reset bool) {
 	for _, r := range a.runs {
 		a.notifications.runs[r.Terminal] = r
 		key := notifyKey(r)
+		// A watched or bot-owned chat reports its own worker state as a durable
+		// inbox event; a status the bot does not care about is ignored there.
+		if !seed {
+			a.botNotifyRunState(r)
+		}
+		// A done worker has no key: its turn is already announced by the
+		// chat turn_end notification, so it must not alert again here.
 		if key == "" || a.notified[key] {
 			continue
 		}
@@ -184,7 +193,7 @@ func (a *App) notifyRemoved(ev hc.Event) {
 
 func notifyKey(r Run) string {
 	switch r.Status {
-	case "blocked", "error", "done", "lost", "removed":
+	case "blocked", "error", "lost", "removed":
 		// State is part of the key: the same terminal at the same turn
 		// going from error to lost is news again, and a lost terminal is
 		// exactly the failure a person must not miss.
@@ -205,7 +214,8 @@ func (a *App) notifyRun(r Run) {
 // runNotification is the plain-text title and body for a worker. The body
 // always names the worker and its address so a person with several
 // terminals can tell which one needs attention. blocked says so in words
-// at the start, without emoji or colour.
+// at the start, without emoji or colour. Only the states notifyKey accepts
+// reach here; a done worker has no wording because it never notifies.
 func runNotification(r Run) (title, body string) {
 	name := r.Title()
 	where := name
@@ -219,9 +229,6 @@ func runNotification(r Run) (title, body string) {
 	case "error":
 		title = "worker 出错：" + name
 		body = "worker " + where + " 出错"
-	case "done":
-		title = "worker 完成：" + name
-		body = "worker " + where + " 已完成"
 	case "lost":
 		title = "worker 断开：" + name
 		body = "worker " + where + " 已断开（lost），可能仍在运行"

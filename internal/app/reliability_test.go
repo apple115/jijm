@@ -137,15 +137,14 @@ func TestBackgroundChatExitToasts(t *testing.T) {
 }
 
 func TestNotifyKeyIncludesLostAndRemovedState(t *testing.T) {
+	if key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: "done"}); key != "" {
+		t.Fatalf("done key %q, want none", key)
+	}
 	for _, status := range []string{"lost", "removed"} {
 		key := notifyKey(Run{Terminal: "t1", Turn: 3, Status: status})
 		if want := "t1|3|" + status; key != want {
 			t.Fatalf("%s key %q, want %q", status, key, want)
 		}
-	}
-	if notifyKey(Run{Terminal: "t1", Turn: 3, Status: "done"}) ==
-		notifyKey(Run{Terminal: "t1", Turn: 3, Status: "lost"}) {
-		t.Fatal("a done run and a lost run at the same turn share a key")
 	}
 }
 

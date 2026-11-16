@@ -1,0 +1,320 @@
+package app
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"jijm/internal/bot"
+	"jijm/internal/claude"
+	"jijm/internal/memory"
+)
+
+// botPromptParts is one run's three prompt parts plus the memory core. The
+// design fixes the split (docs/project-bot.md 7): instructions come from the
+// Bot record, the scene is the project snapshot, the events are this run's
+// inbox batch, and the memory core is injected on its own, labeled as data.
+type botPromptParts struct {
+	Instructions string
+	Scene        string
+	Events       string
+	MemoryCore   string
+}
+
+// botPromptPartsFor assembles the parts for one batch. It is pure: everything
+// it reads was captured into the snapshot on the UI thread or is part of the
+// run request, so a run can build its prompt off that thread.
+func botPromptPartsFor(snap BotRunSnapshot, req bot.RunRequest) botPromptParts {
+	return botPromptParts{
+		Instructions: snap.Bot.Instructions,
+		Scene:        botSceneText(snap),
+		Events:       botEventsText(snap, req),
+		MemoryCore:   snap.MemoryCore,
+	}
+}
+
+// botSystemPrompt is the static half of a run's prompt: the parts that do not
+// change with the event batch. The events travel as the turn text instead, so
+// a resumed session never carries an older batch in its system prompt.
+func botSystemPrompt(snap BotRunSnapshot, parts botPromptParts) string {
+	return claude.BotPrompt(claude.BotPromptParts{
+		BotName:      snap.Bot.Name,
+		ProjectID:    snap.ProjectID,
+		ProjectName:  snap.ProjectName,
+		Instructions: parts.Instructions,
+		Scene:        parts.Scene,
+		MemoryCore:   parts.MemoryCore,
+	})
+}
+
+// botFullPrompt renders the whole prompt including the event batch. It is the
+// form a caller inspects or a one-shot caller uses; the runtime keeps the
+// events out of the system prompt.
+func botFullPrompt(snap BotRunSnapshot, parts botPromptParts) string {
+	return claude.BotPrompt(claude.BotPromptParts{
+		BotName:      snap.Bot.Name,
+		ProjectID:    snap.ProjectID,
+		ProjectName:  snap.ProjectName,
+		Instructions: parts.Instructions,
+		Scene:        parts.Scene,
+		Events:       parts.Events,
+		MemoryCore:   parts.MemoryCore,
+	})
+}
+
+const (
+	// botSceneChatLimit bounds how many chats the scene lists. A project
+	// with more is summarised by the board; the bot can read a chat anyway.
+	botSceneChatLimit = 20
+	// botSceneGoalLimit bounds the goals listed in the scene.
+	botSceneGoalLimit = 10
+	// botEventPayloadRunes bounds one event payload in the prompt. The full
+	// event stays in the inbox for a tool call or a later run.
+	botEventPayloadRunes = 600
+)
+
+// botSceneText renders the project snapshot: the board summary, the active
+// chats, the due goals and the current time. Every line is deterministic data
+// the bot could also read with a tool; the scene exists so the common case
+// needs no tool calls before deciding what to do.
+func botSceneText(snap BotRunSnapshot) string {
+	var b strings.Builder
+	name := strings.TrimSpace(snap.ProjectName)
+	if name == "" {
+		name = snap.ProjectID
+	}
+	fmt.Fprintf(&b, "Project: %s (%s)\n", name, snap.ProjectID)
+	if botName := strings.TrimSpace(snap.Bot.Name); botName != "" {
+		fmt.Fprintf(&b, "Bot: %s\n", botName)
+	}
+	now := snap.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	fmt.Fprintf(&b, "Current time: %s\n", now.UTC().Format(time.RFC3339))
+
+	b.WriteString("\nBoard summary (deterministic, from chat and run state):\n")
+	if len(snap.Board.Groups) == 0 {
+		b.WriteString("- the board is empty\n")
+	}
+	for _, group := range snap.Board.Groups {
+		fmt.Fprintf(&b, "%s (%d):\n", group.Title, len(group.Rows))
+		if len(group.Rows) == 0 {
+			b.WriteString("- none\n")
+			continue
+		}
+		for _, row := range group.Rows {
+			line := fmt.Sprintf("- %s — %s (chat %s", row.Title, row.Status, row.ChatID)
+			if at := botSceneMillis(row.LastActivity); at != "" {
+				line += ", last activity " + at
+			}
+			b.WriteString(line + ")\n")
+		}
+	}
+
+	b.WriteString("\nActive chats:\n")
+	chats := botSceneChats(snap)
+	if len(chats) == 0 {
+		b.WriteString("- none\n")
+	}
+	for _, chat := range chats {
+		fmt.Fprintf(&b, "- %s (chat %s, %s turns, %s)\n",
+			chat.Title, chat.ID, botSceneCount(chat.Turns), botSceneChatStatus(chat))
+	}
+
+	b.WriteString("\nDue goals:\n")
+	goals := botSceneGoals(snap)
+	if len(goals) == 0 {
+		b.WriteString("- none\n")
+	}
+	for _, goal := range goals {
+		line := fmt.Sprintf("- %s (goal %s, status %s", goal.Title, goal.ID, goal.Status)
+		if steps := goal.OpenSteps(); len(steps) > 0 {
+			next := make([]string, 0, 3)
+			for _, step := range steps {
+				next = append(next, step.Text)
+				if len(next) == 3 {
+					break
+				}
+			}
+			line += "; next: " + strings.Join(next, "; ")
+		}
+		if conclusion := strings.TrimSpace(goal.LastConclusion()); conclusion != "" {
+			line += "; last conclusion: " + conclusion
+		}
+		b.WriteString(line + ")\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// botSceneChats is the chats the scene lists: this project's chats that are
+// not the bot's own, running or waiting first, then the most recently active.
+func botSceneChats(snap BotRunSnapshot) []BoardChat {
+	out := make([]BoardChat, 0, len(snap.Chats))
+	for _, chat := range snap.Chats {
+		if strings.TrimSpace(chat.ProjectID) != snap.ProjectID {
+			continue
+		}
+		if normalizeChatRole(chat.Role) == ChatRoleBot {
+			continue
+		}
+		if chat.Turns == 0 && !chat.Running && !chat.Waiting && chat.Error == "" {
+			// An untouched chat is not work yet; the board says the same.
+			continue
+		}
+		out = append(out, chat)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		left, right := botSceneChatRank(out[i]), botSceneChatRank(out[j])
+		if left != right {
+			return left < right
+		}
+		if out[i].UpdatedMS != out[j].UpdatedMS {
+			return out[i].UpdatedMS > out[j].UpdatedMS
+		}
+		return out[i].ID < out[j].ID
+	})
+	if len(out) > botSceneChatLimit {
+		out = out[:botSceneChatLimit]
+	}
+	return out
+}
+
+// botSceneChatRank orders the scene's chats: waiting, running, error, then
+// everything else.
+func botSceneChatRank(chat BoardChat) int {
+	switch {
+	case chat.Waiting:
+		return 0
+	case chat.Running:
+		return 1
+	case chat.Error != "":
+		return 2
+	}
+	return 3
+}
+
+// botSceneChatStatus is the one-line state the scene prints for a chat.
+func botSceneChatStatus(chat BoardChat) string {
+	switch {
+	case chat.Error != "":
+		return "异常: " + chat.Error
+	case chat.Waiting:
+		if chat.WaitKind != "" {
+			return "等你（" + chat.WaitKind + "）"
+		}
+		return "等你"
+	case chat.Running:
+		return "进行中"
+	}
+	return "空闲"
+}
+
+// botSceneGoals lists the active goals with a plan, in stable title order.
+func botSceneGoals(snap BotRunSnapshot) []memory.Goal {
+	out := make([]memory.Goal, 0, len(snap.Goals))
+	for _, goal := range snap.Goals {
+		if goal.IsActive() {
+			out = append(out, goal)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Title < out[j].Title })
+	if len(out) > botSceneGoalLimit {
+		out = out[:botSceneGoalLimit]
+	}
+	return out
+}
+
+// botSceneMillis renders a board timestamp, leaving zero empty rather than
+// claiming 1970.
+func botSceneMillis(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+// botSceneCount keeps a zero turn count readable.
+func botSceneCount(n int) string {
+	if n <= 0 {
+		return "0"
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+// botEventsText renders the claimed inbox batch. Consecutive events for one
+// chat are already grouped by the inbox; the scene names the chat and the
+// batch preserves inbox order and the dedupe state each event carries.
+func botEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
+	events := req.Events()
+	if len(events) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Run %s claimed %d event(s) in %d group(s).\n",
+		strings.TrimSpace(req.ID), len(events), len(req.Groups))
+	for _, group := range req.Groups {
+		chatID := strings.TrimSpace(group.ChatID)
+		if chatID != "" {
+			fmt.Fprintf(&b, "\n### chat %s", chatID)
+			if title := botChatTitle(snap.Chats, chatID); title != "" {
+				fmt.Fprintf(&b, " — %s", title)
+			}
+			b.WriteString("\n")
+		} else {
+			b.WriteString("\n### no chat\n")
+		}
+		for _, event := range group.Events {
+			b.WriteString("- ")
+			b.WriteString(botEventLine(event))
+			b.WriteString("\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// botEventLine is one event as a single prompt line.
+func botEventLine(event bot.Event) string {
+	line := event.Type
+	if state := strings.TrimSpace(event.State); state != "" {
+		line += " state=" + state
+	}
+	if turn := strings.TrimSpace(event.TurnID); turn != "" {
+		line += " turn=" + turn
+	}
+	if !event.At.IsZero() {
+		line += " at=" + event.At.UTC().Format(time.RFC3339)
+	}
+	if payload := strings.TrimSpace(string(event.Payload)); payload != "" && payload != "null" {
+		line += " payload=" + botCapRunes(payload, botEventPayloadRunes)
+	}
+	return line
+}
+
+// botChatTitle finds a chat's title in the snapshot.
+func botChatTitle(chats []BoardChat, chatID string) string {
+	for _, chat := range chats {
+		if chat.ID == chatID {
+			return chat.Title
+		}
+	}
+	return ""
+}
+
+// botCapRunes cuts text at a rune count and marks the cut.
+func botCapRunes(text string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(text) <= max {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[:max]) + "…"
+}
+
+// promptParts is the snapshot's own view of one batch's prompt parts. It is
+// the form tests and one-shot callers use; the runtime passes the same value
+// to botSystemPrompt.
+func (snap BotRunSnapshot) promptParts(req bot.RunRequest) botPromptParts {
+	return botPromptPartsFor(snap, req)
+}

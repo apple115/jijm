@@ -574,6 +574,58 @@ done
 	}
 }
 
+// TestBotChatTravelsInStartCommand checks the bot chat gate: true reaches the
+// sidecar as bot_chat, and false omits the key so an ordinary chat never asks
+// for the jijm_bot server.
+func TestBotChatTravelsInStartCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "start-echo.sh")
+	script := `#!/bin/sh
+read line
+printf '{"type":"event","event":%s}\n' "$line"
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"close"'*) exit 0 ;;
+  esac
+done
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		botChat bool
+		wantKey bool
+	}{
+		{"bot chat", true, true},
+		{"ordinary chat", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			session, err := Start(ctx, Options{
+				NodePath:    "/bin/sh",
+				SidecarPath: path,
+				BotChat:     tc.botChat,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			echo := waitMessage(t, session.Events())
+			var start command
+			if err := json.Unmarshal(echo.Event, &start); err != nil {
+				t.Fatal(err)
+			}
+			if start.Type != "start" || start.BotChat != tc.botChat {
+				t.Fatalf("start command %+v", start)
+			}
+			if got := strings.Contains(string(echo.Event), `"bot_chat":true`); got != tc.wantKey {
+				t.Fatalf("bot_chat key present = %v, want %v: %s", got, tc.wantKey, echo.Event)
+			}
+		})
+	}
+}
+
 // TestBrowserResultEncodesThroughTheSession checks that an answer reaches
 // the sidecar with its request id, ok flag, payload and error text. A false
 // answer must still carry "ok":false rather than omitting it.

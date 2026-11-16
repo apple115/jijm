@@ -403,6 +403,19 @@ type App struct {
 	// projectsLoadErrShown dedupes the load-failure toast for one streak.
 	projectsLoadErrShown bool
 
+	// bots caches one BotRuntime per project (bot.go). A runtime is opened
+	// lazily on first use, which is also where the engine's crash recovery
+	// runs; the zero value is ready to use.
+	bots botRuntimeStore
+	// botsLive turns on the automatic bot-chat creation during project and
+	// chat loads. It is set by Start, so a test App that installs documents
+	// directly keeps them exactly as written and only the explicit
+	// EnsureProjectBotChat path runs.
+	botsLive bool
+	// botSurface is the project bot chat's board and Goals surfaces'
+	// transient state (bot_board_view.go, bot_goals_view.go). UI thread only.
+	botSurface botSurfaceState
+
 	// chats is the tab list. Only the active chat is mirrored into the
 	// legacy chat/orch fields above; a background chat keeps its runtime
 	// in its chatState. The version is the CAS token for jijm.chats.
@@ -673,6 +686,9 @@ func (a *App) Start(parent context.Context) {
 	// for a connection. A service that fails to open leaves the legacy hc
 	// document path in place.
 	a.openLocalDocuments()
+	// From here on, a project or chat load also makes sure each project has
+	// its bot chat and starts the lazy crash recovery for its bot runtime.
+	a.botsLive = true
 	// A picture stored by a phone upload or a sync fetch must appear in the
 	// frame that is already drawing its placeholder.
 	a.installChatBlobImageHook()
@@ -859,6 +875,14 @@ func (a *App) reconcileLoop(ctx context.Context) {
 // this list while the call was in flight. Either result is stale and must
 // not replace the newer state.
 func (a *App) reconcileTick(ctx context.Context) {
+	// The 30s reconcile is also the bot's low-frequency timer hook: a project
+	// whose follow-up became due (or whose inbox still has crash-recovered
+	// events) gets one tick. Reusing this loop avoids a second polling
+	// goroutine; event sources trigger their own tick immediately. The check
+	// runs before submitting, so an idle app queues no callback.
+	if a.botWorkDue(time.Now()) {
+		a.submit(func() { a.tickDueProjectBots(ctx) })
+	}
 	client := a.hc
 	if client == nil {
 		// A headless host may have no hc connection at all. Its document

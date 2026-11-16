@@ -1,0 +1,371 @@
+// Package memory implements jijm's thin curated memory layer.
+//
+// Curated memory is deliberately small: it holds behavior (how the user wants
+// the bot to work) and stable conclusions, and every entry points back to the
+// transcript that produced it. Raw history is indexed elsewhere; nothing here
+// replaces it, and nothing here is allowed to be a summary of it.
+//
+// Everything on disk is a local Markdown or JSON file under a root directory
+// the caller supplies (typically <settings>/memory):
+//
+//	<root>/global/instructions.md
+//	<root>/global/notes.md
+//	<root>/global/index.md
+//	<root>/global/entries/<id>.md
+//	<root>/projects/<project_id>/facts.md
+//	<root>/projects/<project_id>/decisions.md
+//	<root>/projects/<project_id>/goals.md
+//	<root>/projects/<project_id>/index.md
+//	<root>/projects/<project_id>/entries/<id>.md
+//	<root>/pending/<project_id>.jsonl
+//	<root>/tombstones/<id>.json
+//
+// entries/<id>.md is the source of truth for one curated entry. index.md is a
+// generated one-line-per-entry view. instructions.md, notes.md, facts.md and
+// decisions.md are human-facing collection files that the user may edit
+// freely. goals.md holds typed Goal records with their plan and progress.
+// pending/*.jsonl holds extraction candidates waiting for the user to approve
+// them, and tombstones/*.json records deletions so a later tidy-up pass cannot
+// resurrect them.
+//
+// Writes are atomic (temp file in the same directory, fsync, rename) and the
+// files are mode 0600. The store assumes a single writer process and takes no
+// locks: one bot runs in one GUI process. Reads are forgiving. A hand edit that
+// adds unknown frontmatter fields keeps them (they round-trip), drops metadata
+// that can be inferred from the path, or removes the frontmatter entirely still
+// reads as a usable entry. Values are only validated when they are written, so
+// "no source, no entry" is enforced at the write path rather than at read time.
+//
+// The memory core (Core) is behavior memory only and is capped hard at
+// CoreLimit. Facts and decisions are never injected: they are retrieved on
+// demand through Search, because a stale conclusion in the prompt is worse than
+// one extra query.
+package memory
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// CoreLimit is the hard byte cap for the rendered memory core. The prompt
+// segment built from Core never exceeds it.
+const CoreLimit = 8 * 1024
+
+// Directory and file names of the on-disk layout. They are fixed by the
+// design; callers only choose the root.
+const (
+	globalDirName        = "global"
+	projectsDirName      = "projects"
+	pendingDirName       = "pending"
+	tombstonesDirName    = "tombstones"
+	entriesDirName       = "entries"
+	indexFileName        = "index.md"
+	instructionsFileName = "instructions.md"
+	notesFileName        = "notes.md"
+	factsFileName        = "facts.md"
+	decisionsFileName    = "decisions.md"
+	goalsFileName        = "goals.md"
+)
+
+// Errors reported by the store. Validation failures wrap ErrMissingSource when
+// the missing field is source.
+var (
+	// ErrNotFound means no entry, goal or tombstone with that id exists.
+	ErrNotFound = errors.New("memory: not found")
+	// ErrMissingSource means an entry had no source pointer and was refused.
+	ErrMissingSource = errors.New("memory: entry source is required")
+	// ErrTombstoned means the id was deleted and must not be written again.
+	ErrTombstoned = errors.New("memory: entry is tombstoned")
+	// ErrInactive means the entry is already superseded or expired.
+	ErrInactive = errors.New("memory: entry is already inactive")
+)
+
+// ValidationError marks a refused write. Field names the offending field and
+// Reason is meant for the person or the model, not for logs.
+type ValidationError struct {
+	Field  string
+	Reason string
+	Err    error
+}
+
+func (e *ValidationError) Error() string {
+	msg := "memory: invalid " + e.Field
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg
+}
+
+func (e *ValidationError) Unwrap() error { return e.Err }
+
+// Store is a handle on one memory root. It is not safe for concurrent writers:
+// the design keeps a single writer process and relies on atomic file writes
+// instead of locks.
+type Store struct {
+	root string
+	now  func() time.Time
+}
+
+// Open prepares root and returns a store. The root is supplied by the caller;
+// tests pass t.TempDir(). Opening is idempotent and never overwrites user files.
+func Open(root string) (*Store, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		return nil, &ValidationError{Field: "root", Reason: "memory root directory is required"}
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("memory: resolve root %q: %w", root, err)
+	}
+	s := &Store{root: abs, now: time.Now}
+	if err := s.bootstrap(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Root reports the absolute memory root the store was opened on.
+func (s *Store) Root() string { return s.root }
+
+func (s *Store) clock() time.Time { return s.now().UTC() }
+
+// bootstrap creates the global layout and the two shared directories that do
+// not belong to a scope. Project directories are created when a project is
+// first touched so an unused project leaves no empty tree behind.
+func (s *Store) bootstrap() error {
+	dirs := []string{
+		s.root,
+		s.globalDir(),
+		s.globalEntriesDir(),
+		filepath.Join(s.root, pendingDirName),
+		s.tombstonesDir(),
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("memory: create %s: %w", dir, err)
+		}
+	}
+	files := []struct{ path, content string }{
+		{filepath.Join(s.globalDir(), instructionsFileName), "# Instructions\n\n<!-- Free-form user instructions. Curated entries live in entries/<id>.md; index.md is generated. -->\n"},
+		{filepath.Join(s.globalDir(), notesFileName), "# Notes\n\n<!-- Free-form user notes. Curated entries live in entries/<id>.md; index.md is generated. -->\n"},
+	}
+	for _, file := range files {
+		if err := ensureFile(file.path, file.content); err != nil {
+			return err
+		}
+	}
+	// index.md is a generated view, so Open rebuilds it instead of preserving it.
+	if _, err := s.RebuildIndex(ScopeGlobal, ""); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureProjectLayout creates projects/<id>/ with its collection files. It is
+// called by every project-scoped write, never by reads.
+func (s *Store) ensureProjectLayout(projectID string) error {
+	if err := validateProjectID(projectID); err != nil {
+		return err
+	}
+	dirs := []string{s.projectDir(projectID), s.projectEntriesDir(projectID)}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("memory: create %s: %w", dir, err)
+		}
+	}
+	files := []struct{ path, content string }{
+		{filepath.Join(s.projectDir(projectID), factsFileName), "# Project facts\n\n<!-- Facts and conventions for this project. Curated entries live in entries/<id>.md; index.md is generated. -->\n"},
+		{filepath.Join(s.projectDir(projectID), decisionsFileName), "# Decisions\n\n<!-- Settled decisions for this project, superseded rather than edited. -->\n"},
+		{filepath.Join(s.projectDir(projectID), goalsFileName), "# Goals\n\n<!-- Managed by the goal API in jijm/internal/memory. Free text outside goal blocks is ignored. -->\n"},
+	}
+	for _, file := range files {
+		if err := ensureFile(file.path, file.content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) globalDir() string        { return filepath.Join(s.root, globalDirName) }
+func (s *Store) globalEntriesDir() string { return filepath.Join(s.globalDir(), entriesDirName) }
+func (s *Store) projectsDir() string      { return filepath.Join(s.root, projectsDirName) }
+func (s *Store) tombstonesDir() string    { return filepath.Join(s.root, tombstonesDirName) }
+
+func (s *Store) projectDir(projectID string) string {
+	return filepath.Join(s.projectsDir(), projectID)
+}
+
+func (s *Store) projectEntriesDir(projectID string) string {
+	return filepath.Join(s.projectDir(projectID), entriesDirName)
+}
+
+func (s *Store) pendingPath(projectID string) string {
+	return filepath.Join(s.root, pendingDirName, projectID+".jsonl")
+}
+
+func (s *Store) tombstonePath(id string) string {
+	return filepath.Join(s.tombstonesDir(), id+".json")
+}
+
+// entriesDir resolves the entries directory for a scope.
+func (s *Store) entriesDir(scope Scope, projectID string) (string, error) {
+	switch scope {
+	case ScopeGlobal:
+		return s.globalEntriesDir(), nil
+	case ScopeProject:
+		if err := validateProjectID(projectID); err != nil {
+			return "", err
+		}
+		return s.projectEntriesDir(projectID), nil
+	default:
+		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
+	}
+}
+
+// indexPath resolves index.md for a scope.
+func (s *Store) indexPath(scope Scope, projectID string) (string, error) {
+	switch scope {
+	case ScopeGlobal:
+		return filepath.Join(s.globalDir(), indexFileName), nil
+	case ScopeProject:
+		if err := validateProjectID(projectID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.projectDir(projectID), indexFileName), nil
+	default:
+		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
+	}
+}
+
+// writeFileAtomic writes data to path through a temp file in the same
+// directory and renames it into place, so a reader never sees a half-written
+// entry. Files end up mode 0600.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("memory: create %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("memory: create temp for %s: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("memory: chmod %s: %w", tmpName, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("memory: write %s: %w", tmpName, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("memory: sync %s: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("memory: close %s: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("memory: rename %s: %w", path, err)
+	}
+	return nil
+}
+
+// ensureFile creates path with content only when it does not exist yet, so a
+// user edit is never overwritten by a later Open.
+func ensureFile(path, content string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("memory: stat %s: %w", path, err)
+	}
+	return writeFileAtomic(path, []byte(content))
+}
+
+// Candidate is one extraction candidate waiting in pending/<project_id>.jsonl
+// for the user to approve. v1 only writes through Remember; the pending path
+// exists so the v1.1 extraction pass has a landing zone that cannot reach
+// memory without consent.
+type Candidate struct {
+	Kind       Kind       `json:"kind"`
+	Body       string     `json:"body"`
+	Source     string     `json:"source"`
+	Confidence Confidence `json:"confidence,omitempty"`
+	Tags       []string   `json:"tags,omitempty"`
+	Created    time.Time  `json:"created,omitempty"`
+}
+
+// AppendPending appends one candidate to the project's pending JSONL file.
+// The file is append-only; a torn last line is ignored by Pending.
+func (s *Store) AppendPending(projectID string, c Candidate) error {
+	if err := validateProjectID(projectID); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.Source) == "" {
+		return &ValidationError{Field: "source", Reason: "pending candidates must point back to their source", Err: ErrMissingSource}
+	}
+	path := s.pendingPath(projectID)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("memory: create %s: %w", filepath.Dir(path), err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("memory: open %s: %w", path, err)
+	}
+	defer file.Close()
+	if c.Created.IsZero() {
+		c.Created = s.clock()
+	}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("memory: encode candidate: %w", err)
+	}
+	if _, err := file.Write(append(raw, '\n')); err != nil {
+		return fmt.Errorf("memory: append %s: %w", path, err)
+	}
+	return nil
+}
+
+// Pending reads the project's pending candidates. Malformed or torn lines are
+// dropped: a crash mid-append must not make the file unreadable.
+func (s *Store) Pending(projectID string) ([]Candidate, error) {
+	if err := validateProjectID(projectID); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(s.pendingPath(projectID))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("memory: open pending: %w", err)
+	}
+	defer file.Close()
+	var out []Candidate
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var c Candidate
+		if err := json.Unmarshal([]byte(line), &c); err != nil {
+			continue
+		}
+		if strings.TrimSpace(c.Body) == "" || strings.TrimSpace(c.Source) == "" {
+			continue
+		}
+		out = append(out, c)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("memory: read pending: %w", err)
+	}
+	return out, nil
+}

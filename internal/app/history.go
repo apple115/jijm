@@ -186,7 +186,7 @@ func (a *App) beginChatHistory(c *chatState) *historyItem {
 	}
 	// The transcript is always local, in the directory Claude Code named
 	// after the very cwd the sidecar runs in.
-	cwd := chatSidecarCwd(a.cwd, project)
+	cwd := chatSidecarCwd(a.cwd, project, a.localDeviceID())
 	if cwd == "" {
 		return nil
 	}

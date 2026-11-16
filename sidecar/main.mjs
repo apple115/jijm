@@ -181,7 +181,6 @@ const COMPUTER_TOOLS = [
   "mcp__jijm_computer__scroll",
 ];
 const COMPUTER_TOOL_SET = new Set(COMPUTER_TOOLS);
-const RESERVED_SERVERS = [BROWSER_SERVER, COMPUTER_SERVER];
 
 // A Go answer that never arrives must not leave the tool call hanging. The
 // caller still fails visibly when this expires.
@@ -299,6 +298,171 @@ const computerServer = createSdkMcpServer({
     }, "scroll"),
   ],
 });
+
+// jijm_bot is the third built-in MCP server: the project manager bot's hands
+// on its own project. Every call is a bot_request/bot_response round trip
+// because only the Go side can see the project's chats, memory and goals, and
+// because each tool entry point must enforce the project boundary there. The
+// request carries no project_id: Go derives the scope from the bot chat that
+// issued the call. The name is reserved so a user MCP configuration can never
+// shadow it.
+const BOT_SERVER = "jijm_bot";
+// botChatEnabled is the start command's bot_chat flag. Only a role=bot chat
+// sets it, and only then does this sidecar register jijm_bot or pre-approve
+// its tools; an ordinary chat must not advertise the bot's project-scoped
+// tools at all.
+let botChatEnabled = false;
+// Each tool is pre-approved by its fully qualified name, never a server
+// wildcard, so canUseTool can keep denying every other mcp__ tool.
+const BOT_TOOLS = [
+  "mcp__jijm_bot__project_board",
+  "mcp__jijm_bot__chat_read",
+  "mcp__jijm_bot__chat_new",
+  "mcp__jijm_bot__chat_send",
+  "mcp__jijm_bot__chat_rename",
+  "mcp__jijm_bot__chat_interrupt",
+  "mcp__jijm_bot__chat_watch",
+  "mcp__jijm_bot__remember",
+  "mcp__jijm_bot__history_search",
+  "mcp__jijm_bot__memory_search",
+  "mcp__jijm_bot__goal_update",
+];
+const BOT_TOOL_SET = new Set(BOT_TOOLS);
+
+// A Go answer that never arrives must not leave the tool call hanging. The
+// caller still fails visibly when this expires.
+const botTimeoutMs = Number(process.env.JIJM_BOT_TIMEOUT_MS) || 30000;
+// pendingBot maps a bot_request id to the tool call waiting for Go's answer. It
+// is separate from pendingBrowser and pendingComputer so no family can settle
+// another's calls.
+const pendingBot = new Map();
+let botRequestSeq = 0;
+
+function requestBot(op, args) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++botRequestSeq;
+    const timer = setTimeout(() => {
+      pendingBot.delete(requestId);
+      reject(new Error(`bot ${op} timed out`));
+    }, botTimeoutMs);
+    timer.unref?.();
+    pendingBot.set(requestId, { resolve, reject, timer });
+    send({ type: "bot_request", request_id: requestId, op, args: args || {} });
+  });
+}
+
+// settleBot resolves one waiting call. A late answer for a timed-out or closed
+// request, or an id this side never issued, is ignored. docs/project-bot.md 7
+// names the field result; payload is accepted too so Go can reuse the shape it
+// already uses for browser and computer answers.
+function settleBot(cmd) {
+  const pending = pendingBot.get(cmd.request_id);
+  if (!pending) return;
+  pendingBot.delete(cmd.request_id);
+  clearTimeout(pending.timer);
+  if (cmd.ok) pending.resolve(cmd.result !== undefined ? cmd.result : cmd.payload);
+  else pending.reject(new Error(String(cmd.error || "bot request failed")));
+}
+
+// expireBots rejects every waiting call on close or shutdown, so no tool call
+// outlives the conversation that issued it.
+function expireBots(message) {
+  if (pendingBot.size === 0) return;
+  const pending = [...pendingBot.values()];
+  pendingBot.clear();
+  for (const entry of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error(message));
+  }
+}
+
+// botContent maps Go's payload to MCP content the same way the other built-in
+// servers do: text, preferring an explicit text field over raw JSON. Board
+// rows, messages and search hits are structured, so JSON is the normal shape.
+function botContent(payload) {
+  const text = typeof payload === "string"
+    ? payload
+    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
+  return { content: [{ type: "text", text }] };
+}
+
+function botTool(name, description, schema, op) {
+  return tool(name, description, schema, async (args) => {
+    try {
+      return botContent(await requestBot(op, args && typeof args === "object" ? args : {}));
+    } catch (err) {
+      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
+    }
+  });
+}
+
+const memoryScopeSchema = z.enum(["project", "global"]).optional()
+  .describe("memory scope, project by default; global is the only cross-project scope and needs the user's own request");
+
+const botServer = createSdkMcpServer({
+  name: BOT_SERVER,
+  version: "1.0.0",
+  instructions: "Act as this project's manager bot. Read the board and chats, delegate by creating and messaging work chats, watch a chat for state changes, and maintain memory and goals. Every tool is limited to this project: other projects' chats, memory and goals are never visible and never changed. The bot manages; execution stays in work chats and their workers. Never approve anything on the user's behalf, never interrupt a chat the user created, and do not store state that project_board or chat_read can look up.",
+  tools: [
+    botTool("project_board", "Read this project's board: the groups and, for each row, its title, one-line status, last activity and chat id. Read-only and limited to this project; other projects' chats never appear.", {}, "project_board"),
+    botTool("chat_read", "Read one chat's recent messages and its current run status. Read-only and limited to this project; a chat from another project is refused. Use it to drill into a history_search hit or a watched chat's result.", {
+      chat_id: z.string().describe("chat id from project_board, chat_new or history_search"),
+      limit: z.number().int().min(1).max(200).optional().describe("how many recent messages to return, the server's default when omitted"),
+    }, "chat_read"),
+    botTool("chat_new", "Create a work chat in the background. The brief must state the goal, the constraints, how the work is accepted and what has to be reported back. It does not take focus away from the current chat and returns the new chat id and where it was placed, so always tell the user which chat it went to.", {
+      title: z.string().describe("readable task name for the new chat"),
+      brief: z.string().describe("first message: goal, constraints, acceptance criteria and the report wanted back"),
+    }, "chat_new"),
+    botTool("chat_send", "Append one instruction to an existing work chat in this project. It never approves on the user's behalf and never changes that chat's permission mode.", {
+      chat_id: z.string().describe("chat id of the work chat to instruct"),
+      text: z.string().describe("the instruction to append"),
+    }, "chat_send"),
+    botTool("chat_rename", "Rename a chat in this project to a readable task name. Only the title changes; its content and ownership stay as they are.", {
+      chat_id: z.string().describe("chat id to rename"),
+      title: z.string().describe("new title"),
+    }, "chat_rename"),
+    botTool("chat_interrupt", "Interrupt a running chat. Allowed only for chats this bot created that are still running; a chat the user created can never be interrupted.", {
+      chat_id: z.string().describe("chat id of a bot-created, still running chat"),
+    }, "chat_interrupt"),
+    botTool("chat_watch", "Register interest in a chat so its later state changes arrive as events, then end the run instead of waiting. Watching the same chat again is idempotent, and the number of chats watched at once is capped; past the cap the request is refused rather than queued.", {
+      chat_id: z.string().describe("chat id to watch"),
+    }, "chat_watch"),
+    botTool("remember", "Write one explicit memory entry in a scope this bot may write. Never remember what can be looked up: chat state, file contents and worker progress belong to project_board, chat_read and history_search. Entries are versioned by the server, so write the conclusion, not a rewrite of old text.", {
+      scope: memoryScopeSchema,
+      kind: z.enum(["instruction", "note", "decision", "goal"]).describe("instruction is how the user wants the bot to work, note is a preference or stable fact, decision is a settled choice, goal is an open commitment"),
+      text: z.string().describe("the entry body: behaviour or a stable fact, not a status snapshot"),
+      tags: z.array(z.string()).optional().describe("free-form tags such as reporting or quiet-hours"),
+    }, "remember"),
+    botTool("history_search", "Search the raw transcripts of every chat in this project by keyword, with optional time bounds and a chat filter. Read-only and limited to this project; it returns snippets with citations, so read the original turn with chat_read before drawing a conclusion.", {
+      terms: z.string().describe("keywords to search for"),
+      from: z.string().optional().describe("RFC3339 lower time bound, for example 2026-11-01T00:00:00Z"),
+      to: z.string().optional().describe("RFC3339 upper time bound, for example 2026-11-16T23:59:59Z"),
+      chat_id: z.string().optional().describe("limit the search to one chat in this project"),
+      limit: z.number().int().min(1).max(200).optional().describe("maximum number of snippets"),
+    }, "history_search"),
+    botTool("memory_search", "Search curated memory: entry bodies and the index. Read-only; a global scope is the only cross-project read, and project scope stays inside this project.", {
+      scope: memoryScopeSchema,
+      query: z.string().describe("what to look for"),
+      limit: z.number().int().min(1).max(100).optional().describe("maximum number of entries"),
+    }, "memory_search"),
+    botTool("goal_update", "Create a goal when goal_id is omitted, or update one goal's title, status, plan, progress or linked chats and runs. Limited to this project; marking a goal done needs a report from a chat as evidence, so read that report with chat_read first.", {
+      goal_id: z.string().optional().describe("existing goal id; omit to create a new goal"),
+      title: z.string().optional().describe("goal title"),
+      status: z.enum(["active", "paused", "done", "dropped"]).optional().describe("goal status; done only with a report as evidence"),
+      plan: z.array(z.object({
+        text: z.string().describe("one plan step"),
+        done: z.boolean().optional().describe("whether this step is finished"),
+      })).optional().describe("the goal's plan steps, in order"),
+      progress: z.string().optional().describe("one conclusion for this run: what was settled and what remains, not what was read or run"),
+      linked_chats: z.array(z.string()).optional().describe("chat ids working on this goal"),
+      linked_runs: z.array(z.string()).optional().describe("run ids working on this goal"),
+    }, "goal_update"),
+  ],
+});
+
+// RESERVED_SERVERS names the built-in servers a user MCP configuration may not
+// shadow. It is declared after the bot block so it can name BOT_SERVER.
+const RESERVED_SERVERS = [BROWSER_SERVER, COMPUTER_SERVER, BOT_SERVER];
 
 // InputQueue is the AsyncIterable the SDK reads user messages from. It stays
 // open across turns: one query/session, many turns.
@@ -816,12 +980,13 @@ function waitForPermission(resolve, input, options) {
 // startup disallowedTools list only names servers known at start; servers
 // added later through set_mcp_servers, or contributed by project plugins and
 // settings, can still surface here. Deny every mcp__ tool except the built-in
-// browser and computer tools without emitting a request, so no mode can
+// browser, computer and bot tools without emitting a request, so no mode can
 // prompt for or approve a user/plugin MCP tool.
 function canUseTool(toolName, input, options = {}) {
   return new Promise((resolve) => {
     const name = String(toolName || "");
-    if (name.startsWith("mcp__") && !BROWSER_TOOL_SET.has(name) && !COMPUTER_TOOL_SET.has(name)) {
+    const botTool = botChatEnabled && BOT_TOOL_SET.has(name);
+    if (name.startsWith("mcp__") && !BROWSER_TOOL_SET.has(name) && !COMPUTER_TOOL_SET.has(name) && !botTool) {
       resolve(permissionDeny("MCP tools from configured servers are not available to the orchestrator."));
       return;
     }
@@ -1071,12 +1236,15 @@ async function manageMcp(cmd) {
       // credentials belonging to either the old or new configuration.
       managedMcpServers = { ...managedMcpServers, ...next };
       // setMcpServers replaces the session's dynamic servers, including the
-      // in-process ones, so both built-in servers are sent every time;
+      // in-process ones, so the built-in servers are sent every time;
       // managedMcpServers itself stays user-only for status and redaction.
+      // jijm_bot is sent only for a bot chat, so a replacement cannot add the
+      // bot tools to an ordinary chat.
       const result = await session.setMcpServers({
         ...next,
         [BROWSER_SERVER]: browserServer,
         [COMPUTER_SERVER]: computerServer,
+        ...(botChatEnabled ? {[BOT_SERVER]: botServer} : {}),
       });
       errors = result.errors || {};
       await reportMcp(cmd.request_id, errors);
@@ -1128,6 +1296,7 @@ async function start(cmd) {
     return;
   }
 
+  botChatEnabled = cmd.bot_chat === true;
   const options = {
     cwd: cmd.cwd || process.cwd(),
     permissionMode: "dontAsk",
@@ -1142,10 +1311,15 @@ async function start(cmd) {
       PreToolUse: [{ matcher: "Bash", hooks: [hcPreApprove] }],
     },
     // Every mode keeps the same pre-approved tools: the hc Bash rules, each
-    // built-in browser tool and each built-in computer tool. A mode that asks
+    // built-in browser tool and each built-in computer tool, plus the bot
+    // tools when this is a bot chat (bot_chat). A mode that asks
     // broadens what may be requested/approved through canUseTool, never the
     // user MCP boundary.
-    allowedTools: ["Bash(hc:*)", "Bash(hc *)", ...BROWSER_TOOLS, ...COMPUTER_TOOLS],
+    allowedTools: [
+      "Bash(hc:*)", "Bash(hc *)",
+      ...BROWSER_TOOLS, ...COMPUTER_TOOLS,
+      ...(botChatEnabled ? BOT_TOOLS : []),
+    ],
     systemPrompt: {
       type: "preset",
       preset: "claude_code",
@@ -1158,7 +1332,7 @@ async function start(cmd) {
     settingSources: ["project"],
     strictMcpConfig: true,
     // A connection is not a tool grant. The supervisor stays hc-only apart
-    // from the built-in browser and computer tools, which cannot be denied.
+    // from the built-in browser, computer and bot tools, which cannot be denied.
     // These patterns cover servers known at startup; canUseTool also
     // hard-denies every other mcp__ tool, so servers added later or
     // contributed by project plugins and settings remain denied too.
@@ -1198,13 +1372,14 @@ async function start(cmd) {
 
   try {
     managedMcpServers = mcpConfigs(cmd.mcp_servers);
-    // The built-in browser and computer servers ride alongside the person's
-    // servers but stay out of managedMcpServers, so the MCP capability
-    // controls never treat them as user-configured servers.
+    // The built-in browser, computer and bot servers ride alongside the
+    // person's servers but stay out of managedMcpServers, so the MCP
+    // capability controls never treat them as user-configured servers.
     options.mcpServers = {
       ...managedMcpServers,
       [BROWSER_SERVER]: browserServer,
       [COMPUTER_SERVER]: computerServer,
+      ...(botChatEnabled ? {[BOT_SERVER]: botServer} : {}),
     };
     // Paths are jijm-generated instruction-only snapshots, never a selected
     // user's plugin directory. Go validates and rebuilds them before startup.
@@ -1271,11 +1446,13 @@ async function start(cmd) {
     expireAllPermissions();
     expireBrowsers("The conversation ended.");
     expireComputers("The conversation ended.");
+    expireBots("The conversation ended.");
     if (!closing) send({ type: "closed" });
   } catch (err) {
     expireAllPermissions();
     expireBrowsers("The conversation ended.");
     expireComputers("The conversation ended.");
+    expireBots("The conversation ended.");
     send({ type: "error", error: String(err?.stack || err) });
     if (!closing) send({ type: "closed" });
   }
@@ -1286,10 +1463,11 @@ function shutdown() {
   closing = true;
   // A pending approval can never be answered once the session is gone. Send
   // the expiry before stdin closes so every card settles. The same goes for a
-  // browser or computer tool call waiting on Go.
+  // browser, computer or bot tool call waiting on Go.
   expireAllPermissions();
   expireBrowsers("The conversation is closing.");
   expireComputers("The conversation is closing.");
+  expireBots("The conversation is closing.");
   queue.end();
   try {
     session?.close();
@@ -1366,6 +1544,9 @@ rl.on("line", (line) => {
       break;
     case "computer_result":
       settleComputer(cmd);
+      break;
+    case "bot_response":
+      settleBot(cmd);
       break;
     case "interrupt":
       session?.interrupt().catch((err) => {

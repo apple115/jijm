@@ -3,8 +3,11 @@ package blobstore
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // stubTempFile delegates to a real temp file but fails Sync or Close on
@@ -244,5 +247,159 @@ func TestStoreGetMissingBlob(t *testing.T) {
 	has, err := store.Has(id)
 	if err != nil || has {
 		t.Fatalf("Has missing = %v, %v", has, err)
+	}
+}
+
+func TestStorePruneRemovesOnlyUnreferencedBlobs(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	kept, err := store.Put([]byte("kept bytes"))
+	if err != nil {
+		t.Fatalf("Put kept: %v", err)
+	}
+	orphan, err := store.Put([]byte("orphan bytes"))
+	if err != nil {
+		t.Fatalf("Put orphan: %v", err)
+	}
+	result, err := store.Prune(map[string]bool{kept: true}, 0)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if result.Scanned != 2 || result.Removed != 1 {
+		t.Fatalf("Prune result = %+v, want scanned 2 removed 1", result)
+	}
+	if has, err := store.Has(kept); err != nil || !has {
+		t.Fatalf("kept blob after prune = %v, %v", has, err)
+	}
+	if has, err := store.Has(orphan); err != nil || has {
+		t.Fatalf("orphan blob after prune = %v, %v, want gone", has, err)
+	}
+}
+
+func TestStorePruneHonorsMinimumAge(t *testing.T) {
+	store, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	id, err := store.Put([]byte("fresh"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if result, err := store.Prune(nil, time.Hour); err != nil || result.Removed != 0 {
+		t.Fatalf("fresh Prune = %+v, %v, want nothing removed", result, err)
+	}
+	if has, err := store.Has(id); err != nil || !has {
+		t.Fatalf("fresh blob after prune = %v, %v", has, err)
+	}
+	// Move the clock past the grace window without sleeping.
+	store.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	if result, err := store.Prune(nil, time.Hour); err != nil || result.Removed != 1 {
+		t.Fatalf("aged Prune = %+v, %v, want one removed", result, err)
+	}
+}
+
+func TestStorePruneToleratesAMissingFile(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	kept, err := store.Put([]byte("kept"))
+	if err != nil {
+		t.Fatalf("Put kept: %v", err)
+	}
+	gone, err := store.Put([]byte("gone"))
+	if err != nil {
+		t.Fatalf("Put gone: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, gone)); err != nil {
+		t.Fatalf("remove %s: %v", gone, err)
+	}
+	// Neither a keep entry for a file that is gone nor an orphan whose file
+	// vanished is an error.
+	result, err := store.Prune(map[string]bool{kept: true, gone: true}, 0)
+	if err != nil {
+		t.Fatalf("Prune with a missing file: %v", err)
+	}
+	if result.Removed != 0 {
+		t.Fatalf("Prune removed %d, want 0", result.Removed)
+	}
+}
+
+func TestStorePruneReturnsTheBudget(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir, 10)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	orphan, err := store.Put([]byte("123456"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := store.Prune(nil, 0); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if has, _ := store.Has(orphan); has {
+		t.Fatal("orphan survived the prune")
+	}
+	if _, err := store.Put([]byte("abcdef")); err != nil {
+		t.Fatalf("Put after prune = %v, want the freed budget to apply", err)
+	}
+}
+
+// TestStorePruneSerializesWithPutAndGet runs the sweep beside the normal
+// paths. A reader may lose the race and see ErrNotFound (that is the point of
+// deleting an unreferenced file), but it must never see partial bytes and no
+// call may deadlock or corrupt the directory.
+func TestStorePruneSerializesWithPutAndGet(t *testing.T) {
+	store, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	data := []byte("racing bytes")
+	id := ID(data)
+	errs := make(chan error, 64)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if _, err := store.Put(data); err != nil {
+					errs <- err
+					return
+				}
+				got, err := store.Get(id)
+				if errors.Is(err, ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+				if string(got) != string(data) {
+					errs <- errors.New("Get returned partial bytes")
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 50; j++ {
+			if _, err := store.Prune(nil, 0); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent store use: %v", err)
 	}
 }

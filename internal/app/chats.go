@@ -38,6 +38,18 @@ type Chat struct {
 	// Mode is the chat's Claude permission mode. Empty (or a value this
 	// build does not know) means dontAsk, the original behavior.
 	Mode string `json:"mode,omitempty"`
+	// Role says whose chat this is: user, bot or work (docs/project-bot.md 7).
+	// A document written before the field existed decodes as empty, which
+	// reads as a user chat; no migration is needed or performed.
+	Role string `json:"role,omitempty"`
+	// BotID is the bot this chat belongs to, set for a bot chat and for a
+	// work chat the bot opened. Empty means no bot owns the chat. In v1 one
+	// bot serves one project, so the value is the Bot record's ID (its
+	// project id).
+	BotID string `json:"bot_id,omitempty"`
+	// ParentChat is the chat this one was opened from, for a chat the bot
+	// created or a side chat. Empty means it has no parent.
+	ParentChat string `json:"parent_chat,omitempty"`
 	// HostID is the host that executes this chat. Empty means the local
 	// device for rows written before chat bindings existed.
 	HostID string `json:"host_id,omitempty"`
@@ -146,6 +158,11 @@ type chatState struct {
 	// pending holds turns typed before the lazily started sidecar was
 	// ready. They are flushed in order.
 	pending []pendingTurn
+	// botEvent is the bot chat's queued engine event run, or the one
+	// currently on the sidecar. A bot chat has one owner (its own sidecar),
+	// and this slot is how an event batch serializes with typed turns
+	// (bot_chat.go).
+	botEvent *botEventTurn
 	// orchQueued is the sidecar's own input queue depth, reported by its
 	// "queued" frames. A positive value means turns are already waiting
 	// there; the sidecar must not be restarted and lose them.
@@ -223,6 +240,7 @@ func newChatState(title, projectID string) *chatState {
 		ID:        newChatIDFunc(),
 		Title:     title,
 		ProjectID: projectID,
+		Role:      ChatRoleUser,
 		Created:   now.Unix(),
 		Updated:   now.UnixMilli(),
 		AutoTitle: true,
@@ -387,6 +405,13 @@ func LoadChats(ctx context.Context, docs DocStore) ([]Chat, uint64, error) {
 		c.Title = strings.TrimSpace(c.Title)
 		c.SessionID = strings.TrimSpace(c.SessionID)
 		c.ProjectID = strings.TrimSpace(c.ProjectID)
+		// A legacy row has no role and reads as a user chat through
+		// ChatRoleOf; the empty value is kept, so reading a document never
+		// rewrites its rows. The bot fields are references, normalized but
+		// never resolved here.
+		c.Role = normalizeStoredChatRole(c.Role)
+		c.BotID = normalizeChatRef(c.BotID)
+		c.ParentChat = normalizeChatRef(c.ParentChat)
 		chats = append(chats, c)
 	}
 	// An old or hand-edited document may lack titles; give each one a

@@ -171,6 +171,20 @@ func (f *execFixtures) retryPhoneItem(t *testing.T, itemID string, attempt int) 
 	}
 }
 
+// pullChatOps copies every chat op the host document holds into the phone's
+// copy, so the client sees the exec state the host reported before it acts.
+func (f *execFixtures) pullChatOps(t *testing.T) {
+	t.Helper()
+	docID := "chat-" + f.chat.meta.ID
+	ops, complete, err := f.svc.SyncOpsSince(docID, doc.VV{})
+	if err != nil || !complete {
+		t.Fatalf("host SyncOpsSince: complete=%v err=%v", complete, err)
+	}
+	if err := f.phone.SyncApply(docID, ops); err != nil {
+		t.Fatalf("apply host ops to the phone: %v", err)
+	}
+}
+
 func (f *execFixtures) finishTurn(t *testing.T, failed bool) {
 	t.Helper()
 	f.ui.do(t, func() {
@@ -659,4 +673,58 @@ func TestMissingBlobWaitsThenRunsAfterBlobLands(t *testing.T) {
 	expectTurn(t, f.orch, "look at this")
 	f.finishTurn(t, false)
 	waitChatExecState(t, f.svc, f.chat.meta.ID, itemID, "done")
+}
+
+// TestFailedItemRetryRunsOnceOnTheHost covers the desktop's manual retry end
+// to end: a client that saw the host's failure writes item.retry, the bound
+// host picks the same item up with the next attempt, runs it once, and a
+// replayed push or a second retry starts nothing (spec 7.6/9).
+func TestFailedItemRetryRunsOnceOnTheHost(t *testing.T) {
+	f := newExecFixtures(t)
+	const itemID = "7777777777777777"
+	f.appendPhoneItem(t, itemID, "retry me", nil)
+	f.pushChatOps(t)
+
+	expectTurn(t, f.orch, "retry me")
+	waitChatExecState(t, f.svc, f.chat.meta.ID, itemID, "running")
+	f.finishTurn(t, true)
+	waitChatExecState(t, f.svc, f.chat.meta.ID, itemID, "error")
+	if state, attempt, _ := chatItemExecForTest(t, f.svc, f.chat.meta.ID, itemID); state != "error" || attempt != 1 {
+		t.Fatalf("failed exec = %q/%d, want error/1", state, attempt)
+	}
+
+	// The client retries only after it holds the failure: item.retry carries
+	// the next attempt and is the same op the phone writes.
+	f.pullChatOps(t)
+	attempt, err := f.phone.RetryChatItem(f.chat.meta.ID, itemID)
+	if err != nil || attempt != 2 {
+		t.Fatalf("client retry = %d err=%v, want attempt 2", attempt, err)
+	}
+	f.pushChatOps(t)
+
+	expectTurn(t, f.orch, "retry me")
+	waitChatExecState(t, f.svc, f.chat.meta.ID, itemID, "running")
+	if state, attempt, _ := chatItemExecForTest(t, f.svc, f.chat.meta.ID, itemID); state != "running" || attempt != 2 {
+		t.Fatalf("retried exec = %q/%d, want running/2", state, attempt)
+	}
+	f.finishTurn(t, false)
+	waitChatExecState(t, f.svc, f.chat.meta.ID, itemID, "done")
+
+	// The retry reused the row: one message, one turn per attempt.
+	users := 0
+	for _, item := range loadChatDocItems(t, f.svc, f.chat.meta.ID) {
+		if item.Kind == ChatUser && item.Text == "retry me" {
+			users++
+		}
+	}
+	if users != 1 {
+		t.Fatalf("user rows = %d, want the retried message to stay one row", users)
+	}
+
+	// A settled row is not retryable and a replay starts no turn.
+	if attempt, err := f.phone.RetryChatItem(f.chat.meta.ID, itemID); err != nil || attempt != 0 {
+		t.Fatalf("retry after done = %d err=%v, want no op", attempt, err)
+	}
+	f.pushChatOps(t)
+	expectNoTurn(t, f.orch)
 }

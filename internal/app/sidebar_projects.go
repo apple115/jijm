@@ -125,7 +125,7 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	for i, p := range a.projects {
 		groups[i].project = p
 		indices[p.ID] = i
-		matches[i] = filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path)
+		matches[i] = filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path, botEntryName(p, a.botChatForProject(p.ID)))
 	}
 	var ungrouped []*chatState
 	for _, chat := range a.chats {
@@ -250,7 +250,12 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 	if !expanded {
 		return
 	}
+	a.sidebarBotArea(c, p)
 	for _, chat := range group.chats {
+		if ChatRoleOf(chat.meta) == ChatRoleBot {
+			// The bot's own chat is the pinned entry above, never a work row.
+			continue
+		}
 		a.sidebarChatRow(c, chat)
 	}
 }
@@ -699,6 +704,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 	deleting := a.chatDeleting(chat.meta.ID)
 	active := !deleting && chat.meta.ID == a.activeChatID
 	title := sidebarChatTitle(chat.meta.Title)
+	subtitle := a.sidebarChatStatusSubtitle(chat)
 	// A deleting row is visible but not openable: the filter's arrows and
 	// Enter never land on a sidecar that is already closing.
 	if !deleting {
@@ -741,8 +747,16 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 				if deleting {
 					titleColor = t.TextMuted
 				}
-				ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(weight).TextColor(titleColor).
-					SingleLine().MinWidth(0).Grow(1)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(weight).TextColor(titleColor).
+						SingleLine().MinWidth(0)
+					if subtitle != "" {
+						ui.Text(c, subtitle).Label("chat subtitle " + chat.meta.ID + " " + subtitle).
+							FontSize(textSize(textInterface, -1)).
+							TextColor(chatStatusSubtitleColor(t, subtitle)).
+							SingleLine().MinWidth(0).Tooltip(subtitle)
+					}
+				})
 				if deleting {
 					ui.Row(c).Label("chat deleting time " + chat.meta.ID).Shrink(0).
 						Tooltip("正在删除").Children(func() {

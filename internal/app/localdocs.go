@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +53,12 @@ const (
 	// authority, so an evicted document reloads on demand
 	// (docs/ryugi/specs/2026-11-13-memory-lazy-docs-design.md 5.1).
 	maxLoadedChatDocs = 3
+	// blobOrphanGrace keeps a just-written blob alive after its put returns.
+	// A client uploads bytes (blob.put) before the sync batch carrying the
+	// item.blob op, so the reference can arrive seconds later; a sweep in
+	// that gap must not treat the blob as an orphan. Ten minutes is far
+	// longer than one sync round and costs only delayed cleanup.
+	blobOrphanGrace = 10 * time.Minute
 )
 
 // errLocalDocsClosed is returned by a method called after Close.
@@ -89,6 +96,14 @@ type localDocsService struct {
 	// name it. Unlike s.chats it survives eviction, so a blob that lands
 	// can still wake a chat whose document is not resident (design 5.5).
 	blobWaiters map[string]map[string]bool
+	// blobWrites counts in-flight putBlob calls by content address. A blob
+	// is written before the document op that references it, so the orphan
+	// sweep must not delete bytes in that window. The counter is under s.mu;
+	// the file write itself happens outside it, beside store.Put's lock.
+	blobWrites map[string]int
+	// blobPruneLogf writes one orphan-sweep outcome. It is optional so a
+	// bare service (tests, tooling) stays quiet.
+	blobPruneLogf func(format string, args ...any)
 	// revisions are the CAS tokens DocGet hands out for the two document
 	// names the UI still uses. They are process-local because the UI reads
 	// before it writes on every start.
@@ -163,6 +178,7 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 		chats:       make(map[string]*doc.ChatDoc),
 		docUse:      make(map[string]uint64),
 		blobWaiters: make(map[string]map[string]bool),
+		blobWrites:  make(map[string]int),
 		revisions:   map[string]uint64{ProjectsDoc: 1, ChatsDoc: 1},
 		chatOps:     make(map[string]int),
 		chatBytes:   make(map[string]int64),
@@ -636,6 +652,7 @@ func (s *localDocsService) projectListLocked() []Project {
 			HostID:  project.HostID,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
+			Bot:     botFromDocRecord(project.Bot),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -665,21 +682,26 @@ func (s *localDocsService) chatListLocked() []Chat {
 }
 
 // chatProjectionLocked maps one workspace chat row to the UI projection,
-// including the host binding the sidebar and the inspector read.
+// including the host binding the sidebar and the inspector read and the role
+// fields the bot surfaces read. A row written before roles existed carries
+// empty role and bot references, which read as a user chat with no bot.
 func (s *localDocsService) chatProjectionLocked(id string, chat *doc.ChatMeta) Chat {
 	return Chat{
-		ID:        id,
-		Title:     chat.Title,
-		SessionID: chat.SessionID,
-		ProjectID: chat.ProjectID,
-		Model:     chat.Model,
-		Effort:    chat.Effort,
-		Mode:      chat.Mode,
-		HostID:    chat.HostID,
-		Host:      s.chatHostNameLocked(chat.HostID),
-		Created:   chat.CreatedAt / 1000,
-		Updated:   chat.UpdatedAt,
-		AutoTitle: chat.AutoTitle,
+		ID:         id,
+		Title:      chat.Title,
+		SessionID:  chat.SessionID,
+		ProjectID:  chat.ProjectID,
+		Model:      chat.Model,
+		Effort:     chat.Effort,
+		Mode:       chat.Mode,
+		Role:       chat.Role,
+		BotID:      chat.BotID,
+		ParentChat: chat.ParentChat,
+		HostID:     chat.HostID,
+		Host:       s.chatHostNameLocked(chat.HostID),
+		Created:    chat.CreatedAt / 1000,
+		Updated:    chat.UpdatedAt,
+		AutoTitle:  chat.AutoTitle,
 	}
 }
 
@@ -999,6 +1021,9 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 				machine := project.Machine
 				payload.Machine = &machine
 			}
+			if project.Bot != nil {
+				payload.Bot = botDocRecord(project.Bot)
+			}
 			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 				return err
 			}
@@ -1019,6 +1044,13 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 		if project.Path != existing.Path {
 			path := project.Path
 			payload.Path = &path
+			changed = true
+		}
+		// The bot record rides on the project row. A list without one (an
+		// older build, an old replica's copy) leaves a stored record alone:
+		// only a caller that brings a record writes one.
+		if project.Bot != nil && !sameBotRecord(project.Bot, botFromDocRecord(existing.Bot)) {
+			payload.Bot = botDocRecord(project.Bot)
 			changed = true
 		}
 		// host_id is written once, at creation (spec 7.3/7.7); an edit that
@@ -1075,16 +1107,19 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			createdAt, updatedAt := chat.Created*1000, chat.Updated
 			autoTitle := chat.AutoTitle
 			if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
-				ID:        chat.ID,
-				Title:     &title,
-				ProjectID: &projectID,
-				HostID:    &hostID,
-				Model:     &model,
-				Effort:    &effort,
-				Mode:      &mode,
-				CreatedAt: &createdAt,
-				UpdatedAt: &updatedAt,
-				AutoTitle: &autoTitle,
+				ID:         chat.ID,
+				Title:      &title,
+				ProjectID:  &projectID,
+				HostID:     &hostID,
+				Model:      &model,
+				Effort:     &effort,
+				Mode:       &mode,
+				Role:       localOptionalString(chat.Role),
+				BotID:      localOptionalString(chat.BotID),
+				ParentChat: localOptionalString(chat.ParentChat),
+				CreatedAt:  &createdAt,
+				UpdatedAt:  &updatedAt,
+				AutoTitle:  &autoTitle,
 			}); err != nil {
 				return err
 			}
@@ -1137,6 +1172,24 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			payload.AutoTitle = &autoTitle
 			changed = true
 		}
+		// Role and its references are ordinary fields here: a row written
+		// before they existed holds empty values, so an unchanged legacy row
+		// writes nothing and a bot chat repairs its row exactly once.
+		if chat.Role != existing.Role {
+			role := chat.Role
+			payload.Role = &role
+			changed = true
+		}
+		if chat.BotID != existing.BotID {
+			botID := chat.BotID
+			payload.BotID = &botID
+			changed = true
+		}
+		if chat.ParentChat != existing.ParentChat {
+			parentChat := chat.ParentChat
+			payload.ParentChat = &parentChat
+			changed = true
+		}
 		if changed {
 			if err := s.appendWorkspaceOpLocked("chat.upsert", payload); err != nil {
 				return err
@@ -1178,16 +1231,19 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 	createdAt, updatedAt := chat.Created*1000, chat.Updated
 	autoTitle := chat.AutoTitle
 	err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
-		ID:        chat.ID,
-		Title:     &title,
-		ProjectID: &projectID,
-		HostID:    &hostID,
-		Model:     &model,
-		Effort:    &effort,
-		Mode:      &mode,
-		CreatedAt: &createdAt,
-		UpdatedAt: &updatedAt,
-		AutoTitle: &autoTitle,
+		ID:         chat.ID,
+		Title:      &title,
+		ProjectID:  &projectID,
+		HostID:     &hostID,
+		Model:      &model,
+		Effort:     &effort,
+		Mode:       &mode,
+		Role:       localOptionalString(chat.Role),
+		BotID:      localOptionalString(chat.BotID),
+		ParentChat: localOptionalString(chat.ParentChat),
+		CreatedAt:  &createdAt,
+		UpdatedAt:  &updatedAt,
+		AutoTitle:  &autoTitle,
 	})
 	if err == nil && chat.SessionID != "" {
 		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{
@@ -1382,6 +1438,13 @@ func (s *localDocsService) pruneDeletedChatsLocked() []string {
 		s.removeChatBlobWaitsLocked(id)
 		_ = s.store.DeleteChat(id)
 		pruned = append(pruned, id)
+	}
+	if len(pruned) > 0 {
+		// A deleted chat's blob references just disappeared with its
+		// document. Sweep now so storage is reclaimed without waiting for
+		// the next start; the sweep logs its own failure and never blocks
+		// the deletion, which the workspace tombstone already made durable.
+		_, _ = s.pruneOrphanBlobsLocked(blobOrphanGrace)
 	}
 	sort.Strings(pruned)
 	return pruned
@@ -1698,6 +1761,13 @@ func (a *App) openLocalDocuments() error {
 	}
 	a.localDocs = service
 	a.localDocsFailed = false
+	// Orphan sweeps run from document changes and startup. Their outcome is
+	// diagnostic, not a person-facing event, so it goes to the log rather
+	// than a notice; only a failure that leaves storage unreclaimed is
+	// surfaced below.
+	service.setBlobPruneLogf(func(format string, args ...any) {
+		log.Printf("jijm blobs: "+format, args...)
+	})
 	// A stale replica once ungrouped chats by writing an empty project_id
 	// over their real one. Restore what the workspace history still proves
 	// before the UI reads the list; after the first repair this is a no-op.
@@ -1724,6 +1794,13 @@ func (a *App) openLocalDocuments() error {
 	}
 	if err := service.LoadWarning(); err != nil {
 		a.notify("部分聊天历史无法读取，其余聊天已载入："+err.Error(), true)
+	}
+	// Reclaim blobs no live chat names. This runs once per open, after the
+	// startup walk, so a host that was offline while chats were deleted
+	// elsewhere starts with the garbage already gone. The age grace keeps
+	// bytes a client uploaded just before this process opened.
+	if _, err := service.PruneOrphanBlobs(blobOrphanGrace); err != nil {
+		a.notify("清理未引用图片失败："+err.Error(), true)
 	}
 	// From here on, document writes feed the host executor. The startup
 	// candidates run on the UI thread after the open returns, so a window or
@@ -1845,9 +1922,21 @@ func (s *localDocsService) blobStored(blobID string) (bool, error) {
 // putBlob stores one blob after the caller verified its content address. The
 // store writes through a temp file and rename, so a partial write is never
 // observable, and a repeated upload costs nothing. It writes no document op.
+//
+// The id is registered as in flight before the write and cleared after it, so
+// an orphan sweep that runs between the put and the later item.blob op keeps
+// the bytes. The age grace in pruneOrphanBlobsLocked covers the same gap
+// across restarts and for a put whose in-flight marker has already cleared.
 func (s *localDocsService) putBlob(data []byte) (string, error) {
+	id := blobstore.ID(data)
 	s.mu.Lock()
 	blobs, closed := s.blobs, s.closed
+	if !closed && blobs != nil {
+		if s.blobWrites == nil {
+			s.blobWrites = make(map[string]int)
+		}
+		s.blobWrites[id]++
+	}
 	s.mu.Unlock()
 	if closed {
 		return "", errLocalDocsClosed
@@ -1855,9 +1944,9 @@ func (s *localDocsService) putBlob(data []byte) (string, error) {
 	if blobs == nil {
 		return "", errors.New("app: blob store unavailable")
 	}
+	defer s.finishBlobWrite(id)
 	// Put dedupes by content address but does not say which case it took, so
 	// check first: the hook reports new bytes once, not every re-upload.
-	id := blobstore.ID(data)
 	existed, err := blobs.Has(id)
 	if err != nil {
 		return "", err
@@ -1869,6 +1958,17 @@ func (s *localDocsService) putBlob(data []byte) (string, error) {
 		s.notifyBlobStored(id)
 	}
 	return id, nil
+}
+
+// finishBlobWrite drops one in-flight put marker.
+func (s *localDocsService) finishBlobWrite(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.blobWrites[id] <= 1 {
+		delete(s.blobWrites, id)
+		return
+	}
+	s.blobWrites[id]--
 }
 
 // setBlobStoredHook installs the one callback run after putBlob stores new
@@ -1904,6 +2004,113 @@ func (s *localDocsService) blobRange(blobID string, offset, length int64) ([]byt
 		return nil, 0, false, blobstore.ErrNotFound
 	}
 	return blobs.GetRange(blobID, offset, length)
+}
+
+// blobPruneResult reports one orphan sweep. The caller can log a removal or
+// surface an error without re-reading the store.
+type blobPruneResult struct {
+	Scanned    int
+	Removed    int
+	FreedBytes int64
+}
+
+// setBlobPruneLogf installs the optional logger for orphan sweeps. A nil func
+// keeps the service quiet, which is what tests and command-line tooling want.
+func (s *localDocsService) setBlobPruneLogf(fn func(format string, args ...any)) {
+	s.mu.Lock()
+	s.blobPruneLogf = fn
+	s.mu.Unlock()
+}
+
+// PruneOrphanBlobs removes blobs no live chat document on this device names.
+// It is the host-safe half of the eviction policy in design 10.1/16: the host
+// never LRU-evicts a blob a non-deleted chat still needs, and an unreferenced
+// blob is garbage whether its chat was deleted or its upload never became a
+// row.
+//
+// minAge protects a blob written just before the document op that names it;
+// pass 0 only in tests or a deliberate hard sweep. A negative value is treated
+// as zero. The scan is skipped entirely when any live chat document cannot be
+// read: deleting bytes under an unknown reference set could break a chat the
+// scan simply failed to see.
+func (s *localDocsService) PruneOrphanBlobs(minAge time.Duration) (blobPruneResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pruneOrphanBlobsLocked(minAge)
+}
+
+// pruneOrphanBlobsLocked is PruneOrphanBlobs under the service lock. Holding
+// the lock is what makes the reference scan and the delete one atomic step
+// against local document writes: a new item cannot add a reference between
+// the two, and putBlob's in-flight marker cannot disappear mid-sweep. The
+// blob store adds its own lock, so a concurrent store.Put either waits for the
+// sweep or lands after it.
+func (s *localDocsService) pruneOrphanBlobsLocked(minAge time.Duration) (blobPruneResult, error) {
+	if s.closed {
+		return blobPruneResult{}, errLocalDocsClosed
+	}
+	blobs := s.blobs
+	if blobs == nil {
+		return blobPruneResult{}, errors.New("app: blob store unavailable")
+	}
+	if minAge < 0 {
+		minAge = 0
+	}
+	keep := make(map[string]bool)
+	for id := range s.blobWrites {
+		keep[id] = true
+	}
+	// waiting_blob references are in the documents too, but the index
+	// outlives document eviction and costs nothing to include. It also
+	// keeps the sweep safe if a document read ever races an odd state.
+	for id := range s.blobWaiters {
+		keep[id] = true
+	}
+	chatIDs, err := localChatDocIDs(s.dir)
+	if err != nil {
+		return blobPruneResult{}, fmt.Errorf("app: prune blobs: %w", err)
+	}
+	for _, chatID := range chatIDs {
+		if meta := s.workspace.Chats[chatID]; meta != nil && meta.Deleted {
+			// The workspace tombstone is authoritative: the document is
+			// history the person removed, so its references keep nothing.
+			continue
+		}
+		chat, err := s.store.LoadChat(chatID)
+		if err != nil {
+			// Never remove bytes when a live document's references are
+			// unknown: the next sweep can retry after the document is
+			// readable again.
+			return blobPruneResult{}, fmt.Errorf("app: prune blobs: read chat %s: %w", chatID, err)
+		}
+		for _, blobID := range chat.ReferencedBlobIDs() {
+			keep[blobID] = true
+		}
+	}
+	pruned, err := blobs.Prune(keep, minAge)
+	result := blobPruneResult{
+		Scanned:    pruned.Scanned,
+		Removed:    pruned.Removed,
+		FreedBytes: pruned.FreedBytes,
+	}
+	if err != nil {
+		s.logBlobPruneLocked("prune failed after removing %d blob(s), freeing %d bytes: %v",
+			result.Removed, result.FreedBytes, err)
+		return result, fmt.Errorf("app: prune blobs: %w", err)
+	}
+	if result.Removed > 0 {
+		s.logBlobPruneLocked("pruned %d orphan blob(s), freeing %d bytes",
+			result.Removed, result.FreedBytes)
+	}
+	return result, nil
+}
+
+// logBlobPruneLocked invokes the optional logger without re-locking. The
+// logger is installed once at App open, before any sweep runs.
+func (s *localDocsService) logBlobPruneLocked(format string, args ...any) {
+	if s.blobPruneLogf != nil {
+		s.blobPruneLogf(format, args...)
+	}
 }
 
 // reindexChatBlobWaitsLocked rebuilds one chat's entries in blobWaiters from
@@ -1968,25 +2175,103 @@ func (s *localDocsService) chatsReferencingBlob(blobID string) []string {
 // The payloads below are the workspace op shapes in doc/workspace.go. The
 // pointers make "only changed fields" explicit in the JSON.
 type localProjectUpsert struct {
-	ID        string  `json:"id"`
-	Name      *string `json:"name,omitempty"`
-	Machine   *string `json:"machine,omitempty"`
-	HostID    *string `json:"host_id,omitempty"`
-	Path      *string `json:"path,omitempty"`
-	CreatedAt *int64  `json:"created_at,omitempty"`
+	ID        string   `json:"id"`
+	Name      *string  `json:"name,omitempty"`
+	Machine   *string  `json:"machine,omitempty"`
+	HostID    *string  `json:"host_id,omitempty"`
+	Path      *string  `json:"path,omitempty"`
+	CreatedAt *int64   `json:"created_at,omitempty"`
+	Bot       *doc.Bot `json:"bot,omitempty"`
 }
 
 type localChatUpsert struct {
-	ID        string  `json:"id"`
-	Title     *string `json:"title,omitempty"`
-	ProjectID *string `json:"project_id,omitempty"`
-	HostID    *string `json:"host_id,omitempty"`
-	Model     *string `json:"model,omitempty"`
-	Effort    *string `json:"effort,omitempty"`
-	Mode      *string `json:"mode,omitempty"`
-	CreatedAt *int64  `json:"created_at,omitempty"`
-	UpdatedAt *int64  `json:"updated_at,omitempty"`
-	AutoTitle *bool   `json:"auto_title,omitempty"`
+	ID         string  `json:"id"`
+	Title      *string `json:"title,omitempty"`
+	ProjectID  *string `json:"project_id,omitempty"`
+	HostID     *string `json:"host_id,omitempty"`
+	Model      *string `json:"model,omitempty"`
+	Effort     *string `json:"effort,omitempty"`
+	Mode       *string `json:"mode,omitempty"`
+	Role       *string `json:"role,omitempty"`
+	BotID      *string `json:"bot_id,omitempty"`
+	ParentChat *string `json:"parent_chat,omitempty"`
+	CreatedAt  *int64  `json:"created_at,omitempty"`
+	UpdatedAt  *int64  `json:"updated_at,omitempty"`
+	AutoTitle  *bool   `json:"auto_title,omitempty"`
+}
+
+// localOptionalString writes a field only when it carries a value, so a user
+// chat's row stays shaped like one written before the bot fields existed.
+func localOptionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
+}
+
+// botDocRecord maps a project's bot record to the document shape. A nil
+// record stays nil so no write can invent one; the project row is what names
+// the owner, and Project.ProjectBot fills an empty project_id on the way out.
+func botDocRecord(bot *Bot) *doc.Bot {
+	if bot == nil {
+		return nil
+	}
+	return &doc.Bot{
+		ProjectID:      bot.ProjectID,
+		Name:           bot.Name,
+		Instructions:   bot.Instructions,
+		Model:          bot.Model,
+		Effort:         bot.Effort,
+		MemoryScope:    bot.MemoryScope,
+		ProactiveLevel: bot.ProactiveLevel,
+		Skills:         append([]string(nil), bot.Skills...),
+		Created:        bot.Created,
+	}
+}
+
+// botFromDocRecord maps a stored bot record back to the app's type. A row
+// written before bots existed has no record and decodes as nil, which is what
+// "this project has no bot yet" means to the app.
+func botFromDocRecord(record *doc.Bot) *Bot {
+	if record == nil {
+		return nil
+	}
+	bot := Bot{
+		ProjectID:      record.ProjectID,
+		Name:           record.Name,
+		Instructions:   record.Instructions,
+		Model:          record.Model,
+		Effort:         record.Effort,
+		MemoryScope:    record.MemoryScope,
+		ProactiveLevel: record.ProactiveLevel,
+		Skills:         append([]string(nil), record.Skills...),
+		Created:        record.Created,
+	}
+	return &bot
+}
+
+// sameBotRecord reports whether two project bot records carry the same data,
+// so a save writes a record once and never rewrites an identical one. Nil
+// means "no record" and equals only nil.
+func sameBotRecord(left, right *Bot) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	if left.ProjectID != right.ProjectID || left.Name != right.Name ||
+		left.Instructions != right.Instructions || left.Model != right.Model ||
+		left.Effort != right.Effort || left.MemoryScope != right.MemoryScope ||
+		left.ProactiveLevel != right.ProactiveLevel || left.Created != right.Created {
+		return false
+	}
+	if len(left.Skills) != len(right.Skills) {
+		return false
+	}
+	for i := range left.Skills {
+		if left.Skills[i] != right.Skills[i] {
+			return false
+		}
+	}
+	return true
 }
 
 type localChatSession struct {

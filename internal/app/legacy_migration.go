@@ -104,7 +104,7 @@ func importLegacy(ctx context.Context, store DocStore, service *localDocsService
 		NowMS:          time.Now().UnixMilli(),
 		Projects:       legacyProjects(projects),
 		Chats:          legacyChats(chats),
-		TranscriptPath: legacyTranscriptPaths(cwd, claudeConfigDir(), projects, chats),
+		TranscriptPath: legacyTranscriptPaths(cwd, claudeConfigDir(), projects, chats, deviceID),
 	})
 	if err != nil {
 		return migrate.Stats{}, err
@@ -202,9 +202,11 @@ func legacyChats(chats []Chat) []migrate.Chat {
 }
 
 // legacyTranscriptPaths resolves every chat's session file with the same
-// local project/cwd helpers the live replay uses. A session that cannot be
-// resolved is left out, which the builder treats as "no history".
-func legacyTranscriptPaths(cwd, config string, projects []Project, chats []Chat) map[string]string {
+// local project/cwd helpers the live replay uses; deviceID is this install's
+// id, so a project on another host never contributes a local path. A session
+// that cannot be resolved is left out, which the builder treats as "no
+// history".
+func legacyTranscriptPaths(cwd, config string, projects []Project, chats []Chat, deviceID string) map[string]string {
 	if config == "" {
 		return nil
 	}
@@ -221,7 +223,7 @@ func legacyTranscriptPaths(cwd, config string, projects []Project, chats []Chat)
 		if p, ok := byID[chat.ProjectID]; ok {
 			project = &p
 		}
-		chatCwd := chatSidecarCwd(cwd, project)
+		chatCwd := chatSidecarCwd(cwd, project, deviceID)
 		if chatCwd == "" {
 			continue
 		}

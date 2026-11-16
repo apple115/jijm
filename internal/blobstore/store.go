@@ -2,7 +2,9 @@
 // chat's host role. Files are content-addressed by SHA-256, so a repeated
 // upload costs nothing and a reference can never point at different bytes.
 // The store is for the host's durable copies: clients keep their own LRU
-// cache and are free to forget.
+// cache and are free to forget. The store never evicts on its own; Prune
+// removes only the ids a caller proves unreferenced, which is how a host
+// reclaims deleted-chat bytes without ever touching an in-use blob.
 package blobstore
 
 import (
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // ErrStorageFull means the store's byte budget is exhausted. The caller must
@@ -26,6 +29,10 @@ var ErrStorageFull = errors.New("blobstore: storage full")
 
 // ErrNotFound means no blob is stored under that id.
 var ErrNotFound = errors.New("blobstore: blob not found")
+
+// ErrPrune reports that at least one unreferenced blob could not be removed.
+// The ids that did go are still gone, so the caller may retry the scan.
+var ErrPrune = errors.New("blobstore: prune")
 
 // tempFile is the subset of *os.File that Put uses. A package-level factory
 // lets tests inject a file whose Sync or Close fails with ENOSPC, which a real
@@ -46,8 +53,20 @@ type Store struct {
 	dir   string
 	limit int64
 
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	used int64
+	// now is the clock per-file minimum ages are measured against. Tests
+	// replace it to prove the grace window without sleeping.
+	now func() time.Time
+}
+
+// PruneResult reports one unreferenced-blob sweep.
+type PruneResult struct {
+	// Scanned is the number of content-addressed files the sweep looked at.
+	Scanned int
+	// Removed is the number of files deleted (and FreedBytes their size).
+	Removed    int
+	FreedBytes int64
 }
 
 // Open prepares dir and accounts for blobs already on disk. A negative limit
@@ -59,7 +78,7 @@ func Open(dir string, limit int64) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("blobstore: create %s: %w", dir, err)
 	}
-	s := &Store{dir: dir, limit: limit}
+	s := &Store{dir: dir, limit: limit, now: time.Now}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("blobstore: read %s: %w", dir, err)
@@ -129,6 +148,8 @@ func (s *Store) Get(id string) ([]byte, error) {
 	if !validID(id) {
 		return nil, fmt.Errorf("blobstore: invalid id %q", id)
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	data, err := os.ReadFile(filepath.Join(s.dir, id))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -151,6 +172,8 @@ func (s *Store) GetRange(id string, offset, length int64) (data []byte, next int
 	if offset < 0 || length < 0 {
 		return nil, 0, false, errors.New("blobstore: negative range")
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	f, err := os.Open(filepath.Join(s.dir, id))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -184,6 +207,13 @@ func (s *Store) Has(id string) (bool, error) {
 	if !validID(id) {
 		return false, fmt.Errorf("blobstore: invalid id %q", id)
 	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hasLocked(id)
+}
+
+// hasLocked is Has under the store lock.
+func (s *Store) hasLocked(id string) (bool, error) {
 	info, err := os.Stat(filepath.Join(s.dir, id))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -192,6 +222,75 @@ func (s *Store) Has(id string) (bool, error) {
 		return false, fmt.Errorf("blobstore: stat %s: %w", id, err)
 	}
 	return info.Mode().IsRegular(), nil
+}
+
+// Prune removes every stored blob that is not in keep and whose modification
+// time is at least minAge old. A zero minAge removes immediately.
+//
+// The call holds the same lock as Put and Get, so a blob is never removed
+// while it is being written or read. The age window is the second guard: a
+// caller that stores bytes before the document naming them can take longer
+// than one lock hold, and a fresh file must survive that gap. Files an
+// unknown id names are ignored, and a file that disappears between the scan
+// and the removal is not an error. An unreadable directory fails the whole
+// sweep before anything is removed; individual removal errors are returned
+// joined under ErrPrune.
+func (s *Store) Prune(keep map[string]bool, minAge time.Duration) (PruneResult, error) {
+	if minAge < 0 {
+		minAge = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return PruneResult{}, fmt.Errorf("%w: read %s: %v", ErrPrune, s.dir, err)
+	}
+	now := s.now()
+	var (
+		result PruneResult
+		errs   []error
+	)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !validID(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("stat %s: %w", name, err))
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		result.Scanned++
+		if keep[name] {
+			continue
+		}
+		if minAge > 0 && now.Sub(info.ModTime()) < minAge {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("remove %s: %w", name, err))
+			continue
+		}
+		s.used -= info.Size()
+		if s.used < 0 {
+			s.used = 0
+		}
+		result.Removed++
+		result.FreedBytes += info.Size()
+	}
+	if len(errs) > 0 {
+		return result, fmt.Errorf("%w: %w", ErrPrune, errors.Join(errs...))
+	}
+	return result, nil
 }
 
 // validID accepts one SHA-256 in lowercase hex. Anything else could escape the

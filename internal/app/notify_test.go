@@ -173,8 +173,8 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 			Data: json.RawMessage(`{"state":"` + state + `","msg":"allow bash?"}`)})
 	}
 	status(2, "working")
-	status(3, "done")
-	notificationPost(t, posted)
+	status(3, "done") // worker done is not news: the chat turn already notified
+	noNotificationPost(t, posted)
 	status(3, "done")    // duplicate sequence
 	status(2, "blocked") // stale event must not roll back the projection
 	status(4, "done")    // heartbeat
@@ -193,12 +193,12 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	a.applyEvent(hc.Event{Seq: 11, Type: "removed", Terminal: term.Address})
 	noNotificationPost(t, posted)
 	_, shown := fake.snapshot()
-	if len(shown) != 5 || !strings.Contains(shown[1].Title, "需要你处理") || !strings.Contains(shown[4].Body, "已移除") {
+	if len(shown) != 4 || !strings.Contains(shown[0].Title, "需要你处理") || !strings.Contains(shown[3].Body, "已移除") {
 		t.Fatalf("worker transitions: %+v", shown)
 	}
 	for _, want := range []string{"build", "box/t7", "allow bash?"} {
-		if !strings.Contains(shown[1].Body, want) {
-			t.Fatalf("blocked notification lacks %q: %+v", want, shown[1])
+		if !strings.Contains(shown[0].Body, want) {
+			t.Fatalf("blocked notification lacks %q: %+v", want, shown[0])
 		}
 	}
 
@@ -214,7 +214,7 @@ func TestNotificationWorkerTransitionsSnapshotsAndReplay(t *testing.T) {
 	status(32, "blocked")
 	notificationPost(t, posted)
 	_, shown = fake.snapshot()
-	if len(shown) != 6 {
+	if len(shown) != 5 {
 		t.Fatalf("snapshots notified or live event missed: %+v", shown)
 	}
 }
@@ -367,7 +367,6 @@ func TestRunNotificationWordingFollowsStatus(t *testing.T) {
 	for _, tt := range []struct{ status, title, body string }{
 		{"blocked", "需要你处理", "被阻塞"},
 		{"error", "出错", "出错"},
-		{"done", "完成", "已完成"},
 		{"lost", "断开", "已断开"},
 		{"removed", "移除", "已移除"},
 	} {

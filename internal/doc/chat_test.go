@@ -120,3 +120,37 @@ func TestChatFieldNumberCanonicalization(t *testing.T) {
 		t.Fatalf("snapshot = %s, want canonical value 1", got)
 	}
 }
+
+// TestChatReferencedBlobIDsIncludesBufferedOps covers the eviction scan's
+// view: a materialized item.blob counts, and so does one waiting on a
+// sequence gap, because its bytes must survive until the row appears.
+func TestChatReferencedBlobIDsIncludesBufferedOps(t *testing.T) {
+	c := NewChatDoc("c1")
+	apply := func(typ string, payload any) {
+		t.Helper()
+		op, err := NewOp("chat-c1", "a", c.VV["a"]+1, HLC{MS: 100}, typ, payload)
+		if err != nil {
+			t.Fatalf("NewOp(%s): %v", typ, err)
+		}
+		if err := c.Apply(op); err != nil {
+			t.Fatalf("Apply(%s): %v", typ, err)
+		}
+	}
+	apply("item.add", map[string]any{"id": "i1", "kind": "user"})
+	apply("item.blob", map[string]any{"id": "i1", "blob_id": "b1"})
+	apply("item.blob", map[string]any{"id": "i1", "blob_id": "b1"})
+	// Device b's blob op arrives before b's first op, so it stays buffered.
+	op, err := NewOp("chat-c1", "b", 2, HLC{MS: 200}, "item.blob", map[string]any{
+		"id": "i2", "blob_id": "b2",
+	})
+	if err != nil {
+		t.Fatalf("NewOp buffered: %v", err)
+	}
+	if err := c.Apply(op); err != nil {
+		t.Fatalf("Apply buffered: %v", err)
+	}
+	got := c.ReferencedBlobIDs()
+	if len(got) != 2 || got[0] != "b1" || got[1] != "b2" {
+		t.Fatalf("ReferencedBlobIDs = %v, want [b1 b2]", got)
+	}
+}

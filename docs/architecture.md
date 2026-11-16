@@ -775,7 +775,7 @@ plan
 
 ### 9.3 通知规则
 
-- 聊天有实际活动的 turn 结束，以及 worker 进入 `blocked` / `error` / `done` / `lost` / `removed` 时，通过 mygo `NewNotification(...).ShowContext(...)` 投递。自动通知要求应用在后台、本地开关开启且系统已授权；前台或关闭期间的事件不补发。
+- 聊天有实际活动的 turn 结束，以及 worker 进入 `blocked` / `error` / `lost` / `removed` 时，通过 mygo `NewNotification(...).ShowContext(...)` 投递。worker 完成不再单独通知（聊天 turn 结束已覆盖，重复一条只是噪音）；聊天完成仍通知。自动通知要求应用在后台、本地开关开启且系统已授权；前台或关闭期间的事件不补发。
 - macOS 权限由 `notification_darwin.go` 的原生 `UNUserNotificationCenter` 桥查询；只有设置中显式启用或测试会请求授权，自动投递与刷新只查询。设置提供状态、测试、刷新及系统设置入口，关闭开关取消待发送请求。
 - worker 按 `(address, turn, status)` 去重；聊天抑制重复 result/turn_end。首次/重连/missed 快照只更新基线，历史回放、heartbeat、仅 turn 计数变化及重复/旧事件不提醒；去重状态只在内存。
 - 点击按通知中的 chat/project/run 定位；冷启动可等待文档与快照，已删除 worker 可返回所属 chat，兼容旧 `run:<id>` 通知。
@@ -1132,7 +1132,7 @@ Browser(远端)  ──Tailscale Serve / ssh -L───────────
   - 只写本地 `settings.json`；hc / Node 路径必须是本机可执行文件，sidecar 路径必须是本机文件，只能通过选择器或自动检测写入，不能手填。
   - 启动前或停止中改 hc 路径要重启；运行中改路径立即重连。Node/sidecar 路径始终要重启后生效。
   - 模型变化只替换空闲 sidecar；正在跑的 turn 到 `turn_end` 才换，sidecar 队列非空时延后。
-  - 通知开关同时约束编排器 turn 结束和 worker `blocked/error/done/lost/removed` 通知；App 在前台时都不弹。
+  - 通知开关同时约束编排器 turn 结束和 worker `blocked/error/lost/removed` 通知；App 在前台时都不弹。
 - **文档**：`jijm.projects` / `jijm.chats` 单个文档上限 1 MiB；CAS 冲突最多合并重试 3 次，同一 id 双方都改以远端为准，远端已删的条目不会因本地编辑复活。
 - **Terminal**：传输断线自动重连 3 次（1s/2s/5s），之后需手动重试；程序退出不自动重连。
 - **run 卡片**：操作只作用于卡片自己的 run；移除只对非 live 可用，结束与移除都要内联确认；发送永不 `force`。

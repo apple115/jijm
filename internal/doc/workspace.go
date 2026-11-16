@@ -21,14 +21,34 @@ type Workspace struct {
 
 // Project is one project row. The map key is its id.
 type Project struct {
-	ID        string           `json:"-"`
-	Name      string           `json:"name"`
-	Machine   string           `json:"machine,omitempty"`
-	HostID    string           `json:"host_id"`
-	Path      string           `json:"path"`
-	CreatedAt int64            `json:"created_at"`
-	Deleted   bool             `json:"deleted"`
-	Fields    map[string]Stamp `json:"fields,omitempty"`
+	ID        string `json:"-"`
+	Name      string `json:"name"`
+	Machine   string `json:"machine,omitempty"`
+	HostID    string `json:"host_id"`
+	Path      string `json:"path"`
+	CreatedAt int64  `json:"created_at"`
+	Deleted   bool   `json:"deleted"`
+	// Bot is the project's bot record (docs/project-bot.md 7). It rides on
+	// the project row, so a bot is stored with its project; a row written
+	// before bots existed has none and decodes as nil.
+	Bot    *Bot             `json:"bot,omitempty"`
+	Fields map[string]Stamp `json:"fields,omitempty"`
+}
+
+// Bot is the projection of one project's bot record: the stored fields of
+// app.Bot, without its behavior methods. The app layer owns validation and
+// defaults; the document keeps the record as it was written and never invents
+// a name, so a hand-edited row reads back exactly.
+type Bot struct {
+	ProjectID      string   `json:"project_id"`
+	Name           string   `json:"name"`
+	Instructions   string   `json:"instructions,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Effort         string   `json:"effort,omitempty"`
+	MemoryScope    string   `json:"memory_scope,omitempty"`
+	ProactiveLevel string   `json:"proactive_level,omitempty"`
+	Skills         []string `json:"skills,omitempty"`
+	Created        int64    `json:"created"`
 }
 
 // ChatMeta is one chat row in the workspace document. The map key is its id.
@@ -45,9 +65,17 @@ type ChatMeta struct {
 	UpdatedAt int64  `json:"updated_at"`
 	// AutoTitle marks a chat created after automatic titles shipped. It is
 	// written once; a row from before the field exists decodes as false.
-	AutoTitle bool             `json:"auto_title"`
-	Deleted   bool             `json:"deleted"`
-	Fields    map[string]Stamp `json:"fields,omitempty"`
+	AutoTitle bool `json:"auto_title"`
+	// Role says whose chat this is: user, bot or work. An empty value is a
+	// row written before the field existed, which reads as a user chat; no
+	// migration runs and the empty value is kept as written.
+	Role string `json:"role,omitempty"`
+	// BotID is the bot that owns the chat, empty when none does.
+	BotID string `json:"bot_id,omitempty"`
+	// ParentChat is the chat this one was opened from, empty when none.
+	ParentChat string           `json:"parent_chat,omitempty"`
+	Deleted    bool             `json:"deleted"`
+	Fields     map[string]Stamp `json:"fields,omitempty"`
 }
 
 // Host is one executor in the workspace host list. The map key is its id.
@@ -113,7 +141,15 @@ type upsertPayload struct {
 	UpdatedAt *int64  `json:"updated_at"`
 	SessionID *string `json:"session_id"`
 	// AutoTitle is a pointer so "absent" means "leave this row's flag alone".
-	AutoTitle  *bool   `json:"auto_title"`
+	AutoTitle *bool `json:"auto_title"`
+	// Role, BotID and ParentChat follow the same pointer rule.
+	Role       *string `json:"role"`
+	BotID      *string `json:"bot_id"`
+	ParentChat *string `json:"parent_chat"`
+	// Bot is a project's bot record. A nil pointer leaves the stored record
+	// alone, so a writer that predates bots (or a project list that dropped
+	// it) cannot erase one.
+	Bot        *Bot    `json:"bot,omitempty"`
 	Kind       *string `json:"kind"`
 	LastSeenMS *int64  `json:"last_seen_ms"`
 }
@@ -207,6 +243,13 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 	if p.Path != nil && setField(proj.Fields, "path", stamp) {
 		proj.Path = *p.Path
 	}
+	if p.Bot != nil && setField(proj.Fields, "bot", stamp) {
+		bot := *p.Bot
+		// The skills slice is detached from the payload so a later decode
+		// or edit cannot reach through the row.
+		bot.Skills = append([]string(nil), p.Bot.Skills...)
+		proj.Bot = &bot
+	}
 	if proj.CreatedAt == 0 && p.CreatedAt != nil {
 		proj.CreatedAt = *p.CreatedAt
 		proj.Fields["created_at"] = stamp
@@ -257,6 +300,15 @@ func (w *Workspace) applyChatUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.Mode != nil && setField(chat.Fields, "mode", stamp) {
 		chat.Mode = *p.Mode
+	}
+	if p.Role != nil && setField(chat.Fields, "role", stamp) {
+		chat.Role = *p.Role
+	}
+	if p.BotID != nil && setField(chat.Fields, "bot_id", stamp) {
+		chat.BotID = *p.BotID
+	}
+	if p.ParentChat != nil && setField(chat.Fields, "parent_chat", stamp) {
+		chat.ParentChat = *p.ParentChat
 	}
 	if chat.CreatedAt == 0 && p.CreatedAt != nil {
 		chat.CreatedAt = *p.CreatedAt

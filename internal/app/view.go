@@ -57,6 +57,7 @@ func (a *App) View(c *ui.Context) {
 	}).Fill()
 	a.templatesView(c)
 	a.projectsView(c)
+	a.botGoalsView(c)
 	a.pathPickerView(c)
 	a.settingsView(c)
 	a.mobilePairingView(c, width, height)
@@ -223,6 +224,11 @@ func (a *App) chatArea(c *ui.Context) {
 // chatColumnContent is the conversation: the thread with its tool rail, the
 // strips, the composer and the local shell's rows.
 func (a *App) chatColumnContent(c *ui.Context) {
+	// The project bot's chat opens on its project board: the four groups sit
+	// above the transcript, and each row jumps to its chat.
+	if a.activeBotChat() != nil {
+		a.botBoardView(c)
+	}
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Label("chat thread").Grow(1).MinWidth(0).FillHeight().Children(func() {
 			// Rows and keys are one memoized pass (chat_rows.go), reused
@@ -751,11 +757,37 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 		if label, tip := a.userMessageExecLabel(item); label != "" {
 			// A remote chat's row state is the host's execution state:
 			// compact and muted, with the failure detail in the tooltip.
+			// A failed or interrupted row also carries the one retry
+			// action, which writes item.retry for the host to consume.
+			health := a.remoteChatHealth()
+			retryable := a.chatIsRemote(a.active()) && chatUserRetryable(item)
+			if retryable {
+				if health.Online() {
+					tip += "\n重试：让 host 重新执行这条消息"
+				} else {
+					tip += "\n" + chatUserRetryBlockedTip(health)
+				}
+			}
 			stateRow := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(6, 0, 0, 0).
 				Label("message state " + item.ID)
 			stateRow.Tooltip(tip)
 			stateRow.Children(func() {
 				ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
+				if retryable {
+					retry := ui.ButtonBase(c.Key("retry message "+item.ID)).KeepFocus().
+						Padding(1, 6).Radius(4).Label("retry message").
+						Tooltip("重试这条消息：host 会重新执行同一项，不会复制")
+					retry.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+					retry.Children(func() {
+						ui.Text(c, "重试").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+					})
+					if retry.Hovered() {
+						retry.Background(t.SurfaceHover)
+					}
+					if retry.Clicked() {
+						a.retryRemoteUserItem(a.active(), item)
+					}
+				}
 			})
 		}
 		if item.Undelivered {

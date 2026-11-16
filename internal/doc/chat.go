@@ -102,6 +102,40 @@ func (c *ChatDoc) Apply(op Op) error {
 	return applySequenced(c.VV, &c.pending, op, c.applyOne)
 }
 
+// ReferencedBlobIDs returns every blob id this document names, sorted and
+// deduplicated. Buffered out-of-order item.blob ops count as references: the
+// bytes must survive until the missing sequence arrives and the rows
+// materialize, or a blob could be evicted just before it becomes in use.
+func (c *ChatDoc) ReferencedBlobIDs() []string {
+	seen := make(map[string]bool)
+	add := func(id string) {
+		if id != "" {
+			seen[id] = true
+		}
+	}
+	for _, item := range c.Items {
+		for _, blob := range item.Blobs {
+			add(blob.BlobID)
+		}
+	}
+	for _, op := range c.pending.sorted() {
+		if op.Type != "item.blob" {
+			continue
+		}
+		var p itemPayload
+		if err := json.Unmarshal(op.Payload, &p); err != nil || p.BlobID == nil {
+			continue
+		}
+		add(*p.BlobID)
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // MaterializedText returns the item's chunks sorted by (HLC, device, seq).
 func (i *Item) MaterializedText() string {
 	chunks := append([]TextChunk(nil), i.Text...)

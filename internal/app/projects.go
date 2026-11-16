@@ -40,6 +40,13 @@ type Project struct {
 	HostID  string `json:"-"`
 	Path    string `json:"path"`
 	Created int64  `json:"created"`
+	// Bot is the project's bot record (bot-count=one in v1). It rides on the
+	// project row so the bot is stored with its project in the projects
+	// document, not in a store of its own; bot_record.go owns the reads and
+	// writes. The record is treated as immutable: an update replaces the
+	// pointer instead of mutating through it, so comparisons and the
+	// three-way merge keep working on a copied project list.
+	Bot *Bot `json:"bot,omitempty"`
 }
 
 // Host is the machine a project lives on for display: "local" when it is

@@ -319,6 +319,12 @@ type chatExecPayload struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// chatRetryPayload is the item.retry payload the document core decodes.
+type chatRetryPayload struct {
+	ItemID  string `json:"item_id"`
+	Attempt int    `json:"attempt"`
+}
+
 // SetChatItemExec writes the host-owned execution state of one item. This
 // desktop is the bound host for its chats, so it is the only writer of
 // item.exec; the phone projects the state onto the row.
@@ -338,6 +344,60 @@ func (s *localDocsService) SetChatItemExec(chatID, itemID, state, hostID string,
 	return s.appendChatOpLocked(chatID, "item.exec", chatExecPayload{
 		ItemID: itemID, State: state, HostID: hostID, Attempt: attempt, Error: errText,
 	})
+}
+
+// RetryChatItem writes an explicit item.retry for one person's row, which is
+// the only way a failed or interrupted turn becomes runnable again (spec 9).
+// A client and the bound host may both write it (spec 7.6); the op carries the
+// next attempt so the host can tell a retry from a replay. The returned attempt
+// is zero when nothing was written: the row is missing, is not one person's
+// message, or is not in a terminal failure, so a double click or a stale row
+// cannot queue a second turn for the same item.
+func (s *localDocsService) RetryChatItem(chatID, itemID string) (int, error) {
+	s.mu.Lock()
+	attempt, wrote, err := s.retryChatItemLocked(chatID, itemID)
+	s.mu.Unlock()
+	if err == nil && wrote {
+		// The op is the trigger: the bound host consumes it on its next
+		// session, and this device's projections catch up at the same time.
+		s.docChanged("chat-" + chatID)
+	}
+	return attempt, err
+}
+
+// retryChatItemLocked is RetryChatItem under the service lock.
+func (s *localDocsService) retryChatItemLocked(chatID, itemID string) (attempt int, wrote bool, err error) {
+	if s.closed {
+		return 0, false, errLocalDocsClosed
+	}
+	chat, err := s.chatDocLocked(chatID)
+	if err != nil {
+		return 0, false, err
+	}
+	item := chat.Items[itemID]
+	if item == nil || item.Kind != "user" {
+		return 0, false, fmt.Errorf("app: chat %s item %s not found", chatID, itemID)
+	}
+	if item.Exec == nil {
+		return 0, false, nil
+	}
+	switch item.Exec.State {
+	case "error", "interrupted":
+	default:
+		// queued, waiting_blob, running and done are already in the host's
+		// hands; a retry there would duplicate work.
+		return 0, false, nil
+	}
+	attempt = item.Exec.Attempt + 1
+	if attempt < 1 {
+		attempt = 1
+	}
+	if err := s.appendChatOpLocked(chatID, "item.retry", chatRetryPayload{
+		ItemID: itemID, Attempt: attempt,
+	}); err != nil {
+		return 0, false, err
+	}
+	return attempt, true, nil
 }
 
 // MarkRunningItemsInterrupted turns every running item into interrupted at

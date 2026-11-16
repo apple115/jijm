@@ -246,13 +246,19 @@ struct PadRail: View {
     @ViewBuilder
     private var terminalPane: some View {
         if let chat {
-            if let runID = chat.runID, model.run(id: runID) != nil {
+            if let runID = chat.runID, let run = model.run(id: runID) {
                 NavigationStack {
-                    RunView(runID: runID, backTitle: "对话")
+                    RunTerminalPane(run: run)
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 .id(runID)
                 .accessibilityIdentifier("pad.rail.terminal")
+                .task(id: runID) {
+                    await model.watchTerminal(runID: runID)
+                }
+                .onDisappear {
+                    Task { await model.unwatchTerminal() }
+                }
             } else {
                 emptyPane(
                     icon: "terminal",
@@ -376,9 +382,15 @@ private struct PadExpandedTab: View {
                     }
                 }
             case .terminal:
-                if let runID = chat?.runID, model.run(id: runID) != nil {
+                if let runID = chat?.runID, let run = model.run(id: runID) {
                     expandedPane(title: "终端") {
-                        RunView(runID: runID, backTitle: "对话")
+                        RunTerminalPane(run: run)
+                    }
+                    .task(id: runID) {
+                        await model.watchTerminal(runID: runID)
+                    }
+                    .onDisappear {
+                        Task { await model.unwatchTerminal() }
                     }
                 } else {
                     expandedPane(title: "终端") {

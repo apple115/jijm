@@ -12,14 +12,22 @@ const commands = [{ name: "usage", description: "Usage", argumentHint: "<scope>"
 const models = [{ value: "sonnet", displayName: "Sonnet", description: "Model", resolvedModel: "claude-sonnet-test" }];
 const replacement = [{ name: "review", description: "Review", argumentHint: "<file>" }];
 // Every built-in tool is pre-approved by its fully qualified name. The
-// browser and computer families are listed tool by tool, never as a server
-// wildcard.
+// browser, computer and bot families are listed tool by tool, never as a
+// server wildcard.
 const browserNames = ["open", "read", "screenshot", "click", "type", "keys", "scroll", "wait", "navigate", "eval"];
 const computerNames = ["list", "mirror", "screenshot", "window_info", "zoom_in", "zoom_out", "move", "click", "type", "keys", "scroll"];
+const botNames = ["project_board", "chat_read", "chat_new", "chat_send", "chat_rename", "chat_interrupt", "chat_watch", "remember", "history_search", "memory_search", "goal_update"];
+// An ordinary chat gets the browser and computer families. jijm_bot is added
+// only when the start command sets bot_chat, so the default set is the gate
+// every "not a bot chat" assertion checks.
 const builtinTools = [
   "Bash(hc:*)", "Bash(hc *)",
   ...browserNames.map(name => `mcp__jijm_browser__${name}`),
   ...computerNames.map(name => `mcp__jijm_computer__${name}`),
+];
+const botBuiltinTools = [
+  ...builtinTools,
+  ...botNames.map(name => `mcp__jijm_bot__${name}`),
 ];
 
 // The loader always replaces the SDK import. Tests cannot start the real SDK,
@@ -175,6 +183,23 @@ export function query({prompt, options}) {
           : text === 'browser fail' ? 'test_browser_failure'
           : 'test_browser_unknown';
         push({type:kind, result});
+      }
+      else if (text === 'bot call' || text === 'bot fail' || text === 'bot read') {
+        const server = mcp?.jijm_bot;
+        const call = async (name, args, kind) => {
+          const entry = server?.tools?.find(item => item.name === name);
+          const result = await entry.handler(args);
+          push({type: kind || 'test_bot_call', name, result});
+        };
+        if (text === 'bot call') {
+          await call('project_board', {});
+          await call('chat_read', {chat_id:'chat-1', limit:20});
+          await call('history_search', {terms:'release plan', from:'2026-11-01T00:00:00Z', to:'2026-11-16T23:59:59Z', limit:5});
+        } else if (text === 'bot fail') {
+          await call('chat_read', {chat_id:'chat-9'}, 'test_bot_failure');
+        } else {
+          await call('chat_read', {chat_id:'chat-1'}, 'test_bot_read');
+        }
       }
       else if (text === 'permission browser read') {
         for (const name of ['read','screenshot','click','type','keys','scroll','wait','navigate','eval']) {
@@ -387,7 +412,26 @@ test("init capabilities map SDK fields and preserve settings and normal events",
   assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
   assert.equal(options.mcpServers.jijm_computer.type, "sdk");
   assert.equal(options.mcpServers.jijm_computer.tools.length, 11);
+  // The default chat is not a bot chat: no jijm_bot server and no bot tools.
+  assert.equal(options.mcpServers.jijm_bot, undefined);
+  assert.ok(!options.allowedTools.some(name => name.startsWith("mcp__jijm_bot__")));
   assert.equal(options.systemPrompt.append, "append me");
+});
+
+test("a bot chat registers jijm_bot and pre-approves only its own tools", async t => {
+  const c = await launch(t);
+  start(c, {bot_chat:true});
+  await c.wait(f => f.type === 'models');
+  c.turn('options');
+  const { options } = (await c.wait(f => f.event?.type === 'test_options')).event;
+  // The flag adds the bot family and nothing else: the tool list is the
+  // default set plus exactly the eleven bot tools, never a server wildcard.
+  assert.deepEqual(options.allowedTools, botBuiltinTools);
+  assert.equal(options.mcpServers.jijm_bot.type, "sdk");
+  assert.equal(options.mcpServers.jijm_bot.name, "jijm_bot");
+  assert.equal(options.mcpServers.jijm_bot.tools.length, botNames.length);
+  assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
+  assert.equal(options.mcpServers.jijm_computer.tools.length, 11);
 });
 
 test("capabilities start with the session instead of waiting for a turn", async t => {
@@ -1136,7 +1180,7 @@ test("managed skills and MCP keep hc-only permissions and load project settings"
 });
 
 test("a user MCP server cannot take a built-in server name", async t => {
-  for (const name of ['jijm_browser', 'jijm_computer']) {
+  for (const name of ['jijm_browser', 'jijm_computer', 'jijm_bot']) {
     const c = await launch(t);
     start(c, {mcp_servers:{[name]:{type:'http',url:'https://fixture.invalid/mcp'}}});
     assert.match((await c.wait(f => f.type === 'error')).error, /reserved/);
@@ -1286,6 +1330,77 @@ test("an unanswered browser call times out and leaves the session usable", async
   assert.ok(!c.frames.some(f => f.type === 'closed'));
 });
 
+test("bot tools round-trip as bot_request and bot_response", async t => {
+  const c = await launch(t);
+  start(c, {bot_chat:true});
+  await c.wait(f => f.type === 'models');
+  c.turn('bot call');
+  const steps = [
+    {op:'project_board', args:{}, result:{groups:[
+      {name:'active', rows:[{chat_id:'chat-1', title:'Ship bot v1', status:'running', last_activity:'2026-11-16T10:00:00Z'}]},
+      {name:'waiting', rows:[]},
+      {name:'done', rows:[]},
+      {name:'error', rows:[]},
+    ]}},
+    {op:'chat_read', args:{chat_id:'chat-1', limit:20}, result:{
+      chat:{id:'chat-1', title:'Ship bot v1'},
+      messages:[{role:'assistant', text:'index rebuilt'}],
+      run:{state:'running'},
+    }},
+    {op:'history_search', args:{terms:'release plan', from:'2026-11-01T00:00:00Z', to:'2026-11-16T23:59:59Z', limit:5}, result:{
+      hits:[{chat_id:'chat-1', snippet:'the release plan is set', citation:'chat-1 turn 3'}],
+    }},
+  ];
+  let lastId = 0;
+  for (const step of steps) {
+    const request = await c.wait(f => f.type === 'bot_request' && f.op === step.op);
+    assert.deepEqual(request.args, step.args);
+    // Project scope is Go's job: the tool never names a project.
+    assert.equal(Object.hasOwn(request.args, 'project_id'), false, step.op + ' sends no project_id');
+    assert.ok(request.request_id > lastId, `request ids increase for ${step.op}`);
+    lastId = request.request_id;
+    // Go answers with the documented result field, not the browser payload.
+    c.send({type:'bot_response', request_id:request.request_id, ok:true, result:step.result});
+  }
+  await c.wait(() => c.frames.filter(f => f.event?.type === 'test_bot_call').length === steps.length);
+  const calls = c.frames.filter(f => f.event?.type === 'test_bot_call').map(f => f.event);
+  assert.deepEqual(calls.map(call => call.name), steps.map(step => step.op));
+  for (const [index, step] of steps.entries()) {
+    const result = calls[index].result;
+    assert.equal(result.isError, undefined, `${step.op} is not an error`);
+    // Structured answers (board rows, messages, hits) reach the model as JSON.
+    assert.deepEqual(result.content, [{type:'text', text:JSON.stringify(step.result)}]);
+  }
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("a failed bot_response becomes a tool error carrying the Go text", async t => {
+  const c = await launch(t);
+  start(c, {bot_chat:true});
+  await c.wait(f => f.type === 'models');
+  c.turn('bot fail');
+  const request = await c.wait(f => f.type === 'bot_request' && f.op === 'chat_read');
+  c.send({type:'bot_response', request_id:request.request_id, ok:false, error:'chat chat-9 belongs to another project', result:{text:'ignored'}});
+  const { result } = (await c.wait(f => f.event?.type === 'test_bot_failure')).event;
+  assert.equal(result.isError, true);
+  assert.deepEqual(result.content, [{type:'text', text:'chat chat-9 belongs to another project'}]);
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
+test("an unanswered bot call times out and leaves the session usable", async t => {
+  const c = await launch(t, 'normal', {JIJM_BOT_TIMEOUT_MS:'80'});
+  start(c, {bot_chat:true});
+  await c.wait(f => f.type === 'models');
+  c.turn('bot read');
+  await c.wait(f => f.type === 'bot_request' && f.op === 'chat_read');
+  const { result } = (await c.wait(f => f.event?.type === 'test_bot_read')).event;
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /timed out/);
+  c.turn('after bot timeout');
+  await c.wait(f => f.event?.message?.content === 'after bot timeout');
+  assert.ok(!c.frames.some(f => f.type === 'closed'));
+});
+
 test("computer tools round-trip as computer_request and computer_result", async t => {
   const c = await launch(t);
   start(c);
@@ -1409,12 +1524,12 @@ test("an unanswered computer call times out and leaves the session usable", asyn
 
 test("MCP replacement, redacted status, reconnect and removal use SDK controls", async t => {
   const c = await launch(t);
-  start(c);
+  start(c, {bot_chat:true});
   await c.wait(f => f.type === 'mcp_status');
   c.send({type:'set_mcp_servers',request_id:1,mcp_servers:{bad:{type:'http',url:'https://fixture.invalid/mcp',headers:{Authorization:'Bearer fixture-secret'}},auth:{type:'sse',url:'https://auth.invalid/mcp'}}});
   // The in-process built-in servers are re-sent with every replacement, so
   // the SDK keeps them alongside the user's servers.
-  assert.deepEqual((await c.wait(f => f.event?.type === 'mcp_set')).event.names, ['bad','auth','jijm_browser','jijm_computer']);
+  assert.deepEqual((await c.wait(f => f.event?.type === 'mcp_set')).event.names, ['bad','auth','jijm_browser','jijm_computer','jijm_bot']);
   const state = await c.wait(f => f.type === 'mcp_status' && f.request_id === 1);
   assert.equal(state.servers[0].tool_count, 2);
   assert.equal(state.servers[1].status, 'needs-auth');
@@ -1432,7 +1547,7 @@ test("MCP replacement, redacted status, reconnect and removal use SDK controls",
   assert.equal((await c.wait(f => f.request_id === 3)).scope, 'mcp');
   c.send({type:'set_mcp_servers',request_id:4,mcp_servers:{}});
   const cleared = (await c.wait(f => f.type === 'mcp_status' && f.request_id === 4)).servers;
-  assert.deepEqual(cleared.map(server => server.name), ['jijm_browser','jijm_computer']);
+  assert.deepEqual(cleared.map(server => server.name), ['jijm_browser','jijm_computer','jijm_bot']);
   c.send({type:'set_mcp_servers',request_id:5,mcp_servers:{injected:{type:'sdk'}}});
   assert.equal((await c.wait(f => f.request_id === 5)).scope, 'mcp');
 });

@@ -568,6 +568,10 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// A notification click that arrived before the document could not find
 	// its chat; now that the chats are installed it can switch to it.
 	a.applyPendingReveal()
+	// The chats document is installed now, so a project that loaded first can
+	// have its bot chat created without risking a duplicate beside the one
+	// this document already holds.
+	a.ensureProjectBotChats()
 }
 
 // saveChats serializes the metadata to jijm.chats in the background. One
@@ -1278,6 +1282,60 @@ func (a *App) userMessageExecLabel(item ChatItem) (label, tip string) {
 		return "", ""
 	}
 	return chatUserExecLabel(item, a.remoteChatHealthForChat(c))
+}
+
+// chatUserRetryable reports whether one row is a person's message that the
+// bound host reported as failed or interrupted, and that a manual retry can
+// queue again (spec 9). Only a row with a chat-document id can be retried:
+// the retry is an item.retry document op, not a live call, so a row that
+// exists only in a live projection has nothing to write it to.
+func chatUserRetryable(item ChatItem) bool {
+	if item.Kind != ChatUser || item.DocID == "" {
+		return false
+	}
+	return item.ExecState == "error" || item.ExecState == "interrupted"
+}
+
+// chatUserRetryBlockedTip says why the retry control waits: a connecting host
+// is not offline, and an offline one carries its last error when it has one.
+func chatUserRetryBlockedTip(health remoteChatHealth) string {
+	if health.Connecting() {
+		return "正在连接 host，连上后才能重试"
+	}
+	if health.Err != "" {
+		return "host 离线，无法重试：" + health.Err
+	}
+	return "host 离线，无法重试"
+}
+
+// retryRemoteUserItem queues one failed or interrupted row again by writing
+// item.retry into the chat document; the bound host consumes it and runs the
+// same item with an incremented attempt, so the message is never copied. The
+// retry needs the host: an offline link leaves the row alone and says so,
+// exactly like an approval the desktop cannot deliver.
+func (a *App) retryRemoteUserItem(c *chatState, item ChatItem) {
+	if c == nil || !a.chatIsRemote(c) || !chatUserRetryable(item) {
+		return
+	}
+	if a.localDocs == nil {
+		a.appendRemoteNotice(c, "本地文档未打开，无法重试", true)
+		return
+	}
+	if !a.remoteChatHealthForChat(c).Online() {
+		a.appendRemoteNotice(c, "host 未连接，无法重试", true)
+		return
+	}
+	attempt, err := a.localDocs.RetryChatItem(c.meta.ID, item.DocID)
+	if err != nil {
+		a.appendRemoteNotice(c, "重试失败："+err.Error(), true)
+		return
+	}
+	if attempt == 0 {
+		// The row moved on (the host or another client already queued or ran
+		// it); re-read so the row shows the document instead of the stale
+		// failure the person clicked.
+		a.refreshChatDocProjection(c.meta.ID)
+	}
 }
 
 // appendUser adds the person's message to the active conversation.

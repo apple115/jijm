@@ -160,6 +160,10 @@ type command struct {
 	// AutoTitle lets the sidecar restore or generate this chat's title. A
 	// false/omitted value means the sidecar never touches titles.
 	AutoTitle bool `json:"auto_title,omitempty"`
+	// BotChat marks a start for a role=bot chat. The sidecar registers the
+	// jijm_bot MCP server only when it is true, so an ordinary chat never
+	// advertises the bot's project-scoped tools.
+	BotChat bool `json:"bot_chat,omitempty"`
 	// OK, Payload and Error answer one computer_request or browser_request.
 	// OK is a pointer so a false answer is still written; every other
 	// command omits it.
@@ -191,6 +195,9 @@ type Options struct {
 	// the first successful result. It travels as auto_title in the start
 	// command; false means the sidecar never touches titles.
 	AutoTitle bool
+	// BotChat starts a role=bot chat's sidecar. It travels as bot_chat in the
+	// start command; the sidecar registers jijm_bot only for a bot chat.
+	BotChat bool
 	// NodePath is the Node executable from settings; empty means autodetect
 	// (JIJM_NODE, PATH and the usual install directories, see FindNode).
 	NodePath string
@@ -482,6 +489,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		MCPServers:      opts.MCPServers,
 		ManagedSkills:   opts.ManagedSkills,
 		AutoTitle:       opts.AutoTitle,
+		BotChat:         opts.BotChat,
 	}); err != nil {
 		s.Close()
 		return nil, err

@@ -59,13 +59,15 @@ func (a *App) adoptLegacyOrch(c *chatState) {
 }
 
 // chatSidecarCwd is the working directory a chat's orchestrator sidecar
-// runs in. The sidecar always runs on this machine, so only a local project
-// can supply it: a remote project's path (say /srv/app) does not exist here
-// and would make exec chdir fail. A chat with no project, or with a remote
-// project, runs in the app cwd. The transcript replay resolves its directory
-// from this same cwd, so history and sidecar cannot drift apart.
-func chatSidecarCwd(appCwd string, project *Project) string {
-	if project != nil && project.Path != "" && project.Machine == "" {
+// runs in. The sidecar always runs on this machine, so only a project whose
+// path lives here can supply it: a remote project's path (say /srv/app on an
+// hc machine, or /home/me/Work on a paired host) does not exist here and
+// would make exec chdir fail. A chat with no project, or with a project on
+// another machine or host, runs in the app cwd. The transcript replay resolves
+// its directory from this same cwd, so history and sidecar cannot drift apart.
+func chatSidecarCwd(appCwd string, project *Project, localDeviceID string) string {
+	if project != nil && project.Path != "" &&
+		projectPathIsLocal(project.Machine, project.HostID, localDeviceID) {
 		return project.Path
 	}
 	return appCwd
@@ -81,7 +83,7 @@ func (a *App) chatPromptBase(c *chatState) (prompt, cwd string, project *Project
 	if p, ok := a.projectByID(c.meta.ProjectID); ok {
 		project = &p
 	}
-	cwd = chatSidecarCwd(a.cwd, project)
+	cwd = chatSidecarCwd(a.cwd, project, a.localDeviceID())
 	prompt = claude.SupervisorPrompt + claude.EnvironmentPrompt(cwd)
 	if project != nil {
 		prompt += ProjectPrompt(*project)
@@ -134,6 +136,16 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	// The chat scope is captured here so the goroutine never reads a.meta of
 	// a chat the person may rename or rebind meanwhile.
 	chatScope := ChatPrompt(c.meta)
+	// A bot chat has exactly one owner: this sidecar. It runs under the bot
+	// prompt instead of the supervisor prompt, and the sidecar registers the
+	// jijm_bot server only for it. Bot event runs borrow this session instead
+	// of starting a second one (bot_chat.go).
+	botChat := ChatRoleOf(c.meta) == ChatRoleBot
+	if botChat {
+		botPrompt, botCwd, botProject := a.botChatPromptBase(c)
+		prompt, cwd, project = botPrompt, botCwd, botProject
+		chatScope = ""
+	}
 	// The exec caller is captured on the UI thread for the same reason: the
 	// goroutine must not read a.hc while the connection state changes.
 	exec := a.projectExec()
@@ -166,6 +178,16 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	resume := c.meta.SessionID
 	model := a.wireChatModel(c)
 	effort := c.meta.Effort
+	if botChat && strings.TrimSpace(c.meta.Model) == "" {
+		if botModel, _ := a.botChatRuntimePrefs(c); botModel != "" {
+			model = botModel
+		}
+	}
+	if botChat && strings.TrimSpace(c.meta.Effort) == "" {
+		if _, botEffort := a.botChatRuntimePrefs(c); botEffort != "" {
+			effort = botEffort
+		}
+	}
 	permissionMode := permissionModeForChat(c.meta)
 	// Captured with the other meta values: the goroutine must not read a
 	// chat row that is replaced meanwhile.
@@ -194,9 +216,10 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		// them from its local cwd. Read them now, before the first turn, so
 		// the prompt carries them. A read failure is a prompt note, never a
 		// startup failure. Instructions stay first so the two reads are
-		// observable in a fixed order.
+		// observable in a fixed order. A bot chat's prompt already carries
+		// the bot record and the project scene, so it skips these reads.
 		sidecarPrompt := prompt
-		if project != nil {
+		if project != nil && !botChat {
 			sidecarPrompt += readRemoteProjectInstructions(ctx, exec, *project)
 			sidecarPrompt += readRemoteProjectMemory(ctx, exec, *project)
 		}
@@ -211,6 +234,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			MCPServers:     capConfig.mcpServers(),
 			ManagedSkills:  skills,
 			AutoTitle:      autoTitle,
+			BotChat:        botChat,
 			NodePath:       nodePath,
 			SidecarPath:    sidecarPath,
 			// The agent runs `hc ...` itself, so the resolved executable's
@@ -257,6 +281,9 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			// A document item claimed while this sidecar started waited for
 			// exactly this moment (flushChatPending runs above).
 			a.pumpChatExec(c.meta.ID)
+			// A bot event run queued while the sidecar started waits for the
+			// same moment; it goes after any typed turn the flush just took.
+			a.flushBotEventTurn(c)
 		})
 		a.readChatOrchestrator(c, session, gen)
 	}()
@@ -276,6 +303,9 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	c.sending = false
 	c.sendingGen = 0
 	c.modePending = false
+	// A bot event run queued on this sidecar never reached it. Fail it so
+	// the engine keeps the batch retryable instead of waiting forever.
+	a.failBotEventTurnFor(c, err.Error())
 	// A start that never produced a sidecar cannot answer an approval card.
 	a.expirePermissionCardsFor(c)
 	// A document executor turn that failed on the resume while starting is
@@ -597,6 +627,8 @@ func (a *App) finishFlushFor(c *chatState, gen int) {
 	if len(c.pending) > 0 && c.orch != nil && c.generation == gen {
 		a.flushChatPending(c, c.orch, gen)
 	}
+	// A bot event run queued behind the flushed turns waits for this point.
+	a.flushBotEventTurn(c)
 	// The sidecar is idle for this generation: the next document item may
 	// start. An executor turn still waiting for turn_end holds its slot.
 	a.pumpChatExec(c.meta.ID)
@@ -678,6 +710,9 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	if turn := a.chatExec.active[c.meta.ID]; turn != nil && turn.accepted.Load() {
 		a.settleChatExecTurn(c, turn, "interrupted", "")
 	}
+	// A bot event run the old sidecar accepted is interrupted like an
+	// executor turn: report it as an error so the engine retries the batch.
+	a.failBotEventTurnFor(c, "会话已重启，消息未送达")
 	c.orch = nil
 	c.orchErr = ""
 	c.orchStarting = false
@@ -949,6 +984,8 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.onBrowserRequest(c, m)
 	case "computer_request":
 		a.onComputerRequest(c, m)
+	case "bot_request":
+		a.onBotRequest(c, m)
 	case "commands":
 		c.commands = append([]claude.SlashCommand(nil), m.Commands...)
 		c.commandsLoaded = true
@@ -957,6 +994,9 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		c.modelsLoaded = true
 	case "event":
 		a.applySDKFor(c, m.Event)
+		// A bot event run's reply is the assistant text of its own turn; the
+		// run reports it once turn_end arrives.
+		a.captureBotEventReply(c, m.Event)
 	case "queued":
 		if m.Queued != nil {
 			c.orchQueued = *m.Queued
@@ -965,6 +1005,9 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		a.onChatTitle(c, m)
 	case "turn_end":
 		c.orchWorking = false
+		// A watched or bot-owned chat reports its turn end as a durable
+		// inbox event; the bot reads it on its next run (bot_events.go).
+		a.botChatTurnEnd(c, m.IsError)
 		// The result frame before this one already showed its error. The
 		// turn_end frame is the fallback for a sidecar that reported the
 		// failure only there (and a test feeds it on its own).
@@ -989,6 +1032,10 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// hand the chat to the next queued item. The tracker and orch flags
 		// are clear by now, so the pump is allowed to start.
 		a.finishChatExecTurn(c, m)
+		// A bot event run ends with its own turn_end; finishing it releases
+		// the chat so a queued user turn or the next run can start.
+		a.finishBotEventTurn(c, m)
+		a.flushBotEventTurn(c)
 		a.pumpChatExec(c.meta.ID)
 	case "error":
 		if m.Scope != "" {
@@ -1027,6 +1074,9 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		}
 		c.orchWorking = false
 		c.orchErr = m.Error
+		// A sidecar error may not be followed by turn_end; report it as the
+		// chat's error state through the same inbox path.
+		a.botChatTurnError(c, c.orchErr)
 		if !a.stopping {
 			action := chatActionOpenLog
 			if resumeFailure(c.meta.SessionID, m.Error) {
@@ -1091,6 +1141,9 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	if c.orchErr == "" {
 		c.orchErr = "Claude 编排器已退出"
 	}
+	// A bot event run queued or written on the dead sidecar never finishes;
+	// report it so the engine keeps the batch retryable.
+	a.failBotEventTurnFor(c, c.orchErr)
 	// A document item claimed for the dead sidecar never finishes: its
 	// turn_end cannot arrive, so it settles as an error the phone can retry.
 	// It leaves the pending queue so a restart does not run the same claim

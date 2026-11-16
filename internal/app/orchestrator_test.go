@@ -160,6 +160,65 @@ func TestStartChatOrchestratorKeepsLocalCwdForARemoteProject(t *testing.T) {
 	}
 }
 
+// A project bound to a paired jijm host is represented as Machine "" (or
+// "local") plus the host id, and its Path lives on that host. That path must
+// never become the local sidecar cwd either: exec would fail to chdir into
+// a directory this machine does not have.
+func TestStartChatOrchestratorKeepsLocalCwdForAPairedHostProject(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
+	a := New("")
+	a.localDocs = mustOpenLocalDocs(t, t.TempDir())
+	a.runCtx = context.Background()
+	a.cwd = "/local/work"
+	a.projects = []Project{{ID: "p1", Name: "Work", HostID: remoteHostTestID, Path: "/home/user/Work"}}
+	c := newChatState("chat 1", "p1")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+
+	a.startChatOrchestrator(c)
+	opts := waitOptions(t, started)
+
+	if opts.Cwd != "/local/work" {
+		t.Fatalf("paired host project cwd %q, want the local /local/work", opts.Cwd)
+	}
+	if !strings.Contains(opts.SystemPrompt, "Shell cwd: /local/work") {
+		t.Fatalf("prompt lost the shell cwd:\n%s", opts.SystemPrompt)
+	}
+}
+
+// The same gate at helper level: only a path that lives on this machine may
+// be the sidecar cwd. A project whose HostID is this device is local, one
+// bound to another paired host is not, and a legacy hc machine row is not.
+func TestChatSidecarCwdOnlyUsesAPathOnThisDevice(t *testing.T) {
+	const localID = "bbbbbbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name    string
+		project *Project
+		want    string
+	}{
+		{"no project", nil, "/local/work"},
+		{"local project", &Project{Path: "/local/app"}, "/local/app"},
+		{"local machine name", &Project{Machine: "local", Path: "/local/app"}, "/local/app"},
+		{"this device host id", &Project{HostID: localID, Path: "/local/app"}, "/local/app"},
+		{"paired host", &Project{HostID: remoteHostTestID, Path: "/home/user/Work"}, "/local/work"},
+		{"legacy hc machine", &Project{Machine: "box", Path: "/srv/app"}, "/local/work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := chatSidecarCwd("/local/work", tc.project, localID); got != tc.want {
+				t.Fatalf("cwd %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSDKMapsAssistantToolAndNotice(t *testing.T) {
 	a := New("")
 	a.applySDK(json.RawMessage(`{

@@ -366,8 +366,13 @@ func TestNotificationsSeedAndDedupe(t *testing.T) {
 	done.Status = &hc.Status{State: "done"}
 	done.Turn = 1
 	a.applySnapshot(hc.Snapshot{Seq: 2, Terminals: []hc.Terminal{blocked, done}})
-	if !a.notified["t8|1|done"] {
-		t.Fatalf("new terminal state not marked: %+v", a.notified)
+	// A worker finishing a turn never notifies: the chat turn_end already
+	// does, so done gets no key and is not remembered as notified.
+	if key := notifyKey(Run{Terminal: "t8", Turn: 1, Status: "done"}); key != "" {
+		t.Fatalf("done worker has a dedupe key: %q", key)
+	}
+	if a.notified["t8|1|done"] {
+		t.Fatalf("done worker marked as notified: %+v", a.notified)
 	}
 
 	for _, status := range []string{"working", "idle", "unknown"} {

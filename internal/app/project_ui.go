@@ -112,13 +112,31 @@ func (a *App) machineStatusColor(t *ui.Theme, machine string) ui.Color {
 // empty for this device and for a legacy hc-machine row: a named machine
 // describes where the path lives, so it keeps the hc flow.
 func (a *App) remoteProjectHostID(machine, hostID string) string {
-	// "local" is the forms' name for this machine, not an hc machine.
+	return projectHostBinding(machine, hostID, a.localDeviceID())
+}
+
+// projectPathIsLocal reports whether a project's Path names a directory on
+// this machine. A paired host keeps Machine empty (or "local") and carries the
+// host id, so its path lives there; a legacy hc row names its machine instead
+// and its path lives on that machine. Neither path exists here.
+func projectPathIsLocal(machine, hostID, localDeviceID string) bool {
+	machine = strings.TrimSpace(machine)
+	if machine != "" && machine != "local" {
+		return false
+	}
+	return projectHostBinding(machine, hostID, localDeviceID) == ""
+}
+
+// projectHostBinding is remoteProjectHostID with the device id passed in, so a
+// helper without an App (the legacy transcript migration) shares the rule:
+// "local" is the forms' name for this machine, not an hc machine.
+func projectHostBinding(machine, hostID, localDeviceID string) string {
 	machine = strings.TrimSpace(machine)
 	if machine != "" && machine != "local" {
 		return ""
 	}
 	hostID = strings.TrimSpace(hostID)
-	if hostID == "" || hostID == a.localDeviceID() {
+	if hostID == "" || hostID == strings.TrimSpace(localDeviceID) {
 		return ""
 	}
 	return hostID
@@ -555,6 +573,13 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
+	// Each loaded project gets its bot chat once, so the project group has its
+	// PM entry. This is idempotent and reads no transcript; the guard keeps a
+	// project list that arrives before the chats document from creating a
+	// second bot chat beside the one the document will restore.
+	if a.chatsLoaded {
+		a.ensureProjectBotChats()
+	}
 }
 
 // openProjectModal shows the list and form, loading the document if the
