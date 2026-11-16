@@ -30,6 +30,7 @@ struct ChatView: View {
     @State private var activePicker: ComposerChipKind?
     @State private var composerHeight: CGFloat = 0
     @State private var viewerImage: ChatImageSelection?
+    @State private var enlargedMermaid: MermaidDiagramBlock?
     @State private var didLandOnThread = false
     @State private var isSending = false
     @State private var resolvingApprovals: Set<Int> = []
@@ -268,6 +269,11 @@ struct ChatView: View {
                 name: selection.name,
                 onClose: { viewerImage = nil }
             )
+        }
+        .fullScreenCover(item: $enlargedMermaid) { diagram in
+            MermaidDiagramFullScreenView(diagram: diagram) {
+                enlargedMermaid = nil
+            }
         }
         .fullScreenCover(isPresented: $showShell) {
             ShellView()
@@ -650,14 +656,11 @@ struct ChatView: View {
                     .font(Theme.text(11.5, weight: .semibold))
                     .foregroundStyle(Theme.faint)
 
-                StructuredText(markdown: text)
-                    .textual.structuredTextStyle(MarkdownStyle.structured)
-                    .textual.highlighterTheme(MarkdownStyle.codeTheme)
-                    .font(Theme.text(15))
-                    .lineSpacing(4)
-                    .foregroundStyle(Theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier(message.accessibilityID ?? "chat.message.orchestrator")
+                MermaidMarkdownText(
+                    markdown: text,
+                    accessibilityIdentifier: message.accessibilityID ?? "chat.message.orchestrator",
+                    onOpenDiagram: { enlargedMermaid = $0 }
+                )
 
                 if !message.images.isEmpty {
                     ChatImageStrip(

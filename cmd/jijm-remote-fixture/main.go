@@ -464,6 +464,13 @@ func newFixtureBackend() *fixtureBackend {
 				"\treturn parseHunks(diff)",
 				"}",
 				"```",
+				"",
+				"```mermaid",
+				"flowchart TD",
+				"  A[Chat] --> B{Needs answer?}",
+				"  B -->|Yes| C[AskUserQuestion]",
+				"  B -->|No| D[Apply patch]",
+				"```",
 			}, "\n"),
 		},
 	}

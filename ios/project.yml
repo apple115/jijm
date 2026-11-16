@@ -10,8 +10,8 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.24"
-    CURRENT_PROJECT_VERSION: "27"
+    MARKETING_VERSION: "0.1.27"
+    CURRENT_PROJECT_VERSION: "30"
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
@@ -28,6 +28,9 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: JijmMobile
+      - path: ../resources/mermaid
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: Textual
     info:

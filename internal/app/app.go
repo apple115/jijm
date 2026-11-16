@@ -319,6 +319,8 @@ type App struct {
 	terminalWorkspace terminalWorkspaceState
 	files             filesPanelState
 	browser           browserPanelState
+	diagrams          diagramState
+	diagramModal      diagramViewState
 	computer          computerPanelState
 	projectMemory     projectMemoryPanelState
 	// github is the account-level GitHub tab (github_panel.go). It reads
@@ -642,6 +644,7 @@ func (a *App) AttachWindow(w *mygo.Window) {
 	// one; the tab creates it on its first navigation and only places it in
 	// the view afterwards.
 	a.attachBrowser(w)
+	a.attachDiagrams(w)
 	// A notification click on a cold start arrives before the window; apply
 	// the one it remembered now that the UI thread can take it.
 	a.applyPendingReveal()
@@ -807,6 +810,7 @@ func (a *App) Stop() {
 	a.stopTerminal()
 	a.closeRunTerminals()
 	a.stopBrowser()
+	a.stopDiagrams()
 	a.stopComputer()
 	a.stopShell()
 	if a.chatsSaveTimer != nil {

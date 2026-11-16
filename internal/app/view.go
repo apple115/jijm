@@ -64,6 +64,7 @@ func (a *App) View(c *ui.Context) {
 	a.renameView(c)
 	a.confirmDeleteView(c)
 	a.workerSendView(c)
+	a.diagramView(c)
 	a.imagePreviewView(c)
 }
 
@@ -403,7 +404,7 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 	dirs, remote := []string{origin.target.root}, origin.target.on != "" || origin.err != ""
 	ui.Row(c).Children(func() {
 		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
-			a.chatMarkdownFor(c, item.Text, origin)
+			a.chatMarkdownForItem(c, item.Text, origin, item.ID)
 			a.assistantFileRows(c, item)
 			a.assistantImages(c, item.Text, dirs, remote)
 		})

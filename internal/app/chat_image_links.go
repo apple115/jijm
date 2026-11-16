@@ -21,6 +21,13 @@ func (a *App) chatMarkdown(c *ui.Context, text string) {
 }
 
 func (a *App) chatMarkdownFor(c *ui.Context, text string, origin chatFileOrigin) {
+	a.chatMarkdownForItem(c, text, origin, "")
+}
+
+// chatMarkdownForItem renders one message's Markdown. itemID names the row in
+// the diagram cache, so the same block keeps its page across frames; the
+// older entry point leaves it empty for callers without a row identity.
+func (a *App) chatMarkdownForItem(c *ui.Context, text string, origin chatFileOrigin, itemID string) {
 	box := ui.Column(c).FillWidth()
 	o := ui.Local(box, "image links", func() markdown.Options {
 		return markdown.Options{Theme: &markdown.Theme{
@@ -30,6 +37,11 @@ func (a *App) chatMarkdownFor(c *ui.Context, text string, origin chatFileOrigin)
 		}}
 	})
 	o.Theme.Font = a.fontFamily(fontBody)
+	o.Code = map[string]func(*ui.Context, *markdown.CodeBlockView){
+		"mermaid": func(c *ui.Context, b *markdown.CodeBlockView) {
+			a.chatDiagram(c, b, origin, itemID)
+		},
+	}
 	o.OnLink = func(dest string) {
 		if path, ok := imageLinkPath(dest); ok {
 			a.openChatImageLinkFrom(path, origin)
