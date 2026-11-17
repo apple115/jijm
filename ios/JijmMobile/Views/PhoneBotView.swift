@@ -1,0 +1,601 @@
+import SwiftUI
+import Textual
+
+/// The phone's Bot tab: the selected project's bot conversation, Telegram
+/// shaped. The board, goals and memory stay one tap away in sheets, and the
+/// full chat (with tool rows and approvals) is the same chat listed under
+/// 对话. `BotView` stays the iPad rail's board-first surface.
+struct PhoneBotView: View {
+    @Environment(AppModel.self) private var model
+
+    @State private var selectedID: String?
+    @State private var path: [BotChatRoute] = []
+    @State private var showBoard = false
+    @State private var showGoals = false
+    @State private var showMemory = false
+    /// A board row tapped inside the sheet: the push waits for the dismiss.
+    @State private var boardChatID: String?
+    @State private var draft = ""
+    @State private var isSending = false
+    @FocusState private var composerFocused: Bool
+
+    private var projects: [BotProject] { model.botProjects }
+
+    private var selected: BotProject? {
+        if let selectedID, let match = projects.first(where: { $0.id == selectedID }) {
+            return match
+        }
+        return projects.first
+    }
+
+    private var botChatID: String? { selected?.botChatID }
+
+    private var bubbles: [BotBubble] {
+        guard let botChatID else { return [] }
+        return BotConversation.bubbles(from: model.messages(for: botChatID))
+    }
+
+    private var trimmedDraft: String {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSend: Bool {
+        guard let botChatID, !isSending, !trimmedDraft.isEmpty else { return false }
+        return model.canSend(chatID: botChatID, hasText: true, hasImages: false)
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            VStack(spacing: 0) {
+                header
+                Hairline()
+                conversation
+                if selected != nil {
+                    composer
+                }
+            }
+            .background(Theme.background)
+            .navigationBarHidden(true)
+            .navigationDestination(for: BotChatRoute.self) { route in
+                ChatView(chatID: route.chatID)
+                    .toolbar(.visible, for: .navigationBar)
+            }
+        }
+        .tint(Theme.accent)
+        .onAppear { openSelectedChat() }
+        .onChange(of: selected?.botChatID) { _, _ in openSelectedChat() }
+        // A pushed chat takes the host subscription; popping back has to
+        // reopen the bot chat or the conversation would stop receiving rows.
+        .onChange(of: path.isEmpty) { _, empty in
+            if empty { openSelectedChat() }
+        }
+        .onChange(of: showBoard) { _, shown in
+            guard !shown, let boardChatID else { return }
+            self.boardChatID = nil
+            path.append(BotChatRoute(chatID: boardChatID))
+        }
+        .sheet(isPresented: $showBoard) {
+            if let selected {
+                BotBoardSheet(project: selected, idPrefix: "bot") { chatID in
+                    boardChatID = chatID
+                    showBoard = false
+                }
+            }
+        }
+        .sheet(isPresented: $showGoals) {
+            if let selected {
+                BotGoalsSheet(project: selected, idPrefix: "bot")
+            }
+        }
+        .sheet(isPresented: $showMemory) {
+            if let selected {
+                BotMemorySheet(project: selected, idPrefix: "bot")
+            }
+        }
+    }
+
+    private func openSelectedChat() {
+        guard let botChatID else { return }
+        Task { await model.openChat(botChatID) }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                    .frame(width: 22, height: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(botTitle)
+                        .font(Theme.text(16, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("bot.title")
+
+                    HStack(spacing: 5) {
+                        Text(selected?.projectName ?? "")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("bot.project")
+
+                        Text("·")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.faint)
+
+                        Text(botStatus)
+                            .font(Theme.text(12))
+                            .foregroundStyle(botStatus == "进行中" ? Theme.accent : Theme.muted)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("bot.status")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    BotActionPill(
+                        icon: "rectangle.grid.2x2",
+                        title: "看板",
+                        identifier: "bot.board.open",
+                        label: "打开看板",
+                        hint: "查看进行中、等你、完成和异常的对话"
+                    ) { showBoard = true }
+                    BotActionPill(
+                        icon: "target",
+                        title: "目标",
+                        identifier: "bot.goals",
+                        label: "查看目标",
+                        hint: "只读查看项目目标、计划和进度"
+                    ) { showGoals = true }
+                    BotActionPill(
+                        icon: "books.vertical",
+                        title: "记忆",
+                        identifier: "bot.memory",
+                        label: "查看记忆",
+                        hint: "只读查看项目记忆、待确认和已删除"
+                    ) { showMemory = true }
+                }
+                .fixedSize()
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            if projects.count > 1 {
+                BotProjectPicker(
+                    projects: projects,
+                    selectedID: selected?.id,
+                    showsHost: model.botShowsHostLabel,
+                    idPrefix: "bot"
+                ) { project in
+                    selectedID = project.id
+                }
+                .padding(.bottom, 2)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var botTitle: String {
+        guard let botChatID else { return "Bot" }
+        let title = model.chat(id: botChatID)?.title ?? ""
+        return title.isEmpty ? "Bot" : title
+    }
+
+    private var botStatus: String {
+        guard let selected, model.botHostOnline(selected), let botChatID else { return "离线" }
+        guard let chat = model.chat(id: botChatID) else { return "空闲" }
+        return BotPresentation.chatStatus(chat.status)
+    }
+
+    // MARK: - Conversation
+
+    @ViewBuilder
+    private var conversation: some View {
+        if projects.isEmpty {
+            ScrollView {
+                BotStateView(
+                    kind: model.connection.isReady
+                        ? .empty(
+                            title: "还没有项目 bot",
+                            detail: "桌面端为项目创建 bot 后，这里会显示对话和看板。"
+                        )
+                        : .offline,
+                    idPrefix: "bot"
+                )
+            }
+        } else if let selected {
+            if !model.botHostOnline(selected) && bubbles.isEmpty {
+                ScrollView {
+                    BotStateView(kind: .offline, idPrefix: "bot")
+                }
+            } else if bubbles.isEmpty {
+                ScrollView {
+                    BotStateView(
+                        kind: .empty(
+                            title: "和 Bot 开始对话",
+                            detail: "发出的消息会出现在这里；工具活动留在「对话」里的完整会话。"
+                        ),
+                        idPrefix: "bot"
+                    )
+                }
+            } else {
+                thread
+            }
+        }
+    }
+
+    private var thread: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    let slots = BotConversation.avatarSlots(for: bubbles)
+                    ForEach(Array(bubbles.enumerated()), id: \.element.id) { index, bubble in
+                        bubbleView(bubble, avatar: slots[index])
+                    }
+
+                    Color.clear
+                        .frame(height: 1)
+                        .id("bot.thread.bottom")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onAppear {
+                proxy.scrollTo("bot.thread.bottom", anchor: .bottom)
+            }
+            .onChange(of: bubbles.count) { _, _ in
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo("bot.thread.bottom", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    // MARK: - Bubbles
+
+    @ViewBuilder
+    private func bubbleView(_ bubble: BotBubble, avatar: BotAvatarSlot) -> some View {
+        switch bubble {
+        case .user(let message):
+            userBubble(message, avatar: avatar)
+        case .bot(let message):
+            botBubble(message, avatar: avatar)
+        case .system(let id, let text):
+            Text(text)
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.faint)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("bot.system.\(id)")
+        }
+    }
+
+    /// The text of a bubble source message. Both spoken kinds carry text; the
+    /// other kinds never reach this view.
+    private func text(of message: ChatMessage) -> String {
+        switch message.kind {
+        case .user(let text), .orchestrator(let text):
+            return text
+        default:
+            return ""
+        }
+    }
+
+    // MARK: - User bubble
+
+    private func userBubble(_ message: ChatMessage, avatar: BotAvatarSlot) -> some View {
+        let text = text(of: message)
+        return HStack(alignment: .top, spacing: 8) {
+            Spacer(minLength: 40)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                if !text.isEmpty {
+                    InlineText(markdown: text)
+                        .textual.inlineStyle(MarkdownStyle.inline)
+                        .font(Theme.text(15))
+                        .lineSpacing(4)
+                        .foregroundStyle(Theme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 10)
+                        .background(
+                            Theme.bubble,
+                            in: UnevenRoundedRectangle(
+                                topLeadingRadius: 16,
+                                bottomLeadingRadius: 16,
+                                bottomTrailingRadius: 6,
+                                topTrailingRadius: 16,
+                                style: .continuous
+                            )
+                        )
+                        .accessibilityIdentifier("bot.message.\(message.id)")
+                        .accessibilityLabel(text)
+                }
+
+                if !message.images.isEmpty {
+                    Text("\(message.images.count) 张图片")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.faint)
+                }
+
+                if let status = message.itemStatus, status != .done {
+                    Text(status.label)
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.faint)
+                }
+            }
+
+            userAvatarSlot(avatar)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    // MARK: - Bot bubble
+
+    private func botBubble(_ message: ChatMessage, avatar: BotAvatarSlot) -> some View {
+        let text = text(of: message)
+        return HStack(alignment: .top, spacing: 8) {
+            botAvatarSlot(avatar)
+
+            VStack(alignment: .leading, spacing: 4) {
+                if !text.isEmpty {
+                    MermaidMarkdownText(
+                        markdown: text,
+                        accessibilityIdentifier: "bot.message.\(message.id)"
+                    )
+                }
+
+                if !message.images.isEmpty {
+                    Text("\(message.images.count) 张图片")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.faint)
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .background(
+                Theme.surface,
+                in: UnevenRoundedRectangle(
+                    topLeadingRadius: 16,
+                    bottomLeadingRadius: 6,
+                    bottomTrailingRadius: 16,
+                    topTrailingRadius: 16,
+                    style: .continuous
+                )
+            )
+            .overlay {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 16,
+                    bottomLeadingRadius: 6,
+                    bottomTrailingRadius: 16,
+                    topTrailingRadius: 16,
+                    style: .continuous
+                )
+                .strokeBorder(Theme.line, lineWidth: 0.5)
+            }
+
+            Spacer(minLength: 56)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Avatars
+
+    @ViewBuilder
+    private func userAvatarSlot(_ slot: BotAvatarSlot) -> some View {
+        if slot == .user {
+            UserAvatar()
+        } else {
+            Color.clear
+                .frame(width: 24, height: 24)
+        }
+    }
+
+    @ViewBuilder
+    private func botAvatarSlot(_ slot: BotAvatarSlot) -> some View {
+        if slot == .bot {
+            BotAvatar()
+        } else {
+            Color.clear
+                .frame(width: 24, height: 24)
+        }
+    }
+
+    // MARK: - Composer
+
+    private var composer: some View {
+        VStack(spacing: 0) {
+            Hairline()
+
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(composerPlaceholder, text: $draft, axis: .vertical)
+                    .font(Theme.text(15))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1...4)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        Theme.surface,
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Theme.line, lineWidth: 0.5)
+                    }
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .onSubmit(send)
+                    .accessibilityIdentifier("bot.composer")
+                    .accessibilityLabel("给 Bot 发消息")
+
+                Button(action: send) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(canSend ? .white : Theme.faint)
+                        .frame(width: 34, height: 34)
+                        .background(canSend ? Theme.accent : Theme.raise, in: Circle())
+                        .overlay {
+                            Circle().strokeBorder(Theme.line, lineWidth: 0.5)
+                        }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .accessibilityIdentifier("bot.composer.send")
+                .accessibilityLabel("发送")
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+        }
+        .background(Theme.background)
+    }
+
+    private var composerPlaceholder: String {
+        guard let botChatID else { return "没有项目 bot" }
+        if model.canSend(chatID: botChatID, hasText: true, hasImages: false) {
+            return "给 Bot 发消息…"
+        }
+        return model.composerPlaceholder(chatID: botChatID)
+    }
+
+    private func send() {
+        guard let botChatID, canSend else { return }
+        let text = trimmedDraft
+        draft = ""
+        isSending = true
+        Task {
+            // Sending from another surface (or after a pushed chat closed the
+            // subscription) must not leave the reply without a listener.
+            await model.openChat(botChatID)
+            let sent = await model.send(text, chatID: botChatID)
+            if !sent && draft.isEmpty {
+                draft = text
+            }
+            isSending = false
+        }
+    }
+
+    // MARK: - Board sheet
+}
+
+/// The bot 24 pt mark at the start of a run of its messages.
+private struct BotAvatar: View {
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Theme.accent)
+            .frame(width: 24, height: 24)
+            .background(Theme.accentSoft, in: Circle())
+            .overlay {
+                Circle().strokeBorder(Theme.line, lineWidth: 0.5)
+            }
+            .accessibilityLabel("Bot")
+            .accessibilityIdentifier("bot.avatar.bot")
+    }
+}
+
+/// The person avatar, matching the desktop: a 24 pt circle with the short
+/// account mark, and the full name for VoiceOver.
+private struct UserAvatar: View {
+    var body: some View {
+        Text("a115")
+            .font(Theme.mono(9, weight: .medium))
+            .foregroundStyle(Theme.muted)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(width: 24, height: 24)
+            .background(Theme.raise, in: Circle())
+            .overlay {
+                Circle().strokeBorder(Theme.line, lineWidth: 0.5)
+            }
+            .accessibilityLabel("apple115")
+            .accessibilityIdentifier("bot.avatar.user")
+    }
+}
+
+/// The board sheet keeps the board identifiers the phone page always had:
+/// `bot.board`, the four `bot.group.*` headings and each `bot.row.*`. A row
+/// reports the chat it wants and lets the presenting page push it after the
+/// sheet is gone.
+struct BotBoardSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    let project: BotProject
+    let idPrefix: String
+    var onOpen: (String) -> Void
+
+    private var state: BotBoardState { model.botBoardState(project) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                content
+                    .padding(.top, 4)
+                    .padding(.bottom, 24)
+            }
+            .background(Theme.background)
+            .navigationTitle("看板")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(idPrefix).board.close")
+                    .accessibilityLabel("关闭")
+                }
+            }
+            .refreshable { await model.refreshBotBoard(project) }
+            .task { await model.refreshBotBoard(project) }
+        }
+        .tint(Theme.accent)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !model.botHostOnline(project) && state.board == nil {
+                BotStateView(kind: .offline, idPrefix: idPrefix)
+            } else if let error = state.error, !state.loaded {
+                BotStateView(kind: .error(error), idPrefix: idPrefix) {
+                    Task { await model.refreshBotBoard(project) }
+                }
+            } else if !state.loaded {
+                BotStateView(kind: .loading, idPrefix: idPrefix)
+            } else if let board = state.board {
+                if board.rowCount == 0 {
+                    BotStateView(
+                        kind: .empty(
+                            title: "看板还是空的",
+                            detail: "bot 派活后，进行中、等你、完成和异常都会出现在这里。"
+                        ),
+                        idPrefix: idPrefix
+                    )
+                } else {
+                    if !model.botHostOnline(project) {
+                        BotStateView(kind: .offline, idPrefix: idPrefix)
+                    }
+
+                    BotBoardSections(board: board, idPrefix: idPrefix, now: Date()) { chatID in
+                        onOpen(chatID)
+                    }
+                }
+            }
+        }
+    }
+}

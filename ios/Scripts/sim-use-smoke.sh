@@ -751,21 +751,36 @@ pass "all filter restored"
 
 # MARK: - Project bot
 
-step "Bot tab: board, goals, memory and the bot conversation"
+step "Bot tab: conversation, board, goals and memory"
 tap_id "tab.bot"
-wait_for_id "bot.board"
+wait_for_id "bot.message.bot-ds-summary"
 describe
 assert_id "tab.bot"
-# Two project bots exist, so the page opens on the picker. Select jijm
-# explicitly: this also proves the picker switches the page's project.
+# Two project bots exist, so the page opens on the design-system bot. Select
+# jijm explicitly: this also proves the picker switches the conversation.
 assert_id "bot.project.pick.jijm"
 tap_id "bot.project.pick.jijm"
-wait_for_id "bot.row.refine-workspace"
+wait_for_id "bot.message.bot-jijm-summary"
 describe
 assert_id "bot.title"
 assert_label "bot.title" "Bot"
 assert_id "bot.project"
 assert_label "bot.project" "jijm"
+# The page is a conversation: bot bubbles on the left and no tool rows.
+assert_id "bot.message.bot-jijm-summary"
+assert_id "bot.message.bot-jijm-report"
+assert_id "bot.avatar.bot"
+if find_id_prefix "chat.tool."; then
+    fail "the Bot conversation drew a tool row"
+fi
+pass "the bot conversation shows bubbles and no tool rows"
+shot "bot-conversation.png"
+
+step "Bot board sheet"
+tap_id "bot.board.open"
+wait_for_id "bot.board"
+describe
+assert_id "bot.board.close"
 assert_id "bot.group.running"
 assert_label "bot.group.running" "进行中"
 assert_label "bot.group.running" "2"
@@ -790,14 +805,15 @@ assert_label "bot.row.flaky-deploy" "异常"
 pass "four board groups with the fixture's rows"
 shot "bot.png"
 
-# A row is a jump into this tab's own stack; Back returns to the board.
+# A board row closes the sheet and pushes its chat on this tab's own stack.
 tap_id "bot.row.refine-workspace"
+wait_for_id "chat.title"
 describe
 assert_label "chat.title" "Refine the workspace"
 tap_id "chat.back"
+wait_for_id "bot.message.bot-jijm-summary"
 describe
-assert_id "bot.board"
-assert_id "bot.row.refine-workspace"
+assert_id "bot.message.bot-jijm-summary"
 pass "a board row opened its chat inside the Bot tab and back returned"
 
 step "Bot goals sheet"
@@ -862,16 +878,28 @@ describe
 assert_absent "bot.memory.close"
 assert_absent "bot.memory.filter.all"
 assert_absent "bot.memory.row.entry-m-jijm-01"
-assert_id "bot.board"
+assert_id "bot.message.bot-jijm-summary"
 
-step "Open the bot conversation"
-tap_id "bot.chat.open"
+step "Send from the Bot conversation"
+# Digits first: the simulator may auto-capitalize a leading letter, and this
+# check must stay deterministic on every host.
+BOT_REPLY_TEXT="123 bot reply"
+tap_id "bot.composer"
+sleep 0.7
+simu type "$BOT_REPLY_TEXT" || true
+sleep 0.7
 describe
-assert_label "chat.title" "Bot"
-tap_id "chat.back"
+assert_value_contains "bot.composer" "$BOT_REPLY_TEXT"
+tap_id "bot.composer.send"
+wait_for_label "$BOT_REPLY_TEXT"
+wait_for_label "$FIXTURE_REPLY"
 describe
-assert_id "bot.board"
-pass "the bot conversation opened from the board header"
+assert_any_label "$BOT_REPLY_TEXT"
+assert_any_label "$FIXTURE_REPLY"
+wait_for_id "bot.avatar.user"
+assert_id "bot.avatar.bot"
+pass "the Bot page sent through the chat channel and drew both avatars"
+shot "bot-reply.png"
 
 tap_id "tab.chats"
 describe

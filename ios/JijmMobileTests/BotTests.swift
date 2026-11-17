@@ -337,6 +337,102 @@ final class BotTests: XCTestCase {
         XCTAssertEqual(harness.fake.openedChats, ["bot-jijm"])
     }
 
+    // MARK: - Phone conversation
+
+    func testBotConversationKeepsOnlyConversationRows() {
+        let messages: [ChatMessage] = [
+            ChatMessage(id: "date", kind: .date("今天")),
+            ChatMessage(id: "user", kind: .user("看板怎么样？")),
+            ChatMessage(id: "tool", kind: .tool(summary: "bash", detail: "ls")),
+            ChatMessage(id: "bot", kind: .orchestrator("两个等你处理，一个异常。")),
+            ChatMessage(id: "run", kind: .runCard(runID: "t7")),
+            ChatMessage(id: "system", kind: .system("已停止")),
+            ChatMessage(
+                id: "approval-pending",
+                kind: .approval(command: "rm -rf build", hint: ""),
+                permissionState: .pending
+            ),
+            ChatMessage(
+                id: "approval-done",
+                kind: .approval(command: "ls", hint: ""),
+                permissionState: .allowed
+            ),
+            ChatMessage(id: "question-pending", kind: .question, permissionState: .pending)
+        ]
+
+        let bubbles = BotConversation.bubbles(from: messages)
+
+        // Tool calls, work rows and settled cards never reach the Bot page.
+        XCTAssertEqual(bubbles.map(\.id), [
+            "date", "user", "bot", "system",
+            "approval-pending.pending", "question-pending.pending"
+        ])
+        guard case .user(let user) = bubbles[1] else {
+            return XCTFail("the person message must stay a right-hand bubble")
+        }
+        XCTAssertEqual(user.id, "user")
+        guard case .bot(let bot) = bubbles[2] else {
+            return XCTFail("the bot message must stay a left-hand bubble")
+        }
+        XCTAssertEqual(bot.id, "bot")
+        guard case .system(_, let notice) = bubbles[4] else {
+            return XCTFail("a pending approval must become a centered notice")
+        }
+        XCTAssertTrue(notice.contains("审批"))
+    }
+
+    func testBotConversationHidesEveryWorkOnlyThread() {
+        let bubbles = BotConversation.bubbles(from: [
+            ChatMessage(id: "tool", kind: .tool(summary: "bash", detail: "ls")),
+            ChatMessage(id: "run", kind: .runCard(runID: "t7"))
+        ])
+        XCTAssertTrue(bubbles.isEmpty)
+    }
+
+    func testBotConversationAvatarsStartEachRun() {
+        let messages: [ChatMessage] = [
+            ChatMessage(id: "u1", kind: .user("one")),
+            ChatMessage(id: "u2", kind: .user("two")),
+            ChatMessage(id: "b1", kind: .orchestrator("a")),
+            ChatMessage(id: "b2", kind: .orchestrator("b")),
+            ChatMessage(id: "s", kind: .system("note")),
+            ChatMessage(id: "u3", kind: .user("three"))
+        ]
+
+        let bubbles = BotConversation.bubbles(from: messages)
+        XCTAssertEqual(BotConversation.avatarSlots(for: bubbles), [
+            .user, .userSpace, .bot, .botSpace, .none, .user
+        ])
+    }
+
+    func testPhoneTabsPutBotFirstAndKeepChatsSelected() {
+        XCTAssertEqual(RootTab.allCases, [.bot, .chats, .computer, .settings])
+        XCTAssertEqual(
+            RootTab.allCases.map(\.accessibilityID),
+            ["tab.bot", "tab.chats", "tab.computer", "tab.settings"]
+        )
+        XCTAssertEqual(RootTab.defaultPhoneSelection, .chats)
+    }
+
+    @MainActor
+    func testBotConversationSendsThroughTheChatChannel() async {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        harness.becomeReady()
+        harness.pushChats()
+        let project = try! XCTUnwrap(harness.model.botProjects.first { $0.projectID == "jijm" })
+
+        await harness.model.openBotChat(project)
+        let sent = await harness.model.send("看板怎么样？", chatID: project.botChatID)
+
+        // The Bot page has no second network path: it reuses chat.open and
+        // chat.send against the same bot chat the 对话 tab lists.
+        XCTAssertTrue(sent)
+        XCTAssertEqual(harness.fake.sent.count, 1)
+        XCTAssertEqual(harness.fake.sent.first?.chatID, "bot-jijm")
+        XCTAssertEqual(harness.fake.sent.first?.text, "看板怎么样？")
+    }
+
     // MARK: - Helpers
 
     /// One ready app model with a paired host's chats: two project bots and

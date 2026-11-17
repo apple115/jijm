@@ -106,7 +106,7 @@ enum BotPresentation {
 // MARK: - Shared subviews
 
 /// One quiet pill used by the header's three actions.
-private struct BotActionPill: View {
+struct BotActionPill: View {
     let icon: String
     let title: String
     let identifier: String

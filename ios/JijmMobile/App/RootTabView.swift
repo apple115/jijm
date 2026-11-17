@@ -1,47 +1,58 @@
 import SwiftUI
 
-enum RootTab: Hashable {
-    case chats
+enum RootTab: Hashable, CaseIterable {
     case bot
+    case chats
     case computer
     case settings
+
+    /// The phone opening tab stays 对话 even though Bot is first in the bar.
+    static let defaultPhoneSelection: RootTab = .chats
+
+    var title: String {
+        switch self {
+        case .bot: return "Bot"
+        case .chats: return "对话"
+        case .computer: return "电脑"
+        case .settings: return "设置"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .bot: return "sparkles"
+        case .chats: return "bubble.left"
+        case .computer: return "display"
+        case .settings: return "gearshape"
+        }
+    }
+
+    var accessibilityID: String {
+        switch self {
+        case .bot: return "tab.bot"
+        case .chats: return "tab.chats"
+        case .computer: return "tab.computer"
+        case .settings: return "tab.settings"
+        }
+    }
 }
 
 struct RootTabView: View {
     @Environment(AppModel.self) private var model
-    @State private var selection: RootTab = .chats
+    @State private var selection: RootTab = RootTab.defaultPhoneSelection
     @State private var openChatID: String?
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
         TabView(selection: $selection) {
-            ChatsTab(openChatID: $openChatID)
-                .tabItem {
-                    Label("对话", systemImage: "bubble.left")
-                        .accessibilityIdentifier("tab.chats")
-                }
-                .tag(RootTab.chats)
-
-            BotView()
-                .tabItem {
-                    Label("Bot", systemImage: "sparkles")
-                        .accessibilityIdentifier("tab.bot")
-                }
-                .tag(RootTab.bot)
-
-            ComputerTab()
-                .tabItem {
-                    Label("电脑", systemImage: "display")
-                        .accessibilityIdentifier("tab.computer")
-                }
-                .tag(RootTab.computer)
-
-            SettingsView()
-                .tabItem {
-                    Label("设置", systemImage: "gearshape")
-                        .accessibilityIdentifier("tab.settings")
-                }
-                .tag(RootTab.settings)
+            ForEach(RootTab.allCases, id: \.self) { tab in
+                tabContent(tab)
+                    .tabItem {
+                        Label(tab.title, systemImage: tab.systemImage)
+                            .accessibilityIdentifier(tab.accessibilityID)
+                    }
+                    .tag(tab)
+            }
         }
         .tint(Theme.accent)
         .toolbarBackground(Theme.background, for: .tabBar)
@@ -75,6 +86,18 @@ struct RootTabView: View {
         .onChange(of: notifications.pendingChatID) { _, chatID in
             openChat(fromNotification: chatID)
             notifications.pendingChatID = nil
+        }
+    }
+
+    /// The phone root iterates `RootTab.allCases`, so the enum declares the
+    /// tab order once and the bar cannot drift from it.
+    @ViewBuilder
+    private func tabContent(_ tab: RootTab) -> some View {
+        switch tab {
+        case .bot: PhoneBotView()
+        case .chats: ChatsTab(openChatID: $openChatID)
+        case .computer: ComputerTab()
+        case .settings: SettingsView()
         }
     }
 
