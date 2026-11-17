@@ -426,10 +426,11 @@ const (
 	projectHostUnpairedModalTip   = "绑定的 host 不在已配对列表中（可能已重装），新消息会一直排队；用侧边栏右键更换 host"
 )
 
-// sidebarProjectRow is one project: the row that selects it. Clicking the
-// row selects the project and opens the group; a new chat in it lives in
-// the row's context menu (and Cmd+N follows the active project), so the
-// sidebar keeps one sheet icon on its title row instead of one per project.
+// sidebarProjectRow is one project: the row that selects it. A row with
+// chats carries its own disclosure at the leading edge; the rest of the row
+// selects the project and opens the group, and a new chat in it lives in the
+// row's context menu (and Cmd+N follows the active project), so the sidebar
+// keeps one sheet icon on its title row instead of one per project.
 func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats bool) {
 	t := c.Theme()
 	state := a.sidebarView()
@@ -448,6 +449,15 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 		(strings.TrimSpace(p.HostID) == "" || strings.TrimSpace(p.HostID) == localID)
 	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(2).AlignItems(ui.Center)
 	row.Children(func() {
+		// The disclosure is its own small button beside the name, so folding
+		// the group never selects the project and selecting it always opens.
+		// A project without chats keeps an empty cell so every name starts at
+		// the same place.
+		if hasChats {
+			a.sidebarProjectDisclosure(c, p, expanded)
+		} else {
+			ui.Box(c).Width(sidebarIconCell).Height(sidebarRowHeight).Shrink(0)
+		}
 		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Height(sidebarRowHeight).Padding(0, 8).Radius(6).Gap(6).
 			Label("sidebar project " + p.Name).Tooltip(rowTip).Children(func() {
 			_, weight := sidebarRowLook(t, selected, false)
@@ -507,6 +517,32 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 			a.selectProject(p.ID)
 		}
 	})
+}
+
+// sidebarProjectDisclosure is the project row's leading fold control: one
+// small chevron, down while the group is open and right while it is folded,
+// in the row's muted ink. It is a separate button from the row itself, so a
+// click folds the group without selecting the project.
+func (a *App) sidebarProjectDisclosure(c *ui.Context, p Project, expanded bool) {
+	t := c.Theme()
+	state := a.sidebarView()
+	tip := "折叠项目"
+	if !expanded {
+		tip = "展开项目"
+	}
+	b := ui.ButtonBase(c).Width(sidebarIconCell).Height(22).Radius(4).Center().
+		Label("sidebar project disclosure " + p.Name).Tooltip(tip).Children(func() {
+		// The one glyph turns rather than swapping, so the control keeps its
+		// position and reads the same open and closed.
+		ui.Icon(c, iconChevronDown).FontSize(10).TextColor(t.TextMuted).Shrink(0).
+			Rotate(chatDisclosureAngle(expanded))
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		state.collapsed[p.ID] = expanded
+	}
 }
 
 // sidebarHostChip is the project row's local-machine chip: the plug and the
