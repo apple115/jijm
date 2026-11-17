@@ -15,6 +15,7 @@ import (
 type diagramViewState struct {
 	open          bool
 	request       uint64
+	key           diagramKey
 	chatID        string
 	code          string
 	lang          string
@@ -28,9 +29,10 @@ type diagramViewState struct {
 	off           []func()
 }
 
-// openDiagramView starts the enlarged view. The block stays in the message;
-// this view renders the same source once more at the window width.
-func (a *App) openDiagramView(code, lang, chatID string) {
+// openDiagramView starts the enlarged view. The block keeps its room in the
+// message, but its inline page is left out while this view shows it: a live
+// page there would paint over the dialog and read as a second rendering.
+func (a *App) openDiagramView(code, lang string, key diagramKey) {
 	if strings.TrimSpace(code) == "" {
 		return
 	}
@@ -38,7 +40,8 @@ func (a *App) openDiagramView(code, lang, chatID string) {
 	v := &a.diagramModal
 	v.request++
 	v.open = true
-	v.chatID = chatID
+	v.key = key
+	v.chatID = key.chatID
 	v.code = code
 	v.lang = lang
 }

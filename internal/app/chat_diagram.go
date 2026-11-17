@@ -69,6 +69,14 @@ type diagramKey struct {
 	width  int
 }
 
+// sameDiagram reports whether k names the same block and source as o, whatever
+// theme or width either was rendered at. The enlarged view keeps the key of
+// the inline entry it came from, so a theme or width change under it still
+// hides that entry while it shows.
+func (k diagramKey) sameDiagram(o diagramKey) bool {
+	return k.chatID == o.chatID && k.itemID == o.itemID && k.block == o.block && k.code == o.code
+}
+
 type diagramEntry struct {
 	key    diagramKey
 	pane   diagramPane
@@ -338,14 +346,22 @@ func (a *App) diagramElement(c *ui.Context, b *markdown.CodeBlockView, e *diagra
 			ui.Text(c, b.Language).FontSize(textSize(textInterface, 0) * 0.85).TextColor(t.TextMuted).Unselectable()
 			ui.Spacer(c)
 			iconButton(c, iconExpand, "expand diagram", "放大图表", false, func() {
-				a.openDiagramView(b.Code(), b.Language, e.key.chatID)
+				a.openDiagramView(b.Code(), b.Language, e.key)
 			})
 			b.CopyButton(c)
 		})
 		ui.Column(c).FillWidth().Padding(6).Radius(radius).
 			Background(t.Text.Alpha(0.06)).Border(1, t.Text.Alpha(0.12)).
 			Children(func() {
-				e.pane.Element(c).Height(e.height).FillWidth().Label("Mermaid diagram")
+				if a.diagramModal.open && a.diagramModal.key.sameDiagram(e.key) {
+					// The enlarged view shows this block. Keep the same
+					// room, but leave its page out: a live page there paints
+					// over the dialog and reads as the same diagram rendered
+					// twice.
+					ui.Box(c).Height(e.height).FillWidth()
+				} else {
+					e.pane.Element(c).Height(e.height).FillWidth().Label("Mermaid diagram")
+				}
 			})
 	})
 }
