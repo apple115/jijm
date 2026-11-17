@@ -314,7 +314,8 @@ func appendBotAssistantText(reply *strings.Builder, raw json.RawMessage) {
 		return
 	}
 	var msg sdkMessage
-	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type != "assistant" || msg.Message == nil {
+	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type != "assistant" || msg.Message == nil ||
+		msg.subagent() {
 		return
 	}
 	for _, block := range decodeBlocks(msg.Message.Content) {

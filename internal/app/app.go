@@ -106,6 +106,11 @@ type ChatItem struct {
 	// as it is appended; a replayed one keeps the session's timestamp. It
 	// is zero for rows that predate the field or were assembled in memory.
 	Time time.Time
+	// Subagent marks a row a subagent produced inside a Task/Agent call.
+	// The row stays in the chat and its document so replay and the model's
+	// record are untouched, but the conversation view folds it away
+	// (chat_rows.go) and it never becomes a Bot run's reply.
+	Subagent bool
 
 	// Images are the pictures attached to a person's message. They live in
 	// memory only: never in settings, the chats document or the transcript.

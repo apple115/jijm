@@ -51,29 +51,56 @@ func chatRowsAndKeys(items []ChatItem) (rows []chatRow, keys []string) {
 	keys = make([]string, 0, len(items))
 	noted := -1 // the index the previous group scan already looked at
 	for i := 0; i < len(items); {
-		if noted != i {
-			noteRowItem(i)
-			noted = i
+		// A subagent row stays in the chat and its document but never
+		// becomes a conversation row, so the view and its search skip it.
+		for i < len(items) {
+			if noted != i {
+				noteRowItem(i)
+				noted = i
+			}
+			if !items[i].Subagent {
+				break
+			}
+			i++
+		}
+		if i >= len(items) {
+			break
 		}
 		start := i
 		i++
-		var status toolRunStatus
+		var tools []ChatItem
 		if items[start].Kind == ChatTool {
-			status.add(items[start])
-			for i < len(items) {
-				noteRowItem(i)
-				noted = i
-				if items[i].Kind != ChatTool {
+			first := items[start]
+			for {
+				for i < len(items) {
+					if noted != i {
+						noteRowItem(i)
+						noted = i
+					}
+					if !items[i].Subagent {
+						break
+					}
+					i++
+				}
+				if i >= len(items) || items[i].Kind != ChatTool {
 					break
 				}
-				status.add(items[i])
+				if tools == nil {
+					tools = append(tools, first)
+				}
+				tools = append(tools, items[i])
 				i++
 			}
 		}
-		if i-start == 1 {
-			rows = append(rows, chatRow{item: items[start]})
+		if len(tools) > 0 {
+			var status toolRunStatus
+			for _, tool := range tools {
+				status.add(tool)
+			}
+			rows = append(rows, chatRow{tools: tools, status: status})
 		} else {
-			rows = append(rows, chatRow{tools: items[start:i], status: status})
+			// A lone tool call stays a normal row.
+			rows = append(rows, chatRow{item: items[start]})
 		}
 		keys = append(keys, items[start].ID)
 	}
@@ -139,10 +166,22 @@ func sameChatItems(a, b []ChatItem) bool {
 func chatRowKey(items []ChatItem, index int) string {
 	row := 0
 	for i := 0; i < len(items); {
+		for i < len(items) && items[i].Subagent {
+			i++
+		}
+		if i >= len(items) {
+			return ""
+		}
 		start := i
 		if items[i].Kind == ChatTool {
 			i++
-			for i < len(items) && items[i].Kind == ChatTool {
+			for {
+				for i < len(items) && items[i].Subagent {
+					i++
+				}
+				if i >= len(items) || items[i].Kind != ChatTool {
+					break
+				}
 				i++
 			}
 		} else {
@@ -206,7 +245,7 @@ func toolGroupStatus(tools []ChatItem) (running, failed, unknown bool) {
 func chatToolKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
 	for _, item := range items {
-		if item.Kind == ChatTool {
+		if item.Kind == ChatTool && !item.Subagent {
 			keys[item.ID] = true
 		}
 	}
@@ -218,7 +257,7 @@ func chatToolKeys(items []ChatItem) map[string]bool {
 func assistantItemKeys(items []ChatItem) map[string]bool {
 	keys := make(map[string]bool)
 	for _, item := range items {
-		if item.Kind == ChatAssistant {
+		if item.Kind == ChatAssistant && !item.Subagent {
 			keys[item.ID] = true
 		}
 	}

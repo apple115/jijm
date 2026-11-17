@@ -102,6 +102,9 @@ func chatItemFromDoc(id string, item *doc.Item) ChatItem {
 	if value, ok := docBoolField(item, "undelivered"); ok {
 		out.Undelivered = value
 	}
+	if value, ok := docBoolField(item, "subagent"); ok {
+		out.Subagent = value
+	}
 	if item.Exec != nil {
 		out.ExecState = item.Exec.State
 		out.ExecAttempt = item.Exec.Attempt
@@ -540,6 +543,11 @@ func chatItemDocFields(item ChatItem) map[string]any {
 	}
 	if item.Undelivered {
 		fields["undelivered"] = true
+	}
+	if item.Subagent {
+		// The row is kept; the tag tells every view it belongs to a
+		// subagent's conversation.
+		fields["subagent"] = true
 	}
 	return fields
 }

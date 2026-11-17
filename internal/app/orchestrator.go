@@ -1231,12 +1231,13 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 			return
 		}
 		c.orchWorking = true
+		subagent := msg.subagent()
 		for i, block := range decodeBlocks(msg.Message.Content) {
 			switch block.Type {
 			case "text":
-				a.appendAssistantFor(c, fmt.Sprintf("as:%s:%d", msg.UUID, i), block.Text)
+				a.appendAssistantItemFor(c, fmt.Sprintf("as:%s:%d", msg.UUID, i), block.Text, subagent)
 			case "tool_use":
-				a.appendToolFor(c, block.ID, block.Name, block.Input)
+				a.appendToolItemFor(c, block.ID, block.Name, block.Input, subagent)
 			}
 		}
 	case "user":
@@ -1286,6 +1287,12 @@ func (a *App) appendAssistant(id, text string) {
 }
 
 func (a *App) appendAssistantFor(c *chatState, id, text string) {
+	a.appendAssistantItemFor(c, id, text, false)
+}
+
+// appendAssistantItemFor is appendAssistantFor with the row's origin: a
+// subagent's narration is kept and tagged, never dropped.
+func (a *App) appendAssistantItemFor(c *chatState, id, text string, subagent bool) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
@@ -1301,6 +1308,10 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 			filesChanged := !sameChatFileRefs(c.items[i].Files, files)
 			c.items[i].Text = text
 			c.items[i].Files = files
+			// An id is the SDK message uuid plus its block index, so a row
+			// never changes origin. Keeping the mark is harmless and makes a
+			// duplicate subagent frame stay hidden.
+			c.items[i].Subagent = c.items[i].Subagent || subagent
 			if textChanged {
 				a.persistChatText(c, c.items[i], text)
 			}
@@ -1314,7 +1325,7 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 			return
 		}
 	}
-	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text})
+	a.appendChatItem(c, ChatItem{ID: id, Kind: ChatAssistant, Text: text, Subagent: subagent})
 }
 
 func (a *App) appendTool(id, name string, input json.RawMessage) {
@@ -1324,6 +1335,12 @@ func (a *App) appendTool(id, name string, input json.RawMessage) {
 }
 
 func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage) {
+	a.appendToolItemFor(c, id, name, input, false)
+}
+
+// appendToolItemFor is appendToolFor with the row's origin. A subagent's
+// tool call is kept and tagged so the view can leave it out.
+func (a *App) appendToolItemFor(c *chatState, id, name string, input json.RawMessage, subagent bool) {
 	if name == "" {
 		name = "tool"
 	}
@@ -1334,6 +1351,7 @@ func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage
 	itemID := "tool:" + id
 	for i := range c.items {
 		if c.items[i].ID == itemID {
+			c.items[i].Subagent = c.items[i].Subagent || subagent
 			return
 		}
 	}
@@ -1344,6 +1362,7 @@ func (a *App) appendToolFor(c *chatState, id, name string, input json.RawMessage
 		ToolDetail: toolCommand(name, input),
 		ToolInput:  input,
 		Files:      chatToolFiles(name, input),
+		Subagent:   subagent,
 	})
 }
 
@@ -1527,6 +1546,20 @@ type sdkMessage struct {
 	Error         string          `json:"error"`
 	Content       string          `json:"content"`
 	Model         string          `json:"model"`
+	// ParentToolUseID is non-null on a frame a subagent produced inside the
+	// Task/Agent call with that tool_use id. The SDK's own message type
+	// documents it; the main conversation leaves it null.
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	// IsSidechain is the session transcript's spelling of the same fact.
+	// The SDK message type does not require it, but keeping it costs nothing
+	// and hides a subagent frame if a CLI build forwards it anyway.
+	IsSidechain bool `json:"isSidechain"`
+}
+
+// subagent reports whether a frame belongs to a subagent's own conversation
+// rather than the chat the person is reading.
+func (m sdkMessage) subagent() bool {
+	return m.IsSidechain || strings.TrimSpace(m.ParentToolUseID) != ""
 }
 
 type sdkMessageBody struct {
