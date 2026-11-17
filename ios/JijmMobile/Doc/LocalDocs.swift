@@ -365,6 +365,7 @@ final class LocalDocs: @unchecked Sendable {
         model: String? = nil,
         effort: String? = nil,
         mode: String? = nil,
+        role: String? = nil,
         createdAt: Int64? = nil,
         updatedAt: Int64? = nil
     ) throws {
@@ -398,6 +399,10 @@ final class LocalDocs: @unchecked Sendable {
                 payload.mode = mode
                 changed = true
             }
+            if let role, role != existing.role {
+                payload.role = role
+                changed = true
+            }
             if let updatedAt, updatedAt != existing.updatedAt {
                 payload.updatedAt = updatedAt
                 changed = true
@@ -417,6 +422,7 @@ final class LocalDocs: @unchecked Sendable {
         payload.model = model ?? ""
         payload.effort = effort ?? ""
         payload.mode = mode ?? ""
+        payload.role = role
         payload.createdAt = created
         payload.updatedAt = updatedAt ?? created
         try appendWorkspaceOp("chat.upsert", payload)

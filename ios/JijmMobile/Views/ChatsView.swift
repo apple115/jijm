@@ -57,7 +57,7 @@ struct ChatsView: View {
                     }
 
                     if visibleChats.isEmpty {
-                        if model.chats.isEmpty {
+                        if model.visibleChats(searchText: "", filter: .all).isEmpty {
                             if model.connection.isReady {
                                 noChatsState
                             } else {

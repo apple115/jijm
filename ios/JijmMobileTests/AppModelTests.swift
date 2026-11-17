@@ -666,6 +666,111 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.visibleChats(searchText: "", filter: jijm).map(\.id), ["a"])
     }
 
+    /// The project bot's chat is the Bot tab's conversation, never an
+    /// ordinary row: the list, its project filter, its counts and search all
+    /// leave it out while work and user chats stay.
+    func testVisibleChatsExcludesBotRole() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "bot",
+                status: "idle", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "work-jijm", title: "Refine", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 1_000,
+                preview: "work", status: "running", role: "work", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "plain", title: "Plain", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 2_000,
+                preview: "plain", status: "idle"
+            )
+        ])))
+        let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
+
+        XCTAssertEqual(
+            model.visibleChats(searchText: "", filter: .all).map(\.id),
+            ["work-jijm", "plain"]
+        )
+        XCTAssertEqual(
+            model.visibleChats(searchText: "", filter: jijm).map(\.id),
+            ["work-jijm", "plain"]
+        )
+        XCTAssertTrue(
+            model.visibleChats(searchText: "项目经理", filter: .all).isEmpty,
+            "a search must not surface the bot conversation"
+        )
+        XCTAssertEqual(model.count(for: .all), 2)
+        XCTAssertEqual(model.count(for: jijm), 2)
+        XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
+    }
+
+    /// A relaunch restores the cached workspace before any chats event. The
+    /// persisted role keeps the bot row out of the list, and the Bot tab can
+    /// still resolve its conversation from the same cache.
+    func testBotChatStaysOutOfListAfterRelaunchWithoutChatsEvent() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "bot",
+                status: "idle", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "work-jijm", title: "Refine", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now) - 1_000,
+                preview: "work", status: "running", role: "work", botID: "jijm"
+            )
+        ])))
+        XCTAssertEqual(
+            model.visibleChats(searchText: "", filter: .all).map(\.id),
+            ["work-jijm"]
+        )
+
+        let relaunched = AppModel(
+            client: FakeJijmClient(),
+            now: { [unowned self] in self.now },
+            calendar: calendar,
+            docs: docs
+        )
+
+        XCTAssertEqual(relaunched.chats.map(\.id).sorted(), ["bot-jijm", "work-jijm"])
+        XCTAssertEqual(
+            relaunched.visibleChats(searchText: "", filter: .all).map(\.id),
+            ["work-jijm"],
+            "role restored from the local document must not flash the bot row"
+        )
+        XCTAssertEqual(
+            relaunched.botProjects.map(\.botChatID), ["bot-jijm"],
+            "the Bot tab still opens the same cached conversation"
+        )
+        XCTAssertTrue(relaunched.isBotChat("bot-jijm"))
+        XCTAssertFalse(relaunched.isBotChat("work-jijm"))
+    }
+
+    /// An older or restarted host can omit the additive role field. What the
+    /// phone already learned stays in force instead of revealing the row.
+    func testRoleLessChatsEventKeepsTheBotRowHidden() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "bot",
+                status: "idle", role: "bot", botID: "jijm"
+            )
+        ])))
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "bot",
+                status: "idle"
+            )
+        ])))
+
+        XCTAssertTrue(model.visibleChats(searchText: "", filter: .all).isEmpty)
+        XCTAssertEqual(model.count(for: .all), 0)
+        XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
+    }
+
     /// A remote-deleted chat stays in the list as a read-only copy, cannot
     /// send, and leaves only when the person clears the local copy.
     func testRemoteDeletedChatStaysInListReadOnlyThenClears() async throws {

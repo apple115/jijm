@@ -675,6 +675,14 @@ final class AppModel {
     private func restoreFromDocs() {
         guard let docs else { return }
         let snapshot = docs.workspaceSnapshot()
+        // The host's role travels in the shared workspace. Restoring it here
+        // keeps a bot conversation out of the ordinary list on the very first
+        // frame, before any live chats event can arrive.
+        botChatIDs = Set(
+            snapshot.chats
+                .filter { !$0.value.deleted && $0.value.role == "bot" }
+                .map(\.key)
+        )
 
         projects = snapshot.projects
             .filter { !$0.value.deleted }
@@ -1026,6 +1034,8 @@ final class AppModel {
         }
         if let docs {
             for dto in dtos {
+                let role = dto.role?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let wireRole = (role?.isEmpty == false) ? role : nil
                 do {
                     // A row this phone has not stored yet is bound to the host
                     // that delivered it; an existing row keeps its host.
@@ -1034,12 +1044,27 @@ final class AppModel {
                         title: dto.title,
                         projectID: dto.projectID,
                         hostID: hostID,
+                        role: wireRole,
                         updatedAt: dto.updatedMS
                     )
                     localDocsWriteFailed = false
                 } catch {
                     noteLocalDocsWriteFailure()
                 }
+            }
+        }
+        // A role of bot marks the project's own chat; the Bot surface lists
+        // one entry per project from these rows. The field is additive, so an
+        // older host simply never fills it: in that case the set keeps what
+        // the phone already learned, including the role restored from the
+        // local document.
+        for dto in dtos {
+            guard let role = dto.role?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !role.isEmpty else { continue }
+            if role == "bot" {
+                botChatIDs.insert(dto.id)
+            } else {
+                botChatIDs.remove(dto.id)
             }
         }
         let current = now()
@@ -1071,17 +1096,6 @@ final class AppModel {
                 hostName: host.name,
                 hostOnline: host.online
             )
-        }
-        // A role of bot marks the project's own chat; the Bot surface lists one
-        // entry per project from these rows. The field is additive, so an
-        // older host simply never fills it.
-        for dto in dtos {
-            guard let role = dto.role, !role.isEmpty else { continue }
-            if role == "bot" {
-                botChatIDs.insert(dto.id)
-            } else {
-                botChatIDs.remove(dto.id)
-            }
         }
         notifyNewAttention(mapped)
         if pool != nil {
@@ -1874,12 +1888,25 @@ final class AppModel {
     }
 
     func count(for filter: ChatFilter) -> Int {
-        chats.filter { matches(filter: filter, chat: $0) }.count
+        chats.filter {
+            !botChatIDs.contains($0.id) && matches(filter: filter, chat: $0)
+        }.count
+    }
+
+    /// True for the project bot's own conversation. The Bot tab owns it; the
+    /// ordinary list, its counts and its search leave it out.
+    func isBotChat(_ chatID: String) -> Bool {
+        if botChatIDs.contains(chatID) { return true }
+        return (docs?.workspaceSnapshot().chats[chatID]?.role ?? "") == "bot"
     }
 
     func visibleChats(searchText: String, filter: ChatFilter) -> [ChatSummary] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return chats.filter { chat in
+            // A project bot conversation belongs to the Bot tab, never to the
+            // ordinary list. The row stays in `chats` so `botProjects` can
+            // still resolve and open it.
+            guard !botChatIDs.contains(chat.id) else { return false }
             guard matches(filter: filter, chat: chat) else { return false }
             guard !query.isEmpty else { return true }
             return chat.title.localizedCaseInsensitiveContains(query)

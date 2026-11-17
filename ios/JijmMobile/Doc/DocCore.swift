@@ -81,6 +81,7 @@ struct Payload: Codable {
     var updatedAt: Int64? = nil
     var sessionId: String? = nil
     var autoTitle: Bool? = nil
+    var role: String? = nil
     var kind: String? = nil
     var author: String? = nil
     var hlc: HLC? = nil
@@ -114,6 +115,7 @@ struct Payload: Codable {
         case updatedAt
         case sessionId
         case autoTitle
+        case role
         case kind
         case author
         case hlc
@@ -152,6 +154,7 @@ extension Payload {
         updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt)
         sessionId = try container.decodeIfPresent(String.self, forKey: .sessionId)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle)
+        role = try container.decodeIfPresent(String.self, forKey: .role)
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         author = try container.decodeIfPresent(String.self, forKey: .author)
         hlc = try container.decodeIfPresent(HLC.self, forKey: .hlc)
@@ -219,6 +222,11 @@ struct ChatMeta: Codable {
     /// exists decodes as false. This device only carries it so a snapshot
     /// re-encode cannot drop the host's eligibility flag.
     var autoTitle: Bool = false
+    /// "bot" marks a project bot conversation. The host writes it into the
+    /// shared workspace; carrying it here lets a relaunch keep the row out
+    /// of the ordinary list before the first live chats event. A missing
+    /// key stays nil and encodes as absent, matching the host's omitempty.
+    var role: String? = nil
     var deleted: Bool = false
     var fields: [String: Stamp]? = nil
 
@@ -233,6 +241,7 @@ struct ChatMeta: Codable {
         case createdAt
         case updatedAt
         case autoTitle
+        case role
         case deleted
         case fields
     }
@@ -254,6 +263,7 @@ extension ChatMeta {
         createdAt = try container.decode(Int64.self, forKey: .createdAt)
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         autoTitle = try container.decodeIfPresent(Bool.self, forKey: .autoTitle) ?? false
+        role = try container.decodeIfPresent(String.self, forKey: .role)
         deleted = try container.decode(Bool.self, forKey: .deleted)
         fields = try container.decodeIfPresent([String: Stamp].self, forKey: .fields)
     }
@@ -444,6 +454,9 @@ struct WorkspaceDoc: Codable {
         }
         if let autoTitle = payload.autoTitle, setField(&fields, "auto_title", stamp) {
             chat.autoTitle = autoTitle
+        }
+        if let role = payload.role, setField(&fields, "role", stamp) {
+            chat.role = role
         }
         if !fields.isEmpty {
             chat.fields = fields

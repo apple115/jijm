@@ -41,6 +41,9 @@ struct RootTabView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: RootTab = RootTab.defaultPhoneSelection
     @State private var openChatID: String?
+    /// A bot conversation requested by a notification. The Bot tab owns the
+    /// rows that the ordinary list hides, so the tap has to land there.
+    @State private var botChatID: String?
     @State private var notifications = AttentionNotifications.shared
 
     var body: some View {
@@ -94,7 +97,7 @@ struct RootTabView: View {
     @ViewBuilder
     private func tabContent(_ tab: RootTab) -> some View {
         switch tab {
-        case .bot: PhoneBotView()
+        case .bot: PhoneBotView(openChatID: $botChatID)
         case .chats: ChatsTab(openChatID: $openChatID)
         case .computer: ComputerTab()
         case .settings: SettingsView()
@@ -103,8 +106,16 @@ struct RootTabView: View {
 
     private func openChat(fromNotification chatID: String?) {
         guard let chatID else { return }
-        selection = .chats
-        openChatID = chatID
+        // A bot conversation has no row in 对话, so its notification opens
+        // the Bot tab and pushes the full chat there. Everything else keeps
+        // the ordinary list -> chat path.
+        if model.isBotChat(chatID) {
+            botChatID = chatID
+            selection = .bot
+        } else {
+            selection = .chats
+            openChatID = chatID
+        }
     }
 }
 

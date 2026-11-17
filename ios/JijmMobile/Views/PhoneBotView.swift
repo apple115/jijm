@@ -3,13 +3,20 @@ import Textual
 
 /// The phone's Bot tab: the selected project's bot conversation, Telegram
 /// shaped. The board, goals and memory stay one tap away in sheets, and the
-/// full chat (with tool rows and approvals) is the same chat listed under
-/// 对话. `BotView` stays the iPad rail's board-first surface.
+/// full chat (with tool rows and approvals) can be pushed from a notification.
+/// The ordinary 对话 list leaves this conversation out. `BotView` stays the
+/// iPad rail's board-first surface.
 struct PhoneBotView: View {
     @Environment(AppModel.self) private var model
+    /// A notification asked for a specific bot chat; the root clears it once
+    /// the push has been made.
+    @Binding var openChatID: String?
 
     @State private var selectedID: String?
     @State private var path: [BotChatRoute] = []
+    /// A requested chat whose project is not in `botProjects` yet. The first
+    /// projects event resolves it, so the picker and the pushed chat agree.
+    @State private var pendingChatID: String?
     @State private var showBoard = false
     @State private var showGoals = false
     @State private var showMemory = false
@@ -62,7 +69,14 @@ struct PhoneBotView: View {
             }
         }
         .tint(Theme.accent)
-        .onAppear { openSelectedChat() }
+        .onAppear {
+            openSelectedChat()
+            openRequestedChat()
+        }
+        .onChange(of: openChatID) { _, _ in openRequestedChat() }
+        // The bot list can arrive after the notification (cold start), so a
+        // requested chat waits for its project before selecting the picker.
+        .onChange(of: projects.map(\.botChatID)) { _, _ in resolvePendingChat() }
         .onChange(of: selected?.botChatID) { _, _ in openSelectedChat() }
         // A pushed chat takes the host subscription; popping back has to
         // reopen the bot chat or the conversation would stop receiving rows.
@@ -97,6 +111,25 @@ struct PhoneBotView: View {
     private func openSelectedChat() {
         guard let botChatID else { return }
         Task { await model.openChat(botChatID) }
+    }
+
+    /// A notification named this bot conversation. Select its project when
+    /// the list already has it, then push the full chat so approval and tool
+    /// rows are readable.
+    private func openRequestedChat() {
+        guard let chatID = openChatID else { return }
+        openChatID = nil
+        pendingChatID = chatID
+        resolvePendingChat()
+        path = [BotChatRoute(chatID: chatID)]
+    }
+
+    private func resolvePendingChat() {
+        guard let pendingChatID,
+              let project = projects.first(where: { $0.botChatID == pendingChatID })
+        else { return }
+        selectedID = project.id
+        self.pendingChatID = nil
     }
 
     // MARK: - Header
