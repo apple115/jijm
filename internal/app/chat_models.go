@@ -72,11 +72,13 @@ func providerMismatch(current, next string) bool {
 	return a != "" && b != "" && a != b
 }
 
-// setChatModel saves the choice immediately. Writes run off the UI thread
-// in selection order, so a slow pipe cannot freeze typing or reorder clicks.
-// The live model is only what a matching acknowledgement confirmed; the
-// click itself never claims the switch happened. A cross-provider change
-// replaces an idle sidecar instead of pretending set_model can cross it.
+// setChatModel saves the choice immediately, then lets the chat's session
+// apply it. Local writes run off the UI thread in selection order, so a slow
+// pipe cannot freeze typing or reorder clicks. The live model is only what a
+// matching acknowledgement confirmed; the click itself never claims the
+// switch happened. A cross-provider change replaces an idle sidecar instead of
+// pretending set_model can cross it. A remote session sends chat.set_model to
+// the host instead.
 func (a *App) setChatModel(c *chatState, value string) {
 	if c == nil {
 		return
@@ -87,43 +89,7 @@ func (a *App) setChatModel(c *chatState, value string) {
 	c.modelError = ""
 	c.modelRestarts = 0
 	a.saveChats()
-	if c.orch == nil {
-		c.modelPending = false
-		return
-	}
-	wire := a.wireChatModel(c)
-	if providerMismatch(c.orchModel, wire) {
-		c.modelPending = false
-		a.syncChatModel(c)
-		return
-	}
-	session, gen := c.orch, c.generation
-	c.modelSeq++
-	seq := c.modelSeq
-	c.modelPending = true
-	previous := c.modelWriteDone
-	done := make(chan struct{})
-	c.modelWriteDone = done
-	go func() {
-		defer close(done)
-		if previous != nil {
-			<-previous
-		}
-		err := session.SetModel(wire, seq)
-		if err != nil {
-			// No acknowledgement can arrive for a command that never reached
-			// the sidecar. The confirmed model is unchanged.
-			a.submit(func() {
-				if c.generation != gen || c.modelSeq != seq {
-					return
-				}
-				c.modelPending = false
-				c.modelError = err.Error()
-				a.notify("切换模型失败："+err.Error(), true)
-				a.correctChatModel(c)
-			})
-		}
-	}()
+	a.chatSessionFor(c).SetModel(value)
 }
 
 // onModel applies a model frame. Only the acknowledgement for the latest

@@ -125,10 +125,15 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 	for i, p := range a.projects {
 		groups[i].project = p
 		indices[p.ID] = i
-		matches[i] = filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path, botEntryName(p, a.botChatForProject(p.ID)))
+		matches[i] = filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path)
 	}
 	var ungrouped []*chatState
 	for _, chat := range a.chats {
+		// A project's bot chat lives in the top-level Bots section, never as a
+		// work row and never as a reason to show its project group.
+		if ChatRoleOf(chat.meta) == ChatRoleBot {
+			continue
+		}
 		i, known := indices[chat.meta.ProjectID]
 		if chat.meta.ProjectID == "" || !known {
 			if sidebarChatMatches(a.sidebarFilter, chat) {
@@ -204,6 +209,7 @@ func (a *App) projectChatsPane(c *ui.Context) {
 		projects = append(projects, group)
 	}
 	ui.Column(c).FillWidth().Gap(2).Padding(0, 8, 0, 8).Children(func() {
+		a.sidebarBotsSection(c, a.sidebarBotEntries())
 		a.sidebarProjectsHeader(c, len(projects))
 		if len(projects) == 0 {
 			label, text := "", ""
@@ -250,12 +256,7 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 	if !expanded {
 		return
 	}
-	a.sidebarBotArea(c, p)
 	for _, chat := range group.chats {
-		if ChatRoleOf(chat.meta) == ChatRoleBot {
-			// The bot's own chat is the pinned entry above, never a work row.
-			continue
-		}
 		a.sidebarChatRow(c, chat)
 	}
 }
@@ -978,7 +979,7 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 		search = sidebarGlyph(c, sbSearch, 12, 12, t.TextMuted, "sidebar search", "过滤")
 		in = ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
 			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).FontSize(textSize(textInterface, 0)).
-			Placeholder("过滤项目、聊天")
+			Placeholder("过滤项目、Bot、聊天")
 		if state.filterFocus {
 			if in.Focused() {
 				state.filterFocus = false

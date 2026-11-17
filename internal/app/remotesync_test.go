@@ -60,6 +60,8 @@ type remoteHostTestBackend struct {
 	interrupts   []string
 	chatStops    []string
 	permissions  []string
+	models       []string
+	efforts      []string
 	approvalErr  error
 	questionErr  error
 }
@@ -134,6 +136,22 @@ func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings
 	return b.chatSettings, nil
 }
 
+// SetChatModel records the live model choice the client sent.
+func (b *remoteHostTestBackend) SetChatModel(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.models = append(b.models, value)
+	return nil
+}
+
+// SetChatEffort records the live reasoning-effort choice the client sent.
+func (b *remoteHostTestBackend) SetChatEffort(chatID, value string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.efforts = append(b.efforts, value)
+	return nil
+}
+
 // SetChatPermission records the live permission-mode choice the client sent.
 func (b *remoteHostTestBackend) SetChatPermission(chatID, value string) error {
 	b.mu.Lock()
@@ -194,6 +212,24 @@ func (b *remoteHostTestBackend) permissionCalls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.permissions...)
+}
+
+func (b *remoteHostTestBackend) modelCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.models...)
+}
+
+func (b *remoteHostTestBackend) effortCalls() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.efforts...)
+}
+
+func (b *remoteHostTestBackend) setChatSettings(settings remote.ChatSettings) {
+	b.mu.Lock()
+	b.chatSettings = settings
+	b.mu.Unlock()
 }
 
 func (b *remoteHostTestBackend) approvalCalls() []remoteHostTestApproval {

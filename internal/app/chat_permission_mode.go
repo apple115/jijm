@@ -123,10 +123,10 @@ func permissionModeStatus(c *chatState) (string, string) {
 	return label, tip
 }
 
-// setChatPermissionMode persists the person's choice. A chat that executes on
-// a host sends the choice over the live link; a local live sidecar receives a
-// runtime command; a starting one reads the latest value when it becomes
-// ready. None of these paths restarts the sidecar.
+// setChatPermissionMode persists the person's choice, then lets the chat's
+// session apply it. A remote chat sends the choice over the live link; a local
+// live sidecar receives a runtime command; a starting one reads the latest
+// value when it becomes ready. None of these paths restarts the sidecar.
 func (a *App) setChatPermissionMode(c *chatState, value string) {
 	if c == nil || !validPermissionMode(value) {
 		return
@@ -135,14 +135,7 @@ func (a *App) setChatPermissionMode(c *chatState, value string) {
 	c.noteUsed()
 	c.modeError = ""
 	a.saveChats()
-	if a.chatIsRemote(c) {
-		a.writeRemoteChatPermissionMode(c, value)
-		return
-	}
-	if c.orch == nil {
-		return
-	}
-	a.writeChatPermissionMode(c)
+	a.chatSessionFor(c).SetPermission(value)
 }
 
 // writeRemoteChatPermissionMode marks the choice pending and sends it to the

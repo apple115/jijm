@@ -21,8 +21,9 @@ func effortName(value string) string {
 }
 
 // Effort is session-scoped: no settings files or sidecar restarts are needed.
-// Writes are ordered off the UI thread. Only a matching SDK acknowledgement
-// clears pending; a successful pipe write alone does not mean it was applied.
+// The choice is persisted first, then the chat's session applies it. Local
+// writes are ordered off the UI thread and only a matching SDK
+// acknowledgement clears pending; a remote chat sends chat.set_effort.
 func (a *App) setChatEffort(c *chatState, value string) {
 	if c == nil || !validEffort(value) {
 		return
@@ -31,10 +32,7 @@ func (a *App) setChatEffort(c *chatState, value string) {
 	c.noteUsed()
 	c.effortError = ""
 	a.saveChats()
-	if c.orch == nil {
-		return
-	}
-	a.writeChatEffort(c)
+	a.chatSessionFor(c).SetEffort(value)
 }
 
 func (a *App) writeChatEffort(c *chatState) {

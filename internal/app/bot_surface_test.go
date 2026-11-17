@@ -377,47 +377,174 @@ func TestBotBoardJumpLeavesTheBotPage(t *testing.T) {
 	}
 }
 
-// TestSidebarPinsBotEntryAboveWorkChats pins the project bot's place: its own
-// Bot area with a caption at the top of its group, above the work chats and
-// not repeated as a normal chat row.
-func TestSidebarPinsBotEntryAboveWorkChats(t *testing.T) {
+// TestSidebarBotsSectionListsProjectBots pins the bot's new place: a
+// top-level Bots section above 项目, one row per loaded project's bot, with
+// the project and the bot's deterministic status in the row's subtitle. The
+// project group no longer carries a Bot caption or a second bot row.
+func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	a, tt, bot, running, _, _ := botSurfaceFixture(t)
 	a.loadActiveMirror(running)
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	section := requireSidebarRect(t, tt, "bot section p1")
+	header := requireSidebarRect(t, tt, "bots section row")
 	entry := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	projects := requireSidebarRect(t, tt, "project section row")
 	work := requireSidebarRect(t, tt, "chat row "+running.meta.Title)
-	if section.Y+section.H > entry.Y+1 {
-		t.Fatalf("bot section %+v is not above its entry %+v", section, entry)
+	if !tt.HasText("Bots") {
+		t.Fatalf("the Bots section has no label: %q", tt.Texts())
 	}
-	if entry.Y+entry.H > work.Y+1 {
-		t.Fatalf("bot entry %+v is not above work chat %+v", entry, work)
+	if header.H != sidebarRowHeight {
+		t.Fatalf("Bots header height = %.1f, want %.0f", header.H, sidebarRowHeight)
 	}
-	label, ok := tt.Find("bot section label p1")
-	if !ok || !tt.HasText("Bot") {
-		t.Fatalf("the Bot area has no caption: %q", tt.Texts())
+	mark := requireSidebarRect(t, tt, "bots section")
+	projectMark := requireSidebarRect(t, tt, "project section icon")
+	if mark.X != projectMark.X || mark.W != sidebarIconCell || mark.H != sidebarIconCell {
+		t.Fatalf("Bots mark %+v does not share the project mark slot %+v", mark, projectMark)
 	}
-	if label.Y < section.Y || label.Y+label.H > section.Y+section.H {
-		t.Fatalf("the Bot caption %+v is outside its section row %+v", label, section)
+	if entry.Y < header.Y+header.H-1 || entry.Y+entry.H > projects.Y+1 {
+		t.Fatalf("bot entry %+v is not between the Bots header %+v and 项目 %+v",
+			entry, header, projects)
+	}
+	if work.Y <= entry.Y {
+		t.Fatalf("work chat %+v is not below the Bots section entry %+v", work, entry)
+	}
+	if _, ok := tt.Find("bots count 1"); !ok {
+		t.Fatalf("the Bots header does not count its one bot: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot entry name " + bot.meta.ID + " Bot"); !ok {
 		t.Fatalf("the bot entry does not show the record's name: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot entry icon " + bot.meta.ID); !ok {
-		t.Fatal("the pinned bot entry has no bot glyph")
+		t.Fatal("the bot entry has no bot glyph")
+	}
+	subtitle, ok := tt.Find("bot entry subtitle " + bot.meta.ID + " jijm · 空闲")
+	if !ok {
+		t.Fatalf("the bot entry does not identify its project and status: %q", tt.Texts())
+	}
+	if subtitle.Y < entry.Y || subtitle.Y+subtitle.H > entry.Y+entry.H {
+		t.Fatalf("bot subtitle %+v is clipped by its row %+v", subtitle, entry)
+	}
+	if _, ok := tt.Find("bot section p1"); ok {
+		t.Fatal("the project group still draws its old Bot area")
+	}
+	if _, ok := tt.Find("bot section label p1"); ok {
+		t.Fatal("the project group still draws its old Bot caption")
 	}
 	if _, ok := tt.Find("chat row " + bot.meta.Title); ok {
 		t.Fatal("the bot chat is also drawn as a work chat row")
 	}
 	if _, ok := tt.Find("chat status " + bot.meta.ID); ok {
-		t.Fatal("the pinned bot entry is drawn like a work chat with a worker slot")
+		t.Fatal("the Bots row is drawn like a work chat with a worker slot")
 	}
 }
 
-// TestBotEntryNamePrefersRecordThenChat pins the Bot area's name rule: the
-// record names the bot, the chat title is the fallback, the default is last.
+// TestSidebarBotsListsEveryLoadedProject proves the section's coverage: a
+// project whose bot chat is not loaded yet still gets a row, and the header
+// count follows the rows.
+func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
+	a, tt, _, _, _, _ := botSurfaceFixture(t)
+	a.projects = append(a.projects, Project{ID: "p2", Name: "docs", Path: "/code/docs"})
+	tt.Frame()
+
+	if _, ok := tt.Find("bot entry p2"); !ok {
+		t.Fatalf("a loaded project without a bot chat has no Bots row: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot entry subtitle p2 docs"); !ok {
+		t.Fatalf("the unopened bot row does not name its project: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bots count 2"); !ok {
+		t.Fatalf("the Bots header does not count both projects: %q", tt.Texts())
+	}
+}
+
+// TestSidebarBotsFilterClickAndNavOrder pins the section's interactions: the
+// project name reaches its bot row, an unmatched filter empties the count,
+// arrow navigation walks Bots before 项目 chats, and a click opens the bot.
+func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
+	a, tt, bot, running, waiting, done := botSurfaceFixture(t)
+	a.loadActiveMirror(running)
+	a.activeChatID = running.meta.ID
+
+	for _, query := range []string{"Bot", "jijm", "local", "/code/jijm"} {
+		a.sidebarFilter = query
+		tt.Frame()
+		if _, ok := tt.Find("bot entry " + bot.meta.ID); !ok {
+			t.Fatalf("filter %q hid its bot: %q", query, tt.Texts())
+		}
+		if _, ok := tt.Find("bots count 1"); !ok {
+			t.Fatalf("filter %q lost the Bots count: %q", query, tt.Texts())
+		}
+	}
+	a.sidebarFilter = "Bot"
+	tt.Frame()
+	if tt.HasText("sidebar project jijm") {
+		t.Fatalf("a bot-name match still shows the project group: %q", tt.Texts())
+	}
+	a.sidebarFilter = "jijm"
+	tt.Frame()
+	if !tt.HasText("sidebar project jijm") {
+		t.Fatalf("the project-name filter hid the project group: %q", tt.Texts())
+	}
+
+	a.sidebarFilter = "no-such-bot"
+	tt.Frame()
+	if _, ok := tt.Find("bot entry " + bot.meta.ID); ok {
+		t.Fatalf("the unmatched filter kept the bot row: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bots count 0"); !ok {
+		t.Fatalf("the empty Bots header does not count zero: %q", tt.Texts())
+	}
+
+	a.sidebarFilter = ""
+	tt.Frame()
+	want := []string{bot.meta.ID, running.meta.ID, waiting.meta.ID, done.meta.ID}
+	nav := a.sidebarView().nav
+	if len(nav) != len(want) {
+		t.Fatalf("nav rows = %+v, want %v", nav, want)
+	}
+	for i := range want {
+		if nav[i].chatID != want[i] {
+			t.Fatalf("nav[%d] = %q, want %q (Bots first, then 项目 chats): %+v",
+				i, nav[i].chatID, want[i], nav)
+		}
+	}
+
+	if err := tt.Click("bot entry " + bot.meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.activeChatID != bot.meta.ID {
+		t.Fatalf("the Bots row opened %q, want %q", a.activeChatID, bot.meta.ID)
+	}
+}
+
+// TestSidebarBotsRowHighlightsItsActiveChat pins the active fill: the bot row
+// sits on the raised surface while its chat is elsewhere, and takes the same
+// hover fill a chosen chat uses once that chat is active.
+func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
+	a, tt, bot, running, _, _ := botSurfaceFixture(t)
+	a.loadActiveMirror(running)
+	a.activeChatID = running.meta.ID
+	tt.Frame()
+
+	row := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	rest := raisedSurface(sidebarAppearance(lightAppearance))
+	if px := sidebarPixel(tt, row); !sidebarSameColor(px, rest) {
+		t.Fatalf("inactive Bots row fill = %v, want the raised surface %v", px, rest)
+	}
+	if err := tt.Click("bot entry " + bot.meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	row = requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	if px := sidebarPixel(tt, row); !sidebarSameColor(px, lightAppearance.SurfaceHover) {
+		t.Fatalf("active Bots row fill = %v, want the selection fill %v", px, lightAppearance.SurfaceHover)
+	}
+}
+
+// TestBotEntryNamePrefersRecordThenChat pins the Bots section's name rule:
+// the record names the bot, the chat title is the fallback, the default is last.
 func TestBotEntryNamePrefersRecordThenChat(t *testing.T) {
 	chat := newChatState("chat title", "p1")
 	record := Project{ID: "p1", Bot: &Bot{ProjectID: "p1", Name: "Relay"}}

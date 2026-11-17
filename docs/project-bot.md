@@ -14,7 +14,7 @@
 **目标**
 
 - **项目是唯一边界。** bot 属于且只属于一个项目，一个项目可以有一个或多个 bot，但不会出现多个项目共用一个 bot。跨项目只共享用户级记忆。
-- **用户不用记住去哪派活。** 每个项目默认有一个项目 bot，固定在项目分组顶部的 Bot 区域；它的 chat 顶部就是该项目的看板，点一行就进对应的 chat。
+- **用户不用记住去哪派活。** 每个项目默认有一个项目 bot，列在侧栏顶部的 Bots 区；它的 chat 顶部就是该项目的看板，点一行就进对应的 chat。
 - **always-on 不等于进程一直跑。** bot 平时睡着，事件到达后唤醒、跑一次 run、保存、继续睡。五个原语（inbox、timers、memory、permissions、outbox）把这件事拆成可实现的部件。
 - **bot 管，不搬砖。** 拆任务、开 chat 派活、盯状态、汇总、提醒、维护 Goals；真正的执行交给 work chat 和 hc worker。
 - **记忆只记查不到的东西。** 全局用户记忆 + 项目记忆两层，core 注入有硬上限，chat 状态一律现查。
@@ -84,7 +84,7 @@ graph TD
 - 一个项目可以有一个或多个 bot，不会出现多个项目共用一个 bot。
 - 跨项目只共享用户级记忆；项目记忆、看板、chat、权限都不跨。
 
-**看板。** 每个项目默认有一个项目 bot，固定在项目分组顶部的 Bot 区域。bot chat 的顶部不是消息列表，而是**原生项目看板**，按 进行中 / 等你 / 完成 / 异常 四组排列。每行只有三样东西：标题、一行状态、最近活动时间；点这一行直接进对应的 chat。侧栏里每个 chat 行也显示一行状态副标题，所以用户不进 bot chat 也能看出哪个 chat 卡在等他。
+**看板。** 每个项目默认有一个项目 bot，列在侧栏顶部独立的 Bots 区，和 项目 / 会话 同级。bot chat 的顶部不是消息列表，而是**原生项目看板**，按 进行中 / 等你 / 完成 / 异常 四组排列。每行只有三样东西：标题、一行状态、最近活动时间；点这一行直接进对应的 chat。侧栏里每个 chat 行也显示一行状态副标题，所以用户不进 bot chat 也能看出哪个 chat 卡在等他。
 
 **职责。** bot 管，不搬砖。它拆任务、开 chat 派活、盯状态、汇总、提醒、维护 Goals；写代码、跑命令、改文件这些执行动作交给 work chat 和 hc worker。执行链固定为：bot 到 work chat、work chat 到 hc worker，bot 不直接驱动 worker。
 
@@ -104,7 +104,7 @@ graph TD
 
 | 表面 | 显示什么 | 谁维护 |
 |---|---|---|
-| 项目分组顶部 | 项目 bot 的入口，固定第一位 | 创建项目时自动生成，用户可重命名但不可移动出顶部 |
+| 侧栏 Bots 区 | 每个项目 bot 一行，显示 bot 名与「项目 · 状态」 | 创建项目时自动生成，用户可重命名 |
 | bot chat 顶部看板 | 进行中 / 等你 / 完成 / 异常 四组，每行标题 + 一行状态 + 最近活动 | 状态是确定性的（来自 chat 与 run 的真实状态），不由模型书写 |
 | 侧栏 chat 行 | 标题 + 状态副标题 | 与看板同源 |
 | bot chat 消息流 | bot 的汇报、提醒、提问；工具活动折叠成一行 | bot |
@@ -117,7 +117,7 @@ hc worker 活过 GUI，看起来更适合 always-on，但代价很高：worker �
 
 #### 为什么不是全局一个 bot
 
-全局一个 bot 只有三个好处：用户只记一个入口、跨项目上下文天然共享、实现简单。前两个是伪需求：入口可以靠「项目分组顶部的项目 bot」解决，跨项目共享真正需要的只是用户偏好，那是用户级记忆而不是上下文。代价却是真的：上下文里同时有多个项目的目标和进度，模型容易张冠李戴；权限边界消失，一个 bot 能碰所有项目；主动消息无法归因；看板没有自然归属。项目是 jijm 里权限、状态、命名的天然单元，bot 应该跟它对齐。
+全局一个 bot 只有三个好处：用户只记一个入口、跨项目上下文天然共享、实现简单。前两个是伪需求：入口可以靠「侧栏 Bots 区的项目 bot」解决，跨项目共享真正需要的只是用户偏好，那是用户级记忆而不是上下文。代价却是真的：上下文里同时有多个项目的目标和进度，模型容易张冠李戴；权限边界消失，一个 bot 能碰所有项目；主动消息无法归因；看板没有自然归属。项目是 jijm 里权限、状态、命名的天然单元，bot 应该跟它对齐。
 
 ## 5. 记忆
 
@@ -280,7 +280,7 @@ sequenceDiagram
 | `internal/history`（新包） | SQLite FTS5 索引、chat 增量 ingest、按时间过滤的查询、citation 生成；索引只从 local docs 和 transcript 重建，删库可重扫 |
 | `internal/app/bot.go`、`bot_tools.go` | bot 生命周期、run 调度、工具实现与作用域校验（每个工具入口强制 project 检查） |
 | `sidecar/main.mjs` | 新增第三个进程内 MCP server `jijm_bot`；工具请求发一个 `bot_request` 帧到 Go，Go 执行后回 `bot_response`。和 browser / computer server 同构 |
-| UI（`internal/app/chat_ui.go` 等） | 项目分组顶部固定 bot 入口；bot chat 顶部看板（四组、每行三列）；侧栏 chat 行状态副标题；Goals 视图 |
+| UI（`internal/app/chat_ui.go` 等） | 侧栏顶部 Bots 区每个项目一个 bot 入口；bot chat 顶部看板（四组、每行三列）；侧栏 chat 行状态副标题；Goals 视图 |
 | `internal/app/park_wake.go` | 保留，但只作为事件源：不再直接注入 turn，而是把事件写进 bot 的 inbox；非 bot chat 的 wait 行为保持不变 |
 | 存储 | 沿用 settings 目录的本地文件；所有新文件用原子写（临时文件 + rename）。唯一的数据库是 `projects/<project_id>/history/index.sqlite`，而它只是索引：用纯 Go 的 SQLite 驱动（`modernc.org/sqlite`）避开 cgo 与交叉编译代价；备选是自建倒排索引，但先按 SQLite FTS5 走 |
 
@@ -318,7 +318,7 @@ sequenceDiagram
 
 **v1 做**
 
-- 一个项目一个 bot，固定在项目分组顶部。
+- 一个项目一个 bot，列在侧栏顶部的 Bots 区。
 - bot chat 顶部的原生项目看板（进行中 / 等你 / 完成 / 异常）与侧栏状态副标题。
 - 十一个会话工具，全部带项目作用域校验。
 - 原始历史检索层：SQLite FTS5、`history_search`、引用（chat + message）。
