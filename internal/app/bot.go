@@ -295,7 +295,9 @@ type botRuntimeStore struct {
 	triggers map[string]*botTriggerState
 	// turnSource maps a chat id to the bot that started its live turn. The
 	// turn_end event consumes it; an event whose source bot equals the chat
-	// owner is dropped instead of waking that bot.
+	// owner is dropped instead of waking that bot, unless the chat is one the
+	// bot created through chat_new: that turn carries the delegated work, so
+	// its completion is delivered.
 	turnSource map[string]string
 }
 

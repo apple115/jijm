@@ -264,13 +264,22 @@ func TestBotChatStateEventsRequireWatchOrOwnership(t *testing.T) {
 	}
 }
 
-// TestBotOwnActionsDoNotWakeTheSameBot checks source attribution: an event
-// whose source bot is the chat's owner is dropped, and consuming the marker at
-// turn end lets the next, user-started turn through.
+// TestBotOwnActionsDoNotWakeTheSameBot checks source attribution for a chat
+// the bot only watches, not one it created: an event whose source bot is the
+// chat's owner is dropped, and consuming the marker at turn end lets the next,
+// user-started turn through. A chat_new child is the exception covered by
+// TestBotChildChatCompletionReachesParentWithFullWatches.
 func TestBotOwnActionsDoNotWakeTheSameBot(t *testing.T) {
 	f := newBotEventFixture(t)
 	f.holdTicks()
-	c := f.work
+	c := f.normal
+	root, err := BotRuntimeRoot("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registerBotWatch(root, "p1", "p1", c.meta.ID, time.Now(), BotWatchLimit); err != nil {
+		t.Fatal(err)
+	}
 	if f.app.notifications.turns == nil {
 		f.app.notifications.turns = make(map[string]notificationTurn)
 	}

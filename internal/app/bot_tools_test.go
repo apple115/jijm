@@ -385,7 +385,7 @@ func TestHandleBotToolChatWatchIsIdempotentAndCapped(t *testing.T) {
 	t.Cleanup(func() { botWatchLimit = old })
 
 	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatWatch, botToolJSON(t, map[string]any{
-		"chat_id": f.work.meta.ID,
+		"chat_id": f.person.meta.ID,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -395,7 +395,7 @@ func TestHandleBotToolChatWatchIsIdempotentAndCapped(t *testing.T) {
 		t.Fatalf("first watch %+v (%T)", raw, raw)
 	}
 	raw, err = f.app.handleBotTool(f.bot.meta.ID, BotOpChatWatch, botToolJSON(t, map[string]any{
-		"chat_id": f.work.meta.ID,
+		"chat_id": f.person.meta.ID,
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -404,8 +404,12 @@ func TestHandleBotToolChatWatchIsIdempotentAndCapped(t *testing.T) {
 	if !second.Watching || second.Added || second.Watched != 1 {
 		t.Fatalf("second watch %+v", second)
 	}
+	// A second unowned chat is what the cap refuses; a chat_new child never
+	// reaches the registry (bot_child_completion_test.go covers that).
+	another := newChatState("另一个会话", "p1")
+	f.app.chats = append(f.app.chats, another)
 	if _, err := f.app.handleBotTool(f.bot.meta.ID, BotOpChatWatch, botToolJSON(t, map[string]any{
-		"chat_id": f.person.meta.ID,
+		"chat_id": another.meta.ID,
 	})); !errors.Is(err, ErrBotToolPolicy) {
 		t.Fatalf("cap error %v", err)
 	}

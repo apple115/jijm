@@ -932,7 +932,9 @@ func parseBotToolChatWatchArgs(raw json.RawMessage) (botToolChatWatchArgs, error
 
 // botToolChatWatch registers one chat for event flow. It is idempotent per
 // chat and refuses past the concurrency cap instead of queueing. The bot chat
-// itself cannot be watched: watching yourself is an event loop.
+// itself cannot be watched: watching yourself is an event loop. A child the
+// bot created through chat_new is already owned through Chat.BotID, so it is
+// reported as watched without taking a slot or failing at the cap.
 func (a *App) botToolChatWatch(scope botToolScope, raw json.RawMessage) (any, error) {
 	args, err := parseBotToolChatWatchArgs(raw)
 	if err != nil {
@@ -948,6 +950,18 @@ func (a *App) botToolChatWatch(scope botToolScope, raw json.RawMessage) (any, er
 	root, err := BotRuntimeRoot(scope.ProjectID)
 	if err != nil {
 		return nil, err
+	}
+	if botChatChildOf(c, scope.BotID) {
+		watches, err := loadBotWatches(root)
+		if err != nil {
+			return nil, err
+		}
+		limit := botWatchLimit
+		if limit <= 0 {
+			limit = BotWatchLimit
+		}
+		return botWatchResult{ChatID: c.meta.ID, Watching: true, Added: false,
+			Watched: len(watches), Limit: limit}, nil
 	}
 	result, err := registerBotWatch(root, scope.ProjectID, scope.BotID, c.meta.ID, time.Now(), botWatchLimit)
 	if err != nil {

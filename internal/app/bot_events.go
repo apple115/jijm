@@ -128,7 +128,8 @@ func (a *App) finishProjectBotTrigger(projectID string) {
 
 // markBotTurnSource records that the bot started the chat's live turn. The
 // next turn_end consumes it; an event whose source bot equals the owner is not
-// allowed to wake that bot (docs/project-bot.md 6, 回流规则).
+// allowed to wake that bot, except for a chat the bot created itself, whose
+// turn is the delegated work (docs/project-bot.md 6, 回流规则).
 func (a *App) markBotTurnSource(chatID, botID string) {
 	chatID = strings.TrimSpace(chatID)
 	botID = normalizeChatRef(botID)
@@ -227,16 +228,32 @@ func (a *App) botChatStateOwner(c *chatState) (projectID, botID string, ok bool)
 	return "", "", false
 }
 
+// botChatChildOf reports a work chat this bot created through chat_new: it
+// carries the owner as BotID and the bot chat as ParentChat. Its brief turn is
+// started by the bot, but the turn is the work itself, so its end (done or
+// error) is the delegation's return event, not an echo. Ownership through
+// Chat.BotID also means such a chat needs no watch slot.
+func botChatChildOf(c *chatState, botID string) bool {
+	if c == nil || ChatRoleOf(c.meta) != ChatRoleWork {
+		return false
+	}
+	owner := normalizeChatRef(c.meta.BotID)
+	return owner != "" && owner == normalizeChatRef(botID) &&
+		normalizeChatRef(c.meta.ParentChat) != ""
+}
+
 // botChatStateEnqueue appends one deduped state event to the owning bot's
 // inbox and asks for one tick when the event was new. A source bot equal to
-// the owner is dropped: the bot's own delegation/echo must not wake it.
+// the owner is dropped for a chat the bot did not create: its own message
+// there is an echo. A child chat it created is different: the turn the bot
+// started carries the delegated work, so its completion must reach the bot.
 func (a *App) botChatStateEnqueue(c *chatState, turnID, state, sourceBotID string, detail botChatStateDetail) (bool, error) {
 	projectID, botID, ok := a.botChatStateOwner(c)
 	if !ok {
 		return false, nil
 	}
 	sourceBotID = normalizeChatRef(sourceBotID)
-	if sourceBotID != "" && sourceBotID == normalizeChatRef(botID) {
+	if sourceBotID != "" && sourceBotID == normalizeChatRef(botID) && !botChatChildOf(c, botID) {
 		return false, nil
 	}
 	state = strings.TrimSpace(state)
@@ -300,8 +317,9 @@ func (a *App) botChatTurnID(c *chatState) string {
 }
 
 // botChatTurnEnd is the chat-side state source. It reports the turn's terminal
-// state and consumes the source marker, so a bot-initiated turn's completion
-// does not wake that same bot.
+// state and consumes the source marker, so a bot-initiated turn in a chat the
+// bot did not create does not wake that same bot. A child chat the bot created
+// is the exception: its turn end is the completion the bot is waiting for.
 func (a *App) botChatTurnEnd(c *chatState, failed bool) {
 	if c == nil {
 		return
@@ -404,8 +422,10 @@ func (a *App) routeParkWakeToBot(c *chatState, t hc.Terminal, turn uint64, turnS
 		// turn_end still carries the same attribution.
 		source = a.peekBotTurnSource(c.meta.ID)
 	}
-	if source != "" && normalizeChatRef(source) == normalizeChatRef(botID) {
-		// The bot started this turn; its end is not news to the bot.
+	if source != "" && normalizeChatRef(source) == normalizeChatRef(botID) && !botChatChildOf(c, botID) {
+		// The bot started this turn in a chat it did not create; its end is
+		// not news to the bot. A child chat's turn is the delegated work, so
+		// its end is delivered instead.
 		return true
 	}
 	turnID := fmt.Sprintf("%s#%d", strings.TrimSpace(t.Address), turnIDTurn)
