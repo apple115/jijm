@@ -91,7 +91,13 @@ type remoteChatLink struct {
 	// do.
 	liveRows map[string]map[string]bool
 	snapshot remote.ChatSnapshot
-	closed   bool
+	// hostChats is the newest host chat list this connection pushed, keyed by
+	// chat id. The host broadcasts it on every ready connection, so it is the
+	// only evidence an unopened chat's turn runs. It dies with the
+	// connection: leaving online or closing the link clears it, so a dead
+	// link can never spin a row.
+	hostChats map[string]remote.ChatSummary
+	closed    bool
 
 	// hostHello, hostAPI and hostDomains are what the host announced in its
 	// hello event. A panel reads them from a git goroutine, so they are
@@ -303,6 +309,7 @@ func (l *remoteChatLink) close() {
 	}
 	l.closed = true
 	l.state = remoteChatOffline
+	l.hostChats = nil
 	l.client.Store(nil)
 	l.subs = nil
 	l.frameMu.Lock()
@@ -673,6 +680,12 @@ func (l *remoteChatLink) postState(state remoteChatState, errText string) {
 		if l.closed {
 			return
 		}
+		if state != remoteChatOnline {
+			// The host list describes the connection that delivered it.
+			// Leaving online drops it, so a dead link cannot spin a row from
+			// a running summary it saw before the drop.
+			l.hostChats = nil
+		}
 		l.state = state
 		if errText != "" {
 			l.lastErr = truncateUTF8(errText, 2048)
@@ -693,10 +706,12 @@ func (l *remoteChatLink) wait(ctx context.Context, d time.Duration) bool {
 }
 
 // handleEvent applies one pushed event for the connection that delivered it.
-// The generation guard keeps an event from a replaced connection out of both
-// the chat projection and the fan-out; a chat event is routed by its ChatID
-// and ignored unless this link is currently watching that chat, so a late
-// event from the previous watch can never touch the active projection.
+// The generation guard keeps an event from a replaced connection out of the
+// chat projection, the host chat list and the fan-out; a chat event is routed
+// by its ChatID and ignored unless this link is currently watching that chat,
+// so a late event from the previous watch can never touch the active
+// projection. The host chat list outlives chat switches within the
+// connection: it names every chat on the host, not just the watched one.
 func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 	if l == nil || l.closed || gen != l.gen {
 		return
@@ -724,8 +739,38 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.applyChatData(payload.ChatID, payload.Version, payload.Items, payload.Truncated)
+	case "chats":
+		var payload struct {
+			Chats []remote.ChatSummary `json:"chats"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		l.applyHostChats(payload.Chats)
 	}
 	l.dispatchEvent(ev)
+}
+
+// applyHostChats installs the host chat list the frame names. Every clear of
+// the list is a claim too: an empty frame or one that omits a chat means the
+// host reports no running turn there, so replacing the map is the whole
+// update.
+func (l *remoteChatLink) applyHostChats(chats []remote.ChatSummary) {
+	if l == nil {
+		return
+	}
+	if len(chats) == 0 {
+		l.hostChats = nil
+		return
+	}
+	next := make(map[string]remote.ChatSummary, len(chats))
+	for _, chat := range chats {
+		if chat.ID == "" {
+			continue
+		}
+		next[chat.ID] = chat
+	}
+	l.hostChats = next
 }
 
 // dispatchEvent delivers one event to a snapshot of the subscribers, so a
@@ -1037,21 +1082,35 @@ func (a *App) remoteChatHealth() remoteChatHealth {
 	return a.remoteChatHealthForChat(a.active())
 }
 
-// remoteChatWorking reports whether the chat is executing a turn on its
-// host: the live link is open, it has delivered a projection, and one of the
-// person's rows is running there. A queued or blob-bound row is waiting, not
-// running, so it is not busy yet. An offline or connecting link makes no
-// claim about the host at all — a projection left over from a dead
-// connection is history, and the status surfaces say offline instead. Only
-// the chat the host link currently watches has a live projection; another
-// chat on the same host keeps its saved row. The sidebar and the header both
-// read this one signal, so they cannot disagree while a remote turn runs.
+// remoteChatWorking reports whether the chat is executing a turn on its host.
+// Two sources feed it:
+//
+//   - the chat the link watches has a live projection, and one of the
+//     person's rows running there is the signal. A queued or blob-bound row
+//     is waiting, not running, so it is not busy yet.
+//   - a chat the link does not watch has no projection, because the host
+//     only projects the watched chat. The host broadcasts its chat list on
+//     every ready connection, watched or not, so a running summary for that
+//     chat is the evidence.
+//
+// An offline or connecting link makes no claim about the host at all — its
+// projection and its summaries are history, and the status surfaces say
+// offline instead. A local chat is never working. The sidebar and the header
+// both read this one signal, so they cannot disagree while a remote turn
+// runs.
 func (a *App) remoteChatWorking(c *chatState) bool {
 	if !a.chatIsRemote(c) {
 		return false
 	}
 	l := a.remoteChatLinkForHost(c.meta.HostID)
-	if l == nil || l.chatID != c.meta.ID || l.state != remoteChatOnline || !l.projected() {
+	if l == nil || l.state != remoteChatOnline {
+		return false
+	}
+	if l.chatID != c.meta.ID {
+		summary, ok := l.hostChats[c.meta.ID]
+		return ok && summary.Status == "running"
+	}
+	if !l.projected() {
 		return false
 	}
 	for _, item := range l.snapshot.Items {
