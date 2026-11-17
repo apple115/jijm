@@ -75,8 +75,9 @@ final class MermaidMarkdownTests: XCTestCase {
     }
 
     func testOpeningFenceIsCaseInsensitiveAndAllowsTrailingSpaces() {
+        let fence = "```MerMaid" + String(repeating: " ", count: 3)
         let markdown = """
-        ```MerMaid   
+        \(fence)
         sequenceDiagram
           A->>B: hi
         ```
