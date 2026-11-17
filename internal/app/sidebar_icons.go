@@ -135,6 +135,15 @@ var (
 	sbSectionProjects = sbFrames(sbSubW(sbCardBack, 1.4),
 		sidebarIconPart{art: sbPath(sbCardFront), hover: "translate(1.4 -1.4)"},
 	)
+	// Bots is the project bot: antenna, rounded head, ears and eyes. The eyes
+	// settle one step on hover, the same restrained motion as the other marks.
+	sbSectionBots = sbFrames(sbPath("M12 8V4H8")+sbRect(4, 8, 16, 12, 2, 1.5),
+		sidebarIconPart{art: sbSubW("M2 14h2M20 14h2", 1.4)},
+		sidebarIconPart{
+			art:   sbFillCircle(9, 13, 1.1) + sbFillCircle(15, 13, 1.1),
+			hover: "translate(0 .9)",
+		},
+	)
 	// New is one sheet with a folded corner; hover lifts the sheet.
 	sbNew = sbFrames("",
 		sidebarIconPart{art: sbPath(sbSheet) + sbSubW(sbFold, 1.3), hover: "translate(0 -0.9)"},

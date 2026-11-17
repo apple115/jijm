@@ -230,6 +230,11 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	tt := ui.NewTester(a.View, 1400, 800)
+	// Every loaded project also has a bot row in the Bots section above the
+	// project tree, so the first project starts below the fold. Bring it into
+	// the viewport before measuring it; the single scroll still reaches it.
+	scroll, _ := tt.Find("sidebar scroll")
+	tt.Scroll(scroll.X+scroll.W/2, scroll.Y+scroll.H/2, 0, 700)
 	for _, label := range []string{"sidebar project Project p0", "chat row Conversation p0",
 		"chat status " + a.chats[0].meta.ID} {
 		r, ok := tt.Find(label)
@@ -243,7 +248,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	if chat.W < 400 || inspector.W != 840 || composer.X < chat.X || composer.X+composer.W > inspector.X {
 		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
 	}
-	scroll, _ := tt.Find("sidebar scroll")
+	scroll, _ = tt.Find("sidebar scroll")
 	chatsSection, _ := tt.Find("chats section")
 	if scroll.H <= 0 || chatsSection.Y <= scroll.Y {
 		t.Fatalf("chats do not follow the project tree in one scroll: scroll=%+v chats=%+v",

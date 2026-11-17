@@ -833,14 +833,14 @@ plan
 
 - **Chat 是主视图**：顶部是 chat tab 行（会话标题 + 关闭图标，右侧新建图标）；切 tab 只换视图，后台 chat 的 sidecar 继续运行。编排器的文本、工具活动、run 卡片按时间顺序流动。人发的消息显示为右侧气泡；一条消息只对应一个动作，worker 的状态更新只改它自己的卡片。
 - **Chat 管理**：tab 或侧栏 chat 行单击切换，双击/右键重命名（≤64 字符，空名拒绝），右键或关闭图标删除。删除先弹确认，写明仍在运行的 worker 数量与「消息、草稿和面板将移除」；删除只关该 chat 的 sidecar，worker 留在 hc。最后一个 chat 删除后自动新建默认 chat。
-- **侧栏过滤**：顶部过滤框同时收窄 chat 列表、Runs 和项目列表。空白分词、大小写不敏感，所有词都命中才显示（chat 标题；run 的地址/名称/id/cwd；项目名）；Esc 清空；过滤不写 settings。
+- **侧栏过滤**：顶部过滤框同时收窄 Bots、项目列表和 chat 列表。空白分词、大小写不敏感，所有词都命中才显示（bot 名/项目名/host/路径；chat 标题；run 的地址/名称/id/cwd）；Esc 清空；过滤不写 settings。
 - **chat 头部**：`claude` 名称、编排器状态图标，右侧是检查器开关、重启编排器（仅未连接时）、设置齿轮、新建 worker。
 - **composer 行**：编排器状态图标 + `claude` + 输入框，右侧是添图、粘贴剪贴板图片、Shell、运行中才出现的中断、发送。Enter 发送，Shift+Enter 换行；输入框内粘贴图片走 `OnPaste`，焦点不在输入框时由窗口 Cmd+V 快捷键兜底（10.7）。原生 `/` 候选来自 SDK，按聊天及项目/机器/运行环境缓存，8 秒超时后可调用 `RefreshCapabilities` 重试，保留已有候选、不打断 turn。`@文件` 仅搜索聊天项目所在机器（需 Python 3），有界扫描路径、不读文件正文；选择后插入 `@"绝对路径"` 或 `@{"machine":"box","path":"/srv/..."}`，不自动发送。Browser 拾取通过 `browserPickComposer` 保留草稿选区。
 - **聊天只走编排器**：空对话的第一条消息发给编排器，由它用 `Bash(hc:*)` 决定是否启动 worker；消息本身不直接变成 worker 任务。新建 worker 表单是人的显式操作，和聊天分开。
 - run 卡片是内联的；展开后是该终端的 `terminal.read` 快照和操作按钮。
 - **一个 run 只有一张卡片**：在 created / blocked / done / error 时更新，不把每条 hc 事件都变成一条聊天消息；否则 Chat 会被状态刷屏。
 - Sidebar 只做导航和状态；没有独立的“仪表盘”页面。
-- Sidebar 顺序：logo、过滤框、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；sidecar 的 cwd 对齐见 4.6。
+- Sidebar 顺序：logo、过滤框、**Bots 区**（每个项目一个 bot 行，副标题是「项目 · 状态」）、**项目行**、chat 列表、Runs、Machines、连接状态。项目行是文件夹图标 + 活动 chat 的项目名 + host；没有选中项目时只显示图标。点开项目弹窗：已加载列表（选中 / 改名 / 删除图标）、新建表单（名称、machine 下拉、路径）。action 全是图标 + tooltip，名称和路径是数据。已有项目的路径可编辑：点路径旁的文件夹图标进入编辑，按项目的机器打开目录选择器，输入框只读、不手填；保存前在该机器上执行 `machine.exec test -d <path>` 验证，通过后经 `saveProjectsList` 的 baseline/CAS 合并写回。路径变更后，cwd 仍在旧路径下的 worker 不再匹配该项目；sidecar 的 cwd 对齐见 4.6。
 - 状态颜色只表达语义（working/blocked/done/error/unknown），不玩花活。
 - Machines 在 Sidebar 底部：只读列表 + 模板预检 + “在终端里添加机器”的提示。
 - 右侧检查器默认收起；打开时回到 Git 页。Git 优先绑定当前项目，Files 普通浏览优先选中的 Run（各自回退到另一方），聊天文件链接绑定消息来源；Terminal 只绑定选中的 Run；Browser 不跟随 Run；Shell 按项目/聊天作用域各自保活（4.8）。
