@@ -432,6 +432,25 @@ func (a *App) botChatForProject(projectID string) *chatState {
 	return nil
 }
 
+// botChatsReady reports whether the loaded chat list is the document's list:
+// a document has been applied and no chat read is in flight that could replace
+// it. The projects and chats documents load independently, so the project
+// apply asks this before creating bot chats; while it is false the chat apply
+// creates them instead, once the document that may already hold them is in
+// hand.
+func (a *App) botChatsReady() bool { return a.chatsLoaded && !a.chatsLoading }
+
+// ensureProjectBotChatsIfPending runs the bot-chat pass a project apply
+// deferred because the chat list was still being read. It runs once: the
+// marker is cleared first so a follow-up read does not repeat it.
+func (a *App) ensureProjectBotChatsIfPending() {
+	if !a.botChatsPending {
+		return
+	}
+	a.botChatsPending = false
+	a.ensureProjectBotChats()
+}
+
 // ensureProjectBotChats makes sure every loaded project has its bot chat and
 // starts the crash recovery for its runtime. It is the "as projects load" hook
 // and is cheap: it reads no transcript, rebuilds no index and starts no run.

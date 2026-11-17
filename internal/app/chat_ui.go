@@ -234,6 +234,11 @@ func (a *App) fetchChatsThen(mode docLoadMode, after func()) {
 				a.applyLoadedChats(chats, version)
 			case mode == loadAlways || version != a.chatsVersion:
 				a.applyReloadedChats(chats, version)
+			default:
+				// The installed list is this read's document. A project list
+				// that arrived while the read was in flight deferred its bot
+				// chats to here.
+				a.ensureProjectBotChatsIfPending()
 			}
 			a.finishChatsLoad(after)
 		})
@@ -336,6 +341,10 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	if changed {
 		a.saveChats()
 	}
+	// The document is installed now. A project list that landed while this
+	// read was in flight waits here, so a bot chat the document already holds
+	// is reused instead of a second one being created beside it.
+	a.ensureProjectBotChatsIfPending()
 }
 
 // adoptChatMetas installs merged metadata while preserving each chat's
@@ -571,6 +580,7 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	// The chats document is installed now, so a project that loaded first can
 	// have its bot chat created without risking a duplicate beside the one
 	// this document already holds.
+	a.botChatsPending = false
 	a.ensureProjectBotChats()
 }
 

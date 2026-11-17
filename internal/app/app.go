@@ -419,6 +419,11 @@ type App struct {
 	// directly keeps them exactly as written and only the explicit
 	// EnsureProjectBotChat path runs.
 	botsLive bool
+	// botChatsPending records that a project apply skipped the bot-chat pass
+	// because the chat document was still being read (botChatsReady). The
+	// chat apply runs that pass once instead, after the list is installed.
+	// UI thread only.
+	botChatsPending bool
 	// botSurface is the project bot page's board, Goals and Memory surfaces'
 	// transient state (bot_board_view.go, bot_goals_view.go,
 	// bot_memory_view.go). UI thread only.

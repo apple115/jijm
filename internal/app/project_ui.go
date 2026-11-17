@@ -574,11 +574,18 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
 	// Each loaded project gets its bot chat once, so the project group has its
-	// PM entry. This is idempotent and reads no transcript; the guard keeps a
-	// project list that arrives before the chats document from creating a
-	// second bot chat beside the one the document will restore.
-	if a.chatsLoaded {
+	// PM entry. This is idempotent and reads no transcript. A reconnect
+	// re-reads the projects and chats documents independently, and a project
+	// list that lands while the chat read is still in flight must not create
+	// chats: the document being read may already hold this project's bot chat,
+	// and the merge keeps both rows, leaving two same-named entries. The chat
+	// apply runs this once the list has landed (applyLoadedChats,
+	// applyReloadedChats, and the settled read in fetchChatsThen).
+	if a.botChatsReady() {
 		a.ensureProjectBotChats()
+	} else if a.chatsLoaded {
+		// The chat read is in flight; the chat apply runs the pass.
+		a.botChatsPending = true
 	}
 }
 
