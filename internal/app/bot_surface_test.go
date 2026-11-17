@@ -292,6 +292,68 @@ func TestBotConversationRendersChatBubbles(t *testing.T) {
 	}
 }
 
+// TestBotOutgoingRunMarksOnlyItsFirstBubble pins the person's own avatar: the
+// first bubble of a run of outgoing messages carries the 24 DIP circle on its
+// right, and a following bubble keeps an empty slot of the same width so both
+// bubbles end on the same edge.
+func TestBotOutgoingRunMarksOnlyItsFirstBubble(t *testing.T) {
+	a, tt, bot, _, _, _ := botSurfaceFixture(t)
+	now := time.Now()
+	bot.items = []ChatItem{
+		{ID: "bot-in-1", Kind: ChatAssistant, Text: "先看一眼", Time: now.Add(-9 * time.Minute)},
+		{ID: "bot-user-1", Kind: ChatUser, Text: "第一条", Time: now.Add(-8 * time.Minute)},
+		{ID: "bot-user-2", Kind: ChatUser, Text: "第二条", Time: now.Add(-7 * time.Minute)},
+		{
+			ID: "bot-tool-1", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "go test ./...", ToolDone: true, ToolOK: true,
+			Time: now.Add(-6 * time.Minute),
+		},
+		{ID: "bot-user-3", Kind: ChatUser, Text: "另一段", Time: now.Add(-5 * time.Minute)},
+	}
+	bot.touchItems()
+	a.loadActiveMirror(bot)
+	tt.Frame()
+
+	conversation := requireSidebarRect(t, tt, "bot conversation")
+	first := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-1")
+	second := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-2")
+	next := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-3")
+
+	avatar, ok := tt.Find(botUserFullName)
+	if !ok {
+		t.Fatalf("the first outgoing bubble has no avatar: %q", tt.Texts())
+	}
+	if math.Abs(float64(avatar.W-botAvatarSize)) > 0.5 || math.Abs(float64(avatar.H-botAvatarSize)) > 0.5 {
+		t.Fatalf("user avatar %+v is not the %.0f DIP circle", avatar, botAvatarSize)
+	}
+	if avatar.X+avatar.W > conversation.X+conversation.W+1 {
+		t.Fatalf("user avatar %+v leaves the conversation %+v", avatar, conversation)
+	}
+	if math.Abs(float64(avatar.Y-first.Y)) > 0.5 {
+		t.Fatalf("user avatar %+v is not aligned with the bubble top %+v", avatar, first)
+	}
+	if gap := avatar.X - (first.X + first.W); math.Abs(float64(gap-8)) > 0.5 {
+		t.Fatalf("bubble/avatar gap = %.1f, want 8", gap)
+	}
+	if first.X+first.W != second.X+second.W || first.X+first.W != next.X+next.W {
+		t.Fatalf("outgoing bubbles do not share the avatar edge: %+v %+v %+v", first, second, next)
+	}
+	if _, ok := tt.Find("a115"); !ok {
+		t.Fatalf("the user avatar is missing its short mark: %q", tt.Texts())
+	}
+	// The tool row closes the first run, so user-3 opens a new run and gets
+	// its own avatar; user-2 keeps only the slot.
+	avatars := 0
+	for _, node := range tt.AccessAll() {
+		if node.Name == botUserFullName {
+			avatars++
+		}
+	}
+	if avatars != 2 {
+		t.Fatalf("accessible user avatars = %d, want 2 (the first of each run)", avatars)
+	}
+}
+
 // centerX is the horizontal middle of a rect, for alignment comparisons.
 func centerX(r ui.Rect) float32 { return r.X + r.W/2 }
 

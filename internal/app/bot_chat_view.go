@@ -16,6 +16,13 @@ const (
 	botAvatarSize        float32 = 24
 	botBubbleRadius      float32 = 14
 	botBubbleMaxFraction float32 = 0.68
+
+	// The person's own avatar mirrors the bot's: the circle is too small
+	// for the full account name, so it carries a short mark while the full
+	// name stays the tooltip and the accessibility label.
+	botUserMonogram = "a115"
+	botUserFullName = "apple115"
+
 	// A run of messages from one sender closes up; a new sender opens the
 	// conversation again.
 	botBubbleGroupGap  float32 = 4
@@ -130,7 +137,7 @@ func (a *App) botTranscriptRow(c *ui.Context, rows []chatRow, i int) {
 		case botRowIncoming:
 			a.botIncomingRow(c, row.item, i == 0 || botRowKindOf(rows[i-1]) != botRowIncoming)
 		case botRowOutgoing:
-			a.botOutgoingRow(c, row.item)
+			a.botOutgoingRow(c, row.item, i == 0 || botRowKindOf(rows[i-1]) != botRowOutgoing)
 		default:
 			a.botSystemRow(c, rows, i)
 		}
@@ -165,6 +172,19 @@ func botAvatarSlot(c *ui.Context) {
 	ui.Box(c).Size(botAvatarSize, botAvatarSize).Shrink(0)
 }
 
+// botUserAvatar is the person's own circular mark at the top of a run of
+// outgoing bubbles, mirroring the bot avatar on the other side. The circle
+// holds a short account mark; the full name is its tooltip and accessibility
+// label.
+func (a *App) botUserAvatar(c *ui.Context) {
+	t := c.Theme()
+	ui.Box(c).Size(botAvatarSize, botAvatarSize).Radius(botAvatarSize / 2).Shrink(0).
+		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Center().
+		Label(botUserFullName).Tooltip(botUserFullName).Children(func() {
+		ui.Text(c, botUserMonogram).FontSize(9).TextColor(t.Accent).SingleLine().Shrink(0)
+	})
+}
+
 func (a *App) botIncomingRow(c *ui.Context, item ChatItem, first bool) {
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
 		if first {
@@ -195,9 +215,9 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 	})
 }
 
-func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
+func (a *App) botOutgoingRow(c *ui.Context, item ChatItem, first bool) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+	ui.Row(c).FillWidth().Justify(ui.End).Gap(8).AlignItems(ui.Start).Children(func() {
 		ui.Column(c).AlignItems(ui.End).MaxWidth(a.botBubbleMaxWidth(c)).Children(func() {
 			bubble := ui.Column(c).Label("bot bubble outgoing "+item.ID).
 				Padding(10, 14).Radius(botBubbleRadius).Background(t.Accent).Gap(6)
@@ -218,6 +238,11 @@ func (a *App) botOutgoingRow(c *ui.Context, item ChatItem) {
 			})
 			a.userMessageStateRows(c, item, ui.End)
 		})
+		if first {
+			a.botUserAvatar(c)
+		} else {
+			botAvatarSlot(c)
+		}
 	})
 }
 
