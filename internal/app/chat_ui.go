@@ -1134,6 +1134,18 @@ func (a *App) detachChatUI(c *chatState) claudeSession {
 	return old
 }
 
+// chatAssistantFiles is the file chips an assistant row derives from its
+// own words. A bot chat derives none: its conversation is the bot talking,
+// and a token like origin/master or /Applications/jijm.app in inline code is
+// a name, not a document. Only the person's own chat and the work chats mine
+// their assistant prose for references.
+func chatAssistantFiles(c *chatState, text string) []chatFileRef {
+	if c == nil || ChatRoleOf(c.meta) == ChatRoleBot {
+		return nil
+	}
+	return chatTextFiles(text)
+}
+
 // appendChatItem appends one row and mirrors an active chat. The row is
 // written to the chat document first so the id it returns is durable; a
 // persistence failure is reported but never drops the row from the screen.
@@ -1147,7 +1159,7 @@ func (a *App) appendChatItem(c *chatState, item ChatItem) {
 	if item.Kind == ChatAssistant || item.Kind == ChatTool {
 		item.FileOrigin = a.chatFileOriginFor(c)
 		if item.Kind == ChatAssistant {
-			item.Files = chatTextFiles(item.Text)
+			item.Files = chatAssistantFiles(c, item.Text)
 		}
 	}
 	item.DocID = a.persistChatItem(c, item)

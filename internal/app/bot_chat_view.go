@@ -187,7 +187,9 @@ func (a *App) botIncomingBubble(c *ui.Context, item ChatItem) {
 		if strings.TrimSpace(item.Text) != "" {
 			a.chatMarkdownForItem(c, item.Text, origin, item.ID)
 		}
-		a.assistantFileRows(c, item)
+		// The bot's words are prose, not a work log: a path-shaped token in
+		// its inline code (a branch, a version, an app bundle) is never a
+		// document the person can open, so no file rows are drawn here.
 		a.assistantImages(c, item.Text, dirs, remote)
 		botBubbleTime(c, item, t.TextMuted)
 	})

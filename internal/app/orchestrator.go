@@ -1296,7 +1296,7 @@ func (a *App) appendAssistantFor(c *chatState, id, text string) {
 	}
 	for i := range c.items {
 		if c.items[i].ID == id && c.items[i].Kind == ChatAssistant {
-			files := chatTextFiles(text)
+			files := chatAssistantFiles(c, text)
 			textChanged := c.items[i].Text != text
 			filesChanged := !sameChatFileRefs(c.items[i].Files, files)
 			c.items[i].Text = text
