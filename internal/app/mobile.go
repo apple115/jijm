@@ -43,7 +43,9 @@ func (a *App) Snapshot() remote.Snapshot {
 	snapshot := remote.Snapshot{Version: a.state.Seq}
 	snapshot.Chats = make([]remote.ChatSummary, 0, len(a.chats))
 	for _, c := range a.chats {
-		if c == nil {
+		if c == nil || chatArchived(c) {
+			// An archived chat is hidden from the phone's 对话 list. The
+			// desktop archive page is the only way back in.
 			continue
 		}
 		updated := c.meta.Updated

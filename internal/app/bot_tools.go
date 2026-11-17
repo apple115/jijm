@@ -12,7 +12,7 @@ import (
 	"jijm/internal/memory"
 )
 
-// The project bot's eleven tool entry points. Every one of them is a
+// The project bot's twelve tool entry points. Every one of them is a
 // cross-scope action, so the only exported seam is handleBotTool: it resolves
 // the bot chat, derives the project from that chat and refuses anything
 // outside it. The sidecar never sends a project id, and no tool takes one
@@ -23,6 +23,7 @@ const (
 	BotOpChatNew       = "chat_new"
 	BotOpChatSend      = "chat_send"
 	BotOpChatRename    = "chat_rename"
+	BotOpChatArchive   = "chat_archive"
 	BotOpChatInterrupt = "chat_interrupt"
 	BotOpChatWatch     = "chat_watch"
 	BotOpRemember      = "remember"
@@ -47,7 +48,7 @@ const (
 // Errors a bot tool call can name. They are sentinels so the frame handler can
 // map a refusal to a tool error without parsing strings.
 var (
-	// ErrBotToolUnknownOp means the op is not one of the eleven tools.
+	// ErrBotToolUnknownOp means the op is not one of the twelve tools.
 	ErrBotToolUnknownOp = errors.New("app: unknown bot tool")
 	// ErrBotToolNotBotChat means the caller's chat is not a bot chat, so it
 	// has no project scope to act in.
@@ -77,7 +78,7 @@ type botToolScope struct {
 
 // handleBotTool is the one entry point every project-bot tool call goes
 // through. It resolves botChatID to a bot chat and that chat's project, then
-// dispatches one of the eleven ops. Every op is scoped to that project; a
+// dispatches one of the twelve ops. Every op is scoped to that project; a
 // caller cannot pass a different one. args is always a JSON object (nil is an
 // empty object).
 func (a *App) handleBotTool(botChatID, op string, args json.RawMessage) (any, error) {
@@ -97,6 +98,8 @@ func (a *App) handleBotTool(botChatID, op string, args json.RawMessage) (any, er
 		return a.botToolChatSend(scope, args)
 	case BotOpChatRename:
 		return a.botToolChatRename(scope, args)
+	case BotOpChatArchive:
+		return a.botToolChatArchive(scope, args)
 	case BotOpChatInterrupt:
 		return a.botToolChatInterrupt(scope, args)
 	case BotOpChatWatch:
@@ -790,6 +793,99 @@ func (a *App) botToolChatRename(scope botToolScope, raw json.RawMessage) (any, e
 		return nil, fmt.Errorf("%w: chat %q could not be renamed", ErrBotToolPolicy, c.meta.ID)
 	}
 	return botToolChatRenameResult{ChatID: c.meta.ID, Title: c.meta.Title}, nil
+}
+
+// --- chat_archive ----------------------------------------------------------
+
+// botToolChatArchiveArgs is the decoded chat_archive argument object. archived
+// defaults to true, so a bare chat_ids list archives.
+type botToolChatArchiveArgs struct {
+	ChatIDs  []string `json:"chat_ids"`
+	Archived *bool    `json:"archived"`
+}
+
+// botToolChatArchiveItem is one id's outcome. A refusal is reported here, not
+// as a call failure, so a batch can mix successes and refusals.
+type botToolChatArchiveItem struct {
+	ChatID   string `json:"chat_id"`
+	Title    string `json:"title,omitempty"`
+	OK       bool   `json:"ok"`
+	Archived bool   `json:"archived"`
+	Changed  bool   `json:"changed"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// botToolChatArchiveResult is the chat_archive payload. Archived is the
+// requested state; each row carries the state it reached. The tool is
+// idempotent, so a repeated call reports OK with changed=false.
+type botToolChatArchiveResult struct {
+	Archived  bool                     `json:"archived"`
+	Succeeded int                      `json:"succeeded"`
+	Failed    int                      `json:"failed"`
+	Results   []botToolChatArchiveItem `json:"results"`
+}
+
+// parseBotToolChatArchiveArgs decodes chat_archive. At least one chat id is
+// required; refs are trimmed and de-duplicated so a repeated id is one row.
+func parseBotToolChatArchiveArgs(raw json.RawMessage) (botToolChatArchiveArgs, error) {
+	var args botToolChatArchiveArgs
+	if err := decodeBotToolArgs(raw, &args); err != nil {
+		return botToolChatArchiveArgs{}, err
+	}
+	args.ChatIDs = normalizeBotToolRefs(args.ChatIDs)
+	if len(args.ChatIDs) == 0 {
+		return botToolChatArchiveArgs{}, fmt.Errorf("%w: chat_ids is required", ErrBotToolPolicy)
+	}
+	return args, nil
+}
+
+// botToolChatArchive archives or restores one or more chats in this project.
+// Each id is resolved and checked on its own: another project's chat, a bot
+// chat and a running or waiting chat are refused in that row while the rest
+// of the batch proceeds. It never deletes and never touches messages.
+func (a *App) botToolChatArchive(scope botToolScope, raw json.RawMessage) (any, error) {
+	args, err := parseBotToolChatArchiveArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	archived := true
+	if args.Archived != nil {
+		archived = *args.Archived
+	}
+	now := time.Now()
+	out := botToolChatArchiveResult{Archived: archived,
+		Results: make([]botToolChatArchiveItem, 0, len(args.ChatIDs))}
+	changedAny := false
+	for _, id := range args.ChatIDs {
+		item := botToolChatArchiveItem{ChatID: id}
+		c, err := a.botToolChat(scope, id)
+		if err != nil {
+			item.Reason = err.Error()
+			out.Failed++
+			out.Results = append(out.Results, item)
+			continue
+		}
+		item.Title = c.meta.Title
+		changed, err := a.applyChatArchive(c, archived, now)
+		if err != nil {
+			item.Reason = err.Error()
+			out.Failed++
+			out.Results = append(out.Results, item)
+			continue
+		}
+		item.OK = true
+		item.Archived = chatArchived(c)
+		item.Changed = changed
+		changedAny = changedAny || changed
+		out.Succeeded++
+		out.Results = append(out.Results, item)
+	}
+	// One write for the batch: per-id checks stay independent, but a batch
+	// must not queue one document save per chat.
+	if changedAny {
+		a.saveChats()
+	}
+	return out, nil
 }
 
 // --- chat_interrupt --------------------------------------------------------

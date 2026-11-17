@@ -16,7 +16,7 @@ const replacement = [{ name: "review", description: "Review", argumentHint: "<fi
 // server wildcard.
 const browserNames = ["open", "read", "screenshot", "click", "type", "keys", "scroll", "wait", "navigate", "eval"];
 const computerNames = ["list", "mirror", "screenshot", "window_info", "zoom_in", "zoom_out", "move", "click", "type", "keys", "scroll"];
-const botNames = ["project_board", "chat_read", "chat_new", "chat_send", "chat_rename", "chat_interrupt", "chat_watch", "remember", "history_search", "memory_search", "goal_update"];
+const botNames = ["project_board", "chat_read", "chat_new", "chat_send", "chat_rename", "chat_archive", "chat_interrupt", "chat_watch", "remember", "history_search", "memory_search", "goal_update"];
 // An ordinary chat gets the browser and computer families. jijm_bot is added
 // only when the start command sets bot_chat, so the default set is the gate
 // every "not a bot chat" assertion checks.

@@ -206,6 +206,8 @@ Tools (jijm_bot):
 - chat_new: create a work chat with a complete brief; returns its chat id.
 - chat_send: append one instruction to an existing work chat.
 - chat_rename: give a chat a title a person can recognize.
+- chat_archive: hide a finished chat from the ordinary lists, or restore it;
+  it never deletes the chat or its messages.
 - chat_interrupt: stop a turn in a work chat you created.
 - chat_watch: register interest; later state changes arrive as events.
 - remember: write one curated memory entry (explicit, with a source).

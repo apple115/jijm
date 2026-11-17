@@ -66,6 +66,11 @@ func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 	}
 	turn.active = false
 	a.notifications.turns[c.meta.ID] = turn
+	if chatArchived(c) {
+		// The chat left the visible list, so its turn end is not news. The
+		// turn is settled above; unarchiving later must not replay it.
+		return
+	}
 	body := c.meta.Title
 	if body == "" {
 		body = "jijm"
@@ -93,7 +98,7 @@ func (a *App) deliverNotification(opts mygo.NotificationOptions) {
 // the front app the same prompt becomes a system notification carrying the
 // chat's title. The card itself stays in its chat; these only point to it.
 func (a *App) notifyChatPrompt(c *chatState, text string) {
-	if c == nil || a.stopping {
+	if c == nil || a.stopping || chatArchived(c) {
 		return
 	}
 	label := text
@@ -202,8 +207,13 @@ func notifyKey(r Run) string {
 	return ""
 }
 
-// notifyRun shares the same permission and delivery path as chat turns.
+// notifyRun shares the same permission and delivery path as chat turns. A
+// run of an archived chat stays silent: its row is hidden, so an alert would
+// point at a conversation the person cannot see in the list.
 func (a *App) notifyRun(r Run) {
+	if chatArchived(a.chatByID(r.ChatID)) {
+		return
+	}
 	title, body := runNotification(r)
 	a.deliverNotification(mygo.NotificationOptions{
 		ID:    notificationID(notificationTarget{Run: r.ID, Chat: r.ChatID, Project: r.Project}),

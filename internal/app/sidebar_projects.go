@@ -134,6 +134,11 @@ func (a *App) sidebarProjectGroups() []sidebarProjectGroup {
 		if ChatRoleOf(chat.meta) == ChatRoleBot {
 			continue
 		}
+		// An archived chat is hidden from the ordinary list and its filter;
+		// the archive page is the one place that lists it.
+		if chatArchived(chat) {
+			continue
+		}
 		i, known := indices[chat.meta.ProjectID]
 		if chat.meta.ProjectID == "" || !known {
 			if sidebarChatMatches(a.sidebarFilter, chat) {

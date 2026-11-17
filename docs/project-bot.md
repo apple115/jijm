@@ -94,7 +94,7 @@ graph TD
 graph TD
   U["用户"] --> UI["UI: 项目分组 / 看板 / bot chat / 侧栏状态"]
   UI --> BOT["Bot runtime: inbox → serial worker → outbox"]
-  BOT --> TOOLS["会话工具: project_board / chat_read / chat_new / chat_send / chat_watch / remember / memory_search / goal_update"]
+  BOT --> TOOLS["会话工具: project_board / chat_read / chat_new / chat_send / chat_archive / chat_watch / remember / memory_search / goal_update"]
   TOOLS --> WC["work chat（自己的 sidecar / session）"]
   WC --> HC["hc worker（长期存活的执行终端）"]
   HC -->|"状态与结果回流"| IN["inbox（去重键 chat_id + turn_id + state）"]
@@ -222,6 +222,7 @@ bot 的手不多，但每只都必须准。工具集刻意做小，是因为每�
 | `chat_new` | 后台创建一个 work chat 并写入目标、约束、验收、回报要求 | 后台创建，不抢当前聊天焦点；必须回填 chat id 与它被放在哪里；新建的工作 chat 默认自动（auto）权限模式 |
 | `chat_send` | 往已有 work chat 追加一条指令 | 不能代替用户批准；不改变 chat 的权限模式 |
 | `chat_rename` | 把 chat 标题改成能看懂的任务名 | 只改标题，不改内容与归属 |
+| `chat_archive` | 归档或恢复一个或多个 chat | 只归档 done/idle 的非 bot chat；不删除、不丢消息；批量逐条校验并报告每个 id 的结果；再次收到新消息会自动取消归档 |
 | `chat_interrupt` | 中断一个正在跑的 chat | 只限 bot 自己创建、且仍在运行的 chat；用户的 chat 一律不能中断 |
 | `chat_watch` | 登记关注，之后该 chat 的状态变化以事件回流 | 有并发上限；同一 chat 只登记一次 |
 | `remember` | 写一条记忆（显式） | 只能写本 bot 可写的 scope；不写能查到的状态 |
@@ -320,7 +321,7 @@ sequenceDiagram
 
 - 一个项目一个 bot，列在侧栏顶部的 Bots 区。
 - bot chat 顶部的原生项目看板（进行中 / 等你 / 完成 / 异常）与侧栏状态副标题。
-- 十一个会话工具，全部带项目作用域校验。
+- 十二个会话工具，全部带项目作用域校验。
 - 原始历史检索层：SQLite FTS5、`history_search`、引用（chat + message）。
 - 全局用户记忆 + 项目记忆，8 KiB core 上限，显式 remember 直写；提炼候选放 v1.1 且默认关。
 - Goals 作为一等对象，含计划、进度、关联 chat 或 run。
@@ -350,7 +351,7 @@ sequenceDiagram
 
 | 阶段 | 范围 | 出口条件 |
 |---|---|---|
-| v1 | 一个项目 bot、看板、十一个会话工具、原始历史检索（SQLite FTS5、`history_search`、引用）、两层记忆、Goals、inbox/outbox/follow-up、事件回流 | 一个真实项目上连续一周不出现重复唤醒与丢事件；看板状态与 chat 实际状态一致；`history_search` 的回答都能定位到 chat 和 message |
+| v1 | 一个项目 bot、看板、十二个会话工具、原始历史检索（SQLite FTS5、`history_search`、引用）、两层记忆、Goals、inbox/outbox/follow-up、事件回流 | 一个真实项目上连续一周不出现重复唤醒与丢事件；看板状态与 chat 实际状态一致；`history_search` 的回答都能定位到 chat 和 message |
 | v1.1 | 多角色 bot（管理、研究、review）；schedule 与项目简报；turn 后候选提炼（默认关，只进 pending）；Goal 与 chat 自动推进；更多事件源（CI、git、review） | 多 bot 的作用域与记忆隔离不出错；schedule 不产生噪音投诉 |
 | v2 | 记忆整理与反思；Nowledge 式图视图（价值是读得少——token 少约 38%，不是召回更准，也不替代原文）；主动建议；安静时段；bot 协作；真正常驻（脱离 GUI） | 整理后的记忆可以回滚；常驻进程的事件投递与 GUI 在时语义一致 |
 

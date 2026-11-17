@@ -66,6 +66,11 @@ type Chat struct {
 	// decodes as false, so every pre-feature chat stays ineligible and no
 	// migration is needed (docs/architecture.md 4.7).
 	AutoTitle bool `json:"auto_title,omitempty"`
+	// ArchivedAt is when the chat was archived, in unix milliseconds. Zero
+	// means visible. Archiving is a reversible hide: the chat, its session
+	// and every message stay, and a new turn clears the stamp. It travels in
+	// the chat document, so reconnect and restart keep it.
+	ArchivedAt int64 `json:"archived_at,omitempty"`
 }
 
 // chatsDoc is the value stored under ChatsDoc.
@@ -677,8 +682,17 @@ func (a *App) active() *chatState {
 	if len(a.chats) == 0 {
 		return nil
 	}
-	a.activeChatID = a.chats[0].meta.ID
-	return a.chats[0]
+	// The fallback stays visible: an archived first row must not become the
+	// window's chat just because it is first in the document.
+	pick := a.chats[0]
+	for _, c := range a.chats {
+		if !chatArchived(c) {
+			pick = c
+			break
+		}
+	}
+	a.activeChatID = pick.meta.ID
+	return pick
 }
 
 // chatUpdatedMS is when a chat row last changed, in unix milliseconds. A
@@ -718,6 +732,11 @@ func (a *App) selectProjectChat(id string) {
 	}
 	var newest *chatState
 	for _, c := range a.chats {
+		// A project switch shows work, not the archive. Only an archived
+		// project's chats make the switch create a fresh chat.
+		if chatArchived(c) {
+			continue
+		}
 		if c.meta.ProjectID == id && (newest == nil || newerChat(c, newest)) {
 			newest = c
 		}

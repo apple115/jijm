@@ -520,6 +520,14 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 	if c == nil {
 		return
 	}
+	// A saved active chat that was archived while jijm was away opens onto
+	// the visible list instead; the archive page can still open it.
+	if chatArchived(c) {
+		if next := a.newestUnarchivedChat(); next != nil {
+			c = next
+			a.activeChatID = next.meta.ID
+		}
+	}
 	a.stashActiveMirror()
 	a.loadActiveMirror(c)
 
@@ -716,7 +724,15 @@ func (a *App) saveChats() {
 // only the view switches. A chat whose sidecar never started gets one now.
 func (a *App) selectChat(id string) {
 	c := a.chatByID(id)
-	if c == nil || c.meta.ID == a.activeChatID || a.chatDeleting(id) {
+	if c == nil || a.chatDeleting(id) {
+		return
+	}
+	// Choosing a conversation from the live sidebar leaves the archive page,
+	// the same way it returns from any other page into the conversation.
+	if a.archive.open {
+		a.closeArchive()
+	}
+	if c.meta.ID == a.activeChatID {
 		return
 	}
 	// The Memory page belongs to the bot chat it was opened from. Leaving
@@ -1237,6 +1253,9 @@ func (a *App) sendRemoteTurn(c *chatState, text string, images []ChatImage) {
 		return
 	}
 	c.noteUsed()
+	// A host turn is a continuation too: the chat returns to the visible
+	// list before its document writes the new row.
+	a.unarchiveChatForTurn(c)
 	if strings.TrimSpace(text) != "" {
 		a.deriveChatTitle(c, text)
 	}

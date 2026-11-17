@@ -301,6 +301,9 @@ func (a *App) beginChatExecTurn(c *chatState, item chatExecItem, turn *chatExecT
 		return
 	}
 	a.ensureChatExecRow(c, item, turn.attempt)
+	// A queued phone turn is a continuation: an archived chat must become
+	// visible again before the item runs, so work is never hidden.
+	a.unarchiveChatForTurn(c)
 	c.resultErrorShown = false
 	c.orchWorking = true
 	c.orchErr = ""

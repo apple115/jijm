@@ -139,6 +139,7 @@ func (a *App) applyTheme(c *ui.Context) {
 // openSettings shows the modal with the form filled from the live config.
 func (a *App) openSettings() {
 	a.settingsOpen = true
+	a.closeArchive()
 	f := &a.settingsForm
 	f.section = settingsSectionAppearance
 	f.modelChoice, f.modelCustom = modelSelection(a.cfg.Model)

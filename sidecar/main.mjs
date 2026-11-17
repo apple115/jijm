@@ -320,6 +320,7 @@ const BOT_TOOLS = [
   "mcp__jijm_bot__chat_new",
   "mcp__jijm_bot__chat_send",
   "mcp__jijm_bot__chat_rename",
+  "mcp__jijm_bot__chat_archive",
   "mcp__jijm_bot__chat_interrupt",
   "mcp__jijm_bot__chat_watch",
   "mcp__jijm_bot__remember",
@@ -421,6 +422,10 @@ const botServer = createSdkMcpServer({
       chat_id: z.string().describe("chat id to rename"),
       title: z.string().describe("new title"),
     }, "chat_rename"),
+    botTool("chat_archive", "Archive or restore one or more chats in this project. Archiving hides a finished chat from the ordinary lists without deleting it or its messages; only a done or idle non-bot chat may be archived, and a chat that receives a new turn becomes visible again. Restore with archived=false. Each id is checked separately and the result reports per-id success or the refusal reason.", {
+      chat_ids: z.array(z.string()).min(1).describe("chat ids to archive or restore"),
+      archived: z.boolean().optional().describe("true archives, false restores; true by default"),
+    }, "chat_archive"),
     botTool("chat_interrupt", "Interrupt a running chat. Allowed only for chats this bot created that are still running; a chat the user created can never be interrupted.", {
       chat_id: z.string().describe("chat id of a bot-created, still running chat"),
     }, "chat_interrupt"),

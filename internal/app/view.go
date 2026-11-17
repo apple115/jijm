@@ -46,11 +46,20 @@ func (a *App) View(c *ui.Context) {
 	if a.settingsOpen {
 		c.OnShortcut(0, ui.KeyEscape, a.closeSettingsFromEscape)
 	}
+	// The archive frame is the other page that replaces the chat area; Escape
+	// returns to the conversation.
+	if a.archive.open {
+		c.OnShortcut(0, ui.KeyEscape, a.closeArchive)
+	}
 	width, height := c.Size()
 	a.constrainSidebar(width)
 	ui.Split(c, &a.sidebarWidth, func() { a.sidebar(c) }, func() {
 		if a.settingsOpen {
 			a.settingsFrame(c)
+			return
+		}
+		if a.archive.open {
+			a.archiveFrame(c)
 			return
 		}
 		a.chatArea(c)
@@ -97,6 +106,7 @@ func (a *App) sidebar(c *ui.Context) {
 				a.projectChatsPane(c)
 			})
 		})
+		a.archivePane(c)
 		a.updatePane(c)
 		a.connPane(c)
 	})

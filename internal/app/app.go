@@ -538,6 +538,9 @@ type App struct {
 	cfg          settingsState
 	settingsOpen bool
 	settingsForm settingsFormState
+	// archive is the 归档 page's transient state; the chats themselves stay
+	// in a.chats and the stamp lives in their metadata.
+	archive      archiveUIState
 	capabilities capabilityManagerState
 
 	// mobile is the persisted mobile listener (mobile.go). The server is
@@ -1453,8 +1456,10 @@ func (a *App) sendTurn(c *chatState, text string, images []ChatImage) {
 // starts. itemID carries the phone's document item id for a queued message.
 func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID string) {
 	// A turn makes the chat real, so the legacy migration must no longer
-	// keep it out of the workspace document.
+	// keep it out of the workspace document. It also ends an archive: work
+	// that moves again must be visible again.
 	c.noteUsed()
+	a.unarchiveChatForTurn(c)
 	if text != "" {
 		a.deriveChatTitle(c, text)
 	}
