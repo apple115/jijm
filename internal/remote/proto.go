@@ -3,6 +3,8 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"jijm/internal/host"
 	"jijm/internal/localsync"
@@ -229,6 +231,13 @@ type ChatSummary struct {
 	// It is additive: older clients ignore it and older servers omit it.
 	NeedsAnswer bool     `json:"needs_answer,omitempty"`
 	RunIDs      []string `json:"run_ids"`
+	// Role is the chat's role: user, bot or work. It is additive: an older
+	// client ignores it, and an older host omits it, which reads as a user
+	// chat exactly as an unstored role does on the desktop.
+	Role string `json:"role,omitempty"`
+	// BotID names the project bot a bot or work chat belongs to. It is empty
+	// for a user chat and for a host that predates the field.
+	BotID string `json:"bot_id,omitempty"`
 }
 
 // RunSummary is one hc worker run.
@@ -598,6 +607,430 @@ type ShellFrame struct {
 	Closed   bool   `json:"closed,omitempty"`
 	ExitCode *int   `json:"exit_code,omitempty"`
 	Error    string `json:"error,omitempty"`
+}
+
+// --- project bot -----------------------------------------------------------
+//
+// The bot surface is read-only and additive. A host that implements
+// BotBackend answers bot.board, bot.goals and bot.memory; a host that does not
+// (or an older build) answers unsupported, and an older client never asks.
+
+// Board group keys, in display order. The App derives the same grouping, so one
+// test pins the two vocabularies together.
+const (
+	botBoardGroupRunning = "running"
+	botBoardGroupWaiting = "waiting"
+	botBoardGroupDone    = "done"
+	botBoardGroupAnomaly = "anomaly"
+)
+
+var botBoardGroupOrder = []string{
+	botBoardGroupRunning,
+	botBoardGroupWaiting,
+	botBoardGroupDone,
+	botBoardGroupAnomaly,
+}
+
+// BotBoardGroupKeys returns the wire order of the four board groups. Every
+// bot.board response carries all four, in this order, whether or not they have
+// rows, so a client can draw four stable headings.
+func BotBoardGroupKeys() []string {
+	return append([]string(nil), botBoardGroupOrder...)
+}
+
+// BotBoardGroupTitle is the heading of one board group.
+func BotBoardGroupTitle(key string) string {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case botBoardGroupRunning:
+		return "进行中"
+	case botBoardGroupWaiting:
+		return "等你"
+	case botBoardGroupDone:
+		return "完成"
+	case botBoardGroupAnomaly:
+		return "异常"
+	}
+	return key
+}
+
+// The bot surface's wire caps. They keep one response inside one encrypted
+// frame however large the host's board, goals or memory grows, and a cut is
+// always reported through Truncated (or, for one entry's body, an ellipsis).
+const (
+	// BotBoardRowsPerGroup caps how many rows one group carries.
+	BotBoardRowsPerGroup = 100
+	// BotGoalsMax caps one goals response.
+	BotGoalsMax = 100
+	// BotMemoryEntriesMax caps the entries one memory response carries.
+	BotMemoryEntriesMax = 200
+	// BotMemoryPendingMax and BotMemoryTombstonesMax bound the other lists.
+	BotMemoryPendingMax    = 100
+	BotMemoryTombstonesMax = 100
+	// BotGoalPlanMax and BotGoalProgressMax bound one goal's lists.
+	BotGoalPlanMax     = 50
+	BotGoalProgressMax = 50
+	// BotGoalLinksMax bounds a goal's linked chat and run ids.
+	BotGoalLinksMax = 20
+	// BotBodyMaxBytes is how much of one memory entry's body travels.
+	BotBodyMaxBytes = 16 << 10
+	// BotResultBudgetBytes is the encoded-response budget. It stays well
+	// under MaxFrameSize so the response envelope and the AEAD tag always fit.
+	BotResultBudgetBytes = 512 << 10
+)
+
+const (
+	botRowTitleMax    = 200
+	botRowStatusMax   = 80
+	botGoalTitleMax   = 200
+	botGoalStatusMax  = 32
+	botGoalStepMax    = 300
+	botProgressMax    = 2 << 10
+	botTombstoneMax   = 300
+	botPendingBodyMax = BotBodyMaxBytes
+)
+
+// BotBoardRow is one board line: the three things the design allows, plus the
+// chat the row jumps to.
+type BotBoardRow struct {
+	// ChatID is the jump target: opening the row opens this chat.
+	ChatID         string `json:"chat_id"`
+	Title          string `json:"title"`
+	Status         string `json:"status"`
+	LastActivityMS int64  `json:"last_activity_ms"`
+}
+
+// BotBoardGroup is one heading and its rows. Every response carries the four
+// groups in BotBoardGroupKeys order.
+type BotBoardGroup struct {
+	Key   string        `json:"key"`
+	Title string        `json:"title"`
+	Rows  []BotBoardRow `json:"rows"`
+}
+
+// BotBoardResult is bot.board's reply: one project's deterministic board.
+type BotBoardResult struct {
+	ProjectID string          `json:"project_id"`
+	Groups    []BotBoardGroup `json:"groups"`
+}
+
+// BotGoalStep is one plan step of a goal.
+type BotGoalStep struct {
+	Text string `json:"text"`
+	Done bool   `json:"done"`
+}
+
+// BotGoalProgress is one conclusion recorded after a run.
+type BotGoalProgress struct {
+	AtMS       int64  `json:"at_ms"`
+	Conclusion string `json:"conclusion"`
+}
+
+// BotGoal is one project goal with its plan, progress and links.
+type BotGoal struct {
+	ID        string            `json:"id"`
+	Title     string            `json:"title"`
+	Status    string            `json:"status"`
+	Plan      []BotGoalStep     `json:"plan"`
+	Progress  []BotGoalProgress `json:"progress"`
+	Chats     []string          `json:"chats"`
+	Runs      []string          `json:"runs"`
+	UpdatedMS int64             `json:"updated_ms"`
+}
+
+// BotGoalsResult is bot.goals' reply.
+type BotGoalsResult struct {
+	ProjectID string    `json:"project_id"`
+	Goals     []BotGoal `json:"goals"`
+	Truncated bool      `json:"truncated,omitempty"`
+}
+
+// BotMemoryEntry is one curated memory. Core and Fact mirror the desktop's
+// 核心 and 事实 split: Core is behavior memory injected into the prompt, Fact
+// is data that is only retrieved. Active is false for superseded or expired
+// entries, which stay visible so "since when is this no longer true" has an
+// answer.
+type BotMemoryEntry struct {
+	ID        string   `json:"id"`
+	Scope     string   `json:"scope"`
+	Kind      string   `json:"kind"`
+	Body      string   `json:"body"`
+	Tags      []string `json:"tags,omitempty"`
+	Active    bool     `json:"active"`
+	Core      bool     `json:"core"`
+	Fact      bool     `json:"fact"`
+	UpdatedMS int64    `json:"updated_ms"`
+}
+
+// BotMemoryPending is one candidate waiting for the person's approval.
+type BotMemoryPending struct {
+	ID        string `json:"id"`
+	Scope     string `json:"scope"`
+	Kind      string `json:"kind"`
+	Body      string `json:"body"`
+	CreatedMS int64  `json:"created_ms"`
+}
+
+// BotMemoryTombstone is one deletion record. Body carries the reason the
+// record was deleted.
+type BotMemoryTombstone struct {
+	ID        string `json:"id"`
+	Body      string `json:"body"`
+	DeletedMS int64  `json:"deleted_ms"`
+}
+
+// BotMemoryResult is bot.memory's reply.
+type BotMemoryResult struct {
+	ProjectID  string               `json:"project_id"`
+	Entries    []BotMemoryEntry     `json:"entries"`
+	Goals      []BotGoal            `json:"goals"`
+	Pending    []BotMemoryPending   `json:"pending"`
+	Tombstones []BotMemoryTombstone `json:"tombstones"`
+	Truncated  bool                 `json:"truncated,omitempty"`
+}
+
+// botClip cuts text to at most max bytes on a rune boundary and marks the cut,
+// so a clipped body never splits a rune and never pretends to be whole.
+func botClip(text string, max int) string {
+	if max <= 0 || len(text) <= max {
+		return text
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
+}
+
+// botClipStrings trims each value, drops empty ones and caps the count.
+func botClipStrings(values []string, max, maxBytes int) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = botClip(strings.TrimSpace(value), maxBytes)
+		if value == "" {
+			continue
+		}
+		if len(out) == max {
+			break
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+// normalizeBotBoard makes the wire shape deterministic: the four groups in the
+// design's order with their canonical titles, rows capped, empty chat ids
+// dropped. A backend cannot change the group vocabulary, so a client never has
+// to guess a heading.
+func normalizeBotBoard(result BotBoardResult) BotBoardResult {
+	byKey := make(map[string]BotBoardGroup, len(result.Groups))
+	for _, group := range result.Groups {
+		key := strings.ToLower(strings.TrimSpace(group.Key))
+		if key == "" {
+			continue
+		}
+		if _, seen := byKey[key]; seen {
+			continue
+		}
+		byKey[key] = group
+	}
+	out := BotBoardResult{
+		ProjectID: strings.TrimSpace(result.ProjectID),
+		Groups:    make([]BotBoardGroup, 0, len(botBoardGroupOrder)),
+	}
+	for _, key := range botBoardGroupOrder {
+		group := byKey[key]
+		rows := make([]BotBoardRow, 0, len(group.Rows))
+		for _, row := range group.Rows {
+			chatID := strings.TrimSpace(row.ChatID)
+			if chatID == "" {
+				continue
+			}
+			if len(rows) == BotBoardRowsPerGroup {
+				break
+			}
+			rows = append(rows, BotBoardRow{
+				ChatID:         chatID,
+				Title:          botClip(strings.TrimSpace(row.Title), botRowTitleMax),
+				Status:         botClip(strings.TrimSpace(row.Status), botRowStatusMax),
+				LastActivityMS: row.LastActivityMS,
+			})
+		}
+		out.Groups = append(out.Groups, BotBoardGroup{
+			Key:   key,
+			Title: BotBoardGroupTitle(key),
+			Rows:  rows,
+		})
+	}
+	return out
+}
+
+// clampBotGoal copies one goal inside the wire caps. It reports whether
+// anything was cut so the caller can set Truncated.
+func clampBotGoal(goal BotGoal) (BotGoal, bool) {
+	cut := false
+	out := BotGoal{
+		ID:        strings.TrimSpace(goal.ID),
+		Title:     botClip(strings.TrimSpace(goal.Title), botGoalTitleMax),
+		Status:    botClip(strings.TrimSpace(goal.Status), botGoalStatusMax),
+		UpdatedMS: goal.UpdatedMS,
+	}
+	plan := goal.Plan
+	if len(plan) > BotGoalPlanMax {
+		plan = plan[:BotGoalPlanMax]
+		cut = true
+	}
+	out.Plan = make([]BotGoalStep, 0, len(plan))
+	for _, step := range plan {
+		text := botClip(strings.TrimSpace(step.Text), botGoalStepMax)
+		if text == "" {
+			continue
+		}
+		out.Plan = append(out.Plan, BotGoalStep{Text: text, Done: step.Done})
+	}
+	progress := goal.Progress
+	if len(progress) > BotGoalProgressMax {
+		progress = progress[:BotGoalProgressMax]
+		cut = true
+	}
+	out.Progress = make([]BotGoalProgress, 0, len(progress))
+	for _, entry := range progress {
+		conclusion := botClip(strings.TrimSpace(entry.Conclusion), botProgressMax)
+		if conclusion == "" {
+			continue
+		}
+		out.Progress = append(out.Progress, BotGoalProgress{AtMS: entry.AtMS, Conclusion: conclusion})
+	}
+	if len(goal.Chats) > BotGoalLinksMax || len(goal.Runs) > BotGoalLinksMax {
+		cut = true
+	}
+	out.Chats = botClipStrings(goal.Chats, BotGoalLinksMax, 128)
+	out.Runs = botClipStrings(goal.Runs, BotGoalLinksMax, 128)
+	return out, cut
+}
+
+// clampBotGoals applies the caps to a goals reply and then trims trailing
+// goals until the encoded response fits the wire budget.
+func clampBotGoals(result BotGoalsResult) BotGoalsResult {
+	out := BotGoalsResult{
+		ProjectID: strings.TrimSpace(result.ProjectID),
+		Goals:     make([]BotGoal, 0, len(result.Goals)),
+		Truncated: result.Truncated,
+	}
+	for _, goal := range result.Goals {
+		clamped, cut := clampBotGoal(goal)
+		if clamped.ID == "" {
+			continue
+		}
+		out.Truncated = out.Truncated || cut
+		out.Goals = append(out.Goals, clamped)
+	}
+	if len(out.Goals) > BotGoalsMax {
+		out.Goals = out.Goals[:BotGoalsMax]
+		out.Truncated = true
+	}
+	for len(out.Goals) > 0 && botResultTooLarge(out) {
+		out.Goals = out.Goals[:len(out.Goals)-1]
+		out.Truncated = true
+	}
+	return out
+}
+
+// clampBotMemory applies the caps to a memory reply. Entries keep their whole
+// body up to BotBodyMaxBytes, then the trailing items of each list are dropped
+// until the response fits the wire budget.
+func clampBotMemory(result BotMemoryResult) BotMemoryResult {
+	out := BotMemoryResult{
+		ProjectID:  strings.TrimSpace(result.ProjectID),
+		Entries:    make([]BotMemoryEntry, 0, len(result.Entries)),
+		Goals:      make([]BotGoal, 0, len(result.Goals)),
+		Pending:    make([]BotMemoryPending, 0, len(result.Pending)),
+		Tombstones: make([]BotMemoryTombstone, 0, len(result.Tombstones)),
+		Truncated:  result.Truncated,
+	}
+	for _, entry := range result.Entries {
+		if len(out.Entries) == BotMemoryEntriesMax {
+			out.Truncated = true
+			break
+		}
+		entry.ID = strings.TrimSpace(entry.ID)
+		if entry.ID == "" {
+			continue
+		}
+		entry.Scope = botClip(strings.TrimSpace(entry.Scope), 16)
+		entry.Kind = botClip(strings.TrimSpace(entry.Kind), 32)
+		body := botClip(strings.TrimSpace(entry.Body), BotBodyMaxBytes)
+		if body != strings.TrimSpace(entry.Body) {
+			out.Truncated = true
+		}
+		entry.Body = body
+		entry.Tags = botClipStrings(entry.Tags, 32, 80)
+		out.Entries = append(out.Entries, entry)
+	}
+	for _, goal := range result.Goals {
+		if len(out.Goals) == BotGoalsMax {
+			out.Truncated = true
+			break
+		}
+		clamped, cut := clampBotGoal(goal)
+		if clamped.ID == "" {
+			continue
+		}
+		out.Truncated = out.Truncated || cut
+		out.Goals = append(out.Goals, clamped)
+	}
+	for _, pending := range result.Pending {
+		if len(out.Pending) == BotMemoryPendingMax {
+			out.Truncated = true
+			break
+		}
+		pending.ID = strings.TrimSpace(pending.ID)
+		if pending.ID == "" {
+			continue
+		}
+		pending.Scope = botClip(strings.TrimSpace(pending.Scope), 16)
+		pending.Kind = botClip(strings.TrimSpace(pending.Kind), 32)
+		pending.Body = botClip(strings.TrimSpace(pending.Body), botPendingBodyMax)
+		out.Pending = append(out.Pending, pending)
+	}
+	for _, tombstone := range result.Tombstones {
+		if len(out.Tombstones) == BotMemoryTombstonesMax {
+			out.Truncated = true
+			break
+		}
+		tombstone.ID = strings.TrimSpace(tombstone.ID)
+		if tombstone.ID == "" {
+			continue
+		}
+		tombstone.Body = botClip(strings.TrimSpace(tombstone.Body), botTombstoneMax)
+		out.Tombstones = append(out.Tombstones, tombstone)
+	}
+	for botResultTooLarge(out) {
+		switch {
+		case len(out.Entries) > 0:
+			out.Entries = out.Entries[:len(out.Entries)-1]
+		case len(out.Pending) > 0:
+			out.Pending = out.Pending[:len(out.Pending)-1]
+		case len(out.Tombstones) > 0:
+			out.Tombstones = out.Tombstones[:len(out.Tombstones)-1]
+		case len(out.Goals) > 0:
+			out.Goals = out.Goals[:len(out.Goals)-1]
+		default:
+			return out
+		}
+		out.Truncated = true
+	}
+	return out
+}
+
+// botResultTooLarge reports whether one bot reply would encode past the wire
+// budget. The boolean result pins the shape json.Marshal produces for the
+// response body, with headroom for the envelope.
+func botResultTooLarge(result any) bool {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return true
+	}
+	return len(raw) > BotResultBudgetBytes
 }
 
 // Wire message envelopes.

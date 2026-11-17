@@ -336,6 +336,25 @@ type DirBackend interface {
 	DirList(path string) (DirListResult, error)
 }
 
+// BotBackend is implemented by a Backend that can project one project's bot
+// surface: its deterministic board, its goals and its curated memory. It is
+// optional so a minimal Backend (a fixture that serves canned chats) still
+// satisfies Backend; such a backend answers bot.* with unsupported, and a
+// client shows one disabled state instead of probing.
+//
+// All three methods are read-only: they never write memory, goals or chat
+// state, so a phone can refresh them freely. They are cheap enough to run on
+// the UI thread through callUI exactly like chat.open: the board is derived
+// from in-memory chats and runs, and the goals and memory reads touch only the
+// small Markdown/JSON files under the settings directory. A project the host
+// does not know, or one with no bot chat, answers ErrUnknownProject; an empty
+// project id is refused before the call as bad_request.
+type BotBackend interface {
+	BotBoard(projectID string) (BotBoardResult, error)
+	BotGoals(projectID string) (BotGoalsResult, error)
+	BotMemory(projectID string) (BotMemoryResult, error)
+}
+
 // ComputerBackend is implemented by a Backend that also mirrors and controls
 // windows of this Mac. Backends that do not implement it answer every
 // computer.* method with unsupported.
@@ -4167,12 +4186,97 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, result)
 
+	case "bot.board":
+		backend, ok := s.backend.(BotBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
+			return
+		}
+		projectID, ok := c.botProjectParam(req)
+		if !ok {
+			return
+		}
+		var result BotBoardResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.BotBoard(projectID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, normalizeBotBoard(result))
+
+	case "bot.goals":
+		backend, ok := s.backend.(BotBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
+			return
+		}
+		projectID, ok := c.botProjectParam(req)
+		if !ok {
+			return
+		}
+		var result BotGoalsResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.BotGoals(projectID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, clampBotGoals(result))
+
+	case "bot.memory":
+		backend, ok := s.backend.(BotBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host does not serve the project bot")
+			return
+		}
+		projectID, ok := c.botProjectParam(req)
+		if !ok {
+			return
+		}
+		var result BotMemoryResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.BotMemory(projectID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, clampBotMemory(result))
+
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})
 
 	default:
 		c.respondError(req.ID, "bad_request", "unknown method")
 	}
+}
+
+// botProjectParam decodes the project_id every bot request needs. An empty id
+// answers bad_request and reports false, so the three bot cases share one rule
+// and a missing field never reaches the backend.
+func (c *conn) botProjectParam(req request) (string, bool) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed params")
+		return "", false
+	}
+	projectID := strings.TrimSpace(params.ProjectID)
+	if projectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return "", false
+	}
+	return projectID, true
 }
 
 func decodeParams(raw json.RawMessage, v any) error {

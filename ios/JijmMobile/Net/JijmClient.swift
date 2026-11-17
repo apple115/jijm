@@ -283,6 +283,13 @@ protocol JijmClientProtocol: Sendable {
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
 
+    /// The project bot's read-only surface. A host that predates the bot (or
+    /// has none for this project) answers `unsupported` or `unknown_project`,
+    /// which the app shows as one honest state instead of an empty board.
+    func botBoard(projectID: String) async throws -> BotBoardPayload
+    func botGoals(projectID: String) async throws -> BotGoalsPayload
+    func botMemory(projectID: String) async throws -> BotMemoryPayload
+
     func computerWindows() async throws -> ComputerWindowsResultPayload
     func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
     func computerUnwatch() async throws
@@ -1945,6 +1952,36 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             ]
         )
         return try result.decode(FilesReadPayload.self)
+    }
+
+    // MARK: Project bot
+
+    /// One project's deterministic board. The host derives it from live chat
+    /// and run state, so a refresh never costs a model call.
+    func botBoard(projectID: String) async throws -> BotBoardPayload {
+        let result = try await request(
+            "bot.board",
+            params: ["project_id": .string(projectID)]
+        )
+        return try result.decode(BotBoardPayload.self)
+    }
+
+    /// One project's goals, read from goals.md by the host.
+    func botGoals(projectID: String) async throws -> BotGoalsPayload {
+        let result = try await request(
+            "bot.goals",
+            params: ["project_id": .string(projectID)]
+        )
+        return try result.decode(BotGoalsPayload.self)
+    }
+
+    /// One project's curated memory, pending candidates and tombstones.
+    func botMemory(projectID: String) async throws -> BotMemoryPayload {
+        let result = try await request(
+            "bot.memory",
+            params: ["project_id": .string(projectID)]
+        )
+        return try result.decode(BotMemoryPayload.self)
     }
 
     // MARK: Computer

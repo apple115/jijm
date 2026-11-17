@@ -117,6 +117,11 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     /// so a missing key means “no answer card” rather than an error.
     let needsAnswer: Bool?
     let runIDs: [String]?
+    /// Additive server fields: a chat's role (user, bot or work) and the
+    /// project bot it belongs to. Older servers omit both, which reads as an
+    /// ordinary user chat.
+    let role: String?
+    let botID: String?
 
     init(
         id: String,
@@ -128,7 +133,9 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         status: String? = nil,
         needsApproval: Bool? = nil,
         needsAnswer: Bool? = nil,
-        runIDs: [String]? = nil
+        runIDs: [String]? = nil,
+        role: String? = nil,
+        botID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -140,16 +147,19 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.needsApproval = needsApproval
         self.needsAnswer = needsAnswer
         self.runIDs = runIDs
+        self.role = role
+        self.botID = botID
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, preview, status
+        case id, title, preview, status, role
         case projectID = "project_id"
         case projectName = "project_name"
         case updatedMS = "updated_ms"
         case needsApproval = "needs_approval"
         case needsAnswer = "needs_answer"
         case runIDs = "run_ids"
+        case botID = "bot_id"
     }
 }
 
@@ -1530,5 +1540,387 @@ struct PingResult: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case serverMS = "server_ms"
+    }
+}
+
+// MARK: - Project bot
+
+/// One board line: the title, the deterministic status and the relative last
+/// activity the design allows, plus the chat the row opens. A host that has no
+/// project bot never answers `bot.board`, so an older client never sees this.
+struct BotBoardRowPayload: Codable, Equatable, Sendable, Identifiable {
+    let chatID: String
+    let title: String
+    let status: String
+    let lastActivityMS: Int64
+
+    var id: String { chatID }
+
+    init(
+        chatID: String,
+        title: String = "",
+        status: String = "",
+        lastActivityMS: Int64 = 0
+    ) {
+        self.chatID = chatID
+        self.title = title
+        self.status = status
+        self.lastActivityMS = lastActivityMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, status
+        case chatID = "chat_id"
+        case lastActivityMS = "last_activity_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chatID = try container.decodeIfPresent(String.self, forKey: .chatID) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        lastActivityMS = try container.decodeIfPresent(Int64.self, forKey: .lastActivityMS) ?? 0
+    }
+}
+
+/// One board heading and its rows. The host always sends the four groups in
+/// 进行中/等你/完成/异常 order, so the view can draw them without sorting.
+struct BotBoardGroupPayload: Codable, Equatable, Sendable, Identifiable {
+    let key: String
+    let title: String
+    let rows: [BotBoardRowPayload]
+
+    var id: String { key }
+
+    init(key: String, title: String = "", rows: [BotBoardRowPayload] = []) {
+        self.key = key
+        self.title = title
+        self.rows = rows
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case key, title, rows
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? key
+        rows = try container.decodeIfPresent([BotBoardRowPayload].self, forKey: .rows) ?? []
+    }
+}
+
+/// `bot.board`'s reply: one project's deterministic board.
+struct BotBoardPayload: Codable, Equatable, Sendable {
+    let projectID: String
+    let groups: [BotBoardGroupPayload]
+
+    init(projectID: String = "", groups: [BotBoardGroupPayload] = []) {
+        self.projectID = projectID
+        self.groups = groups
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case groups
+        case projectID = "project_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try container.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        groups = try container.decodeIfPresent([BotBoardGroupPayload].self, forKey: .groups) ?? []
+    }
+
+    /// One group by key, or an empty heading when the host omitted it.
+    func group(_ key: String) -> BotBoardGroupPayload {
+        groups.first { $0.key == key } ?? BotBoardGroupPayload(key: key, title: key)
+    }
+
+    var rowCount: Int { groups.reduce(0) { $0 + $1.rows.count } }
+}
+
+/// One plan step of a goal.
+struct BotGoalStepPayload: Codable, Equatable, Sendable, Identifiable {
+    let text: String
+    let done: Bool
+
+    var id: String { text }
+
+    init(text: String, done: Bool = false) {
+        self.text = text
+        self.done = done
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text, done
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        done = try container.decodeIfPresent(Bool.self, forKey: .done) ?? false
+    }
+}
+
+/// One conclusion recorded after a run.
+struct BotGoalProgressPayload: Codable, Equatable, Sendable, Identifiable {
+    let atMS: Int64
+    let conclusion: String
+
+    var id: String { "\(atMS)-\(conclusion)" }
+
+    init(atMS: Int64 = 0, conclusion: String = "") {
+        self.atMS = atMS
+        self.conclusion = conclusion
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case conclusion
+        case atMS = "at_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        atMS = try container.decodeIfPresent(Int64.self, forKey: .atMS) ?? 0
+        conclusion = try container.decodeIfPresent(String.self, forKey: .conclusion) ?? ""
+    }
+}
+
+/// One project goal with its plan, progress and links.
+struct BotGoalPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let title: String
+    let status: String
+    let plan: [BotGoalStepPayload]
+    let progress: [BotGoalProgressPayload]
+    let chats: [String]
+    let runs: [String]
+    let updatedMS: Int64
+
+    init(
+        id: String,
+        title: String = "",
+        status: String = "",
+        plan: [BotGoalStepPayload] = [],
+        progress: [BotGoalProgressPayload] = [],
+        chats: [String] = [],
+        runs: [String] = [],
+        updatedMS: Int64 = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.plan = plan
+        self.progress = progress
+        self.chats = chats
+        self.runs = runs
+        self.updatedMS = updatedMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, status, plan, progress, chats, runs
+        case updatedMS = "updated_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        status = try container.decodeIfPresent(String.self, forKey: .status) ?? ""
+        plan = try container.decodeIfPresent([BotGoalStepPayload].self, forKey: .plan) ?? []
+        progress = try container.decodeIfPresent([BotGoalProgressPayload].self, forKey: .progress) ?? []
+        chats = try container.decodeIfPresent([String].self, forKey: .chats) ?? []
+        runs = try container.decodeIfPresent([String].self, forKey: .runs) ?? []
+        updatedMS = try container.decodeIfPresent(Int64.self, forKey: .updatedMS) ?? 0
+    }
+
+    var doneSteps: Int { plan.filter(\.done).count }
+}
+
+/// `bot.goals`' reply.
+struct BotGoalsPayload: Codable, Equatable, Sendable {
+    let projectID: String
+    let goals: [BotGoalPayload]
+    let truncated: Bool
+
+    init(projectID: String = "", goals: [BotGoalPayload] = [], truncated: Bool = false) {
+        self.projectID = projectID
+        self.goals = goals
+        self.truncated = truncated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case goals, truncated
+        case projectID = "project_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try container.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        goals = try container.decodeIfPresent([BotGoalPayload].self, forKey: .goals) ?? []
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+}
+
+/// One curated memory. `core` mirrors 核心 (injected behavior memory) and
+/// `fact` mirrors 事实 (retrieved data); a superseded entry stays visible with
+/// `active` false.
+struct BotMemoryEntryPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let scope: String
+    let kind: String
+    let body: String
+    let tags: [String]
+    let active: Bool
+    let core: Bool
+    let fact: Bool
+    let updatedMS: Int64
+
+    init(
+        id: String,
+        scope: String = "",
+        kind: String = "",
+        body: String = "",
+        tags: [String] = [],
+        active: Bool = true,
+        core: Bool = false,
+        fact: Bool = false,
+        updatedMS: Int64 = 0
+    ) {
+        self.id = id
+        self.scope = scope
+        self.kind = kind
+        self.body = body
+        self.tags = tags
+        self.active = active
+        self.core = core
+        self.fact = fact
+        self.updatedMS = updatedMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, scope, kind, body, tags, active, core, fact
+        case updatedMS = "updated_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
+        tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+        active = try container.decodeIfPresent(Bool.self, forKey: .active) ?? true
+        core = try container.decodeIfPresent(Bool.self, forKey: .core) ?? false
+        fact = try container.decodeIfPresent(Bool.self, forKey: .fact) ?? false
+        updatedMS = try container.decodeIfPresent(Int64.self, forKey: .updatedMS) ?? 0
+    }
+}
+
+/// One extracted candidate waiting for the person's approval. A candidate has no stored
+/// id; the host names it by its position in the project's file.
+struct BotMemoryPendingPayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let scope: String
+    let kind: String
+    let body: String
+    let createdMS: Int64
+
+    init(
+        id: String,
+        scope: String = "",
+        kind: String = "",
+        body: String = "",
+        createdMS: Int64 = 0
+    ) {
+        self.id = id
+        self.scope = scope
+        self.kind = kind
+        self.body = body
+        self.createdMS = createdMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, scope, kind, body
+        case createdMS = "created_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        scope = try container.decodeIfPresent(String.self, forKey: .scope) ?? ""
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
+        createdMS = try container.decodeIfPresent(Int64.self, forKey: .createdMS) ?? 0
+    }
+}
+
+/// One deletion record. `body` carries the reason the record was removed.
+struct BotMemoryTombstonePayload: Codable, Equatable, Sendable, Identifiable {
+    let id: String
+    let body: String
+    let deletedMS: Int64
+
+    init(id: String, body: String = "", deletedMS: Int64 = 0) {
+        self.id = id
+        self.body = body
+        self.deletedMS = deletedMS
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, body
+        case deletedMS = "deleted_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
+        deletedMS = try container.decodeIfPresent(Int64.self, forKey: .deletedMS) ?? 0
+    }
+}
+
+/// `bot.memory`'s reply.
+struct BotMemoryPayload: Codable, Equatable, Sendable {
+    let projectID: String
+    let entries: [BotMemoryEntryPayload]
+    let goals: [BotGoalPayload]
+    let pending: [BotMemoryPendingPayload]
+    let tombstones: [BotMemoryTombstonePayload]
+    let truncated: Bool
+
+    init(
+        projectID: String = "",
+        entries: [BotMemoryEntryPayload] = [],
+        goals: [BotGoalPayload] = [],
+        pending: [BotMemoryPendingPayload] = [],
+        tombstones: [BotMemoryTombstonePayload] = [],
+        truncated: Bool = false
+    ) {
+        self.projectID = projectID
+        self.entries = entries
+        self.goals = goals
+        self.pending = pending
+        self.tombstones = tombstones
+        self.truncated = truncated
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case entries, goals, pending, tombstones, truncated
+        case projectID = "project_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectID = try container.decodeIfPresent(String.self, forKey: .projectID) ?? ""
+        entries = try container.decodeIfPresent([BotMemoryEntryPayload].self, forKey: .entries) ?? []
+        goals = try container.decodeIfPresent([BotGoalPayload].self, forKey: .goals) ?? []
+        pending = try container.decodeIfPresent([BotMemoryPendingPayload].self, forKey: .pending) ?? []
+        tombstones = try container.decodeIfPresent([BotMemoryTombstonePayload].self, forKey: .tombstones) ?? []
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+    }
+
+    var isEmpty: Bool {
+        entries.isEmpty && goals.isEmpty && pending.isEmpty && tombstones.isEmpty
     }
 }

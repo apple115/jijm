@@ -2,6 +2,48 @@ import Foundation
 import Observation
 import UIKit
 
+// MARK: - Project bot state
+
+/// One project's bot as the Bot surface lists it: the host that owns it, the
+/// project it belongs to, and the bot chat that opens its conversation.
+struct BotProject: Identifiable, Hashable, Sendable {
+    let hostID: String
+    let projectID: String
+    let projectName: String
+    let botChatID: String
+
+    var id: String { AppModel.botKey(hostID: hostID, projectID: projectID) }
+}
+
+/// One project's board plus its load state. The board itself is kept when a
+/// refresh fails, so a disconnect leaves the last known board readable.
+struct BotBoardState: Equatable, Sendable {
+    var board: BotBoardPayload?
+    var loading = false
+    var error: String?
+    var loadedAt: Date?
+
+    var loaded: Bool { board != nil }
+}
+
+/// One project's goals plus its load state.
+struct BotGoalsState: Equatable, Sendable {
+    var goals: BotGoalsPayload?
+    var loading = false
+    var error: String?
+
+    var loaded: Bool { goals != nil }
+}
+
+/// One project's memory plus its load state.
+struct BotMemoryState: Equatable, Sendable {
+    var memory: BotMemoryPayload?
+    var loading = false
+    var error: String?
+
+    var loaded: Bool { memory != nil }
+}
+
 /// Observable application store. It is a pure projection of the desktop state
 /// delivered by `JijmClient`: views read it, mutate it only through the action
 /// methods below, and never own protocol state themselves.
@@ -71,6 +113,16 @@ final class AppModel {
     /// Latest settings projection per chat, applied from `chat.settings`
     /// pushes and setter responses.
     private(set) var chatSettings: [String: ChatSettingsPayload] = [:]
+    /// The project bot's read-only projections, one per host and project. A
+    /// successful answer survives a disconnect so the last board stays
+    /// readable offline; unpairing the host clears it (spec: bot surface).
+    private(set) var botBoards: [String: BotBoardState] = [:]
+    private(set) var botGoals: [String: BotGoalsState] = [:]
+    private(set) var botMemories: [String: BotMemoryState] = [:]
+    /// Chats the host marked as a project bot. `role` is additive on the wire
+    /// and is not stored in the local document, so this refills from every
+    /// chats event and is pruned against the live list.
+    @ObservationIgnored private var botChatIDs: Set<String> = []
     /// Read-only Git state per project, loaded on demand by the run page.
     private(set) var gitStates: [String: GitProjectState] = [:]
     /// File diffs keyed by project and path.
@@ -966,6 +1018,17 @@ final class AppModel {
                 hostOnline: host.online
             )
         }
+        // A role of bot marks the project's own chat; the Bot surface lists one
+        // entry per project from these rows. The field is additive, so an
+        // older host simply never fills it.
+        for dto in dtos {
+            guard let role = dto.role, !role.isEmpty else { continue }
+            if role == "bot" {
+                botChatIDs.insert(dto.id)
+            } else {
+                botChatIDs.remove(dto.id)
+            }
+        }
         notifyNewAttention(mapped)
         if pool != nil {
             // Each host owns its rows; merge so one host's list cannot erase
@@ -983,6 +1046,7 @@ final class AppModel {
             chats = mapped.sorted { $0.updatedMS > $1.updatedMS }
         }
         rebuildFilters()
+        botChatIDs.formIntersection(Set(chats.map(\.id)))
         lastSync = current
     }
 
@@ -1923,6 +1987,8 @@ final class AppModel {
             applyHostStatesToChats()
             if pool.pairings.isEmpty {
                 clearProjections()
+            } else {
+                pruneBotState()
             }
             return
         }
@@ -1966,6 +2032,10 @@ final class AppModel {
         syncEpochByHost = [:]
         seenAttention = [:]
         chatSettings = [:]
+        botBoards = [:]
+        botGoals = [:]
+        botMemories = [:]
+        botChatIDs = []
         gitStates = [:]
         gitDiffs = [:]
         chatImages = [:]
@@ -2501,6 +2571,180 @@ final class AppModel {
 
     private func applyChatSettings(_ settings: ChatSettingsPayload, chatID: String) {
         chatSettings[chatID] = settings
+    }
+
+    // MARK: - Project bot
+
+    nonisolated static func botKey(hostID: String, projectID: String) -> String {
+        "\(hostID)\u{1F}\(projectID)"
+    }
+
+    /// Every project bot the paired hosts advertise, ordered by project name
+    /// and then host so the picker does not reshuffle between refreshes. A
+    /// project appears once even if a host repeated its bot chat.
+    var botProjects: [BotProject] {
+        var seen: Set<String> = []
+        var out: [BotProject] = []
+        for chat in chats {
+            guard botChatIDs.contains(chat.id), !chat.projectID.isEmpty else { continue }
+            let project = BotProject(
+                hostID: chat.hostID,
+                projectID: chat.projectID,
+                projectName: chat.project.isEmpty ? chat.projectID : chat.project,
+                botChatID: chat.id
+            )
+            guard seen.insert(project.id).inserted else { continue }
+            out.append(project)
+        }
+        return out.sorted { left, right in
+            if left.projectName != right.projectName {
+                return left.projectName.localizedStandardCompare(right.projectName) == .orderedAscending
+            }
+            if left.hostID != right.hostID { return left.hostID < right.hostID }
+            return left.projectID < right.projectID
+        }
+    }
+
+    /// True when more than one connected host is online, so the picker names
+    /// the host next to the project instead of pretending there is one Mac.
+    var botShowsHostLabel: Bool {
+        hostEntries.filter(\.isOnline).count > 1
+    }
+
+    func botHostOnline(_ project: BotProject) -> Bool {
+        project.hostID.isEmpty ? connection.isReady : isHostOnline(project.hostID)
+    }
+
+    func botBoardState(_ project: BotProject) -> BotBoardState {
+        botBoards[project.id] ?? BotBoardState()
+    }
+
+    func botGoalsState(_ project: BotProject) -> BotGoalsState {
+        botGoals[project.id] ?? BotGoalsState()
+    }
+
+    func botMemoryState(_ project: BotProject) -> BotMemoryState {
+        botMemories[project.id] ?? BotMemoryState()
+    }
+
+    /// The client that owns this bot. A project's bot lives on the host that
+    /// delivered its bot chat, so a request never wanders to another Mac; an
+    /// unbound row falls back to whichever host is ready.
+    private func botClient(_ project: BotProject) -> (any JijmClientProtocol)? {
+        guard let pool else { return client }
+        if !project.hostID.isEmpty {
+            return pool.client(forHost: project.hostID)
+        }
+        return pool.readyClient() ?? pool.lastUsedClient()
+    }
+
+    /// Reads one project's board. A refresh that fails keeps the previous
+    /// board, so the offline view still shows what was last true.
+    func refreshBotBoard(_ project: BotProject) async {
+        let key = project.id
+        if botBoards[key]?.loading == true { return }
+        var state = botBoards[key] ?? BotBoardState()
+        state.error = nil
+        // Offline is not an error: the last board stays readable and the view
+        // shows one offline note instead of a failure.
+        guard botHostOnline(project), let client = botClient(project) else {
+            state.loading = false
+            botBoards[key] = state
+            return
+        }
+        state.loading = true
+        botBoards[key] = state
+        do {
+            let board = try await client.botBoard(projectID: project.projectID)
+            guard var latest = botBoards[key] else { return }
+            latest.board = board
+            latest.loading = false
+            latest.error = nil
+            latest.loadedAt = now()
+            botBoards[key] = latest
+        } catch {
+            guard var latest = botBoards[key] else { return }
+            latest.loading = false
+            latest.error = errorText(error)
+            botBoards[key] = latest
+        }
+    }
+
+    /// Reads one project's goals. The sheet calls this when it opens and when
+    /// the person asks for a refresh.
+    func loadBotGoals(_ project: BotProject) async {
+        let key = project.id
+        if botGoals[key]?.loading == true { return }
+        var state = botGoals[key] ?? BotGoalsState()
+        state.error = nil
+        guard botHostOnline(project), let client = botClient(project) else {
+            state.loading = false
+            botGoals[key] = state
+            return
+        }
+        state.loading = true
+        botGoals[key] = state
+        do {
+            let payload = try await client.botGoals(projectID: project.projectID)
+            guard var latest = botGoals[key] else { return }
+            latest.goals = payload
+            latest.loading = false
+            latest.error = nil
+            botGoals[key] = latest
+        } catch {
+            guard var latest = botGoals[key] else { return }
+            latest.loading = false
+            latest.error = errorText(error)
+            botGoals[key] = latest
+        }
+    }
+
+    /// Reads one project's memory. Like the Goals sheet this is explicit: the
+    /// host reads its small Markdown/JSON files, so the phone never polls it.
+    func loadBotMemory(_ project: BotProject) async {
+        let key = project.id
+        if botMemories[key]?.loading == true { return }
+        var state = botMemories[key] ?? BotMemoryState()
+        state.error = nil
+        guard botHostOnline(project), let client = botClient(project) else {
+            state.loading = false
+            botMemories[key] = state
+            return
+        }
+        state.loading = true
+        botMemories[key] = state
+        do {
+            let payload = try await client.botMemory(projectID: project.projectID)
+            guard var latest = botMemories[key] else { return }
+            latest.memory = payload
+            latest.loading = false
+            latest.error = nil
+            botMemories[key] = latest
+        } catch {
+            guard var latest = botMemories[key] else { return }
+            latest.loading = false
+            latest.error = errorText(error)
+            botMemories[key] = latest
+        }
+    }
+
+    /// Opens the bot conversation. The iPad rail calls this so the main chat
+    /// switches to the bot chat while the rail stays open.
+    func openBotChat(_ project: BotProject) async {
+        await openChat(project.botChatID)
+    }
+
+    /// Drops the bot state of hosts that are no longer paired, keeping the
+    /// remaining hosts' last boards.
+    private func pruneBotState() {
+        guard let pool else { return }
+        let live = pool.entries.map(\.id)
+        func owned(_ key: String) -> Bool {
+            live.contains { key.hasPrefix($0 + "\u{1F}") }
+        }
+        botBoards = botBoards.filter { owned($0.key) }
+        botGoals = botGoals.filter { owned($0.key) }
+        botMemories = botMemories.filter { owned($0.key) }
     }
 
     // MARK: - Git
@@ -3138,6 +3382,7 @@ final class AppModel {
             case "stale": return "审批已失效"
             case "unsupported": return "此操作不受支持"
             case "unknown_run": return "找不到这次运行"
+            case "unknown_project": return "这个项目还没有 bot"
             case "no_window": return "没有镜像窗口"
             case "relay_computer_off": return "中转模式下未开启电脑画面"
             case "permission": return error.message ?? "缺少 Mac 权限"

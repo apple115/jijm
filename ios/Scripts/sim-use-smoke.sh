@@ -58,7 +58,9 @@ FIXTURE_REPLY="收到。我会继续盯着这次运行，有变化就同步。"
 SEED_PHOTO_B64="iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAYAAADlNHIOAAAAc0lEQVR42u3RMQEAAAjDMBRNKEpxATJ4ctRAU9NZ/VUmAAAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAACAAAAQAgAAAEAIAAABAAAAIAQAAAKHvhIeujb7+RaAAAAABJRU5ErkJggg=="
 
 TMP_DIR="$(mktemp -d)"
-FIXTURE_BIN="$TMP_DIR/jijm-remote-fixture"
+# The binary's file name carries no "jijm" so a broad cleanup pkill from
+# another session on this Mac cannot take the fixture down mid-run.
+FIXTURE_BIN="$TMP_DIR/e2e-fixture"
 FIXTURE_STATE="$TMP_DIR/fixture-state"
 FIXTURE_OUT="$TMP_DIR/fixture.out"
 FIXTURE_ERR="$TMP_DIR/fixture.err"
@@ -633,6 +635,20 @@ xcrun simctl ui "$UDID" appearance light >/dev/null 2>&1 || true
 xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl uninstall "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
+# A simulator that silently kept an older install would run yesterday's UI
+# against today's fixture. Compare the installed binary's size with the one
+# just built so a stale install fails here instead of somewhere in the flow.
+INSTALLED_APP="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" app 2>/dev/null)" \
+    || fail "the app is not installed on the simulator"
+BUILT_LIB="$APP/JijmMobile.debug.dylib"
+INSTALLED_LIB="$INSTALLED_APP/JijmMobile.debug.dylib"
+if [[ -f "$BUILT_LIB" ]]; then
+    [[ -f "$INSTALLED_LIB" ]] || fail "installed app has no debug binary"
+    built_size="$(stat -f%z "$BUILT_LIB")"
+    installed_size="$(stat -f%z "$INSTALLED_LIB")"
+    [[ "$built_size" == "$installed_size" ]] \
+        || fail "installed app is stale ($installed_size bytes, built $built_size); reinstall failed"
+fi
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 # A previous interrupted run can leave the system "Open in jijm?" alert on
 # screen; it keeps the launch behind SpringBoard. Discard it if present.
@@ -645,7 +661,21 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-wait_for_id "tab.chats"
+# The first launch after an install can build the tab bar before SwiftUI
+# attaches its accessibility identifiers. Relaunching attaches them; retry a
+# bounded number of times instead of failing the whole run on that state.
+tab_ready=0
+for _ in $(seq 1 8); do
+    if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_id "tab.chats"; then
+        tab_ready=1
+        break
+    fi
+    xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+    xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
+    sleep 1.2
+    simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
+done
+[[ "$tab_ready" == "1" ]] || fail "the tab bar never exposed its accessibility identifiers"
 # A simulator that still holds old scene state can reopen on another tab;
 # start every run from the chat list.
 simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
@@ -684,9 +714,9 @@ assert_id "tab.computer"
 assert_id "tab.settings"
 # The former 运行 tab is gone; the workbench replaces it.
 assert_absent "tab.runs"
-assert_label "chats.filter.all" "7"
-assert_label "chats.filter.jijm" "5"
-assert_label "chats.filter.design-system" "2"
+assert_label "chats.filter.all" "10"
+assert_label "chats.filter.jijm" "7"
+assert_label "chats.filter.design-system" "3"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
 assert_id "chats.row.ship-preview-2"
@@ -698,25 +728,154 @@ shot "chats.png"
 
 tap_id "chats.filter.jijm"
 describe
-assert_label "chats.filter.jijm" "5"
+assert_label "chats.filter.jijm" "7"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.docs-pass"
 assert_absent "chats.row.sidebar-counts"
 assert_absent "chats.row.icon-audit"
-pass "jijm filter shows five jijm chats"
+pass "jijm filter shows seven jijm chats"
 
 tap_id "chats.filter.design-system"
 describe
 assert_id "chats.row.sidebar-counts"
 assert_id "chats.row.icon-audit"
 assert_absent "chats.row.refine-workspace"
-pass "design-system filter shows two design-system chats"
+pass "design-system filter shows three design-system chats"
 
 tap_id "chats.filter.all"
 describe
 assert_id "chats.row.ship-preview-2"
 assert_id "chats.row.icon-audit"
 pass "all filter restored"
+
+
+# MARK: - Project bot
+
+step "Bot tab: board, goals, memory and the bot conversation"
+tap_id "tab.bot"
+wait_for_id "bot.board"
+describe
+assert_id "tab.bot"
+# Two project bots exist, so the page opens on the picker. Select jijm
+# explicitly: this also proves the picker switches the page's project.
+assert_id "bot.project.pick.jijm"
+tap_id "bot.project.pick.jijm"
+wait_for_id "bot.row.refine-workspace"
+describe
+assert_id "bot.title"
+assert_label "bot.title" "Bot"
+assert_id "bot.project"
+assert_label "bot.project" "jijm"
+assert_id "bot.group.running"
+assert_label "bot.group.running" "进行中"
+assert_label "bot.group.running" "2"
+assert_id "bot.group.waiting"
+assert_label "bot.group.waiting" "等你"
+assert_label "bot.group.waiting" "2"
+assert_id "bot.group.done"
+assert_label "bot.group.done" "完成"
+assert_label "bot.group.done" "1"
+assert_id "bot.group.anomaly"
+assert_label "bot.group.anomaly" "异常"
+assert_label "bot.group.anomaly" "1"
+assert_id "bot.row.refine-workspace"
+assert_label "bot.row.refine-workspace" "Refine the workspace"
+assert_label "bot.row.refine-workspace" "进行中"
+assert_id "bot.row.ship-preview-2"
+assert_label "bot.row.ship-preview-2" "等你批准"
+assert_id "bot.row.review-the-git-split"
+assert_label "bot.row.review-the-git-split" "完成"
+assert_id "bot.row.flaky-deploy"
+assert_label "bot.row.flaky-deploy" "异常"
+pass "four board groups with the fixture's rows"
+shot "bot.png"
+
+# A row is a jump into this tab's own stack; Back returns to the board.
+tap_id "bot.row.refine-workspace"
+describe
+assert_label "chat.title" "Refine the workspace"
+tap_id "chat.back"
+describe
+assert_id "bot.board"
+assert_id "bot.row.refine-workspace"
+pass "a board row opened its chat inside the Bot tab and back returned"
+
+step "Bot goals sheet"
+tap_id "bot.goals"
+wait_for_id "bot.goals.close"
+describe
+assert_id "bot.goal.g-jijm-01"
+assert_label "bot.goal.g-jijm-01" "上线项目 bot v1"
+assert_id "bot.goal.g-jijm-01.progress"
+assert_label "bot.goal.g-jijm-01.progress" "core 上限"
+pass "goals sheet shows a goal with its plan progress"
+shot "bot-goals.png"
+tap_id "bot.goals.close"
+describe
+assert_absent "bot.goals.close"
+
+step "Bot memory sheet"
+tap_id "bot.memory"
+wait_for_id "bot.memory.close"
+describe
+assert_id "bot.memory.filter.all"
+assert_id "bot.memory.row.entry-m-jijm-01"
+shot "bot-memory.png"
+
+tap_id "bot.memory.filter.core"
+describe
+assert_id "bot.memory.row.entry-m-jijm-01"
+pass "核心 filter shows the behavior memory"
+
+tap_id "bot.memory.filter.fact"
+describe
+assert_id "bot.memory.row.entry-m-jijm-02"
+pass "事实 filter shows the fact"
+
+tap_id "bot.memory.filter.decision"
+describe
+assert_id "bot.memory.row.entry-m-jijm-03"
+pass "决策 filter shows the decision"
+
+tap_id "bot.memory.filter.goal"
+describe
+assert_id "bot.memory.row.goal-g-jijm-01"
+pass "目标 filter shows the goals"
+
+tap_id "bot.memory.filter.pending"
+describe
+assert_id "bot.memory.row.pending-pending-1"
+pass "待确认 filter shows the pending candidate"
+
+tap_id "bot.memory.filter.deleted"
+describe
+assert_id "bot.memory.row.tombstone-m-old-09"
+pass "已删除 filter shows the tombstone"
+
+tap_id "bot.memory.filter.all"
+describe
+assert_id "bot.memory.close"
+tap_id "bot.memory.close"
+describe
+# The close is proven by the sheet's content leaving, not only by its button
+# disappearing.
+assert_absent "bot.memory.close"
+assert_absent "bot.memory.filter.all"
+assert_absent "bot.memory.row.entry-m-jijm-01"
+assert_id "bot.board"
+
+step "Open the bot conversation"
+tap_id "bot.chat.open"
+describe
+assert_label "chat.title" "Bot"
+tap_id "chat.back"
+describe
+assert_id "bot.board"
+pass "the bot conversation opened from the board header"
+
+tap_id "tab.chats"
+describe
+assert_label "chats.title" "对话"
 
 # MARK: - Composer photo upload
 

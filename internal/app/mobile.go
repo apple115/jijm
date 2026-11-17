@@ -62,6 +62,10 @@ func (a *App) Snapshot() remote.Snapshot {
 			NeedsApproval: needsApproval,
 			NeedsAnswer:   remoteChatNeedsAnswer(c),
 			RunIDs:        remoteChatRunIDs(c.meta.ID, a.runs),
+			// The bot surface is additive: an older phone ignores these two
+			// fields and keeps showing the chat as an ordinary row.
+			Role:  ChatRoleOf(c.meta),
+			BotID: strings.TrimSpace(c.meta.BotID),
 		})
 	}
 	snapshot.Runs = make([]remote.RunSummary, 0, len(a.runs))
