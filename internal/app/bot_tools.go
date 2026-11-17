@@ -613,6 +613,11 @@ func (a *App) botToolChatNew(scope botToolScope, raw json.RawMessage) (any, erro
 	c.meta.Role = ChatRoleWork
 	c.meta.BotID = scope.BotID
 	c.meta.ParentChat = scope.BotChatID
+	// A new work chat starts in the auto mode, the same default the bot chat
+	// carries: a simple, serial task can then be done in that chat instead of
+	// always paying a second hop through an hc worker. Only the create path
+	// sets this; existing chats keep whatever mode they were given.
+	c.meta.Mode = "auto"
 	a.bindNewChatHost(c, scope.ProjectID, "")
 	if a.localDocs != nil {
 		if err := a.localDocs.CreateChatRow(c.meta); err != nil {

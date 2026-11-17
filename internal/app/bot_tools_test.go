@@ -207,6 +207,12 @@ func TestHandleBotToolChatNewCreatesBackgroundWorkChat(t *testing.T) {
 	if ChatRoleOf(c.meta) != ChatRoleWork || c.meta.BotID != "p1" || c.meta.ParentChat != f.bot.meta.ID {
 		t.Fatalf("new chat meta %+v", c.meta)
 	}
+	if c.meta.Mode != "auto" {
+		t.Fatalf("new chat mode %q, want auto", c.meta.Mode)
+	}
+	if permissionModeForChat(c.meta) != "auto" {
+		t.Fatalf("new chat permission mode %q, want auto", permissionModeForChat(c.meta))
+	}
 	if c.meta.Title != "跑回归" {
 		t.Fatalf("title %q", c.meta.Title)
 	}
@@ -225,6 +231,9 @@ func TestHandleBotToolChatNewCreatesBackgroundWorkChat(t *testing.T) {
 	for _, meta := range chats {
 		if meta.ID == created.ChatID {
 			found = true
+			if meta.Mode != "auto" {
+				t.Fatalf("persisted mode %q, want auto", meta.Mode)
+			}
 			if meta.Role != ChatRoleWork || meta.BotID != "p1" {
 				t.Fatalf("persisted meta %+v", meta)
 			}
