@@ -49,6 +49,13 @@ type gitRepoCall struct {
 	repo      string
 }
 
+// botCall is one bot.* request as the backend saw it: which method and which
+// project id it carried.
+type botCall struct {
+	method    string
+	projectID string
+}
+
 // gitCommitCall is one git.commit request as the backend saw it.
 type gitCommitCall struct {
 	projectID string
@@ -123,6 +130,12 @@ type fakeBackend struct {
 	dirList      DirListResult
 	dirListErr   error
 	dirListCalls []dirListCall
+
+	botBoard  BotBoardResult
+	botGoals  BotGoalsResult
+	botMemory BotMemoryResult
+	botErr    error
+	botCalls  []botCall
 
 	chatImage      ChatImageResult
 	chatImageErr   error
@@ -524,6 +537,36 @@ func (b *fakeBackend) GitHubSnapshot(projectID, repo string) (GitHubSnapshotResu
 	defer b.mu.Unlock()
 	b.githubSnapshotCalls = append(b.githubSnapshotCalls, githubSnapshotCall{projectID: projectID, repo: repo})
 	return b.githubSnapshot, b.githubSnapshotErr
+}
+
+func (b *fakeBackend) BotBoard(projectID string) (BotBoardResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.botCalls = append(b.botCalls, botCall{method: "board", projectID: projectID})
+	if b.botErr != nil {
+		return BotBoardResult{}, b.botErr
+	}
+	return b.botBoard, nil
+}
+
+func (b *fakeBackend) BotGoals(projectID string) (BotGoalsResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.botCalls = append(b.botCalls, botCall{method: "goals", projectID: projectID})
+	if b.botErr != nil {
+		return BotGoalsResult{}, b.botErr
+	}
+	return b.botGoals, nil
+}
+
+func (b *fakeBackend) BotMemory(projectID string) (BotMemoryResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.botCalls = append(b.botCalls, botCall{method: "memory", projectID: projectID})
+	if b.botErr != nil {
+		return BotMemoryResult{}, b.botErr
+	}
+	return b.botMemory, nil
 }
 
 // githubSnapshotCall is one github.snapshot request as the backend saw it.

@@ -2,6 +2,7 @@ import SwiftUI
 
 enum RootTab: Hashable {
     case chats
+    case bot
     case computer
     case settings
 }
@@ -20,6 +21,13 @@ struct RootTabView: View {
                         .accessibilityIdentifier("tab.chats")
                 }
                 .tag(RootTab.chats)
+
+            BotView()
+                .tabItem {
+                    Label("Bot", systemImage: "sparkles")
+                        .accessibilityIdentifier("tab.bot")
+                }
+                .tag(RootTab.bot)
 
             ComputerTab()
                 .tabItem {

@@ -277,43 +277,50 @@ func newFixtureBackend() *fixtureBackend {
 				ID: "answer-question", Title: "Answer the question",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(15, 5), Preview: "Claude 想确认两个问题",
-				Status: "running",
+				Status: "running", Role: "work", BotID: "jijm",
 			},
 			{
 				ID: "refine-workspace", Title: "Refine the workspace",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(14, 32), Preview: "正在检查小窗口布局…",
-				Status: "running", RunIDs: []string{"t7"},
+				Status: "running", RunIDs: []string{"t7"}, Role: "work", BotID: "jijm",
 			},
 			{
 				ID: "review-the-git-split", Title: "Review the git split",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(13, 10), Preview: "diff 已按文件分组，待合并",
-				Status: "done", RunIDs: []string{"t5"},
+				Status: "done", RunIDs: []string{"t5"}, Role: "work", BotID: "jijm",
 			},
 			{
 				ID: "ship-preview-2", Title: "Ship preview.2",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: todayAt(11, 48), Preview: "git push origin master",
 				Status: "blocked", NeedsApproval: true, RunIDs: []string{"t9"},
+				Role: "work", BotID: "jijm",
+			},
+			{
+				ID: "flaky-deploy", Title: "Flaky deploy",
+				ProjectID: "jijm", ProjectName: "jijm",
+				UpdatedMS: todayAt(15, 2), Preview: "worker 退出码 1",
+				Status: "idle", Role: "work", BotID: "jijm",
 			},
 			{
 				ID: "docs-pass", Title: "Docs pass",
 				ProjectID: "jijm", ProjectName: "jijm",
 				UpdatedMS: yesterdayAt(18, 6), Preview: "已更新 architecture.md",
-				Status: "idle", RunIDs: []string{"t3"},
+				Status: "idle", RunIDs: []string{"t3"}, Role: "work", BotID: "jijm",
 			},
 			{
 				ID: "sidebar-counts", Title: "Sidebar counts",
 				ProjectID: "design-system", ProjectName: "design-system",
 				UpdatedMS: yesterdayAt(16, 20), Preview: "已合并到 master",
-				Status: "done",
+				Status: "done", Role: "work", BotID: "design-system",
 			},
 			{
 				ID: "icon-audit", Title: "Icon audit",
 				ProjectID: "design-system", ProjectName: "design-system",
 				UpdatedMS: yesterdayAt(10, 14), Preview: "26 个图标已对齐",
-				Status: "idle",
+				Status: "idle", Role: "work", BotID: "design-system",
 			},
 		},
 		runs: []remote.RunSummary{
@@ -498,6 +505,21 @@ func newFixtureBackend() *fixtureBackend {
 	b.items["icon-audit"] = []remote.ChatItem{
 		{ID: "icon-user", Kind: "user", Text: "对齐图标和发丝线"},
 		{ID: "icon-orchestrator", Kind: "assistant", Text: "26 个图标已对齐到统一的 1.6px 描边和 24px 画布。"},
+	}
+	// The project bots come first in the list and sort under today, and the
+	// failing chat exists so the board's 异常 group has a real jump target.
+	b.chats = append(fixtureBotChats(todayAt), b.chats...)
+	b.items["bot-jijm"] = []remote.ChatItem{
+		{ID: "bot-jijm-summary", Kind: "assistant", Text: "看板已更新：2 个 chat 等你处理，1 个异常。"},
+		{ID: "bot-jijm-report", Kind: "assistant", Text: "「整理移动端看板」已经标成完成，剩下 core 上限要复核。"},
+	}
+	b.items["bot-design-system"] = []remote.ChatItem{
+		{ID: "bot-ds-summary", Kind: "assistant", Text: "图标审计还有一个 chat 在跑，完成后我再汇报。"},
+	}
+	b.items["flaky-deploy"] = []remote.ChatItem{
+		{ID: "flaky-user", Kind: "user", Text: "重新部署 preview.2"},
+		{ID: "flaky-orchestrator", Kind: "assistant", Text: "部署脚本在第二步退出，退出码 1；日志已留在终端。"},
+		{ID: "flaky-run", Kind: "run", RunID: "t9"},
 	}
 	for _, chat := range b.chats {
 		b.chatVersions[chat.ID] = 1

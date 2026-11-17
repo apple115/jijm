@@ -59,6 +59,13 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var chatImageResult = ChatImagePayload()
     var chatImageRequests: [(chatID: String, itemID: String, index: Int)] = []
     var nextChatImageError: JijmClientError?
+    var botBoardResult = BotBoardPayload()
+    var botBoardRequests: [String] = []
+    var botGoalsResult = BotGoalsPayload()
+    var botGoalsRequests: [String] = []
+    var botMemoryResult = BotMemoryPayload()
+    var botMemoryRequests: [String] = []
+    var nextBotError: JijmClientError?
     var computerWindowsResult = ComputerWindowsResultPayload()
     var computerWindowRequests = 0
     var computerWatches: [(windowID: UInt32, profile: String)] = []
@@ -346,6 +353,33 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         return chatImageResult
     }
 
+    func botBoard(projectID: String) async throws -> BotBoardPayload {
+        if let nextBotError {
+            self.nextBotError = nil
+            throw nextBotError
+        }
+        botBoardRequests.append(projectID)
+        return botBoardResult
+    }
+
+    func botGoals(projectID: String) async throws -> BotGoalsPayload {
+        if let nextBotError {
+            self.nextBotError = nil
+            throw nextBotError
+        }
+        botGoalsRequests.append(projectID)
+        return botGoalsResult
+    }
+
+    func botMemory(projectID: String) async throws -> BotMemoryPayload {
+        if let nextBotError {
+            self.nextBotError = nil
+            throw nextBotError
+        }
+        botMemoryRequests.append(projectID)
+        return botMemoryResult
+    }
+
     func computerWindows() async throws -> ComputerWindowsResultPayload {
         if let nextComputerError {
             self.nextComputerError = nil
@@ -445,7 +479,12 @@ extension FakeJijmClient: BlobClient {
     func blobPut(id: String, data: Data) async throws {
         noteBlobPutStarted()
         defer { noteBlobPutFinished() }
+        // Two hosts can upload the same bytes at once, so the fake records
+        // both under its own lock; an unsynchronized append loses one of
+        // them and makes the two-host test flaky.
+        blobPutLock.lock()
         blobPutAttempts.append(id)
+        blobPutLock.unlock()
         if blobPutDelay > 0 {
             try? await Task.sleep(
                 nanoseconds: UInt64(blobPutDelay * 1_000_000_000)
@@ -455,7 +494,9 @@ extension FakeJijmClient: BlobClient {
             self.nextBlobError = nil
             throw nextBlobError
         }
+        blobPutLock.lock()
         blobPutRequests.append((id, data))
+        blobPutLock.unlock()
     }
 
     func blobGet(id: String) async throws -> Data {

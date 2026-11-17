@@ -8,6 +8,7 @@ enum PadRailTab: String, CaseIterable, Identifiable {
     case diff
     case terminal
     case computer
+    case bot
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum PadRailTab: String, CaseIterable, Identifiable {
         case .diff: return "Diff"
         case .terminal: return "终端"
         case .computer: return "电脑"
+        case .bot: return "Bot"
         }
     }
 
@@ -26,6 +28,7 @@ enum PadRailTab: String, CaseIterable, Identifiable {
         case .diff: return "plus.forwardslash.minus"
         case .terminal: return "terminal"
         case .computer: return "display"
+        case .bot: return "sparkles"
         }
     }
 
@@ -194,6 +197,7 @@ struct PadRail: View {
         case .diff: return !(chat?.projectID.isEmpty ?? true)
         case .terminal: return chat?.runID != nil
         case .computer: return true
+        case .bot: return true
         }
     }
 
@@ -206,7 +210,15 @@ struct PadRail: View {
         case .diff: diffPane
         case .terminal: terminalPane
         case .computer: computerPane
+        case .bot: botPane
         }
+    }
+
+    /// The project bot's board. It sits beside the primary chat like the
+    /// desktop bot page: a row switches the chat instead of pushing a page.
+    private var botPane: some View {
+        PadBotRailView()
+            .accessibilityIdentifier("pad.rail.bot")
     }
 
     private var sketchPane: some View {
@@ -403,6 +415,10 @@ private struct PadExpandedTab: View {
             case .computer:
                 expandedPane(title: "电脑") {
                     ComputerView()
+                }
+            case .bot:
+                expandedPane(title: "Bot") {
+                    BotView()
                 }
             }
         }
