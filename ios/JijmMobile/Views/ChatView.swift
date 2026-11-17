@@ -2740,4 +2740,3 @@ private struct ComposerHeightPreferenceKey: PreferenceKey {
         value = max(value, nextValue())
     }
 }
-

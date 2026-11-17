@@ -64,9 +64,10 @@ jobs:
             git diff --check "${base}...HEAD"
           else
             # First push of a branch, or a commit the clone does not have.
-            # Check the working tree, which is clean in CI.
-            echo "No usable base commit; running git diff --check on the working tree."
-            git diff --check
+            # The checkout is clean, so diffing the working tree would check
+            # nothing; diff the whole tree against Git's empty tree instead.
+            echo "No usable base commit; checking the whole tree."
+            git diff --check 4b825dc642cb6eb9a060e54bf8d69288fbee4904 HEAD
           fi
 
       - name: Install sidecar dependencies
