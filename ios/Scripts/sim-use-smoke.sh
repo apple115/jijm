@@ -1082,6 +1082,26 @@ assert_any_label "$FIXTURE_REPLY"
 pass "sent bubble and fixture reply arrived as chat snapshots"
 shot "chat-reply.png"
 
+step "Interrupt the running chat turn"
+describe
+# The fixture reply announces a running turn, so the composer swaps send for
+# the stop button until chat.interrupt settles the chat.
+wait_for_id "chat.composer.stop"
+assert_id "chat.composer.stop"
+assert_absent "chat.composer.send"
+tap_id "chat.composer.stop"
+wait_for_label "中断这次运行？"
+tap_label "中断运行"
+wait_for_label "已中断这次运行。"
+describe
+assert_any_label "已中断这次运行。"
+wait_for_absent "chat.composer.stop"
+describe
+assert_absent "chat.composer.stop"
+assert_id "chat.composer.send"
+pass "stop button confirmed 中断运行 and chat.interrupt settled the turn"
+shot "chat-interrupt.png"
+
 # MARK: - Workbench
 
 step "Open the workbench from the chat"

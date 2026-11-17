@@ -107,17 +107,24 @@ func (a *App) composerKey(chat *chatState, k ui.TextKey) bool {
 	}
 	s := &chat.composer
 	if s.permissionOpen {
-		switch k.Key {
-		case ui.KeyEscape:
-			s.permissionOpen, s.restoreFocus = false, true
-			return true
-		case ui.KeyUp, ui.KeyDown:
-			s.permissionCursor = stepComposerCursor(s.permissionCursor, len(permissionModeChoices), k.Key)
-			s.permissionReveal = true
-			return true
-		case ui.KeyEnter, ui.KeyTab:
-			a.chooseComposerPermission(chat, permissionModeChoices[s.permissionCursor])
-			return true
+		if ChatRoleOf(chat.meta) == ChatRoleBot {
+			// The bot has no permission setting: a palette left open can
+			// neither draw nor change the mode. Close it and let the key
+			// keep its ordinary meaning.
+			s.permissionOpen = false
+		} else {
+			switch k.Key {
+			case ui.KeyEscape:
+				s.permissionOpen, s.restoreFocus = false, true
+				return true
+			case ui.KeyUp, ui.KeyDown:
+				s.permissionCursor = stepComposerCursor(s.permissionCursor, len(permissionModeChoices), k.Key)
+				s.permissionReveal = true
+				return true
+			case ui.KeyEnter, ui.KeyTab:
+				a.chooseComposerPermission(chat, permissionModeChoices[s.permissionCursor])
+				return true
+			}
 		}
 	}
 	if s.effortOpen {

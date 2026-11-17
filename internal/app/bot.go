@@ -342,6 +342,14 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	}
 	bot := a.ensureProjectBotRecord(project, projectID)
 	if c := a.botChatForProject(projectID); c != nil {
+		// The bot has no permission setting: it always runs with the auto
+		// mode, where the classifier asks only when a call is unclear. An
+		// older bot chat stored as empty or dontAsk migrates here, so the
+		// sidecar never keeps a stricter mode the page cannot change.
+		if permissionModeForChat(c.meta) != "auto" {
+			c.meta.Mode = "auto"
+			a.saveChats()
+		}
 		return c.meta, false, nil
 	}
 	title := strings.TrimSpace(bot.Name)
@@ -352,6 +360,8 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	c.meta.Role = ChatRoleBot
 	c.meta.BotID = bot.ID()
 	c.meta.ParentChat = ""
+	// The bot chat always runs the auto permission mode.
+	c.meta.Mode = "auto"
 	// The bot chat's title is the bot's name. The sidecar must not replace it
 	// with a summary of the first turn.
 	c.meta.AutoTitle = false

@@ -255,6 +255,22 @@ final class HostPool {
         updateState(id: id, state: await client.currentState())
     }
 
+    /// The explicit recovery path for a refused workspace mismatch: backs up
+    /// and resets the local documents to a fresh workspace, then asks this
+    /// host's coordinator to run a ready sync, which adopts the host's
+    /// workspace. Returns the backup directory URL, if one was written.
+    @discardableResult
+    func resetLocalWorkspace(hostID id: String) async throws -> URL? {
+        guard let docs else { return nil }
+        let backup = try docs.resetForRepair()
+        mismatchNoticed.remove(id)
+        ConnectionLog.shared.info(
+            "host pool reset local workspace host=\(id) backup=\(backup?.lastPathComponent ?? "none")"
+        )
+        connections[id]?.syncCoordinator?.connectionBecameReady()
+        return backup
+    }
+
     // MARK: - Lookup and routing
 
     var aggregateState: ConnectionState {
@@ -442,13 +458,13 @@ final class HostPool {
 
         let refusal: String?
         if pairings.count > 1 {
-            refusal = "工作区不匹配：手机已配对多个 host，自动合并会混入其他 host 的内容；请重新生成配对链接"
+            refusal = "工作区不匹配：手机已配对多个 host，自动合并会混入其他 host 的内容；请移除其他 host（一个手机只加入一个工作区）"
         } else if !localContentBelongsToHost(
             connection.pairing.hostKey,
             snapshot: snapshot,
             deviceID: docs.deviceID
         ) {
-            refusal = "工作区不匹配：本地对话或项目属于其他 host，不能自动合并；请重新生成配对链接"
+            refusal = "工作区不匹配：本机还有属于其他 host 的对话或项目，已暂停同步；可在设置里对该 host 选择「用 host 的工作区重新开始」"
         } else {
             refusal = nil
         }

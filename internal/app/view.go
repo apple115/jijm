@@ -83,6 +83,9 @@ func (a *App) drainNotices(c *ui.Context) {
 
 func (a *App) sidebar(c *ui.Context) {
 	t := c.Theme()
+	// The rows below draw under sidebarAppearance, which replaces Accent with
+	// a neutral fill; remember the frame's real accent for status ink.
+	a.sidebarAccent = t.Accent
 	ui.Themed(c, sidebarAppearance(t)).Fill().BorderWidth(0, 0.5, 0, 0).BorderColor(t.Border).Children(func() {
 		a.windowCell(c)
 		a.sidebarFilterPane(c)
@@ -222,14 +225,41 @@ func (a *App) chatArea(c *ui.Context) {
 	a.newWorkerView(c)
 }
 
-// chatColumnContent is the conversation: the thread with its tool rail, the
-// strips, the composer and the local shell's rows.
+// chatColumnContent is the conversation, unless the active chat is the
+// project bot's: that chat has its own page, with the project board as a left
+// pane and the conversation on the right. The Memory page takes the
+// conversation's place while it is open.
 func (a *App) chatColumnContent(c *ui.Context) {
-	// The project bot's chat opens on its project board: the four groups sit
-	// above the transcript, and each row jumps to its chat.
-	if a.activeBotChat() != nil {
-		a.botBoardView(c)
+	if chat := a.activeBotChat(); chat != nil {
+		projectID := strings.TrimSpace(chat.meta.ProjectID)
+		ui.Row(c).Label("bot page").FillWidth().Grow(1).MinHeight(0).Children(func() {
+			if projectID != "" {
+				a.botBoardPane(c, projectID)
+				hairline(c, c.Theme().Border, true)
+			}
+			ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Children(func() {
+				if a.botMemoryVisible(chat) {
+					a.botMemoryPage(c)
+					return
+				}
+				a.conversationColumn(c)
+			})
+		})
+		return
 	}
+	a.conversationColumn(c)
+}
+
+// conversationColumn is everything below the header for one chat: the thread
+// with its tool rail, the pending and outbox strips, the worker line, the
+// composer and the local shell's rows. The normal chat path and the bot page
+// share it, so the bot's conversation cannot drift from any other.
+func (a *App) conversationColumn(c *ui.Context) {
+	// The bot page keeps the same list, rail and strips, but its rows are a
+	// person-to-person chat: aligned bubbles with a sender rhythm, and
+	// machine output centered between them. Every other chat keeps the
+	// shared transcript.
+	bot := a.activeBotChat() != nil
 	ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Label("chat thread").Grow(1).MinWidth(0).FillHeight().Children(func() {
 			// Rows and keys are one memoized pass (chat_rows.go), reused
@@ -256,6 +286,10 @@ func (a *App) chatColumnContent(c *ui.Context) {
 				})
 			} else {
 				messages := ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
+					if bot {
+						a.botTranscriptRow(c, rows, i)
+						return
+					}
 					ui.Column(c).FillWidth().MaxWidth(chatContentWidth).Margin(0, ui.Auto).Children(func() {
 						row := rows[i]
 						if len(row.tools) > 0 {
@@ -281,7 +315,15 @@ func (a *App) chatColumnContent(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(18, chatMessagePadding, 8, chatMessagePadding).Gap(chatMessageGap).Children(func() {
+					Padding(18, chatMessagePadding, 8, chatMessagePadding)
+				if bot {
+					// The bot row carries its own sender rhythm below the
+					// bubble, so the list itself adds no gap.
+					messages.Gap(0)
+				} else {
+					messages.Gap(chatMessageGap)
+				}
+				messages.Children(func() {
 					a.chatNavigationView(c, anchors)
 				})
 				// Escape belongs to the transcript while the focus is in
@@ -295,7 +337,11 @@ func (a *App) chatColumnContent(c *ui.Context) {
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
 	a.workerCountLine(c)
-	a.composer(c)
+	if bot {
+		a.botComposer(c)
+	} else {
+		a.composer(c)
+	}
 	a.shellEntry(c)
 	a.shellDrawerView(c)
 }
@@ -311,7 +357,12 @@ func (a *App) chatHeader(c *ui.Context) {
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).DragWindow().Children(func() {
 		a.orchIcon(c)
 		chat := a.active()
-		if chat != nil {
+		if chat != nil && ChatRoleOf(chat.meta) == ChatRoleBot {
+			// The bot page names the bot and its project instead of repeating
+			// the chat title, and carries its two page pills; its Memory page
+			// swaps the same row for its own header.
+			a.botChatHeaderContent(c, chat)
+		} else if chat != nil {
 			if attention, tip := a.chatAttention(chat); attention {
 				ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).
 					Label("chat needs attention").Tooltip(tip).Shrink(0)
@@ -416,7 +467,7 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 // subordinate to the person's prose.
 func machineGuide(c *ui.Context, fn func()) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Padding(2, 0, 2, chatGuideInset).
+	ui.Column(c).FillWidth().Padding(1, 0, 1, chatGuideInset).
 		BorderWidth(0, 0, 0, chatGuideWidth).BorderColor(chatGuideColor(t)).
 		Children(fn)
 }
@@ -522,17 +573,23 @@ func (a *App) toolFoldFooter(c *ui.Context, key string, kind toolFoldKind) {
 // input and result wait behind the disclosure; only a failure is tinted.
 func (a *App) toolMessage(c *ui.Context, item ChatItem) {
 	machineGuide(c, func() {
-		if item.ToolDone && !item.ToolOK {
-			a.toolFailureRow(c, item.ID, []ChatItem{item}, "tool failure "+item.ID)
-			return
-		}
-		a.toolFoldRow(c, item)
+		a.toolMessageBody(c, item, textSize(textCode, 0))
 	})
+}
+
+// toolMessageBody is the lone call without its transcript guide, so the
+// bot page can place the same row in its centered system capsule.
+func (a *App) toolMessageBody(c *ui.Context, item ChatItem, lineSize float32) {
+	if item.ToolDone && !item.ToolOK {
+		a.toolFailureRow(c, item.ID, []ChatItem{item}, "tool failure "+item.ID)
+		return
+	}
+	a.toolFoldRow(c, item, lineSize)
 }
 
 // toolFoldRow is a successful, running or unknown lone call folded to one
 // line. Success draws no status glyph at all: quiet is the success signal.
-func (a *App) toolFoldRow(c *ui.Context, item ChatItem) {
+func (a *App) toolFoldRow(c *ui.Context, item ChatItem, lineSize float32) {
 	t := c.Theme()
 	key := item.ID
 	open := a.toolGroups[key]
@@ -554,7 +611,7 @@ func (a *App) toolFoldRow(c *ui.Context, item ChatItem) {
 		case !item.ToolDone:
 			a.spinner(c, "tool:"+item.ID, t.TextMuted)
 		}
-		ui.Text(c, line).FontSize(textSize(textCode, 0)).Font("monospace").
+		ui.Text(c, line).FontSize(lineSize).Font("monospace").
 			TextColor(t.TextMuted).SingleLine().Grow(1)
 	})
 	if parts.Trigger.Changed() {
@@ -576,47 +633,53 @@ func (a *App) toolFoldRow(c *ui.Context, item ChatItem) {
 // with a failure becomes the one tinted card, never a check beside a count.
 func (a *App) toolGroup(c *ui.Context, row chatRow) {
 	machineGuide(c, func() {
-		tools := row.tools
-		t := c.Theme()
-		key := tools[0].ID
-		running, failed, unknown := chatToolGroupCounts(tools)
-		if failed > 0 {
-			a.toolFailureRow(c, key, tools, "tool group failure "+key)
-			return
+		a.toolGroupBody(c, row, textSize(textCode, 0))
+	})
+}
+
+// toolGroupBody is the folded run without its transcript guide, shared by
+// the normal transcript and the bot page's centered system row.
+func (a *App) toolGroupBody(c *ui.Context, row chatRow, lineSize float32) {
+	tools := row.tools
+	t := c.Theme()
+	key := tools[0].ID
+	running, failed, unknown := chatToolGroupCounts(tools)
+	if failed > 0 {
+		a.toolFailureRow(c, key, tools, "tool group failure "+key)
+		return
+	}
+	open := a.toolGroups[key]
+	line := chatToolGroupFoldLine(tools)
+	tip := "点击查看全部调用"
+	if open {
+		tip = "点击收起"
+	}
+	parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
+	parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
+		Label("tool group " + line).Tooltip(tip).Children(func() {
+		// The one disclosure glyph turns rather than swapping, so the
+		// header reads the same open and closed.
+		ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
+			Rotate(chatDisclosureAngle(open)).Label("tool group disclosure")
+		switch {
+		case running > 0:
+			a.spinner(c, "tools:"+key, t.TextMuted)
+		case unknown > 0:
+			ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
 		}
-		open := a.toolGroups[key]
-		line := chatToolGroupFoldLine(tools)
-		tip := "点击查看全部调用"
-		if open {
-			tip = "点击收起"
-		}
-		parts := ui.CollapsibleBase(c.Key("tools:"+key), &open)
-		parts.Trigger.FillWidth().Gap(6).Padding(1, 0).AlignItems(ui.Center).
-			Label("tool group " + line).Tooltip(tip).Children(func() {
-			// The one disclosure glyph turns rather than swapping, so the
-			// header reads the same open and closed.
-			ui.Icon(c, iconDown).FontSize(11).TextColor(t.TextMuted).Shrink(0).
-				Rotate(chatDisclosureAngle(open)).Label("tool group disclosure")
-			switch {
-			case running > 0:
-				a.spinner(c, "tools:"+key, t.TextMuted)
-			case unknown > 0:
-				ui.Icon(c, iconDot).FontSize(6).TextColor(t.TextMuted).Tooltip("状态未知")
+		ui.Text(c, line).FontSize(lineSize).Font("monospace").
+			TextColor(t.TextMuted).SingleLine().Grow(1)
+	})
+	if parts.Trigger.Changed() {
+		a.toolFoldChanged(key, toolFoldGroup, open)
+	}
+	parts.Panel(func() {
+		ui.Column(c).Gap(10).Padding(4, 0, 2, 0).Children(func() {
+			for _, tool := range tools {
+				a.toolDetail(c, tool)
+				a.toolImage(c, tool)
 			}
-			ui.Text(c, line).FontSize(textSize(textCode, 0)).Font("monospace").
-				TextColor(t.TextMuted).SingleLine().Grow(1)
-		})
-		if parts.Trigger.Changed() {
-			a.toolFoldChanged(key, toolFoldGroup, open)
-		}
-		parts.Panel(func() {
-			ui.Column(c).Gap(10).Padding(4, 0, 2, 0).Children(func() {
-				for _, tool := range tools {
-					a.toolDetail(c, tool)
-					a.toolImage(c, tool)
-				}
-				a.toolFoldFooter(c, key, toolFoldGroup)
-			})
+			a.toolFoldFooter(c, key, toolFoldGroup)
 		})
 	})
 }
@@ -755,90 +818,112 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 				}
 			})
 		}
-		if label, tip := a.userMessageExecLabel(item); label != "" {
-			// A remote chat's row state is the host's execution state:
-			// compact and muted, with the failure detail in the tooltip.
-			// A failed or interrupted row also carries the one retry
-			// action, which writes item.retry for the host to consume.
-			health := a.remoteChatHealth()
-			retryable := a.chatIsRemote(a.active()) && chatUserRetryable(item)
+		a.userMessageStateRows(c, item, ui.Start)
+	})
+}
+
+// userMessageStateRows draws a person's delivery marks under the message:
+// the host execution state with its one retry, and the undelivered mark
+// with its resend. The bot page passes End so the marks sit under the
+// right-aligned bubble; every other chat keeps them at the divider's edge.
+func (a *App) userMessageStateRows(c *ui.Context, item ChatItem, align ui.Align) {
+	t := c.Theme()
+	if label, tip := a.userMessageExecLabel(item); label != "" {
+		// A remote chat's row state is the host's execution state: compact
+		// and muted, with the failure detail in the tooltip. A failed or
+		// interrupted row also carries the one retry action, which writes
+		// item.retry for the host to consume.
+		health := a.remoteChatHealth()
+		retryable := a.chatIsRemote(a.active()) && chatUserRetryable(item)
+		if retryable {
+			if health.Online() {
+				tip += "\n重试：让 host 重新执行这条消息"
+			} else {
+				tip += "\n" + chatUserRetryBlockedTip(health)
+			}
+		}
+		stateRow := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(6, 0, 0, 0).
+			Label("message state " + item.ID)
+		if align == ui.End {
+			stateRow.Justify(ui.End)
+		}
+		stateRow.Tooltip(tip)
+		stateRow.Children(func() {
+			ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
 			if retryable {
-				if health.Online() {
-					tip += "\n重试：让 host 重新执行这条消息"
-				} else {
-					tip += "\n" + chatUserRetryBlockedTip(health)
+				retry := ui.ButtonBase(c.Key("retry message "+item.ID)).KeepFocus().
+					Padding(1, 6).Radius(4).Label("retry message").
+					Tooltip("重试这条消息：host 会重新执行同一项，不会复制")
+				retry.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+				retry.Children(func() {
+					ui.Text(c, "重试").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+				})
+				if retry.Hovered() {
+					retry.Background(t.SurfaceHover)
+				}
+				if retry.Clicked() {
+					a.retryRemoteUserItem(a.active(), item)
 				}
 			}
-			stateRow := ui.Row(c).Gap(4).AlignItems(ui.Center).Padding(6, 0, 0, 0).
-				Label("message state " + item.ID)
-			stateRow.Tooltip(tip)
-			stateRow.Children(func() {
-				ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
-				if retryable {
-					retry := ui.ButtonBase(c.Key("retry message "+item.ID)).KeepFocus().
-						Padding(1, 6).Radius(4).Label("retry message").
-						Tooltip("重试这条消息：host 会重新执行同一项，不会复制")
-					retry.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
-					retry.Children(func() {
-						ui.Text(c, "重试").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
-					})
-					if retry.Hovered() {
-						retry.Background(t.SurfaceHover)
-					}
-					if retry.Clicked() {
-						a.retryRemoteUserItem(a.active(), item)
-					}
-				}
-			})
+		})
+	}
+	if item.Undelivered {
+		// The row stays so the message is not lost; the mark says the
+		// sidecar never accepted this turn, and the action sends the same
+		// text and pictures again.
+		row := ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(6, 0, 0, 0)
+		if align == ui.End {
+			row.Justify(ui.End)
 		}
-		if item.Undelivered {
-			// The row stays so the message is not lost; the mark says the
-			// sidecar never accepted this turn, and the action sends the
-			// same text and pictures again.
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Padding(6, 0, 0, 0).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
-					Label("undelivered message")
-				ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).TextColor(t.Warning).
-					Tooltip("未被编排器接收，可重发")
-				resend := ui.ButtonBase(c.Key("resend "+item.ID)).KeepFocus().
-					Padding(2, 6).Radius(4).Label("resend message").
-					Tooltip("重新发送这条消息及其图片")
-				resend.Children(func() { ui.Text(c, "重发").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
-				if resend.Hovered() {
-					resend.Background(t.SurfaceHover)
-				}
-				if resend.Clicked() {
-					a.resendUndelivered(a.active(), item)
-				}
-			})
-		}
-	})
+		row.Children(func() {
+			ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).
+				Label("undelivered message")
+			ui.Text(c, "未送达").FontSize(textSize(textInterface, 0)).TextColor(t.Warning).
+				Tooltip("未被编排器接收，可重发")
+			resend := ui.ButtonBase(c.Key("resend "+item.ID)).KeepFocus().
+				Padding(2, 6).Radius(4).Label("resend message").
+				Tooltip("重新发送这条消息及其图片")
+			resend.Children(func() { ui.Text(c, "重发").FontSize(textSize(textInterface, 0)).TextColor(t.Accent) })
+			if resend.Hovered() {
+				resend.Background(t.SurfaceHover)
+			}
+			if resend.Clicked() {
+				a.resendUndelivered(a.active(), item)
+			}
+		})
+	}
 }
 
 // parkedEventRow is a worker wake in the transcript's words: a state dot,
 // the worker's name, its state and the one relative time. The raw protocol
 // turn stays in the tooltip.
 func (a *App) parkedEventRow(c *ui.Context, item ChatItem, ev chatParkedEvent) {
+	machineGuide(c, func() {
+		a.parkedEventRowBody(c, item, ev, textSize(textInterface, 0))
+	})
+}
+
+// parkedEventRowBody is the worker event without the transcript guide, for
+// the bot page's centered system capsule.
+func (a *App) parkedEventRowBody(c *ui.Context, item ChatItem, ev chatParkedEvent, nameSize float32) {
 	t := c.Theme()
 	color := chatParkedEventColor(t, ev)
-	machineGuide(c, func() {
-		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Padding(2, 0).
-			Label("worker event " + ev.Name).Tooltip(ev.Raw).Children(func() {
-			ui.Icon(c, iconDot).FontSize(6).TextColor(color).Shrink(0)
-			ui.Text(c, ev.Name).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Shrink(0)
-			meta := ev.State
-			if age := chatHeaderAge(item.Time, time.Now()); age != "" {
-				if meta != "" {
-					meta += " · "
-				}
-				meta += age
-			}
+	ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Padding(2, 0).
+		Label("worker event " + ev.Name).Tooltip(ev.Raw).Children(func() {
+		ui.Icon(c, iconDot).FontSize(6).TextColor(color).Shrink(0)
+		ui.Text(c, ev.Name).FontSize(nameSize).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		meta := ev.State
+		if age := chatHeaderAge(item.Time, time.Now()); age != "" {
 			if meta != "" {
-				ui.Text(c, meta).FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine().Grow(1)
-			} else {
-				ui.Spacer(c)
+				meta += " · "
 			}
-		})
+			meta += age
+		}
+		if meta != "" {
+			ui.Text(c, meta).FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine().Grow(1)
+		} else {
+			ui.Spacer(c)
+		}
 	})
 }
 
@@ -867,12 +952,12 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 	attention := blocked || failed
 	card := ui.Column(c)
 	if failed {
-		card.Padding(10, 12).Radius(10).Gap(4).Background(chatFailureSurface(t))
+		card.Padding(8, 10).Radius(10).Gap(2).Background(chatFailureSurface(t))
 	} else if blocked {
-		card.Padding(10, 12).Radius(10).Gap(4).
+		card.Padding(8, 10).Radius(10).Gap(2).
 			Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
 	} else {
-		card.Padding(8, 0).Gap(4).
+		card.Padding(6, 0).Gap(2).
 			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border)
 	}
 	card.Children(func() {
@@ -919,7 +1004,7 @@ func (a *App) runCardBody(c *ui.Context, r Run) {
 			}
 		}
 		parts.Panel(func() {
-			ui.Column(c).Gap(4).Padding(4, 0, 0, 0).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
 				a.runFacts(c, r)
 				a.outputPane(c, r)
 				a.runActions(c, r)
@@ -956,7 +1041,7 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 	if out == nil {
 		return
 	}
-	ui.Column(c).FillWidth().Padding(8).Gap(4).Radius(6).
+	ui.Column(c).FillWidth().Padding(6).Gap(2).Radius(6).
 		Background(t.Surface).Children(func() {
 		warn := out.Why != "" || !out.Complete
 		if out.Loading || warn || out.Err != "" {
@@ -980,7 +1065,7 @@ func (a *App) outputPane(c *ui.Context, r Run) {
 		if out.Text != "" && out.Err == "" {
 			// A read-only text area lays out only the paragraphs in view,
 			// so a long screen does not cost a full layout each frame.
-			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(3, 12).BorderWidth(0).Padding(0).Background(ui.Transparent).
+			ui.TextArea(c, &out.Text).ReadOnly(true).Lines(6, 32).BorderWidth(0).Padding(0).Background(ui.Transparent).
 				Font("monospace").FontSize(textSize(textCode, 0)).TextColor(t.Text)
 		}
 	})
@@ -1151,56 +1236,20 @@ func (a *App) composer(c *ui.Context) {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)
 		ui.Row(c).Padding(0, 4).Children(func() {
-			in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(36).Grow(1).
-				Padding(6, 4).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
-				Placeholder("输入消息，Enter 发送，Shift+Enter 换行").Label("message").AutoFocus()
-			if chat != nil {
-				focusComposer(in, &chat.composer, a.draft)
-				a.browserPickComposer(in, chat)
-			}
-			// Closing the find bar returns the keyboard here, where a
-			// person goes back to typing their turn.
-			if a.chatSearch.restoreComposer || a.shell.restoreComposer {
-				in.Focus()
-				a.chatSearch.restoreComposer = false
-				a.shell.restoreComposer = false
-			}
-			// A paste carrying a picture attaches it instead of typing it.
-			// OnPaste is the hook Cmd+V reaches on every platform: macOS's
-			// Edit menu takes Cmd+V as an edit command before OnTextKey or
-			// the window sees it. Text that comes with no picture goes on
-			// to the normal paste path.
-			in.OnPaste(a.pasteDraftImage)
-			composing := in.Composing()
-			in.OnTextKey(func(k ui.TextKey) bool {
-				if composing && k.Mods == 0 {
-					switch k.Key {
-					case ui.KeyEnter, ui.KeyTab, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
-						return true
-					}
-				}
-				if a.pendingPromptKey(chat, k) {
-					return true
-				}
-				if a.composerKey(chat, k) {
-					return true
-				}
-				if k.Key == ui.KeyEnter && k.Mods == 0 {
-					a.send(k.Text())
-					return true
-				}
-				return false
-			})
-			a.composerDiscoveryView(c, chat, in, box)
+			a.composerInput(c, chat, box, 36)
 		})
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			// One line of tertiary text, never a row of pills: the three
-			// settings and the host read as metadata beside the input.
+			// One line of tertiary text, never a row of pills: the settings
+			// and the host read as metadata beside the input. The bot has no
+			// permission setting, so its row stops after effort; every other
+			// chat keeps the third control and its separator.
 			a.composerModelView(c, chat, box)
 			composerMetaDot(c)
 			a.composerEffortView(c, chat, box)
-			composerMetaDot(c)
-			a.composerPermissionView(c, chat, box)
+			if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+				composerMetaDot(c)
+				a.composerPermissionView(c, chat, box)
+			}
 			ui.Spacer(c)
 			if label, tip := a.composerHostLabel(chat); label != "" {
 				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(t.TextMuted).
@@ -1229,6 +1278,54 @@ func (a *App) composer(c *ui.Context) {
 				func() { a.send(a.draft) })
 		})
 	})
+}
+
+// composerInput is the one text field both composers share. Enter sends,
+// Shift+Enter breaks the line, a paste carrying a picture attaches it, and
+// the command palettes float above the composer it belongs to.
+func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minHeight float32) ui.Element {
+	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
+		Padding(6, 4).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
+		Placeholder("输入消息，Enter 发送，Shift+Enter 换行").Label("message").AutoFocus()
+	if chat != nil {
+		focusComposer(in, &chat.composer, a.draft)
+		a.browserPickComposer(in, chat)
+	}
+	// Closing the find bar returns the keyboard here, where a person goes
+	// back to typing their turn.
+	if a.chatSearch.restoreComposer || a.shell.restoreComposer {
+		in.Focus()
+		a.chatSearch.restoreComposer = false
+		a.shell.restoreComposer = false
+	}
+	// A paste carrying a picture attaches it instead of typing it.
+	// OnPaste is the hook Cmd+V reaches on every platform: macOS's Edit
+	// menu takes Cmd+V as an edit command before OnTextKey or the window
+	// sees it. Text that comes with no picture goes on to the normal paste
+	// path.
+	in.OnPaste(a.pasteDraftImage)
+	composing := in.Composing()
+	in.OnTextKey(func(k ui.TextKey) bool {
+		if composing && k.Mods == 0 {
+			switch k.Key {
+			case ui.KeyEnter, ui.KeyTab, ui.KeyEscape, ui.KeyUp, ui.KeyDown:
+				return true
+			}
+		}
+		if a.pendingPromptKey(chat, k) {
+			return true
+		}
+		if a.composerKey(chat, k) {
+			return true
+		}
+		if k.Key == ui.KeyEnter && k.Mods == 0 {
+			a.send(k.Text())
+			return true
+		}
+		return false
+	})
+	a.composerDiscoveryView(c, chat, in, box)
+	return in
 }
 
 // workerCountLine is the one quiet line snug above the composer: how many

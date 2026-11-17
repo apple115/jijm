@@ -404,4 +404,57 @@ final class HostPoolTests: XCTestCase {
         XCTAssertTrue(notice.text.contains("其他 host"))
         try docs.close()
     }
+
+    /// The broken path used to tell people to re-pair, which never changes the
+    /// workspace id. The repair entry resets the phone, then the only host's
+    /// workspace is adopted and the foreign chat is gone.
+    func testResetLocalWorkspaceRepairsForeignContentAndResyncs() async throws {
+        let hostKey = "0123456789abcdef"
+        let hostDocs = try makeDocs("host")
+        try hostDocs.upsertChat(
+            id: "chat-host", title: "Host chat", hostID: hostKey,
+            createdAt: 10, updatedAt: 20
+        )
+
+        let phone = try makeDocs()
+        try phone.upsertChat(
+            id: "chat-other", title: "Other", hostID: "fedcba9876543210"
+        )
+        let host = pairing(
+            host: hostKey, device: "device-1", workspace: hostDocs.workspaceID
+        )
+        let peer = FakeSyncPeer(docs: hostDocs)
+        peer.hostKey = hostKey
+        let (pool, _, clients, notices) = makePool(
+            [host], docs: phone, peers: [hostKey: peer]
+        )
+
+        await pool.connect()
+
+        XCTAssertEqual(pool.aggregateState, .ready)
+        XCTAssertEqual(clients.client(hostKey)?.syncCallCount, 0)
+        let mismatchNotices = notices.messages.filter { $0.text.contains("工作区不匹配") }
+        XCTAssertEqual(mismatchNotices.count, 1)
+        XCTAssertTrue(mismatchNotices[0].text.contains("其他 host"))
+        XCTAssertTrue(mismatchNotices[0].text.contains("重新开始"))
+
+        let backup = try await pool.resetLocalWorkspace(hostID: hostKey)
+        let backupURL = try XCTUnwrap(backup)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        await waitUntil("the repaired phone adopts the host workspace") {
+            phone.workspaceID == hostDocs.workspaceID
+        }
+        let snapshot = phone.workspaceSnapshot()
+        XCTAssertNil(snapshot.chats["chat-other"], "foreign chat must not survive")
+        XCTAssertNotNil(snapshot.chats["chat-host"])
+        XCTAssertGreaterThan(clients.client(hostKey)?.syncCallCount ?? 0, 0)
+        XCTAssertEqual(
+            notices.messages.filter { $0.text.contains("工作区不匹配") }.count, 1,
+            "one notice per host per run"
+        )
+
+        try phone.close()
+        try hostDocs.close()
+    }
 }

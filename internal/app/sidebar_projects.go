@@ -753,7 +753,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 					if subtitle != "" {
 						ui.Text(c, subtitle).Label("chat subtitle " + chat.meta.ID + " " + subtitle).
 							FontSize(textSize(textInterface, -1)).
-							TextColor(chatStatusSubtitleColor(t, subtitle)).
+							TextColor(a.chatStatusSubtitleColor(t, subtitle)).
 							SingleLine().MinWidth(0).Tooltip(subtitle)
 					}
 				})

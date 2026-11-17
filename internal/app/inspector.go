@@ -681,7 +681,13 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 // chatColumnWidth is the message column's width. The list insets the column
 // by chatMessagePadding on both sides, and the composer and its strips share
 // that same guide, so their edges line up with the rows above them instead
-// of floating a little wider when the pane is narrow.
+// of floating a little wider when the pane is narrow. The bot page's board
+// pane and its hairline take their width out first, so the composer stays
+// inside the conversation column.
 func (a *App) chatColumnWidth(c *ui.Context) float32 {
-	return max(0, min(chatContentWidth, a.chatPaneWidth(c)-2*chatMessagePadding))
+	width := a.chatPaneWidth(c)
+	if a.activeBotChat() != nil && !a.shellTabOpen() {
+		width -= botBoardPaneWidth + 1
+	}
+	return max(0, min(chatContentWidth, width-2*chatMessagePadding))
 }

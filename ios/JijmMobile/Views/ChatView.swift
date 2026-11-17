@@ -45,6 +45,11 @@ struct ChatView: View {
     @State private var justSent = false
     @State private var lastMessageCount = 0
     @State private var showDeleteMissingAlert = false
+    /// The retained copy's clear action is destructive; it asks first.
+    @State private var showClearRetainedAlert = false
+    /// The stop button asks before it reaches the host; the running turn is
+    /// already working, so a mis-tap should not silently end it.
+    @State private var showStopConfirm = false
     @FocusState private var composerFocused: Bool
 
     private var chat: ChatSummary? { model.chat(id: chatID) }
@@ -67,6 +72,12 @@ struct ChatView: View {
         // the snapshot or delta lands.
         if chat?.needsAnswer == true { return true }
         return model.threadNeedsAnswer(for: chatID)
+    }
+
+    /// A chat kept read-only after another device deleted it. The thread is
+    /// still readable, but every live action is gated off.
+    private var isRetainedChat: Bool {
+        model.isRetainedChat(chatID)
     }
 
     private var canSend: Bool {
@@ -95,6 +106,10 @@ struct ChatView: View {
             } else {
             contextStrip
 
+            if isRetainedChat {
+                retainedBanner
+            }
+
             ScrollViewReader { proxy in
                 ScrollView {
                     // Lazy rows: a long conversation builds only what is on
@@ -103,10 +118,6 @@ struct ChatView: View {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(rows) { row in
                             rowView(row)
-                        }
-
-                        if isSending {
-                            sendingRow
                         }
 
                         Color.clear
@@ -181,9 +192,11 @@ struct ChatView: View {
                     ) {
                         justSent = false
                         showNewMessages = false
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("thread.bottom", anchor: .bottom)
-                        }
+                        // Deferred like the growth follow: scrolling from
+                        // inside this update (a send also dismisses the
+                        // keyboard and grows the thread) parks the lazy list
+                        // in an endless measuring pass on iOS 26.5.
+                        scheduleFollow(proxy)
                     } else if grew {
                         withAnimation(.easeOut(duration: 0.12)) {
                             showNewMessages = true
@@ -192,16 +205,30 @@ struct ChatView: View {
                 }
                 .onChange(of: isSending) { _, sending in
                     if sending {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo("thread.bottom", anchor: .bottom)
-                        }
+                        // Same deferral as the send follow: an animated scroll
+                        // started from inside this update runs while the
+                        // keyboard goes away and the thread grows, which parks
+                        // the lazy list in a measuring pass it never leaves.
+                        scheduleFollow(proxy)
                     }
                 }
             }
 
-            shellEntry
+            // The in-flight send sits directly under the thread, never inside
+            // the lazy stack: inserting a conditional row beside the ForEach
+            // makes iOS 26.5 re-measure the list forever (pegged CPU, empty
+            // accessibility tree) as soon as the send starts.
+            if isSending {
+                sendingRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+            }
 
-            composer
+            if !isRetainedChat {
+                shellEntry
+
+                composer
+            }
             }
         }
         // The iPad's readable column (spec 16.3): thread, cards, composer and
@@ -254,7 +281,7 @@ struct ChatView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(chat == nil)
+                .disabled(chat == nil || isRetainedChat)
                 .accessibilityIdentifier("chat.workbench")
                 .accessibilityLabel("工作区")
             }
@@ -283,6 +310,18 @@ struct ChatView: View {
             composerPickerOverlay
         }
         .onPreferenceChange(ComposerHeightPreferenceKey.self) { composerHeight = $0 }
+        .alert("清除本地副本？", isPresented: $showClearRetainedAlert) {
+            Button("清除", role: .destructive) {
+                if model.clearRetainedChat(id: chatID) {
+                    dismiss()
+                }
+            }
+            .accessibilityIdentifier("chat.clearLocal.confirm")
+            .accessibilityLabel("清除本地副本")
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("这份对话只存在本机，清除后无法恢复。")
+        }
         .onChange(of: photoPickerItems) { _, items in
             guard !items.isEmpty else { return }
             let picked = items
@@ -295,8 +334,10 @@ struct ChatView: View {
         .task {
             await model.openChat(chatID)
             // Gives the always-visible shell row a live host and state
-            // without opening the drawer.
-            await model.refreshShellStatus()
+            // without opening the drawer. A retained copy has no shell row.
+            if !isRetainedChat {
+                await model.refreshShellStatus()
+            }
         }
         .onDisappear {
             Task { await model.closeChat() }
@@ -366,6 +407,38 @@ struct ChatView: View {
     }
 
     // MARK: - Context
+
+    /// The retained copy's only action. It sits directly under the context
+    /// strip so the read-only state is visible before the thread starts.
+    private var retainedBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "icloud.slash")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.faint)
+
+            Text("已在其他设备删除 · 本机保留只读副本")
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Button("清除") {
+                showClearRetainedAlert = true
+            }
+            .font(Theme.text(12, weight: .semibold))
+            .foregroundStyle(Theme.danger)
+            .accessibilityIdentifier("chat.clearLocal")
+            .accessibilityLabel("清除本地副本")
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 30)
+        .background(Theme.contextBackground)
+        .overlay(alignment: .top) { Hairline() }
+        .overlay(alignment: .bottom) { Hairline() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.retained.banner")
+    }
 
     private var contextStrip: some View {
         HStack(spacing: 6) {
@@ -548,6 +621,27 @@ struct ChatView: View {
         }
     }
 
+    /// The send follow, deferred and unanimated: the update that appends the
+    /// first row of a send also dismisses the keyboard, and an animated scroll
+    /// started from inside it leaves the lazy list re-measuring forever as soon
+    /// as an accessibility client reads the tree (pegged CPU, empty snapshot).
+    /// The growth follow below already pins without animating, so the thread
+    /// behaves the same way whether the reader or a decode moved it.
+    private func scheduleFollow(_ proxy: ScrollViewProxy) {
+        guard !scrollMetrics.followScheduled else { return }
+        scrollMetrics.followScheduled = true
+        DispatchQueue.main.async {
+            scrollMetrics.followScheduled = false
+            // Right after a send the thread is usually already pinned, and
+            // asking the scroll view for the bottom again re-enters its
+            // layout for nothing: that re-entry is what livelocks the lazy
+            // list once an accessibility client reads the tree. Only the
+            // reader who was away from the bottom needs the move.
+            guard scrollMetrics.distanceFromBottom > 1 else { return }
+            proxy.scrollTo("thread.bottom", anchor: .bottom)
+        }
+    }
+
     /// An in-flight send has no server echo yet, so a quiet row makes the
     /// action visible without faking a message bubble.
     private var sendingRow: some View {
@@ -685,12 +779,18 @@ struct ChatView: View {
 
         case .runCard(let runID):
             if let cardRun = model.run(id: runID) {
-                NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+                if isRetainedChat {
                     RunCard(run: cardRun)
+                        .accessibilityIdentifier("chat.run.card")
+                        .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，只读")
+                } else {
+                    NavigationLink(value: AppRoute.workbench(chatID: chatID)) {
+                        RunCard(run: cardRun)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.run.card")
+                    .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，打开工作区")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.run.card")
-                .accessibilityLabel("运行 \(cardRun.name)，终端 \(cardRun.terminalID)，\(cardRun.status.label)，打开工作区")
             }
 
         case .approval(let command, let hint):
@@ -699,7 +799,7 @@ struct ChatView: View {
                 command: command,
                 hint: hint,
                 workingDirectory: run?.cwd,
-                isConnected: model.connection.isReady,
+                isConnected: !isRetainedChat && model.connection.isReady,
                 isResolving: message.permissionID.map { resolvingApprovals.contains($0) } ?? false,
                 onDeny: { resolve(message, allow: false) },
                 onAllow: { resolve(message, allow: true) }
@@ -710,7 +810,7 @@ struct ChatView: View {
                 questions: message.questions,
                 state: message.permissionState,
                 answers: message.questionAnswers,
-                isConnected: model.connection.isReady,
+                isConnected: !isRetainedChat && model.connection.isReady,
                 isSubmitting: message.permissionID.map { submittingQuestions.contains($0) } ?? false,
                 onSubmit: { answers in submitAnswers(message, answers: answers) }
             )
@@ -784,11 +884,12 @@ struct ChatView: View {
     /// The phone's honest progress under a sent bubble. Only a failed or
     /// interrupted host execution offers retry; nothing animates.
     private func statusRow(_ status: ItemSyncStatus, messageID: String) -> some View {
-        HStack(spacing: 2) {
-            Text(status.label)
+        let label = model.userRowStatusText(status, chatID: chatID)
+        return HStack(spacing: 2) {
+            Text(label)
                 .accessibilityIdentifier("chat.message.status")
 
-            if status.canRetry {
+            if status.canRetry && !isRetainedChat {
                 Button {
                     model.retryMessage(chatID: chatID, itemID: messageID)
                 } label: {
@@ -874,34 +975,71 @@ struct ChatView: View {
                         Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
                     }
 
-                Button(action: sendDraft) {
-                    ZStack {
-                        Circle()
-                            .fill(Theme.accent.opacity(canSend ? 1 : 0.38))
-                            .frame(width: 30, height: 30)
+                if model.chatTurnRunning(chatID) {
+                    Button {
+                        showStopConfirm = true
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.raise)
+                                .frame(width: 30, height: 30)
+                                .overlay {
+                                    Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+                                }
 
-                        if isSending {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.white)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.danger)
                         }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.composer.stop")
+                    .accessibilityLabel("中断运行")
+                    .padding(.bottom, 6)
+                } else {
+                    Button(action: sendDraft) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.accent.opacity(canSend ? 1 : 0.38))
+                                .frame(width: 30, height: 30)
+
+                            if isSending {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                            } else {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityIdentifier("chat.composer.send")
+                    .accessibilityLabel(isSending ? "正在发送" : "发送")
+                    .padding(.bottom, 6)
                 }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .accessibilityIdentifier("chat.composer.send")
-                .accessibilityLabel(isSending ? "正在发送" : "发送")
-                .padding(.bottom, 6)
             }
             .padding(.horizontal, 12)
             .padding(.top, 7)
             .padding(.bottom, 7)
+        }
+        // A native alert, not .confirmationDialog: on iOS 26.5 the dialog
+        // modifier on this screen reproducibly parks SwiftUI in a layout
+        // feedback loop (99% CPU, empty accessibility tree), while the alert
+        // presents the same title, copy and destructive button.
+        .alert("中断这次运行？", isPresented: $showStopConfirm) {
+            Button("中断运行", role: .destructive) {
+                Task { await model.interruptChat(chatID: chatID) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("host 上正在运行的这一轮会被中断。")
         }
         .background(Theme.background)
         .background {
@@ -1271,6 +1409,7 @@ struct ChatView: View {
 private final class ThreadScrollMetrics {
     var distanceFromBottom: CGFloat = 0
     var growthFollowScheduled = false
+    var followScheduled = false
 }
 
 /// Decides whether an incoming thread update should follow the bottom. Kept

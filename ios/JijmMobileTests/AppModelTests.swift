@@ -21,6 +21,7 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var approvals: [(chatID: String, permissionID: Int, allow: Bool)] = []
     var answeredQuestions: [(chatID: String, permissionID: Int, answers: [String: String])] = []
     var interrupted: [String] = []
+    var interruptedChatIDs: [String] = []
     var sentKeys: [(runID: String, keys: [String])] = []
     var watched: [String] = []
     var unwatched = 0
@@ -181,6 +182,14 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
 
     func interrupt(runID: String) async throws {
         interrupted.append(runID)
+    }
+
+    func interruptChat(chatID: String) async throws {
+        if let nextError {
+            self.nextError = nil
+            throw nextError
+        }
+        interruptedChatIDs.append(chatID)
     }
 
     func sendKeys(runID: String, keys: [String]) async throws {
@@ -614,6 +623,60 @@ final class AppModelTests: XCTestCase {
         ])))
         let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
         XCTAssertEqual(model.visibleChats(searchText: "", filter: jijm).map(\.id), ["a"])
+    }
+
+    /// A remote-deleted chat stays in the list as a read-only copy, cannot
+    /// send, and leaves only when the person clears the local copy.
+    func testRemoteDeletedChatStaysInListReadOnlyThenClears() async throws {
+        try docs.upsertChat(
+            id: "chat-old", title: "Old chat",
+            createdAt: millis(date(hoursAgo: 2)),
+            updatedAt: millis(date(hoursAgo: 1))
+        )
+        try docs.appendChatItem("chat-old", kind: "user", text: "kept offline")
+        var payload = Payload()
+        payload.id = "chat-old"
+        let delete = Op(
+            v: 1, doc: "workspace", device: "ffffffffffffffff", seq: 1,
+            hlc: HLC(ms: millis(now), counter: 0), type: "chat.delete",
+            payload: payload
+        )
+        try docs.syncApply(docID: "workspace", ops: [delete])
+        NotificationCenter.default.post(
+            name: .jijmSyncSessionAppliedWorkspace, object: nil
+        )
+
+        await waitUntil("the retained row appears") {
+            self.model.chats.contains { $0.id == "chat-old" }
+        }
+        let row = try XCTUnwrap(model.chats.first { $0.id == "chat-old" })
+        XCTAssertTrue(row.deletedRemotely)
+        XCTAssertEqual(row.title, "Old chat")
+        XCTAssertEqual(row.preview, "kept offline")
+        XCTAssertEqual(row.status, .idle)
+        XCTAssertFalse(row.needsAnswer)
+        XCTAssertFalse(row.needsApproval)
+        XCTAssertFalse(
+            model.canSend(chatID: "chat-old", hasText: true, hasImages: false)
+        )
+        XCTAssertEqual(model.messages(for: "chat-old").map(\.kind), [.user("kept offline")])
+        XCTAssertTrue(model.visibleChats(searchText: "kept", filter: .all)
+            .contains { $0.id == "chat-old" })
+
+        // A host chat list must not squeeze the read-only row out, even in the
+        // single-client projection.
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "chat-live", title: "Live",
+                updatedMS: millis(now), preview: "live", status: "idle"
+            )
+        ])))
+        XCTAssertEqual(model.chats.map(\.id), ["chat-live", "chat-old"])
+        XCTAssertTrue(model.chat(id: "chat-old")?.deletedRemotely ?? false)
+
+        XCTAssertTrue(model.clearRetainedChat(id: "chat-old"))
+        XCTAssertFalse(model.chats.contains { $0.id == "chat-old" })
+        XCTAssertEqual(model.notice, "已清除本地副本")
     }
 
     // MARK: - Runs
@@ -1269,10 +1332,10 @@ final class AppModelTests: XCTestCase {
 
     // MARK: - Remote workspace changes
 
-    /// A chat deleted on the host must leave the running app, not only the
-    /// next launch: the workspace tombstone prunes the document during sync,
-    /// and the projection must follow it and drop the cached thread.
-    func testRemoteChatDeleteLeavesProjectionAndThreads() async throws {
+    /// A chat deleted on the host stays in the running app as a read-only
+    /// retained copy: the workspace tombstone no longer prunes the local
+    /// document, and the projection keeps the row and its cached thread.
+    func testRemoteChatDeleteKeepsRetainedProjectionAndThread() async throws {
         let host = try makeHostDocs()
         try host.upsertChat(
             id: "chat-x", title: "Deleted later", hostID: host.deviceID,
@@ -1310,13 +1373,20 @@ final class AppModelTests: XCTestCase {
         )
         await session.run()
 
-        await waitUntil("the deleted chat leaves the projection") {
-            self.model.chat(id: "chat-x") == nil
-                && self.model.currentChatID == nil
+        await waitUntil("the deleted chat becomes a retained copy") {
+            self.model.chat(id: "chat-x")?.deletedRemotely == true
         }
-        XCTAssertNil(model.chat(id: "chat-x"))
-        XCTAssertNil(model.currentChatID)
-        XCTAssertNil(model.threads["chat-x"])
+        let retained = try XCTUnwrap(model.chat(id: "chat-x"))
+        XCTAssertTrue(retained.deletedRemotely)
+        XCTAssertEqual(model.currentChatID, "chat-x")
+        XCTAssertEqual(
+            model.messages(for: "chat-x").map(\.id), ["cached-row"],
+            "the readable copy keeps its cached thread"
+        )
+        XCTAssertFalse(
+            model.canSend(chatID: "chat-x", hasText: true, hasImages: false)
+        )
+        XCTAssertEqual(try docs.loadChatItems("chat-x").map(\.id), ["cached-row"])
     }
 
     // MARK: - Local chat deletion
@@ -2552,6 +2622,41 @@ final class AppModelTests: XCTestCase {
         model.handle(.state(.ready))
         await model.interrupt(runID: "t7")
         XCTAssertEqual(fake.interrupted, ["t7"])
+    }
+
+    func testInterruptChatCallsClientExactlyOnce() async {
+        model.handle(.state(.ready))
+
+        await model.interruptChat(chatID: "chat-a")
+
+        XCTAssertEqual(fake.interruptedChatIDs, ["chat-a"])
+        XCTAssertNil(model.notice)
+    }
+
+    func testInterruptChatOfflineSetsNotice() async {
+        await model.interruptChat(chatID: "chat-a")
+
+        XCTAssertTrue(fake.interruptedChatIDs.isEmpty)
+        XCTAssertEqual(model.notice, "未连接 Mac，无法中断运行")
+    }
+
+    func testUserRowStatusTextFollowsTheChatsHostHealth() async {
+        // A single injected client projects the aggregate connection, so the
+        // row labels move with it exactly like the panels' host status.
+        XCTAssertEqual(model.chatHostHealth("chat-a"), .offline(lastError: nil))
+        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "等待 host")
+        XCTAssertEqual(model.userRowStatusText(.running, chatID: "chat-a"), "等待 host")
+        XCTAssertEqual(model.userRowStatusText(.done, chatID: "chat-a"), "完成")
+
+        model.handle(.state(.reconnecting(attempt: 1)))
+        XCTAssertEqual(model.chatHostHealth("chat-a"), .connecting(lastError: nil))
+        XCTAssertEqual(model.userRowStatusText(.queued, chatID: "chat-a"), "连接中")
+
+        model.handle(.state(.ready))
+        XCTAssertEqual(model.chatHostHealth("chat-a"), .online)
+        XCTAssertEqual(model.userRowStatusText(.queued, chatID: "chat-a"), "排队中")
+        XCTAssertEqual(model.userRowStatusText(.pendingSync, chatID: "chat-a"), "待同步")
+        XCTAssertEqual(model.userRowStatusText(.failed, chatID: "chat-a"), "失败")
     }
 
     func testWatchTerminalCallsClient() async {

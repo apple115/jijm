@@ -583,8 +583,10 @@ func (b *fixtureBackend) SubscribeChat(chatID string) error {
 
 // Send implements remote.Backend: it appends the user row plus a canned
 // orchestrator reply so the phone sees the round trip in the next snapshot.
-// Uploaded pictures are kept in memory and served back through ChatImage,
-// exactly like the desktop serves a person's own attachments.
+// The reply stays "running" like a live turn, so the composer shows its stop
+// button until chat.interrupt settles it. Uploaded pictures are kept in
+// memory and served back through ChatImage, exactly like the desktop serves a
+// person's own attachments.
 func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.ChatImageUpload) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -614,9 +616,11 @@ func (b *fixtureBackend) Send(chatID, text, itemID string, uploads []remote.Chat
 	item.HasImages = len(item.Images) > 0
 	b.items[chatID] = append(b.items[chatID], item)
 	b.items[chatID] = append(b.items[chatID], remote.ChatItem{
-		ID:   b.itemID("reply"),
-		Kind: "assistant",
-		Text: "收到。我会继续盯着这次运行，有变化就同步。",
+		ID:          b.itemID("reply"),
+		Kind:        "assistant",
+		Text:        "收到。我会继续盯着这次运行，有变化就同步。",
+		ExecState:   "running",
+		ExecAttempt: 1,
 	})
 	b.bumpChatLocked(chatID)
 	preview := text
@@ -808,14 +812,43 @@ func (b *fixtureBackend) Interrupt(runID string) error {
 // canned, so there is no live worker to type the named keys into.
 func (b *fixtureBackend) SendRunKeys(runID string, keys []string) error { return nil }
 
-// InterruptChat implements remote.Backend. The fixture has no live sidecar
-// turn to interrupt, so it only validates the chat id.
+// InterruptChat implements remote.Backend. The fixture's only live turn is the
+// running reply Send appends: interrupting settles every running row, records a
+// system line, and puts the chat back to idle. Like the host, a chat with
+// nothing running refuses with ErrNotReady instead of inventing a turn.
 func (b *fixtureBackend) InterruptChat(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, ok := b.items[chatID]; !ok {
+	items, ok := b.items[chatID]
+	if !ok {
 		return remote.ErrUnknownChat
 	}
+	interrupted := false
+	for i := range items {
+		if items[i].ExecState != "running" {
+			continue
+		}
+		items[i].ExecState = "interrupted"
+		interrupted = true
+	}
+	if !interrupted {
+		return remote.ErrNotReady
+	}
+	b.items[chatID] = append(items, remote.ChatItem{
+		ID:   b.itemID("interrupt"),
+		Kind: "system",
+		Text: "已中断这次运行。",
+	})
+	now := time.Now().UnixMilli()
+	for i := range b.chats {
+		if b.chats[i].ID != chatID {
+			continue
+		}
+		b.chats[i].Status = "idle"
+		b.chats[i].UpdatedMS = now
+	}
+	b.bumpChatLocked(chatID)
+	b.version++
 	return nil
 }
 

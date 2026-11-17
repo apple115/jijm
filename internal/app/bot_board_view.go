@@ -8,11 +8,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The project bot's two native surfaces: the board pinned above its chat, and
-// the Goals dialog it opens. Both read only deterministic data — BuildBoard,
-// ChatStatusSubtitle and the project's goals.md — so neither calls a model and
-// neither can disagree with the sidebar (docs/project-bot.md 4, 9.3).
+// The project bot's native surfaces: the board pane on the left of its own
+// page, the conversation on the right, the Goals dialog, and the read-only
+// Memory page its header opens. The board reads only deterministic data —
+// BuildBoard and ChatStatusSubtitle — so it calls no model and cannot
+// disagree with the sidebar (docs/project-bot.md 4, 9.3).
 const (
+	// botBoardPaneWidth is the bot page's left pane. The conversation takes
+	// the rest of the chat column, with one hairline between them.
+	botBoardPaneWidth float32 = 300
 	// botBoardHeaderHeight is the board's one title row.
 	botBoardHeaderHeight float32 = 34
 	// botBoardGroupHeight is one group heading: the four groups stay visible
@@ -21,9 +25,6 @@ const (
 	// botBoardRowHeight is one board row. Three columns share it: title,
 	// deterministic status, last activity.
 	botBoardRowHeight float32 = 28
-	// botBoardScrollMax bounds the part above the transcript, so the board
-	// cannot take the conversation's room. It scrolls past this height.
-	botBoardScrollMax float32 = 266
 	// botBoardStatusWidth and botBoardActivityWidth keep the three columns
 	// aligned across groups; the title takes the rest.
 	botBoardStatusWidth   float32 = 112
@@ -82,11 +83,16 @@ func (a *App) sidebarChatStatusSubtitle(chat *chatState) string {
 // chatStatusSubtitleColor gives the status line its only emphasis: waiting is
 // the one state that asks the person to act, so it takes the accent; a broken
 // chat keeps the failure ink. Everything else stays secondary.
-func chatStatusSubtitleColor(t *ui.Theme, subtitle string) ui.Color {
+func (a *App) chatStatusSubtitleColor(t *ui.Theme, subtitle string) ui.Color {
 	switch {
 	case strings.HasPrefix(subtitle, "异常"):
 		return t.Danger
 	case strings.HasPrefix(subtitle, "等你"):
+		// The sidebar remaps Accent to a neutral selection fill, so waiting
+		// ink reads the base accent recorded before that remap.
+		if a.sidebarAccent != (ui.Color{}) {
+			return a.sidebarAccent
+		}
 		return t.Accent
 	}
 	return t.TextMuted
@@ -138,35 +144,26 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 	return tip + "\n点击打开会话"
 }
 
-// botBoardView is the board pinned at the top of the project bot's chat. It
-// draws the four groups in the design's order; every row is one click away
-// from its chat.
-func (a *App) botBoardView(c *ui.Context) {
-	chat := a.activeBotChat()
-	if chat == nil {
-		return
-	}
-	projectID := strings.TrimSpace(chat.meta.ProjectID)
+// botBoardPane is the bot page's left pane: the four groups in the design's
+// order, every row one click away from its chat. It fills the column's height
+// so the board and the conversation share the page as two real panes.
+func (a *App) botBoardPane(c *ui.Context, projectID string) {
 	if projectID == "" {
 		return
 	}
 	board := a.botProjectBoard(projectID)
 	t := c.Theme()
 	now := time.Now()
-	ui.Column(c).Label("bot board").FillWidth().Shrink(0).
-		Background(raisedSurface(t)).
-		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().Height(botBoardHeaderHeight).Padding(0, 14).Gap(8).
+	ui.Column(c).Label("bot board").Width(botBoardPaneWidth).Shrink(0).
+		FillHeight().Background(raisedSurface(t)).Children(func() {
+		ui.Row(c).FillWidth().Height(botBoardHeaderHeight).Padding(0, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Label("bot board icon")
 			ui.Text(c, "项目看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
 			ui.Text(c, strconv.Itoa(len(board.Rows()))).Font("monospace").
 				FontSize(textSize(textCode, -1)).TextColor(t.TextMuted)
-			ui.Spacer(c)
-			a.botGoalsButton(c, projectID)
 		})
-		ui.Scroll(c).Label("bot board scroll").FillWidth().Shrink(0).
-			MaxHeight(botBoardScrollMax).Children(func() {
+		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(2, 8, 6, 8).Gap(2).Children(func() {
 				for _, group := range board.Groups {
 					a.botBoardGroup(c, group, now)
@@ -176,22 +173,136 @@ func (a *App) botBoardView(c *ui.Context) {
 	})
 }
 
-// botGoalsButton is the one control on the board's title row: it opens the
-// project's Goals. It is a quiet pill, not a second tab strip, so the board
-// keeps its single job.
-func (a *App) botGoalsButton(c *ui.Context, projectID string) {
+// botHeaderProjectName is the name the bot page's header chip carries for a
+// project: its stored name, or the id when the loaded row has none.
+func botHeaderProjectName(project Project, projectID string) string {
+	if name := strings.TrimSpace(project.Name); name != "" {
+		return name
+	}
+	return projectID
+}
+
+// botHeaderHostLabel is the bot page's host label: the composer's host label
+// with this machine named 本机, as the rest of the app names it.
+func (a *App) botHeaderHostLabel(chat *chatState) (label, tip string) {
+	label, tip = a.composerHostLabel(chat)
+	if label == "local" {
+		label = "本机"
+	}
+	return label, tip
+}
+
+// botChatHeaderContent replaces the plain chat title on the bot page. The
+// bot names itself, the quiet chip says which machine and project it works
+// for, and the two pills open the pages that belong to it. On the Memory page
+// the same row becomes that page's header: back, its name, its project.
+func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("open goals").Tooltip("查看项目目标").
-		Children(func() {
-			ui.Icon(c, iconMemory).FontSize(12).TextColor(t.TextMuted)
-			ui.Text(c, "目标").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	project, _ := a.projectByID(projectID)
+	projectName := botHeaderProjectName(project, projectID)
+	if a.botMemoryVisible(chat) {
+		a.botMemoryHeaderContent(c, chat, projectName)
+		return
+	}
+	name := botEntryName(project, chat)
+	a.botHeaderAvatar(c)
+	// The name and the quiet line under it are one block: who this bot is
+	// and which machine and project it works for.
+	host, hostTip := a.botHeaderHostLabel(chat)
+	subtitle := host
+	if projectName != "" {
+		if subtitle != "" {
+			subtitle += " · "
+		}
+		subtitle += projectName
+	}
+	ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
+		ui.Text(c, name).Label("bot header name " + name).
+			FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
+			SingleLine().Tooltip(name)
+		if subtitle != "" {
+			tip := hostTip
+			if projectName != "" {
+				if tip != "" {
+					tip += "\n"
+				}
+				tip += "项目：" + projectName
+			}
+			ui.Text(c, subtitle).Label("bot header subtitle " + subtitle).
+				FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
+				SingleLine().Tooltip(tip)
+		}
+	})
+	ui.Spacer(c)
+	a.botHeaderPill(c, "目标", "open goals", "查看项目目标", func() {
+		a.openBotGoals(projectID)
+	})
+	a.botHeaderPill(c, "记忆", "open memory", "查看项目记忆", func() {
+		a.openBotMemory(projectID)
+	})
+}
+
+// botMemoryHeaderContent is the Memory page's header row: the way back to the
+// conversation, the page's name, its project and the same host chip.
+func (a *App) botMemoryHeaderContent(c *ui.Context, chat *chatState, projectName string) {
+	t := c.Theme()
+	back := ui.ButtonBase(c).Padding(3, 8).Radius(6).Gap(5).AlignItems(ui.Center).
+		Label("memory back").Tooltip("返回对话").Children(func() {
+		ui.Icon(c, iconArrowLeft).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, "返回").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+	})
+	if back.Hovered() {
+		back.Background(t.SurfaceHover)
+	}
+	if back.Clicked() {
+		a.closeBotMemory()
+	}
+	ui.Icon(c, iconMemory).FontSize(13).TextColor(t.TextMuted).Label("memory header icon")
+	ui.Text(c, "记忆").FontSize(textSize(textInterface, 0)).
+		FontWeight(600).TextColor(t.Text).SingleLine().Shrink(0)
+	ui.Text(c, "·").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
+	ui.Text(c, projectName).FontSize(textSize(textInterface, 0)).
+		TextColor(t.TextMuted).SingleLine().MinWidth(0).Shrink(1).Tooltip(projectName)
+	a.botHeaderHostChip(c, chat, projectName)
+	ui.Spacer(c)
+}
+
+// botHeaderHostChip is the header's one quiet chip: where the bot runs and
+// which project it belongs to. It is data, not a control, so it carries a
+// tooltip instead of a click.
+func (a *App) botHeaderHostChip(c *ui.Context, chat *chatState, projectName string) {
+	label, tip := a.botHeaderHostLabel(chat)
+	if label == "" {
+		return
+	}
+	text := label
+	if projectName != "" {
+		text += " · " + projectName
+	}
+	t := c.Theme()
+	ui.Row(c).Label("bot header host").Padding(2, 8).Radius(5).
+		BorderWidth(0.5).BorderColor(t.Border).Shrink(0).AlignItems(ui.Center).
+		Tooltip(tip).Children(func() {
+		ui.Text(c, text).Font("monospace").FontSize(textSize(textCode, -2)).
+			TextColor(t.TextMuted).SingleLine()
+	})
+}
+
+// botHeaderPill is one quiet page control in the bot header. It is a pill,
+// not a second tab strip: the board and the conversation stay the page's
+// only split.
+func (a *App) botHeaderPill(c *ui.Context, text, label, tip string, fn func()) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label(label).Tooltip(tip).Children(func() {
+		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+	})
 	b.BorderWidth(0.5).BorderColor(t.Border)
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() {
-		a.openBotGoals(projectID)
+		fn()
 	}
 }
 
@@ -328,7 +439,7 @@ func (a *App) sidebarBotRow(c *ui.Context, projectID, name string, chat *chatSta
 			if subtitle != "" {
 				ui.Text(c, subtitle).Label("bot entry subtitle " + entryID + " " + subtitle).
 					FontSize(textSize(textInterface, -1)).
-					TextColor(chatStatusSubtitleColor(t, subtitle)).SingleLine().Tooltip(subtitle)
+					TextColor(a.chatStatusSubtitleColor(t, subtitle)).SingleLine().Tooltip(subtitle)
 			}
 		})
 	})

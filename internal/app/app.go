@@ -234,6 +234,11 @@ type App struct {
 	holdChatList bool
 	fileMore     map[string]bool
 	sidebarWidth float32
+	// sidebarAccent is the base theme's accent, recorded by sidebar() before
+	// it wraps the pane in sidebarAppearance. That wrapper remaps Accent to a
+	// neutral fill for list selection, so status ink drawn inside the sidebar
+	// must read this instead of c.Theme().Accent. UI thread only.
+	sidebarAccent ui.Color
 	// sidebarState is the tree's transient state: folded projects, the
 	// filter's keyboard handoff and its arrow-key choice. It is rebuilt
 	// each frame, so it lives here rather than in a document.
@@ -414,8 +419,9 @@ type App struct {
 	// directly keeps them exactly as written and only the explicit
 	// EnsureProjectBotChat path runs.
 	botsLive bool
-	// botSurface is the project bot chat's board and Goals surfaces'
-	// transient state (bot_board_view.go, bot_goals_view.go). UI thread only.
+	// botSurface is the project bot page's board, Goals and Memory surfaces'
+	// transient state (bot_board_view.go, bot_goals_view.go,
+	// bot_memory_view.go). UI thread only.
 	botSurface botSurfaceState
 
 	// chats is the tab list. Only the active chat is mirrored into the

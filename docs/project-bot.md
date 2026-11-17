@@ -310,6 +310,8 @@ sequenceDiagram
 
 **权限。** 三层：项目作用域（所有工具入口强制校验 chat / bot / 记忆的 project_id）、动作白名单（不能删会话、不能替用户审批、不能跨项目）、用户确认（需要人决定时走 deferred permission，run 结束、答复回来再 resume）。bot 自己的操作和用户的操作用同一套审计记录，来源字段不同，用户能看出这条是谁干的。
 
+**Bot chat 的权限高于 auto。** bot chat 固定以 auto 模式启动，sidecar 在 `canUseTool` 里预批准非 shell 工具：Read、Write、Edit、WebFetch、Task 等直接允许，不弹审批卡。shell 仍然是 hc-only，非 hc 的 Bash 仍然需要人批准，用户/插件 MCP 工具仍然硬拒绝；AskUserQuestion 不是审批，bot 仍会把问题交给人并等待回答。
+
 **v1 的 runtime 边界。** worker 跟着 GUI 进程；应用关掉时事件已经落盘，下次启动补跑。这条边界要说清楚，因为它是「always-on」在 v1 的唯一诚实版本：bot 不会在你关掉应用后主动做事。
 
 ## 8. v1 范围

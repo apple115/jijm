@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,12 +53,37 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 
 // TestBotBoardShowsFourGroupsInOrderAndJumps pins the board: the four groups in
 // the design's order, one row whose three columns share the row, and a click
-// that opens the row's chat.
+// that opens the row's chat. The board is now the bot page's left pane, so it
+// must sit beside the conversation rather than above it.
 func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 
-	if scroll, ok := tt.Find("bot board scroll"); !ok || scroll.H <= 0 || scroll.H > botBoardScrollMax {
-		t.Fatalf("board scroll does not hug its groups: %+v, ok=%v", scroll, ok)
+	board, ok := tt.Find("bot board")
+	if !ok {
+		t.Fatalf("board pane missing: %q", tt.Texts())
+	}
+	if board.W < botBoardPaneWidth-1 || board.W > botBoardPaneWidth+1 {
+		t.Fatalf("board pane width = %.1f, want %.1f", board.W, botBoardPaneWidth)
+	}
+	conversation, ok := tt.Find("bot conversation")
+	if !ok {
+		t.Fatalf("bot conversation column missing: %q", tt.Texts())
+	}
+	if board.X+board.W > conversation.X+1 {
+		t.Fatalf("board pane %+v is not left of the conversation %+v", board, conversation)
+	}
+	if d := board.H - conversation.H; d > 1 || d < -1 {
+		t.Fatalf("board pane height %.1f and conversation height %.1f do not fill the row together",
+			board.H, conversation.H)
+	}
+	if scroll, ok := tt.Find("bot board scroll"); !ok || scroll.H <= 0 {
+		t.Fatalf("board scroll does not fill the pane: %+v, ok=%v", scroll, ok)
+	}
+	if thread, ok := tt.Find("chat thread"); !ok || thread.X < conversation.X {
+		t.Fatalf("chat thread %+v is not inside the conversation column %+v", thread, conversation)
+	}
+	if _, ok := tt.Find("composer"); !ok {
+		t.Fatalf("bot page lost the composer: %q", tt.Texts())
 	}
 	lastY := float32(-1)
 	for _, key := range []string{BoardGroupRunning, BoardGroupWaiting, BoardGroupDone, BoardGroupAnomaly} {
@@ -98,6 +124,256 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	}
 	if _, ok := tt.Find("board group " + BoardGroupRunning); ok {
 		t.Fatal("the board is still drawn outside the bot chat")
+	}
+}
+
+// TestBotPageHeaderNamesTheBotAndOpensItsPages pins the bot page's header: the
+// bot's own glyph and name replace the plain chat title, the host chip names
+// both the machine and the project, and the two quiet pills open Goals and
+// Memory. The memory page swaps the header for a back control.
+func TestBotPageHeaderNamesTheBotAndOpensItsPages(t *testing.T) {
+	a, tt, bot, _, _, _ := botSurfaceFixture(t)
+
+	if _, ok := tt.Find("bot header name Bot"); !ok {
+		t.Fatalf("bot header does not name the bot: %q", tt.Texts())
+	}
+	if !tt.HasText("本机 · jijm") {
+		t.Fatalf("bot header is missing the host chip: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat header tabs"); ok {
+		t.Fatal("the bot page still draws the plain chat tabs")
+	}
+	if err := tt.Click("open goals"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.botSurface.goalsOpen {
+		t.Fatal("the 目标 pill did not open the Goals dialog")
+	}
+	a.botSurface.goalsOpen = false
+	tt.Frame()
+
+	if err := tt.Click("open memory"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.botSurface.memoryOpen || a.botSurface.memoryProjectID != "p1" {
+		t.Fatalf("the 记忆 pill did not open the memory page: %+v", a.botSurface)
+	}
+	if _, ok := tt.Find("bot header name Bot"); ok {
+		t.Fatal("the memory page still shows the bot chat title")
+	}
+	if _, ok := tt.Find("memory back"); !ok {
+		t.Fatalf("the memory page has no back control: %q", tt.Texts())
+	}
+	if !tt.HasText("记忆") || !tt.HasText("jijm") || !tt.HasText("本机 · jijm") {
+		t.Fatalf("the memory header is incomplete: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("memory readonly"); !ok {
+		t.Fatalf("the memory page has no read-only line: %q", tt.Texts())
+	}
+
+	if err := tt.Click("memory back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.botSurface.memoryOpen {
+		t.Fatal("the back control did not close the memory page")
+	}
+	if _, ok := tt.Find("bot header name Bot"); !ok {
+		t.Fatal("closing memory did not restore the bot header")
+	}
+
+	// Escape closes the page too, for as long as it is drawn.
+	if err := tt.Click("open memory"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.botSurface.memoryOpen {
+		t.Fatal("Escape did not close the memory page")
+	}
+	if a.activeChatID != bot.meta.ID {
+		t.Fatalf("Escape switched chats: active=%q", a.activeChatID)
+	}
+}
+
+// TestBotConversationRendersChatBubbles pins the bot page's Telegram-style
+// transcript: incoming bubbles on the left, the person's turns on the right,
+// one avatar per incoming run, sender rhythm between them, machine output
+// centered in its own capsule, and timestamps inside the bubbles.
+func TestBotConversationRendersChatBubbles(t *testing.T) {
+	a, tt, bot, _, _, _ := botSurfaceFixture(t)
+	now := time.Now()
+	bot.items = []ChatItem{
+		{ID: "bot-in-1", Kind: ChatAssistant, Text: "第一句", Time: now.Add(-9 * time.Minute)},
+		{ID: "bot-in-2", Kind: ChatAssistant, Text: "第二句", Time: now.Add(-8 * time.Minute)},
+		{ID: "bot-user-1", Kind: ChatUser, Text: "收到", Time: now.Add(-7 * time.Minute)},
+		{
+			ID: "bot-tool-1", Kind: ChatTool, ToolName: "Bash",
+			ToolDetail: "go test ./...", ToolDone: true, ToolOK: true,
+			Time: now.Add(-6 * time.Minute),
+		},
+		{ID: "bot-in-3", Kind: ChatAssistant, Text: "好了", Time: now.Add(-5 * time.Minute)},
+	}
+	bot.touchItems()
+	a.loadActiveMirror(bot)
+	tt.Frame()
+
+	conversation := requireSidebarRect(t, tt, "bot conversation")
+	in1 := requireSidebarRect(t, tt, "bot bubble incoming bot-in-1")
+	in2 := requireSidebarRect(t, tt, "bot bubble incoming bot-in-2")
+	out := requireSidebarRect(t, tt, "bot bubble outgoing bot-user-1")
+	system := requireSidebarRect(t, tt, "bot system row bot-tool-1")
+
+	for _, sample := range []struct {
+		name string
+		rect ui.Rect
+	}{
+		{"first incoming", in1},
+		{"grouped incoming", in2},
+		{"outgoing", out},
+	} {
+		if sample.rect.W > conversation.W*botBubbleMaxFraction+1 {
+			t.Fatalf("%s bubble %+v is wider than %.0f%% of the conversation %+v",
+				sample.name, sample.rect, botBubbleMaxFraction*100, conversation)
+		}
+	}
+	if in1.X < conversation.X || in2.X < conversation.X ||
+		out.X+out.W > conversation.X+conversation.W+1 {
+		t.Fatalf("bubbles leave the conversation column: in1=%+v in2=%+v out=%+v column=%+v",
+			in1, in2, out, conversation)
+	}
+	if centerX(in1) >= centerX(out) {
+		t.Fatalf("incoming bubble %+v is not left of outgoing bubble %+v", in1, out)
+	}
+	if in2.X != in1.X {
+		t.Fatalf("grouped incoming bubbles do not align: %+v and %+v", in1, in2)
+	}
+	if _, ok := tt.Find("bot avatar bot-in-1"); !ok {
+		t.Fatalf("the first incoming bubble has no avatar: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot avatar bot-in-2"); ok {
+		t.Fatal("a grouped incoming bubble repeats the avatar")
+	}
+	if gap := in2.Y - (in1.Y + in1.H); gap < botBubbleGroupGap-1 || gap > botBubbleGroupGap+1 {
+		t.Fatalf("same-sender gap = %.1f, want %.1f", gap, botBubbleGroupGap)
+	}
+	if gap := out.Y - (in2.Y + in2.H); gap < botBubbleSenderGap-1 || gap > botBubbleSenderGap+1 {
+		t.Fatalf("sender gap = %.1f, want %.1f", gap, botBubbleSenderGap)
+	}
+	if _, ok := tt.Find("bot time bot-in-1"); !ok {
+		t.Fatalf("the incoming bubble has no timestamp: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot time bot-user-1"); !ok {
+		t.Fatalf("the outgoing bubble has no timestamp: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot day capsule"); !ok {
+		t.Fatalf("the transcript has no day capsule: %q", tt.Texts())
+	}
+
+	if system.W > conversation.W*botSystemMaxFrac+1 {
+		t.Fatalf("system row %+v is wider than %.0f%% of the conversation %+v",
+			system, botSystemMaxFrac*100, conversation)
+	}
+	if math.Abs(float64(centerX(system)-centerX(conversation))) > 1 {
+		t.Fatalf("system row %+v is not centered in the conversation %+v", system, conversation)
+	}
+
+	for _, label := range []string{"bot composer attach", "bot composer send", "bot composer capability"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("the bot composer is missing %q: %q", label, tt.Texts())
+		}
+	}
+	send := requireSidebarRect(t, tt, "bot composer send")
+	if math.Abs(float64(send.W-botComposerButton)) > 1 || math.Abs(float64(send.H-botComposerButton)) > 1 {
+		t.Fatalf("send button %+v is not the %.0f DIP circle", send, botComposerButton)
+	}
+}
+
+// centerX is the horizontal middle of a rect, for alignment comparisons.
+func centerX(r ui.Rect) float32 { return r.X + r.W/2 }
+
+// TestBotChatAlwaysRunsAutoPermission pins the bot's one permission rule: a
+// new bot chat starts in auto, an older one stored as empty or dontAsk is
+// migrated, and the composer offers no permission control at all.
+func TestBotChatAlwaysRunsAutoPermission(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects = []Project{{ID: "p2", Name: "fresh", Path: "/code/fresh"}}
+	a.projectsLoaded = true
+	meta, created, err := a.EnsureProjectBotChat("p2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("the fresh project did not create its bot chat")
+	}
+	if meta.Mode != "auto" {
+		t.Fatalf("new bot chat mode = %q, want auto", meta.Mode)
+	}
+
+	for _, stored := range []string{"", "dontAsk"} {
+		fa, _, bot, _, _, _ := botSurfaceFixture(t)
+		bot.meta.Mode = stored
+		meta, created, err := fa.EnsureProjectBotChat("p1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created {
+			t.Fatalf("an existing bot chat with mode %q was created again", stored)
+		}
+		if meta.Mode != "auto" {
+			t.Fatalf("existing bot chat mode %q migrated to %q, want auto", stored, meta.Mode)
+		}
+		if got := permissionModeForChat(bot.meta); got != "auto" {
+			t.Fatalf("permissionModeForChat after migration = %q, want auto", got)
+		}
+	}
+
+	// The bot page's composer has no permission control, and its shortcut
+	// cannot change a mode the page does not offer.
+	fa, tt, bot, running, _, _ := botSurfaceFixture(t)
+	if _, ok := tt.Find("chat permission"); ok {
+		t.Fatalf("the bot composer still draws a permission control: %q", tt.Texts())
+	}
+	bot.meta.Mode = "auto"
+	bot.composer.permissionOpen = true
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if bot.composer.permissionOpen {
+		t.Fatal("the hidden permission palette stayed open")
+	}
+	if bot.meta.Mode != "auto" {
+		t.Fatalf("the permission shortcut changed the bot mode to %q", bot.meta.Mode)
+	}
+
+	fa.loadActiveMirror(running)
+	fa.activeChatID = running.meta.ID
+	tt.Frame()
+	if _, ok := tt.Find("chat permission"); !ok {
+		t.Fatalf("a regular chat lost its permission control: %q", tt.Texts())
+	}
+}
+
+// TestBotBoardJumpLeavesTheBotPage pins the board pane's click target on the
+// bot page: a row opens its chat, and the memory page that was open closes
+// with the page it belonged to.
+func TestBotBoardJumpLeavesTheBotPage(t *testing.T) {
+	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
+	a.openBotMemory("p1")
+	tt.Frame()
+
+	if err := tt.Click("board row " + waiting.meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.activeChatID != waiting.meta.ID {
+		t.Fatalf("board row opened %q, want %q", a.activeChatID, waiting.meta.ID)
+	}
+	if a.botSurface.memoryOpen {
+		t.Fatal("the memory page stayed open after leaving the bot chat")
 	}
 }
 

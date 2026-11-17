@@ -1001,6 +1001,17 @@ function canUseTool(toolName, input, options = {}) {
       resolve({ behavior: "allow", updatedInput: clean });
       return;
     }
+    // The bot chat is pre-approved above auto: a person should not have to
+    // approve file or web work the bot was asked to do. A question still
+    // goes to the person because it is not an approval; Bash stays on its
+    // hc-only fast path and asks for anything else. dontAsk keeps its hard
+    // deny below, and non-bot chats keep the ordinary approval flow.
+    if (botChatEnabled && orchestratorMode !== "dontAsk") {
+      if (name !== "AskUserQuestion" && name !== "Bash") {
+        resolve({ behavior: "allow", updatedInput: clean });
+        return;
+      }
+    }
     if (orchestratorMode === "dontAsk") {
       resolve(permissionDeny(
         `Permission to use ${name} has been denied because Claude Code is running in don't ask mode.`,

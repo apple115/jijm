@@ -1850,6 +1850,37 @@ final class JijmClientTests: XCTestCase {
         }
     }
 
+    func testInterruptChatRequestCarriesChatID() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        await client.connect()
+        try await client.interruptChat(chatID: "chat-a")
+
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        let captured = transport.capturedRequests.first { $0.method == "chat.interrupt" }
+        let request = try XCTUnwrap(captured)
+        XCTAssertEqual(request.params?["chat_id"] as? String, "chat-a")
+        await client.disconnect()
+    }
+
+    func testInterruptChatWhileNotReadyThrowsNotConnected() async {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+
+        do {
+            try await client.interruptChat(chatID: "chat-a")
+            XCTFail("interruptChat must not silently succeed while offline")
+        } catch let error as JijmClientError {
+            XCTAssertEqual(error, .notConnected)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
     func testSendKeysWhileNotReadyThrowsNotConnected() async {
         let pairing = makePairing()
         let counter = TransportCounter(pairing: pairing, gated: false)

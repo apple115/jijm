@@ -1,0 +1,6 @@
+# TLC tool jar, downloaded by run.sh.
+.bin/
+
+# TLC's intermediate state directory (run.sh passes -cleanup, this is a
+# safety net for interrupted runs).
+states/

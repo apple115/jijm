@@ -12,6 +12,8 @@ struct ChatsView: View {
     @State private var isCreatingChat = false
     /// The row whose destructive delete is waiting for confirmation.
     @State private var chatPendingDelete: ChatSummary?
+    /// The retained remote-deleted row waiting for its local clear.
+    @State private var chatPendingClear: ChatSummary?
     @FocusState private var searchFocused: Bool
 
     private var effectiveFilter: ChatFilter {
@@ -110,6 +112,26 @@ struct ChatsView: View {
             }
         } message: { _ in
             Text("删除后无法恢复，对话会从所有设备移除。")
+        }
+        .alert(
+            "清除本地副本？",
+            isPresented: Binding(
+                get: { chatPendingClear != nil },
+                set: { if !$0 { chatPendingClear = nil } }
+            ),
+            presenting: chatPendingClear
+        ) { chat in
+            Button("清除", role: .destructive) {
+                chatPendingClear = nil
+                model.clearRetainedChat(id: chat.id)
+            }
+            .accessibilityIdentifier("chats.clearLocal.confirm")
+            .accessibilityLabel("清除本地副本")
+            Button("取消", role: .cancel) {
+                chatPendingClear = nil
+            }
+        } message: { _ in
+            Text("这份对话只存在本机，清除后无法恢复。")
         }
     }
 
@@ -346,16 +368,20 @@ struct ChatsView: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
 
-                    if chat.needsAnswer {
-                        NeedsAnswerTag()
-                    } else if chat.needsApproval {
-                        ApprovalTag()
-                    }
+                    if chat.deletedRemotely {
+                        RemoteDeletedTag()
+                    } else {
+                        if chat.needsAnswer {
+                            NeedsAnswerTag()
+                        } else if chat.needsApproval {
+                            ApprovalTag()
+                        }
 
-                    if isWaitingForHost(chat) {
-                        WaitingHostTag()
-                    } else if chat.status == .running {
-                        RunningTag()
+                        if isWaitingForHost(chat) {
+                            WaitingHostTag()
+                        } else if chat.status == .running {
+                            RunningTag()
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -396,13 +422,23 @@ struct ChatsView: View {
     /// to find it.
     private func chatRowMenu(_ chat: ChatSummary) -> some View {
         Menu {
-            Button(role: .destructive) {
-                chatPendingDelete = chat
-            } label: {
-                Label("删除对话", systemImage: "trash")
+            if chat.deletedRemotely {
+                Button(role: .destructive) {
+                    chatPendingClear = chat
+                } label: {
+                    Label("清除本地副本", systemImage: "trash.slash")
+                }
+                .accessibilityIdentifier("chats.clearLocal.\(chat.id)")
+                .accessibilityLabel("清除本地副本")
+            } else {
+                Button(role: .destructive) {
+                    chatPendingDelete = chat
+                } label: {
+                    Label("删除对话", systemImage: "trash")
+                }
+                .accessibilityIdentifier("chats.delete.\(chat.id)")
+                .accessibilityLabel("删除对话")
             }
-            .accessibilityIdentifier("chats.delete.\(chat.id)")
-            .accessibilityLabel("删除对话")
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .medium))
@@ -428,6 +464,10 @@ struct ChatsView: View {
         }
         parts.append(chat.preview)
         parts.append(chat.time)
+        if chat.deletedRemotely {
+            parts.append("远端已删除")
+            return parts.joined(separator: "，")
+        }
         if isWaitingForHost(chat) {
             parts.append("等待 host")
             return parts.joined(separator: "，")
@@ -639,5 +679,24 @@ private struct WaitingHostTag: View {
         .padding(.vertical, 3)
         .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .accessibilityLabel("等待 host")
+    }
+}
+
+/// A quiet marker for a chat kept read-only after another device deleted it.
+/// Same family as the other row tags: small, neutral, no warning color block.
+private struct RemoteDeletedTag: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "icloud.slash")
+                .font(.system(size: 9))
+            Text("远端已删除")
+                .font(Theme.text(10.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Theme.raise, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .accessibilityLabel("远端已删除")
     }
 }

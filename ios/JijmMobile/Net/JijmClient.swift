@@ -261,6 +261,10 @@ protocol JijmClientProtocol: Sendable {
     func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws
     func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws
     func interrupt(runID: String) async throws
+    /// Stops the turn currently executing in a chat on its host. The host
+    /// settles the running row and streams the new state back through the
+    /// normal chat delta, so nothing is written locally.
+    func interruptChat(chatID: String) async throws
     func sendKeys(runID: String, keys: [String]) async throws
     func watchTerminal(runID: String) async throws -> String
     func unwatchTerminal() async throws
@@ -1620,6 +1624,12 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     func interrupt(runID: String) async throws {
         _ = try await request("run.interrupt", params: ["run_id": .string(runID)])
+    }
+
+    /// Stops the chat's running turn on the host. The row's settled state
+    /// arrives through the normal chat delta, so nothing is written locally.
+    func interruptChat(chatID: String) async throws {
+        _ = try await request("chat.interrupt", params: ["chat_id": .string(chatID)])
     }
 
     /// Sends named shortcut keys (never raw bytes) for a live run's terminal.

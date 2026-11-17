@@ -62,6 +62,30 @@ struct PendingAdoption: Codable, Equatable {
     var items: [PreservedChatItem]
 }
 
+/// A chat deleted on another device but kept readable on this phone. It is a
+/// local-only sidecar: it never enters the CRDT, sync or upload. The fields are
+/// the projection metadata the list needs after the workspace row tombstoned.
+struct RetainedChat: Codable, Equatable {
+    var id: String
+    var title: String
+    var projectId: String
+    var projectName: String
+    var hostId: String
+    var hostName: String
+    var createdMs: Int64
+    var updatedMs: Int64
+    var deletedAt: Int64
+    var deletedBy: String
+    var deletedByName: String?
+}
+
+/// The sidecar file's envelope. `version` lets a future build migrate the
+/// list instead of misreading it.
+struct RetainedDeletionsFile: Codable, Equatable {
+    var version: Int
+    var chats: [RetainedChat]
+}
+
 /// One caller-facing transcript row, projected from a chat document.
 /// `id` is the document item id; text is already materialized.
 struct LocalChatItem {
@@ -147,6 +171,9 @@ final class LocalDocs: @unchecked Sendable {
     /// new op lose an LWW comparison.
     private var hlc = HLC(ms: 0, counter: 0)
     private var closed = false
+    /// Chats deleted on another device and kept locally as read-only copies.
+    /// Persisted separately from the CRDT in `retained-deletions.json`.
+    private var retained: [String: RetainedChat] = [:]
     /// Nesting depth of `withBatchedWrites`; guarded by `lock`.
     private var batchDepth = 0
 
@@ -211,6 +238,9 @@ final class LocalDocs: @unchecked Sendable {
         for op in workspaceOps {
             observeHLC(op.hlc)
         }
+        // Load before chat documents: a retained chat still has a deleted
+        // workspace row, and `loadChats` must not prune its readable files.
+        loadRetainedChats()
         try loadChats()
 
         if self.workspace.hosts[deviceID] == nil {
@@ -405,11 +435,131 @@ final class LocalDocs: @unchecked Sendable {
             payload.id = id
             try appendWorkspaceOp("chat.delete", payload)
         }
+        if retained.removeValue(forKey: id) != nil {
+            try? persistRetainedLocked()
+        }
         chats.removeValue(forKey: id)
         chatOps.removeValue(forKey: id)
         chatBytes.removeValue(forKey: id)
         store.discardBatchedChatOps(id)
         removeChatFiles(id)
+    }
+
+    /// Retained chats in stable newest-first order: most recent activity,
+    /// then id.
+    func retainedChats() -> [RetainedChat] {
+        lock.lock()
+        defer { lock.unlock() }
+        return retainedChatsLocked()
+    }
+
+    func isRetained(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return retained[id] != nil
+    }
+
+    /// The person's explicit “clear local copy”: drop the sidecar record and
+    /// the local document. No new op is written; the remote tombstone already
+    /// lives in the CRDT.
+    func clearRetainedChat(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard Self.validChatID(id) else { throw LocalDocsError.invalidChatID(id) }
+        guard retained.removeValue(forKey: id) != nil else { return }
+        try persistRetainedLocked()
+        chats.removeValue(forKey: id)
+        chatOps.removeValue(forKey: id)
+        chatBytes.removeValue(forKey: id)
+        store.discardBatchedChatOps(id)
+        removeChatFiles(id)
+    }
+
+    private func retainedChatsLocked() -> [RetainedChat] {
+        retained.values.sorted {
+            if $0.updatedMs != $1.updatedMs { return $0.updatedMs > $1.updatedMs }
+            return $0.id < $1.id
+        }
+    }
+
+    private var retainedDeletionsURL: URL {
+        directory.appendingPathComponent("retained-deletions.json")
+    }
+
+    private func persistRetainedLocked() throws {
+        guard !retained.isEmpty else {
+            try? FileManager.default.removeItem(at: retainedDeletionsURL)
+            return
+        }
+        let file = RetainedDeletionsFile(version: 1, chats: retainedChatsLocked())
+        let data = try Self.syncSnapshotEncoder().encode(file)
+        try data.write(to: retainedDeletionsURL, options: .atomic)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: retainedDeletionsURL.path
+        )
+    }
+
+    /// Reads the sidecar and drops entries that no longer describe a readable
+    /// local document, or whose workspace row is live again after a crash
+    /// left a half-written file.
+    private func loadRetainedChats() {
+        // No sidecar means this phone never retained a remote deletion; do
+        // not invent records from workspace history.
+        guard FileManager.default.fileExists(atPath: retainedDeletionsURL.path) else {
+            return
+        }
+        guard let data = try? Data(contentsOf: retainedDeletionsURL),
+              let file = try? Self.syncSnapshotDecoder()
+                .decode(RetainedDeletionsFile.self, from: data),
+              file.version == 1 else {
+            recoverRetainedChatsFromTombstones()
+            return
+        }
+        let documents = Set((try? Self.chatDocumentIDs(in: directory)) ?? [])
+        var loaded: [String: RetainedChat] = [:]
+        for chat in file.chats where documents.contains(chat.id) {
+            if workspace.chats[chat.id]?.deleted == false { continue }
+            loaded[chat.id] = chat
+        }
+        retained = loaded
+        if loaded.count != file.chats.count {
+            try? persistRetainedLocked()
+        }
+    }
+
+    /// The sidecar exists but cannot be read, decoded or versioned. Rebuild
+    /// it from remote tombstones that still have a local document, so the
+    /// following load/prune keeps those readable copies instead of deleting
+    /// them. A failed rewrite is not fatal: the in-memory set keeps them for
+    /// this process and the next open recovers the same way.
+    private func recoverRetainedChatsFromTombstones() {
+        var recovered: [String: RetainedChat] = [:]
+        for (id, meta) in workspace.chats where meta.deleted {
+            guard let stamp = meta.fields?["deleted"],
+                  stamp.device != deviceID else { continue }
+            guard chatDocumentExists(id) else { continue }
+            recovered[id] = makeRetainedChat(
+                id: id, meta: meta,
+                deletedAt: stamp.hlc.ms, deletedBy: stamp.device
+            )
+        }
+        retained = recovered
+        try? persistRetainedLocked()
+    }
+
+    private func chatDocumentExists(_ chatID: String) -> Bool {
+        guard Self.validChatID(chatID) else { return false }
+        return [
+            "chat-\(chatID).snapshot.json",
+            "chat-\(chatID).snapshot.json.bak",
+            "chat-\(chatID).ops.jsonl",
+        ].contains {
+            FileManager.default.fileExists(
+                atPath: directory.appendingPathComponent($0).path
+            )
+        }
     }
 
     /// The host-owned session id. Requires a live chat metadata row.
@@ -823,6 +973,9 @@ final class LocalDocs: @unchecked Sendable {
             guard snapshot.vv.covers(workspace.vv) else {
                 throw LocalDocsError.snapshotStale(docID)
             }
+            let liveBefore = workspace.chats.filter {
+                !$0.value.deleted && chatDocumentExists($0.key)
+            }
             for op in workspace.pendingOps() {
                 try snapshot.apply(op)
             }
@@ -832,6 +985,7 @@ final class LocalDocs: @unchecked Sendable {
             let pending = snapshot.pendingOps()
             workspaceOps = pending.count
             workspaceBytes = Self.byteCount(pending)
+            try recordImportedDeletionsLocked(previouslyLive: liveBefore)
             pruneDeletedChats()
             return
         }
@@ -882,6 +1036,80 @@ final class LocalDocs: @unchecked Sendable {
         try resetWorkspaceLocked(workspaceId: workspaceId)
     }
 
+    /// Repairs a phone stuck on a workspace its only host does not have:
+    /// copies the sync documents into `jijm-repair-backup-<ms>/` beside the
+    /// docs directory, drops any pending adoption journal, and resets to a
+    /// fresh random workspace id so the next ready sync runs the empty→
+    /// adoption path. Device identity and blobs stay untouched.
+    @discardableResult
+    func resetForRepair() throws -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        let backup = try backupDocumentsForRepair()
+        try? FileManager.default.removeItem(at: pendingAdoptionURL)
+        try resetWorkspaceLocked(workspaceId: Self.newHexID())
+        // A repair reset is explicit: `resetWorkspaceLocked` also drops the
+        // retained remote-deleted copies with the rest of the old workspace.
+        // A fresh reset has no host rows; seed this phone again the same way
+        // `init` does so the workspace names itself after the next sync.
+        var payload = Payload()
+        payload.id = deviceID
+        payload.name = Self.localHostname()
+        payload.kind = "ios"
+        payload.lastSeenMs = now()
+        try appendWorkspaceOp("host.upsert", payload)
+        return backup
+    }
+
+    /// Copies the sync documents (workspace, chats, adoption journal) into a
+    /// new directory beside the docs directory. Blobs and lock files are not
+    /// part of the backup: blobs are content-addressed and untouched by a
+    /// reset. Caller holds `lock`.
+    private func backupDocumentsForRepair() throws -> URL? {
+        let manager = FileManager.default
+        let base = directory.deletingLastPathComponent()
+        var backup = base.appendingPathComponent(
+            "jijm-repair-backup-\(Int64(Date().timeIntervalSince1970 * 1000))",
+            isDirectory: true
+        )
+        var suffix = 2
+        while manager.fileExists(atPath: backup.path) {
+            backup = base.appendingPathComponent(
+                "jijm-repair-backup-\(Int64(Date().timeIntervalSince1970 * 1000))-\(suffix)",
+                isDirectory: true
+            )
+            suffix += 1
+        }
+        try manager.createDirectory(
+            at: backup,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let names = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where Self.isRepairBackupDocument(name) {
+            try manager.copyItem(
+                at: directory.appendingPathComponent(name),
+                to: backup.appendingPathComponent(name)
+            )
+        }
+        return backup
+    }
+
+    private static func isRepairBackupDocument(_ name: String) -> Bool {
+        if name == "workspace.snapshot.json" || name == "workspace.ops.jsonl"
+            || name == "adoption-pending.json"
+            || name == "retained-deletions.json" {
+            return true
+        }
+        guard name.hasPrefix("chat-") else { return false }
+        for suffix in [".snapshot.json", ".snapshot.json.bak", ".ops.jsonl"]
+        where name.hasSuffix(suffix) {
+            return true
+        }
+        return false
+    }
+
     /// Prepares a workspace adoption: checks every locally-authored user item,
     /// journals the queued ones, then resets the store to the host workspace.
     /// Returns the number of journaled items. A non-empty authored item or a
@@ -905,6 +1133,9 @@ final class LocalDocs: @unchecked Sendable {
         var chatIDs = Set(workspace.chats.keys)
         chatIDs.formUnion(try Self.chatDocumentIDs(in: directory))
         for chatID in chatIDs.sorted() {
+            // A retained copy is read-only and local-only. It must not make
+            // adoption refuse, and it survives the reset below.
+            if retained[chatID] != nil { continue }
             let meta = workspace.chats[chatID]
             if meta?.deleted == true { continue }
             let chat = try chatDocument(chatID)
@@ -931,7 +1162,7 @@ final class LocalDocs: @unchecked Sendable {
             )
             try writePendingAdoption(pending)
         }
-        try resetWorkspaceLocked(workspaceId: targetWorkspaceID)
+        try resetWorkspaceLocked(workspaceId: targetWorkspaceID, preserveRetained: true)
         return preserved.count
     }
 
@@ -1063,6 +1294,14 @@ final class LocalDocs: @unchecked Sendable {
 
     private func applyRemoteWorkspaceOps(_ ops: [Op]) throws {
         if ops.isEmpty { return }
+        // A delete may arrive as this op or from the gap buffer while this op
+        // lands. Capture the live metadata for candidate rows before applying
+        // anything, then read the winning delete stamp afterwards.
+        let watchesDeletes = ops.contains { $0.type == "chat.delete" }
+            || workspace.pendingOps().contains { $0.type == "chat.delete" }
+        let liveBefore = watchesDeletes
+            ? workspace.chats.filter { !$0.value.deleted && chatDocumentExists($0.key) }
+            : [:]
         for op in ops {
             try Self.checkSyncOp(op, docID: Self.syncWorkspaceDocID)
             if op.seq <= workspace.vv[op.device, default: 0] { continue }
@@ -1077,6 +1316,9 @@ final class LocalDocs: @unchecked Sendable {
             try store.appendWorkspaceOp(op)
             observeHLC(op.hlc)
             noteWorkspaceOp(op)
+        }
+        if watchesDeletes {
+            try recordRemoteDeletionsLocked(previouslyLive: liveBefore)
         }
         maybeCompactWorkspace()
         pruneDeletedChats()
@@ -1111,10 +1353,71 @@ final class LocalDocs: @unchecked Sendable {
         maybeCompactChat(chatID)
     }
 
+    /// A workspace `chat.delete` tombstone from another device keeps a
+    /// read-only local copy when this phone actually held the chat. The copy
+    /// is a sidecar record plus its untouched chat document; only the person's
+    /// explicit clear removes it.
+    private func recordRemoteDeletionsLocked(previouslyLive: [String: ChatMeta]) throws {
+        var changed = false
+        for (id, old) in previouslyLive {
+            guard let row = workspace.chats[id], row.deleted else { continue }
+            guard let stamp = row.fields?["deleted"], stamp.device != deviceID else {
+                continue
+            }
+            retained[id] = makeRetainedChat(
+                id: id, meta: old,
+                deletedAt: stamp.hlc.ms, deletedBy: stamp.device
+            )
+            changed = true
+        }
+        if changed { try persistRetainedLocked() }
+    }
+
+    /// A workspace snapshot can jump a live chat straight to deleted without
+    /// an observable op. The remote device is unknown here, so the record
+    /// carries an empty deleter.
+    private func recordImportedDeletionsLocked(previouslyLive: [String: ChatMeta]) throws {
+        var changed = false
+        for (id, old) in previouslyLive {
+            guard let row = workspace.chats[id], row.deleted else { continue }
+            guard chatDocumentExists(id) else { continue }
+            retained[id] = makeRetainedChat(
+                id: id, meta: old,
+                deletedAt: row.fields?["deleted"]?.hlc.ms ?? now(),
+                deletedBy: ""
+            )
+            changed = true
+        }
+        if changed { try persistRetainedLocked() }
+    }
+
+    private func makeRetainedChat(
+        id: String, meta: ChatMeta, deletedAt: Int64, deletedBy: String
+    ) -> RetainedChat {
+        let project = workspace.projects[meta.projectId]
+        let host = workspace.hosts[meta.hostId]
+        let deleterName = workspace.hosts[deletedBy]?.name
+        return RetainedChat(
+            id: id,
+            title: meta.title,
+            projectId: meta.projectId,
+            projectName: project?.name ?? "",
+            hostId: meta.hostId,
+            hostName: host?.name ?? "",
+            createdMs: meta.createdAt,
+            updatedMs: meta.updatedAt,
+            deletedAt: deletedAt,
+            deletedBy: deletedBy,
+            deletedByName: (deleterName?.isEmpty == false) ? deleterName : nil
+        )
+    }
+
     /// A workspace `chat.delete` tombstone removes the chat document, its
-    /// backup and its op log, not only the metadata row (spec 8.3).
+    /// backup and its op log, not only the metadata row (spec 8.3). A
+    /// retained remote-deleted chat keeps its document.
     private func pruneDeletedChats() {
         for (id, meta) in workspace.chats where meta.deleted {
+            if retained[id] != nil { continue }
             chats.removeValue(forKey: id)
             chatOps.removeValue(forKey: id)
             chatBytes.removeValue(forKey: id)
@@ -1123,17 +1426,29 @@ final class LocalDocs: @unchecked Sendable {
         }
     }
 
-    private func resetWorkspaceLocked(workspaceId: String) throws {
+    /// Resets the workspace to an empty document. An adoption reset is the
+    /// automatic self-heal path and keeps retained read-only copies; every
+    /// other reset is explicit and drops them with the old workspace.
+    private func resetWorkspaceLocked(
+        workspaceId: String,
+        preserveRetained: Bool = false
+    ) throws {
         let fresh = WorkspaceDoc(workspaceId: workspaceId, createdAt: now())
         workspace = fresh
         workspaceOps = 0
         workspaceBytes = 0
-        for id in chats.keys {
+        let kept = preserveRetained ? Set(retained.keys) : []
+        let doomed = Set(chats.keys).union(retained.keys).subtracting(kept)
+        for id in doomed {
             removeChatFiles(id)
         }
-        chats.removeAll()
-        chatOps.removeAll()
-        chatBytes.removeAll()
+        chats = chats.filter { kept.contains($0.key) }
+        chatOps = chatOps.filter { kept.contains($0.key) }
+        chatBytes = chatBytes.filter { kept.contains($0.key) }
+        if !preserveRetained {
+            retained.removeAll()
+            try? FileManager.default.removeItem(at: retainedDeletionsURL)
+        }
         store.discardBatchedOps()
         try store.compactWorkspace(fresh)
     }
@@ -1207,10 +1522,15 @@ final class LocalDocs: @unchecked Sendable {
         for id in ids {
             if workspace.chats[id]?.deleted == true {
                 // A deleted chat's document is history the person asked to
-                // remove. An orphan without a workspace row is kept: it may
+                // remove, unless this phone keeps it as a retained remote
+                // copy. An orphan without a workspace row is kept: it may
                 // be a chat written just before a crash.
-                removeChatFiles(id)
-                continue
+                if retained[id] != nil {
+                    // fall through and load the readable copy
+                } else {
+                    removeChatFiles(id)
+                    continue
+                }
             }
             do {
                 let chat = try store.loadChat(id)
@@ -1459,6 +1779,9 @@ final class LocalDocs: @unchecked Sendable {
 
     private func ensureWritableChat(_ chatID: String) throws {
         guard Self.validChatID(chatID) else { throw LocalDocsError.invalidChatID(chatID) }
+        // A retained remote-deleted copy is read-only: its local document is
+        // a viewing copy, not a writable chat.
+        if retained[chatID] != nil { throw LocalDocsError.unknownChat(chatID) }
         if workspace.chats[chatID]?.deleted == true {
             throw LocalDocsError.unknownChat(chatID)
         }

@@ -11,7 +11,7 @@ const (
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
-	chatMessageGap     float32 = 22
+	chatMessageGap     float32 = 18
 	chatMessagePadding float32 = 28
 	// Machine events hang behind a light guide, inset from the message
 	// column so they read as subordinate log output.

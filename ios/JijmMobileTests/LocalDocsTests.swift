@@ -481,6 +481,311 @@ final class LocalDocsTests: XCTestCase {
         XCTAssertEqual(observed.get(), newID)
     }
 
+    /// The explicit repair reset backs up the sync documents, drops a pending
+    /// adoption journal and starts a fresh workspace with a local host row.
+    func testResetForRepairBacksUpAndStartsFreshWorkspace() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try seed.upsertChat(id: "c1", title: "Old", createdAt: 1, updatedAt: 1)
+        try seed.appendChatItem("c1", kind: "user", text: "kept in backup")
+        try seed.close()
+
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        let deviceID = docs.deviceID
+        let oldWorkspaceID = docs.workspaceID
+        let pendingURL = directory.appendingPathComponent("adoption-pending.json")
+        try Data("{}".utf8).write(to: pendingURL)
+
+        let backup = try XCTUnwrap(try docs.resetForRepair())
+        defer { try? FileManager.default.removeItem(at: backup) }
+        XCTAssertTrue(backup.lastPathComponent.hasPrefix("jijm-repair-backup-"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backup.path))
+
+        let snapshotData = try Data(
+            contentsOf: backup.appendingPathComponent("workspace.snapshot.json")
+        )
+        let snapshot = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: snapshotData) as? [String: Any]
+        )
+        XCTAssertEqual(
+            snapshot["workspace_id"] as? String, oldWorkspaceID,
+            "the backup holds the workspace that was replaced"
+        )
+        for name in [
+            "workspace.ops.jsonl",
+            "chat-c1.snapshot.json",
+            "chat-c1.ops.jsonl",
+            "adoption-pending.json",
+        ] {
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: backup.appendingPathComponent(name).path),
+                "backup must include \(name)"
+            )
+        }
+
+        let newWorkspaceID = docs.workspaceID
+        XCTAssertNotEqual(newWorkspaceID, oldWorkspaceID)
+        XCTAssertTrue(isHexID(newWorkspaceID))
+        XCTAssertEqual(docs.deviceID, deviceID, "the device file must stay")
+        XCTAssertTrue(docs.workspaceSnapshot().chats.isEmpty)
+        XCTAssertNotNil(
+            docs.workspaceSnapshot().hosts[deviceID],
+            "a repair reset reseeds the phone's own host row"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pendingURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("chat-c1.snapshot.json").path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("chat-c1.ops.jsonl").path
+        ))
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 1_760_000_000_001 })
+        defer { try? reopened.close() }
+        XCTAssertEqual(reopened.workspaceID, newWorkspaceID)
+        XCTAssertNotNil(reopened.workspaceSnapshot().hosts[deviceID])
+        XCTAssertTrue(reopened.workspaceSnapshot().chats.isEmpty)
+    }
+
+    // MARK: - Retained remote deletions
+
+    /// A chat deleted by another device keeps its local document and gains a
+    /// sidecar record; reopening the store must not prune either.
+    func testRemoteDeleteRetainsReadableLocalCopy() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertProject(id: "p1", name: "jijm", createdAt: 1)
+        try docs.upsertChat(
+            id: "c1", title: "Remote deleted", projectID: "p1",
+            createdAt: 10, updatedAt: 20
+        )
+        try docs.appendChatItem("c1", kind: "user", text: "still here")
+
+        try docs.syncApply(docID: "workspace", ops: [remoteDeleteOp(chatID: "c1")])
+
+        XCTAssertEqual(try docs.loadChatItems("c1").map(\.text), ["still here"])
+        let retained = try XCTUnwrap(docs.retainedChats().first)
+        XCTAssertEqual(retained.id, "c1")
+        XCTAssertEqual(retained.title, "Remote deleted")
+        XCTAssertEqual(retained.projectName, "jijm")
+        XCTAssertEqual(retained.createdMs, 10)
+        XCTAssertEqual(retained.updatedMs, 20)
+        XCTAssertEqual(retained.deletedAt, 2_000)
+        XCTAssertEqual(retained.deletedBy, "ffffffffffffffff")
+        XCTAssertTrue(docs.isRetained(id: "c1"))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("retained-deletions.json").path
+        ))
+        try docs.close()
+
+        let reopened = try LocalDocs(directory: directory, now: { 1_760_000_000_001 })
+        XCTAssertTrue(reopened.isRetained(id: "c1"))
+        XCTAssertEqual(reopened.retainedChats().count, 1)
+        XCTAssertEqual(try reopened.loadChatItems("c1").first?.text, "still here")
+        try reopened.close()
+    }
+
+    /// A damaged sidecar must not cost the readable copy: reopening rebuilds
+    /// the records from remote tombstones and rewrites a valid sidecar.
+    func testCorruptRetainedSidecarRecoversReadableCopies() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try seed.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 2)
+        try seed.appendChatItem("c1", kind: "user", text: "kept")
+        try seed.syncApply(docID: "workspace", ops: [remoteDeleteOp(chatID: "c1")])
+        XCTAssertTrue(seed.isRetained(id: "c1"))
+        try seed.close()
+
+        let sidecar = directory.appendingPathComponent("retained-deletions.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sidecar.path))
+        try Data("not a sidecar".utf8).write(to: sidecar, options: .atomic)
+
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_001 })
+        defer { try? docs.close() }
+
+        XCTAssertTrue(docs.isRetained(id: "c1"))
+        let retained = try XCTUnwrap(docs.retainedChats().first)
+        XCTAssertEqual(retained.id, "c1")
+        XCTAssertEqual(retained.deletedBy, "ffffffffffffffff")
+        XCTAssertEqual(retained.deletedAt, 2_000)
+        XCTAssertEqual(try docs.loadChatItems("c1").first?.text, "kept")
+        for name in [
+            "chat-c1.snapshot.json",
+            "chat-c1.ops.jsonl",
+        ] {
+            XCTAssertTrue(
+                FileManager.default.fileExists(
+                    atPath: directory.appendingPathComponent(name).path
+                ),
+                name
+            )
+        }
+
+        let data = try Data(contentsOf: sidecar)
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        XCTAssertEqual(object["version"] as? Int, 1)
+        let chats = try XCTUnwrap(object["chats"] as? [[String: Any]])
+        XCTAssertEqual(chats.count, 1)
+        XCTAssertEqual(chats.first?["id"] as? String, "c1")
+    }
+
+    /// The explicit clear drops the sidecar and the local document, and writes
+    /// no new sync op: the tombstone is already in the CRDT.
+    func testClearRetainedChatRemovesSidecarAndDocuments() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 2)
+        try docs.appendChatItem("c1", kind: "user", text: "kept")
+        try docs.syncApply(docID: "workspace", ops: [remoteDeleteOp(chatID: "c1")])
+        let vvBefore = try docs.syncVV(docID: "workspace")
+
+        try docs.clearRetainedChat(id: "c1")
+
+        XCTAssertTrue(docs.retainedChats().isEmpty)
+        XCTAssertFalse(docs.isRetained(id: "c1"))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("retained-deletions.json").path
+        ))
+        for name in [
+            "chat-c1.snapshot.json",
+            "chat-c1.snapshot.json.bak",
+            "chat-c1.ops.jsonl",
+        ] {
+            XCTAssertFalse(
+                FileManager.default.fileExists(
+                    atPath: directory.appendingPathComponent(name).path
+                ),
+                name
+            )
+        }
+        XCTAssertTrue(try docs.loadChatItems("c1").isEmpty)
+        XCTAssertEqual(try docs.syncVV(docID: "workspace"), vvBefore)
+        try docs.close()
+    }
+
+    /// This phone's own delete stays the existing immediate removal; it never
+    /// creates a retained copy.
+    func testLocalDeleteDoesNotRetain() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertChat(id: "c1", title: "Mine", createdAt: 1, updatedAt: 2)
+        try docs.appendChatItem("c1", kind: "user", text: "mine")
+
+        try docs.deleteChat(id: "c1")
+
+        XCTAssertTrue(docs.retainedChats().isEmpty)
+        XCTAssertFalse(docs.isRetained(id: "c1"))
+        try docs.close()
+    }
+
+    /// Adoption resets the workspace but a retained read-only copy must not
+    /// block it and must survive it.
+    func testAdoptionPreservesRetainedChat() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 2)
+        try docs.appendChatItem("c1", kind: "user", text: "kept")
+        try docs.syncApply(docID: "workspace", ops: [remoteDeleteOp(chatID: "c1")])
+
+        let target = "1111111111111111"
+        let hostWorkspace = WorkspaceDoc(workspaceId: target, createdAt: 1)
+        let preserved = try docs.beginWorkspaceAdoption(
+            targetWorkspaceID: target,
+            hostWorkspace: hostWorkspace
+        )
+
+        XCTAssertEqual(preserved, 0, "a retained copy is not an authored item")
+        XCTAssertEqual(docs.workspaceID, target)
+        XCTAssertTrue(docs.isRetained(id: "c1"))
+        XCTAssertEqual(try docs.loadChatItems("c1").first?.text, "kept")
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("retained-deletions.json").path
+        ))
+        try docs.close()
+    }
+
+    /// The explicit repair reset is allowed to drop retained copies, but its
+    /// backup must include the sidecar.
+    func testResetForRepairBacksUpAndClearsRetainedChats() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
+        try docs.upsertChat(id: "c1", title: "C", createdAt: 1, updatedAt: 2)
+        try docs.appendChatItem("c1", kind: "user", text: "kept")
+        try docs.syncApply(docID: "workspace", ops: [remoteDeleteOp(chatID: "c1")])
+
+        let backup = try XCTUnwrap(try docs.resetForRepair())
+        defer { try? FileManager.default.removeItem(at: backup) }
+
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: backup.appendingPathComponent("retained-deletions.json").path
+        ))
+        XCTAssertTrue(docs.retainedChats().isEmpty)
+        XCTAssertFalse(docs.isRetained(id: "c1"))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("retained-deletions.json").path
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("chat-c1.ops.jsonl").path
+        ))
+        try docs.close()
+    }
+
+    /// A snapshot can turn a live row into a tombstone without an observable
+    /// op; that path also retains the local document.
+    func testWorkspaceSnapshotImportRetainsLiveToDeletedChat() throws {
+        let sourceDirectory = try makeDirectory()
+        let receiverDirectory = try makeDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: sourceDirectory)
+            try? FileManager.default.removeItem(at: receiverDirectory)
+        }
+        let source = try LocalDocs(directory: sourceDirectory, now: { 1_760_000_000_000 })
+        try source.upsertChat(id: "c1", title: "Snapshot chat", createdAt: 5, updatedAt: 6)
+        try source.appendChatItem("c1", kind: "user", text: "snapshot kept")
+
+        let receiver = try LocalDocs(
+            directory: receiverDirectory, now: { 1_760_000_000_000 }
+        )
+        try receiver.resetWorkspace(workspaceId: source.workspaceID)
+        let (workspaceData, _) = try source.syncSnapshot(docID: "workspace")
+        try receiver.syncImportSnapshot(docID: "workspace", data: workspaceData)
+        let (chatData, _) = try source.syncSnapshot(docID: "chat-c1")
+        try receiver.syncImportSnapshot(docID: "chat-c1", data: chatData)
+        XCTAssertTrue(try receiver.loadChatItems("c1").map(\.text) == ["snapshot kept"])
+
+        try source.deleteChat(id: "c1")
+        let (deletedData, _) = try source.syncSnapshot(docID: "workspace")
+        try receiver.syncImportSnapshot(docID: "workspace", data: deletedData)
+
+        let retained = try XCTUnwrap(receiver.retainedChats().first)
+        XCTAssertEqual(retained.id, "c1")
+        XCTAssertEqual(retained.deletedBy, "", "a snapshot has no deleting device")
+        XCTAssertEqual(try receiver.loadChatItems("c1").first?.text, "snapshot kept")
+        try source.close()
+        try receiver.close()
+    }
+
+    private func remoteDeleteOp(
+        chatID: String, device: String = "ffffffffffffffff"
+    ) -> Op {
+        var payload = Payload()
+        payload.id = chatID
+        return Op(
+            v: 1, doc: "workspace", device: device, seq: 1,
+            hlc: HLC(ms: 2_000, counter: 0), type: "chat.delete", payload: payload
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeDirectory() throws -> URL {

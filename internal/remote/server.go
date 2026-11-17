@@ -2114,7 +2114,13 @@ func chatItemsEqual(a, b ChatItem) bool {
 		a.ToolDone != b.ToolDone || a.ToolOK != b.ToolOK || a.ToolUnknown != b.ToolUnknown ||
 		a.PermissionID != b.PermissionID || a.PermissionState != b.PermissionState ||
 		a.PermissionNote != b.PermissionNote || a.PermissionError != b.PermissionError ||
-		a.HasImages != b.HasImages {
+		a.HasImages != b.HasImages ||
+		// The exec fields are host-owned state that moves without any other
+		// field changing (running -> interrupted, attempt bumps, a retry's
+		// error text). Without them a delta silently drops the row and the
+		// phone keeps showing a turn that already settled.
+		a.ExecState != b.ExecState || a.ExecAttempt != b.ExecAttempt ||
+		a.ExecError != b.ExecError {
 		return false
 	}
 	if !chatQuestionsEqual(a.Questions, b.Questions) || !chatAnswersEqual(a.QuestionAnswers, b.QuestionAnswers) {

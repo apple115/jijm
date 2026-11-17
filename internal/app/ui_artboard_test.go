@@ -139,8 +139,8 @@ func TestComposerSendIsThePrimaryAction(t *testing.T) {
 }
 
 func TestChatUsesCalmRhythm(t *testing.T) {
-	if chatHeaderHeight != bandHeight || chatMessageGap != 22 || chatMessagePadding != 28 {
-		t.Fatalf("chat rhythm = header %v, gap %v, padding %v", chatHeaderHeight, chatMessageGap, chatMessagePadding)
+	if chatHeaderHeight != bandHeight || chatMessageGap != 18 || chatMessagePadding != 28 {
+		t.Fatalf("chat rhythm = header %v, gap %v, padding %v, want header %v, gap 18, padding 28", chatHeaderHeight, chatMessageGap, chatMessagePadding, bandHeight)
 	}
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()

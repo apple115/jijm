@@ -130,6 +130,11 @@ export function query({prompt, options}) {
         );
         push({type:'test_permission_result',result});
       }
+      else if (text === 'permission edit') {
+        const result = await options.canUseTool('Edit',
+          {file_path:'README.md', old_string:'before', new_string:'after'}, {});
+        push({type:'test_permission_result',result});
+      }
       else if (text === 'permission mcp' || text === 'permission browser tool') {
         const browser = text === 'permission browser tool';
         const result = await options.canUseTool(
@@ -988,6 +993,65 @@ test("every asking mode still forwards a non-hc approval to the person", async t
     c.send({type: 'permission_decision', request_id: ask.request_id, behavior: 'deny'});
     await c.wait(f => f.event?.type === 'test_permission_result');
   }
+});
+
+test("a bot chat in auto pre-approves non-shell tools but keeps questions, Bash and MCP boundaries", async t => {
+  const c = await launch(t);
+  start(c, {bot_chat:true, permission_mode:'auto'});
+  await c.wait(f => f.type === 'models');
+  const results = () => c.frames.filter(f => f.event?.type === 'test_permission_result').map(f => f.event.result);
+  const cards = () => c.frames.filter(f => f.type === 'permission_request');
+
+  // Read and Edit are file work the bot was asked to do: allowed outright,
+  // with the input echoed and no approval card.
+  c.turn('permission read');
+  await c.wait(() => results().length === 1);
+  assert.deepEqual(results()[0], {behavior:'allow', updatedInput:{file_path:'README.md'}});
+  c.turn('permission edit');
+  await c.wait(() => results().length === 2);
+  assert.deepEqual(results()[1], {
+    behavior:'allow', updatedInput:{file_path:'README.md', old_string:'before', new_string:'after'},
+  });
+  assert.equal(cards().length, 0, 'a bot file operation asked the person');
+
+  // Shell stays hc-only: a non-hc command still asks.
+  c.turn('permission ask');
+  const ask = await c.wait(f => f.type === 'permission_request');
+  assert.equal(ask.tool_name, 'Bash');
+  c.send({type:'permission_decision', request_id:ask.request_id, behavior:'allow'});
+  await c.wait(() => results().length === 3);
+  assert.equal(results()[2].behavior, 'allow');
+  assert.equal(cards().length, 1);
+
+  // A tool from another MCP server stays hard-denied without a card.
+  c.turn('permission mcp');
+  await c.wait(() => results().length === 4);
+  assert.equal(results()[3].behavior, 'deny');
+  assert.match(results()[3].message, /MCP tools from configured servers/);
+  assert.equal(cards().length, 1);
+
+  // A question is not an approval: the bot still asks and waits.
+  c.turn('question ask');
+  const asked = await c.wait(f => f.type === 'question_request');
+  assert.equal(asked.tool_name, 'AskUserQuestion');
+  assert.equal(cards().length, 1);
+  c.send({type:'question_answer', request_id:asked.request_id, answers:{'Pick one?':'B'}});
+  const answered = (await c.wait(f => f.event?.type === 'test_question_result')).event.result;
+  assert.equal(answered.behavior, 'allow');
+  assert.equal(answered.updatedInput.answers['Pick one?'], 'B');
+});
+
+test("a non-bot chat in auto keeps asking for a Read approval", async t => {
+  const c = await launch(t);
+  start(c, {permission_mode:'auto'});
+  await c.wait(f => f.type === 'models');
+  c.turn('permission read');
+  const ask = await c.wait(f => f.type === 'permission_request');
+  assert.equal(ask.tool_name, 'Read');
+  c.send({type:'permission_decision', request_id:ask.request_id, behavior:'deny'});
+  const result = (await c.wait(f => f.event?.type === 'test_permission_result')).event.result;
+  assert.equal(result.behavior, 'deny');
+  assert.equal(result.message, 'The person denied this tool call.');
 });
 
 test("AskUserQuestion forwards structured questions and resolves the chosen answers", async t => {

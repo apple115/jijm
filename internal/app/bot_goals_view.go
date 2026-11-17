@@ -12,16 +12,31 @@ import (
 	"jijm/internal/memory"
 )
 
-// botSurfaceState is the bot chat's two surfaces' transient state. The board
-// reads live chat and run state every frame; the Goals dialog reads goals.md
-// when it opens (and when the person asks for a refresh), because a goal file
-// is not part of the frame's chat data. UI thread only.
+// botSurfaceState is the bot page's transient state. The board reads live
+// chat and run state every frame; the Goals dialog and the Memory page read
+// their memory files when they open, because those files are not part of the
+// frame's chat data. UI thread only.
 type botSurfaceState struct {
 	goalsOpen      bool
 	goalsProjectID string
 	goals          []memory.Goal
 	goalsLoaded    bool
 	goalsErr       string
+
+	// The memory page (bot_memory_view.go). memoryEntries holds the project's
+	// entries followed by the global ones 核心 needs; memoryProjectID is the
+	// project the page belongs to, so another project's bot chat never shows
+	// it.
+	memoryOpen       bool
+	memoryProjectID  string
+	memoryEntries    []memory.Entry
+	memoryGoals      []memory.Goal
+	memoryPending    []memory.Candidate
+	memoryTombstones []memory.Tombstone
+	memoryLoaded     bool
+	memoryErr        string
+	memoryFilter     string
+	memorySelected   string
 }
 
 // openBotGoals opens the project's Goals dialog and reads goals.md once. The

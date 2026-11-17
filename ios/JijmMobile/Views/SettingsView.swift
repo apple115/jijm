@@ -10,6 +10,7 @@ struct SettingsView: View {
 
     @State private var showConnection = false
     @State private var hostToRemove: HostEntry?
+    @State private var hostToReset: HostEntry?
     @State private var notificationAuthorization: UNAuthorizationStatus = .notDetermined
     @State private var notificationRequestInFlight = false
 
@@ -66,6 +67,23 @@ struct SettingsView: View {
             Button("保留", role: .cancel) { hostToRemove = nil }
         } message: { host in
             Text("将删除与 \(host.name) 的配对凭据；手机上的对话仍可离线阅读，重新连接需要再次配对。")
+        }
+        .alert(
+            "用 \(hostToReset?.name ?? "") 的工作区重新开始？",
+            isPresented: Binding(
+                get: { hostToReset != nil },
+                set: { if !$0 { hostToReset = nil } }
+            ),
+            presenting: hostToReset
+        ) { host in
+            Button("重新开始", role: .destructive) {
+                hostToReset = nil
+                Task { await model.resetLocalWorkspace(forHost: host.id) }
+            }
+            .accessibilityIdentifier("settings.host.reset.confirm")
+            Button("取消", role: .cancel) { hostToReset = nil }
+        } message: { _ in
+            Text("将删除本机上的对话与项目，再从这台 host 重新同步；本机未同步的内容也会移除。对话与项目记录会先备份，但不再在 app 里显示。其他 host 上的数据不受影响。")
         }
     }
 
@@ -260,6 +278,14 @@ struct SettingsView: View {
                 } label: {
                     Label("断开连接", systemImage: "bolt.slash")
                 }
+            }
+            if model.hostEntries.count == 1 {
+                Button(role: .destructive) {
+                    hostToReset = host
+                } label: {
+                    Label("用 host 的工作区重新开始…", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .accessibilityIdentifier("settings.host.\(host.id).reset")
             }
             Button(role: .destructive) {
                 hostToRemove = host

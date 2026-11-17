@@ -709,6 +709,16 @@ func (a *App) selectChat(id string) {
 	if c == nil || c.meta.ID == a.activeChatID || a.chatDeleting(id) {
 		return
 	}
+	// The Memory page belongs to the bot chat it was opened from. Leaving
+	// that chat closes the page rather than reopening it later behind a
+	// different conversation.
+	if a.botSurface.memoryOpen {
+		sameBot := ChatRoleOf(c.meta) == ChatRoleBot &&
+			strings.TrimSpace(c.meta.ProjectID) == a.botSurface.memoryProjectID
+		if !sameBot {
+			a.botSurface.memoryOpen = false
+		}
+	}
 	a.stashActiveMirror()
 	a.restoreChatID = ""
 
