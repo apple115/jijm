@@ -48,15 +48,15 @@ func seedStaleSessionRow(t *testing.T, svc *localDocsService, hostID, sessionID 
 }
 
 // lastChatSessionOp returns the last chat.session op naming id.
-func lastChatSessionOp(t *testing.T, dir, id string) (localChatSession, bool) {
+func lastChatSessionOp(t *testing.T, dir, id string) (chatSessionOp, bool) {
 	t.Helper()
-	var found localChatSession
+	var found chatSessionOp
 	ok := false
 	for _, op := range readWorkspaceOpsFile(t, dir) {
 		if op.Type != "chat.session" {
 			continue
 		}
-		var payload localChatSession
+		var payload chatSessionOp
 		if err := json.Unmarshal(op.Payload, &payload); err != nil {
 			t.Fatalf("decode chat.session: %v", err)
 		}

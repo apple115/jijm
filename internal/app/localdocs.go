@@ -1124,7 +1124,7 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 				return err
 			}
 			if chat.SessionID != "" {
-				if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+				if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
 					ID: chat.ID, SessionID: chat.SessionID,
 				}); err != nil {
 					return err
@@ -1196,7 +1196,7 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 			}
 		}
 		if chat.SessionID != existing.SessionID {
-			if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+			if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
 				ID: chat.ID, SessionID: chat.SessionID,
 			}); err != nil {
 				return err
@@ -1246,7 +1246,7 @@ func (s *localDocsService) CreateChatRow(chat Chat) error {
 		AutoTitle:  &autoTitle,
 	})
 	if err == nil && chat.SessionID != "" {
-		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{
+		err = s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
 			ID: chat.ID, SessionID: chat.SessionID,
 		})
 	}
@@ -1278,7 +1278,7 @@ func (s *localDocsService) ClearChatSession(chatID string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	err := s.appendWorkspaceOpLocked("chat.session", localChatSession{ID: chatID, SessionID: ""})
+	err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{ID: chatID, SessionID: ""})
 	s.mu.Unlock()
 	return err
 }
@@ -1310,7 +1310,7 @@ func (s *localDocsService) RebindChatHost(chatID, hostID string) error {
 	if err == nil && clearSession {
 		// The old host owns the transcript; resuming its id on the new host
 		// fails every turn.
-		err = s.appendWorkspaceOpLocked("chat.session", localChatSession{ID: chatID, SessionID: ""})
+		err = s.appendWorkspaceOpLocked("chat.session", chatSessionOp{ID: chatID, SessionID: ""})
 	}
 	s.mu.Unlock()
 	if err == nil {
@@ -1382,7 +1382,7 @@ func (s *localDocsService) RebindProjectHost(projectID, hostID string) ([]string
 		}
 		moved = append(moved, id)
 		if clearSession {
-			if err := s.appendWorkspaceOpLocked("chat.session", localChatSession{
+			if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
 				ID: id, SessionID: "",
 			}); err != nil {
 				firstErr = err
@@ -2274,7 +2274,7 @@ func sameBotRecord(left, right *Bot) bool {
 	return true
 }
 
-type localChatSession struct {
+type chatSessionOp struct {
 	ID        string `json:"id"`
 	SessionID string `json:"session_id"`
 }

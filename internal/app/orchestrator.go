@@ -1469,13 +1469,9 @@ func (a *App) stopOrchestrator() {
 	if c == nil {
 		return
 	}
-	// A remote chat has no local sidecar: its run belongs to the host, so
-	// the stop action asks the host instead (remotechat.go).
-	if a.chatIsRemote(c) {
-		a.interruptRemoteChatTurn(c)
-		return
-	}
-	a.interruptChatTurn(c)
+	// The session owns where the turn lives: a local sidecar or the chat's
+	// host. Every worker either one started stays alive.
+	a.chatSessionFor(c).Interrupt()
 }
 
 // interruptChatTurn interrupts one local chat's current turn on the UI

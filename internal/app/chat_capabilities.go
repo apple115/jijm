@@ -82,6 +82,14 @@ func (a *App) trackChatCommands(chat *chatState, m claude.Message) bool {
 }
 
 func (a *App) composerCommands(chat *chatState) []claude.SlashCommand {
+	commands, _, _ := a.chatSessionFor(chat).Commands()
+	return commands
+}
+
+// localComposerCommands keeps the sidecar discovery state machine:
+// commandsLoaded is the authoritative session report, and the cache survives
+// a restart until the new generation answers.
+func (a *App) localComposerCommands(chat *chatState) ([]claude.SlashCommand, bool, string) {
 	s := a.chatCommands(chat)
 	if chat.commandsLoaded && !s.pending && s.err == "" {
 		s.cache = chat.commands
@@ -90,9 +98,9 @@ func (a *App) composerCommands(chat *chatState) []claude.SlashCommand {
 		s.pending, s.err = false, chat.orchErr
 	}
 	if chat.commandsLoaded && s.err == "" {
-		return chat.commands
+		return chat.commands, true, ""
 	}
-	return s.cache
+	return s.cache, chat.commandsLoaded, s.err
 }
 
 // Optional while older sidecars are in use. Retrying discovery must never
@@ -101,7 +109,23 @@ type commandRefresher interface {
 	RefreshCapabilities() error
 }
 
+// retryComposerCommands retries slash discovery for a local chat. A remote
+// chat has no host command RPC in stage 1, so it settles the one unsupported
+// message instead of claiming its local orchestrator is missing.
 func (a *App) retryComposerCommands(chat *chatState) {
+	if chat == nil || a.active() != chat {
+		return
+	}
+	chat.composer.restoreFocus = true
+	session := a.chatSessionFor(chat)
+	if !session.Caps().Commands {
+		_, _, _ = session.Commands()
+		return
+	}
+	a.retryLocalComposerCommands(chat)
+}
+
+func (a *App) retryLocalComposerCommands(chat *chatState) {
 	if chat == nil || a.active() != chat {
 		return
 	}

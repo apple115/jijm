@@ -1,0 +1,272 @@
+package app
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"jijm/internal/claude"
+	"jijm/internal/remote"
+)
+
+// TestChatSessionForPicksLocalAndRemote pins the one branch: a chat bound to
+// this device gets the local session, a chat bound elsewhere the remote one.
+func TestChatSessionForPicksLocalAndRemote(t *testing.T) {
+	a := New("")
+	local := a.active()
+	if _, ok := a.chatSessionFor(local).(localChatSession); !ok {
+		t.Fatalf("local chat session = %T, want localChatSession", a.chatSessionFor(local))
+	}
+	remoteChat := &chatState{meta: Chat{ID: "abcdef23", Title: "remote", HostID: "host-1"}}
+	if _, ok := a.chatSessionFor(remoteChat).(remoteChatSession); !ok {
+		t.Fatalf("remote chat session = %T, want remoteChatSession", a.chatSessionFor(remoteChat))
+	}
+
+	localCaps := a.chatSessionFor(local).Caps()
+	if !localCaps.LiveModel || !localCaps.LiveEffort || !localCaps.LivePermission || !localCaps.Commands {
+		t.Fatalf("local caps = %+v, want every live control", localCaps)
+	}
+	remoteCaps := a.chatSessionFor(remoteChat).Caps()
+	if !remoteCaps.LiveModel || !remoteCaps.LiveEffort || !remoteCaps.LivePermission || remoteCaps.Commands {
+		t.Fatalf("remote caps = %+v, want live controls without commands", remoteCaps)
+	}
+}
+
+// TestRemoteChatSessionModelAndEffortUseHostRPCs covers the remote half: the
+// persisted choice goes to the host as chat.set_model / chat.set_effort, and
+// the ChatSettings response updates the chat's pending, error and confirmed
+// fields.
+func TestRemoteChatSessionModelAndEffortUseHostRPCs(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+	f.backend.setChatSettings(remote.ChatSettings{
+		Model:         "opus",
+		Effort:        "max",
+		ModelPending:  false,
+		EffortPending: false,
+	})
+
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		f.app.setChatModel(c, "opus")
+		f.app.setChatEffort(c, "max")
+	})
+
+	waitFor(t, "the host to receive the model and effort choices", 10*time.Second, func() bool {
+		return len(f.backend.modelCalls()) == 1 && len(f.backend.effortCalls()) == 1
+	})
+	if got := f.backend.modelCalls()[0]; got != "opus" {
+		t.Fatalf("chat.set_model = %q, want opus", got)
+	}
+	if got := f.backend.effortCalls()[0]; got != "max" {
+		t.Fatalf("chat.set_effort = %q, want max", got)
+	}
+
+	waitFor(t, "the response to settle the model and effort chips", 10*time.Second, func() bool {
+		var modelPending, effortPending bool
+		var currentModel, modelError, effortError string
+		f.ui.do(t, func() {
+			c := f.app.chatByID(f.chatID)
+			modelPending, effortPending = c.modelPending, c.effortPending
+			currentModel, modelError, effortError = c.currentModel, c.modelError, c.effortError
+		})
+		return !modelPending && !effortPending && currentModel == "opus" &&
+			modelError == "" && effortError == ""
+	})
+}
+
+// TestRemoteChatSessionOfflineModelAndEffortError covers a host with no live
+// link: the chip change leaves a readable error instead of panicking or
+// pretending it reached the host.
+func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	// No syncRemoteChatLink: the chat has no live link at all.
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		f.app.setChatModel(c, "opus")
+		f.app.setChatEffort(c, "high")
+	})
+
+	var modelError, effortError string
+	var modelPending, effortPending bool
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		modelError, effortError = c.modelError, c.effortError
+		modelPending, effortPending = c.modelPending, c.effortPending
+	})
+	if !strings.Contains(modelError, "host 未连接") {
+		t.Fatalf("model error = %q, want an unconnected-host message", modelError)
+	}
+	if !strings.Contains(effortError, "host 未连接") {
+		t.Fatalf("effort error = %q, want an unconnected-host message", effortError)
+	}
+	if modelPending || effortPending {
+		t.Fatalf("offline choices still pending: model=%v effort=%v", modelPending, effortPending)
+	}
+	if calls := f.backend.modelCalls(); len(calls) != 0 {
+		t.Fatalf("offline model change reached the host: %v", calls)
+	}
+	if calls := f.backend.effortCalls(); len(calls) != 0 {
+		t.Fatalf("offline effort change reached the host: %v", calls)
+	}
+}
+
+// TestRemoteChatSessionCommandsUnsupported pins stage 1: remote slash
+// discovery reports its own message, and the composer retry shows that
+// instead of blaming a local orchestrator that will never run.
+func TestRemoteChatSessionCommandsUnsupported(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		session := f.app.chatSessionFor(c)
+		if session.Caps().Commands {
+			t.Fatal("a remote session advertised slash commands")
+		}
+		commands, loaded, errText := session.Commands()
+		if len(commands) != 0 || loaded || errText != remoteCommandsUnsupported {
+			t.Fatalf("remote Commands = %v, %v, %q", commands, loaded, errText)
+		}
+		if got := f.app.composerCommands(c); len(got) != 0 {
+			t.Fatalf("remote composer commands = %+v, want none", got)
+		}
+		f.app.retryComposerCommands(c)
+		if got := f.app.chatCommands(c).err; got != remoteCommandsUnsupported {
+			t.Fatalf("remote retry error = %q, want %q", got, remoteCommandsUnsupported)
+		}
+	})
+}
+
+// TestLocalChatSessionCommandsUnchanged keeps local discovery exactly as it
+// was: loaded commands come back from the sidecar cache, and retry still uses
+// the local refresh path.
+func TestLocalChatSessionCommandsUnchanged(t *testing.T) {
+	a := New("")
+	c := a.active()
+	c.commands = []claude.SlashCommand{{Name: "usage", Description: "show usage"}}
+	c.commandsLoaded = true
+
+	session := a.chatSessionFor(c)
+	if !session.Caps().Commands {
+		t.Fatal("the local session lost slash commands")
+	}
+	commands, loaded, errText := session.Commands()
+	if !loaded || errText != "" || len(commands) != 1 || commands[0].Name != "usage" {
+		t.Fatalf("local Commands = %+v, %v, %q", commands, loaded, errText)
+	}
+	if got := a.composerCommands(c); len(got) != 1 || got[0].Name != "usage" {
+		t.Fatalf("local composer commands = %+v", got)
+	}
+	if got := a.chatCommands(c).err; got != "" {
+		t.Fatalf("local command state has an error: %q", got)
+	}
+}
+
+// TestRemoteChatSettingsEventSettlesModelAndEffort covers the pushed
+// projection: chat.set_model/chat.set_effort usually answer "pending" while
+// the host sidecar starts or works, and only the later chat.settings event
+// carries the acknowledgement that clears the spinner.
+func TestRemoteChatSettingsEventSettlesModelAndEffort(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	data, err := json.Marshal(map[string]any{
+		"chat_id": f.chatID,
+		"settings": remote.ChatSettings{
+			Model:         "opus-wire",
+			Effort:        "high",
+			Mode:          "plan",
+			ModelPending:  false,
+			EffortPending: false,
+			ModelError:    "",
+			EffortError:   "",
+			ModeError:     "",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var noLink bool
+	var modelPending, effortPending, modePending bool
+	var currentModel, modelError, effortError, modeAck string
+	var modelTip string
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		c.modelPending, c.modelError, c.currentModel = true, "old model error", "stale-model"
+		c.effortPending, c.effortError = true, "old effort error"
+		c.modePending, c.modeTarget, c.modeAck = true, "plan", ""
+		l := f.app.remoteChatLink()
+		if l == nil {
+			noLink = true
+			return
+		}
+		l.handleEvent(l.gen, remote.Event{Name: "chat.settings", Data: data})
+		modelPending, effortPending, modePending = c.modelPending, c.effortPending, c.modePending
+		currentModel, modelError, effortError, modeAck = c.currentModel, c.modelError, c.effortError, c.modeAck
+		_, modelTip = f.app.modelStatus(c)
+	})
+	if noLink {
+		t.Fatal("the remote chat has no live link")
+	}
+	if modelPending || effortPending || modePending {
+		t.Fatalf("after chat.settings pending = model:%v effort:%v mode:%v", modelPending, effortPending, modePending)
+	}
+	if currentModel != "opus-wire" || modelError != "" || effortError != "" {
+		t.Fatalf("after chat.settings model=%q modelError=%q effortError=%q",
+			currentModel, modelError, effortError)
+	}
+	if modeAck != "plan" {
+		t.Fatalf("mode ack = %q, want plan", modeAck)
+	}
+	if strings.Contains(modelTip, "等待 SDK 确认") {
+		t.Fatalf("composer model chip still reports pending: %q", modelTip)
+	}
+}
+
+// TestRemoteChatSettingsEventIgnoresAnotherChat keeps a late event from the
+// previous watch out of the active chat's state.
+func TestRemoteChatSettingsEventIgnoresAnotherChat(t *testing.T) {
+	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	f.waitOnline()
+
+	data, err := json.Marshal(map[string]any{
+		"chat_id": "abcdef24",
+		"settings": remote.ChatSettings{
+			Model:        "other-model",
+			ModelPending: false,
+			ModelError:   "",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var noLink bool
+	var modelPending, effortPending bool
+	var currentModel, modelError, effortError string
+	f.ui.do(t, func() {
+		c := f.app.chatByID(f.chatID)
+		c.modelPending, c.modelError, c.currentModel = true, "keep model error", "keep-model"
+		c.effortPending, c.effortError = true, "keep effort error"
+		l := f.app.remoteChatLink()
+		if l == nil {
+			noLink = true
+			return
+		}
+		l.handleEvent(l.gen, remote.Event{Name: "chat.settings", Data: data})
+		modelPending, effortPending = c.modelPending, c.effortPending
+		currentModel, modelError, effortError = c.currentModel, c.modelError, c.effortError
+	})
+	if noLink {
+		t.Fatal("the remote chat has no live link")
+	}
+	if !modelPending || !effortPending || currentModel != "keep-model" ||
+		modelError != "keep model error" || effortError != "keep effort error" {
+		t.Fatalf("another chat's settings touched the watched chat: model=%v effort=%v current=%q modelError=%q effortError=%q",
+			modelPending, effortPending, currentModel, modelError, effortError)
+	}
+}

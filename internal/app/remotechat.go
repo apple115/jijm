@@ -747,8 +747,47 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		l.applyHostChats(payload.Chats)
+	case "chat.settings":
+		var payload struct {
+			ChatID   string              `json:"chat_id"`
+			Settings remote.ChatSettings `json:"settings"`
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		applyRemoteChatSettings(l, payload.ChatID, payload.Settings)
 	}
 	l.dispatchEvent(ev)
+}
+
+// applyRemoteChatSettings merges the host's live settings projection into the
+// watched chat. The event carries the host sidecar's real acknowledgement
+// state, so it is what settles a model or effort spinner after the
+// chat.set_model / chat.set_effort response only said "pending". A late event
+// for another watch, chat or host is ignored. It never persists or resends:
+// writes still belong to the chip actions and the permission retry loop.
+func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.ChatSettings) {
+	if l == nil || chatID == "" || chatID != l.chatID {
+		return
+	}
+	c := l.app.chatByID(chatID)
+	if c == nil || !l.app.chatIsRemote(c) ||
+		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
+		return
+	}
+	c.modelPending, c.modelError = settings.ModelPending, settings.ModelError
+	if settings.ModelError == "" && !settings.ModelPending {
+		c.currentModel = settings.Model
+	}
+	c.effortPending, c.effortError = settings.EffortPending, settings.EffortError
+	if c.modePending && c.modeTarget == settings.Mode && settings.ModeError == "" {
+		c.modeAck = settings.Mode
+		c.modePending = false
+	}
+	if settings.ModeError != "" {
+		c.modeError = settings.ModeError
+	}
+	l.app.mirrorActive(c)
 }
 
 // applyHostChats installs the host chat list the frame names. Every clear of

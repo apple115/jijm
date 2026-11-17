@@ -1321,11 +1321,7 @@ func (a *App) send(text string) {
 	}
 	c.busyNotified = false
 	a.clearDraft(c)
-	if a.chatIsRemote(c) {
-		a.sendRemoteTurn(c, text, images)
-		return
-	}
-	a.sendTurn(c, text, images)
+	a.chatSessionFor(c).Send(text, images)
 }
 
 // composerSendReady is the single readiness predicate behind the send
