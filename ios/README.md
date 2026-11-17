@@ -222,6 +222,21 @@ The script:
 10. Fails loudly with the current visible outline on any mismatch and exits 0
     only when every check passed.
 
+### Phone Bot composer images
+
+```bash
+./ios/Scripts/sim-use-bot-image.sh
+```
+
+It runs the same fixture flow as the smoke test (build, fixture, pairing) but
+stays on the Bot tab: it seeds one photo with `simctl addmedia`, opens the
+jijm project's bot, adds the picture through `bot.composer.attach`, asserts the
+`bot.composer.attachment.0` chip and its remove button, sends the image-only
+message, then waits for the `bot.message.image.<item>.<index>` tile to decode
+through `chat.image`. A second round sends text plus a picture and checks the
+bot's reply. Screenshots: `bot-composer-empty.png`,
+`bot-composer-attachment.png`, `bot-image-sent.png`, `bot-image-with-text.png`.
+
 ### iPad rail Bot smoke
 
 ```bash
@@ -241,10 +256,14 @@ Landscape: the app supports `LandscapeLeft`/`LandscapeRight` in both
 (neither `simctl` nor `sim-use` exposes it), so landscape layout and the
 computer canvas in landscape remain a manual check.
 
-Last verification: 2026-11-17. On a private iPhone simulator (iOS 26.5) the
+Last verification: 2026-11-18. On a private iPhone simulator (iOS 26.5) the
 phone Bot checks passed live over QUIC: the four board groups and their rows,
 the goals sheet, all seven memory filters, row routing and the bot conversation
 (screenshots `bot.png`, `bot-goals.png`, `bot-memory.png`).
+`./ios/Scripts/sim-use-bot-image.sh` exited 0 on a private iPhone simulator:
+the Bot composer's photo pick, its sent picture tile through `chat.image`, and
+a text-plus-picture send all passed (`bot-composer-attachment.png`,
+`bot-image-sent.png`, `bot-image-with-text.png`).
 `./ios/Scripts/sim-use-ipad-bot.sh` exited 0 on a private iPad Pro simulator,
 covering the rail segment, the board, the goals sheet, row routing into the
 primary chat and the bot conversation (`pad-bot.png`).
@@ -370,6 +389,10 @@ ios/
       PadBotRailView.swift     The iPad rail's Bot pane
       ChatsView.swift          Chats list, search, project filters, offline bar
       ChatView.swift           Thread, tool activity, run card, approval, composer
+      PhoneBotView.swift       Phone Bot tab: bot conversation, board/goals/memory sheets
+      ComposerTextView.swift   UITextView-backed composer field with image-aware paste
+      ChatImageStrip.swift     Shared picture strip and tile for chat and bot bubbles
+      ComposerAttachmentViews.swift  Shared photo picker button and attachment strip
       WorkbenchView.swift      Workbench: terminal pane, segments, full-screen terminal
       ChatFilesView.swift      Read-only project files browse and file sheet
       MermaidDiagramView.swift Mermaid fence splitter, inline WKWebView, full-screen view
@@ -380,6 +403,7 @@ ios/
       Components.swift         Cards, status dots, terminal renderer, toolbar chrome
   Scripts/
     sim-use-smoke.sh           End-to-end live QUIC UI test (iPhone)
+    sim-use-bot-image.sh       Phone Bot composer image pick, send and thread tile
     sim-use-ipad-bot.sh        iPad rail Bot segment UI test
   .gitignore                   build/, .artifacts/, generated project
 ```
@@ -425,7 +449,10 @@ The smoke test asserts these rather than relying on Chinese copy.
   `bot.goal.<goal-id>`, `bot.goal.<goal-id>.progress`, `bot.memory`,
   `bot.memory.close`, `bot.memory.filter.<all|core|fact|decision|goal|pending|deleted>`,
   `bot.memory.row.<row-id>`, `bot.offline`, `bot.empty`, `bot.error`,
-  `bot.retry`, `bot.refresh`
+  `bot.retry`, `bot.refresh`, `bot.composer`, `bot.composer.send`,
+  `bot.composer.attach`, `bot.composer.attachment.<i>`,
+  `bot.composer.attachment.remove.<i>`, `bot.composer.attachment.loading`,
+  `bot.composer.attachment.error`, `bot.message.image.<message-id>.<i>`
 - Bot (iPad rail): `pad.rail.tab.bot`, `pad.rail.bot`, and the same list under
   `pad.bot.*` (`pad.bot.board`, `pad.bot.group.*`, `pad.bot.row.<chat-id>`,
   `pad.bot.chat.open`, `pad.bot.goals`, `pad.bot.goals.close`, `pad.bot.memory`,
@@ -446,7 +473,11 @@ The smoke test asserts these rather than relying on Chinese copy.
   `chat.question.<i>.text`, `chat.question.<i>.option.<j>`,
   `chat.question.<i>.other`, `chat.question.<i>.answer`,
   `chat.sending`, `chat.newMessages`, `chat.composer.field`,
-  `chat.composer.send`, `chat.missing` (chat row gone),
+  `chat.composer.send`, `chat.composer.attach`,
+  `chat.composer.attachment.<i>`, `chat.composer.attachment.remove.<i>`,
+  `chat.composer.attachment.loading`, `chat.composer.attachment.error`,
+  `chat.message.image.<message-id>.<i>`, `chat.image.viewer`,
+  `chat.missing` (chat row gone),
   `chat.delete` (delete from the missing-chat screen),
   `chat.delete.confirm` (the destructive confirmation),
   `chat.message.user`, `chat.message.orchestrator`,

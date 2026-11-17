@@ -12,6 +12,10 @@ struct ComposerTextView: UIViewRepresentable {
     let isFocused: FocusState<Bool>.Binding
     let onPasteImages: ([Data]) -> Void
     let onSend: () -> Void
+    /// The field's accessibility namespace, so the chat thread and the phone
+    /// Bot page keep their own identifiers and VoiceOver labels.
+    var identifier: String = "chat.composer.field"
+    var accessibilityLabel: String = "回复编排器"
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -44,8 +48,8 @@ struct ComposerTextView: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // The UIView owns the accessibility element, so the ids stay on the
         // field itself instead of a SwiftUI wrapper.
-        view.accessibilityIdentifier = "chat.composer.field"
-        view.accessibilityLabel = "回复编排器"
+        view.accessibilityIdentifier = identifier
+        view.accessibilityLabel = accessibilityLabel
         view.placeholder = placeholder
         view.accessibilityValue = text
         return view
@@ -55,6 +59,8 @@ struct ComposerTextView: UIViewRepresentable {
         context.coordinator.parent = self
         view.onPasteImages = onPasteImages
         view.onSend = onSend
+        view.accessibilityIdentifier = identifier
+        view.accessibilityLabel = accessibilityLabel
         if view.text != text {
             view.text = text
             view.invalidateIntrinsicContentSize()

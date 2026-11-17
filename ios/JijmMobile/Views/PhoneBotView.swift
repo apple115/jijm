@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import Textual
 
@@ -23,6 +24,11 @@ struct PhoneBotView: View {
     /// A board row tapped inside the sheet: the push waits for the dismiss.
     @State private var boardChatID: String?
     @State private var draft = ""
+    @State private var attachments: [ComposerImage.Attachment] = []
+    @State private var preparingCount = 0
+    @State private var attachmentError: String?
+    @State private var nextAttachmentNumber = 1
+    @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var isSending = false
     @FocusState private var composerFocused: Bool
 
@@ -47,8 +53,21 @@ struct PhoneBotView: View {
     }
 
     private var canSend: Bool {
-        guard let botChatID, !isSending, !trimmedDraft.isEmpty else { return false }
-        return model.canSend(chatID: botChatID, hasText: true, hasImages: false)
+        guard let botChatID, !isSending else { return false }
+        return model.canSend(
+            chatID: botChatID,
+            hasText: !trimmedDraft.isEmpty,
+            hasImages: !attachments.isEmpty
+        )
+    }
+
+    /// Slots taken by ready pictures plus picks still being compressed.
+    private var attachmentCount: Int {
+        attachments.count + preparingCount
+    }
+
+    private var canAttach: Bool {
+        attachmentCount < ComposerImage.maxCount
     }
 
     var body: some View {
@@ -105,6 +124,12 @@ struct PhoneBotView: View {
             if let selected {
                 BotMemorySheet(project: selected, idPrefix: "bot")
             }
+        }
+        .onChange(of: photoPickerItems) { _, items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            photoPickerItems = []
+            Task { await addPickedPhotos(picked) }
         }
     }
 
@@ -324,38 +349,52 @@ struct PhoneBotView: View {
 
     private func userBubble(_ message: ChatMessage, avatar: BotAvatarSlot) -> some View {
         let text = text(of: message)
+        let hasImages = !message.images.isEmpty
         return HStack(alignment: .top, spacing: 8) {
             Spacer(minLength: 40)
 
             VStack(alignment: .trailing, spacing: 3) {
-                if !text.isEmpty {
-                    InlineText(markdown: text)
-                        .textual.inlineStyle(MarkdownStyle.inline)
-                        .font(Theme.text(15))
-                        .lineSpacing(4)
-                        .foregroundStyle(Theme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 10)
-                        .background(
-                            Theme.bubble,
-                            in: UnevenRoundedRectangle(
-                                topLeadingRadius: 16,
-                                bottomLeadingRadius: 16,
-                                bottomTrailingRadius: 6,
-                                topTrailingRadius: 16,
-                                style: .continuous
-                            )
+                VStack(alignment: .trailing, spacing: hasImages && !text.isEmpty ? 2 : 0) {
+                    // The same strip the full chat draws, in the bot thread's
+                    // own accessibility namespace.
+                    if hasImages {
+                        // The chat this bubble belongs to is the one whose
+                        // projection produced it, so `botChatID` is set.
+                        ChatImageStrip(
+                            chatID: botChatID ?? "",
+                            itemID: message.id,
+                            images: message.images,
+                            idPrefix: "bot.message.image."
                         )
-                        .accessibilityIdentifier("bot.message.\(message.id)")
-                        .accessibilityLabel(text)
-                }
+                    }
 
-                if !message.images.isEmpty {
-                    Text("\(message.images.count) 张图片")
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.faint)
+                    if !text.isEmpty {
+                        InlineText(markdown: text)
+                            .textual.inlineStyle(MarkdownStyle.inline)
+                            .font(Theme.text(15))
+                            .lineSpacing(4)
+                            .foregroundStyle(Theme.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // With pictures the bubble's own inset supplies most
+                            // of the gap; text-only bubbles keep the original
+                            // padding.
+                            .padding(.horizontal, hasImages ? 7 : 13)
+                            .padding(.vertical, hasImages ? 4 : 10)
+                            .accessibilityIdentifier("bot.message.\(message.id)")
+                            .accessibilityLabel(text)
+                    }
                 }
+                .padding(hasImages ? 6 : 0)
+                .background(
+                    Theme.bubble,
+                    in: UnevenRoundedRectangle(
+                        topLeadingRadius: 16,
+                        bottomLeadingRadius: 16,
+                        bottomTrailingRadius: 6,
+                        topTrailingRadius: 16,
+                        style: .continuous
+                    )
+                )
 
                 if let status = message.itemStatus, status != .done {
                     Text(status.label)
@@ -446,26 +485,47 @@ struct PhoneBotView: View {
         VStack(spacing: 0) {
             Hairline()
 
+            if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
+                ComposerAttachmentStrip(
+                    attachments: attachments,
+                    preparingCount: preparingCount,
+                    error: attachmentError,
+                    idPrefix: "bot.composer.attachment",
+                    onRemove: removeAttachment
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 7)
+            }
+
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(composerPlaceholder, text: $draft, axis: .vertical)
-                    .font(Theme.text(15))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(
-                        Theme.surface,
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    )
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(Theme.line, lineWidth: 0.5)
-                    }
-                    .focused($composerFocused)
-                    .submitLabel(.send)
-                    .onSubmit(send)
-                    .accessibilityIdentifier("bot.composer")
-                    .accessibilityLabel("给 Bot 发消息")
+                ComposerAttachButton(
+                    selection: $photoPickerItems,
+                    maxSelectionCount: ComposerImage.maxCount - attachmentCount,
+                    isEnabled: canAttach,
+                    identifier: "bot.composer.attach"
+                )
+                .padding(.bottom, 6)
+
+                ComposerTextView(
+                    text: $draft,
+                    placeholder: composerPlaceholder,
+                    isFocused: $composerFocused,
+                    onPasteImages: { sources in
+                        Task { await addPastedImages(sources) }
+                    },
+                    onSend: send,
+                    identifier: "bot.composer",
+                    accessibilityLabel: "给 Bot 发消息"
+                )
+                .frame(minHeight: 42)
+                .background(
+                    Theme.surface,
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Theme.line, lineWidth: 0.5)
+                }
 
                 Button(action: send) {
                     Image(systemName: "arrow.up")
@@ -498,21 +558,128 @@ struct PhoneBotView: View {
         return model.composerPlaceholder(chatID: botChatID)
     }
 
+    /// Sends the draft and any ready pictures through the same chat channel
+    /// the full chat uses. A pick still being compressed keeps the draft and
+    /// says why instead of silently dropping the picture.
     private func send() {
-        guard let botChatID, canSend else { return }
-        let text = trimmedDraft
+        guard let botChatID, !isSending else { return }
+        guard preparingCount == 0 else {
+            attachmentError = "图片还在处理中"
+            return
+        }
+        guard canSend else { return }
+        let text = draft
+        let images = attachments.map {
+            ChatImageUpload(
+                name: $0.name,
+                mediaType: ComposerImage.mediaType,
+                data: $0.data
+            )
+        }
         draft = ""
         isSending = true
         Task {
             // Sending from another surface (or after a pushed chat closed the
             // subscription) must not leave the reply without a listener.
             await model.openChat(botChatID)
-            let sent = await model.send(text, chatID: botChatID)
-            if !sent && draft.isEmpty {
+            let sent = await model.send(text, chatID: botChatID, images: images)
+            if sent {
+                attachments = []
+                attachmentError = nil
+            } else if draft.isEmpty {
+                // A refused send hands the words back; the pictures stay too.
                 draft = text
             }
             isSending = false
         }
+    }
+
+    // MARK: - Attachments
+
+    private func removeAttachment(_ id: String) {
+        attachments.removeAll { $0.id == id }
+        if attachments.isEmpty {
+            attachmentError = nil
+        }
+    }
+
+    private func addPickedPhotos(_ items: [PhotosPickerItem]) async {
+        attachmentError = nil
+        for item in items {
+            guard ComposerImage.maxCount - attachmentCount > 0 else { break }
+            await addPickedPhoto(item)
+        }
+    }
+
+    /// Loads one pick, then takes the same compression and budget path as a
+    /// pasted picture. A failed photo only raises the inline note; the others
+    /// are kept.
+    private func addPickedPhoto(_ item: PhotosPickerItem) async {
+        preparingCount += 1
+        defer { preparingCount -= 1 }
+
+        guard let data = try? await item.loadTransferable(type: Data.self),
+              !data.isEmpty else {
+            attachmentError = "无法读取所选图片"
+            return
+        }
+        await addImageData(data)
+    }
+
+    /// Paste delivers raw bytes instead of a `PhotosPickerItem`. Each one
+    /// still occupies a preparing slot, counts against the four-image and
+    /// 600 KiB limits, and reports the same inline errors.
+    private func addPastedImages(_ sources: [Data]) async {
+        attachmentError = nil
+        for data in sources {
+            guard ComposerImage.maxCount - attachmentCount > 0 else {
+                attachmentError = "最多只能添加 4 张图片"
+                break
+            }
+            preparingCount += 1
+            await addImageData(data)
+            preparingCount -= 1
+        }
+    }
+
+    /// Compresses one picture off the main actor and appends it when the
+    /// remaining send budget still covers the result.
+    private func addImageData(_ data: Data) async {
+        let used = attachments.reduce(0) { $0 + $1.data.count }
+        let budget = ComposerImage.maxTotalBytes - used
+        guard budget > 0 else {
+            attachmentError = "图片总大小已达到上限"
+            return
+        }
+
+        let prepared: ComposerImage.Prepared
+        do {
+            prepared = try await Task.detached(priority: .userInitiated) {
+                try ComposerImage.prepare(data, maxBytes: budget)
+            }.value
+        } catch let failure as ComposerImage.Failure {
+            switch failure {
+            case .undecodable:
+                attachmentError = "这张图片无法读取"
+            case .tooLarge:
+                attachmentError = "图片过大，无法压缩到 600 KiB 内"
+            }
+            return
+        } catch {
+            attachmentError = "这张图片无法读取"
+            return
+        }
+
+        guard ComposerImage.maxCount - attachments.count > 0 else {
+            attachmentError = "最多只能添加 4 张图片"
+            return
+        }
+        attachments.append(ComposerImage.Attachment(
+            id: UUID().uuidString,
+            name: ComposerImage.displayName(nextAttachmentNumber),
+            data: prepared.data
+        ))
+        nextAttachmentNumber += 1
     }
 
     // MARK: - Board sheet

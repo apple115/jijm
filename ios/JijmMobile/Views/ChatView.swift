@@ -932,32 +932,24 @@ struct ChatView: View {
                 .padding(.top, 7)
 
             if !attachments.isEmpty || preparingCount > 0 || attachmentError != nil {
-                attachmentSection
-                    .padding(.horizontal, 14)
-                    .padding(.top, 7)
+                ComposerAttachmentStrip(
+                    attachments: attachments,
+                    preparingCount: preparingCount,
+                    error: attachmentError,
+                    idPrefix: "chat.composer.attachment",
+                    onRemove: removeAttachment
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 7)
             }
 
             HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(
+                ComposerAttachButton(
                     selection: $photoPickerItems,
-                    maxSelectionCount: max(1, ComposerImage.maxCount - attachmentCount),
-                    matching: .images,
-                    photoLibrary: .shared()
-                ) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(canAttach ? Theme.muted : Theme.faint)
-                        .frame(width: 30, height: 30)
-                        .background(Theme.raise, in: Circle())
-                        .overlay {
-                            Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-                        }
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(!canAttach)
-                .accessibilityIdentifier("chat.composer.attach")
-                .accessibilityLabel("添加图片")
+                    maxSelectionCount: ComposerImage.maxCount - attachmentCount,
+                    isEnabled: canAttach,
+                    identifier: "chat.composer.attach"
+                )
                 .padding(.bottom, 6)
 
                 ComposerTextView(
@@ -967,7 +959,9 @@ struct ChatView: View {
                     onPasteImages: { sources in
                         Task { await addPastedImages(sources) }
                     },
-                    onSend: sendDraft
+                    onSend: sendDraft,
+                    identifier: "chat.composer.field",
+                    accessibilityLabel: "回复编排器"
                 )
                     .frame(minHeight: 42)
                     .background(Theme.surface, in: Capsule())
@@ -1052,104 +1046,9 @@ struct ChatView: View {
         }
     }
 
-    // MARK: - Composer attachments
+    // MARK: - Attachments
 
-    /// Ready thumbnails plus one quiet spinner per pick still being decoded.
-    /// The strip sits above the field and scrolls horizontally so four 44pt
-    /// tiles never squeeze the text field.
-    private var attachmentSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    ForEach(Array(attachments.enumerated()), id: \.element.id) { index, attachment in
-                        attachmentThumbnail(attachment, index: index)
-                    }
-
-                    ForEach(0..<preparingCount, id: \.self) { _ in
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Theme.raise)
-
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(Theme.muted)
-                        }
-                        .frame(width: 44, height: 44)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Theme.line, lineWidth: 0.5)
-                        }
-                        .accessibilityIdentifier("chat.composer.attachment.loading")
-                        .accessibilityLabel("正在处理图片")
-                    }
-                }
-            }
-
-            if let attachmentError {
-                HStack(spacing: 4) {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 10))
-
-                    Text(attachmentError)
-                        .font(Theme.text(11))
-                        .lineLimit(2)
-                }
-                .foregroundStyle(Theme.danger)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("chat.composer.attachment.error")
-                .accessibilityLabel(attachmentError)
-            }
-        }
-    }
-
-    private func attachmentThumbnail(
-        _ attachment: ComposerImage.Attachment,
-        index: Int
-    ) -> some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                if let picture = UIImage(data: attachment.data) {
-                    Image(uiImage: picture)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                } else {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Theme.raise)
-                        .frame(width: 44, height: 44)
-                }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-            }
-            .accessibilityIdentifier("chat.composer.attachment.\(index)")
-            .accessibilityLabel(attachment.name)
-
-            Button {
-                removeAttachment(attachment.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
-                    .background(Color.black.opacity(0.62), in: Circle())
-                    .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.5)
-                    }
-                    // Visual stays 16 pt; the tappable area meets 44 pt.
-                    .frame(width: 44, height: 44, alignment: .topTrailing)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .offset(x: 2, y: -2)
-            .accessibilityIdentifier("chat.composer.attachment.remove.\(index)")
-            .accessibilityLabel("移除图片 \(index + 1)")
-        }
-        .frame(width: 44, height: 44)
-    }
-
+    /// Drops one ready picture; an empty strip clears its inline note.
     private func removeAttachment(_ id: String) {
         attachments.removeAll { $0.id == id }
         if attachments.isEmpty {
@@ -1432,141 +1331,6 @@ enum ThreadScroll {
 }
 
 // MARK: - Thread pieces
-
-/// The pictures attached to one item: one large thumbnail, two side by side,
-/// or a two-column grid with bounded tiles.
-private struct ChatImageStrip: View {
-    let chatID: String
-    let itemID: String
-    let images: [ChatImageRefPayload]
-    let onOpen: (ChatImageRefPayload) -> Void
-
-    private let maxWidth: CGFloat = 260
-    private let spacing: CGFloat = 6
-
-    var body: some View {
-        if images.count == 1, let image = images.first {
-            ChatImageTile(
-                chatID: chatID,
-                itemID: itemID,
-                image: image,
-                maxWidth: maxWidth,
-                maxHeight: 200,
-                placeholderWidth: 220,
-                placeholderHeight: 150,
-                onTap: { onOpen(image) }
-            )
-        } else if images.count == 2 {
-            HStack(alignment: .top, spacing: spacing) {
-                ForEach(images, id: \.index) { image in
-                    ChatImageTile(
-                        chatID: chatID,
-                        itemID: itemID,
-                        image: image,
-                        maxWidth: (maxWidth - spacing) / 2,
-                        maxHeight: 150,
-                        placeholderWidth: nil,
-                        placeholderHeight: 120,
-                        onTap: { onOpen(image) }
-                    )
-                }
-            }
-            .frame(maxWidth: maxWidth, alignment: .leading)
-        } else if images.count > 2 {
-            LazyVGrid(columns: [
-                GridItem(.flexible(), spacing: spacing),
-                GridItem(.flexible(), spacing: spacing)
-            ], spacing: spacing) {
-                ForEach(images, id: \.index) { image in
-                    ChatImageTile(
-                        chatID: chatID,
-                        itemID: itemID,
-                        image: image,
-                        maxWidth: .infinity,
-                        maxHeight: 120,
-                        placeholderWidth: nil,
-                        placeholderHeight: 100,
-                        onTap: { onOpen(image) }
-                    )
-                }
-            }
-            .frame(maxWidth: maxWidth)
-        }
-    }
-}
-
-private struct ChatImageTile: View {
-    @Environment(AppModel.self) private var model
-
-    let chatID: String
-    let itemID: String
-    let image: ChatImageRefPayload
-    let maxWidth: CGFloat
-    let maxHeight: CGFloat
-    let placeholderWidth: CGFloat?
-    let placeholderHeight: CGFloat
-    let onTap: () -> Void
-
-    private var key: String {
-        AppModel.chatImageKey(chatID: chatID, itemID: itemID, index: image.index)
-    }
-
-    private var picture: UIImage? {
-        model.chatImages[key].flatMap(UIImage.init(data:))
-    }
-
-    private var isLoading: Bool {
-        model.chatImagesLoading.contains(key)
-    }
-
-    var body: some View {
-        Group {
-            if let picture {
-                Button(action: onTap) {
-                    Image(uiImage: picture)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: maxWidth, maxHeight: maxHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            } else {
-                placeholder
-            }
-        }
-        // Readiness is part of the id so a tile whose fetch failed during a
-        // reconnect retries as soon as the connection is ready again.
-        .task(id: "\(key)|\(model.connection.isReady)") {
-            await model.loadChatImage(chatID: chatID, itemID: itemID, index: image.index)
-        }
-        .accessibilityIdentifier("chat.message.image.\(itemID).\(image.index)")
-        .accessibilityLabel(image.name.isEmpty ? "图片" : image.name)
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Theme.raise)
-
-            if isLoading {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Theme.muted)
-            } else {
-                Image(systemName: "photo")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Theme.faint)
-            }
-        }
-        .frame(width: placeholderWidth, height: placeholderHeight)
-        .frame(maxWidth: placeholderWidth == nil ? .infinity : nil)
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Theme.line, lineWidth: 0.5)
-        }
-    }
-}
 
 /// Identifies one picture for the full-screen viewer.
 private struct ChatImageSelection: Identifiable {
