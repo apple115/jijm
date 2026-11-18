@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"jijm/internal/history"
 	"jijm/internal/memory"
 )
 
@@ -529,27 +528,36 @@ func TestHandleBotToolRememberAndMemorySearch(t *testing.T) {
 	}
 }
 
-// TestHandleBotToolHistorySearch checks the raw-history reader against a real
-// index: a hit keeps its chat citation, a time bound filters it, a foreign
-// chat filter is refused and a bad RFC3339 bound is a validation error.
+// TestHandleBotToolHistorySearch checks the raw-history reader against real
+// chat documents: a hit keeps its chat citation, a time bound filters it, a
+// chat filter narrows it, a foreign chat filter is refused and a bad RFC3339
+// bound is a validation error.
 func TestHandleBotToolHistorySearch(t *testing.T) {
 	f := newBotToolFixture(t)
-	path, err := HistoryIndexPath("p1")
-	if err != nil {
-		t.Fatal(err)
+	svc := mustOpenLocalDocs(t, filepath.Join(filepath.Dir(filepath.Dir(settingsPath())), "docs"))
+	f.app.localDocs = svc
+	// The work chat belongs to this bot; the person's chat does not, so a
+	// search never returns it.
+	for _, meta := range []Chat{f.work.meta, f.person.meta} {
+		if err := svc.CreateChatRow(meta); err != nil {
+			t.Fatal(err)
+		}
 	}
-	index, err := history.Open(path)
-	if err != nil {
-		t.Fatal(err)
+	rows := []struct {
+		chat Chat
+		item ChatItem
+	}{
+		{f.work.meta, ChatItem{Kind: ChatUser, Text: "please fix the flaky login test",
+			Time: time.Date(2026, 11, 4, 8, 22, 56, 0, time.UTC)}},
+		{f.work.meta, ChatItem{Kind: ChatAssistant, Text: "fixed the login test",
+			Time: time.Date(2026, 11, 4, 8, 23, 0, 0, time.UTC)}},
+		{f.person.meta, ChatItem{Kind: ChatUser, Text: "login is private to me",
+			Time: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}},
 	}
-	body := `{"type":"user","uuid":"u1","timestamp":"2026-11-04T08:22:56Z","message":{"role":"user","content":"please fix the flaky login test"}}
-{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T08:23:00Z","message":{"role":"assistant","content":[{"type":"text","text":"fixed the login test"}]}}
-`
-	if _, err := index.Ingest(context.Background(), f.work.meta.ID, strings.NewReader(body)); err != nil {
-		t.Fatal(err)
-	}
-	if err := index.Close(); err != nil {
-		t.Fatal(err)
+	for _, row := range rows {
+		if _, err := svc.AppendChatItem(row.chat.ID, row.item); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	raw, err := f.app.handleBotTool(f.bot.meta.ID, BotOpHistorySearch, botToolJSON(t, map[string]any{
@@ -681,7 +689,7 @@ func TestParseBotToolArgumentsArePure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if query.Terms != "login" || query.ChatID != "abcdef12" || query.Limit != history.DefaultLimit {
+	if query.Terms != "login" || query.ChatID != "abcdef12" || query.Limit != botHistoryDefaultLimit {
 		t.Fatalf("query %+v", query)
 	}
 	if args.From == "" || !query.From.Equal(time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC)) {

@@ -51,6 +51,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"jijm/internal/fsutil"
 )
 
 // CoreLimit is the hard byte cap for the rendered memory core. The prompt
@@ -247,35 +249,10 @@ func (s *Store) indexPath(scope Scope, projectID string) (string, error) {
 // directory and renames it into place, so a reader never sees a half-written
 // entry. Files end up mode 0600.
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("memory: create %s: %w", dir, err)
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("memory: create temp for %s: %w", path, err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fmt.Errorf("memory: chmod %s: %w", tmpName, err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("memory: write %s: %w", tmpName, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("memory: sync %s: %w", tmpName, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("memory: close %s: %w", tmpName, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("memory: rename %s: %w", path, err)
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
+		Perm:    0o600,
+		DirPerm: 0o700,
+	})
 }
 
 // ensureFile creates path with content only when it does not exist yet, so a

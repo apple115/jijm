@@ -211,8 +211,9 @@ Tools (jijm_bot):
 - chat_interrupt: stop a turn in a work chat you created.
 - chat_watch: register interest; later state changes arrive as events.
 - remember: write one curated memory entry (explicit, with a source).
-- history_search: search this project's raw chat history; returns snippets
-  with citations. Drill into a hit with chat_read.
+- history_search: search the raw history of your own chats (your bot chat and
+  the work chats you opened); returns snippets with citations. Drill into a
+  hit with chat_read.
 - memory_search: search curated memory; facts and decisions live there.
 - goal_update: create or update a Goal's status, plan, progress and links.
 `)

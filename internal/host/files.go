@@ -463,10 +463,11 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 }
 
 // DirList lists one directory of the host's own filesystem for a paired
-// client choosing where a project will live. path is absolute; empty means
-// this user's home, and the answer carries the resolved directory. A symlink
-// to a directory is a directory, so the picker can enter it.
-func (f localFiles) DirList(_ context.Context, dir string) (DirListResult, error) {
+// client choosing where a project will live, or on a machine.exec runner
+// when WithFiles is configured. path is absolute; empty means this user's
+// home, and the answer carries the resolved directory. A symlink to a
+// directory is a directory, so the picker can enter it.
+func (f localFiles) DirList(ctx context.Context, dir string) (DirListResult, error) {
 	if !ValidDirListPath(dir) {
 		return DirListResult{}, ErrFileInvalid
 	}
@@ -478,6 +479,17 @@ func (f localFiles) DirList(_ context.Context, dir string) (DirListResult, error
 		dir = home
 	}
 	dir = filepath.Clean(dir)
+	if f.host != nil && f.host.files != nil {
+		entries, err := ListPathDir(ctx, f.host.files, f.host.id, dir)
+		if err != nil {
+			return DirListResult{}, err
+		}
+		out := make([]DirEntry, 0, len(entries))
+		for _, entry := range entries {
+			out = append(out, DirEntry{Name: entry.Name, Dir: entry.Dir})
+		}
+		return DirListResult{Path: dir, Entries: out}, nil
+	}
 	raw, err := os.ReadDir(dir)
 	if err != nil {
 		return DirListResult{}, err

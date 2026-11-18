@@ -22,6 +22,69 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
+// createHostBridge builds one request/response bridge between an SDK MCP server
+// in this sidecar and the Go host. Each bridge maintains its own request id
+// sequence and pending map so no tool family can settle another's calls.
+function createHostBridge(kind, timeoutMs) {
+  const pending = new Map();
+  let requestSeq = 0;
+
+  function request(op, args) {
+    return new Promise((resolve, reject) => {
+      const requestId = ++requestSeq;
+      const timer = setTimeout(() => {
+        pending.delete(requestId);
+        reject(new Error(`${kind} ${op} timed out`));
+      }, timeoutMs);
+      timer.unref?.();
+      pending.set(requestId, { resolve, reject, timer });
+      send({ type: `${kind}_request`, request_id: requestId, op, args: args || {} });
+    });
+  }
+
+  function settle(cmd) {
+    const entry = pending.get(cmd.request_id);
+    if (!entry) return;
+    pending.delete(cmd.request_id);
+    clearTimeout(entry.timer);
+    if (cmd.ok) entry.resolve(cmd.result !== undefined ? cmd.result : cmd.payload);
+    else entry.reject(new Error(String(cmd.error || `${kind} request failed`)));
+  }
+
+  function expire(message) {
+    if (pending.size === 0) return;
+    const entries = [...pending.values()];
+    pending.clear();
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+    }
+  }
+
+  function content(op, payload) {
+    if (kind !== "bot" && op === "screenshot" && payload && typeof payload === "object" &&
+      typeof payload.media_type === "string" && typeof payload.data === "string") {
+      return { content: [mcpImageBlock(payload)] };
+    }
+    const text = typeof payload === "string"
+      ? payload
+      : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
+    return { content: [{ type: "text", text }] };
+  }
+
+  function makeTool(name, description, schema, op) {
+    return tool(name, description, schema, async (args) => {
+      try {
+        return content(op, await request(op, args && typeof args === "object" ? args : {}));
+      } catch (err) {
+        return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
+      }
+    });
+  }
+
+  return { request, settle, expire, content, tool: makeTool };
+}
+
 // jijm_browser is a built-in MCP server: its tools ask the Go side to show
 // and drive a page in jijm's Browser tab. open is fire-and-forget; every other
 // tool is a browser_request/browser_result round trip because only Go's
@@ -45,74 +108,10 @@ const BROWSER_TOOLS = [
 ];
 const BROWSER_TOOL_SET = new Set(BROWSER_TOOLS);
 
-// A Go answer that never arrives must not leave the tool call hanging. The
-// caller still fails visibly when this expires.
-const browserTimeoutMs = Number(process.env.JIJM_BROWSER_TIMEOUT_MS) || 30000;
-// pendingBrowser maps a browser_request id to the tool call waiting for Go's
-// answer. It is separate from pendingComputer so neither family can settle
-// the other's calls.
-const pendingBrowser = new Map();
-let browserRequestSeq = 0;
-
-function requestBrowser(op, args) {
-  return new Promise((resolve, reject) => {
-    const requestId = ++browserRequestSeq;
-    const timer = setTimeout(() => {
-      pendingBrowser.delete(requestId);
-      reject(new Error(`browser ${op} timed out`));
-    }, browserTimeoutMs);
-    timer.unref?.();
-    pendingBrowser.set(requestId, { resolve, reject, timer });
-    send({ type: "browser_request", request_id: requestId, op, args: args || {} });
-  });
-}
-
-// settleBrowser resolves one waiting call. A late answer for a timed-out or
-// closed request, or an id this side never issued, is ignored.
-function settleBrowser(cmd) {
-  const pending = pendingBrowser.get(cmd.request_id);
-  if (!pending) return;
-  pendingBrowser.delete(cmd.request_id);
-  clearTimeout(pending.timer);
-  if (cmd.ok) pending.resolve(cmd.payload);
-  else pending.reject(new Error(String(cmd.error || "browser request failed")));
-}
-
-// expireBrowsers rejects every waiting call on close or shutdown, so no tool
-// call outlives the conversation that issued it.
-function expireBrowsers(message) {
-  if (pendingBrowser.size === 0) return;
-  const pending = [...pendingBrowser.values()];
-  pendingBrowser.clear();
-  for (const entry of pending) {
-    clearTimeout(entry.timer);
-    entry.reject(new Error(message));
-  }
-}
-
-// browserContent maps Go's payload to MCP content the same way
-// computerContent does. A screenshot is an MCP image block; everything else is
-// text, preferring an explicit text field over raw JSON.
-function browserContent(op, payload) {
-  if (op === "screenshot" && payload && typeof payload === "object" &&
-    typeof payload.media_type === "string" && typeof payload.data === "string") {
-    return { content: [mcpImageBlock(payload)] };
-  }
-  const text = typeof payload === "string"
-    ? payload
-    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
-  return { content: [{ type: "text", text }] };
-}
-
-function browserTool(name, description, schema, op) {
-  return tool(name, description, schema, async (args) => {
-    try {
-      return browserContent(op, await requestBrowser(op, args && typeof args === "object" ? args : {}));
-    } catch (err) {
-      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
-    }
-  });
-}
+const browserBridge = createHostBridge("browser", Number(process.env.JIJM_BROWSER_TIMEOUT_MS) || 30000);
+const settleBrowser = browserBridge.settle;
+const expireBrowsers = browserBridge.expire;
+const browserTool = browserBridge.tool;
 
 const browserServer = createSdkMcpServer({
   name: BROWSER_SERVER,
@@ -182,74 +181,10 @@ const COMPUTER_TOOLS = [
 ];
 const COMPUTER_TOOL_SET = new Set(COMPUTER_TOOLS);
 
-// A Go answer that never arrives must not leave the tool call hanging. The
-// caller still fails visibly when this expires.
-const computerTimeoutMs = Number(process.env.JIJM_COMPUTER_TIMEOUT_MS) || 30000;
-// pendingComputer maps a computer_request id to the tool call waiting for
-// Go's answer.
-const pendingComputer = new Map();
-let computerRequestSeq = 0;
-
-function requestComputer(op, args) {
-  return new Promise((resolve, reject) => {
-    const requestId = ++computerRequestSeq;
-    const timer = setTimeout(() => {
-      pendingComputer.delete(requestId);
-      reject(new Error(`computer ${op} timed out`));
-    }, computerTimeoutMs);
-    timer.unref?.();
-    pendingComputer.set(requestId, { resolve, reject, timer });
-    send({ type: "computer_request", request_id: requestId, op, args: args || {} });
-  });
-}
-
-// settleComputer resolves one waiting call. A late answer for a timed-out or
-// closed request is ignored.
-function settleComputer(cmd) {
-  const pending = pendingComputer.get(cmd.request_id);
-  if (!pending) return;
-  pendingComputer.delete(cmd.request_id);
-  clearTimeout(pending.timer);
-  if (cmd.ok) pending.resolve(cmd.payload);
-  else pending.reject(new Error(String(cmd.error || "computer request failed")));
-}
-
-// expireComputers rejects every waiting call on close or shutdown, so no
-// tool call outlives the conversation that issued it.
-function expireComputers(message) {
-  if (pendingComputer.size === 0) return;
-  const pending = [...pendingComputer.values()];
-  pendingComputer.clear();
-  for (const entry of pending) {
-    clearTimeout(entry.timer);
-    entry.reject(new Error(message));
-  }
-}
-
-// computerContent maps Go's payload to MCP content. A screenshot payload is
-// the same {media_type, data} pair a turn image uses, but a tool result needs
-// an MCP image block rather than a Messages API one; everything else is text,
-// preferring an explicit text field over raw JSON.
-function computerContent(op, payload) {
-  if (op === "screenshot" && payload && typeof payload === "object" &&
-    typeof payload.media_type === "string" && typeof payload.data === "string") {
-    return { content: [mcpImageBlock(payload)] };
-  }
-  const text = typeof payload === "string"
-    ? payload
-    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
-  return { content: [{ type: "text", text }] };
-}
-
-function computerTool(name, description, schema, op) {
-  return tool(name, description, schema, async (args) => {
-    try {
-      return computerContent(op, await requestComputer(op, args && typeof args === "object" ? args : {}));
-    } catch (err) {
-      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
-    }
-  });
-}
+const computerBridge = createHostBridge("computer", Number(process.env.JIJM_COMPUTER_TIMEOUT_MS) || 30000);
+const settleComputer = computerBridge.settle;
+const expireComputers = computerBridge.expire;
+const computerTool = computerBridge.tool;
 
 const computerServer = createSdkMcpServer({
   name: COMPUTER_SERVER,
@@ -330,72 +265,10 @@ const BOT_TOOLS = [
 ];
 const BOT_TOOL_SET = new Set(BOT_TOOLS);
 
-// A Go answer that never arrives must not leave the tool call hanging. The
-// caller still fails visibly when this expires.
-const botTimeoutMs = Number(process.env.JIJM_BOT_TIMEOUT_MS) || 30000;
-// pendingBot maps a bot_request id to the tool call waiting for Go's answer. It
-// is separate from pendingBrowser and pendingComputer so no family can settle
-// another's calls.
-const pendingBot = new Map();
-let botRequestSeq = 0;
-
-function requestBot(op, args) {
-  return new Promise((resolve, reject) => {
-    const requestId = ++botRequestSeq;
-    const timer = setTimeout(() => {
-      pendingBot.delete(requestId);
-      reject(new Error(`bot ${op} timed out`));
-    }, botTimeoutMs);
-    timer.unref?.();
-    pendingBot.set(requestId, { resolve, reject, timer });
-    send({ type: "bot_request", request_id: requestId, op, args: args || {} });
-  });
-}
-
-// settleBot resolves one waiting call. A late answer for a timed-out or closed
-// request, or an id this side never issued, is ignored. docs/project-bot.md 7
-// names the field result; payload is accepted too so Go can reuse the shape it
-// already uses for browser and computer answers.
-function settleBot(cmd) {
-  const pending = pendingBot.get(cmd.request_id);
-  if (!pending) return;
-  pendingBot.delete(cmd.request_id);
-  clearTimeout(pending.timer);
-  if (cmd.ok) pending.resolve(cmd.result !== undefined ? cmd.result : cmd.payload);
-  else pending.reject(new Error(String(cmd.error || "bot request failed")));
-}
-
-// expireBots rejects every waiting call on close or shutdown, so no tool call
-// outlives the conversation that issued it.
-function expireBots(message) {
-  if (pendingBot.size === 0) return;
-  const pending = [...pendingBot.values()];
-  pendingBot.clear();
-  for (const entry of pending) {
-    clearTimeout(entry.timer);
-    entry.reject(new Error(message));
-  }
-}
-
-// botContent maps Go's payload to MCP content the same way the other built-in
-// servers do: text, preferring an explicit text field over raw JSON. Board
-// rows, messages and search hits are structured, so JSON is the normal shape.
-function botContent(payload) {
-  const text = typeof payload === "string"
-    ? payload
-    : (typeof payload?.text === "string" ? payload.text : JSON.stringify(payload ?? {}));
-  return { content: [{ type: "text", text }] };
-}
-
-function botTool(name, description, schema, op) {
-  return tool(name, description, schema, async (args) => {
-    try {
-      return botContent(await requestBot(op, args && typeof args === "object" ? args : {}));
-    } catch (err) {
-      return { content: [{ type: "text", text: String(err?.message || err) }], isError: true };
-    }
-  });
-}
+const botBridge = createHostBridge("bot", Number(process.env.JIJM_BOT_TIMEOUT_MS) || 30000);
+const settleBot = botBridge.settle;
+const expireBots = botBridge.expire;
+const botTool = botBridge.tool;
 
 const memoryScopeSchema = z.enum(["project", "global"]).optional()
   .describe("memory scope, project by default; global is the only cross-project scope and needs the user's own request");
@@ -438,7 +311,7 @@ const botServer = createSdkMcpServer({
       text: z.string().describe("the entry body: behaviour or a stable fact, not a status snapshot"),
       tags: z.array(z.string()).optional().describe("free-form tags such as reporting or quiet-hours"),
     }, "remember"),
-    botTool("history_search", "Search the raw transcripts of every chat in this project by keyword, with optional time bounds and a chat filter. Read-only and limited to this project; it returns snippets with citations, so read the original turn with chat_read before drawing a conclusion.", {
+    botTool("history_search", "Search the raw history of this bot's own chats (its bot chat and the work chats it opened) by keyword, with optional time bounds and a chat filter. Read-only and limited to this project; it returns snippets with citations, so read the original turn with chat_read before drawing a conclusion.", {
       terms: z.string().describe("keywords to search for"),
       from: z.string().optional().describe("RFC3339 lower time bound, for example 2026-11-01T00:00:00Z"),
       to: z.string().optional().describe("RFC3339 upper time bound, for example 2026-11-16T23:59:59Z"),

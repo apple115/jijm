@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"jijm/internal/doc"
 )
@@ -294,5 +295,69 @@ func TestEnsureProjectBotChatCreatesBothRecordsOnce(t *testing.T) {
 	// writes the same value instead of dropping it.
 	if got, ok := a.projects[0].ProjectBot(); !ok || !sameBotRecord(&got, &bot) {
 		t.Fatalf("loaded project row bot = %+v", a.projects[0].Bot)
+	}
+}
+
+func TestLocalDocsFineGrainedMutationsAndBotRecordOps(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	ctx := context.Background()
+
+	const projectID = "1a2b3c4d"
+	if err := svc.UpsertProject(Project{
+		ID: projectID, Name: "One", Path: "/tmp/one", Created: 1762764000,
+	}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	opsBefore := len(readWorkspaceOpsFile(t, dir))
+	now := time.Unix(1762765000, 0)
+	bot, created, err := EnsureProjectBot(ctx, svc, projectID, now)
+	if err != nil || !created {
+		t.Fatalf("EnsureProjectBot: created=%v err=%v", created, err)
+	}
+	opsAfterEnsure := readWorkspaceOpsFile(t, dir)
+	if len(opsAfterEnsure) != opsBefore+1 || opsAfterEnsure[len(opsAfterEnsure)-1].Type != "project.upsert" {
+		t.Fatalf("EnsureProjectBot wrote %d ops, want 1 project.upsert", len(opsAfterEnsure)-opsBefore)
+	}
+
+	bot.Name = "PM Bot"
+	bot.Instructions = "Coordinate work."
+	updated, err := UpdateBot(ctx, svc, bot)
+	if err != nil {
+		t.Fatalf("UpdateBot: %v", err)
+	}
+	if updated.Name != "PM Bot" || updated.Created != now.Unix() {
+		t.Fatalf("UpdateBot result = %+v", updated)
+	}
+	opsAfterUpdate := readWorkspaceOpsFile(t, dir)
+	if len(opsAfterUpdate) != len(opsAfterEnsure)+1 {
+		t.Fatalf("UpdateBot wrote %d ops, want 1", len(opsAfterUpdate)-len(opsAfterEnsure))
+	}
+
+	const chatID = "0a1b2c3d"
+	if err := svc.UpdateChatFields(Chat{
+		ID: chatID, Title: "Initial", ProjectID: projectID, Created: 1762764002, Updated: 1762764002000,
+	}); err != nil {
+		t.Fatalf("UpdateChatFields create: %v", err)
+	}
+	if err := svc.UpdateChatFields(Chat{
+		ID: chatID, Title: "Renamed", ProjectID: projectID, Created: 1762764002, Updated: 1762764003000,
+	}); err != nil {
+		t.Fatalf("UpdateChatFields update: %v", err)
+	}
+	if got, ok := svc.ChatTitle(chatID); !ok || got != "Renamed" {
+		t.Fatalf("ChatTitle = %q, %v; want Renamed, true", got, ok)
+	}
+	if err := svc.RemoveChat(chatID); err != nil {
+		t.Fatalf("RemoveChat: %v", err)
+	}
+	if _, ok := svc.ChatTitle(chatID); ok {
+		t.Fatal("RemoveChat left chat live")
+	}
+	if err := svc.RemoveProject(projectID); err != nil {
+		t.Fatalf("RemoveProject: %v", err)
+	}
+	if !svc.ProjectDeleted(projectID) {
+		t.Fatal("RemoveProject did not tombstone project")
 	}
 }

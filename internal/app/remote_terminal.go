@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"errors"
 	"io"
 	"strings"
@@ -231,8 +230,9 @@ func (a *App) remoteTerminalNewTermFunc() func(io.ReadWriteCloser) (terminalScre
 	}
 }
 
-// startRemoteTerminalAttach attaches one terminal to a run's screen. The attach
-// is a request and the emulator starts a reader, so both run off the UI thread.
+// startRemoteTerminalAttach attaches one terminal to a run's screen. The
+// attach is a request and the emulator starts a reader, so both run off the UI
+// thread; the shared attachment driver owns them.
 func (a *App) startRemoteTerminalAttach(l *remoteChatLink, runID string) {
 	st := &a.terminal.remote
 	st.gen++
@@ -250,78 +250,21 @@ func (a *App) startRemoteTerminalAttach(l *remoteChatLink, runID string) {
 	if cols <= 0 || rows <= 0 {
 		cols, rows = terminalDefaultCols, terminalDefaultRows
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	vt := &remoteShellVT{cancel: cancel, pending: true}
-	st.vt = vt
-	termHost := a.remoteTerminalHost(l)
-	newTerm := a.remoteTerminalNewTermFunc()
-	target := host.ProjectRef{RunID: runID}
-	go func() {
-		conn, err := termHost.Terminal().Attach(ctx, target, cols, rows)
-		if err != nil {
-			cancel()
-			a.submit(func() { a.finishRemoteTerminalFailed(vt, gen, err) })
-			return
-		}
-		screen, err := newTerm(conn)
-		if err != nil {
-			_ = conn.Close()
-			cancel()
-			a.submit(func() { a.finishRemoteTerminalFailed(vt, gen, err) })
-			return
-		}
-		if sized, ok := conn.(host.FrameResizer); ok {
-			sized.BindFrameSize(screen.Resize)
-		}
-		a.submit(func() { a.finishRemoteTerminalAttach(vt, gen, conn, screen) })
-	}()
-}
-
-// finishRemoteTerminalAttach installs the attachment only for the run and tab
-// that asked for it; a late reply is closed instead of shown.
-func (a *App) finishRemoteTerminalAttach(vt *remoteShellVT, gen int, conn host.Conn, screen terminalScreen) {
-	st := &a.terminal.remote
-	if st.vt != vt || gen != st.gen {
-		closeRemoteAttachParts(conn, screen)
-		return
-	}
-	vt.conn, vt.term = conn, screen
-	vt.pending = false
-	vt.font = terminalFontState{}
-	a.applyTerminalFont(screen, &vt.font)
-	st.vtWantFocus = true
-	// A run's screen ends when the run does: record how, so the tab keeps the
-	// last screen with its exit state.
-	go func() {
-		<-conn.Done()
-		err := remoteTerminalExitError(conn)
-		a.submit(func() { a.finishRemoteTerminalExit(vt, gen, err) })
-	}()
-}
-
-// finishRemoteTerminalFailed records why no terminal arrived.
-func (a *App) finishRemoteTerminalFailed(vt *remoteShellVT, gen int, err error) {
-	st := &a.terminal.remote
-	if st.vt != vt || gen != st.gen {
-		return
-	}
-	st.vt = nil
-	if vt.cancel != nil {
-		vt.cancel()
-	}
-	if err == nil {
-		err = errors.New("终端不可用")
-	}
-	st.vtErr = err.Error()
-}
-
-// finishRemoteTerminalExit keeps the run's last screen and records the exit.
-func (a *App) finishRemoteTerminalExit(vt *remoteShellVT, gen int, err error) {
-	st := &a.terminal.remote
-	if st.vt != vt || gen != st.gen {
-		return
-	}
-	st.exitErr = err
+	a.startRemoteVTAttachment(l, host.ProjectRef{RunID: runID}, cols, rows, remoteVTAttach{
+		gen:   gen,
+		store: func(vt *remoteShellVT) { st.vt = vt },
+		stale: func(vt *remoteShellVT, gen int) bool { return st.vt != vt || gen != st.gen },
+		install: func(_ *remoteShellVT, _ host.Conn, _ terminalScreen) {
+			st.vtWantFocus = true
+		},
+		fail: func(err error) {
+			st.vt = nil
+			st.vtErr = err.Error()
+		},
+		// A run's screen ends when the run does: record how, so the tab keeps
+		// the last screen with its exit state.
+		exit: func(err error) { st.exitErr = err },
+	}, a.remoteTerminalNewTermFunc())
 }
 
 // remoteTerminalExitError shapes a host Conn's end facts like hc's own close

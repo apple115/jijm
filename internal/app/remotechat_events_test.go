@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +30,20 @@ func (t *eventTap) names() []string {
 		out = append(out, ev.Name)
 	}
 	return out
+}
+
+// mentions reports whether any delivered event carries marker. A stale event
+// is identified by its payload, not by a delivery count: a push from the live
+// connection can land at any moment, and counting would race it.
+func (t *eventTap) mentions(marker string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, ev := range t.events {
+		if strings.Contains(string(ev.Data), marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *eventTap) count() int {
@@ -129,15 +144,14 @@ func TestRemoteChatEventFanout(t *testing.T) {
 	if oldGen == 0 {
 		t.Fatal("the current link has no connection generation")
 	}
-	before = tap.count()
 	f.ui.do(t, func() {
 		// An event queued by the generation before a reconnect.
 		current.handleEvent(oldGen-1, remote.Event{
-			Name: "chat", Data: chatEventData(t, f.chatID, 4, "stale"),
+			Name: "chat", Data: chatEventData(t, f.chatID, 4, "stale-generation-marker"),
 		})
 	})
-	if got := tap.count(); got != before {
-		t.Fatalf("a stale-generation event reached the subscriber (%d deliveries)", got-before)
+	if tap.mentions("stale-generation-marker") {
+		t.Fatal("a stale-generation event reached the subscriber")
 	}
 }
 

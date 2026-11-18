@@ -9,8 +9,42 @@ import (
 	"testing"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
+
+func appGitRepos(a *App, projectID string) (remote.GitReposResult, error) {
+	return a.Host().Git().Repos(context.Background(), host.ProjectRef{ProjectID: projectID})
+}
+
+func appGitStatus(a *App, projectID string, limit int) (remote.GitStatusResult, error) {
+	return a.Host().Git().Status(context.Background(), host.ProjectRef{ProjectID: projectID}, "", limit)
+}
+
+func appGitStatusRepo(a *App, projectID, repo string, limit int) (remote.GitStatusResult, error) {
+	return a.Host().Git().Status(context.Background(), host.ProjectRef{ProjectID: projectID}, repo, limit)
+}
+
+func appGitDiff(a *App, projectID string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	return a.Host().Git().FileDiff(context.Background(), host.ProjectRef{ProjectID: projectID}, "", entry, 0)
+}
+
+func appGitDiffRepo(a *App, projectID, repo string, entry remote.GitEntry) (remote.GitFileDiffResult, error) {
+	return a.Host().Git().FileDiff(context.Background(), host.ProjectRef{ProjectID: projectID}, repo, entry, 0)
+}
+
+func appGitCommit(a *App, projectID, repo, hash string, contextLines int) (remote.GitCommitResult, error) {
+	res, err := a.Host().Git().CommitDiff(context.Background(), host.ProjectRef{ProjectID: projectID}, repo, hash, contextLines)
+	if err != nil {
+		return remote.GitCommitResult{}, err
+	}
+	return remote.GitCommitResult{
+		ProjectID: projectID,
+		Hash:      hash,
+		Patch:     remote.GitText{Text: res.Text, Truncated: res.Truncated, Note: res.Note},
+		Error:     res.Error,
+	}, nil
+}
 
 // scriptedExecClient answers machine.exec by inspecting the argv, so one
 // test can cover a whole Git read.
@@ -65,7 +99,7 @@ func TestMobileGitStatusProjection(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	result, err := a.GitStatus("proj-1", 0)
+	result, err := appGitStatus(a, "proj-1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +154,7 @@ func TestMobileGitStatusRemoteMachine(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	if _, err := a.GitStatus("proj-2", 0); err != nil {
+	if _, err := appGitStatus(a, "proj-2", 0); err != nil {
 		t.Fatal(err)
 	}
 	if exec.specs[0].On != "box" || exec.specs[0].Cwd != "/srv/box" {
@@ -144,7 +178,7 @@ func TestMobileGitStatusKeepsFirstError(t *testing.T) {
 		}
 	}}
 
-	result, err := a.GitStatus("proj-1", 0)
+	result, err := appGitStatus(a, "proj-1", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +200,7 @@ func TestMobileGitDiffProjection(t *testing.T) {
 		return execOK(patch)
 	}}
 
-	result, err := a.GitDiff("proj-1", remote.GitEntry{X: " ", Y: "M", Path: "a.go"})
+	result, err := appGitDiff(a, "proj-1", remote.GitEntry{X: " ", Y: "M", Path: "a.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +220,7 @@ func TestMobileGitDiffUntracked(t *testing.T) {
 		return hc.ExecResult{Stdout: patch, Code: testCode(1)}
 	}}
 
-	result, err := a.GitDiff("proj-1", remote.GitEntry{X: "?", Y: "?", Path: "new.go"})
+	result, err := appGitDiff(a, "proj-1", remote.GitEntry{X: "?", Y: "?", Path: "new.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +254,7 @@ func TestMobileGitReposContainerDiscovery(t *testing.T) {
 		return execOK("")
 	}}
 
-	result, err := a.GitRepos("proj-1")
+	result, err := appGitRepos(a, "proj-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +265,11 @@ func TestMobileGitReposContainerDiscovery(t *testing.T) {
 		t.Fatalf("paths = %+v, want the sorted container roots", result.Paths)
 	}
 
-	if _, err := a.GitRepos("missing"); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appGitRepos(a, "missing"); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("missing project err = %v, want ErrUnknownProject", err)
 	}
 	a.execOverride = nil
-	if _, err := a.GitRepos("proj-1"); !errors.Is(err, remote.ErrNotReady) {
+	if _, err := appGitRepos(a, "proj-1"); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("no-client err = %v, want ErrNotReady", err)
 	}
 }
@@ -255,7 +289,7 @@ func TestMobileGitReposSkipsRepositoryAboveRoot(t *testing.T) {
 		return execOK("")
 	}}
 
-	result, err := a.GitRepos("proj-1")
+	result, err := appGitRepos(a, "proj-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,14 +332,14 @@ func TestMobileGitReposResolvesSymlinkedRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repos, err := a.GitRepos("proj-1")
+	repos, err := appGitRepos(a, "proj-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if repos.Root != physical || len(repos.Paths) != 1 || repos.Paths[0] != physical {
 		t.Fatalf("repos = %+v, want the resolved root %q", repos, physical)
 	}
-	if _, err := a.GitStatusRepo("proj-1", physical, 0); err != nil {
+	if _, err := appGitStatusRepo(a, "proj-1", physical, 0); err != nil {
 		t.Fatalf("status through the symlinked project: %v", err)
 	}
 }
@@ -322,10 +356,10 @@ func TestMobileGitRepoValidationRejectsOutsideRoot(t *testing.T) {
 	entry := remote.GitEntry{X: " ", Y: "M", Path: "a.go"}
 
 	for _, repo := range []string{"/elsewhere/repo", "../repo", "/work/../elsewhere", "repoA"} {
-		if _, err := a.GitStatusRepo("proj-1", repo, 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
+		if _, err := appGitStatusRepo(a, "proj-1", repo, 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
 			t.Fatalf("status repo %q err = %v, want ErrGitRepoInvalid", repo, err)
 		}
-		if _, err := a.GitDiffRepo("proj-1", repo, entry); !errors.Is(err, remote.ErrGitRepoInvalid) {
+		if _, err := appGitDiffRepo(a, "proj-1", repo, entry); !errors.Is(err, remote.ErrGitRepoInvalid) {
 			t.Fatalf("diff repo %q err = %v, want ErrGitRepoInvalid", repo, err)
 		}
 	}
@@ -342,11 +376,11 @@ func TestMobileGitRepoValidationRejectsNonToplevel(t *testing.T) {
 		return execOK("/work/repoA\n")
 	}}
 
-	_, err := a.GitStatusRepo("proj-1", "/work/repoA/sub", 0)
+	_, err := appGitStatusRepo(a, "proj-1", "/work/repoA/sub", 0)
 	if !errors.Is(err, remote.ErrGitRepoInvalid) {
 		t.Fatalf("subdirectory err = %v, want ErrGitRepoInvalid", err)
 	}
-	_, err = a.GitDiffRepo("proj-1", "/work/repoA/sub", remote.GitEntry{Path: "a.go"})
+	_, err = appGitDiffRepo(a, "proj-1", "/work/repoA/sub", remote.GitEntry{Path: "a.go"})
 	if !errors.Is(err, remote.ErrGitRepoInvalid) {
 		t.Fatalf("diff subdirectory err = %v, want ErrGitRepoInvalid", err)
 	}
@@ -375,7 +409,7 @@ func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	status, err := a.GitStatusRepo("proj-1", "/work/repoB", 0)
+	status, err := appGitStatusRepo(a, "proj-1", "/work/repoB", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +423,7 @@ func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 	}
 
 	exec.specs = nil
-	diff, err := a.GitDiffRepo("proj-1", "/work/repoB", remote.GitEntry{X: " ", Y: "M", Path: "b.go"})
+	diff, err := appGitDiffRepo(a, "proj-1", "/work/repoB", remote.GitEntry{X: " ", Y: "M", Path: "b.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,19 +439,19 @@ func TestMobileGitRepoStatusAndDiffUseRepo(t *testing.T) {
 
 func TestMobileGitUnknownProjectAndNoClient(t *testing.T) {
 	a := remoteGitTestApp(t)
-	if _, err := a.GitStatus("missing", 0); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appGitStatus(a, "missing", 0); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("status err = %v, want ErrUnknownProject", err)
 	}
-	if _, err := a.GitDiff("missing", remote.GitEntry{Path: "a.go"}); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appGitDiff(a, "missing", remote.GitEntry{Path: "a.go"}); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("diff err = %v, want ErrUnknownProject", err)
 	}
-	if _, err := a.GitCommit("missing", "", "abc1234", 0); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appGitCommit(a, "missing", "", "abc1234", 0); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("commit err = %v, want ErrUnknownProject", err)
 	}
 
 	a.execOverride = nil
 	a.hc = nil
-	if _, err := a.GitStatus("proj-1", 0); !errors.Is(err, remote.ErrNotReady) {
+	if _, err := appGitStatus(a, "proj-1", 0); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("no-client err = %v, want ErrNotReady", err)
 	}
 }
@@ -456,7 +490,7 @@ func TestMobileGitStatusLogLimit(t *testing.T) {
 		{"past the cap", gitLogMax + 50, "200"},
 	} {
 		exec.specs = nil
-		if _, err := a.GitStatus("proj-1", test.limit); err != nil {
+		if _, err := appGitStatus(a, "proj-1", test.limit); err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
 		if got := logLimit(); got != test.want {
@@ -480,7 +514,7 @@ func TestMobileGitCommitProjection(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	result, err := a.GitCommit("proj-1", "/work/repoB", "abc1234", 10)
+	result, err := appGitCommit(a, "proj-1", "/work/repoB", "abc1234", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +539,7 @@ func TestMobileGitCommitProjection(t *testing.T) {
 
 	// The project root is the target when the client names no repository.
 	exec.specs = nil
-	if _, err := a.GitCommit("proj-1", "", "abc1234", 0); err != nil {
+	if _, err := appGitCommit(a, "proj-1", "", "abc1234", 0); err != nil {
 		t.Fatal(err)
 	}
 	for _, spec := range exec.specs {
@@ -528,7 +562,7 @@ func TestMobileGitCommitRejectsInvalidRepo(t *testing.T) {
 	a.execOverride = exec
 
 	for _, repo := range []string{"/elsewhere/repo", "../repo", "/work/../elsewhere", "repoA"} {
-		if _, err := a.GitCommit("proj-1", repo, "abc1234", 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
+		if _, err := appGitCommit(a, "proj-1", repo, "abc1234", 0); !errors.Is(err, remote.ErrGitRepoInvalid) {
 			t.Fatalf("commit repo %q err = %v, want ErrGitRepoInvalid", repo, err)
 		}
 	}

@@ -533,13 +533,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 	out := make([]ChatItem, 0, len(items))
 	textSeq := make(map[string]int)
 	toolSeq := make(map[string]int)
-	// openTools holds the out indexes of calls awaiting a result, oldest
-	// first. openToolAt pairs a tool_use id with its row so parallel calls
-	// whose results arrive out of order land on the right row; openToolID is
-	// the reverse lookup used to forget the id once a result claims it.
-	var openTools []int
-	openToolAt := make(map[string]int)
-	openToolID := make(map[int]string)
+	openTools := transcript.NewToolPairer[int](true)
 	// lastUser is the bubble the current message's blocks may extend. It
 	// lets a message's images and text share one bubble instead of one
 	// bubble per content block.
@@ -562,12 +556,7 @@ func historyItems(items []transcript.Item) []ChatItem {
 				ToolUnknown: true, // until a result says otherwise
 				Time:        it.Time,
 			})
-			row := len(out) - 1
-			openTools = append(openTools, row)
-			if it.ToolID != "" {
-				openToolAt[it.ToolID] = row
-				openToolID[row] = it.ToolID
-			}
+			openTools.Open(it.ToolID, len(out)-1)
 		case it.Images > 0 && it.Role == "user":
 			// The transcript keeps only that a picture existed; draw the
 			// placeholder instead of loading its base64 into memory.
@@ -616,26 +605,11 @@ func historyItems(items []transcript.Item) []ChatItem {
 				Files: chatTextFiles(it.Text),
 				Time:  it.Time,
 			})
-		case it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system"):
+		case it.IsToolResult():
 			lastUser = -1
-			row := -1
-			if it.ToolID != "" {
-				// Pair by id so parallel calls do not steal each other's
-				// results. An unknown id stays unmatched rather than
-				// completing some unrelated open call.
-				if at, ok := openToolAt[it.ToolID]; ok {
-					row = at
-				}
-			} else if len(openTools) > 0 {
-				row = openTools[0]
-			}
-			if row < 0 {
+			row, ok := openTools.Resolve(it.ToolID)
+			if !ok {
 				continue
-			}
-			openTools = dropOpenTool(openTools, row)
-			if id, ok := openToolID[row]; ok {
-				delete(openToolID, row)
-				delete(openToolAt, id)
 			}
 			out[row].ToolDone = true
 			out[row].ToolOK = it.ToolOK
@@ -647,15 +621,4 @@ func historyItems(items []transcript.Item) []ChatItem {
 		}
 	}
 	return out
-}
-
-// dropOpenTool removes row from the queue of calls awaiting a result,
-// keeping the remaining order.
-func dropOpenTool(queue []int, row int) []int {
-	for i, q := range queue {
-		if q == row {
-			return append(queue[:i], queue[i+1:]...)
-		}
-	}
-	return queue
 }

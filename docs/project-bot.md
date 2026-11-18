@@ -121,16 +121,16 @@ hc worker 活过 GUI，看起来更适合 always-on，但代价很高：worker �
 
 ## 5. 记忆
 
-记忆的顺序反过来了：主记忆不是一份写下来的摘要，而是**原始历史**——每个项目的全部 chat transcript，本地建索引，按时间和关键词现查。curated memory 只留薄薄一层，放行为与稳定事实，每条都指回产生它的原文。scope 不变：全局用户记忆跨项目，项目记忆只属于一个项目。Goals 仍是独立对象，任务进度只写结论。
+记忆的顺序反过来了：主记忆不是一份写下来的摘要，而是**原始历史**——每个项目的全部 chat transcript，已经作为 chat 文档落在本地，按时间和关键词现查。curated memory 只留薄薄一层，放行为与稳定事实，每条都指回产生它的原文。scope 不变：全局用户记忆跨项目，项目记忆只属于一个项目。Goals 仍是独立对象，任务进度只写结论。
 
 ### 5.1 原始历史是主记忆
 
-每个项目的所有 chat transcript 在本地建索引：一个 SQLite 库，用 FTS5 做全文检索。原文仍然是 local docs 和 transcript 本身，索引只是派生物——删掉它不丢任何东西，重建一次就回来。
+原始历史不另建索引：每个项目的 chat 文档（`internal/doc` 的 `ChatDoc`）本身就是原文，`history_search` 直接在内存中的投影上做关键词检索（与 curated memory 共用一套 CJK 分词与打分）。没有数据库，没有一张需要重建的派生表。
 
 - **时间是一等轴。** 每条命中都带 `chat_id`、`turn_id` 或 message id、时间，以及跳回原文的入口（哪个 chat 的哪条消息）。「上次」「上周」「在引入 X 之前」这类问题先按时间范围过滤，再交给模型读。
-- **给片段，不给全文。** 命中返回带上下文的片段，agent 需要时用 `chat_read` 下钻到完整轮次；索引里存的只是原文的一份可搜索投影。
+- **给片段，不给全文。** 命中返回带上下文的片段，agent 需要时用 `chat_read` 下钻到完整轮次；检索只是在原文上算一份可搜索投影。
 
-**新增工具 `history_search`。** 输入关键词、时间范围、可选 chat 过滤；只读，只限本项目；返回带 citation 的片段。命中之后由 agent 用 `chat_read` 下钻原文，不要在片段上直接下结论。
+**新增工具 `history_search`。** 输入关键词、时间范围、可选 chat 过滤；只读，只限本项目、只限这个 bot 自己的 chat（bot chat 与它开的 work chat）；返回带 citation 的片段。命中之后由 agent 用 `chat_read` 下钻原文，不要在片段上直接下结论。
 
 **三条证据**（[Agent Memory 研究总结](https://x.com/QuantumTransf/status/2121968281968144703)）：
 
@@ -138,13 +138,22 @@ hc worker 活过 GUI，看起来更适合 always-on，但代价很高：worker �
 2. 把原文抽成摘要或原子事实再检索，常常是负收益：抽取时丢掉的，恰好是后面要问的细节。
 3. 只用 BM25 和 grep 的 harness，与经典 memory 结构（分层摘要、向量库）在准确率上无显著差异。
 
-Obelisk 是这条路的现成实现：SQLite 加 FTS5，让 agent 现场查询原始历史，命中保留到 session 和 message 的引用（[tommy0103/obelisk](https://github.com/tommy0103/obelisk)）。jijm 照抄这个骨架，不引向量库。
+Obelisk 是这条路的现成实现：让 agent 现场查询原始历史，命中保留到 session 和 message 的引用（[tommy0103/obelisk](https://github.com/tommy0103/obelisk)）。jijm 取这个骨架，不引向量库，也不为此引数据库。
 
-**v1 索引范围。**
+**v1 检索范围。**
 
-- 用户与助手的文本、工具调用的名称与输入：进索引。
-- 工具输出：截断后进索引，全文留在 transcript；命中后由 `chat_read` 取回全文。
-- worker 终端输出：v1 不索引。它量最大、离决策最远，需要时读 chat。
+- 用户与助手的文本、工具调用的名称与输入：可检索。
+- 工具输出：先 `stripANSI`，再截断（2 KiB）后检索，全文留在 chat 文档；命中后由 `chat_read` 取回。
+- worker 终端输出：v1 不检索。它量最大、离决策最远，需要时读 chat。
+- subagent 行、run 卡与权限卡：不是对话内容，不检索。
+
+**三条已知边界**（有意取舍，不是漏实现）：
+
+1. **事件批次信封不可搜。** 每次 run 的批次由 `BotEventsTurn` 组装，只作为 turn 文本发给 sidecar，不落成聊天行——聊天里从来没显示过它，`chat_read` 也读不到，所以不检索。
+2. **system meta 行不可搜。** transcript 里 `type=system` 的行只有 `local_command_output` 会变成聊天行，其余（命令回显等）不进文档，因此不可搜。
+3. **工具输出按去色后的文本检索。** 旧索引按原始字节入库，转义序列也会被搜到；现在先 `stripANSI` 再截断，搜的是人读到的那份文本。
+
+原文仍然是 chat 文档，边界只影响“少搜到什么”，不影响任何一条命中能否下钻。
 
 ### 5.2 薄层 curated memory
 
@@ -164,7 +173,7 @@ curated memory 只放两样东西：**行为**（用户怎么要求 bot 做事�
 
 **整理阶段。** v1 只有显式写入；v1.1 加每轮候选提炼，默认关闭，只进 `pending/`；v2 才做整理与反思（合并重复、标记失效、从多次运行里提炼稳定结论），每次整理都要能回滚——整理只改 curated，不动原始历史。
 
-**文件布局。** 记忆是数据文件，不是数据库里的行；用户可以打开、改、删、进 git。历史索引是派生物，单独放一个子目录，删掉可重建。
+**文件布局。** 记忆是数据文件，不是数据库里的行；用户可以打开、改、删、进 git。原始历史不在这里：它是 chat 文档，按会话存放。
 
 ```text
 <settings>/memory/
@@ -179,7 +188,6 @@ curated memory 只放两样东西：**行为**（用户怎么要求 bot 做事�
     goals.md               # Goals 与其计划、进度
     index.md
     entries/<id>.md
-    history/index.sqlite   # 本项目 chat 历史的 FTS5 索引，可重建
   pending/
     <project_id>.jsonl     # 待审核的提炼候选，只进不出除非用户点头
   tombstones/
@@ -226,7 +234,7 @@ bot 的手不多，但每只都必须准。工具集刻意做小，是因为每�
 | `chat_interrupt` | 中断一个正在跑的 chat | 只限 bot 自己创建、且仍在运行的 chat；用户的 chat 一律不能中断 |
 | `chat_watch` | 登记关注，之后该 chat 的状态变化以事件回流 | 有并发上限；同一 chat 只登记一次 |
 | `remember` | 写一条记忆（显式） | 只能写本 bot 可写的 scope；不写能查到的状态 |
-| `history_search` | 搜索本项目所有 chat 的原始历史：关键词、时间范围、chat 过滤，返回带 citation 的片段 | 只读，只限本项目；只给片段，下钻原文用 `chat_read` |
+| `history_search` | 搜索 bot 自己 chat 的原始历史：关键词、时间范围、chat 过滤，返回带 citation 的片段 | 只读，只限本项目、只限 bot 自己的 chat；只给片段，下钻原文用 `chat_read` |
 | `memory_search` | 检索 curated memory：条目正文与索引 | 只读；跨项目只允许 global scope |
 | `goal_update` | 新建或更新 Goal 的状态、计划、进度、关联 chat 或 run | 只限本项目；完成状态需要一次汇报作为依据 |
 
@@ -270,7 +278,7 @@ sequenceDiagram
 
 ## 7. 架构落点
 
-改动尽量复用现有结构：Chat 加字段、新增 Bot 记录、三个新包、一个 sidecar MCP server、UI 加两个表面。不走新的传输协议；唯一的数据库是一个可重建的历史索引（SQLite FTS5），其余仍然全部是本地文件。
+改动尽量复用现有结构：Chat 加字段、新增 Bot 记录、三个新包、一个 sidecar MCP server、UI 加两个表面。不走新的传输协议，不引数据库；全部是本地文件加上已有的 chat 文档。
 
 | 位置 | 改动 |
 |---|---|
@@ -278,12 +286,11 @@ sequenceDiagram
 | `internal/app`（新增 Bot 记录） | `Bot`：project_id、name、instructions、model、effort、memory_scope、proactive_level、skills、created。随项目一起存，不走新存储 |
 | `internal/bot`（新包） | inbox（持久、去重、批量、位点）、timers（follow-up 轮询）、outbox（队列 + dispatcher）、串行 worker、崩溃恢复 |
 | `internal/memory`（新包） | Markdown + frontmatter 的读写、索引生成、core 注入（8 KiB 上限）、search、supersede 与 tombstone |
-| `internal/history`（新包） | SQLite FTS5 索引、chat 增量 ingest、按时间过滤的查询、citation 生成；索引只从 local docs 和 transcript 重建，删库可重扫 |
 | `internal/app/bot.go`、`bot_tools.go` | bot 生命周期、run 调度、工具实现与作用域校验（每个工具入口强制 project 检查） |
 | `sidecar/main.mjs` | 新增第三个进程内 MCP server `jijm_bot`；工具请求发一个 `bot_request` 帧到 Go，Go 执行后回 `bot_response`。和 browser / computer server 同构 |
 | UI（`internal/app/chat_ui.go` 等） | 侧栏顶部 Bots 区每个项目一个 bot 入口；bot chat 顶部看板（四组、每行三列）；侧栏 chat 行状态副标题；Goals 视图 |
 | `internal/app/park_wake.go` | 保留，但只作为事件源：不再直接注入 turn，而是把事件写进 bot 的 inbox；非 bot chat 的 wait 行为保持不变 |
-| 存储 | 沿用 settings 目录的本地文件；所有新文件用原子写（临时文件 + rename）。唯一的数据库是 `projects/<project_id>/history/index.sqlite`，而它只是索引：用纯 Go 的 SQLite 驱动（`modernc.org/sqlite`）避开 cgo 与交叉编译代价；备选是自建倒排索引，但先按 SQLite FTS5 走 |
+| 存储 | 沿用 settings 目录的本地文件；所有新文件用原子写（临时文件 + rename）。没有数据库：原始历史的检索直接读 chat 文档（`internal/doc`），不建派生索引 |
 
 **一次 run 的生命周期。** run 是短命的：它由一条事件触发，做完一件事就结束，不在内存里等下一次。
 
@@ -303,7 +310,7 @@ sequenceDiagram
 6. 若还有到期 follow-up，写一条 timer 事件；否则 sleep（无进程轮询）
 ```
 
-**存储。** inbox、timers、run 记录、pending 权限都落在项目目录下的 `bot/` 子目录，和记忆目录并列；历史索引落在 `projects/<project_id>/history/index.sqlite`。bot 与记忆的格式是人类可读的 JSON / JSONL / Markdown，便于排查和手动修复；写入一律原子，读的时候容忍半行（截断的最后一行丢弃）。除这个索引之外没有数据库，也没有跨进程锁：一个 bot 只在一个 GUI 进程里跑。
+**存储。** inbox、timers、run 记录、pending 权限都落在项目目录下的 `bot/` 子目录，和记忆目录并列；原始历史不另存，就是已有的 chat 文档。bot 与记忆的格式是人类可读的 JSON / JSONL / Markdown，便于排查和手动修复；写入一律原子，读的时候容忍半行（截断的最后一行丢弃）。没有数据库，也没有跨进程锁：一个 bot 只在一个 GUI 进程里跑。
 
 **索引不是真相。** 真相是 transcript：索引可以按项目重建——删库、重扫、重灌，重建期间只是查得慢，不会丢东西。索引文件权限 0600，和记忆文件一致；它进备份与否都无所谓，反正从 transcript 就能长回来。
 
@@ -322,7 +329,7 @@ sequenceDiagram
 - 一个项目一个 bot，列在侧栏顶部的 Bots 区。
 - bot chat 顶部的原生项目看板（进行中 / 等你 / 完成 / 异常）与侧栏状态副标题。
 - 十二个会话工具，全部带项目作用域校验。
-- 原始历史检索层：SQLite FTS5、`history_search`、引用（chat + message）。
+- 原始历史检索层：直接检索 chat 文档，`history_search`、引用（chat + message）。
 - 全局用户记忆 + 项目记忆，8 KiB core 上限，显式 remember 直写；提炼候选放 v1.1 且默认关。
 - Goals 作为一等对象，含计划、进度、关联 chat 或 run。
 - inbox / outbox / follow-up timer，事件回流与去重合并。
@@ -351,7 +358,7 @@ sequenceDiagram
 
 | 阶段 | 范围 | 出口条件 |
 |---|---|---|
-| v1 | 一个项目 bot、看板、十二个会话工具、原始历史检索（SQLite FTS5、`history_search`、引用）、两层记忆、Goals、inbox/outbox/follow-up、事件回流 | 一个真实项目上连续一周不出现重复唤醒与丢事件；看板状态与 chat 实际状态一致；`history_search` 的回答都能定位到 chat 和 message |
+| v1 | 一个项目 bot、看板、十二个会话工具、原始历史检索（chat 文档检索、`history_search`、引用）、两层记忆、Goals、inbox/outbox/follow-up、事件回流 | 一个真实项目上连续一周不出现重复唤醒与丢事件；看板状态与 chat 实际状态一致；`history_search` 的回答都能定位到 chat 和 message |
 | v1.1 | 多角色 bot（管理、研究、review）；schedule 与项目简报；turn 后候选提炼（默认关，只进 pending）；Goal 与 chat 自动推进；更多事件源（CI、git、review） | 多 bot 的作用域与记忆隔离不出错；schedule 不产生噪音投诉 |
 | v2 | 记忆整理与反思；Nowledge 式图视图（价值是读得少——token 少约 38%，不是召回更准，也不替代原文）；主动建议；安静时段；bot 协作；真正常驻（脱离 GUI） | 整理后的记忆可以回滚；常驻进程的事件投递与 GUI 在时语义一致 |
 

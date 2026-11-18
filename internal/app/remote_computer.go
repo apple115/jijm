@@ -186,80 +186,6 @@ func (q *remoteComputerFrameQueue) close() {
 	}
 }
 
-// remoteComputerView is the picture's zoom and pan for one watch. Input maps
-// through the same geometry as the local mirror, but the numbers belong to
-// this panel: the local mirror's state never sees a host picture.
-type remoteComputerView struct {
-	frameW, frameH int
-	view           ui.Rect
-	viewBox        ui.Rect
-	zoom           float32
-	panX, panY     float32
-	drag           bool
-	dragMoved      bool
-	dragButton     int
-	dragClicks     int
-	downX, downY   float32
-	lastX, lastY   float32
-}
-
-func (v *remoteComputerView) reset() {
-	v.frameW, v.frameH = 0, 0
-	v.view, v.viewBox = ui.Rect{}, ui.Rect{}
-	v.resetView()
-}
-
-func (v *remoteComputerView) resetView() {
-	v.zoom = 1
-	v.panX, v.panY = 0, 0
-	v.drag, v.dragMoved = false, false
-	v.dragButton, v.dragClicks = 0, 0
-	v.downX, v.downY = 0, 0
-	v.lastX, v.lastY = 0, 0
-}
-
-func (v *remoteComputerView) constrain(w, h float32) {
-	if v.zoom <= 0 {
-		v.zoom = 1
-	}
-	fit := computerFitRect(w, h, v.frameW, v.frameH)
-	bx, by := max(0, (fit.W*v.zoom-w)/2), max(0, (fit.H*v.zoom-h)/2)
-	v.panX = min(bx, max(-bx, v.panX))
-	v.panY = min(by, max(-by, v.panY))
-}
-
-func (v *remoteComputerView) zoomAt(w, h, x, y, factor float32) {
-	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
-		return
-	}
-	before := v.zoom
-	if before < 1 {
-		before = 1
-	}
-	v.zoom = min(computerMaxZoom, max(1, before*factor))
-	ratio := v.zoom / before
-	v.panX = (v.panX-(x-w/2))*ratio + x - w/2
-	v.panY = (v.panY-(y-h/2))*ratio + y - h/2
-	v.constrain(w, h)
-}
-
-func (v *remoteComputerView) inputPicture() ui.Rect {
-	if v.viewBox.W > 0 && v.viewBox.H > 0 {
-		return v.pictureRect(v.viewBox.W, v.viewBox.H)
-	}
-	return v.view
-}
-
-func (v *remoteComputerView) pictureRect(w, h float32) ui.Rect {
-	fit := computerFitRect(w, h, v.frameW, v.frameH)
-	zoom := v.zoom
-	if zoom < 1 {
-		zoom = 1
-	}
-	iw, ih := fit.W*zoom, fit.H*zoom
-	return ui.Rect{X: (w-iw)/2 + v.panX, Y: (h-ih)/2 + v.panY, W: iw, H: ih}
-}
-
 // remoteComputerState is the remote Computer tab's projection. It lives on
 // the UI thread; the request queue and the decoder goroutine report back
 // through a.submit.
@@ -298,7 +224,7 @@ type remoteComputerState struct {
 	bitmap     *ui.Bitmap
 	wantFocus  bool
 
-	view remoteComputerView
+	view computerViewport
 
 	// gen invalidates a list reply from an older open of the tab.
 	gen int

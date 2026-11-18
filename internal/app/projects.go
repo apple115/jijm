@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 const (
@@ -266,18 +267,7 @@ func MatchRun(p Project, r Run) bool {
 // pathWithin reports whether child is root or below it. Both paths are
 // absolute paths on the target machine.
 func pathWithin(root, child string) bool {
-	if root == "" || child == "" {
-		return false
-	}
-	root = filepath.Clean(root)
-	child = filepath.Clean(child)
-	if root == child {
-		return true
-	}
-	if root == string(filepath.Separator) {
-		return strings.HasPrefix(child, root)
-	}
-	return strings.HasPrefix(child, root+string(filepath.Separator))
+	return host.PathWithin(root, child)
 }
 
 // ProjectPrompt is appended to the supervisor prompt while a project is

@@ -1,14 +1,20 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
+
+func appGitHubSnapshot(a *App, projectID, repo string) (remote.GitHubSnapshotResult, error) {
+	return a.Host().GitHub().Snapshot(context.Background(), host.ProjectRef{ProjectID: projectID}, repo)
+}
 
 const (
 	testHostGH  = "/opt/homebrew/bin/gh"
@@ -100,7 +106,7 @@ func TestMobileGitHubSnapshotProjection(t *testing.T) {
 	exec := githubSnapshotExec("")
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +190,7 @@ func TestMobileGitHubSnapshotProjectRoot(t *testing.T) {
 		}
 	}}
 
-	snap, err := a.GitHubSnapshot("proj-1", "")
+	snap, err := appGitHubSnapshot(a, "proj-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +228,7 @@ func TestMobileGitHubSnapshotGHMissing(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +278,7 @@ func TestMobileGitHubSnapshotNotLoggedIn(t *testing.T) {
 		}
 	}}
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +314,7 @@ func TestMobileGitHubSnapshotNoRemote(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,14 +345,14 @@ func TestMobileGitHubSnapshotInvalidRepo(t *testing.T) {
 	a.execOverride = exec
 
 	for _, repo := range []string{"/elsewhere/repo", "../repo", "repoA"} {
-		if _, err := a.GitHubSnapshot("proj-1", repo); !errors.Is(err, remote.ErrGitRepoInvalid) {
+		if _, err := appGitHubSnapshot(a, "proj-1", repo); !errors.Is(err, remote.ErrGitRepoInvalid) {
 			t.Fatalf("repo %q err = %v, want ErrGitRepoInvalid", repo, err)
 		}
 	}
 	if len(exec.specs) != 0 {
 		t.Fatalf("validation ran commands for a rejected path: %+v", exec.specs)
 	}
-	if _, err := a.GitHubSnapshot("missing", ""); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appGitHubSnapshot(a, "missing", ""); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("unknown project err = %v", err)
 	}
 }
@@ -397,7 +403,7 @@ func TestMobileGitHubSnapshotRemoteTargetUsesBareTools(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +453,7 @@ func TestMobileGitHubSnapshotRemoteToolMissing(t *testing.T) {
 	}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+	snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 	if err != nil {
 		t.Fatalf("a missing remote gh became a transport error: %v", err)
 	}
@@ -484,7 +490,7 @@ func TestMobileGitHubSnapshotRemoteGitMissing(t *testing.T) {
 	}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "")
+	snap, err := appGitHubSnapshot(a, "proj-1", "")
 	if err != nil {
 		t.Fatalf("a missing remote git became a transport error: %v", err)
 	}
@@ -508,7 +514,7 @@ func TestMobileGitHubSnapshotLocalGitMissing(t *testing.T) {
 	a.execOverride = exec
 
 	for _, repo := range []string{"", "/work/repoA"} {
-		snap, err := a.GitHubSnapshot("proj-1", repo)
+		snap, err := appGitHubSnapshot(a, "proj-1", repo)
 		if err != nil {
 			t.Fatalf("repo %q: %v, want a fatal result", repo, err)
 		}
@@ -542,7 +548,7 @@ func TestMobileGitHubSnapshotProjectUnreadable(t *testing.T) {
 	}}
 	a.execOverride = exec
 
-	snap, err := a.GitHubSnapshot("proj-1", "")
+	snap, err := appGitHubSnapshot(a, "proj-1", "")
 	if err != nil {
 		t.Fatalf("an unreadable project became a transport error: %v", err)
 	}
@@ -575,7 +581,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
 			}
 		}}
-		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -602,7 +608,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
 			}
 		}}
-		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -629,7 +635,7 @@ func TestMobileGitHubSnapshotHostTextNeverNamesThisMac(t *testing.T) {
 				return hc.ExecResult{Code: testCode(1), Stderr: "unexpected: " + line}
 			}
 		}}
-		snap, err := a.GitHubSnapshot("proj-1", "/work/repoA")
+		snap, err := appGitHubSnapshot(a, "proj-1", "/work/repoA")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -648,7 +654,7 @@ func TestMobileGitHubSnapshotSectionErrorsStayIndependent(t *testing.T) {
 	a := remoteGitTestApp(t)
 	a.execOverride = githubSnapshotExec("checks backend down")
 
-	snap, err := a.GitHubSnapshot("proj-1", "")
+	snap, err := appGitHubSnapshot(a, "proj-1", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func gitRunnerFor(exec execCaller) git.Runner {
 // wire, for every domain. Its resolver posts a project lookup to the UI
 // thread, so the server can call it from a connection goroutine; Files reads
 // this host's own disk, because a server has no machine.exec caller of its own.
-func (a *App) Host() *host.LocalHost {
+func (a *App) Host() host.Host {
 	return host.NewLocalHost("local", nil, a.resolveHostGitTarget, host.Caps{}).
 		WithGitHub(a.hostGitHubDeps()).
 		WithTerminal(hostTerminalConnector{app: a})
@@ -234,26 +234,17 @@ func fetchGitHost(ctx context.Context, g host.Git, ref host.ProjectRef, repo str
 		data.Err = status.Error
 	}
 	if worktrees, err := g.Worktrees(ctx, ref, repo); err == nil && worktrees.Error == "" {
-		for _, w := range worktrees.Worktrees {
-			data.Worktrees = append(data.Worktrees, git.Worktree{
-				Path: w.Path, Head: w.Head, Branch: w.Branch, Detached: w.Detached,
-				Bare: w.Bare, Locked: w.Locked, Prunable: w.Prunable, Main: w.Main,
-			})
-		}
+		data.Worktrees = append(data.Worktrees, worktrees.Worktrees...)
 	}
 	if branches, err := g.Branches(ctx, ref, repo); err == nil && branches.Error == "" {
-		for _, b := range branches.Branches {
-			data.Branches = append(data.Branches, git.Branch{
-				Name: b.Name, Current: b.Current, Upstream: b.Upstream,
-			})
-		}
+		data.Branches = append(data.Branches, branches.Branches...)
 	}
 	return data
 }
 
 // gitStatusFromHost maps a host status result into the panel's status.
 func gitStatusFromHost(res host.StatusResult) git.Status {
-	status := git.Status{
+	return git.Status{
 		Branch:       res.Branch,
 		Upstream:     res.Upstream,
 		UpstreamGone: res.UpstreamGone,
@@ -264,16 +255,13 @@ func gitStatusFromHost(res host.StatusResult) git.Status {
 		Changed:      res.Changed,
 		Untracked:    res.Untracked,
 		Truncated:    res.Truncated,
+		Entries:      append([]git.Entry(nil), res.Entries...),
 	}
-	for _, entry := range res.Entries {
-		status.Entries = append(status.Entries, git.Entry(entry))
-	}
-	return status
 }
 
 // gitDiffFromHost maps one host text block into the panel's diff.
 func gitDiffFromHost(text host.Text) git.Diff {
-	return git.Diff{Text: text.Text, Truncated: text.Truncated, Note: text.Note}
+	return text
 }
 
 // gitFileDiffFromHost maps one host file diff into the panel's diff. The
@@ -286,21 +274,14 @@ func gitFileDiffFromHost(res host.FileDiffResult, entry git.Entry, err error) (g
 	if path == "" {
 		path = entry.Path
 	}
-	fd := git.FileDiff{
-		Path:      path,
-		Untracked: res.Untracked,
-		Staged:    gitDiffFromHost(res.Staged),
-		Work:      gitDiffFromHost(res.Work),
-		Truncated: res.Truncated,
-	}
-	for _, u := range res.UntrackedEntries {
-		fd.UntrackedEntries = append(fd.UntrackedEntries, git.UntrackedEntry{
-			Path: u.Path,
-			Dir:  u.Dir,
-			Diff: gitDiffFromHost(u.Diff),
-		})
-	}
-	return fd, res.Error
+	return git.FileDiff{
+		Path:             path,
+		Untracked:        res.Untracked,
+		Staged:           res.Staged,
+		Work:             res.Work,
+		UntrackedEntries: append([]git.UntrackedEntry(nil), res.UntrackedEntries...),
+		Truncated:        res.Truncated,
+	}, res.Error
 }
 
 // gitCommitDiffFromHost maps one host commit patch into the panel's diff.

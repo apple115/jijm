@@ -364,11 +364,11 @@ func (a *App) computerToolZoom(ctx context.Context, args map[string]any, zoomOut
 			atX = picture.X + float32(x)*picture.W
 			atY = picture.Y + float32(y)*picture.H
 		}
-		scratch := computerPanelState{
+		scratch := computerViewport{
 			frameW: view.frameW, frameH: view.frameH,
 			zoom: view.zoom, panX: view.panX, panY: view.panY,
 		}
-		scratch.computerZoomAt(view.boxW, view.boxH, atX, atY, float32(factor))
+		scratch.zoomAt(view.boxW, view.boxH, atX, atY, float32(factor))
 		if scratch.zoom <= 1 {
 			scratch.zoom, scratch.panX, scratch.panY = 1, 0, 0
 		}
@@ -397,16 +397,16 @@ func (a *App) computerToolMove(ctx context.Context, args map[string]any) (map[st
 	}
 	frameW, frameH := computerToolFrameSize(manager)
 	view, err := a.computerToolView(ctx, frameW, frameH, func(p *computerPanelState, view computerViewState) {
-		scratch := computerPanelState{
+		scratch := computerViewport{
 			frameW: view.frameW, frameH: view.frameH,
 			zoom: view.zoom, panX: view.panX, panY: view.panY,
 		}
-		picture := scratch.computerPictureRect(view.boxW, view.boxH)
+		picture := scratch.pictureRect(view.boxW, view.boxH)
 		// Positive dx moves the view right over the frame, so the picture
 		// itself shifts left by the same fraction of its drawn width.
 		scratch.panX -= float32(dx) * picture.W
 		scratch.panY -= float32(dy) * picture.H
-		scratch.computerConstrain(view.boxW, view.boxH)
+		scratch.constrain(view.boxW, view.boxH)
 		p.zoom, p.panX, p.panY = scratch.zoom, scratch.panX, scratch.panY
 	})
 	if err != nil {

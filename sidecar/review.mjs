@@ -1,6 +1,5 @@
 // One explicit Review request per process. This does not import the supervisor
 // or accept its turns, settings, tools, plugins, resume IDs or working directory.
-import { createHash } from "node:crypto";
 
 const MAX_INPUT_BYTES = 4 * 1024 * 1024 + 4096;
 const MAX_RESULT_BYTES = 1024 * 1024;
@@ -29,72 +28,8 @@ Return structured explanations of before/after behavior separately from actionab
 Evidence uses snapshotID and fileID exactly as supplied, the selected old/new path, 1-based inclusive source lines, and a zero-based hunk index (-1 for complete captured source outside displayed hunks). Use old-side evidence for deleted code. Do not cite binary, incomplete, omitted, or absent versions. Explanations and findings each need evidenceIDs referencing the evidence array. Never compute hashes; the host attaches and verifies them.
 Account for every snapshot file in coverage.reviewedFileIDs or coverage.omitted, without overlap. Only files with complete old/new text and complete patches and no omission/binary flag can be reviewed. Preserve all snapshot collection omissions. Partial analysis and errors require coverage.complete=false. Empty findings means only that no supported finding was produced within the stated coverage. No relationships or fixes are requested.`;
 
-const hash = text => createHash("sha256").update(text).digest("hex");
 const sameTask = (a, b) => a && b && a.id === b.id && a.snapshotID === b.snapshotID && a.generation === b.generation && ["projectID", "chatID", "machine", "repo", "worktree"].every(key => a.owner?.[key] === b.owner?.[key]);
 class ReviewValidationError extends Error {}
-
-// Independent schema validation also covers fake/old SDKs that return malformed
-// structured_output despite the requested output format.
-function validate(value, spec, location = "result") {
-  if (spec.enum) {
-    if (!spec.enum.includes(value)) throw new ReviewValidationError(`${location} has an invalid value`);
-  } else if (spec.type === "object") {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new ReviewValidationError(`${location} must be an object`);
-    if (Object.keys(value).some(key => !Object.hasOwn(spec.properties, key))) throw new ReviewValidationError(`${location} has an unknown field`);
-    for (const [key, child] of Object.entries(spec.properties)) validate(value[key], child, `${location}.${key}`);
-  } else if (spec.type === "array") {
-    if (!Array.isArray(value) || value.length > 1024) throw new ReviewValidationError(`${location} must be a bounded array`);
-    value.forEach((item, index) => validate(item, spec.items, `${location}[${index}]`));
-  } else if (spec.type === "integer") {
-    if (!Number.isSafeInteger(value)) throw new ReviewValidationError(`${location} must be an integer`);
-  } else if (typeof value !== spec.type) {
-    throw new ReviewValidationError(`${location} must be ${spec.type}`);
-  }
-}
-
-function materialize(output, request) {
-  validate(output, schema);
-  if (output.snapshotID !== request.snapshot.id) throw new ReviewValidationError("analysis returned another snapshot");
-  const evidence = output.evidence.map(ref => {
-    if (ref.snapshotID !== request.snapshot.id) throw new ReviewValidationError("evidence returned another snapshot");
-    const file = request.snapshot.files.find(file => file.id === ref.fileID);
-    const version = file?.[ref.side];
-    if (file?.omission || version?.omission || !version?.complete || version.binary || !version.path || version.path !== ref.path || version.hash !== hash(version.content)) {
-      throw new ReviewValidationError("evidence does not match complete captured text");
-    }
-    const lines = version.content.replace(/\n$/, "").split("\n");
-    if (!version.content || ref.startLine < 1 || ref.endLine < ref.startLine || ref.endLine > lines.length) {
-      throw new ReviewValidationError("evidence lines are outside captured text");
-    }
-    if (ref.hunk < -1 || ref.hunk >= (file.hunks?.length || 0)) throw new ReviewValidationError("evidence has an invalid hunk");
-    if (ref.hunk >= 0) {
-      const hunk = file.hunks[ref.hunk];
-      const start = ref.side === "old" ? hunk.oldStart : hunk.newStart;
-      const count = ref.side === "old" ? hunk.oldLines : hunk.newLines;
-      if (count < 1 || ref.startLine < start || ref.endLine - start >= count) throw new ReviewValidationError("evidence is outside its hunk");
-    }
-    return {
-      ...ref, comparisonPart: request.snapshot.request.mode, contentHash: version.hash,
-      excerptHash: hash(lines.slice(ref.startLine - 1, ref.endLine).join("\n")),
-    };
-  });
-  const { snapshotID: _, ...body } = output;
-  return { schemaVersion: 1, task: request.task, ...body, evidence };
-}
-
-function inputRequest(cmd) {
-  const request = cmd.request;
-  const task = request?.task, snapshot = request?.snapshot;
-  if (!task?.id || !snapshot?.id || task.snapshotID !== snapshot.id || !Number.isSafeInteger(task.generation) || task.generation < 0 ||
-      !sameTask(task, { ...task, owner: snapshot.request?.owner }) || !task.owner?.projectID || !task.owner.repo || !task.owner.worktree ||
-      !["workspace", "staged", "commit", "range"].includes(snapshot.request?.mode) || !Array.isArray(snapshot.files) || snapshot.files.length < 1 || snapshot.files.length > 512) {
-    throw new ReviewValidationError("invalid frozen review request");
-  }
-  if (cmd.model != null && (typeof cmd.model !== "string" || cmd.model.length > 256)) throw new ReviewValidationError("invalid review model");
-  if (cmd.effort && !["low", "medium", "high", "xhigh", "max"].includes(cmd.effort)) throw new ReviewValidationError("invalid review effort");
-  if (!Number.isSafeInteger(cmd.timeoutMS) || cmd.timeoutMS < 1) throw new ReviewValidationError("invalid review timeout");
-  return request;
-}
 
 function optionsFor(cmd, abortController) {
   const deny = ["Bash", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Agent", "Task", "WebFetch", "WebSearch", "NotebookEdit", "Skill", "mcp__*"];
@@ -151,7 +86,10 @@ async function start(cmd) {
   if (started) return;
   started = true;
   try {
-    request = inputRequest(cmd);
+    request = cmd.request;
+    if (!request?.task || !request?.snapshot || !Number.isSafeInteger(cmd.timeoutMS) || cmd.timeoutMS < 1) {
+      throw new ReviewValidationError("invalid frozen review request");
+    }
     timer = setTimeout(() => finish("error", { error: "Review analysis timed out; no result was applied" }), cmd.timeoutMS);
     let sdk;
     try { sdk = await import("@anthropic-ai/claude-agent-sdk"); }
@@ -194,7 +132,7 @@ async function start(cmd) {
         }
         if (!initialized) throw new ReviewValidationError("Review SDK never confirmed its no-tool boundary");
         if (!message.structured_output) throw new ReviewValidationError("Review SDK returned no structured analysis");
-        finish("result", { result: materialize(message.structured_output, request) });
+        finish("result", { result: message.structured_output });
         return;
       }
     }

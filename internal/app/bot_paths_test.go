@@ -31,18 +31,12 @@ func TestBotSettingsPathsHonorSettingsOverride(t *testing.T) {
 	if want := filepath.Join(root, "bot", "projects", "12345678"); paths.BotRoot != want {
 		t.Fatalf("bot root %q, want %q", paths.BotRoot, want)
 	}
-	if want := filepath.Join(root, "memory", "projects", "12345678", "history", "index.sqlite"); paths.HistoryIndex != want {
-		t.Fatalf("history index %q, want %q", paths.HistoryIndex, want)
-	}
 
 	if got, err := BotMemoryRoot(); err != nil || got != paths.MemoryRoot {
 		t.Fatalf("BotMemoryRoot %q %v", got, err)
 	}
 	if got, err := BotRuntimeRoot("12345678"); err != nil || got != paths.BotRoot {
 		t.Fatalf("BotRuntimeRoot %q %v", got, err)
-	}
-	if got, err := HistoryIndexPath("12345678"); err != nil || got != paths.HistoryIndex {
-		t.Fatalf("HistoryIndexPath %q %v", got, err)
 	}
 
 	// The local document directory the app already opens derives from the
@@ -63,8 +57,5 @@ func TestBotSettingsPathsRejectsUnsafeProjectID(t *testing.T) {
 	}
 	if _, err := BotRuntimeRoot(".."); err == nil {
 		t.Fatal("BotRuntimeRoot accepted ..")
-	}
-	if _, err := HistoryIndexPath("a/b"); err == nil {
-		t.Fatal("HistoryIndexPath accepted a path separator")
 	}
 }

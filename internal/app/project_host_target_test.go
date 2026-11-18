@@ -386,7 +386,7 @@ func TestAppDirListListsHomeSortedAndFollowsSymlinks(t *testing.T) {
 	}
 
 	a := New("")
-	res, err := a.DirList("")
+	res, err := a.Host().Files().DirList(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func TestAppDirListListsHomeSortedAndFollowsSymlinks(t *testing.T) {
 	}
 
 	for _, bad := range []string{"relative/dir", "/tmp/\x00x"} {
-		if _, err := a.DirList(bad); !errors.Is(err, remote.ErrFileInvalid) {
+		if _, err := a.Host().Files().DirList(context.Background(), bad); !errors.Is(err, remote.ErrFileInvalid) {
 			t.Fatalf("DirList(%q) error = %v, want ErrFileInvalid", bad, err)
 		}
 	}
@@ -424,7 +424,7 @@ func TestAppDirListCapsEntries(t *testing.T) {
 		}
 	}
 	a := New("")
-	res, err := a.DirList(dir)
+	res, err := a.Host().Files().DirList(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

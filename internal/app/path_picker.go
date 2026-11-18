@@ -2,16 +2,14 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/hc"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -176,155 +174,21 @@ func pickerStartPath(ctx context.Context, exec execCaller, on, value string) (st
 	return remoteHome(ctx, exec, on)
 }
 
-// parseDirEntries reads ls -1Ap's or -1ApL's answer. Names ending in "/"
-// are directories; the slash is dropped for display. Every entry shows,
-// hidden ones included, sorted by name.
-func parseDirEntries(result hc.ExecResult, err error) ([]pathEntry, error) {
-	if err != nil {
-		return nil, err
-	}
-	if result.TimedOut {
-		return nil, errors.New("列出目录超时")
-	}
-	if result.Code == nil {
-		return nil, errors.New("ls 未返回退出码")
-	}
-	if *result.Code != 0 {
-		if msg := strings.TrimSpace(result.Stderr); msg != "" {
-			return nil, fmt.Errorf("ls 退出 %d: %s", *result.Code, msg)
-		}
-		return nil, fmt.Errorf("ls 退出 %d", *result.Code)
-	}
-
-	entries := make([]pathEntry, 0, strings.Count(result.Stdout, "\n")+1)
-	for _, line := range strings.Split(result.Stdout, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
-		}
-		dir := strings.HasSuffix(line, "/")
-		name := strings.TrimSuffix(line, "/")
-		if name == "" {
-			continue
-		}
-		entries = append(entries, pathEntry{Name: name, Dir: dir})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	return entries, nil
-}
-
 // listPathDir lists one absolute directory on the target machine through
-// hc, never through this process's filesystem.
-//
-// ls -p marks a real directory with a trailing slash but leaves a symlink
-// to one unmarked, so a second listing follows links to tell the two
-// apart. Following links also hides a symlink that points nowhere (BSD ls),
-// so the plain listing is the one returned and the followed listing only
-// upgrades entries it still shows; if following fails, the plain answer
-// stands on its own.
+// host.Files().DirList (backed by hcFilesRunner), never through this
+// process's filesystem.
 func listPathDir(ctx context.Context, exec execCaller, on, path string) ([]pathEntry, error) {
-	if err := checkPathDir(ctx, exec, on, path); err != nil {
+	h := host.NewLocalHost(on, nil, nil, host.Caps{}).
+		WithFiles(hcFilesRunner{exec: exec, timeout: readTimeout})
+	res, err := h.Files().DirList(ctx, path)
+	if err != nil {
 		return nil, err
 	}
-	result, err := exec.Exec(ctx, hc.ExecSpec{
-		On:   on,
-		Argv: []string{"ls", "-1Ap", "--", path},
-	})
-	entries, err := parseDirEntries(result, err)
-	if err != nil {
-		return nil, filesListingError(err)
-	}
-
-	// Only an entry ls left unmarked can be a symlink to a directory, so
-	// an empty or all-directory listing needs no second run.
-	unmarked := false
-	for _, entry := range entries {
-		if !entry.Dir {
-			unmarked = true
-			break
-		}
-	}
-	if !unmarked {
-		return entries, nil
-	}
-
-	result, err = exec.Exec(ctx, hc.ExecSpec{
-		On:   on,
-		Argv: []string{"ls", "-1ApL", "--", path},
-	})
-	followed, ferr := parseDirEntries(result, err)
-	if ferr != nil {
-		return entries, nil
-	}
-	dirs := make(map[string]struct{}, len(followed))
-	for _, entry := range followed {
-		if entry.Dir {
-			dirs[entry.Name] = struct{}{}
-		}
-	}
-	for i := range entries {
-		if _, ok := dirs[entries[i].Name]; ok {
-			entries[i].Dir = true
-		}
+	entries := make([]pathEntry, 0, len(res.Entries))
+	for _, entry := range res.Entries {
+		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir})
 	}
 	return entries, nil
-}
-
-// checkPathDir proves path is a directory before its contents are listed.
-// `ls` also succeeds and prints a regular file's name, so the listing alone
-// says nothing about the operand's type. `test -d` is silent on success;
-// unexpected output means the check did not run as a plain directory probe,
-// so the answer is not trusted. When the operand is not a directory, ls is
-// given a trailing separator so it names the reason: a file reports Not a
-// directory, a missing path No such file or directory.
-func checkPathDir(ctx context.Context, exec execCaller, on, path string) error {
-	result, err := exec.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"test", "-d", path}})
-	if err != nil {
-		return err
-	}
-	switch {
-	case result.TimedOut:
-		return errors.New("检查目录超时")
-	case result.Code == nil:
-		return errors.New("test 未返回退出码")
-	case strings.TrimSpace(result.Stdout) != "" || strings.TrimSpace(result.Stderr) != "":
-		return errors.New("无法确认路径是目录")
-	case *result.Code == 0:
-		return nil
-	}
-	result, err = exec.Exec(ctx, hc.ExecSpec{On: on, Argv: []string{"ls", "-1Ap", "--", dirListingOperand(path)}})
-	if err != nil {
-		return err
-	}
-	if _, lerr := parseDirEntries(result, err); lerr != nil {
-		return filesListingError(lerr)
-	}
-	return errors.New("路径不是目录")
-}
-
-// dirListingOperand adds the trailing separator that makes ls require a
-// directory. The root already has one.
-func dirListingOperand(path string) string {
-	if strings.HasSuffix(path, "/") {
-		return path
-	}
-	return path + "/"
-}
-
-// filesListingError names the common reasons ls cannot list a directory, so
-// a path that does not exist or cannot be read says so plainly.
-func filesListingError(err error) error {
-	msg := err.Error()
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "no such file or directory"):
-		return fmt.Errorf("路径不存在：%s", msg)
-	case strings.Contains(lower, "permission denied"):
-		return fmt.Errorf("没有访问权限：%s", msg)
-	case strings.Contains(lower, "not a directory"):
-		return fmt.Errorf("路径不是目录：%s", msg)
-	}
-	return err
 }
 
 // pickerMachineLabel names the picker's target the way the forms do:

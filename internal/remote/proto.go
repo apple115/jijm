@@ -1149,6 +1149,12 @@ type welcomeMessage struct {
 	V      int    `json:"v"`
 	SNonce string `json:"s_nonce"`
 	Proof  string `json:"proof"`
+	// Streams says this host carries several logical connections on one QUIC
+	// connection, one per stream. It is a host capability, not a protocol
+	// version: a host that omits it is an older one, and the client then opens
+	// one connection per logical connection exactly as before. Older clients
+	// ignore the field.
+	Streams bool `json:"streams,omitempty"`
 }
 
 func errorCode(err error) string {

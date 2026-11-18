@@ -456,15 +456,7 @@ func githubChecksFromHost(checks []remote.GitHubCheck) []githubpkg.Check {
 	if len(checks) == 0 {
 		return nil
 	}
-	out := make([]githubpkg.Check, 0, len(checks))
-	for _, check := range checks {
-		out = append(out, githubpkg.Check{
-			Name: check.Name, State: check.State, Bucket: check.Bucket,
-			Event: check.Event, Workflow: check.Workflow, Branch: check.Branch,
-			Link: check.Link,
-		})
-	}
-	return out
+	return append([]githubpkg.Check(nil), checks...)
 }
 
 func githubRunsFromHost(runs []remote.GitHubRun) []githubpkg.WorkflowRun {

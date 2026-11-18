@@ -82,13 +82,3 @@ func (a *App) panelGitHubDeps() host.GitHubDeps {
 		Timeout: githubCommandTimeout,
 	}
 }
-
-// GitHubSnapshot is the host half of github.snapshot: the project path is
-// resolved on this host, and repo, when set, must be an absolute repository
-// root under that project. The response shape is the host result itself, so
-// there is no second mapping to drift.
-func (a *App) GitHubSnapshot(projectID, repo string) (remote.GitHubSnapshotResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), githubLoadTimeout)
-	defer cancel()
-	return a.Host().GitHub().Snapshot(ctx, host.ProjectRef{ProjectID: projectID}, repo)
-}

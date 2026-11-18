@@ -269,11 +269,8 @@ func (g localGit) Worktrees(ctx context.Context, project ProjectRef, repo string
 		result.Error = err.Error()
 		return result, nil
 	}
-	for _, w := range worktrees {
-		result.Worktrees = append(result.Worktrees, Worktree{
-			Path: w.Path, Head: w.Head, Branch: w.Branch, Detached: w.Detached,
-			Bare: w.Bare, Locked: w.Locked, Prunable: w.Prunable, Main: w.Main,
-		})
+	if len(worktrees) > 0 {
+		result.Worktrees = worktrees
 	}
 	return result, nil
 }
@@ -291,10 +288,8 @@ func (g localGit) Branches(ctx context.Context, project ProjectRef, repo string)
 		result.Error = err.Error()
 		return result, nil
 	}
-	for _, b := range branches {
-		result.Branches = append(result.Branches, Branch{
-			Name: b.Name, Current: b.Current, Upstream: b.Upstream,
-		})
+	if len(branches) > 0 {
+		result.Branches = branches
 	}
 	return result, nil
 }
@@ -319,7 +314,7 @@ func (g localGit) FileDiff(ctx context.Context, project ProjectRef, repo string,
 	}
 	working := git.New(runner, target.On, target.Cwd)
 	working.ContextLines = clampContext(contextLines)
-	fd, diffErr := working.FileDiff(ctx, git.Entry(entry))
+	fd, diffErr := working.FileDiff(ctx, entry)
 	result := fileDiffResult(fd)
 	if diffErr != nil {
 		result.Error = diffErr.Error()
@@ -363,21 +358,14 @@ func (g localGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo str
 
 // fileDiffResult maps one git.FileDiff onto the host shape.
 func fileDiffResult(fd git.FileDiff) FileDiffResult {
-	result := FileDiffResult{
-		Path:      fd.Path,
-		Untracked: fd.Untracked,
-		Staged:    Text{Text: fd.Staged.Text, Truncated: fd.Staged.Truncated, Note: fd.Staged.Note},
-		Work:      Text{Text: fd.Work.Text, Truncated: fd.Work.Truncated, Note: fd.Work.Note},
-		Truncated: fd.Truncated,
+	return FileDiffResult{
+		Path:             fd.Path,
+		Untracked:        fd.Untracked,
+		Staged:           fd.Staged,
+		Work:             fd.Work,
+		UntrackedEntries: append([]UntrackedEntry(nil), fd.UntrackedEntries...),
+		Truncated:        fd.Truncated,
 	}
-	for _, u := range fd.UntrackedEntries {
-		result.UntrackedEntries = append(result.UntrackedEntries, UntrackedEntry{
-			Path: u.Path,
-			Dir:  u.Dir,
-			Diff: Text{Text: u.Diff.Text, Truncated: u.Diff.Truncated, Note: u.Diff.Note},
-		})
-	}
-	return result
 }
 
 // gitStatusAt is the status read shared by the project root and one
@@ -403,8 +391,8 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 		result.Changed = status.Changed
 		result.Untracked = status.Untracked
 		result.Truncated = status.Truncated
-		for _, entry := range status.Entries {
-			result.Entries = append(result.Entries, Entry(entry))
+		if len(status.Entries) > 0 {
+			result.Entries = status.Entries
 		}
 	}
 	if stat, statErr := working.DiffStat(ctx); statErr != nil {
@@ -412,7 +400,7 @@ func gitStatusAt(ctx context.Context, projectID string, runner git.Runner, on, c
 			first = statErr
 		}
 	} else {
-		result.Stat = Text{Text: stat.Text, Truncated: stat.Truncated, Note: stat.Note}
+		result.Stat = stat
 	}
 	if log, logErr := working.Log(ctx, clampLogLimit(limit)); logErr != nil {
 		if first == nil {
@@ -495,8 +483,9 @@ func resolvedRoot(on, root string) string {
 	return filepath.Clean(root)
 }
 
-// pathWithin reports whether child is root or below it.
-func pathWithin(root, child string) bool {
+// PathWithin reports whether child is root or below it. Both paths are
+// absolute paths on the target machine.
+func PathWithin(root, child string) bool {
 	if root == "" || child == "" {
 		return false
 	}
@@ -509,6 +498,10 @@ func pathWithin(root, child string) bool {
 		return strings.HasPrefix(child, root)
 	}
 	return strings.HasPrefix(child, root+string(filepath.Separator))
+}
+
+func pathWithin(root, child string) bool {
+	return PathWithin(root, child)
 }
 
 // ValidateGitRepo checks one requested repository against a project root and

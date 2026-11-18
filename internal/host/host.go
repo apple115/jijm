@@ -11,6 +11,8 @@ package host
 import (
 	"context"
 	"errors"
+
+	"jijm/internal/git"
 )
 
 // HostAPIVersion is the host interface version this client requires. A host
@@ -125,21 +127,12 @@ type Git interface {
 
 // Entry is one porcelain v1 status row. Orig is the previous path of a
 // rename or copy and is omitted otherwise.
-type Entry struct {
-	X    string `json:"x"`
-	Y    string `json:"y"`
-	Path string `json:"path"`
-	Orig string `json:"orig,omitempty"`
-}
+type Entry = git.Entry
 
 // Text is one block of Git output. Truncated says the text was cut before it
 // could exceed one protocol frame; Note explains an empty text that still has
 // something to say, as an untracked directory.
-type Text struct {
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
-	Note      string `json:"note,omitempty"`
-}
+type Text = git.Diff
 
 // CommitSummary is one row of the recent history. TimeMS is Unix
 // milliseconds, the wire's unit; the panel converts to seconds.
@@ -194,11 +187,7 @@ type FileDiffResult struct {
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A
 // directory has no patch: Dir is true and Diff.Note says why.
-type UntrackedEntry struct {
-	Path string `json:"path"`
-	Dir  bool   `json:"dir,omitempty"`
-	Diff Text   `json:"diff"`
-}
+type UntrackedEntry = git.UntrackedEntry
 
 // DiffResult is one commit's patch. Error carries the failed read's text, as
 // git.diff does for a file.
@@ -234,24 +223,11 @@ type ReposResult struct {
 
 // Worktree is one entry of git worktree list --porcelain. Main marks the
 // first one, which is the worktree a clone starts with.
-type Worktree struct {
-	Path     string `json:"path"`
-	Head     string `json:"head,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Detached bool   `json:"detached,omitempty"`
-	Bare     bool   `json:"bare,omitempty"`
-	Locked   bool   `json:"locked,omitempty"`
-	Prunable bool   `json:"prunable,omitempty"`
-	Main     bool   `json:"main,omitempty"`
-}
+type Worktree = git.Worktree
 
 // Branch is one local branch. Current marks the branch HEAD is on; Upstream
 // is its short upstream name, empty when the branch tracks nothing.
-type Branch struct {
-	Name     string `json:"name"`
-	Current  bool   `json:"current,omitempty"`
-	Upstream string `json:"upstream,omitempty"`
-}
+type Branch = git.Branch
 
 // WorktreesResult is every worktree of a repository, the main one first. A
 // failed command leaves the list empty and puts its text in Error; the panel

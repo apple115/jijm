@@ -32,8 +32,10 @@ export async function upgrade(path, headers = {}) {
   });
 }
 
-async function openSocket(room, role, headers = {}) {
-  const response = await upgrade(`/v1/${role}?room=${room}`, headers);
+async function openSocket(room, role, headers = {}, options = {}) {
+  const query = new URLSearchParams({ room });
+  if (typeof options.link === "string") query.set("link", options.link);
+  const response = await upgrade(`/v1/${role}?${query}`, headers);
   expect(response.status).toBe(101);
   const ws = track(response.webSocket);
   ws.accept();
@@ -47,8 +49,8 @@ export function connectHost(room, key = DEFAULT_HOST_KEY, headers = {}) {
   });
 }
 
-export function connectDevice(room, headers = {}) {
-  return openSocket(room, "device", headers);
+export function connectDevice(room, headers = {}, options = {}) {
+  return openSocket(room, "device", headers, options);
 }
 
 export function inbox(ws) {

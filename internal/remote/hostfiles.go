@@ -11,7 +11,7 @@ import (
 // answer, and only a fixture backend without a host keeps the legacy code.
 
 // hostFilesList serves files.list: one project-relative directory listing.
-func hostFilesList(c *conn, h *host.LocalHost, req request) {
+func hostFilesList(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Dir       string `json:"dir"`
@@ -33,7 +33,7 @@ func hostFilesList(c *conn, h *host.LocalHost, req request) {
 }
 
 // hostFilesRead serves files.read: one project-relative file's content.
-func hostFilesRead(c *conn, h *host.LocalHost, req request) {
+func hostFilesRead(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Path      string `json:"path"`
@@ -60,7 +60,7 @@ func hostFilesRead(c *conn, h *host.LocalHost, req request) {
 
 // hostDirList serves dir.list: one directory of the host's own filesystem for
 // a client choosing where a project will live.
-func hostDirList(c *conn, h *host.LocalHost, req request) {
+func hostDirList(c *conn, h host.Host, req request) {
 	var params struct {
 		Path string `json:"path"`
 	}

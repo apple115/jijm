@@ -84,36 +84,12 @@ type computerPanelState struct {
 	// next chat that opens the tab may claim it.
 	ownerChatID string
 
-	frameSeq       uint64
-	frameW, frameH int
+	frameSeq uint64
 	// lastFrame is when a new picture last arrived, so the panel can tell
 	// a quiet window from a stopped capture.
 	lastFrame time.Time
 	bitmap    *ui.Bitmap
-	// view is the picture in the mirror box's own coordinates, recorded
-	// by the last draw and used to map input: the letterboxed fit at zoom
-	// 1, and the zoomed, panned picture after.
-	view ui.Rect
-	// viewBox is the mirror box's own size, recorded by the last draw so
-	// input can zoom and clamp before the next draw.
-	viewBox ui.Rect
-
-	// zoom is 1 for the fitted view, up to computerMaxZoom; panX and panY
-	// shift the zoomed picture from centered, in the box's DIPs.
-	zoom float32
-	panX float32
-	panY float32
-	// A primary press at zoom > 1 becomes a pan once the pointer passes
-	// computerPanSlop; before that it is still a click, forwarded on
-	// release from where it pressed.
-	drag       bool
-	dragMoved  bool
-	dragButton int
-	dragClicks int
-	downX      float32
-	downY      float32
-	lastX      float32
-	lastY      float32
+	computerViewport
 
 	// goAsync and post are test seams. Production leaves them nil and uses
 	// a goroutine and App.submit.
@@ -264,24 +240,15 @@ func (a *App) selectComputerWindow(windowID uint32) {
 func (a *App) clearComputerPicture() {
 	p := &a.computer
 	p.frameSeq = 0
-	p.frameW, p.frameH = 0, 0
 	p.lastFrame = time.Time{}
 	p.bitmap = nil
-	p.view = ui.Rect{}
-	p.viewBox = ui.Rect{}
-	a.computerResetView()
+	p.reset()
 }
 
 // computerResetView returns the mirror to the fitted view: 1x, centered,
 // with no press in flight.
 func (a *App) computerResetView() {
-	p := &a.computer
-	p.zoom = 1
-	p.panX, p.panY = 0, 0
-	p.drag, p.dragMoved = false, false
-	p.dragButton, p.dragClicks = 0, 0
-	p.downX, p.downY = 0, 0
-	p.lastX, p.lastY = 0, 0
+	a.computer.resetView()
 }
 
 // computerPanelOwnedByActive reports whether the active chat may show and
@@ -1060,55 +1027,114 @@ func computerPointInBox(box ui.Rect, x, y float32) bool {
 	return box.W > 0 && box.H > 0 && x >= 0 && y >= 0 && x < box.W && y < box.H
 }
 
-// computerConstrain clamps the pan so no edge of the picture is dragged
-// inside the viewport; an axis with no overflow stays centered.
-func (p *computerPanelState) computerConstrain(w, h float32) {
-	if p.zoom <= 0 {
-		p.zoom = 1
-	}
-	fit := computerFitRect(w, h, p.frameW, p.frameH)
-	bx, by := max(0, (fit.W*p.zoom-w)/2), max(0, (fit.H*p.zoom-h)/2)
-	p.panX = min(bx, max(-bx, p.panX))
-	p.panY = min(by, max(-by, p.panY))
+// computerViewport holds the picture's zoom, pan, and drag state for a
+// mirrored window. Both the local and remote Computer panels use it so input
+// maps through identical geometry while keeping their states separate.
+type computerViewport struct {
+	frameW, frameH int
+	// view is the picture in the mirror box's own coordinates, recorded
+	// by the last draw and used to map input: the letterboxed fit at zoom
+	// 1, and the zoomed, panned picture after.
+	view ui.Rect
+	// viewBox is the mirror box's own size, recorded by the last draw so
+	// input can zoom and clamp before the next draw.
+	viewBox ui.Rect
+
+	// zoom is 1 for the fitted view, up to computerMaxZoom; panX and panY
+	// shift the zoomed picture from centered, in the box's DIPs.
+	zoom       float32
+	panX, panY float32
+	// A primary press at zoom > 1 becomes a pan once the pointer passes
+	// computerPanSlop; before that it is still a click, forwarded on
+	// release from where it pressed.
+	drag         bool
+	dragMoved    bool
+	dragButton   int
+	dragClicks   int
+	downX, downY float32
+	lastX, lastY float32
 }
 
-// computerZoomAt zooms the picture about the pointer, as image_preview's
+func (v *computerViewport) reset() {
+	v.frameW, v.frameH = 0, 0
+	v.view, v.viewBox = ui.Rect{}, ui.Rect{}
+	v.resetView()
+}
+
+func (v *computerViewport) resetView() {
+	v.zoom = 1
+	v.panX, v.panY = 0, 0
+	v.drag, v.dragMoved = false, false
+	v.dragButton, v.dragClicks = 0, 0
+	v.downX, v.downY = 0, 0
+	v.lastX, v.lastY = 0, 0
+}
+
+// constrain clamps the pan so no edge of the picture is dragged
+// inside the viewport; an axis with no overflow stays centered.
+func (v *computerViewport) constrain(w, h float32) {
+	if v.zoom <= 0 {
+		v.zoom = 1
+	}
+	fit := computerFitRect(w, h, v.frameW, v.frameH)
+	bx, by := max(0, (fit.W*v.zoom-w)/2), max(0, (fit.H*v.zoom-h)/2)
+	v.panX = min(bx, max(-bx, v.panX))
+	v.panY = min(by, max(-by, v.panY))
+}
+
+func (v *computerViewport) computerConstrain(w, h float32) {
+	v.constrain(w, h)
+}
+
+// zoomAt zooms the picture about the pointer, as image_preview's
 // zoomAt does, keeping the pixel beneath it fixed until an edge is reached.
-func (p *computerPanelState) computerZoomAt(w, h, x, y, factor float32) {
+func (v *computerViewport) zoomAt(w, h, x, y, factor float32) {
 	if factor <= 0 || math.IsNaN(float64(factor)) || math.IsInf(float64(factor), 0) {
 		return
 	}
-	before := p.zoom
+	before := v.zoom
 	if before < 1 {
 		before = 1
 	}
-	p.zoom = min(computerMaxZoom, max(1, before*factor))
-	ratio := p.zoom / before
-	p.panX = (p.panX-(x-w/2))*ratio + x - w/2
-	p.panY = (p.panY-(y-h/2))*ratio + y - h/2
-	p.computerConstrain(w, h)
+	v.zoom = min(computerMaxZoom, max(1, before*factor))
+	ratio := v.zoom / before
+	v.panX = (v.panX-(x-w/2))*ratio + x - w/2
+	v.panY = (v.panY-(y-h/2))*ratio + y - h/2
+	v.constrain(w, h)
 }
 
-// computerInputPicture is the picture input maps through now, computed
+func (v *computerViewport) computerZoomAt(w, h, x, y, factor float32) {
+	v.zoomAt(w, h, x, y, factor)
+}
+
+// inputPicture is the picture input maps through now, computed
 // from the box's last drawn size so a pan made between frames never maps
 // through the previous view.
-func (p *computerPanelState) computerInputPicture() ui.Rect {
-	if p.viewBox.W > 0 && p.viewBox.H > 0 {
-		return p.computerPictureRect(p.viewBox.W, p.viewBox.H)
+func (v *computerViewport) inputPicture() ui.Rect {
+	if v.viewBox.W > 0 && v.viewBox.H > 0 {
+		return v.pictureRect(v.viewBox.W, v.viewBox.H)
 	}
-	return p.view
+	return v.view
 }
 
-// computerPictureRect is the captured picture in the mirror box's own
+func (v *computerViewport) computerInputPicture() ui.Rect {
+	return v.inputPicture()
+}
+
+// pictureRect is the captured picture in the mirror box's own
 // coordinates, zoomed about its center and panned.
-func (p *computerPanelState) computerPictureRect(w, h float32) ui.Rect {
-	fit := computerFitRect(w, h, p.frameW, p.frameH)
-	zoom := p.zoom
+func (v *computerViewport) pictureRect(w, h float32) ui.Rect {
+	fit := computerFitRect(w, h, v.frameW, v.frameH)
+	zoom := v.zoom
 	if zoom < 1 {
 		zoom = 1
 	}
 	iw, ih := fit.W*zoom, fit.H*zoom
-	return ui.Rect{X: (w-iw)/2 + p.panX, Y: (h-ih)/2 + p.panY, W: iw, H: ih}
+	return ui.Rect{X: (w-iw)/2 + v.panX, Y: (h-ih)/2 + v.panY, W: iw, H: ih}
+}
+
+func (v *computerViewport) computerPictureRect(w, h float32) ui.Rect {
+	return v.pictureRect(w, h)
 }
 
 // computerViewState is the mirror view as an MCP tool sees it: the zoom and
@@ -1146,16 +1172,16 @@ func (p *computerPanelState) computerViewState(frameW, frameH int) computerViewS
 	if view.zoom < 1 {
 		view.zoom = 1
 	}
-	clamped := computerPanelState{frameW: frameW, frameH: frameH, zoom: view.zoom, panX: view.panX, panY: view.panY}
-	clamped.computerConstrain(boxW, boxH)
+	clamped := computerViewport{frameW: frameW, frameH: frameH, zoom: view.zoom, panX: view.panX, panY: view.panY}
+	clamped.constrain(boxW, boxH)
 	view.panX, view.panY = clamped.panX, clamped.panY
 	return view
 }
 
 // computerPictureRect maps this view's picture into its mirror box.
 func (v computerViewState) computerPictureRect() ui.Rect {
-	p := computerPanelState{frameW: v.frameW, frameH: v.frameH, zoom: v.zoom, panX: v.panX, panY: v.panY}
-	return p.computerPictureRect(v.boxW, v.boxH)
+	vp := computerViewport{frameW: v.frameW, frameH: v.frameH, zoom: v.zoom, panX: v.panX, panY: v.panY}
+	return vp.pictureRect(v.boxW, v.boxH)
 }
 
 // computerVisibleRect is the part of the full frame visible inside the

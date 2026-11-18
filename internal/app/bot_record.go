@@ -264,6 +264,15 @@ func DefaultBot(projectID string, now time.Time) Bot {
 	}
 }
 
+// projectBotStore is implemented by localDocsService so bot reads and writes
+// operate directly on the single project row and emit field-level workspace
+// ops without full-table LoadProjects/SaveProjects round-trips.
+type projectBotStore interface {
+	ProjectBot(projectID string) (Bot, bool, error)
+	EnsureProjectBot(projectID string, now time.Time) (Bot, bool, error)
+	UpdateProjectBot(bot Bot) (Bot, error)
+}
+
 // LoadBot reads a project's bot record and reports whether it exists. A
 // project without a bot (or an unknown project id) is not an error: the caller
 // decides whether to create one. A stored record is normalized on the way out,
@@ -272,6 +281,12 @@ func LoadBot(ctx context.Context, docs DocStore, projectID string) (Bot, bool, e
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return Bot{}, false, errors.New("bot project id is empty")
+	}
+	if bs, ok := docs.(projectBotStore); ok {
+		if err := ctx.Err(); err != nil {
+			return Bot{}, false, err
+		}
+		return bs.ProjectBot(projectID)
 	}
 	projects, _, err := LoadProjects(ctx, docs)
 	if err != nil {
@@ -312,6 +327,12 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return Bot{}, false, errors.New("bot project id is empty")
+	}
+	if bs, ok := docs.(projectBotStore); ok {
+		if err := ctx.Err(); err != nil {
+			return Bot{}, false, err
+		}
+		return bs.EnsureProjectBot(projectID, now)
 	}
 	bot, ok, err := LoadBot(ctx, docs, projectID)
 	if err != nil {
@@ -356,6 +377,12 @@ func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 	bot = bot.normalized()
 	if err := bot.Validate(); err != nil {
 		return Bot{}, err
+	}
+	if bs, ok := docs.(projectBotStore); ok {
+		if err := ctx.Err(); err != nil {
+			return Bot{}, err
+		}
+		return bs.UpdateProjectBot(bot)
 	}
 	projects, version, err := LoadProjects(ctx, docs)
 	if err != nil {

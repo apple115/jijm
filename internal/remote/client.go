@@ -150,12 +150,37 @@ type Client struct {
 	events    chan Event
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// quicConn is the QUIC connection this client's stream rides, or nil when
+	// the transport is not the built-in QUIC dialer. A Transport reads it to
+	// open its next logical connection on the same connection.
+	quicConn *quic.Conn
+	// serverStreams is the host's answer to "may I open another stream on this
+	// connection": the welcome's capability bit. False means an older host,
+	// and the caller must dial its own connection.
+	serverStreams bool
 }
 
 // Dial connects to the first candidate address that completes the QUIC dial
 // and the PSK hello/welcome exchange. A failed candidate is closed and the
 // next one tried; the returned error joins every attempt.
 func Dial(ctx context.Context, cfg ClientConfig) (*Client, error) {
+	return dial(ctx, cfg, streamOwnsConn)
+}
+
+// streamOwner says who closes the QUIC connection a stream rides on. A plain
+// Dial owns it: closing the Client tears the connection down, which is what
+// every caller expects of a connection that carries one protocol stream. A
+// Transport owns it instead, so closing one logical connection only cancels
+// that stream and the sibling keeps working.
+type streamOwner bool
+
+const (
+	streamOwnsConn  streamOwner = true
+	streamInTransit streamOwner = false
+)
+
+func dial(ctx context.Context, cfg ClientConfig, owner streamOwner) (*Client, error) {
 	cfg = cfg.withDefaults()
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -171,7 +196,7 @@ func Dial(ctx context.Context, cfg ClientConfig) (*Client, error) {
 			}
 			return nil, fmt.Errorf("remote: connect: %w", errors.Join(attempts...))
 		}
-		client, err := dialCandidate(ctx, cfg, addr)
+		client, err := dialCandidate(ctx, cfg, addr, owner)
 		if err == nil {
 			return client, nil
 		}
@@ -220,20 +245,36 @@ func (c ClientConfig) validate() error {
 
 // dialCandidate performs the QUIC dial and the plaintext hello/welcome
 // handshake for one address, then starts the frame loop.
-func dialCandidate(ctx context.Context, cfg ClientConfig, addr string) (*Client, error) {
+func dialCandidate(ctx context.Context, cfg ClientConfig, addr string, owner streamOwner) (*Client, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
 	defer cancel()
 	stream, err := cfg.Dialer(dialCtx, addr, cfg.CertFingerprint)
 	if err != nil {
 		return nil, err
 	}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = stream.Close()
+	if quic, ok := stream.(*quicClientStream); ok {
+		quic.ownsConn.Store(bool(owner))
+	}
+	client, err := handshakeStream(stream, cfg)
+	if err != nil {
+		// A rejected handshake must not leave the stream (or the connection it
+		// owns) open behind a failed candidate. A stream still in transit does
+		// not own its connection yet, so close that connection explicitly: the
+		// transport never published it and no sibling stream can exist yet.
+		_ = stream.Close()
+		if quicStream, ok := stream.(*quicClientStream); ok {
+			_ = quicStream.conn.CloseWithError(0, "")
 		}
-	}()
+		return nil, err
+	}
+	return client, nil
+}
 
+// handshakeStream runs the plaintext hello/welcome exchange with the host's
+// PSK proof on an already-open byte stream, then starts the frame loop. It is
+// the same exchange for a fresh QUIC connection's first stream and for a
+// second stream a Transport opened on an existing connection.
+func handshakeStream(stream StreamConn, cfg ClientConfig) (*Client, error) {
 	cNonce, err := randomToken(32)
 	if err != nil {
 		return nil, fmt.Errorf("%w: client nonce: %v", ErrHandshake, err)
@@ -280,14 +321,17 @@ func dialCandidate(ctx context.Context, cfg ClientConfig, addr string) (*Client,
 
 	c2s, s2c := SessionKeys(cfg.PSK, ProtocolVersion, cfg.DeviceID, cNonce, welcome.SNonce)
 	client := &Client{
-		cfg:     cfg,
-		stream:  stream,
-		codec:   NewFrameCodec(c2s, s2c),
-		pending: map[int64]chan callResult{},
-		events:  make(chan Event, clientEventBuffer),
-		done:    make(chan struct{}),
+		cfg:           cfg,
+		stream:        stream,
+		codec:         NewFrameCodec(c2s, s2c),
+		pending:       map[int64]chan callResult{},
+		events:        make(chan Event, clientEventBuffer),
+		done:          make(chan struct{}),
+		serverStreams: welcome.Streams,
 	}
-	keep = true
+	if quic, ok := stream.(*quicClientStream); ok {
+		client.quicConn = quic.conn
+	}
 	go client.readLoop()
 	return client, nil
 }
@@ -337,21 +381,41 @@ func dialQUIC(ctx context.Context, addr, fingerprint string) (StreamConn, error)
 	return &quicClientStream{conn: conn, stream: stream}, nil
 }
 
-// quicClientStream makes a QUIC connection behave like one closable byte
-// stream: closing it tears down the connection the server sees.
+// quicClientStream makes one QUIC stream behave like a closable byte stream.
+// ownsConn says whether this stream is the only reason the QUIC connection
+// exists: a plain Dial owns it and closing tears the connection down, while a
+// stream a Transport opened only cancels itself so its sibling keeps running.
 type quicClientStream struct {
 	conn   *quic.Conn
 	stream *quic.Stream
+	// ownsConn is set before the frame loop starts and may be flipped once by a
+	// Transport after the welcome. It is atomic because Close runs on the frame
+	// loop, which can stop before the flip is observed.
+	ownsConn atomic.Bool
 }
 
 func (s *quicClientStream) Read(p []byte) (int, error)  { return s.stream.Read(p) }
 func (s *quicClientStream) Write(p []byte) (int, error) { return s.stream.Write(p) }
 
 func (s *quicClientStream) Close() error {
+	if !s.ownsConn.Load() {
+		// Cancel both directions: the peer's read loop ends now instead of
+		// waiting for a final size, and the connection stays up for the other
+		// stream. Closing only the send side would leave the server's reads
+		// pending until the connection idles out.
+		s.stream.CancelRead(streamCancelCode)
+		s.stream.CancelWrite(streamCancelCode)
+		return nil
+	}
 	err := s.stream.Close()
 	_ = s.conn.CloseWithError(0, "")
 	return err
 }
+
+// streamCancelCode is the application error code a cancelled logical
+// connection reports to its peer. Any non-zero value ends the stream; the
+// number itself carries no meaning.
+const streamCancelCode = quic.StreamErrorCode(1)
 
 func (s *quicClientStream) SetReadDeadline(t time.Time) error {
 	return s.stream.SetReadDeadline(t)

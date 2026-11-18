@@ -128,7 +128,7 @@ func (b *remoteBlobTransfer) runPass(ctx context.Context, client *remote.Client)
 	if client == nil || b.svc == nil {
 		return
 	}
-	store := &clientSyncStore{svc: b.svc, hostID: b.hostID}
+	store := newClientSyncStore(b.svc, nil, b.hostID)
 	docs, err := store.Docs()
 	if err != nil {
 		b.noteError(err)

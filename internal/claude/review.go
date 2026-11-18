@@ -236,6 +236,48 @@ func (job *ReviewJob) Cancel() {
 	}
 }
 
+// populateReviewResult attaches the host's task, schema version and snapshot
+// evidence hashes when the sidecar forwarded raw structured_output without
+// materializing them in Node.
+func populateReviewResult(result *review.Result, task review.Task, snapshot review.ReviewSnapshot) error {
+	if result.SchemaVersion == 0 {
+		result.SchemaVersion = review.ResultSchemaVersion
+	}
+	if result.SnapshotID != "" && result.SnapshotID != snapshot.ID {
+		return fmt.Errorf("review result belongs to another snapshot")
+	}
+	result.SnapshotID = ""
+	if result.Task == (review.Task{}) {
+		result.Task = task
+	} else if result.Task != task {
+		return fmt.Errorf("review result task differs from the running task")
+	}
+	for i := range result.Evidence {
+		ref := &result.Evidence[i]
+		if ref.SnapshotID != "" && ref.SnapshotID != snapshot.ID {
+			return fmt.Errorf("evidence %s belongs to another snapshot", ref.ID)
+		}
+		if ref.ComparisonPart != "" && ref.ComparisonPart != snapshot.Request.Mode {
+			return fmt.Errorf("evidence %s belongs to another comparison", ref.ID)
+		}
+		computed, err := snapshot.Evidence(ref.FileID, ref.Side, ref.StartLine, ref.EndLine)
+		if err != nil {
+			return fmt.Errorf("evidence %s: %w", ref.ID, err)
+		}
+		if ref.ContentHash != "" && ref.ContentHash != computed.ContentHash {
+			return fmt.Errorf("evidence %s content hash does not match the snapshot", ref.ID)
+		}
+		if ref.ExcerptHash != "" && ref.ExcerptHash != computed.ExcerptHash {
+			return fmt.Errorf("evidence %s excerpt hash does not match the snapshot", ref.ID)
+		}
+		ref.SnapshotID = snapshot.ID
+		ref.ComparisonPart = computed.ComparisonPart
+		ref.ContentHash = computed.ContentHash
+		ref.ExcerptHash = computed.ExcerptHash
+	}
+	return nil
+}
+
 func (job *ReviewJob) read(stdout io.ReadCloser, snapshot review.ReviewSnapshot) {
 	defer close(job.done)
 	defer close(job.events)
@@ -277,8 +319,8 @@ func (job *ReviewJob) read(stdout io.ReadCloser, snapshot review.ReviewSnapshot)
 		switch frame.Type {
 		case "result":
 			result, err := review.DecodeResult(frame.Result)
-			if err == nil && result.Task != job.task {
-				err = fmt.Errorf("review result task differs from the running task")
+			if err == nil {
+				err = populateReviewResult(&result, job.task, snapshot)
 			}
 			if err == nil {
 				err = review.ValidateResult(snapshot, result)

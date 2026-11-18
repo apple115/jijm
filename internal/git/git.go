@@ -125,19 +125,19 @@ type Status struct {
 
 // Entry is one porcelain v1 line.
 type Entry struct {
-	X    string // index status, one character
-	Y    string // working-tree status, one character
-	Path string
-	Orig string // previous path for a rename or copy, otherwise empty
+	X    string `json:"x"` // index status, one character
+	Y    string `json:"y"` // working-tree status, one character
+	Path string `json:"path"`
+	Orig string `json:"orig,omitempty"` // previous path for a rename or copy, otherwise empty
 }
 
 // Diff is a unified diff or a diff --stat summary.
 type Diff struct {
-	Text      string
-	Truncated bool // cut by the runner or by this package's output limit
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated"` // cut by the runner or by this package's output limit
 	// Note explains an empty Text that still has something to say, as an
 	// untracked directory git cannot diff.
-	Note string
+	Note string `json:"note,omitempty"`
 }
 
 // FileDiff is one status entry's unified diff, split by where the change
@@ -147,47 +147,47 @@ type Diff struct {
 // untracked directory, which git cannot diff, fills Staged.Note instead.
 // Empty texts mean that part has no change.
 type FileDiff struct {
-	Path      string
-	Untracked bool
-	Staged    Diff
-	Work      Diff
+	Path      string `json:"path"`
+	Untracked bool   `json:"untracked,omitempty"`
+	Staged    Diff   `json:"staged"`
+	Work      Diff   `json:"work"`
 	// UntrackedEntries are the untracked paths a whole-working-tree read
 	// found, in status order. A whole-tree read has no Path of its own, so
 	// each entry's patch lives here rather than in Staged or Work.
-	UntrackedEntries []UntrackedEntry
+	UntrackedEntries []UntrackedEntry `json:"untracked_entries,omitempty"`
 	// Truncated says a transport or caller cut the whole result, not one
 	// section's text. A panel shows a quiet "not every change is shown" note.
-	Truncated bool
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // UntrackedEntry is one untracked path of a whole-working-tree read. A
 // directory has no patch: Dir is true and Diff.Note says why.
 type UntrackedEntry struct {
-	Path string
-	Dir  bool
-	Diff Diff
+	Path string `json:"path"`
+	Dir  bool   `json:"dir,omitempty"`
+	Diff Diff   `json:"diff"`
 }
 
 // Worktree is one entry of git worktree list --porcelain. Main marks the
 // first one, which is the worktree a clone starts with.
 type Worktree struct {
-	Path     string
-	Head     string
-	Branch   string // the checked-out branch, without refs/heads/
-	Detached bool
-	Bare     bool
-	Locked   bool
-	Prunable bool
-	Main     bool
+	Path     string `json:"path"`
+	Head     string `json:"head,omitempty"`
+	Branch   string `json:"branch,omitempty"` // the checked-out branch, without refs/heads/
+	Detached bool   `json:"detached,omitempty"`
+	Bare     bool   `json:"bare,omitempty"`
+	Locked   bool   `json:"locked,omitempty"`
+	Prunable bool   `json:"prunable,omitempty"`
+	Main     bool   `json:"main,omitempty"`
 }
 
 // Branch is one local branch of git branch --format. Current marks the
 // branch HEAD is on; Upstream is its short upstream name, empty when the
 // branch tracks nothing.
 type Branch struct {
-	Name     string
-	Current  bool
-	Upstream string
+	Name     string `json:"name"`
+	Current  bool   `json:"current,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // Commit is one line of the custom git log format.

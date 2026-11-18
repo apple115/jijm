@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jijm/internal/fsutil"
 )
 
 // DefaultTimeout bounds every gh and git command.
@@ -99,57 +101,32 @@ var (
 // explicit path that does not exist is an error instead of a silent
 // fallback.
 func FindGH(configured string) (string, error) {
-	if p := strings.TrimSpace(configured); p != "" {
-		if ghFileExists(p) {
-			return filepath.Clean(p), nil
-		}
-		return "", fmt.Errorf("设置的 gh 路径 %s 不存在；已搜索：设置中的 gh 路径、PATH、%s",
-			p, strings.Join(ghCandidates(), "、"))
-	}
-	if p, err := ghLookPath("gh"); err == nil && p != "" {
-		return p, nil
-	}
-	for _, p := range ghCandidates() {
-		if ghFileExists(p) {
-			return filepath.Clean(p), nil
-		}
-	}
-	return "", fmt.Errorf("未找到 gh；已搜索：设置中的 gh 路径、PATH、%s", strings.Join(ghCandidates(), "、"))
+	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+		Name:        "gh",
+		Configured:  configured,
+		FileExists:  ghFileExists,
+		LookPath:    ghLookPath,
+		UserHomeDir: ghUserHomeDir,
+		MissingConfiguredError: func(p, searched string) error {
+			return fmt.Errorf("设置的 gh 路径 %s 不存在；已搜索：设置中的 gh 路径、PATH、%s", p, searched)
+		},
+		NotFoundError: func(searched string) error {
+			return fmt.Errorf("未找到 gh；已搜索：设置中的 gh 路径、PATH、%s", searched)
+		},
+	})
 }
 
 // FindGit resolves git the same way, without a settings field.
 func FindGit() (string, error) {
-	if p, err := gitLookPath("git"); err == nil && p != "" {
-		return p, nil
-	}
-	for _, p := range gitCandidates() {
-		if gitFileExists(p) {
-			return filepath.Clean(p), nil
-		}
-	}
-	return "", fmt.Errorf("未找到 git；已搜索：PATH、%s", strings.Join(gitCandidates(), "、"))
-}
-
-func ghCandidates() []string {
-	return executableCandidates("gh", ghUserHomeDir)
-}
-
-func gitCandidates() []string {
-	return executableCandidates("git", gitUserHomeDir)
-}
-
-func executableCandidates(name string, homeDir func() (string, error)) []string {
-	out := []string{
-		filepath.Join("/opt/homebrew/bin", name),
-		filepath.Join("/usr/local/bin", name),
-	}
-	if home, err := homeDir(); err == nil && home != "" {
-		out = append(out,
-			filepath.Join(home, ".local", "bin", name),
-			filepath.Join(home, "bin", name),
-		)
-	}
-	return append(out, filepath.Join("/usr/bin", name))
+	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+		Name:        "git",
+		FileExists:  gitFileExists,
+		LookPath:    gitLookPath,
+		UserHomeDir: gitUserHomeDir,
+		NotFoundError: func(searched string) error {
+			return fmt.Errorf("未找到 git；已搜索：PATH、%s", searched)
+		},
+	})
 }
 
 // Remote is the owner/name pair a GitHub remote names.
@@ -396,13 +373,13 @@ type PullRequest struct {
 
 // Check is one CI check or status context.
 type Check struct {
-	Name     string
-	State    string
-	Bucket   string
-	Event    string
-	Workflow string
-	Branch   string
-	Link     string
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Bucket   string `json:"bucket"`
+	Event    string `json:"event,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Link     string `json:"link,omitempty"`
 }
 
 // WorkflowRun is one recent Actions run.

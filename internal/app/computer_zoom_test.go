@@ -45,7 +45,7 @@ func mirrorCenter(t *testing.T, tt *ui.Tester) (float32, float32) {
 
 func TestComputerZoomAnchorsPointerAndClampsEdges(t *testing.T) {
 	const w, h float32 = 400, 300
-	p := computerPanelState{frameW: 1280, frameH: 720, zoom: 1}
+	p := computerPanelState{computerViewport: computerViewport{frameW: 1280, frameH: 720, zoom: 1}}
 
 	// Pinching at (100, 100) keeps the picture pixel under the pointer
 	// until an edge stops it; here the pan stays inside the edges.
@@ -98,7 +98,7 @@ func TestComputerZoomAnchorsPointerAndClampsEdges(t *testing.T) {
 
 func TestComputerNormalizedPointUnderZoomAndPan(t *testing.T) {
 	const w, h float32 = 400, 300
-	p := computerPanelState{frameW: 1280, frameH: 720, zoom: 2, panX: 100, panY: 50}
+	p := computerPanelState{computerViewport: computerViewport{frameW: 1280, frameH: 720, zoom: 2, panX: 100, panY: 50}}
 	picture := p.computerPictureRect(w, h)
 	if picture.W != 800 || picture.H != 450 || picture.X != -100 || picture.Y != -25 {
 		t.Fatalf("picture = %+v", picture)
@@ -110,7 +110,7 @@ func TestComputerNormalizedPointUnderZoomAndPan(t *testing.T) {
 
 	// At fit, the letterbox swallows input; so does the bar above a
 	// picture that still letterboxes vertically while zoomed.
-	p = computerPanelState{frameW: 1280, frameH: 720, zoom: 1}
+	p = computerPanelState{computerViewport: computerViewport{frameW: 1280, frameH: 720, zoom: 1}}
 	if _, _, ok := computerNormalizedPoint(p.computerPictureRect(w, h), 200, 10); ok {
 		t.Fatal("letterbox accepted a point")
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/hc"
+	"jijm/internal/transcript"
 )
 
 const (
@@ -1839,44 +1840,5 @@ func newRunID() string {
 // does not need colors (docs/architecture.md 10.1); parsing it minimally
 // keeps control bytes out of the view.
 func stripANSI(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] != 0x1b {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		j := i + 1
-		if j >= len(s) {
-			break
-		}
-		switch s[j] {
-		case '[': // CSI: ESC [ ... final byte @..~
-			j++
-			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
-				j++
-			}
-			if j < len(s) {
-				j++
-			}
-		case ']': // OSC: ESC ] ... BEL or ESC \
-			j++
-			for j < len(s) {
-				if s[j] == 0x07 {
-					j++
-					break
-				}
-				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-					j += 2
-					break
-				}
-				j++
-			}
-		default: // two-byte escape
-			j++
-		}
-		i = j
-	}
-	return strings.ReplaceAll(b.String(), "\r", "")
+	return transcript.StripANSI(s)
 }

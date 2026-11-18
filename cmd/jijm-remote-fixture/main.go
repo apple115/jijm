@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -28,6 +29,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -1100,7 +1102,101 @@ func fixtureModeName(value string) string {
 	}
 }
 
-// GitStatus implements remote.Backend with a canned working tree that
+// Host implements remote.HostBackend so the server dispatches git.*, files.*,
+// dir.list and github.snapshot through the unified host method table.
+func (b *fixtureBackend) Host() host.Host {
+	return fixtureHost{b: b}
+}
+
+type fixtureHost struct {
+	b *fixtureBackend
+}
+
+func (h fixtureHost) ID() string { return "fixture" }
+func (h fixtureHost) Caps() host.Caps {
+	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+}
+func (h fixtureHost) Git() host.Git           { return fixtureGit{b: h.b} }
+func (h fixtureHost) Files() host.Files       { return fixtureFiles{b: h.b} }
+func (h fixtureHost) GitHub() host.GitHub     { return fixtureGitHub{} }
+func (h fixtureHost) Terminal() host.Terminal { return fixtureTerminal{} }
+
+type fixtureGit struct{ b *fixtureBackend }
+
+func (g fixtureGit) CanWrite() bool { return false }
+
+func (g fixtureGit) Repos(_ context.Context, _ host.ProjectRef) (host.ReposResult, error) {
+	return host.ReposResult{}, remote.ErrUnsupported
+}
+
+func (g fixtureGit) Status(_ context.Context, project host.ProjectRef, repo string, limit int) (host.StatusResult, error) {
+	if repo != "" {
+		return host.StatusResult{}, remote.ErrUnsupported
+	}
+	return g.b.GitStatus(project.ProjectID, limit)
+}
+
+func (g fixtureGit) Worktrees(_ context.Context, _ host.ProjectRef, _ string) (host.WorktreesResult, error) {
+	return host.WorktreesResult{}, remote.ErrUnsupported
+}
+
+func (g fixtureGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (host.BranchesResult, error) {
+	return host.BranchesResult{}, remote.ErrUnsupported
+}
+
+func (g fixtureGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
+	if repo != "" {
+		return host.FileDiffResult{}, remote.ErrUnsupported
+	}
+	return g.b.GitDiff(project.ProjectID, entry)
+}
+
+func (g fixtureGit) CommitDiff(_ context.Context, project host.ProjectRef, repo, hash string, contextLines int) (host.DiffResult, error) {
+	res, err := g.b.GitCommit(project.ProjectID, repo, hash, contextLines)
+	if err != nil {
+		return host.DiffResult{}, err
+	}
+	return host.DiffResult{
+		Text:      res.Patch.Text,
+		Truncated: res.Patch.Truncated,
+		Note:      res.Patch.Note,
+		Error:     res.Error,
+	}, nil
+}
+
+func (g fixtureGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
+	return host.FileDiffResult{}, remote.ErrUnsupported
+}
+
+type fixtureFiles struct{ b *fixtureBackend }
+
+func (f fixtureFiles) CanWrite() bool { return false }
+
+func (f fixtureFiles) List(_ context.Context, project host.ProjectRef, dir string) (host.FilesListResult, error) {
+	return f.b.FilesList(project.ProjectID, dir)
+}
+
+func (f fixtureFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
+	return f.b.FilesRead(project.ProjectID, path)
+}
+
+func (f fixtureFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {
+	return host.DirListResult{}, remote.ErrUnsupported
+}
+
+type fixtureGitHub struct{}
+
+func (fixtureGitHub) Snapshot(_ context.Context, _ host.ProjectRef, _ string) (host.GitHubSnapshotResult, error) {
+	return host.GitHubSnapshotResult{}, remote.ErrUnsupported
+}
+
+type fixtureTerminal struct{}
+
+func (fixtureTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {
+	return nil, remote.ErrUnsupported
+}
+
+// GitStatus returns a canned working tree that
 // matches the design's mobile Git rows.
 func (b *fixtureBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {
 	b.mu.Lock()

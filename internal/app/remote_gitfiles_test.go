@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"jijm/internal/git"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -243,6 +244,96 @@ func (b *remoteGitFilesTestBackend) holdGitHubSnapshot() func() {
 			close(release)
 		})
 	}
+}
+
+func (b *remoteGitFilesTestBackend) Host() host.Host {
+	return remoteGitFilesHost{b: b}
+}
+
+type remoteGitFilesHost struct{ b *remoteGitFilesTestBackend }
+
+func (h remoteGitFilesHost) ID() string { return "test-host" }
+func (h remoteGitFilesHost) Caps() host.Caps {
+	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+}
+func (h remoteGitFilesHost) Git() host.Git           { return remoteGitFilesGit{b: h.b} }
+func (h remoteGitFilesHost) Files() host.Files       { return remoteGitFilesFiles{b: h.b} }
+func (h remoteGitFilesHost) GitHub() host.GitHub     { return remoteGitFilesGitHub{b: h.b} }
+func (h remoteGitFilesHost) Terminal() host.Terminal { return remoteGitFilesTerminal{} }
+
+type remoteGitFilesGit struct{ b *remoteGitFilesTestBackend }
+
+func (g remoteGitFilesGit) CanWrite() bool { return false }
+
+func (g remoteGitFilesGit) Repos(_ context.Context, project host.ProjectRef) (host.ReposResult, error) {
+	return g.b.GitRepos(project.ProjectID)
+}
+
+func (g remoteGitFilesGit) Status(_ context.Context, project host.ProjectRef, repo string, limit int) (host.StatusResult, error) {
+	if repo != "" {
+		return g.b.GitStatusRepo(project.ProjectID, repo, limit)
+	}
+	return g.b.GitStatus(project.ProjectID, limit)
+}
+
+func (g remoteGitFilesGit) Worktrees(_ context.Context, _ host.ProjectRef, _ string) (host.WorktreesResult, error) {
+	return host.WorktreesResult{}, remote.ErrUnsupported
+}
+
+func (g remoteGitFilesGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (host.BranchesResult, error) {
+	return host.BranchesResult{}, remote.ErrUnsupported
+}
+
+func (g remoteGitFilesGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
+	if repo != "" {
+		return g.b.GitDiffRepo(project.ProjectID, repo, entry)
+	}
+	return g.b.GitDiff(project.ProjectID, entry)
+}
+
+func (g remoteGitFilesGit) CommitDiff(_ context.Context, project host.ProjectRef, repo, hash string, contextLines int) (host.DiffResult, error) {
+	res, err := g.b.GitCommit(project.ProjectID, repo, hash, contextLines)
+	if err != nil {
+		return host.DiffResult{}, err
+	}
+	return host.DiffResult{
+		Text:      res.Patch.Text,
+		Truncated: res.Patch.Truncated,
+		Note:      res.Patch.Note,
+		Error:     res.Error,
+	}, nil
+}
+
+func (g remoteGitFilesGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
+	return host.FileDiffResult{}, remote.ErrUnsupported
+}
+
+type remoteGitFilesFiles struct{ b *remoteGitFilesTestBackend }
+
+func (f remoteGitFilesFiles) CanWrite() bool { return false }
+
+func (f remoteGitFilesFiles) List(_ context.Context, project host.ProjectRef, dir string) (host.FilesListResult, error) {
+	return f.b.FilesList(project.ProjectID, dir)
+}
+
+func (f remoteGitFilesFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
+	return f.b.FilesRead(project.ProjectID, path)
+}
+
+func (f remoteGitFilesFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {
+	return host.DirListResult{}, remote.ErrUnsupported
+}
+
+type remoteGitFilesGitHub struct{ b *remoteGitFilesTestBackend }
+
+func (gh remoteGitFilesGitHub) Snapshot(_ context.Context, project host.ProjectRef, repo string) (host.GitHubSnapshotResult, error) {
+	return gh.b.GitHubSnapshot(project.ProjectID, repo)
+}
+
+type remoteGitFilesTerminal struct{}
+
+func (remoteGitFilesTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {
+	return nil, remote.ErrUnsupported
 }
 
 func (b *remoteGitFilesTestBackend) GitHubSnapshot(projectID, repo string) (remote.GitHubSnapshotResult, error) {

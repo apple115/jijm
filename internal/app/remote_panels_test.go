@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 
 	"jijm/internal/git"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -235,6 +236,59 @@ func (b *remotePanelTestBackend) setGitDiff(path string, diff remote.GitFileDiff
 	b.mu.Lock()
 	b.gitDiffs[path] = diff
 	b.mu.Unlock()
+}
+
+func (b *remotePanelTestBackend) Host() host.Host {
+	return remotePanelTestHost{b: b}
+}
+
+type remotePanelTestHost struct{ b *remotePanelTestBackend }
+
+func (h remotePanelTestHost) ID() string { return "panel-test" }
+func (h remotePanelTestHost) Caps() host.Caps {
+	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+}
+func (h remotePanelTestHost) Git() host.Git           { return remotePanelTestGit{b: h.b} }
+func (h remotePanelTestHost) Files() host.Files       { return remotePanelTestFiles{b: h.b} }
+func (h remotePanelTestHost) GitHub() host.GitHub     { return remoteGitFilesGitHub{} }
+func (h remotePanelTestHost) Terminal() host.Terminal { return remoteGitFilesTerminal{} }
+
+type remotePanelTestGit struct{ b *remotePanelTestBackend }
+
+func (g remotePanelTestGit) CanWrite() bool { return false }
+func (g remotePanelTestGit) Repos(_ context.Context, _ host.ProjectRef) (host.ReposResult, error) {
+	return host.ReposResult{}, remote.ErrUnsupported
+}
+func (g remotePanelTestGit) Status(_ context.Context, project host.ProjectRef, _ string, limit int) (host.StatusResult, error) {
+	return g.b.GitStatus(project.ProjectID, limit)
+}
+func (g remotePanelTestGit) Worktrees(_ context.Context, _ host.ProjectRef, _ string) (host.WorktreesResult, error) {
+	return host.WorktreesResult{}, remote.ErrUnsupported
+}
+func (g remotePanelTestGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (host.BranchesResult, error) {
+	return host.BranchesResult{}, remote.ErrUnsupported
+}
+func (g remotePanelTestGit) FileDiff(_ context.Context, project host.ProjectRef, _ string, entry host.Entry, _ int) (host.FileDiffResult, error) {
+	return g.b.GitDiff(project.ProjectID, entry)
+}
+func (g remotePanelTestGit) CommitDiff(_ context.Context, _ host.ProjectRef, _, _ string, _ int) (host.DiffResult, error) {
+	return host.DiffResult{}, remote.ErrUnsupported
+}
+func (g remotePanelTestGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
+	return host.FileDiffResult{}, remote.ErrUnsupported
+}
+
+type remotePanelTestFiles struct{ b *remotePanelTestBackend }
+
+func (f remotePanelTestFiles) CanWrite() bool { return false }
+func (f remotePanelTestFiles) List(_ context.Context, project host.ProjectRef, dir string) (host.FilesListResult, error) {
+	return f.b.FilesList(project.ProjectID, dir)
+}
+func (f remotePanelTestFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
+	return f.b.FilesRead(project.ProjectID, path)
+}
+func (f remotePanelTestFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {
+	return host.DirListResult{}, remote.ErrUnsupported
 }
 
 func (b *remotePanelTestBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {

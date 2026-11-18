@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"jijm/internal/fsutil"
 )
 
 // ErrCorrupt reports that a snapshot exists but neither it nor its backup can
@@ -380,91 +382,20 @@ func backupFile(path string) error {
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
+		Perm:  perm,
+		Fixed: true,
+	})
 }
 
 func appendOp(path string, op Op) error {
-	if err := repairOpLog(path); err != nil {
-		return err
-	}
-	data, err := json.Marshal(op)
-	if err != nil {
-		return fmt.Errorf("doc: marshal op: %w", err)
-	}
-	data = append(data, '\n')
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
+	return fsutil.AppendJSONLine(path, op, fsutil.TailTruncate)
 }
 
 func readOps(path string) ([]Op, error) {
-	data, err := os.ReadFile(path)
+	ops, err := fsutil.ReadJSONLines[Op](path, fsutil.TailTruncate)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	endsWithNewline := data[len(data)-1] == '\n'
-	lines := bytes.Split(data, []byte("\n"))
-	last := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if len(bytes.TrimSpace(lines[i])) > 0 {
-			last = i
-			break
-		}
-	}
-	var ops []Op
-	for i, line := range lines {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var op Op
-		if err := json.Unmarshal(line, &op); err != nil {
-			if i == last && !endsWithNewline {
-				// A crash can leave a partial final line; the snapshot plus
-				// the earlier ops are still a consistent state.
-				continue
-			}
-			return nil, fmt.Errorf("doc: read %s line %d: %w", path, i+1, err)
-		}
-		ops = append(ops, op)
+		return nil, fmt.Errorf("doc: %w", err)
 	}
 	return ops, nil
 }
@@ -472,20 +403,7 @@ func readOps(path string) ([]Op, error) {
 // repairOpLog drops a partial final line before the next append. Without
 // this, the new op would be concatenated onto the partial JSON.
 func repairOpLog(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if len(data) == 0 || data[len(data)-1] == '\n' {
-		return nil
-	}
-	if idx := bytes.LastIndexByte(data, '\n'); idx >= 0 {
-		return os.Truncate(path, int64(idx+1))
-	}
-	return os.Truncate(path, 0)
+	return fsutil.RepairTail(path, fsutil.TailTruncate)
 }
 
 // writeOps atomically replaces an op log with the given ops.

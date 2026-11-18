@@ -45,7 +45,7 @@ type hostGitTestBackend struct {
 	local *host.LocalHost
 }
 
-func (b *hostGitTestBackend) Host() *host.LocalHost { return b.local }
+func (b *hostGitTestBackend) Host() host.Host { return b.local }
 
 // newHostGitBackend wires one LocalHost whose resolver names /work, so no
 // project list is needed on the test machine.

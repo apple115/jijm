@@ -64,6 +64,10 @@ type remoteHostTestBackend struct {
 	efforts      []string
 	approvalErr  error
 	questionErr  error
+	// syncErr makes every Sync call fail with err. It fails the session while
+	// leaving the transport and the connection healthy, so a test can tell a
+	// session error from a transport error.
+	syncErr error
 }
 
 func newRemoteHostTestBackend(svc *localDocsService) *remoteHostTestBackend {
@@ -103,6 +107,15 @@ func (b *remoteHostTestBackend) holdChat() (release func()) {
 func (b *remoteHostTestBackend) setApprovalError(err error) {
 	b.mu.Lock()
 	b.approvalErr = err
+	b.mu.Unlock()
+}
+
+// setSyncError makes every Sync call fail with err. It fails the session while
+// leaving the transport and the connection healthy, so a test can tell a
+// session error from a transport error.
+func (b *remoteHostTestBackend) setSyncError(err error) {
+	b.mu.Lock()
+	b.syncErr = err
 	b.mu.Unlock()
 }
 
@@ -262,6 +275,9 @@ func (b *remoteHostTestBackend) Sync(deviceID string, messages []localsync.Messa
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls++
+	if b.syncErr != nil {
+		return nil, b.syncErr
+	}
 	engine := b.engines[deviceID]
 	if engine == nil {
 		// The host role serves only the chats bound to it, like App.Sync.
@@ -888,7 +904,7 @@ func TestClientSyncStoreAnnouncesOnlyBoundChats(t *testing.T) {
 		t.Fatalf("seed unbound chat: %v", err)
 	}
 
-	store := &clientSyncStore{svc: svc, hostID: targetHost}
+	store := newClientSyncStore(svc, nil, targetHost)
 	docs, err := store.Docs()
 	if err != nil {
 		t.Fatalf("Docs: %v", err)
@@ -907,7 +923,7 @@ func TestClientSyncStoreKeepsBoundChatAfterWorkspaceSync(t *testing.T) {
 	const targetHost = "1111111111111111"
 	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
 
-	store := &clientSyncStore{svc: svc, hostID: targetHost}
+	store := newClientSyncStore(svc, nil, targetHost)
 	docs, err := store.Docs()
 	if err != nil {
 		t.Fatalf("Docs: %v", err)
@@ -1148,7 +1164,7 @@ func TestRemoteSyncPagesThreeMiBSnapshot(t *testing.T) {
 	clientSvc := mustOpenLocalDocs(t, t.TempDir())
 	adoptWorkspaceID(t, clientSvc, hostSvc.WorkspaceID())
 	client := dialRemoteTestClient(t, srv, certPEM, device, 10*time.Second)
-	store := &clientSyncStore{svc: clientSvc, hostID: hostSvc.DeviceID()}
+	store := newClientSyncStore(clientSvc, nil, hostSvc.DeviceID())
 	engine := localsync.New(store, clientSvc.WorkspaceID(), clientSvc.DeviceID())
 	session := newRemoteSyncSession(nil, client, engine, store)
 
@@ -1177,7 +1193,7 @@ func TestRemoteSyncSessionAnnouncesOnlyBoundChats(t *testing.T) {
 	seedChatBoundToHost(t, svc, "aaaaaaaaaaaaaaaa", targetHost, "1a2b3c4d", "9f8e7d6c")
 	seedChatBoundToHost(t, svc, "bbbbbbbbbbbbbbbb", otherHost, "2b3c4d5e", "8e7d6c5b")
 
-	store := &clientSyncStore{svc: svc, hostID: targetHost}
+	store := newClientSyncStore(svc, nil, targetHost)
 	engine := localsync.New(store, svc.WorkspaceID(), svc.DeviceID())
 	msg, err := engine.HelloMessage()
 	if err != nil {

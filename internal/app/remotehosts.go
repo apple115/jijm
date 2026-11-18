@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jijm/internal/fsutil"
 	"jijm/internal/localsync"
 	"jijm/internal/remote"
 )
@@ -300,38 +303,11 @@ func (r *remoteHostRegistry) saveLocked() error {
 		return errors.New("app: no config directory for hosts.json")
 	}
 	file := remoteHostsFile{Version: remoteHostsVersion, Hosts: r.listLocked()}
-	raw, err := json.MarshalIndent(file, "", "  ")
-	if err != nil {
-		return fmt.Errorf("app: encode remote hosts: %w", err)
-	}
-	const mode = 0o600
-	dir := filepath.Dir(r.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("app: create config directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(dir, ".hosts-*")
-	if err != nil {
-		return fmt.Errorf("app: create remote hosts temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		tmp.Close()
-		return fmt.Errorf("app: write remote hosts: %w", err)
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return fmt.Errorf("app: chmod remote hosts: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("app: fsync remote hosts: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("app: close remote hosts: %w", err)
-	}
-	if err := os.Rename(tmpName, r.path); err != nil {
-		return fmt.Errorf("app: replace remote hosts: %w", err)
+	if err := fsutil.WriteJSONAtomicWithOptions(r.path, file, fsutil.AtomicWriteOptions{
+		Perm:    0o600,
+		DirPerm: 0o755,
+	}); err != nil {
+		return fmt.Errorf("app: save remote hosts: %w", err)
 	}
 	return nil
 }
@@ -364,6 +340,12 @@ type remoteHostManagerConfig struct {
 	maxBackoff     time.Duration
 	reconcileEvery time.Duration
 	triggerDelay   time.Duration
+	// transport opens one host's shared transport. Nil builds it from the
+	// record: a relay link group when the record has a relay (so the sync
+	// connection and the live chat connection hold one relay slot), otherwise
+	// the built-in QUIC transport (one QUIC connection carrying both streams
+	// when the host supports it).
+	transport func(context.Context, remoteHostRecord) (remote.Transport, error)
 	// dialTimeout bounds one candidate's QUIC connect and PSK handshake.
 	// Zero keeps remote.ClientConfig's 5s defaults; tests shorten it so a
 	// closed port does not wait the full handshake idle timeout.
@@ -399,6 +381,56 @@ func (c remoteHostManagerConfig) withDefaults() remoteHostManagerConfig {
 	}
 	return c
 }
+
+// openTransport builds one host's shared transport. A record with a relay gets
+// a link group: every logical connection opens its own device socket under one
+// link id, which the relay counts as one device slot. A direct record gets the
+// built-in QUIC transport when the manager dials for real, and one connection
+// per client through the injected seam otherwise.
+func (c remoteHostManagerConfig) openTransport(ctx context.Context, record remoteHostRecord) (remote.Transport, error) {
+	if c.transport != nil {
+		return c.transport(ctx, record)
+	}
+	if relay, ok := remoteRelayConfig(record, c.dialTimeout); ok {
+		return remote.NewRelayTransport(relay, c.dial), nil
+	}
+	if isProductionDial(c.dial) {
+		// One QUIC connection carries both logical connections when the host
+		// agrees to it; an older host gets one connection each, exactly as
+		// before.
+		return remote.NewDirectTransport(), nil
+	}
+	return dialTransport{open: c.dial}, nil
+}
+
+// isProductionDial reports whether fn is remote.Dial itself rather than a seam
+// a test or fixture installed. Only the built-in dialer hands out a QUIC
+// connection the shared transport can open a second stream on; an injected
+// dial names a transport this package cannot multiplex, so it keeps one
+// connection per client.
+//
+// The comparison is by code pointer because function values are not
+// comparable. A fixture that replaces managerConfig.dial after the manager was
+// built (the usual test pattern) is therefore still recognized as a seam.
+func isProductionDial(fn func(context.Context, remote.ClientConfig) (*remote.Client, error)) bool {
+	if fn == nil {
+		return true
+	}
+	return reflect.ValueOf(fn).Pointer() == reflect.ValueOf(remote.Dial).Pointer()
+}
+
+// dialTransport opens one connection per client through the manager's dial
+// seam. It is the direct-address transport: the seam stays injectable, so a
+// test or a fixture keeps deciding how a connection is made.
+type dialTransport struct {
+	open func(context.Context, remote.ClientConfig) (*remote.Client, error)
+}
+
+func (t dialTransport) OpenClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	return t.open(ctx, cfg)
+}
+
+func (t dialTransport) Close() error { return nil }
 
 // nextRemoteHostBackoff doubles the delay and caps it at max.
 func nextRemoteHostBackoff(current, max time.Duration) time.Duration {
@@ -565,6 +597,37 @@ func (m *remoteHostManager) stopWorker(hostID string) {
 	<-w.done
 }
 
+// transportFor returns one host's live shared transport, or nil when the host
+// has no worker or the worker has not built one yet. The live chat link opens
+// its logical connection on it, so both connections of one host share a relay
+// slot.
+func (m *remoteHostManager) transportFor(hostID string) remote.Transport {
+	m.mu.Lock()
+	w := m.workers[hostID]
+	m.mu.Unlock()
+	if w == nil {
+		return nil
+	}
+	return w.sharedTransport()
+}
+
+// hostTransport returns one host's shared transport, building it through that
+// host's worker when this is its first use. ok is false when the host has no
+// running worker, and the caller dials a connection of its own then.
+func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (remote.Transport, bool, error) {
+	m.mu.Lock()
+	w := m.workers[hostID]
+	m.mu.Unlock()
+	if w == nil {
+		return nil, false, nil
+	}
+	transport, err := w.acquireTransport(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	return transport, true, nil
+}
+
 // syncNow schedules an immediate session for one host.
 func (m *remoteHostManager) syncNow(hostID string) error {
 	m.mu.Lock()
@@ -687,6 +750,76 @@ type remoteHostWorker struct {
 	lastSeen        time.Time
 	docs            int
 	mismatchNoticed bool
+	// transport is the shared transport this host's logical connections ride.
+	// The worker builds it on first need and keeps it across session errors,
+	// so the live chat link's stream survives a failed sync session. It is
+	// closed when the worker's run exits, or when this transport's own
+	// OpenClient failed.
+	transport remote.Transport
+	// stopped is set when the worker is shutting down (or has shut down), so
+	// acquireTransport never builds a transport no one will close.
+	stopped bool
+}
+
+// sharedTransport returns the live transport, or nil before it is first
+// published and after it was dropped.
+func (w *remoteHostWorker) sharedTransport() remote.Transport {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.transport
+}
+
+// acquireTransport returns this host's one transport, building and publishing
+// it on first use. Publishing before the first handshake finishes is the
+// point: the live chat link can then open its stream on the same transport
+// during the launch race instead of dialing a connection that would never
+// merge with the worker's.
+func (w *remoteHostWorker) acquireTransport(ctx context.Context) (remote.Transport, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return nil, remote.ErrClientClosed
+	}
+	if w.transport != nil {
+		return w.transport, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	transport, err := w.mgr.cfg.openTransport(ctx, w.record)
+	if err != nil {
+		return nil, err
+	}
+	w.transport = transport
+	return transport, nil
+}
+
+// dropTransport closes and unpublishes the current transport because its own
+// OpenClient failed. It is the only path that retires a transport early: a
+// failed session keeps it, since the connection is healthy and the chat link
+// still rides it.
+func (w *remoteHostWorker) dropTransport() {
+	w.mu.Lock()
+	transport := w.transport
+	w.transport = nil
+	w.mu.Unlock()
+	if transport != nil {
+		_ = transport.Close()
+	}
+}
+
+// closeTransport is the run's final release: it closes whatever transport is
+// still published, exactly once, and marks the worker stopped so a late
+// acquire cannot build a replacement no run will close.
+func (w *remoteHostWorker) closeTransport() {
+	w.mu.Lock()
+	transport := w.transport
+	w.transport = nil
+	w.stopped = true
+	w.mu.Unlock()
+	if transport != nil {
+		_ = transport.Close()
+	}
 }
 
 func (w *remoteHostWorker) wake() {
@@ -696,7 +829,12 @@ func (w *remoteHostWorker) wake() {
 	}
 }
 
-func (w *remoteHostWorker) stop() { w.cancel() }
+func (w *remoteHostWorker) stop() {
+	w.mu.Lock()
+	w.stopped = true
+	w.mu.Unlock()
+	w.cancel()
+}
 
 // snapshot overlays the live state on a record-derived state.
 func (w *remoteHostWorker) snapshot(lastSeen time.Time) (bool, string, time.Time, time.Time, int) {
@@ -811,8 +949,10 @@ func (w *remoteHostWorker) clientConfig() (remote.ClientConfig, error) {
 	return remoteClientConfig(w.record, w.mgr.cfg.dialTimeout)
 }
 
-// remoteClientConfig builds the dial config a paired record describes. The
-// sync worker and the live chat link share it so both connect the same way.
+// remoteClientConfig builds the handshake and budget half of a paired record's
+// dial config: its direct addresses plus the identity a handshake needs. The
+// relay is not part of it — remoteRelayConfig carries it and the transport (or
+// remoteDialConfig, for a single-connection dial) decides when to try it.
 func remoteClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
 	psk, err := record.pairingPSK()
 	if err != nil {
@@ -829,29 +969,68 @@ func remoteClientConfig(record remoteHostRecord, dialTimeout time.Duration) (rem
 		cfg.ConnectTimeout = dialTimeout
 		cfg.HandshakeTimeout = dialTimeout
 	}
-	// A paired relay is one more candidate, tried only after every direct
-	// address fails. validate() refuses a record with just one of the two
-	// fields, so both present means relay details exist and both empty means
-	// the direct-only config stays exactly as it was.
-	if record.RelayURL != "" && record.Room != "" {
-		relay := remote.RelayClientConfig{
-			URL:  record.RelayURL,
-			Room: record.Room,
-		}
-		if dialTimeout > 0 {
-			relay.ConnectTimeout = dialTimeout
-		}
+	return cfg, nil
+}
+
+// remoteRelayConfig is the relay candidate of one paired record, including the
+// link group its sockets share. ok is false for a record with no relay; the
+// caller then dials its direct addresses only. A record with just one of URL
+// and Room is refused earlier by validate, so both-or-neither is the shape
+// here.
+func remoteRelayConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.RelayClientConfig, bool) {
+	if record.RelayURL == "" || record.Room == "" {
+		return remote.RelayClientConfig{}, false
+	}
+	relay := remote.RelayClientConfig{
+		URL:  record.RelayURL,
+		Room: record.Room,
+		// One stable group id per paired host: the sync connection and the
+		// live chat connection join one relay slot even when they were opened
+		// by different code paths.
+		Link: remoteLinkID(record.HostID),
+	}
+	if dialTimeout > 0 {
+		relay.ConnectTimeout = dialTimeout
+	}
+	return relay, true
+}
+
+// remoteLinkID derives the relay link id of one paired host. It is stable
+// across restarts and does not carry the host id or any other record field to
+// the relay.
+func remoteLinkID(hostID string) string {
+	sum := sha256.Sum256([]byte("jijm-relay-link\x00" + strings.TrimSpace(hostID)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// remoteDialConfig is the whole single-connection config for one record: the
+// direct addresses, then the relay as the last candidate, all under the
+// record's link group. It is what a caller that dials without a shared
+// transport uses.
+func remoteDialConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
+	cfg, err := remoteClientConfig(record, dialTimeout)
+	if err != nil {
+		return cfg, err
+	}
+	if relay, ok := remoteRelayConfig(record, dialTimeout); ok {
 		cfg = remote.ClientConfigWithRelay(cfg, relay)
 	}
 	return cfg, nil
 }
 
-// run is the worker state machine: dial with backoff, keep one connection,
-// run a session immediately and again every reconcile interval or on a
-// document-change trigger. A failed dial or a dead connection starts the
-// backoff ladder at 1s and doubles it to 30s.
+// run is the worker state machine: connect the host's one transport, then run
+// a session immediately and again every reconcile interval or on a
+// document-change trigger. A failed session reopens a sync Client on the same
+// transport; only the transport's own OpenClient failure retires it. A failed
+// dial starts the backoff ladder at 1s and doubles it to 30s.
 func (w *remoteHostWorker) run(ctx context.Context) {
 	defer close(w.done)
+	// One transport per run, shared with this host's live chat link. It is
+	// what makes two logical connections cost one relay slot (and, direct,
+	// one QUIC connection); each Client on it still runs its own handshake,
+	// budget and event channel. It outlives every session error and is closed
+	// exactly once here.
+	defer w.closeTransport()
 	cfg := w.mgr.cfg
 	backoff := cfg.initialBackoff
 	for {
@@ -875,8 +1054,26 @@ func (w *remoteHostWorker) run(ctx context.Context) {
 			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
 			continue
 		}
-		client, err := cfg.dial(ctx, clientCfg)
+		// The host's one transport, built on first need and published at once
+		// so the live chat link rides it even before this handshake finishes.
+		transport, err := w.acquireTransport(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			w.setError(err)
+			if !w.waitFor(ctx, backoff) {
+				return
+			}
+			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
+			continue
+		}
+		client, err := transport.OpenClient(ctx, clientCfg)
+		if err != nil {
+			// The transport itself could not open a connection: retire it and
+			// let the next attempt build a fresh one. A failed *session* never
+			// comes here; it keeps the healthy transport and reopens a Client.
+			w.dropTransport()
 			if ctx.Err() != nil {
 				return
 			}
@@ -924,6 +1121,9 @@ func (w *remoteHostWorker) run(ctx context.Context) {
 				if mismatch {
 					w.noticeMismatch()
 				}
+				// Only this logical connection failed. The transport stays
+				// published and the next attempt opens another sync Client on
+				// it, so the chat link's stream on the same transport survives.
 				stopBlobPump()
 				_ = client.Close()
 				w.setConnected(false)
@@ -977,7 +1177,7 @@ func (w *remoteHostWorker) runSession(ctx context.Context, client *remote.Client
 	if w.mgr.svc == nil {
 		return 0, errLocalDocumentsUnavailable
 	}
-	store := &clientSyncStore{svc: w.mgr.svc, mgr: w.mgr, hostID: w.record.HostID}
+	store := newClientSyncStore(w.mgr.svc, w.mgr, w.record.HostID)
 	engine := localsync.New(store, w.mgr.svc.WorkspaceID(), w.mgr.svc.DeviceID())
 	return newRemoteSyncSession(w.mgr, client, engine, store).run(ctx)
 }

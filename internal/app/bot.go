@@ -11,9 +11,7 @@ import (
 
 	"jijm/internal/bot"
 	"jijm/internal/claude"
-	"jijm/internal/history"
 	"jijm/internal/memory"
-	"jijm/internal/transcript"
 )
 
 // The bot runtime is the lifecycle layer between one project's Bot record and
@@ -22,16 +20,16 @@ import (
 // exposes the one entry point the rest of the app drives
 // (docs/project-bot.md 3, 7).
 //
-// A run is short-lived and serial. Every run does the same six things:
+// A run is short-lived and serial. Every run does the same five things:
 //
 //  1. the engine claims a batch of deduped events from the inbox;
 //  2. the batch is rendered as the run's turn text;
 //  3. the bot chat's executor queues that turn on its one sidecar, which the
 //     chat started under the bot prompt;
-//  4. the turn runs there, answering bot tool calls through handleBotTool;
-//  5. the new transcript increment is indexed and the reply is left on the
-//     chat, where the turn already showed it;
-//  6. the inbox cursor advances only when the run reported success.
+//  4. the turn runs there, answering bot tool calls through handleBotTool and
+//     writing its rows to the chat document as it goes;
+//  5. the inbox cursor advances only when the run reported success, and the
+//     reply is left on the chat, where the turn already showed it.
 //
 // The runtime owns no goroutine and no ticker. The caller drives it with
 // Enqueue and Tick, so the v1 boundary stays explicit: events survive a
@@ -73,10 +71,6 @@ type BotRuntimeConfig struct {
 	// serializes with typed turns on the same session. A runtime without it
 	// cannot run.
 	Turn botChatTurnFunc
-	// Ingest indexes the bot chat's new transcript entries after a turn.
-	// Defaults to a local transcript + history index implementation when the
-	// runtime is opened through the app; a runtime without it skips ingest.
-	Ingest func(ctx context.Context, snap BotRunSnapshot, sessionID string) (history.IngestStats, error)
 	// Tool runs one bot tool call. Defaults to a no-tool runtime, which
 	// answers every request with an error instead of hanging the sidecar.
 	Tool func(ctx context.Context, chatID, op string, args json.RawMessage) (any, error)
@@ -114,7 +108,6 @@ type BotRuntime struct {
 	root      string
 
 	turn      botChatTurnFunc
-	ingest    func(ctx context.Context, snap BotRunSnapshot, sessionID string) (history.IngestStats, error)
 	tool      func(ctx context.Context, chatID, op string, args json.RawMessage) (any, error)
 	onSession func(chatID, sessionID string)
 
@@ -143,7 +136,6 @@ func OpenBotRuntime(cfg BotRuntimeConfig) (*BotRuntime, error) {
 		botID:     botID,
 		root:      root,
 		turn:      cfg.Turn,
-		ingest:    cfg.Ingest,
 		tool:      cfg.Tool,
 		onSession: cfg.OnSession,
 	}
@@ -233,13 +225,6 @@ func (rt *BotRuntime) run(ctx context.Context, req bot.RunRequest) (bot.RunResul
 	}
 	if turnErr != nil {
 		return bot.RunResult{SessionID: sessionID}, turnErr
-	}
-	if rt.ingest != nil {
-		if _, err := rt.ingest(ctx, snap, sessionID); err != nil {
-			// The cursor must not advance: a retry re-runs the turn and
-			// re-ingests, which is idempotent in the index.
-			return bot.RunResult{SessionID: sessionID}, err
-		}
 	}
 	// The reply already reached the bot chat as this turn's assistant text,
 	// so enqueueing it in the outbox would show it twice (docs/project-bot.md
@@ -509,7 +494,6 @@ func (a *App) botRuntimeFor(projectID string) (*BotRuntime, error) {
 		// Event runs borrow the bot chat's own sidecar through its executor;
 		// no second sidecar is ever started for the same chat.
 		Turn:      a.botChatEventTurn,
-		Ingest:    a.ingestBotChatHistory,
 		Tool:      a.botToolOnUI,
 		OnSession: a.noteBotChatSession,
 	})
@@ -633,38 +617,6 @@ func botMemorySnapshot(projectID string) (string, []memory.Goal) {
 		goals = nil
 	}
 	return core, goals
-}
-
-// ingestBotChatHistory indexes the bot chat's transcript after a turn. The
-// index is derived and the ingest is incremental, so a retried run only adds
-// what the transcript gained.
-func (a *App) ingestBotChatHistory(ctx context.Context, snap BotRunSnapshot, sessionID string) (history.IngestStats, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
-		return history.IngestStats{}, errors.New("app: bot run produced no session id")
-	}
-	config := claudeConfigDir()
-	if config == "" {
-		return history.IngestStats{}, errors.New("app: no Claude config directory")
-	}
-	cwd := strings.TrimSpace(snap.Cwd)
-	if cwd == "" {
-		cwd = a.cwd
-	}
-	path, err := transcript.FindSession(localProjectDir(config, cwd), sessionID)
-	if err != nil {
-		return history.IngestStats{}, err
-	}
-	indexPath, err := HistoryIndexPath(snap.ProjectID)
-	if err != nil {
-		return history.IngestStats{}, err
-	}
-	index, err := history.Open(indexPath)
-	if err != nil {
-		return history.IngestStats{}, err
-	}
-	defer index.Close()
-	return index.IngestChat(ctx, snap.BotChat.ID, path)
 }
 
 // noteBotChatSession stores the session a bot run used on its chat, so the next

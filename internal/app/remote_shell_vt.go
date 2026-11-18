@@ -89,9 +89,119 @@ func (a *App) syncRemoteShellVT() {
 	a.startRemoteShellVT()
 }
 
+// remoteVTAttach is one attach attempt for a remote terminal surface. The
+// personal shell's drawer and a run's Terminal tab turn a host Conn into a
+// drawn terminal the same way; they differ only in the target they attach to
+// and in what they do when the attachment installs, fails or ends.
+//
+// Every hook runs on the UI loop. vt and gen identify the attempt, so a reply
+// that lands after the surface moved on is dropped instead of shown.
+type remoteVTAttach struct {
+	vt  *remoteShellVT
+	gen int
+	// store publishes the pending attachment before the attach leaves, so the
+	// surface can replace or stop it while the request is in flight.
+	store func(vt *remoteShellVT)
+	// stale reports whether this attempt is still the one the surface waits
+	// for.
+	stale func(vt *remoteShellVT, gen int) bool
+	// install receives the attached Conn and terminal.
+	install func(vt *remoteShellVT, conn host.Conn, screen terminalScreen)
+	// fail records why no terminal arrived.
+	fail func(err error)
+	// exit, when set, reports how the attached Conn ended. A run's screen has
+	// an exit; the personal shell's screen does not.
+	exit func(err error)
+}
+
+// startRemoteVTAttachment runs one attach off the UI thread and reports it back
+// there. The ctx it creates is cancelled when the attachment is closed while
+// still pending, which frees the host's half of a request that never landed.
+func (a *App) startRemoteVTAttachment(link *remoteChatLink, target host.ProjectRef, cols, rows int,
+	att remoteVTAttach, newTerm func(io.ReadWriteCloser) (terminalScreen, error)) {
+	ctx, cancel := context.WithCancel(context.Background())
+	vt := &remoteShellVT{cancel: cancel, pending: true}
+	att.vt = vt
+	if att.store != nil {
+		att.store(vt)
+	}
+	termHost := a.remoteTerminalHost(link)
+	go func() {
+		conn, err := termHost.Terminal().Attach(ctx, target, cols, rows)
+		if err != nil {
+			cancel()
+			a.submit(func() { a.failRemoteVTAttachment(att, err) })
+			return
+		}
+		screen, err := newTerm(conn)
+		if err != nil {
+			_ = conn.Close()
+			cancel()
+			a.submit(func() { a.failRemoteVTAttachment(att, err) })
+			return
+		}
+		// A frame carries the size the host drew it at, and the terminal lays
+		// it out at that size; the binding goes in before the reader takes its
+		// first frame.
+		bindFrameSize(conn, screen)
+		a.submit(func() { a.installRemoteVTAttachment(att, conn, screen) })
+	}()
+}
+
+// bindFrameSize makes a Conn that carries framed VT resize the terminal it
+// feeds, so a client draws at the host's size instead of a layout of its own.
+func bindFrameSize(conn host.Conn, screen terminalScreen) {
+	if sized, ok := conn.(host.FrameResizer); ok {
+		sized.BindFrameSize(screen.Resize)
+	}
+}
+
+// installRemoteVTAttachment hands a live attachment to its surface, or closes
+// it when the surface already moved on.
+func (a *App) installRemoteVTAttachment(att remoteVTAttach, conn host.Conn, screen terminalScreen) {
+	if att.stale(att.vt, att.gen) {
+		closeRemoteAttachParts(conn, screen)
+		return
+	}
+	att.vt.conn, att.vt.term = conn, screen
+	att.vt.pending = false
+	att.vt.font = terminalFontState{}
+	a.applyTerminalFont(screen, &att.vt.font)
+	if att.exit != nil {
+		go func() {
+			<-conn.Done()
+			err := remoteTerminalExitError(conn)
+			a.submit(func() {
+				if att.stale(att.vt, att.gen) {
+					return
+				}
+				att.exit(err)
+			})
+		}()
+	}
+	if att.install != nil {
+		att.install(att.vt, conn, screen)
+	}
+}
+
+// failRemoteVTAttachment reports an attach that never produced a terminal.
+func (a *App) failRemoteVTAttachment(att remoteVTAttach, err error) {
+	if att.stale(att.vt, att.gen) {
+		return
+	}
+	if att.vt.cancel != nil {
+		att.vt.cancel()
+	}
+	if err == nil {
+		err = errors.New("终端不可用")
+	}
+	if att.fail != nil {
+		att.fail(err)
+	}
+}
+
 // startRemoteShellVT attaches one terminal to the host's personal shell. The
-// work runs off the UI thread: the attach is a request and the emulator starts
-// a reader, neither of which may hold up a frame.
+// attachment mirrors the host's screen: it never opens a second shell there.
 func (a *App) startRemoteShellVT() {
 	st := &a.shell.remote
 	l := st.link
@@ -102,72 +212,21 @@ func (a *App) startRemoteShellVT() {
 	if cols <= 0 || rows <= 0 {
 		cols, rows = terminalDefaultCols, terminalDefaultRows
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	vt := &remoteShellVT{cancel: cancel, pending: true}
-	st.vt = vt
 	gen := st.gen
-	termHost := a.remoteTerminalHost(l)
-	newTerm := a.remoteShellNewTermFunc()
-	go func() {
-		conn, err := termHost.Terminal().Attach(ctx, host.ProjectRef{}, cols, rows)
-		if err != nil {
-			cancel()
-			a.submit(func() { a.finishRemoteShellVTFailed(vt, gen, err) })
-			return
-		}
-		screen, err := newTerm(conn)
-		if err != nil {
-			_ = conn.Close()
-			cancel()
-			a.submit(func() { a.finishRemoteShellVTFailed(vt, gen, err) })
-			return
-		}
-		// A frame carries the size the host drew it at, and the terminal
-		// lays it out at that size; the binding goes in before the reader
-		// takes its first frame.
-		if sized, ok := conn.(host.FrameResizer); ok {
-			sized.BindFrameSize(screen.Resize)
-		}
-		a.submit(func() { a.finishRemoteShellVT(vt, gen, conn, screen) })
-	}()
-}
-
-// finishRemoteShellVT installs the attachment only for the drawer that asked
-// for it; a reply for a stopped or replaced attachment is closed instead.
-func (a *App) finishRemoteShellVT(vt *remoteShellVT, gen int, conn host.Conn, screen terminalScreen) {
-	st := &a.shell.remote
-	if st.vt != vt || gen != st.gen {
-		_ = screen.Close()
-		_ = conn.Close()
-		if vt.cancel != nil {
-			vt.cancel()
-		}
-		return
-	}
-	vt.conn, vt.term = conn, screen
-	vt.pending = false
-	vt.font = terminalFontState{}
-	a.applyTerminalFont(screen, &vt.font)
-	// The drawer opened on its header; the terminal takes the keyboard when
-	// it first draws, so a person can type into it right away.
-	st.vtWantFocus = true
-}
-
-// finishRemoteShellVTFailed records why no terminal arrived. The drawer keeps
-// the reason and a retry instead of falling back to a text screen.
-func (a *App) finishRemoteShellVTFailed(vt *remoteShellVT, gen int, err error) {
-	st := &a.shell.remote
-	if st.vt != vt || gen != st.gen {
-		return
-	}
-	st.vt = nil
-	if vt.cancel != nil {
-		vt.cancel()
-	}
-	if err == nil {
-		err = errors.New("终端不可用")
-	}
-	st.vtErr = err.Error()
+	a.startRemoteVTAttachment(l, host.ProjectRef{}, cols, rows, remoteVTAttach{
+		gen:   gen,
+		store: func(vt *remoteShellVT) { st.vt = vt },
+		stale: func(vt *remoteShellVT, gen int) bool { return st.vt != vt || gen != st.gen },
+		install: func(_ *remoteShellVT, _ host.Conn, _ terminalScreen) {
+			// The drawer opened on its header; the terminal takes the keyboard
+			// when it first draws, so a person can type into it right away.
+			st.vtWantFocus = true
+		},
+		fail: func(err error) {
+			st.vt = nil
+			st.vtErr = err.Error()
+		},
+	}, a.remoteShellNewTermFunc())
 }
 
 // stopRemoteShellVT ends the attachment: the pending attach, the Conn (which

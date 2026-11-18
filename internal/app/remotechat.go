@@ -451,14 +451,35 @@ func (l *remoteChatLink) Call(ctx context.Context, method string, params, result
 }
 
 // remoteChatClientConfig is the dial config for the live chat link. It is the
-// shared pairing config plus this link's longer request budget.
+// whole single-connection pairing config plus this link's longer request
+// budget; the fallback path dials it as it is.
 func remoteChatClientConfig(record remoteHostRecord, dialTimeout time.Duration) (remote.ClientConfig, error) {
-	cfg, err := remoteClientConfig(record, dialTimeout)
+	cfg, err := remoteDialConfig(record, dialTimeout)
 	if err != nil {
 		return cfg, err
 	}
 	cfg.RequestTimeout = remoteChatRequestTimeout
 	return cfg, nil
+}
+
+// openClient opens this link's logical connection. When the host has a sync
+// worker, the link opens a second logical connection on that worker's one
+// transport — even before the worker's first handshake finishes, because the
+// worker publishes the transport before it dials. The two connections of one
+// host then cost one relay slot (and, direct, one QUIC connection), while each
+// keeps its own handshake, request budget (120s here, 10s for sync) and event
+// channel. Only a host with no worker at all gets a connection of its own.
+func (l *remoteChatLink) openClient(ctx context.Context, cfg remote.ClientConfig) (*remote.Client, error) {
+	if l.mgr == nil {
+		return remote.Dial(ctx, cfg)
+	}
+	if transport, ok, err := l.mgr.hostTransport(ctx, l.record.HostID); ok {
+		if err != nil {
+			return nil, err
+		}
+		return transport.OpenClient(ctx, cfg)
+	}
+	return l.mgr.cfg.dial(ctx, cfg)
 }
 
 // run is the host link's connection loop: dial with backoff, then keep the
@@ -493,7 +514,7 @@ func (l *remoteChatLink) run(ctx context.Context) {
 			backoff = nextRemoteHostBackoff(backoff, cfg.maxBackoff)
 			continue
 		}
-		client, err := cfg.dial(ctx, clientCfg)
+		client, err := l.openClient(ctx, clientCfg)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

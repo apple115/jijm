@@ -349,7 +349,7 @@ func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []
 		}
 	}
 
-	openTools := make(map[string]string) // tool_use id -> call row id
+	openTools := transcript.NewToolPairer[string](false)
 	for {
 		line, rerr := br.ReadBytes('\n')
 		if len(line) > 0 {
@@ -372,7 +372,7 @@ func buildChat(c Chat, path string, capBytes int64, device, host string) (ops []
 // line converts one transcript line into item ops. The line's absolute byte
 // offset and trimmed hash are part of the fallback id for lines without a
 // UUID, so ids stay stable across runs.
-func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]string) error {
+func (b *chatBuilder) line(line []byte, offset int64, openTools *transcript.ToolPairer[string]) error {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return nil
@@ -403,18 +403,15 @@ func (b *chatBuilder) line(line []byte, offset int64, openTools map[string]strin
 			if err := b.add("item.field", hlc, itemFieldPayload{ID: id, Field: "tool_unknown", Value: true}); err != nil {
 				return err
 			}
-			if it.ToolID != "" {
-				openTools[it.ToolID] = id
-			}
+			openTools.Open(it.ToolID, id)
 
-		case it.ToolID != "" && it.ToolName == "" && it.Images == 0 && it.Text == "":
+		case it.IsToolResult():
 			// A tool result completes the call named by its tool_use id.
 			// Results with no matching call are not rows of their own.
-			callID, ok := openTools[it.ToolID]
+			callID, ok := openTools.Resolve(it.ToolID)
 			if !ok {
 				continue
 			}
-			delete(openTools, it.ToolID)
 			for _, f := range []struct {
 				name  string
 				value any
@@ -523,54 +520,10 @@ func lineHash(line []byte) string {
 // summarize mirrors the replay path's tool summary: terminal escapes removed,
 // trimmed, and cut at 2000 runes.
 func summarize(s string) string {
-	s = strings.TrimSpace(stripANSI(s))
+	s = strings.TrimSpace(transcript.StripANSI(s))
 	r := []rune(s)
 	if len(r) <= 2000 {
 		return s
 	}
 	return string(r[:2000]) + "…"
-}
-
-// stripANSI drops escape sequences so terminal text shows as text.
-func stripANSI(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] != 0x1b {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		j := i + 1
-		if j >= len(s) {
-			break
-		}
-		switch s[j] {
-		case '[': // CSI: ESC [ ... final byte @..~
-			j++
-			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
-				j++
-			}
-			if j < len(s) {
-				j++
-			}
-		case ']': // OSC: ESC ] ... BEL or ESC \
-			j++
-			for j < len(s) {
-				if s[j] == 0x07 {
-					j++
-					break
-				}
-				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-					j += 2
-					break
-				}
-				j++
-			}
-		default: // two-byte escape
-			j++
-		}
-		i = j
-	}
-	return b.String()
 }

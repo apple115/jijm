@@ -10,7 +10,7 @@ import (
 // read with the host's own gh and git. A missing gh, an unauthenticated gh
 // and a checkout without a GitHub remote travel in the result, not as a
 // transport error, exactly as the legacy handler carried them.
-func hostGitHubSnapshot(c *conn, h *host.LocalHost, req request) {
+func hostGitHubSnapshot(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`

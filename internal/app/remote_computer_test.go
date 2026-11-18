@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -59,16 +60,10 @@ type remoteComputerTestType struct {
 	enter bool
 }
 
-// GitStatus and FilesList answer the host panels the frame lifecycle also
-// drives while the Computer tab is drawn. The Computer tests never inspect
-// them, but the catch-all backend below is nil, so an un-answered call would
-// panic instead of reading as an empty host projection.
-func (b *remoteComputerTestBackend) GitStatus(string, int) (remote.GitStatusResult, error) {
-	return remote.GitStatusResult{}, nil
-}
-
-func (b *remoteComputerTestBackend) FilesList(string, string) (remote.FilesListResult, error) {
-	return remote.FilesListResult{}, nil
+func (b *remoteComputerTestBackend) Host() host.Host {
+	return host.NewLocalHost("computer-test", nil, func(context.Context, host.ProjectRef) (host.Target, error) {
+		return host.Target{}, nil
+	}, host.Caps{})
 }
 
 func newRemoteComputerTestBackend(svc *localDocsService) *remoteComputerTestBackend {

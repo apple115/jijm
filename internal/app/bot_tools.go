@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
-	"jijm/internal/history"
 	"jijm/internal/memory"
 )
 
@@ -37,8 +37,8 @@ const (
 const (
 	botToolChatReadDefaultLimit = 20
 	botToolChatReadMaxLimit     = 200
-	botToolHistoryDefaultLimit  = history.DefaultLimit
-	botToolHistoryMaxLimit      = history.MaxLimit
+	botToolHistoryDefaultLimit  = botHistoryDefaultLimit
+	botToolHistoryMaxLimit      = botHistoryMaxLimit
 	botToolMemoryDefaultLimit   = 20
 	botToolMemoryMaxLimit       = 100
 	botToolMessageMaxRunes      = 4000
@@ -1305,21 +1305,21 @@ type botToolHistoryResult struct {
 }
 
 // parseBotToolHistoryArgs decodes history_search and turns the RFC3339 bounds
-// into a history.Query. The chat filter is validated against the project by
+// into a botHistoryQuery. The chat filter is validated against the project by
 // the caller, which has the App.
-func parseBotToolHistoryArgs(raw json.RawMessage) (history.Query, botToolHistoryArgs, error) {
+func parseBotToolHistoryArgs(raw json.RawMessage) (botHistoryQuery, botToolHistoryArgs, error) {
 	var args botToolHistoryArgs
 	if err := decodeBotToolArgs(raw, &args); err != nil {
-		return history.Query{}, botToolHistoryArgs{}, err
+		return botHistoryQuery{}, botToolHistoryArgs{}, err
 	}
 	args.Terms = strings.TrimSpace(args.Terms)
 	args.From = strings.TrimSpace(args.From)
 	args.To = strings.TrimSpace(args.To)
 	args.ChatID = normalizeChatRef(args.ChatID)
 	if args.Terms == "" {
-		return history.Query{}, botToolHistoryArgs{}, fmt.Errorf("%w: terms is required", ErrBotToolPolicy)
+		return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: terms is required", ErrBotToolPolicy)
 	}
-	query := history.Query{
+	query := botHistoryQuery{
 		Terms:  args.Terms,
 		ChatID: args.ChatID,
 		Limit:  normalizeBotToolLimit(args.Limit, botToolHistoryDefaultLimit, botToolHistoryMaxLimit),
@@ -1327,25 +1327,29 @@ func parseBotToolHistoryArgs(raw json.RawMessage) (history.Query, botToolHistory
 	if args.From != "" {
 		at, err := time.Parse(time.RFC3339, args.From)
 		if err != nil {
-			return history.Query{}, botToolHistoryArgs{}, fmt.Errorf("%w: from must be RFC3339: %v", ErrBotToolPolicy, err)
+			return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: from must be RFC3339: %v", ErrBotToolPolicy, err)
 		}
 		query.From = at
 	}
 	if args.To != "" {
 		at, err := time.Parse(time.RFC3339, args.To)
 		if err != nil {
-			return history.Query{}, botToolHistoryArgs{}, fmt.Errorf("%w: to must be RFC3339: %v", ErrBotToolPolicy, err)
+			return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: to must be RFC3339: %v", ErrBotToolPolicy, err)
 		}
 		query.To = at
 	}
 	if !query.From.IsZero() && !query.To.IsZero() && query.From.After(query.To) {
-		return history.Query{}, botToolHistoryArgs{}, fmt.Errorf("%w: from is after to", ErrBotToolPolicy)
+		return botHistoryQuery{}, botToolHistoryArgs{}, fmt.Errorf("%w: from is after to", ErrBotToolPolicy)
 	}
 	return query, args, nil
 }
 
-// botToolHistorySearch searches this project's raw-history index. It reads
-// only: the index is a derived file and this call never ingests or rebuilds.
+// botToolHistorySearch searches this project's raw history. It reads the bot's
+// chat documents, which already hold the conversation, so the search needs no
+// derived index: nothing is ingested, rebuilt or written. Only the chats this
+// bot owns are searched (its own chat and the work chats it opened), and the
+// answer keeps the shape it always had: snippets with a citation, best match
+// first, for chat_read to drill into.
 func (a *App) botToolHistorySearch(scope botToolScope, raw json.RawMessage) (any, error) {
 	query, args, err := parseBotToolHistoryArgs(raw)
 	if err != nil {
@@ -1356,20 +1360,18 @@ func (a *App) botToolHistorySearch(scope botToolScope, raw json.RawMessage) (any
 			return nil, err
 		}
 	}
-	path, err := HistoryIndexPath(scope.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	index, err := history.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer index.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), botToolQueryTimeout)
 	defer cancel()
-	hits, err := index.Search(ctx, query)
+	rows, err := a.botHistoryRows(scope)
 	if err != nil {
-		if errors.Is(err, history.ErrEmptyQuery) {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hits, err := searchBotHistory(rows, query)
+	if err != nil {
+		if errors.Is(err, errBotHistoryEmptyQuery) {
 			return nil, fmt.Errorf("%w: terms has no searchable characters", ErrBotToolPolicy)
 		}
 		return nil, err
@@ -1379,16 +1381,34 @@ func (a *App) botToolHistorySearch(scope botToolScope, raw json.RawMessage) (any
 	for _, hit := range hits {
 		out.Hits = append(out.Hits, botToolHistoryHit{
 			ChatID:   hit.ChatID,
-			EntryID:  hit.EntryID,
+			EntryID:  hit.ItemID,
 			Time:     botToolTime(hit.Time),
 			Role:     hit.Role,
 			Seq:      hit.Seq,
 			Score:    hit.Score,
 			Snippet:  hit.Snippet,
-			Citation: hit.Target(),
+			Citation: botHistoryCitation(hit),
 		})
 	}
 	return out, nil
+}
+
+// botHistoryRows reads the rows this bot may search. A window with no document
+// layer (a headless runtime, a test without local docs) has no history, which
+// reads as no hits rather than as an error.
+func (a *App) botHistoryRows(scope botToolScope) ([]botHistoryRow, error) {
+	if a.localDocs == nil {
+		return nil, nil
+	}
+	return a.localDocs.BotHistoryRows(scope.ProjectID, scope.BotID)
+}
+
+// botHistoryCitation is the jump-back target of one hit:
+// jijm://chat/<chat>/message/<item>. The item id is the chat document's own id,
+// which is also what chat_read reports, so the citation names the row the bot
+// would open.
+func botHistoryCitation(hit botHistoryHit) string {
+	return "jijm://chat/" + url.PathEscape(hit.ChatID) + "/message/" + url.PathEscape(hit.ItemID)
 }
 
 // --- memory_search ---------------------------------------------------------

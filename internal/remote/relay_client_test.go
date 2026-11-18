@@ -160,6 +160,9 @@ func TestRelayClientDialerRejectsBadConfig(t *testing.T) {
 		"uppercase room":   {URL: "https://relay.example", Room: strings.ToUpper(relayTestRoom)},
 		"non-hex room":     {URL: "https://relay.example", Room: strings.Repeat("zz", 16)},
 		"room with spaces": {URL: "https://relay.example", Room: " " + relayTestRoom},
+		"uppercase link":   {URL: "https://relay.example", Room: relayTestRoom, Link: "Desktop01"},
+		"link too long":    {URL: "https://relay.example", Room: relayTestRoom, Link: strings.Repeat("a", 65)},
+		"link with space":  {URL: "https://relay.example", Room: relayTestRoom, Link: "desk top"},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -187,11 +190,16 @@ func TestRelayClientDeviceURL(t *testing.T) {
 		{"https base path", "https://relay.example/jijm", "wss://relay.example/jijm/v1/device?room=" + relayTestRoom},
 		{"trailing slash", "wss://relay.example/jijm/", "wss://relay.example/jijm/v1/device?room=" + relayTestRoom},
 		{"loopback http", "http://127.0.0.1:8787", "ws://127.0.0.1:8787/v1/device?room=" + relayTestRoom},
+		{"link group", "wss://relay.example", "wss://relay.example/v1/device?link=desktop01&room=" + relayTestRoom},
 		{"loopback ws root", "ws://localhost:8787/", "ws://localhost:8787/v1/device?room=" + relayTestRoom},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := relayClientDeviceURL(RelayClientConfig{URL: tc.relay, Room: relayTestRoom})
+			cfg := RelayClientConfig{URL: tc.relay, Room: relayTestRoom}
+			if strings.Contains(tc.want, "link=") {
+				cfg.Link = "desktop01"
+			}
+			got, err := relayClientDeviceURL(cfg)
 			if err != nil {
 				t.Fatalf("device URL: %v", err)
 			}

@@ -332,6 +332,118 @@ func jsonText(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// IsToolResult reports whether it is a tool_result item.
+func (it Item) IsToolResult() bool {
+	return it.ToolResult != "" || (it.Text == "" && it.ToolName == "" && it.Images == 0 && it.Role != "system")
+}
+
+// ToolPairer tracks in-flight tool_use calls across transcript items and pairs
+// each tool_result with its matching call. Named tool_use_ids pair directly so
+// parallel calls whose results arrive out of order land on the right call; when
+// FIFO is true, results without a tool_use_id fall back to the oldest open call.
+type ToolPairer[K comparable] struct {
+	FIFO   bool
+	queue  []K
+	byID   map[string]K
+	idByAt map[K]string
+}
+
+// NewToolPairer returns a ToolPairer.
+func NewToolPairer[K comparable](fifo bool) *ToolPairer[K] {
+	return &ToolPairer[K]{
+		FIFO:   fifo,
+		byID:   make(map[string]K),
+		idByAt: make(map[K]string),
+	}
+}
+
+// Open records a tool_use call identified by key and optional toolID.
+func (p *ToolPairer[K]) Open(toolID string, key K) {
+	if p.FIFO {
+		p.queue = append(p.queue, key)
+	}
+	if toolID != "" {
+		p.byID[toolID] = key
+		p.idByAt[key] = toolID
+	}
+}
+
+// Resolve pairs a tool_result's optional toolID with its open call and removes
+// the call from the open set.
+func (p *ToolPairer[K]) Resolve(toolID string) (K, bool) {
+	var zero K
+	var key K
+	found := false
+	if toolID != "" {
+		key, found = p.byID[toolID]
+	} else if p.FIFO && len(p.queue) > 0 {
+		key, found = p.queue[0], true
+	}
+	if !found {
+		return zero, false
+	}
+	if p.FIFO {
+		for i, q := range p.queue {
+			if q == key {
+				p.queue = append(p.queue[:i], p.queue[i+1:]...)
+				break
+			}
+		}
+	}
+	if id, ok := p.idByAt[key]; ok {
+		delete(p.idByAt, key)
+		delete(p.byID, id)
+	}
+	return key, true
+}
+
+// StripANSI removes terminal CSI/OSC/two-byte escape sequences and carriage
+// returns so terminal output displays cleanly as plain text.
+func StripANSI(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			if s[i] != '\r' {
+				b.WriteByte(s[i])
+			}
+			i++
+			continue
+		}
+		j := i + 1
+		if j >= len(s) {
+			break
+		}
+		switch s[j] {
+		case '[': // CSI: ESC [ ... final byte @..~
+			j++
+			for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+		case ']': // OSC: ESC ] ... BEL or ESC \
+			j++
+			for j < len(s) {
+				if s[j] == 0x07 {
+					j++
+					break
+				}
+				if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+					j += 2
+					break
+				}
+				j++
+			}
+		default: // two-byte escape
+			j++
+		}
+		i = j
+	}
+	return b.String()
+}
+
 func (l rawLine) time() time.Time {
 	if l.Timestamp == "" {
 		return time.Time{}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
 
@@ -475,6 +476,96 @@ func (b *fakeBackend) SetChatPermission(chatID, value string) error {
 	b.settings[chatID] = settings
 	b.permissionSets = append(b.permissionSets, value)
 	return nil
+}
+
+func (b *fakeBackend) Host() host.Host {
+	return fakeBackendHost{b: b}
+}
+
+type fakeBackendHost struct{ b *fakeBackend }
+
+func (h fakeBackendHost) ID() string { return "fake" }
+func (h fakeBackendHost) Caps() host.Caps {
+	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+}
+func (h fakeBackendHost) Git() host.Git           { return fakeBackendGit{b: h.b} }
+func (h fakeBackendHost) Files() host.Files       { return fakeBackendFiles{b: h.b} }
+func (h fakeBackendHost) GitHub() host.GitHub     { return fakeBackendGitHub{b: h.b} }
+func (h fakeBackendHost) Terminal() host.Terminal { return fakeBackendTerminal{} }
+
+type fakeBackendGit struct{ b *fakeBackend }
+
+func (g fakeBackendGit) CanWrite() bool { return false }
+
+func (g fakeBackendGit) Repos(_ context.Context, project host.ProjectRef) (host.ReposResult, error) {
+	return g.b.GitRepos(project.ProjectID)
+}
+
+func (g fakeBackendGit) Status(_ context.Context, project host.ProjectRef, repo string, limit int) (host.StatusResult, error) {
+	if repo != "" {
+		return g.b.GitStatusRepo(project.ProjectID, repo, limit)
+	}
+	return g.b.GitStatus(project.ProjectID, limit)
+}
+
+func (g fakeBackendGit) Worktrees(_ context.Context, _ host.ProjectRef, _ string) (host.WorktreesResult, error) {
+	return host.WorktreesResult{}, ErrUnsupported
+}
+
+func (g fakeBackendGit) Branches(_ context.Context, _ host.ProjectRef, _ string) (host.BranchesResult, error) {
+	return host.BranchesResult{}, ErrUnsupported
+}
+
+func (g fakeBackendGit) FileDiff(_ context.Context, project host.ProjectRef, repo string, entry host.Entry, _ int) (host.FileDiffResult, error) {
+	if repo != "" {
+		return g.b.GitDiffRepo(project.ProjectID, repo, entry)
+	}
+	return g.b.GitDiff(project.ProjectID, entry)
+}
+
+func (g fakeBackendGit) CommitDiff(_ context.Context, project host.ProjectRef, repo, hash string, contextLines int) (host.DiffResult, error) {
+	res, err := g.b.GitCommit(project.ProjectID, repo, hash, contextLines)
+	if err != nil {
+		return host.DiffResult{}, err
+	}
+	return host.DiffResult{
+		Text:      res.Patch.Text,
+		Truncated: res.Patch.Truncated,
+		Note:      res.Patch.Note,
+		Error:     res.Error,
+	}, nil
+}
+
+func (g fakeBackendGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
+	return host.FileDiffResult{}, ErrUnsupported
+}
+
+type fakeBackendFiles struct{ b *fakeBackend }
+
+func (f fakeBackendFiles) CanWrite() bool { return false }
+
+func (f fakeBackendFiles) List(_ context.Context, project host.ProjectRef, dir string) (host.FilesListResult, error) {
+	return f.b.FilesList(project.ProjectID, dir)
+}
+
+func (f fakeBackendFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
+	return f.b.FilesRead(project.ProjectID, path)
+}
+
+func (f fakeBackendFiles) DirList(_ context.Context, path string) (host.DirListResult, error) {
+	return f.b.DirList(path)
+}
+
+type fakeBackendGitHub struct{ b *fakeBackend }
+
+func (gh fakeBackendGitHub) Snapshot(_ context.Context, project host.ProjectRef, repo string) (host.GitHubSnapshotResult, error) {
+	return gh.b.GitHubSnapshot(project.ProjectID, repo)
+}
+
+type fakeBackendTerminal struct{}
+
+func (fakeBackendTerminal) Attach(_ context.Context, _ host.ProjectRef, _, _ int) (host.Conn, error) {
+	return nil, ErrUnsupported
 }
 
 func (b *fakeBackend) GitStatus(projectID string, limit int) (GitStatusResult, error) {

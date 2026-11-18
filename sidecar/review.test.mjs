@@ -132,7 +132,7 @@ async function launch(t, mode = "success") {
   return { start, send, results };
 }
 
-test("frozen-only SDK analysis keeps the no-tool boundary and maps exact old-side evidence", async t => {
+test("frozen-only SDK analysis keeps the no-tool boundary and forwards raw structured_output", async t => {
   const client = await launch(t);
   client.start({ cwd: "/untrusted", resume: "must-not-resume", mcp_servers: { real: {} }, tools: ["Bash"] });
   const frames = await client.results();
@@ -140,25 +140,13 @@ test("frozen-only SDK analysis keeps the no-tool boundary and maps exact old-sid
   assert.equal(frames[0].type, "result");
   assert.deepEqual(frames[0].task, task);
   const result = frames[0].result;
-  assert.deepEqual(result.task, task);
-  assert.equal(result.schemaVersion, 1);
+  assert.equal(result.snapshotID, task.snapshotID);
   assert.equal(result.evidence[0].path, "before.go");
-  assert.equal(result.evidence[0].contentHash, hash(old));
-  assert.equal(result.evidence[0].excerptHash, hash("old"));
-  assert.equal(result.evidence[0].comparisonPart, "workspace");
+  assert.equal(result.evidence[0].side, "old");
   assert.equal(result.findings[0].verification, "unverified");
 });
 
-test("range snapshots retain their comparison identity", async t => {
-  const client = await launch(t);
-  const rangeRequest = { ...request, snapshot: { ...request.snapshot, request: { ...request.snapshot.request, mode: "range", base: "oldsha", target: "newsha" } } };
-  client.start({ request: rangeRequest });
-  const frames = await client.results();
-  assert.equal(frames[0].type, "result");
-  assert.equal(frames[0].result.evidence[0].comparisonPart, "range");
-});
-
-for (const mode of ["unsafe-tools", "unsafe-mcp", "tool-call", "no-result", "bad-snapshot", "bad-path", "bad-lines", "bad-hunk", "bad-schema", "reproduced", "failed-result", "truncated", "refusal", "missing-structured", "oversized", "auth", "missing-cli", "missing-sdk"]) {
+for (const mode of ["unsafe-tools", "unsafe-mcp", "tool-call", "no-result", "failed-result", "truncated", "refusal", "missing-structured", "oversized", "auth", "missing-cli", "missing-sdk"]) {
   test(`fails honestly for ${mode}`, async t => {
     const client = await launch(t, mode);
     client.start();
@@ -171,19 +159,6 @@ for (const mode of ["unsafe-tools", "unsafe-mcp", "tool-call", "no-result", "bad
     assert.ok(!frames[0].error.includes("secret CLI detail"));
     if (mode === "auth") assert.match(frames[0].error, /authentication/i);
     if (mode === "missing-cli") assert.match(frames[0].error, /CLI unavailable/);
-  });
-}
-
-for (const scope of ["file", "version"]) {
-  test(`reject evidence from an omitted ${scope}`, async t => {
-    const client = await launch(t);
-    const omitted = structuredClone(request);
-    if (scope === "file") omitted.snapshot.files[0].omission = "conflict";
-    else omitted.snapshot.files[0].old.omission = "incomplete capture";
-    client.start({ request: omitted });
-    const frames = await client.results();
-    assert.equal(frames[0].type, "error");
-    assert.match(frames[0].error, /evidence does not match/);
   });
 }
 

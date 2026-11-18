@@ -264,4 +264,79 @@ describe("RelayRoom", () => {
     second.ws.send(encode("second-device"));
     expect(parseFrame(await host.inbox.next()).id).toBe(secondOpen.id);
   });
+
+  it("counts sockets that share a link as one device slot", async () => {
+    const room = newRoom();
+    const host = await connectHost(room);
+    const solo = [];
+    for (let i = 0; i < 7; i += 1) solo.push(await connectDevice(room));
+    // Two sockets of one desktop: a sync connection and a live chat
+    // connection. Together they take the eighth slot, not two.
+    const sync = await connectDevice(room, {}, { link: "desktop01" });
+    const chat = await connectDevice(room, {}, { link: "desktop01" });
+
+    const ids = new Set();
+    for (let i = 0; i < 9; i += 1) {
+      const open = json(await host.inbox.next());
+      expect(open.t).toBe("open");
+      ids.add(open.id);
+    }
+    // Every socket still gets its own conn id: grouping changes the slot
+    // count, never the routing.
+    expect(ids.size).toBe(9);
+
+    // A third socket of the same desktop joins the slot it already holds.
+    const extra = await connectDevice(room, {}, { link: "desktop01" });
+    const extraOpen = json(await host.inbox.next());
+    expect(extraOpen.t).toBe("open");
+
+    // One more ungrouped device is a ninth slot and is refused.
+    const ninth = await connectDevice(room);
+    expect((await ninth.inbox.closed()).code).toBe(1013);
+    for (const device of [...solo, sync, chat, extra]) {
+      expect(device.inbox.closeInfo).toBeNull();
+    }
+
+    // Routing inside a group stays per socket.
+    host.ws.send(frame(extraOpen.id, "for-the-chat-socket"));
+    expect(decode(await extra.inbox.next())).toBe("for-the-chat-socket");
+    expect(sync.inbox.closeInfo).toBeNull();
+  });
+
+  it("treats a malformed link as ungrouped instead of refusing the device", async () => {
+    const room = newRoom();
+    const host = await connectHost(room);
+    const first = await connectDevice(room, {}, { link: "BAD-LINK" });
+    const firstOpen = json(await host.inbox.next());
+    expect(firstOpen.t).toBe("open");
+
+    // Two sockets with the same malformed link are two slots, exactly as if
+    // the parameter were absent.
+    const second = await connectDevice(room, {}, { link: "BAD-LINK" });
+    const secondOpen = json(await host.inbox.next());
+    expect(secondOpen.t).toBe("open");
+    expect(secondOpen.id).not.toBe(firstOpen.id);
+    expect(first.inbox.closeInfo).toBeNull();
+  });
+
+  it("keeps a link group as one slot after hibernation", async () => {
+    const room = newRoom();
+    const host = await connectHost(room);
+    const sync = await connectDevice(room, {}, { link: "desktop02" });
+    const open = json(await host.inbox.next());
+
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
+    await evictDurableObject(stub);
+
+    // The rebuilt instance reads the link from each socket's attachment: the
+    // sibling still joins the same slot, and the bytes still route.
+    const chat = await connectDevice(room, {}, { link: "desktop02" });
+    const chatOpen = json(await host.inbox.next());
+    expect(chatOpen.t).toBe("open");
+
+    sync.ws.send(encode("after-wake"));
+    expect(parseFrame(await host.inbox.next()).id).toBe(open.id);
+    chat.ws.send(encode("chat-after-wake"));
+    expect(parseFrame(await host.inbox.next()).id).toBe(chatOpen.id);
+  });
 });

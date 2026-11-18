@@ -13,19 +13,15 @@ import (
 const hostGitReadTimeout = 45 * time.Second
 
 // HostBackend is implemented by a Backend that serves the host interface: the
-// desktop app and the jijm-host process both register the same LocalHost.
+// desktop app, the jijm-host process and test fixtures register a host.Host.
 // When a backend implements it, the Git, Files and GitHub methods below run
 // through one table and there is no per-feature server logic.
-//
-// The older optional interfaces (GitReposBackend, FilesBackend, GitHubBackend,
-// ...) stay for test fixtures, whose canned answers are not a host
-// implementation.
 type HostBackend interface {
-	Host() *host.LocalHost
+	Host() host.Host
 }
 
 // hostMethod is one RPC served by the host's own implementation.
-type hostMethod func(c *conn, h *host.LocalHost, req request)
+type hostMethod func(c *conn, h host.Host, req request)
 
 // hostMethods is the one method table for every domain the host serves.
 // Adding a read to host.Git, host.Files or host.GitHub means adding its entry
@@ -45,15 +41,21 @@ var hostMethods = map[string]hostMethod{
 	"github.snapshot": hostGitHubSnapshot,
 }
 
-// handleHostMethod dispatches one request through the table. It reports false
-// when the method is not a host read, so the caller can keep the legacy
-// fixture path.
-func (c *conn) handleHostMethod(req request, h *host.LocalHost) bool {
+// handleHostMethod dispatches one request through the host method table. When
+// the method is in hostMethods, it either runs on h or answers unsupported if
+// the backend does not provide a host.Host.
+func (c *conn) handleHostMethod(req request, backend Backend) bool {
 	method := hostMethods[req.Method]
 	if method == nil {
 		return false
 	}
-	method(c, h, req)
+	if hb, ok := backend.(HostBackend); ok {
+		if h := hb.Host(); h != nil {
+			method(c, h, req)
+			return true
+		}
+	}
+	c.respondError(req.ID, "unsupported", req.Method+" is unavailable")
 	return true
 }
 
@@ -79,7 +81,7 @@ func readProject(c *conn, req request, params *gitProjectParams) bool {
 }
 
 // hostGitRepos serves git.repos: repository discovery for one project.
-func hostGitRepos(c *conn, h *host.LocalHost, req request) {
+func hostGitRepos(c *conn, h host.Host, req request) {
 	var params gitProjectParams
 	if !readProject(c, req, &params) {
 		return
@@ -100,7 +102,7 @@ func hostGitRepos(c *conn, h *host.LocalHost, req request) {
 
 // hostGitStatus serves git.status, including the repository and history page
 // parameters the panel already sends.
-func hostGitStatus(c *conn, h *host.LocalHost, req request) {
+func hostGitStatus(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -123,7 +125,7 @@ func hostGitStatus(c *conn, h *host.LocalHost, req request) {
 }
 
 // hostGitDiff serves git.diff: one status entry's patch.
-func hostGitDiff(c *conn, h *host.LocalHost, req request) {
+func hostGitDiff(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string   `json:"project_id"`
 		Repo      string   `json:"repo"`
@@ -148,7 +150,7 @@ func hostGitDiff(c *conn, h *host.LocalHost, req request) {
 
 // hostGitCommit serves git.commit: one commit's patch, in the response shape
 // the phone already decodes.
-func hostGitCommit(c *conn, h *host.LocalHost, req request) {
+func hostGitCommit(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -181,7 +183,7 @@ func hostGitCommit(c *conn, h *host.LocalHost, req request) {
 }
 
 // hostGitWorktree serves git.worktree: the whole working tree's patch.
-func hostGitWorktree(c *conn, h *host.LocalHost, req request) {
+func hostGitWorktree(c *conn, h host.Host, req request) {
 	var params struct {
 		ProjectID string `json:"project_id"`
 		Repo      string `json:"repo"`
@@ -204,7 +206,7 @@ func hostGitWorktree(c *conn, h *host.LocalHost, req request) {
 }
 
 // hostGitWorktrees serves git.worktrees: the repository's worktrees.
-func hostGitWorktrees(c *conn, h *host.LocalHost, req request) {
+func hostGitWorktrees(c *conn, h host.Host, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")
@@ -226,7 +228,7 @@ func hostGitWorktrees(c *conn, h *host.LocalHost, req request) {
 }
 
 // hostGitBranches serves git.branches: the repository's local branches.
-func hostGitBranches(c *conn, h *host.LocalHost, req request) {
+func hostGitBranches(c *conn, h host.Host, req request) {
 	var params gitRepoParams
 	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
 		c.respondError(req.ID, "bad_request", "project_id required")

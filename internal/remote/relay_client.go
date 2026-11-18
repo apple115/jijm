@@ -30,6 +30,13 @@ type RelayClientConfig struct {
 	Room           string
 	PingInterval   time.Duration
 	ConnectTimeout time.Duration
+	// Link is the opaque group id every device socket of one desktop shares.
+	// The relay counts a group as one of the room's device slots, so a desktop
+	// that keeps a sync connection and a live chat connection uses one slot
+	// instead of two. Empty opens an ungrouped socket, which is what every
+	// build before this one does; the relay then counts that socket on its own.
+	// Format: 1-64 characters of [0-9a-z].
+	Link string
 }
 
 // RelayCandidateAddr is the synthetic Addrs entry ClientConfigWithRelay
@@ -83,6 +90,23 @@ func ClientConfigWithRelay(cfg ClientConfig, relay RelayClientConfig) ClientConf
 	return cfg
 }
 
+// ValidRelayLink reports whether link is a usable device-group id: 1-64
+// characters of [0-9a-z]. The relay treats it as opaque routing metadata — it
+// never parses a payload — so the format only has to be URL- and log-safe.
+func ValidRelayLink(link string) bool {
+	if len(link) == 0 || len(link) > 64 {
+		return false
+	}
+	for i := 0; i < len(link); i++ {
+		c := link[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func (c RelayClientConfig) connectTimeout() time.Duration {
 	if c.ConnectTimeout > 0 {
 		return c.ConnectTimeout
@@ -112,6 +136,9 @@ func validateRelayClientConfig(cfg RelayClientConfig) error {
 	}
 	if !ValidRelayRoom(cfg.Room) {
 		return errors.New("remote: relay room must be 32 lowercase hex characters")
+	}
+	if cfg.Link != "" && !ValidRelayLink(cfg.Link) {
+		return errors.New("remote: relay link must be 1-64 characters of [0-9a-z]")
 	}
 	_, err := relayClientBaseURL(cfg.URL)
 	return err
@@ -166,6 +193,9 @@ func relayClientDeviceURL(cfg RelayClientConfig) (string, error) {
 	u.Fragment = ""
 	q := u.Query()
 	q.Set("room", cfg.Room)
+	if cfg.Link != "" {
+		q.Set("link", cfg.Link)
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }

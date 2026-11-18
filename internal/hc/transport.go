@@ -6,9 +6,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
+
+	"jijm/internal/fsutil"
 )
 
 // Transport starts one `hc connect` process and returns its stdio.
@@ -40,28 +41,23 @@ func FindPath() string {
 // on PATH (/opt/homebrew/bin and friends). The error names every location
 // searched, so the sidebar can tell the person what to install or set.
 func Find(configured string) (string, error) {
-	if p := strings.TrimSpace(os.Getenv("JIJM_HC")); p != "" {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-		return "", fmt.Errorf("%w: JIJM_HC=%s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
-	}
-	if p := strings.TrimSpace(configured); p != "" {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-		return "", fmt.Errorf("%w: 设置里的 hc 路径 %s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
-	}
-	if p, err := lookupPath("hc"); err == nil && p != "" {
-		return p, nil
-	}
-	for _, p := range hcCandidates() {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-	}
-	return "", fmt.Errorf("%w: 未找到 hc（%s）；请在设置里指定 hc 路径，或设置 JIJM_HC",
-		ErrHCPath, hcSearched())
+	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+		Name:        "hc",
+		EnvVar:      "JIJM_HC",
+		Configured:  configured,
+		FileExists:  fileExists,
+		LookPath:    lookupPath,
+		UserHomeDir: userHomeDir,
+		MissingEnvError: func(p, _ string) error {
+			return fmt.Errorf("%w: JIJM_HC=%s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
+		},
+		MissingConfiguredError: func(p, _ string) error {
+			return fmt.Errorf("%w: 设置里的 hc 路径 %s 不存在；请在设置里指定 hc 路径（%s）", ErrHCPath, p, hcSearched())
+		},
+		NotFoundError: func(_ string) error {
+			return fmt.Errorf("%w: 未找到 hc（%s）；请在设置里指定 hc 路径，或设置 JIJM_HC", ErrHCPath, hcSearched())
+		},
+	})
 }
 
 // hcSearched names every location Find tries, for error messages.
@@ -72,17 +68,7 @@ func hcSearched() string {
 // hcCandidates is where a graphical launch may find hc without a login
 // shell's PATH.
 func hcCandidates() []string {
-	out := []string{
-		"/opt/homebrew/bin/hc",
-		"/usr/local/bin/hc",
-	}
-	if home, err := userHomeDir(); err == nil && home != "" {
-		out = append(out,
-			filepath.Join(home, ".local", "bin", "hc"),
-			filepath.Join(home, "bin", "hc"),
-		)
-	}
-	return append(out, "/usr/bin/hc")
+	return fsutil.StandardExecutableCandidates("hc", userHomeDir, nil)
 }
 
 // ExecTransport runs `hc connect` (docs/architecture.md 4.2). It is used

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jijm/internal/fsutil"
 )
 
 // ErrUnavailable says the sidecar cannot start: no Node, no script, or no
@@ -306,30 +308,27 @@ func sidecarCandidates() []string {
 // a silent fallback; the not-found error lists every location searched and
 // how to set one in settings.
 func FindNode(configured string) (string, error) {
-	if p := strings.TrimSpace(os.Getenv("JIJM_NODE")); p != "" {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-		return "", fmt.Errorf("%w: JIJM_NODE=%s 不存在；请在设置里指定 Node 路径（%s）",
-			ErrUnavailable, p, nodeSearched())
-	}
-	if p := strings.TrimSpace(configured); p != "" {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-		return "", fmt.Errorf("%w: 设置里的 Node 路径 %s 不存在；请在设置里指定 Node 路径（%s）",
-			ErrUnavailable, p, nodeSearched())
-	}
-	if p, err := lookupPath("node"); err == nil && p != "" {
-		return p, nil
-	}
-	for _, p := range nodeCandidates() {
-		if fileExists(p) {
-			return filepath.Clean(p), nil
-		}
-	}
-	return "", fmt.Errorf("%w: 未找到 node（%s）；请在设置里指定 Node 路径，或设置 JIJM_NODE",
-		ErrUnavailable, nodeSearched())
+	return fsutil.FindExecutable(fsutil.ExecutableSpec{
+		Name:            "node",
+		EnvVar:          "JIJM_NODE",
+		Configured:      configured,
+		ExtraCandidates: versionManagerNodes,
+		FileExists:      fileExists,
+		LookPath:        lookupPath,
+		UserHomeDir:     userHomeDir,
+		MissingEnvError: func(p, _ string) error {
+			return fmt.Errorf("%w: JIJM_NODE=%s 不存在；请在设置里指定 Node 路径（%s）",
+				ErrUnavailable, p, nodeSearched())
+		},
+		MissingConfiguredError: func(p, _ string) error {
+			return fmt.Errorf("%w: 设置里的 Node 路径 %s 不存在；请在设置里指定 Node 路径（%s）",
+				ErrUnavailable, p, nodeSearched())
+		},
+		NotFoundError: func(_ string) error {
+			return fmt.Errorf("%w: 未找到 node（%s）；请在设置里指定 Node 路径，或设置 JIJM_NODE",
+				ErrUnavailable, nodeSearched())
+		},
+	})
 }
 
 // nodeSearched names every location FindNode tries, for error messages.
@@ -340,22 +339,7 @@ func nodeSearched() string {
 // nodeCandidates is the fixed install directories, then the Node versions
 // installed by nvm and fnm, newest first.
 func nodeCandidates() []string {
-	var out []string
-	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
-		out = append(out, filepath.Join(dir, "node"))
-	}
-	home, _ := userHomeDir()
-	if home != "" {
-		out = append(out,
-			filepath.Join(home, ".local", "bin", "node"),
-			filepath.Join(home, "bin", "node"),
-		)
-	}
-	out = append(out, "/usr/bin/node")
-	if home != "" {
-		out = append(out, versionManagerNodes(home)...)
-	}
-	return out
+	return fsutil.StandardExecutableCandidates("node", userHomeDir, versionManagerNodes)
 }
 
 // versionManagerNodes lists node under the usual nvm and fnm layouts,
@@ -743,19 +727,35 @@ func (s *Session) AnswerQuestion(requestID int, answers map[string]string) error
 	return s.write(command{Type: "question_answer", RequestID: requestID, Answers: answers})
 }
 
+// ToolResult answers one built-in MCP tool request from the sidecar (kind is
+// "computer", "browser", or "bot"). The wire frame name stays "computer_result",
+// "browser_result", or "bot_response".
+func (s *Session) ToolResult(kind string, requestID int, ok bool, payload json.RawMessage, errText string) error {
+	frameType := kind + "_result"
+	if kind == "bot" {
+		frameType = "bot_response"
+	}
+	return s.write(command{Type: frameType, RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
+}
+
 // ComputerResult answers one computer_request. ok reports whether the
 // operation succeeded, payload is its JSON result and errText explains a
 // failure. Like DecidePermission, the answer is single-use and correlated by
 // the request id.
 func (s *Session) ComputerResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
-	return s.write(command{Type: "computer_result", RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
+	return s.ToolResult("computer", requestID, ok, payload, errText)
 }
 
 // BrowserResult answers one browser_request. ok reports whether the operation
 // succeeded, payload is its JSON result and errText explains a failure. Like
 // ComputerResult, the answer is single-use and correlated by the request id.
 func (s *Session) BrowserResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
-	return s.write(command{Type: "browser_result", RequestID: requestID, OK: &ok, Payload: payload, Error: errText})
+	return s.ToolResult("browser", requestID, ok, payload, errText)
+}
+
+// BotResult answers one bot_request. The wire frame is bot_response.
+func (s *Session) BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error {
+	return s.ToolResult("bot", requestID, ok, payload, errText)
 }
 
 // Interrupt stops the current turn. The session and live workers remain.

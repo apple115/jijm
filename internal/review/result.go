@@ -14,6 +14,7 @@ const MaxResultBytes = 1 << 20
 // Task is assigned by the host; a model cannot choose its destination.
 type Result struct {
 	SchemaVersion int              `json:"schemaVersion"`
+	SnapshotID    string           `json:"snapshotID,omitempty"`
 	Task          Task             `json:"task"`
 	Explanations  []Explanation    `json:"explanations"`
 	Findings      []Finding        `json:"findings"`

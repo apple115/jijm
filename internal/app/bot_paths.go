@@ -10,10 +10,9 @@ import (
 // the same base directory the app already uses for settings and local
 // documents; nothing here invents a second root.
 //
-//	memory/                                                  curated memory
-//	memory/projects/<project_id>/history/index.sqlite         raw-history index
-//	bot/projects/<project_id>/                               run state, inbox,
-//	                                                         timers, outbox
+//	memory/                                        curated memory
+//	bot/projects/<project_id>/                     run state, inbox, timers,
+//	                                               outbox
 //
 // The design fixes these paths in docs/project-bot.md 5.2 and 7.
 const (
@@ -21,8 +20,6 @@ const (
 	BotMemoryDirName = "memory"
 	// BotRuntimeDirName is the bot runtime root under the settings directory.
 	BotRuntimeDirName = "bot"
-	// BotHistoryIndexFile is the raw-history index inside a project's memory.
-	BotHistoryIndexFile = "index.sqlite"
 )
 
 // settingsBaseDir is the directory the settings file lives in. It is the base
@@ -40,11 +37,10 @@ func settingsBaseDir() (settings, dir string, err error) {
 // field is absolute; Settings is the settings file itself, so a caller can see
 // which file the rest was derived from.
 type BotPaths struct {
-	Settings     string
-	Root         string
-	MemoryRoot   string
-	BotRoot      string
-	HistoryIndex string
+	Settings   string
+	Root       string
+	MemoryRoot string
+	BotRoot    string
 }
 
 // BotSettingsPaths resolves the bot layout for a project. The base directory is
@@ -62,11 +58,10 @@ func BotSettingsPaths(projectID string) (BotPaths, error) {
 	}
 	memoryRoot := filepath.Join(root, BotMemoryDirName)
 	return BotPaths{
-		Settings:     settings,
-		Root:         root,
-		MemoryRoot:   memoryRoot,
-		BotRoot:      filepath.Join(root, BotRuntimeDirName, "projects", projectID),
-		HistoryIndex: filepath.Join(memoryRoot, "projects", projectID, "history", BotHistoryIndexFile),
+		Settings:   settings,
+		Root:       root,
+		MemoryRoot: memoryRoot,
+		BotRoot:    filepath.Join(root, BotRuntimeDirName, "projects", projectID),
 	}, nil
 }
 
@@ -87,15 +82,4 @@ func BotRuntimeRoot(projectID string) (string, error) {
 		return "", err
 	}
 	return paths.BotRoot, nil
-}
-
-// HistoryIndexPath is
-// <settings>/memory/projects/<project_id>/history/index.sqlite, the rebuildable
-// raw-history index. It is a derived file: deleting it loses only speed.
-func HistoryIndexPath(projectID string) (string, error) {
-	paths, err := BotSettingsPaths(projectID)
-	if err != nil {
-		return "", err
-	}
-	return paths.HistoryIndex, nil
 }

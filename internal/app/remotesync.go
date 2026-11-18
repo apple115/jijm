@@ -14,101 +14,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// clientSyncStore adapts the local document service to the sync engine when
-// this desktop is the client of one remote host. It is scoped to that host
-// (spec 5, 8.4): Docs announces the workspace and only the live chats whose
-// workspace row binds them to hostID. Local chats and chats bound to another
-// host stay off this connection; the workspace still carries their metadata
-// between hosts through the clients that hold them.
-//
-// Apply and ImportSnapshot deliberately stay unfiltered. The host decides what
-// it sends, and a first push may carry a chat document whose workspace row this
-// client has not applied yet; a client-side scope check there would drop a
-// legitimate snapshot instead of letting the workspace row land first.
-//
-// This type deliberately duplicates the thin forwarding of localSyncStore:
-// the host side is owned by the sync wire work, and this side keeps its own
-// per-host document scope independent of that filter.
-type clientSyncStore struct {
-	svc    *localDocsService
-	mgr    *remoteHostManager
-	hostID string
-}
-
-var (
-	_ localsync.Store            = (*clientSyncStore)(nil)
-	_ localsync.DocLister        = (*clientSyncStore)(nil)
-	_ localsync.SnapshotImporter = (*clientSyncStore)(nil)
-)
-
-func (s *clientSyncStore) Snapshot(docID string) (json.RawMessage, doc.VV, error) {
-	return s.svc.SyncSnapshot(docID)
-}
-
-func (s *clientSyncStore) OpsSince(docID string, vv doc.VV) ([]doc.Op, bool, error) {
-	return s.svc.SyncOpsSince(docID, vv)
-}
-
-func (s *clientSyncStore) Apply(docID string, ops []doc.Op) error {
-	s.beginApply()
-	defer s.endApply()
-	return s.svc.SyncApply(docID, ops)
-}
-
-func (s *clientSyncStore) ImportSnapshot(docID string, data json.RawMessage) error {
-	s.beginApply()
-	defer s.endApply()
-	return s.svc.SyncImportSnapshot(docID, data)
-}
-
-func (s *clientSyncStore) beginApply() {
-	if s.mgr != nil {
-		s.mgr.beginApply()
-	}
-}
-
-func (s *clientSyncStore) endApply() {
-	if s.mgr != nil {
-		s.mgr.endApply()
-	}
-}
-
-// Docs lists this connection's document set: the workspace first, then every
-// non-deleted chat bound to hostID with a readable document. A chat without a
-// live workspace row, with an empty host row (a local chat), bound to another
-// host, or with a damaged op log is skipped, exactly like the host store; one
-// bad document must not take the whole session down.
-func (s *clientSyncStore) Docs() ([]string, error) {
-	s.svc.mu.Lock()
-	defer s.svc.mu.Unlock()
-	if s.svc.closed {
-		return nil, errLocalDocsClosed
-	}
-	ids := make([]string, 0, len(s.svc.workspace.Chats)+1)
-	ids = append(ids, syncWorkspaceDoc)
-	for id, meta := range s.svc.workspace.Chats {
-		if meta == nil || meta.Deleted {
-			continue
-		}
-		// An empty host row is local (legacy rows included), and another
-		// host's chat is not this connection's business.
-		if meta.HostID == "" || meta.HostID != s.hostID {
-			continue
-		}
-		if _, err := s.svc.chatDocLocked(id); err != nil {
-			continue
-		}
-		ids = append(ids, "chat-"+id)
-	}
-	sort.Slice(ids, func(i, j int) bool {
-		if (ids[i] == syncWorkspaceDoc) != (ids[j] == syncWorkspaceDoc) {
-			return ids[i] == syncWorkspaceDoc
-		}
-		return ids[i] < ids[j]
-	})
-	return ids, nil
-}
-
 // remoteSyncSession is one hello/plan/pull/push exchange with one host. It is
 // created per session on the worker goroutine and is never shared: the engine
 // and the chunk reassembler are connection state.
@@ -124,11 +29,11 @@ type remoteSyncSession struct {
 	mgr         *remoteHostManager
 	client      *remote.Client
 	engine      *localsync.Engine
-	store       *clientSyncStore
+	store       *localSyncStore
 	reassembler localsync.Reassembler
 }
 
-func newRemoteSyncSession(mgr *remoteHostManager, client *remote.Client, engine *localsync.Engine, store *clientSyncStore) *remoteSyncSession {
+func newRemoteSyncSession(mgr *remoteHostManager, client *remote.Client, engine *localsync.Engine, store *localSyncStore) *remoteSyncSession {
 	return &remoteSyncSession{mgr: mgr, client: client, engine: engine, store: store}
 }
 

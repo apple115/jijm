@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +19,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"jijm/internal/host"
+	"jijm/internal/fsutil"
 	"jijm/internal/remote"
 )
 
@@ -535,34 +534,6 @@ func (a *App) remoteProjectName(projectID string) string {
 	return ""
 }
 
-// The Files RPC methods the host process serves. Like the Git adapters they
-// are thin: the shared LocalHost holds the read, so the desktop panel and a
-// paired client see the same answer. The production server registers Host's
-// methods through internal/remote's host table; these names stay so App keeps
-// satisfying remote.Backend.
-
-// FilesList lists one project-relative directory for a paired client.
-func (a *App) FilesList(projectID, dir string) (remote.FilesListResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
-	defer cancel()
-	return a.Host().Files().List(ctx, host.ProjectRef{ProjectID: projectID}, dir)
-}
-
-// FilesRead reads one project-relative file for a paired client.
-func (a *App) FilesRead(projectID, filePath string) (remote.FilesReadResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
-	defer cancel()
-	return a.Host().Files().Read(ctx, host.ProjectRef{ProjectID: projectID}, filePath)
-}
-
-// DirList browses one directory of the host's own filesystem for a client
-// choosing where a project will live.
-func (a *App) DirList(dir string) (remote.DirListResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
-	defer cancel()
-	return a.Host().Files().DirList(ctx, dir)
-}
-
 // remoteChatNeedsAnswer reports whether a chat waits on an AskUserQuestion
 // card rather than a plain approval. Such a row is still a pending
 // permission; the question payload is the distinguishing part.
@@ -963,31 +934,11 @@ func (a *App) saveMobileConfig() error {
 	if cfg.Devices == nil {
 		cfg.Devices = []remote.Device{}
 	}
-	raw, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".mobile-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return fsutil.WriteJSONAtomicWithOptions(path, cfg, fsutil.AtomicWriteOptions{
+		Perm:    0o600,
+		DirPerm: 0o755,
+		NoSync:  true,
+	})
 }
 
 // startMobile binds the listener and records that the person enabled it.

@@ -553,7 +553,7 @@ func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 	for _, kind := range opts.Kinds {
 		kindFilter[kind] = true
 	}
-	tokens := tokenize(opts.Query)
+	tokens := Tokenize(opts.Query)
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = defaultSearchLimit
@@ -572,7 +572,7 @@ func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 		}
 		score := 0
 		if len(tokens) > 0 {
-			haystack := tokenize(strings.Join([]string{e.ID, e.Body, e.Source, string(e.Kind), strings.Join(e.Tags, " ")}, "\n"))
+			haystack := Tokenize(strings.Join([]string{e.ID, e.Body, e.Source, string(e.Kind), strings.Join(e.Tags, " ")}, "\n"))
 			matched := 0
 			for token := range tokens {
 				if haystack[token] {
@@ -661,10 +661,14 @@ func comparableText(e Entry) string {
 	return strings.Join(append([]string{e.Body}, e.Tags...), "\n")
 }
 
-// tokenize lowercases text into a token set. Latin words are tokens; CJK text
+// Tokenize lowercases text into a token set. Latin words are tokens; CJK text
 // is split into runes and rune bigrams so a Chinese sentence still matches a
 // close variant instead of only matching itself.
-func tokenize(text string) map[string]bool {
+//
+// It is exported because it is the one tokenizer this program has: the memory
+// search, the duplicate check and the project-bot's history search all match
+// Chinese mid-sentence the same way, and a second copy would drift.
+func Tokenize(text string) map[string]bool {
 	out := map[string]bool{}
 	var word []rune
 	flush := func() {
@@ -690,7 +694,7 @@ func tokenize(text string) map[string]bool {
 	}
 	for _, r := range strings.ToLower(text) {
 		switch {
-		case isCJK(r):
+		case IsCJK(r):
 			flush()
 			cjk = append(cjk, r)
 		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
@@ -706,7 +710,9 @@ func tokenize(text string) map[string]bool {
 	return out
 }
 
-func isCJK(r rune) bool {
+// IsCJK reports whether r belongs to a script written without spaces. Runs of
+// these characters are tokenized into characters and character pairs.
+func IsCJK(r rune) bool {
 	switch {
 	case r >= 0x3400 && r <= 0x4DBF: // ext A
 		return true
@@ -724,8 +730,8 @@ func isCJK(r rune) bool {
 
 // similarity is the Jaccard overlap of two token sets.
 func similarity(a, b string) float64 {
-	setA := tokenize(a)
-	setB := tokenize(b)
+	setA := Tokenize(a)
+	setB := Tokenize(b)
 	if len(setA) == 0 || len(setB) == 0 {
 		return 0
 	}

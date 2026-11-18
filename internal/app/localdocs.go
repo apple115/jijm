@@ -19,6 +19,7 @@ import (
 
 	"jijm/internal/blobstore"
 	"jijm/internal/doc"
+	"jijm/internal/fsutil"
 	"jijm/internal/hc"
 	"jijm/internal/migrate"
 )
@@ -964,6 +965,252 @@ func (s *localDocsService) machineForHostLocked(hostID string) string {
 	return hostID
 }
 
+// UpsertProject inserts or updates one project row in the workspace document,
+// emitting at most one project.upsert op for the changed fields.
+func (s *localDocsService) UpsertProject(project Project) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	wrote, err := s.upsertProjectLocked(project)
+	if err == nil && wrote {
+		s.revisions[ProjectsDoc]++
+	}
+	s.mu.Unlock()
+	if err == nil && wrote {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+// RemoveProject writes a project.delete tombstone for id when a live row
+// exists.
+func (s *localDocsService) RemoveProject(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("app: project has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	wrote, err := s.removeProjectLocked(id)
+	if err == nil && wrote {
+		s.revisions[ProjectsDoc]++
+	}
+	s.mu.Unlock()
+	if err == nil && wrote {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+// ProjectBot returns one project's normalized bot record directly from the
+// workspace projection without marshaling the project list.
+func (s *localDocsService) ProjectBot(projectID string) (Bot, bool, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return Bot{}, false, errors.New("bot project id is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return Bot{}, false, errLocalDocsClosed
+	}
+	project := s.workspace.Projects[projectID]
+	if project == nil || project.Deleted || project.Bot == nil {
+		return Bot{}, false, nil
+	}
+	bot := botFromDocRecord(project.Bot).normalized()
+	if bot.ProjectID == "" {
+		bot.ProjectID = projectID
+	}
+	return bot, true, nil
+}
+
+// EnsureProjectBot returns a project's bot record, creating the v1 default via
+// a single field-level project.upsert op when the project has none.
+func (s *localDocsService) EnsureProjectBot(projectID string, now time.Time) (Bot, bool, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return Bot{}, false, errors.New("bot project id is empty")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Bot{}, false, errLocalDocsClosed
+	}
+	project := s.workspace.Projects[projectID]
+	if project == nil || project.Deleted {
+		s.mu.Unlock()
+		return Bot{}, false, ErrBotProjectMissing
+	}
+	if project.Bot != nil {
+		bot := botFromDocRecord(project.Bot).normalized()
+		if bot.ProjectID == "" {
+			bot.ProjectID = projectID
+		}
+		s.mu.Unlock()
+		return bot, false, nil
+	}
+	bot := DefaultBot(projectID, now)
+	if err := bot.Validate(); err != nil {
+		s.mu.Unlock()
+		return Bot{}, false, err
+	}
+	err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+		ID:  projectID,
+		Bot: botDocRecord(&bot),
+	})
+	if err == nil {
+		s.revisions[ProjectsDoc]++
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return Bot{}, false, err
+	}
+	s.docChanged("workspace")
+	return bot, true, nil
+}
+
+// UpdateProjectBot validates a bot record and writes only the Bot field on the
+// project row via a single project.upsert op.
+func (s *localDocsService) UpdateProjectBot(bot Bot) (Bot, error) {
+	bot = bot.normalized()
+	if err := bot.Validate(); err != nil {
+		return Bot{}, err
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Bot{}, errLocalDocsClosed
+	}
+	project := s.workspace.Projects[bot.ProjectID]
+	if project == nil || project.Deleted {
+		s.mu.Unlock()
+		return Bot{}, ErrBotProjectMissing
+	}
+	if project.Bot == nil {
+		s.mu.Unlock()
+		return Bot{}, ErrProjectBotMissing
+	}
+	if project.Bot.Created != 0 {
+		bot.Created = project.Bot.Created
+	}
+	bot.ProjectID = project.ID
+	wrote := false
+	var err error
+	if !sameBotRecord(&bot, botFromDocRecord(project.Bot)) {
+		err = s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
+			ID:  bot.ProjectID,
+			Bot: botDocRecord(&bot),
+		})
+		if err == nil {
+			wrote = true
+			s.revisions[ProjectsDoc]++
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return Bot{}, err
+	}
+	if wrote {
+		s.docChanged("workspace")
+	}
+	return bot, nil
+}
+
+func (s *localDocsService) removeProjectLocked(id string) (bool, error) {
+	existing := s.workspace.Projects[id]
+	if existing == nil || existing.Deleted {
+		return false, nil
+	}
+	if err := s.appendWorkspaceOpLocked("project.delete", localDelete{ID: id}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *localDocsService) upsertProjectLocked(project Project) (bool, error) {
+	if project.ID == "" {
+		return false, errors.New("app: project has an empty id")
+	}
+	existing := s.workspace.Projects[project.ID]
+	if existing != nil && existing.Deleted {
+		// A tombstone never revives.
+		return false, nil
+	}
+	if existing == nil {
+		// A project created through this app belongs to this jijm host
+		// unless the form chose a paired host explicitly. Its Machine
+		// names the hc machine the path lives on, which the sidecar and
+		// the Files/Git targets read; it is not a host binding, because
+		// no paired host can own an id derived from a machine name.
+		hostID := strings.TrimSpace(project.HostID)
+		if hostID == "" {
+			hostID = s.deviceID
+		}
+		name, path := project.Name, project.Path
+		createdAt := project.Created * 1000
+		payload := localProjectUpsert{
+			ID:        project.ID,
+			Name:      &name,
+			HostID:    &hostID,
+			Path:      &path,
+			CreatedAt: &createdAt,
+		}
+		// A new row's stored machine is the zero value, so only a named
+		// machine needs a write.
+		if project.Machine != "" {
+			machine := project.Machine
+			payload.Machine = &machine
+		}
+		if project.Bot != nil {
+			payload.Bot = botDocRecord(project.Bot)
+		}
+		if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	payload := localProjectUpsert{ID: project.ID}
+	changed := false
+	if project.Name != existing.Name {
+		name := project.Name
+		payload.Name = &name
+		changed = true
+	}
+	if project.Machine != existing.Machine {
+		machine := project.Machine
+		payload.Machine = &machine
+		changed = true
+	}
+	if project.Path != existing.Path {
+		path := project.Path
+		payload.Path = &path
+		changed = true
+	}
+	// The bot record rides on the project row. A list without one (an
+	// older build, an old replica's copy) leaves a stored record alone:
+	// only a caller that brings a record writes one.
+	if project.Bot != nil && !sameBotRecord(project.Bot, botFromDocRecord(existing.Bot)) {
+		payload.Bot = botDocRecord(project.Bot)
+		changed = true
+	}
+	// host_id is written once, at creation (spec 7.3/7.7); an edit that
+	// names another machine changes where the path lives, not which jijm
+	// host owns the project.
+	if !changed {
+		return false, nil
+	}
+	if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // setProjectsLocked diffs the incoming list against the projection and
 // writes only changed fields. Deletions are grow-only tombstones.
 func (s *localDocsService) setProjectsLocked(projects []Project) error {
@@ -985,84 +1232,191 @@ func (s *localDocsService) setProjectsLocked(projects []Project) error {
 	}
 	sort.Strings(deletes)
 	for _, id := range deletes {
-		if err := s.appendWorkspaceOpLocked("project.delete", localDelete{ID: id}); err != nil {
+		if _, err := s.removeProjectLocked(id); err != nil {
 			return err
 		}
 	}
 
 	for _, project := range projects {
-		existing := s.workspace.Projects[project.ID]
-		if existing != nil && existing.Deleted {
-			// A tombstone never revives.
-			continue
-		}
-		if existing == nil {
-			// A project created through this app belongs to this jijm host
-			// unless the form chose a paired host explicitly. Its Machine
-			// names the hc machine the path lives on, which the sidecar and
-			// the Files/Git targets read; it is not a host binding, because
-			// no paired host can own an id derived from a machine name.
-			hostID := strings.TrimSpace(project.HostID)
-			if hostID == "" {
-				hostID = s.deviceID
-			}
-			name, path := project.Name, project.Path
-			createdAt := project.Created * 1000
-			payload := localProjectUpsert{
-				ID:        project.ID,
-				Name:      &name,
-				HostID:    &hostID,
-				Path:      &path,
-				CreatedAt: &createdAt,
-			}
-			// A new row's stored machine is the zero value, so only a named
-			// machine needs a write.
-			if project.Machine != "" {
-				machine := project.Machine
-				payload.Machine = &machine
-			}
-			if project.Bot != nil {
-				payload.Bot = botDocRecord(project.Bot)
-			}
-			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
-				return err
-			}
-			continue
-		}
-		payload := localProjectUpsert{ID: project.ID}
-		changed := false
-		if project.Name != existing.Name {
-			name := project.Name
-			payload.Name = &name
-			changed = true
-		}
-		if project.Machine != existing.Machine {
-			machine := project.Machine
-			payload.Machine = &machine
-			changed = true
-		}
-		if project.Path != existing.Path {
-			path := project.Path
-			payload.Path = &path
-			changed = true
-		}
-		// The bot record rides on the project row. A list without one (an
-		// older build, an old replica's copy) leaves a stored record alone:
-		// only a caller that brings a record writes one.
-		if project.Bot != nil && !sameBotRecord(project.Bot, botFromDocRecord(existing.Bot)) {
-			payload.Bot = botDocRecord(project.Bot)
-			changed = true
-		}
-		// host_id is written once, at creation (spec 7.3/7.7); an edit that
-		// names another machine changes where the path lives, not which jijm
-		// host owns the project.
-		if changed {
-			if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
-				return err
-			}
+		if _, err := s.upsertProjectLocked(project); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// UpdateChatFields inserts or updates one chat row in the workspace document,
+// emitting only changed fields as a chat.upsert op (plus chat.session when the
+// session id moved).
+func (s *localDocsService) UpdateChatFields(chat Chat) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	wrote, err := s.updateChatFieldsLocked(chat)
+	if err == nil && wrote {
+		s.revisions[ChatsDoc]++
+	}
+	s.mu.Unlock()
+	if err == nil && wrote {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+// RemoveChat writes a chat.delete tombstone for id and prunes its deleted chat
+// document when a live row exists.
+func (s *localDocsService) RemoveChat(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("app: chat has an empty id")
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errLocalDocsClosed
+	}
+	wrote, err := s.removeChatLocked(id)
+	if err == nil && wrote {
+		s.pruneDeletedChatsLocked()
+		s.revisions[ChatsDoc]++
+	}
+	s.mu.Unlock()
+	if err == nil && wrote {
+		s.docChanged("workspace")
+	}
+	return err
+}
+
+func (s *localDocsService) removeChatLocked(id string) (bool, error) {
+	existing := s.workspace.Chats[id]
+	if existing == nil || existing.Deleted {
+		return false, nil
+	}
+	if err := s.appendWorkspaceOpLocked("chat.delete", localDelete{ID: id}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *localDocsService) updateChatFieldsLocked(chat Chat) (bool, error) {
+	if chat.ID == "" {
+		return false, errors.New("app: chat has an empty id")
+	}
+	existing := s.workspace.Chats[chat.ID]
+	if existing != nil && existing.Deleted {
+		return false, nil
+	}
+	if existing == nil {
+		// A new row follows its project, not the binding the client
+		// remembers: a replica that lacks the row must not invent a local
+		// host for a chat whose project lives elsewhere.
+		hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
+		title, projectID := chat.Title, chat.ProjectID
+		model, effort, mode := chat.Model, chat.Effort, chat.Mode
+		createdAt, updatedAt := chat.Created*1000, chat.Updated
+		autoTitle := chat.AutoTitle
+		if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
+			ID:         chat.ID,
+			Title:      &title,
+			ProjectID:  &projectID,
+			HostID:     &hostID,
+			Model:      &model,
+			Effort:     &effort,
+			Mode:       &mode,
+			Role:       localOptionalString(chat.Role),
+			BotID:      localOptionalString(chat.BotID),
+			ParentChat: localOptionalString(chat.ParentChat),
+			CreatedAt:  &createdAt,
+			UpdatedAt:  &updatedAt,
+			AutoTitle:  &autoTitle,
+		}); err != nil {
+			return false, err
+		}
+		if chat.SessionID != "" {
+			if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
+				ID: chat.ID, SessionID: chat.SessionID,
+			}); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+
+	payload := localChatUpsert{ID: chat.ID}
+	changed := false
+	if chat.Title != existing.Title {
+		title := chat.Title
+		payload.Title = &title
+		changed = true
+	}
+	if chat.ProjectID != existing.ProjectID {
+		projectID := chat.ProjectID
+		payload.ProjectID = &projectID
+		changed = true
+	}
+	if chat.Model != existing.Model {
+		model := chat.Model
+		payload.Model = &model
+		changed = true
+	}
+	if chat.Effort != existing.Effort {
+		effort := chat.Effort
+		payload.Effort = &effort
+		changed = true
+	}
+	if chat.Mode != existing.Mode {
+		mode := chat.Mode
+		payload.Mode = &mode
+		changed = true
+	}
+	if chat.Updated != existing.UpdatedAt {
+		updatedAt := chat.Updated
+		payload.UpdatedAt = &updatedAt
+		changed = true
+	}
+	// The flag is written once, so a difference only repairs a row whose
+	// value was lost (an old snapshot without the field).
+	if chat.AutoTitle != existing.AutoTitle {
+		autoTitle := chat.AutoTitle
+		payload.AutoTitle = &autoTitle
+		changed = true
+	}
+	// Role and its references are ordinary fields here: a row written
+	// before they existed holds empty values, so an unchanged legacy row
+	// writes nothing and a bot chat repairs its row exactly once.
+	if chat.Role != existing.Role {
+		role := chat.Role
+		payload.Role = &role
+		changed = true
+	}
+	if chat.BotID != existing.BotID {
+		botID := chat.BotID
+		payload.BotID = &botID
+		changed = true
+	}
+	if chat.ParentChat != existing.ParentChat {
+		parentChat := chat.ParentChat
+		payload.ParentChat = &parentChat
+		changed = true
+	}
+	wrote := false
+	if changed {
+		if err := s.appendWorkspaceOpLocked("chat.upsert", payload); err != nil {
+			return false, err
+		}
+		wrote = true
+	}
+	if chat.SessionID != existing.SessionID {
+		if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
+			ID: chat.ID, SessionID: chat.SessionID,
+		}); err != nil {
+			return false, err
+		}
+		wrote = true
+	}
+	return wrote, nil
 }
 
 // setChatsLocked diffs the incoming list against the projection and writes
@@ -1087,120 +1441,14 @@ func (s *localDocsService) setChatsLocked(chats []Chat) error {
 	}
 	sort.Strings(deletes)
 	for _, id := range deletes {
-		if err := s.appendWorkspaceOpLocked("chat.delete", localDelete{ID: id}); err != nil {
+		if _, err := s.removeChatLocked(id); err != nil {
 			return err
 		}
 	}
 
 	for _, chat := range chats {
-		existing := s.workspace.Chats[chat.ID]
-		if existing != nil && existing.Deleted {
-			continue
-		}
-		if existing == nil {
-			// A new row follows its project, not the binding the client
-			// remembers: a replica that lacks the row must not invent a local
-			// host for a chat whose project lives elsewhere.
-			hostID := s.newChatHostLocked(chat.ProjectID, chat.HostID)
-			title, projectID := chat.Title, chat.ProjectID
-			model, effort, mode := chat.Model, chat.Effort, chat.Mode
-			createdAt, updatedAt := chat.Created*1000, chat.Updated
-			autoTitle := chat.AutoTitle
-			if err := s.appendWorkspaceOpLocked("chat.upsert", localChatUpsert{
-				ID:         chat.ID,
-				Title:      &title,
-				ProjectID:  &projectID,
-				HostID:     &hostID,
-				Model:      &model,
-				Effort:     &effort,
-				Mode:       &mode,
-				Role:       localOptionalString(chat.Role),
-				BotID:      localOptionalString(chat.BotID),
-				ParentChat: localOptionalString(chat.ParentChat),
-				CreatedAt:  &createdAt,
-				UpdatedAt:  &updatedAt,
-				AutoTitle:  &autoTitle,
-			}); err != nil {
-				return err
-			}
-			if chat.SessionID != "" {
-				if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
-					ID: chat.ID, SessionID: chat.SessionID,
-				}); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-
-		payload := localChatUpsert{ID: chat.ID}
-		changed := false
-		if chat.Title != existing.Title {
-			title := chat.Title
-			payload.Title = &title
-			changed = true
-		}
-		if chat.ProjectID != existing.ProjectID {
-			projectID := chat.ProjectID
-			payload.ProjectID = &projectID
-			changed = true
-		}
-		if chat.Model != existing.Model {
-			model := chat.Model
-			payload.Model = &model
-			changed = true
-		}
-		if chat.Effort != existing.Effort {
-			effort := chat.Effort
-			payload.Effort = &effort
-			changed = true
-		}
-		if chat.Mode != existing.Mode {
-			mode := chat.Mode
-			payload.Mode = &mode
-			changed = true
-		}
-		if chat.Updated != existing.UpdatedAt {
-			updatedAt := chat.Updated
-			payload.UpdatedAt = &updatedAt
-			changed = true
-		}
-		// The flag is written once, so a difference only repairs a row whose
-		// value was lost (an old snapshot without the field).
-		if chat.AutoTitle != existing.AutoTitle {
-			autoTitle := chat.AutoTitle
-			payload.AutoTitle = &autoTitle
-			changed = true
-		}
-		// Role and its references are ordinary fields here: a row written
-		// before they existed holds empty values, so an unchanged legacy row
-		// writes nothing and a bot chat repairs its row exactly once.
-		if chat.Role != existing.Role {
-			role := chat.Role
-			payload.Role = &role
-			changed = true
-		}
-		if chat.BotID != existing.BotID {
-			botID := chat.BotID
-			payload.BotID = &botID
-			changed = true
-		}
-		if chat.ParentChat != existing.ParentChat {
-			parentChat := chat.ParentChat
-			payload.ParentChat = &parentChat
-			changed = true
-		}
-		if changed {
-			if err := s.appendWorkspaceOpLocked("chat.upsert", payload); err != nil {
-				return err
-			}
-		}
-		if chat.SessionID != existing.SessionID {
-			if err := s.appendWorkspaceOpLocked("chat.session", chatSessionOp{
-				ID: chat.ID, SessionID: chat.SessionID,
-			}); err != nil {
-				return err
-			}
+		if _, err := s.updateChatFieldsLocked(chat); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1839,15 +2087,11 @@ func loadOrCreateDeviceID(dir string) (string, error) {
 // writeLocalFileAtomic writes a small file through a temporary sibling so a
 // crash cannot leave a half-written device id.
 func writeLocalFileAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, fsutil.AtomicWriteOptions{
+		Perm:   0o600,
+		Fixed:  true,
+		NoSync: true,
+	})
 }
 
 // newLocalHexID returns 8 bytes of crypto randomness as 16 lowercase hex.

@@ -296,3 +296,54 @@ func TestReviewInputValidationAndEnvironment(t *testing.T) {
 		t.Fatalf("inherited unsafe controls: %v", got)
 	}
 }
+
+func TestReviewJobPopulatesEvidenceHashesFromRawStructuredOutput(t *testing.T) {
+	request, _ := reviewFixture(t)
+	request.Snapshot.Request.Mode = review.Range
+	request.Snapshot.Request.Base = "oldsha"
+	request.Snapshot.Request.Target = "newsha"
+
+	rawOutput := map[string]any{
+		"snapshotID": request.Snapshot.ID,
+		"explanations": []map[string]any{{
+			"id": "explanation", "title": "Behavior", "before": "Before", "after": "After",
+			"evidenceIDs": []string{"ev-1"},
+		}},
+		"findings": []map[string]any{},
+		"evidence": []map[string]any{{
+			"id": "ev-1", "snapshotID": request.Snapshot.ID, "fileID": "file",
+			"path": "file.go", "side": "new", "startLine": 1, "endLine": 1, "hunk": 0,
+		}},
+		"coverage": map[string]any{
+			"complete": true, "reviewedFileIDs": []string{"file"}, "omitted": []map[string]any{},
+		},
+		"errors":      []map[string]any{},
+		"limitations": []string{},
+	}
+	frameBytes, err := json.Marshal(map[string]any{
+		"type":   "result",
+		"task":   request.Task,
+		"result": rawOutput,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := startFakeReview(t, request, "IFS= read -r input\nprintf '%s\\n' "+shellQuote(string(frameBytes))+"\n", 3*time.Second)
+	final := finishFakeReview(t, job)
+	if final.Status != "completed" || final.Result == nil {
+		t.Fatalf("raw structured_output failed: %+v", final)
+	}
+	if len(final.Result.Evidence) != 1 {
+		t.Fatalf("evidence = %+v", final.Result.Evidence)
+	}
+	ev := final.Result.Evidence[0]
+	if ev.ComparisonPart != review.Range {
+		t.Fatalf("comparisonPart = %q, want %q", ev.ComparisonPart, review.Range)
+	}
+	if ev.ContentHash != review.Hash("frozen\n") || ev.ExcerptHash != review.Hash("frozen") {
+		t.Fatalf("hashes = (%q, %q), want (%q, %q)", ev.ContentHash, ev.ExcerptHash, review.Hash("frozen\n"), review.Hash("frozen"))
+	}
+	if err := review.ValidateResult(request.Snapshot, *final.Result); err != nil {
+		t.Fatalf("ValidateResult failed on populated result: %v", err)
+	}
+}

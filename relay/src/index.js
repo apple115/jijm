@@ -10,8 +10,16 @@
 // - DO -> device binary: raw payload.
 // - Text JSON control frames from DO to host: open / close.
 // - Text JSON control frame from host to DO: close.
+//
+// A device may name a `link` query parameter, an opaque group id shared by
+// every socket one desktop keeps open (a sync connection and a live chat
+// connection, for example). The DO counts a group as ONE device slot and still
+// gives every socket its own conn id, so routing is unchanged and the relay
+// still never inspects a payload. A socket without `link` is its own slot,
+// which is what every build before this one sends.
 
 const ROOM_PATTERN = /^[0-9a-f]{32}$/;
+const LINK_PATTERN = /^[0-9a-z]{1,64}$/;
 const MAX_DEVICES = 8;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const CONN_ID_BYTES = 4;
@@ -122,17 +130,46 @@ export class RelayRoom {
   openDevice(request) {
     const ip = request.headers.get("CF-Connecting-IP") || "";
     if (this.host === null) return this.rejectSocket(CLOSE_TRY_AGAIN_LATER, "host offline");
-    if (this.devices.size >= MAX_DEVICES) {
+    const link = readLink(new URL(request.url));
+    // A socket joins a slot its own group already holds; every other socket
+    // needs a free one.
+    const grouped = link !== null && this.linkSockets(link) > 0;
+    if (!grouped && this.deviceSlots() >= MAX_DEVICES) {
       return this.rejectSocket(CLOSE_TRY_AGAIN_LATER, "room full");
     }
 
     const id = this.allocateConnId();
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ role: "device", id });
+    server.serializeAttachment({ role: "device", id, link });
     this.devices.set(id, server);
     this.sendHostControl({ t: "open", id, ip });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // deviceSlots counts the room's device slots: one per ungrouped socket, plus
+  // one per link group. The attachment carries the group, so this survives
+  // hibernation with no extra in-memory bookkeeping.
+  deviceSlots() {
+    const links = new Set();
+    let solo = 0;
+    for (const ws of this.devices.values()) {
+      const attachment = readAttachment(ws);
+      const link = attachment === null ? null : attachment.link;
+      if (typeof link === "string" && link !== "") links.add(link);
+      else solo++;
+    }
+    return links.size + solo;
+  }
+
+  // linkSockets counts the live sockets one group holds.
+  linkSockets(link) {
+    let count = 0;
+    for (const ws of this.devices.values()) {
+      const attachment = readAttachment(ws);
+      if (attachment !== null && attachment.link === link) count++;
+    }
+    return count;
   }
 
   rejectSocket(code, reason) {
@@ -294,6 +331,14 @@ function toBytes(message) {
     return new Uint8Array(message.buffer, message.byteOffset, message.byteLength);
   }
   return null;
+}
+
+// readLink reads the query parameter that groups one desktop's sockets. An
+// absent or malformed value means "ungrouped": a client must never be refused
+// because of routing metadata, so a bad link degrades to one slot per socket.
+function readLink(url) {
+  const link = url.searchParams.get("link") || "";
+  return LINK_PATTERN.test(link) ? link : null;
 }
 
 function readAttachment(ws) {

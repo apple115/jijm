@@ -17,12 +17,40 @@ import (
 // workspace plus chats whose workspace row names this device or no host. A
 // client-role engine passes false and sees every chat the workspace carries.
 type localSyncStore struct {
-	svc       *localDocsService
-	boundOnly bool
+	svc         *localDocsService
+	boundOnly   bool
+	docFilter   func(meta *doc.ChatMeta) bool
+	beforeApply func()
+	afterApply  func()
 }
 
 func newLocalSyncStore(svc *localDocsService, boundOnly bool) *localSyncStore {
-	return &localSyncStore{svc: svc, boundOnly: boundOnly}
+	s := &localSyncStore{svc: svc, boundOnly: boundOnly}
+	if boundOnly {
+		s.docFilter = func(meta *doc.ChatMeta) bool {
+			return meta.HostID == "" || meta.HostID == s.svc.deviceID
+		}
+	}
+	return s
+}
+
+// newClientSyncStore adapts the local document service to the sync engine when
+// this desktop is the client of one remote host. Docs announces the workspace
+// and only the live chats whose workspace row binds them to hostID, while
+// Apply and ImportSnapshot remain unfiltered and bracket writes with
+// mgr.beginApply/endApply when mgr is present.
+func newClientSyncStore(svc *localDocsService, mgr *remoteHostManager, hostID string) *localSyncStore {
+	s := &localSyncStore{
+		svc: svc,
+		docFilter: func(meta *doc.ChatMeta) bool {
+			return meta.HostID != "" && meta.HostID == hostID
+		},
+	}
+	if mgr != nil {
+		s.beforeApply = mgr.beginApply
+		s.afterApply = mgr.endApply
+	}
+	return s
 }
 
 var (
@@ -80,6 +108,12 @@ func (s *localSyncStore) Apply(docID string, ops []doc.Op) error {
 	if s.outOfScopeChat(docID) {
 		return syncUnboundChatError(docID)
 	}
+	if s.beforeApply != nil {
+		s.beforeApply()
+	}
+	if s.afterApply != nil {
+		defer s.afterApply()
+	}
 	return s.svc.SyncApply(docID, ops)
 }
 
@@ -89,6 +123,12 @@ func (s *localSyncStore) Apply(docID string, ops []doc.Op) error {
 func (s *localSyncStore) ImportSnapshot(docID string, data json.RawMessage) error {
 	if s.outOfScopeChat(docID) {
 		return syncUnboundChatError(docID)
+	}
+	if s.beforeApply != nil {
+		s.beforeApply()
+	}
+	if s.afterApply != nil {
+		defer s.afterApply()
 	}
 	return s.svc.SyncImportSnapshot(docID, data)
 }
@@ -113,7 +153,11 @@ func (s *localSyncStore) Docs() ([]string, error) {
 		if meta == nil || meta.Deleted {
 			continue
 		}
-		if s.boundOnly && meta.HostID != "" && meta.HostID != s.svc.deviceID {
+		if s.docFilter != nil {
+			if !s.docFilter(meta) {
+				continue
+			}
+		} else if s.boundOnly && meta.HostID != "" && meta.HostID != s.svc.deviceID {
 			continue
 		}
 		if _, err := s.svc.chatDocLocked(id); err != nil {

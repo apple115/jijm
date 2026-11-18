@@ -39,7 +39,13 @@ func pickerDirTest(spec hc.ExecSpec) (hc.ExecResult, bool) {
 }
 
 func TestParseDirEntriesSortsAndMarksDirectories(t *testing.T) {
-	entries, err := parseDirEntries(okExec("zeta/\n.hidden/\nalpha\r\n.beta\n"), nil)
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if res, ok := pickerDirTest(spec); ok {
+			return res, nil
+		}
+		return okExec("zeta/\n.hidden/\nalpha\r\n.beta\n"), nil
+	}}
+	entries, err := listPathDir(context.Background(), exec, "", "/srv/app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +61,13 @@ func TestParseDirEntriesSortsAndMarksDirectories(t *testing.T) {
 }
 
 func TestParseDirEntriesKeepsHiddenDirectoriesEnterable(t *testing.T) {
-	entries, err := parseDirEntries(okExec(".config/\n"), nil)
+	exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+		if res, ok := pickerDirTest(spec); ok {
+			return res, nil
+		}
+		return okExec(".config/\n"), nil
+	}}
+	entries, err := listPathDir(context.Background(), exec, "", "/srv/app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +93,13 @@ func TestParseDirEntriesErrors(t *testing.T) {
 		{"exit without stderr", hc.ExecResult{Code: &bad}, nil, "ls 退出 2"},
 	}
 	for _, tc := range tests {
-		entries, err := parseDirEntries(tc.result, tc.err)
+		exec := &pathPickerExec{fn: func(spec hc.ExecSpec) (hc.ExecResult, error) {
+			if res, ok := pickerDirTest(spec); ok {
+				return res, nil
+			}
+			return tc.result, tc.err
+		}}
+		entries, err := listPathDir(context.Background(), exec, "", "/srv/app")
 		if err == nil {
 			t.Errorf("%s: entries %+v, want error", tc.name, entries)
 			continue

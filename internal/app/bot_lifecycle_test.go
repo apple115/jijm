@@ -11,7 +11,6 @@ import (
 
 	"jijm/internal/bot"
 	"jijm/internal/claude"
-	"jijm/internal/history"
 	"jijm/internal/memory"
 )
 
@@ -253,14 +252,14 @@ func botTestSnapshot(t *testing.T) BotRunSnapshot {
 	}
 }
 
-// TestBotRuntimeSuccessfulRunAdvancesCursorAndIngests checks one successful
-// run end to end: the batch reaches the bot chat's own turn driver, the cursor
-// advances, the session is recorded, and the transcript ingest runs.
-func TestBotRuntimeSuccessfulRunAdvancesCursorAndIngests(t *testing.T) {
+// TestBotRuntimeSuccessfulRunAdvancesCursor checks one successful run end to
+// end: the batch reaches the bot chat's own turn driver, the cursor advances
+// and the session is recorded. The turn's rows are on the chat document, which
+// is what history_search reads, so the run has no separate index step.
+func TestBotRuntimeSuccessfulRunAdvancesCursor(t *testing.T) {
 	root := t.TempDir()
 	gotText := make(chan string, 1)
 	sessionSaved := make(chan string, 1)
-	ingested := make(chan string, 1)
 
 	rt, err := OpenBotRuntime(BotRuntimeConfig{
 		ProjectID: "p1",
@@ -268,10 +267,6 @@ func TestBotRuntimeSuccessfulRunAdvancesCursorAndIngests(t *testing.T) {
 		Turn: func(_ context.Context, _ BotRunSnapshot, text string) (BotTurnResult, error) {
 			gotText <- text
 			return BotTurnResult{Reply: "看板已更新", SessionID: "sess-bot-1"}, nil
-		},
-		Ingest: func(_ context.Context, snap BotRunSnapshot, sessionID string) (history.IngestStats, error) {
-			ingested <- sessionID
-			return history.IngestStats{ChatID: snap.BotChat.ID, Entries: 2, Added: 2}, nil
 		},
 		OnSession: func(chatID, sessionID string) {
 			sessionSaved <- chatID + "|" + sessionID
@@ -297,14 +292,6 @@ func TestBotRuntimeSuccessfulRunAdvancesCursorAndIngests(t *testing.T) {
 	}
 	if pending := rt.Engine().Inbox().Pending(10); len(pending) != 0 {
 		t.Fatalf("pending after success = %+v", pending)
-	}
-	select {
-	case got := <-ingested:
-		if got != "sess-bot-1" {
-			t.Fatalf("ingested session = %q", got)
-		}
-	default:
-		t.Fatal("the transcript was not ingested")
 	}
 	select {
 	case got := <-sessionSaved:
@@ -338,18 +325,15 @@ func TestBotRuntimeSuccessfulRunAdvancesCursorAndIngests(t *testing.T) {
 // again successfully.
 func TestBotRuntimeFailedRunLeavesBatchRetryable(t *testing.T) {
 	root := t.TempDir()
-	failIngest := true
+	failTurn := true
 	rt, err := OpenBotRuntime(BotRuntimeConfig{
 		ProjectID: "p1",
 		Root:      root,
 		Turn: func(_ context.Context, _ BotRunSnapshot, _ string) (BotTurnResult, error) {
-			return BotTurnResult{Reply: "我改完看板了", SessionID: "sess-bot-2"}, nil
-		},
-		Ingest: func(context.Context, BotRunSnapshot, string) (history.IngestStats, error) {
-			if failIngest {
-				return history.IngestStats{}, errors.New("index unavailable")
+			if failTurn {
+				return BotTurnResult{}, errors.New("sidecar unavailable")
 			}
-			return history.IngestStats{Entries: 1, Added: 1}, nil
+			return BotTurnResult{Reply: "我改完看板了", SessionID: "sess-bot-2"}, nil
 		},
 		OnSession: func(string, string) {},
 	})
@@ -381,7 +365,7 @@ func TestBotRuntimeFailedRunLeavesBatchRetryable(t *testing.T) {
 	}
 
 	// The same batch is retryable: the second run succeeds and advances.
-	failIngest = false
+	failTurn = false
 	second, err := rt.Tick(context.Background(), snap)
 	if err != nil {
 		t.Fatal(err)

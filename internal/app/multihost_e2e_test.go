@@ -145,7 +145,7 @@ func TestMultiHostE2E(t *testing.T) {
 		}
 	}()
 
-	clientStore := &clientSyncStore{svc: clientSvc, hostID: hostDeviceID}
+	clientStore := newClientSyncStore(clientSvc, nil, hostDeviceID)
 	clientEngine := localsync.New(clientStore, clientSvc.WorkspaceID(), clientDeviceID)
 	// runClientSync is one reconnect session: hello/plan/pull/push to
 	// quiescence with the same durable client engine.

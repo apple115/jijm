@@ -36,15 +36,7 @@ type GitHubRepo struct {
 }
 
 // GitHubCheck is one CI check or status context.
-type GitHubCheck struct {
-	Name     string `json:"name"`
-	State    string `json:"state"`
-	Bucket   string `json:"bucket"`
-	Event    string `json:"event,omitempty"`
-	Workflow string `json:"workflow,omitempty"`
-	Branch   string `json:"branch,omitempty"`
-	Link     string `json:"link,omitempty"`
-}
+type GitHubCheck = githubpkg.Check
 
 // GitHubPullRequest is one branch's pull request with the checks rollup gh
 // returned in the same read. UpdatedAtMS is Unix milliseconds.
@@ -351,15 +343,7 @@ func hostGitHubChecks(checks []githubpkg.Check) []GitHubCheck {
 	if len(checks) == 0 {
 		return nil
 	}
-	out := make([]GitHubCheck, 0, len(checks))
-	for _, check := range checks {
-		out = append(out, GitHubCheck{
-			Name: check.Name, State: check.State, Bucket: check.Bucket,
-			Event: check.Event, Workflow: check.Workflow, Branch: check.Branch,
-			Link: check.Link,
-		})
-	}
-	return out
+	return append([]GitHubCheck(nil), checks...)
 }
 
 func hostGitHubRuns(runs []githubpkg.WorkflowRun) []GitHubRun {

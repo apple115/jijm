@@ -44,7 +44,7 @@ type domainsTestBackend struct {
 	local *host.LocalHost
 }
 
-func (b *domainsTestBackend) Host() *host.LocalHost { return b.local }
+func (b *domainsTestBackend) Host() host.Host { return b.local }
 
 // TestServerServesHostDomains covers the one method table for Files and
 // GitHub: every read the RemoteHost can ask for is registered and answers from

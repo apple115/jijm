@@ -2,14 +2,24 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
+
+func appFilesList(a *App, projectID, dir string) (remote.FilesListResult, error) {
+	return a.Host().Files().List(context.Background(), host.ProjectRef{ProjectID: projectID}, dir)
+}
+
+func appFilesRead(a *App, projectID, filePath string) (remote.FilesReadResult, error) {
+	return a.Host().Files().Read(context.Background(), host.ProjectRef{ProjectID: projectID}, filePath)
+}
 
 // filesTestApp builds an App with one local project rooted at dir. submit
 // runs inline because there is no window.
@@ -65,7 +75,7 @@ func TestMobileFilesListRoot(t *testing.T) {
 	root := newFilesFixture(t)
 	a := filesTestApp(t, root)
 
-	result, err := a.FilesList("proj", "")
+	result, err := appFilesList(a, "proj", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +113,7 @@ func TestMobileFilesListSubdirectory(t *testing.T) {
 	root := newFilesFixture(t)
 	a := filesTestApp(t, root)
 
-	result, err := a.FilesList("proj", "src")
+	result, err := appFilesList(a, "proj", "src")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +133,7 @@ func TestMobileFilesReadTextAndBinary(t *testing.T) {
 	root := newFilesFixture(t)
 	a := filesTestApp(t, root)
 
-	text, err := a.FilesRead("proj", "hello.txt")
+	text, err := appFilesRead(a, "proj", "hello.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +143,7 @@ func TestMobileFilesReadTextAndBinary(t *testing.T) {
 	}
 
 	// A symlink that stays inside the root is still readable.
-	alias, err := a.FilesRead("proj", "alias.txt")
+	alias, err := appFilesRead(a, "proj", "alias.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +152,7 @@ func TestMobileFilesReadTextAndBinary(t *testing.T) {
 	}
 
 	// A NUL byte marks a file binary and suppresses its text.
-	binary, err := a.FilesRead("proj", "image.bin")
+	binary, err := appFilesRead(a, "proj", "image.bin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +161,7 @@ func TestMobileFilesReadTextAndBinary(t *testing.T) {
 	}
 
 	// Invalid UTF-8 is binary even without a NUL byte.
-	invalid, err := a.FilesRead("proj", "latin1.bin")
+	invalid, err := appFilesRead(a, "proj", "latin1.bin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +174,7 @@ func TestMobileFilesReadTruncatesOverCap(t *testing.T) {
 	root := newFilesFixture(t)
 	a := filesTestApp(t, root)
 
-	result, err := a.FilesRead("proj", "big.txt")
+	result, err := appFilesRead(a, "proj", "big.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +202,7 @@ func TestMobileFilesRejectsEscapes(t *testing.T) {
 		"escape.txt",         // symlink to a file outside the root
 		"outside/secret.txt", // through a symlinked directory outside the root
 	} {
-		result, err := a.FilesRead("proj", path)
+		result, err := appFilesRead(a, "proj", path)
 		if !errors.Is(err, remote.ErrFileInvalid) {
 			t.Fatalf("read %q: result = %+v, err = %v, want ErrFileInvalid", path, result, err)
 		}
@@ -200,18 +210,18 @@ func TestMobileFilesRejectsEscapes(t *testing.T) {
 
 	// A directory is not an escape: it is reported as non-regular so the
 	// client can browse it instead of treating it as a failed read.
-	if _, err := a.FilesRead("proj", "src"); !errors.Is(err, remote.ErrFileNotRegular) {
+	if _, err := appFilesRead(a, "proj", "src"); !errors.Is(err, remote.ErrFileNotRegular) {
 		t.Fatalf("read directory: err = %v, want ErrFileNotRegular", err)
 	}
 
 	for _, dir := range []string{"../", "outside", "src/../.."} {
-		if _, err := a.FilesList("proj", dir); !errors.Is(err, remote.ErrFileInvalid) {
+		if _, err := appFilesList(a, "proj", dir); !errors.Is(err, remote.ErrFileInvalid) {
 			t.Fatalf("list %q: err = %v, want ErrFileInvalid", dir, err)
 		}
 	}
 
 	// A missing file is a plain filesystem error, not an escape.
-	if _, err := a.FilesRead("proj", "missing.txt"); err == nil || errors.Is(err, remote.ErrFileInvalid) {
+	if _, err := appFilesRead(a, "proj", "missing.txt"); err == nil || errors.Is(err, remote.ErrFileInvalid) {
 		t.Fatalf("missing file err = %v", err)
 	}
 }
@@ -220,19 +230,19 @@ func TestMobileFilesUnknownProject(t *testing.T) {
 	root := newFilesFixture(t)
 	a := filesTestApp(t, root)
 
-	if _, err := a.FilesList("missing", ""); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appFilesList(a, "missing", ""); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("list err = %v, want ErrUnknownProject", err)
 	}
-	if _, err := a.FilesRead("missing", "hello.txt"); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appFilesRead(a, "missing", "hello.txt"); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("read err = %v, want ErrUnknownProject", err)
 	}
 
 	// A project whose path lives on another machine is not this host's.
 	a.projects = append(a.projects, Project{ID: "remote", Name: "box", Machine: "box", Path: root})
-	if _, err := a.FilesList("remote", ""); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appFilesList(a, "remote", ""); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("remote list err = %v, want ErrUnknownProject", err)
 	}
-	if _, err := a.FilesRead("remote", "hello.txt"); !errors.Is(err, remote.ErrUnknownProject) {
+	if _, err := appFilesRead(a, "remote", "hello.txt"); !errors.Is(err, remote.ErrUnknownProject) {
 		t.Fatalf("remote read err = %v, want ErrUnknownProject", err)
 	}
 }
@@ -248,7 +258,7 @@ func TestMobileFilesListCapsEntries(t *testing.T) {
 	}
 	a := filesTestApp(t, root)
 
-	result, err := a.FilesList("proj", "many")
+	result, err := appFilesList(a, "proj", "many")
 	if err != nil {
 		t.Fatal(err)
 	}
