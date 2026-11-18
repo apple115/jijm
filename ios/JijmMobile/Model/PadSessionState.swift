@@ -33,4 +33,18 @@ enum PadPanelState {
     static func tab(from rawValue: String) -> PadRailTab {
         PadRailTab(rawValue: rawValue) ?? defaultTab
     }
+
+    /// What the top bar's Bot entry does. The entry reveals the Bot pane and
+    /// closes it again, so the three-way decision lives here where a unit test
+    /// holds it instead of inside the button.
+    static func botToggle(open: Bool, tab: PadRailTab) -> PadBotPanelAction {
+        guard open else { return .openAndSelect }
+        return tab == .bot ? .close : .select
+    }
+}
+
+enum PadBotPanelAction: Equatable {
+    case openAndSelect
+    case select
+    case close
 }

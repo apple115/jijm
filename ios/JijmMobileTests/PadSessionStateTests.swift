@@ -65,4 +65,27 @@ final class PadSessionStateTests: XCTestCase {
             "a damaged stored value never leaves the panel empty"
         )
     }
+
+    func testBotToggleOpensSelectsAndCloses() {
+        XCTAssertEqual(
+            PadPanelState.botToggle(open: false, tab: .sketch),
+            .openAndSelect,
+            "a closed panel opens straight on the Bot pane"
+        )
+        XCTAssertEqual(
+            PadPanelState.botToggle(open: true, tab: .sketch),
+            .select,
+            "an open panel on another tab switches to Bot and stays open"
+        )
+        XCTAssertEqual(
+            PadPanelState.botToggle(open: true, tab: .diff),
+            .select,
+            "every non-Bot tab is switched rather than closed"
+        )
+        XCTAssertEqual(
+            PadPanelState.botToggle(open: true, tab: .bot),
+            .close,
+            "the entry toggles an already open Bot panel closed"
+        )
+    }
 }
