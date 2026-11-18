@@ -14,7 +14,7 @@ func TestBotSettingsPathsHonorSettingsOverride(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", settings)
 	t.Setenv("JIJM_DOCS", "")
 
-	paths, err := BotSettingsPaths("12345678")
+	paths, err := BotSettingsPaths("12345678", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestBotSettingsPathsHonorSettingsOverride(t *testing.T) {
 func TestBotSettingsPathsRejectsUnsafeProjectID(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	for _, projectID := range []string{"", "  ", ".", "..", "../etc", "a/b", `a\b`, string([]byte{0})} {
-		if _, err := BotSettingsPaths(projectID); err == nil {
+		if _, err := BotSettingsPaths(projectID, ""); err == nil {
 			t.Fatalf("project id %q was accepted", projectID)
 		}
 	}

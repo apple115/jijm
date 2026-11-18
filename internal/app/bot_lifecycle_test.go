@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -455,6 +457,10 @@ func TestEnsureProjectBotChatsForLoadedProjects(t *testing.T) {
 		{ID: "p2", Name: "Two", Path: dir},
 	}
 	a.ensureProjectBotChats()
+	// The crash-recovery pass opens each project's runtime on a background
+	// goroutine. Wait for it to finish before the test returns, or its
+	// directory creation races the temporary directory cleanup.
+	waitForBotRuntimes(t, a, 2)
 	if n := len(a.chats); n != 2 {
 		t.Fatalf("chats = %d, want one bot chat per project", n)
 	}
@@ -474,5 +480,715 @@ func TestEnsureProjectBotChatsForLoadedProjects(t *testing.T) {
 	a.ensureProjectBotChats()
 	if n := len(a.chats); n != 2 {
 		t.Fatalf("second load created chats: %d", n)
+	}
+}
+
+// --- multi-bot lifecycle ----------------------------------------------------
+//
+// The tests below cover Task 2's runtime half: one bot chat per bot, per-bot
+// runtime roots, and the create/rename/delete lifecycle. They use a real
+// projects + chats document in a memory store, so every step can be checked
+// both on the loaded projection and on what was written.
+
+// botLifecycleFixture is one loaded project with an in-memory workspace.
+type botLifecycleFixture struct {
+	app     *App
+	store   *memDocStore
+	posted  chan func()
+	project string
+}
+
+// newBotLifecycleFixture saves one project with bots and, when chats is not
+// nil, one chat document, then loads both into an App the way startup does.
+func newBotLifecycleFixture(t *testing.T, bots []Bot, chats []Chat) *botLifecycleFixture {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "conf", "settings.json"))
+	t.Setenv("JIJM_DOCS", "")
+	ctx := context.Background()
+	store := newMemDocStore()
+	if _, err := SaveProjects(ctx, store, []Project{{
+		ID: "p1", Name: "One", Path: dir, Created: 1, Bots: bots,
+	}}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if chats != nil {
+		if _, err := SaveChats(ctx, store, chats, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects, projectVersion, err := LoadProjects(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedChats, chatVersion, err := LoadChats(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, posted := appWithDocs(store)
+	t.Cleanup(func() { drainPosts(t, posted) })
+	a.projects = projects
+	a.projectsVersion = projectVersion
+	a.projectsBaseline = cloneProjects(projects)
+	a.projectsLoaded = true
+	a.chats = nil
+	for _, meta := range loadedChats {
+		a.chats = append(a.chats, &chatState{meta: meta})
+	}
+	a.chatsLoaded = true
+	a.chatsVersion = chatVersion
+	a.chatsBaseline = cloneChats(loadedChats)
+	return &botLifecycleFixture{app: a, store: store, posted: posted, project: "p1"}
+}
+
+func (f *botLifecycleFixture) ctx() context.Context { return context.Background() }
+
+// secondBotRecord is the non-primary record the multi-bot tests share.
+func secondBotRecord() Bot {
+	return Bot{ID: "b2b2b2b2", ProjectID: "p1", Name: "Bot 2",
+		MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet, Created: 200}
+}
+
+// TestEnsureBotChatPerBot checks one bot chat per bot: each bot gets exactly
+// its own chat, the primary wrapper still finds the primary, and an unknown
+// bot id is refused instead of inventing a chat.
+func TestEnsureBotChatPerBot(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, nil)
+
+	secondChat, created, err := f.app.EnsureBotChat("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Fatal("the second bot's first EnsureBotChat must create its chat")
+	}
+	if secondChat.Role != ChatRoleBot || secondChat.BotID != second.Key() ||
+		secondChat.ProjectID != "p1" || secondChat.ParentChat != "" ||
+		secondChat.Mode != "auto" || secondChat.AutoTitle ||
+		secondChat.Title != second.Name {
+		t.Fatalf("second bot chat = %+v", secondChat)
+	}
+
+	primaryChat, created, err := f.app.EnsureProjectBotChat("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || primaryChat.BotID != "p1" || primaryChat.Title != "PM" {
+		t.Fatalf("primary bot chat = %+v created=%v", primaryChat, created)
+	}
+	if primaryChat.ID == secondChat.ID {
+		t.Fatal("the two bots share one bot chat")
+	}
+
+	if got := f.app.botChatForBot("p1", second.Key()); got == nil || got.meta.ID != secondChat.ID {
+		t.Fatalf("botChatForBot(second) = %+v", got)
+	}
+	if got := f.app.botChatForBot("p1", "p1"); got == nil || got.meta.ID != primaryChat.ID {
+		t.Fatalf("botChatForBot(primary) = %+v", got)
+	}
+	if got := f.app.botChatForProject("p1"); got == nil || got.meta.ID != primaryChat.ID {
+		t.Fatalf("botChatForProject = %+v, want the primary chat", got)
+	}
+
+	again, createdAgain, err := f.app.EnsureBotChat("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if createdAgain || again.ID != secondChat.ID {
+		t.Fatalf("a second ensure created=%v chat=%+v", createdAgain, again)
+	}
+	if _, _, err := f.app.EnsureBotChat("p1", "deadbeef"); !errors.Is(err, ErrProjectBotMissing) {
+		t.Fatalf("EnsureBotChat(unknown bot) error = %v", err)
+	}
+}
+
+// TestEnsureBotChatMigratesDontAskAndLeavesAuto checks the permission-mode
+// migration: an existing dontAsk bot chat becomes auto, an auto chat is not
+// rewritten, and the title is untouched by the ensure path.
+func TestEnsureBotChatMigratesDontAskAndLeavesAuto(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot,
+			BotID: "p1", Mode: "dontAsk"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot,
+			BotID: second.Key(), Mode: "auto"},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+
+	got, created, err := f.app.EnsureProjectBotChat("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || got.ID != "bbbb0001" {
+		t.Fatalf("ensure created=%v chat=%+v", created, got)
+	}
+	if got.Mode != "auto" || got.Title != "PM" {
+		t.Fatalf("dontAsk chat = %+v, want auto and its title kept", got)
+	}
+
+	secondChat, created, err := f.app.EnsureBotChat("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || secondChat.ID != "bbbb0002" || secondChat.Mode != "auto" {
+		t.Fatalf("auto chat = %+v created=%v", secondChat, created)
+	}
+	drainPosts(t, f.posted)
+	stored, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, meta := range stored {
+		if meta.ID == "bbbb0001" && meta.Mode != "auto" {
+			t.Fatalf("persisted dontAsk mode %q", meta.Mode)
+		}
+	}
+}
+
+// TestBotRuntimePathsPerBot checks the per-bot runtime layout: the primary
+// keeps the legacy directory, a second bot gets bots/<id>, and an unsafe bot
+// id is refused.
+func TestBotRuntimePathsPerBot(t *testing.T) {
+	settingsFile(t)
+	primary, err := BotSettingsPaths("p1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryByID, err := BotSettingsPaths("p1", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if primary.BotRoot != primaryByID.BotRoot {
+		t.Fatalf("primary paths differ: %q vs %q", primary.BotRoot, primaryByID.BotRoot)
+	}
+	if !strings.HasSuffix(primary.BotRoot, filepath.Join("bot", "projects", "p1")) {
+		t.Fatalf("primary root = %q", primary.BotRoot)
+	}
+	second, err := BotSettingsPaths("p1", "b2b2b2b2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(primary.BotRoot, "bots", "b2b2b2b2")
+	if second.BotRoot != want {
+		t.Fatalf("second root = %q, want %q", second.BotRoot, want)
+	}
+	root, err := BotRuntimeRootFor("p1", "b2b2b2b2")
+	if err != nil || root != want {
+		t.Fatalf("BotRuntimeRootFor = %q %v, want %q", root, err, want)
+	}
+	legacy, err := BotRuntimeRoot("p1")
+	if err != nil || legacy != primary.BotRoot {
+		t.Fatalf("BotRuntimeRoot = %q %v, want %q", legacy, err, primary.BotRoot)
+	}
+	if _, err := BotSettingsPaths("p1", "../escape"); err == nil {
+		t.Fatal("a bot id with a path separator was accepted")
+	}
+	if _, err := BotRuntimeRootFor("p1", "a/b"); err == nil {
+		t.Fatal("BotRuntimeRootFor accepted a path separator")
+	}
+}
+
+// TestCreateBotDefaultsChatAndRecord checks the create path end to end: the
+// default name, a fresh 8-hex id, the record written to the project row, the
+// bot chat written to the chats row, and the per-bot runtime directory.
+func TestCreateBotDefaultsChatAndRecord(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	f := newBotLifecycleFixture(t, []Bot{primary}, nil)
+
+	second, chat, err := f.app.CreateBot("p1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Key()) != 8 || second.Key() == "p1" {
+		t.Fatalf("new bot key = %q, want a fresh 8-hex id", second.Key())
+	}
+	if second.Name != "Bot 2" {
+		t.Fatalf("default name = %q, want Bot 2", second.Name)
+	}
+	if second.ProjectID != "p1" || second.MemoryScope != BotMemoryScopeProject ||
+		second.ProactiveLevel != BotProactiveQuiet || second.Created == 0 {
+		t.Fatalf("new bot defaults = %+v", second)
+	}
+	if chat.BotID != second.Key() || chat.Role != ChatRoleBot ||
+		chat.Mode != "auto" || chat.ParentChat != "" || chat.AutoTitle ||
+		chat.Title != second.Name {
+		t.Fatalf("new bot chat = %+v", chat)
+	}
+
+	third, _, err := f.app.CreateBot("p1", "  我的  Bot  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Name != "我的 Bot" || third.Key() == second.Key() {
+		t.Fatalf("named bot = %+v", third)
+	}
+	// Duplicate names are allowed: the name is not an identity.
+	dup, _, err := f.app.CreateBot("p1", "Bot 2")
+	if err != nil {
+		t.Fatalf("duplicate name was refused: %v", err)
+	}
+	if dup.Name != "Bot 2" || dup.Key() == second.Key() {
+		t.Fatalf("duplicate-name bot = %+v", dup)
+	}
+
+	if _, _, err := f.app.EnsureProjectBotChat("p1"); err != nil {
+		t.Fatal(err)
+	}
+	drainPosts(t, f.posted)
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 4 {
+		t.Fatalf("persisted bots = %+v, want four", bots)
+	}
+	seen := map[string]bool{}
+	for _, b := range bots {
+		seen[b.Key()] = true
+	}
+	for _, want := range []string{"p1", second.Key(), third.Key(), dup.Key()} {
+		if !seen[want] {
+			t.Fatalf("persisted bots %+v are missing %q", bots, want)
+		}
+	}
+
+	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	botChats := map[string]bool{}
+	for _, meta := range storedChats {
+		if ChatRoleOf(meta) == ChatRoleBot {
+			botChats[meta.BotID] = true
+		}
+	}
+	if !botChats[second.Key()] || len(botChats) != 4 {
+		t.Fatalf("persisted bot chats = %+v", botChats)
+	}
+
+	root, err := BotRuntimeRootFor("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := f.app.botRuntimeFor("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Root() != root || rt.BotID() != second.Key() || rt.ProjectID() != "p1" {
+		t.Fatalf("second runtime = root %q bot %q project %q", rt.Root(), rt.BotID(), rt.ProjectID())
+	}
+	primaryRoot, err := BotRuntimeRoot("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.Root() == primaryRoot {
+		t.Fatal("the second bot shares the primary runtime directory")
+	}
+}
+
+// TestCreateBotCapAndIDGeneration checks the 16-bot cap and the id rules: an
+// id is unique in the project, differs from the project id and never reuses a
+// directory a deleted bot left behind.
+func TestCreateBotCapAndIDGeneration(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	full := []Bot{primary}
+	for i := 2; i <= projectBotsMax; i++ {
+		// IDs must stay unique, so give each a distinct value.
+		full = append(full, Bot{ID: fmt.Sprintf("cap%05d", i), ProjectID: "p1",
+			Name: "Bot", Created: int64(i)})
+	}
+	f := newBotLifecycleFixture(t, full, nil)
+	if _, _, err := f.app.CreateBot("p1", ""); err == nil {
+		t.Fatal("CreateBot accepted a 17th bot")
+	}
+
+	// A repeated id is retried, and the project id and an existing runtime
+	// directory are both skipped.
+	f = newBotLifecycleFixture(t, []Bot{primary, secondBotRecord()}, nil)
+	settingsFile(t)
+	// A directory left behind by a deleted bot must not be reused.
+	collision, err := BotRuntimeRootFor("p1", "c3c3c3c3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(collision, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := newBotIDFunc
+	ids := []string{"b2b2b2b2", "p1", "c3c3c3c3", "d4d4d4d4"}
+	newBotIDFunc = func() string {
+		if len(ids) == 0 {
+			return "eeeeeeee"
+		}
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+	t.Cleanup(func() { newBotIDFunc = old })
+
+	created, _, err := f.app.CreateBot("p1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Key() != "d4d4d4d4" {
+		t.Fatalf("generated id = %q, want d4d4d4d4 after the collisions", created.Key())
+	}
+}
+
+// TestCreateBotRollsBackWhenChatCreationFails checks the atomicity of create:
+// if the chat half fails, the saved record is rolled back.
+func TestCreateBotRollsBackWhenChatCreationFails(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	f := newBotLifecycleFixture(t, []Bot{primary}, nil)
+	old := createBotChat
+	createBotChat = func(*App, string, string) (Chat, bool, error) {
+		return Chat{}, false, errors.New("chat creation failed")
+	}
+	t.Cleanup(func() { createBotChat = old })
+
+	if _, _, err := f.app.CreateBot("p1", ""); err == nil {
+		t.Fatal("CreateBot hid a failed chat creation")
+	}
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 1 || bots[0].Key() != "p1" {
+		t.Fatalf("persisted bots after rollback = %+v", bots)
+	}
+	project, ok := f.app.projectByID("p1")
+	if !ok || len(ProjectBots(project)) != 1 {
+		t.Fatalf("loaded project after rollback = %+v", project)
+	}
+}
+
+// TestRenameBotByIDOnlyTouchesItsBot checks the per-bot rename: record and
+// chat title move together, the old signature still works through the chat's
+// BotID, and no other bot is touched.
+func TestRenameBotByIDOnlyTouchesItsBot(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+		{ID: "cccc0001", Title: "PM work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: "p1", ParentChat: "bbbb0001"},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+
+	result, err := f.app.RenameBotByID("p1", second.Key(), "  阿二  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ChatID != "bbbb0002" || result.Name != "阿二" {
+		t.Fatalf("rename result = %+v", result)
+	}
+	if got := f.app.chatByID("bbbb0002"); got == nil || got.meta.Title != "阿二" {
+		t.Fatalf("second chat = %+v", got.meta)
+	}
+	if got := f.app.chatByID("bbbb0001"); got == nil || got.meta.Title != "PM" {
+		t.Fatalf("primary chat title changed: %+v", got.meta)
+	}
+	if got := f.app.chatByID("cccc0001"); got == nil || got.meta.Title != "PM work" {
+		t.Fatalf("primary work chat changed: %+v", got.meta)
+	}
+	project, _ := f.app.projectByID("p1")
+	if primaryRecord, ok := botByKeyFold(project, "p1"); !ok || primaryRecord.Name != "PM" {
+		t.Fatalf("primary record changed: %+v", primaryRecord)
+	}
+	if secondRecord, ok := botByKeyFold(project, second.Key()); !ok || secondRecord.Name != "阿二" {
+		t.Fatalf("second record = %+v", secondRecord)
+	}
+
+	// The old chat-id entry point finds the record through Chat.BotID.
+	wrapped, err := f.app.RenameBot("bbbb0002", "阿二二")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wrapped.Name != "阿二二" || wrapped.ChatID != "bbbb0002" {
+		t.Fatalf("RenameBot wrapper = %+v", wrapped)
+	}
+
+	drainPosts(t, f.posted)
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{}
+	for _, b := range bots {
+		names[b.Key()] = b.Name
+	}
+	if names["p1"] != "PM" || names[second.Key()] != "阿二二" {
+		t.Fatalf("persisted names = %+v", names)
+	}
+	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, meta := range storedChats {
+		if meta.ID == "bbbb0002" && meta.Title != "阿二二" {
+			t.Fatalf("persisted second title = %q", meta.Title)
+		}
+	}
+}
+
+// TestRenameBotRollsBackRecordWhenChatTitleFails checks the rename rollback:
+// the record is written first, and a chat title that cannot be written puts
+// the old name back.
+func TestRenameBotRollsBackRecordWhenChatTitleFails(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	chats := []Chat{{ID: "bbbb0001", Title: "PM", ProjectID: "p1",
+		Role: ChatRoleBot, BotID: "p1"}}
+	f := newBotLifecycleFixture(t, []Bot{primary}, chats)
+
+	f.app.chatsLoaded = false // renameChat refuses while the list is not loaded
+
+	if _, err := f.app.RenameBotByID("p1", "p1", "Nope"); err == nil {
+		t.Fatal("RenameBotByID hid a failed chat title write")
+	}
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 1 || bots[0].Name != "PM" {
+		t.Fatalf("persisted record after rollback = %+v", bots)
+	}
+	project, _ := f.app.projectByID("p1")
+	if got, ok := botByKeyFold(project, "p1"); !ok || got.Name != "PM" {
+		t.Fatalf("loaded record after rollback = %+v", got)
+	}
+}
+
+// TestDeleteBotArchivesItsChatsAndKeepsFiles checks the delete path: the
+// bot's own chat and every work chat it created are archived, the record is
+// removed, other bots and the person's chats are untouched, and its memory
+// directory stays on disk.
+func TestDeleteBotArchivesItsChatsAndKeepsFiles(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+		{ID: "cccc0001", Title: "primary work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: "p1", ParentChat: "bbbb0001"},
+		{ID: "cccc0002", Title: "second work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: second.Key(), ParentChat: "bbbb0002"},
+		{ID: "dddd0001", Title: "my chat", ProjectID: "p1", Role: ChatRoleUser},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+
+	memoryRoot, err := BotMemoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goalsPath := filepath.Join(memoryRoot, "projects", "p1", "bots", second.Key(), "goals.md")
+	if err := os.MkdirAll(filepath.Dir(goalsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goalsPath, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := BotRuntimeRootFor("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := OpenBotRuntime(BotRuntimeConfig{
+		ProjectID: "p1", BotID: second.Key(), Root: root,
+		Turn: func(context.Context, BotRunSnapshot, string) (BotTurnResult, error) {
+			return BotTurnResult{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app.bots.put(second.Key(), rt)
+	f.app.bots.triggers = map[string]*botTriggerState{
+		second.Key(): {running: false, projectID: "p1"},
+	}
+
+	archived, err := f.app.DeleteBot("p1", second.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, id := range archived {
+		got[id] = true
+	}
+	if !got["bbbb0002"] || !got["cccc0002"] || len(got) != 2 {
+		t.Fatalf("archived ids = %v, want the bot chat and its work chat", archived)
+	}
+	for _, id := range []string{"bbbb0002", "cccc0002"} {
+		c := f.app.chatByID(id)
+		if c == nil || !chatArchived(c) {
+			t.Fatalf("chat %q was not archived: %+v", id, c)
+		}
+	}
+	for _, id := range []string{"bbbb0001", "cccc0001", "dddd0001"} {
+		c := f.app.chatByID(id)
+		if c == nil || chatArchived(c) {
+			t.Fatalf("chat %q was archived: %+v", id, c)
+		}
+	}
+
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 1 || bots[0].Key() != "p1" {
+		t.Fatalf("bots after delete = %+v", bots)
+	}
+	project, ok := f.app.projectByID("p1")
+	if !ok || len(ProjectBots(project)) != 1 {
+		t.Fatalf("loaded project after delete = %+v", project)
+	}
+	if _, ok := f.app.bots.get(second.Key()); ok {
+		t.Fatal("the deleted bot's runtime is still cached")
+	}
+	if _, ok := f.app.bots.triggers[second.Key()]; ok {
+		t.Fatal("the deleted bot can still be triggered")
+	}
+	if _, err := os.Stat(goalsPath); err != nil {
+		t.Fatalf("the deleted bot's goals file is gone: %v", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("the deleted bot's runtime directory is gone: %v", err)
+	}
+
+	drainPosts(t, f.posted)
+	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamps := map[string]int64{}
+	for _, meta := range storedChats {
+		stamps[meta.ID] = meta.ArchivedAt
+	}
+	if stamps["bbbb0002"] == 0 || stamps["cccc0002"] == 0 {
+		t.Fatalf("archive stamps were not persisted: %+v", stamps)
+	}
+	if stamps["bbbb0001"] != 0 || stamps["cccc0001"] != 0 || stamps["dddd0001"] != 0 {
+		t.Fatalf("a foreign chat was archived: %+v", stamps)
+	}
+
+	if _, err := f.app.DeleteBot("p1", "p1"); !errors.Is(err, ErrBotPrimaryUndeletable) {
+		t.Fatalf("deleting the primary bot error = %v", err)
+	}
+	if _, err := f.app.DeleteBot("p1", second.Key()); !errors.Is(err, ErrProjectBotMissing) {
+		t.Fatalf("deleting an unknown bot error = %v", err)
+	}
+}
+
+// failingBotStore fails one document's writes so a lifecycle rollback can be
+// exercised without a real host.
+type failingBotStore struct {
+	DocStore
+	failProjects bool
+	failChats    bool
+}
+
+func (s *failingBotStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
+	if s.failProjects && name == ProjectsDoc {
+		return 0, errors.New("projects write failed")
+	}
+	if s.failChats && name == ChatsDoc {
+		return 0, errors.New("chats write failed")
+	}
+	return s.DocStore.DocSet(ctx, name, value, version)
+}
+
+// TestDeleteBotRollsBackArchiveWhenRecordSaveFails checks the second half of
+// delete atomicity: chats are archived first, and a record write that fails
+// restores them so no half-deleted state is left.
+func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+		{ID: "cccc0002", Title: "second work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: second.Key(), ParentChat: "bbbb0002"},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+	f.app.docsOverride = &failingBotStore{DocStore: f.store, failProjects: true}
+
+	if _, err := f.app.DeleteBot("p1", second.Key()); err == nil {
+		t.Fatal("DeleteBot hid a failed record write")
+	}
+	for _, id := range []string{"bbbb0002", "cccc0002"} {
+		if c := f.app.chatByID(id); c == nil || chatArchived(c) {
+			t.Fatalf("chat %q stayed archived after the rollback: %+v", id, c)
+		}
+	}
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 2 {
+		t.Fatalf("the record was removed despite the failed write: %+v", bots)
+	}
+	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, meta := range storedChats {
+		if meta.ID == "bbbb0002" && meta.ArchivedAt != 0 {
+			t.Fatalf("the restored archive state was not persisted: %+v", meta)
+		}
+	}
+}
+
+// TestDeleteBotLeavesRecordWhenArchiveFails checks the first half: a chat
+// write that fails leaves the record in place and nothing archived.
+func TestDeleteBotLeavesRecordWhenArchiveFails(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+	f.app.docsOverride = &failingBotStore{DocStore: f.store, failChats: true}
+
+	if _, err := f.app.DeleteBot("p1", second.Key()); err == nil {
+		t.Fatal("DeleteBot hid a failed chat write")
+	}
+	if c := f.app.chatByID("bbbb0002"); c == nil || chatArchived(c) {
+		t.Fatalf("the bot chat stayed archived after the failure: %+v", c)
+	}
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 2 {
+		t.Fatalf("the record was removed despite the archive failure: %+v", bots)
+	}
+}
+
+// waitForBotRuntimes waits until the runtime store holds want bots, so a test
+// that triggers the background recovery pass does not race its cleanup.
+func waitForBotRuntimes(t *testing.T, a *App, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.bots.mu.Lock()
+		got := len(a.bots.byBot)
+		a.bots.mu.Unlock()
+		if got >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("runtime recovery opened %d of %d bots", got, want)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }

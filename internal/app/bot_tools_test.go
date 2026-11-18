@@ -737,3 +737,62 @@ func TestParseBotToolArgumentsArePure(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveBotToolScopeUsesTheChatsBot checks the tool seam's identity: a
+// tool call from the second bot's chat gets the second bot's record, not the
+// project's primary one, and a chat whose bot record is gone is refused.
+func TestResolveBotToolScopeUsesTheChatsBot(t *testing.T) {
+	settingsFile(t)
+	dir := t.TempDir()
+	secondary := Bot{ID: "b2b2b2b2", ProjectID: "p1", Name: "B2",
+		Instructions: "second bot instructions", Model: "opus", Effort: "max",
+		MemoryScope: BotMemoryScopeGlobal, ProactiveLevel: BotProactiveNormal,
+		Created: 200}
+	primary := Bot{ID: "p1", ProjectID: "p1", Name: "PM",
+		Instructions: "primary bot instructions", Model: "sonnet", Effort: "low",
+		MemoryScope: BotMemoryScopeProject, ProactiveLevel: BotProactiveQuiet,
+		Created: 100}
+	a := New("")
+	a.projectsLoaded = true
+	a.chatsLoaded = true
+	a.projects = []Project{{ID: "p1", Name: "One", Path: dir, Bots: []Bot{primary, secondary}}}
+	secondChat := newChatState("B2", "p1")
+	secondChat.meta.ID = "bbbb0002"
+	secondChat.meta.Role = ChatRoleBot
+	secondChat.meta.BotID = secondary.Key()
+	a.chats = []*chatState{secondChat}
+	a.activeChatID = secondChat.meta.ID
+
+	scope, err := a.resolveBotToolScope(secondChat.meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scope.Bot.Key() != secondary.Key() || scope.BotID != secondary.Key() ||
+		scope.ProjectID != "p1" {
+		t.Fatalf("scope = bot %q id %q project %q", scope.Bot.Key(), scope.BotID, scope.ProjectID)
+	}
+	if scope.Bot.Instructions != "second bot instructions" ||
+		scope.Bot.MemoryScope != BotMemoryScopeGlobal {
+		t.Fatalf("scope bot = %+v, want the second bot's record", scope.Bot)
+	}
+
+	if model, effort := a.botChatRuntimePrefs(secondChat); model != "opus" || effort != "max" {
+		t.Fatalf("runtime prefs = %q/%q, want the second bot's model and effort", model, effort)
+	}
+	prompt, _, _ := a.botChatPromptBase(secondChat)
+	if !strings.Contains(prompt, "second bot instructions") {
+		t.Fatalf("prompt does not carry the second bot's instructions:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "primary bot instructions") {
+		t.Fatal("prompt carries the primary bot's instructions")
+	}
+
+	ghost := newChatState("Ghost", "p1")
+	ghost.meta.ID = "bbbb0003"
+	ghost.meta.Role = ChatRoleBot
+	ghost.meta.BotID = "deadbeef"
+	a.chats = append(a.chats, ghost)
+	if _, err := a.resolveBotToolScope(ghost.meta.ID); !errors.Is(err, ErrBotToolScope) {
+		t.Fatalf("a deleted bot's tool call error = %v, want scope refusal", err)
+	}
+}

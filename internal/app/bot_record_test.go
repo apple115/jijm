@@ -314,3 +314,51 @@ func TestLoadBotAppliesDefaultsOnRead(t *testing.T) {
 		t.Fatal("a project without a record reported one")
 	}
 }
+
+// botPatchString is the pointer form BotPatch uses for "set this field".
+func botPatchString(value string) *string { return &value }
+
+// TestAppUpdateBotPatchKeepsCreatedAndAdopts checks the internal update entry:
+// a patch validates, preserves the stored identity and creation time, and
+// installs the changed record on the loaded project row.
+func TestAppUpdateBotPatchKeepsCreatedAndAdopts(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(1_760_000_000, 0))
+	primary.Name = "PM"
+	f := newBotLifecycleFixture(t, []Bot{primary}, nil)
+
+	updated, err := f.app.UpdateBot("p1", "p1", BotPatch{
+		Name:         botPatchString("  项目   PM "),
+		Instructions: botPatchString("只派活"),
+		Model:        botPatchString("sonnet"),
+		Effort:       botPatchString("HIGH"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Name != "项目 PM" || updated.Instructions != "只派活" ||
+		updated.Model != "sonnet" || updated.Effort != "high" {
+		t.Fatalf("updated record = %+v", updated)
+	}
+	if updated.Created != primary.Created {
+		t.Fatalf("created moved to %d, want %d", updated.Created, primary.Created)
+	}
+	project, _ := f.app.projectByID("p1")
+	if got, ok := botByKeyFold(project, "p1"); !ok || got.Instructions != "只派活" {
+		t.Fatalf("loaded record = %+v", got)
+	}
+	stored, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].Instructions != "只派活" ||
+		stored[0].Created != primary.Created {
+		t.Fatalf("stored record = %+v", stored)
+	}
+
+	if _, err := f.app.UpdateBot("p1", "p1", BotPatch{Effort: botPatchString("turbo")}); err == nil {
+		t.Fatal("UpdateBot accepted an unknown effort")
+	}
+	if _, err := f.app.UpdateBot("p1", "deadbeef", BotPatch{}); !errors.Is(err, ErrProjectBotMissing) {
+		t.Fatalf("UpdateBot(unknown bot) error = %v", err)
+	}
+}

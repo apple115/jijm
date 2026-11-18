@@ -16,7 +16,8 @@ import (
 // file keeps the registry small and durable under the bot's runtime directory
 // (docs/project-bot.md 6, 7).
 //
-// The registry is one JSON file per project's bot:
+// The registry is one JSON file per project, shared by its bots. Every entry
+// names its bot, so two bots watching one chat have two entries:
 //
 //	<settings>/bot/projects/<project_id>/watches.json
 //
@@ -159,16 +160,34 @@ func registerBotWatch(root, projectID, botID, chatID string, now time.Time, limi
 	if err != nil {
 		return botWatchResult{}, err
 	}
+	// One registry serves the whole project, so both the idempotent answer
+	// and the cap are per bot: two bots may watch the same chat, and one
+	// bot's full registry does not refuse another bot's watch. A legacy entry
+	// with no BotID belongs to the project's primary.
+	owner := normalizeChatRef(botID)
+	if owner == "" {
+		owner = normalizeChatRef(projectID)
+	}
+	sameOwner := func(w botWatch) bool {
+		stored := normalizeChatRef(w.BotID)
+		if stored == "" {
+			stored = normalizeChatRef(w.ProjectID)
+		}
+		if stored == "" {
+			stored = normalizeChatRef(projectID)
+		}
+		return stored == owner
+	}
 	for _, w := range watches {
-		if w.ChatID == chatID {
+		if w.ChatID == chatID && sameOwner(w) {
 			return botWatchResult{ChatID: chatID, Watching: true, Added: false,
-				Watched: len(watches), Limit: limit}, nil
+				Watched: botWatchCount(watches, sameOwner), Limit: limit}, nil
 		}
 	}
-	if len(watches) >= limit {
+	if count := botWatchCount(watches, sameOwner); count >= limit {
 		return botWatchResult{ChatID: chatID, Watching: false, Added: false,
-				Watched: len(watches), Limit: limit},
-			fmt.Errorf("app: already watching %d chats; the limit is %d", len(watches), limit)
+				Watched: count, Limit: limit},
+			fmt.Errorf("app: already watching %d chats; the limit is %d", count, limit)
 	}
 	watches = append(watches, botWatch{ChatID: chatID, ProjectID: projectID,
 		BotID: botID, CreatedAt: now.UTC()})
@@ -176,5 +195,17 @@ func registerBotWatch(root, projectID, botID, chatID string, now time.Time, limi
 		return botWatchResult{}, err
 	}
 	return botWatchResult{ChatID: chatID, Watching: true, Added: true,
-		Watched: len(watches), Limit: limit}, nil
+		Watched: botWatchCount(watches, sameOwner), Limit: limit}, nil
+}
+
+// botWatchCount counts one bot's entries, so the cap and the reported total
+// describe that bot rather than every bot sharing the project registry.
+func botWatchCount(watches []botWatch, match func(botWatch) bool) int {
+	n := 0
+	for _, w := range watches {
+		if match(w) {
+			n++
+		}
+	}
+	return n
 }

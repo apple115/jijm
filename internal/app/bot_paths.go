@@ -33,9 +33,11 @@ func settingsBaseDir() (settings, dir string, err error) {
 	return settings, filepath.Dir(settings), nil
 }
 
-// BotPaths is the resolved settings-dir layout for one project's bot. Every
-// field is absolute; Settings is the settings file itself, so a caller can see
-// which file the rest was derived from.
+// BotPaths is the resolved settings-dir layout for one bot. Every field is
+// absolute; Settings is the settings file itself, so a caller can see which
+// file the rest was derived from. BotRoot is the bot's own runtime directory:
+// the project root for the primary bot, projects/<project>/bots/<bot> for any
+// other one.
 type BotPaths struct {
 	Settings   string
 	Root       string
@@ -43,25 +45,40 @@ type BotPaths struct {
 	BotRoot    string
 }
 
-// BotSettingsPaths resolves the bot layout for a project. The base directory is
+// BotSettingsPaths resolves the bot layout for one bot. The base directory is
 // the settings file's directory, so JIJM_SETTINGS (or the default per-user
 // config file) moves the whole layout with it. An empty settings path or an
-// unusable project id is an error rather than a path in the wrong place.
-func BotSettingsPaths(projectID string) (BotPaths, error) {
+// unusable project or bot id is an error rather than a path in the wrong place.
+//
+// An empty botID or the project's own id names the primary bot, which keeps
+// the legacy project directory; every other bot is rooted under
+// projects/<project_id>/bots/<bot_id>.
+func BotSettingsPaths(projectID, botID string) (BotPaths, error) {
 	projectID = strings.TrimSpace(projectID)
 	if err := validateBotProjectID(projectID); err != nil {
 		return BotPaths{}, err
+	}
+	botID = strings.TrimSpace(botID)
+	projectRoot := projectID
+	if botID != "" && botID != projectID {
+		if err := validateBotID(botID); err != nil {
+			return BotPaths{}, err
+		}
 	}
 	settings, root, err := settingsBaseDir()
 	if err != nil {
 		return BotPaths{}, err
 	}
 	memoryRoot := filepath.Join(root, BotMemoryDirName)
+	botRoot := filepath.Join(root, BotRuntimeDirName, "projects", projectRoot)
+	if botID != "" && botID != projectID {
+		botRoot = filepath.Join(botRoot, "bots", botID)
+	}
 	return BotPaths{
 		Settings:   settings,
 		Root:       root,
 		MemoryRoot: memoryRoot,
-		BotRoot:    filepath.Join(root, BotRuntimeDirName, "projects", projectID),
+		BotRoot:    botRoot,
 	}, nil
 }
 
@@ -75,9 +92,17 @@ func BotMemoryRoot() (string, error) {
 }
 
 // BotRuntimeRoot is <settings>/bot/projects/<project_id>, the directory the
-// bot runtime keeps its inbox, timers, run records and outbox in.
+// primary bot's runtime keeps its inbox, timers, run records and outbox in.
+// It is the compatibility entry point for the primary bot.
 func BotRuntimeRoot(projectID string) (string, error) {
-	paths, err := BotSettingsPaths(projectID)
+	return BotRuntimeRootFor(projectID, projectID)
+}
+
+// BotRuntimeRootFor is one bot's runtime directory: the project root for the
+// primary bot (an empty botID or the project id), and
+// projects/<project_id>/bots/<bot_id> for every other bot.
+func BotRuntimeRootFor(projectID, botID string) (string, error) {
+	paths, err := BotSettingsPaths(projectID, botID)
 	if err != nil {
 		return "", err
 	}

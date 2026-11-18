@@ -48,15 +48,15 @@ const (
 // of its own, so a bot chat has one owner and one session (bot_chat.go).
 type botChatTurnFunc func(ctx context.Context, snap BotRunSnapshot, text string) (BotTurnResult, error)
 
-// BotRuntimeConfig is the app's side of one project's bot runtime. Every hook
-// is optional; OpenBotRuntime fills in the production default so a test can
+// BotRuntimeConfig is the app's side of one bot's runtime. Every hook is
+// optional; OpenBotRuntime fills in the production default so a test can
 // replace only the part it exercises.
 type BotRuntimeConfig struct {
-	// ProjectID identifies the bot. One bot per project means the project id
-	// is also the Bot record's ID and the bot chat's bot_id.
+	// ProjectID is the project the bot belongs to and the boundary every
+	// event, tool and chat is scoped to.
 	ProjectID string
-	// BotID is the value the bot chat carries in Chat.BotID. Defaults to
-	// ProjectID.
+	// BotID is the bot's own identity, the value its chats carry in
+	// Chat.BotID. Defaults to ProjectID, which is the primary bot's id.
 	BotID string
 	// Root is the bot's runtime directory (inbox, timers, runs, outbox).
 	Root string
@@ -267,16 +267,20 @@ func firstLine(text string) string {
 
 // --- app wiring ------------------------------------------------------------
 
-// botRuntimeStore lazily caches one BotRuntime per project. Opening a runtime
-// performs crash recovery, so it happens once per project and never as part of
-// a launch-time scan. It also owns the small amounts of per-chat bookkeeping
-// the event sources need: which chat turn a bot itself started (so its own
-// delegation does not wake it) and which project already has a tick in flight.
+// botRuntimeStore lazily caches one BotRuntime per bot. Opening a runtime
+// performs crash recovery, so it happens once per bot and never as part of a
+// launch-time scan. It also owns the small amounts of per-chat bookkeeping the
+// event sources need: which chat turn a bot itself started (so its own
+// delegation does not wake it) and which bot already has a tick in flight.
+//
+// The runtime is keyed by the bot id (the value Chat.BotID holds), so two bots
+// of one project have two engines, two inboxes and two roots. The primary
+// bot's id is its project id, which keeps the legacy single-bot key.
 type botRuntimeStore struct {
-	mu        sync.Mutex
-	byProject map[string]*BotRuntime
-	// triggers coalesces event-driven ticks: a project whose run is busy
-	// keeps at most one pending request instead of a queue of them.
+	mu    sync.Mutex
+	byBot map[string]*BotRuntime
+	// triggers coalesces event-driven ticks: a bot whose run is busy keeps at
+	// most one pending request instead of a queue of them.
 	triggers map[string]*botTriggerState
 	// turnSource maps a chat id to the bot that started its live turn. The
 	// turn_end event consumes it; an event whose source bot equals the chat
@@ -286,40 +290,54 @@ type botRuntimeStore struct {
 	turnSource map[string]string
 }
 
-func (s *botRuntimeStore) get(projectID string) (*BotRuntime, bool) {
+func (s *botRuntimeStore) get(botID string) (*BotRuntime, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rt, ok := s.byProject[projectID]
+	rt, ok := s.byBot[botID]
 	return rt, ok
 }
 
-func (s *botRuntimeStore) put(projectID string, rt *BotRuntime) (*BotRuntime, bool) {
+func (s *botRuntimeStore) put(botID string, rt *BotRuntime) (*BotRuntime, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if existing, ok := s.byProject[projectID]; ok {
+	if existing, ok := s.byBot[botID]; ok {
 		return existing, false
 	}
-	if s.byProject == nil {
-		s.byProject = make(map[string]*BotRuntime)
+	if s.byBot == nil {
+		s.byBot = make(map[string]*BotRuntime)
 	}
-	s.byProject[projectID] = rt
+	s.byBot[botID] = rt
 	return rt, true
 }
 
-// EnsureProjectBotChat returns the project's bot chat, creating it when the
-// project has none. The chat has role=bot, bot_id set to the bot's id, no
-// parent, and the bot's name as its title. It goes through the ordinary chat
-// creation and persistence path (freshChatState + syncChats + saveChats), so it
-// is written to jijm.chats like any other chat.
+// drop forgets a bot's runtime and its coalescing slot. Deleting a bot calls
+// it first, so a later event cannot open the deleted bot again; a run already
+// in flight is left alone and its reply still lands on the chat.
+func (s *botRuntimeStore) drop(botID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.byBot, botID)
+	delete(s.triggers, botID)
+}
+
+// EnsureBotChat returns one bot's bot chat, creating it when the bot has
+// none. The chat has role=bot, bot_id set to the bot's Key, no parent, the
+// bot's name as its title and the fixed auto permission mode. It goes through
+// the ordinary chat creation and persistence path (freshChatState + syncChats
+// + saveChats), so it is written to jijm.chats like any other chat.
 //
-// A bot chat never exists without its record: a project with no bot gets the
-// v1 default through ensureProjectBotRecord before the chat is written, and the
-// record is ensured on the early-return path too, so a chat written by a build
-// that did not create records does not leave its project recordless. Both
-// halves are idempotent: a second call returns the same chat with
-// created=false and writes nothing.
-func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
+// A bot chat never exists without its record: the primary bot is created with
+// the v1 default through ensureProjectBotRecord when the project has none,
+// while any other bot id must already exist (a new one is made by CreateBot).
+// An unknown non-primary id is a deleted bot, so it is refused instead of
+// inventing a chat for it.
+//
+// Both halves are idempotent: a second call returns the same chat with
+// created=false. An older bot chat stored as empty or dontAsk migrates to auto
+// on the way out; an auto chat is left untouched.
+func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
 	if err := validateBotProjectID(projectID); err != nil {
 		return Chat{}, false, err
 	}
@@ -327,14 +345,32 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	if !ok {
 		return Chat{}, false, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
 	}
-	bot := a.ensureProjectBotRecord(project, projectID)
-	if c := a.botChatForProject(projectID); c != nil {
+	bot, err := a.ensureBotRecord(project, projectID, botID)
+	if err != nil {
+		return Chat{}, false, err
+	}
+	key := bot.Key()
+	c := a.botChatForBot(projectID, key)
+	if c == nil && normalizeChatRef(key) == normalizeChatRef(projectID) {
+		// A bot chat written before Chat.BotID existed belongs to the
+		// primary; adopt it instead of creating a duplicate.
+		c = a.legacyBotChat(projectID)
+	}
+	if c != nil {
+		changed := false
+		if normalizeChatRef(c.meta.BotID) != normalizeChatRef(key) {
+			c.meta.BotID = key
+			changed = true
+		}
 		// The bot has no permission setting: it always runs with the auto
 		// mode, where the classifier asks only when a call is unclear. An
 		// older bot chat stored as empty or dontAsk migrates here, so the
 		// sidecar never keeps a stricter mode the page cannot change.
 		if permissionModeForChat(c.meta) != "auto" {
 			c.meta.Mode = "auto"
+			changed = true
+		}
+		if changed {
 			a.saveChats()
 		}
 		return c.meta, false, nil
@@ -343,9 +379,9 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	if title == "" {
 		title = BotDefaultName
 	}
-	c := a.freshChatState(title, projectID)
+	c = a.freshChatState(title, projectID)
 	c.meta.Role = ChatRoleBot
-	c.meta.BotID = bot.Key()
+	c.meta.BotID = key
 	c.meta.ParentChat = ""
 	// The bot chat always runs the auto permission mode.
 	c.meta.Mode = "auto"
@@ -359,16 +395,22 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	return c.meta, true, nil
 }
 
-// ensureProjectBotRecord returns the project's bot record, creating the v1
-// default when the loaded project row has none. The create goes through
+// EnsureProjectBotChat is the primary bot's chat: the compatibility entry
+// point for callers that predate per-bot chats.
+func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
+	return a.EnsureBotChat(projectID, projectID)
+}
+
+// ensureProjectBotRecord returns the project's primary bot record, creating
+// the v1 default when the loaded project row has none. The create goes through
 // EnsureProjectBot, the documented create path, so the record is written with
-// its project row (Project.Bot) through the ordinary projects document and a
-// concurrent project save merges instead of dropping it. Either way the record
-// is adopted into the loaded list, so a repeated call reads it back without
-// another document round trip. A store that is unavailable or fails still
-// leaves the bot usable with the defaults; the next project save then carries
-// the record it was given, because the doc layer only writes a record it is
-// handed and never erases a stored one.
+// its project row through the ordinary projects document and a concurrent
+// project save merges instead of dropping it. Either way the record is adopted
+// into the loaded list, so a repeated call reads it back without another
+// document round trip. A store that is unavailable or fails still leaves the
+// bot usable with the defaults; the next project save then carries the record
+// it was given, because the doc layer only writes a record it is handed and
+// never erases a stored one.
 func (a *App) ensureProjectBotRecord(project Project, projectID string) Bot {
 	if bot, ok := project.ProjectBot(); ok {
 		return bot
@@ -386,41 +428,172 @@ func (a *App) ensureProjectBotRecord(project Project, projectID string) Bot {
 	return bot
 }
 
-// adoptProjectBot installs a bot record on the loaded project row, and on the
-// save baseline when that already holds the row, so a later project save does
-// not read the record as a local-only change and a conflict merge keeps both
-// sides equal. It replaces the entry with the same Key in Bots (appending when
-// the list does not hold it yet) and refreshes the legacy alias. It writes no
-// document: the create path already did.
+// ensureBotRecord returns one bot's record. An empty botID or the project id
+// names the primary, which is created on demand; any other id must already
+// exist in the project's list (or in the document, when the loaded row is
+// older than a concurrent create). A missing non-primary id is a deleted bot
+// and is refused.
+func (a *App) ensureBotRecord(project Project, projectID, botID string) (Bot, error) {
+	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if botID == "" || botID == normalizeChatRef(projectID) {
+		return a.ensureProjectBotRecord(project, projectID), nil
+	}
+	if bot, ok := botByKeyFold(project, botID); ok {
+		return bot, nil
+	}
+	if store := a.docStore(); store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+		bots, err := ListBots(ctx, store, projectID)
+		cancel()
+		if err == nil {
+			for _, bot := range bots {
+				if normalizeChatRef(bot.Key()) != botID {
+					continue
+				}
+				a.adoptProjectBot(projectID, bot)
+				return bot, nil
+			}
+		}
+	}
+	return Bot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
+}
+
+// botByKeyFold resolves one record of a loaded project by its Key, ignoring
+// case. It is the lookup behind a chat's BotID, so a hand-edited upper-case id
+// still finds its record.
+func botByKeyFold(project Project, key string) (Bot, bool) {
+	key = normalizeChatRef(key)
+	if key == "" {
+		return Bot{}, false
+	}
+	for _, bot := range ProjectBots(project) {
+		if normalizeChatRef(bot.Key()) == key {
+			return bot, true
+		}
+	}
+	return Bot{}, false
+}
+
+// cloneBotList detaches a bot list from its backing array.
+func cloneBotList(bots []Bot) []Bot {
+	if bots == nil {
+		return nil
+	}
+	out := make([]Bot, len(bots))
+	for i, bot := range bots {
+		out[i] = bot.Clone()
+	}
+	return out
+}
+
+// adoptProjectBots installs a whole bot list on the loaded project row, and on
+// the save baseline when that already holds the row, so a later project save
+// does not read the list as a local-only change. The legacy Bot alias is
+// refreshed to the list's primary record. It writes no document: the caller
+// already did.
+func (a *App) adoptProjectBots(projectID string, bots []Bot) {
+	a.mutateProjectBots(projectID, func([]Bot) []Bot { return bots })
+}
+
+// adoptProjectBot replaces the entry with the same Key in the loaded bot list
+// (appending when the list does not hold it yet) and refreshes the legacy
+// alias. It writes no document: the create path already did.
 func (a *App) adoptProjectBot(projectID string, bot Bot) {
+	key := normalizeChatRef(bot.Key())
+	a.mutateProjectBots(projectID, func(current []Bot) []Bot {
+		out := cloneBotList(current)
+		for j := range out {
+			if normalizeChatRef(out[j].Key()) == key {
+				out[j] = bot.Clone()
+				return out
+			}
+		}
+		return append(out, bot.Clone())
+	})
+}
+
+// mutateProjectBots applies one list edit to both the loaded projects and the
+// save baseline, keeping the legacy alias equal to the primary record.
+func (a *App) mutateProjectBots(projectID string, mutate func([]Bot) []Bot) {
 	for _, list := range [][]Project{a.projects, a.projectsBaseline} {
 		for i := range list {
 			if strings.TrimSpace(list[i].ID) != projectID {
 				continue
 			}
-			stored := bot.Clone()
-			replaced := false
-			for j := range list[i].Bots {
-				if list[i].Bots[j].Key() == stored.Key() {
-					list[i].Bots[j] = stored.Clone()
-					replaced = true
+			next := mutate(list[i].Bots)
+			list[i].Bots = next
+			var alias *Bot
+			for _, bot := range next {
+				if normalizeChatRef(bot.Key()) == normalizeChatRef(projectID) {
+					stored := bot.Clone()
+					alias = &stored
 					break
 				}
 			}
-			if !replaced {
-				list[i].Bots = append(list[i].Bots, stored.Clone())
-			}
-			legacy := stored.Clone()
-			list[i].Bot = &legacy
+			list[i].Bot = alias
 		}
 	}
 }
 
-// botChatForProject finds the project's bot chat in the loaded chat list.
+// botChatForBot finds one bot's bot chat in the loaded chat list. The match is
+// exact on the project and the bot id: a chat of another bot, a work chat and
+// the person's chats are not candidates.
+func (a *App) botChatForBot(projectID, botID string) *chatState {
+	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if projectID == "" || botID == "" {
+		return nil
+	}
+	for _, c := range a.chats {
+		if c == nil || ChatRoleOf(c.meta) != ChatRoleBot {
+			continue
+		}
+		if strings.TrimSpace(c.meta.ProjectID) != projectID {
+			continue
+		}
+		if normalizeChatRef(c.meta.BotID) == botID {
+			return c
+		}
+	}
+	return nil
+}
+
+// legacyBotChat finds a role=bot chat written before Chat.BotID existed. Only
+// the primary may adopt one.
+func (a *App) legacyBotChat(projectID string) *chatState {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+	for _, c := range a.chats {
+		if c == nil || ChatRoleOf(c.meta) != ChatRoleBot {
+			continue
+		}
+		if strings.TrimSpace(c.meta.ProjectID) != projectID {
+			continue
+		}
+		if normalizeChatRef(c.meta.BotID) == "" {
+			return c
+		}
+	}
+	return nil
+}
+
+// botChatForProject finds the project's primary bot chat in the loaded chat
+// list. It is the compatibility entry point for callers that predate per-bot
+// chats: the primary's exact chat first, a legacy chat with no bot id second,
+// and the first bot chat of the project as the last resort.
 func (a *App) botChatForProject(projectID string) *chatState {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil
+	}
+	if c := a.botChatForBot(projectID, projectID); c != nil {
+		return c
+	}
+	if c := a.legacyBotChat(projectID); c != nil {
+		return c
 	}
 	for _, c := range a.chats {
 		if c == nil || ChatRoleOf(c.meta) != ChatRoleBot {
@@ -452,57 +625,95 @@ func (a *App) ensureProjectBotChatsIfPending() {
 	a.ensureProjectBotChats()
 }
 
-// ensureProjectBotChats makes sure every loaded project has its bot chat and
+// botRuntimeRef names one bot's runtime by its project and its own id. The
+// pair is what runtime recovery, the trigger coalescer and the timer pass
+// carry, because a bot id alone is only unique inside its project.
+type botRuntimeRef struct {
+	ProjectID string
+	BotID     string
+}
+
+// ensureProjectBotChats makes sure every loaded bot has its bot chat and
 // starts the crash recovery for its runtime. It is the "as projects load" hook
 // and is cheap: it reads no transcript, rebuilds no index and starts no run.
 func (a *App) ensureProjectBotChats() {
 	if a.stopping || !a.botsLive || len(a.projects) == 0 {
 		return
 	}
-	ids := make([]string, 0, len(a.projects))
+	refs := make([]botRuntimeRef, 0, len(a.projects))
 	for _, project := range a.projects {
 		projectID := strings.TrimSpace(project.ID)
 		if projectID == "" {
 			continue
 		}
-		if _, _, err := a.EnsureProjectBotChat(projectID); err != nil {
-			continue
+		bots := ProjectBots(project)
+		if len(bots) == 0 {
+			// A project with no record yet gets its primary through the
+			// ensure path below.
+			bots = []Bot{{ID: projectID, ProjectID: projectID}}
 		}
-		ids = append(ids, projectID)
+		for _, record := range bots {
+			botID := record.Key()
+			if botID == "" {
+				continue
+			}
+			if _, _, err := a.EnsureBotChat(projectID, botID); err != nil {
+				continue
+			}
+			refs = append(refs, botRuntimeRef{ProjectID: projectID, BotID: botID})
+		}
 	}
-	if len(ids) == 0 {
+	if len(refs) == 0 {
 		return
 	}
-	go a.recoverProjectBotRuntimes(ids)
+	go a.recoverProjectBotRuntimes(refs)
 }
 
-// recoverProjectBotRuntimes opens each project's runtime once. Opening runs the
+// recoverProjectBotRuntimes opens each bot's runtime once. Opening runs the
 // engine's crash recovery, which marks a run the previous process left running
 // as interrupted and leaves its events pending for the next tick.
-func (a *App) recoverProjectBotRuntimes(projectIDs []string) {
-	for _, projectID := range projectIDs {
-		_, _ = a.botRuntimeFor(projectID)
+func (a *App) recoverProjectBotRuntimes(refs []botRuntimeRef) {
+	for _, ref := range refs {
+		_, _ = a.botRuntimeFor(ref.ProjectID, ref.BotID)
 	}
 }
 
-// botRuntimeFor returns the project's runtime, opening it on first use. The
-// app's document, chat and memory state are not read here, so the lazy open can
-// happen off the UI thread.
-func (a *App) botRuntimeFor(projectID string) (*BotRuntime, error) {
+// botRuntimeFor returns one bot's runtime, opening it on first use. The app's
+// document, chat and memory state are not read here, so the lazy open can
+// happen off the UI thread; the caller has already resolved the bot against
+// the project.
+//
+// The store is keyed by the bot id, so each bot owns an independent engine and
+// its own directory. An empty botID names the primary, which keeps the legacy
+// project directory.
+func (a *App) botRuntimeFor(projectID, botID string) (*BotRuntime, error) {
 	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
 	if err := validateBotProjectID(projectID); err != nil {
 		return nil, err
 	}
-	if rt, ok := a.bots.get(projectID); ok {
+	if botID == "" || botID == normalizeChatRef(projectID) {
+		botID = projectID
+	} else if err := validateBotID(botID); err != nil {
+		return nil, err
+	}
+	if rt, ok := a.bots.get(botID); ok {
+		if rt.ProjectID() != projectID {
+			// Two projects may never share a runtime slot; a collision is a
+			// configuration error, not a reason to run one bot under another
+			// project's state.
+			return nil, fmt.Errorf("app: bot runtime id %q is already used by project %q",
+				botID, rt.ProjectID())
+		}
 		return rt, nil
 	}
-	root, err := BotRuntimeRoot(projectID)
+	root, err := BotRuntimeRootFor(projectID, botID)
 	if err != nil {
 		return nil, err
 	}
 	rt, err := OpenBotRuntime(BotRuntimeConfig{
 		ProjectID:      projectID,
-		BotID:          projectID,
+		BotID:          botID,
 		Root:           root,
 		ProactiveLevel: bot.ProactiveQuiet,
 		// Event runs borrow the bot chat's own sidecar through its executor;
@@ -514,7 +725,7 @@ func (a *App) botRuntimeFor(projectID string) (*BotRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if existing, fresh := a.bots.put(projectID, rt); !fresh {
+	if existing, fresh := a.bots.put(botID, rt); !fresh {
 		// Another goroutine opened it first; its engine owns the state files.
 		return existing, nil
 	}
@@ -527,29 +738,33 @@ func (a *App) botRuntimeFor(projectID string) (*BotRuntime, error) {
 	return rt, nil
 }
 
-// runProjectBotTick is one engine tick for a project. It captures the snapshot
-// on the UI thread and then runs the engine off that thread. The trigger
-// coalescer calls it; callers use TickProjectBot instead.
-func (a *App) runProjectBotTick(ctx context.Context, projectID string) {
+// runBotTick is one engine tick for one bot. It captures the snapshot on the
+// UI thread and then runs the engine off that thread. The trigger coalescer
+// calls it; callers use TickBot instead.
+func (a *App) runBotTick(ctx context.Context, projectID, botID string) {
 	started := false
 	defer func() {
 		if !started {
-			a.finishProjectBotTrigger(projectID)
+			a.finishBotTrigger(botID)
 		}
 	}()
 	if a.stopping {
 		return
 	}
 	projectID = strings.TrimSpace(projectID)
-	if _, _, err := a.EnsureProjectBotChat(projectID); err != nil {
+	botID = normalizeChatRef(botID)
+	if botID == "" {
+		botID = projectID
+	}
+	if _, _, err := a.EnsureBotChat(projectID, botID); err != nil {
 		return
 	}
-	rt, err := a.botRuntimeFor(projectID)
+	rt, err := a.botRuntimeFor(projectID, botID)
 	if err != nil {
 		a.notify("Bot 启动失败："+err.Error(), true)
 		return
 	}
-	snap, err := a.botRunSnapshot(projectID, time.Now())
+	snap, err := a.botRunSnapshot(projectID, botID, time.Now())
 	if err != nil {
 		return
 	}
@@ -560,24 +775,32 @@ func (a *App) runProjectBotTick(ctx context.Context, projectID string) {
 		}
 		// The next queued event may have arrived while this run was busy;
 		// the coalescer decides whether one more tick is needed.
-		a.submit(func() { a.finishProjectBotTrigger(projectID) })
+		a.submit(func() { a.finishBotTrigger(botID) })
 	}()
 }
 
-// botRunSnapshot captures everything one run may read. It is called on the UI
-// thread; the result is plain data, so the run never reads App fields.
-func (a *App) botRunSnapshot(projectID string, now time.Time) (BotRunSnapshot, error) {
+// botRunSnapshot captures everything one bot's run may read. It is called on
+// the UI thread; the result is plain data, so the run never reads App fields.
+func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnapshot, error) {
 	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if botID == "" {
+		botID = projectID
+	}
 	project, ok := a.projectByID(projectID)
 	if !ok {
 		return BotRunSnapshot{}, fmt.Errorf("%w: %q", ErrBotProjectMissing, projectID)
 	}
-	botChat := a.botChatForProject(projectID)
+	botChat := a.botChatForBot(projectID, botID)
 	if botChat == nil {
-		return BotRunSnapshot{}, fmt.Errorf("app: project %q has no bot chat", projectID)
+		return BotRunSnapshot{}, fmt.Errorf("app: project %q has no bot chat for bot %q",
+			projectID, botID)
 	}
-	bot, ok := project.ProjectBot()
+	bot, ok := botByKeyFold(project, botID)
 	if !ok {
+		if normalizeChatRef(botID) != normalizeChatRef(projectID) {
+			return BotRunSnapshot{}, fmt.Errorf("%w: %q", ErrProjectBotMissing, botID)
+		}
 		bot = DefaultBot(projectID, now)
 	}
 	chats := make([]BoardChat, 0, len(a.chats))

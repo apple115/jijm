@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -455,5 +456,310 @@ func TestBotTimerHookTriggersDueFollowUp(t *testing.T) {
 	}
 	if pending := botEventPending(t, f); len(pending) != 0 {
 		t.Fatalf("pending after the due timer run = %+v", pending)
+	}
+}
+
+// --- multi-bot routing -----------------------------------------------------
+
+// botEventMultiFixture is one project with two bots, a bot chat for each, a
+// work chat owned by each and one person's chat. Both runtimes are real, with
+// a fake turn that records which bot ran.
+type botEventMultiFixture struct {
+	app         *App
+	primaryChat *chatState
+	secondChat  *chatState
+	secondWork  *chatState
+	primaryWork *chatState
+	normal      *chatState
+	primaryRT   *BotRuntime
+	secondRT    *BotRuntime
+	primaryTurn chan string
+	secondTurn  chan string
+	finished    chan struct{}
+	secondID    string
+}
+
+func newBotEventMultiFixture(t *testing.T) *botEventMultiFixture {
+	t.Helper()
+	settingsFile(t)
+	f := &botEventMultiFixture{
+		primaryTurn: make(chan string, 16),
+		secondTurn:  make(chan string, 16),
+		finished:    make(chan struct{}, 32),
+		secondID:    "b2b2b2b2",
+	}
+	a := New("")
+	a.runCtx = context.Background()
+	a.windowActive = func() bool { return false }
+	a.post = func(fn func()) {
+		fn()
+		f.finished <- struct{}{}
+	}
+	primaryChat := newChatState("PM", "p1")
+	primaryChat.meta.Role = ChatRoleBot
+	primaryChat.meta.BotID = "p1"
+	secondChat := newChatState("Bot 2", "p1")
+	secondChat.meta.Role = ChatRoleBot
+	secondChat.meta.BotID = f.secondID
+	secondWork := newChatState("B2 work", "p1")
+	secondWork.meta.Role = ChatRoleWork
+	secondWork.meta.BotID = f.secondID
+	secondWork.meta.ParentChat = secondChat.meta.ID
+	primaryWork := newChatState("PM work", "p1")
+	primaryWork.meta.Role = ChatRoleWork
+	primaryWork.meta.BotID = "p1"
+	primaryWork.meta.ParentChat = primaryChat.meta.ID
+	normal := newChatState("Normal", "p1")
+
+	a.projects = []Project{{
+		ID: "p1", Name: "One", Path: t.TempDir(),
+		Bots: []Bot{
+			{ID: "p1", ProjectID: "p1", Name: "PM", MemoryScope: BotMemoryScopeProject,
+				ProactiveLevel: BotProactiveQuiet},
+			{ID: f.secondID, ProjectID: "p1", Name: "Bot 2", MemoryScope: BotMemoryScopeProject,
+				ProactiveLevel: BotProactiveQuiet},
+		},
+	}}
+	a.projectsLoaded = true
+	a.chatsLoaded = true
+	a.chats = []*chatState{primaryChat, secondChat, secondWork, primaryWork, normal}
+	a.activeChatID = primaryChat.meta.ID
+	f.app = a
+	f.primaryChat, f.secondChat, f.secondWork = primaryChat, secondChat, secondWork
+	f.primaryWork, f.normal = primaryWork, normal
+
+	open := func(projectID, botID string, turns chan string) *BotRuntime {
+		root, err := BotRuntimeRootFor(projectID, botID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := OpenBotRuntime(BotRuntimeConfig{
+			ProjectID: projectID,
+			BotID:     botID,
+			Root:      root,
+			Turn: func(context.Context, BotRunSnapshot, string) (BotTurnResult, error) {
+				turns <- botID
+				return BotTurnResult{SessionID: "sess-" + botID}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if existing, fresh := a.bots.put(botID, rt); !fresh {
+			t.Fatalf("runtime already registered: %p", existing)
+		}
+		return rt
+	}
+	f.primaryRT = open("p1", "p1", f.primaryTurn)
+	f.secondRT = open("p1", f.secondID, f.secondTurn)
+	return f
+}
+
+// hold makes both bots look busy so an enqueue only records a pending tick and
+// the inbox can be inspected before any run claims it.
+func (f *botEventMultiFixture) hold() {
+	f.app.bots.mu.Lock()
+	defer f.app.bots.mu.Unlock()
+	f.app.bots.triggers = map[string]*botTriggerState{
+		"p1":       {running: true, projectID: "p1"},
+		f.secondID: {running: true, projectID: "p1"},
+	}
+}
+
+func (f *botEventMultiFixture) triggerPending(botID string) (running, pending bool) {
+	f.app.bots.mu.Lock()
+	defer f.app.bots.mu.Unlock()
+	t := f.app.bots.triggers[botID]
+	if t == nil {
+		return false, false
+	}
+	return t.running, t.pending
+}
+
+func botEventInbox(t *testing.T, rt *BotRuntime) []bot.Event {
+	t.Helper()
+	return rt.Engine().Inbox().Pending(100)
+}
+
+func botEventDecodePayload(t *testing.T, ev bot.Event) botChatStatePayload {
+	t.Helper()
+	var payload botChatStatePayload
+	if err := json.Unmarshal(ev.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+// TestWorkChatEventReachesOnlyItsBot checks the core routing rule: a work chat
+// owned by the second bot enqueues into the second bot's runtime only, names
+// the bot in its payload, and ticks only that bot.
+func TestWorkChatEventReachesOnlyItsBot(t *testing.T) {
+	f := newBotEventMultiFixture(t)
+	f.hold()
+
+	appended, err := f.app.botChatStateEnqueue(f.secondWork, "turn-1", "done", "", botChatStateDetail{})
+	if err != nil || !appended {
+		t.Fatalf("enqueue appended=%v err=%v", appended, err)
+	}
+	secondPending := botEventInbox(t, f.secondRT)
+	if len(secondPending) != 1 {
+		t.Fatalf("second bot inbox = %+v, want one event", secondPending)
+	}
+	if primaryPending := botEventInbox(t, f.primaryRT); len(primaryPending) != 0 {
+		t.Fatalf("primary bot inbox = %+v, want no event", primaryPending)
+	}
+	payload := botEventDecodePayload(t, secondPending[0])
+	if payload.BotID != f.secondID || payload.ProjectID != "p1" ||
+		payload.ChatID != f.secondWork.meta.ID || payload.SourceBotID != "" {
+		t.Fatalf("payload = %+v", payload)
+	}
+	if _, pending := f.triggerPending(f.secondID); !pending {
+		t.Fatal("the second bot's trigger was not requested")
+	}
+	if _, pending := f.triggerPending("p1"); pending {
+		t.Fatal("the primary bot's trigger was requested")
+	}
+
+	// Ticking one bot runs that bot's runtime only.
+	f.app.bots.mu.Lock()
+	f.app.bots.triggers = map[string]*botTriggerState{}
+	f.app.bots.mu.Unlock()
+	f.app.TickBot(context.Background(), "p1", f.secondID)
+	select {
+	case got := <-f.secondTurn:
+		if got != f.secondID {
+			t.Fatalf("the run named bot %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second bot never ran its turn")
+	}
+	select {
+	case <-f.finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second bot's trigger never finished")
+	}
+	select {
+	case got := <-f.primaryTurn:
+		t.Fatalf("the primary bot ran a turn for a foreign event: %q", got)
+	default:
+	}
+	if runs := f.primaryRT.Engine().Runs().Latest(); len(runs) != 0 {
+		t.Fatalf("primary runs = %+v, want none", runs)
+	}
+	if runs := f.secondRT.Engine().Runs().Latest(); len(runs) != 1 {
+		t.Fatalf("second runs = %+v, want one", runs)
+	}
+}
+
+// TestDeletedBotEventsAreDropped checks the dangling-reference rule: a work
+// chat whose BotID has no live record neither opens a runtime nor enqueues.
+func TestDeletedBotEventsAreDropped(t *testing.T) {
+	f := newBotEventMultiFixture(t)
+	f.hold()
+	f.secondWork.meta.BotID = "deadbeef"
+
+	if _, _, ok := f.app.botChatStateOwner(f.secondWork); ok {
+		t.Fatal("a deleted bot still owned its old work chat")
+	}
+	appended, err := f.app.botChatStateEnqueue(f.secondWork, "turn-1", "done", "", botChatStateDetail{})
+	if err != nil || appended {
+		t.Fatalf("enqueue for a deleted bot appended=%v err=%v", appended, err)
+	}
+	if _, ok := f.app.bots.get("deadbeef"); ok {
+		t.Fatal("a runtime was opened for a deleted bot")
+	}
+	if pending := botEventInbox(t, f.secondRT); len(pending) != 0 {
+		t.Fatalf("second bot inbox = %+v", pending)
+	}
+	if pending := botEventInbox(t, f.primaryRT); len(pending) != 0 {
+		t.Fatalf("primary bot inbox = %+v", pending)
+	}
+	if _, pending := f.triggerPending("deadbeef"); pending {
+		t.Fatal("a deleted bot was triggered")
+	}
+}
+
+// TestDeletedBotWatchIsDropped checks the watch half of the same rule: a watch
+// entry whose bot record is gone is ignored, not routed to the project.
+func TestDeletedBotWatchIsDropped(t *testing.T) {
+	f := newBotEventMultiFixture(t)
+	f.hold()
+	root, err := BotRuntimeRoot("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registerBotWatch(root, "p1", "deadbeef", f.normal.meta.ID, time.Now(), BotWatchLimit); err != nil {
+		t.Fatal(err)
+	}
+	appended, err := f.app.botChatStateEnqueue(f.normal, "turn-1", "done", "", botChatStateDetail{})
+	if err != nil || appended {
+		t.Fatalf("enqueue for a deleted watcher appended=%v err=%v", appended, err)
+	}
+	if pending := botEventInbox(t, f.primaryRT); len(pending) != 0 {
+		t.Fatalf("primary inbox = %+v", pending)
+	}
+}
+
+// TestTwoBotsWatchOneChatEachReceiveTheirOwnEvent checks the shared registry:
+// both watchers get their own inbox entry, and a bot's own turn only suppresses
+// that bot, not the other watcher.
+func TestTwoBotsWatchOneChatEachReceiveTheirOwnEvent(t *testing.T) {
+	f := newBotEventMultiFixture(t)
+	f.hold()
+	root, err := BotRuntimeRoot("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryWatch, err := registerBotWatch(root, "p1", "p1", f.normal.meta.ID, time.Now(), BotWatchLimit)
+	if err != nil || !primaryWatch.Added {
+		t.Fatalf("primary watch = %+v err=%v", primaryWatch, err)
+	}
+	secondWatch, err := registerBotWatch(root, "p1", f.secondID, f.normal.meta.ID, time.Now(), BotWatchLimit)
+	if err != nil || !secondWatch.Added {
+		t.Fatalf("second watch = %+v err=%v, want its own entry", secondWatch, err)
+	}
+
+	if appended, err := f.app.botChatStateEnqueue(f.normal, "turn-1", "done", "", botChatStateDetail{}); err != nil || !appended {
+		t.Fatalf("enqueue appended=%v err=%v", appended, err)
+	}
+	primaryPending := botEventInbox(t, f.primaryRT)
+	secondPending := botEventInbox(t, f.secondRT)
+	if len(primaryPending) != 1 || len(secondPending) != 1 {
+		t.Fatalf("inboxes primary=%+v second=%+v, want one each", primaryPending, secondPending)
+	}
+	if got := botEventDecodePayload(t, primaryPending[0]).BotID; got != "p1" {
+		t.Fatalf("primary payload bot = %q", got)
+	}
+	if got := botEventDecodePayload(t, secondPending[0]).BotID; got != f.secondID {
+		t.Fatalf("second payload bot = %q", got)
+	}
+
+	// The second bot started the next turn: its own echo is suppressed, the
+	// primary watcher still gets the completion.
+	f.app.markBotTurnSource(f.normal.meta.ID, f.secondID)
+	if appended, err := f.app.botChatStateEnqueue(f.normal, "turn-2", "done",
+		f.secondID, botChatStateDetail{}); err != nil || !appended {
+		t.Fatalf("self-turn enqueue appended=%v err=%v", appended, err)
+	}
+	if got := botEventInbox(t, f.primaryRT); len(got) != 2 {
+		t.Fatalf("primary inbox after the second bot's turn = %+v, want both events", got)
+	}
+	if got := botEventInbox(t, f.secondRT); len(got) != 1 {
+		t.Fatalf("second inbox after its own turn = %+v, want the echo suppressed", got)
+	}
+}
+
+// TestSecondBotRuntimeIsIndependent checks the runtime store key: two bots of
+// one project have two runtimes, two roots and two inboxes.
+func TestSecondBotRuntimeIsIndependent(t *testing.T) {
+	f := newBotEventMultiFixture(t)
+	if f.primaryRT == f.secondRT {
+		t.Fatal("both bots share one runtime")
+	}
+	if f.primaryRT.Root() == f.secondRT.Root() {
+		t.Fatalf("both bots share the root %q", f.primaryRT.Root())
+	}
+	if got := f.app.bots.byBot[f.secondID]; got != f.secondRT {
+		t.Fatalf("the store is not keyed by bot id: %+v", got)
 	}
 }

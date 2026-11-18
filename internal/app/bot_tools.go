@@ -141,13 +141,21 @@ func (a *App) resolveBotToolScope(botChatID string) (botToolScope, error) {
 	if !ok {
 		return botToolScope{}, fmt.Errorf("%w: bot project %q is not loaded", ErrBotToolScope, projectID)
 	}
-	bot, ok := project.ProjectBot()
-	if !ok {
-		bot = DefaultBot(projectID, time.Now())
-	}
+	// The record is the one this chat names, not the project's primary one:
+	// each bot has its own instructions, model and memory scope. A legacy bot
+	// chat with no BotID is the primary's; an id with no record is a deleted
+	// bot, whose archived chat must not act again.
 	botID := normalizeChatRef(c.meta.BotID)
 	if botID == "" {
-		botID = bot.Key()
+		botID = normalizeChatRef(projectID)
+	}
+	bot, ok := botByKeyFold(project, botID)
+	if !ok {
+		if botID != normalizeChatRef(projectID) {
+			return botToolScope{}, fmt.Errorf("%w: bot %q is not in project %q",
+				ErrBotToolScope, botID, projectID)
+		}
+		bot = DefaultBot(projectID, time.Now())
 	}
 	return botToolScope{
 		BotChatID: id,

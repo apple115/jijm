@@ -46,7 +46,11 @@ type botChatStateDetail struct {
 
 // botChatStatePayload is the JSON payload of one chat_state event.
 type botChatStatePayload struct {
-	ProjectID   string `json:"project_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	// BotID names the bot this event belongs to. SourceBotID names the bot
+	// whose turn produced it, when one did; keeping both lets a prompt (and a
+	// log) say whose chat changed and who caused it.
+	BotID       string `json:"bot_id,omitempty"`
 	ChatID      string `json:"chat_id,omitempty"`
 	ChatTitle   string `json:"chat_title,omitempty"`
 	TurnID      string `json:"turn_id,omitempty"`
@@ -57,23 +61,29 @@ type botChatStatePayload struct {
 	Text        string `json:"text,omitempty"`
 }
 
-// botTriggerState is one project's coalescing slot. A tick in flight keeps at
+// botTriggerState is one bot's coalescing slot. A tick in flight keeps at
 // most one pending request: events that arrive during a run must cause one
 // more run, never a queue of runs.
 type botTriggerState struct {
-	running bool
-	pending bool
-	ctx     context.Context
+	running   bool
+	pending   bool
+	projectID string
+	ctx       context.Context
 }
 
-// TickProjectBot asks for one bot run for a project. It is the only entry
-// point event sources call. Repeated calls while a run is in flight collapse
-// into one follow-up tick, so a batch of events produces one run per batch
-// rather than one per event. Callers must be on the UI thread: the snapshot
-// for the run is captured there.
-func (a *App) TickProjectBot(ctx context.Context, projectID string) {
+// TickBot asks for one bot run. It is the only entry point event sources call.
+// Repeated calls while a run is in flight collapse into one follow-up tick, so
+// a batch of events produces one run per batch rather than one per event.
+// Callers must be on the UI thread: the snapshot for the run is captured
+// there. Two bots of one project have separate slots, so one busy bot never
+// delays the other.
+func (a *App) TickBot(ctx context.Context, projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
-	if projectID == "" || a.stopping {
+	botID = normalizeChatRef(botID)
+	if botID == "" {
+		botID = projectID
+	}
+	if projectID == "" || botID == "" || a.stopping {
 		return
 	}
 	if ctx == nil {
@@ -84,11 +94,12 @@ func (a *App) TickProjectBot(ctx context.Context, projectID string) {
 	if store.triggers == nil {
 		store.triggers = make(map[string]*botTriggerState)
 	}
-	trigger := store.triggers[projectID]
+	trigger := store.triggers[botID]
 	if trigger == nil {
 		trigger = &botTriggerState{}
-		store.triggers[projectID] = trigger
+		store.triggers[botID] = trigger
 	}
+	trigger.projectID = projectID
 	if trigger.running {
 		trigger.pending = true
 		trigger.ctx = ctx
@@ -98,15 +109,22 @@ func (a *App) TickProjectBot(ctx context.Context, projectID string) {
 	trigger.running = true
 	trigger.ctx = ctx
 	store.mu.Unlock()
-	a.runProjectBotTick(ctx, projectID)
+	a.runBotTick(ctx, projectID, botID)
 }
 
-// finishProjectBotTrigger releases a trigger slot and starts the one pending
+// TickProjectBot is the primary bot's tick: the compatibility entry point for
+// callers that predate per-bot routing.
+func (a *App) TickProjectBot(ctx context.Context, projectID string) {
+	a.TickBot(ctx, projectID, projectID)
+}
+
+// finishBotTrigger releases one bot's trigger slot and starts the one pending
 // tick, if an event arrived while the previous run was busy.
-func (a *App) finishProjectBotTrigger(projectID string) {
+func (a *App) finishBotTrigger(botID string) {
+	botID = normalizeChatRef(botID)
 	store := &a.bots
 	store.mu.Lock()
-	trigger := store.triggers[projectID]
+	trigger := store.triggers[botID]
 	if trigger == nil {
 		store.mu.Unlock()
 		return
@@ -117,8 +135,9 @@ func (a *App) finishProjectBotTrigger(projectID string) {
 		if ctx == nil {
 			ctx = a.botEventContext()
 		}
+		projectID := trigger.projectID
 		store.mu.Unlock()
-		a.runProjectBotTick(ctx, projectID)
+		a.runBotTick(ctx, projectID, botID)
 		return
 	}
 	trigger.pending = false
@@ -181,19 +200,81 @@ func (a *App) botEventContext() context.Context {
 	return context.Background()
 }
 
-// botChatStateOwner resolves the project and bot a chat belongs to. A work
-// chat the bot opened is owned through Chat.BotID; any other chat is owned
-// only when chat_watch registered it. A bot chat itself has no owner here:
-// state changes on the bot's own conversation must not wake it.
-func (a *App) botChatStateOwner(c *chatState) (projectID, botID string, ok bool) {
-	if c == nil || a.stopping {
+// botEventOwner is one live bot a chat's state change belongs to.
+type botEventOwner struct {
+	ProjectID string
+	BotID     string
+}
+
+// resolveBotOwner resolves a project and bot id to a live bot record. It is
+// the rule that turns Chat.BotID and a watch entry's BotID into a routing
+// target: no record, no owner. A deleted bot keeps its old chats and watch
+// entries, but they wake nothing.
+//
+// An empty project scans the loaded projects for the bot id, because a watch
+// or a work chat may name only its bot. The old projectID=botID fallback is
+// deliberately gone: a bot id is an identity, not a shorthand for a project.
+func (a *App) resolveBotOwner(projectID, botID string) (string, string, bool) {
+	botID = normalizeChatRef(botID)
+	if botID == "" {
 		return "", "", false
 	}
-	projectID = strings.TrimSpace(c.meta.ProjectID)
-	botID = normalizeChatRef(c.meta.BotID)
-	role := ChatRoleOf(c.meta)
-	if role == ChatRoleBot {
-		return "", "", false
+	projectID = strings.TrimSpace(projectID)
+	if projectID != "" {
+		project, ok := a.projectByID(projectID)
+		if !ok {
+			return "", "", false
+		}
+		if _, ok := botByKeyFold(project, botID); !ok {
+			return "", "", false
+		}
+		return projectID, botID, true
+	}
+	for _, project := range a.projects {
+		if _, ok := botByKeyFold(project, botID); !ok {
+			continue
+		}
+		if id := strings.TrimSpace(project.ID); id != "" {
+			return id, botID, true
+		}
+	}
+	return "", "", false
+}
+
+// botChatStateOwners resolves every live bot a chat's state change belongs to.
+// A work chat is owned through Chat.BotID; a chat registered by chat_watch is
+// owned by each bot whose entry names it. A bot chat itself has no owner:
+// state changes on the bot's own conversation must not wake it.
+//
+// The registry lives once at the project root, but an entry carries its bot,
+// so one bot's watch never makes another bot claim the event. Two bots may
+// watch the same chat: each gets the completion in its own inbox.
+func (a *App) botChatStateOwners(c *chatState) []botEventOwner {
+	if c == nil || a.stopping {
+		return nil
+	}
+	projectID := strings.TrimSpace(c.meta.ProjectID)
+	if ChatRoleOf(c.meta) == ChatRoleBot {
+		return nil
+	}
+	var out []botEventOwner
+	seen := make(map[string]bool, 2)
+	add := func(candidateProject, candidateBot string) {
+		ownerProject, ownerBot, ok := a.resolveBotOwner(candidateProject, candidateBot)
+		if !ok {
+			return
+		}
+		key := ownerProject + "\x1f" + ownerBot
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, botEventOwner{ProjectID: ownerProject, BotID: ownerBot})
+	}
+	if role := ChatRoleOf(c.meta); role == ChatRoleWork {
+		if botID := normalizeChatRef(c.meta.BotID); botID != "" {
+			add(projectID, botID)
+		}
 	}
 	// A watch registration is the explicit opt-in and also names the project
 	// the event belongs to, so a chat with a stale or empty project field is
@@ -212,20 +293,23 @@ func (a *App) botChatStateOwner(c *chatState) (projectID, botID string, ok bool)
 					if owner == "" {
 						owner = normalizeChatRef(projectID)
 					}
-					return projectID, owner, true
+					add(projectID, owner)
 				}
 			}
 		}
 	}
-	if role == ChatRoleWork && botID != "" {
-		if projectID == "" {
-			// In v1 a bot's id is its project's id, so a work chat that
-			// carries only the owner still has a runtime root.
-			projectID = botID
-		}
-		return projectID, botID, true
+	return out
+}
+
+// botChatStateOwner returns the first live owner of a chat. It is the
+// compatibility shape for a caller that only needs one; enqueue uses the full
+// list so two watchers both receive the event.
+func (a *App) botChatStateOwner(c *chatState) (projectID, botID string, ok bool) {
+	owners := a.botChatStateOwners(c)
+	if len(owners) == 0 {
+		return "", "", false
 	}
-	return "", "", false
+	return owners[0].ProjectID, owners[0].BotID, true
 }
 
 // botChatChildOf reports a work chat this bot created through chat_new: it
@@ -242,20 +326,19 @@ func botChatChildOf(c *chatState, botID string) bool {
 		normalizeChatRef(c.meta.ParentChat) != ""
 }
 
-// botChatStateEnqueue appends one deduped state event to the owning bot's
-// inbox and asks for one tick when the event was new. A source bot equal to
-// the owner is dropped for a chat the bot did not create: its own message
-// there is an echo. A child chat it created is different: the turn the bot
-// started carries the delegated work, so its completion must reach the bot.
+// botChatStateEnqueue appends one deduped state event to each owning bot's
+// inbox and asks for one tick per bot when the event was new. A source bot
+// equal to an owner is dropped for that owner on a chat it did not create: its
+// own message there is an echo. A child chat it created is different: the turn
+// the bot started carries the delegated work, so its completion must reach the
+// bot. Two bots watching one chat each get their own copy, and one bot's own
+// turn suppresses only that bot.
 func (a *App) botChatStateEnqueue(c *chatState, turnID, state, sourceBotID string, detail botChatStateDetail) (bool, error) {
-	projectID, botID, ok := a.botChatStateOwner(c)
-	if !ok {
+	owners := a.botChatStateOwners(c)
+	if len(owners) == 0 {
 		return false, nil
 	}
 	sourceBotID = normalizeChatRef(sourceBotID)
-	if sourceBotID != "" && sourceBotID == normalizeChatRef(botID) && !botChatChildOf(c, botID) {
-		return false, nil
-	}
 	state = strings.TrimSpace(state)
 	if state == "" {
 		state = "unknown"
@@ -264,40 +347,58 @@ func (a *App) botChatStateEnqueue(c *chatState, turnID, state, sourceBotID strin
 	if turnID == "" {
 		turnID = strconv.Itoa(c.seq)
 	}
-	payload, err := json.Marshal(botChatStatePayload{
-		ProjectID:   projectID,
-		ChatID:      c.meta.ID,
-		ChatTitle:   strings.TrimSpace(c.meta.Title),
-		TurnID:      turnID,
-		State:       state,
-		SourceBotID: sourceBotID,
-		Address:     strings.TrimSpace(detail.Address),
-		Terminal:    strings.TrimSpace(detail.Terminal),
-		Text:        strings.TrimSpace(detail.Text),
-	})
-	if err != nil {
-		return false, err
+	appendedAny := false
+	var firstErr error
+	for _, owner := range owners {
+		if sourceBotID != "" && sourceBotID == owner.BotID && !botChatChildOf(c, owner.BotID) {
+			continue
+		}
+		payload, err := json.Marshal(botChatStatePayload{
+			ProjectID:   owner.ProjectID,
+			BotID:       owner.BotID,
+			ChatID:      c.meta.ID,
+			ChatTitle:   strings.TrimSpace(c.meta.Title),
+			TurnID:      turnID,
+			State:       state,
+			SourceBotID: sourceBotID,
+			Address:     strings.TrimSpace(detail.Address),
+			Terminal:    strings.TrimSpace(detail.Terminal),
+			Text:        strings.TrimSpace(detail.Text),
+		})
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		event := bot.Event{
+			Type:      botEventChatState,
+			ChatID:    c.meta.ID,
+			TurnID:    turnID,
+			State:     state,
+			Payload:   payload,
+			DedupeKey: bot.DedupeKey(c.meta.ID, turnID, state),
+		}
+		rt, err := a.botRuntimeFor(owner.ProjectID, owner.BotID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		_, appended, err := rt.Enqueue(event)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if appended {
+			appendedAny = true
+			a.TickBot(a.botEventContext(), owner.ProjectID, owner.BotID)
+		}
 	}
-	event := bot.Event{
-		Type:      botEventChatState,
-		ChatID:    c.meta.ID,
-		TurnID:    turnID,
-		State:     state,
-		Payload:   payload,
-		DedupeKey: bot.DedupeKey(c.meta.ID, turnID, state),
-	}
-	rt, err := a.botRuntimeFor(projectID)
-	if err != nil {
-		return false, err
-	}
-	_, appended, err := rt.Enqueue(event)
-	if err != nil {
-		return false, err
-	}
-	if appended {
-		a.TickProjectBot(a.botEventContext(), projectID)
-	}
-	return appended, nil
+	return appendedAny, firstErr
 }
 
 // botChatTurnID names one completed chat turn. The SDK result uuid is stable
@@ -395,13 +496,13 @@ func (a *App) botNotifyRunState(r Run) {
 // routeParkWakeToBot turns one park_wake event for a bot-owned or watched chat
 // into an inbox event and reports true, so the caller stops before injecting a
 // turn. It reports false for every chat park_wake handled before this rule and
-// leaves that path unchanged.
+// leaves that path unchanged. Self-wake suppression is per bot: a chat two
+// bots watch still delivers the turn to the other one.
 func (a *App) routeParkWakeToBot(c *chatState, t hc.Terminal, turn uint64, turnState, eventType string) bool {
 	if c == nil {
 		return false
 	}
-	_, botID, ok := a.botChatStateOwner(c)
-	if !ok {
+	if len(a.botChatStateOwners(c)) == 0 {
 		return false
 	}
 	state := strings.TrimSpace(eventType)
@@ -422,12 +523,6 @@ func (a *App) routeParkWakeToBot(c *chatState, t hc.Terminal, turn uint64, turnS
 		// turn_end still carries the same attribution.
 		source = a.peekBotTurnSource(c.meta.ID)
 	}
-	if source != "" && normalizeChatRef(source) == normalizeChatRef(botID) && !botChatChildOf(c, botID) {
-		// The bot started this turn in a chat it did not create; its end is
-		// not news to the bot. A child chat's turn is the delegated work, so
-		// its end is delivered instead.
-		return true
-	}
 	turnID := fmt.Sprintf("%s#%d", strings.TrimSpace(t.Address), turnIDTurn)
 	a.botChatStateEnqueue(c, turnID, state, source, botChatStateDetail{
 		Text:     text,
@@ -437,30 +532,28 @@ func (a *App) routeParkWakeToBot(c *chatState, t hc.Terminal, turn uint64, turnS
 	return true
 }
 
-// botDueProjectIDs returns the projects whose inbox still has work or whose
-// follow-up timer is due. It reads only cached runtimes, so it is safe from the
+// botDueBots returns the bots whose inbox still has work or whose follow-up
+// timer is due. It reads only cached runtimes, so it is safe from the
 // reconcile goroutine and never opens a runtime or touches UI state.
-func (a *App) botDueProjectIDs(now time.Time) []string {
+func (a *App) botDueBots(now time.Time) []botRuntimeRef {
 	store := &a.bots
 	store.mu.Lock()
-	ids := make([]string, 0, len(store.byProject))
-	runtimes := make([]*BotRuntime, 0, len(store.byProject))
-	for projectID, rt := range store.byProject {
+	runtimes := make([]*BotRuntime, 0, len(store.byBot))
+	for _, rt := range store.byBot {
 		if rt == nil {
 			continue
 		}
-		ids = append(ids, projectID)
 		runtimes = append(runtimes, rt)
 	}
 	store.mu.Unlock()
-	out := make([]string, 0, len(runtimes))
-	for i, rt := range runtimes {
+	out := make([]botRuntimeRef, 0, len(runtimes))
+	for _, rt := range runtimes {
 		engine := rt.Engine()
 		if engine == nil {
 			continue
 		}
 		if len(engine.Due(now)) > 0 || len(engine.Inbox().Pending(1)) > 0 {
-			out = append(out, ids[i])
+			out = append(out, botRuntimeRef{ProjectID: rt.ProjectID(), BotID: rt.BotID()})
 		}
 	}
 	return out
@@ -469,7 +562,7 @@ func (a *App) botDueProjectIDs(now time.Time) []string {
 // botWorkDue reports whether any cached bot runtime has an event or a due
 // follow-up. reconcileTick uses it to avoid queueing an idle UI callback.
 func (a *App) botWorkDue(now time.Time) bool {
-	return len(a.botDueProjectIDs(now)) > 0
+	return len(a.botDueBots(now)) > 0
 }
 
 // tickDueProjectBots is the low-frequency timer hook. reconcileLoop already
@@ -481,7 +574,7 @@ func (a *App) tickDueProjectBots(ctx context.Context) {
 	if a.stopping {
 		return
 	}
-	for _, projectID := range a.botDueProjectIDs(time.Now()) {
-		a.TickProjectBot(ctx, projectID)
+	for _, ref := range a.botDueBots(time.Now()) {
+		a.TickBot(ctx, ref.ProjectID, ref.BotID)
 	}
 }

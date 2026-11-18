@@ -126,7 +126,7 @@ func (f *botChatFixture) snapshot(t *testing.T) BotRunSnapshot {
 	t.Helper()
 	var snap BotRunSnapshot
 	f.ui.do(t, func() {
-		got, err := f.app.botRunSnapshot("p1", time.Now())
+		got, err := f.app.botRunSnapshot("p1", "p1", time.Now())
 		if err != nil {
 			t.Errorf("botRunSnapshot: %v", err)
 			return

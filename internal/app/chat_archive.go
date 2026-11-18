@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -140,4 +141,83 @@ func (a *App) newestUnarchivedChat() *chatState {
 		}
 	}
 	return newest
+}
+
+// --- bot deletion ----------------------------------------------------------
+
+// archiveChatsForBot is the explicit bot-delete path. It archives one bot's
+// own bot chat and every work chat it created, and it deliberately bypasses
+// the ordinary policy: an archive normally refuses a bot chat and a running
+// chat, but deleting a bot must hide exactly those to keep the record and the
+// visible chats in step. Archiving stays reversible and no transcript is
+// removed.
+//
+// It returns the chats it changed, so the caller can put the stamps back when
+// the record write fails. A chat that was already archived is left alone and
+// not reported.
+func (a *App) archiveChatsForBot(projectID, botID string, now time.Time) []*chatState {
+	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if projectID == "" || botID == "" {
+		return nil
+	}
+	var changed []*chatState
+	for _, c := range a.chats {
+		if c == nil || chatArchived(c) {
+			continue
+		}
+		if strings.TrimSpace(c.meta.ProjectID) != projectID {
+			continue
+		}
+		if normalizeChatRef(c.meta.BotID) != botID {
+			continue
+		}
+		switch ChatRoleOf(c.meta) {
+		case ChatRoleBot, ChatRoleWork:
+		default:
+			continue
+		}
+		c.meta.ArchivedAt = now.UnixMilli()
+		changed = append(changed, c)
+	}
+	return changed
+}
+
+// restoreChatArchives undoes archiveChatsForBot in memory.
+func restoreChatArchives(chats []*chatState) {
+	for _, c := range chats {
+		if c == nil {
+			continue
+		}
+		c.meta.ArchivedAt = 0
+	}
+}
+
+// persistChatsNow writes the loaded chat list and adopts the result before it
+// returns. Bot deletion needs a durable answer: it removes a record only after
+// the archive stamps are on disk, and restores them when the record write
+// fails, so a background save with an unobservable result is not enough here.
+func (a *App) persistChatsNow(ctx context.Context) error {
+	client := a.docStore()
+	if !a.chatsLoaded || client == nil {
+		return errors.New("app: the chats document is not open")
+	}
+	chats := a.chatMetas()
+	// A held startup chat is not part of the document yet; keep it out the
+	// same way saveChats does.
+	kept := chats[:0]
+	for _, meta := range chats {
+		if c := a.chatByID(meta.ID); c != nil && c.migrationHold {
+			continue
+		}
+		kept = append(kept, meta)
+	}
+	chats = kept
+	result, err := SaveChats(ctx, client, chats, a.chatsVersion, cloneChats(a.chatsBaseline))
+	if err != nil {
+		return err
+	}
+	a.chatsVersion = result.Version
+	a.chatsBaseline = cloneChats(result.Items)
+	return nil
 }

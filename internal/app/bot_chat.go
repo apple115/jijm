@@ -77,20 +77,25 @@ func (t *botEventTurn) finish(out botEventTurnOutcome) {
 func (a *App) botChatPromptBase(c *chatState) (string, string, *Project) {
 	now := time.Now()
 	projectID := ""
+	botID := ""
 	if c != nil {
 		projectID = strings.TrimSpace(c.meta.ProjectID)
+		botID = normalizeChatRef(c.meta.BotID)
+	}
+	if botID == "" {
+		botID = normalizeChatRef(projectID)
 	}
 	var project *Project
 	if p, ok := a.projectByID(projectID); ok {
 		project = &p
 	}
-	if snap, err := a.botRunSnapshot(projectID, now); err == nil {
+	if snap, err := a.botRunSnapshot(projectID, botID, now); err == nil {
 		parts := botPromptPartsFor(snap, bot.RunRequest{})
 		return botSystemPrompt(snap, parts), snap.Cwd, project
 	}
 	record := DefaultBot(projectID, now)
 	if project != nil {
-		if stored, ok := project.ProjectBot(); ok {
+		if stored, ok := botByKeyFold(*project, botID); ok {
 			record = stored
 		}
 	}
@@ -113,11 +118,15 @@ func (a *App) botChatRuntimePrefs(c *chatState) (model, effort string) {
 	if c == nil {
 		return "", ""
 	}
-	project, ok := a.projectByID(c.meta.ProjectID)
+	project, ok := a.projectByID(strings.TrimSpace(c.meta.ProjectID))
 	if !ok {
 		return "", ""
 	}
-	record, ok := project.ProjectBot()
+	botID := normalizeChatRef(c.meta.BotID)
+	if botID == "" {
+		botID = normalizeChatRef(project.ID)
+	}
+	record, ok := botByKeyFold(project, botID)
 	if !ok {
 		return "", ""
 	}
