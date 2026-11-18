@@ -58,7 +58,10 @@ struct PadBotRailView: View {
                             Task { await model.openBotChat(selected) }
                         },
                         onGoals: { showGoals = true },
-                        onMemory: { showMemory = true }
+                        onMemory: { showMemory = true },
+                        onRename: { name in
+                            Task { await model.renameBot(selected, to: name) }
+                        }
                     )
 
                     Hairline()

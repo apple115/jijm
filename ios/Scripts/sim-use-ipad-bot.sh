@@ -257,6 +257,22 @@ wait_for_absent() {
     fail "timed out waiting for #$id to disappear"
 }
 
+# Waits for one element's own label to carry a value, which is what a rename
+# or any other host-backed edit looks like when it lands.
+wait_for_id_label_containing() {
+    local id="$1"
+    local needle="$2"
+    local deadline=$((SECONDS + 30))
+    while (( SECONDS < deadline )); do
+        if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null \
+            && entry_field "$id" label 2>/dev/null | grep -Fq -- "$needle"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    fail "timed out waiting for #$id to read '$needle'"
+}
+
 tap_id() {
     local id="$1"
     describe
@@ -475,6 +491,23 @@ assert_id "pad.bot.row.review-the-git-split"
 assert_id "pad.bot.row.flaky-deploy"
 assert_label "pad.bot.row.flaky-deploy" "异常"
 pass "Bot rail shows four groups and the fixture's rows"
+
+# The header's pencil renames the bot through the host, so the header title,
+# the picker chip and the project subtitle all have to agree on the new name.
+# The name stays renamed for the rest of the run: row ids are project-based.
+step "Bot rail rename"
+tap_id "pad.bot.rename"
+wait_for_label_containing "重命名 Bot"
+simu type " Atlas" >/dev/null || fail "typing the rename suffix failed"
+sleep 0.4
+tap_label "保存"
+wait_for_id_label_containing "pad.bot.title" "Bot Atlas"
+describe
+assert_label "pad.bot.title" "Bot Atlas"
+assert_label "pad.bot.project.pick.jijm" "Bot Atlas"
+assert_label "pad.bot.project" "jijm"
+shot "pad-bot-rename.png"
+pass "the header renamed the bot and the picker and subtitle followed"
 
 # The rail's Goals sheet presents from inside the panel, which is what makes
 # it work in the wide, overlay and sheet bands.

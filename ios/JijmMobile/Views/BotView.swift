@@ -156,12 +156,13 @@ struct BotProjectPicker: View {
                         onSelect(project)
                     } label: {
                         HStack(spacing: 5) {
-                            Text(project.projectName)
+                            Text(project.botName)
                                 .font(Theme.text(12, weight: project.id == selectedID ? .semibold : .regular))
                                 .foregroundStyle(project.id == selectedID ? Theme.accent : Theme.muted)
                                 .lineLimit(1)
-                            if showsHost {
-                                Text(hostLabel(project))
+                            let host = hostLabel(project)
+                            if !host.isEmpty {
+                                Text(host)
                                     .font(Theme.text(10))
                                     .foregroundStyle(Theme.faint)
                                     .lineLimit(1)
@@ -183,7 +184,7 @@ struct BotProjectPicker: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("\(idPrefix).project.pick.\(project.projectID)")
-                    .accessibilityLabel(project.projectName)
+                    .accessibilityLabel(chipLabel(project))
                     .accessibilityAddTraits(project.id == selectedID ? .isSelected : [])
                 }
             }
@@ -192,9 +193,19 @@ struct BotProjectPicker: View {
         }
     }
 
-    /// The host's display name, when more than one host is connected.
+    /// The host's display name, when more than one host is connected. An
+    /// unknown host name hides the label rather than showing a raw id.
     private func hostLabel(_ project: BotProject) -> String {
-        project.hostID.isEmpty ? "" : project.hostID
+        guard showsHost else { return "" }
+        return project.hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// VoiceOver reads the bot's name first, then the project, then the host
+    /// when it is shown, so two same-named bots stay apart.
+    private func chipLabel(_ project: BotProject) -> String {
+        let label = "\(project.botName)，项目 \(project.projectName)"
+        let host = hostLabel(project)
+        return host.isEmpty ? label : "\(label)，\(host)"
     }
 }
 
@@ -208,6 +219,10 @@ struct BotHeader: View {
     let onOpenChat: () -> Void
     let onGoals: () -> Void
     let onMemory: () -> Void
+    let onRename: (String) -> Void
+
+    @State private var showRename = false
+    @State private var renameText = ""
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -217,11 +232,32 @@ struct BotHeader: View {
                 .frame(width: 22, height: 22)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(chatTitle)
-                    .font(Theme.text(16, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("\(idPrefix).title")
+                HStack(spacing: 0) {
+                    Text(chatTitle)
+                        .font(Theme.text(16, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("\(idPrefix).title")
+
+                    // One quiet pencil beside the title. Its 44pt target sits
+                    // inside the row the action pills already set the height
+                    // of, so the header keeps its size.
+                    Button {
+                        renameText = chatTitle
+                        showRename = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.faint)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("\(idPrefix).rename")
+                    .accessibilityLabel("重命名 Bot")
+                    .accessibilityHint("修改这个项目 bot 的名字")
+                }
+                .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 5) {
                     Text(project.projectName)
@@ -276,6 +312,28 @@ struct BotHeader: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 10)
+        .alert("重命名 Bot", isPresented: $showRename) {
+            TextField("名称", text: $renameText)
+            Button("保存") {
+                submitRename()
+            }
+            .disabled(trimmedRename.isEmpty)
+            .accessibilityIdentifier("\(idPrefix).rename.confirm")
+            .accessibilityLabel("保存")
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var trimmedRename: String {
+        renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Alert buttons may ignore `.disabled`, so an empty name is stopped here
+    /// as well as in the button's own state.
+    private func submitRename() {
+        let name = trimmedRename
+        guard !name.isEmpty else { return }
+        onRename(name)
     }
 }
 
@@ -1123,7 +1181,10 @@ struct BotView: View {
                         idPrefix: "bot",
                         onOpenChat: { path.append(BotChatRoute(chatID: selected.botChatID)) },
                         onGoals: { showGoals = true },
-                        onMemory: { showMemory = true }
+                        onMemory: { showMemory = true },
+                        onRename: { name in
+                            Task { await model.renameBot(selected, to: name) }
+                        }
                     )
 
                     Hairline()
