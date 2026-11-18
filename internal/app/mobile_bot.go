@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,6 +167,78 @@ func (a *App) BotMemory(projectID string) (remote.BotMemoryResult, error) {
 		})
 	}
 	return result, nil
+}
+
+// RenameBot implements remote.BotRenamer: it renames the bot behind one bot
+// chat. Project.Bot.Name is the authoritative name and the desktop Bots row
+// reads it; the bot chat's meta.Title is the copy that was made when the chat
+// was created and is what the phone shows, so both move together. The name is
+// validated before anything is written and the record is written first, so a
+// chat save that cannot run is rolled back instead of leaving the two
+// disagreeing.
+func (a *App) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
+	chatID = strings.TrimSpace(chatID)
+	c := a.chatByID(chatID)
+	if c == nil {
+		return remote.BotRenameResult{}, remote.ErrUnknownChat
+	}
+	if ChatRoleOf(c.meta) != ChatRoleBot {
+		return remote.BotRenameResult{}, fmt.Errorf("%w: chat %q is not a bot chat",
+			remote.ErrBotInvalid, chatID)
+	}
+	// cleanName collapses whitespace, and a name is refused rather than cut:
+	// a silently truncated name is a different name than the person typed.
+	name = cleanName(name)
+	if name == "" {
+		return remote.BotRenameResult{}, fmt.Errorf("%w: bot name is empty", remote.ErrBotInvalid)
+	}
+	if runes := len([]rune(name)); runes > botNameMaxRunes {
+		return remote.BotRenameResult{}, fmt.Errorf("%w: bot name is %d characters; limit is %d",
+			remote.ErrBotInvalid, runes, botNameMaxRunes)
+	}
+
+	projectID := strings.TrimSpace(c.meta.ProjectID)
+	project, ok := a.projectByID(projectID)
+	if !ok {
+		return remote.BotRenameResult{}, remote.ErrUnknownProject
+	}
+	previous, ok := project.ProjectBot()
+	if !ok {
+		// Rare: the bot chat exists, so its project normally has a record.
+		previous = a.ensureProjectBotRecord(project, projectID)
+	}
+	store := a.docStore()
+	if store == nil {
+		return remote.BotRenameResult{}, fmt.Errorf("%w: the workspace document is not open", remote.ErrNotReady)
+	}
+
+	next := previous.Clone()
+	next.Name = name
+	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
+	updated, err := UpdateBot(ctx, store, next)
+	cancel()
+	if err != nil {
+		return remote.BotRenameResult{}, err
+	}
+	// Adopt before the chat save so the loaded project row and the desktop
+	// Bots row show the new name immediately, not after a reload.
+	a.adoptProjectBot(projectID, updated)
+	if !a.renameChat(chatID, updated.Name) {
+		// The record is written but the chat title could not be, so put the
+		// record back: the two names must never disagree. The restore is
+		// best effort — the chats list not being loaded is the one realistic
+		// cause, and it is the case where a retry will succeed later.
+		restore := updated.Clone()
+		restore.Name = previous.Name
+		restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
+		restored, restoreErr := UpdateBot(restoreCtx, store, restore)
+		restoreCancel()
+		if restoreErr == nil {
+			a.adoptProjectBot(projectID, restored)
+		}
+		return remote.BotRenameResult{}, fmt.Errorf("%w: the bot chat could not be renamed", remote.ErrNotReady)
+	}
+	return remote.BotRenameResult{ChatID: chatID, Name: updated.Name}, nil
 }
 
 // botProjectScope trims the id and refuses a project this process does not

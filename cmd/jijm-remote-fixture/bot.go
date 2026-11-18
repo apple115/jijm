@@ -14,7 +14,7 @@ import (
 // depending on a settings directory.
 //
 // BotBoard, BotGoals and BotMemory are the fixture's remote.BotBackend
-// implementation.
+// implementation; RenameBot is its remote.BotRenamer.
 
 // fixtureBotProjectIDs are the two projects that have a bot chat.
 var fixtureBotProjectIDs = []string{"jijm", "design-system"}
@@ -244,4 +244,39 @@ func (b *fixtureBackend) BotMemory(projectID string) (remote.BotMemoryResult, er
 		return remote.BotMemoryResult{}, remote.ErrUnknownProject
 	}
 	return fixtureMemory(projectID, time.Now()), nil
+}
+
+// fixtureBotNameMaxRunes is the bot name limit the desktop applies. The
+// fixture restates it because the app package is not linked into the fixture.
+const fixtureBotNameMaxRunes = 60
+
+// RenameBot implements remote.BotRenamer. It changes the bot chat's title in
+// the fixture's chat list and bumps the version, so the server pushes the new
+// title on its next chats snapshot — the same path chat.send takes. The name is
+// trimmed and refused rather than cut, matching the desktop.
+func (b *fixtureBackend) RenameBot(chatID, name string) (remote.BotRenameResult, error) {
+	chatID = strings.TrimSpace(chatID)
+	name = strings.TrimSpace(name)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	index := -1
+	for i := range b.chats {
+		if b.chats[i].ID == chatID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return remote.BotRenameResult{}, remote.ErrUnknownChat
+	}
+	if b.chats[index].Role != "bot" {
+		return remote.BotRenameResult{}, remote.ErrBotInvalid
+	}
+	if name == "" || len([]rune(name)) > fixtureBotNameMaxRunes {
+		return remote.BotRenameResult{}, remote.ErrBotInvalid
+	}
+	b.chats[index].Title = name
+	b.chats[index].UpdatedMS = time.Now().UnixMilli()
+	b.version++
+	return remote.BotRenameResult{ChatID: chatID, Name: name}, nil
 }

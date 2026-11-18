@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"jijm/internal/remote"
@@ -100,5 +101,58 @@ func TestFixtureBotChatsCarryRole(t *testing.T) {
 	}
 	if bots != len(fixtureBotProjectIDs) {
 		t.Fatalf("bot chats = %d, want %d", bots, len(fixtureBotProjectIDs))
+	}
+}
+
+// TestFixtureRenameBot changes a bot chat's title and checks the snapshot the
+// server pushes carries it, then pins the rejections the desktop also makes:
+// a missing chat, a non-bot chat, and an empty or over-long name.
+func TestFixtureRenameBot(t *testing.T) {
+	b := newFixtureBackend()
+	const chatID = "bot-jijm"
+	before := b.version
+
+	result, err := b.RenameBot(chatID, "  PM  ")
+	if err != nil {
+		t.Fatalf("RenameBot: %v", err)
+	}
+	if result.ChatID != chatID || result.Name != "PM" {
+		t.Fatalf("result = %+v, want %s/PM", result, chatID)
+	}
+	if b.version != before+1 {
+		t.Fatalf("version = %d, want %d so the server pushes a snapshot", b.version, before+1)
+	}
+	found := false
+	for _, chat := range b.Snapshot().Chats {
+		if chat.ID != chatID {
+			continue
+		}
+		found = true
+		if chat.Title != "PM" {
+			t.Fatalf("snapshot title = %q, want PM", chat.Title)
+		}
+	}
+	if !found {
+		t.Fatalf("snapshot has no chat %s", chatID)
+	}
+
+	if _, err := b.RenameBot("nope", "PM"); !errors.Is(err, remote.ErrUnknownChat) {
+		t.Fatalf("RenameBot(unknown) error = %v, want unknown_chat", err)
+	}
+	if _, err := b.RenameBot("answer-question", "PM"); !errors.Is(err, remote.ErrBotInvalid) {
+		t.Fatalf("RenameBot(work chat) error = %v, want invalid_bot_rename", err)
+	}
+	if _, err := b.RenameBot(chatID, "   "); !errors.Is(err, remote.ErrBotInvalid) {
+		t.Fatalf("RenameBot(empty) error = %v, want invalid_bot_rename", err)
+	}
+	long := strings.Repeat("名", fixtureBotNameMaxRunes+1)
+	if _, err := b.RenameBot(chatID, long); !errors.Is(err, remote.ErrBotInvalid) {
+		t.Fatalf("RenameBot(long) error = %v, want invalid_bot_rename", err)
+	}
+	// The rejections must not have changed the title the accepted rename set.
+	for _, chat := range b.Snapshot().Chats {
+		if chat.ID == chatID && chat.Title != "PM" {
+			t.Fatalf("rejected renames changed the title to %q", chat.Title)
+		}
 	}
 }

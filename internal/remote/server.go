@@ -264,10 +264,20 @@ type WorkspaceIdentityProvider interface {
 // small Markdown/JSON files under the settings directory. A project the host
 // does not know, or one with no bot chat, answers ErrUnknownProject; an empty
 // project id is refused before the call as bad_request.
+//
+// Renaming is a write, so it is BotRenamer, a separate optional interface: a
+// backend that only reads still serves the board, goals and memory.
 type BotBackend interface {
 	BotBoard(projectID string) (BotBoardResult, error)
 	BotGoals(projectID string) (BotGoalsResult, error)
 	BotMemory(projectID string) (BotMemoryResult, error)
+}
+
+// BotRenamer is implemented by a Backend that can rename a project's bot.
+// It is optional so a read-only backend (or an older fixture) still answers
+// unsupported without failing to compile.
+type BotRenamer interface {
+	RenameBot(chatID, name string) (BotRenameResult, error)
 }
 
 // ComputerBackend is implemented by a Backend that also mirrors and controls
@@ -3951,6 +3961,28 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.respond(req.ID, clampBotMemory(result))
 
+	case "bot.rename":
+		backend, ok := s.backend.(BotRenamer)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "the host cannot rename the project bot")
+			return
+		}
+		chatID, name, ok := c.botRenameParam(req)
+		if !ok {
+			return
+		}
+		var result BotRenameResult
+		var callErr error
+		if !s.callUI(func() { result, callErr = backend.RenameBot(chatID, name) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, result)
+
 	case "ping":
 		c.respond(req.ID, map[string]any{"server_ms": time.Now().UnixMilli()})
 
@@ -3976,6 +4008,27 @@ func (c *conn) botProjectParam(req request) (string, bool) {
 		return "", false
 	}
 	return projectID, true
+}
+
+// botRenameParam decodes bot.rename's chat_id and name. An empty chat id is
+// bad_request and reports false. An empty name is deliberately allowed through:
+// the backend knows whether the chat is the bot chat and gives the precise
+// reason (invalid_bot_rename), which one generic message here could not.
+func (c *conn) botRenameParam(req request) (chatID, name string, ok bool) {
+	var params struct {
+		ChatID string `json:"chat_id"`
+		Name   string `json:"name"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil {
+		c.respondError(req.ID, "bad_request", "malformed params")
+		return "", "", false
+	}
+	chatID = strings.TrimSpace(params.ChatID)
+	if chatID == "" {
+		c.respondError(req.ID, "bad_request", "chat_id required")
+		return "", "", false
+	}
+	return chatID, params.Name, true
 }
 
 func decodeParams(raw json.RawMessage, v any) error {

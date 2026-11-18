@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -320,5 +321,111 @@ func TestChatSummaryCarriesRoleAndBotID(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"role"`) || strings.Contains(string(raw), `"bot_id"`) {
 		t.Fatalf("empty role/bot_id should be omitted: %s", raw)
+	}
+}
+
+// renamingBotBackend serves the read-only bot surface from the fake backend and
+// adds RenameBot, the optional write interface. It is defined here rather than
+// on fakeBackend so a test can pick whether the host can rename at all.
+type renamingBotBackend struct {
+	Backend
+	mu    sync.Mutex
+	calls []botRenameCall
+	err   error
+}
+
+// botRenameCall is one RenameBot request as the backend saw it.
+type botRenameCall struct {
+	chatID string
+	name   string
+}
+
+func (b *renamingBotBackend) RenameBot(chatID, name string) (BotRenameResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, botRenameCall{chatID: chatID, name: name})
+	if b.err != nil {
+		return BotRenameResult{}, b.err
+	}
+	return BotRenameResult{ChatID: chatID, Name: name}, nil
+}
+
+func TestServerBotRenameRoundTrip(t *testing.T) {
+	backend := &renamingBotBackend{Backend: newFakeBackend()}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "bot.rename", map[string]any{"chat_id": "bot-1", "name": "PM"})
+	if !resp.OK {
+		t.Fatalf("bot.rename failed: %+v", resp.Error)
+	}
+	var result BotRenameResult
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ChatID != "bot-1" || result.Name != "PM" {
+		t.Fatalf("result = %+v, want bot-1/PM", result)
+	}
+	backend.mu.Lock()
+	calls := append([]botRenameCall(nil), backend.calls...)
+	backend.mu.Unlock()
+	if len(calls) != 1 || calls[0] != (botRenameCall{chatID: "bot-1", name: "PM"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestServerBotRenameUnsupportedWithoutRenamer(t *testing.T) {
+	// noBotBackend hides BotBackend; a read-only backend without RenameBot
+	// must answer unsupported, not fail to compile or reach a backend.
+	srv, device, certPEM := newTestServerWith(t, noBotBackend{newFakeBackend()})
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	resp := client.request(t, "bot.rename", map[string]any{"chat_id": "bot-1", "name": "PM"})
+	if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
+		t.Fatalf("bot.rename = %+v, want unsupported", resp.Error)
+	}
+}
+
+func TestServerBotRenameRejectsMissingChatID(t *testing.T) {
+	backend := &renamingBotBackend{Backend: newFakeBackend()}
+	srv, device, certPEM := newTestServerWith(t, backend)
+	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+	for _, params := range []any{nil, map[string]any{}, map[string]any{"chat_id": "   "}} {
+		resp := client.request(t, "bot.rename", params)
+		if resp.OK || resp.Error == nil || resp.Error.Code != "bad_request" {
+			t.Fatalf("bot.rename params=%v = %+v, want bad_request", params, resp.Error)
+		}
+	}
+	// The server refuses the missing id itself; the backend never runs.
+	backend.mu.Lock()
+	calls := len(backend.calls)
+	backend.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("backend calls = %d, want 0", calls)
+	}
+}
+
+func TestServerBotRenameMapsBackendErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"invalid name", fmt.Errorf("%w: bot name is empty", ErrBotInvalid), "bad_request"},
+		{"not a bot chat", fmt.Errorf("%w: chat is not a bot chat", ErrBotInvalid), "bad_request"},
+		{"unknown chat", ErrUnknownChat, "unknown_chat"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &renamingBotBackend{Backend: newFakeBackend(), err: tc.err}
+			srv, device, certPEM := newTestServerWith(t, backend)
+			client := dialTestClient(t, srv.Addr().String(), certPEM, device)
+
+			resp := client.request(t, "bot.rename", map[string]any{"chat_id": "bot-1", "name": "PM"})
+			if resp.OK || resp.Error == nil || resp.Error.Code != tc.code {
+				t.Fatalf("bot.rename = %+v, want %s", resp.Error, tc.code)
+			}
+		})
 	}
 }

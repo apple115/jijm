@@ -206,6 +206,10 @@ var (
 	// host package defines it, so a host-backed read and a legacy fixture
 	// answer to the same check.
 	ErrGitRepoInvalid = host.ErrGitRepoInvalid
+	// ErrBotInvalid means a bot.rename named a chat that is not a bot chat,
+	// or a name that is empty or longer than a bot name may be. It travels
+	// as bad_request so the client shows the reason instead of retrying.
+	ErrBotInvalid = errors.New("invalid_bot_rename")
 )
 
 // Snapshot is the desktop state a mobile client sees.
@@ -788,6 +792,13 @@ type BotMemoryResult struct {
 	Truncated  bool                 `json:"truncated,omitempty"`
 }
 
+// BotRenameResult is bot.rename's reply: the bot chat that was renamed and the
+// name both the bot record and the chat title now carry.
+type BotRenameResult struct {
+	ChatID string `json:"chat_id"`
+	Name   string `json:"name"`
+}
+
 // botClip cuts text to at most max bytes on a rune boundary and marks the cut,
 // so a clipped body never splits a rune and never pretends to be whole.
 func botClip(text string, max int) string {
@@ -1197,6 +1208,8 @@ func errorCode(err error) string {
 		return ErrorCodeFileNotRegular
 	case errors.Is(err, ErrGitRepoInvalid), errors.Is(err, host.ErrGitRepoInvalid),
 		errors.Is(err, host.ErrGitPathInvalid):
+		return "bad_request"
+	case errors.Is(err, ErrBotInvalid):
 		return "bad_request"
 	case errors.Is(err, host.ErrUnknownProject):
 		return "unknown_project"
