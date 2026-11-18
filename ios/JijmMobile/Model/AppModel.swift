@@ -194,6 +194,14 @@ final class AppModel {
     private let pool: HostPool?
     private let now: () -> Date
     private let calendar: Calendar
+    /// Date formatters reused by every list row; rebuilt only if the calendar
+    /// identity or time zone changes.
+    @ObservationIgnored private var timeFormatters: (
+        identifier: Calendar.Identifier,
+        timeZone: TimeZone,
+        time: DateFormatter,
+        day: DateFormatter
+    )?
     /// The phone's durable document store; nil when it could not be opened.
     private let docs: LocalDocs?
     private let defaults: UserDefaults
@@ -206,6 +214,17 @@ final class AppModel {
     /// The in-flight flush of queued local writes. One at a time keeps the
     /// host's chat order and avoids two sends racing on the same row.
     private var flushTask: Task<Void, Never>?
+    /// A flush request that arrived while a pass was running. The next pass
+    /// covers these chats; an all-chats request wins over a scoped one.
+    private var pendingFlushChatIDs: Set<String> = []
+    private var pendingFlushAllChats = false
+    /// Test hooks: passes started, and the chats the last pass enumerated.
+    @ObservationIgnored private(set) var queuedFlushPasses = 0
+    @ObservationIgnored private(set) var lastFlushScannedChatIDs: Set<String> = []
+    private enum FlushScope {
+        case all
+        case chatIDs(Set<String>)
+    }
     /// A scheduled retry of a flush that hit a retryable host refusal. Only
     /// one timer runs at a time; a new failure doubles the wait up to the cap.
     private var flushRetryTask: Task<Void, Never>?
@@ -1271,7 +1290,7 @@ final class AppModel {
         }
         currentChatID = payload.chatID
         lastSync = now()
-        startQueuedFlush()
+        startQueuedFlushIfPending(chatID: payload.chatID)
     }
 
     /// A truncated chat event carries only the host's newest window, not the
@@ -1355,7 +1374,7 @@ final class AppModel {
         chatVersions[payload.chatID] = payload.version
         currentChatID = payload.chatID
         lastSync = now()
-        startQueuedFlush()
+        startQueuedFlushIfPending(chatID: payload.chatID)
     }
 
     /// Upload bookkeeping is private to the event path; tests read it to
@@ -2396,19 +2415,57 @@ final class AppModel {
         }
     }
 
+    /// The event path only flushes the chat it just applied, and only while a
+    /// local row is still waiting: scanning other chats here is a main-thread
+    /// cost paid at the event rate.
+    private func startQueuedFlushIfPending(chatID: String) {
+        guard threadContents[chatID]?.contains(where: {
+            $0.itemStatus == .pendingSync
+        }) == true else { return }
+        startQueuedFlush(chatIDs: [chatID])
+    }
+
     /// Starts one flush of queued local writes if one is not already running.
-    /// Called when the connection comes up and after every chat event: the
-    /// host writes `item.exec` for the rows it consumed, so a row still
-    /// without exec state is still waiting to be delivered.
-    private func startQueuedFlush() {
-        guard connection.isReady, docs != nil, flushTask == nil else { return }
+    /// `chatIDs` nil covers the whole workspace for connection-ready and
+    /// sync-complete signals; a chat event passes its own chat. A request that
+    /// arrives mid-pass is remembered for one more pass.
+    private func startQueuedFlush(chatIDs: Set<String>? = nil) {
+        if flushTask != nil {
+            if let chatIDs {
+                pendingFlushChatIDs.formUnion(chatIDs)
+            } else {
+                pendingFlushAllChats = true
+                pendingFlushChatIDs.removeAll()
+            }
+            return
+        }
+        guard connection.isReady, docs != nil else { return }
         // This pass replaces the scheduled retry: a failure of this pass
         // schedules the next one, so two timers must never race a flush.
         flushRetryTask?.cancel()
         flushRetryTask = nil
         flushTask = Task { [weak self] in
             guard let self else { return }
-            await self.flushQueuedMessages()
+            let firstScope: FlushScope = chatIDs.map { .chatIDs($0) } ?? .all
+            var next: FlushScope? = firstScope
+            while let scope = next {
+                switch scope {
+                case .all:
+                    await self.flushQueuedMessages(chatIDs: nil)
+                case .chatIDs(let ids):
+                    await self.flushQueuedMessages(chatIDs: ids)
+                }
+                if self.pendingFlushAllChats {
+                    self.pendingFlushAllChats = false
+                    self.pendingFlushChatIDs.removeAll()
+                    next = .all
+                } else if !self.pendingFlushChatIDs.isEmpty {
+                    next = .chatIDs(self.pendingFlushChatIDs)
+                    self.pendingFlushChatIDs.removeAll()
+                } else {
+                    next = nil
+                }
+            }
             self.flushTask = nil
         }
     }
@@ -2423,13 +2480,21 @@ final class AppModel {
     /// never duplicates the message. A failed send stops the pass and leaves
     /// the row queued; a retryable refusal is retried on a bounded backoff,
     /// while the row stays visibly waiting.
-    func flushQueuedMessages() async {
+    func flushQueuedMessages(chatIDs requestedChatIDs: Set<String>? = nil) async {
         guard let docs else { return }
+        queuedFlushPasses += 1
         var retryableFailure = false
-        let chatIDs = docs.workspaceSnapshot().chats
-            .filter { !$0.value.deleted }
-            .keys
-            .sorted()
+        let chatIDs: [String]
+        if let requestedChatIDs {
+            chatIDs = requestedChatIDs.sorted()
+        } else {
+            chatIDs = docs.workspaceSnapshot().chats
+                .filter { !$0.value.deleted }
+                .keys
+                .sorted()
+        }
+        lastFlushScannedChatIDs = Set(chatIDs)
+        var attemptedSend = false
         for chatID in chatIDs {
             // A chat whose host is offline leaves its rows queued; another
             // host's chat still flushes.
@@ -2446,6 +2511,7 @@ final class AppModel {
                 // A queued picture whose bytes are gone must not turn into a
                 // silent text-only message: leave the row queued.
                 guard let uploads = queuedImageUploads(item, docs: docs) else { continue }
+                attemptedSend = true
                 do {
                     try await client.send(
                         text: item.text,
@@ -2468,7 +2534,9 @@ final class AppModel {
                 }
             }
         }
-        try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs))
+        if attemptedSend {
+            try? docs.blobs.trim(keeping: queuedBlobIDs(docs: docs, chatIDs: chatIDs))
+        }
         if retryableFailure {
             scheduleFlushRetry()
         } else {
@@ -2542,10 +2610,12 @@ final class AppModel {
         return uploads
     }
 
-    /// Blob ids queued rows still need, so the LRU cache pins them.
-    private func queuedBlobIDs(docs: LocalDocs) -> Set<String> {
+    /// Blob ids queued rows still need, so the LRU cache pins them. A flush
+    /// pass scopes this to the chats it scanned instead of every chat.
+    private func queuedBlobIDs(docs: LocalDocs, chatIDs: [String]? = nil) -> Set<String> {
         var ids: Set<String> = []
-        for chatID in docs.workspaceSnapshot().chats.keys {
+        let scanned = chatIDs ?? docs.workspaceSnapshot().chats.keys.sorted()
+        for chatID in scanned {
             guard let items = try? docs.loadChatItems(chatID) else { continue }
             for item in items
             where item.kind == "user" && item.author == docs.deviceID && item.exec == nil {
@@ -3646,12 +3716,40 @@ final class AppModel {
     }
 
     private func timeText(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = calendar.isDate(date, inSameDayAs: now()) ? "HH:mm" : "MM-dd"
+        let formatters = timeFormattersForCurrentCalendar()
+        let formatter = calendar.isDate(date, inSameDayAs: now())
+            ? formatters.time
+            : formatters.day
         return formatter.string(from: date)
+    }
+
+    private func timeFormattersForCurrentCalendar() -> (
+        identifier: Calendar.Identifier,
+        timeZone: TimeZone,
+        time: DateFormatter,
+        day: DateFormatter
+    ) {
+        if let cached = timeFormatters,
+           cached.identifier == calendar.identifier,
+           cached.timeZone == calendar.timeZone {
+            return cached
+        }
+        func make(_ format: String) -> DateFormatter {
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.timeZone = calendar.timeZone
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = format
+            return formatter
+        }
+        let made = (
+            identifier: calendar.identifier,
+            timeZone: calendar.timeZone,
+            time: make("HH:mm"),
+            day: make("MM-dd")
+        )
+        timeFormatters = made
+        return made
     }
 
     private func dayGroup(for date: Date) -> DayGroup {

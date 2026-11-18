@@ -2241,6 +2241,74 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(client.sent.first?.itemID, queuedID)
     }
 
+    /// A streamed delta or reset with no local write waiting must not start a
+    /// flush: that pass used to enumerate every chat on the main actor.
+    func testChatEventsWithoutQueuedRowsDoNotStartAFlushPass() async {
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+        let passes = model.queuedFlushPasses
+        let scanned = model.lastFlushScannedChatIDs
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 1,
+            version: 2,
+            upsert: [ChatItemPayload(id: "i1", kind: "assistant", text: "one")],
+            remove: []
+        )))
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 2,
+            version: 3,
+            upsert: [ChatItemPayload(id: "i2", kind: "assistant", text: "two")],
+            remove: ["i1"],
+            reset: true
+        )))
+        // Let any task the event path started reach the counter.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(model.queuedFlushPasses, passes)
+        XCTAssertEqual(model.lastFlushScannedChatIDs, scanned)
+    }
+
+    /// An event that leaves a local row pending flushes that chat only; it
+    /// must not walk every other chat's transcript.
+    func testChatEventFlushesOnlyItsOwnPendingChat() async throws {
+        model.handle(.state(.ready))
+        await model.awaitPendingFlush()
+
+        try docs.upsertChat(
+            id: "chat-a", title: "A",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        try docs.upsertChat(
+            id: "chat-b", title: "B",
+            createdAt: millis(now), updatedAt: millis(now)
+        )
+        let queuedA = try docs.appendChatItem(
+            "chat-a", kind: "user", author: docs.deviceID, text: "queued a"
+        )
+        let queuedB = try docs.appendChatItem(
+            "chat-b", kind: "user", author: docs.deviceID, text: "queued b"
+        )
+
+        model.handle(.chatDelta(ChatDeltaPayload(
+            chatID: "chat-a",
+            baseVersion: 0,
+            version: 1,
+            upsert: [ChatItemPayload(id: "h1", kind: "assistant", text: "host reply")],
+            remove: [],
+            reset: true
+        )))
+        await model.awaitPendingFlush()
+
+        XCTAssertEqual(model.messages(for: "chat-a").last?.itemStatus, .pendingSync)
+        XCTAssertEqual(model.lastFlushScannedChatIDs, ["chat-a"])
+        XCTAssertEqual(fake.sent.compactMap(\.itemID), [queuedA])
+        XCTAssertFalse(fake.sent.contains { $0.itemID == queuedB })
+        XCTAssertNil(try docs.loadChatItems("chat-b").first?.exec)
+    }
+
     /// The host answers `not_ready` until the document sync lands the queued
     /// row. That is a retryable refusal: the row must stay queued and a
     /// bounded backoff must try again without another chat event.
