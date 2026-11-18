@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -223,7 +224,8 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 	a.chats = nil
 	for i := 0; i < 24; i++ {
 		id := fmt.Sprintf("p%d", i)
-		a.projects = append(a.projects, Project{ID: id, Name: "Project " + id, Machine: "long-machine-name", Path: "/code/" + id})
+		a.projects = append(a.projects, Project{ID: id, Name: "Project " + id, Machine: "long-machine-name", Path: "/code/" + id,
+			Bots: []Bot{DefaultBot(id, time.Unix(int64(i), 0))}})
 		a.chats = append(a.chats, newChatState("Conversation "+id, id))
 	}
 	a.loadActiveMirror(a.chats[0])

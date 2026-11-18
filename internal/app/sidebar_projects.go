@@ -42,7 +42,9 @@ type sidebarProjectGroup struct {
 
 // sidebarNavItem is one row the filter's arrow keys can open.
 type sidebarNavItem struct {
-	chatID string
+	chatID    string
+	projectID string
+	botID     string
 }
 
 // sidebarViewState is the sidebar's transient state: which projects are
@@ -63,6 +65,9 @@ type sidebarViewState struct {
 	// rebind names the row whose context menu asked for a new host; the
 	// picker is anchored to that row's button.
 	rebind hostRebindState
+	// botCreatePicker is the Bots + control's project chooser, used when no
+	// project is selected.
+	botCreatePicker bool
 }
 
 // host rebind targets: a chat row or a project row.
@@ -580,6 +585,9 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 		b.ContextMenu(func(m *ui.Menu) {
 			if m.Item("新建聊天").Disabled(a.stopping).Chosen() {
 				a.newChatForProject(p.ID)
+			}
+			if m.Item("新建 Bot…").Disabled(a.projectSaving).Tooltip("在这个项目创建一个新 bot").Chosen() {
+				a.createBotInProject(p.ID)
 			}
 			if hasChats {
 				fold := "折叠项目"
@@ -1289,6 +1297,10 @@ func (a *App) openSidebarNav() {
 		if chat := a.chatByID(item.chatID); chat != nil {
 			state.collapsed[chat.meta.ProjectID] = false
 			a.selectChat(item.chatID)
+			return
 		}
+	}
+	if item.projectID != "" && item.botID != "" {
+		a.openBot(item.projectID, item.botID)
 	}
 }

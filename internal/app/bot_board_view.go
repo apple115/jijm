@@ -213,7 +213,9 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		a.botMemoryHeaderContent(c, chat, projectName)
 		return
 	}
-	name := botEntryName(project, chat)
+	botID := botChatScopeID(chat)
+	bot, _ := project.BotByKey(botID)
+	name := botEntryName(bot, chat)
 	a.botHeaderAvatar(c)
 	// The name and the quiet line under it are one block: who this bot is
 	// and which machine and project it works for.
@@ -243,7 +245,6 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		}
 	})
 	ui.Spacer(c)
-	botID := botChatScopeID(chat)
 	a.botHeaderPill(c, "目标", "open goals", "查看项目目标", func() {
 		a.openBotGoals(projectID, botID)
 	})
@@ -371,15 +372,13 @@ func (a *App) botBoardRow(c *ui.Context, groupKey string, row BoardRow, now time
 	}
 }
 
-// botEntryName is the name the sidebar shows for a project's bot: the stored
-// record's name, falling back to the bot chat's title so a project whose
-// record carries no name still names its own bot. The default name is the
-// last resort, so a Bots row is never blank.
-func botEntryName(project Project, chat *chatState) string {
-	if bot, ok := project.ProjectBot(); ok {
-		if name := strings.TrimSpace(bot.Name); name != "" {
-			return name
-		}
+// botEntryName is the name the sidebar shows for one bot: the stored record's
+// name, falling back to that bot's own chat title, so a bot whose record
+// carries no name still names itself. The default name is the last resort, so
+// a Bots row is never blank. It never reads the project's first record.
+func botEntryName(bot Bot, chat *chatState) string {
+	if name := strings.TrimSpace(bot.Name); name != "" {
+		return name
 	}
 	if chat != nil {
 		if title := sidebarChatTitle(chat.meta.Title); title != "" {
@@ -389,81 +388,205 @@ func botEntryName(project Project, chat *chatState) string {
 	return BotDefaultName
 }
 
-// sidebarBotEntry is one loaded project's bot in the top-level Bots section.
-// The chat may be nil before the project's bot chat exists; the row still
-// names the project's bot and its click creates that chat.
+// sidebarBotEntry is one bot of one loaded project in the top-level Bots
+// section. The chat may be nil before that bot's chat exists; the row still
+// names the bot and its click creates that chat.
 type sidebarBotEntry struct {
 	project Project
+	bot     Bot
 	chat    *chatState
 	name    string
 }
 
-// sidebarBotEntries is the Bots section's only source: one entry per loaded
-// project, in project order. A filter keeps a row when the bot's name, the
-// project's name, its host or its path matches.
+// botChatForEntry finds the bot chat a Bots row points at. The primary keeps
+// its legacy chat with no BotID as a fallback; another bot's absent chat is
+// nil and the click creates it.
+func (a *App) botChatForEntry(projectID string, bot Bot) *chatState {
+	projectID = strings.TrimSpace(projectID)
+	key := bot.Key()
+	if chat := a.botChatForBot(projectID, key); chat != nil {
+		return chat
+	}
+	if normalizeChatRef(key) == normalizeChatRef(projectID) {
+		return a.legacyBotChat(projectID)
+	}
+	return nil
+}
+
+// sidebarBotEntries is the Bots section's only source: every project in
+// project order, and every bot of each project in its read order (primary
+// first). A filter keeps a row when the bot's name, the project's name, its
+// host or its path matches.
 func (a *App) sidebarBotEntries() []sidebarBotEntry {
 	entries := make([]sidebarBotEntry, 0, len(a.projects))
 	localID := a.localDeviceID()
+	filter := cleanName(a.sidebarFilter)
 	for _, project := range a.projects {
 		projectID := strings.TrimSpace(project.ID)
 		if projectID == "" {
 			continue
 		}
-		chat := a.botChatForProject(projectID)
-		name := botEntryName(project, chat)
 		host := projectHostLabel(project, localID, a.hostDisplayName)
-		if cleanName(a.sidebarFilter) != "" && !filterMatch(a.sidebarFilter,
-			name, project.Name, host, project.Path) {
-			continue
+		for _, bot := range ProjectBots(project) {
+			chat := a.botChatForEntry(projectID, bot)
+			name := botEntryName(bot, chat)
+			if filter != "" && !filterMatch(a.sidebarFilter,
+				name, project.Name, host, project.Path) {
+				continue
+			}
+			entries = append(entries, sidebarBotEntry{
+				project: project, bot: bot, chat: chat, name: name,
+			})
 		}
-		entries = append(entries, sidebarBotEntry{project: project, chat: chat, name: name})
 	}
 	return entries
 }
 
 // sidebarBotsSection is the top-level Bots section above 项目: one row per
-// loaded project's bot. Its header shares the section mark slot and row
-// height with 项目 and 会话, so the three read as one list.
+// bot, and the + control that creates another in the selected project. Its
+// header shares the section mark slot and row height with 项目 and 会话, so
+// the three read as one list.
 func (a *App) sidebarBotsSection(c *ui.Context, entries []sidebarBotEntry) {
 	t := c.Theme()
-	// The design's section caption: one uppercase word in the quietest ink
-	// on a 22 DIP row; the total lives in the segmented control above.
-	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
-		AlignItems(ui.Center).Shrink(0).Label("bots section row").
-		Tooltip(fmt.Sprintf("每个项目一个 bot · 共 %d 个", len(entries))).Children(func() {
-		ui.Text(c, "BOTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
-			TextColor(inkTertiaryColor(t)).SingleLine().Tooltip("每个项目一个 bot")
-	})
+	state := a.sidebarView()
+	projects := make(map[string]bool, len(entries))
 	for _, entry := range entries {
-		a.sidebarBotRow(c, entry.project, entry.name, entry.chat)
+		if id := strings.TrimSpace(entry.project.ID); id != "" {
+			projects[id] = true
+		}
+	}
+	tip := fmt.Sprintf("共 %d 个 bot · %d 个项目", len(entries), len(projects))
+	// The design's section caption: one uppercase word in the quietest ink
+	// on a 22 DIP row; the totals live in the segmented control and the tip.
+	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
+		AlignItems(ui.Center).Shrink(0).Label("bots section row").Tooltip(tip).
+		Children(func() {
+			ui.Text(c, "BOTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
+				TextColor(inkTertiaryColor(t)).SingleLine().Grow(1).Tooltip(tip)
+			b := ui.ButtonBase(c).Width(20).Height(18).Radius(4).Center().
+				Label("新建 Bot").Tooltip("在当前项目创建一个新 bot").Children(func() {
+				ui.Text(c, "+").FontSize(textSize(textInterface, 1)).FontWeight(500).
+					TextColor(t.TextMuted)
+			})
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
+			}
+			if b.Clicked() {
+				a.createBotFromBotsSection()
+			}
+			ui.Popover(c, b, &state.botCreatePicker, func() {
+				a.botCreatePickerPanel(c)
+			})
+		})
+	for _, entry := range entries {
+		a.sidebarBotRow(c, entry.project, entry.bot, entry.name, entry.chat)
 	}
 }
 
-// sidebarBotRow is one project bot in the Bots section. It is deliberately
-// unlike a chat row: the bot glyph, the record's name, the surface and the
-// border say "this is a project's bot", while a work chat keeps its status
-// slot and its own row. The subtitle names the project and the bot's
-// deterministic status. It stays the project's bot even when its chat is not
-// loaded yet: the click creates and opens that chat.
-func (a *App) sidebarBotRow(c *ui.Context, project Project, name string, chat *chatState) {
+// createBotFromBotsSection is the + control: it creates in the selected
+// project, or asks which project when none is selected.
+func (a *App) createBotFromBotsSection() {
+	projectID := strings.TrimSpace(a.selectedProjectID)
+	if projectID != "" {
+		if _, ok := a.projectByID(projectID); ok {
+			a.createBotInProject(projectID)
+			return
+		}
+	}
+	if len(a.projects) == 0 {
+		a.notify("还没有项目", true)
+		return
+	}
+	a.sidebarView().botCreatePicker = true
+}
+
+// createBotInProject creates one default-named bot and opens its chat. The
+// core owns the default name, the 16 cap and the rollback; the UI only shows
+// the failure.
+func (a *App) createBotInProject(projectID string) {
+	projectID = strings.TrimSpace(projectID)
+	a.sidebarView().botCreatePicker = false
+	if projectID == "" {
+		return
+	}
+	_, chat, err := a.CreateBot(projectID, "")
+	if err != nil {
+		a.notify("新建 Bot 失败："+err.Error(), true)
+		return
+	}
+	a.selectChat(chat.ID)
+}
+
+// botCreatePickerPanel is the project chooser anchored on the Bots + control
+// when no project is selected.
+func (a *App) botCreatePickerPanel(c *ui.Context) {
+	t := c.Theme()
+	panel := ui.Column(c).Label("bot project chooser").Width(228).Padding(6).Radius(10).
+		Background(t.Background).BorderWidth(0.5).BorderColor(t.Border).
+		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+	panel.Children(func() {
+		ui.Text(c, "在哪个项目新建 Bot").Label("bot project chooser heading").FontSize(textSize(textInterface, 0)).
+			TextColor(t.TextMuted).Padding(6, 8, 4, 8)
+		for _, project := range a.projects {
+			projectID := strings.TrimSpace(project.ID)
+			if projectID == "" {
+				continue
+			}
+			name := botHeaderProjectName(project, projectID)
+			row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).
+				Label("bot project " + name)
+			if row.Hovered() {
+				row.Background(t.SurfaceHover)
+			}
+			row.Children(func() {
+				ui.Text(c, name).FontSize(textSize(textInterface, 0)).Grow(1).
+					SingleLine().MinWidth(0)
+			})
+			if row.Clicked() {
+				a.createBotInProject(projectID)
+			}
+		}
+	})
+}
+
+// sidebarBotRow is one bot in the Bots section. It is deliberately unlike a
+// chat row: the bot glyph, the record's own name, the surface and the border
+// say "this is a project's bot", while a work chat keeps its status slot and
+// its own row. The subtitle names the project and the bot's deterministic
+// status. It stays the bot's row even when its chat is not loaded yet: the
+// click creates and opens that chat.
+func (a *App) sidebarBotRow(c *ui.Context, project Project, bot Bot, name string, chat *chatState) {
 	t := c.Theme()
 	state := a.sidebarView()
 	projectID := strings.TrimSpace(project.ID)
+	botKey := bot.Key()
 	projectName := botHeaderProjectName(project, projectID)
 	host := projectHostLabel(project, a.localDeviceID(), a.hostDisplayName)
-	entryID := projectID
+	entryID := botKey
 	status := ""
 	if chat != nil {
-		entryID = chat.meta.ID
+		if id := strings.TrimSpace(chat.meta.ID); id != "" {
+			entryID = id
+		}
 		status = a.sidebarChatStatusSubtitle(chat)
-		state.nav = append(state.nav, sidebarNavItem{chatID: chat.meta.ID})
 	}
+	state.nav = append(state.nav, sidebarNavItem{
+		chatID: entryID, projectID: projectID, botID: botKey,
+	})
 	subtitle := projectName
 	if status != "" {
 		if subtitle != "" {
 			subtitle += " · "
 		}
 		subtitle += status
+	}
+	stateValue := status
+	if stateValue == "" {
+		stateValue = "空闲"
+	}
+	value := stateValue
+	if projectName != "" {
+		value = projectName + " · " + stateValue
 	}
 	active := chat != nil && chat.meta.ID == a.activeChatID
 	tip := name
@@ -479,8 +602,9 @@ func (a *App) sidebarBotRow(c *ui.Context, project Project, name string, chat *c
 	// One line, like a session: the state dot, the bot's name, and one word
 	// at the right edge while it is not idle. No card, no border and no
 	// second line — the bot is a peer of a conversation, not a panel.
+	label := "bot entry " + entryID + " " + name
 	b := ui.ButtonBase(c).FillWidth().Height(sidebarBotRowHeight).Padding(0, 8).
-		Radius(6).Gap(8).Label("bot entry " + entryID).Tooltip(tip).Children(func() {
+		Radius(6).Gap(8).Label(label).Value(value).Tooltip(tip).Children(func() {
 		a.sidebarStateDot(c, chat, "bot entry dot "+entryID)
 		ui.Text(c, name).Label("bot entry name " + entryID + " " + name).
 			FontSize(textSize(textInterface, 0)).FontWeight(500).
@@ -490,6 +614,27 @@ func (a *App) sidebarBotRow(c *ui.Context, project Project, name string, chat *c
 				FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine().Shrink(0)
 		}
 	})
+	b.ContextMenu(func(m *ui.Menu) {
+		rename := m.Item("重命名").Disabled(a.projectSaving)
+		if a.projectSaving {
+			rename.Tooltip("项目正在保存，暂时不能重命名")
+		}
+		if rename.Chosen() {
+			a.openBotRename(projectID, botKey, name)
+		}
+		m.Separator()
+		primary := normalizeChatRef(botKey) == normalizeChatRef(projectID)
+		del := m.Item("删除").Danger().Disabled(a.projectSaving || primary)
+		switch {
+		case primary:
+			del.Tooltip("主 bot 不能删除：旧聊天都指向它")
+		case a.projectSaving:
+			del.Tooltip("项目正在保存，暂时不能删除")
+		}
+		if del.Chosen() {
+			a.requestDeleteBot(projectID, botKey)
+		}
+	})
 	switch {
 	case active:
 		b.Background(t.SurfacePressed)
@@ -497,7 +642,7 @@ func (a *App) sidebarBotRow(c *ui.Context, project Project, name string, chat *c
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() {
-		a.openProjectBot(projectID)
+		a.openBot(projectID, botKey)
 	}
 }
 
@@ -554,20 +699,31 @@ func (a *App) sidebarStateWord(t *ui.Theme, chat *chatState) (string, ui.Color) 
 	return "", ui.Transparent
 }
 
-// openProjectBot opens the project's bot chat, creating it first when the
-// project has a record but no chat yet.
-func (a *App) openProjectBot(projectID string) {
+// openBot opens one bot's chat, creating it first when the bot has a record
+// but no chat yet. It is the click target of every Bots row.
+func (a *App) openBot(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
+	botID = normalizeChatRef(botID)
+	if botID == "" {
+		botID = normalizeChatRef(projectID)
+	}
+	if projectID == "" || botID == "" {
 		return
 	}
-	if chat := a.botChatForProject(projectID); chat != nil {
+	if chat := a.botChatForBot(projectID, botID); chat != nil {
 		a.selectChat(chat.meta.ID)
 		return
 	}
-	meta, _, err := a.EnsureProjectBotChat(projectID)
+	meta, _, err := a.EnsureBotChat(projectID, botID)
 	if err != nil {
+		a.notify("打开 Bot 失败："+err.Error(), true)
 		return
 	}
 	a.selectChat(meta.ID)
+}
+
+// openProjectBot opens the project's primary bot chat. It is the
+// compatibility entry point for callers that predate per-bot rows.
+func (a *App) openProjectBot(projectID string) {
+	a.openBot(projectID, projectID)
 }

@@ -453,7 +453,7 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	tt.Frame()
 
 	header := requireSidebarRect(t, tt, "bots section row")
-	entry := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	entry := requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
 	projects := requireSidebarRect(t, tt, "project section row")
 	work := requireSidebarRect(t, tt, "chat row "+running.meta.Title)
 	if !tt.HasText("BOTS") {
@@ -503,19 +503,28 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 // count follows the rows.
 func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 	a, tt, _, _, _, _ := botSurfaceFixture(t)
-	a.projects = append(a.projects, Project{ID: "p2", Name: "docs", Path: "/code/docs"})
+	p2bot := DefaultBot("p2", time.Unix(200, 0))
+	a.projects = append(a.projects, Project{ID: "p2", Name: "docs", Path: "/code/docs",
+		Bots: []Bot{p2bot}})
 	tt.Frame()
 
-	if _, ok := tt.Find("bot entry p2"); !ok {
-		t.Fatalf("a loaded project without a bot chat has no Bots row: %q", tt.Texts())
+	label := botEntryLabel(p2bot.Key(), p2bot.Name)
+	if _, ok := tt.Find(label); !ok {
+		t.Fatalf("a loaded project's bot without a chat has no Bots row: %q", tt.Texts())
 	}
-	// A bot row is one line: the name is the project when no chat exists
-	// yet, and the project itself lives in the row's tooltip.
-	if !tt.HasText("docs") {
-		t.Fatalf("the unopened bot row does not name its project: %q", tt.Texts())
-	}
+	// A bot row is one line: the bot names itself, and the project itself
+	// lives in the row's tooltip. The click creates the missing chat.
+	ux2HoverTip(t, tt, label, "项目：docs")
 	if !tt.HasText("Bots 2") {
-		t.Fatalf("the segmented control does not count both projects: %q", tt.Texts())
+		t.Fatalf("the segmented control does not count both bots: %q", tt.Texts())
+	}
+	if err := tt.Click(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.active() == nil || a.active().meta.Role != ChatRoleBot ||
+		a.active().meta.BotID != p2bot.Key() {
+		t.Fatalf("clicking a bot without a chat did not create and open it: %+v", a.active())
 	}
 }
 
@@ -530,7 +539,7 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	for _, query := range []string{"Bot", "jijm", "local", "/code/jijm"} {
 		a.sidebarFilter = query
 		tt.Frame()
-		if _, ok := tt.Find("bot entry " + bot.meta.ID); !ok {
+		if _, ok := tt.Find(botEntryLabel(bot.meta.ID, "Bot")); !ok {
 			t.Fatalf("filter %q hid its bot: %q", query, tt.Texts())
 		}
 		if !tt.HasText("Bots 1") {
@@ -550,7 +559,7 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 
 	a.sidebarFilter = "no-such-bot"
 	tt.Frame()
-	if _, ok := tt.Find("bot entry " + bot.meta.ID); ok {
+	if _, ok := tt.Find(botEntryLabel(bot.meta.ID, "Bot")); ok {
 		t.Fatalf("the unmatched filter kept the bot row: %q", tt.Texts())
 	}
 	if !tt.HasText("Bots 0") {
@@ -571,7 +580,7 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 		}
 	}
 
-	if err := tt.Click("bot entry " + bot.meta.ID); err != nil {
+	if err := tt.Click(botEntryLabel(bot.meta.ID, "Bot")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -589,16 +598,16 @@ func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	a.activeChatID = running.meta.ID
 	tt.Frame()
 
-	row := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	row := requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
 	rest := sidebarAppearance(lightAppearance).Background
 	if px := sidebarPixel(tt, row); !sidebarSameColor(px, rest) {
 		t.Fatalf("inactive Bots row fill = %v, want the sidebar paper %v", px, rest)
 	}
-	if err := tt.Click("bot entry " + bot.meta.ID); err != nil {
+	if err := tt.Click(botEntryLabel(bot.meta.ID, "Bot")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	row = requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
+	row = requireSidebarRect(t, tt, botEntryLabel(bot.meta.ID, "Bot"))
 	if px := sidebarPixel(tt, row); !sidebarSameColor(px, lightAppearance.SurfacePressed) {
 		t.Fatalf("active Bots row fill = %v, want the selected paper %v", px, lightAppearance.SurfacePressed)
 	}
@@ -608,15 +617,15 @@ func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 // the record names the bot, the chat title is the fallback, the default is last.
 func TestBotEntryNamePrefersRecordThenChat(t *testing.T) {
 	chat := newChatState("chat title", "p1")
-	record := Project{ID: "p1", Bot: &Bot{ProjectID: "p1", Name: "Relay"}}
+	record := Bot{ID: "p1", ProjectID: "p1", Name: "Relay"}
 	if got := botEntryName(record, chat); got != "Relay" {
 		t.Fatalf("record name = %q, want Relay", got)
 	}
-	nameless := Project{ID: "p1", Bot: &Bot{ProjectID: "p1", Name: "  "}}
+	nameless := Bot{ID: "p1", ProjectID: "p1", Name: "  "}
 	if got := botEntryName(nameless, chat); got != "chat title" {
 		t.Fatalf("chat title fallback = %q, want chat title", got)
 	}
-	if got := botEntryName(Project{ID: "p1"}, nil); got != BotDefaultName {
+	if got := botEntryName(Bot{ID: "p1", ProjectID: "p1"}, nil); got != BotDefaultName {
 		t.Fatalf("default name = %q, want %q", got, BotDefaultName)
 	}
 }
@@ -863,5 +872,241 @@ func TestBotGoalsViewShowsPlanProgressAndLinks(t *testing.T) {
 	if a.activeChatID != waiting.meta.ID || a.botSurface.goalsOpen {
 		t.Fatalf("linked chat did not open: active=%q goalsOpen=%v",
 			a.activeChatID, a.botSurface.goalsOpen)
+	}
+}
+
+// botEntryLabel is the accessible name of one Bots row: the bot chat id (or
+// the bot key before its chat exists) and the name the row shows.
+func botEntryLabel(entryID, name string) string {
+	return "bot entry " + entryID + " " + name
+}
+
+// TestSidebarBotsShowsEveryBotOfAProject is the two-bot sidebar contract: one
+// row per bot, distinct names and the same project subtitle, with the row
+// value carrying the project and its state.
+func TestSidebarBotsShowsEveryBotOfAProject(t *testing.T) {
+	f := newBotIsolationFixture(t)
+	tt := ui.NewTester(f.app.View, 1200, 800)
+
+	primaryLabel := botEntryLabel(f.primary.meta.ID, "Bot")
+	secondLabel := botEntryLabel(f.second.meta.ID, "Bot 2")
+	for _, label := range []string{primaryLabel, secondLabel} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("two-bot fixture is missing %q: %q", label, tt.Texts())
+		}
+	}
+	if !tt.HasText("Bots 2") {
+		t.Fatalf("the segmented control does not count both bots: %q", tt.Texts())
+	}
+	ux2HoverTip(t, tt, "bots section row", "共 2 个 bot · 1 个项目")
+
+	for _, sample := range []struct {
+		label, name string
+	}{
+		{primaryLabel, "Bot"},
+		{secondLabel, "Bot 2"},
+	} {
+		info, ok := tt.Access(sample.label)
+		if !ok {
+			t.Fatalf("row %q is not in the accessibility tree", sample.label)
+		}
+		if !strings.Contains(info.Value, "jijm") || !strings.Contains(info.Value, "空闲") {
+			t.Fatalf("row %q value = %q, want the project and state", sample.label, info.Value)
+		}
+		if strings.Contains(info.Value, "Bot 2") && sample.name == "Bot" {
+			t.Fatalf("the primary row carries another bot's value: %q", info.Value)
+		}
+	}
+}
+
+// TestBotRowsOpenTheirOwnChatAndHeader pins the per-bot click: each row opens
+// its own bot chat and the page header names the bot that chat belongs to,
+// never the project's first record.
+func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
+	f := newBotIsolationFixture(t)
+	tt := ui.NewTester(f.app.View, 1200, 800)
+
+	if err := tt.Click(botEntryLabel(f.primary.meta.ID, "Bot")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.app.activeChatID != f.primary.meta.ID {
+		t.Fatalf("primary row opened %q, want %q", f.app.activeChatID, f.primary.meta.ID)
+	}
+	if _, ok := tt.Find("bot header name Bot"); !ok {
+		t.Fatalf("primary header does not name its bot: %q", tt.Texts())
+	}
+
+	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.app.activeChatID != f.second.meta.ID {
+		t.Fatalf("second row opened %q, want %q", f.app.activeChatID, f.second.meta.ID)
+	}
+	if _, ok := tt.Find("bot header name Bot 2"); !ok {
+		t.Fatalf("second header does not name its bot: %q", tt.Texts())
+	}
+}
+
+// TestBotRowsCarryTheirOwnGoalAndMemoryScope pins the header pills on the
+// second bot: Goals and Memory open the (project, bot) pair of the chat on
+// screen, not the primary.
+func TestBotRowsCarryTheirOwnGoalAndMemoryScope(t *testing.T) {
+	f := newBotIsolationFixture(t)
+	tt := ui.NewTester(f.app.View, 1200, 800)
+
+	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("open goals"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.app.botSurface.goalsProjectID != "p1" || f.app.botSurface.goalsBotID != f.secondID {
+		t.Fatalf("Goals opened %q/%q, want p1/%q",
+			f.app.botSurface.goalsProjectID, f.app.botSurface.goalsBotID, f.secondID)
+	}
+	f.app.botSurface.goalsOpen = false
+	tt.Frame()
+
+	if err := tt.Click("open memory"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if f.app.botSurface.memoryProjectID != "p1" || f.app.botSurface.memoryBotID != f.secondID {
+		t.Fatalf("Memory opened %q/%q, want p1/%q",
+			f.app.botSurface.memoryProjectID, f.app.botSurface.memoryBotID, f.secondID)
+	}
+}
+
+// TestBotPageBoardFollowsTheOpenBot pins the board as the open bot's board:
+// the second bot's page shows only its work chat, and switching to the
+// primary swaps the rows instead of merging them.
+func TestBotPageBoardFollowsTheOpenBot(t *testing.T) {
+	f := newBotIsolationFixture(t)
+	tt := ui.NewTester(f.app.View, 1200, 800)
+
+	if err := tt.Click(botEntryLabel(f.second.meta.ID, "Bot 2")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("board row " + f.secondWork.meta.ID); !ok {
+		t.Fatalf("second bot's board is missing its work chat: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("board row " + f.primaryWork.meta.ID); ok {
+		t.Fatalf("second bot's board shows the primary's work chat: %q", tt.Texts())
+	}
+
+	if err := tt.Click(botEntryLabel(f.primary.meta.ID, "Bot")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("board row " + f.primaryWork.meta.ID); !ok {
+		t.Fatalf("primary board is missing its work chat: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("board row " + f.secondWork.meta.ID); ok {
+		t.Fatalf("primary board shows the second bot's work chat: %q", tt.Texts())
+	}
+}
+
+// TestBotSectionPlusCreatesABot pins the Bots header's create control: the
+// button is tab reachable, names itself and its hint, creates in the selected
+// project, and selects the new chat.
+func TestBotSectionPlusCreatesABot(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	chats := []Chat{{ID: "bbbb0001", Title: "PM", ProjectID: "p1",
+		Role: ChatRoleBot, BotID: primary.Key()}}
+	f := newBotLifecycleFixture(t, []Bot{primary}, chats)
+	a := f.app
+	a.selectedProjectID = "p1"
+	tt := ui.NewTester(a.View, 1200, 800)
+
+	info, ok := tt.Access("新建 Bot")
+	if !ok {
+		t.Fatalf("the Bots header has no create button: %q", tt.Texts())
+	}
+	if !info.Focusable || !strings.Contains(info.Description, "在当前项目创建一个新 bot") {
+		t.Fatalf("create button access = %+v", info)
+	}
+	if err := tt.Click("新建 Bot"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	project, _ := a.projectByID("p1")
+	bots := ProjectBots(project)
+	if len(bots) != 2 || bots[1].Name != "Bot 2" {
+		t.Fatalf("the + button did not create Bot 2: %+v", bots)
+	}
+	if a.active() == nil || a.active().meta.Role != ChatRoleBot ||
+		a.active().meta.BotID != bots[1].Key() {
+		t.Fatalf("the new bot's chat was not selected: %+v", a.active())
+	}
+}
+
+// TestProjectMenuCreatesABot pins the second create entry: a project row's
+// context menu creates in that project and selects the new chat.
+func TestProjectMenuCreatesABot(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	chats := []Chat{{ID: "bbbb0001", Title: "PM", ProjectID: "p1",
+		Role: ChatRoleBot, BotID: primary.Key()}}
+	f := newBotLifecycleFixture(t, []Bot{primary}, chats)
+	a := f.app
+	tt := ui.NewTester(a.View, 1200, 800)
+
+	if err := tt.RightClick("sidebar project One"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("新建 Bot…"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	project, _ := a.projectByID("p1")
+	bots := ProjectBots(project)
+	if len(bots) != 2 {
+		t.Fatalf("the project menu did not create a bot: %+v", bots)
+	}
+	if a.active() == nil || a.active().meta.BotID != bots[1].Key() {
+		t.Fatalf("the new bot's chat was not selected: %+v", a.active())
+	}
+}
+
+// TestBotSectionPlusAsksForProjectWhenNoneSelected pins the + control's
+// second mode: without a selected project it opens the project chooser, and
+// choosing one creates the bot there.
+func TestBotSectionPlusAsksForProjectWhenNoneSelected(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	chats := []Chat{{ID: "bbbb0001", Title: "PM", ProjectID: "p1",
+		Role: ChatRoleBot, BotID: primary.Key()}}
+	f := newBotLifecycleFixture(t, []Bot{primary}, chats)
+	a := f.app
+	a.selectedProjectID = ""
+	tt := ui.NewTester(a.View, 1200, 800)
+
+	if err := tt.Click("新建 Bot"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.sidebarView().botCreatePicker {
+		t.Fatal("the + button did not ask which project")
+	}
+	project, _ := a.projectByID("p1")
+	if len(ProjectBots(project)) != 1 {
+		t.Fatalf("the chooser created a bot before a project was chosen: %+v", ProjectBots(project))
+	}
+	if err := tt.Click("bot project One"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	project, _ = a.projectByID("p1")
+	if len(ProjectBots(project)) != 2 {
+		t.Fatalf("choosing the project did not create a bot: %+v", ProjectBots(project))
+	}
+	if a.sidebarView().botCreatePicker {
+		t.Fatal("the project chooser stayed open after a choice")
 	}
 }

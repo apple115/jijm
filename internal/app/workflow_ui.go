@@ -22,9 +22,11 @@ const (
 
 	renameChatKind    = "chat"
 	renameProjectKind = "project"
+	renameBotKind     = "bot"
 
 	deleteChatKind    = "chat"
 	deleteProjectKind = "project"
+	deleteBotKind     = "bot"
 )
 
 // renameDialog is the rename form; name is what the person is typing.
@@ -32,7 +34,10 @@ type renameDialogState struct {
 	open bool
 	kind string
 	id   string
-	name string
+	// projectID is the bot's project. The other kinds carry the target id
+	// alone, while a bot needs both halves of its (project, bot) identity.
+	projectID string
+	name      string
 	// err is the validation message shown under the field. The form stays
 	// open while it shows.
 	err string
@@ -41,11 +46,12 @@ type renameDialogState struct {
 // confirmDialogState is a delete confirmation. It names the thing and says
 // what else it affects, so a delete is never a surprise click.
 type confirmDialogState struct {
-	open   bool
-	kind   string
-	id     string
-	name   string
-	impact string
+	open      bool
+	kind      string
+	id        string
+	projectID string
+	name      string
+	impact    string
 }
 
 // docStore is the document storage: the private workspace document once
@@ -288,10 +294,25 @@ func (a *App) openRename(kind, id, name string) {
 	}
 }
 
+// openBotRename shows the same form for one bot, which needs both halves of
+// its identity: the project and the bot key.
+func (a *App) openBotRename(projectID, botID, name string) {
+	a.renameDialog = renameDialogState{
+		open:      true,
+		kind:      renameBotKind,
+		id:        botID,
+		projectID: projectID,
+		name:      name,
+	}
+}
+
 // renameLimit is the longest name the open form accepts.
 func (a *App) renameLimit() int {
-	if a.renameDialog.kind == renameProjectKind {
+	switch a.renameDialog.kind {
+	case renameProjectKind:
 		return maxProjectNameRunes
+	case renameBotKind:
+		return botNameMaxRunes
 	}
 	return maxChatTitleRunes
 }
@@ -324,6 +345,11 @@ func (a *App) confirmRename() {
 		}
 	case renameProjectKind:
 		if !a.renameProject(d.id, name) {
+			return
+		}
+	case renameBotKind:
+		if _, err := a.RenameBotByID(d.projectID, d.id, name); err != nil {
+			d.err = err.Error()
 			return
 		}
 	default:
@@ -485,6 +511,37 @@ func (a *App) requestDeleteChat(id string) {
 	}
 }
 
+// botDeleteImpact is the confirmation's one non-obvious consequence: delete
+// archives every chat the bot owns, while its goals and memory files stay on
+// disk and no transcript is removed.
+const botDeleteImpact = "删除后会归档这个 bot 的 bot 聊天，以及它创建的所有工作聊天；它的 Goals 和记忆会保留在磁盘但不再显示。此操作不会删除聊天记录。"
+
+// requestDeleteBot opens the confirmation for one bot. The primary never
+// reaches this path: its row menu item is disabled, because the old chats and
+// work chats all point at its key.
+func (a *App) requestDeleteBot(projectID, botID string) {
+	project, ok := a.projectByID(strings.TrimSpace(projectID))
+	if !ok {
+		return
+	}
+	bot, ok := project.BotByKey(botID)
+	if !ok {
+		return
+	}
+	name := strings.TrimSpace(bot.Name)
+	if name == "" {
+		name = BotDefaultName
+	}
+	a.confirmDialog = confirmDialogState{
+		open:      true,
+		kind:      deleteBotKind,
+		id:        bot.Key(),
+		projectID: project.ID,
+		name:      name,
+		impact:    botDeleteImpact,
+	}
+}
+
 // requestDeleteProject opens the confirmation for a project, naming its
 // running workers. A busy orchestrator is not predicted in prose here: the
 // confirmation disables the delete and states the reason beside it.
@@ -529,7 +586,42 @@ func (a *App) confirmDelete() {
 		a.beginDeleteChat(d.id)
 	case deleteProjectKind:
 		a.deleteProject(d.id)
+	case deleteBotKind:
+		a.deleteBotFromUI(d.projectID, d.id)
 	}
+}
+
+// deleteBotFromUI removes one bot through the core path, then leaves a chat
+// the delete archived. The project's most recent visible session is the next
+// conversation; when none is left, the Bots area is the honest destination.
+func (a *App) deleteBotFromUI(projectID, botID string) {
+	if _, err := a.DeleteBot(projectID, botID); err != nil {
+		a.notify("删除 Bot 失败："+err.Error(), true)
+		return
+	}
+	active := a.active()
+	if active == nil || !chatArchived(active) {
+		return
+	}
+	var newest *chatState
+	for _, c := range a.chats {
+		if c == nil || chatArchived(c) {
+			continue
+		}
+		if strings.TrimSpace(c.meta.ProjectID) != projectID {
+			continue
+		}
+		if newest == nil || newerChat(c, newest) {
+			newest = c
+		}
+	}
+	if newest != nil {
+		a.selectChat(newest.meta.ID)
+		return
+	}
+	a.activeChatID = ""
+	a.selectedProjectID = projectID
+	a.sidebarView().mode = sidebarModeBots
 }
 
 // confirmDeleteView is the delete confirmation: the name, the impact, and

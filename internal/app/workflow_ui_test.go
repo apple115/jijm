@@ -650,3 +650,131 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 		t.Fatalf("projects after delete %+v", a.projects)
 	}
 }
+
+// TestBotRowRenameChangesOnlyItsTarget opens the shared rename form from one
+// bot row and checks the record and chat of that bot alone.
+func TestBotRowRenameChangesOnlyItsTarget(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: primary.Key()},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+	a := f.app
+	a.selectedProjectID = "p1"
+	tt := ui.NewTester(a.View, 1200, 800)
+
+	if err := tt.RightClick(botEntryLabel("bbbb0002", "Bot 2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("重命名"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.renameDialog.open || a.renameDialog.kind != renameBotKind {
+		t.Fatalf("the bot menu did not open the bot rename form: %+v", a.renameDialog)
+	}
+	if err := tt.Click("rename name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Command("selectAll")
+	tt.Type("Relay")
+	if err := tt.Click("confirm rename"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 2 || bots[0].Name != "PM" || bots[1].Name != "Relay" {
+		t.Fatalf("bot records after rename = %+v", bots)
+	}
+	if a.chatByID("bbbb0001").meta.Title != "PM" {
+		t.Fatalf("renaming the second bot changed the primary chat: %q",
+			a.chatByID("bbbb0001").meta.Title)
+	}
+	if a.chatByID("bbbb0002").meta.Title != "Relay" {
+		t.Fatalf("the renamed bot's chat title = %q", a.chatByID("bbbb0002").meta.Title)
+	}
+	if _, ok := tt.Find(botEntryLabel("bbbb0002", "Relay")); !ok {
+		t.Fatalf("the Bots row did not adopt the new name: %q", tt.Texts())
+	}
+}
+
+// TestBotRowDeleteDisablesPrimaryAndArchivesSecond pins the delete path:
+// the primary item is disabled with a reason, and deleting the second bot
+// archives its bot chat and work chats, removes the record, and leaves the
+// person's chat visible.
+func TestBotRowDeleteDisablesPrimaryAndArchivesSecond(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	primary.Name = "PM"
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: primary.Key(), Updated: 1_000},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key(), Updated: 5_000},
+		{ID: "cccc0001", Title: "primary work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: primary.Key(), ParentChat: "bbbb0001", Updated: 2_000},
+		{ID: "cccc0002", Title: "second work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: second.Key(), ParentChat: "bbbb0002", Updated: 6_000},
+		{ID: "dddd0001", Title: "my chat", ProjectID: "p1", Role: ChatRoleUser, Updated: 4_000},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+	a := f.app
+	a.selectedProjectID = "p1"
+	a.activeChatID = "bbbb0002"
+	a.loadActiveMirror(a.chatByID("bbbb0002"))
+	tt := ui.NewTester(a.View, 1200, 800)
+
+	if err := tt.RightClick(botEntryLabel("bbbb0001", "PM")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("删除"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("deleting the primary bot was not disabled: %v", err)
+	}
+	tt.CloseMenu()
+
+	if err := tt.RightClick(botEntryLabel("bbbb0002", "Bot 2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("删除"); err != nil {
+		t.Fatal(err)
+	}
+	if !a.confirmDialog.open || a.confirmDialog.kind != deleteBotKind {
+		t.Fatalf("the bot delete did not ask first: %+v", a.confirmDialog)
+	}
+	texts := strings.Join(tt.Texts(), "\n")
+	for _, want := range []string{"归档", "Goals", "记忆", "不会删除聊天记录"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("bot delete confirmation is missing %q: %q", want, texts)
+		}
+	}
+	if err := tt.Click("confirm delete action"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	project, ok := a.projectByID("p1")
+	if !ok || len(ProjectBots(project)) != 1 || ProjectBots(project)[0].Key() != "p1" {
+		t.Fatalf("bots after delete = %+v", ProjectBots(project))
+	}
+	for _, id := range []string{"bbbb0002", "cccc0002"} {
+		if c := a.chatByID(id); c == nil || !chatArchived(c) {
+			t.Fatalf("chat %q was not archived: %+v", id, c)
+		}
+	}
+	for _, id := range []string{"bbbb0001", "cccc0001", "dddd0001"} {
+		if c := a.chatByID(id); c == nil || chatArchived(c) {
+			t.Fatalf("chat %q was archived: %+v", id, c)
+		}
+	}
+	if a.activeChatID != "dddd0001" {
+		t.Fatalf("after deleting the open bot, active chat = %q, want the project's most recent session",
+			a.activeChatID)
+	}
+	if _, ok := tt.Find(botEntryLabel("bbbb0002", "Bot 2")); ok {
+		t.Fatalf("the deleted bot still has a Bots row: %q", tt.Texts())
+	}
+}
