@@ -89,21 +89,23 @@ func TestProjectSectionIconIsLeftAligned(t *testing.T) {
 	a.runs = []Run{{ID: "r1", Terminal: "t7", Name: "worker", State: "live", Status: "done"}}
 	tt := ui.NewTester(a.View, 1100, 720)
 
-	icon, ok := tt.Find("project section icon")
+	// The section caps share one left edge, and the projects cap sits inside
+	// its own button.
+	projects, ok := tt.Find("PROJECTS")
 	if !ok {
-		t.Fatalf("project icon missing: %q", tt.Texts())
+		t.Fatalf("project cap missing: %q", tt.Texts())
 	}
-	chatsIcon, ok := tt.Find("chats section")
+	chats, ok := tt.Find("CHATS")
 	if !ok {
-		t.Fatal("chats icon missing")
+		t.Fatal("chats cap missing")
 	}
-	if math.Abs(float64(icon.X-chatsIcon.X)) > 0.5 {
-		t.Fatalf("project icon at %.1f, chats icon at %.1f: the headers do not share a left edge",
-			icon.X, chatsIcon.X)
+	if math.Abs(float64(projects.X-chats.X)) > 0.5 {
+		t.Fatalf("project cap at %.1f, chats cap at %.1f: the headers do not share a left edge",
+			projects.X, chats.X)
 	}
-	button, _ := tt.Find("project section")
-	if icon.X > button.X+button.W/2 {
-		t.Fatalf("project icon is not left-aligned in its button: icon=%+v button=%+v", icon, button)
+	button, _ := tt.Find("project section row")
+	if projects.X > button.X+button.W/2 {
+		t.Fatalf("project cap is not left-aligned in its button: cap=%+v button=%+v", projects, button)
 	}
 	// The manager owns the one create action; the sidebar header must not
 	// repeat it as another sheet icon.

@@ -192,7 +192,7 @@ func TestSidebarProjectFilterKeepsParentsAndLegacyChats(t *testing.T) {
 	}{
 		{"beta", []string{"sidebar project Work", "chat row beta"}, []string{"sidebar project jijm", "chat row alpha"}},
 		{"jijm", []string{"sidebar project jijm", "chat row alpha"}, []string{"sidebar project Work"}},
-		{"legacy", []string{"未分组", "chat row legacy chat"}, []string{"sidebar project jijm", "sidebar project Work"}},
+		{"legacy", []string{"CHATS", "chat row legacy chat"}, []string{"sidebar project jijm", "sidebar project Work"}},
 	} {
 		if err := tt.Click("filter"); err != nil {
 			t.Fatal(err)
@@ -249,7 +249,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
 	}
 	scroll, _ = tt.Find("sidebar scroll")
-	chatsSection, _ := tt.Find("chats section")
+	chatsSection, _ := tt.Find("chats section row")
 	if scroll.H <= 0 || chatsSection.Y <= scroll.Y {
 		t.Fatalf("chats do not follow the project tree in one scroll: scroll=%+v chats=%+v",
 			scroll, chatsSection)
@@ -277,7 +277,7 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	a := New("")
 	a.projects, a.projectsLoaded = testProjects(), true
 	tt := ui.NewTester(a.View, 1100, 720)
-	if err := tt.Click("project section"); err != nil {
+	if err := tt.Click("project section row"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

@@ -195,7 +195,7 @@ func (a *App) inspectorView(c *ui.Context) {
 		a.stopTerminal()
 	}
 	t := c.Theme()
-	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(raisedSurface(t)).
+	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).FillHeight().Clip().Background(inspectorSurface(t)).
 		Children(func() {
 			// Git, Terminal, Files and Computer belong to the chat's host.
 			// While the chat's live link is online, all four draw their
@@ -246,12 +246,12 @@ const (
 func (a *App) toolRail(c *ui.Context) {
 	t := c.Theme()
 	if a.inspector.railHidden {
-		b := ui.ButtonBase(c).Width(toolRailWidth).Height(toolRailWidth).Radius(8).Center().
+		b := ui.ButtonBase(c).Width(toolRailWidth).Height(toolRailWidth).Radius(12).Center().
 			Label("rail expand").Tooltip("展开工具栏").
 			Absolute().Top(toolRailInset).Right(toolRailInset).
-			Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+			Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
 		b.Children(func() {
-			ui.Icon(c, iconChevronLeft).FontSize(11).TextColor(t.TextMuted)
+			ui.Icon(c, iconChevronLeft).FontSize(13).TextColor(t.TextMuted)
 		})
 		if b.Hovered() {
 			b.Background(t.SurfaceHover)
@@ -263,8 +263,8 @@ func (a *App) toolRail(c *ui.Context) {
 	}
 	rail := ui.Column(c).Label("tool rail").
 		Absolute().Top(toolRailInset).Right(toolRailInset).
-		Width(toolRailWidth).Gap(1).Padding(4, 0).AlignItems(ui.Center).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Radius(8)
+		Width(toolRailWidth).Gap(6).Padding(7, 0).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border).Radius(12)
 	rail.Children(func() {
 		a.railButton(c, iconChevronRight, "rail collapse", "收起工具栏", false, false,
 			func() { a.inspector.railHidden = true })
@@ -305,24 +305,24 @@ func (a *App) toolRail(c *ui.Context) {
 	})
 }
 
-// railButton is one 22 DIP glyph in the 30 DIP rail. The active view gets
-// a light filled box; an inactive one only washes on hover.
+// railButton is one 28 DIP glyph in the 44 DIP rail. The active view gets
+// the selected step of paper; an inactive one only washes on hover.
 func (a *App) railButton(c *ui.Context, ic *ui.SVG, label, tip string, active, disabled bool, fn func()) ui.Element {
 	t := c.Theme()
 	color := t.TextMuted
 	if active {
 		color = t.Text
 	}
-	b := ui.ButtonBase(c).Width(22).Height(22).Radius(5).Center().
+	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().
 		Label(label).Tooltip(tip).Disabled(disabled)
 	b.Children(func() {
-		ui.Icon(c, ic).FontSize(12).TextColor(color)
+		ui.Icon(c, ic).FontSize(13).TextColor(color)
 	})
 	switch {
 	case disabled:
 		b.Opacity(0.35)
 	case active:
-		b.Background(t.SurfaceHover)
+		b.Background(t.SurfacePressed)
 	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}

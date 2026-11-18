@@ -377,10 +377,9 @@ func (a *App) filesSearchRow(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
 	ui.Row(c).Height(40).FillWidth().Padding(0, 10).Gap(6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("files search row").Children(func() {
-		ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 8).Gap(7).AlignItems(ui.Center).
-			BorderWidth(0.5).BorderColor(t.Border).Radius(6).
-			Background(raisedSurface(t)).Label("files search field").Children(func() {
-			ui.Icon(c, iconSearch).FontSize(12).TextColor(t.TextMuted).Shrink(0)
+		// A washi field: the sand of a filled control, no border, no glyph.
+		ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 10).Gap(7).AlignItems(ui.Center).
+			Radius(6).Background(t.SurfaceHover).Label("files search field").Children(func() {
 			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(textSize(textInterface, 0)).
 				Label("files search").Placeholder("搜索文件名或内容").TextColor(t.Text).
 				Tooltip("匹配文件名；同时扫描 UTF-8 文本内容（单文件 ≤128 KiB）")

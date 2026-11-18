@@ -269,9 +269,14 @@ func capabilityEmptyListLine(c *ui.Context, text string) {
 
 func capabilityListRow(c *ui.Context, label string, selected bool, choose func(), body func()) {
 	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(5, 8).Radius(5).Label(label)
+	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(0, 8).
+		Height(rowHeightList).Radius(6).Label(label)
 	row.Children(body)
-	if selected || row.Hovered() {
+	// Chosen is one step of paper; hover is the step above it.
+	switch {
+	case selected:
+		row.Background(t.SurfacePressed)
+	case row.Hovered():
 		row.Background(t.SurfaceHover)
 	}
 	if row.Clicked() {

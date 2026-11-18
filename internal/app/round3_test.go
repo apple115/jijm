@@ -73,9 +73,16 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 800)
 	openSearch(t, a, tt)
 	tt.Type("Question")
-	check := func(stage string) {
+	check := func(stage string, nav bool) {
 		t.Helper()
 		tt.Frame()
+		if !nav {
+			// A pane shorter than the tool card plus three marks keeps the
+			// card and drops the ruler, so only the viewport is checked.
+			round3Rect(t, tt, "chat search")
+			round3Rect(t, tt, "composer")
+			return
+		}
 		rail := round3Rect(t, tt, "chat navigation")
 		list := round3Rect(t, tt, "chat messages")
 		chat := round3Rect(t, tt, "chat pane")
@@ -109,25 +116,25 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 			t.Fatalf("%s: message text crosses navigation: text=%+v rail=%+v", stage, question, rail)
 		}
 	}
-	check("closed")
+	check("closed", true)
 	if err := tt.Click("toggle inspector"); err != nil {
 		t.Fatal(err)
 	}
-	check("open")
+	check("open", true)
 	divider := round3Rect(t, tt, "resize inspector")
 	x, y := divider.X+divider.W/2, divider.Y+100
 	tt.Press(x, y)
 	tt.Move(x+1000, y)
 	tt.Release(x+1000, y)
-	check("narrow")
+	check("narrow", true)
 	divider = round3Rect(t, tt, "resize inspector")
 	x = divider.X + divider.W/2
 	tt.Press(x, y)
 	tt.Move(x-1500, y)
 	tt.Release(x-1500, y)
-	check("sixty percent")
+	check("sixty percent", true)
 	tt.SetSize(820, 520)
-	check("small window")
+	check("small window", float32(520) >= chatNavigationMinPane())
 	tt.Key(0, ui.KeyEscape)
 	if a.chatSearch.open || !tt.Focused("message") || a.draft != "Keep this draft" {
 		t.Fatalf("Escape lost composer state: search=%v focus=%v draft=%q", a.chatSearch.open, tt.Focused("message"), a.draft)

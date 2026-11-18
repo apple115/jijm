@@ -21,14 +21,14 @@ func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
-		if r.Y != 0 || r.H != 36 {
-			t.Fatalf("%s = %+v, want y=0 h=36", label, r)
+		if r.Y != 0 || r.H != bandHeight {
+			t.Fatalf("%s = %+v, want y=0 h=%v", label, r, bandHeight)
 		}
 	}
 }
 
 // TestToolRailSwitchesGitViews pins the floating tool card at the chat
-// pane's top-right corner: 30 DIP wide, inset from the edge, above the
+// pane's top-right corner: toolRailWidth wide, inset from the edge, above the
 // messages so the thread keeps the pane's full width, and the only home of
 // the changes, history, review, files and more switchers.
 func TestToolRailSwitchesGitViews(t *testing.T) {
@@ -41,8 +41,8 @@ func TestToolRailSwitchesGitViews(t *testing.T) {
 	if !ok {
 		t.Fatalf("tool rail missing: %q", tt.Texts())
 	}
-	if rail.W != 30 {
-		t.Fatalf("tool rail = %+v, want 30 wide", rail)
+	if rail.W != toolRailWidth {
+		t.Fatalf("tool rail = %+v, want %v wide", rail, toolRailWidth)
 	}
 	chat, _ := tt.Find("chat pane")
 	if right := chat.X + chat.W - toolRailInset; rail.X+rail.W < right-0.5 || rail.X+rail.W > right+0.5 {
@@ -213,7 +213,7 @@ func TestComposerMetaRowShowsQuietHostText(t *testing.T) {
 }
 
 // TestGitFileRowKeepsOneHeightAndMutedMarker pins the file row: the status
-// marker is one muted column and the row keeps its existing height.
+// marker is one muted column and the row keeps the list's one height.
 func TestGitFileRowKeepsOneHeightAndMutedMarker(t *testing.T) {
 	a := gitAppWithEntries(
 		git.Entry{X: "M", Y: " ", Path: "src/server.go"},
@@ -225,7 +225,7 @@ func TestGitFileRowKeepsOneHeightAndMutedMarker(t *testing.T) {
 	if !ok {
 		t.Fatalf("change row missing: %q", tt.Texts())
 	}
-	if row.H != 28 {
-		t.Fatalf("change row = %+v, want one 28 DIP row", row)
+	if row.H != rowHeightList {
+		t.Fatalf("change row = %+v, want one %v DIP row", row, rowHeightList)
 	}
 }

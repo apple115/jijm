@@ -195,8 +195,9 @@ func (a *App) newWorkerView(c *ui.Context) {
 				a.newWorkerTask(c).Grow(1).FillHeight()
 			})
 		}
-		dialogRule(c)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		// The worker form is tall: its foot hugs the buttons instead of
+		// holding the modal's full band, so no field is squeezed away.
+		dialogActionsHeight(c, "esc 关闭", 0, func() {
 			a.newWorkerTemplateStatus(c)
 			ui.Spacer(c)
 			actionButton(c, actionPrimary, "创建", "start", "启动 worker",

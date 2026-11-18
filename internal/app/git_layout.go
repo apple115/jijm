@@ -52,6 +52,20 @@ func gitNavButton(c *ui.Context, ic *ui.SVG, label, text string, count int, sele
 // under the commit's own graph cell.
 const gitChevronWidth float32 = 12
 
+// gitLogRowGap is the air between the disclosure cell, the graph, the hash
+// and the subject. The connector rows repeat it so their glyphs sit under
+// the row's own graph cell.
+const gitLogRowGap float32 = 6
+
+// gitLogRowInset is the row's own left inset: one step of paper in, so a
+// hovered or open row reads as a card laid on the page rather than a band
+// across it.
+const gitLogRowInset float32 = 6
+
+// gitChevronLead is the x where a connector line's glyphs start: the row's
+// inset, the disclosure cell and the row's gap, in that order.
+const gitChevronLead = gitLogRowInset + gitChevronWidth + gitLogRowGap
+
 // gitChevron is the disclosure mark of a row with an inline patch: right
 // while closed, down while open.
 func gitChevron(c *ui.Context, open bool, color ui.Color) {
@@ -62,54 +76,72 @@ func gitChevron(c *ui.Context, open bool, color ui.Color) {
 	ui.Icon(c, ic).FontSize(10).TextColor(color).Width(gitChevronWidth).Shrink(0)
 }
 
-// The graph cells are emitted by Git, including merge/fork connector rows.
-// No relation is inferred from the visible page or its order.
+// gitHistoryRows is the history page: one 36 DIP row per commit, the tree
+// drawn in its gutter (git_graph.go), a day's caption above the first commit
+// of each day, and the selected commit's patch opening under its own row.
 func (a *App) gitHistoryRows(c *ui.Context) {
 	t := c.Theme()
 	now := time.Now()
-	graphWidth := float32(0)
-	for _, commit := range a.git.data.Log.Commits {
-		graphWidth = max(graphWidth, float32(len(commit.Graph))*7.3)
-		for _, line := range strings.Split(commit.GraphAfter, "\n") {
-			graphWidth = max(graphWidth, float32(len(line))*7.3)
-		}
-	}
-	// The page above already scrolls: the commits and their patches are one
-	// full-width column, each patch opening under its own row.
+	commits := a.git.data.Log.Commits
+	rows := gitGraphLayout(commits)
+	graphWidth := gitGraphWidth(rows)
 	ui.Column(c).FillWidth().Children(func() {
-		for _, commit := range a.git.data.Log.Commits {
-			// The row and Git's own connector lines must share one line
-			// height; a taller row leaves gaps the pipe glyphs cannot bridge.
+		lastDay := ""
+		for i, commit := range commits {
 			open := commit.Hash == a.git.selectedCommit.Hash
-			row := ui.ButtonBase(c).FillWidth().Gap(5).Padding(0).Label("commit " + commit.Hash).
+			// A day's caption groups the page without cutting a lane: the
+			// lanes above stop at it and resume under it, as a new page of
+			// the same list.
+			if day := commitDayLabel(commit.Time, now); day != "" && day != lastDay {
+				gitDayCaption(c, day)
+				lastDay = day
+			}
+			kind := gitNodePlain
+			switch {
+			case i == 0:
+				kind = gitNodeHead
+			case len(strings.Fields(commit.Parents)) > 1:
+				kind = gitNodeMerge
+			}
+			hovered := false
+			row := ui.ButtonBase(c).FillWidth().Height(gitLogRowHeight).Gap(gitLogRowGap).
+				Padding(0, gitLogRowInset).Radius(6).AlignItems(ui.Center).
+				Label("commit " + commit.Hash).
 				Tooltip(commit.Hash + "\n" + commitTimeTip(commit) + "\n" + commit.Parents).Children(func() {
-				gitChevron(c, open, t.TextMuted)
-				ui.Text(c, commit.Graph).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().Width(graphWidth).Shrink(0).TextColor(t.Text)
-				ui.Text(c, commit.Short).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().TextColor(t.TextMuted).Shrink(0)
-				ui.Text(c, commit.Subject).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(commit.Subject)
-				ui.Text(c, commit.Author).FontSize(textSize(textInterface, 0)).SingleLine().MaxWidth(64).TextColor(t.TextMuted).Tooltip(gitAuthor(commit))
-				ui.Text(c, relativeTime(commit.Time, now)).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(t.TextMuted).Shrink(0)
+				gitChevron(c, open, inkTertiaryColor(t))
+				gitGraphCell(c, rows[i], graphWidth, gitLogRowHeight, kind, &hovered)
+				ui.Text(c, commit.Short).Font("monospace").FontSize(textSize(textCode, -1)).SingleLine().
+					TextColor(inkTertiaryColor(t)).Shrink(0)
+				ui.Text(c, commit.Subject).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).
+					TextColor(t.Text).Tooltip(commit.Subject)
+				ui.Text(c, relativeTime(commit.Time, now)).Font("monospace").
+					FontSize(textSize(textCode, -1)).SingleLine().TextColor(inkTertiaryColor(t)).Shrink(0)
 			})
-			if open {
+			switch {
+			case open:
+				row.Background(t.SurfacePressed)
+			case row.Hovered():
+				hovered = true
 				row.Background(t.SurfaceHover)
 			}
 			if row.Clicked() {
 				a.selectGitCommit(commit)
 			}
-			for _, line := range strings.Split(strings.TrimSuffix(commit.GraphAfter, "\n"), "\n") {
-				if line != "" {
-					// The disclosure cell is reserved here too, so the
-					// connector glyphs sit under the row's graph glyphs.
-					ui.Row(c).FillWidth().Children(func() {
-						ui.Box(c).Width(gitChevronWidth + 5).Shrink(0)
-						ui.Text(c, line).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().TextColor(t.Text)
-					})
-				}
-			}
 			if open {
 				a.gitCommitInlinePatch(c, commit)
 			}
 		}
+	})
+}
+
+// gitDayCaption is a group's one label: the day, in the section-caption
+// step, on the page's paper and never inside a card.
+func gitDayCaption(c *ui.Context, label string) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Height(gitDayCapHeight).Padding(0, gitLogRowInset).
+		AlignItems(ui.End).Label("git day " + label).Children(func() {
+		ui.Text(c, label).FontSize(textSize(textInterface, -2)).FontWeight(600).
+			TextColor(inkTertiaryColor(t)).SingleLine()
 	})
 }
 

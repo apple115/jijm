@@ -31,40 +31,31 @@ type updateCheckState struct {
 	err       string // why the last check failed
 }
 
-// updatePane is the sidebar's update entry: the version this build runs and
-// a click that checks for updates, then the last check's outcome inline. It
-// asks Enabled only when clicked, so drawing a frame never probes the
-// install location, and a build without an update feed says so instead of
-// opening an empty update window.
-func (a *App) updatePane(c *ui.Context) {
+// updatePane is the sidebar footer's version entry: the version this build
+// runs and a click that checks for updates. The check's outcome lives on the
+// footer (sidebarFooter), which keeps a failure and its retry visible
+// instead of fading like a toast. It asks Enabled only when clicked, so
+// drawing a frame never probes the install location, and a build without an
+// update feed says so instead of opening an empty update window.
+func (a *App) updatePane(c *ui.Context, st *updateCheckState, version string) ui.Element {
 	t := c.Theme()
-	version := a.runningVersion()
-	// The sidebar is 59 DIP at a 380 DIP window, where two icons and the
-	// version do not fit. The version alone still names the entry there.
+	// The sidebar is 59 DIP at a 380 DIP window, where the version does not
+	// fit; the mark alone still names the entry there.
 	narrow := a.sidebarWidth < 100
-	padding, gap := float32(14), float32(8)
-	if narrow {
-		padding, gap = 6, 4
-	}
-	b := ui.ButtonBase(c).FillWidth().Padding(8, padding).Gap(gap).
-		Label("check for updates").
+	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("check for updates").
 		Tooltip("检查更新 · 当前版本 " + version)
-	// The check's outcome follows the entry across frames, which keeps a
-	// failure and its retry visible instead of fading like a toast.
-	st := ui.Local[updateCheckState](b, "update check", func() updateCheckState {
-		return updateCheckState{}
-	})
 	b.Children(func() {
 		if narrow {
 			ui.Icon(c, iconDownload).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, version).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-				SingleLine().MinWidth(0).Grow(1)
 			return
 		}
-		ui.Icon(c, iconDownload).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, version).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-			SingleLine().MinWidth(0).Grow(1)
-		ui.Icon(c, iconRefresh).FontSize(11).TextColor(t.TextMuted)
+		// The design prints the version as plain mono ink at the footer's
+		// right edge; an available update is the one trailing mark.
+		ui.Text(c, version).Font("monospace").FontSize(textSize(textCode, -1)).
+			TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+		if st != nil && st.available != "" {
+			ui.Icon(c, iconDownload).FontSize(10).TextColor(t.Accent)
+		}
 	})
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
@@ -72,7 +63,7 @@ func (a *App) updatePane(c *ui.Context) {
 	if b.Clicked() && st != nil && !st.checking {
 		a.checkUpdates(st)
 	}
-	a.updateStatusRow(c, st, narrow, version)
+	return b
 }
 
 // updateStatusRow is the persistent result of the last check: checking,

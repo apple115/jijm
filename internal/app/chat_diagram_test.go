@@ -259,7 +259,7 @@ func TestChatDiagramLRUEvicts(t *testing.T) {
 // new pane; with max 2 the old one is evicted.
 func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
-	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 900)
+	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 600)
 	f.app.diagrams.max = 2
 	f.tester.Frame()
 	f.pump(t)
@@ -274,7 +274,9 @@ func TestChatDiagramThemeAndWidthKeys(t *testing.T) {
 		t.Fatalf("dark theme made %d panes, want 2", got)
 	}
 
-	f.tester.SetSize(1200, 700)
+	// The chat column is capped at chatContentWidth, so the resize has to
+	// happen below that cap for the width bucket to change at all.
+	f.tester.SetSize(700, 700)
 	f.tester.Frame()
 	f.pump(t)
 	if got := f.paneCount(); got != 3 {
@@ -394,7 +396,7 @@ func TestChatDiagramDestroy(t *testing.T) {
 // afterwards.
 func TestChatDiagramDropCancelsPending(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
-	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 900)
+	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 600)
 	f.tester.Frame()
 	f.app.dropChatDiagrams("chat-1")
 	f.pump(t)
@@ -408,7 +410,7 @@ func TestChatDiagramDropCancelsPending(t *testing.T) {
 
 func TestChatDiagramStopDestroys(t *testing.T) {
 	text := mermaidFence("flowchart TD\n A-->B")
-	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 900)
+	f := newDiagramFixture(t, []string{text}, []string{"as:1"}, 600)
 	f.tester.Frame()
 	f.pump(t)
 	f.app.stopDiagrams()

@@ -149,12 +149,12 @@ func TestSidebarUXEmptyFilterKeepsArrowKeys(t *testing.T) {
 func TestSidebarUXSectionLabelsAndCounts(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	for _, text := range []string{"项目", "会话"} {
+	for _, text := range []string{"PROJECTS", "CHATS"} {
 		if !tt.HasText(text) {
 			t.Fatalf("section label %q missing: %q", text, tt.Texts())
 		}
 	}
-	for _, label := range []string{"project section icon", "chats section"} {
+	for _, label := range []string{"project section row", "chats section row"} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
 		}
@@ -291,30 +291,33 @@ func TestSidebarUXStatusWordsAreChinese(t *testing.T) {
 func TestSidebarUXRowsShareGeometry(t *testing.T) {
 	_, tt, _, _ := sidebarUXFixture(t)
 	tt.Frame()
-	for _, label := range []string{
-		"project section row", "chats section row",
-		"sidebar project jijm", "chat row alpha",
+	for _, row := range []struct {
+		label string
+		want  float32
+	}{
+		{"project section row", sidebarSectionHeight},
+		{"chats section row", sidebarSectionHeight},
+		{"sidebar project jijm", sidebarProjectRowHeight},
+		{"chat row alpha", sidebarRowHeight},
 	} {
-		r := requireSidebarRect(t, tt, label)
-		if math.Abs(float64(r.H-sidebarRowHeight)) > 0.01 {
-			t.Fatalf("%s height = %v, want %v", label, r.H, sidebarRowHeight)
+		r := requireSidebarRect(t, tt, row.label)
+		if math.Abs(float64(r.H-row.want)) > 0.01 {
+			t.Fatalf("%s height = %v, want %v", row.label, r.H, row.want)
 		}
 	}
-	for _, label := range []string{
-		"project section icon", "chats section",
-		"chat working alpha",
-	} {
-		r := requireSidebarRect(t, tt, label)
-		if r.W != sidebarIconCell || r.H != sidebarIconCell {
-			t.Fatalf("%s = %vx%v, want %vx%v", label, r.W, r.H, sidebarIconCell, sidebarIconCell)
-		}
+	// The section caps share one left edge; the design insets a chat row's
+	// content two DIP past it, and the working glyph keeps its own icon cell
+	// on that line.
+	base := requireSidebarRect(t, tt, "PROJECTS").X
+	if x := requireSidebarRect(t, tt, "CHATS").X; x != base {
+		t.Fatalf("chats cap starts at %.1f, projects cap at %.1f", x, base)
 	}
-	base := requireSidebarRect(t, tt, "project section icon").X
-	for _, label := range []string{"chats section",
-		"chat working alpha"} {
-		if x := requireSidebarRect(t, tt, label).X; x != base {
-			t.Fatalf("%s starts at %.1f, project section at %.1f", label, x, base)
-		}
+	working := requireSidebarRect(t, tt, "chat working alpha")
+	if working.W != sidebarIconCell || working.H != sidebarIconCell {
+		t.Fatalf("working glyph = %vx%v, want %vx%v", working.W, working.H, sidebarIconCell, sidebarIconCell)
+	}
+	if working.X != base+2 {
+		t.Fatalf("working glyph starts at %.1f, the caps at %.1f, want the 2 DIP row inset", working.X, base)
 	}
 }
 

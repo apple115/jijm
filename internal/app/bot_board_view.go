@@ -30,10 +30,6 @@ const (
 	// aligned across groups; the title takes the rest.
 	botBoardStatusWidth   float32 = 112
 	botBoardActivityWidth float32 = 38
-	// sidebarBotRowHeight is one project bot row in the top-level Bots
-	// section. It is taller than a chat row because it carries the bot's name
-	// and the project · status line as one entry.
-	sidebarBotRowHeight float32 = 44
 )
 
 // activeBotChat is the project bot's own chat when it is the one on screen.
@@ -415,19 +411,14 @@ func (a *App) sidebarBotEntries() []sidebarBotEntry {
 // height with 项目 and 会话, so the three read as one list.
 func (a *App) sidebarBotsSection(c *ui.Context, entries []sidebarBotEntry) {
 	t := c.Theme()
-	var mark sidebarGlyphLayers
-	count := len(entries)
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Padding(0, 8).Gap(6).
-		AlignItems(ui.Center).Shrink(0).Label("bots section row").Children(func() {
-		mark = sidebarGlyph(c, sbSectionBots, 14, sidebarIconCell, t.TextMuted,
-			"bots section", "项目 bot")
-		ui.Text(c, "Bots").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
-			SingleLine().Tooltip("每个项目一个 bot")
-		ui.Text(c, fmt.Sprint(count)).Label("bots count " + fmt.Sprint(count)).
-			FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-			Tooltip(fmt.Sprintf("%d 个项目 bot", count))
+	// The design's section caption: one uppercase word in the quietest ink
+	// on a 22 DIP row; the total lives in the segmented control above.
+	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
+		AlignItems(ui.Center).Shrink(0).Label("bots section row").
+		Tooltip(fmt.Sprintf("每个项目一个 bot · 共 %d 个", len(entries))).Children(func() {
+		ui.Text(c, "BOTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
+			TextColor(inkTertiaryColor(t)).SingleLine().Tooltip("每个项目一个 bot")
 	})
-	mark.fade(row, "section-mark", row.Hovered())
 	for _, entry := range entries {
 		a.sidebarBotRow(c, entry.project, entry.name, entry.chat)
 	}
@@ -470,36 +461,82 @@ func (a *App) sidebarBotRow(c *ui.Context, project Project, name string, chat *c
 	if status != "" {
 		tip += "\n状态：" + status
 	}
+	// One line, like a session: the state dot, the bot's name, and one word
+	// at the right edge while it is not idle. No card, no border and no
+	// second line — the bot is a peer of a conversation, not a panel.
 	b := ui.ButtonBase(c).FillWidth().Height(sidebarBotRowHeight).Padding(0, 8).
 		Radius(6).Gap(8).Label("bot entry " + entryID).Tooltip(tip).Children(func() {
-		ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).
-			Label("bot entry icon " + entryID)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-			ui.Text(c, name).Label("bot entry name " + entryID + " " + name).
-				FontSize(textSize(textInterface, 0)).FontWeight(600).
-				TextColor(t.Text).SingleLine().MinWidth(0)
-			if subtitle != "" {
-				ui.Text(c, subtitle).Label("bot entry subtitle " + entryID + " " + subtitle).
-					FontSize(textSize(textInterface, -1)).
-					TextColor(a.chatStatusSubtitleColor(t, status)).SingleLine().Tooltip(subtitle)
-			}
-		})
+		a.sidebarStateDot(c, chat, "bot entry dot "+entryID)
+		ui.Text(c, name).Label("bot entry name " + entryID + " " + name).
+			FontSize(textSize(textInterface, 0)).FontWeight(500).
+			TextColor(t.Text).SingleLine().Grow(1).MinWidth(0)
+		if word, color := a.sidebarStateWord(t, chat); word != "" {
+			ui.Text(c, word).Label("bot entry state " + entryID + " " + word).
+				FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine().Shrink(0)
+		}
 	})
-	b.BorderWidth(0.5).BorderColor(t.Border)
-	if active {
-		b.Background(t.SurfaceHover)
-	} else {
-		b.Background(raisedSurface(t))
-	}
-	if chat != nil && state.navAt(sidebarNavItem{chatID: chat.meta.ID}) {
-		b.BorderColor(t.Accent)
-	}
-	if b.Hovered() {
+	switch {
+	case active:
+		b.Background(t.SurfacePressed)
+	case b.Hovered():
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() {
 		a.openProjectBot(projectID)
 	}
+}
+
+// sidebarStateDot is the row's leading 6 DIP state mark: the one glyph the
+// sidebar keeps. Crimson while the chat runs or waits on a person, jade when
+// a host is reachable and the row is only a record, and the idle grey
+// otherwise — the design's three dots.
+func (a *App) sidebarStateDot(c *ui.Context, chat *chatState, label string) {
+	t := c.Theme()
+	color, tip := inkTertiaryColor(t), "空闲"
+	if chat != nil {
+		activity, run := a.chatActivityFor(chat)
+		switch {
+		case activity == chatRowQuestion:
+			color, tip = t.Danger, "需要你回答"
+		case activity == chatRowApproval:
+			color, tip = t.Danger, "等待批准"
+		case activity == chatRowBlocked:
+			if detail := runDetail(run); detail != "" {
+				tip = detail
+			} else {
+				tip = "worker 被阻塞"
+			}
+			color = t.Danger
+		case activity == chatRowWorking || a.remoteChatWorking(chat) || chat.orchWorking:
+			color, tip = t.Danger, "运行中"
+		default:
+			if tip2, lost := chatOrchAlert(chat); lost {
+				color, tip = t.Danger, tip2
+			}
+		}
+	}
+	ui.Box(c).Width(6).Height(6).Radius(3).Shrink(0).Background(color).
+		Label(label).Tooltip(tip)
+}
+
+// sidebarStateWord is the one word a bot row prints at its right edge: none
+// while it is idle, because an idle row says so by saying nothing.
+func (a *App) sidebarStateWord(t *ui.Theme, chat *chatState) (string, ui.Color) {
+	if chat == nil {
+		return "", ui.Transparent
+	}
+	activity, _ := a.chatActivityFor(chat)
+	switch {
+	case activity == chatRowQuestion:
+		return "需要回答", t.Danger
+	case activity == chatRowApproval:
+		return "等待批准", t.Danger
+	case activity == chatRowBlocked:
+		return "被阻塞", t.Danger
+	case activity == chatRowWorking || a.remoteChatWorking(chat) || chat.orchWorking:
+		return "运行中", t.Danger
+	}
+	return "", ui.Transparent
 }
 
 // openProjectBot opens the project's bot chat, creating it first when the

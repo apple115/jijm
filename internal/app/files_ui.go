@@ -46,8 +46,10 @@ func filesIconButtonReason(c *ui.Context, ic *ui.SVG, label, tip, reason string,
 // than a solid fill, as the calm artboard selects files. The row's own text
 // and glyphs take the real accent.
 func filesListAppearance(t *ui.Theme) *ui.Theme {
+	// The list's chosen row is the selected step of paper, as everywhere
+	// else: no tint, no hue.
 	soft := *t
-	soft.Accent = t.Accent.Alpha(0.11)
+	soft.Accent = t.SurfacePressed
 	soft.AccentText = t.Text
 	return &soft
 }
@@ -84,12 +86,9 @@ func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
 	}
 	chevColor := t.TextMuted
 	if selected {
-		iconColor, chevColor = t.Accent, t.Accent
+		nameColor = t.Text
 	}
-	ui.Row(c).FillWidth().Height(30).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
-		if selected {
-			ui.Box(c).Width(2).FillHeight().Background(t.Accent).Shrink(0)
-		}
+	ui.Row(c).FillWidth().Height(rowHeightList).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
 		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, ic).FontSize(14).TextColor(iconColor).Shrink(0)
 			ui.Text(c, row.name).FontSize(textSize(textInterface, 1)).SingleLine().TextColor(nameColor).

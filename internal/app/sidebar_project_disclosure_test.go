@@ -16,8 +16,8 @@ func TestSidebarProjectDisclosureFoldsWithoutSelecting(t *testing.T) {
 	if fold.X+fold.W > name.X+0.5 {
 		t.Fatalf("disclosure %+v is not left of the project name %+v", fold, name)
 	}
-	if fold.W != sidebarIconCell {
-		t.Fatalf("disclosure width = %.1f, want the icon cell %.1f", fold.W, sidebarIconCell)
+	if fold.W != sidebarDisclosureWidth {
+		t.Fatalf("disclosure width = %.1f, want the design cell %.1f", fold.W, sidebarDisclosureWidth)
 	}
 	if !tt.HasText("chat row alpha") {
 		t.Fatalf("projects start folded: %q", tt.Texts())

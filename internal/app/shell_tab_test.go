@@ -105,15 +105,15 @@ func collapseShellTab(t *testing.T, tt *ui.Tester) {
 
 // TestChatHeaderHoldsTwoPeerTabs pins the header composition: the title,
 // its divider, the 对话 and 本地 peers, then the existing actions, all in
-// the same 36 DIP band.
+// the same 42 DIP band.
 func TestChatHeaderHoldsTwoPeerTabs(t *testing.T) {
 	h, tt := shellTabFixture(t)
 	a := h.app
 	tt.Frame()
 
 	header, ok := tt.Find("chat header")
-	if !ok || header.H != chatHeaderHeight || chatHeaderHeight != 36 {
-		t.Fatalf("chat header = %+v, want 36 high: %q", header, tt.Texts())
+	if !ok || header.H != chatHeaderHeight || chatHeaderHeight != 42 {
+		t.Fatalf("chat header = %+v, want 42 high: %q", header, tt.Texts())
 	}
 	requireHeaderTabs(t, tt, false)
 	chatTab, ok := tt.Find("对话")

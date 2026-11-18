@@ -453,16 +453,11 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	entry := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
 	projects := requireSidebarRect(t, tt, "project section row")
 	work := requireSidebarRect(t, tt, "chat row "+running.meta.Title)
-	if !tt.HasText("Bots") {
+	if !tt.HasText("BOTS") {
 		t.Fatalf("the Bots section has no label: %q", tt.Texts())
 	}
-	if header.H != sidebarRowHeight {
-		t.Fatalf("Bots header height = %.1f, want %.0f", header.H, sidebarRowHeight)
-	}
-	mark := requireSidebarRect(t, tt, "bots section")
-	projectMark := requireSidebarRect(t, tt, "project section icon")
-	if mark.X != projectMark.X || mark.W != sidebarIconCell || mark.H != sidebarIconCell {
-		t.Fatalf("Bots mark %+v does not share the project mark slot %+v", mark, projectMark)
+	if header.H != sidebarSectionHeight {
+		t.Fatalf("Bots header height = %.1f, want %.0f", header.H, sidebarSectionHeight)
 	}
 	if entry.Y < header.Y+header.H-1 || entry.Y+entry.H > projects.Y+1 {
 		t.Fatalf("bot entry %+v is not between the Bots header %+v and 项目 %+v",
@@ -471,21 +466,20 @@ func TestSidebarBotsSectionListsProjectBots(t *testing.T) {
 	if work.Y <= entry.Y {
 		t.Fatalf("work chat %+v is not below the Bots section entry %+v", work, entry)
 	}
-	if _, ok := tt.Find("bots count 1"); !ok {
-		t.Fatalf("the Bots header does not count its one bot: %q", tt.Texts())
+	// The total moved from the section caption into the segmented control.
+	if !tt.HasText("Bots 1") {
+		t.Fatalf("the Bots total is not in the segmented control: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("bot entry name " + bot.meta.ID + " Bot"); !ok {
 		t.Fatalf("the bot entry does not show the record's name: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bot entry icon " + bot.meta.ID); !ok {
-		t.Fatal("the bot entry has no bot glyph")
+	// The row's only glyph is its 6 DIP state dot; a second line would make
+	// it a card, which the design keeps for the transcript, not the sidebar.
+	if _, ok := tt.Find("bot entry dot " + bot.meta.ID); !ok {
+		t.Fatal("the bot entry has no state dot")
 	}
-	subtitle, ok := tt.Find("bot entry subtitle " + bot.meta.ID + " jijm · 空闲")
-	if !ok {
-		t.Fatalf("the bot entry does not identify its project and status: %q", tt.Texts())
-	}
-	if subtitle.Y < entry.Y || subtitle.Y+subtitle.H > entry.Y+entry.H {
-		t.Fatalf("bot subtitle %+v is clipped by its row %+v", subtitle, entry)
+	if _, ok := tt.Find("bot entry subtitle " + bot.meta.ID + " jijm · 空闲"); ok {
+		t.Fatal("the idle bot entry still prints a second line")
 	}
 	if _, ok := tt.Find("bot section p1"); ok {
 		t.Fatal("the project group still draws its old Bot area")
@@ -512,11 +506,13 @@ func TestSidebarBotsListsEveryLoadedProject(t *testing.T) {
 	if _, ok := tt.Find("bot entry p2"); !ok {
 		t.Fatalf("a loaded project without a bot chat has no Bots row: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bot entry subtitle p2 docs"); !ok {
+	// A bot row is one line: the name is the project when no chat exists
+	// yet, and the project itself lives in the row's tooltip.
+	if !tt.HasText("docs") {
 		t.Fatalf("the unopened bot row does not name its project: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bots count 2"); !ok {
-		t.Fatalf("the Bots header does not count both projects: %q", tt.Texts())
+	if !tt.HasText("Bots 2") {
+		t.Fatalf("the segmented control does not count both projects: %q", tt.Texts())
 	}
 }
 
@@ -534,7 +530,7 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 		if _, ok := tt.Find("bot entry " + bot.meta.ID); !ok {
 			t.Fatalf("filter %q hid its bot: %q", query, tt.Texts())
 		}
-		if _, ok := tt.Find("bots count 1"); !ok {
+		if !tt.HasText("Bots 1") {
 			t.Fatalf("filter %q lost the Bots count: %q", query, tt.Texts())
 		}
 	}
@@ -554,8 +550,8 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 	if _, ok := tt.Find("bot entry " + bot.meta.ID); ok {
 		t.Fatalf("the unmatched filter kept the bot row: %q", tt.Texts())
 	}
-	if _, ok := tt.Find("bots count 0"); !ok {
-		t.Fatalf("the empty Bots header does not count zero: %q", tt.Texts())
+	if !tt.HasText("Bots 0") {
+		t.Fatalf("the segmented control does not count zero: %q", tt.Texts())
 	}
 
 	a.sidebarFilter = ""
@@ -582,8 +578,8 @@ func TestSidebarBotsFilterClickAndNavOrder(t *testing.T) {
 }
 
 // TestSidebarBotsRowHighlightsItsActiveChat pins the active fill: the bot row
-// sits on the raised surface while its chat is elsewhere, and takes the same
-// hover fill a chosen chat uses once that chat is active.
+// sits flat on the sidebar's paper while its chat is elsewhere, and takes the
+// selected step of paper once that chat is active.
 func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	a, tt, bot, running, _, _ := botSurfaceFixture(t)
 	a.loadActiveMirror(running)
@@ -591,17 +587,17 @@ func TestSidebarBotsRowHighlightsItsActiveChat(t *testing.T) {
 	tt.Frame()
 
 	row := requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
-	rest := raisedSurface(sidebarAppearance(lightAppearance))
+	rest := sidebarAppearance(lightAppearance).Background
 	if px := sidebarPixel(tt, row); !sidebarSameColor(px, rest) {
-		t.Fatalf("inactive Bots row fill = %v, want the raised surface %v", px, rest)
+		t.Fatalf("inactive Bots row fill = %v, want the sidebar paper %v", px, rest)
 	}
 	if err := tt.Click("bot entry " + bot.meta.ID); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	row = requireSidebarRect(t, tt, "bot entry "+bot.meta.ID)
-	if px := sidebarPixel(tt, row); !sidebarSameColor(px, lightAppearance.SurfaceHover) {
-		t.Fatalf("active Bots row fill = %v, want the selection fill %v", px, lightAppearance.SurfaceHover)
+	if px := sidebarPixel(tt, row); !sidebarSameColor(px, lightAppearance.SurfacePressed) {
+		t.Fatalf("active Bots row fill = %v, want the selected paper %v", px, lightAppearance.SurfacePressed)
 	}
 }
 
@@ -622,30 +618,38 @@ func TestBotEntryNamePrefersRecordThenChat(t *testing.T) {
 	}
 }
 
-// TestSidebarChatRowsCarryStatusSubtitle pins the second sidebar surface: each
-// work chat row shows the same deterministic status the board shows.
-func TestSidebarChatRowsCarryStatusSubtitle(t *testing.T) {
+// TestSidebarChatRowsStayOneLine pins the session row as the design draws
+// it: one line — the title, and the age at the far edge — with the state on
+// the leading dot and in the tooltip rather than a second line of prose.
+func TestSidebarChatRowsStayOneLine(t *testing.T) {
 	_, tt, _, running, waiting, done := botSurfaceFixture(t)
 
-	for _, sample := range []struct {
-		chat   *chatState
-		status string
-	}{
-		{running, "进行中"},
-		{waiting, "等你批准"},
-		{done, "完成"},
-	} {
-		label := "chat subtitle " + sample.chat.meta.ID + " " + sample.status
-		subtitle, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("chat %q has no status subtitle %q: %q",
-				sample.chat.meta.Title, sample.status, tt.Texts())
+	for _, chat := range []*chatState{running, waiting, done} {
+		row := requireSidebarRect(t, tt, "chat row "+chat.meta.Title)
+		if row.H != sidebarRowHeight {
+			t.Fatalf("chat %q row = %+v, want one %v DIP line",
+				chat.meta.Title, row, sidebarRowHeight)
 		}
-		row := requireSidebarRect(t, tt, "chat row "+sample.chat.meta.Title)
-		if subtitle.Y < row.Y || subtitle.Y+subtitle.H > row.Y+row.H {
-			t.Fatalf("chat %q subtitle %+v is clipped by its row %+v",
-				sample.chat.meta.Title, subtitle, row)
+		if subtitle, ok := tt.Find("chat subtitle " + chat.meta.ID); ok {
+			t.Fatalf("chat %q still prints a second line: %+v", chat.meta.Title, subtitle)
 		}
+	}
+	// The state is not lost: the running row spins, and a waiting one keeps
+	// the attention dot the header and the board use.
+	if _, ok := tt.Find("chat working " + running.meta.Title); !ok {
+		t.Fatalf("the running row lost its state: %q", tt.Texts())
+	}
+	attention := false
+	for _, text := range tt.Texts() {
+		if strings.HasPrefix(text, "chat needs answer ") ||
+			strings.HasPrefix(text, "chat needs approval ") ||
+			strings.HasPrefix(text, "chat blocked ") {
+			attention = true
+			break
+		}
+	}
+	if !attention {
+		t.Fatalf("the waiting row lost its attention dot: %q", tt.Texts())
 	}
 }
 

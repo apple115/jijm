@@ -1287,7 +1287,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	add, del := gitStatCounts(a.git.data.Stat.Text)
 	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(5).
 		Height(inspectorHeaderHeight).Padding(0, 10).AlignItems(ui.Center).
-		Background(raisedSurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
+		Background(inspectorSurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 		Children(func() {
 			a.gitBranchTrack(c)
 			if st.Ahead > 0 {
@@ -1496,7 +1496,7 @@ func (a *App) gitMoreWorktrees(c *ui.Context, busy bool) {
 // menu before the action runs so a dialog never opens under the popover.
 func (a *App) gitMoreRow(c *ui.Context, ic *ui.SVG, label, text, tip string, disabled bool, fn func()) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(4).Gap(8).
+	b := ui.ButtonBase(c).FillWidth().Height(rowHeightList).Padding(0, 8).Radius(6).Gap(8).
 		Label(label).Tooltip(tip).Disabled(disabled)
 	b.Children(func() {
 		ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted).Shrink(0)
@@ -2562,9 +2562,9 @@ func (a *App) gitCommitDialog(c *ui.Context) {
 	staged := a.stagedGitEntries()
 	ui.DialogBase(c, &a.git.commitOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(440), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git commit dialog")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2609,7 +2609,7 @@ func (a *App) gitCommitDialog(c *ui.Context) {
 					}
 				})
 			}
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git commit", "关闭并保留信息",
 					false, func() { a.git.commitOpen = false })
 				actionButton(c, actionPrimary, "提交", "confirm git commit", "提交已暂存的改动",
@@ -2630,9 +2630,9 @@ func (a *App) gitStashConfirmDialog(c *ui.Context) {
 	t := c.Theme()
 	ui.DialogBase(c, &a.git.stashConfirm, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(380), w-32)).MaxHeight(min(float32(260), h-32)).
-			Padding(18).Gap(12).Radius(12).Background(t.Background).
+			Padding(18).Gap(12).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git stash confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2642,7 +2642,7 @@ func (a *App) gitStashConfirmDialog(c *ui.Context) {
 			})
 			ui.Text(c, "把当前未提交的已跟踪改动收进 stash？未跟踪文件不会包含在内。").
 				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git stash", "保留工作区",
 					false, func() { a.git.stashConfirm = false }).AutoFocus()
 				actionButton(c, actionPrimary, "收进 stash", "confirm git stash",
@@ -2662,9 +2662,9 @@ func (a *App) gitDiscardConfirmDialog(c *ui.Context) {
 	t := c.Theme()
 	ui.DialogBase(c, &a.git.discardConfirm, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(280), h-32)).
-			Padding(18).Gap(12).Radius(12).Background(t.Background).
+			Padding(18).Gap(12).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git discard confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2676,7 +2676,7 @@ func (a *App) gitDiscardConfirmDialog(c *ui.Context) {
 				Selectable().FillWidth().Tooltip(path)
 			ui.Text(c, "将丢弃该文件在工作区中的修改，已暂存的内容不受影响。此操作无法撤销。").
 				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth()
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git discard", "保留修改",
 					false, func() {
 						a.git.discardConfirm = false
@@ -2700,9 +2700,9 @@ func (a *App) gitPullConfirmDialog(c *ui.Context) {
 	branch := a.gitBranchName()
 	ui.DialogBase(c, &a.git.pullConfirm, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(280), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git pull confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2718,7 +2718,7 @@ func (a *App) gitPullConfirmDialog(c *ui.Context) {
 				TextColor(t.TextMuted).FillWidth()
 			ui.Text(c, "仅快进，分叉时需手动处理。").FontSize(textSize(textInterface, 0)).
 				TextColor(t.TextMuted).FillWidth().Tooltip("git pull --ff-only")
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git pull", "保留工作区",
 					false, func() { a.git.pullConfirm = false }).AutoFocus()
 				actionButton(c, actionPrimary, "拉取", "confirm git pull",
@@ -2739,9 +2739,9 @@ func (a *App) gitPushConfirmDialog(c *ui.Context) {
 	branch, upstream := a.gitBranchName(), a.gitUpstreamName()
 	ui.DialogBase(c, &a.git.pushConfirm, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(280), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git push confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2760,7 +2760,7 @@ func (a *App) gitPushConfirmDialog(c *ui.Context) {
 				ui.Text(c, "当前分支没有 upstream，git 会拒绝并给出提示。").FontSize(textSize(textInterface, 0)).
 					TextColor(t.TextMuted).FillWidth()
 			}
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git push", "不推送",
 					false, func() { a.git.pushConfirm = false }).AutoFocus()
 				actionButton(c, actionPrimary, "推送", "confirm git push",
@@ -2795,9 +2795,9 @@ func (a *App) gitBranchCreateDialog(c *ui.Context) {
 	t := c.Theme()
 	ui.DialogBase(c, &a.git.branchCreateOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(320), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git branch create dialog")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2826,7 +2826,7 @@ func (a *App) gitBranchCreateDialog(c *ui.Context) {
 				}
 			})
 			gitWriteErrorLines(c, a.git.branchCreateErr)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git branch create",
 					"关闭并保留当前分支", false, func() {
 						a.git.branchCreateOpen = false
@@ -2852,9 +2852,9 @@ func (a *App) gitBranchDeleteDialog(c *ui.Context) {
 	force := a.git.branchDeleteForce
 	ui.DialogBase(c, &a.git.branchDeleteOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(400), w-32)).MaxHeight(min(float32(400), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git branch delete confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2876,7 +2876,7 @@ func (a *App) gitBranchDeleteDialog(c *ui.Context) {
 					TextColor(t.TextMuted).FillWidth()
 			}
 			gitWriteErrorLines(c, a.git.branchDeleteErr)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git branch delete",
 					"保留分支", false, func() {
 						a.git.branchDeleteOpen = false
@@ -2924,9 +2924,9 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 	path := gitWorktreePathFor(base.cwd, branch)
 	ui.DialogBase(c, &a.git.worktreeCreateOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(460), w-32)).MaxHeight(min(float32(460), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git worktree create dialog")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -3012,7 +3012,7 @@ func (a *App) gitWorktreeCreateDialog(c *ui.Context) {
 			ui.Text(c, pathText).Font("monospace").FontSize(textSize(textCode, -0.5)).TextColor(pathColor).
 				Selectable().FillWidth().Tooltip("路径由仓库目录与分支名自动生成，不可编辑")
 			gitWriteErrorLines(c, a.git.worktreeCreateErr)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git worktree create",
 					"关闭并保留仓库选择", false, func() {
 						a.git.worktreeCreateOpen = false
@@ -3038,9 +3038,9 @@ func (a *App) gitWorktreeRemoveDialog(c *ui.Context) {
 	name := filepath.Base(filepath.Clean(path))
 	ui.DialogBase(c, &a.git.worktreeRemoveOpen, func(back, panel ui.Element) {
 		w, h := c.Size()
-		back.Background(ui.RGBA(0, 0, 0, 0.4))
+		back.Background(dialogScrim(t))
 		panel.Width(min(float32(420), w-32)).MaxHeight(min(float32(400), h-32)).
-			Padding(18).Gap(10).Radius(12).Background(t.Background).
+			Padding(18).Gap(10).Radius(12).Background(raisedSurface(t)).
 			BorderWidth(0.5).BorderColor(t.Border).Label("git worktree remove confirm")
 		panel.Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -3067,7 +3067,7 @@ func (a *App) gitWorktreeRemoveDialog(c *ui.Context) {
 					TextColor(t.TextMuted).FillWidth()
 			}
 			gitWriteErrorLines(c, a.git.worktreeRemoveErr)
-			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel git worktree remove",
 					"保留 worktree", false, func() {
 						a.git.worktreeRemoveOpen = false
@@ -3135,7 +3135,7 @@ func (a *App) gitPanelBody(c *ui.Context) {
 	// surface the shared inspector column paints behind its tabs. One
 	// full-width page serves every inspector width: the change list and the
 	// log open their patches in place instead of splitting the column.
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Background(c.Theme().Background).
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Background(inspectorSurface(c.Theme())).
 		Label("git workspace").
 		Children(func() {
 			a.gitActionNotice(c)
@@ -3352,7 +3352,7 @@ func (a *App) gitChangesView(c *ui.Context) {
 // count for assistive technology while the row itself reads 全部改动.
 func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(7).
+	row := ui.ButtonBase(c).FillWidth().Height(rowHeightList).Padding(0, 8).Radius(6).Gap(7).
 		Label(gitAllChangesText(entries)).Tooltip("全部改动").Children(func() {
 		gitChevron(c, a.git.allChanges, t.TextMuted)
 		ui.Text(c, "全部改动").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
@@ -3360,12 +3360,11 @@ func (a *App) gitAllChangesRow(c *ui.Context, entries []git.Entry) {
 	})
 	switch {
 	case a.git.allChanges:
-		row.Background(gitAccentSoft(t))
-		gitSelectedBar(row, t.Accent)
+		// Chosen is one step of paper, never a hue: the row is where the
+		// eye already is, so it needs no second marker.
+		row.Background(t.SurfacePressed)
 	case row.Hovered():
 		row.Background(t.SurfaceHover)
-	default:
-		row.Background(t.Surface)
 	}
 	if row.Clicked() {
 		a.selectGitAll()
@@ -3386,7 +3385,7 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 		tip = e.Orig + " → " + e.Path
 	}
 	busy := a.git.write.busy || a.git.branchSwitching
-	row := ui.ButtonBase(c).FillWidth().Height(28).Padding(0, 8).Radius(5).Gap(6).
+	row := ui.ButtonBase(c).FillWidth().Height(rowHeightList).Padding(0, 8).Radius(6).Gap(6).
 		Label("git change row " + e.Path).Tooltip(tip)
 	row.Children(func() {
 		gitChevron(c, selected, t.TextMuted)
@@ -3437,8 +3436,7 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 	})
 	switch {
 	case selected:
-		row.Background(gitAccentSoft(t))
-		gitSelectedBar(row, t.Accent)
+		row.Background(t.SurfacePressed)
 	case row.Hovered():
 		row.Background(t.SurfaceHover)
 	}
@@ -3510,13 +3508,6 @@ func gitEntryPathParts(e git.Entry) (dir, name string) {
 		name = orig + " → " + name
 	}
 	return dir, name
-}
-
-// gitSelectedBar draws the chosen row's inset accent edge.
-func gitSelectedBar(row ui.Element, color ui.Color) {
-	row.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, color, 0)
-	})
 }
 
 // gitChangeInlinePatch is one change's patch, opened under its row on a
@@ -3691,11 +3682,11 @@ func gitSectionLabel(section *gitDiffSection, title string) (string, bool) {
 
 // gitSubsurface is the quiet band of an inline patch, a step up from the
 // panel face.
+// gitSubsurface is the card a patch or a commit's band sits on: one step of
+// paper above the inspector's page, so an opened commit reads as a sheet
+// laid on the page rather than a tinted band across it.
 func gitSubsurface(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return t.Surface
-	}
-	return ui.Hex("#fbfbf9")
+	return raisedSurface(t)
 }
 
 // clearGitSelection closes the inline patch and returns the page to its
@@ -3729,15 +3720,6 @@ func gitEntryColor(t *ui.Theme, e git.Entry) ui.Color {
 // says something, the working-tree side otherwise, both when both do.
 func gitEntryMark(e git.Entry) string {
 	return strings.TrimSpace(e.X + e.Y)
-}
-
-// gitAccentSoft is the chosen row's tint: the accent washed over the
-// panel, light or dark.
-func gitAccentSoft(t *ui.Theme) ui.Color {
-	if t.Dark {
-		return ui.RGBA(140, 170, 240, 0.18)
-	}
-	return ui.RGBA(73, 109, 192, 0.09)
 }
 
 // gitAllChangesText is the data text of the whole-tree row: how many
@@ -3991,6 +3973,27 @@ func (a *App) gitLogMore(c *ui.Context, loaded int) {
 		iconButton(c, iconDownload, "load more commits", "加载更多 log", false,
 			a.loadMoreGitLog)
 	})
+}
+
+// commitDayLabel names the day a log row belongs to, so the list can read
+// as dated groups without a caption row between commits: the first commit
+// of a day prints the day where the others print their age. It is data.
+func commitDayLabel(unix int64, now time.Time) string {
+	if unix <= 0 {
+		return ""
+	}
+	at := time.Unix(unix, 0).In(now.Location())
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	day := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, now.Location())
+	switch {
+	case day.Equal(today):
+		return "今天"
+	case day.Equal(today.AddDate(0, 0, -1)):
+		return "昨天"
+	case at.Year() == today.Year():
+		return strconv.Itoa(int(at.Month())) + "月" + strconv.Itoa(at.Day()) + "日"
+	}
+	return at.Format("2006-1-2")
 }
 
 // relativeTime is the compact age of a commit: now, 5m, 3h, 2d, 4w,

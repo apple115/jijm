@@ -3,16 +3,17 @@ package app
 import "github.com/egoist/mygo/ui"
 
 const (
-	chatContentWidth float32 = 720
+	chatContentWidth float32 = 560
 	// bandHeight is the window's one top row: the sidebar's first cell with
 	// the traffic lights and the wordmark, the chat header, and the tool
-	// pane's header all share it.
-	bandHeight float32 = 36
+	// pane's header all share it. It is 42 DIP — the design's header height,
+	// and the band the traffic lights are centered in (see main.go).
+	bandHeight float32 = 42
 	// The calm reading rhythm: a little more air than the dense variant,
 	// enough that a long conversation keeps its structure at a glance.
 	chatHeaderHeight           = bandHeight
-	chatMessageGap     float32 = 18
-	chatMessagePadding float32 = 28
+	chatMessageGap     float32 = 10
+	chatMessagePadding float32 = 20
 	// Machine events hang behind a light guide, inset from the message
 	// column so they read as subordinate log output.
 	chatGuideWidth float32 = 2
@@ -20,22 +21,32 @@ const (
 	// composerBottomInset is the air under the composer block: the input and
 	// its capability line are the last thing in the chat column, so they
 	// keep this much room from the window's bottom edge.
-	composerBottomInset float32 = 12
+	composerBottomInset float32 = 14
 	// inspectorHeaderHeight is the one header row every inspector page
 	// shares, aligned with the chat header at the window's top edge.
-	inspectorHeaderHeight float32 = 36
+	inspectorHeaderHeight float32 = 42
 	// toolRailWidth is the chat pane's floating tool card and the turn
-	// ruler below it: one vertical column at the thread's right edge.
-	toolRailWidth float32 = 30
+	// ruler below it: one vertical column at the thread's right edge. The
+	// design's rail is 44 wide — a 28 DIP glyph with 8 DIP of air on either
+	// side, so the card floats at the seam instead of touching the pane's
+	// border.
+	toolRailWidth float32 = 44
 	// toolRailInset is that column's distance from the pane's edges.
 	toolRailInset float32 = 10
 	// toolRailCardHeight is the floating card's height: ten tools plus the
-	// collapse row, 22 DIP each, one DIP between them, and 4 DIP padding
-	// above and below. The turn ruler starts below it in the same column.
-	toolRailCardHeight float32 = 11*22 + 10*1 + 2*4
+	// collapse row, 28 DIP each, six DIP between them, and 7 DIP padding
+	// above and below (the 1 DIP border on either side makes 44 wide).
+	// The turn ruler starts below it in the same column.
+	toolRailCardHeight float32 = 11*28 + 10*6 + 2*7
 	// chatSearchBarHeight is the search bar's one row; the ruler inside the
 	// list subtracts it so it still starts under the card when the bar is up.
 	chatSearchBarHeight float32 = 40
+	// rowHeightList is one line of a list a person scans: a title, its data
+	// and air above and below, matching the sidebar's own rows.
+	rowHeightList float32 = 32
+	// rowHeightDense is the same row in a picker read as a table — a file
+	// tree, a command catalogue — where more lines matter more than air.
+	rowHeightDense float32 = 28
 )
 
 var (
@@ -43,40 +54,91 @@ var (
 	darkAppearance  = appAppearance(ui.DarkTheme())
 )
 
+// The design's palette: one sheet of paper in three depths, one hairline,
+// and one ink. Colour is reserved for meaning — crimson only for something
+// that runs or something that cannot be undone, jade only for what landed.
+const (
+	paperCanvas    = "#FDFCFA" // canvas: the conversation, the terminal, the document
+	paperInspector = "#F8F6F2" // inspector pages (memory, GitHub, Skills, Git)
+	paperSidebar   = "#F4F2ED" // the sidebar's washi, and the face of a control
+	sandSubtle     = "#EAE7E1" // hover, fields, segmented tracks
+	sandSelected   = "#E5E2DA" // the selected row, the active rail glyph
+	inkPrimary     = "#1F1E1C" // text, and the one filled action
+	inkSecondary   = "#6E6A63" // secondary text, code output, hairline labels
+	inkTertiary    = "#A39E95" // ages, counts, shortcuts
+	hairlineSand   = "#E4E0D8" // every 1px rule
+	crimsonMuji    = "#7F0019" // failure, and an action that cannot be undone
+	jadeApple      = "#2E9E4F" // a green dot, an added line
+	amberWarn      = "#8A5A00" // a warning that is not yet a failure
+)
+
+// inkTertiaryColor is the muted ink one step lighter than TextMuted: ages,
+// counts and shortcut glyphs sit on it and never compete with a sentence.
+func inkTertiaryColor(t *ui.Theme) ui.Color {
+	return t.TextMuted.Mix(t.Background, 0.45)
+}
+
 // Keep the system font and native spacing, with a 13px control baseline.
 func appAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.FontSize = 13
 	if t.Dark {
-		t.Background = ui.Hex("#1c1c1e")
-		t.Surface = ui.Hex("#242426")
-		t.SurfaceHover = ui.Hex("#303033")
-		t.SurfacePressed = ui.Hex("#3b3b3f")
-		t.Border = ui.Hex("#363639")
-		t.Text = ui.Hex("#e8e8ea")
-		t.TextMuted = ui.Hex("#a0a0a7")
-		t.Accent = ui.Hex("#8caaf0")
-		t.AccentText = ui.Hex("#171a22")
-		t.Focus = ui.RGBA(140, 170, 240, 0.35)
+		// The dark appearance keeps the roles rather than inverting them:
+		// paper becomes graphite, the hairline stays one step above it, and
+		// the ink action becomes the paper one.
+		t.Background = ui.Hex("#131315")
+		t.Surface = ui.Hex("#1B1B1E")
+		t.SurfaceHover = ui.Hex("#242428")
+		t.SurfacePressed = ui.Hex("#2D2D32")
+		t.Border = ui.Hex("#2D2D32")
+		t.Text = ui.Hex("#F1F1F3")
+		t.TextMuted = ui.Hex("#A7A7AF")
+		t.Accent = ui.Hex("#E8E5DE")
+		t.AccentHover = ui.Hex("#D6D2C9")
+		t.AccentPressed = ui.Hex("#C2BEB4")
+		t.AccentText = ui.Hex("#17171A")
+		t.Danger = ui.Hex("#EF7A70")
+		t.Warning = ui.Hex("#E0B36A")
+		t.Success = ui.Hex("#62C98F")
+		t.Selection = ui.RGBA(232, 229, 222, 0.20)
+		t.Focus = ui.RGBA(232, 229, 222, 0.28)
 	} else {
-		t.Background = ui.Hex("#fdfdfc")
-		t.Surface = ui.Hex("#f3f3f1")
-		t.SurfaceHover = ui.Hex("#eaeae8")
-		t.SurfacePressed = ui.Hex("#dfdfdd")
-		t.Border = ui.Hex("#e2e2df")
-		t.Text = ui.Hex("#29292c")
-		t.TextMuted = ui.Hex("#75757c")
-		t.Accent = ui.Hex("#496dc0")
-		t.AccentHover = ui.Hex("#3f60ad")
-		t.AccentPressed = ui.Hex("#355398")
-		t.Focus = ui.RGBA(73, 109, 192, 0.3)
+		t.Background = ui.Hex(paperCanvas)
+		t.Surface = ui.Hex(paperSidebar)
+		t.SurfaceHover = ui.Hex(sandSubtle)
+		t.SurfacePressed = ui.Hex(sandSelected)
+		t.Border = ui.Hex(hairlineSand)
+		t.Text = ui.Hex(inkPrimary)
+		t.TextMuted = ui.Hex(inkSecondary)
+		// The one action is ink, not a hue: the accent exists for focus and
+		// for the selected tab's rule, and it is the same ink.
+		t.Accent = ui.Hex(inkPrimary)
+		t.AccentHover = ui.Hex("#3B3833")
+		t.AccentPressed = ui.Hex("#4A463F")
+		t.AccentText = ui.Hex(paperCanvas)
+		t.Danger = ui.Hex(crimsonMuji)
+		t.Warning = ui.Hex(amberWarn)
+		t.Success = ui.Hex(jadeApple)
+		t.Selection = ui.RGBA(31, 30, 28, 0.16)
+		t.Focus = ui.RGBA(31, 30, 28, 0.20)
 	}
 	return &t
 }
 
+// inspectorSurface is the paper the right column is printed on: one step
+// darker than the conversation, so a card (a memory entry, a commit patch, a
+// command row) reads as a card without a border of its own.
+func inspectorSurface(t *ui.Theme) ui.Color {
+	if t.Dark {
+		return t.Surface
+	}
+	return ui.Hex(paperInspector)
+}
+
 // raisedSurface is the surface that sits above the page: white in the light
 // appearance, and the theme's own surface in dark where it already reads
-// raised against the background.
+// raised against the background. A card on the inspector's paper uses it;
+// so does the composer and the floating tool rail.
 func raisedSurface(t *ui.Theme) ui.Color {
 	if t.Dark {
 		return t.Surface
@@ -120,6 +182,7 @@ func hairline(c *ui.Context, color ui.Color, vertical bool) ui.Element {
 func sidebarAppearance(base *ui.Theme) *ui.Theme {
 	t := *base
 	t.Background = base.Surface
-	t.Accent, t.AccentText = base.SurfaceHover, base.Text
+	// A selected sidebar row is one step of paper darker, never a hue.
+	t.Accent, t.AccentText = base.SurfacePressed, base.Text
 	return &t
 }

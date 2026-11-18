@@ -253,28 +253,25 @@ func archiveEmptyState(c *ui.Context, text string) {
 		TextColor(c.Theme().TextMuted).Padding(2, 0, 6, 0)
 }
 
-// archivePane is the sidebar's bottom entry, above the update row. The narrow
-// rail keeps just the mark and a count.
-func (a *App) archivePane(c *ui.Context) {
+// archivePane is the sidebar footer's archive entry: one quiet word at the
+// left edge, with the count in its tooltip. The narrow rail keeps just the
+// mark.
+func (a *App) archivePane(c *ui.Context) ui.Element {
 	t := c.Theme()
 	narrow := a.sidebarWidth < 100
-	padding, gap := float32(14), float32(8)
-	if narrow {
-		padding, gap = 6, 4
-	}
 	count := len(a.archivedChats())
-	b := ui.ButtonBase(c).FillWidth().Padding(8, padding).Gap(gap).
-		Label("archive entry").Tooltip("归档：查看和恢复归档的会话")
+	tip := "归档：查看和恢复归档的会话"
+	if count > 0 {
+		tip += fmt.Sprintf(" · %d 个", count)
+	}
+	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("archive entry").Tooltip(tip)
 	b.Children(func() {
-		ui.Icon(c, iconArchive).FontSize(12).TextColor(t.TextMuted)
-		if !narrow {
-			ui.Text(c, "归档").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-				SingleLine().MinWidth(0).Grow(1)
-			if count > 0 {
-				ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textCode, -1)).Font("monospace").
-					TextColor(t.TextMuted).Tooltip(fmt.Sprintf("%d 个归档会话", count))
-			}
+		if narrow {
+			ui.Icon(c, iconArchive).FontSize(12).TextColor(t.TextMuted)
+			return
 		}
+		ui.Text(c, "归档").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
+			SingleLine()
 	})
 	if a.archive.open {
 		b.Background(t.Surface)
@@ -284,4 +281,5 @@ func (a *App) archivePane(c *ui.Context) {
 	if b.Clicked() {
 		a.openArchive()
 	}
+	return b
 }

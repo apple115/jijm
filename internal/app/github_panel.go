@@ -911,7 +911,7 @@ func (a *App) githubMoreButton(c *ui.Context) {
 				dialogRule(c)
 			}
 			if url := a.githubRepoURL(); url != "" {
-				item := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 7).Radius(4).Gap(7).
+				item := ui.ButtonBase(c).FillWidth().Height(rowHeightDense).Padding(0, 7).Radius(6).Gap(7).
 					Label("open github repo").Tooltip(url).Children(func() {
 					ui.Icon(c, iconExternal).FontSize(11).TextColor(t.TextMuted)
 					ui.Text(c, "在 GitHub 打开仓库").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine()
@@ -924,7 +924,7 @@ func (a *App) githubMoreButton(c *ui.Context) {
 					a.openGitHubURL(url)
 				}
 			}
-			item := ui.ButtonBase(c).FillWidth().Height(26).Padding(0, 7).Radius(4).Gap(7).
+			item := ui.ButtonBase(c).FillWidth().Height(rowHeightDense).Padding(0, 7).Radius(6).Gap(7).
 				Label("github more refresh").Children(func() {
 				ui.Icon(c, iconRefresh).FontSize(11).TextColor(t.TextMuted)
 				ui.Text(c, "刷新").FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine()
@@ -1089,11 +1089,16 @@ func githubRepoSubtitle(repo githubpkg.Repo) string {
 
 func (a *App) githubSegments(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Shrink(0).Gap(2).Padding(8, 12).
+	// The design's segmented control: one washi track, the chosen item a
+	// white slider inside it, and the counts riding the labels.
+	ui.Row(c).FillWidth().Shrink(0).Padding(8, 12).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		a.githubSegment(c, githubTabPullRequests, "Pull requests", "github segment pull requests")
-		a.githubSegment(c, githubTabActions, "Actions", "github segment actions")
-		a.githubSegment(c, githubTabIssues, "Issues", "github segment issues")
+		ui.Row(c).Gap(2).Height(28).Padding(3).Radius(6).
+			Background(t.SurfaceHover).Label("github segments track").Children(func() {
+			a.githubSegment(c, githubTabPullRequests, "Pull requests", "github segment pull requests")
+			a.githubSegment(c, githubTabActions, "Actions", "github segment actions")
+			a.githubSegment(c, githubTabIssues, "Issues", "github segment issues")
+		})
 	})
 }
 
@@ -1101,21 +1106,18 @@ func (a *App) githubSegment(c *ui.Context, tab githubTab, text, label string) {
 	t := c.Theme()
 	active := a.github.tab == tab
 	count := githubSegmentCount(tab, a.github.data)
-	b := ui.ButtonBase(c).Height(28).Grow(1).Radius(5).Label(label).Children(func() {
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			color := t.TextMuted
-			if active {
-				color = t.Text
-			}
-			ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
-			ui.Text(c, strconv.Itoa(count)).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
-				Padding(0, 4).Radius(999).Background(t.SurfaceHover)
-		})
+	b := ui.ButtonBase(c).Height(22).Padding(0, 10).Radius(4).Label(label).Children(func() {
+		color := t.TextMuted
+		if active {
+			color = t.Text
+		}
+		ui.Text(c, text+" · "+strconv.Itoa(count)).FontSize(textSize(textInterface, -0.5)).
+			TextColor(color).SingleLine()
 	})
 	if active {
-		b.Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border)
-	} else if b.Hovered() {
-		b.Background(t.SurfaceHover)
+		// The slider is the only white in the track, so the choice reads at
+		// a glance without a border.
+		b.Background(raisedSurface(t))
 	}
 	if b.Clicked() {
 		a.github.tab = tab

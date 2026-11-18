@@ -9,11 +9,30 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Every sidebar row shares one geometry: a 16 DIP icon cell and a 32 DIP
-// row. A chat's status slot sits in the same column as a run's status icon.
+// Every sidebar row shares one geometry: a 16 DIP icon cell, a 28 DIP chat
+// row, and the design's tighter 26 DIP bot and project rows under a 22 DIP
+// section caption. A chat's status slot sits in the same column as a run's
+// status icon.
 const (
-	sidebarRowHeight float32 = 32
-	sidebarIconCell  float32 = 16
+	sidebarRowHeight        float32 = 28
+	sidebarIconCell         float32 = 16
+	sidebarSectionHeight    float32 = 22
+	sidebarBotRowHeight     float32 = 26
+	sidebarProjectRowHeight float32 = 26
+	// sidebarDisclosureWidth is the project chevron's cell: the design keeps
+	// the fold mark inside the name's leading edge, not on a full icon cell.
+	sidebarDisclosureWidth float32 = 12
+	// sidebarChatExpandLimit is how many of a project's conversations the
+	// list shows before the quiet "展开其余 N 条…" row; a filter or the
+	// active chat opens the rest.
+	sidebarChatExpandLimit = 4
+)
+
+// The sidebar's three views, as the segmented control names them.
+const (
+	sidebarModeAll      = "all"
+	sidebarModeProjects = "projects"
+	sidebarModeBots     = "bots"
 )
 
 type sidebarProjectGroup struct {
@@ -35,6 +54,12 @@ type sidebarViewState struct {
 	nav         []sidebarNavItem
 	navIdx      int
 	navOn       bool
+	// mode is the segmented control's choice: 全部, 项目 or Bots. An empty
+	// mode is 全部, so saved/old state keeps the whole list.
+	mode string
+	// expandedChats names projects whose whole chat list the "展开其余"
+	// row has opened.
+	expandedChats map[string]bool
 	// rebind names the row whose context menu asked for a new host; the
 	// picker is anchored to that row's button.
 	rebind hostRebindState
@@ -57,6 +82,9 @@ func (a *App) sidebarView() *sidebarViewState {
 	if a.sidebarState.collapsed == nil {
 		a.sidebarState.collapsed = make(map[string]bool)
 		a.sidebarState.navIdx = -1
+	}
+	if a.sidebarState.expandedChats == nil {
+		a.sidebarState.expandedChats = make(map[string]bool)
 	}
 	return &a.sidebarState
 }
@@ -198,10 +226,16 @@ func sortChatsByRecency(chats []*chatState) {
 }
 
 // projectChatsPane draws the project tree, the ungrouped conversations and
-// their two section headers; the sidebar's single scroll owns overflow.
+// their two section headers; the sidebar's single scroll owns overflow. The
+// segmented control above narrows the pane to 项目 or Bots, as the design's
+// three views do.
 func (a *App) projectChatsPane(c *ui.Context) {
 	t := c.Theme()
 	state := a.sidebarView()
+	mode := state.mode
+	if mode == "" {
+		mode = sidebarModeAll
+	}
 	state.resetNav()
 	groups := a.sidebarProjectGroups()
 	projects := make([]sidebarProjectGroup, 0, len(groups))
@@ -213,31 +247,56 @@ func (a *App) projectChatsPane(c *ui.Context) {
 		}
 		projects = append(projects, group)
 	}
-	ui.Column(c).FillWidth().Gap(2).Padding(0, 8, 0, 8).Children(func() {
-		a.sidebarBotsSection(c, a.sidebarBotEntries())
-		a.sidebarProjectsHeader(c, len(projects))
-		if len(projects) == 0 {
-			label, text := "", ""
-			switch {
-			case cleanName(a.sidebarFilter) != "":
-				label, text = "no matching projects", "无匹配项目"
-			case a.projectsLoaded && len(a.projects) == 0:
-				label, text = "empty projects", "还没有项目"
-			}
-			if text != "" {
-				ui.Text(c, text).Label(label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
+	bots := a.sidebarBotEntries()
+	showBots := mode != sidebarModeProjects
+	showProjects := mode != sidebarModeBots
+	showChats := mode == sidebarModeAll
+	ui.Column(c).FillWidth().Gap(2).Padding(0, 10, 8, 10).Children(func() {
+		if showBots {
+			a.sidebarBotsSection(c, bots)
+			// An empty Bots list is only worth a word when the person asked
+			// for it — the Bots view or a filter — not on every new install.
+			if len(bots) == 0 && (mode == sidebarModeBots || cleanName(a.sidebarFilter) != "") {
+				label, text := "no bots", "还没有项目 Bot"
+				if cleanName(a.sidebarFilter) != "" {
+					label, text = "no matching bots", "无匹配 Bot"
+				}
+				ui.Text(c, text).Label(label).FontSize(textSize(textInterface, -1)).TextColor(inkTertiaryColor(t)).
 					Padding(2, 8, 4, 8)
 			}
 		}
-		for _, group := range projects {
-			a.sidebarProjectGroup(c, group)
-		}
+		if showProjects {
+			if showBots && len(bots) > 0 {
+				// The design rules the project tree off from the bots above
+				// it: one hairline and 6 DIP of air.
+				hairline(c, t.SurfacePressed, false).Margin(6, 0, 4, 0).Label("sidebar section rule")
+			}
+			a.sidebarProjectsHeader(c, len(projects))
+			if len(projects) == 0 {
+				label, text := "", ""
+				switch {
+				case cleanName(a.sidebarFilter) != "":
+					label, text = "no matching projects", "无匹配项目"
+				case a.projectsLoaded && len(a.projects) == 0:
+					label, text = "empty projects", "还没有项目"
+				}
+				if text != "" {
+					ui.Text(c, text).Label(label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
+						Padding(2, 8, 4, 8)
+				}
+			}
+			for _, group := range projects {
+				a.sidebarProjectGroup(c, group)
+			}
 
-		a.sidebarChatsHeader(c, len(ungrouped))
-		for _, chat := range ungrouped {
-			a.sidebarChatRow(c, chat)
+			if showChats {
+				a.sidebarChatsHeader(c, len(ungrouped))
+				for _, chat := range ungrouped {
+					a.sidebarChatRow(c, chat)
+				}
+			}
 		}
-		if len(groups) == 0 {
+		if len(groups) == 0 && mode == sidebarModeAll {
 			label, text := "no chats", "没有会话"
 			if cleanName(a.sidebarFilter) != "" {
 				label, text = "no matching chats", "无匹配会话"
@@ -250,19 +309,55 @@ func (a *App) projectChatsPane(c *ui.Context) {
 
 // sidebarProjectGroup draws one project row and, while it is open, its
 // conversations one indent deeper. A filter hit inside a folded group
-// opens it for that frame, so matching content is never hidden.
+// opens it for that frame, so matching content is never hidden. A long
+// list keeps the design's four rows and one quiet "展开其余" row until the
+// person opens it.
 func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 	state := a.sidebarView()
 	p := group.project
 	projectMatches := filterMatch(a.sidebarFilter, p.Name, p.Host(), p.Path)
-	forced := cleanName(a.sidebarFilter) != "" && !projectMatches && len(group.chats) > 0
+	filtered := cleanName(a.sidebarFilter) != ""
+	forced := filtered && !projectMatches && len(group.chats) > 0
 	expanded := !state.collapsed[p.ID] || forced
-	a.sidebarProjectRow(c, p, expanded, len(group.chats) > 0)
+	a.sidebarProjectRow(c, p, expanded, len(group.chats))
 	if !expanded {
 		return
 	}
-	for _, chat := range group.chats {
+	limit := len(group.chats)
+	open := filtered || state.expandedChats[p.ID]
+	if !open && len(group.chats) > sidebarChatExpandLimit {
+		limit = sidebarChatExpandLimit
+		// The open conversation never hides behind the fold: a chat chosen
+		// from the filter or the board keeps its row visible.
+		for i := sidebarChatExpandLimit; i < len(group.chats); i++ {
+			if group.chats[i].meta.ID == a.activeChatID {
+				open, limit = true, len(group.chats)
+				break
+			}
+		}
+	}
+	for _, chat := range group.chats[:limit] {
 		a.sidebarChatRow(c, chat)
+	}
+	if !open && limit < len(group.chats) {
+		a.sidebarChatExpandRow(c, p, len(group.chats)-limit)
+	}
+}
+
+// sidebarChatExpandRow is the quiet row under a capped project group.
+func (a *App) sidebarChatExpandRow(c *ui.Context, p Project, rest int) {
+	t := c.Theme()
+	b := ui.ButtonBase(c).FillWidth().Height(24).Padding(0, 10).Radius(6).
+		Label("expand chats " + p.ID).Tooltip(fmt.Sprintf("展开 %s 的其余 %d 条会话", p.Name, rest)).
+		Children(func() {
+			ui.Text(c, fmt.Sprintf("展开其余 %d 条…", rest)).FontSize(textSize(textInterface, -1)).
+				TextColor(inkTertiaryColor(t)).SingleLine()
+		})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.sidebarView().expandedChats[p.ID] = true
 	}
 }
 
@@ -273,25 +368,23 @@ func (a *App) sidebarProjectGroup(c *ui.Context, group sidebarProjectGroup) {
 // smallest label tier and the secondary ink.
 func (a *App) sidebarProjectsHeader(c *ui.Context, count int) {
 	t := c.Theme()
-	var mark sidebarGlyphLayers
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Padding(0, 4).Gap(6).
-		AlignItems(ui.Center).Shrink(0).Label("project section row").Children(func() {
-		b := ui.ButtonBase(c).Grow(1).Height(sidebarRowHeight).Label("project section").Tooltip("管理项目").
-			Justify(ui.Start).Gap(6).AlignItems(ui.Center).Padding(0, 4).Radius(6).Children(func() {
-			mark = sidebarGlyph(c, sbSectionProjects, 12, sidebarIconCell, t.TextMuted,
-				"project section icon", "项目")
-			ui.Text(c, "项目").FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).SingleLine()
-			ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textCode, -2)).Font("monospace").TextColor(t.TextMuted).
-				Tooltip(fmt.Sprintf("共 %d 个项目", count))
-		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
-			a.openProjectModal()
-		}
+	// The design's section caption: one uppercase word in the quietest ink
+	// on a 22 DIP row; the count lives in the segmented control above. The
+	// whole row still opens the project manager.
+	b := ui.ButtonBase(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
+		AlignItems(ui.Center).Shrink(0).Label("project section row").
+		Tooltip(fmt.Sprintf("管理项目 · 共 %d 个", count))
+	b.Children(func() {
+		ui.Text(c, "PROJECTS").FontSize(textSize(textInterface, -2)).FontWeight(600).
+			TextColor(inkTertiaryColor(t)).SingleLine()
+		ui.Spacer(c)
 	})
-	mark.fade(row, "section-mark", row.Hovered())
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.openProjectModal()
+	}
 }
 
 // sidebarChatsHeader is the 会话 section: conversations that belong to no
@@ -300,17 +393,13 @@ func (a *App) sidebarProjectsHeader(c *ui.Context, count int) {
 // project, so no second sheet icon sits here.
 func (a *App) sidebarChatsHeader(c *ui.Context, count int) {
 	t := c.Theme()
-	var mark sidebarGlyphLayers
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Padding(0, 8).Gap(6).
-		AlignItems(ui.Center).Shrink(0).Label("chats section row").Children(func() {
-		mark = sidebarGlyph(c, sbSectionChats, 14, sidebarIconCell, t.TextMuted,
-			"chats section", "未分组会话")
-		ui.Text(c, "会话").Label("未分组会话").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
+	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Padding(0, 8).
+		AlignItems(ui.Center).Shrink(0).Label("chats section row").
+		Tooltip(fmt.Sprintf("未分组会话 · %d 个；项目会话显示在各自项目下", count)).Children(func() {
+		ui.Text(c, "CHATS").FontSize(textSize(textInterface, -2)).FontWeight(600).
+			TextColor(inkTertiaryColor(t)).SingleLine().
 			Tooltip("未分组会话；项目会话显示在各自项目下")
-		ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
-			Tooltip(fmt.Sprintf("%d 个未分组会话", count))
 	})
-	mark.fade(row, "section-mark", row.Hovered())
 }
 
 // sidebarSectionHeader is the one shape every count-bearing section head
@@ -436,7 +525,7 @@ const (
 // selects the project and opens the group, and a new chat in it lives in the
 // row's context menu (and Cmd+N follows the active project), so the sidebar
 // keeps one sheet icon on its title row instead of one per project.
-func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats bool) {
+func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats int) {
 	t := c.Theme()
 	state := a.sidebarView()
 	selected := p.ID == a.selectedProjectID
@@ -448,11 +537,12 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 		rowTip += "\n" + projectHostUnpairedSidebarTip
 	}
 	rowTip += "\n" + p.Path
-	// Only a project this device owns and runs here gets the local chip; a
-	// remote binding always shows the host as plain text.
-	localHost := strings.TrimSpace(p.Machine) == "" &&
-		(strings.TrimSpace(p.HostID) == "" || strings.TrimSpace(p.HostID) == localID)
-	row := ui.Row(c).FillWidth().Height(sidebarRowHeight).Gap(2).AlignItems(ui.Center)
+	// The row is the name and its total: a machine this device owns needs no
+	// label at all. Only a binding to another host says so, in plain text,
+	// because that is the one case a person must not misread.
+	remoteHost := strings.TrimSpace(p.HostID) != "" && strings.TrimSpace(p.HostID) != localID
+	hasChats := chats > 0
+	row := ui.Row(c).FillWidth().Height(sidebarProjectRowHeight).Gap(2).AlignItems(ui.Center)
 	row.Children(func() {
 		// The disclosure is its own small button beside the name, so folding
 		// the group never selects the project and selecting it always opens.
@@ -461,17 +551,21 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded, hasChats boo
 		if hasChats {
 			a.sidebarProjectDisclosure(c, p, expanded)
 		} else {
-			ui.Box(c).Width(sidebarIconCell).Height(sidebarRowHeight).Shrink(0)
+			ui.Box(c).Width(sidebarDisclosureWidth).Height(sidebarProjectRowHeight).Shrink(0)
 		}
-		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Height(sidebarRowHeight).Padding(0, 8).Radius(6).Gap(6).
+		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Height(sidebarProjectRowHeight).Padding(0, 8).Radius(6).Gap(6).
 			Label("sidebar project " + p.Name).Tooltip(rowTip).Children(func() {
-			_, weight := sidebarRowLook(t, selected, false)
-			ui.Text(c, p.Name).FontSize(textSize(textInterface, 0)).FontWeight(weight).TextColor(t.TextMuted).
+			// The design's project row is the tree's one strong line: the
+			// name in the body ink at semibold, the chat total mono beside it.
+			ui.Text(c, p.Name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().MinWidth(0).Grow(1)
-			if a.sidebarWidth >= defaultSidebarWidth {
-				if localHost {
-					sidebarHostChip(c, hostLabel)
-				} else {
+			if chats > 0 {
+				ui.Text(c, fmt.Sprint(chats)).Font("monospace").
+					FontSize(textSize(textCode, -1)).TextColor(inkTertiaryColor(t)).
+					SingleLine().Shrink(0).Tooltip(fmt.Sprintf("%d 个会话", chats))
+			}
+			if a.sidebarWidth >= defaultSidebarWidth && remoteHost {
+				{
 					hostText, hostTip, maxWidth := hostLabel, hostLabel, float32(76)
 					if unpaired {
 						hostText += projectHostUnpairedSuffix
@@ -535,7 +629,7 @@ func (a *App) sidebarProjectDisclosure(c *ui.Context, p Project, expanded bool) 
 	if !expanded {
 		tip = "展开项目"
 	}
-	b := ui.ButtonBase(c).Width(sidebarIconCell).Height(22).Radius(4).Center().
+	b := ui.ButtonBase(c).Width(sidebarDisclosureWidth).Height(22).Radius(4).Center().
 		Label("sidebar project disclosure " + p.Name).Tooltip(tip).Children(func() {
 		// The one glyph turns rather than swapping, so the control keeps its
 		// position and reads the same open and closed.
@@ -614,7 +708,22 @@ func chatHostOptionIsDefault(option chatHostOption, defaultID, localID string) b
 // picker is open it anchors that popover: a panel inside the window, not
 // another window.
 func (a *App) newChatButton(c *ui.Context) ui.Element {
-	b := sidebarIconButton(c, sbNew, 16, "new session sidebar", "新建会话（⌘N）", a.stopping, a.newChat)
+	t := c.Theme()
+	// The design's one square in the band: 28 DIP of sand with a plus, the
+	// same control at every width.
+	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().
+		Label("new session sidebar").Tooltip("新建会话（⌘N）").
+		Disabled(a.stopping).Background(t.SurfaceHover).Children(func() {
+		ui.Text(c, "+").FontSize(textSize(textInterface, 3)).FontWeight(500).TextColor(t.Text)
+	})
+	if a.stopping {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfacePressed)
+	}
+	if b.Clicked() {
+		a.newChat()
+	}
 	ui.Popover(c, b, &a.newChatHostPicker, func() { a.newChatHostPanel(c) })
 	return b
 }
@@ -746,7 +855,10 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 	deleting := a.chatDeleting(chat.meta.ID)
 	active := !deleting && chat.meta.ID == a.activeChatID
 	title := sidebarChatTitle(chat.meta.Title)
+	// The state word is the row's tooltip now; the row itself stays one
+	// line, so the status rides on the leading dot.
 	subtitle := a.sidebarChatStatusSubtitle(chat)
+	rowTipStatus := subtitle
 	// A deleting row is visible but not openable: the filter's arrows and
 	// Enter never land on a sidecar that is already closing.
 	if !deleting {
@@ -757,6 +869,9 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 	age := sidebarChatAge(chat, now)
 	hostLabel, hostTip, hostOffline := sidebarChatHostLabel(chat, age, a.localDeviceID(), a.remoteHostStates())
 	rowTip := sidebarChatTip(chat)
+	if rowTipStatus != "" {
+		rowTip += "\n" + rowTipStatus
+	}
 	if hostTip != "" {
 		rowTip += "\n" + hostTip
 	}
@@ -771,7 +886,7 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 			label = "chat deleting " + chat.meta.Title
 		}
 		b = ui.ButtonBase(c).Grow(1).MinWidth(0).Height(sidebarRowHeight).
-			Padding(0, 8).Radius(6).Gap(8).
+			Padding(0, 10).Radius(6).Gap(8).
 			Label(label).Tooltip(rowTip).
 			Children(func() {
 				if deleting {
@@ -789,20 +904,18 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 				if deleting {
 					titleColor = t.TextMuted
 				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, title).FontSize(textSize(textInterface, 1)).FontWeight(weight).TextColor(titleColor).
-						SingleLine().MinWidth(0)
-					if subtitle != "" {
-						ui.Text(c, subtitle).Label("chat subtitle " + chat.meta.ID + " " + subtitle).
-							FontSize(textSize(textInterface, -1)).
-							TextColor(a.chatStatusSubtitleColor(t, subtitle)).
-							SingleLine().MinWidth(0).Tooltip(subtitle)
-					}
+				// One line: the title, and at the far edge its age. The
+				// state is the leading dot and the tooltip; a second line of
+				// prose would turn every row into a card. The title keeps a
+				// growing column so it, not the age, takes the spare width.
+				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+					ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(weight).TextColor(titleColor).
+						SingleLine().MinWidth(0).Grow(1)
 				})
 				if deleting {
 					ui.Row(c).Label("chat deleting time " + chat.meta.ID).Shrink(0).
 						Tooltip("正在删除").Children(func() {
-						ui.Text(c, "删除中").FontSize(textSize(textCode, -2)).Font("monospace").
+						ui.Text(c, "删除中").FontSize(textSize(textCode, -1)).Font("monospace").
 							TextColor(t.TextMuted).SingleLine()
 					})
 				} else if hostLabel != "" {
@@ -818,13 +931,13 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 					}
 					ui.Row(c).Label("chat host " + chat.meta.ID).Shrink(0).
 						Tooltip(tip).Children(func() {
-						ui.Text(c, hostLabel).FontSize(textSize(textCode, -2)).Font("monospace").
+						ui.Text(c, hostLabel).FontSize(textSize(textCode, -1)).Font("monospace").
 							TextColor(color).SingleLine()
 					})
 				} else if age != "" {
 					ui.Row(c).Label("chat time " + chat.meta.ID).Shrink(0).
 						Tooltip(sidebarChatAgeTip(chat)).Children(func() {
-						ui.Text(c, age).FontSize(textSize(textCode, -2)).Font("monospace").
+						ui.Text(c, age).FontSize(textSize(textCode, -1)).Font("monospace").
 							TextColor(t.TextMuted).SingleLine()
 					})
 				}
@@ -1010,17 +1123,31 @@ func sidebarChatTip(chat *chatState) string {
 func (a *App) sidebarFilterPane(c *ui.Context) {
 	t := c.Theme()
 	state := a.sidebarView()
-	var search sidebarGlyphLayers
-	row := ui.Row(c).Label("filter field").Height(30).Gap(7).
-		Margin(8, 8, 4, 8).Padding(0, 8).Radius(6).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
-		AlignItems(ui.Center)
+	var row ui.Element
+	// The design's filter block: the search field and the three-view
+	// segmented control on one 12 DIP inset, with the list below.
+	ui.Column(c).FillWidth().Shrink(0).Gap(8).Padding(6, 12, 6, 12).Children(func() {
+		// A washi field, not a card: no border, no glyph, the sand of a filled
+		// control, and the one shortcut it answers to at its right edge.
+		row = ui.Row(c).Label("filter field").Height(rowHeightDense).Gap(7).
+			Padding(0, 9).Radius(6).
+			Background(t.SurfaceHover).
+			AlignItems(ui.Center)
+		a.sidebarFilterField(c, row, t, state)
+		if a.sidebarWidth >= 180 {
+			a.sidebarFilterSegments(c)
+		}
+	})
+}
+
+// sidebarFilterField fills the search row and draws the focus ring around a
+// field that paints none itself.
+func (a *App) sidebarFilterField(c *ui.Context, row ui.Element, t *ui.Theme, state *sidebarViewState) {
 	var in ui.Element
 	row.Children(func() {
-		search = sidebarGlyph(c, sbSearch, 12, 12, t.TextMuted, "sidebar search", "过滤")
 		in = ui.TextInput(c, &a.sidebarFilter).Label("filter").Grow(1).
 			BorderWidth(0).Background(ui.Transparent).Padding(2, 0).FontSize(textSize(textInterface, 0)).
-			Placeholder("过滤项目、Bot、聊天")
+			Placeholder("搜索项目、Bot、会话")
 		if state.filterFocus {
 			if in.Focused() {
 				state.filterFocus = false
@@ -1058,12 +1185,12 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 			return false
 		})
 		// The shortcut stays in reach while the field is idle and the pane
-		// has room for it; a click moves the keyboard there.
+		// has room for it; a click moves the keyboard there. The design
+		// prints it as plain mono ink, not as a keycap.
 		if a.sidebarFilter == "" && !in.Focused() && a.sidebarWidth >= 200 {
 			key := ui.Text(c, "⌘K").Label("filter shortcut").
-				Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
-				Padding(1, 4).Radius(4).Background(t.Surface).
-				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+				Font("monospace").FontSize(textSize(textCode, -1)).TextColor(inkTertiaryColor(t)).
+				Shrink(0)
 			key.OnClick(func() { state.filterFocus = true })
 		}
 		if a.sidebarFilter != "" {
@@ -1080,13 +1207,63 @@ func (a *App) sidebarFilterPane(c *ui.Context) {
 			}
 		}
 	})
-	search.fade(row, "filter-search", row.Hovered())
 	// The input paints no border of its own, so the row carries the focus
-	// hint. Focus keeps the theme's accent, which sidebarAppearance leaves
-	// alone while it neutralizes Accent for list selection.
+	// hint as a ring inside the washi.
 	if in.Focused() {
-		row.BorderColor(t.Focus)
+		row.BorderWidth(1).BorderColor(t.Focus)
 	}
+}
+
+// sidebarMode is the segmented control's current view; unset is 全部.
+func (a *App) sidebarMode() string {
+	if mode := a.sidebarView().mode; mode != "" {
+		return mode
+	}
+	return sidebarModeAll
+}
+
+// sidebarFilterSegments is the design's three-view control: 全部, 项目 and
+// Bots, each label carrying the total it would show. It sits under the
+// search field on the same sand track.
+func (a *App) sidebarFilterSegments(c *ui.Context) {
+	t := c.Theme()
+	state := a.sidebarView()
+	projects := 0
+	for _, group := range a.sidebarProjectGroups() {
+		if group.project.ID != "" {
+			projects++
+		}
+	}
+	bots := len(a.sidebarBotEntries())
+	ui.Row(c).Label("sidebar filter segments").FillWidth().Height(26).Padding(2, 6).
+		Radius(6).Gap(0).AlignItems(ui.Center).Background(t.SurfaceHover).Children(func() {
+		segment := func(mode, label, tip string) {
+			selected := a.sidebarMode() == mode
+			b := ui.ButtonBase(c.Key("sidebar filter " + mode)).Grow(1).Height(22).Radius(4).
+				Center().Label("sidebar filter " + mode).Tooltip(tip)
+			b.Children(func() {
+				weight := 400
+				if selected {
+					weight = 500
+				}
+				ui.Text(c, label).FontSize(textSize(textInterface, -1)).FontWeight(weight).
+					TextColor(t.TextMuted).SingleLine()
+			})
+			switch {
+			case selected:
+				b.Background(t.Background)
+			case b.Hovered():
+				b.Background(t.Surface)
+			}
+			if b.Clicked() {
+				state.mode = mode
+				state.navOn, state.navIdx = false, -1
+			}
+		}
+		segment(sidebarModeAll, "全部", "项目、Bot 和会话都在一列")
+		segment(sidebarModeProjects, fmt.Sprintf("项目 %d", projects), "只看项目")
+		segment(sidebarModeBots, fmt.Sprintf("Bots %d", bots), "只看每个项目的 Bot")
+	})
 }
 
 // focusComposerFromSidebar asks the active chat's composer to take the

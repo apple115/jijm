@@ -406,7 +406,7 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 	}
 }
 
-func TestGitHistoryGraphRowsAreContinuous(t *testing.T) {
+func TestGitHistoryRowsAreContinuous(t *testing.T) {
 	a := gitWideFixture()
 	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
@@ -415,38 +415,38 @@ func TestGitHistoryGraphRowsAreContinuous(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	rows := []string{"*   ", "|\\  ", "| * ", "* | ", "|/  ", "* "}
+	// Every commit is one row, and the rows touch: the tree is drawn from
+	// each row's own edges, so adjacent rows are the only thing that keeps
+	// a lane continuous down the page.
 	var prev ui.Rect
-	for i, text := range rows {
-		r, ok := tt.Find(text)
+	for i, hash := range []string{"commit merge123456", "commit right123", "commit left123", "commit root123"} {
+		row, ok := tt.Find(hash)
 		if !ok {
-			t.Fatalf("graph row %q missing: %v", text, tt.Texts())
+			t.Fatalf("row %q missing: %v", hash, tt.Texts())
 		}
-		if i > 0 {
-			if math.Abs(float64(r.Y-(prev.Y+prev.H))) > 0.6 {
-				t.Errorf("%q y=%v follows %q y=%v h=%v with a gap", text, r.Y, rows[i-1], prev.Y, prev.H)
-			}
-			if math.Abs(float64(r.H-prev.H)) > 0.1 {
-				t.Errorf("%q height=%v, previous %q height=%v", text, r.H, rows[i-1], prev.H)
-			}
+		if row.H != gitLogRowHeight {
+			t.Errorf("%q height = %v, want %v", hash, row.H, gitLogRowHeight)
 		}
-		prev = r
+		if i > 0 && math.Abs(float64(row.Y-(prev.Y+prev.H))) > 0.6 {
+			t.Errorf("%q y=%v follows a row ending at %v", hash, row.Y, prev.Y+prev.H)
+		}
+		prev = row
 	}
-	// The row's graph cell and Git's connector lines below it share one x:
-	// the disclosure cell is reserved in front of both, not only the row.
-	for _, pair := range [][2]string{{"*   ", "|\\  "}, {"* | ", "|/  "}} {
-		graph, ok := tt.Find(pair[0])
-		if !ok {
-			t.Fatalf("graph cell %q missing: %v", pair[0], tt.Texts())
-		}
-		after, ok := tt.Find(pair[1])
-		if !ok {
-			t.Fatalf("connector %q missing: %v", pair[1], tt.Texts())
-		}
-		if math.Abs(float64(graph.X-after.X)) > 0.6 {
-			t.Errorf("graph %q x=%v does not line up with connector %q x=%v",
-				pair[0], graph.X, pair[1], after.X)
-		}
+	// One gutter, one x: the tree cell sits one disclosure column in from
+	// the row's left edge, and every row starts at the same x, so a lane
+	// keeps its x from the top of the page to the bottom.
+	cell, ok := tt.Find("git graph")
+	if !ok || cell.W <= 0 {
+		t.Fatalf("graph cell missing: %v", tt.Texts())
+	}
+	firstRow, _ := tt.Find("commit merge123456")
+	if lead := cell.X - firstRow.X; math.Abs(float64(lead-(gitChevronWidth+gitLogRowGap+gitLogRowInset))) > 0.6 {
+		t.Errorf("graph cell starts %v into the row, want the disclosure column", lead)
+	}
+	// The fixture merges two branches: two lanes, and the gutter is whole
+	// lanes wide so every lane keeps one x.
+	if lanes := cell.W / gitLaneWidth; lanes < 2 || lanes != float32(int(lanes)) {
+		t.Errorf("graph gutter = %v, want whole lanes at %v", cell.W, gitLaneWidth)
 	}
 }
 

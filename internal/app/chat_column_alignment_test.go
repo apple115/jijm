@@ -73,12 +73,21 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 	if diff := group.W - (columnW - guide); diff < -0.01 || diff > 0.01 {
 		t.Fatalf("tool group width %.1f is off the guided column width %.1f", group.W, columnW-guide)
 	}
-	turn, ok := tt.Find("check the column")
+	// A person's turn is a card that starts on the message column; its text
+	// sits one padding inside the card.
+	card, ok := tt.Find("user turn")
 	if !ok {
-		t.Fatalf("turn divider missing: %q", tt.Texts())
+		t.Fatalf("turn card missing: %q", tt.Texts())
 	}
-	if diff := turn.X - composer.X; diff < -0.01 || diff > 0.01 {
-		t.Fatalf("turn text X %.1f is off the message column X %.1f", turn.X, composer.X)
+	if diff := card.X - composer.X; diff < -0.01 || diff > 0.01 {
+		t.Fatalf("turn card X %.1f is off the message column X %.1f", card.X, composer.X)
+	}
+	text, ok := tt.Find("check the column")
+	if !ok {
+		t.Fatalf("turn text missing: %q", tt.Texts())
+	}
+	if text.X < card.X+1 || text.X+text.W > card.X+card.W-1 {
+		t.Fatalf("turn text %+v is not inside its card %+v", text, card)
 	}
 	pane, ok := tt.Find("chat pane")
 	if !ok {

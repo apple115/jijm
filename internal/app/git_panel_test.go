@@ -989,14 +989,24 @@ func TestCloseGitPanelResetsLogPage(t *testing.T) {
 
 func TestGitLogRendersRelativeTimeAndMore(t *testing.T) {
 	commits := makeCommits(gitLogLimit)
+	// The first commit of a day names the day where the others name an age,
+	// so the list reads as dated groups without a caption row between them.
 	commits[0].Time = time.Now().Add(-2 * time.Hour).Unix()
+	commits[1].Time = time.Now().Add(-3 * time.Hour).Unix()
+	commits[2].Time = time.Now().Add(-26 * time.Hour).Unix()
 	a := gitAppWithLog(commits...)
 	a.git.historyTab = true
 
 	tt := ui.NewTester(a.View, 1400, 800)
 	tt.Frame()
-	if !tt.HasText("2h") {
+	if !tt.HasText("今天") {
+		t.Errorf("missing the day the first commit starts in %q", tt.Texts())
+	}
+	if !tt.HasText("3h") {
 		t.Errorf("missing the relative time in %q", tt.Texts())
+	}
+	if !tt.HasText("昨天") {
+		t.Errorf("missing the previous day's label in %q", tt.Texts())
 	}
 
 	a.git.logLoading = true

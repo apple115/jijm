@@ -16,6 +16,11 @@ import (
 // It draws only; side effects live in hc callbacks and Window.Update.
 func (a *App) View(c *ui.Context) {
 	a.applyTheme(c)
+	// Popup menus are the app's own, not the desktop's: every right-click in
+	// this window is a row of paper, in the same ink and at the same 32 DIP
+	// rhythm as the lists it acts on. A system menu beside the paper UI
+	// would be the one surface this design does not own.
+	c.SetMenuPresentation(ui.PopoverMenus)
 	a.noteRenderedChat()
 	// Deletions confirmed earlier leave once their sidecar closed and the
 	// row has been visible long enough; this frame must already draw the
@@ -106,30 +111,28 @@ func (a *App) sidebar(c *ui.Context) {
 				a.projectChatsPane(c)
 			})
 		})
-		a.archivePane(c)
-		a.updatePane(c)
-		a.connPane(c)
+		a.sidebarFooter(c)
 	})
 }
 
 // windowCell is the sidebar's first row, at the window's top edge: the
-// traffic lights float over its left end and the wordmark follows them.
-// Its right inset is 8, as the filter row's, so the new chat button lines
-// up with the filter field's right edge. The whole cell drags the window.
-// There is no bottom border, so the sidebar reads as one surface under the
-// title bar.
+// traffic lights float over its left end and the new chat button sits at its
+// right, lining up with the filter field's edge. The whole cell drags the
+// window, and it keeps no border, so the sidebar reads as one surface under
+// the title bar.
 func (a *App) windowCell(c *ui.Context) {
-	t := c.Theme()
 	// Keep clear of the window controls. In full screen they hide and
-	// TitleBar is zero; the wordmark then takes the plain inset.
+	// TitleBar is zero; the row then takes the plain inset.
 	bar := c.TitleBar()
 	left := bar.Left + 10
 	if bar == (ui.TitleBar{}) {
 		left = 16
 	}
-	ui.Row(c).Label("window cell").Height(bandHeight).Padding(0, 8, 0, left).
+	ui.Row(c).Label("window cell").Height(bandHeight).Padding(0, 14, 0, left).
 		Shrink(0).AlignItems(ui.Center).DragWindow().Children(func() {
-		ui.Text(c, "jijm").Label("wordmark").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
+		// The band clears the window controls and nothing else: the app's
+		// name lives in the menu bar and the Dock, so the sidebar keeps this
+		// row as the drag handle it already is.
 		ui.Spacer(c)
 		// The one always-present way to start a conversation. Cmd+N carries
 		// the same action; newChatForProject hands the composer the keyboard
@@ -139,23 +142,52 @@ func (a *App) windowCell(c *ui.Context) {
 	})
 }
 
-func (a *App) connPane(c *ui.Context) {
+// sidebarFooter is the design's one 36 DIP row at the bottom edge: 归档 at
+// the left, the connection mark and the running version at the right. The
+// update check's outcome keeps its own line above the row while it lasts.
+func (a *App) sidebarFooter(c *ui.Context) {
+	t := c.Theme()
+	version := a.runningVersion()
+	narrow := a.sidebarWidth < 100
+	footer := ui.Column(c).Label("sidebar footer").FillWidth().Shrink(0).
+		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border)
+	st := ui.Local[updateCheckState](footer, "update check", func() updateCheckState {
+		return updateCheckState{}
+	})
+	footer.Children(func() {
+		a.updateStatusRow(c, st, narrow, version)
+		ui.Row(c).Label("sidebar footer row").FillWidth().Height(36).Padding(0, 14).
+			Gap(8).AlignItems(ui.Center).Children(func() {
+			a.archivePane(c)
+			ui.Spacer(c)
+			if !narrow {
+				a.connDot(c)
+			}
+			a.updatePane(c, st, version)
+		})
+	})
+}
+
+// connDot is the footer's connection mark: the same state the old plug row
+// carried, in the one quiet glyph beside the version. A hint is one click
+// (or one hover) away.
+func (a *App) connDot(c *ui.Context) ui.Element {
 	t := c.Theme()
 	label, color, hint := a.connStatus(t)
 	tip := label
 	if hint != "" {
 		tip += "\n" + hint
 	}
-	b := ui.ButtonBase(c).FillWidth().Padding(8, 14).Gap(8).Label("hc status").Tooltip(tip).Children(func() {
+	b := ui.ButtonBase(c).Width(16).Height(16).Radius(4).Center().
+		Label("hc status").Tooltip(tip)
+	b.Children(func() {
 		if a.conn.RPC == hc.Connecting || a.conn.Events == hc.Connecting {
 			a.spinner(c, "conn", color)
 		} else if a.conn.Connected() {
-			ui.Icon(c, sbPlugIcon.rest).FontSize(12).TextColor(color)
+			ui.Icon(c, sbPlugIcon.rest).FontSize(11).TextColor(color)
 		} else {
-			ui.Icon(c, sbPlugOffIcon.rest).FontSize(12).TextColor(color)
+			ui.Icon(c, sbPlugOffIcon.rest).FontSize(11).TextColor(color)
 		}
-		ui.Spacer(c)
-		ui.Icon(c, iconDot).FontSize(5).TextColor(color)
 	})
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
@@ -163,6 +195,7 @@ func (a *App) connPane(c *ui.Context) {
 	if b.Clicked() && hint != "" {
 		a.notify(label+"："+hint, true)
 	}
+	return b
 }
 
 func (a *App) connStatus(t *ui.Theme) (label string, color ui.Color, hint string) {
@@ -377,7 +410,7 @@ func (a *App) chatHeader(c *ui.Context) {
 				ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).
 					Label("chat needs attention").Tooltip(tip).Shrink(0)
 			}
-			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).FontWeight(500).TextColor(t.Text).
+			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Shrink(1).MaxWidth(230).Tooltip(chat.meta.Title)
 			// The peer tabs follow the title and its divider: 对话 for the
 			// conversation and 本地 for this machine's terminal. A remote
@@ -807,19 +840,25 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Children(func() {
 		hairline(c, t.Border, false)
-		ui.Row(c).FillWidth().Gap(10).Padding(12, 0, 0, 0).AlignItems(ui.Start).Children(func() {
-			if item.Text != "" {
-				// The text keeps its measured width so a font choice reshapes
-				// it; a spacer, not the text, takes the rest of the divider.
-				ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
-					FontWeight(500).Selectable().TextColor(t.Text).Shrink(1)
-			}
-			ui.Spacer(c)
-			if age := chatHeaderAge(item.Time, time.Now()); age != "" {
-				ui.Text(c, age).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().
-					Shrink(0).Tooltip(chatAgeTip(item.Time))
-			}
-		})
+		// The person's turn is a card of washi laid on the page: the column's
+		// width, 36 DIP tall, 8 DIP corners, the words in the body ink and the
+		// turn's one age inside it at the right. It is the only filled
+		// surface in the transcript, which is what makes a person's turn
+		// findable while scrolling.
+		ui.Row(c).FillWidth().MinHeight(36).Radius(8).Label("user turn").
+			Background(t.Surface).Gap(12).Padding(8, 14).AlignItems(ui.Center).
+			Children(func() {
+				if item.Text != "" {
+					ui.Text(c, item.Text).Font(a.fontFamily(fontBody)).FontSize(textSize(textBody, 0)).
+						FontWeight(500).Selectable().TextColor(t.Text).Shrink(1).MinWidth(0)
+				}
+				ui.Spacer(c)
+				if age := chatHeaderAge(item.Time, time.Now()); age != "" {
+					ui.Text(c, age).Font("monospace").FontSize(textSize(textCode, -1)).
+						TextColor(inkTertiaryColor(t)).SingleLine().
+						Shrink(0).Tooltip(chatAgeTip(item.Time))
+				}
+			})
 		if len(item.Images) > 0 {
 			ui.ScrollHorizontal(c).FillWidth().Gap(6).Padding(8, 0, 0, 0).Children(func() {
 				for i := range item.Images {
@@ -1240,8 +1279,8 @@ func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(0, ui.Auto, composerBottomInset, ui.Auto).Padding(8).Radius(12).Shrink(0).
-		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+		Margin(0, ui.Auto, composerBottomInset, ui.Auto).Padding(12).Radius(10).Shrink(0).
+		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)

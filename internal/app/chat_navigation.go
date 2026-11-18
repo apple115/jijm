@@ -23,6 +23,14 @@ type chatNavigationState struct {
 	chatID  string
 	rows    []chatRow
 	anchors []chatNavigationAnchor
+	// pinKey is the turn a click on the ruler chose: it stays the current
+	// mark while it is still in view, so a jump reads as arriving at that
+	// turn even when the list lands with the previous row's tail showing.
+	// The click arrives before the scroll's layout, so the first viewports
+	// after the jump still show the old rows; pinSeen waits for the target
+	// to come into view before the pin starts clearing on scrolls.
+	pinKey  string
+	pinSeen bool
 }
 
 func (a *App) chatNavigationAnchors(rows []chatRow) []chatNavigationAnchor {
@@ -30,6 +38,9 @@ func (a *App) chatNavigationAnchors(rows []chatRow) []chatNavigationAnchor {
 	if s.chatID == a.activeChatID && len(s.rows) == len(rows) &&
 		(len(rows) == 0 || &s.rows[0] == &rows[0]) {
 		return s.anchors
+	}
+	if s.chatID != a.activeChatID {
+		s.pinKey, s.pinSeen = "", false
 	}
 	s.chatID, s.rows = a.activeChatID, rows
 	s.anchors = navigationAnchors(rows)
@@ -137,6 +148,13 @@ func currentNavigationAnchor(anchors []chatNavigationAnchor, first, last int, at
 
 // Long histories keep a bounded window around the current turn plus both
 // ends. Clicking toward either edge reveals the adjacent turns as well.
+// chatNavigationMinPane is the shortest window that keeps both halves of the
+// thread's right column: the tool card, its inset above and below, three
+// marks and the composer's block. Below it the card keeps the column.
+func chatNavigationMinPane() float32 {
+	return bandHeight + toolRailCardHeight + 2*toolRailInset + 3*14 + 16 + 96
+}
+
 func navigationWindow(count, current int) []int {
 	if count <= chatNavigationLimit {
 		out := make([]int, count)
@@ -162,6 +180,7 @@ func (a *App) jumpChatNavigation(chatID, key string) {
 	rows, _ := a.activeChatRowsAndKeys()
 	for _, anchor := range a.chatNavigationAnchors(rows) {
 		if anchor.key == key {
+			a.chatNavigation.pinKey, a.chatNavigation.pinSeen = key, false
 			a.chatList.ScrollTo(anchor.row, ui.Start)
 			return
 		}
@@ -177,6 +196,24 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	t := c.Theme()
 	first, last := a.chatList.Visible()
 	current := currentNavigationAnchor(anchors, first, last, a.chatList.AtEnd())
+	if pin := a.chatNavigation.pinKey; pin != "" {
+		keep := false
+		for i, anchor := range anchors {
+			if anchor.key != pin {
+				continue
+			}
+			if anchor.row >= first && anchor.row <= last {
+				current, keep = i, true
+			}
+			break
+		}
+		switch {
+		case keep:
+			a.chatNavigation.pinSeen = true
+		case a.chatNavigation.pinSeen:
+			a.chatNavigation.pinKey, a.chatNavigation.pinSeen = "", false
+		}
+	}
 	chatID := a.activeChatID
 	// The ruler shares the floating tool card's column and continues right
 	// under it, so the two read as one stack at the thread's right edge. It
@@ -189,20 +226,30 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}
+	// A pane too short for the card plus three marks drops the ruler
+	// instead of squeezing it to nothing: the card is the switcher and
+	// wins the room. The estimate uses the window height, because the
+	// list's own height is not available while it is being built.
+	if _, winH := c.Size(); winH > 0 && float32(winH) < chatNavigationMinPane() {
+		return
+	}
 	ui.Column(c.Key("chat-navigation:" + chatID)).Label("chat navigation").
 		Absolute().Right(toolRailInset).Top(top).Bottom(16).Width(toolRailWidth).MaxHeight(480).
 		AlignItems(ui.Center).Children(func() {
 		for _, index := range navigationWindow(len(anchors), current) {
 			anchor := anchors[index]
 			button := ui.ButtonBase(c.Key(anchor.key)).Label("chat turn " + anchor.key).
-				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(toolRailWidth).Height(12).MinHeight(0).Shrink(1).KeepFocus()
-			color, width, thickness := t.TextMuted, float32(16), float32(0.5)
+				Tooltip(anchor.tip).FontSize(textSize(textInterface, 0)).Width(toolRailWidth).Height(14).MinHeight(0).Shrink(1).KeepFocus()
+			// The ruler is a rhythm, not a chart: one dash per person's turn,
+			// a 20 DIP hairline for the others and a 24 DIP ink dash where the
+			// viewport is. Width carries the only emphasis, so no colour is
+			// added on top of the paper.
+			color, width, thickness := t.Border, float32(20), float32(2)
 			if index == current {
-				color, width, thickness = t.Text, 22, 0.5
+				color, width = t.Text, 24
 			}
 			button.Children(func() {
-				// Filled half-pixel boxes can snap to zero at 1x. A native
-				// path keeps the hairline's coverage at either display scale.
+				// A 2 DIP native path keeps its weight at either display scale.
 				line := ui.Box(c).Width(width).Height(2).Draw(func(p *ui.Painter, r ui.Rect) {
 					var path ui.Path
 					path.MoveTo(r.X, r.Y+r.H/2).LineTo(r.X+r.W, r.Y+r.H/2)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strconv"
 	"testing"
 
@@ -21,24 +22,32 @@ func TestUpdatePaneFitsSidebarAtEveryWidth(t *testing.T) {
 				if !ok {
 					t.Fatalf("no update entry at %d: %q", width, tt.Texts())
 				}
-				hc, ok := tt.Find("hc status")
-				if !ok {
-					t.Fatalf("no hc status at %d", width)
-				}
 				if update.W <= 0 || update.H <= 0 || update.X < 0 ||
 					update.X+update.W > a.sidebarWidth+1 {
 					t.Fatalf("update entry leaves the sidebar at %d: update=%+v sidebar=%v",
 						width, update, a.sidebarWidth)
 				}
-				if update.Y+update.H > hc.Y+1 {
-					t.Fatalf("update entry is not above hc status at %d: update=%+v hc=%+v",
-						width, update, hc)
-				}
-				shown, ok := tt.Find(version)
-				if !ok || shown.W <= 0 || shown.X < update.X ||
-					shown.X+shown.W > update.X+update.W+1 {
-					t.Fatalf("version leaves the update entry at %d: version=%+v update=%+v",
-						width, shown, update)
+				// The footer's one row keeps the connection mark beside the
+				// version; the 59 DIP rail has room for the two marks only.
+				if a.sidebarWidth >= 180 {
+					hc, ok := tt.Find("hc status")
+					if !ok {
+						t.Fatalf("no hc status at %d", width)
+					}
+					if hc.X >= update.X {
+						t.Fatalf("hc status is not left of the version at %d: update=%+v hc=%+v",
+							width, update, hc)
+					}
+					if math.Abs(float64(hc.Y-update.Y)) > 1 {
+						t.Fatalf("hc status and the version sit on different rows at %d: update=%+v hc=%+v",
+							width, update, hc)
+					}
+					shown, ok := tt.Find(version)
+					if !ok || shown.W <= 0 || shown.X < update.X ||
+						shown.X+shown.W > update.X+update.W+1 {
+						t.Fatalf("version leaves the update entry at %d: version=%+v update=%+v",
+							width, shown, update)
+					}
 				}
 			})
 		}

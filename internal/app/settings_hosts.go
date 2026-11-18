@@ -325,7 +325,7 @@ func (a *App) addRemoteHostView(c *ui.Context) {
 						SingleLine().MinWidth(0).Grow(1).Tooltip(f.addErr)
 				})
 			}
-			ui.Row(c).FillWidth().Gap(6).Justify(ui.End).Children(func() {
+			dialogActions(c, "esc 关闭", func() {
 				actionButton(c, actionNeutral, "取消", "cancel add remote host",
 					"取消并关闭", false, func() { f.addOpen = false })
 				actionButton(c, actionPrimary, "添加", "confirm add remote host",

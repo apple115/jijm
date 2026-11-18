@@ -35,31 +35,31 @@ func TestSidebarUsesCalmWidth(t *testing.T) {
 	}
 }
 
-func TestSidebarSectionsAreIconLed(t *testing.T) {
+// TestSidebarSectionsAreCaptioned pins the section head as the design draws
+// it: one uppercase word in the quietest ink, its total at the far edge, and
+// no glyph mark of any kind.
+func TestSidebarSectionsAreCaptioned(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
-	for _, section := range []struct{ icon, label string }{
-		{"project section icon", "项目"},
-		{"chats section", "未分组会话"},
+	for _, section := range []struct{ row, label string }{
+		{"project section row", "PROJECTS"},
+		{"chats section row", "CHATS"},
 	} {
-		icon, ok := tt.Find(section.icon)
+		row, ok := tt.Find(section.row)
 		if !ok {
-			t.Fatalf("%s missing: %q", section.icon, tt.Texts())
+			t.Fatalf("%s missing: %q", section.row, tt.Texts())
 		}
 		label, ok := tt.Find(section.label)
 		if !ok || !tt.HasText(section.label) {
 			t.Fatalf("section label %q is not visible: %q", section.label, tt.Texts())
 		}
-		if icon.X+icon.W > label.X {
-			t.Fatalf("%s at %.1f is not left of %q at %.1f", section.icon, icon.X, section.label, label.X)
-		}
-		if math.Abs(float64(icon.Y+icon.H/2-(label.Y+label.H/2))) > 1 {
-			t.Fatalf("%s and %q are not on one row", section.icon, section.label)
+		if label.X < row.X || label.Y < row.Y || label.Y+label.H > row.Y+row.H {
+			t.Fatalf("section label %q at %+v is not on its row %+v", section.label, label, row)
 		}
 	}
-	for _, label := range []string{"project section row", "chats section row"} {
-		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("%s missing: %q", label, tt.Texts())
+	for _, gone := range []string{"project section icon", "chats section"} {
+		if _, ok := tt.Find(gone); ok {
+			t.Fatalf("the section still draws its old glyph %q: %q", gone, tt.Texts())
 		}
 	}
 }
@@ -121,10 +121,16 @@ func TestSettingsFontRowsShowLivePreview(t *testing.T) {
 func TestSidebarRowsUseArtboardHeight(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
-	for _, label := range []string{"sidebar project jijm", "chat row chat 1"} {
-		row, ok := tt.Find(label)
-		if !ok || row.H < 30 || row.H > 34 {
-			t.Fatalf("%s = %+v, want about 32 high: %q", label, row, tt.Texts())
+	for _, row := range []struct {
+		label string
+		want  float32
+	}{
+		{"sidebar project jijm", sidebarProjectRowHeight},
+		{"chat row chat 1", sidebarRowHeight},
+	} {
+		rect, ok := tt.Find(row.label)
+		if !ok || rect.H != row.want {
+			t.Fatalf("%s = %+v, want %v high: %q", row.label, rect, row.want, tt.Texts())
 		}
 	}
 }
@@ -139,8 +145,8 @@ func TestComposerSendIsThePrimaryAction(t *testing.T) {
 }
 
 func TestChatUsesCalmRhythm(t *testing.T) {
-	if chatHeaderHeight != bandHeight || chatMessageGap != 18 || chatMessagePadding != 28 {
-		t.Fatalf("chat rhythm = header %v, gap %v, padding %v, want header %v, gap 18, padding 28", chatHeaderHeight, chatMessageGap, chatMessagePadding, bandHeight)
+	if chatHeaderHeight != bandHeight || chatMessageGap != 10 || chatMessagePadding != 20 {
+		t.Fatalf("chat rhythm = header %v, gap %v, padding %v, want header %v, gap 10, padding 20", chatHeaderHeight, chatMessageGap, chatMessagePadding, bandHeight)
 	}
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
@@ -154,8 +160,8 @@ func TestSidebarFilterIsAControl(t *testing.T) {
 	_, tt := artboardSidebarFixture(t)
 	tt.Frame()
 	field, ok := tt.Find("filter field")
-	if !ok || field.H != 30 {
-		t.Fatalf("filter field = %+v, want 30 high: %q", field, tt.Texts())
+	if !ok || field.H != rowHeightDense {
+		t.Fatalf("filter field = %+v, want %v high: %q", field, rowHeightDense, tt.Texts())
 	}
 	if _, ok := tt.Find("filter"); !ok {
 		t.Fatalf("filter input missing: %q", tt.Texts())
@@ -167,8 +173,8 @@ func TestSidebarFilterIsAControl(t *testing.T) {
 }
 
 func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
-	if inspectorHeaderHeight != 36 {
-		t.Fatalf("inspector header height = %v, want 36", inspectorHeaderHeight)
+	if inspectorHeaderHeight != 42 {
+		t.Fatalf("inspector header height = %v, want 42", inspectorHeaderHeight)
 	}
 	if chatHeaderHeight != bandHeight || inspectorHeaderHeight != bandHeight {
 		t.Fatalf("header heights = chat %v, inspector %v, band %v", chatHeaderHeight, inspectorHeaderHeight, bandHeight)
@@ -187,8 +193,9 @@ func TestInspectorPageHeadersShareOneHeight(t *testing.T) {
 }
 
 func TestToolRailUsesArtboardMetrics(t *testing.T) {
-	if toolRailWidth != 30 {
-		t.Fatalf("tool rail width = %v, want 30", toolRailWidth)
+	// The design's rail is a 44 DIP pill: a 28 DIP glyph with 8 DIP of air.
+	if toolRailWidth != 44 {
+		t.Fatalf("tool rail width = %v, want 44", toolRailWidth)
 	}
 	a, tt := artboardSidebarFixture(t)
 	a.git.open = true
@@ -198,8 +205,8 @@ func TestToolRailUsesArtboardMetrics(t *testing.T) {
 		t.Fatalf("tool rail = %+v, want %v wide: %q", rail, toolRailWidth, tt.Texts())
 	}
 	button, ok := tt.Find("rail changes")
-	if !ok || button.W != 22 || button.H != 22 {
-		t.Fatalf("rail button = %+v, want 22x22: %q", button, tt.Texts())
+	if !ok || button.W != 28 || button.H != 28 {
+		t.Fatalf("rail button = %+v, want 28x28: %q", button, tt.Texts())
 	}
 	for _, label := range []string{
 		"rail changes", "rail history", "rail review", "rail files",
@@ -217,7 +224,7 @@ func TestToolRailUsesArtboardMetrics(t *testing.T) {
 
 // TestWindowBandHoldsLightsWordmarkAndHeaders pins the window's one top
 // row: the sidebar's first cell clears the traffic lights, and the chat
-// and tool panes each start with their own 36 DIP header at the window's
+// and tool panes each start with their own 42 DIP header at the window's
 // top edge, with no shared toolbar or tab strip between them.
 func TestWindowBandHoldsLightsWordmarkAndHeaders(t *testing.T) {
 	a, tt := artboardSidebarFixture(t)
@@ -229,9 +236,13 @@ func TestWindowBandHoldsLightsWordmarkAndHeaders(t *testing.T) {
 	if !ok || cell.Y != 0 || cell.H != bandHeight {
 		t.Fatalf("window cell = %+v, want the top %v: %q", cell, bandHeight, tt.Texts())
 	}
-	mark, ok := tt.Find("wordmark")
-	if !ok || mark.X < 62 {
-		t.Fatalf("wordmark = %+v, want right of the traffic lights at 62: %q", mark, tt.Texts())
+	// The band clears the window controls and nothing else; the app's name
+	// is not printed there.
+	if mark, ok := tt.Find("wordmark"); ok {
+		t.Fatalf("the top band still prints a wordmark: %+v", mark)
+	}
+	if _, ok := tt.Find("new session sidebar"); !ok {
+		t.Fatalf("the new chat button left the band: %q", tt.Texts())
 	}
 
 	header, ok := tt.Find("chat header")
