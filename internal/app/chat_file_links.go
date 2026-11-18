@@ -442,7 +442,7 @@ func (a *App) chatFileBindingValid(b *chatFileBinding) bool {
 		return false
 	}
 	p, _ := a.projectByID(b.projectID)
-	return p == b.project
+	return sameProjectFields(p, b.project)
 }
 
 func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {

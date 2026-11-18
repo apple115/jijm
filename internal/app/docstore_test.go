@@ -209,12 +209,12 @@ func TestChatsConflictRemoteFieldsWinAndLocalAdditionSurvives(t *testing.T) {
 	for _, c := range got {
 		byID[c.ID] = c
 	}
-	if byID["aaaaaaaa"] != remote[0] {
+	if !sameChat(byID["aaaaaaaa"], remote[0]) {
 		t.Fatalf("remote fields must win: %+v", byID["aaaaaaaa"])
 	}
 	// The chat the second instance added keeps its session, project and
 	// title.
-	if byID["bbbbbbbb"] != local[1] {
+	if !sameChat(byID["bbbbbbbb"], local[1]) {
 		t.Fatalf("local addition lost: %+v", byID["bbbbbbbb"])
 	}
 }
@@ -337,10 +337,10 @@ func TestProjectsConflictMergeKeepsFieldsAndBothAdditions(t *testing.T) {
 	for _, p := range got {
 		byID[p.ID] = p
 	}
-	if byID["aaaaaaaa"] != remote[0] {
+	if !sameProjectFields(byID["aaaaaaaa"], remote[0]) {
 		t.Fatalf("remote project must win: %+v", byID["aaaaaaaa"])
 	}
-	if byID["bbbbbbbb"] != local[1] {
+	if !sameProjectFields(byID["bbbbbbbb"], local[1]) {
 		t.Fatalf("local machine/path/name must survive: %+v", byID["bbbbbbbb"])
 	}
 }
@@ -351,11 +351,12 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 		Text string
 	}
 	id := func(v item) string { return v.ID }
+	same := func(a, b item) bool { return a == b }
 	base := []item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}}
 
 	// Local deleted a and the remote left it alone: the deletion stands.
 	merged, conflicts := mergeDocList(base,
-		[]item{{ID: "b", Text: "b"}}, base, id)
+		[]item{{ID: "b", Text: "b"}}, base, id, same)
 	if len(merged) != 1 || merged[0].ID != "b" || conflicts != 0 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
 	}
@@ -364,7 +365,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	// entry is not resurrected.
 	merged, conflicts = mergeDocList(base,
 		[]item{{ID: "a", Text: "a local"}, {ID: "b", Text: "b"}},
-		[]item{{ID: "b", Text: "b"}}, id)
+		[]item{{ID: "b", Text: "b"}}, id, same)
 	if len(merged) != 1 || merged[0].ID != "b" || conflicts != 1 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
 	}
@@ -372,7 +373,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	// Local deleted a while the remote edited it: the remote entry returns.
 	merged, conflicts = mergeDocList(base,
 		[]item{{ID: "b", Text: "b"}},
-		[]item{{ID: "a", Text: "a remote"}, {ID: "b", Text: "b"}}, id)
+		[]item{{ID: "a", Text: "a remote"}, {ID: "b", Text: "b"}}, id, same)
 	if len(merged) != 2 || merged[1].ID != "a" ||
 		merged[1].Text != "a remote" || conflicts != 1 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)
@@ -381,7 +382,7 @@ func TestMergeDocListDeletionRules(t *testing.T) {
 	// Both sides add different entries: both stay, local order first.
 	merged, conflicts = mergeDocList(base,
 		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "c", Text: "c"}},
-		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "d", Text: "d"}}, id)
+		[]item{{ID: "a", Text: "a"}, {ID: "b", Text: "b"}, {ID: "d", Text: "d"}}, id, same)
 	if len(merged) != 4 || merged[2].ID != "c" || merged[3].ID != "d" ||
 		conflicts != 0 {
 		t.Fatalf("merged %+v conflicts %d", merged, conflicts)

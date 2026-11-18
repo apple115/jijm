@@ -135,7 +135,7 @@ func TestEnsureProjectBotCreatesOnce(t *testing.T) {
 		t.Fatalf("the default record must validate: %v", err)
 	}
 	if store.docs[ProjectsDoc].value == nil ||
-		!strings.Contains(string(store.docs[ProjectsDoc].value), `"bot"`) {
+		!strings.Contains(string(store.docs[ProjectsDoc].value), `"bots"`) {
 		t.Fatalf("bot was not stored with the project: %s", store.docs[ProjectsDoc].value)
 	}
 
@@ -213,7 +213,10 @@ func TestBotPersistenceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projects) != 1 || projects[0].Bot == nil {
+	if len(projects) != 1 {
+		t.Fatalf("projects after update %+v", projects)
+	}
+	if got, ok := projects[0].ProjectBot(); !ok || got.Name != "阿吉" {
 		t.Fatalf("projects after update %+v", projects)
 	}
 	if _, err := SaveProjects(ctx, store, projects, version, projects); err != nil {

@@ -308,3 +308,75 @@ func TestWorkspaceSnapshotKeepsProjectMachine(t *testing.T) {
 		t.Fatalf("project without a machine = %+v, want empty", got)
 	}
 }
+
+// TestWorkspaceBotsUpsert pins the multi-bot row shape: a legacy `bot` write
+// still lands, a `bots` write replaces the whole list and clears the legacy
+// alias in the same op, an upsert without `bots` leaves the list alone, and an
+// explicit empty list means "this project has no bots".
+func TestWorkspaceBotsUpsert(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	seq := uint64(0)
+	apply := func(payload map[string]any) {
+		t.Helper()
+		seq++
+		op, err := NewOp("workspace", "a", seq, HLC{MS: 100 + int64(seq)}, "project.upsert", payload)
+		if err != nil {
+			t.Fatalf("NewOp(seq %d): %v", seq, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(seq %d): %v", seq, err)
+		}
+	}
+
+	apply(map[string]any{"id": "p1", "name": "one",
+		"bot": map[string]any{"project_id": "p1", "name": "Bot", "created": 1}})
+	if proj := w.Projects["p1"]; proj == nil || proj.Bot == nil || len(proj.Bots) != 0 {
+		t.Fatalf("legacy bot write = %+v", proj)
+	}
+
+	apply(map[string]any{"id": "p1", "bots": []map[string]any{
+		{"id": "p1", "project_id": "p1", "name": "Bot", "created": 1},
+		{"id": "b2b2b2b2", "project_id": "p1", "name": "Bot 2", "created": 2},
+	}})
+	proj := w.Projects["p1"]
+	if proj == nil || len(proj.Bots) != 2 || proj.Bot != nil {
+		t.Fatalf("bots write = %+v, want two records and no legacy alias", proj)
+	}
+	if proj.Bots[1].ID != "b2b2b2b2" || proj.Bots[1].Name != "Bot 2" {
+		t.Fatalf("second bot = %+v", proj.Bots[1])
+	}
+
+	// A field-only upsert leaves the list alone.
+	apply(map[string]any{"id": "p1", "name": "renamed"})
+	if proj := w.Projects["p1"]; len(proj.Bots) != 2 || proj.Name != "renamed" {
+		t.Fatalf("field-only upsert = %+v", proj)
+	}
+
+	// A legacy writer that still sends `bot` does not erase the list.
+	apply(map[string]any{"id": "p1",
+		"bot": map[string]any{"project_id": "p1", "name": "old", "created": 1}})
+	if proj := w.Projects["p1"]; len(proj.Bots) != 2 || proj.Bot == nil {
+		t.Fatalf("legacy write after bots = %+v", proj)
+	}
+
+	// An explicit empty list clears the project's bots.
+	apply(map[string]any{"id": "p1", "bots": []map[string]any{}})
+	if proj := w.Projects["p1"]; len(proj.Bots) != 0 || proj.Bot != nil {
+		t.Fatalf("empty bots write = %+v", proj)
+	}
+
+	// The legacy alias stays cleared across a snapshot round trip. An empty
+	// list is omitted from the JSON (omitempty), so the decoded row is the
+	// check: no alias and no records.
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	var loaded Workspace
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if got := loaded.Projects["p1"]; got == nil || got.Bot != nil || len(got.Bots) != 0 {
+		t.Fatalf("project after snapshot round trip = %+v", got)
+	}
+}

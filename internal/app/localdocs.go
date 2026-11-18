@@ -646,6 +646,7 @@ func (s *localDocsService) projectListLocked() []Project {
 		if project.Deleted {
 			continue
 		}
+		bots, _ := normalizeProjectBots(id, botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
 		out = append(out, Project{
 			ID:      id,
 			Name:    project.Name,
@@ -653,6 +654,7 @@ func (s *localDocsService) projectListLocked() []Project {
 			HostID:  project.HostID,
 			Path:    project.Path,
 			Created: project.CreatedAt / 1000,
+			Bots:    bots,
 			Bot:     botFromDocRecord(project.Bot),
 		})
 	}
@@ -1007,27 +1009,45 @@ func (s *localDocsService) RemoveProject(id string) error {
 	return err
 }
 
-// ProjectBot returns one project's normalized bot record directly from the
+// ProjectBots returns one project's normalized bot list directly from the
+// workspace projection without marshaling the project list. A row with only
+// the legacy bot reads as a one-element list; nothing is written.
+func (s *localDocsService) ProjectBots(projectID string) ([]Bot, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("bot project id is empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errLocalDocsClosed
+	}
+	project := s.workspace.Projects[projectID]
+	if project == nil || project.Deleted {
+		return nil, nil
+	}
+	bots, _ := normalizeProjectBots(projectID,
+		botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
+	return bots, nil
+}
+
+// ProjectBot returns one project's primary bot record directly from the
 // workspace projection without marshaling the project list.
 func (s *localDocsService) ProjectBot(projectID string) (Bot, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return Bot{}, false, errors.New("bot project id is empty")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
-		return Bot{}, false, errLocalDocsClosed
+	bots, err := s.ProjectBots(projectID)
+	if err != nil {
+		return Bot{}, false, err
 	}
-	project := s.workspace.Projects[projectID]
-	if project == nil || project.Deleted || project.Bot == nil {
-		return Bot{}, false, nil
+	for _, bot := range bots {
+		if bot.Key() == projectID {
+			return bot, true, nil
+		}
 	}
-	bot := botFromDocRecord(project.Bot).normalized()
-	if bot.ProjectID == "" {
-		bot.ProjectID = projectID
-	}
-	return bot, true, nil
+	return Bot{}, false, nil
 }
 
 // EnsureProjectBot returns a project's bot record, creating the v1 default via
@@ -1047,22 +1067,23 @@ func (s *localDocsService) EnsureProjectBot(projectID string, now time.Time) (Bo
 		s.mu.Unlock()
 		return Bot{}, false, ErrBotProjectMissing
 	}
-	if project.Bot != nil {
-		bot := botFromDocRecord(project.Bot).normalized()
-		if bot.ProjectID == "" {
-			bot.ProjectID = projectID
+	existing, _ := normalizeProjectBots(projectID,
+		botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
+	for _, bot := range existing {
+		if bot.Key() == projectID {
+			s.mu.Unlock()
+			return bot, false, nil
 		}
-		s.mu.Unlock()
-		return bot, false, nil
 	}
 	bot := DefaultBot(projectID, now)
 	if err := bot.Validate(); err != nil {
 		s.mu.Unlock()
 		return Bot{}, false, err
 	}
+	bots := append([]Bot{bot.Clone()}, existing...)
 	err := s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
-		ID:  projectID,
-		Bot: botDocRecord(&bot),
+		ID:   projectID,
+		Bots: botDocRecords(bots),
 	})
 	if err == nil {
 		s.revisions[ProjectsDoc]++
@@ -1092,20 +1113,37 @@ func (s *localDocsService) UpdateProjectBot(bot Bot) (Bot, error) {
 		s.mu.Unlock()
 		return Bot{}, ErrBotProjectMissing
 	}
-	if project.Bot == nil {
+	existing, _ := normalizeProjectBots(project.ID,
+		botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
+	index := -1
+	key := bot.Key()
+	for i := range existing {
+		if existing[i].Key() == key {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
 		s.mu.Unlock()
 		return Bot{}, ErrProjectBotMissing
 	}
-	if project.Bot.Created != 0 {
-		bot.Created = project.Bot.Created
+	if existing[index].Created != 0 {
+		bot.Created = existing[index].Created
 	}
 	bot.ProjectID = project.ID
+	if bot.Key() == project.ID {
+		// A primary write stores its explicit id, so a legacy record gains
+		// one the first time it is written.
+		bot.ID = project.ID
+	}
 	wrote := false
 	var err error
-	if !sameBotRecord(&bot, botFromDocRecord(project.Bot)) {
+	if !sameBot(bot, existing[index]) {
+		next := append([]Bot(nil), existing...)
+		next[index] = bot.Clone()
 		err = s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
-			ID:  bot.ProjectID,
-			Bot: botDocRecord(&bot),
+			ID:   bot.ProjectID,
+			Bots: botDocRecords(next),
 		})
 		if err == nil {
 			wrote = true
@@ -1167,8 +1205,8 @@ func (s *localDocsService) upsertProjectLocked(project Project) (bool, error) {
 			machine := project.Machine
 			payload.Machine = &machine
 		}
-		if project.Bot != nil {
-			payload.Bot = botDocRecord(project.Bot)
+		if bots, ok := projectBotWriteList(project); ok && len(bots) > 0 {
+			payload.Bots = botDocRecords(bots)
 		}
 		if err := s.appendWorkspaceOpLocked("project.upsert", payload); err != nil {
 			return false, err
@@ -1192,12 +1230,23 @@ func (s *localDocsService) upsertProjectLocked(project Project) (bool, error) {
 		payload.Path = &path
 		changed = true
 	}
-	// The bot record rides on the project row. A list without one (an
-	// older build, an old replica's copy) leaves a stored record alone:
-	// only a caller that brings a record writes one.
-	if project.Bot != nil && !sameBotRecord(project.Bot, botFromDocRecord(existing.Bot)) {
-		payload.Bot = botDocRecord(project.Bot)
-		changed = true
+	// The bot list rides on the project row. A caller with no list (an
+	// older build, an old replica's copy) leaves a stored list alone: only a
+	// caller that brings a list writes one. A caller that brings an empty
+	// list clears the row. Comparison ignores order, so a reordered read is
+	// not a write.
+	if incoming, ok := projectBotWriteList(project); ok {
+		stored, _ := normalizeProjectBots(project.ID,
+			botsFromDocRecords(existing.Bots), botFromDocRecord(existing.Bot))
+		normalized, _ := normalizeProjectBots(project.ID, incoming, nil)
+		// A stored row that still carries only the legacy bot is migrated on
+		// the first write even when the record itself did not change: the
+		// list becomes the only shape and the op clears the alias.
+		legacyShape := existing.Bots == nil && existing.Bot != nil
+		if legacyShape || !sameBotList(normalized, stored) {
+			payload.Bots = botDocRecords(normalized)
+			changed = true
+		}
 	}
 	// host_id is written once, at creation (spec 7.3/7.7); an edit that
 	// names another machine changes where the path lives, not which jijm
@@ -2419,13 +2468,16 @@ func (s *localDocsService) chatsReferencingBlob(blobID string) []string {
 // The payloads below are the workspace op shapes in doc/workspace.go. The
 // pointers make "only changed fields" explicit in the JSON.
 type localProjectUpsert struct {
-	ID        string   `json:"id"`
-	Name      *string  `json:"name,omitempty"`
-	Machine   *string  `json:"machine,omitempty"`
-	HostID    *string  `json:"host_id,omitempty"`
-	Path      *string  `json:"path,omitempty"`
-	CreatedAt *int64   `json:"created_at,omitempty"`
-	Bot       *doc.Bot `json:"bot,omitempty"`
+	ID        string  `json:"id"`
+	Name      *string `json:"name,omitempty"`
+	Machine   *string `json:"machine,omitempty"`
+	HostID    *string `json:"host_id,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	CreatedAt *int64  `json:"created_at,omitempty"`
+	// Bots replaces the whole list. A nil pointer leaves the stored list
+	// alone; a non-nil pointer (including an empty list) replaces it and
+	// clears the legacy bot field in the same op.
+	Bots *[]doc.Bot `json:"bots,omitempty"`
 }
 
 type localChatUpsert struct {
@@ -2461,6 +2513,7 @@ func botDocRecord(bot *Bot) *doc.Bot {
 		return nil
 	}
 	return &doc.Bot{
+		ID:             bot.ID,
 		ProjectID:      bot.ProjectID,
 		Name:           bot.Name,
 		Instructions:   bot.Instructions,
@@ -2473,6 +2526,44 @@ func botDocRecord(bot *Bot) *doc.Bot {
 	}
 }
 
+// botDocRecords maps a bot list to the document shape. It always returns a
+// non-nil slice so an empty list marshals as `[]`: that is the explicit "this
+// project has no bots" write, distinct from an omitted field.
+func botDocRecords(bots []Bot) *[]doc.Bot {
+	out := make([]doc.Bot, len(bots))
+	for i, bot := range bots {
+		record := botDocRecord(&bot)
+		out[i] = *record
+	}
+	return &out
+}
+
+// botsFromDocRecords maps a stored bot list back to the app's type.
+func botsFromDocRecords(records []doc.Bot) []Bot {
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]Bot, len(records))
+	for i := range records {
+		out[i] = *botFromDocRecord(&records[i])
+	}
+	return out
+}
+
+// projectBotWriteList is the bot list a project value wants written. A nil
+// Bots is "leave the stored list alone". A legacy-only value (Bots nil, Bot
+// set) is written as a one-element list, so a caller that predates the list
+// shape does not lose its record.
+func projectBotWriteList(project Project) ([]Bot, bool) {
+	if project.Bots != nil {
+		return project.Bots, true
+	}
+	if project.Bot != nil {
+		return []Bot{project.Bot.Clone()}, true
+	}
+	return nil, false
+}
+
 // botFromDocRecord maps a stored bot record back to the app's type. A row
 // written before bots existed has no record and decodes as nil, which is what
 // "this project has no bot yet" means to the app.
@@ -2481,6 +2572,7 @@ func botFromDocRecord(record *doc.Bot) *Bot {
 		return nil
 	}
 	bot := Bot{
+		ID:             record.ID,
 		ProjectID:      record.ProjectID,
 		Name:           record.Name,
 		Instructions:   record.Instructions,
@@ -2501,7 +2593,7 @@ func sameBotRecord(left, right *Bot) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
-	if left.ProjectID != right.ProjectID || left.Name != right.Name ||
+	if left.ID != right.ID || left.ProjectID != right.ProjectID || left.Name != right.Name ||
 		left.Instructions != right.Instructions || left.Model != right.Model ||
 		left.Effort != right.Effort || left.MemoryScope != right.MemoryScope ||
 		left.ProactiveLevel != right.ProactiveLevel || left.Created != right.Created {

@@ -15,6 +15,7 @@ func botRoundTripProject() Project {
 	return Project{
 		ID: "1a2b3c4d", Name: "jijm", Path: "/Users/pm/jijm", Created: 1762764000,
 		Bot: &Bot{
+			ID:             "1a2b3c4d",
 			ProjectID:      "1a2b3c4d",
 			Name:           "Bot",
 			Instructions:   "只派活，不搬砖。",
@@ -164,7 +165,7 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
-	if len(projects) != 1 || projects[0].Bot != nil {
+	if len(projects) != 1 || len(projects[0].Bots) != 0 || projects[0].Bot != nil {
 		t.Fatalf("projects = %+v, want one project with no bot record", projects)
 	}
 
@@ -197,7 +198,7 @@ func TestLocalDocsLegacyDocWithoutBotFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProjects after reopen: %v", err)
 	}
-	if len(projects) != 1 || projects[0].Bot != nil {
+	if len(projects) != 1 || len(projects[0].Bots) != 0 || projects[0].Bot != nil {
 		t.Fatalf("projects after reopen = %+v", projects)
 	}
 }

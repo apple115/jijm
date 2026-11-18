@@ -212,7 +212,7 @@ func (a *App) openChatImageLinkFrom(dest string, origin chatFileOrigin) {
 		a.submit(func() {
 			current, _ := a.chatProject()
 			p := &a.imagePreview
-			if !p.open || p.request != request || a.activeChatID != chatID || a.chatFileEpoch != epoch || current != project {
+			if !p.open || p.request != request || a.activeChatID != chatID || a.chatFileEpoch != epoch || !sameProjectFields(current, project) {
 				if p.request == request {
 					p.open = false
 				}

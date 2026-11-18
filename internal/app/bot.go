@@ -345,7 +345,7 @@ func (a *App) EnsureProjectBotChat(projectID string) (Chat, bool, error) {
 	}
 	c := a.freshChatState(title, projectID)
 	c.meta.Role = ChatRoleBot
-	c.meta.BotID = bot.ID()
+	c.meta.BotID = bot.Key()
 	c.meta.ParentChat = ""
 	// The bot chat always runs the auto permission mode.
 	c.meta.Mode = "auto"
@@ -389,7 +389,9 @@ func (a *App) ensureProjectBotRecord(project Project, projectID string) Bot {
 // adoptProjectBot installs a bot record on the loaded project row, and on the
 // save baseline when that already holds the row, so a later project save does
 // not read the record as a local-only change and a conflict merge keeps both
-// sides equal. It writes no document: the create path already did.
+// sides equal. It replaces the entry with the same Key in Bots (appending when
+// the list does not hold it yet) and refreshes the legacy alias. It writes no
+// document: the create path already did.
 func (a *App) adoptProjectBot(projectID string, bot Bot) {
 	for _, list := range [][]Project{a.projects, a.projectsBaseline} {
 		for i := range list {
@@ -397,7 +399,19 @@ func (a *App) adoptProjectBot(projectID string, bot Bot) {
 				continue
 			}
 			stored := bot.Clone()
-			list[i].Bot = &stored
+			replaced := false
+			for j := range list[i].Bots {
+				if list[i].Bots[j].Key() == stored.Key() {
+					list[i].Bots[j] = stored.Clone()
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				list[i].Bots = append(list[i].Bots, stored.Clone())
+			}
+			legacy := stored.Clone()
+			list[i].Bot = &legacy
 		}
 	}
 }

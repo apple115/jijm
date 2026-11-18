@@ -495,7 +495,7 @@ func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64,
 		if readErr != nil {
 			return docSaveResult[Chat]{Items: local}, readErr
 		}
-		merged, mergedConflicts := mergeDocList(base, local, remote, chatID)
+		merged, mergedConflicts := mergeDocList(base, local, remote, chatID, sameChat)
 		local = merged
 		conflicts += mergedConflicts
 		base = cloneChats(remote)
@@ -505,6 +505,11 @@ func SaveChats(ctx context.Context, docs DocStore, chats []Chat, version uint64,
 
 // chatID is the identity a chats merge matches entries by.
 func chatID(c Chat) string { return c.ID }
+
+// sameChat is the chat equality the three-way merge and the "did anything
+// change" check use. Every field is comparable, so a struct comparison is the
+// whole rule.
+func sameChat(a, b Chat) bool { return a == b }
 
 // cloneChats copies a chat list, keeping nil as nil.
 func cloneChats(chats []Chat) []Chat {
@@ -520,7 +525,11 @@ func cloneChats(chats []Chat) []Chat {
 // remote copy and counts as a conflict. Deletions apply only to entries
 // the other side did not change, so a deletion never resurrects an entry
 // the other instance removed.
-func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf func(T) ID) ([]T, int) {
+//
+// same decides whether two entries with the same id carry the same data. It is
+// a parameter because a Project holds a bot list and is no longer comparable;
+// a Chat passes a plain struct comparison.
+func mergeDocList[T any, ID comparable](base, local, remote []T, idOf func(T) ID, same func(T, T) bool) ([]T, int) {
 	baseByID := make(map[ID]T, len(base))
 	for _, v := range base {
 		baseByID[idOf(v)] = v
@@ -548,7 +557,7 @@ func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf fun
 		b, inBase := baseByID[id]
 		r, inRemote := remoteByID[id]
 		switch {
-		case inRemote && l == r:
+		case inRemote && same(l, r):
 			out = append(out, l)
 		case !inBase && !inRemote:
 			out = append(out, l)
@@ -559,14 +568,14 @@ func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf fun
 		case inBase && !inRemote:
 			// The remote instance deleted it. A local edit cannot revive
 			// the entry.
-			if l != b {
+			if !same(l, b) {
 				conflicts++
 			}
 		case inBase && inRemote:
 			switch {
-			case r == b:
+			case same(r, b):
 				out = append(out, l)
-			case l == b:
+			case same(l, b):
 				out = append(out, r)
 			default:
 				// Both changed it: the remote copy wins.
@@ -582,7 +591,7 @@ func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf fun
 		}
 		seen[id] = true
 		b, inBase := baseByID[id]
-		if inBase && remoteByID[id] == b {
+		if inBase && same(remoteByID[id], b) {
 			// Local deleted an entry the remote did not change.
 			continue
 		}
@@ -596,8 +605,9 @@ func mergeDocList[T comparable, ID comparable](base, local, remote []T, idOf fun
 }
 
 // sameDocList reports whether two lists hold the same entries, ignoring
-// order.
-func sameDocList[T comparable, ID comparable](a, b []T, idOf func(T) ID) bool {
+// order. same is the per-entry equality, for the same reason mergeDocList
+// takes one.
+func sameDocList[T any, ID comparable](a, b []T, idOf func(T) ID, same func(T, T) bool) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -607,7 +617,7 @@ func sameDocList[T comparable, ID comparable](a, b []T, idOf func(T) ID) bool {
 	}
 	for _, v := range b {
 		got, ok := byID[idOf(v)]
-		if !ok || got != v {
+		if !ok || !same(got, v) {
 			return false
 		}
 	}

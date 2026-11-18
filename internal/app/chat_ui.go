@@ -304,7 +304,7 @@ func (a *App) resetChatDocuments() {
 func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 	a.stashActiveMirror()
 	local := a.chatMetas()
-	merged, conflicts := mergeDocList(a.chatsBaseline, local, remote, chatID)
+	merged, conflicts := mergeDocList(a.chatsBaseline, local, remote, chatID, sameChat)
 	added := a.adoptChatMetas(merged, local)
 	a.chatsVersion = version
 	a.chatsBaseline = cloneChats(remote)
@@ -314,7 +314,7 @@ func (a *App) applyReloadedChats(remote []Chat, version uint64) {
 			a.replayChatHistory(c)
 		}
 	}
-	changed := !sameDocList(merged, remote, chatID)
+	changed := !sameDocList(merged, remote, chatID, sameChat)
 	if len(a.chats) == 0 {
 		keep := a.freshChatState(defaultChatTitle(1), a.selectedProjectID)
 		a.bindNewChatHost(keep, keep.meta.ProjectID, "")
@@ -652,7 +652,7 @@ func (a *App) saveChats() {
 			if err == nil {
 				a.chatsVersion = result.Version
 				a.chatsBaseline = cloneChats(result.Items)
-				if !sameDocList(result.Items, chats, chatID) {
+				if !sameDocList(result.Items, chats, chatID, sameChat) {
 					activeID := a.activeChatID
 					added := a.adoptChatMetas(result.Items, chats)
 					for _, id := range added {

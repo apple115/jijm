@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -74,6 +75,12 @@ const (
 	botInstructionsMaxSize = 16 << 10
 	botSkillMaxRunes       = 40
 	botSkillsMax           = 32
+
+	// projectBotsMax caps one project's bot list: the primary plus 15 more.
+	// The cap bounds both the row size and the number of running workers one
+	// project can own. A read keeps the first records in display order and
+	// reports the rest instead of deleting them.
+	projectBotsMax = 16
 )
 
 var (
@@ -86,14 +93,21 @@ var (
 	ErrBotProjectMissing = errors.New("app: bot project is missing from the projects document")
 )
 
-// Bot is one project's bot record. It is plain data stored on the project row
-// (Project.Bot) so a bot is persisted with its project, not in a store of its
-// own. v1 has one bot per project; the record already carries the fields
-// multi-bot needs, so adding roles later changes defaults, not the shape.
+// Bot is one project's bot record. It is plain data stored on the project
+// row's Bots list (Project.Bots) so a bot is persisted with its project, not
+// in a store of its own. A project has one to sixteen bots; the primary one
+// keeps the legacy identity (its key is the project id).
 //
-// ProjectID is the bot's identity. One bot per project means the project id
-// names it unambiguously; Chat.BotID carries that value.
+// ProjectID names the project the bot belongs to and never changes after
+// creation. ID is the bot's stable identity inside that project and is what
+// Chat.BotID carries; an empty ID means a record written before multi-bot,
+// whose key falls back to ProjectID. New records always store an explicit ID.
 type Bot struct {
+	// ID is the bot's stable identity inside its project. Empty in a record
+	// written before multi-bot means "the legacy bot": Key() falls back to
+	// ProjectID. New bots always store an explicit id.
+	ID string `json:"id,omitempty"`
+
 	ProjectID      string   `json:"project_id"`
 	Name           string   `json:"name"`
 	Instructions   string   `json:"instructions,omitempty"`
@@ -105,9 +119,15 @@ type Bot struct {
 	Created        int64    `json:"created"`
 }
 
-// ID is the value a chat's bot_id holds for this bot. With one bot per project
-// the project id is the bot's identity; multi-bot adds an explicit id.
-func (b Bot) ID() string { return b.ProjectID }
+// Key is the value a chat's bot_id holds for this bot: the explicit ID when
+// the record has one, the project id for a legacy record. It is the identity
+// every bot list is matched and deduplicated by.
+func (b Bot) Key() string {
+	if id := strings.TrimSpace(b.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(b.ProjectID)
+}
 
 // Clone returns a record with its skill slice detached from the receiver.
 func (b Bot) Clone() Bot {
@@ -122,6 +142,7 @@ func (b Bot) Clone() Bot {
 // and runs on the normalized value.
 func (b Bot) normalized() Bot {
 	out := b.Clone()
+	out.ID = strings.TrimSpace(b.ID)
 	out.ProjectID = strings.TrimSpace(b.ProjectID)
 	out.Name = strings.TrimSpace(strings.Join(strings.Fields(b.Name), " "))
 	out.Instructions = strings.TrimSpace(b.Instructions)
@@ -184,18 +205,28 @@ func normalizeBotSkills(skills []string) []string {
 // the same rule the memory store applies, restated here to keep this layer
 // free of that dependency.
 func validateBotProjectID(projectID string) error {
-	projectID = strings.TrimSpace(projectID)
-	if projectID == "" {
-		return errors.New("bot project id is empty")
+	return validateBotPathElement("bot project id", projectID)
+}
+
+// validateBotID applies the same path-element rule to an explicit bot id: a
+// new bot's id names its runtime and memory directories too.
+func validateBotID(id string) error {
+	return validateBotPathElement("bot id", id)
+}
+
+func validateBotPathElement(kind, value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return fmt.Errorf("%s is empty", kind)
 	}
-	if projectID == "." || projectID == ".." {
-		return fmt.Errorf("bot project id %q is not usable as a directory name", projectID)
+	if value == "." || value == ".." {
+		return fmt.Errorf("%s %q is not usable as a directory name", kind, value)
 	}
-	if strings.ContainsAny(projectID, `/\`) || strings.ContainsRune(projectID, 0) {
-		return fmt.Errorf("bot project id %q contains a path separator", projectID)
+	if strings.ContainsAny(value, `/\`) || strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%s %q contains a path separator", kind, value)
 	}
-	if len(projectID) > botProjectIDMaxLen {
-		return fmt.Errorf("bot project id is %d bytes; limit is %d", len(projectID), botProjectIDMaxLen)
+	if len(value) > botProjectIDMaxLen {
+		return fmt.Errorf("%s is %d bytes; limit is %d", kind, len(value), botProjectIDMaxLen)
 	}
 	return nil
 }
@@ -207,6 +238,13 @@ func (b Bot) Validate() error {
 	n := b.normalized()
 	if err := validateBotProjectID(n.ProjectID); err != nil {
 		return err
+	}
+	// An explicit id is a directory name too. An empty id is the legacy
+	// record, whose key is the project id validated above.
+	if n.ID != "" {
+		if err := validateBotID(n.ID); err != nil {
+			return err
+		}
 	}
 	if n.Name == "" {
 		return errors.New("bot name is empty")
@@ -251,12 +289,39 @@ func (b Bot) Validate() error {
 	return nil
 }
 
+// ValidateBotList checks a whole project bot list: every record validates and
+// no two records share a Key. Reads dedupe by Key instead of rejecting, so a
+// hand-edited document stays readable; write paths that build a list (a new
+// bot, a rename) use this gate before storing it.
+func ValidateBotList(projectID string, bots []Bot) error {
+	projectID = strings.TrimSpace(projectID)
+	seen := make(map[string]bool, len(bots))
+	for i, bot := range bots {
+		n := bot.normalized()
+		if n.ProjectID == "" {
+			n.ProjectID = projectID
+		}
+		if err := n.Validate(); err != nil {
+			return fmt.Errorf("bot %d: %w", i, err)
+		}
+		key := n.Key()
+		if seen[key] {
+			return fmt.Errorf("bot id %q is duplicated in project %q", key, projectID)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 // DefaultBot is the bot a project starts with: the default name, project
 // memory and a quiet voice. Instructions and skills stay empty until the
-// person (or a later setup step) fills them in.
+// person (or a later setup step) fills them in. Its explicit id is the project
+// id, so a written primary reads back without relying on the legacy fallback.
 func DefaultBot(projectID string, now time.Time) Bot {
+	projectID = strings.TrimSpace(projectID)
 	return Bot{
-		ProjectID:      strings.TrimSpace(projectID),
+		ID:             projectID,
+		ProjectID:      projectID,
 		Name:           BotDefaultName,
 		MemoryScope:    BotMemoryScopeProject,
 		ProactiveLevel: BotProactiveQuiet,
@@ -265,18 +330,27 @@ func DefaultBot(projectID string, now time.Time) Bot {
 }
 
 // projectBotStore is implemented by localDocsService so bot reads and writes
-// operate directly on the single project row and emit field-level workspace
-// ops without full-table LoadProjects/SaveProjects round-trips.
+// operate directly on the project row and emit field-level workspace ops
+// without full-table LoadProjects/SaveProjects round-trips.
 type projectBotStore interface {
 	ProjectBot(projectID string) (Bot, bool, error)
 	EnsureProjectBot(projectID string, now time.Time) (Bot, bool, error)
 	UpdateProjectBot(bot Bot) (Bot, error)
 }
 
-// LoadBot reads a project's bot record and reports whether it exists. A
-// project without a bot (or an unknown project id) is not an error: the caller
-// decides whether to create one. A stored record is normalized on the way out,
-// so a hand edit that drops memory_scope still reads as the v1 default.
+// projectBotsStore is the list-shaped read a multi-bot row needs. A store that
+// implements it answers ListBots from its own projection; anything else goes
+// through LoadProjects, whose read normalization synthesizes and orders the
+// list.
+type projectBotsStore interface {
+	ProjectBots(projectID string) ([]Bot, error)
+}
+
+// LoadBot reads a project's primary bot record and reports whether it exists.
+// A project without a primary bot (or an unknown project id) is not an error:
+// the caller decides whether to create one. A stored record is normalized on
+// the way out, so a hand edit that drops memory_scope still reads as the v1
+// default.
 func LoadBot(ctx context.Context, docs DocStore, projectID string) (Bot, bool, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -288,41 +362,68 @@ func LoadBot(ctx context.Context, docs DocStore, projectID string) (Bot, bool, e
 		}
 		return bs.ProjectBot(projectID)
 	}
-	projects, _, err := LoadProjects(ctx, docs)
+	bots, err := ListBots(ctx, docs, projectID)
 	if err != nil {
 		return Bot{}, false, err
 	}
-	for _, p := range projects {
-		if p.ID != projectID || p.Bot == nil {
-			continue
+	for _, bot := range bots {
+		if bot.Key() == projectID {
+			return bot, true, nil
 		}
-		bot := p.Bot.normalized()
-		if bot.ProjectID == "" {
-			// The project row is the authority for the id, so a record
-			// written without one still belongs to this project.
-			bot.ProjectID = p.ID
-		}
-		return bot, true, nil
 	}
 	return Bot{}, false, nil
 }
 
-// ListBots is the project's bot list. v1 stores one bot per project, so the
-// list holds zero or one record; the shape is what multi-bot will read.
+// ListBots is the project's bot list: every record, normalized, deduplicated
+// by Key, primary first and capped at projectBotsMax. A project with no bot
+// (or an unknown project id) is an empty list, not an error.
 func ListBots(ctx context.Context, docs DocStore, projectID string) ([]Bot, error) {
-	bot, ok, err := LoadBot(ctx, docs, projectID)
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, errors.New("bot project id is empty")
+	}
+	if bs, ok := docs.(projectBotsStore); ok {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return bs.ProjectBots(projectID)
+	}
+	projects, _, err := LoadProjects(ctx, docs)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		return nil, nil
+	for _, p := range projects {
+		if p.ID != projectID {
+			continue
+		}
+		return ProjectBots(p), nil
 	}
-	return []Bot{bot}, nil
+	return nil, nil
 }
 
-// EnsureProjectBot returns the project's bot, creating it with the v1 defaults
-// when the project has none. created reports whether this call wrote the
-// record, so the caller can tell a first visit from a later one.
+// BotByKey reads one bot of a project by its Key. It is the lookup behind a
+// chat's BotID: the key is the explicit id, or the project id for the legacy
+// primary. A missing bot is not an error.
+func BotByKey(ctx context.Context, docs DocStore, projectID, key string) (Bot, bool, error) {
+	bots, err := ListBots(ctx, docs, projectID)
+	if err != nil {
+		return Bot{}, false, err
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return Bot{}, false, nil
+	}
+	for _, bot := range bots {
+		if bot.Key() == key {
+			return bot, true, nil
+		}
+	}
+	return Bot{}, false, nil
+}
+
+// EnsureProjectBot returns the project's primary bot, creating it with the v1
+// defaults when the project has none. created reports whether this call wrote
+// the record, so the caller can tell a first visit from a later one.
 func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now time.Time) (bot Bot, created bool, err error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
@@ -334,14 +435,6 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 		}
 		return bs.EnsureProjectBot(projectID, now)
 	}
-	bot, ok, err := LoadBot(ctx, docs, projectID)
-	if err != nil {
-		return Bot{}, false, err
-	}
-	if ok {
-		return bot, false, nil
-	}
-
 	projects, version, err := LoadProjects(ctx, docs)
 	if err != nil {
 		return Bot{}, false, err
@@ -350,17 +443,20 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 		if projects[i].ID != projectID {
 			continue
 		}
-		if projects[i].Bot != nil {
-			// Another instance created it between the read and this loop;
-			// its record wins.
-			return projects[i].Bot.normalized(), false, nil
+		for _, existing := range ProjectBots(projects[i]) {
+			if existing.Key() == projectID {
+				// Another instance created it between the read and this
+				// loop, or it was already stored; its record wins.
+				return existing, false, nil
+			}
 		}
 		bot = DefaultBot(projectID, now)
 		if err := bot.Validate(); err != nil {
 			return Bot{}, false, err
 		}
-		stored := bot.Clone()
-		projects[i].Bot = &stored
+		bots := append([]Bot{bot.Clone()}, ProjectBots(projects[i])...)
+		projects[i].Bots = bots
+		projects[i].Bot = nil
 		if _, err := SaveProjects(ctx, docs, projects, version, projects); err != nil {
 			return Bot{}, false, err
 		}
@@ -369,10 +465,11 @@ func EnsureProjectBot(ctx context.Context, docs DocStore, projectID string, now 
 	return Bot{}, false, ErrBotProjectMissing
 }
 
-// UpdateBot validates a changed record and writes it back to its project row.
-// The identity and creation time are the stored ones: project_id is the key
-// the update matched, and created never moves. The record must already exist,
-// so an update cannot silently create a second bot for a project.
+// UpdateBot validates a changed record and writes it back into its project's
+// bot list, matched by Key. The identity and creation time are the stored
+// ones: the key the update matched never moves, and created never moves. The
+// record must already exist, so an update cannot silently create a second bot
+// for a project.
 func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 	bot = bot.normalized()
 	if err := bot.Validate(); err != nil {
@@ -392,16 +489,31 @@ func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 		if projects[i].ID != bot.ProjectID {
 			continue
 		}
-		existing := projects[i].Bot
-		if existing == nil {
+		bots := ProjectBots(projects[i])
+		key := bot.Key()
+		index := -1
+		for j := range bots {
+			if bots[j].Key() == key {
+				index = j
+				break
+			}
+		}
+		if index < 0 {
 			return Bot{}, ErrProjectBotMissing
 		}
+		existing := bots[index]
 		if existing.Created != 0 {
 			bot.Created = existing.Created
 		}
 		bot.ProjectID = projects[i].ID
-		stored := bot.Clone()
-		projects[i].Bot = &stored
+		if bot.Key() == projects[i].ID {
+			// A primary write stores its explicit id, so a legacy record
+			// gains one the first time it is written.
+			bot.ID = projects[i].ID
+		}
+		bots[index] = bot.Clone()
+		projects[i].Bots = bots
+		projects[i].Bot = nil
 		if _, err := SaveProjects(ctx, docs, projects, version, projects); err != nil {
 			return Bot{}, err
 		}
@@ -410,15 +522,161 @@ func UpdateBot(ctx context.Context, docs DocStore, bot Bot) (Bot, error) {
 	return Bot{}, ErrBotProjectMissing
 }
 
-// ProjectBot returns the project's stored record without a document read, for
-// a caller that already has the project in hand.
+// ProjectBots returns a project's bot list in read order: normalized,
+// deduplicated by Key, primary first, then Created then Key. A project whose
+// row has no Bots but still carries the legacy Bot reads as that one record,
+// which is the whole read migration; nothing is written back.
+func ProjectBots(p Project) []Bot {
+	bots, _ := normalizeProjectBots(p.ID, p.Bots, p.Bot)
+	return bots
+}
+
+// ProjectBot returns the project's primary record (Key() == p.ID), falling
+// back to the legacy Bot alias. It is the compatibility entry point for code
+// that predates per-bot routing.
 func (p Project) ProjectBot() (Bot, bool) {
-	if p.Bot == nil {
+	key := strings.TrimSpace(p.ID)
+	for _, bot := range ProjectBots(p) {
+		if bot.Key() == key {
+			return bot, true
+		}
+	}
+	if p.Bot != nil {
+		bot := p.Bot.normalized()
+		if bot.ProjectID == "" {
+			bot.ProjectID = key
+		}
+		return bot, true
+	}
+	return Bot{}, false
+}
+
+// BotByKey returns one record of the project by its Key, for a caller that
+// already has the project in hand.
+func (p Project) BotByKey(key string) (Bot, bool) {
+	key = strings.TrimSpace(key)
+	if key == "" {
 		return Bot{}, false
 	}
-	bot := p.Bot.normalized()
-	if bot.ProjectID == "" {
-		bot.ProjectID = p.ID
+	for _, bot := range ProjectBots(p) {
+		if bot.Key() == key {
+			return bot, true
+		}
 	}
-	return bot, true
+	return Bot{}, false
+}
+
+// normalizeProjectBots applies the read rules to one project row, in order:
+// synthesize the list from the legacy record when no list exists, fill an
+// empty ProjectID from the row, apply the record defaults, dedupe by Key
+// (first wins), sort the primary first and then by Created then Key, and cap
+// the list at projectBotsMax. Diagnostics describe a divergent legacy record,
+// a duplicate key or a list over the cap; they never change what is on disk.
+func normalizeProjectBots(projectID string, bots []Bot, legacy *Bot) ([]Bot, []string) {
+	projectID = strings.TrimSpace(projectID)
+	var diags []string
+	list := bots
+	switch {
+	case len(list) > 0 && legacy != nil:
+		// Both shapes are present: the list is authoritative, but a legacy
+		// record that disagrees with the list's primary is worth a
+		// diagnostic because it is a hand edit or a merge remnant.
+		normalizedLegacy := legacy.normalized()
+		if normalizedLegacy.ProjectID == "" {
+			normalizedLegacy.ProjectID = projectID
+		}
+		matched := false
+		for _, bot := range list {
+			n := bot.normalized()
+			if n.ProjectID == "" {
+				n.ProjectID = projectID
+			}
+			if n.Key() == projectID && sameBot(n, normalizedLegacy) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			diags = append(diags, fmt.Sprintf(
+				"project %q: legacy bot record diverges from the bots list; the list wins", projectID))
+		}
+	case len(list) == 0 && legacy != nil:
+		list = []Bot{*legacy}
+	}
+
+	out := make([]Bot, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, bot := range list {
+		n := bot.normalized()
+		if n.ProjectID == "" {
+			// The project row is the authority for the id, so a record
+			// written without one still belongs to this project.
+			n.ProjectID = projectID
+		}
+		key := n.Key()
+		if key == projectID && n.ID == "" {
+			// The primary is written with an explicit id: Key() still falls
+			// back to ProjectID for records written before multi-bot, but a
+			// write stores the identity it means.
+			n.ID = projectID
+		}
+		if key == "" {
+			diags = append(diags, fmt.Sprintf("project %q: bot record with no id was ignored", projectID))
+			continue
+		}
+		if seen[key] {
+			diags = append(diags, fmt.Sprintf(
+				"project %q: duplicate bot id %q was ignored", projectID, key))
+			continue
+		}
+		seen[key] = true
+		out = append(out, n)
+	}
+
+	if len(out) == 0 {
+		return nil, diags
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		iPrimary := out[i].Key() == projectID
+		jPrimary := out[j].Key() == projectID
+		if iPrimary != jPrimary {
+			return iPrimary
+		}
+		if out[i].Created != out[j].Created {
+			return out[i].Created < out[j].Created
+		}
+		return out[i].Key() < out[j].Key()
+	})
+	if len(out) > projectBotsMax {
+		diags = append(diags, fmt.Sprintf(
+			"project %q has %d bots; keeping the first %d", projectID, len(out), projectBotsMax))
+		out = out[:projectBotsMax]
+	}
+	return out, diags
+}
+
+// sameBot reports whether two records carry the same data. Order of Skills is
+// part of the record, because a rewrite must not silently reorder them.
+func sameBot(a, b Bot) bool {
+	return sameBotRecord(&a, &b)
+}
+
+// sameBotList reports whether two bot lists hold the same records, ignoring
+// order: the lists are matched by Key and each pair is compared by field, so a
+// reorder alone is not a change.
+func sameBotList(a, b []Bot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	byKey := make(map[string]Bot, len(a))
+	for _, bot := range a {
+		byKey[bot.Key()] = bot
+	}
+	for _, bot := range b {
+		other, ok := byKey[bot.Key()]
+		if !ok || !sameBot(other, bot) {
+			return false
+		}
+	}
+	return true
 }

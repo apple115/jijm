@@ -28,9 +28,12 @@ type Project struct {
 	Path      string `json:"path"`
 	CreatedAt int64  `json:"created_at"`
 	Deleted   bool   `json:"deleted"`
-	// Bot is the project's bot record (docs/project-bot.md 7). It rides on
-	// the project row, so a bot is stored with its project; a row written
-	// before bots existed has none and decodes as nil.
+	// Bots is the project's bot list and the authoritative shape. A writer
+	// only writes this field; a row written before multi-bot has none.
+	Bots []Bot `json:"bots,omitempty"`
+	// Bot is the legacy single-bot record. A row written before bots were a
+	// list carries it and no Bots; readers synthesize the list. A bots write
+	// clears it in the same op.
 	Bot    *Bot             `json:"bot,omitempty"`
 	Fields map[string]Stamp `json:"fields,omitempty"`
 }
@@ -40,6 +43,9 @@ type Project struct {
 // defaults; the document keeps the record as it was written and never invents
 // a name, so a hand-edited row reads back exactly.
 type Bot struct {
+	// ID is the bot's stable identity inside its project. Empty in a record
+	// written before multi-bot means the legacy bot, whose key is ProjectID.
+	ID             string   `json:"id,omitempty"`
 	ProjectID      string   `json:"project_id"`
 	Name           string   `json:"name"`
 	Instructions   string   `json:"instructions,omitempty"`
@@ -146,10 +152,15 @@ type upsertPayload struct {
 	Role       *string `json:"role"`
 	BotID      *string `json:"bot_id"`
 	ParentChat *string `json:"parent_chat"`
-	// Bot is a project's bot record. A nil pointer leaves the stored record
-	// alone, so a writer that predates bots (or a project list that dropped
-	// it) cannot erase one.
-	Bot        *Bot    `json:"bot,omitempty"`
+	// Bot is a project's legacy bot record. A nil pointer leaves the stored
+	// record alone, so a writer that predates bots (or a project list that
+	// dropped it) cannot erase one.
+	Bot *Bot `json:"bot,omitempty"`
+	// Bots is a project's whole bot list. A nil pointer means "leave this
+	// project's list alone"; a non-nil pointer replaces it, and an empty list
+	// means the project has no bots. A bots write clears the legacy Bot in
+	// the same op.
+	Bots       *[]Bot `json:"bots,omitempty"`
 	Kind       *string `json:"kind"`
 	LastSeenMS *int64  `json:"last_seen_ms"`
 }
@@ -242,6 +253,20 @@ func (w *Workspace) applyProjectUpsert(id string, op Op, p upsertPayload) {
 	}
 	if p.Path != nil && setField(proj.Fields, "path", stamp) {
 		proj.Path = *p.Path
+	}
+	if p.Bots != nil && setField(proj.Fields, "bots", stamp) {
+		bots := make([]Bot, len(*p.Bots))
+		for i, bot := range *p.Bots {
+			// The skills slice is detached from the payload so a later
+			// decode or edit cannot reach through the row.
+			bot.Skills = append([]string(nil), bot.Skills...)
+			bots[i] = bot
+		}
+		proj.Bots = bots
+		// The list is the only truth from now on: the same op drops the
+		// legacy alias so a reader that predates bots cannot resurrect it
+		// from this row.
+		proj.Bot = nil
 	}
 	if p.Bot != nil && setField(proj.Fields, "bot", stamp) {
 		bot := *p.Bot

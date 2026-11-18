@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,12 +42,16 @@ type Project struct {
 	HostID  string `json:"-"`
 	Path    string `json:"path"`
 	Created int64  `json:"created"`
-	// Bot is the project's bot record (bot-count=one in v1). It rides on the
-	// project row so the bot is stored with its project in the projects
-	// document, not in a store of its own; bot_record.go owns the reads and
-	// writes. The record is treated as immutable: an update replaces the
-	// pointer instead of mutating through it, so comparisons and the
-	// three-way merge keep working on a copied project list.
+	// Bots is the authoritative bot list: one to sixteen records, primary
+	// first after a read. It rides on the project row so a project's bots are
+	// stored with the project in the projects document, not in a store of
+	// their own; bot_record.go owns the reads and writes. Records are
+	// immutable: an update replaces an entry instead of mutating through it.
+	Bots []Bot `json:"bots,omitempty"`
+	// Bot is the legacy single-bot record, read-only compatibility with a
+	// document written before multi-bot. A loader treats it as Bots when Bots
+	// is absent; a writer only writes Bots and clears this alias. bot_record.go
+	// owns the reads and the migration.
 	Bot *Bot `json:"bot,omitempty"`
 }
 
@@ -134,6 +139,18 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 		if p.Name == "" && p.Path != "" {
 			p.Name = filepath.Base(p.Path)
 		}
+		// The read migration: a row with only the legacy Bot reads as a
+		// one-element Bots list. The stored document is left alone, so the
+		// first real write is what moves the row to the new shape.
+		bots, diags := normalizeProjectBots(p.ID, p.Bots, p.Bot)
+		for _, diag := range diags {
+			log.Printf("jijm projects: %s", diag)
+		}
+		p.Bots = bots
+		if p.Bot != nil {
+			legacy := p.Bot.Clone()
+			p.Bot = &legacy
+		}
 		projects = append(projects, p)
 	}
 	return projects, version, nil
@@ -147,12 +164,15 @@ func LoadProjects(ctx context.Context, docs DocStore) ([]Project, uint64, error)
 // merged list is written back with the version just read, up to
 // docSaveRetries times.
 func SaveProjects(ctx context.Context, docs DocStore, projects []Project, version uint64, baseline []Project) (docSaveResult[Project], error) {
-	local := cloneProjects(projects)
-	base := cloneProjects(baseline)
+	// Every write carries the authoritative list only: the legacy alias is
+	// synthesized into Bots when needed, then cleared. The returned items
+	// are the shape that was written.
+	local := projectsWriteList(cloneProjects(projects))
+	base := projectsWriteList(cloneProjects(baseline))
 	conflicts := 0
 
 	for retry := 0; ; retry++ {
-		value := projectsDoc{Projects: local}
+		value := projectsDoc{Projects: projectsWriteList(local)}
 		raw, err := json.Marshal(value)
 		if err != nil {
 			return docSaveResult[Project]{Items: local}, err
@@ -180,10 +200,10 @@ func SaveProjects(ctx context.Context, docs DocStore, projects []Project, versio
 		if readErr != nil {
 			return docSaveResult[Project]{Items: local}, readErr
 		}
-		merged, mergedConflicts := mergeDocList(base, local, remote, projectID)
+		merged, mergedConflicts := mergeProjects(base, local, remote)
 		local = merged
 		conflicts += mergedConflicts
-		base = cloneProjects(remote)
+		base = projectsWriteList(cloneProjects(remote))
 		version = remoteVersion
 	}
 }
@@ -191,12 +211,104 @@ func SaveProjects(ctx context.Context, docs DocStore, projects []Project, versio
 // projectID is the identity a projects merge matches entries by.
 func projectID(p Project) string { return p.ID }
 
-// cloneProjects copies a project list, keeping nil as nil.
+// botKey is the identity a bot-list merge matches entries by.
+func botKey(b Bot) string { return b.Key() }
+
+// projectsWriteList returns the value a save marshals: the legacy Bot alias is
+// cleared, so a write only ever produces the authoritative bots list. A row
+// that had only Bot reaches here with Bots already synthesized by the load, so
+// the first save is the migration.
+func projectsWriteList(projects []Project) []Project {
+	if projects == nil {
+		return nil
+	}
+	out := make([]Project, len(projects))
+	for i, p := range projects {
+		// A caller that built the row in memory may still carry only the
+		// legacy record; synthesize the list from it so the first write is
+		// the one that moves the row to the new shape.
+		bots, _ := normalizeProjectBots(p.ID, p.Bots, p.Bot)
+		p.Bots = bots
+		p.Bot = nil
+		out[i] = p
+	}
+	return out
+}
+
+// cloneProjects deep-copies a project list, keeping nil as nil. Each bot and
+// each skill slice is detached, because the three-way merge compares a
+// baseline against the live list: a shared backing array would make an edit
+// look like it had already happened on both sides. The legacy Bot pointer is
+// copied too, though it is only read.
 func cloneProjects(projects []Project) []Project {
 	if projects == nil {
 		return nil
 	}
-	return append([]Project(nil), projects...)
+	out := make([]Project, len(projects))
+	for i, p := range projects {
+		out[i] = p
+		if p.Bots != nil {
+			bots := make([]Bot, len(p.Bots))
+			for j, bot := range p.Bots {
+				bots[j] = bot.Clone()
+			}
+			out[i].Bots = bots
+		}
+		if p.Bot != nil {
+			legacy := p.Bot.Clone()
+			out[i].Bot = &legacy
+		}
+	}
+	return out
+}
+
+// sameProjectFields is the project-row equality the three-way merge uses. The
+// bot list is deliberately excluded: it is merged record by record, so a bot
+// change does not hide (or cause) a row-level conflict.
+func sameProjectFields(a, b Project) bool {
+	return a.ID == b.ID && a.Name == b.Name && a.Machine == b.Machine &&
+		a.Path == b.Path && a.Created == b.Created
+}
+
+// sameProject is full equality, including the bot list compared by Key and
+// fields in any order. sameDocList uses it to decide whether a merged list
+// still needs a write.
+func sameProject(a, b Project) bool {
+	return sameProjectFields(a, b) && sameBotList(a.Bots, b.Bots)
+}
+
+// mergeProjects merges the project rows three ways, then merges each row's bot
+// list three ways on its own. The second step is what lets one instance create
+// a bot while another creates a different bot without either losing: the row
+// merge sees unchanged scalar fields, and the list merge keeps both additions.
+// A reorder of the list is not a change; a same-bot edit on both sides resolves
+// to the remote copy and counts as a conflict.
+func mergeProjects(base, local, remote []Project) ([]Project, int) {
+	merged, conflicts := mergeDocList(base, local, remote, projectID, sameProjectFields)
+	if len(merged) == 0 {
+		return merged, conflicts
+	}
+	byID := func(list []Project) map[string]Project {
+		out := make(map[string]Project, len(list))
+		for _, p := range list {
+			out[p.ID] = p
+		}
+		return out
+	}
+	baseByID, localByID, remoteByID := byID(base), byID(local), byID(remote)
+	for i := range merged {
+		id := merged[i].ID
+		b, inBase := baseByID[id]
+		l, inLocal := localByID[id]
+		r, inRemote := remoteByID[id]
+		if !inBase || !inLocal || !inRemote {
+			continue
+		}
+		bots, botConflicts := mergeDocList(b.Bots, l.Bots, r.Bots, botKey, sameBot)
+		merged[i].Bots = bots
+		conflicts += botConflicts
+	}
+	return merged, conflicts
 }
 
 // isVersionConflict recognizes the hc rejection of a write to a document

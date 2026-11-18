@@ -481,13 +481,13 @@ func (a *App) resetProjectDocuments() {
 // version change with the local list, preserving unsaved local changes.
 // The remote copy is the baseline for the next write.
 func (a *App) applyReloadedProjects(remote []Project, version uint64) {
-	merged, conflicts := mergeDocList(a.projectsBaseline, a.projects, remote, projectID)
+	merged, conflicts := mergeProjects(a.projectsBaseline, a.projects, remote)
 	a.projectsBaseline = cloneProjects(remote)
 	a.applyProjects(merged, version)
 	if conflicts > 0 {
 		a.notify("项目列表已与远端合并，冲突项以远端为准", false)
 	}
-	if !sameDocList(merged, remote, projectID) {
+	if !sameDocList(merged, remote, projectID, sameProject) {
 		a.saveProjectsList(merged, nil)
 	}
 }

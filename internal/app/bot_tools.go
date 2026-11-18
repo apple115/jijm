@@ -147,7 +147,7 @@ func (a *App) resolveBotToolScope(botChatID string) (botToolScope, error) {
 	}
 	botID := normalizeChatRef(c.meta.BotID)
 	if botID == "" {
-		botID = bot.ID()
+		botID = bot.Key()
 	}
 	return botToolScope{
 		BotChatID: id,
