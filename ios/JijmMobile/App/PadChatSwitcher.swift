@@ -9,6 +9,7 @@ struct PadChatSwitcher: View {
 
     let onSelect: (String) -> Void
     let onNewChat: () -> Void
+    let onOpenBot: () -> Void
 
     @State private var query = ""
 
@@ -28,6 +29,13 @@ struct PadChatSwitcher: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
             Hairline()
+            // A shortcut to the Bot pane, not a chat row: bot conversations
+            // stay out of the list, and a search hides the shortcut so its
+            // results start right under the field.
+            if query.isEmpty {
+                botRow
+                Hairline()
+            }
             list
             Hairline()
             newChatRow
@@ -265,6 +273,30 @@ struct PadChatSwitcher: View {
             parts.append("运行中")
         }
         return parts.joined(separator: "，")
+    }
+
+    /// The Bot shortcut. It opens the panel's Bot surface; it is deliberately
+    /// not a chat row, so bot conversations never join the list.
+    private var botRow: some View {
+        Button(action: onOpenBot) {
+            HStack(spacing: 7) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Bot")
+                    .font(Theme.text(13, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("看板")
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.faint)
+            }
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 14)
+            .frame(height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("pad.switcher.bot")
+        .accessibilityLabel("打开 Bot 看板")
     }
 
     private var newChatRow: some View {

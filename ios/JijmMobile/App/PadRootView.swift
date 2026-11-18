@@ -16,6 +16,7 @@ struct PadRootView: View {
     @State private var showSwitcher = false
     @State private var showSettings = false
     @State private var requestedChatID: String?
+    @State private var pendingBotPanel = false
     @State private var notifications = AttentionNotifications.shared
 
     private var currentChat: ChatSummary? {
@@ -46,7 +47,7 @@ struct PadRootView: View {
             let mode = PadLayoutMode(width: geometry.size.width)
 
             VStack(spacing: 0) {
-                topBar
+                topBar(mode: mode)
 
                 if let notice = model.notice {
                     NoticeBar(text: notice) {
@@ -71,6 +72,15 @@ struct PadRootView: View {
                 guard let chatID else { return }
                 lastChatID = chatID
                 requestedChatID = nil
+            }
+            .onChange(of: showSwitcher) { _, open in
+                // The switcher's Bot row waits for its popover to finish
+                // dismissing before the panel presents: in the sheet band the
+                // two are sibling presentations and a same-update swap is
+                // refused.
+                guard !open, pendingBotPanel else { return }
+                pendingBotPanel = false
+                openBotPanel()
             }
             .onChange(of: scenePhase) { _, phase in
                 // Backgrounding is a forced save point (spec 6.5), but only
@@ -162,13 +172,17 @@ struct PadRootView: View {
 
     /// jijm, the current chat and the chrome. The page name and save state
     /// belong to the sketch panel now (spec 16.1).
-    private var topBar: some View {
+    private func topBar(mode: PadLayoutMode) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Text("jijm")
                     .font(Theme.text(11.5, weight: .semibold))
                     .tracking(0.4)
                     .foregroundStyle(Theme.faint)
+                    // The launch probe lives on the wordmark, not on the bar:
+                    // an id on the bar would override every button id inside
+                    // it. The wordmark is the element every band draws.
+                    .accessibilityIdentifier("pad.topbar")
 
                 Rectangle()
                     .fill(Theme.line)
@@ -182,6 +196,7 @@ struct PadRootView: View {
 
             hostStatusButton
             settingsButton
+            botButton(mode: mode)
             panelButton
         }
         .padding(.horizontal, 16)
@@ -190,7 +205,6 @@ struct PadRootView: View {
         .overlay(alignment: .bottom) {
             Hairline()
         }
-        .accessibilityIdentifier("pad.topbar")
     }
 
     private var chatButton: some View {
@@ -235,7 +249,11 @@ struct PadRootView: View {
         .popover(isPresented: $showSwitcher, arrowEdge: .top) {
             PadChatSwitcher(
                 onSelect: selectChat,
-                onNewChat: newChat
+                onNewChat: newChat,
+                onOpenBot: {
+                    pendingBotPanel = true
+                    showSwitcher = false
+                }
             )
         }
     }
@@ -295,6 +313,62 @@ struct PadRootView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("pad.settings")
         .accessibilityLabel("设置")
+    }
+
+    /// The Bot entry. Bot is a panel surface, not a chat: a closed panel opens
+    /// on its Bot segment, another open tab switches to it, and the entry
+    /// closes a panel that is already showing Bot.
+    private func botButton(mode: PadLayoutMode) -> some View {
+        let active = panelOpen && panelTab == .bot
+
+        return Button {
+            switch PadPanelState.botToggle(open: panelOpen, tab: panelTab) {
+            case .openAndSelect:
+                openBotPanel()
+            case .select:
+                withAnimation(.easeOut(duration: 0.16)) {
+                    panelTabRaw = PadRailTab.bot.rawValue
+                }
+            case .close:
+                withAnimation(.easeOut(duration: 0.16)) {
+                    panelOpen = false
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 17, weight: .regular))
+
+                // Wide has room for the word; split and sheet keep the 44 pt
+                // icon so the chat title and host status keep theirs.
+                if mode == .wide {
+                    Text("Bot")
+                        .font(Theme.text(12, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(active ? Theme.accent : Theme.muted)
+            .padding(.horizontal, mode == .wide ? 8 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background {
+                if active {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(Theme.accentSoft)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("pad.bot.open")
+        .accessibilityLabel(active ? "关闭 Bot 面板" : "打开 Bot 看板")
+        .accessibilityHint(active ? "" : "项目 bot 的看板、目标和记忆")
+    }
+
+    private func openBotPanel() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            panelTabRaw = PadRailTab.bot.rawValue
+            panelOpen = true
+        }
     }
 
     /// The panel toggle. Wide: rail ↔ 44 pt strip. Overlay and sheet:

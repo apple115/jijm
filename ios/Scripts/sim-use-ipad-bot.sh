@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# End-to-end smoke test for the iPad rail's Bot segment.
+# End-to-end smoke test for the iPad rail's Bot segment and the top bar's Bot
+# entry.
 #
 # It boots an iPad simulator, builds the app and the Go fixture, pairs the same
-# way the phone smoke does, opens the Bot segment of the right rail, checks the
-# board's four groups and their rows, taps a row and proves the primary chat
-# switched while the rail stayed open. It exits 0 only when every check passed.
+# way the phone smoke does, proves the top bar entry opens and closes the Bot
+# pane, then opens the Bot segment of the right rail, checks the board's four
+# groups and their rows, taps a row and proves the primary chat switched while
+# the rail stayed open. It exits 0 only when every check passed.
+#
+# JIJM_IPAD_BOT_ENTRY_ONLY=1 stops after the top bar entry check, for the
+# narrow/split band where the wide rail strip does not exist.
 #
 # The pairing URI contains the device PSK: it is never printed.
 set -euo pipefail
@@ -348,6 +353,64 @@ wait_for_label_containing "host 状态，已连接"
 dismiss_notice
 pass "paired over QUIC"
 
+# MARK: - Top bar Bot entry
+
+# The narrow/split check stops after the entry: the rest of this script needs
+# the wide band's rail strip, which only exists at >= 980 pt.
+if [[ "${JIJM_IPAD_BOT_ENTRY_ONLY:-0}" == "1" ]]; then
+    step "The top bar Bot entry at narrow width"
+    describe
+    assert_id "pad.topbar"
+    assert_id "pad.bot.open"
+    assert_label "pad.bot.open" "打开 Bot 看板"
+    shot "pad-bot-entry-narrow.png"
+    tap_id "pad.bot.open"
+    wait_for_id "pad.bot.board"
+    describe
+    assert_id "pad.rail.tab.bot"
+    assert_label "pad.bot.open" "关闭 Bot 面板"
+    shot "pad-bot-board-narrow.png"
+    echo ""
+    echo "PASS: the narrow top bar Bot entry opened the Bot pane."
+    echo "Screenshots: $ARTIFACTS"
+    exit 0
+fi
+
+step "The top bar Bot entry opens the Bot panel"
+describe
+assert_id "pad.topbar"
+assert_id "pad.bot.open"
+assert_label "pad.bot.open" "打开 Bot 看板"
+assert_absent "pad.bot.board"
+shot "pad-bot-entry.png"
+tap_id "pad.bot.open"
+wait_for_id "pad.bot.board"
+describe
+assert_id "pad.rail.tab.bot"
+assert_label "pad.bot.open" "关闭 Bot 面板"
+shot "pad-bot-board.png"
+pass "the top bar entry opened the rail on the Bot pane"
+
+step "The top bar Bot entry closes the Bot panel"
+tap_id "pad.bot.open"
+wait_for_absent "pad.bot.board"
+describe
+assert_absent "pad.bot.board"
+assert_label "pad.bot.open" "打开 Bot 看板"
+pass "the top bar entry closed the Bot panel"
+
+step "The chat switcher's Bot row opens the Bot panel"
+tap_id "pad.chat.switcher"
+wait_for_id "pad.switcher.bot"
+tap_id "pad.switcher.bot"
+wait_for_id "pad.bot.board"
+describe
+assert_id "pad.rail.tab.bot"
+assert_label "pad.bot.open" "关闭 Bot 面板"
+tap_id "pad.bot.open"
+wait_for_absent "pad.bot.board"
+pass "the switcher's Bot row opened the Bot pane and the entry closed it"
+
 # MARK: - Bot rail
 
 step "Open the Bot segment of the right rail"
@@ -422,5 +485,5 @@ assert_id "pad.bot.row.refine-workspace"
 pass "the bot conversation opened in the main chat surface"
 
 echo ""
-echo "PASS: iPad rail Bot segment, its four board groups and rows, the goals sheet and row routing all succeeded."
+echo "PASS: the top bar Bot entry, the iPad rail Bot segment, its four board groups and rows, the goals sheet and row routing all succeeded."
 echo "Screenshots: $ARTIFACTS"

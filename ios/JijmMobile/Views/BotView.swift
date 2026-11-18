@@ -1012,8 +1012,9 @@ struct BotMemoryDetail: View {
 
 // MARK: - Phone page
 
-/// The phone's Bot tab: one page with the project's board, its Goals and its
-/// Memory. A board row pushes the existing chat onto this tab's own stack.
+/// The iPad rail's expanded Bot surface: one page with the project's board,
+/// its Goals and its Memory. A board row pushes the existing chat onto this
+/// page's own stack.
 struct BotView: View {
     @Environment(AppModel.self) private var model
 
