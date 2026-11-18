@@ -1010,7 +1010,7 @@ struct BotMemoryDetail: View {
     }
 }
 
-// MARK: - Phone page
+// MARK: - Expanded page
 
 /// The iPad rail's expanded Bot surface: one page with the project's board,
 /// its Goals and its Memory. A board row pushes the existing chat onto this

@@ -9,6 +9,10 @@ struct PadChatSwitcher: View {
 
     let onSelect: (String) -> Void
     let onNewChat: () -> Void
+    /// The sheet band omits the Bot shortcut: there the panel is a
+    /// full-screen cover and presenting it from the dismissing switcher is a
+    /// sibling-presentation race. The top bar entry is always there instead.
+    let showsBotShortcut: Bool
     let onOpenBot: () -> Void
 
     @State private var query = ""
@@ -32,7 +36,7 @@ struct PadChatSwitcher: View {
             // A shortcut to the Bot pane, not a chat row: bot conversations
             // stay out of the list, and a search hides the shortcut so its
             // results start right under the field.
-            if query.isEmpty {
+            if showsBotShortcut && query.isEmpty {
                 botRow
                 Hairline()
             }

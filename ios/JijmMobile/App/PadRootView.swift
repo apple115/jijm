@@ -16,7 +16,6 @@ struct PadRootView: View {
     @State private var showSwitcher = false
     @State private var showSettings = false
     @State private var requestedChatID: String?
-    @State private var pendingBotPanel = false
     @State private var notifications = AttentionNotifications.shared
 
     private var currentChat: ChatSummary? {
@@ -72,15 +71,6 @@ struct PadRootView: View {
                 guard let chatID else { return }
                 lastChatID = chatID
                 requestedChatID = nil
-            }
-            .onChange(of: showSwitcher) { _, open in
-                // The switcher's Bot row waits for its popover to finish
-                // dismissing before the panel presents: in the sheet band the
-                // two are sibling presentations and a same-update swap is
-                // refused.
-                guard !open, pendingBotPanel else { return }
-                pendingBotPanel = false
-                openBotPanel()
             }
             .onChange(of: scenePhase) { _, phase in
                 // Backgrounding is a forced save point (spec 6.5), but only
@@ -188,7 +178,7 @@ struct PadRootView: View {
                     .fill(Theme.line)
                     .frame(width: 0.5, height: 16)
 
-                chatButton
+                chatButton(mode: mode)
             }
             .layoutPriority(1)
 
@@ -207,7 +197,7 @@ struct PadRootView: View {
         }
     }
 
-    private var chatButton: some View {
+    private func chatButton(mode: PadLayoutMode) -> some View {
         Button {
             showSwitcher.toggle()
         } label: {
@@ -250,9 +240,10 @@ struct PadRootView: View {
             PadChatSwitcher(
                 onSelect: selectChat,
                 onNewChat: newChat,
+                showsBotShortcut: mode != .sheet,
                 onOpenBot: {
-                    pendingBotPanel = true
                     showSwitcher = false
+                    openBotPanel()
                 }
             )
         }

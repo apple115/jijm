@@ -370,8 +370,13 @@ if [[ "${JIJM_IPAD_BOT_ENTRY_ONLY:-0}" == "1" ]]; then
     assert_id "pad.rail.tab.bot"
     assert_label "pad.bot.open" "关闭 Bot 面板"
     shot "pad-bot-board-narrow.png"
+    tap_id "pad.bot.open"
+    wait_for_absent "pad.bot.board"
+    describe
+    assert_label "pad.bot.open" "打开 Bot 看板"
+    pass "the narrow entry toggled the Bot pane closed"
     echo ""
-    echo "PASS: the narrow top bar Bot entry opened the Bot pane."
+    echo "PASS: the narrow top bar Bot entry opened and closed the Bot pane."
     echo "Screenshots: $ARTIFACTS"
     exit 0
 fi
@@ -391,6 +396,19 @@ assert_label "pad.bot.open" "关闭 Bot 面板"
 shot "pad-bot-board.png"
 pass "the top bar entry opened the rail on the Bot pane"
 
+step "An open panel on another tab switches to Bot"
+tap_id "pad.rail.tab.sketch"
+wait_for_absent "pad.bot.board"
+describe
+assert_id "pad.rail.tab.sketch"
+assert_label "pad.bot.open" "打开 Bot 看板"
+tap_id "pad.bot.open"
+wait_for_id "pad.bot.board"
+describe
+assert_id "pad.rail.tab.bot"
+assert_label "pad.bot.open" "关闭 Bot 面板"
+pass "the entry switched the open panel from sketch to Bot"
+
 step "The top bar Bot entry closes the Bot panel"
 tap_id "pad.bot.open"
 wait_for_absent "pad.bot.board"
@@ -407,9 +425,19 @@ wait_for_id "pad.bot.board"
 describe
 assert_id "pad.rail.tab.bot"
 assert_label "pad.bot.open" "关闭 Bot 面板"
+pass "the switcher's Bot row opened the Bot pane"
+
+step "The switcher's Bot row keeps an open Bot panel open"
+tap_id "pad.chat.switcher"
+wait_for_id "pad.switcher.bot"
+tap_id "pad.switcher.bot"
+wait_for_id "pad.bot.board"
+describe
+assert_id "pad.rail.tab.bot"
+assert_label "pad.bot.open" "关闭 Bot 面板"
 tap_id "pad.bot.open"
 wait_for_absent "pad.bot.board"
-pass "the switcher's Bot row opened the Bot pane and the entry closed it"
+pass "the switcher's Bot row left the open Bot panel open"
 
 # MARK: - Bot rail
 
