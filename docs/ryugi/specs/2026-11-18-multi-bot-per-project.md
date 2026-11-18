@@ -59,7 +59,7 @@
 | 删除 bot | 归档它的 bot 聊天和它创建的所有 work chat；从 `bots` 移除；Goals/记忆文件保留在磁盘 | 不硬删聊天；保留 transcript 和审计 |
 | 默认名 | `Bot`、`Bot 2`、`Bot 3`… | 按当前 bot 数 +1；名字允许重复 |
 | 旧 host | 不要求兼容 | 当前所有 host 都已是最新版；旧文档仍要能读 |
-| 旧客户端最低兼容 | 缺 `bot_id` 时回退 primary；`bot.rename` 仍可按 `chat_id` 找到 `Chat.BotID` 对应的记录 | 只保留最低兼容，不做旧 host 能力门禁 |
+| 旧客户端最低兼容 | 请求缺 `bot_id` 时回退 primary；列表身份缺 `bot_id` 时回退 `chat.id`；`bot.rename` 仍可按 `chat_id` 找到 `Chat.BotID` 对应的记录 | 只保留最低兼容，不做旧 host 能力门禁 |
 
 ### 1.4 为什么看板、Goals、记忆按 bot 隔离
 
@@ -301,7 +301,7 @@ runtime 目录：
 4. **新建 bot**：`CreateBot(projectID, name)` 生成新 ID、追加 `Bots`、写项目、创建其 bot 聊天；它的 Goals/记忆目录从空开始。
 5. **旧 Goals/记忆归 primary**：旧项目的 `projects/<project_id>/` 和 `pending/<project_id>.jsonl` 保持原位，只有 primary 读写它们；不复制给任何新 bot。新 bot 从空开始。
 6. **不迁移**：不改旧聊天 ID、不重建旧 runtime、不移动旧记忆/Goals 路径、不批量回填、不保留旧 host 双写。
-7. **回滚**：不要求旧 host 读新文档。旧版本看到没有 `bot` 字段时会认为项目没有 bot；这是明确接受的降级。旧客户端仍可通过 `ChatSummary` 的 `role`/`bot_id` 读，缺少 `bot_id` 时回退 primary。
+7. **回滚**：不要求旧 host 读新文档。旧版本看到没有 `bot` 字段时会认为项目没有 bot；这是明确接受的降级。旧客户端仍可通过 `ChatSummary` 的 `role`/`bot_id` 读；缺少 `bot_id` 时列表回退 `chat.id`、请求回退 primary。
 
 ## 3. 聊天绑定与事件路由
 
@@ -476,7 +476,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 
 - `botProjects` 从 `ChatSummary` 派生：`botChatIDs` 里的每条聊天 → `BotProject`；`botID = chat.botID` 非空时用它，空时回退 `chat.id`（极旧 host/旧快照）。按 `hostID + botID` 去重，不再按 project 去重。
 - 排序：项目名 → bot 名 → host → botID，保证同一项目的两个 bot 稳定相邻。
-- 旧 host 不再作为目标：不要求 `bot.list` 能力探测，不显示「升级 Mac」的旧 host 分支；只保留 `bot_id` 为空时按 `chat.id` 或 primary 回退。
+- 旧 host 不再作为目标：不要求 `bot.list` 能力探测，不显示「升级 Mac」的旧 host 分支；列表身份在 `bot_id` 为空时只回退 `chat.id`，请求才回退 primary。
 - 删除 bot 后聊天被归档，snapshot 不再下发（`internal/app/mobile.go:44-50`），列表自然消失。
 
 ### 5.2 picker 与页头
@@ -493,7 +493,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 - 新建：iPad 的 Bot 面板标题栏加「+」；调用 `bot.create`，成功后把返回的 `bot_id`/`chat_id` 加进本地文档/聊天列表并选中。
 - 删除：bot 行的上下文菜单加「删除 Bot」，primary 不显示；确认文案说明会归档它的 bot 聊天和所有 work chat；调用 `bot.delete` 后从 `chats` 移除/更新归档聊天，`botProjects` 自动重算。
 - 权限：不显示模式选择，iPad 也不发送任何权限模式参数。
-- 旧客户端：缺少 `bot_id` 时回退 primary 或 `chat.id`；不把旧 host 当作多 bot 目标。
+- 旧客户端：列表身份缺少 `bot_id` 时回退 `chat.id`；board/goals/memory 请求缺少 `bot_id` 时回退 primary；不把旧 host 当作多 bot 目标。
 
 ### 5.4 涉及文件
 
@@ -513,7 +513,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 | `bot.delete` | `project_id`, `bot_id` | `{project_id, bot_id, chat_ids[]}` | 归档 bot 聊天 + 其 work chat；primary 返回 `invalid_bot` |
 | `bot.rename` | `project_id?`, `bot_id?`, `chat_id?`, `name` | `{project_id, bot_id, chat_id, name}` | 优先 `bot_id`；保留 `chat_id` 兼容 |
 
-`bot.board`/`goals`/`memory` 的 `bot_id` 必填；缺少时返回 `bad_request`，不再回退到 projectID。旧 host 不作为目标，因此不需要 `unsupported` 降级分支。
+`bot.board`/`goals`/`memory` 的 `bot_id` 对新客户端必填；host 收到缺少 `bot_id` 的旧客户端请求时回退 primary（`Key()==projectID`），不返回 `bad_request`。旧 host 不作为目标，因此不需要 `unsupported` 降级分支。
 
 实现落点：
 
@@ -539,7 +539,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 
 | 场景 | 行为 |
 |---|---|
-| 旧客户端 + 新 host，读 | `ChatSummary.bot_id` 为空时按 primary 处理；旧客户端按项目去重时只显示每个项目第一条 bot 聊天，这是已知降级 |
+| 旧客户端 + 新 host，读 | `ChatSummary.bot_id` 为空时列表身份回退 `chat.id`；board/goals/memory 缺少 `bot_id` 时也回退 primary；旧客户端按项目去重时只显示每个项目第一条 bot 聊天，这是已知降级 |
 | 旧客户端 + 新 host，`bot.rename` | 只发 `chat_id`；新 host 用该聊天精确找到 `Chat.BotID` 对应的记录，正确 |
 | 新客户端 + 新 host，多 bot | 全部方法可用；`bot.board/goals/memory` 必须带 `bot_id`，每个 bot 返回自己的数据 |
 | 旧 host | 不再作为多 bot 目标；不做双写、不做能力门禁、不显示「升级 Mac」分支。旧文档仍可读（只有 `bot` 时合成 `Bots`） |
@@ -561,7 +561,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 | 事件路由 | 扩展 `internal/app/bot_events_test.go` | 工作 chat `BotID=b2` 的事件只进 b2 的 inbox；b1 的 inbox 不变；删除 b2 后事件被丢弃 |
 | 工具作用域 | 扩展 `internal/app/bot_tools_test.go` | b2 的 bot 聊天调工具时，`scope.Bot` 是 b2 的记录（instructions/model/memory_scope），不是 b1；goal/remember/search 落在 b2 目录 |
 | 桌面 Bots 区 | 扩展 `internal/app/bot_surface_test.go`（`:446-604`） | 两行、名字、项目副标题、点击打开各自聊天、菜单项、primary 删除置灰、accessibility label、Goals/Memory 带 botID |
-| iPad | 新增 `AppModel` 单测 / 扩展 `BotProjectPicker` 可测逻辑 | 同项目两个 bot 都列出；picker 显示 bot 名；board/goals/memory 请求带 botID；rename 只更新目标；缺 `bot_id` 回退 `chat.id`/primary |
+| iPad | 新增 `AppModel` 单测 / 扩展 `BotProjectPicker` 可测逻辑 | 同项目两个 bot 都列出；picker 显示 bot 名；board/goals/memory 请求带 botID；rename 只更新目标；缺 `bot_id` 时列表回退 `chat.id`、请求回退 primary |
 | 远端 | 扩展 `internal/remote/bot_test.go`、`cmd/jijm-remote-fixture/bot.go` | 两个 bot 的 fixture；board/goals/memory 必带 bot_id；`bot.list/create/delete`；`chat_id` rename 兼容 |
 | 并发/合并 | 新增 `mergeDocList` project 相等性测试 | 仅 bot 列表顺序变化不算冲突；两边各加一个 bot 都保留；一边删、另一边改时按现有「远端优先/删除不复活」规则 |
 
@@ -582,7 +582,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 | 两 bot 同时 watch 同一 chat | 同一完成事件触发两个 run，重复汇报/噪音 | watch 注册带 `BotID`，各自 inbox 隔离；outbox 仍按 bot 的 `proactive_level` 限流；P1 不做跨 bot 去重 |
 | 文档膨胀 | 每项目 16 个 bot 的 instructions 进 1 MiB 文档 | 沿用 16 KiB instructions / 记录上限；`bots` 最多 16 条；超限创建失败并提示 |
 | 快照/首屏回归 | 多出的一行打乱旧测试或导航 | 旧单 bot 文档的行为逐字节等价；新增行只追加，不改变 primary 的顺序和 label 前缀 |
-| 旧客户端缺 bot_id | 旧客户端把多 bot 当单 bot | 缺 `bot_id` 回退 primary；旧客户端按项目去重是已知降级；P3 再提高最低客户端版本 |
+| 旧客户端缺 bot_id | 旧客户端把多 bot 当单 bot | 请求缺 `bot_id` 回退 primary，列表身份缺 `bot_id` 回退 `chat.id`；旧客户端按项目去重是已知降级；P3 再提高最低客户端版本 |
 
 ### 7.3 与已合入的 `bot.rename` 改动的合并顺序
 
@@ -665,7 +665,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 - 重命名第二个 bot 只更新它；`ChatSummary` 和本地文档同步；重开 App 后名字保持；只发 `chat_id` 的旧请求仍能改名。
 - 两个 bot 的看板/Goals/Memory 返回各自的数据；请求参数是 `project_id` + `bot_id`。
 - `bot.create` 返回的 bot 出现在列表；`bot.delete` 后 bot 聊天和它的 work chat 归档并从列表消失；primary 删除返回 `invalid_bot`。
-- `bot_id` 为空时 iPad 回退 `chat.id` 或 primary；不出现旧 host 的「升级 Mac」分支。
+- `bot_id` 为空时，列表身份回退 `chat.id`，board/goals/memory 请求回退 primary；不出现旧 host 的「升级 Mac」分支。
 - iOS 单测/模拟器 smoke 与 Go 侧 `go test ./internal/remote ./internal/app ./internal/memory` 通过。
 
 ### 8.3 P3：清理旧入口
@@ -685,7 +685,7 @@ nonisolated static func botKey(hostID: String, botID: String) -> String {
 | 1 | primary（`Key()==projectID`）不可删除 | 旧聊天和旧 work chat 始终有归属；UI/协议都拒绝删除 primary；不设计重映射/墓碑 |
 | 2 | 所有 bot 的权限模式都是 auto；删除 `Bot.PermissionMode` 及相关 UI/协议/测试；bot 聊天固定 auto，不提供 `dontAsk` | `Bot` 记录、桌面 UI、iPad、协议、测试矩阵都不含权限模式字段；旧 `dontAsk` bot 聊天迁回 auto |
 | 3 | 看板、Goals、项目记忆按 bot 隔离；用户 chat 不属于任何 bot；全局用户记忆仍用户级、跨项目共享 | `BuildBoard` 增加 `botID`；`BoardChat` 增加 `BotID`；Goals/记忆按 `(projectID, botID)` 存储和查询；旧 project 级 Goals/记忆归 primary；新 bot 从空开始 |
-| 4 | 不要求旧 host 兼容；去掉 bot 字段双写、旧 host 能力门禁和大部分降级；旧文档仍可读，首次写入只写 `bots` 并清掉 `bot`；旧客户端只保留最低兼容 | `Project.Bot` 只读兼容别名，P3 删除；旧 host 不参与新文档读写；旧客户端缺 `bot_id` 回退 primary，`bot.rename` 保留 `chat_id` |
+| 4 | 不要求旧 host 兼容；去掉 bot 字段双写、旧 host 能力门禁和大部分降级；旧文档仍可读，首次写入只写 `bots` 并清掉 `bot`；旧客户端只保留最低兼容 | `Project.Bot` 只读兼容别名，P3 删除；旧 host 不参与新文档读写；旧客户端列表身份缺 `bot_id` 回退 `chat.id`、请求缺 `bot_id` 回退 primary，`bot.rename` 保留 `chat_id` |
 | 5 | 默认名 `Bot 2`、`Bot 3`…；每项目最多 16 个；名字允许重复 | `CreateBot` 按当前数量生成默认名；创建前检查上限；展示层用「bot 名 + 项目名」区分 |
 | 6 | 删除 bot：归档它的 bot 聊天和所有 `Chat.BotID==该 bot` 的 work chat；不硬删；Goals/记忆文件保留在磁盘；primary 不可删；确认文案说明会归档所有聊天 | 删除走专用归档路径；`bot.delete` 返回归档的 `chat_ids`；桌面对话框、iPad 菜单、协议文案统一 |
 
