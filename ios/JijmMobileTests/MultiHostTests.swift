@@ -190,6 +190,40 @@ final class MultiHostTests: XCTestCase {
         XCTAssertEqual(model.lastUsedHostID, vps.hostKey)
     }
 
+    func testHostEntriesCarryEachHostsWinningPath() async throws {
+        let studio = pairing(host: studioID, device: "device-1", name: "Studio")
+        let vps = pairing(host: vpsID, device: "device-2", name: "VPS", kind: "vps")
+        let (pool, _, clients) = makePool([studio, vps], lastUsed: studio.hostKey)
+        clients.client(studio.hostKey)?.connectionPath =
+            .direct(address: "192.168.1.20", port: 47800)
+        clients.client(vps.hostKey)?.connectionPath =
+            .relay(host: "relay.example.com")
+        await pool.connect()
+
+        let model = AppModel(pool: pool)
+        model.handle(hostEvent: HostEvent(hostID: studio.hostKey, event: .state(.ready)))
+
+        let deadline = Date().addingTimeInterval(1)
+        while model.hostEntries.allSatisfy({ $0.path == nil }), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        XCTAssertEqual(
+            model.hostEntries.first { $0.id == studio.hostKey }?.path,
+            .direct(address: "192.168.1.20", port: 47800),
+            "each ready host keeps its own winning endpoint"
+        )
+        XCTAssertEqual(
+            model.hostEntries.first { $0.id == vps.hostKey }?.path,
+            .relay(host: "relay.example.com")
+        )
+        XCTAssertEqual(
+            model.connectionPath,
+            .direct(address: "192.168.1.20", port: 47800),
+            "the card follows the last-used ready host"
+        )
+    }
+
     func testRemovingOneHostKeepsTheOthersConnected() async throws {
         let studio = pairing(host: studioID, device: "device-1", name: "Studio")
         let vps = pairing(host: vpsID, device: "device-2", name: "VPS", kind: "vps")

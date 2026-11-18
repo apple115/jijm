@@ -131,20 +131,20 @@ struct SettingsView: View {
                 }
 
                 if let pairing = model.pairing {
-                    if let host = pairing.hosts.first {
+                    if let server = serverEndpoint(pairing) {
                         Hairline().padding(.leading, 14)
                         infoRow(
                             "服务器",
-                            "\(host):\(pairing.port)",
+                            server,
                             mono: true,
                             identifier: "settings.connection.server"
                         )
                     }
-                    if let path = model.connectionPath, primaryHostOnline {
+                    if let path = model.connectionPath {
                         Hairline().padding(.leading, 14)
                         infoRow(
                             "路径",
-                            pathLabel(path),
+                            path.displayLabel,
                             identifier: "settings.connection.path"
                         )
                     }
@@ -176,13 +176,13 @@ struct SettingsView: View {
                 Circle()
                     .fill(model.connection.isReady ? Theme.okSoft : Theme.raise)
                     .frame(width: 32, height: 32)
-                Image(systemName: model.connection.isReady ? "wifi" : "desktopcomputer")
+                Image(systemName: aggregateIcon)
                     .font(.system(size: 15))
                     .foregroundStyle(model.connection.isReady ? Theme.ok : Theme.muted)
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("远端 host")
+                Text(aggregateHost?.name ?? "远端 host")
                     .font(Theme.text(15, weight: .medium))
                     .foregroundStyle(Theme.text)
 
@@ -243,9 +243,11 @@ struct SettingsView: View {
                     }
                 }
 
-                Text(host.kindLabel)
+                Text(hostDetail(host))
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("settings.host.\(host.id).detail")
             }
 
             Spacer(minLength: 4)
@@ -355,8 +357,52 @@ struct SettingsView: View {
             ?? model.hostEntries.first
     }
 
-    private var primaryHostOnline: Bool {
-        primaryHost?.isOnline ?? false
+    /// The host the summary row describes: the last-used host while it is
+    /// online, otherwise the first online host, otherwise the last-used row.
+    private var aggregateHost: HostEntry? {
+        if let id = model.lastUsedHostID,
+           let host = model.hostEntries.first(where: { $0.id == id }),
+           host.isOnline {
+            return host
+        }
+        return model.hostEntries.first(where: { $0.isOnline }) ?? primaryHost
+    }
+
+    /// The icon follows the transport that won, not a generic "connected"
+    /// glyph: Wi-Fi only for a LAN dial, and a cloud only for the relay.
+    private var aggregateIcon: String {
+        guard model.connection.isReady, let path = model.connectionPath else {
+            return "desktopcomputer"
+        }
+        switch path {
+        case .direct:
+            guard let kind = path.directKind else { return "desktopcomputer" }
+            switch kind {
+            case .lan: return "wifi"
+            case .tailscale: return "network"
+            case .local: return "link"
+            case .internet: return "globe"
+            }
+        case .relay:
+            return "cloud"
+        }
+    }
+
+    /// The endpoint actually carrying the connection; before one is known we
+    /// fall back to the first address the pairing will dial. A ready relay has
+    /// no direct endpoint, so the row disappears instead of naming an address
+    /// that is not in use.
+    private func serverEndpoint(_ pairing: JijmPairing) -> String? {
+        if let endpoint = model.connectionPath?.endpoint { return endpoint }
+        if model.connection.isReady { return nil }
+        return pairing.hosts.first.map { "\($0):\(pairing.port)" }
+    }
+
+    /// The host row's second line: platform plus the network its own client
+    /// won on, once it is online.
+    private func hostDetail(_ host: HostEntry) -> String {
+        guard host.isOnline, let path = host.path else { return host.kindLabel }
+        return "\(host.kindLabel) · \(path.displayLabel)"
     }
 
     private func hostIcon(_ kind: String) -> String {
@@ -408,13 +454,6 @@ struct SettingsView: View {
         }
     }
 
-    private func pathLabel(_ path: ConnectionPath) -> String {
-        switch path {
-        case .direct: return "直连"
-        case .relay(let host): return "中转：\(host)"
-        }
-    }
-
     private var connectionDetail: String {
         guard let pairing = model.pairing else {
             return "未连接 host"
@@ -423,7 +462,7 @@ struct SettingsView: View {
         switch model.connection {
         case .ready:
             if let path = model.connectionPath {
-                return pathLabel(path)
+                return path.displayLabel
             }
             return "\(host):\(pairing.port)"
         case .reconnecting(let attempt):

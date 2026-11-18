@@ -81,6 +81,9 @@ final class AppModel {
     /// Direct or relay transport behind the ready connection; nil while not
     /// connected.
     private(set) var connectionPath: ConnectionPath?
+    /// Per-host transport, refreshed with `connectionPath` so each Settings
+    /// row can name the network its own client won on.
+    @ObservationIgnored private var hostPaths: [String: ConnectionPath] = [:]
     private(set) var lastSync: Date?
     /// The last-used host, kept as the single pairing older views read.
     private(set) var pairing: JijmPairing?
@@ -586,6 +589,9 @@ final class AppModel {
     private func refreshHostState() {
         if let pool {
             var projected = pool.entries
+            for index in projected.indices {
+                projected[index].path = hostPaths[projected[index].id]
+            }
             if let docs {
                 let snapshot = docs.workspaceSnapshot()
                 for index in projected.indices {
@@ -610,7 +616,8 @@ final class AppModel {
             id: pairing.hostKey,
             name: singleHostName(pairing),
             kind: singleHostKind(pairing),
-            state: connection
+            state: connection,
+            path: hostPaths[pairing.hostKey]
         )]
         lastUsedHostID = pairing.hostKey
     }
@@ -953,6 +960,7 @@ final class AppModel {
             flushedItemIDs.removeAll()
             resetFlushRetry()
             connectionPath = nil
+            hostPaths.removeAll()
             // Both projections describe the live desktop; do not show them as
             // current while the connection is down. The last computer frame
             // and the chosen window stay for offline use.
@@ -997,25 +1005,43 @@ final class AppModel {
     }
 
     /// The client knows which candidate won; read it once per ready state so
-    /// Settings can label the path without a second event type.
+    /// Settings can label the path without a second event type. Every ready
+    /// host answers for its own row; the card itself follows the last-used
+    /// ready host, then the first ready one.
     private func refreshConnectionPath() {
         Task { [weak self] in
             guard let self else { return }
-            let path: ConnectionPath?
-            if let pool = self.pool {
-                guard let client = pool.readyClient() else {
-                    self.connectionPath = nil
-                    return
+            guard let pool = self.pool else {
+                let path: ConnectionPath?
+                if let client = self.client {
+                    path = await client.currentConnectionPath()
+                } else {
+                    path = nil
                 }
-                path = await client.currentConnectionPath()
-            } else if let client = self.client {
-                path = await client.currentConnectionPath()
-            } else {
-                self.connectionPath = nil
+                guard self.connection.isReady else { return }
+                self.connectionPath = path
+                if let path, let key = self.pairing?.hostKey {
+                    self.hostPaths = [key: path]
+                } else {
+                    self.hostPaths = [:]
+                }
+                self.refreshHostState()
                 return
             }
+
+            var paths: [String: ConnectionPath] = [:]
+            for entry in pool.entries where entry.state.isReady {
+                guard let client = pool.client(forHost: entry.id) else { continue }
+                if let path = await client.currentConnectionPath() {
+                    paths[entry.id] = path
+                }
+            }
             guard self.connection.isReady else { return }
-            self.connectionPath = path
+            self.hostPaths = paths
+            let readyID = pool.lastUsedID.flatMap { paths[$0] != nil ? $0 : nil }
+                ?? pool.entries.first { paths[$0.id] != nil }?.id
+            self.connectionPath = readyID.flatMap { paths[$0] }
+            self.refreshHostState()
         }
     }
 
@@ -1950,6 +1976,7 @@ final class AppModel {
         applyHostStatesToChats()
         if connection.isReady {
             lastSync = now()
+            refreshConnectionPath()
         }
     }
 

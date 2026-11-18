@@ -8,6 +8,9 @@ struct HostEntry: Identifiable, Equatable, Sendable {
     var name: String
     var kind: String
     var state: ConnectionState
+    /// The transport this host's own client is using; nil until it reports a
+    /// ready connection.
+    var path: ConnectionPath? = nil
 }
 
 extension HostEntry {

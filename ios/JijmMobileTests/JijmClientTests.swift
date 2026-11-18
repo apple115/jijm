@@ -803,7 +803,14 @@ final class JijmClientTests: XCTestCase {
         try await Task.sleep(nanoseconds: 1_400_000_000)
         XCTAssertEqual(counter.relayCount, 0, "the cancelled grace timer must never start the relay")
         let path = await client.currentConnectionPath()
-        XCTAssertEqual(path, .direct)
+        guard let path, case .direct(let address, let port) = path else {
+            return XCTFail("expected a direct path, got \(String(describing: path))")
+        }
+        XCTAssertTrue(
+            ["192.168.1.50", "127.0.0.1"].contains(address),
+            "the path names the direct candidate that won"
+        )
+        XCTAssertEqual(port, 47800)
         await client.disconnect()
     }
 
@@ -848,7 +855,14 @@ final class JijmClientTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(elapsed, 1.5)
         XCTAssertEqual(counter.relayCount, 1, "the relay joined and failed while the direct candidate was connecting")
         let path = await client.currentConnectionPath()
-        XCTAssertEqual(path, .direct)
+        guard let path, case .direct(let address, let port) = path else {
+            return XCTFail("expected a direct path, got \(String(describing: path))")
+        }
+        XCTAssertTrue(
+            ["192.168.1.50", "127.0.0.1"].contains(address),
+            "the path names the direct candidate that won"
+        )
+        XCTAssertEqual(port, 47800)
         await client.disconnect()
     }
 

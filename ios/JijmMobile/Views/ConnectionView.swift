@@ -249,11 +249,7 @@ struct ConnectionView: View {
     }
 
     private var connectionPathLabel: String? {
-        guard let path = model.connectionPath else { return nil }
-        switch path {
-        case .direct: return "直连"
-        case .relay(let host): return "中转：\(host)"
-        }
+        model.connectionPath?.displayLabel
     }
 
     private var canPair: Bool {

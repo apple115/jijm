@@ -125,12 +125,71 @@ enum ConnectionState: Equatable, Sendable {
 /// The transport carrying the current connection. The UI shows this while
 /// ready; a relay-only pairing has no direct address at all.
 enum ConnectionPath: Equatable, Sendable {
-    case direct
+    /// A direct QUIC dial to the address that won the race.
+    case direct(address: String, port: UInt16)
     case relay(host: String)
+
+    /// Which network a direct dial reached over.
+    enum DirectKind: Equatable, Sendable {
+        case lan
+        case tailscale
+        case local
+        case internet
+    }
 
     var isRelay: Bool {
         if case .relay = self { return true }
         return false
+    }
+
+    /// The dialed endpoint for a direct connection; nil through the relay.
+    var endpoint: String? {
+        guard case .direct(let address, let port) = self else { return nil }
+        return "\(address):\(port)"
+    }
+
+    var directKind: DirectKind? {
+        guard case .direct(let address, _) = self else { return nil }
+        return Self.kind(of: address)
+    }
+
+    /// Classifies a direct address by the network it reaches. Tailscale uses
+    /// 100.64.0.0/10 and fd7a:115c:a1e0::/48; loopback is the simulator's path
+    /// to its own Mac; RFC 1918 and link-local addresses are the LAN; anything
+    /// else is a public endpoint.
+    static func kind(of address: String) -> DirectKind {
+        let host = address.lowercased()
+        if host == "::1" { return .local }
+        if host.hasPrefix("fd7a:115c:a1e0:") { return .tailscale }
+        let octets = host.split(separator: ".")
+        if octets.count == 4,
+           let first = Int(octets[0]),
+           let second = Int(octets[1]) {
+            if first == 127 { return .local }
+            if first == 100, (64...127).contains(second) { return .tailscale }
+            if first == 10 { return .lan }
+            if first == 172, (16...31).contains(second) { return .lan }
+            if first == 192, second == 168 { return .lan }
+            if first == 169, second == 254 { return .lan }
+            return .internet
+        }
+        return .internet
+    }
+
+    /// User-facing transport name; direct connections name the network they
+    /// won on instead of a generic 直连.
+    var displayLabel: String {
+        switch self {
+        case .direct(let address, _):
+            switch Self.kind(of: address) {
+            case .lan: return "局域网直连"
+            case .tailscale: return "Tailscale 直连"
+            case .local: return "本机直连"
+            case .internet: return "公网直连"
+            }
+        case .relay(let host):
+            return "中转：\(host)"
+        }
     }
 }
 
@@ -936,8 +995,8 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
 
     private func path(for spec: TransportCandidateSpec) -> ConnectionPath {
         switch spec.kind {
-        case .direct:
-            return .direct
+        case .direct(let host, let port):
+            return .direct(address: host, port: port)
         case .relay(let relay, _):
             return .relay(host: JijmPairing.relayHost(relay) ?? relay)
         }
