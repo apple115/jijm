@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -222,9 +223,8 @@ func isBotIDShape(id string) bool {
 }
 
 // newBotRecordID picks a new bot id: 8 lowercase hex, unique in the project's
-// list, different from the project id, and not already used by a runtime
-// directory a deleted bot may have left behind. The memory-directory check
-// arrives with the per-bot memory layout.
+// list, different from the project id, and not already used by a runtime or
+// memory directory a deleted bot may have left behind.
 func newBotRecordID(projectID string, bots []Bot) (string, error) {
 	used := make(map[string]bool, len(bots))
 	for _, bot := range bots {
@@ -245,6 +245,18 @@ func newBotRecordID(projectID string, bots []Bot) (string, error) {
 		if _, err := os.Stat(root); err == nil {
 			// Reusing a deleted bot's directory would read its audit files
 			// as this bot's state.
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		memoryRoot, err := BotMemoryRoot()
+		if err != nil {
+			return "", err
+		}
+		memoryDir := filepath.Join(memoryRoot, "projects", projectID, "bots", id)
+		if _, err := os.Stat(memoryDir); err == nil {
+			// Reusing a deleted bot's memory tree would read its goals,
+			// entries and pending candidates as this bot's state.
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
@@ -626,6 +638,25 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 			restoreCancel()
 		}
 		return nil, err
+	}
+	// The save merges rather than replaces: a concurrent remote edit can keep
+	// this bot (the remote copy wins). Adopting that list would report a
+	// delete that did not happen while its chats stay archived, so restore
+	// them and fail instead.
+	for _, bot := range written {
+		if normalizeChatRef(bot.Key()) != botID {
+			continue
+		}
+		restoreChatArchives(changed)
+		if len(changed) > 0 {
+			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), readTimeout)
+			restoreErr := a.persistChatsNow(restoreCtx)
+			restoreCancel()
+			if restoreErr != nil {
+				return nil, fmt.Errorf("app: bot %q was kept by a concurrent edit and its chats could not be restored: %w", botID, restoreErr)
+			}
+		}
+		return nil, fmt.Errorf("app: bot %q was kept by a concurrent edit; the delete did not apply", botID)
 	}
 	a.adoptProjectBots(projectID, written)
 	return ids, nil

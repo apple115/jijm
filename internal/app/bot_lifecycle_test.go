@@ -839,6 +839,26 @@ func TestCreateBotCapAndIDGeneration(t *testing.T) {
 	if created.Key() != "d4d4d4d4" {
 		t.Fatalf("generated id = %q, want d4d4d4d4 after the collisions", created.Key())
 	}
+
+	// A memory directory left behind by a deleted bot must not be reused
+	// either: its goals, entries and pending candidates would read as the
+	// new bot's state.
+	memoryRoot, err := BotMemoryRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryCollision := filepath.Join(memoryRoot, "projects", "p1", "bots", "abababab")
+	if err := os.MkdirAll(memoryCollision, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ids = []string{"abababab", "f5f5f5f5"}
+	created, _, err = f.app.CreateBot("p1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Key() != "f5f5f5f5" {
+		t.Fatalf("generated id = %q, want f5f5f5f5 after the memory collision", created.Key())
+	}
 }
 
 // TestCreateBotRollsBackWhenChatCreationFails checks the atomicity of create:
@@ -1142,6 +1162,90 @@ func TestDeleteBotRollsBackArchiveWhenRecordSaveFails(t *testing.T) {
 	}
 	for _, meta := range storedChats {
 		if meta.ID == "bbbb0002" && meta.ArchivedAt != 0 {
+			t.Fatalf("the restored archive state was not persisted: %+v", meta)
+		}
+	}
+}
+
+// mergedBotStore forces one projects write through a version conflict whose
+// retry reads a remote document that still has the bot, edited so the
+// three-way merge keeps it (the remote copy wins).
+type mergedBotStore struct {
+	DocStore
+	projects *memDocStore
+	remote   []Project
+	wrote    bool
+}
+
+func (s *mergedBotStore) DocSet(ctx context.Context, name string, value any, version uint64) (uint64, error) {
+	if name == ProjectsDoc && !s.wrote {
+		s.wrote = true
+		stored, current, err := LoadProjects(ctx, s.projects)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := SaveProjects(ctx, s.projects, s.remote, current, stored); err != nil {
+			return 0, err
+		}
+	}
+	return s.DocStore.DocSet(ctx, name, value, version)
+}
+
+// TestDeleteBotFailsWhenMergeKeepsTheBot checks the delete's last step: when a
+// concurrent remote edit makes the merged list keep the bot, DeleteBot must
+// not report success with its chats archived. It returns an error, leaves the
+// record, and makes the chats visible again.
+func TestDeleteBotFailsWhenMergeKeepsTheBot(t *testing.T) {
+	primary := DefaultBot("p1", time.Unix(100, 0))
+	second := secondBotRecord()
+	chats := []Chat{
+		{ID: "bbbb0001", Title: "PM", ProjectID: "p1", Role: ChatRoleBot, BotID: "p1"},
+		{ID: "bbbb0002", Title: "Bot 2", ProjectID: "p1", Role: ChatRoleBot, BotID: second.Key()},
+		{ID: "cccc0002", Title: "second work", ProjectID: "p1", Role: ChatRoleWork,
+			BotID: second.Key(), ParentChat: "bbbb0002"},
+	}
+	f := newBotLifecycleFixture(t, []Bot{primary, second}, chats)
+
+	stored, _, err := LoadProjects(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := cloneProjects(stored)
+	edited := false
+	for i := range remote {
+		for j := range remote[i].Bots {
+			if normalizeChatRef(remote[i].Bots[j].Key()) == second.Key() {
+				remote[i].Bots[j].Name = "Renamed elsewhere"
+				edited = true
+			}
+		}
+	}
+	if !edited {
+		t.Fatal("the fixture project has no second bot to edit remotely")
+	}
+	f.app.docsOverride = &mergedBotStore{DocStore: f.store, projects: f.store, remote: remote}
+
+	if _, err := f.app.DeleteBot("p1", second.Key()); err == nil {
+		t.Fatal("DeleteBot reported success although the merged list kept the bot")
+	}
+	bots, err := ListBots(f.ctx(), f.store, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bots) != 2 {
+		t.Fatalf("the record was removed although the merge kept it: %+v", bots)
+	}
+	for _, id := range []string{"bbbb0002", "cccc0002"} {
+		if c := f.app.chatByID(id); c == nil || chatArchived(c) {
+			t.Fatalf("chat %q stayed archived after the failed delete: %+v", id, c)
+		}
+	}
+	storedChats, _, err := LoadChats(f.ctx(), f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, meta := range storedChats {
+		if (meta.ID == "bbbb0002" || meta.ID == "cccc0002") && meta.ArchivedAt != 0 {
 			t.Fatalf("the restored archive state was not persisted: %+v", meta)
 		}
 	}
