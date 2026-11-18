@@ -56,21 +56,25 @@ func (a *App) botMemoryVisible(chat *chatState) bool {
 	if chat == nil || !a.botSurface.memoryOpen {
 		return false
 	}
-	return a.botSurface.memoryProjectID == strings.TrimSpace(chat.meta.ProjectID)
+	if a.botSurface.memoryProjectID != strings.TrimSpace(chat.meta.ProjectID) {
+		return false
+	}
+	return normalizeChatRef(a.botSurface.memoryBotID) == botChatScopeID(chat)
 }
 
 // openBotMemory opens the Memory page for one project and reads its files
 // once. Opening is the explicit read: the person asked for this page.
-func (a *App) openBotMemory(projectID string) {
+func (a *App) openBotMemory(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return
 	}
 	a.botSurface.memoryOpen = true
 	a.botSurface.memoryProjectID = projectID
+	a.botSurface.memoryBotID = normalizeChatRef(botID)
 	a.botSurface.memoryFilter = botMemoryFilterAll
 	a.botSurface.memorySelected = ""
-	a.loadBotMemory(projectID)
+	a.loadBotMemory(projectID, botID)
 }
 
 // closeBotMemory returns the page to the conversation.
@@ -81,10 +85,11 @@ func (a *App) closeBotMemory() {
 // loadBotMemory reads every surface the page shows: the project's entries,
 // the global entries 核心 needs, the goals, the pending candidates and the
 // tombstones. The first error stops the read and is shown on the page.
-func (a *App) loadBotMemory(projectID string) {
+func (a *App) loadBotMemory(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	s := &a.botSurface
 	s.memoryProjectID = projectID
+	s.memoryBotID = normalizeChatRef(botID)
 	s.memoryLoaded = false
 	s.memoryErr = ""
 	s.memoryEntries = nil
@@ -108,22 +113,22 @@ func (a *App) loadBotMemory(projectID string) {
 		fail(err)
 		return
 	}
-	projectEntries, err := store.ListEntries(memory.ScopeProject, projectID)
+	projectEntries, err := store.ListEntries(memory.ScopeProject, projectID, botID)
 	if err != nil {
 		fail(err)
 		return
 	}
-	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "")
+	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "", "")
 	if err != nil {
 		fail(err)
 		return
 	}
-	goals, err := store.Goals(projectID)
+	goals, err := store.Goals(projectID, botID)
 	if err != nil {
 		fail(err)
 		return
 	}
-	pending, err := store.Pending(projectID)
+	pending, err := store.Pending(projectID, botID)
 	if err != nil {
 		fail(err)
 		return
@@ -172,7 +177,7 @@ func (a *App) botMemoryEnsureSelection() {
 // state.
 func (a *App) botMemoryGroups() []botMemoryGroup {
 	return botMemoryGroupsFor(a.botSurface.memoryFilter, a.botSurface.memoryProjectID,
-		a.botSurface.memoryEntries, a.botSurface.memoryGoals,
+		a.botSurface.memoryBotID, a.botSurface.memoryEntries, a.botSurface.memoryGoals,
 		a.botSurface.memoryPending, a.botSurface.memoryTombstones)
 }
 
@@ -188,7 +193,7 @@ func (a *App) botMemoryGroups() []botMemoryGroup {
 //
 // Entries carry their own scope, so project and global rows stay separate.
 // Tombstones of another project are not this project's history.
-func botMemoryGroupsFor(filter, projectID string, entries []memory.Entry, goals []memory.Goal,
+func botMemoryGroupsFor(filter, projectID, botID string, entries []memory.Entry, goals []memory.Goal,
 	pending []memory.Candidate, tombstones []memory.Tombstone) []botMemoryGroup {
 	if filter == "" {
 		filter = botMemoryFilterAll
@@ -235,7 +240,7 @@ func botMemoryGroupsFor(filter, projectID string, entries []memory.Entry, goals 
 	case botMemoryFilterDeleted:
 		rows := make([]botMemoryRow, 0, len(tombstones))
 		for _, tomb := range tombstones {
-			if tomb.ProjectID != "" && tomb.ProjectID != projectID {
+			if !botTombstoneBelongsTo(tomb, projectID, botID) {
 				continue
 			}
 			rows = append(rows, botMemoryTombstoneRow(tomb))
@@ -454,7 +459,7 @@ func (a *App) botMemoryPage(c *ui.Context) {
 					FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 					FillWidth().Tooltip(s.memoryErr)
 				actionButton(c, actionNeutral, "重试", "retry memory", "重新读取记忆", false, func() {
-					a.loadBotMemory(s.memoryProjectID)
+					a.loadBotMemory(s.memoryProjectID, s.memoryBotID)
 				})
 			})
 		case !s.memoryLoaded:

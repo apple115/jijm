@@ -267,10 +267,14 @@ type WorkspaceIdentityProvider interface {
 //
 // Renaming is a write, so it is BotRenamer, a separate optional interface: a
 // backend that only reads still serves the board, goals and memory.
+//
+// The bot id is optional so the pre-multi-bot wire (bot.board/goals/memory
+// carry only project_id until P2 adds bot_id) still compiles against this
+// interface; an omitted id means the project's primary bot.
 type BotBackend interface {
-	BotBoard(projectID string) (BotBoardResult, error)
-	BotGoals(projectID string) (BotGoalsResult, error)
-	BotMemory(projectID string) (BotMemoryResult, error)
+	BotBoard(projectID string, botID ...string) (BotBoardResult, error)
+	BotGoals(projectID string, botID ...string) (BotGoalsResult, error)
+	BotMemory(projectID string, botID ...string) (BotMemoryResult, error)
 }
 
 // BotRenamer is implemented by a Backend that can rename a project's bot.

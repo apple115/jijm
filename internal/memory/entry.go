@@ -80,9 +80,13 @@ const TagFact = "fact"
 
 // Entry is one curated memory with its frontmatter.
 type Entry struct {
-	ID           string
-	Scope        Scope
-	ProjectID    string
+	ID        string
+	Scope     Scope
+	ProjectID string
+	// BotID says which bot of the project owns the entry. Empty means the
+	// primary bot (and is what a record written before per-bot memory reads
+	// as); a new bot stores its explicit id.
+	BotID        string
 	Kind         Kind
 	Created      time.Time
 	Updated      time.Time
@@ -160,6 +164,9 @@ func (e Entry) Validate() error {
 		if err := validateProjectID(e.ProjectID); err != nil {
 			return err
 		}
+		if err := validateBotID(normalizeBotID(e.ProjectID, e.BotID)); err != nil {
+			return err
+		}
 	} else if e.ProjectID != "" {
 		return &ValidationError{Field: "project_id", Reason: "global entries carry no project id"}
 	}
@@ -198,8 +205,10 @@ func (e *Entry) normalize(now time.Time) {
 	}
 	if e.Scope == ScopeGlobal {
 		e.ProjectID = ""
+		e.BotID = ""
 	} else {
 		e.ProjectID = strings.TrimSpace(e.ProjectID)
+		e.BotID = normalizeBotID(e.ProjectID, e.BotID)
 	}
 	e.Kind = Kind(strings.ToLower(strings.TrimSpace(string(e.Kind))))
 	if e.Kind == "" {
@@ -440,6 +449,11 @@ func renderEntry(e Entry) []byte {
 		projectID = e.ProjectID
 	}
 	writeField(&b, "project_id", encodeValue(projectID))
+	botID := ""
+	if e.Scope == ScopeProject {
+		botID = normalizeBotID(e.ProjectID, e.BotID)
+	}
+	writeField(&b, "bot_id", encodeValue(botID))
 	writeField(&b, "kind", encodeValue(string(e.Kind)))
 	writeField(&b, "created", formatTime(e.Created))
 	writeField(&b, "updated", formatTime(e.Updated))
@@ -636,16 +650,19 @@ func parseTime(raw string) time.Time {
 // entryFromFile reads one entry file. scope and projectID come from the
 // directory the file was found in, so a hand edit that drops those fields still
 // yields a usable entry.
-func entryFromFile(path string, scope Scope, projectID string) (Entry, error) {
+func entryFromFile(path string, scope Scope, projectID, botID string) (Entry, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return Entry{}, err
 	}
 	doc := parseDocument(data)
 	e := Entry{
-		ID:           decodeValue(doc.fields["id"]),
-		Scope:        scope,
-		ProjectID:    projectID,
+		ID:        decodeValue(doc.fields["id"]),
+		Scope:     scope,
+		ProjectID: projectID,
+		// The directory is authoritative: a hand edit that drops bot_id
+		// cannot move the entry to another bot.
+		BotID:        normalizeBotID(projectID, botID),
 		Kind:         Kind(strings.ToLower(decodeValue(doc.fields["kind"]))),
 		Created:      parseTime(doc.fields["created"]),
 		Updated:      parseTime(doc.fields["updated"]),

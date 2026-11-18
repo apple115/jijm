@@ -630,7 +630,7 @@ func (b *fakeBackend) GitHubSnapshot(projectID, repo string) (GitHubSnapshotResu
 	return b.githubSnapshot, b.githubSnapshotErr
 }
 
-func (b *fakeBackend) BotBoard(projectID string) (BotBoardResult, error) {
+func (b *fakeBackend) BotBoard(projectID string, _ ...string) (BotBoardResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.botCalls = append(b.botCalls, botCall{method: "board", projectID: projectID})
@@ -640,7 +640,7 @@ func (b *fakeBackend) BotBoard(projectID string) (BotBoardResult, error) {
 	return b.botBoard, nil
 }
 
-func (b *fakeBackend) BotGoals(projectID string) (BotGoalsResult, error) {
+func (b *fakeBackend) BotGoals(projectID string, _ ...string) (BotGoalsResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.botCalls = append(b.botCalls, botCall{method: "goals", projectID: projectID})
@@ -650,7 +650,7 @@ func (b *fakeBackend) BotGoals(projectID string) (BotGoalsResult, error) {
 	return b.botGoals, nil
 }
 
-func (b *fakeBackend) BotMemory(projectID string) (BotMemoryResult, error) {
+func (b *fakeBackend) BotMemory(projectID string, _ ...string) (BotMemoryResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.botCalls = append(b.botCalls, botCall{method: "memory", projectID: projectID})

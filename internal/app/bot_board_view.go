@@ -42,9 +42,23 @@ func (a *App) activeBotChat() *chatState {
 	return chat
 }
 
-// botProjectBoard builds one project's board from the same chat and run facts
-// the bot tools read. It is a pure projection of live state and calls no model.
-func (a *App) botProjectBoard(projectID string) ProjectBoard {
+// botChatScopeID is the bot a chat belongs to. A legacy bot chat with no
+// BotID is the primary's, whose key is the project id.
+func botChatScopeID(chat *chatState) string {
+	if chat == nil {
+		return ""
+	}
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
+	botID := normalizeChatRef(chat.meta.BotID)
+	if botID == "" {
+		botID = normalizeChatRef(projectID)
+	}
+	return botID
+}
+
+// botProjectBoard builds one bot's board from the same chat and run facts the
+// bot tools read. It is a pure projection of live state and calls no model.
+func (a *App) botProjectBoard(projectID, botID string) ProjectBoard {
 	chats := make([]BoardChat, 0, len(a.chats))
 	for _, chat := range a.chats {
 		if chat == nil {
@@ -52,7 +66,7 @@ func (a *App) botProjectBoard(projectID string) ProjectBoard {
 		}
 		chats = append(chats, botToolBoardChat(chat))
 	}
-	return BuildBoard(projectID, chats, botToolBoardRuns(a.runs))
+	return BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs))
 }
 
 // sidebarChatStatusSubtitle is one chat's deterministic one-line status for
@@ -141,11 +155,11 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 // botBoardPane is the bot page's left pane: the four groups in the design's
 // order, every row one click away from its chat. It fills the column's height
 // so the board and the conversation share the page as two real panes.
-func (a *App) botBoardPane(c *ui.Context, projectID string) {
+func (a *App) botBoardPane(c *ui.Context, projectID, botID string) {
 	if projectID == "" {
 		return
 	}
-	board := a.botProjectBoard(projectID)
+	board := a.botProjectBoard(projectID, botID)
 	t := c.Theme()
 	now := time.Now()
 	ui.Column(c).Label("bot board").Width(botBoardPaneWidth).Shrink(0).
@@ -229,11 +243,12 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		}
 	})
 	ui.Spacer(c)
+	botID := botChatScopeID(chat)
 	a.botHeaderPill(c, "目标", "open goals", "查看项目目标", func() {
-		a.openBotGoals(projectID)
+		a.openBotGoals(projectID, botID)
 	})
 	a.botHeaderPill(c, "记忆", "open memory", "查看项目记忆", func() {
-		a.openBotMemory(projectID)
+		a.openBotMemory(projectID, botID)
 	})
 }
 

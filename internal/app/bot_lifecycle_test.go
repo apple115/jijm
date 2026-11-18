@@ -162,7 +162,7 @@ func TestEnsureProjectBotChatIdempotent(t *testing.T) {
 func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 	chats := []BoardChat{
 		{ID: "cccc0001", Title: "修登录", Role: ChatRoleWork, ProjectID: "p1",
-			Turns: 2, Running: true, UpdatedMS: 1_700_000_000_000},
+			BotID: "p1", Turns: 2, Running: true, UpdatedMS: 1_700_000_000_000},
 		{ID: "bbbb0001", Title: "PM", Role: ChatRoleBot, ProjectID: "p1"},
 	}
 	snap := BotRunSnapshot{
@@ -171,7 +171,7 @@ func TestBotPromptAssemblyHasThreePartsAndCappedMemoryCore(t *testing.T) {
 		Bot: Bot{ProjectID: "p1", Name: "PM",
 			Instructions: "只派活，不搬砖。先写验收再开 chat。"},
 		Now:   time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC),
-		Board: BuildBoard("p1", chats, nil),
+		Board: BuildBoard("p1", "p1", chats, nil),
 		Chats: chats,
 		Goals: []memory.Goal{{
 			ID: "g1", ProjectID: "p1", Title: "发布 v1", Status: memory.GoalActive,

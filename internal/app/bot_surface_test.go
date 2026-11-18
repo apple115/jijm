@@ -30,13 +30,16 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	bot.meta.Updated = 5_000
 	running := newChatState("修登录", "p1")
 	running.meta.Role = ChatRoleWork
+	running.meta.BotID = "p1"
 	running.meta.Updated = 4_000
 	running.orchWorking = true
 	waiting := newChatState("跑测试", "p1")
 	waiting.meta.Role = ChatRoleWork
+	waiting.meta.BotID = "p1"
 	waiting.meta.Updated = 3_000
 	done := newChatState("部署", "p1")
 	done.meta.Role = ChatRoleWork
+	done.meta.BotID = "p1"
 	done.meta.Updated = 2_000
 	done.items = []ChatItem{{ID: "u-done", Kind: ChatUser, Text: "deploy it"}}
 	a.chats = []*chatState{bot, running, waiting, done}
@@ -424,7 +427,7 @@ func TestBotChatAlwaysRunsAutoPermission(t *testing.T) {
 // with the page it belonged to.
 func TestBotBoardJumpLeavesTheBotPage(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
-	a.openBotMemory("p1")
+	a.openBotMemory("p1", "p1")
 	tt.Frame()
 
 	if err := tt.Click("board row " + waiting.meta.ID); err != nil {
@@ -681,7 +684,7 @@ func TestBotBoardHelpers(t *testing.T) {
 		}
 	}
 
-	board := BuildBoard("p1", boardTestChats(), boardTestRuns())
+	board := BuildBoard("p1", "p1", boardTestChats(), boardTestRuns())
 	want := map[string]int{
 		BoardGroupRunning: 1,
 		BoardGroupWaiting: 2,
@@ -798,7 +801,7 @@ func TestBotGoalLoadReadsProjectGoals(t *testing.T) {
 	}
 
 	a := New("")
-	a.loadBotGoals("p1")
+	a.loadBotGoals("p1", "p1")
 	if a.botSurface.goalsErr != "" || !a.botSurface.goalsLoaded {
 		t.Fatalf("goals load failed: %q loaded=%v", a.botSurface.goalsErr, a.botSurface.goalsLoaded)
 	}

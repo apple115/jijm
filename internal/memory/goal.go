@@ -58,10 +58,13 @@ type Progress struct {
 type Goal struct {
 	ID        string
 	ProjectID string
-	Title     string
-	Status    GoalStatus
-	Plan      []PlanStep
-	Progress  []Progress
+	// BotID names the bot inside the project. Empty is the primary bot, and
+	// is also how a goal written before per-bot memory reads.
+	BotID    string
+	Title    string
+	Status   GoalStatus
+	Plan     []PlanStep
+	Progress []Progress
 	// Chats and Runs link the goal back to the chats and runs working on it.
 	Chats []string
 	Runs  []string
@@ -101,6 +104,9 @@ func (g Goal) Validate() error {
 	if err := validateProjectID(g.ProjectID); err != nil {
 		return err
 	}
+	if err := validateBotID(normalizeBotID(g.ProjectID, g.BotID)); err != nil {
+		return err
+	}
 	if strings.TrimSpace(g.Title) == "" {
 		return &ValidationError{Field: "title", Reason: "a goal needs a title"}
 	}
@@ -134,6 +140,7 @@ func (g Goal) Validate() error {
 
 func (g *Goal) normalize(now time.Time) {
 	g.ProjectID = strings.TrimSpace(g.ProjectID)
+	g.BotID = normalizeBotID(g.ProjectID, g.BotID)
 	g.ID = strings.TrimSpace(g.ID)
 	g.Title = collapse(g.Title)
 	g.Status = GoalStatus(strings.ToLower(strings.TrimSpace(string(g.Status))))
@@ -179,12 +186,16 @@ func (g *Goal) normalize(now time.Time) {
 	}
 }
 
-// Goals returns every goal of a project, in file order.
-func (s *Store) Goals(projectID string) ([]Goal, error) {
+// Goals returns every goal of one bot, in file order.
+func (s *Store) Goals(projectID, botID string) ([]Goal, error) {
 	if err := validateProjectID(projectID); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(s.projectDir(projectID), goalsFileName)
+	botID = normalizeBotID(projectID, botID)
+	if err := validateBotID(botID); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(s.projectDir(projectID, botID), goalsFileName)
 	data, err := readFile(path)
 	if err != nil {
 		if isNotExist(err) {
@@ -192,12 +203,12 @@ func (s *Store) Goals(projectID string) ([]Goal, error) {
 		}
 		return nil, fmt.Errorf("memory: read goals: %w", err)
 	}
-	return parseGoals(data, projectID), nil
+	return parseGoals(data, projectID, botID), nil
 }
 
 // ActiveGoals returns the goals that are still being pursued.
-func (s *Store) ActiveGoals(projectID string) ([]Goal, error) {
-	goals, err := s.Goals(projectID)
+func (s *Store) ActiveGoals(projectID, botID string) ([]Goal, error) {
+	goals, err := s.Goals(projectID, botID)
 	if err != nil {
 		return nil, err
 	}
@@ -210,9 +221,9 @@ func (s *Store) ActiveGoals(projectID string) ([]Goal, error) {
 	return out, nil
 }
 
-// GetGoal reads one goal of a project.
-func (s *Store) GetGoal(projectID, goalID string) (Goal, error) {
-	goals, err := s.Goals(projectID)
+// GetGoal reads one goal of one bot.
+func (s *Store) GetGoal(projectID, botID, goalID string) (Goal, error) {
+	goals, err := s.Goals(projectID, botID)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -230,12 +241,12 @@ func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 	if err := validateProjectID(goal.ProjectID); err != nil {
 		return Goal{}, err
 	}
-	if err := s.ensureProjectLayout(goal.ProjectID); err != nil {
-		return Goal{}, err
-	}
 	now := s.clock()
 	goal.normalize(now)
-	goals, err := s.Goals(goal.ProjectID)
+	if err := s.ensureProjectLayout(goal.ProjectID, goal.BotID); err != nil {
+		return Goal{}, err
+	}
+	goals, err := s.Goals(goal.ProjectID, goal.BotID)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -248,7 +259,7 @@ func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 			}
 			return s.idTaken(id)
 		}
-		id, err := newID("g", now, s.projectDir(goal.ProjectID), taken)
+		id, err := newID("g", now, s.projectDir(goal.ProjectID, goal.BotID), taken)
 		if err != nil {
 			return Goal{}, err
 		}
@@ -280,7 +291,7 @@ func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 		}
 		goals = append(goals, goal)
 	}
-	if err := s.writeGoals(goal.ProjectID, goals); err != nil {
+	if err := s.writeGoals(goal.ProjectID, goal.BotID, goals); err != nil {
 		return Goal{}, err
 	}
 	return goal, nil
@@ -288,8 +299,8 @@ func (s *Store) SaveGoal(goal Goal) (Goal, error) {
 
 // AddProgress appends one conclusion to a goal. The caller records what was
 // decided or what remains, never the steps that led there.
-func (s *Store) AddProgress(projectID, goalID, conclusion string) (Goal, error) {
-	goal, err := s.GetGoal(projectID, goalID)
+func (s *Store) AddProgress(projectID, botID, goalID, conclusion string) (Goal, error) {
+	goal, err := s.GetGoal(projectID, botID, goalID)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -305,11 +316,11 @@ func (s *Store) AddProgress(projectID, goalID, conclusion string) (Goal, error) 
 
 // SetGoalStatus moves a goal to a new status, e.g. done when every step is
 // complete.
-func (s *Store) SetGoalStatus(projectID, goalID string, status GoalStatus) (Goal, error) {
+func (s *Store) SetGoalStatus(projectID, botID, goalID string, status GoalStatus) (Goal, error) {
 	if _, err := ParseGoalStatus(string(status)); err != nil {
 		return Goal{}, err
 	}
-	goal, err := s.GetGoal(projectID, goalID)
+	goal, err := s.GetGoal(projectID, botID, goalID)
 	if err != nil {
 		return Goal{}, err
 	}
@@ -319,11 +330,15 @@ func (s *Store) SetGoalStatus(projectID, goalID string, status GoalStatus) (Goal
 }
 
 // DeleteGoal removes a goal from goals.md and records a tombstone.
-func (s *Store) DeleteGoal(projectID, goalID string) error {
+func (s *Store) DeleteGoal(projectID, botID, goalID string) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
 	}
-	goals, err := s.Goals(projectID)
+	botID = normalizeBotID(projectID, botID)
+	if err := validateBotID(botID); err != nil {
+		return err
+	}
+	goals, err := s.Goals(projectID, botID)
 	if err != nil {
 		return err
 	}
@@ -343,6 +358,7 @@ func (s *Store) DeleteGoal(projectID, goalID string) error {
 		ID:        removed.ID,
 		Scope:     ScopeProject,
 		ProjectID: projectID,
+		BotID:     normalizeBotID(projectID, removed.BotID),
 		Kind:      KindGoal,
 		Source:    removed.Source,
 		DeletedAt: s.clock(),
@@ -351,12 +367,12 @@ func (s *Store) DeleteGoal(projectID, goalID string) error {
 	if err := s.writeTombstone(tomb); err != nil {
 		return err
 	}
-	return s.writeGoals(projectID, kept)
+	return s.writeGoals(projectID, botID, kept)
 }
 
-func (s *Store) writeGoals(projectID string, goals []Goal) error {
-	path := filepath.Join(s.projectDir(projectID), goalsFileName)
-	return writeFileAtomic(path, renderGoals(projectID, goals))
+func (s *Store) writeGoals(projectID, botID string, goals []Goal) error {
+	path := filepath.Join(s.projectDir(projectID, botID), goalsFileName)
+	return writeFileAtomic(path, renderGoals(projectID, botID, goals))
 }
 
 // --- goals.md format -------------------------------------------------------
@@ -381,16 +397,22 @@ const (
 	goalProgHead   = "## progress"
 )
 
-func renderGoals(projectID string, goals []Goal) []byte {
+func renderGoals(projectID, botID string, goals []Goal) []byte {
 	var b strings.Builder
 	b.WriteString("# Goals\n\n")
-	fmt.Fprintf(&b, "<!-- Project %s. Managed by jijm/internal/memory: free text outside goal blocks is ignored. -->\n", projectID)
+	botID = normalizeBotID(projectID, botID)
+	if botID != "" {
+		fmt.Fprintf(&b, "<!-- Project %s · bot %s. Managed by jijm/internal/memory: free text outside goal blocks is ignored. -->\n", projectID, botID)
+	} else {
+		fmt.Fprintf(&b, "<!-- Project %s. Managed by jijm/internal/memory: free text outside goal blocks is ignored. -->\n", projectID)
+	}
 	for _, goal := range goals {
 		b.WriteString("\n")
 		b.WriteString(goalBlockStart)
 		b.WriteString("\n")
 		writeField(&b, "id", encodeValue(goal.ID))
 		writeField(&b, "project_id", encodeValue(goal.ProjectID))
+		writeField(&b, "bot_id", encodeValue(normalizeBotID(goal.ProjectID, goal.BotID)))
 		writeField(&b, "title", encodeValue(goal.Title))
 		writeField(&b, "status", encodeValue(string(goal.Status)))
 		writeField(&b, "source", encodeValue(goal.Source))
@@ -431,7 +453,8 @@ func renderGoals(projectID string, goals []Goal) []byte {
 	return []byte(b.String())
 }
 
-func parseGoals(data []byte, projectID string) []Goal {
+func parseGoals(data []byte, projectID, botID string) []Goal {
+	botID = normalizeBotID(projectID, botID)
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var goals []Goal
@@ -443,6 +466,7 @@ func parseGoals(data []byte, projectID string) []Goal {
 			return
 		}
 		block.ProjectID = projectID
+		block.BotID = botID
 		block.Plan, block.Progress = parseGoalBody(body)
 		goals = append(goals, *block)
 		block = nil
@@ -510,6 +534,7 @@ func parseGoals(data []byte, projectID string) []Goal {
 			continue
 		}
 		goal.ProjectID = projectID
+		goal.BotID = botID
 		if goal.Status == "" {
 			goal.Status = GoalActive
 		}

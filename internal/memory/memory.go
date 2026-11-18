@@ -64,6 +64,7 @@ const CoreLimit = 8 * 1024
 const (
 	globalDirName        = "global"
 	projectsDirName      = "projects"
+	botsDirName          = "bots"
 	pendingDirName       = "pending"
 	tombstonesDirName    = "tombstones"
 	entriesDirName       = "entries"
@@ -163,28 +164,36 @@ func (s *Store) bootstrap() error {
 		}
 	}
 	// index.md is a generated view, so Open rebuilds it instead of preserving it.
-	if _, err := s.RebuildIndex(ScopeGlobal, ""); err != nil {
+	if _, err := s.RebuildIndex(ScopeGlobal, "", ""); err != nil {
 		return err
 	}
 	return nil
 }
 
-// ensureProjectLayout creates projects/<id>/ with its collection files. It is
-// called by every project-scoped write, never by reads.
-func (s *Store) ensureProjectLayout(projectID string) error {
+// ensureProjectLayout creates the directory of the scope being written, with
+// its collection files. It is called by every project-scoped write, never by
+// reads, so a bot that has never written leaves no tree behind. The primary
+// keeps projects/<id>/; every other bot owns projects/<id>/bots/<bot>/ and
+// writing one never touches the other.
+func (s *Store) ensureProjectLayout(projectID, botID string) error {
 	if err := validateProjectID(projectID); err != nil {
 		return err
 	}
-	dirs := []string{s.projectDir(projectID), s.projectEntriesDir(projectID)}
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("memory: create %s: %w", dir, err)
+	botID = normalizeBotID(projectID, botID)
+	if err := validateBotID(botID); err != nil {
+		return err
+	}
+	dir := s.projectDir(projectID, botID)
+	dirs := []string{dir, s.projectEntriesDir(projectID, botID)}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return fmt.Errorf("memory: create %s: %w", d, err)
 		}
 	}
 	files := []struct{ path, content string }{
-		{filepath.Join(s.projectDir(projectID), factsFileName), "# Project facts\n\n<!-- Facts and conventions for this project. Curated entries live in entries/<id>.md; index.md is generated. -->\n"},
-		{filepath.Join(s.projectDir(projectID), decisionsFileName), "# Decisions\n\n<!-- Settled decisions for this project, superseded rather than edited. -->\n"},
-		{filepath.Join(s.projectDir(projectID), goalsFileName), "# Goals\n\n<!-- Managed by the goal API in jijm/internal/memory. Free text outside goal blocks is ignored. -->\n"},
+		{filepath.Join(dir, factsFileName), "# Project facts\n\n<!-- Facts and conventions for this project. Curated entries live in entries/<id>.md; index.md is generated. -->\n"},
+		{filepath.Join(dir, decisionsFileName), "# Decisions\n\n<!-- Settled decisions for this project, superseded rather than edited. -->\n"},
+		{filepath.Join(dir, goalsFileName), "# Goals\n\n<!-- Managed by the goal API in jijm/internal/memory. Free text outside goal blocks is ignored. -->\n"},
 	}
 	for _, file := range files {
 		if err := ensureFile(file.path, file.content); err != nil {
@@ -199,15 +208,57 @@ func (s *Store) globalEntriesDir() string { return filepath.Join(s.globalDir(), 
 func (s *Store) projectsDir() string      { return filepath.Join(s.root, projectsDirName) }
 func (s *Store) tombstonesDir() string    { return filepath.Join(s.root, tombstonesDirName) }
 
-func (s *Store) projectDir(projectID string) string {
-	return filepath.Join(s.projectsDir(), projectID)
+// normalizeBotID collapses "the primary bot" to one representation: an empty
+// bot id, or the project's own id (the legacy bot's key), means the primary
+// and keeps the pre-multi-bot paths. Every other value names a bot directory.
+func normalizeBotID(projectID, botID string) string {
+	botID = strings.TrimSpace(botID)
+	if botID == "" || botID == strings.TrimSpace(projectID) {
+		return ""
+	}
+	return botID
 }
 
-func (s *Store) projectEntriesDir(projectID string) string {
-	return filepath.Join(s.projectDir(projectID), entriesDirName)
+// validateBotID keeps a bot id safe as one path element. An empty id is the
+// primary and valid by definition.
+func validateBotID(botID string) error {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return nil
+	}
+	if botID == "." || botID == ".." {
+		return &ValidationError{Field: "bot_id", Reason: "invalid bot id"}
+	}
+	if strings.ContainsAny(botID, `/\`) || strings.ContainsRune(botID, 0) {
+		return &ValidationError{Field: "bot_id", Reason: "bot id must not contain path separators"}
+	}
+	if len(botID) > 128 {
+		return &ValidationError{Field: "bot_id", Reason: "bot id is too long"}
+	}
+	return nil
 }
 
-func (s *Store) pendingPath(projectID string) string {
+// projectDir resolves one (project, bot) scope. The primary keeps the legacy
+// projects/<project_id> directory; a new bot lives under its bots/ subtree.
+func (s *Store) projectDir(projectID, botID string) string {
+	dir := filepath.Join(s.projectsDir(), projectID)
+	if botID = normalizeBotID(projectID, botID); botID != "" {
+		dir = filepath.Join(dir, botsDirName, botID)
+	}
+	return dir
+}
+
+func (s *Store) projectEntriesDir(projectID, botID string) string {
+	return filepath.Join(s.projectDir(projectID, botID), entriesDirName)
+}
+
+// pendingPath resolves the pending-candidate file. The primary keeps
+// pending/<project_id>.jsonl; a new bot uses
+// pending/<project_id>/bots/<bot_id>.jsonl.
+func (s *Store) pendingPath(projectID, botID string) string {
+	if botID = normalizeBotID(projectID, botID); botID != "" {
+		return filepath.Join(s.root, pendingDirName, projectID, botsDirName, botID+".jsonl")
+	}
 	return filepath.Join(s.root, pendingDirName, projectID+".jsonl")
 }
 
@@ -216,7 +267,7 @@ func (s *Store) tombstonePath(id string) string {
 }
 
 // entriesDir resolves the entries directory for a scope.
-func (s *Store) entriesDir(scope Scope, projectID string) (string, error) {
+func (s *Store) entriesDir(scope Scope, projectID, botID string) (string, error) {
 	switch scope {
 	case ScopeGlobal:
 		return s.globalEntriesDir(), nil
@@ -224,14 +275,18 @@ func (s *Store) entriesDir(scope Scope, projectID string) (string, error) {
 		if err := validateProjectID(projectID); err != nil {
 			return "", err
 		}
-		return s.projectEntriesDir(projectID), nil
+		botID = normalizeBotID(projectID, botID)
+		if err := validateBotID(botID); err != nil {
+			return "", err
+		}
+		return s.projectEntriesDir(projectID, botID), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
 }
 
 // indexPath resolves index.md for a scope.
-func (s *Store) indexPath(scope Scope, projectID string) (string, error) {
+func (s *Store) indexPath(scope Scope, projectID, botID string) (string, error) {
 	switch scope {
 	case ScopeGlobal:
 		return filepath.Join(s.globalDir(), indexFileName), nil
@@ -239,7 +294,11 @@ func (s *Store) indexPath(scope Scope, projectID string) (string, error) {
 		if err := validateProjectID(projectID); err != nil {
 			return "", err
 		}
-		return filepath.Join(s.projectDir(projectID), indexFileName), nil
+		botID = normalizeBotID(projectID, botID)
+		if err := validateBotID(botID); err != nil {
+			return "", err
+		}
+		return filepath.Join(s.projectDir(projectID, botID), indexFileName), nil
 	default:
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
@@ -279,16 +338,21 @@ type Candidate struct {
 	Created    time.Time  `json:"created,omitempty"`
 }
 
-// AppendPending appends one candidate to the project's pending JSONL file.
-// The file is append-only; a torn last line is ignored by Pending.
-func (s *Store) AppendPending(projectID string, c Candidate) error {
+// AppendPending appends one candidate to the bot's pending JSONL file. The
+// file is append-only; a torn last line is ignored by Pending. Candidate has
+// no bot id: the path already names the owner.
+func (s *Store) AppendPending(projectID, botID string, c Candidate) error {
 	if err := validateProjectID(projectID); err != nil {
+		return err
+	}
+	botID = normalizeBotID(projectID, botID)
+	if err := validateBotID(botID); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.Source) == "" {
 		return &ValidationError{Field: "source", Reason: "pending candidates must point back to their source", Err: ErrMissingSource}
 	}
-	path := s.pendingPath(projectID)
+	path := s.pendingPath(projectID, botID)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("memory: create %s: %w", filepath.Dir(path), err)
 	}
@@ -310,13 +374,17 @@ func (s *Store) AppendPending(projectID string, c Candidate) error {
 	return nil
 }
 
-// Pending reads the project's pending candidates. Malformed or torn lines are
+// Pending reads the bot's pending candidates. Malformed or torn lines are
 // dropped: a crash mid-append must not make the file unreadable.
-func (s *Store) Pending(projectID string) ([]Candidate, error) {
+func (s *Store) Pending(projectID, botID string) ([]Candidate, error) {
 	if err := validateProjectID(projectID); err != nil {
 		return nil, err
 	}
-	file, err := os.Open(s.pendingPath(projectID))
+	botID = normalizeBotID(projectID, botID)
+	if err := validateBotID(botID); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(s.pendingPath(projectID, botID))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil

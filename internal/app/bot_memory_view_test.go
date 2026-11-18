@@ -102,7 +102,7 @@ func newBotMemoryFixture(t *testing.T) botMemoryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendPending("p1", memory.Candidate{
+	if err := store.AppendPending("p1", "", memory.Candidate{
 		Kind: memory.KindNote, Body: "候选：用 FTS5 建历史索引",
 		Source: "chat/a turn 7", Confidence: memory.ConfidenceExtracted,
 		Created: base.Add(7 * time.Minute),
@@ -123,7 +123,7 @@ func newBotMemoryFixture(t *testing.T) botMemoryFixture {
 func TestBotMemoryLoadReadsEverySurface(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
-	a.openBotMemory("p1")
+	a.openBotMemory("p1", "p1")
 	s := a.botSurface
 
 	if s.memoryErr != "" || !s.memoryLoaded {
@@ -158,13 +158,13 @@ func TestBotMemoryLoadReadsEverySurface(t *testing.T) {
 func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
-	a.openBotMemory("p1")
+	a.openBotMemory("p1", "p1")
 	s := a.botSurface
 
 	groups := func(filter string) map[string]int {
 		t.Helper()
 		out := map[string]int{}
-		for _, group := range botMemoryGroupsFor(filter, s.memoryProjectID,
+		for _, group := range botMemoryGroupsFor(filter, s.memoryProjectID, s.memoryBotID,
 			s.memoryEntries, s.memoryGoals, s.memoryPending, s.memoryTombstones) {
 			out[group.title] = len(group.rows)
 		}
@@ -199,7 +199,7 @@ func TestBotMemoryFiltersGroupTheRightRows(t *testing.T) {
 func TestBotMemoryPageShowsListAndSelectedDetail(t *testing.T) {
 	f := newBotMemoryFixture(t)
 	a := f.app
-	a.openBotMemory("p1")
+	a.openBotMemory("p1", "p1")
 	tt := f.tester
 	tt.Frame()
 

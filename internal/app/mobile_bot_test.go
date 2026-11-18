@@ -28,10 +28,12 @@ func mobileBotFixture(t *testing.T) (*App, *chatState, map[string]*chatState) {
 	bot.meta.Updated = 9_000
 	running := newChatState("修登录", "p1")
 	running.meta.Role = ChatRoleWork
+	running.meta.BotID = "p1"
 	running.meta.Updated = 8_000
 	running.orchWorking = true
 	waiting := newChatState("跑测试", "p1")
 	waiting.meta.Role = ChatRoleWork
+	waiting.meta.BotID = "p1"
 	waiting.meta.Updated = 7_000
 	waiting.items = []ChatItem{{
 		ID: "perm-1", Kind: ChatPermission, Text: "git push",
@@ -39,10 +41,12 @@ func mobileBotFixture(t *testing.T) (*App, *chatState, map[string]*chatState) {
 	}}
 	done := newChatState("部署", "p1")
 	done.meta.Role = ChatRoleWork
+	done.meta.BotID = "p1"
 	done.meta.Updated = 6_000
 	done.items = []ChatItem{{ID: "u-done", Kind: ChatUser, Text: "deploy it"}}
 	anomaly := newChatState("发布", "p1")
 	anomaly.meta.Role = ChatRoleWork
+	anomaly.meta.BotID = "p1"
 	anomaly.meta.Updated = 5_000
 	anomaly.items = []ChatItem{{ID: "u-bad", Kind: ChatUser, Text: "ship it"}}
 	anomaly.orchErr = "worker 退出码 1"
@@ -65,7 +69,7 @@ func TestMobileSnapshotCarriesChatRoleAndBotID(t *testing.T) {
 	if got := byID[bot.meta.ID]; got.Role != ChatRoleBot || got.BotID != "p1" {
 		t.Fatalf("bot chat role/bot_id = %q/%q", got.Role, got.BotID)
 	}
-	if got := byID[chats["running"].meta.ID]; got.Role != ChatRoleWork || got.BotID != "" {
+	if got := byID[chats["running"].meta.ID]; got.Role != ChatRoleWork || got.BotID != "p1" {
 		t.Fatalf("work chat role/bot_id = %q/%q", got.Role, got.BotID)
 	}
 }
@@ -233,7 +237,7 @@ func TestBotGoalsAndMemoryReadProjectFiles(t *testing.T) {
 	if err := store.DeleteWithReason(deleted.Entry.ID, "已被新结论取代"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendPending("p1", memory.Candidate{
+	if err := store.AppendPending("p1", "", memory.Candidate{
 		Kind: memory.KindNote, Body: "提交信息用中文",
 		Source: "chat/f turn 1", Created: now,
 	}); err != nil {

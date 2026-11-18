@@ -86,7 +86,7 @@ func TestBotPageShots(t *testing.T) {
 		// want the same real stamps.
 		ageShotChats(bot, running, waiting, done)
 		instruction := seedShotMemory(t)
-		a.openBotMemory("p1")
+		a.openBotMemory("p1", "p1")
 		tt.SetScale(shotScale)
 		tt.Frame()
 		tt.Advance(time.Second)
@@ -215,7 +215,7 @@ func seedShotMemory(t *testing.T) memory.Entry {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AppendPending("p1", memory.Candidate{
+	if err := store.AppendPending("p1", "", memory.Candidate{
 		Kind: memory.KindNote, Body: "候选：用 FTS5 建历史索引",
 		Source: "chat/bot turn 9", Confidence: memory.ConfidenceExtracted,
 		Created: base.Add(4 * time.Minute),

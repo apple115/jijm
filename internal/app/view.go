@@ -277,7 +277,7 @@ func (a *App) chatColumnContent(c *ui.Context) {
 		projectID := strings.TrimSpace(chat.meta.ProjectID)
 		ui.Row(c).Label("bot page").FillWidth().Grow(1).MinHeight(0).Children(func() {
 			if projectID != "" {
-				a.botBoardPane(c, projectID)
+				a.botBoardPane(c, projectID, botChatScopeID(chat))
 				hairline(c, c.Theme().Border, true)
 			}
 			ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Children(func() {

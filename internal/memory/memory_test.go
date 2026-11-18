@@ -275,7 +275,7 @@ func TestRememberDedupesByScopeAndKind(t *testing.T) {
 		t.Fatalf("a dissimilar memory should be added: %+v", distinct.Entry)
 	}
 
-	entries, err := s.ListEntries(ScopeGlobal, "")
+	entries, err := s.ListEntries(ScopeGlobal, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestSupersedeChainAndTombstone(t *testing.T) {
 		t.Fatalf("Supersede: %v", err)
 	}
 
-	view, err := s.Current(ScopeProject, "jijm")
+	view, err := s.Current(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestCoreSizeCap(t *testing.T) {
 			Body:   fmt.Sprintf("Instruction %02d: %s", i, filler),
 		})
 	}
-	core, err := s.Core(ScopeGlobal, "")
+	core, err := s.Core(ScopeGlobal, "", "")
 	if err != nil {
 		t.Fatalf("Core: %v", err)
 	}
@@ -410,7 +410,7 @@ func TestCoreExcludesFactsAndDecisions(t *testing.T) {
 		t.Fatalf("SaveGoal: %v", err)
 	}
 
-	core, err := s.Core(ScopeProject, "jijm")
+	core, err := s.Core(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatalf("Core: %v", err)
 	}
@@ -434,7 +434,7 @@ func TestCoreExcludesFactsAndDecisions(t *testing.T) {
 		t.Fatalf("core should only list open plan steps:\n%s", core)
 	}
 
-	globalCore, err := s.Core(ScopeGlobal, "")
+	globalCore, err := s.Core(ScopeGlobal, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestCoreIsScopedToOneProject(t *testing.T) {
 	s := openStore(t)
 	mustWrite(t, s, Entry{Scope: ScopeProject, ProjectID: "other", Kind: KindGoal, Source: "chat/o turn 1", Body: "Other project commitment."})
 	mustWrite(t, s, Entry{Scope: ScopeProject, ProjectID: "jijm", Kind: KindGoal, Source: "chat/j turn 1", Body: "Jijm commitment."})
-	core, err := s.Core(ScopeProject, "jijm")
+	core, err := s.Core(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestGoalRoundtrip(t *testing.T) {
 		}
 	}
 
-	got, err := s.GetGoal("jijm", saved.ID)
+	got, err := s.GetGoal("jijm", "", saved.ID)
 	if err != nil {
 		t.Fatalf("GetGoal: %v", err)
 	}
@@ -521,10 +521,10 @@ func TestGoalRoundtrip(t *testing.T) {
 		t.Fatalf("unknown goal field lost: %v", got.Extra)
 	}
 
-	if _, err := s.AddProgress("jijm", saved.ID, "Chose local files over a database."); err != nil {
+	if _, err := s.AddProgress("jijm", "", saved.ID, "Chose local files over a database."); err != nil {
 		t.Fatalf("AddProgress: %v", err)
 	}
-	got, err = s.GetGoal("jijm", saved.ID)
+	got, err = s.GetGoal("jijm", "", saved.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,22 +534,22 @@ func TestGoalRoundtrip(t *testing.T) {
 	if len(got.Progress) != 1 || got.Progress[0].At.IsZero() {
 		t.Fatalf("progress needs a timestamp: %+v", got.Progress)
 	}
-	if _, err := s.AddProgress("jijm", saved.ID, "   "); err == nil {
+	if _, err := s.AddProgress("jijm", "", saved.ID, "   "); err == nil {
 		t.Fatal("empty progress must be rejected")
 	}
 
-	active, err := s.ActiveGoals("jijm")
+	active, err := s.ActiveGoals("jijm", "")
 	if err != nil || len(active) != 1 {
 		t.Fatalf("ActiveGoals = %v, %v", active, err)
 	}
-	if _, err := s.SetGoalStatus("jijm", saved.ID, GoalDone); err != nil {
+	if _, err := s.SetGoalStatus("jijm", "", saved.ID, GoalDone); err != nil {
 		t.Fatalf("SetGoalStatus: %v", err)
 	}
-	active, err = s.ActiveGoals("jijm")
+	active, err = s.ActiveGoals("jijm", "")
 	if err != nil || len(active) != 0 {
 		t.Fatalf("done goal still active: %v, %v", active, err)
 	}
-	core, err := s.Core(ScopeProject, "jijm")
+	core, err := s.Core(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,10 +557,10 @@ func TestGoalRoundtrip(t *testing.T) {
 		t.Fatalf("done goal must leave the core:\n%s", core)
 	}
 
-	if err := s.DeleteGoal("jijm", saved.ID); err != nil {
+	if err := s.DeleteGoal("jijm", "", saved.ID); err != nil {
 		t.Fatalf("DeleteGoal: %v", err)
 	}
-	if _, err := s.GetGoal("jijm", saved.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := s.GetGoal("jijm", "", saved.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted goal err = %v, want ErrNotFound", err)
 	}
 	if tombstoned, err := s.IsTombstoned(saved.ID); err != nil || !tombstoned {
@@ -581,7 +581,7 @@ func TestGoalIDsAreUniquePerDay(t *testing.T) {
 		}
 		seen[goal.ID] = true
 	}
-	goals, err := s.Goals("jijm")
+	goals, err := s.Goals("jijm", "")
 	if err != nil || len(goals) != 3 {
 		t.Fatalf("Goals = %d, %v", len(goals), err)
 	}
@@ -594,7 +594,7 @@ func TestIndexGeneration(t *testing.T) {
 
 	// WriteEntry already refreshes the index; RebuildIndex must agree and be
 	// safe to call on its own.
-	content, err := s.RebuildIndex(ScopeProject, "jijm")
+	content, err := s.RebuildIndex(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatalf("RebuildIndex: %v", err)
 	}
@@ -630,7 +630,7 @@ func TestIndexGeneration(t *testing.T) {
 	if err := s.Supersede(project.ID, replacement.ID); err != nil {
 		t.Fatal(err)
 	}
-	content, err = s.RebuildIndex(ScopeProject, "jijm")
+	content, err = s.RebuildIndex(ScopeProject, "jijm", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -756,13 +756,13 @@ func TestSearchAndPending(t *testing.T) {
 		t.Fatalf("fact search hits = %+v, %v", hits, err)
 	}
 
-	if err := s.AppendPending("jijm", Candidate{Kind: KindNote, Body: "Candidate memory.", Source: "chat/jc_4 turn 1"}); err != nil {
+	if err := s.AppendPending("jijm", "", Candidate{Kind: KindNote, Body: "Candidate memory.", Source: "chat/jc_4 turn 1"}); err != nil {
 		t.Fatalf("AppendPending: %v", err)
 	}
-	if err := s.AppendPending("jijm", Candidate{Kind: KindNote, Body: "No source"}); !errors.Is(err, ErrMissingSource) {
+	if err := s.AppendPending("jijm", "", Candidate{Kind: KindNote, Body: "No source"}); !errors.Is(err, ErrMissingSource) {
 		t.Fatalf("pending without source err = %v, want ErrMissingSource", err)
 	}
-	pending, err := s.Pending("jijm")
+	pending, err := s.Pending("jijm", "")
 	if err != nil || len(pending) != 1 || pending[0].Body != "Candidate memory." {
 		t.Fatalf("Pending = %+v, %v", pending, err)
 	}
@@ -795,7 +795,7 @@ func TestCurrentIsTimeOrdered(t *testing.T) {
 	late := early.Add(48 * time.Hour)
 	mustWrite(t, s, Entry{Scope: ScopeGlobal, Kind: KindNote, Source: "chat/jc_1 turn 1", Body: "Later memory.", Created: late, Updated: late})
 	mustWrite(t, s, Entry{Scope: ScopeGlobal, Kind: KindNote, Source: "chat/jc_1 turn 2", Body: "Earlier memory.", Created: early, Updated: early})
-	entries, err := s.Current(ScopeGlobal, "")
+	entries, err := s.Current(ScopeGlobal, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,7 +812,7 @@ func TestIDsAndPathsAreValidated(t *testing.T) {
 	if _, err := s.GetEntry("../global/entries/x"); err == nil {
 		t.Fatal("path-traversing entry id must be rejected")
 	}
-	if _, err := s.Goals("../escape"); err == nil {
+	if _, err := s.Goals("../escape", ""); err == nil {
 		t.Fatal("path-traversing project id must be rejected for goals")
 	}
 }

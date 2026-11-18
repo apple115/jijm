@@ -810,7 +810,7 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		}
 		chats = append(chats, botToolBoardChat(c))
 	}
-	core, goals := botMemorySnapshot(projectID)
+	core, goals := botMemorySnapshot(projectID, botID)
 	model := strings.TrimSpace(bot.Model)
 	if model == "" {
 		model = strings.TrimSpace(botChat.meta.Model)
@@ -826,17 +826,17 @@ func (a *App) botRunSnapshot(projectID, botID string, now time.Time) (BotRunSnap
 		Effort:         bot.Effort,
 		PermissionMode: permissionModeForChat(botChat.meta),
 		Now:            now,
-		Board:          BuildBoard(projectID, chats, botToolBoardRuns(a.runs)),
+		Board:          BuildBoard(projectID, botID, chats, botToolBoardRuns(a.runs)),
 		Chats:          chats,
 		Goals:          goals,
 		MemoryCore:     core,
 	}, nil
 }
 
-// botMemorySnapshot reads the project core and active goals. A memory store
-// that cannot be opened yields an empty core rather than failing the run:
-// memory is an aid, and the bot can still act on the events.
-func botMemorySnapshot(projectID string) (string, []memory.Goal) {
+// botMemorySnapshot reads one bot's core and active goals. A memory store that
+// cannot be opened yields an empty core rather than failing the run: memory is
+// an aid, and the bot can still act on the events.
+func botMemorySnapshot(projectID, botID string) (string, []memory.Goal) {
 	root, err := BotMemoryRoot()
 	if err != nil {
 		return "", nil
@@ -845,11 +845,11 @@ func botMemorySnapshot(projectID string) (string, []memory.Goal) {
 	if err != nil {
 		return "", nil
 	}
-	core, err := store.Core(memory.ScopeProject, projectID)
+	core, err := store.Core(memory.ScopeProject, projectID, botID)
 	if err != nil {
 		core = ""
 	}
-	goals, err := store.ActiveGoals(projectID)
+	goals, err := store.ActiveGoals(projectID, botID)
 	if err != nil {
 		goals = nil
 	}

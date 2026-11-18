@@ -11,23 +11,23 @@ import (
 // stay off the board.
 func boardTestChats() []BoardChat {
 	return []BoardChat{
-		{ID: "aaaa0001", Title: "修登录", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0001", Title: "修登录", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 2, Running: true, UpdatedMS: 5000},
-		{ID: "aaaa0002", Title: "跑测试", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0002", Title: "跑测试", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 1, Waiting: true, WaitKind: "permission", UpdatedMS: 4000},
-		{ID: "aaaa0003", Title: "部署", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0003", Title: "部署", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 1, UpdatedMS: 3000},
-		{ID: "aaaa0004", Title: "改文档", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0004", Title: "改文档", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 1, Error: "诊断失败", UpdatedMS: 2000},
-		{ID: "aaaa0005", Title: "等登录的 worker", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0005", Title: "等登录的 worker", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 1, UpdatedMS: 1000},
-		{ID: "aaaa0006", Title: "断了", Role: ChatRoleWork, ProjectID: "p1",
+		{ID: "aaaa0006", Title: "断了", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1",
 			Turns: 1, UpdatedMS: 900},
-		{ID: "aaaa0007", Title: "pm", Role: ChatRoleBot, ProjectID: "p1",
+		{ID: "aaaa0007", Title: "pm", Role: ChatRoleBot, ProjectID: "p1", BotID: "p1",
 			Turns: 4, Running: true, UpdatedMS: 8000},
 		{ID: "aaaa0008", Title: "别的项目", Role: ChatRoleWork, ProjectID: "p2",
 			Turns: 1, UpdatedMS: 7000},
-		{ID: "aaaa0009", Title: "还没开始", Role: ChatRoleWork, ProjectID: "p1"},
+		{ID: "aaaa0009", Title: "还没开始", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1"},
 	}
 }
 
@@ -46,7 +46,7 @@ func boardTestRuns() []BoardRun {
 // order, each row a jump target with a title, a status line and a last
 // activity, driven only by chat and run state.
 func TestBuildBoardGroups(t *testing.T) {
-	board := BuildBoard("p1", boardTestChats(), boardTestRuns())
+	board := BuildBoard("p1", "p1", boardTestChats(), boardTestRuns())
 
 	if board.ProjectID != "p1" {
 		t.Fatalf("project %q", board.ProjectID)
@@ -113,7 +113,7 @@ func TestBuildBoardGroups(t *testing.T) {
 func TestBuildBoardIsOrderIndependent(t *testing.T) {
 	chats := boardTestChats()
 	runs := boardTestRuns()
-	want := BuildBoard("p1", chats, runs)
+	want := BuildBoard("p1", "p1", chats, runs)
 
 	reversedChats := make([]BoardChat, len(chats))
 	for i, chat := range chats {
@@ -123,7 +123,7 @@ func TestBuildBoardIsOrderIndependent(t *testing.T) {
 	for i, run := range runs {
 		reversedRuns[len(runs)-1-i] = run
 	}
-	got := BuildBoard("p1", reversedChats, reversedRuns)
+	got := BuildBoard("p1", "p1", reversedChats, reversedRuns)
 
 	if len(got.Groups) != len(want.Groups) {
 		t.Fatalf("groups %+v, want %+v", got.Groups, want.Groups)
@@ -147,10 +147,10 @@ func TestBuildBoardIsOrderIndependent(t *testing.T) {
 // that errored.
 func TestBuildBoardRunStates(t *testing.T) {
 	chats := []BoardChat{
-		{ID: "bbbb0001", Title: "worker 在跑", Role: ChatRoleWork, ProjectID: "p1", Turns: 1},
-		{ID: "bbbb0002", Title: "worker 阻塞", Role: ChatRoleWork, ProjectID: "p1", Turns: 1},
-		{ID: "bbbb0003", Title: "worker 出错", Role: ChatRoleWork, ProjectID: "p1", Turns: 1},
-		{ID: "bbbb0004", Title: "worker 跑完", Role: ChatRoleWork, ProjectID: "p1", Turns: 1},
+		{ID: "bbbb0001", Title: "worker 在跑", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1", Turns: 1},
+		{ID: "bbbb0002", Title: "worker 阻塞", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1", Turns: 1},
+		{ID: "bbbb0003", Title: "worker 出错", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1", Turns: 1},
+		{ID: "bbbb0004", Title: "worker 跑完", Role: ChatRoleWork, ProjectID: "p1", BotID: "p1", Turns: 1},
 	}
 	runs := []BoardRun{
 		{ChatID: "bbbb0001", State: "live", Status: "working", CreatedMS: 10},
@@ -161,7 +161,7 @@ func TestBuildBoardRunStates(t *testing.T) {
 		// still running.
 		{ChatID: "bbbb0004", State: "live", Status: "done", CreatedMS: 50},
 	}
-	board := BuildBoard("p1", chats, runs)
+	board := BuildBoard("p1", "p1", chats, runs)
 
 	if got := board.Group(BoardGroupRunning).Rows; len(got) != 1 || got[0].ChatID != "bbbb0001" {
 		t.Fatalf("running %+v", got)
@@ -270,7 +270,7 @@ func TestChatStatusSubtitleIsDeterministic(t *testing.T) {
 func TestBoardRowStatusMatchesSubtitle(t *testing.T) {
 	chats := boardTestChats()
 	runs := boardTestRuns()
-	board := BuildBoard("p1", chats, runs)
+	board := BuildBoard("p1", "p1", chats, runs)
 	byID := make(map[string]BoardChat, len(chats))
 	for _, chat := range chats {
 		byID[chat.ID] = chat

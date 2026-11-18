@@ -20,19 +20,22 @@ import (
 // chat state and no model is called.
 //
 // The three methods are remote.BotBackend, which the mobile server calls on the
-// UI thread through callUI. A project this process does not know, or one with
-// no bot chat, answers remote.ErrUnknownProject; the server has already refused
-// an empty project id as bad_request.
+// UI thread through callUI. They take the project and the bot it belongs to;
+// the bot id is variadic so the pre-multi-bot wire (which only sends a project
+// id) still asks for the primary bot without changing bot.board/goals/memory
+// until P2 passes bot_id. A project this process does not know, or a bot
+// record it does not hold, answers remote.ErrUnknownProject; the server has
+// already refused an empty project id as bad_request.
 
 // BotBoard implements remote.BotBackend. It derives the board from the same
 // chat and run facts the desktop board reads, so the phone and the desktop
 // never disagree about a chat's group or its one-line status.
-func (a *App) BotBoard(projectID string) (remote.BotBoardResult, error) {
-	projectID, err := a.botProjectScope(projectID)
+func (a *App) BotBoard(projectID string, botID ...string) (remote.BotBoardResult, error) {
+	projectID, resolvedBotID, err := a.botProjectScope(projectID, botFlag(botID))
 	if err != nil {
 		return remote.BotBoardResult{}, err
 	}
-	board := a.botProjectBoard(projectID)
+	board := a.botProjectBoard(projectID, resolvedBotID)
 	result := remote.BotBoardResult{
 		ProjectID: projectID,
 		Groups:    make([]remote.BotBoardGroup, 0, len(board.Groups)),
@@ -58,8 +61,8 @@ func (a *App) BotBoard(projectID string) (remote.BotBoardResult, error) {
 
 // BotGoals implements remote.BotBackend. It reads goals.md through the memory
 // store, sorted exactly as the desktop Goals view sorts them.
-func (a *App) BotGoals(projectID string) (remote.BotGoalsResult, error) {
-	projectID, err := a.botProjectScope(projectID)
+func (a *App) BotGoals(projectID string, botID ...string) (remote.BotGoalsResult, error) {
+	projectID, resolvedBotID, err := a.botProjectScope(projectID, botFlag(botID))
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
@@ -67,7 +70,7 @@ func (a *App) BotGoals(projectID string) (remote.BotGoalsResult, error) {
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
-	goals, err := store.Goals(projectID)
+	goals, err := store.Goals(projectID, resolvedBotID)
 	if err != nil {
 		return remote.BotGoalsResult{}, err
 	}
@@ -80,8 +83,8 @@ func (a *App) BotGoals(projectID string) (remote.BotGoalsResult, error) {
 // superseded), the global behavior entries that are injected into the memory
 // core, the project's goals, its pending candidates and the deletion records
 // that belong to this project or to the global scope.
-func (a *App) BotMemory(projectID string) (remote.BotMemoryResult, error) {
-	projectID, err := a.botProjectScope(projectID)
+func (a *App) BotMemory(projectID string, botID ...string) (remote.BotMemoryResult, error) {
+	projectID, resolvedBotID, err := a.botProjectScope(projectID, botFlag(botID))
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
@@ -92,11 +95,11 @@ func (a *App) BotMemory(projectID string) (remote.BotMemoryResult, error) {
 	// ListEntries is deliberate: the phone's 全部 view shows superseded and
 	// expired versions too, each with Active=false, so "since when is this no
 	// longer true" has an answer. Current would hide exactly those rows.
-	projectEntries, err := store.ListEntries(memory.ScopeProject, projectID)
+	projectEntries, err := store.ListEntries(memory.ScopeProject, projectID, resolvedBotID)
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
-	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "")
+	globalEntries, err := store.ListEntries(memory.ScopeGlobal, "", "")
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
@@ -112,13 +115,13 @@ func (a *App) BotMemory(projectID string) (remote.BotMemoryResult, error) {
 	}
 	sortBotMemoryEntries(entries)
 
-	goals, err := store.Goals(projectID)
+	goals, err := store.Goals(projectID, resolvedBotID)
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
 	sortBotGoals(goals)
 
-	pending, err := store.Pending(projectID)
+	pending, err := store.Pending(projectID, resolvedBotID)
 	if err != nil {
 		return remote.BotMemoryResult{}, err
 	}
@@ -159,7 +162,7 @@ func (a *App) BotMemory(projectID string) (remote.BotMemoryResult, error) {
 		})
 	}
 	for _, tombstone := range tombstones {
-		if !botTombstoneBelongsTo(tombstone, projectID) {
+		if !botTombstoneBelongsTo(tombstone, projectID, resolvedBotID) {
 			continue
 		}
 		result.Tombstones = append(result.Tombstones, remote.BotMemoryTombstone{
@@ -628,21 +631,37 @@ func (a *App) DeleteBot(projectID, botID string) ([]string, error) {
 	return ids, nil
 }
 
-// botProjectScope trims the id and refuses a project this process does not
-// know or one that has no bot chat. Both read as unknown_project: the phone's
-// answer is the same whether the project is missing or simply has no bot yet.
-func (a *App) botProjectScope(projectID string) (string, error) {
+// botFlag is the variadic bot id a BotBackend method received. Calling
+// BotBoard(projectID) keeps asking for the primary bot, which is what the
+// pre-multi-bot protocol means.
+func botFlag(botID []string) string {
+	if len(botID) == 0 {
+		return ""
+	}
+	return botID[0]
+}
+
+// botProjectScope trims the ids and refuses a project this process does not
+// know or a bot record it does not hold. Both read as unknown_project: the
+// phone's answer is the same whether the project is missing, the bot was
+// deleted, or the project simply has no bot yet.
+func (a *App) botProjectScope(projectID, botID string) (string, string, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		return "", remote.ErrUnknownProject
+		return "", "", remote.ErrUnknownProject
 	}
-	if _, ok := a.projectByID(projectID); !ok {
-		return "", remote.ErrUnknownProject
+	project, ok := a.projectByID(projectID)
+	if !ok {
+		return "", "", remote.ErrUnknownProject
 	}
-	if a.botChatForProject(projectID) == nil {
-		return "", remote.ErrUnknownProject
+	botID = normalizeChatRef(botID)
+	if botID == "" {
+		botID = normalizeChatRef(projectID)
 	}
-	return projectID, nil
+	if _, ok := botByKeyFold(project, botID); !ok {
+		return "", "", remote.ErrUnknownProject
+	}
+	return projectID, botID, nil
 }
 
 // botMemoryStore opens the memory store the bot reads. Opening is idempotent
@@ -733,15 +752,31 @@ func botTombstoneBody(tombstone memory.Tombstone) string {
 	return "已删除"
 }
 
-// botTombstoneBelongsTo reports whether a deletion record is part of this
-// project's memory view: its own project's records and the global ones.
-func botTombstoneBelongsTo(tombstone memory.Tombstone, projectID string) bool {
+// botTombstoneBelongsTo reports whether a deletion record is part of one
+// bot's memory view: the records of (project, bot) and the global ones. A
+// tombstone with no bot id was written before per-bot memory, so it belongs to
+// the primary bot and a new bot never sees it.
+func botTombstoneBelongsTo(tombstone memory.Tombstone, projectID, botID string) bool {
+	projectID = strings.TrimSpace(projectID)
 	switch tombstone.Scope {
 	case memory.ScopeProject:
-		return strings.TrimSpace(tombstone.ProjectID) == projectID
+		return strings.TrimSpace(tombstone.ProjectID) == projectID &&
+			normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
 	case memory.ScopeGlobal:
 		return true
 	}
 	// A record written before the scope field still names its project.
-	return strings.TrimSpace(tombstone.ProjectID) == projectID
+	return strings.TrimSpace(tombstone.ProjectID) == projectID &&
+		normalizeBotScope(projectID, tombstone.BotID) == normalizeBotScope(projectID, botID)
+}
+
+// normalizeBotScope collapses the primary bot to one representation: an empty
+// id, or the project's own id, means the primary and keeps the legacy paths.
+func normalizeBotScope(projectID, botID string) string {
+	projectID = strings.TrimSpace(projectID)
+	botID = normalizeChatRef(botID)
+	if botID == "" || botID == normalizeChatRef(projectID) {
+		return ""
+	}
+	return botID
 }

@@ -19,6 +19,7 @@ import (
 type botSurfaceState struct {
 	goalsOpen      bool
 	goalsProjectID string
+	goalsBotID     string
 	goals          []memory.Goal
 	goalsLoaded    bool
 	goalsErr       string
@@ -29,6 +30,7 @@ type botSurfaceState struct {
 	// it.
 	memoryOpen       bool
 	memoryProjectID  string
+	memoryBotID      string
 	memoryEntries    []memory.Entry
 	memoryGoals      []memory.Goal
 	memoryPending    []memory.Candidate
@@ -42,22 +44,24 @@ type botSurfaceState struct {
 // openBotGoals opens the project's Goals dialog and reads goals.md once. The
 // read is explicit: the person asked for this surface, so bootstrapping the
 // memory directory here is the same cost as the bot's own memory step.
-func (a *App) openBotGoals(projectID string) {
+func (a *App) openBotGoals(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return
 	}
 	a.botSurface.goalsOpen = true
 	a.botSurface.goalsProjectID = projectID
-	a.loadBotGoals(projectID)
+	a.botSurface.goalsBotID = normalizeChatRef(botID)
+	a.loadBotGoals(projectID, botID)
 }
 
 // loadBotGoals reads every goal of the project, not only the active ones:
 // the view's job is to show the project's goals with their status, plan and
 // progress, including the ones that are done or paused.
-func (a *App) loadBotGoals(projectID string) {
+func (a *App) loadBotGoals(projectID, botID string) {
 	projectID = strings.TrimSpace(projectID)
 	a.botSurface.goalsProjectID = projectID
+	a.botSurface.goalsBotID = normalizeChatRef(botID)
 	a.botSurface.goalsLoaded = false
 	a.botSurface.goalsErr = ""
 	if projectID == "" {
@@ -74,7 +78,7 @@ func (a *App) loadBotGoals(projectID string) {
 		a.botSurface.goalsErr = err.Error()
 		return
 	}
-	goals, err := store.Goals(projectID)
+	goals, err := store.Goals(projectID, botID)
 	if err != nil {
 		a.botSurface.goalsErr = err.Error()
 		return
@@ -106,7 +110,7 @@ func (a *App) botGoalsView(c *ui.Context) {
 				ui.Text(c, name).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Grow(1).Tooltip(name)
 				iconButton(c, iconRefresh, "refresh goals", "重新读取目标", false, func() {
-					a.loadBotGoals(projectID)
+					a.loadBotGoals(projectID, a.botSurface.goalsBotID)
 				})
 				iconButton(c, iconEsc, "close goals", "关闭", false, func() {
 					a.botSurface.goalsOpen = false
@@ -121,7 +125,7 @@ func (a *App) botGoalsView(c *ui.Context) {
 						FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
 						FillWidth().Tooltip(a.botSurface.goalsErr)
 					actionButton(c, actionNeutral, "重试", "retry goals", "重新读取目标", false, func() {
-						a.loadBotGoals(projectID)
+						a.loadBotGoals(projectID, a.botSurface.goalsBotID)
 					})
 				})
 			case !a.botSurface.goalsLoaded:

@@ -298,7 +298,7 @@ func (a *App) botToolProjectBoard(scope botToolScope, args json.RawMessage) (any
 		}
 		chats = append(chats, botToolBoardChat(c))
 	}
-	board := BuildBoard(scope.ProjectID, chats, botToolBoardRuns(a.runs))
+	board := BuildBoard(scope.ProjectID, scope.BotID, chats, botToolBoardRuns(a.runs))
 	out := botToolBoardResult{ProjectID: board.ProjectID, ProjectName: scope.Project.Name,
 		Groups: make([]botToolBoardGroup, 0, len(board.Groups))}
 	for _, group := range board.Groups {
@@ -341,6 +341,7 @@ func botToolBoardChat(c *chatState) BoardChat {
 		Title:     c.meta.Title,
 		Role:      ChatRoleOf(c.meta),
 		ProjectID: strings.TrimSpace(c.meta.ProjectID),
+		BotID:     strings.TrimSpace(c.meta.BotID),
 		UpdatedMS: chatUpdatedMS(c),
 		Running:   c.orchWorking || c.sending,
 		Waiting:   waiting,
@@ -1233,6 +1234,7 @@ func botToolRememberEntry(scope botToolScope, args botToolRememberArgs, now time
 	}
 	if entryScope == memory.ScopeProject {
 		entry.ProjectID = scope.ProjectID
+		entry.BotID = scope.BotID
 	}
 	if err := entry.Validate(); err != nil {
 		return memory.Entry{}, err
@@ -1477,6 +1479,7 @@ func botToolMemorySearchOptions(scope botToolScope, args botToolMemoryArgs) (mem
 	}
 	if searchScope == memory.ScopeProject {
 		opts.ProjectID = scope.ProjectID
+		opts.BotID = scope.BotID
 	}
 	return opts, nil
 }
@@ -1724,10 +1727,10 @@ func (a *App) botToolGoalUpdate(scope botToolScope, raw json.RawMessage) (any, e
 		return nil, err
 	}
 	now := time.Now()
-	goal := memory.Goal{ProjectID: scope.ProjectID, Status: memory.GoalActive}
+	goal := memory.Goal{ProjectID: scope.ProjectID, BotID: scope.BotID, Status: memory.GoalActive}
 	created := true
 	if args.GoalID != "" {
-		existing, err := store.GetGoal(scope.ProjectID, args.GoalID)
+		existing, err := store.GetGoal(scope.ProjectID, scope.BotID, args.GoalID)
 		if err != nil {
 			return nil, err
 		}

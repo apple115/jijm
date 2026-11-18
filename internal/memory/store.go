@@ -25,6 +25,9 @@ type entryDir struct {
 	dir       string
 	scope     Scope
 	projectID string
+	// botID is empty for global memory and for the primary bot's legacy
+	// projects/<id>/entries directory.
+	botID string
 }
 
 func (s *Store) entriesDirs() ([]entryDir, error) {
@@ -43,11 +46,48 @@ func (s *Store) entriesDirs() ([]entryDir, error) {
 		if !validExistingID(project.Name()) {
 			continue
 		}
+		projectID := project.Name()
 		dirs = append(dirs, entryDir{
-			dir:       s.projectEntriesDir(project.Name()),
+			dir:       s.projectEntriesDir(projectID, ""),
 			scope:     ScopeProject,
-			projectID: project.Name(),
+			projectID: projectID,
 		})
+		// The bots/ subtree is one level below a project, never a project of
+		// its own. Each valid child directory is one bot's entry tree.
+		bots, err := os.ReadDir(s.projectDir(projectID, ""))
+		if err != nil {
+			if isNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("memory: read projects/%s: %w", projectID, err)
+		}
+		for _, bot := range bots {
+			if bot.Name() != botsDirName || !bot.IsDir() {
+				continue
+			}
+			botDirs, err := os.ReadDir(filepath.Join(s.projectDir(projectID, ""), botsDirName))
+			if err != nil {
+				if isNotExist(err) {
+					continue
+				}
+				return nil, fmt.Errorf("memory: read bots of %s: %w", projectID, err)
+			}
+			for _, botDir := range botDirs {
+				if !botDir.IsDir() || strings.HasPrefix(botDir.Name(), ".") {
+					continue
+				}
+				botID := normalizeBotID(projectID, botDir.Name())
+				if botID == "" || !validExistingID(botID) {
+					continue
+				}
+				dirs = append(dirs, entryDir{
+					dir:       s.projectEntriesDir(projectID, botID),
+					scope:     ScopeProject,
+					projectID: projectID,
+					botID:     botID,
+				})
+			}
+		}
 	}
 	return dirs, nil
 }
@@ -69,7 +109,7 @@ func readEntriesDir(dir entryDir) ([]Entry, error) {
 			continue
 		}
 		path := filepath.Join(dir.dir, name)
-		e, err := entryFromFile(path, dir.scope, dir.projectID)
+		e, err := entryFromFile(path, dir.scope, dir.projectID, dir.botID)
 		if err != nil {
 			return nil, fmt.Errorf("memory: read entry %s: %w", path, err)
 		}
@@ -93,7 +133,7 @@ func sortEntries(entries []Entry) {
 // loadEntries returns every entry in one scope (or in every scope when scope is
 // empty). Project entries are included per project, so a project read never
 // touches another project's memory.
-func (s *Store) loadEntries(scope Scope, projectID string) ([]Entry, error) {
+func (s *Store) loadEntries(scope Scope, projectID, botID string) ([]Entry, error) {
 	switch scope {
 	case ScopeGlobal:
 		return readEntriesDir(entryDir{dir: s.globalEntriesDir(), scope: ScopeGlobal})
@@ -101,7 +141,11 @@ func (s *Store) loadEntries(scope Scope, projectID string) ([]Entry, error) {
 		if err := validateProjectID(projectID); err != nil {
 			return nil, err
 		}
-		return readEntriesDir(entryDir{dir: s.projectEntriesDir(projectID), scope: ScopeProject, projectID: projectID})
+		botID = normalizeBotID(projectID, botID)
+		if err := validateBotID(botID); err != nil {
+			return nil, err
+		}
+		return readEntriesDir(entryDir{dir: s.projectEntriesDir(projectID, botID), scope: ScopeProject, projectID: projectID, botID: botID})
 	case "":
 		dirs, err := s.entriesDirs()
 		if err != nil {
@@ -121,10 +165,11 @@ func (s *Store) loadEntries(scope Scope, projectID string) ([]Entry, error) {
 	}
 }
 
-// ListEntries returns every entry of a scope, including inactive versions, in
-// chronological order. An empty scope lists global memory and every project.
-func (s *Store) ListEntries(scope Scope, projectID string) ([]Entry, error) {
-	entries, err := s.loadEntries(scope, projectID)
+// ListEntries returns every entry of one bot's scope, including inactive
+// versions, in chronological order. An empty scope lists global memory and
+// every project's every bot; global ignores both ids.
+func (s *Store) ListEntries(scope Scope, projectID, botID string) ([]Entry, error) {
+	entries, err := s.loadEntries(scope, projectID, botID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,8 +180,8 @@ func (s *Store) ListEntries(scope Scope, projectID string) ([]Entry, error) {
 // Current returns the current view: only entries that have not been superseded
 // or expired, ordered by time. Old versions stay readable through GetEntry and
 // History.
-func (s *Store) Current(scope Scope, projectID string) ([]Entry, error) {
-	entries, err := s.ListEntries(scope, projectID)
+func (s *Store) Current(scope Scope, projectID, botID string) ([]Entry, error) {
+	entries, err := s.ListEntries(scope, projectID, botID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +211,7 @@ func (s *Store) findEntry(id string) (Entry, string, error) {
 			}
 			return Entry{}, "", fmt.Errorf("memory: stat %s: %w", path, statErr)
 		}
-		e, err := entryFromFile(path, dir.scope, dir.projectID)
+		e, err := entryFromFile(path, dir.scope, dir.projectID, dir.botID)
 		if err != nil {
 			return Entry{}, "", err
 		}
@@ -188,11 +233,11 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	now := s.clock()
 	e.normalize(now)
 	if e.Scope == ScopeProject {
-		if err := s.ensureProjectLayout(e.ProjectID); err != nil {
+		if err := s.ensureProjectLayout(e.ProjectID, e.BotID); err != nil {
 			return Entry{}, err
 		}
 	}
-	dir, err := s.entriesDir(e.Scope, e.ProjectID)
+	dir, err := s.entriesDir(e.Scope, e.ProjectID, e.BotID)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -215,10 +260,11 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 		return Entry{}, fmt.Errorf("memory: entry %q: %w", e.ID, ErrTombstoned)
 	}
 	if existing, _, err := s.findEntry(e.ID); err == nil {
-		if existing.Scope != e.Scope || existing.ProjectID != e.ProjectID {
+		if existing.Scope != e.Scope || existing.ProjectID != e.ProjectID ||
+			normalizeBotID(existing.ProjectID, existing.BotID) != normalizeBotID(e.ProjectID, e.BotID) {
 			return Entry{}, &ValidationError{
 				Field:  "id",
-				Reason: fmt.Sprintf("id %q already belongs to %s memory", e.ID, describeScope(existing.Scope, existing.ProjectID)),
+				Reason: fmt.Sprintf("id %q already belongs to %s memory", e.ID, describeScope(existing.Scope, existing.ProjectID, existing.BotID)),
 			}
 		}
 	} else if !errors.Is(err, ErrNotFound) {
@@ -227,7 +273,7 @@ func (s *Store) WriteEntry(e Entry) (Entry, error) {
 	if err := writeFileAtomic(filepath.Join(dir, e.ID+".md"), renderEntry(e)); err != nil {
 		return Entry{}, err
 	}
-	if err := s.syncIndex(e.Scope, e.ProjectID); err != nil {
+	if err := s.syncIndex(e.Scope, e.ProjectID, e.BotID); err != nil {
 		return Entry{}, err
 	}
 	return e, nil
@@ -249,8 +295,11 @@ func (s *Store) idTaken(id string) (bool, error) {
 }
 
 // describeScope names a scope for error messages.
-func describeScope(scope Scope, projectID string) string {
+func describeScope(scope Scope, projectID, botID string) string {
 	if scope == ScopeProject {
+		if botID = normalizeBotID(projectID, botID); botID != "" {
+			return "project " + projectID + " bot " + botID
+		}
 		return "project " + projectID
 	}
 	return "global"
@@ -267,7 +316,7 @@ func (s *Store) Remember(e Entry) (RememberResult, error) {
 	if err := e.Validate(); err != nil {
 		return RememberResult{}, err
 	}
-	existing, err := s.Current(e.Scope, e.ProjectID)
+	existing, err := s.Current(e.Scope, e.ProjectID, e.BotID)
 	if err != nil {
 		return RememberResult{}, err
 	}
@@ -299,7 +348,7 @@ func (s *Store) Remember(e Entry) (RememberResult, error) {
 		if err := updated.Validate(); err != nil {
 			return RememberResult{}, err
 		}
-		dir, err := s.entriesDir(updated.Scope, updated.ProjectID)
+		dir, err := s.entriesDir(updated.Scope, updated.ProjectID, updated.BotID)
 		if err != nil {
 			return RememberResult{}, err
 		}
@@ -307,7 +356,7 @@ func (s *Store) Remember(e Entry) (RememberResult, error) {
 		if err := writeFileAtomic(path, renderEntry(updated)); err != nil {
 			return RememberResult{}, err
 		}
-		if err := s.syncIndex(updated.Scope, updated.ProjectID); err != nil {
+		if err := s.syncIndex(updated.Scope, updated.ProjectID, updated.BotID); err != nil {
 			return RememberResult{}, err
 		}
 		return RememberResult{Entry: updated, Created: false}, nil
@@ -347,10 +396,11 @@ func (s *Store) Supersede(oldID, newID string) error {
 	if err != nil {
 		return err
 	}
-	if old.Scope != replacement.Scope || old.ProjectID != replacement.ProjectID {
+	if old.Scope != replacement.Scope || old.ProjectID != replacement.ProjectID ||
+		normalizeBotID(old.ProjectID, old.BotID) != normalizeBotID(replacement.ProjectID, replacement.BotID) {
 		return &ValidationError{
 			Field:  "new_id",
-			Reason: "a supersede chain cannot cross scopes or projects",
+			Reason: "a supersede chain cannot cross scopes, projects or bots",
 		}
 	}
 	if !old.Active() {
@@ -369,7 +419,7 @@ func (s *Store) Supersede(oldID, newID string) error {
 	if err := writeFileAtomic(oldPath, renderEntry(old)); err != nil {
 		return err
 	}
-	return s.syncIndex(old.Scope, old.ProjectID)
+	return s.syncIndex(old.Scope, old.ProjectID, old.BotID)
 }
 
 // Delete removes an entry and records a tombstone so a later tidy-up pass (or a
@@ -394,6 +444,7 @@ func (s *Store) deleteEntry(id, reason string) error {
 		ID:        e.ID,
 		Scope:     e.Scope,
 		ProjectID: e.ProjectID,
+		BotID:     normalizeBotID(e.ProjectID, e.BotID),
 		Kind:      e.Kind,
 		Source:    e.Source,
 		DeletedAt: s.clock(),
@@ -405,14 +456,17 @@ func (s *Store) deleteEntry(id, reason string) error {
 	if err := os.Remove(path); err != nil && !isNotExist(err) {
 		return fmt.Errorf("memory: remove %s: %w", path, err)
 	}
-	return s.syncIndex(e.Scope, e.ProjectID)
+	return s.syncIndex(e.Scope, e.ProjectID, e.BotID)
 }
 
 // Tombstone is the on-disk record of a deletion.
 type Tombstone struct {
-	ID        string    `json:"id"`
-	Scope     Scope     `json:"scope,omitempty"`
-	ProjectID string    `json:"project_id,omitempty"`
+	ID        string `json:"id"`
+	Scope     Scope  `json:"scope,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	// BotID names the bot whose memory the deletion came from. Empty is the
+	// primary bot and is also how a pre-multi-bot tombstone reads.
+	BotID     string    `json:"bot_id,omitempty"`
 	Kind      Kind      `json:"kind,omitempty"`
 	Source    string    `json:"source,omitempty"`
 	DeletedAt time.Time `json:"deleted_at"`
@@ -477,7 +531,7 @@ func (s *Store) History(id string) ([]Entry, error) {
 	if _, err := s.GetEntry(id); err != nil {
 		return nil, err
 	}
-	all, err := s.ListEntries("", "")
+	all, err := s.ListEntries("", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -526,6 +580,9 @@ type SearchOptions struct {
 	Scope Scope
 	// ProjectID selects the project when Scope is ScopeProject.
 	ProjectID string
+	// BotID selects the bot inside that project. Empty or the project id is
+	// the primary; ScopeGlobal ignores both ids.
+	BotID string
 	// Query is a whitespace-separated keyword list; every token must match.
 	Query string
 	// Kinds optionally restricts to specific kinds.
@@ -545,7 +602,7 @@ func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 	if scope != "" && scope != ScopeGlobal && scope != ScopeProject {
 		return nil, &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
-	entries, err := s.loadEntries(scope, opts.ProjectID)
+	entries, err := s.loadEntries(scope, opts.ProjectID, opts.BotID)
 	if err != nil {
 		return nil, err
 	}
@@ -606,35 +663,39 @@ func (s *Store) Search(opts SearchOptions) ([]Entry, error) {
 }
 
 // syncIndex regenerates index.md for one scope.
-func (s *Store) syncIndex(scope Scope, projectID string) error {
-	_, err := s.RebuildIndex(scope, projectID)
+func (s *Store) syncIndex(scope Scope, projectID, botID string) error {
+	_, err := s.RebuildIndex(scope, projectID, botID)
 	return err
 }
 
 // RebuildIndex writes index.md (one line per entry, oldest first) and returns
 // the content. index.md is a view, never a source: deleting it costs nothing
 // because the entries are the truth.
-func (s *Store) RebuildIndex(scope Scope, projectID string) (string, error) {
-	entries, err := s.ListEntries(scope, projectID)
+func (s *Store) RebuildIndex(scope Scope, projectID, botID string) (string, error) {
+	entries, err := s.ListEntries(scope, projectID, botID)
 	if err != nil {
 		return "", err
 	}
-	path, err := s.indexPath(scope, projectID)
+	path, err := s.indexPath(scope, projectID, botID)
 	if err != nil {
 		return "", err
 	}
-	content := renderIndex(scope, projectID, entries)
+	content := renderIndex(scope, projectID, botID, entries)
 	if err := writeFileAtomic(path, []byte(content)); err != nil {
 		return "", err
 	}
 	return content, nil
 }
 
-func renderIndex(scope Scope, projectID string, entries []Entry) string {
+func renderIndex(scope Scope, projectID, botID string, entries []Entry) string {
 	var b strings.Builder
 	b.WriteString("# Memory index\n\n")
 	if scope == ScopeProject {
-		fmt.Fprintf(&b, "Project: %s\n\n", projectID)
+		if botID = normalizeBotID(projectID, botID); botID != "" {
+			fmt.Fprintf(&b, "Project: %s · bot: %s\n\n", projectID, botID)
+		} else {
+			fmt.Fprintf(&b, "Project: %s\n\n", projectID)
+		}
 	} else {
 		b.WriteString("Global memory.\n\n")
 	}

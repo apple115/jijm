@@ -51,6 +51,9 @@ type BoardChat struct {
 	Title     string
 	Role      string
 	ProjectID string
+	// BotID names the bot that owns the chat. Empty means the chat belongs
+	// to no bot: the person's own chat, which never enters a bot's board.
+	BotID string
 	// UpdatedMS is the chat's last recorded change in unix milliseconds.
 	UpdatedMS int64
 	// Running says the chat's own turn is in flight.
@@ -106,7 +109,10 @@ type BoardGroup struct {
 // ProjectBoard is one project's board: the four groups in display order.
 type ProjectBoard struct {
 	ProjectID string
-	Groups    []BoardGroup
+	// BotID identifies whose board this is. Each bot of a project has its
+	// own board; there is deliberately no project-wide aggregate.
+	BotID  string
+	Groups []BoardGroup
 }
 
 // Group returns one group by key. A missing key yields an empty group with its
@@ -129,24 +135,26 @@ func (b ProjectBoard) Rows() []BoardRow {
 	return out
 }
 
-// BuildBoard groups a project's chats by their real state. It is a pure
+// BuildBoard groups one bot's chats by their real state. It is a pure
 // function of its arguments and the input order does not matter: runs are
 // matched to chats by id, and rows are sorted by last activity then chat id.
 //
-// A chat is on the board when it belongs to the project, is not the bot's own
-// chat and has started some work. An untouched chat, a chat of another
-// project and the bot's own conversation are left out; the sidebar's subtitle
-// (ChatStatusSubtitle) still describes them.
-func BuildBoard(projectID string, chats []BoardChat, runs []BoardRun) ProjectBoard {
+// A chat is on the board when it belongs to the project, is owned by that bot,
+// is not a bot's own chat and has started some work. An untouched chat, a chat
+// of another project, another bot's chat and the person's own chat (which has
+// no BotID) are left out; the sidebar's subtitle (ChatStatusSubtitle) still
+// describes them.
+func BuildBoard(projectID, botID string, chats []BoardChat, runs []BoardRun) ProjectBoard {
 	projectID = strings.TrimSpace(projectID)
-	board := ProjectBoard{ProjectID: projectID, Groups: make([]BoardGroup, 0, len(boardGroupOrder))}
+	botID = strings.TrimSpace(botID)
+	board := ProjectBoard{ProjectID: projectID, BotID: botID, Groups: make([]BoardGroup, 0, len(boardGroupOrder))}
 
 	rows := make(map[string][]BoardRow, len(boardGroupOrder))
 	for _, key := range boardGroupOrder {
 		rows[key] = nil
 	}
 	for _, chat := range chats {
-		facts, ok := boardChatFacts(projectID, chat, runs)
+		facts, ok := boardChatFacts(projectID, botID, chat, runs)
 		if !ok {
 			continue
 		}
@@ -178,7 +186,7 @@ type boardFacts struct {
 // boardChatFacts derives one chat's group, status and last activity from the
 // chat's own facts and the runs that belong to it. ok is false when the chat
 // is not board material.
-func boardChatFacts(projectID string, chat BoardChat, runs []BoardRun) (boardFacts, bool) {
+func boardChatFacts(projectID, botID string, chat BoardChat, runs []BoardRun) (boardFacts, bool) {
 	chatID := strings.TrimSpace(chat.ID)
 	if chatID == "" {
 		return boardFacts{}, false
@@ -188,6 +196,9 @@ func boardChatFacts(projectID string, chat BoardChat, runs []BoardRun) (boardFac
 		return boardFacts{}, false
 	}
 	if strings.TrimSpace(chat.ProjectID) != projectID {
+		return boardFacts{}, false
+	}
+	if strings.TrimSpace(chat.BotID) != botID {
 		return boardFacts{}, false
 	}
 
@@ -383,7 +394,7 @@ func ChatStatusSubtitle(chat BoardChat, runs []BoardRun) string {
 			relevant = append(relevant, run)
 		}
 	}
-	facts, ok := boardChatFacts(strings.TrimSpace(chat.ProjectID), chat, relevant)
+	facts, ok := boardChatFacts(strings.TrimSpace(chat.ProjectID), strings.TrimSpace(chat.BotID), chat, relevant)
 	if !ok {
 		// A bot chat, another project's chat or an untouched chat still gets a
 		// line: its own state, without a board group.

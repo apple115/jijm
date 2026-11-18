@@ -220,7 +220,7 @@ func (b *fixtureBackend) fixtureHasBotProject(projectID string) bool {
 }
 
 // BotBoard implements remote.BotBackend.
-func (b *fixtureBackend) BotBoard(projectID string) (remote.BotBoardResult, error) {
+func (b *fixtureBackend) BotBoard(projectID string, _ ...string) (remote.BotBoardResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotBoardResult{}, remote.ErrUnknownProject
@@ -229,7 +229,7 @@ func (b *fixtureBackend) BotBoard(projectID string) (remote.BotBoardResult, erro
 }
 
 // BotGoals implements remote.BotBackend.
-func (b *fixtureBackend) BotGoals(projectID string) (remote.BotGoalsResult, error) {
+func (b *fixtureBackend) BotGoals(projectID string, _ ...string) (remote.BotGoalsResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotGoalsResult{}, remote.ErrUnknownProject
@@ -238,7 +238,7 @@ func (b *fixtureBackend) BotGoals(projectID string) (remote.BotGoalsResult, erro
 }
 
 // BotMemory implements remote.BotBackend.
-func (b *fixtureBackend) BotMemory(projectID string) (remote.BotMemoryResult, error) {
+func (b *fixtureBackend) BotMemory(projectID string, _ ...string) (remote.BotMemoryResult, error) {
 	projectID = strings.TrimSpace(projectID)
 	if !b.fixtureHasBotProject(projectID) {
 		return remote.BotMemoryResult{}, remote.ErrUnknownProject

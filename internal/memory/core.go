@@ -19,14 +19,14 @@ const coreHeader = `# Memory core
 // more memory than fits.
 //
 // A project core also carries the global behavior memory, because how the user
-// wants the bot to work does not change per project. Project entries and
-// project goals are added on top; nothing from another project is ever
-// included.
-func (s *Store) Core(scope Scope, projectID string) (string, error) {
+// wants the bot to work does not change per project. The project entries and
+// goals of the named bot are added on top; nothing from another project or
+// another bot is ever included.
+func (s *Store) Core(scope Scope, projectID, botID string) (string, error) {
 	if scope != ScopeGlobal && scope != ScopeProject {
 		return "", &ValidationError{Field: "scope", Reason: fmt.Sprintf("unsupported scope %q", scope)}
 	}
-	global, err := s.Current(ScopeGlobal, "")
+	global, err := s.Current(ScopeGlobal, "", "")
 	if err != nil {
 		return "", err
 	}
@@ -35,14 +35,14 @@ func (s *Store) Core(scope Scope, projectID string) (string, error) {
 		if err := validateProjectID(projectID); err != nil {
 			return "", err
 		}
-		project, err = s.Current(ScopeProject, projectID)
+		project, err = s.Current(ScopeProject, projectID, botID)
 		if err != nil {
 			return "", err
 		}
 	}
 	var goals []Goal
 	if scope == ScopeProject {
-		goals, err = s.ActiveGoals(projectID)
+		goals, err = s.ActiveGoals(projectID, botID)
 		if err != nil {
 			return "", err
 		}

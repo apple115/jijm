@@ -467,7 +467,7 @@ func TestHandleBotToolRememberAndMemorySearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := store.Current(memory.ScopeProject, "p1")
+	entries, err := store.Current(memory.ScopeProject, "p1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func TestHandleBotToolGoalUpdateRequiresReportForDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goals, err := store.Goals("p1")
+	goals, err := store.Goals("p1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
