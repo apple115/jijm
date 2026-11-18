@@ -325,6 +325,44 @@ func diagramRenderJS(code string, width float32, dark bool, font string) string 
 })()`, theme, fontJSON, int(math.Ceil(float64(width))), codeJSON)
 }
 
+// diagramViewRenderJS renders the enlarged view. The page lays out at the
+// natural size of the diagram instead of the width of the dialog, and
+// Mermaid is told not to fit the width either, so the text keeps its
+// authored size however wide the diagram is. The dialog scrolls a page
+// wider than itself; fitting a complex graph into the dialog is what made
+// its text a few pixels tall.
+func diagramViewRenderJS(code string, dark bool, font string) string {
+	codeJSON, _ := json.Marshal(code)
+	fontJSON, _ := json.Marshal(font)
+	theme := "default"
+	if dark {
+		theme = "dark"
+	}
+	return fmt.Sprintf(`(async () => {
+  try {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: %q,
+      fontFamily: %s,
+      flowchart: { useMaxWidth: false },
+      sequence: { useMaxWidth: false }
+    });
+    const host = document.getElementById('host');
+    host.style.width = 'max-content';
+    host.style.maxWidth = 'none';
+    const { svg } = await mermaid.render('jijm-diagram-view', %s);
+    host.innerHTML = svg;
+    const el = host.querySelector('svg');
+    if (el) el.style.maxWidth = 'none';
+    const r = host.getBoundingClientRect();
+    return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+  } catch (e) {
+    return { error: String((e && e.message) || e) };
+  }
+})()`, theme, fontJSON, codeJSON)
+}
+
 func diagramErrorText(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)

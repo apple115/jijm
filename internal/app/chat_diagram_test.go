@@ -420,8 +420,8 @@ func TestChatDiagramStopDestroys(t *testing.T) {
 	}
 }
 
-// The diagram header offers an enlarged view. It renders the same source at
-// the window width in a page of its own.
+// The diagram header offers an enlarged view. It renders the same source in
+// a page of its own, at the size the page reports.
 func TestChatDiagramViewRenders(t *testing.T) {
 	text := mermaidFence("flowchart TD\n  A-->B")
 	f := newDiagramFixture(t, nil, nil, 900)
@@ -457,11 +457,69 @@ func TestChatDiagramViewRenders(t *testing.T) {
 	if !f.app.diagramModal.ready {
 		t.Fatal("the enlarged page never reported its size")
 	}
-	if got := f.app.diagramModal.width; got <= 900 {
-		t.Fatalf("enlarged width = %v, want wider than the chat column", got)
+	if got := f.app.diagramModal.width; got != 320 {
+		t.Fatalf("enlarged width = %v, want the width the page reported", got)
 	}
 	if _, _, placed, _ := large.state(); placed == 0 {
 		t.Fatal("the enlarged page was never placed")
+	}
+}
+
+// A wide diagram keeps its natural size in the larger view: the page lays
+// out as wide as the diagram needs, so Mermaid keeps the text at its
+// authored size, and the dialog scrolls a page wider than itself. Fitting
+// the graph to the dialog is what leaves a 5045-px diagram at 3.7-px text.
+func TestChatDiagramViewKeepsNaturalSize(t *testing.T) {
+	text := mermaidFence("flowchart LR\n  A-->B")
+	f := newDiagramFixture(t, nil, nil, 900)
+	f.panes = nil
+	f.app.diagrams.factory = func() (diagramPane, error) {
+		p := &fakeDiagramPane{}
+		if len(f.panes) == 1 {
+			p.evalFn = func(string) (any, error) {
+				return map[string]any{"w": 5045.0, "h": 812.0}, nil
+			}
+		}
+		f.panes = append(f.panes, p)
+		return p, nil
+	}
+	f.tester = ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			f.app.chatMarkdownForItem(c, text, f.origin, "as:1")
+		})
+		f.app.diagramView(c)
+	}, 2560, 1410)
+	f.tester.Frame()
+	f.pump(t)
+	f.panes[0].finishLoad()
+	f.pump(t)
+	f.pump(t)
+	f.tester.Frame()
+	if err := f.tester.Click("expand diagram"); err != nil {
+		t.Fatal(err)
+	}
+	f.tester.Frame()
+	f.pump(t)
+	large := f.panes[1]
+	large.finishLoad()
+	f.pump(t)
+	f.pump(t)
+	f.tester.Frame()
+
+	if !f.app.diagramModal.ready {
+		t.Fatal("the enlarged page never reported its size")
+	}
+	if got := f.app.diagramModal.width; got != 5045 {
+		t.Fatalf("enlarged page width = %v, want the diagram natural 5045", got)
+	}
+	large.mu.Lock()
+	eval := strings.Join(large.evalCalls, "\n")
+	large.mu.Unlock()
+	if !strings.Contains(eval, "useMaxWidth: false") {
+		t.Fatalf("the enlarged page still fits the diagram to the page width:\n%s", eval)
+	}
+	if _, _, placed, _ := large.state(); placed == 0 {
+		t.Fatal("the enlarged page was not placed")
 	}
 }
 

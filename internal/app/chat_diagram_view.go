@@ -9,6 +9,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// diagramViewMaxWidth bounds the layout width of the enlarged page. Past it
+// a page reported a size no diagram has; the page is broken, not wide.
+const diagramViewMaxWidth = 20000
+
 // diagramViewState is the enlarged rendering of one Mermaid block. It owns
 // its own page, so closing the enlarged view frees that page without
 // disturbing the inline diagram in the message.
@@ -85,7 +89,6 @@ func (a *App) diagramView(c *ui.Context) {
 	if v.ready && v.height > 0 {
 		panelH = min(maxH, v.height+header+pad*2+8)
 	}
-	renderWidth := min(float32(1600), max(float32(320), panelW-pad*2))
 	ui.DialogBase(c, &v.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.6))
 		panel.Width(panelW).Height(panelH).Padding(pad).Gap(8).Radius(12).
@@ -107,9 +110,9 @@ func (a *App) diagramView(c *ui.Context) {
 		dialogRule(c)
 		if !v.started && v.pane == nil && v.err == "" {
 			v.started = true
-			request, width, dark := v.request, renderWidth, t.Dark
+			request, dark := v.request, t.Dark
 			font := a.fontFamily(fontBody)
-			a.submit(func() { a.startDiagramView(request, width, dark, font) })
+			a.submit(func() { a.startDiagramView(request, dark, font) })
 		}
 		switch {
 		case v.err != "":
@@ -119,8 +122,11 @@ func (a *App) diagramView(c *ui.Context) {
 		case !v.ready || v.pane == nil:
 			ui.Box(c).Fill().Center().Children(func() { a.spinner(c, "mermaid diagram loading", t.TextMuted) })
 		default:
-			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("Mermaid diagram scroll").Children(func() {
-				v.pane.Element(c).Height(v.height).FillWidth().Label("Mermaid diagram page")
+			// A complex diagram is wider than the dialog at its natural
+			// size. Scrolling both ways keeps every word at the size the
+			// diagram gave it, which fitting the width did not.
+			ui.ScrollBoth(c).Grow(1).MinHeight(0).FillWidth().Label("Mermaid diagram scroll").Children(func() {
+				v.pane.Element(c).Width(v.width).Height(v.height).Label("Mermaid diagram page")
 			})
 		}
 	})
@@ -128,7 +134,7 @@ func (a *App) diagramView(c *ui.Context) {
 
 // startDiagramView makes the enlarged view its page. It runs after the frame
 // that asked for it, as the inline pages do.
-func (a *App) startDiagramView(request uint64, width float32, dark bool, font string) {
+func (a *App) startDiagramView(request uint64, dark bool, font string) {
 	v := &a.diagramModal
 	if !v.open || v.request != request || v.pane != nil || v.err != "" {
 		return
@@ -143,7 +149,6 @@ func (a *App) startDiagramView(request uint64, width float32, dark bool, font st
 		return
 	}
 	v.pane = pane
-	v.width = width
 	if err := pane.LoadFile(a.diagrams.pagePath); err != nil {
 		v.err = "加载 Mermaid 页面失败：" + err.Error()
 		pane.Destroy()
@@ -151,7 +156,7 @@ func (a *App) startDiagramView(request uint64, width float32, dark bool, font st
 		return
 	}
 	v.off = append(v.off, pane.OnDidFinishLoad(func() {
-		a.submit(func() { a.beginDiagramViewRender(request, width, dark, font) })
+		a.submit(func() { a.beginDiagramViewRender(request, dark, font) })
 	}))
 	v.off = append(v.off, pane.OnDidFailLoad(func(loadErr *mygo.LoadError) {
 		msg := "加载 Mermaid 页面失败"
@@ -162,15 +167,16 @@ func (a *App) startDiagramView(request uint64, width float32, dark bool, font st
 	}))
 }
 
-// beginDiagramViewRender renders the source at the enlarged width.
-func (a *App) beginDiagramViewRender(request uint64, width float32, dark bool, font string) {
+// beginDiagramViewRender renders the source at the natural size of the
+// diagram.
+func (a *App) beginDiagramViewRender(request uint64, dark bool, font string) {
 	v := &a.diagramModal
 	if !v.open || v.request != request || v.pane == nil || v.renderStarted || v.err != "" {
 		return
 	}
 	v.renderStarted = true
 	ctx, cancel := context.WithTimeout(context.Background(), diagramTimeout)
-	js := diagramRenderJS(v.code, width, dark, font)
+	js := diagramViewRenderJS(v.code, dark, font)
 	pane := v.pane
 	go func() {
 		defer cancel()
@@ -200,12 +206,21 @@ func (a *App) finishDiagramView(request uint64, res any, err error) {
 		a.destroyDiagramViewPane()
 		return
 	}
+	w, ok := m["w"].(float64)
+	if !ok || math.IsNaN(w) || math.IsInf(w, 0) || w < 1 {
+		v.err = "Mermaid 渲染失败：图表尺寸无效"
+		a.destroyDiagramViewPane()
+		return
+	}
 	h, ok := m["h"].(float64)
 	if !ok || math.IsNaN(h) || math.IsInf(h, 0) || h < 1 {
 		v.err = "Mermaid 渲染失败：图表尺寸无效"
 		a.destroyDiagramViewPane()
 		return
 	}
+	// The page lays out at the natural width of the diagram; the dialog
+	// scrolls what does not fit instead of scaling the text down.
+	v.width = float32(math.Min(math.Ceil(w), diagramViewMaxWidth))
 	v.height = float32(math.Min(math.Ceil(h), 10000))
 	v.ready = true
 }
