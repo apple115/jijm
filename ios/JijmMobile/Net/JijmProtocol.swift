@@ -1924,3 +1924,27 @@ struct BotMemoryPayload: Codable, Equatable, Sendable {
         entries.isEmpty && goals.isEmpty && pending.isEmpty && tombstones.isEmpty
     }
 }
+
+/// `bot.rename`'s reply: the effective name after the host trimmed it. The
+/// chat id echoes the request so the app updates exactly the row that was
+/// renamed, even when the answer arrives after other chats events.
+struct BotRenamePayload: Codable, Equatable, Sendable {
+    let chatID: String
+    let name: String
+
+    init(chatID: String = "", name: String = "") {
+        self.chatID = chatID
+        self.name = name
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case chatID = "chat_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chatID = try container.decodeIfPresent(String.self, forKey: .chatID) ?? ""
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+    }
+}

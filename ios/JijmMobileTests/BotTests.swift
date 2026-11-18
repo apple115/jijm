@@ -433,6 +433,54 @@ final class BotTests: XCTestCase {
         XCTAssertEqual(harness.fake.sent.first?.text, "看板怎么样？")
     }
 
+    // MARK: - Bot naming
+
+    @MainActor
+    func testBotProjectsCarryBotNameHostNameAndFollowARename() async throws {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        let hostID = try XCTUnwrap(harness.fake.pairing?.hostKey)
+        try harness.docs.upsertChat(
+            id: "bot-jijm", title: "项目经理", projectID: "jijm",
+            hostID: hostID, role: "bot"
+        )
+        harness.becomeReady()
+        harness.pushChats(botJijmTitle: "项目经理")
+        await harness.model.refresh()
+
+        let project = try XCTUnwrap(
+            harness.model.botProjects.first { $0.botChatID == "bot-jijm" }
+        )
+        XCTAssertEqual(project.botName, "项目经理", "the bot's name is its chat title")
+        XCTAssertEqual(project.hostName, "Studio", "the row names the host that owns it")
+        XCTAssertEqual(project.hostID, hostID)
+
+        await harness.model.renameBot(project, to: "新名字")
+
+        let renamed = try XCTUnwrap(
+            harness.model.botProjects.first { $0.botChatID == "bot-jijm" }
+        )
+        XCTAssertEqual(renamed.botName, "新名字")
+        XCTAssertEqual(harness.fake.botRenameRequests.count, 1)
+        XCTAssertEqual(harness.fake.botRenameRequests.first?.chatID, "bot-jijm")
+        XCTAssertEqual(harness.fake.botRenameRequests.first?.name, "新名字")
+    }
+
+    /// A bot chat without a title never shows a blank name: the project name
+    /// stands in until someone renames it.
+    @MainActor
+    func testBlankBotTitleFallsBackToTheProjectName() {
+        let harness = BotHarness()
+        defer { harness.cleanup() }
+        harness.becomeReady()
+        harness.pushChats(botJijmTitle: "  ")
+
+        let project = try! XCTUnwrap(
+            harness.model.botProjects.first { $0.botChatID == "bot-jijm" }
+        )
+        XCTAssertEqual(project.botName, "jijm")
+    }
+
     // MARK: - Helpers
 
     /// One ready app model with a paired host's chats: two project bots and
@@ -451,11 +499,12 @@ final class BotTests: XCTestCase {
             docs = try! LocalDocs(directory: docsURL)
             fake.pairing = JijmPairing(
                 deviceID: "phone-1",
-                deviceName: "iPhone",
+                deviceName: "Studio",
                 certFingerprint: String(repeating: "ab", count: 32),
                 psk: Data(repeating: 1, count: 32),
                 port: 47_800,
-                hosts: ["127.0.0.1"]
+                hosts: ["127.0.0.1"],
+                hostID: "1111111111111111"
             )
             model = AppModel(client: fake, docs: docs)
         }
@@ -470,10 +519,10 @@ final class BotTests: XCTestCase {
             model.handle(.state(.disconnected))
         }
 
-        func pushChats() {
+        func pushChats(botJijmTitle: String = "Bot") {
             model.handle(.chats(ChatsEventPayload(chats: [
                 ChatSummaryPayload(
-                    id: "bot-jijm", title: "Bot", projectID: "jijm", projectName: "jijm",
+                    id: "bot-jijm", title: botJijmTitle, projectID: "jijm", projectName: "jijm",
                     updatedMS: 1_762_596_000_000, preview: "", status: "idle",
                     role: "bot", botID: "jijm"
                 ),

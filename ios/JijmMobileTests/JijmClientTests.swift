@@ -2974,6 +2974,120 @@ final class JijmClientTests: XCTestCase {
         XCTAssertEqual(sent.count, 1)
         await client.disconnect()
     }
+
+    // MARK: - Project bot
+
+    /// The rename crosses the wire as `bot.rename` with the bot chat id and the
+    /// name the app model already trimmed; the reply names the stored value.
+    func testRenameBotSendsChatIDAndNameAndDecodesTheResult() async throws {
+        let pairing = makePairing()
+        let counter = TransportCounter(pairing: pairing, gated: false)
+        let client = makeClient(pairing: pairing, counter: counter)
+        await client.connect()
+        let startedTransport = await counter.firstTransport()
+        let transport = try XCTUnwrap(startedTransport)
+        transport.setResult(
+            ["chat_id": "bot-jijm", "name": "Jijm Bot"],
+            for: "bot.rename"
+        )
+
+        let result = try await client.renameBot(chatID: "bot-jijm", name: "Jijm Bot")
+
+        let request = try XCTUnwrap(
+            transport.capturedRequests.first { $0.method == "bot.rename" }
+        )
+        XCTAssertEqual(request.params?["chat_id"] as? String, "bot-jijm")
+        XCTAssertEqual(request.params?["name"] as? String, "Jijm Bot")
+        XCTAssertEqual(result, BotRenamePayload(chatID: "bot-jijm", name: "Jijm Bot"))
+        await client.disconnect()
+    }
+
+    /// A client that only projects the read-only bot surface keeps compiling
+    /// and rejects the rename instead of pretending it worked.
+    func testRenameBotDefaultImplementationThrowsUnsupported() async {
+        do {
+            _ = try await NoRenameClient().renameBot(chatID: "bot-jijm", name: "Jijm Bot")
+            XCTFail("a client without bot.rename must reject the rename")
+        } catch {
+            let error = error as? JijmClientError
+            XCTAssertEqual(error?.code, "unsupported")
+            XCTAssertEqual(error?.message, "此主机不支持重命名 bot")
+        }
+    }
+}
+
+/// A client that implements only the protocol's required surface. It proves the
+/// rename default keeps older fakes compiling and answers `unsupported`.
+private final class NoRenameClient: JijmClientProtocol, @unchecked Sendable {
+    let events: AsyncStream<ClientEvent>
+
+    init() {
+        (events, _) = AsyncStream.makeStream(of: ClientEvent.self)
+    }
+
+    func currentState() async -> ConnectionState { .ready }
+    func currentPairing() async -> JijmPairing? { nil }
+    func currentNetworkIsExpensive() async -> Bool { false }
+    func connect() async {}
+    func disconnect() async {}
+    func pair(with pairing: JijmPairing) async throws {}
+    func unpair() async {}
+    func openChat(_ chatID: String, haveVersion: UInt64?, syncEpoch: String?) async throws {}
+    func closeChat() async throws {}
+    func send(text: String, chatID: String, itemID: String?, images: [ChatImageUpload]) async throws {}
+    func newChat(projectID: String?) async throws -> String { "" }
+    func resolveApproval(chatID: String, permissionID: Int, allow: Bool) async throws {}
+    func answerQuestion(chatID: String, permissionID: Int, answers: [String: String]) async throws {}
+    func interrupt(runID: String) async throws {}
+    func interruptChat(chatID: String) async throws {}
+    func sendKeys(runID: String, keys: [String]) async throws {}
+    func watchTerminal(runID: String) async throws -> String { "" }
+    func unwatchTerminal() async throws {}
+    func shellStatus() async throws -> ShellStatusPayload { ShellStatusPayload() }
+    func shellStart() async throws -> ShellStatusPayload { ShellStatusPayload() }
+    func shellRestart() async throws -> ShellStatusPayload { ShellStatusPayload() }
+    func shellWatch() async throws -> ShellTextPayload { ShellTextPayload() }
+    func shellUnwatch() async throws {}
+    func shellInput(text: String, enter: Bool) async throws {}
+    func shellKeys(keys: [String]) async throws {}
+    func chatSettings(chatID: String) async throws -> ChatSettingsPayload { ChatSettingsPayload() }
+    func setChatModel(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        ChatSettingsPayload()
+    }
+    func setChatEffort(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        ChatSettingsPayload()
+    }
+    func setChatPermission(chatID: String, value: String) async throws -> ChatSettingsPayload {
+        ChatSettingsPayload()
+    }
+    func gitStatus(projectID: String) async throws -> GitStatusPayload { GitStatusPayload() }
+    func gitDiff(projectID: String, entry: GitEntryPayload) async throws -> GitFileDiffPayload {
+        GitFileDiffPayload()
+    }
+    func filesList(projectID: String, dir: String) async throws -> FilesListPayload {
+        FilesListPayload()
+    }
+    func filesRead(projectID: String, path: String) async throws -> FilesReadPayload {
+        FilesReadPayload()
+    }
+    func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload {
+        ChatImagePayload()
+    }
+    func botBoard(projectID: String) async throws -> BotBoardPayload { BotBoardPayload() }
+    func botGoals(projectID: String) async throws -> BotGoalsPayload { BotGoalsPayload() }
+    func botMemory(projectID: String) async throws -> BotMemoryPayload { BotMemoryPayload() }
+    func computerWindows() async throws -> ComputerWindowsResultPayload {
+        ComputerWindowsResultPayload()
+    }
+    func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload {
+        ComputerStatePayload()
+    }
+    func computerUnwatch() async throws {}
+    func computerClick(x: Double, y: Double, button: String, clicks: Int) async throws {}
+    func computerScroll(x: Double, y: Double, dx: Double, dy: Double) async throws {}
+    func computerType(text: String, enter: Bool) async throws {}
+    func computerKeys(_ keys: [String]) async throws {}
+    func ping() async throws -> Int { 0 }
 }
 
 /// Advances once per scripted sync reply page.

@@ -11,6 +11,11 @@ struct BotProject: Identifiable, Hashable, Sendable {
     let projectID: String
     let projectName: String
     let botChatID: String
+    /// The bot's own name, from the chat's title. An untitled bot falls back to
+    /// the project name so a row never shows a blank title.
+    let botName: String
+    /// The name of the host that owns the bot; empty when the host is unknown.
+    let hostName: String
 
     var id: String { AppModel.botKey(hostID: hostID, projectID: projectID) }
 }
@@ -2862,11 +2867,15 @@ final class AppModel {
         var out: [BotProject] = []
         for chat in chats {
             guard botChatIDs.contains(chat.id), !chat.projectID.isEmpty else { continue }
+            let projectName = chat.project.isEmpty ? chat.projectID : chat.project
+            let botTitle = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let project = BotProject(
                 hostID: chat.hostID,
                 projectID: chat.projectID,
-                projectName: chat.project.isEmpty ? chat.projectID : chat.project,
-                botChatID: chat.id
+                projectName: projectName,
+                botChatID: chat.id,
+                botName: botTitle.isEmpty ? projectName : botTitle,
+                hostName: hostInfo(chat.hostID).name
             )
             guard seen.insert(project.id).inserted else { continue }
             out.append(project)
@@ -2900,6 +2909,39 @@ final class AppModel {
 
     func botMemoryState(_ project: BotProject) -> BotMemoryState {
         botMemories[project.id] ?? BotMemoryState()
+    }
+
+    /// Renames one project's bot. The name is validated here so an empty or
+    /// over-long name costs no network round trip; the host's trimmed answer is
+    /// what lands in the chat row and the local document, so a relaunch keeps it.
+    func renameBot(_ project: BotProject, to name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            setNotice("名称不能为空")
+            return
+        }
+        if trimmed.count > 60 {
+            setNotice("名称最多 60 个字符")
+            return
+        }
+        guard botHostOnline(project), let client = botClient(project) else {
+            setNotice("未连接 Mac，无法重命名 bot")
+            return
+        }
+        do {
+            let result = try await client.renameBot(chatID: project.botChatID, name: trimmed)
+            if let index = chats.firstIndex(where: { $0.id == result.chatID }) {
+                chats[index].title = result.name
+            }
+            do {
+                try docs?.upsertChat(id: result.chatID, title: result.name)
+                localDocsWriteFailed = false
+            } catch {
+                noteLocalDocsWriteFailure()
+            }
+        } catch {
+            setNotice(errorText(error))
+        }
     }
 
     /// The client that owns this bot. A project's bot lives on the host that
@@ -3654,6 +3696,7 @@ final class AppModel {
             case "busy": return "上一条消息还在处理"
             case "not_ready": return "编排器未就绪"
             case "unknown_chat": return "找不到这个对话"
+            case "bad_request": return "名字不可用"
             case "stale": return "审批已失效"
             case "unsupported": return "此操作不受支持"
             case "unknown_run": return "找不到这次运行"

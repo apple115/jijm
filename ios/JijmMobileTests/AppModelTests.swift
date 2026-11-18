@@ -65,6 +65,10 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
     var botGoalsRequests: [String] = []
     var botMemoryResult = BotMemoryPayload()
     var botMemoryRequests: [String] = []
+    /// Defaults to echoing the request, like the host's trimmed answer.
+    var botRenameResult: BotRenamePayload?
+    var botRenameRequests: [(chatID: String, name: String)] = []
+    var nextBotRenameError: JijmClientError?
     var nextBotError: JijmClientError?
     var computerWindowsResult = ComputerWindowsResultPayload()
     var computerWindowRequests = 0
@@ -378,6 +382,15 @@ class FakeJijmClient: JijmClientProtocol, @unchecked Sendable {
         }
         botMemoryRequests.append(projectID)
         return botMemoryResult
+    }
+
+    func renameBot(chatID: String, name: String) async throws -> BotRenamePayload {
+        botRenameRequests.append((chatID: chatID, name: name))
+        if let nextBotRenameError {
+            self.nextBotRenameError = nil
+            throw nextBotRenameError
+        }
+        return botRenameResult ?? BotRenamePayload(chatID: chatID, name: name)
     }
 
     func computerWindows() async throws -> ComputerWindowsResultPayload {
@@ -769,6 +782,170 @@ final class AppModelTests: XCTestCase {
         XCTAssertTrue(model.visibleChats(searchText: "", filter: .all).isEmpty)
         XCTAssertEqual(model.count(for: .all), 0)
         XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
+    }
+
+    // MARK: - Bot renaming
+
+    private func botPairing(host: String, device: String, name: String) -> JijmPairing {
+        JijmPairing(
+            deviceID: device,
+            deviceName: name,
+            certFingerprint: String(repeating: "ab", count: 32),
+            psk: Data(repeating: 0x11, count: 32),
+            port: 47_800,
+            hosts: ["192.168.1.20"],
+            workspaceID: docs.workspaceID,
+            hostID: host,
+            kind: "macos"
+        )
+    }
+
+    /// Two ready hosts, each with its own fake client, so a rename can prove it
+    /// lands on the host that delivered the bot chat and nowhere else.
+    private func makeBotRenamePool() async -> (
+        pool: HostPool,
+        studio: JijmPairing,
+        vps: JijmPairing,
+        studioClient: FakeHostClient,
+        vpsClient: FakeHostClient
+    ) {
+        let vault = MemoryHostVault()
+        let studio = botPairing(host: "1111111111111111", device: "device-1", name: "Studio")
+        let vps = botPairing(host: "2222222222222222", device: "device-2", name: "VPS")
+        try? vault.save(studio)
+        try? vault.save(vps)
+        try? vault.markUsed(id: studio.hostKey)
+        let studioClient = FakeHostClient()
+        let vpsClient = FakeHostClient()
+        for (client, pairing) in [(studioClient, studio), (vpsClient, vps)] {
+            client.pairing = pairing
+            client.connectState = .ready
+        }
+        let pool = HostPool(
+            vault: vault,
+            docs: docs,
+            makeClient: { pairing in
+                pairing.hostKey == studio.hostKey ? studioClient : vpsClient
+            }
+        )
+        await pool.connect()
+        return (pool, studio, vps, studioClient, vpsClient)
+    }
+
+    /// Renaming a bot goes to the host that delivered its chat: the other
+    /// host's client never sees a call, and the new name reaches both the row
+    /// and the local document so a relaunch keeps it.
+    func testRenameBotRoutesToBotsHostAndPersists() async throws {
+        let fleet = await makeBotRenamePool()
+        try docs.upsertChat(
+            id: "bot-jijm", title: "Bot", projectID: "jijm",
+            hostID: fleet.studio.hostKey, role: "bot"
+        )
+        try docs.upsertChat(
+            id: "bot-design", title: "Bot", projectID: "design-system",
+            hostID: fleet.vps.hostKey, role: "bot"
+        )
+        let poolModel = AppModel(pool: fleet.pool, docs: docs)
+        poolModel.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "Bot", projectID: "jijm",
+                projectName: "jijm", role: "bot"
+            )
+        ])), from: fleet.studio.hostKey)
+        poolModel.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-design", title: "Bot", projectID: "design-system",
+                projectName: "design-system", role: "bot"
+            )
+        ])), from: fleet.vps.hostKey)
+
+        let project = try XCTUnwrap(
+            poolModel.botProjects.first { $0.botChatID == "bot-jijm" }
+        )
+        XCTAssertEqual(project.hostID, fleet.studio.hostKey)
+        XCTAssertEqual(project.hostName, "Studio")
+
+        await poolModel.renameBot(project, to: "  项目经理  ")
+
+        XCTAssertEqual(fleet.studioClient.botRenameRequests.count, 1)
+        XCTAssertEqual(fleet.studioClient.botRenameRequests.first?.chatID, "bot-jijm")
+        XCTAssertEqual(
+            fleet.studioClient.botRenameRequests.first?.name, "项目经理",
+            "the app model trims the name before the request"
+        )
+        XCTAssertTrue(
+            fleet.vpsClient.botRenameRequests.isEmpty,
+            "the other host must never see the rename"
+        )
+
+        XCTAssertEqual(poolModel.chat(id: "bot-jijm")?.title, "项目经理")
+        XCTAssertEqual(poolModel.chat(id: "bot-design")?.title, "Bot")
+        XCTAssertEqual(
+            docs.workspaceSnapshot().chats["bot-jijm"]?.title, "项目经理"
+        )
+        XCTAssertEqual(
+            poolModel.botProjects.first { $0.botChatID == "bot-jijm" }?.botName,
+            "项目经理"
+        )
+    }
+
+    /// A rejected name leaves the row and the document as they were and says
+    /// why through the notice instead of inventing a local rename.
+    func testRenameBotFailureKeepsChatAndDocsAndSetsANotice() async throws {
+        let fleet = await makeBotRenamePool()
+        try docs.upsertChat(
+            id: "bot-jijm", title: "Bot", projectID: "jijm",
+            hostID: fleet.studio.hostKey, role: "bot"
+        )
+        let poolModel = AppModel(pool: fleet.pool, docs: docs)
+        poolModel.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "Bot", projectID: "jijm",
+                projectName: "jijm", role: "bot"
+            )
+        ])), from: fleet.studio.hostKey)
+        let project = try XCTUnwrap(poolModel.botProjects.first)
+        fleet.studioClient.nextBotRenameError =
+            JijmClientError(code: "bad_request", message: "名字不可用")
+
+        await poolModel.renameBot(project, to: "新名字")
+
+        XCTAssertEqual(poolModel.notice, "名字不可用")
+        XCTAssertEqual(poolModel.chat(id: "bot-jijm")?.title, "Bot")
+        XCTAssertEqual(docs.workspaceSnapshot().chats["bot-jijm"]?.title, "Bot")
+        XCTAssertEqual(fleet.studioClient.botRenameRequests.count, 1)
+    }
+
+    /// Empty and over-long names are refused before the host is asked; exactly
+    /// 60 characters still travels.
+    func testRenameBotRejectsEmptyAndOverlongNamesWithoutACall() async throws {
+        let fleet = await makeBotRenamePool()
+        try docs.upsertChat(
+            id: "bot-jijm", title: "Bot", projectID: "jijm",
+            hostID: fleet.studio.hostKey, role: "bot"
+        )
+        let poolModel = AppModel(pool: fleet.pool, docs: docs)
+        poolModel.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "Bot", projectID: "jijm",
+                projectName: "jijm", role: "bot"
+            )
+        ])), from: fleet.studio.hostKey)
+        let project = try XCTUnwrap(poolModel.botProjects.first)
+
+        await poolModel.renameBot(project, to: " \n\t ")
+        XCTAssertEqual(poolModel.notice, "名称不能为空")
+
+        await poolModel.renameBot(project, to: String(repeating: "名", count: 61))
+        XCTAssertEqual(poolModel.notice, "名称最多 60 个字符")
+
+        XCTAssertTrue(
+            fleet.studioClient.botRenameRequests.isEmpty,
+            "a refused name costs no network call"
+        )
+
+        await poolModel.renameBot(project, to: String(repeating: "名", count: 60))
+        XCTAssertEqual(fleet.studioClient.botRenameRequests.count, 1)
     }
 
     /// A remote-deleted chat stays in the list as a read-only copy, cannot

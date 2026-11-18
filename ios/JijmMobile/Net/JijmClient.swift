@@ -346,12 +346,14 @@ protocol JijmClientProtocol: Sendable {
     func filesRead(projectID: String, path: String) async throws -> FilesReadPayload
     func chatImage(chatID: String, itemID: String, index: Int) async throws -> ChatImagePayload
 
-    /// The project bot's read-only surface. A host that predates the bot (or
-    /// has none for this project) answers `unsupported` or `unknown_project`,
-    /// which the app shows as one honest state instead of an empty board.
+    /// The project bot's surface: the read-only projections plus renaming the
+    /// bot's chat. A host that predates the bot (or has none for this project)
+    /// answers `unsupported` or `unknown_project`, which the app shows as one
+    /// honest state instead of an empty board.
     func botBoard(projectID: String) async throws -> BotBoardPayload
     func botGoals(projectID: String) async throws -> BotGoalsPayload
     func botMemory(projectID: String) async throws -> BotMemoryPayload
+    func renameBot(chatID: String, name: String) async throws -> BotRenamePayload
 
     func computerWindows() async throws -> ComputerWindowsResultPayload
     func computerWatch(windowID: UInt32, profile: String) async throws -> ComputerStatePayload
@@ -378,6 +380,12 @@ extension JijmClientProtocol {
     /// no `images` key at all.
     func send(text: String, chatID: String) async throws {
         try await send(text: text, chatID: chatID, itemID: nil, images: [])
+    }
+
+    /// A host that predates bot renaming, or a fake that only projects the
+    /// read-only surface, rejects the rename instead of pretending it worked.
+    func renameBot(chatID: String, name: String) async throws -> BotRenamePayload {
+        throw JijmClientError(code: "unsupported", message: "此主机不支持重命名 bot")
     }
 }
 
@@ -2051,6 +2059,20 @@ actor JijmClient: JijmClientProtocol, SyncHostIdentifying {
             params: ["project_id": .string(projectID)]
         )
         return try result.decode(BotMemoryPayload.self)
+    }
+
+    /// Renames the project bot's chat. The host trims the name and answers the
+    /// effective value, so the app writes what the host stored instead of what
+    /// it asked for.
+    func renameBot(chatID: String, name: String) async throws -> BotRenamePayload {
+        let result = try await request(
+            "bot.rename",
+            params: [
+                "chat_id": .string(chatID),
+                "name": .string(name)
+            ]
+        )
+        return try result.decode(BotRenamePayload.self)
     }
 
     // MARK: Computer
