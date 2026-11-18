@@ -69,7 +69,9 @@ struct ChatsView: View {
                     }
                 }
                 .padding(.bottom, 10)
+                .jijmDismissKeyboardOnBlankTap()
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)

@@ -52,7 +52,9 @@ struct ConnectionView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .jijmDismissKeyboardOnBlankTap()
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .background(Theme.background.ignoresSafeArea())
         .accessibilityIdentifier("connection.view")

@@ -530,6 +530,31 @@ wait_for_role_prefix() {
     fail "timed out waiting for #${prefix}* to become $role"
 }
 
+# Prints a point in the blank trailing area of the row holding `id`. Message
+# bubbles leave that side of their row empty, so a tap there reaches the
+# keyboard background catcher instead of the bubble, a link or a button.
+blank_point_for() {
+    /usr/bin/python3 -I - "$OUTLINE_FILE" "$1" <<'PY'
+import json, sys
+path, target = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as handle:
+    data = json.load(handle)
+entries = data.get("data", {}).get("entries", [])
+width = 0
+for entry in entries:
+    frame = entry.get("frame") or {}
+    width = max(width, frame.get("x", 0) + frame.get("width", 0))
+for entry in entries:
+    if entry.get("uniqueId") == target:
+        frame = entry.get("frame") or {}
+        if not width or not frame:
+            sys.exit(1)
+        print(f"{width - 30:.0f},{frame.get('y', 0) + frame.get('height', 0) / 2:.0f}")
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 # Prints "<photo-center> <done-center>" from the current outline. The system
 # photo picker lives in a remote view service that sim-use only exposes
 # reliably right after it opens, so both targets come from that one snapshot.
@@ -714,9 +739,10 @@ assert_id "tab.computer"
 assert_id "tab.settings"
 # The former 运行 tab is gone; the workbench replaces it.
 assert_absent "tab.runs"
-assert_label "chats.filter.all" "10"
-assert_label "chats.filter.jijm" "7"
-assert_label "chats.filter.design-system" "3"
+# Project bot chats live on the Bot tab and are deliberately absent here.
+assert_label "chats.filter.all" "8"
+assert_label "chats.filter.jijm" "6"
+assert_label "chats.filter.design-system" "2"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
 assert_id "chats.row.ship-preview-2"
@@ -728,19 +754,19 @@ shot "chats.png"
 
 tap_id "chats.filter.jijm"
 describe
-assert_label "chats.filter.jijm" "7"
+assert_label "chats.filter.jijm" "6"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.docs-pass"
 assert_absent "chats.row.sidebar-counts"
 assert_absent "chats.row.icon-audit"
-pass "jijm filter shows seven jijm chats"
+pass "jijm filter shows six jijm chats"
 
 tap_id "chats.filter.design-system"
 describe
 assert_id "chats.row.sidebar-counts"
 assert_id "chats.row.icon-audit"
 assert_absent "chats.row.refine-workspace"
-pass "design-system filter shows three design-system chats"
+pass "design-system filter shows two design-system chats"
 
 tap_id "chats.filter.all"
 describe
@@ -890,6 +916,69 @@ simu type "$BOT_REPLY_TEXT" || true
 sleep 0.7
 describe
 assert_value_contains "bot.composer" "$BOT_REPLY_TEXT"
+
+step "Leave the keyboard from the Bot conversation"
+describe
+assert_absent "keyboard.done"
+shot "bot-keyboard.png"
+pass "no accessory bar is drawn over the keyboard"
+
+# The conversation is the exit: a tap on a bubble says the person wants to
+# read history, so the keyboard leaves. The interactive checks need the
+# on-screen keyboard; a host with a hardware keyboard never shows one.
+if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
+    tap_id "bot.message.bot-jijm-summary"
+    sleep 0.6
+    [[ "$(simu keyboard-state 2>/dev/null)" == "hidden" ]] \
+        || fail "tapping the Bot conversation did not dismiss the keyboard"
+    pass "tapping a Bot bubble dismissed the keyboard"
+else
+    echo "    skip: no on-screen keyboard (hardware keyboard attached)"
+fi
+
+# Reachable, not merely visible: switch away and back now that nothing floats
+# over the tab bar.
+tap_id "tab.chats"
+describe
+assert_label "chats.title" "对话"
+tap_id "tab.bot"
+describe
+assert_id "bot.title"
+assert_value_contains "bot.composer" "$BOT_REPLY_TEXT"
+pass "the tab bar switched tabs after the keyboard left"
+shot "bot-keyboard-dismissed.png"
+
+# A blank tap in the thread dismisses too, without touching a bubble.
+tap_id "bot.composer"
+sleep 0.7
+describe
+if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
+    blank_point="$(blank_point_for "bot.message.bot-jijm-summary")" \
+        || fail "could not find a blank point beside a bot bubble"
+    simu tap --point "$blank_point" >/dev/null || fail "blank tap in the Bot thread failed"
+    sleep 0.6
+    [[ "$(simu keyboard-state 2>/dev/null)" == "hidden" ]] \
+        || fail "a blank tap did not dismiss the keyboard"
+    pass "a blank tap in the Bot message list dismissed the keyboard"
+else
+    echo "    skip: no on-screen keyboard (hardware keyboard attached)"
+fi
+
+# And a downward drag over the thread dismisses it as well.
+tap_id "bot.composer"
+sleep 0.7
+describe
+if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
+    simu swipe --from 200,300 --to 200,560 --duration 0.4 >/dev/null \
+        || fail "drag over the Bot thread failed"
+    sleep 0.8
+    [[ "$(simu keyboard-state 2>/dev/null)" == "hidden" ]] \
+        || fail "a downward drag did not dismiss the keyboard"
+    pass "a downward drag over the Bot thread dismissed the keyboard"
+else
+    echo "    skip: no on-screen keyboard (hardware keyboard attached)"
+fi
+
 tap_id "bot.composer.send"
 wait_for_label "$BOT_REPLY_TEXT"
 wait_for_label "$FIXTURE_REPLY"
@@ -900,6 +989,16 @@ wait_for_id "bot.avatar.user"
 assert_id "bot.avatar.bot"
 pass "the Bot page sent through the chat channel and drew both avatars"
 shot "bot-reply.png"
+
+# Sending keeps the composer focused; tap the history to bring the tab bar
+# back before switching.
+describe
+if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
+    simu tap --point 20,300 >/dev/null || fail "tap in the Bot thread failed"
+    sleep 0.5
+    [[ "$(simu keyboard-state 2>/dev/null)" == "hidden" ]] \
+        || fail "the post-send tap did not dismiss the keyboard"
+fi
 
 tap_id "tab.chats"
 describe

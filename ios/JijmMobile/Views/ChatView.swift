@@ -134,6 +134,10 @@ struct ChatView: View {
                 // reader who is browsing history (sizeChanges stays off).
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollDismissesKeyboard(.interactively)
+                // A tap in the thread means the person wants to read, so it
+                // dismisses the keyboard; links, buttons and the question
+                // card still receive the same tap.
+                .jijmDismissKeyboardOnTap()
                 .onScrollGeometryChange(for: ThreadGeometry.self) { geometry in
                     ThreadGeometry(
                         distanceFromBottom: max(

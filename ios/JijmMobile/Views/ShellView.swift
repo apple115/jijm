@@ -251,6 +251,7 @@ struct ShellView: View {
                 .padding(.vertical, 12)
             }
             .scrollDismissesKeyboard(.interactively)
+            .jijmDismissKeyboardOnTap()
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8).onChanged { value in
                     if value.translation.height < -12 {

@@ -264,12 +264,16 @@ struct PhoneBotView: View {
                         : .offline,
                     idPrefix: "bot"
                 )
+                .jijmDismissKeyboardOnTap()
             }
+            .scrollDismissesKeyboard(.interactively)
         } else if let selected {
             if !model.botHostOnline(selected) && bubbles.isEmpty {
                 ScrollView {
                     BotStateView(kind: .offline, idPrefix: "bot")
+                        .jijmDismissKeyboardOnTap()
                 }
+                .scrollDismissesKeyboard(.interactively)
             } else if bubbles.isEmpty {
                 ScrollView {
                     BotStateView(
@@ -279,7 +283,9 @@ struct PhoneBotView: View {
                         ),
                         idPrefix: "bot"
                     )
+                    .jijmDismissKeyboardOnTap()
                 }
+                .scrollDismissesKeyboard(.interactively)
             } else {
                 thread
             }
@@ -303,6 +309,11 @@ struct PhoneBotView: View {
                 .padding(.vertical, 12)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            // A tap anywhere in the history (bubble or gap) means the person
+            // wants to read, so the keyboard leaves; the tap still reaches
+            // links and buttons inside a bubble.
+            .jijmDismissKeyboardOnTap()
             .onAppear {
                 proxy.scrollTo("bot.thread.bottom", anchor: .bottom)
             }
