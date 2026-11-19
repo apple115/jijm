@@ -59,9 +59,43 @@ func TestSilentTurnWritesANoticeAndKeepsTheRow(t *testing.T) {
 	}
 }
 
-// TestFirstFrameDisarmsTheSilenceNotice checks the other half: the notice is
-// only for a sidecar that said nothing at all, so any frame stops it.
-func TestFirstFrameDisarmsTheSilenceNotice(t *testing.T) {
+// TestTurnFrameDisarmsTheSilenceNotice checks the other half: a frame that
+// shows the turn itself is progressing stops the notice.
+func TestTurnFrameDisarmsTheSilenceNotice(t *testing.T) {
+	a := New("")
+	posted := make(chan func(), 4)
+	a.post = func(fn func()) { posted <- fn }
+	c := newChatState("chat 1", "")
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	id := a.appendUserFor(c, "hello", nil)
+	c.orchWorking = true
+	c.sending = true
+	c.sendingGen = c.generation
+
+	a.armTurnWatchdogFor(c, id, 10*time.Millisecond)
+	a.onClaudeFor(c, claude.Message{Type: "event", Event: json.RawMessage(
+		`{"type":"assistant","uuid":"u9","message":{"id":"msg_9","role":"assistant","content":[{"type":"text","text":"hi"}]}}`)})
+	if c.turnWatchdog != nil {
+		t.Fatal("a turn frame did not stop the watchdog")
+	}
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case fn := <-posted:
+		fn()
+		t.Fatal("the silence notice fired after a turn frame")
+	default:
+	}
+	if row := undeliveredRow(c, id); row == nil || row.Undelivered {
+		t.Fatalf("a quiet but alive turn was marked undelivered: %+v", c.items)
+	}
+}
+
+// TestQueuedFrameKeepsTheSilenceWatchdog covers the sidecar input ack: it says
+// the turn was taken, not that the model is working, so a turn that only ever
+// sees queued must still produce the silence notice.
+func TestQueuedFrameKeepsTheSilenceWatchdog(t *testing.T) {
 	a := New("")
 	posted := make(chan func(), 4)
 	a.post = func(fn func()) { posted <- fn }
@@ -76,27 +110,22 @@ func TestFirstFrameDisarmsTheSilenceNotice(t *testing.T) {
 
 	a.armTurnWatchdogFor(c, id, 10*time.Millisecond)
 	a.onClaudeFor(c, queuedFrame(1))
-	if c.turnWatchdog != nil {
-		t.Fatal("a queued frame did not stop the watchdog")
+	if c.turnWatchdog == nil {
+		t.Fatal("the queued ack disarmed the watchdog")
 	}
-	for {
-		select {
-		case fn := <-posted:
-			fn()
-			continue
-		default:
-		}
-		break
-	}
-	time.Sleep(60 * time.Millisecond)
 	select {
 	case fn := <-posted:
 		fn()
-		t.Fatal("the silence notice fired after a frame")
-	default:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the silence watchdog never fired after queued")
 	}
-	if row := undeliveredRow(c, id); row == nil || row.Undelivered {
-		t.Fatalf("a quiet but alive turn was marked undelivered: %+v", c.items)
+	row := undeliveredRow(c, id)
+	if row == nil || !row.Undelivered {
+		t.Fatalf("a turn that never answered was not marked undelivered: %+v", c.items)
+	}
+	last := c.items[len(c.items)-1]
+	if last.Kind != ChatNotice || !strings.Contains(last.Text, "没有任何回应") {
+		t.Fatalf("no silence notice after queued: %+v", last)
 	}
 }
 

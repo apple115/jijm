@@ -89,14 +89,10 @@ func botSceneText(snap BotRunSnapshot) string {
 	if botName := strings.TrimSpace(snap.Bot.Name); botName != "" {
 		fmt.Fprintf(&b, "Bot: %s\n", botName)
 	}
-	now := snap.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	// The day, not the minute: this scene is the system prompt prefix, and a
-	// clock here made every bot run miss the provider cache (perf/measure
-	// RESULTS 4.1). The exact time travels in the run user turn instead.
-	fmt.Fprintf(&b, "Current date: %s\n", now.UTC().Format(time.DateOnly))
+	// No clock in the scene: this is the system prompt prefix, and a date
+	// here both missed the provider cache (perf/measure RESULTS 4.1) and went
+	// stale in a long-lived sidecar. Every bot turn, typed or claimed, carries
+	// the local exact time instead.
 
 	b.WriteString("\nBoard summary (deterministic, from chat and run state):\n")
 	if len(snap.Board.Groups) == 0 {
@@ -260,7 +256,7 @@ func botEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	fmt.Fprintf(&b, "Current time: %s\n", now.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Current time: %s\n", now.Format(time.RFC3339))
 	fmt.Fprintf(&b, "Run %s claimed %d event(s) in %d group(s).\n",
 		strings.TrimSpace(req.ID), len(events), len(req.Groups))
 	for _, group := range req.Groups {

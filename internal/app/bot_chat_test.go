@@ -274,7 +274,7 @@ func TestBotUserTurnAndEventRunSerialize(t *testing.T) {
 	rt := f.openRuntime(t)
 
 	f.ui.do(t, func() { f.app.sendTurnFor(f.botChat, "帮我拆一下发布", nil, "") })
-	if text := f.waitTurn(t); text != "帮我拆一下发布" {
+	if text := f.waitTurn(t); !strings.HasPrefix(text, "Current time: ") || !strings.HasSuffix(text, "\n\n帮我拆一下发布") {
 		t.Fatalf("first turn = %q", text)
 	}
 

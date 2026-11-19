@@ -34,11 +34,11 @@ func TestBotPromptPutsThinkFirstBeforeEveryToolCall(t *testing.T) {
 	}
 }
 
-// TestBotSystemPromptKeepsTheClockOutOfTheCachePrefix checks that the scene
-// carries the day, not the minute: two runs on the same day must produce the
-// same system prompt so the provider prefix cache can hit, while a run on the
-// next day still sees a different date.
-func TestBotSystemPromptKeepsTheClockOutOfTheCachePrefix(t *testing.T) {
+// TestBotSystemPromptCarriesNoClock checks that the scene carries no time at
+// all: it is the system prompt prefix, so a date here both missed the provider
+// cache and went stale in a long-lived sidecar. Every bot turn carries the
+// exact local time instead.
+func TestBotSystemPromptCarriesNoClock(t *testing.T) {
 	morning := botTestSnapshot(t)
 	morning.Now = time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	evening := botTestSnapshot(t)
@@ -48,22 +48,60 @@ func TestBotSystemPromptKeepsTheClockOutOfTheCachePrefix(t *testing.T) {
 
 	a := botSystemPrompt(morning, morning.promptParts(bot.RunRequest{}))
 	b := botSystemPrompt(evening, evening.promptParts(bot.RunRequest{}))
-	if a != b {
-		t.Fatalf("same-day prompts differ:\n--- 09:00 ---\n%s\n--- 21:30 ---\n%s", a, b)
-	}
-	if !strings.Contains(a, "Current date: 2026-11-16") {
-		t.Fatalf("the scene lost the current date: %s", a)
-	}
-	if strings.Contains(a, "Current time:") {
-		t.Fatalf("the system prompt still carries a clock: %s", a)
-	}
 	c := botSystemPrompt(nextDay, nextDay.promptParts(bot.RunRequest{}))
-	if c == a {
-		t.Fatal("the next day still produces the same system prompt")
+	if a != b || a != c {
+		t.Fatal("the system prompt changes with the clock")
 	}
-	if !strings.Contains(c, "Current date: 2026-11-17") {
-		t.Fatalf("the next day scene does not name its date: %s", c)
+	for _, unwanted := range []string{"Current date:", "Current time:"} {
+		if strings.Contains(a, unwanted) {
+			t.Fatalf("the system prompt carries %q: %s", unwanted, a)
+		}
 	}
+}
+
+// TestBotTypedTurnCarriesTheLocalClock checks the other half: a turn typed
+// straight into a bot chat gets the local exact time on the wire, in the
+// offset form that also names the local day. A work chat is unchanged.
+func TestBotTypedTurnCarriesTheLocalClock(t *testing.T) {
+	now := time.Date(2026, 11, 19, 0, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	got := botTurnText(ChatRoleBot, "现在几点？", now)
+	want := "Current time: 2026-11-19T00:30:00+08:00\n\n现在几点？"
+	if got != want {
+		t.Fatalf("bot turn wire text = %q, want %q", got, want)
+	}
+	if got := botTurnText(ChatRoleWork, "现在几点？", now); got != "现在几点？" {
+		t.Fatalf("a work turn was rewritten: %q", got)
+	}
+}
+
+// TestBotTypedTurnKeepsTheClockOffTheRow checks the send path itself: the
+// sidecar receives the timestamped text while the stored row keeps exactly
+// what the person typed.
+func TestBotTypedTurnKeepsTheClockOffTheRow(t *testing.T) {
+	a := New("")
+	c := newChatState("bot", "")
+	c.meta.Role = ChatRoleBot
+	a.chats = []*chatState{c}
+	a.activeChatID = c.meta.ID
+	a.loadActiveMirror(c)
+	orch := &fakeOrch{turns: make(chan string, 1)}
+	c.orch = orch
+	c.generation = 7
+	a.sendTurnFor(c, "现在几点？", nil, "")
+	var wire string
+	select {
+	case wire = <-orch.turns:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the bot turn was never written")
+	}
+	if !strings.HasPrefix(wire, "Current time: ") || !strings.HasSuffix(wire, "\n\n现在几点？") {
+		t.Fatalf("wire text = %q", wire)
+	}
+	row := c.items[0]
+	if row.Kind != ChatUser || row.Text != "现在几点？" {
+		t.Fatalf("the visible row changed: %+v", row)
+	}
+	a.disarmTurnWatchdog(c)
 }
 
 // TestBotEventsTurnCarriesTheCurrentTime checks the trade that makes the system

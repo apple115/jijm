@@ -111,6 +111,17 @@ func (a *App) botChatPromptBase(c *chatState) (string, string, *Project) {
 	return botSystemPrompt(snap, botPromptParts{}), snap.Cwd, project
 }
 
+// botTurnText is the model-facing text of one turn typed into a bot chat. The
+// exact local time travels with the turn so the system prompt scene can stay a
+// stable, cacheable prefix and the bot can still answer "现在几点" and judge
+// which day "today" means. A work chat is unchanged.
+func botTurnText(role, text string, now time.Time) string {
+	if normalizeChatRole(role) != ChatRoleBot {
+		return text
+	}
+	return "Current time: " + now.Format(time.RFC3339) + "\n\n" + text
+}
+
 // botChatRuntimePrefs is the Bot record's model and effort. A bot chat with no
 // per-chat choice inherits them, so the unified sidecar runs the model the bot
 // was configured with instead of the global default.

@@ -549,7 +549,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 				a.notePhoneItemRunning(c, turn.id)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
-			err := session.Turn(ctx, turn.text, claudeImages(turn.images)...)
+			err := session.Turn(ctx, botTurnText(c.meta.Role, turn.text, time.Now()), claudeImages(turn.images)...)
 			cancel()
 			if err != nil {
 				failedAt := i
@@ -1009,10 +1009,26 @@ func (a *App) onClaude(m claude.Message) {
 	a.onClaudeFor(c, m)
 }
 
+// frameDisarmsTurnWatchdog reports whether one sidecar frame proves the turn
+// itself is making progress. SDK events, turn ends, approval cards, tool
+// requests and the sidecar closing all count; control frames that arrive
+// around a turn (ready, queued, commands, models, title, model and permission
+// state) do not, because the sidecar sends them even when the model never
+// answers.
+func frameDisarmsTurnWatchdog(kind string) bool {
+	switch kind {
+	case "event", "turn_end", "closed", "error",
+		"permission_request", "question_request",
+		"browser_open", "browser_request", "computer_request", "bot_request":
+		return true
+	}
+	return false
+}
+
 func (a *App) onClaudeFor(c *chatState, m claude.Message) {
-	// Any frame proves the sidecar is alive and working; the silence notice
-	// is only for a turn that produced nothing at all.
-	a.disarmTurnWatchdog(c)
+	if frameDisarmsTurnWatchdog(m.Type) {
+		a.disarmTurnWatchdog(c)
+	}
 	if !a.trackChatCommands(c, m) {
 		return
 	}
@@ -1413,6 +1429,39 @@ func streamBlockKey(messageID string, index int) string {
 	return fmt.Sprintf("%s:%d", messageID, index)
 }
 
+// addStreamRow records the row one block of one API message streams into, at
+// most once per row id. A reconnect replays content_block_start for a block
+// the projection already has; appending the id again would make a later block
+// claim this row and overwrite it. Rows stay sorted by block index so the
+// complete message claims them in content order.
+func addStreamRow(s *chatStream, messageID, id string) {
+	rows := s.rows[messageID]
+	for _, existing := range rows {
+		if existing == id {
+			return
+		}
+	}
+	rows = append(rows, id)
+	slices.SortStableFunc(rows, func(x, y string) int {
+		return cmp.Compare(streamBlockIndex(x), streamBlockIndex(y))
+	})
+	s.rows[messageID] = rows
+}
+
+// streamBlockIndex reads the block index out of a stream row id. Ids are built
+// as as:<message>:b<index>; an id in another shape sorts last.
+func streamBlockIndex(id string) int {
+	at := strings.LastIndex(id, ":b")
+	if at < 0 {
+		return int(^uint(0) >> 1)
+	}
+	n, err := strconv.Atoi(id[at+2:])
+	if err != nil {
+		return int(^uint(0) >> 1)
+	}
+	return n
+}
+
 // applyStreamEventFor projects one partial-message frame: the assistant text
 // already grows its row while the model is writing it, and the complete
 // assistant message that follows corrects the same row (claimStreamRowFor).
@@ -1442,8 +1491,11 @@ func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
 		key := streamBlockKey(messageID, ev.Index)
 		block := &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
 		s.blocks[key] = block
-		// A text row appears with its first text, never empty.
-		s.rows[messageID] = append(s.rows[messageID], block.id)
+		// A text row appears with its first text, never empty. A replay
+		// of this block must not add the row twice: the complete message
+		// claims rows in block order, so a duplicate would make a later
+		// block overwrite this row.
+		addStreamRow(s, messageID, block.id)
 	case "content_block_delta":
 		if ev.Delta == nil || ev.Delta.Type != "text_delta" || ev.Delta.Text == "" {
 			return
@@ -1460,7 +1512,7 @@ func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
 			// streams into one row per block index.
 			block = &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
 			s.blocks[key] = block
-			s.rows[messageID] = append(s.rows[messageID], block.id)
+			addStreamRow(s, messageID, block.id)
 		}
 		block.text += ev.Delta.Text
 		a.upsertStreamTextFor(c, block, msg.subagent())
@@ -1532,8 +1584,8 @@ func (c *chatState) chatItemByID(id string) (ChatItem, bool) {
 
 // claimStreamRowFor returns the row a complete assistant message's text block
 // belongs to: the row its stream already showed, or the message-uuid id when
-// streaming is off or produced no row for it. Blocks are claimed in arrival
-// order on both sides, so a message with several text blocks keeps each in
+// streaming is off or produced no row for it. Rows and complete blocks are
+// both in block order, so a message with several text blocks keeps each in
 // its own row.
 func (a *App) claimStreamRowFor(c *chatState, messageID, uuid string, contentIndex int) string {
 	fallback := fmt.Sprintf("as:%s:%d", uuid, contentIndex)

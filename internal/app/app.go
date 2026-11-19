@@ -1522,7 +1522,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), turnTimeout)
 		defer cancel()
-		err := session.Turn(ctx, text, claudeImages(images)...)
+		err := session.Turn(ctx, botTurnText(c.meta.Role, text, time.Now()), claudeImages(images)...)
 		a.submit(func() {
 			// The chat may have been restarted or closed meanwhile; its
 			// old sidecar no longer owns these flags. A failed write means

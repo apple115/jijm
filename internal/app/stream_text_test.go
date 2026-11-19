@@ -317,3 +317,68 @@ func TestCompleteMessageReplayKeepsOneRow(t *testing.T) {
 		t.Fatalf("rows after a streamed replay = %v, want one streamed row corrected", got)
 	}
 }
+
+// TestStreamTextReplayKeepsLaterBlocksOnTheirOwnRows covers a reconnect that
+// replays block 0 before block 2 completes: the replayed start must not append
+// a second row, or the complete message after it claims the wrong row and the
+// later block overwrites the earlier text.
+func TestStreamTextReplayKeepsLaterBlocksOnTheirOwnRows(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e0","parent_tool_use_id":null,
+		"event":{"type":"message_start","message":{"id":"msg_04","role":"assistant","content":[]}}}`))
+
+	play := func(index int, start string, text string) {
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_start","index":%d,"content_block":{"type":"text","text":""}}}`, start, index))
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_delta","index":%d,"delta":{"type":"text_delta","text":%q}}}`, start+"-d", index, text))
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_stop","index":%d}}`, start+"-s", index))
+	}
+	play(0, "a", "第一段")
+	play(0, "b", "第一段")
+	a.applySDKFor(c, sdkFrame(t, `{"type":"assistant","uuid":"u1","parent_tool_use_id":null,
+		"message":{"id":"msg_04","role":"assistant","content":[{"type":"text","text":"第一段"}]}}`))
+	play(2, "c", "第二段")
+	a.applySDKFor(c, sdkFrame(t, `{"type":"assistant","uuid":"u2","parent_tool_use_id":null,
+		"message":{"id":"msg_04","role":"assistant","content":[{"type":"text","text":"第二段"}]}}`))
+
+	got := assistantTexts(c)
+	if strings.Join(got, "|") != "第一段|第二段" {
+		t.Fatalf("replayed rows = %v, want each block once in order", got)
+	}
+}
+
+// TestStreamTextLateDeltaKeepsLaterBlocksOnTheirOwnRows covers the other
+// reconnect shape: a delta arrives after the block stop without a new
+// content_block_start. The fallback row must not be appended twice either.
+func TestStreamTextLateDeltaKeepsLaterBlocksOnTheirOwnRows(t *testing.T) {
+	a := New("")
+	c := a.active()
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"e0","parent_tool_use_id":null,
+		"event":{"type":"message_start","message":{"id":"msg_05","role":"assistant","content":[]}}}`))
+
+	play := func(index int, start string, text string) {
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_start","index":%d,"content_block":{"type":"text","text":""}}}`, start, index))
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_delta","index":%d,"delta":{"type":"text_delta","text":%q}}}`, start+"-d", index, text))
+		a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":%q,"parent_tool_use_id":null,
+			"event":{"type":"content_block_stop","index":%d}}`, start+"-s", index))
+	}
+	play(0, "a", "第一段")
+	// The block was stopped; a lost start means the delta builds the row again.
+	a.applySDKFor(c, sdkFrame(t, `{"type":"stream_event","uuid":"a-late","parent_tool_use_id":null,
+		"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"第一段"}}}`))
+	a.applySDKFor(c, sdkFrame(t, `{"type":"assistant","uuid":"u1","parent_tool_use_id":null,
+		"message":{"id":"msg_05","role":"assistant","content":[{"type":"text","text":"第一段"}]}}`))
+	play(2, "c", "第二段")
+	a.applySDKFor(c, sdkFrame(t, `{"type":"assistant","uuid":"u2","parent_tool_use_id":null,
+		"message":{"id":"msg_05","role":"assistant","content":[{"type":"text","text":"第二段"}]}}`))
+
+	got := assistantTexts(c)
+	if strings.Join(got, "|") != "第一段|第二段" {
+		t.Fatalf("late-delta rows = %v, want each block once in order", got)
+	}
+}
