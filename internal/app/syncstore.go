@@ -434,6 +434,12 @@ func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) ([]st
 			ErrSyncSnapshotStale, snapshot.VV, s.workspace.VV)
 	}
 	doc.NormalizeWorkspace(&snapshot)
+	// The coverage check proves the peer saw every op, not that it could
+	// store every field: a replica whose schema predates a field (the iOS doc
+	// core, an older host build) keeps the field's stamp but drops its value
+	// on its snapshot round trip. Merge the local state by stamps instead of
+	// letting that snapshot erase a value the stamps say is current.
+	snapshot.OverlayLocalState(s.workspace)
 	for _, op := range s.workspace.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
 			return nil, fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)

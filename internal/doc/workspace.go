@@ -178,6 +178,240 @@ func (w *Workspace) Snapshot() Workspace {
 	return cp
 }
 
+// OverlayLocalState merges the receiving replica's state into this decoded
+// peer snapshot, field by field, under the document's own LWW stamps.
+//
+// A replica that does not know a field keeps the field's stamp in Fields but
+// cannot store its value: decoding and re-encoding its snapshot drops the
+// value and keeps the stamp. Replacing local state with that snapshot would
+// silently discard a value the stamps say is current (the bot names reset to
+// their defaults was this bug through an older iOS replica). The import is
+// therefore a merge:
+//
+//   - the imported value wins only when its field stamp is strictly newer;
+//   - the local value wins when its stamp is strictly newer;
+//   - when the stamps are equal (or neither row stamped the field), the local
+//     value is kept only when the imported value is empty and the local one
+//     is not, which is exactly the shape a schema-limited replica produces.
+//
+// A row the snapshot lacks is kept: a complete snapshot carries a deletion as
+// a tombstone, never as a missing row. Tombstones are grow-only, and
+// created_at is first-writer-wins like it is on the apply path.
+func (w *Workspace) OverlayLocalState(local *Workspace) {
+	if local == nil {
+		return
+	}
+	for id, src := range local.Projects {
+		if src == nil {
+			continue
+		}
+		dst := w.Projects[id]
+		if dst == nil {
+			w.Projects[id] = cloneProjectRow(src)
+			continue
+		}
+		overlayProject(dst, src)
+	}
+	for id, src := range local.Chats {
+		if src == nil {
+			continue
+		}
+		dst := w.Chats[id]
+		if dst == nil {
+			w.Chats[id] = cloneChatRow(src)
+			continue
+		}
+		overlayChat(dst, src)
+	}
+	for id, src := range local.Hosts {
+		if src == nil {
+			continue
+		}
+		dst := w.Hosts[id]
+		if dst == nil {
+			w.Hosts[id] = cloneHostRow(src)
+			continue
+		}
+		overlayHost(dst, src)
+	}
+}
+
+// localFieldWins reports whether a field keeps the local value when a peer
+// snapshot is imported. peerEmpty and localEmpty describe the two values, so
+// an empty imported value never clears a non-empty local one unless the
+// import carries a strictly newer stamp (a real clear).
+func localFieldWins(peer, local map[string]Stamp, name string, peerEmpty, localEmpty bool) bool {
+	peerStamp, peerOK := peer[name]
+	localStamp, localOK := local[name]
+	if peerOK && (!localOK || peerStamp.After(localStamp)) {
+		return false
+	}
+	if localOK && (!peerOK || localStamp.After(peerStamp)) {
+		return true
+	}
+	return peerEmpty && !localEmpty
+}
+
+// copyStamp records the winning local stamp on the imported row, so a later
+// write compares against the value's true version.
+func copyStamp(dst, src map[string]Stamp, name string) {
+	if stamp, ok := src[name]; ok {
+		dst[name] = stamp
+	}
+}
+
+// overlayProject merges one local project row into the imported row.
+func overlayProject(dst, src *Project) {
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Stamp)
+	}
+	mergeString := func(name string, dstValue *string, srcValue string) {
+		if localFieldWins(dst.Fields, src.Fields, name, *dstValue == "", srcValue == "") {
+			*dstValue = srcValue
+			copyStamp(dst.Fields, src.Fields, name)
+		}
+	}
+	mergeString("host_id", &dst.HostID, src.HostID)
+	mergeString("name", &dst.Name, src.Name)
+	mergeString("machine", &dst.Machine, src.Machine)
+	mergeString("path", &dst.Path, src.Path)
+	// The two bot fields are merged independently: a peer that predates the
+	// list keeps the legacy record, and a peer that predates the whole bot
+	// model keeps neither value.
+	if localFieldWins(dst.Fields, src.Fields, "bots", len(dst.Bots) == 0, len(src.Bots) == 0) {
+		dst.Bots = cloneBotRows(src.Bots)
+		copyStamp(dst.Fields, src.Fields, "bots")
+	}
+	if localFieldWins(dst.Fields, src.Fields, "bot", dst.Bot == nil, src.Bot == nil) {
+		dst.Bot = cloneBotRow(src.Bot)
+		copyStamp(dst.Fields, src.Fields, "bot")
+	}
+	if dst.CreatedAt == 0 && src.CreatedAt != 0 {
+		dst.CreatedAt = src.CreatedAt
+		copyStamp(dst.Fields, src.Fields, "created_at")
+	}
+	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
+}
+
+// overlayChat merges one local chat row into the imported row.
+func overlayChat(dst, src *ChatMeta) {
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Stamp)
+	}
+	mergeString := func(name string, dstValue *string, srcValue string) {
+		if localFieldWins(dst.Fields, src.Fields, name, *dstValue == "", srcValue == "") {
+			*dstValue = srcValue
+			copyStamp(dst.Fields, src.Fields, name)
+		}
+	}
+	mergeString("host_id", &dst.HostID, src.HostID)
+	mergeString("title", &dst.Title, src.Title)
+	mergeString("project_id", &dst.ProjectID, src.ProjectID)
+	mergeString("model", &dst.Model, src.Model)
+	mergeString("effort", &dst.Effort, src.Effort)
+	mergeString("mode", &dst.Mode, src.Mode)
+	mergeString("role", &dst.Role, src.Role)
+	mergeString("bot_id", &dst.BotID, src.BotID)
+	mergeString("parent_chat", &dst.ParentChat, src.ParentChat)
+	mergeString("session_id", &dst.SessionID, src.SessionID)
+	if localFieldWins(dst.Fields, src.Fields, "updated_at", dst.UpdatedAt == 0, src.UpdatedAt == 0) {
+		dst.UpdatedAt = src.UpdatedAt
+		copyStamp(dst.Fields, src.Fields, "updated_at")
+	}
+	if localFieldWins(dst.Fields, src.Fields, "auto_title", !dst.AutoTitle, !src.AutoTitle) {
+		dst.AutoTitle = src.AutoTitle
+		copyStamp(dst.Fields, src.Fields, "auto_title")
+	}
+	if dst.CreatedAt == 0 && src.CreatedAt != 0 {
+		dst.CreatedAt = src.CreatedAt
+		copyStamp(dst.Fields, src.Fields, "created_at")
+	}
+	mergeTombstone(dst.Fields, src.Fields, &dst.Deleted, src.Deleted)
+}
+
+// overlayHost merges one local host row into the imported row.
+func overlayHost(dst, src *Host) {
+	if dst.Fields == nil {
+		dst.Fields = make(map[string]Stamp)
+	}
+	mergeString := func(name string, dstValue *string, srcValue string) {
+		if localFieldWins(dst.Fields, src.Fields, name, *dstValue == "", srcValue == "") {
+			*dstValue = srcValue
+			copyStamp(dst.Fields, src.Fields, name)
+		}
+	}
+	mergeString("name", &dst.Name, src.Name)
+	mergeString("kind", &dst.Kind, src.Kind)
+	if localFieldWins(dst.Fields, src.Fields, "last_seen_ms", dst.LastSeenMS == 0, src.LastSeenMS == 0) {
+		dst.LastSeenMS = src.LastSeenMS
+		copyStamp(dst.Fields, src.Fields, "last_seen_ms")
+	}
+}
+
+// mergeTombstone keeps a deletion from either replica. The tombstone stamp
+// travels with it so a later import still sees it as the newest write.
+func mergeTombstone(dstFields, srcFields map[string]Stamp, dstDeleted *bool, srcDeleted bool) {
+	if !srcDeleted || *dstDeleted {
+		return
+	}
+	*dstDeleted = true
+	copyStamp(dstFields, srcFields, "deleted")
+}
+
+// cloneProjectRow deep-copies one row so an imported document never shares a
+// slice or a record pointer with the state it replaced.
+func cloneProjectRow(src *Project) *Project {
+	out := *src
+	out.Bots = cloneBotRows(src.Bots)
+	out.Bot = cloneBotRow(src.Bot)
+	out.Fields = cloneStamps(src.Fields)
+	return &out
+}
+
+func cloneChatRow(src *ChatMeta) *ChatMeta {
+	out := *src
+	out.Fields = cloneStamps(src.Fields)
+	return &out
+}
+
+func cloneHostRow(src *Host) *Host {
+	out := *src
+	out.Fields = cloneStamps(src.Fields)
+	return &out
+}
+
+func cloneBotRows(bots []Bot) []Bot {
+	if bots == nil {
+		return nil
+	}
+	out := make([]Bot, len(bots))
+	for i := range bots {
+		out[i] = bots[i]
+		out[i].Skills = append([]string(nil), bots[i].Skills...)
+	}
+	return out
+}
+
+func cloneBotRow(bot *Bot) *Bot {
+	if bot == nil {
+		return nil
+	}
+	out := *bot
+	out.Skills = append([]string(nil), bot.Skills...)
+	return &out
+}
+
+func cloneStamps(fields map[string]Stamp) map[string]Stamp {
+	if fields == nil {
+		return nil
+	}
+	out := make(map[string]Stamp, len(fields))
+	for name, stamp := range fields {
+		out[name] = stamp
+	}
+	return out
+}
+
 // PendingOps returns the buffered out-of-order ops in deterministic order.
 // Compaction writes them back to the log so a gap is not lost.
 func (w *Workspace) PendingOps() []Op {

@@ -189,6 +189,10 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 		_ = lock.Close()
 		return nil, err
 	}
+	// A one-time repair for the names a lossy snapshot import dropped; a
+	// failed repair must not keep the app from opening, so it stays best
+	// effort and the next start retries it.
+	_, _ = s.repairLostBotNames()
 	return s, nil
 }
 
