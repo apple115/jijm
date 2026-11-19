@@ -14,6 +14,7 @@ import (
 func artboardSidebarFixture(t *testing.T) (*App, *ui.Tester) {
 	t.Helper()
 	a, chat, tt := composerFixture(t)
+	a.inspector.docked = false
 	a.projects = []Project{{ID: "p1", Name: "jijm", Path: "/code/jijm"}}
 	chat.meta.ProjectID = "p1"
 	a.runs = []Run{{ID: "r1", Terminal: "t7", State: "working", Project: "p1", ChatID: chat.meta.ID}}

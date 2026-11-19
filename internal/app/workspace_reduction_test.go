@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -14,6 +15,7 @@ import (
 func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
+	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	for _, label := range []string{"window cell", "chat header"} {
@@ -45,6 +47,7 @@ func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 func TestToolCardSwitchesGitViews(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
+	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 
@@ -112,38 +115,30 @@ func TestToolCardSwitchesGitViews(t *testing.T) {
 	}
 }
 
-// TestToolCardFoldsToItsStrip pins the collapse: the card keeps its 44 DIP
-// tool strip at the same corner, every switcher still on it, and the chevron
-// brings the panel back.
-func TestToolCardFoldsToItsStrip(t *testing.T) {
+// TestToolRailFoldsToStateThree pins the folded rail: closing the card
+// returns the whole 44 DIP rail, never a single replacement button.
+func TestToolRailFoldsToStateThree(t *testing.T) {
 	a := gitWideFixture()
-	a.git.open = true
+	a.git.open = false
+	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-
-	if err := tt.Click("rail collapse"); err != nil {
-		t.Fatal(err)
+	rail, ok := tt.Find("tool rail")
+	if !ok || math.Abs(float64(rail.W-toolRailWidth)) > 0.5 {
+		t.Fatalf("state 3 rail = %+v, want %v wide", rail, toolRailWidth)
 	}
-	tt.Frame()
-	card, ok := tt.Find("tool card")
-	if !ok || card.W != toolRailWidth {
-		t.Fatalf("collapsed card = %+v, want %v wide", card, toolRailWidth)
+	if _, ok := tt.Find("tool card"); ok {
+		t.Fatalf("state 3 drew a tool card: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("inspector pane"); ok {
-		t.Fatalf("the folded card still draws its panel: %q", tt.Texts())
+		t.Fatalf("state 3 drew the docked column: %q", tt.Texts())
 	}
-	arrow, ok := tt.Find("rail expand")
-	if !ok {
-		t.Fatalf("collapsed rail has no arrow: %q", tt.Texts())
+	if _, ok := tt.Find("tool panel button"); ok {
+		t.Fatalf("state 3 replaced the rail with one button: %q", tt.Texts())
 	}
-	chat, _ := tt.Find("chat pane")
-	if right := chat.X + chat.W - toolRailInset; arrow.X+card.W < right-0.5 || card.X+card.W > right+0.5 {
-		t.Fatalf("folded card %+v is not at the pane's top-right corner %+v", card, chat)
-	}
-	// The strip is the switcher in both shapes: every tool stays clickable.
 	for _, label := range []string{"rail changes", "rail history", "rail files", "rail tool terminal"} {
 		if _, ok := tt.Find(label); !ok {
-			t.Fatalf("the folded strip lost %q: %q", label, tt.Texts())
+			t.Fatalf("the folded rail lost %q: %q", label, tt.Texts())
 		}
 	}
 
@@ -152,7 +147,14 @@ func TestToolCardFoldsToItsStrip(t *testing.T) {
 	}
 	tt.Frame()
 	if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
-		t.Fatalf("the arrow did not restore the card: %+v", card)
+		t.Fatalf("the rail did not open the floating card: %+v", card)
+	}
+	if err := tt.Click("rail collapse"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if rail, ok := tt.Find("tool rail"); !ok || rail.W != toolRailWidth {
+		t.Fatalf("the chevron did not fold to the rail: %+v", rail)
 	}
 }
 

@@ -210,7 +210,7 @@ func (a *App) chatSearchBar(c *ui.Context, rows []chatRow) {
 	// The bar's controls stop left of the floating tool card, which sits over
 	// the thread's top-right corner: its inset, its width and one gap.
 	barRight := toolRailInset + toolRailWidth + 8
-	if a.git.open {
+	if a.git.open && !a.inspector.docked {
 		barRight = toolRailInset + toolCardWidth + 8
 	}
 	bar := ui.Row(c).Gap(6).Height(chatSearchBarHeight).Padding(6, barRight, 6, 16).AlignItems(ui.Center).

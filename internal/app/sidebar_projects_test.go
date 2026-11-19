@@ -253,10 +253,10 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		}
 	}
 	chat, _ := tt.Find("chat pane")
-	card, _ := tt.Find("tool card")
+	pane, _ := tt.Find("inspector pane")
 	composer, _ := tt.Find("composer")
-	if chat.W < 400 || chat.W > 1600 || card.W != toolCardWidth || composer.X < chat.X || composer.X+composer.W > card.X {
-		t.Fatalf("card layout changed: chat=%+v card=%+v composer=%+v", chat, card, composer)
+	if chat.W < 400 || chat.W > 1600 || pane.W != gitPanelWidth || composer.X < chat.X || composer.X+composer.W > pane.X {
+		t.Fatalf("docked layout changed: chat=%+v pane=%+v composer=%+v", chat, pane, composer)
 	}
 	scroll, _ = tt.Find("sidebar scroll")
 	chatsSection, _ := tt.Find("chats section row")

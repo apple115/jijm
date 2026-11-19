@@ -279,8 +279,10 @@ func (a *App) chatColumnContent(c *ui.Context) {
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("bot memory column").Grow(1).MinWidth(0).FillHeight().
 					Children(func() { a.botMemoryPage(c) })
-				if !a.inspector.docked {
+				if a.git.open && !a.inspector.docked {
 					a.toolCard(c)
+				} else {
+					a.toolRail(c)
 				}
 			})
 			return
@@ -378,8 +380,10 @@ func (a *App) conversationColumn(c *ui.Context) {
 				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
 			}
 		})
-		if !a.inspector.docked {
+		if a.git.open && !a.inspector.docked {
 			a.toolCard(c)
+		} else {
+			a.toolRail(c)
 		}
 	})
 	a.pendingPromptStrip(c)

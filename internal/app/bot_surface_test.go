@@ -46,6 +46,9 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	// Entering a bot chat opens its board card; loadActiveMirror is the
 	// switch that applies that default to the first chat on screen.
 	a.loadActiveMirror(bot)
+	// Most cases below exercise the floating card; the launch default and
+	// the docked shape are pinned by their own assertions.
+	a.inspector.docked = false
 	a.selectedProjectID = "p1"
 	a.runs = []Run{{
 		ID: "run-wait", ChatID: waiting.meta.ID, Terminal: "t1", Name: "tests",
@@ -178,8 +181,9 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	if bot == nil || bot.meta.ID != "abcdef01" {
 		t.Fatalf("the restored bot chat is not active: %+v", bot)
 	}
-	if !a.git.open || a.inspector.tab != inspectorBoard {
-		t.Fatalf("restored bot chat did not open its board: open=%v tab=%v", a.git.open, a.inspector.tab)
+	if !a.git.open || !a.inspector.docked || a.inspector.tab != inspectorBoard {
+		t.Fatalf("restored bot chat did not open its docked board: open=%v docked=%v tab=%v",
+			a.git.open, a.inspector.docked, a.inspector.tab)
 	}
 
 	other := New("")
@@ -193,14 +197,48 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	}
 }
 
-// TestBotBoardSurvivesBothInspectorShapes pins the board in the docked
-// column as well as the floating card: the same tab, the same rows and the
-// same one-click switch.
-func TestBotBoardSurvivesBothInspectorShapes(t *testing.T) {
+// TestBotBoardSurvivesThreeInspectorStates pins the board in all three rail
+// states: the folded rail, the rail beside the docked column, and the
+// floating card. The same tab, rows and summary survive every switch.
+func TestBotBoardSurvivesThreeInspectorStates(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 	if _, ok := tt.Find("bot board card"); !ok {
 		t.Fatalf("the floating card lost the board: %q", tt.Texts())
 	}
+
+	// State 3: fold the card by clicking its shown board icon. The whole
+	// rail stays, the board content goes, and the board icon can reopen it.
+	if err := tt.Click("rail board"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.git.open {
+		t.Fatal("clicking the shown board did not fold the panel")
+	}
+	if rail, ok := tt.Find("tool rail"); !ok || rail.W != toolRailWidth {
+		t.Fatalf("state 3 rail = %+v", rail)
+	}
+	if _, ok := tt.Find("board row " + waiting.meta.ID); ok {
+		t.Fatalf("state 3 still draws board rows: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("rail board"); !ok {
+		t.Fatalf("state 3 rail lost the board icon: %q", tt.Texts())
+	}
+
+	// Opening again uses the remembered floating shape.
+	if err := tt.Click("rail board"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.git.open || a.inspector.docked || a.inspector.tab != inspectorBoard {
+		t.Fatalf("reopening = open %v docked %v tab %v", a.git.open, a.inspector.docked, a.inspector.tab)
+	}
+	if _, ok := tt.Find("bot board card"); !ok {
+		t.Fatalf("the floating board did not return: %q", tt.Texts())
+	}
+
+	// State 2: the rail's shape button docks the column while keeping the
+	// board open.
 	if err := tt.Click("rail dock"); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +247,7 @@ func TestBotBoardSurvivesBothInspectorShapes(t *testing.T) {
 		t.Fatalf("docking lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
 	}
 	if _, ok := tt.Find("tool card"); ok {
-		t.Fatalf("the docked column still drew the floating card: %q", tt.Texts())
+		t.Fatalf("state 2 still drew the floating card: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("board tab"); !ok {
 		t.Fatalf("the docked tool row has no board tab: %q", tt.Texts())
@@ -220,22 +258,8 @@ func TestBotBoardSurvivesBothInspectorShapes(t *testing.T) {
 	if _, ok := tt.Find("bot board foot"); !ok {
 		t.Fatalf("the docked board lost its summary: %q", tt.Texts())
 	}
-	if err := tt.Click("float inspector"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.inspector.docked || !a.git.open || a.inspector.tab != inspectorBoard {
-		t.Fatalf("floating lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
-	}
-	if _, ok := tt.Find("bot board card"); !ok {
-		t.Fatalf("the floating card did not get the board back: %q", tt.Texts())
-	}
 
 	// The docked tool row selects the board like any other tab.
-	if err := tt.Click("rail dock"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if err := tt.Click("git tab"); err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +276,18 @@ func TestBotBoardSurvivesBothInspectorShapes(t *testing.T) {
 	}
 	if _, ok := tt.Find("board row " + waiting.meta.ID); !ok {
 		t.Fatalf("board tab did not restore the rows: %q", tt.Texts())
+	}
+
+	// Back to state 1 from the rail.
+	if err := tt.Click("rail float"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.docked || !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("floating lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
+	}
+	if _, ok := tt.Find("bot board card"); !ok {
+		t.Fatalf("the floating board did not return: %q", tt.Texts())
 	}
 }
 

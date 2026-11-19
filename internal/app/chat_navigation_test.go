@@ -179,6 +179,7 @@ func TestChatNavigationHairlinesRemainVisible(t *testing.T) {
 
 func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 	a := navigationFixture(18)
+	a.inspector.docked = false
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, sample := range []struct {
 		width, height int

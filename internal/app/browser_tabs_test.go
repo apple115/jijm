@@ -250,6 +250,9 @@ func TestBrowserTabsToolbarTargetsActiveTab(t *testing.T) {
 func TestBrowserTabsDevToolsTargetsActivePane(t *testing.T) {
 	settingsFile(t)
 	a := New("")
+	// The floating card always offers devtools; the docked column only does
+	// when it is wide. This test uses the card.
+	a.inspector.docked = false
 	d0 := &fakeBrowserDevTools{}
 	a.setBrowserPane(d0)
 	a.browserActiveTab().url = "https://one.test/"

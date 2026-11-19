@@ -228,9 +228,6 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	// bar is open. The card's strip is always the same height, so the marks
 	// start under it whether the card shows its panel or not.
 	top := toolRailInset + a.toolRailCardHeight() + toolRailInset
-	if a.inspector.docked {
-		top = toolRailInset + toolRailWidth + toolRailInset
-	}
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}

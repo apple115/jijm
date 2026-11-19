@@ -13,6 +13,7 @@ func TestTerminalWorkspaceNativeFocusResize(t *testing.T) {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorTerminal
+	a.inspector.docked = false
 	a.appendAssistant("preview", "两个 worker 可以同时工作。检查器缩窄时保留主终端，另一连接会释放；worker 本身继续运行。")
 	a.runs = []Run{{ID: "a", Name: "layout-check", Terminal: "t1", ChatID: a.activeChatID}, {ID: "b", Name: "browser-check", Terminal: "t2", ChatID: a.activeChatID}}
 	a.selectedRun = "a"

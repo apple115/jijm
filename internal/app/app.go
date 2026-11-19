@@ -606,13 +606,16 @@ type App struct {
 func New(hcPath string) *App {
 	cwd, _ := os.Getwd()
 	a := &App{
-		hcPath:           hcPath,
-		state:            hc.EmptyState(),
-		selectedIdx:      -1,
-		openCards:        make(map[string]*bool),
-		toolGroups:       make(map[string]bool),
-		fileMore:         make(map[string]bool),
-		sidebarWidth:     defaultSidebarWidth,
+		hcPath:       hcPath,
+		state:        hc.EmptyState(),
+		selectedIdx:  -1,
+		openCards:    make(map[string]*bool),
+		toolGroups:   make(map[string]bool),
+		fileMore:     make(map[string]bool),
+		sidebarWidth: defaultSidebarWidth,
+		// The docked inspector is the launch presentation; the tool rail
+		// folds to itself and remembers a person's choice of card.
+		inspector:        inspectorState{docked: true, width: gitPanelWidth},
 		outputs:          make(map[string]*TerminalOutput),
 		reading:          make(map[string]bool),
 		readKeys:         make(map[string]string),

@@ -248,101 +248,110 @@ const (
 	railFiles
 )
 
-// toolCard is the floating card at the thread's top-right corner: one object
-// whose right edge is the 44 DIP tool strip. Collapsed it is only that strip;
-// expanded it adds the active panel beside it. The card floats above the
-// conversation, so the thread keeps the pane's width, and it takes width from
-// the column only while the pane is wide enough for both.
+// toolRail is the floating tool strip at the thread's top-right corner:
+// chevron, the shape switch, the board on the bot page, and every tool. It
+// is drawn when the inspector is folded, and also beside the docked column,
+// so the person can switch shapes or fold without leaving the conversation.
+func (a *App) toolRail(c *ui.Context) {
+	t := c.Theme()
+	rail := ui.Column(c).Label("tool rail").
+		Absolute().Top(toolRailInset).Right(toolRailInset).
+		Width(toolRailWidth).Gap(6).Padding(7, 0).AlignItems(ui.Center).
+		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border).Radius(12)
+	rail.Children(func() { a.toolRailButtons(c) })
+}
+
+// toolCard is the floating panel: a compact card whose right edge is the same
+// 44 DIP tool strip. It appears only in the floating shape, when the rail's
+// shape button has been switched away from the docked column.
 func (a *App) toolCard(c *ui.Context) {
 	t := c.Theme()
-	open := a.git.open
-	width := toolRailWidth
-	if open {
-		width = toolCardWidth
-	}
 	_, winH := c.Size()
 	maxH := max(float32(120), float32(winH)-bandHeight-2*toolRailInset)
 	card := ui.Row(c).Label("tool card").
 		Absolute().Top(toolRailInset).Right(toolRailInset).
-		Width(width).MaxHeight(maxH).Clip().Radius(12).AlignItems(ui.Start).
+		Width(toolCardWidth).MaxHeight(maxH).Clip().Radius(12).AlignItems(ui.Start).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.06))
 	card.Children(func() {
-		if open {
-			// A workspace page keeps the design's compact floating card and
-			// scrolls inside it. The board instead hugs its strip: the strip
-			// is the card's shortest honest height, and the board's own body
-			// scrolls inside it.
-			height := min(maxH-1, toolCardCompactHeight-1)
-			if a.inspector.tab == inspectorBoard && a.activeBotChat() != nil {
-				height = min(a.toolRailCardHeight(), maxH-1)
-			}
-			ui.Column(c).Label("inspector pane").Grow(1).MinWidth(0).MinHeight(0).Height(height).
-				Children(func() { a.inspectorView(c) })
+		// A workspace page keeps the design's compact floating card and
+		// scrolls inside it. The board instead hugs its strip: the strip is
+		// the card's shortest honest height, and the board's own body
+		// scrolls inside it.
+		height := min(maxH-1, toolCardCompactHeight-1)
+		if a.inspector.tab == inspectorBoard && a.activeBotChat() != nil {
+			height = min(a.toolRailCardHeight(), maxH-1)
 		}
-		a.toolStrip(c, open)
+		ui.Column(c).Label("inspector pane").Grow(1).MinWidth(0).MinHeight(0).Height(height).
+			Children(func() { a.inspectorView(c) })
+		ui.Column(c).Label("tool rail").Width(toolRailWidth).Shrink(0).
+			Gap(6).Padding(7, 0).AlignItems(ui.Center).
+			BorderWidth(0, 0, 0, 0.5).BorderColor(t.Border).
+			Children(func() { a.toolRailButtons(c) })
 	})
 }
 
-// toolStrip is the card's right edge: the chevron, the board on the bot page,
-// and every tool in the order Cmd+1 through Cmd+8 follows. Clicking the tab
-// already shown collapses the card; clicking another opens it there.
-func (a *App) toolStrip(c *ui.Context, open bool) {
-	t := c.Theme()
-	strip := ui.Column(c).Label("tool rail").Width(toolRailWidth).Shrink(0).
-		Gap(6).Padding(7, 0).AlignItems(ui.Center)
-	if open {
-		strip.BorderWidth(0, 0, 0, 0.5).BorderColor(t.Border)
+// toolRailButtons is the strip shared by the folded rail and the floating
+// card. The chevron opens the last tab or folds the panel; the button under
+// it switches between the docked column and the floating card.
+func (a *App) toolRailButtons(c *ui.Context) {
+	chevron, chevronLabel, chevronTip := iconChevronRight, "rail expand", "打开工具面板"
+	if a.git.open {
+		chevron, chevronLabel, chevronTip = iconChevronLeft, "rail collapse", "收起工具面板"
 	}
-	strip.Children(func() {
-		chevron := iconChevronLeft
-		label, tip := "rail collapse", "收起工具卡片"
-		if !open {
-			chevron, label, tip = iconChevronRight, "rail expand", "展开工具卡片"
+	a.railButton(c, chevron, chevronLabel, chevronTip, false, false, func() {
+		if a.git.open {
+			a.toggleGitPanel()
+			return
 		}
-		a.railButton(c, chevron, label, tip, false, false, a.toggleGitPanel)
+		a.openInspector()
+	})
+	if a.inspector.docked {
+		a.railButton(c, iconPanelRight, "rail float", "浮动为卡片", false, false,
+			func() { a.setInspectorDocked(false) })
+	} else {
 		a.railButton(c, iconPanelRight, "rail dock", "停靠到右侧栏", false, false,
 			func() { a.setInspectorDocked(true) })
-		if a.activeBotChat() != nil {
-			a.railButton(c, iconBoard, "rail board", "项目看板",
-				open && a.inspector.tab == inspectorBoard, false,
-				func() { a.railPickTab(inspectorBoard) })
-		}
-		a.railButton(c, iconFile, "rail changes", "更改", a.railActive(railChanges), false,
-			func() { a.railPickGitView(railChanges) })
-		a.railButton(c, iconClock, "rail history", "历史", a.railActive(railHistory), false,
-			func() { a.railPickGitView(railHistory) })
-		available, tip := a.railReviewAvailability()
-		a.railButton(c, iconReview, "rail review", tip, a.railActive(railReview), !available,
-			func() { a.railPickGitView(railReview) })
-		a.railButton(c, iconFolder, "rail files", "文件", a.railActive(railFiles), false,
-			func() { a.railPickGitView(railFiles) })
-		// Every tool is on the card: the set is small enough that hiding
-		// half of it behind an overflow costs more than it saves.
-		for _, tool := range []struct {
-			icon  *ui.SVG
-			label string
-			tip   string
-			tab   inspectorTab
-		}{
-			{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
-			{iconGlobe, "rail tool browser", "浏览器", inspectorBrowser},
-			{iconMonitor, "rail tool computer", "电脑", inspectorComputer},
-			{iconTemplate, "rail tool capabilities", "技能与 MCP（当前聊天或项目）", inspectorCapabilities},
-			{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
-			{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
-		} {
-			tip := tool.tip
-			if tool.tab == inspectorBrowser {
-				if tab := a.browserActiveTab(); tab != nil && tab.err != "" {
-					tip = "浏览器（" + tab.err + "）"
-				}
+	}
+	if a.activeBotChat() != nil {
+		a.railButton(c, iconBoard, "rail board", "项目看板",
+			a.git.open && a.inspector.tab == inspectorBoard, false,
+			func() { a.railPickTab(inspectorBoard) })
+	}
+	a.railButton(c, iconFile, "rail changes", "更改", a.railActive(railChanges), false,
+		func() { a.railPickGitView(railChanges) })
+	a.railButton(c, iconClock, "rail history", "历史", a.railActive(railHistory), false,
+		func() { a.railPickGitView(railHistory) })
+	available, tip := a.railReviewAvailability()
+	a.railButton(c, iconReview, "rail review", tip, a.railActive(railReview), !available,
+		func() { a.railPickGitView(railReview) })
+	a.railButton(c, iconFolder, "rail files", "文件", a.railActive(railFiles), false,
+		func() { a.railPickGitView(railFiles) })
+	// Every tool is on the strip: the set is small enough that hiding half
+	// of it behind an overflow costs more than it saves.
+	for _, tool := range []struct {
+		icon  *ui.SVG
+		label string
+		tip   string
+		tab   inspectorTab
+	}{
+		{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
+		{iconGlobe, "rail tool browser", "浏览器", inspectorBrowser},
+		{iconMonitor, "rail tool computer", "电脑", inspectorComputer},
+		{iconTemplate, "rail tool capabilities", "技能与 MCP（当前聊天或项目）", inspectorCapabilities},
+		{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
+		{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
+	} {
+		tip := tool.tip
+		if tool.tab == inspectorBrowser {
+			if tab := a.browserActiveTab(); tab != nil && tab.err != "" {
+				tip = "浏览器（" + tab.err + "）"
 			}
-			active := open && a.inspector.tab == tool.tab
-			a.railButton(c, tool.icon, tool.label, tip, active, false,
-				func() { a.railPickTab(tool.tab) })
 		}
-	})
+		active := a.git.open && a.inspector.tab == tool.tab
+		a.railButton(c, tool.icon, tool.label, tip, active, false,
+			func() { a.railPickTab(tool.tab) })
+	}
 }
 
 // railPickTab opens a tool in the card, or folds the card when that tool is
@@ -514,9 +523,6 @@ func (a *App) inspectorTabs(c *ui.Context) {
 		a.inspectorTabButton(c, iconMemory, "memory tab", "项目记忆", inspectorMemory, false)
 		a.inspectorTabButton(c, iconGithub, "github tab", "GitHub", inspectorGitHub, false)
 		ui.Spacer(c)
-		iconButton(c, iconPanelRight, "float inspector", "浮动为卡片", false, func() {
-			a.setInspectorDocked(false)
-		})
 		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
 	})
 }
@@ -702,6 +708,20 @@ const (
 	inspectorDividerWidth float32 = 6
 	inspectorTabBarHeight float32 = 34
 )
+
+// openInspector opens the folded panel without changing its tab, so the one
+// button lands on whatever page was last shown.
+func (a *App) openInspector() {
+	if a.git.open {
+		return
+	}
+	a.git.open = true
+	if a.inspector.tab == inspectorGit {
+		a.loadGit()
+		a.loadFiles()
+	}
+	a.refreshInspectorBinding()
+}
 
 // setInspectorDocked picks the inspector's presentation without touching
 // open or tab: the same panel moves between the column and the card.
