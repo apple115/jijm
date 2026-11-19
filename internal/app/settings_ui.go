@@ -1414,22 +1414,16 @@ func (a *App) reconnectHC() {
 	}
 	a.hcReconnecting = true
 
-	// The Terminal and Shell streams are attached to the old daemon. End
-	// them before Close: the new server never created their addresses, so
-	// its Kill/Rm would leak them and its label lookup could never adopt
-	// them. (This is not an app quit: quit leaves terminals for the same
-	// daemon to adopt.) A pending start is cancelled here and its goroutine
-	// ends its own terminal once hc answers. Parked scopes belong to the
-	// old daemon too, so every address is collected.
+	// The Terminal tab and the personal terminals are attached to the old
+	// daemon. End them before Close: the new server never created their
+	// addresses, so its Kill/Rm would leak them and its label lookup could
+	// never adopt them. (This is not an app quit: quit leaves terminals for
+	// the same daemon to adopt.) A pending start is cancelled here and its
+	// goroutine ends its own terminal once hc answers.
 	a.stopTerminal()
-	address := a.clearShell()
-	parked := a.takeParkedShells()
 	starts := append([]*shellStart(nil), a.shell.starts...)
-	addresses := a.takeShellStarts()
-	if address != "" {
-		addresses = append(addresses, address)
-	}
-	addresses = append(addresses, parked...)
+	addresses := a.abandonTerminals()
+	addresses = append(addresses, a.takeShellStarts()...)
 
 	old, oldRPC, ctx := a.hc, a.shellClient(), a.runCtx
 	a.notify("hc 路径已更新，正在重连", false)
@@ -1494,8 +1488,8 @@ func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
 	a.resetChatDocuments()
 	a.resetProjectDocuments()
 	// The new daemon has its own terminals. Until its snapshot replaces
-	// a.state, the old projection must not feed shell adoption.
-	a.shell.stateStale = true
+	// a.state, the old projection must not feed terminal adoption.
+	a.terminals.stale = true
 	a.startHCClient(ctx)
 	a.hcReconnecting = false
 }

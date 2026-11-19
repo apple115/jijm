@@ -611,7 +611,7 @@ const (
 // Split also writes sidebarWidth when dragged, so constrain it each frame.
 func (a *App) constrainSidebar(width float32) {
 	reserved := minChatPaneWidth + 1
-	if a.git.open && !a.shellTabOpen() {
+	if a.git.open {
 		reserved += minInspectorWidth + inspectorDividerWidth
 	}
 	limit := max(0, width-reserved)
@@ -670,9 +670,7 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 	a.registerInspectorShortcuts(c)
 	width, _ := c.Size()
 	width -= a.sidebarWidth + 1
-	// The expanded local terminal takes the whole column, so the inspector
-	// it hides must not narrow it.
-	if a.git.open && !a.shellTabOpen() {
+	if a.git.open {
 		width -= a.inspectorWidth(c) + inspectorDividerWidth
 	}
 	return max(0, width)
@@ -686,7 +684,7 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 // inside the conversation column.
 func (a *App) chatColumnWidth(c *ui.Context) float32 {
 	width := a.chatPaneWidth(c)
-	if a.activeBotChat() != nil && !a.shellTabOpen() {
+	if a.activeBotChat() != nil {
 		width -= botBoardPaneWidth + 1
 	}
 	return max(0, min(chatContentWidth, width-2*chatMessagePadding))

@@ -565,10 +565,6 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 			queueSettings(func(s *settingsState) { s.SelectedProject = "" })
 		}
 	}
-	// A project path change moves the shell target, and a removed project
-	// moves the active chat back to its chat scope. Neither may retarget the
-	// running terminal, so the previous scope's shell is parked here.
-	a.syncShellScope()
 	a.syncOrchestratorProject()
 	a.syncGitPanel()
 	a.syncFilesPanel()
@@ -992,7 +988,6 @@ func (a *App) selectProject(id string) {
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
-	a.syncShellScope()
 }
 
 // projectsWithout copies projects without id. It is pure so the delete
@@ -1037,11 +1032,9 @@ func (a *App) deleteProject(id string) {
 	}
 
 	next := projectsWithout(a.projects, id)
-	a.saveProjectsList(next, func() {
-		// The project is gone from the document, so its scope can never be
-		// active again; its parked terminal would otherwise live until quit.
-		a.closeParkedShells(shellScopePrefix("project:" + p.ID + ":" + p.Machine + ":" + p.Path))
-	})
+	// The person's terminals belong to the sidebar, not to a project: deleting
+	// one never ends a running terminal.
+	a.saveProjectsList(next, nil)
 }
 
 // createProject validates the directory on its target machine, then adds

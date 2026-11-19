@@ -9,20 +9,23 @@ import (
 	"jijm/internal/remote"
 )
 
-// The mobile Shell projection mirrors the desktop's "open shell" drawer: its
+// The mobile Shell projection mirrors the desktop's selected terminal: its
 // phase, its target, and the emulator's plain text for the phone. The desktop
 // client attaches to the same screen instead (ShellAttach and the methods after
 // it), so it sees colors, the cursor, the scrollback and full-screen programs
 // rather than a projection. Both travel over the same link: shell.watch stays
 // the state (and the phone's text) projection every host serves.
 
-// ShellState projects the active scope's personal shell for the phone. It runs
-// on the UI thread and only reads in-memory state.
+// ShellState projects the selected personal terminal for the phone. It runs on
+// the UI thread and only reads in-memory state.
 func (a *App) ShellState() remote.ShellStatusResult {
-	s := &a.shell
 	host, cwd := a.shellDisplayTarget()
+	phase := shellIdle
+	if item := a.terminals.selected; item != nil {
+		phase = item.phase
+	}
 	state := "none"
-	switch s.phase {
+	switch phase {
 	case shellStarting:
 		state = "starting"
 	case shellLive:
@@ -39,42 +42,53 @@ func (a *App) ShellState() remote.ShellStatusResult {
 		Status:  a.shellConnectionStatus(),
 		Host:    host,
 		Cwd:     cwd,
-		Running: s.phase == shellLive,
+		Running: phase == shellLive,
 	}
 }
 
 // ShellText is ShellState plus the emulator's plain-text screen. The text is
 // capped at the protocol budget, keeping the tail where the newest output and
-// the prompt are. While the drawer reconnects the last screen is still shown,
-// so it is still what the phone mirrors.
+// the prompt are. While the terminal reconnects the last screen is still
+// shown, so it is still what the phone mirrors.
 func (a *App) ShellText() remote.ShellTextResult {
 	result := remote.ShellTextResult{ShellStatusResult: a.ShellState()}
-	if a.shell.screen != nil {
-		result.Text = truncateUTF8Tail(a.shell.screen.Text(), remote.MaxShellTextBytes)
+	if item := a.terminals.selected; item != nil && item.screen != nil {
+		result.Text = truncateUTF8Tail(item.screen.Text(), remote.MaxShellTextBytes)
 	}
 	result.AtMS = time.Now().UnixMilli()
 	return result
 }
 
-// ShellStart starts or adopts the shell of the desktop's current scope. It is
-// idempotent: a shell already starting, live, exited or failed is left as it
-// is, exactly like opening the drawer again.
+// ShellStart starts or adopts the desktop's selected terminal, opening a
+// default one when the list has no choice yet. It is idempotent: a terminal
+// already starting, live, exited or failed is left as it is, exactly like
+// selecting its row again.
 func (a *App) ShellStart() error {
 	if a.stopping || a.hcReconnecting || a.shellClient() == nil {
 		return remote.ErrNotReady
 	}
-	a.startShell()
+	if item := a.terminals.selected; item != nil {
+		a.openTerminalStream(item)
+		return nil
+	}
+	on, _ := a.terminalDefaultTarget()
+	a.newTerminal(on)
 	return nil
 }
 
-// ShellRestart ends the active scope's shell and starts a fresh one on the
-// current target. The work runs in the background like the drawer's refresh
-// button.
+// ShellRestart ends the selected terminal and starts a fresh one with the same
+// name, machine and directory. The work runs in the background like the page's
+// restart button.
 func (a *App) ShellRestart() error {
 	if a.stopping || a.hcReconnecting || a.shellClient() == nil {
 		return remote.ErrNotReady
 	}
-	a.restartShell()
+	if item := a.terminals.selected; item != nil {
+		a.restartShell(item)
+		return nil
+	}
+	on, _ := a.terminalDefaultTarget()
+	a.newTerminal(on)
 	return nil
 }
 
@@ -82,8 +96,8 @@ func (a *App) ShellRestart() error {
 // keystroke reaches. It is rejected unless the stream is live; a write
 // failure means the stream just dropped and the reconnect path will notice.
 func (a *App) ShellInput(text string, enter bool) error {
-	s := &a.shell
-	if s.phase != shellLive || s.conn == nil {
+	item := a.terminals.selected
+	if item == nil || item.phase != shellLive || item.conn == nil {
 		return remote.ErrNotReady
 	}
 	data := []byte(text)
@@ -93,7 +107,7 @@ func (a *App) ShellInput(text string, enter bool) error {
 	if len(data) == 0 {
 		return nil
 	}
-	if _, err := s.conn.Write(data); err != nil {
+	if _, err := item.conn.Write(data); err != nil {
 		return remote.ErrNotReady
 	}
 	return nil
@@ -125,8 +139,8 @@ var shellKeyBytes = map[string]string{
 // like ctrl+c then enter reaches the program as the same burst a person's
 // keyboard produces.
 func (a *App) ShellKeys(keys []string) error {
-	s := &a.shell
-	if s.phase != shellLive || s.conn == nil {
+	item := a.terminals.selected
+	if item == nil || item.phase != shellLive || item.conn == nil {
 		return remote.ErrNotReady
 	}
 	var data []byte
@@ -140,7 +154,7 @@ func (a *App) ShellKeys(keys []string) error {
 	if len(data) == 0 {
 		return remote.ErrUnsupported
 	}
-	if _, err := s.conn.Write(data); err != nil {
+	if _, err := item.conn.Write(data); err != nil {
 		return remote.ErrNotReady
 	}
 	return nil
@@ -171,12 +185,16 @@ func (a *App) closeShellMirrors() {
 // ShellAttach starts (or starts over) one client's mirror of the host's own
 // shell screen and reports the size it is drawn at. The mirror frames the
 // desktop's emulator as the desktop's own terminal does, so the client sees
-// the same cells. While the desktop drawer is open its view owns the size, so
-// a phone's resize is taken here and the desktop's next layout puts it back;
-// with the drawer closed the phone's size is the screen's.
+// the same cells. While the desktop page is open its view owns the size, so a
+// phone's resize is taken here and the desktop's next layout puts it back;
+// with the page closed the phone's size is the screen's.
 func (a *App) ShellAttach(id string, cols, rows int) (remote.ShellAttachResult, error) {
-	screen := a.shell.screen
-	if screen == nil || a.shell.phase != shellLive {
+	item := a.terminals.selected
+	if item == nil {
+		return remote.ShellAttachResult{}, remote.ErrNotReady
+	}
+	screen := item.screen
+	if screen == nil || item.phase != shellLive {
 		return remote.ShellAttachResult{}, remote.ErrNotReady
 	}
 	mirrorer, ok := screen.(terminalMirrorer)
@@ -219,8 +237,8 @@ func (a *App) ShellFrame(id string) (remote.ShellFrame, bool) {
 		return remote.ShellFrame{}, false
 	}
 	frame := remote.ShellFrame{Data: data, AtMS: time.Now().UnixMilli()}
-	if screen := a.shell.screen; screen != nil {
-		frame.Cols, frame.Rows = screen.Size()
+	if item := a.terminals.selected; item != nil && item.screen != nil {
+		frame.Cols, frame.Rows = item.screen.Size()
 	}
 	return frame, true
 }
@@ -240,8 +258,12 @@ func (a *App) ShellRaw(data []byte) error {
 // out. A size outside the protocol's bounds is refused rather than resizing
 // the desktop's screen to something absurd.
 func (a *App) ShellResize(cols, rows int) error {
-	screen := a.shell.screen
-	if screen == nil || a.shell.phase != shellLive {
+	item := a.terminals.selected
+	if item == nil {
+		return remote.ErrNotReady
+	}
+	screen := item.screen
+	if screen == nil || item.phase != shellLive {
 		return remote.ErrNotReady
 	}
 	if cols <= 0 || rows <= 0 || cols > remote.MaxShellCols || rows > remote.MaxShellRows {

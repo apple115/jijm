@@ -2220,6 +2220,19 @@ type settingsState struct {
 	GitHubRecent []string `json:"github_recent,omitempty"`
 	// GitHubChatRepo maps a chat id to the repository it last showed.
 	GitHubChatRepo map[string]string `json:"github_chat_repo,omitempty"`
+
+	// TerminalNames remembers a personal terminal's display name. hc has no
+	// call that updates a terminal's labels, so a rename lives on this
+	// machine, keyed by hc address. The label it was renamed from is kept as
+	// the guard: hc reuses addresses, and a record whose label no longer
+	// matches the terminal belongs to a different one.
+	TerminalNames map[string]settingsTerminalName `json:"terminal_names,omitempty"`
+}
+
+// settingsTerminalName is one persisted terminal rename.
+type settingsTerminalName struct {
+	Label string `json:"label,omitempty"`
+	Name  string `json:"name,omitempty"`
 }
 
 // settingsBrowserTab is one persisted Browser tab. Owner is empty for tabs

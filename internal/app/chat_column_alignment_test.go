@@ -150,21 +150,21 @@ func TestComposerKeepsABottomGap(t *testing.T) {
 		}
 	}
 
-	// A host-bound chat draws its shell row under the composer; the composer
-	// still keeps the inset from the row that now owns the bottom edge.
+	// A host-bound chat has no shell row under its composer any more: the
+	// person's terminals live in the sidebar, so the composer keeps the
+	// window's bottom edge itself.
 	chat.meta.HostID = "hosty"
 	chat.meta.Host = "hosty"
-	tt := ui.NewTester(a.View, 1100, 720)
-	tt.Frame()
-	composer, ok := tt.Find("composer")
+	remote := ui.NewTester(a.View, 1100, 720)
+	remote.Frame()
+	composer, ok := remote.Find("composer")
 	if !ok {
-		t.Fatalf("remote composer missing: %q", tt.Texts())
+		t.Fatalf("remote composer missing: %q", remote.Texts())
 	}
-	shell, ok := tt.Find("open shell")
-	if !ok {
-		t.Fatalf("remote host shell row missing: %q", tt.Texts())
+	if _, ok := remote.Find("open shell"); ok {
+		t.Fatalf("the remote chat still draws its shell row: %q", remote.Texts())
 	}
-	if gap := shell.Y - (composer.Y + composer.H); gap < composerBottomInset-0.5 {
-		t.Fatalf("remote composer sits %v above the host shell row, want at least %v", gap, composerBottomInset)
+	if gap := float32(720) - (composer.Y + composer.H); gap < composerBottomInset-0.5 {
+		t.Fatalf("remote composer sits %v from the bottom edge, want at least %v", gap, composerBottomInset)
 	}
 }

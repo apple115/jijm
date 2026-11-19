@@ -12,11 +12,11 @@ import (
 // hostTerminalConnector is internal/host's window onto this app's terminals: it
 // names the screen an attachment follows and opens the hc attach stream the
 // local terminal panels have always used. It lives here, not in internal/host,
-// because only the app knows how a personal shell is started and how its hc
+// because only the app knows how a personal terminal is started and how its hc
 // client is reached.
 
 // shellAddressPoll is how often an attachment asks the UI thread whether the
-// personal shell has an address yet. The shell starts in the background, so the
+// personal terminal has an address yet. It starts in the background, so the
 // wait is bounded by the caller's context, not by a fixed timeout.
 const shellAddressPoll = 10 * time.Millisecond
 
@@ -25,8 +25,8 @@ type hostTerminalConnector struct {
 }
 
 // TerminalAddress resolves the screen one attachment follows. An empty RunID
-// is the personal shell of the active scope: it is started when it is not
-// running and the attachment follows the same address the 本地 tab attaches.
+// is the personal terminal on view in the sidebar: it is started when the list
+// has none, and the attachment follows that row's address.
 func (c hostTerminalConnector) TerminalAddress(ctx context.Context, target host.ProjectRef) (string, error) {
 	if c.app == nil {
 		return "", host.ErrNotReady
@@ -83,8 +83,8 @@ func (a *App) runTerminalAddress(ctx context.Context, runID string) (string, err
 	}
 }
 
-// shellTerminalAddress starts (or adopts) the active scope's personal shell and
-// waits for the address the 本地 tab attaches to. A shell that failed or exited
+// shellTerminalAddress starts (or adopts) the personal terminal a phone
+// attaches to and waits for its hc address. A terminal that failed or exited
 // is reported instead of waited on: the attachment has no screen to follow.
 func (a *App) shellTerminalAddress(ctx context.Context) (string, error) {
 	ticker := time.NewTicker(shellAddressPoll)
@@ -97,25 +97,27 @@ func (a *App) shellTerminalAddress(ctx context.Context) (string, error) {
 		}
 		ch := make(chan answer, 1)
 		a.submit(func() {
-			s := &a.shell
-			switch s.phase {
-			case shellIdle:
-				// Opening the drawer starts a shell; an attachment to the
-				// personal shell is the same request.
+			item := a.terminals.selected
+			switch {
+			case item == nil:
+				// The phone's attachment is the same request as opening a
+				// terminal: start the default one and attach to it.
 				if a.stopping || a.hcReconnecting || a.shellClient() == nil {
 					ch <- answer{reason: errTerminalNoHC.Error(), ready: true}
 					return
 				}
-				a.startShell()
-			case shellFailed:
-				ch <- answer{reason: s.err, ready: true}
+				on, _ := a.terminalDefaultTarget()
+				a.newTerminal(on)
+				item = a.terminals.selected
+			case item.phase == shellFailed:
+				ch <- answer{reason: item.err, ready: true}
 				return
-			case shellExited:
+			case item.phase == shellExited:
 				ch <- answer{reason: a.shellConnectionStatus(), ready: true}
 				return
 			}
-			if s.phase == shellLive && s.address != "" {
-				ch <- answer{address: s.address, ready: true}
+			if item != nil && item.phase == shellLive && item.address != "" {
+				ch <- answer{address: item.address, ready: true}
 				return
 			}
 			ch <- answer{}
@@ -138,15 +140,14 @@ func (a *App) shellTerminalAddress(ctx context.Context) (string, error) {
 }
 
 // localTerminalHost is this machine's terminal host: the same hc attach path
-// and shell the local panels drive.
+// the local panels drive.
 func (a *App) localTerminalHost() *host.LocalHost {
 	return host.NewLocalHost("local", nil, nil, host.Caps{}).
 		WithTerminal(hostTerminalConnector{app: a})
 }
 
-// remoteTerminalHost is one live link's host for terminal attachments. The
-// drawer and the Terminal tab share it, so a run screen and the personal shell
-// arrive through the same interface.
+// remoteTerminalHost is one live link's host for terminal attachments: the
+// Terminal tab attaches a run's screen through it.
 func (a *App) remoteTerminalHost(l *remoteChatLink) host.Host {
 	return host.NewRemoteHost(a.remoteChatHostLabel(a.active()), l, l.Caps())
 }

@@ -19,8 +19,8 @@ import (
 // host.Terminal().Attach and draws it as a real terminal: the host frames its
 // own screen with terminal.Mirror and the client's emulator shows the same
 // cells, with the keyboard written back to the run's pty and the size it lays
-// out as the attachment's Resize. A chat with no run follows the host's
-// personal shell instead, through the same Conn and the same view.
+// out as the attachment's Resize. A chat with no run shows the one state that
+// says so; the person's own terminals live in the sidebar's 终端 section.
 //
 // There is no plain-text projection for a run terminal any more. An older host
 // shows the one upgrade state; a same-version host without the Terminal domain
@@ -176,12 +176,10 @@ func (a *App) remoteRunID(l *remoteChatLink, c *chatState) string {
 }
 
 // syncRemoteLivePanels follows the active chat's live projections for the
-// Terminal tab and the Shell drawer. The chat column builds the shell entry
-// every frame, so this is where a reconnect, a run change or a closed tab is
-// noticed without a timer.
+// Terminal tab. The inspector builds it every frame while it shows, so this is
+// where a reconnect, a run change or a closed tab is noticed without a timer.
 func (a *App) syncRemoteLivePanels() {
 	a.syncRemoteTerminal()
-	a.syncRemoteShell()
 }
 
 // syncRemoteTerminal attaches the newest run of the active remote chat while
@@ -334,35 +332,12 @@ func (a *App) retryRemoteTerminal() {
 
 // remoteTerminalPanelView is the Terminal tab for a remote chat: a head that
 // names the host and run, then the attached terminal or the state its link is
-// in. A chat with no run follows the host's personal shell instead, so the tab
-// stays usable rather than claiming there is no terminal.
+// in. A run's terminal is the tab's only subject; the person's own terminals
+// live in the sidebar's 终端 section instead.
 func (a *App) remoteTerminalPanelView(c *ui.Context) {
 	a.syncRemoteTerminal()
-	a.syncRemoteShell()
-	if a.remoteTerminalHostShell() {
-		if !a.shell.remote.live {
-			// The tab is the person's way into this shell; take the keyboard
-			// once its screen arrives.
-			a.shell.remote.vtWantFocus = true
-		}
-		a.remoteTerminalShellHead(c)
-		a.remoteShellBody(c)
-		return
-	}
 	a.remoteTerminalHead(c)
 	a.remoteTerminalBody(c)
-}
-
-// remoteTerminalHostShell reports whether the Terminal tab falls back to the
-// host's personal shell: the link is online and the chat has no run to
-// follow. Until the link delivers its first projection no run is claimed, so
-// the tab waits rather than switching terminals.
-func (a *App) remoteTerminalHostShell() bool {
-	l := a.remoteChatLink()
-	if l == nil || l.State() != remoteChatOnline || !l.projected() {
-		return false
-	}
-	return a.remoteTerminalRunID(l) == ""
 }
 
 func (a *App) remoteTerminalHead(c *ui.Context) {
@@ -399,40 +374,14 @@ func (a *App) remoteTerminalStatusGlyph(c *ui.Context) {
 	}
 }
 
-// remoteTerminalShellHead heads the host shell the Terminal tab falls back
-// to: the host, the shell's own state, and the controls that restart it.
-func (a *App) remoteTerminalShellHead(c *ui.Context) {
+// remoteShellState is a remote terminal surface's one disabled state: a
+// title, the reason and the icon that names it.
+func (a *App) remoteShellState(c *ui.Context, icon *ui.SVG, title, reason string) {
 	t := c.Theme()
-	st := &a.shell.remote
-	hostName := a.remoteChatHostLabel(a.active())
-	status := a.remoteShellStatusText()
-	ui.Row(c).Label("remote terminal header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
-		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconPrompt).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, hostName).FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().MaxWidth(150).
-			Label("remote terminal host " + hostName)
-		if st.status.Cwd != "" {
-			terminalChip(c, st.status.Cwd)
-		}
-		ui.Text(c, status).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().Tooltip(status)
-		ui.Spacer(c)
-		if st.watching && a.remoteShellCanStart() {
-			b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label("start remote shell").
-				Tooltip("在 " + hostName + " 上启动 Shell")
-			b.BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
-			if b.Hovered() {
-				b.Background(t.SurfaceHover)
-			}
-			b.Children(func() {
-				ui.Text(c, "启动").FontSize(textSize(textInterface, 0)).TextColor(t.Accent)
-			})
-			if b.Clicked() {
-				a.startRemoteShell()
-			}
-		}
-		iconButton(c, iconRefresh, "restart shell", "重启远端 Shell", !st.watching,
-			a.restartRemoteShell)
-		iconButton(c, iconEsc, "close terminal", "收起检查器", false, a.toggleGitPanel)
+	ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
+		ui.Icon(c, icon).FontSize(22).TextColor(t.TextMuted).Label("remote terminal state").Tooltip(reason)
+		ui.Text(c, title).FontSize(13).TextColor(t.Text).Tooltip(reason)
+		ui.Text(c, reason).FontSize(12).TextColor(t.TextMuted).SingleLine().MaxWidth(360).Tooltip(reason)
 	})
 }
 
@@ -469,10 +418,10 @@ func (a *App) remoteTerminalBody(c *ui.Context) {
 		return
 	}
 	if st.runID == "" {
-		ui.Column(c).Grow(1).Center().Gap(6).Padding(0, 24).Children(func() {
-			a.spinner(c, "remote terminal", t.TextMuted)
-			ui.Text(c, "正在读取 "+hostName+" 的终端").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		})
+		// No worker runs in this chat yet; the tab waits for one instead of
+		// claiming there is no terminal at all.
+		a.remoteShellState(c, iconTerminal, "还没有运行中的 worker",
+			"这个会话开始工作后，这里会显示它的终端")
 		return
 	}
 	if st.vtErr != "" {

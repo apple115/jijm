@@ -986,7 +986,6 @@ func newRemotePanelTestFixture(t *testing.T, addr ...string) *remotePanelTestFix
 			// The drawer and the Terminal tab hold real terminals and a
 			// host-side mirror; a test that never closed them leaves both here.
 			f.app.stopRemoteTerminal()
-			f.app.stopRemoteShell()
 			a.stopRemoteChatLinks()
 		})
 		cancel()

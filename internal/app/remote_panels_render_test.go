@@ -180,31 +180,6 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 		captureFramePNG(t, outDir, "remote-computer.png", tt)
 	})
 
-	t.Run("shell", func(t *testing.T) {
-		f := newRemotePanelTestFixture(t)
-		f.backend.setShell(connectedShell())
-		f.backend.startShellVT(t)
-		f.online()
-
-		tt := f.shellTree()
-		f.openRemoteShell(tt) // this frames the entry, opens the drawer, and waits for the host's screen
-		f.backend.vtFeed("$ whoami\r\nstudio\r\n$ ")
-		f.waitRemoteShellVT(tt, "the host's screen in the rendered drawer", func() bool {
-			vt := f.app.shell.remote.vt
-			return vt != nil && vt.term != nil && strings.Contains(vt.term.Text(), "whoami")
-		})
-		f.ui.do(t, tt.Frame)
-		if _, ok := tt.Find("Terminal"); !ok {
-			t.Fatalf("the rendered remote Shell drawer draws no terminal: %q", tt.Texts())
-		}
-		for _, want := range []string{"studio", "/work"} {
-			if !tt.HasText(want) {
-				t.Fatalf("the rendered remote Shell drawer does not show %q: %q", want, tt.Texts())
-			}
-		}
-		captureRenderEvidence(t, outDir, "remote-shell.png", tt)
-	})
-
 	for _, tc := range []struct {
 		name string
 		tab  inspectorTab

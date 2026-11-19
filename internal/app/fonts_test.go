@@ -258,7 +258,10 @@ func TestFontTerminalKeepsShellAndBothWorkerStreams(t *testing.T) {
 		conns = append(conns, conn)
 		conn.feed(fmt.Sprintf("history-%d 中文\r\n$ ", i))
 	}
-	a.shell.screen, a.shell.conn, a.shell.phase = screens[0], conns[0], shellLive
+	shellItem := &terminalItem{address: "test0", name: "终端 1", phase: shellLive}
+	shellItem.screen, shellItem.conn = screens[0], conns[0]
+	a.terminals.items = []*terminalItem{shellItem}
+	a.terminals.selected = shellItem
 	a.terminal.screen, a.terminal.conn, a.terminal.phase = screens[1], conns[1], terminalLive
 	a.terminalWorkspace.second.screen, a.terminalWorkspace.second.conn, a.terminalWorkspace.second.phase = screens[2], conns[2], terminalLive
 	for i, screen := range screens {
@@ -273,7 +276,7 @@ func TestFontTerminalKeepsShellAndBothWorkerStreams(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		a.applyTheme(c)
 		ui.Column(c).Fill().Children(func() {
-			ui.Column(c).Height(170).Label("font shell").Children(func() { a.shellScreen(c, false) })
+			ui.Column(c).Height(170).Label("font shell").Children(func() { a.terminalScreenView(c, shellItem, false) })
 			ui.Column(c).Height(170).Children(func() { a.terminalPaneView(c, &a.terminal) })
 			ui.Column(c).Height(170).Children(func() { a.terminalPaneView(c, &a.terminalWorkspace.second) })
 		})
@@ -308,7 +311,7 @@ func TestFontTerminalKeepsShellAndBothWorkerStreams(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if a.shell.screen != screens[0] || a.terminal.screen != screens[1] || a.terminalWorkspace.second.screen != screens[2] {
+	if shellItem.screen != screens[0] || a.terminal.screen != screens[1] || a.terminalWorkspace.second.screen != screens[2] {
 		t.Fatal("font change replaced an emulator")
 	}
 	a.applySettingsFont(fontTerminal, "")

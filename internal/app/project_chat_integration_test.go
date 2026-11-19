@@ -14,11 +14,11 @@ func TestProjectChatSwitchDoesNotCarryPreviousWorkerFiles(t *testing.T) {
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	terminal, shell := newFakeTermConn("machine-a/t1", 80, 24), newFakeTermConn("personal", 80, 24)
 	a.terminal.conn, a.terminal.phase, a.terminal.runID = terminal, terminalLive, "worker-a"
-	// The personal shell belongs to A's scope. Switching projects detaches
-	// its local stream but parks the terminal in hc instead of ending it.
-	scopeA := "project:" + a.projects[0].ID + ":" + a.projects[0].Machine + ":" + a.projects[0].Path
-	a.shell.conn, a.shell.phase, a.shell.address = shell, shellLive, "machine-a/personal"
-	a.shell.scope = shellScopeOf(scopeA, a.projects[0].Machine, a.projects[0].Path)
+	// The person's terminal belongs to the sidebar, not to a project: a
+	// project switch leaves it running, stream and all.
+	personal := &terminalItem{address: "machine-a/personal", name: "终端 1", host: "machine-a", phase: shellLive}
+	personal.conn = shell
+	a.terminals.items = []*terminalItem{personal}
 	t.Cleanup(func() { _ = terminal.Close(); _ = shell.Close() })
 
 	a.selectProject("project-b")
@@ -32,12 +32,8 @@ func TestProjectChatSwitchDoesNotCarryPreviousWorkerFiles(t *testing.T) {
 	if a.selectedRun != "" || a.pendingSelect != "" || !terminal.isClosed() || len(a.runs) != 1 {
 		t.Fatal("switch must clear only the old worker UI and attach, preserving the worker")
 	}
-	if !shell.isClosed() {
-		t.Fatal("the personal shell's A stream stayed attached under B")
-	}
-	if p, ok := a.shell.parked[shellScopeOf(scopeA, a.projects[0].Machine, a.projects[0].Path)]; !ok ||
-		p.address != "machine-a/personal" || p.phase != shellLive {
-		t.Fatalf("switch did not park the personal shell: %+v ok=%v", p, ok)
+	if shell.isClosed() || len(a.terminals.items) != 1 || personal.phase != shellLive {
+		t.Fatal("a project switch touched the person's terminal")
 	}
 	a.syncSelection()
 	if a.selectedRun != "" {

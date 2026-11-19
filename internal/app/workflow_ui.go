@@ -20,9 +20,10 @@ const (
 	// maxProjectNameRunes is the same limit for a project name.
 	maxProjectNameRunes = 64
 
-	renameChatKind    = "chat"
-	renameProjectKind = "project"
-	renameBotKind     = "bot"
+	renameChatKind     = "chat"
+	renameProjectKind  = "project"
+	renameTerminalKind = "terminal"
+	renameBotKind      = "bot"
 
 	deleteChatKind    = "chat"
 	deleteProjectKind = "project"
@@ -313,6 +314,8 @@ func (a *App) renameLimit() int {
 		return maxProjectNameRunes
 	case renameBotKind:
 		return botNameMaxRunes
+	case renameTerminalKind:
+		return maxTerminalNameRunes
 	}
 	return maxChatTitleRunes
 }
@@ -350,6 +353,10 @@ func (a *App) confirmRename() {
 	case renameBotKind:
 		if _, err := a.RenameBotByID(d.projectID, d.id, name); err != nil {
 			d.err = err.Error()
+			return
+		}
+	case renameTerminalKind:
+		if !a.renameTerminal(d.id, name) {
 			return
 		}
 	default:

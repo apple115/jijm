@@ -46,9 +46,13 @@ func TestWorkerLineSitsAboveTheComposer(t *testing.T) {
 	if _, ok := tt.Find("open shell"); ok {
 		t.Fatalf("a local chat still draws the old shell entry: %q", tt.Texts())
 	}
-	tab, ok := tt.Find("local terminal tab idle")
-	if !ok || tab.Y >= composer.Y {
-		t.Fatalf("the local terminal tab is not in the header: %q", tt.Texts())
+	// The personal terminal moved to the sidebar, so the chat header holds
+	// no tab for it and the composer still owns the bottom edge.
+	if _, ok := tt.Find("local terminal tab idle"); ok {
+		t.Fatalf("the chat header still draws the old terminal tab: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("chat header tabs"); ok {
+		t.Fatalf("the chat header still draws its old tab pair: %q", tt.Texts())
 	}
 	if !tt.HasText("3 个 worker") {
 		t.Fatalf("worker count missing: %q", tt.Texts())

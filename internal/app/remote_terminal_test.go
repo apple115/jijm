@@ -356,44 +356,6 @@ func TestRemoteTerminalMissingDomainDisablesTheTab(t *testing.T) {
 	}
 }
 
-// TestRemoteTerminalTabFallsBackToTheHostShell: a remote chat with no run
-// still gets a usable Terminal tab. It attaches the host's personal shell,
-// draws it as a real terminal, takes the keyboard and writes the typed bytes
-// to the host's pty, with no local shell and no run attachment.
-func TestRemoteTerminalTabFallsBackToTheHostShell(t *testing.T) {
-	f := newRemotePanelTestFixture(t)
-	f.backend.setShell(connectedShell())
-	f.backend.startShellVT(t)
-	f.online()
-	f.openRemoteTerminal()
-
-	tt := f.remoteTerminalTabTree()
-	f.ui.do(t, tt.Frame)
-	f.waitRemoteShellLive()
-	f.backend.vtFeed("$ ")
-	f.waitRemoteShellVT(tt, "the host shell's terminal in the tab", func() bool {
-		vt := f.app.shell.remote.vt
-		return vt != nil && vt.term != nil
-	})
-	f.ui.do(t, tt.Frame)
-	if _, ok := tt.Find("Terminal"); !ok {
-		t.Fatalf("the terminal tab does not draw the host shell: %v", tt.Texts())
-	}
-	if got := len(f.backend.watchedRuns()); got != 0 {
-		t.Fatalf("the chat has no run but the tab watched %d", got)
-	}
-
-	f.shellType(tt, "ls")
-	waitFor(t, "the typed text at the host's pty", 10*time.Second, func() bool {
-		return bytes.Contains(bytes.Join(f.backend.vtRaw(), nil), []byte("ls"))
-	})
-	var phase shellPhase
-	f.ui.do(t, func() { phase = f.app.shell.phase })
-	if phase != shellIdle {
-		t.Fatalf("the terminal tab started a local shell: %v", phase)
-	}
-}
-
 // TestRemoteTerminalTabShowsTheChatHostStatus: with the link down the tab
 // says connecting while it retries and offline with the error only after a
 // real failure; it never flips the two.

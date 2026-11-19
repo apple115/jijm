@@ -35,9 +35,9 @@ func (h *shellHarness) hostTerminalAttach(t *testing.T, ref host.ProjectRef, col
 }
 
 // TestLocalTerminalHostAttachesThePersonalShell is the local half of the
-// interface: an attachment with no run id starts (or adopts) the same shell the
-// 本地 tab draws, follows the same hc address, carries the size it asked for,
-// and writes what the terminal produces to that pty.
+// interface: an attachment with no run id starts (or adopts) the same personal
+// terminal the sidebar lists, follows the same hc address, carries the size it
+// asked for, and writes what the terminal produces to that pty.
 func TestLocalTerminalHostAttachesThePersonalShell(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -50,15 +50,18 @@ func TestLocalTerminalHostAttachesThePersonalShell(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	defer conn.Close()
-	h.waitFor("the personal shell to go live", func() bool { return a.shell.phase == shellLive })
+	h.waitFor("the personal terminal to go live", func() bool {
+		item := a.terminals.selected
+		return item != nil && item.phase == shellLive
+	})
 
 	calls := h.attachCalls()
 	if len(calls) == 0 {
 		t.Fatal("the attach never reached hc")
 	}
 	last := calls[len(calls)-1]
-	if last.address != a.shell.address {
-		t.Fatalf("the attachment used %q, the 本地 tab uses %q", last.address, a.shell.address)
+	if item := a.terminals.selected; item == nil || last.address != item.address {
+		t.Fatalf("the attachment used %q, the sidebar terminal uses %+v", last.address, item)
 	}
 	if last.opts.Cols != 90 || last.opts.Rows != 30 {
 		t.Fatalf("attach size = %dx%d, want 90x30", last.opts.Cols, last.opts.Rows)
@@ -136,7 +139,7 @@ func TestLocalTerminalHostAttachesOneRun(t *testing.T) {
 	if got := calls[len(calls)-1].address; got != "t7" {
 		t.Fatalf("the run attachment used %q, want t7", got)
 	}
-	if a.shell.phase != shellIdle {
-		t.Fatalf("attaching a run started the personal shell: phase %v", a.shell.phase)
+	if item := a.terminals.selected; item != nil {
+		t.Fatalf("attaching a run started a personal terminal: %+v", item)
 	}
 }

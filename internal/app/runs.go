@@ -74,9 +74,10 @@ func runsFrom(s hc.State) []Run {
 	byID := make(map[string]Run)
 	for _, addr := range s.Addresses() {
 		t := s.Terminals[addr]
-		// The Shell tab's own terminal is not a run: it stays out of the
-		// sidebar, its cards and its notifications.
-		if t.Labels[shellLabel] == "1" {
+		// The person's own terminals are not runs: they stay out of the
+		// sidebar's run rows, the run cards and the notifications. A
+		// terminal an earlier build started as a chat shell is one of them.
+		if t.Labels[terminalLabel] == "1" || t.Labels[shellLabel] == "1" {
 			continue
 		}
 		id := strings.TrimSpace(t.Labels["jijm.run"])

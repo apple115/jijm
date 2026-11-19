@@ -309,6 +309,11 @@ func (a *App) projectChatsPane(c *ui.Context) {
 			ui.Text(c, text).Label(label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).
 				Padding(2, 8, 6, 8)
 		}
+		// The 终端 section closes the list, after projects and chats: it is
+		// the person's own workspace, not a chat's, so it never belongs to a
+		// group above it.
+		hairline(c, t.SurfacePressed, false).Margin(6, 0, 6, 0).Label("terminals section rule")
+		a.sidebarTerminalsSection(c)
 	})
 }
 

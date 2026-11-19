@@ -95,9 +95,9 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.chatList = c.list
 	a.resetChatList()
 	a.syncChatSelection()
-	// The personal shell follows the active chat/project; the previous
-	// scope's terminal stays alive in hc.
-	a.syncShellScope()
+	// Choosing a chat returns to its page. The terminal stays running; only
+	// its page and stream close.
+	a.leaveTerminalPage()
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneChatRowState()
 	if a.localDocs != nil {
@@ -541,7 +541,6 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 		// written so the first sync routes the chat document correctly.
 		a.bindNewChatHost(c, legacyProject, "")
 		a.saveChats()
-		a.syncShellScope()
 	}
 	// A project chosen while loading may have made another chat active.
 	// The legacy session belongs only to the original startup chat.
@@ -732,6 +731,9 @@ func (a *App) selectChat(id string) {
 	if a.archive.open {
 		a.closeArchive()
 	}
+	// Choosing the conversation returns from the terminal page too, even
+	// when it is already the active chat: the page is not a chat.
+	a.leaveTerminalPage()
 	if c.meta.ID == a.activeChatID {
 		return
 	}
@@ -1110,10 +1112,8 @@ func (a *App) deleteChat(id string) {
 	} else {
 		a.mirrorActive(a.active())
 	}
-	// A deleted chat without a project owned a shell that no future scope
-	// can reach. Project shells are shared with the project's other chats
-	// and stay parked.
-	a.closeParkedShells(shellScopePrefix("chat:" + id))
+	// The person's terminals belong to the sidebar, not to a chat: deleting a
+	// conversation never ends one.
 	a.pruneChatRowState()
 	a.saveChats()
 }

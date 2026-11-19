@@ -120,7 +120,9 @@ func (a *App) applyTerminalFont(screen terminalScreen, applied *terminalFontStat
 // applyTheme calls it each frame; the state comparison makes that a no-op
 // until the setting changes.
 func (a *App) applyTerminalFontSizes() {
-	a.applyTerminalFont(a.shell.screen, &a.shell.font)
+	if item := a.terminals.selected; item != nil {
+		a.applyTerminalFont(item.screen, &a.shell.font)
+	}
 	a.applyTerminalFont(a.terminal.screen, &a.terminal.font)
 	a.applyTerminalFont(a.terminalWorkspace.second.screen, &a.terminalWorkspace.second.font)
 }

@@ -328,10 +328,11 @@ type App struct {
 	// tab's live stream, files is the Files tab's own projection, browser
 	// is the window's WebViews, computer mirrors one window of this Mac,
 	// projectMemory is the Memory tab's read-only projection, github is the
-	// GitHub tab's repository snapshot, and shell is the person's own
-	// terminal (inspector.go, terminal_panel.go, files_panel.go,
+	// GitHub tab's repository snapshot, terminals is the person's own
+	// terminals (the sidebar list and its page), and shell is what those
+	// terminals share (inspector.go, terminal_panel.go, files_panel.go,
 	// browser_panel.go, computer_panel.go, project_memory_panel.go,
-	// github_panel.go, shell.go).
+	// github_panel.go, terminals.go, shell.go).
 	inspector         inspectorState
 	terminal          terminalPanelState
 	terminalWorkspace terminalWorkspaceState
@@ -347,7 +348,8 @@ type App struct {
 	// mobileComputer is the phone's frame encoder and pending-frame handoff
 	// (mobile_computer.go). It shares computer's Manager.
 	mobileComputer mobileComputer
-	shell          shellPanelState
+	terminals      terminalsState
+	shell          shellRuntime
 	// runTerminals are the screens this Mac streams to paired clients'
 	// run-terminal attachments, keyed by connection and run
 	// (mobile_runterm.go).
@@ -991,11 +993,11 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 	// A snapshot is a baseline for parked waits: one that already ended is
 	// not replayed, while a live one still wakes on its own event.
 	a.seedParkWakes()
-	// This snapshot belongs to the current client; a shell left by an
-	// earlier jijm run may now be adoptable by its scope label.
-	a.shell.stateStale = false
+	// This snapshot belongs to the current client; terminals left by an
+	// earlier jijm run may now be adopted from its label row.
+	a.terminals.stale = false
 	a.refresh()
-	a.syncShellScope()
+	a.syncTerminals()
 	a.watchNotifications(s.Reconnected)
 	a.applyNotificationTarget()
 	if s.Reconnected {
@@ -1041,6 +1043,9 @@ func (a *App) refresh() {
 	a.syncSelection()
 	a.syncOutput()
 	a.syncHostPanelsForActive()
+	// Terminal rows follow hc's projection, and a terminal an earlier launch
+	// left running is adopted here.
+	a.syncTerminals()
 	// A notification click can name a run whose snapshot had not arrived
 	// yet; retry it once the run list is current.
 	a.applyPendingReveal()
@@ -1196,9 +1201,6 @@ func (a *App) selectRun(id string) {
 	delete(a.readKeys, id)
 	a.syncOutput()
 	a.syncHostPanelsForActive()
-	// Without a project the shell follows the selected run; a new target is
-	// a different shell, not a retargeted one.
-	a.syncShellScope()
 }
 
 // selected returns the run the chat is following.

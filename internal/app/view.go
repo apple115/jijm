@@ -41,6 +41,11 @@ func (a *App) View(c *ui.Context) {
 	// claimed by an editor, a prompt, or the inspector.
 	c.OnShortcut(ui.Cmd, ui.KeyK, func() { a.sidebarView().filterFocus = true })
 	c.OnShortcut(ui.Cmd, ui.KeyN, a.newChatOrDeny)
+	// Cmd+T opens a new terminal on the default machine; the terminal page
+	// takes the same chord from inside a terminal, as every Command key on
+	// macOS goes to the app's shortcuts before the program. Escape is never
+	// claimed here, so the terminal's own Escape reaches it.
+	c.OnShortcut(ui.Cmd, ui.KeyT, a.newTerminalKey)
 	// The older chord keeps working for anyone used to it.
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyN, a.newChat)
 	// A waiting prompt gets direct keys, so answering it never requires
@@ -244,23 +249,22 @@ func (a *App) chatArea(c *ui.Context) {
 		chat.composer.questionComposing = false
 	}
 	ui.Row(c).FillWidth().FillHeight().Children(func() {
+		if a.terminalPageOpen() {
+			// The selected terminal owns the whole column, like the bot page
+			// owns the conversation: no chat header, no inspector.
+			a.terminalPageView(c)
+			return
+		}
 		// The chat and the tool pane start at the window's top edge: each
 		// column draws its own 36 DIP header, so the three top rows line up.
 		ui.Column(c).Label("chat pane").Grow(1).MinWidth(0).FillHeight().Clip().Children(func() {
 			a.chatHeader(c)
-			// The header tab owns the column's content: an expanded local
-			// terminal replaces the thread, the composer and the shell rows.
-			a.syncShellSurface()
-			if a.shellTabOpen() {
-				a.shellTabView(c)
-			} else {
-				a.chatColumnContent(c)
-			}
+			a.chatColumnContent(c)
 		})
 		// The terminal takes the full chat-column width, so the inspector
 		// steps aside while it is expanded and returns on collapse. Its
 		// state is untouched, so it comes back exactly as it was.
-		if a.git.open && !a.shellTabOpen() {
+		if a.git.open {
 			a.inspectorDivider(c)
 			a.inspectorView(c)
 		}
@@ -294,9 +298,9 @@ func (a *App) chatColumnContent(c *ui.Context) {
 }
 
 // conversationColumn is everything below the header for one chat: the thread
-// with its tool rail, the pending and outbox strips, the worker line, the
-// composer and the local shell's rows. The normal chat path and the bot page
-// share it, so the bot's conversation cannot drift from any other.
+// with its tool rail, the pending and outbox strips, the worker line and the
+// composer. The normal chat path and the bot page share it, so the bot's
+// conversation cannot drift from any other.
 func (a *App) conversationColumn(c *ui.Context) {
 	// The bot page keeps the same list, rail and strips, but its rows are a
 	// person-to-person chat: aligned bubbles with a sender rhythm, and
@@ -385,8 +389,6 @@ func (a *App) conversationColumn(c *ui.Context) {
 	} else {
 		a.composer(c)
 	}
-	a.shellEntry(c)
-	a.shellDrawerView(c)
 }
 
 // chatHeader is the chat pane's one 36 DIP row: the orchestrator's state,
@@ -412,13 +414,6 @@ func (a *App) chatHeader(c *ui.Context) {
 			}
 			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 				SingleLine().Shrink(1).MaxWidth(230).Tooltip(chat.meta.Title)
-			// The peer tabs follow the title and its divider: 对话 for the
-			// conversation and 本地 for this machine's terminal. A remote
-			// chat keeps its own drawer and shows neither tab.
-			if !a.chatIsRemote(chat) {
-				hairline(c, t.Border, true).Height(14).Width(1).Margin(0, 2).Label("chat title divider")
-				a.chatHeaderTabs(c)
-			}
 			ui.Spacer(c)
 		} else {
 			ui.Spacer(c)
@@ -1346,10 +1341,10 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 	}
 	// Closing the find bar returns the keyboard here, where a person goes
 	// back to typing their turn.
-	if a.chatSearch.restoreComposer || a.shell.restoreComposer {
+	if a.chatSearch.restoreComposer || a.terminals.restoreComposer {
 		in.Focus()
 		a.chatSearch.restoreComposer = false
-		a.shell.restoreComposer = false
+		a.terminals.restoreComposer = false
 	}
 	// A paste carrying a picture attaches it instead of typing it.
 	// OnPaste is the hook Cmd+V reaches on every platform: macOS's Edit

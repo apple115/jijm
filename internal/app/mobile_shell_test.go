@@ -26,8 +26,8 @@ func TestMobileShellStateBeforeStart(t *testing.T) {
 	if status.State != "none" || status.Status != "未连接" || status.Running {
 		t.Fatalf("idle status = %+v", status)
 	}
-	if status.Host != "local" || status.Cwd != "/w" {
-		t.Fatalf("idle target = %q:%q, want local:/w", status.Host, status.Cwd)
+	if status.Host != "local" || status.Cwd != a.terminalHomeDir() {
+		t.Fatalf("idle target = %q:%q, want local:%q", status.Host, status.Cwd, a.terminalHomeDir())
 	}
 	text := a.ShellText()
 	if text.Text != "" || text.AtMS == 0 || text.State != "none" {
@@ -38,15 +38,17 @@ func TestMobileShellStateBeforeStart(t *testing.T) {
 func TestMobileShellProjectsLiveScreen(t *testing.T) {
 	h := mobileShellHarness(t)
 	a := h.app
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 
 	status := a.ShellState()
-	if status.State != "connected" || status.Status != "已连接" || !status.Running {
+	if status.State != "connected" || status.Status != "运行中" || !status.Running {
 		t.Fatalf("live status = %+v", status)
 	}
-	if status.Host != "local" || status.Cwd != "/w" {
-		t.Fatalf("live target = %q:%q, want local:/w", status.Host, status.Cwd)
+	if status.Host != "local" || status.Cwd != a.terminalHomeDir() {
+		t.Fatalf("live target = %q:%q, want local:%q", status.Host, status.Cwd, a.terminalHomeDir())
 	}
 
 	conn := h.connFor("t41")
@@ -64,8 +66,10 @@ func TestMobileShellProjectsLiveScreen(t *testing.T) {
 func TestMobileShellTextKeepsTailUnderCap(t *testing.T) {
 	h := mobileShellHarness(t)
 	a := h.app
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	screen := h.screenFor(h.connFor("t41"))
 
 	screen.setText("HEAD" + strings.Repeat("字", remote.MaxShellTextBytes) + "TAIL")
@@ -95,8 +99,10 @@ func tail(s string, n int) string {
 func TestMobileShellInputAndKeysWriteToStream(t *testing.T) {
 	h := mobileShellHarness(t)
 	a := h.app
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	conn := h.connFor("t41")
 
 	if err := a.ShellInput("ls -la", true); err != nil {
@@ -141,12 +147,16 @@ func TestMobileShellInputKeysRequireLiveShell(t *testing.T) {
 		t.Fatalf("idle ShellKeys = %v, want not_ready", err)
 	}
 
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	// A reconnect keeps the last screen but no stream, so input must not look
 	// as if it reached the program.
-	a.clearShell()
-	a.shell.phase = shellReconnecting
+	if item := a.terminals.selected; item != nil {
+		a.detachTerminal(item)
+		item.phase = shellReconnecting
+	}
 	if err := a.ShellInput("ls", true); !errors.Is(err, remote.ErrNotReady) {
 		t.Fatalf("reconnecting ShellInput = %v, want not_ready", err)
 	}
@@ -162,7 +172,7 @@ func TestMobileShellStartIsIdempotentAndRestartStartsFresh(t *testing.T) {
 	if err := a.ShellStart(); err != nil {
 		t.Fatalf("ShellStart: %v", err)
 	}
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	if _, _, _, specs := h.runner.snapshot(); len(specs) != 1 {
 		t.Fatalf("run specs = %d, want 1", len(specs))
 	}
@@ -179,14 +189,14 @@ func TestMobileShellStartIsIdempotentAndRestartStartsFresh(t *testing.T) {
 	}
 	h.waitFor("restarted shell live", func() bool {
 		_, _, _, specs := h.runner.snapshot()
-		return a.shell.phase == shellLive && len(specs) == 2
+		return selectedPhase(a) == shellLive && len(specs) == 2
 	})
 	_, kills, _, specs := h.runner.snapshot()
 	if len(kills) == 0 || kills[0] != "t41" {
 		t.Fatalf("kills = %v, want the old t41", kills)
 	}
-	if specs[1].Cwd != "/w" || specs[1].On != "" {
-		t.Fatalf("restarted spec = %+v", specs[1])
+	if specs[1].Cwd != specs[0].Cwd || specs[1].On != specs[0].On {
+		t.Fatalf("restarted spec = %+v, want the same target as %+v", specs[1], specs[0])
 	}
 }
 
@@ -209,8 +219,10 @@ func TestMobileShellAttachFramesTheLiveScreen(t *testing.T) {
 	h := mobileShellHarness(t)
 	a := h.app
 	a.shell.newTerm = nil // the production emulator, so a mirror can frame it
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 
 	conn := h.connFor("t41")
 	conn.feed("\x1b[32m$ ls\x1b[0m\r\nREADME.md\r\n$ ")
@@ -270,7 +282,7 @@ func TestMobileShellAttachFramesTheLiveScreen(t *testing.T) {
 	if err := a.ShellResize(100, 40); err != nil {
 		t.Fatalf("ShellResize: %v", err)
 	}
-	if cols, rows := a.shell.screen.Size(); cols != 100 || rows != 40 {
+	if cols, rows := a.terminals.selected.screen.Size(); cols != 100 || rows != 40 {
 		t.Fatalf("host screen is %dx%d after resize, want 100x40", cols, rows)
 	}
 	if err := a.ShellResize(0, 0); !errors.Is(err, remote.ErrUnsupported) {
@@ -297,8 +309,10 @@ func TestMobileShellAttachNeedsALiveMirrorableScreen(t *testing.T) {
 		t.Fatalf("idle ShellAttach = %v, want not_ready", err)
 	}
 
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	// The harness's screens are fakes: no mirror, so the client keeps the
 	// text projection.
 	if _, err := a.ShellAttach("c1", 80, 24); !errors.Is(err, remote.ErrUnsupported) {
@@ -319,10 +333,12 @@ func TestMobileShellAttachMirrorsAScreenItsViewAlsoDraws(t *testing.T) {
 	h := mobileShellHarness(t)
 	a := h.app
 	a.shell.newTerm = nil // the production emulator, the one a view draws
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
+	if err := a.ShellStart(); err != nil {
+		t.Fatalf("ShellStart: %v", err)
+	}
+	h.waitFor("shell live", func() bool { return selectedPhase(a) == shellLive })
 	conn := h.connFor("t41")
-	screen := a.shell.screen.(termScreen)
+	screen := a.terminals.selected.screen.(termScreen)
 
 	// The desktop's own view draws the very terminal the stream mirrors.
 	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, screen.Terminal).Fill() }, 600, 300)

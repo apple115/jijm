@@ -95,7 +95,10 @@ func TestTextSizeThemeAndTerminalFollowPreferences(t *testing.T) {
 	a := New("")
 	a.cfg.Sizes = textSizePreferences{Interface: 1, Body: 1.5, Terminal: 3}
 	screens := []*fontSizeScreen{{}, {}, {}}
-	a.shell.screen = screens[0]
+	item := &terminalItem{name: "终端 1", label: "终端 1", phase: shellLive}
+	item.screen = screens[0]
+	a.terminals.items = []*terminalItem{item}
+	a.terminals.selected = item
 	a.terminal.screen = screens[1]
 	a.terminalWorkspace.second.screen = screens[2]
 	var theme ui.Theme

@@ -135,10 +135,10 @@ func drainReconnect(t *testing.T, a *App, posted <-chan func()) {
 	}
 }
 
-// TestReconnectEndsShellThroughOldClient: changing the hc path must end the
-// live shell replaced by that path change while the old client is still
-// open; the new server never created its address, so its Kill/Rm would leak
-// the shell.
+// TestReconnectEndsTerminalsThroughOldClient: changing the hc path must end
+// the live terminals of the daemon being replaced while the old client is
+// still open; the new server never created their addresses, so its Kill/Rm
+// would leak them.
 func TestReconnectEndsShellThroughOldClient(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -158,11 +158,10 @@ func TestReconnectEndsShellThroughOldClient(t *testing.T) {
 	waitHCConnected(t, old)
 
 	a.cwd = "/w"
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
-	address := a.shell.address
+	item := openTerminal(t, h)
+	address := item.address
 	if address != "t1" {
-		t.Fatalf("shell address %q, want t1", address)
+		t.Fatalf("terminal address %q, want t1", address)
 	}
 
 	// A canceled run context keeps startHCClient from dialing the real hc.
@@ -188,16 +187,16 @@ func TestReconnectEndsShellThroughOldClient(t *testing.T) {
 	if a.hc == old {
 		t.Fatal("reconnect kept the old client")
 	}
-	if a.shell.address != "" || a.shell.phase != shellIdle {
-		t.Fatalf("reconnect left shell address=%q phase=%d", a.shell.address, a.shell.phase)
+	if len(a.terminals.items) != 0 || a.terminals.selected != nil {
+		t.Fatalf("reconnect left %d terminal rows", len(a.terminals.items))
 	}
 }
 
-// TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts: a path change is
+// TestReconnectDoesNotBlockTheUIThreadWhileATerminalStarts: a path change is
 // a UI callback, and a Run in flight can hold it for its whole deadline.
 // reconnectHC must return at once, keep the guard on while the old terminal
-// is being ended, refuse to start a new shell meanwhile, and clear the
-// guard once the new client is installed.
+// is being ended, refuse to start a new one meanwhile, and clear the guard
+// once the new client is installed.
 func TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -211,7 +210,7 @@ func TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts(t *testing.T) {
 	a.post = func(fn func()) { posted <- fn }
 
 	release := h.blockRuns()
-	a.openShellPanel()
+	a.newTerminalFromSidebar()
 	h.waitRunEntered()
 
 	started := time.Now()
@@ -222,17 +221,15 @@ func TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts(t *testing.T) {
 	if !a.hcReconnecting {
 		t.Fatal("the guard was not active while the old start was running")
 	}
-	if a.shell.phase != shellIdle || a.shell.address != "" {
-		t.Fatalf("reconnect left shell address=%q phase=%d", a.shell.address, a.shell.phase)
+	if len(a.terminals.items) != 0 {
+		t.Fatalf("reconnect left %d terminal rows", len(a.terminals.items))
 	}
 
-	// Neither the tab nor a restart may attach a shell to the dying
+	// Neither a new row nor a restart may attach a terminal to the dying
 	// client while the switch is in flight.
-	a.ensureShell()
-	a.startShell()
-	a.restartShell()
-	if a.shell.phase != shellIdle {
-		t.Fatalf("a shell started during the switch: phase=%d", a.shell.phase)
+	a.newTerminalFromSidebar()
+	if item := a.terminals.selected; item != nil && item.conn != nil {
+		t.Fatal("a terminal attached during the switch")
 	}
 
 	// The start answers only now; its cancelled goroutine ends its own
@@ -242,22 +239,21 @@ func TestReconnectDoesNotBlockTheUIThreadWhileAShellStarts(t *testing.T) {
 	if a.hc == nil {
 		t.Fatal("reconnect did not install a client")
 	}
-	if a.shell.address != "" || a.shell.phase != shellIdle {
-		t.Fatalf("a shell attached to the dying client: address=%q phase=%d",
-			a.shell.address, a.shell.phase)
+	if item := a.terminals.selected; item != nil && item.address != "" {
+		t.Fatalf("a terminal attached to the dying client: %+v", item)
 	}
 
-	// The guard is gone: a shell starts again.
-	a.startShell()
-	if a.shell.phase != shellStarting {
-		t.Fatalf("the guard still blocks a shell: phase=%d", a.shell.phase)
+	// The guard is gone: a terminal starts again.
+	a.newTerminalFromSidebar()
+	if item := a.terminals.selected; item == nil || item.phase != shellStarting {
+		t.Fatalf("the guard still blocks a terminal: %+v", item)
 	}
 }
 
-// TestReconnectSwapsClientsWithoutLateOrEarlyRPCs: the old shell's Kill and
-// Rm go through the old client before it closes, none reach it afterwards,
-// none reach the new client before it exists, and the shell starts on the
-// new client once the guard clears.
+// TestReconnectSwapsClientsWithoutLateOrEarlyRPCs: the old terminal's Kill
+// and Rm go through the old client before it closes, none reach it
+// afterwards, none reach the new client before it exists, and a terminal
+// starts on the new client once the guard clears.
 func TestReconnectSwapsClientsWithoutLateOrEarlyRPCs(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -283,9 +279,8 @@ func TestReconnectSwapsClientsWithoutLateOrEarlyRPCs(t *testing.T) {
 	a.post = func(fn func()) { posted <- fn }
 
 	a.cwd = "/w"
-	a.openShellPanel()
-	h.waitFor("shell live", func() bool { return a.shell.phase == shellLive })
-	address := a.shell.address
+	item := openTerminal(t, h)
+	address := item.address
 
 	a.reconnectHC()
 	if !a.hcReconnecting {
@@ -323,11 +318,14 @@ func TestReconnectSwapsClientsWithoutLateOrEarlyRPCs(t *testing.T) {
 		t.Fatal("the guard was not cleared")
 	}
 
-	// The shell starts on the new client now.
+	// A terminal starts on the new client now.
 	waitHCConnected(t, newClient)
-	a.ensureShell()
-	h.waitFor("shell live on the new client", func() bool { return a.shell.phase == shellLive })
+	h.app.newTerminalFromSidebar()
+	next := a.terminals.selected
+	h.waitFor("a terminal live on the new client", func() bool {
+		return next != nil && next.phase == shellLive
+	})
 	if !slices.Contains(newTransport.snapshot(), "run") {
-		t.Fatalf("the shell did not run on the new client: %v", newTransport.snapshot())
+		t.Fatalf("the terminal did not run on the new client: %v", newTransport.snapshot())
 	}
 }
