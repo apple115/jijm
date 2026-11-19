@@ -166,6 +166,11 @@ type command struct {
 	// jijm_bot MCP server only when it is true, so an ordinary chat never
 	// advertises the bot's project-scoped tools.
 	BotChat bool `json:"bot_chat,omitempty"`
+	// IncludePartial turns on the SDK's stream_event frames, which is what
+	// makes a reply appear while it is being generated. It is a pointer so
+	// an omitted field keeps the sidecar's own default (on) and an explicit
+	// false restores the one-shot path (orchestrator.go applyStreamEventFor).
+	IncludePartial *bool `json:"include_partial,omitempty"`
 	// OK, Payload and Error answer one computer_request or browser_request.
 	// OK is a pointer so a false answer is still written; every other
 	// command omits it.
@@ -200,6 +205,10 @@ type Options struct {
 	// BotChat starts a role=bot chat's sidecar. It travels as bot_chat in the
 	// start command; the sidecar registers jijm_bot only for a bot chat.
 	BotChat bool
+	// IncludePartial is the start command's include_partial. nil keeps the
+	// sidecar default (partial messages on, so the reply streams); an
+	// explicit false asks for complete assistant messages only.
+	IncludePartial *bool
 	// NodePath is the Node executable from settings; empty means autodetect
 	// (JIJM_NODE, PATH and the usual install directories, see FindNode).
 	NodePath string
@@ -474,6 +483,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		ManagedSkills:   opts.ManagedSkills,
 		AutoTitle:       opts.AutoTitle,
 		BotChat:         opts.BotChat,
+		IncludePartial:  opts.IncludePartial,
 	}); err != nil {
 		s.Close()
 		return nil, err

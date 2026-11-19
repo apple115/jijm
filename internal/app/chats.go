@@ -176,6 +176,10 @@ type chatState struct {
 	// row on screen, so the turn_end frame for the same turn does not
 	// repeat it.
 	resultErrorShown bool
+	// stream is the live turn's partial-message state: the rows streaming
+	// already showed, so the complete assistant message corrects them in
+	// place. It is nil between turns (applyStreamEventFor).
+	stream *chatStream
 
 	// historyPending marks a replay that was skipped because the chat's
 	// project had not loaded yet. syncOrchestratorProject retries it when

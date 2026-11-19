@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1235,11 +1238,17 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		for i, block := range decodeBlocks(msg.Message.Content) {
 			switch block.Type {
 			case "text":
-				a.appendAssistantItemFor(c, fmt.Sprintf("as:%s:%d", msg.UUID, i), block.Text, subagent)
+				// A text block the stream already showed keeps its row, so
+				// the complete message corrects the text in place instead of
+				// adding a second, identical bubble.
+				id := a.claimStreamRowFor(c, msg.Message.ID, msg.UUID, i)
+				a.appendAssistantItemFor(c, id, block.Text, subagent)
 			case "tool_use":
 				a.appendToolItemFor(c, block.ID, block.Name, block.Input, subagent)
 			}
 		}
+	case "stream_event":
+		a.applyStreamEventFor(c, msg)
 	case "user":
 		if msg.Message == nil {
 			return
@@ -1262,6 +1271,8 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 			}
 		}
 	case "result":
+		// The turn is over: nothing else claims the streaming rows.
+		c.stream = nil
 		c.orchWorking = false
 		if msg.IsError {
 			c.resultErrorShown = true
@@ -1275,6 +1286,254 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		}
 	}
 	a.mirrorActive(c)
+}
+
+// chatStream is a chat's partial-message state for the live turn
+// (sidecar include_partial, SDK stream_event frames). It exists only while
+// a turn streams: applySDKFor drops it on result.
+type chatStream struct {
+	// current maps a frame's parent_tool_use_id ("" for the main
+	// conversation) to the API message id its newest message_start
+	// announced. Only message_start carries the id, so every later block
+	// frame of that message is attributed through this map.
+	current map[string]string
+	// blocks accumulates one text block's deltas, keyed message id + block
+	// index. content_block_start resets the entry, so a replayed block
+	// replaces its text instead of doubling it.
+	blocks map[string]*streamBlock
+	// rows holds the row ids streaming created for one message id, in the
+	// order their blocks started. The complete message claims them in the
+	// same order (claimStreamRowFor).
+	rows map[string][]string
+	// claimed is how many of rows the complete message already took.
+	claimed map[string]int
+	// applied remembers the row each complete text block already went to,
+	// keyed SDK message uuid + block index. A replayed complete message
+	// (same frame twice: a resumed reader, a repeated delivery) then updates
+	// the same row instead of claiming the next one.
+	applied map[string]string
+}
+
+// streamBlock is one text block being streamed into one row.
+type streamBlock struct {
+	id   string
+	text string
+	// savedAt is when the row's text last reached the document and saved is
+	// the text that reached it. Deltas update the screen every time but the
+	// document only every streamPersistInterval; the block's stop flushes
+	// whatever the last delta left unwritten.
+	savedAt time.Time
+	saved   string
+}
+
+// streamPersistInterval bounds how often a streaming block rewrites its
+// chat document. A token is not a transaction: 200ms keeps a resume's
+// transcript close to the screen without a document write per delta, and
+// the block's stop and the complete message flush the rest.
+const streamPersistInterval = 200 * time.Millisecond
+
+// streamState returns this chat's streaming state, creating it lazily.
+func (c *chatState) streamState() *chatStream {
+	if c.stream == nil {
+		c.stream = &chatStream{
+			current: map[string]string{},
+			blocks:  map[string]*streamBlock{},
+			rows:    map[string][]string{},
+			claimed: map[string]int{},
+			applied: map[string]string{},
+		}
+	}
+	return c.stream
+}
+
+// streamBlockKey names one block of one API message.
+func streamBlockKey(messageID string, index int) string {
+	return fmt.Sprintf("%s:%d", messageID, index)
+}
+
+// applyStreamEventFor projects one partial-message frame: the assistant text
+// already grows its row while the model is writing it, and the complete
+// assistant message that follows corrects the same row (claimStreamRowFor).
+// Only text deltas are projected; thinking, tool-input and signature deltas
+// arrive with the complete message anyway.
+func (a *App) applyStreamEventFor(c *chatState, msg sdkMessage) {
+	ev := msg.Event
+	if ev == nil {
+		return
+	}
+	parent := msg.ParentToolUseID
+	s := c.streamState()
+	switch ev.Type {
+	case "message_start":
+		if ev.Message == nil || ev.Message.ID == "" {
+			return
+		}
+		s.current[parent] = ev.Message.ID
+	case "content_block_start":
+		if ev.ContentBlock == nil || ev.ContentBlock.Type != "text" {
+			return
+		}
+		messageID := s.current[parent]
+		if messageID == "" {
+			return
+		}
+		key := streamBlockKey(messageID, ev.Index)
+		block := &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
+		s.blocks[key] = block
+		// A text row appears with its first text, never empty.
+		s.rows[messageID] = append(s.rows[messageID], block.id)
+	case "content_block_delta":
+		if ev.Delta == nil || ev.Delta.Type != "text_delta" || ev.Delta.Text == "" {
+			return
+		}
+		messageID := s.current[parent]
+		if messageID == "" {
+			return
+		}
+		key := streamBlockKey(messageID, ev.Index)
+		block := s.blocks[key]
+		if block == nil {
+			// A frame stream that lost its content_block_start (a
+			// reconnected reader, or a producer that skips it) still
+			// streams into one row per block index.
+			block = &streamBlock{id: fmt.Sprintf("as:%s:b%d", messageID, ev.Index)}
+			s.blocks[key] = block
+			s.rows[messageID] = append(s.rows[messageID], block.id)
+		}
+		block.text += ev.Delta.Text
+		a.upsertStreamTextFor(c, block, msg.subagent())
+	case "content_block_stop":
+		messageID := s.current[parent]
+		if messageID == "" {
+			return
+		}
+		key := streamBlockKey(messageID, ev.Index)
+		block := s.blocks[key]
+		if block == nil {
+			return
+		}
+		delete(s.blocks, key)
+		// One real update per block: the whole text, its file references,
+		// and the document text the throttled deltas left behind.
+		a.appendAssistantItemFor(c, block.id, block.text, msg.subagent())
+		if strings.TrimSpace(block.text) != "" && block.saved != strings.TrimSpace(block.text) {
+			if item, ok := c.chatItemByID(block.id); ok {
+				block.savedAt, block.saved = time.Now(), item.Text
+				a.persistChatText(c, item, item.Text)
+			}
+		}
+	case "message_stop":
+		delete(s.current, parent)
+	}
+}
+
+// upsertStreamTextFor writes a growing text block into its row. It skips the
+// file-reference scan and the document write on most deltas: both are turned
+// into one update at the block's stop, so a token costs a string rebuild and
+// a redraw instead of a document read and write.
+func (a *App) upsertStreamTextFor(c *chatState, block *streamBlock, subagent bool) {
+	text := strings.TrimSpace(block.text)
+	if text == "" {
+		return
+	}
+	now := time.Now()
+	save := block.savedAt.IsZero() || now.Sub(block.savedAt) >= streamPersistInterval
+	for i := range c.items {
+		if c.items[i].ID != block.id || c.items[i].Kind != ChatAssistant {
+			continue
+		}
+		c.items[i].Text = text
+		// An id is one block, so a row never changes origin.
+		c.items[i].Subagent = c.items[i].Subagent || subagent
+		c.touchItems()
+		a.mirrorActive(c)
+		if save {
+			block.savedAt, block.saved = now, text
+			a.persistChatText(c, c.items[i], text)
+		}
+		return
+	}
+	a.appendChatItem(c, ChatItem{ID: block.id, Kind: ChatAssistant, Text: text, Subagent: subagent})
+	block.savedAt, block.saved = now, text
+	a.mirrorActive(c)
+}
+
+// chatItemByID returns one row of this chat, by row id.
+func (c *chatState) chatItemByID(id string) (ChatItem, bool) {
+	for i := range c.items {
+		if c.items[i].ID == id {
+			return c.items[i], true
+		}
+	}
+	return ChatItem{}, false
+}
+
+// claimStreamRowFor returns the row a complete assistant message's text block
+// belongs to: the row its stream already showed, or the message-uuid id when
+// streaming is off or produced no row for it. Blocks are claimed in arrival
+// order on both sides, so a message with several text blocks keeps each in
+// its own row.
+func (a *App) claimStreamRowFor(c *chatState, messageID, uuid string, contentIndex int) string {
+	fallback := fmt.Sprintf("as:%s:%d", uuid, contentIndex)
+	if messageID == "" {
+		return fallback
+	}
+	s := c.streamState()
+	frame := fmt.Sprintf("%s:%d", uuid, contentIndex)
+	if id, ok := s.applied[frame]; ok {
+		return id
+	}
+	claim := func(id string) string {
+		if uuid != "" {
+			s.applied[frame] = id
+		}
+		return id
+	}
+	rows := s.rows[messageID]
+	if len(rows) == 0 {
+		// The stream is not in memory (the feature is off, or the app
+		// restarted mid-turn and the rows came back from the document):
+		// the message's existing rows are still the right targets.
+		rows = streamRowIDs(c.items, messageID)
+		if len(rows) == 0 {
+			return claim(fallback)
+		}
+		s.rows[messageID] = rows
+	}
+	at := s.claimed[messageID]
+	if at >= len(rows) {
+		return claim(fallback)
+	}
+	s.claimed[messageID] = at + 1
+	return claim(rows[at])
+}
+
+// streamRowIDs lists the rows a stream created for one API message, in the
+// order of their block indexes. It repairs the mapping after a restart, when
+// the in-memory stream state is gone but the rows are in the document.
+func streamRowIDs(items []ChatItem, messageID string) []string {
+	prefix := "as:" + messageID + ":b"
+	type row struct {
+		id    string
+		index int
+	}
+	var found []row
+	for _, item := range items {
+		if item.Kind != ChatAssistant || !strings.HasPrefix(item.ID, prefix) {
+			continue
+		}
+		index, err := strconv.Atoi(strings.TrimPrefix(item.ID, prefix))
+		if err != nil {
+			continue
+		}
+		found = append(found, row{id: item.ID, index: index})
+	}
+	slices.SortFunc(found, func(x, y row) int { return cmp.Compare(x.index, y.index) })
+	out := make([]string, 0, len(found))
+	for _, r := range found {
+		out = append(out, r.id)
+	}
+	return out
 }
 
 // appendAssistant adds or replaces one assistant text block. The id is
@@ -1554,6 +1813,27 @@ type sdkMessage struct {
 	// The SDK message type does not require it, but keeping it costs nothing
 	// and hides a subagent frame if a CLI build forwards it anyway.
 	IsSidechain bool `json:"isSidechain"`
+	// Event is the one raw Messages API event a stream_event frame carries
+	// (sidecar include_partial). Only its message id, block index, block
+	// type and text delta are projected.
+	Event *sdkStreamEvent `json:"event"`
+}
+
+// sdkStreamEvent is the subset of a raw stream event the projection reads.
+type sdkStreamEvent struct {
+	Type         string          `json:"type"`
+	Index        int             `json:"index"`
+	Message      *sdkMessageBody `json:"message"`
+	ContentBlock *sdkBlock       `json:"content_block"`
+	Delta        *sdkStreamDelta `json:"delta"`
+}
+
+// sdkStreamDelta is one content_block_delta's payload. A text block sends
+// text_delta; thinking and tool-input blocks send their own kinds, which the
+// complete assistant message already carries.
+type sdkStreamDelta struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // subagent reports whether a frame belongs to a subagent's own conversation
@@ -1563,6 +1843,10 @@ func (m sdkMessage) subagent() bool {
 }
 
 type sdkMessageBody struct {
+	// ID is the Messages API message id (msg_...). A stream_event's
+	// message_start and the complete assistant messages of that response
+	// share it, which is how a streamed row and its final text meet.
+	ID      string          `json:"id"`
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`
 }

@@ -1230,7 +1230,11 @@ async function start(cmd) {
     // enabled as a group; the project settings above are the plugin source.
     skills: "all",
     settings: { disableSkillShellExecution: true, syncClaudeAiPlugins: false },
-    includePartialMessages: false,
+    // Partial messages make the assistant's text arrive as it is generated
+    // (stream_event frames, see applyStreamEventFor in the Go side) instead of
+    // only as the complete message. `include_partial: false` in the start
+    // command keeps the old one-shot path available.
+    includePartialMessages: cmd.include_partial !== false,
   };
   if (cmd.resume) options.resume = cmd.resume;
   if (cmd.model) options.model = cmd.model;

@@ -725,6 +725,7 @@ type ChatItem struct {
 ```
 
 - sidecar 原样转发 SDK 的 assistant / user / result / tool_use / tool_result 消息。
+- **流式文本**：`start` 的 `include_partial`（默认 true；显式 false 退回整段到达）让 sidecar 打开 SDK 的 `includePartialMessages`，于是额外透传 `stream_event` 帧（`message_start` / `content_block_start` / `content_block_delta` / `content_block_stop` / `message_delta` / `message_stop`）。`applyStreamEventFor` 只投影 `content_block_delta` 的 `text_delta`：行 id 是 `as:<API message id>:b<块序号>`，随 delta 生长；紧随其后的完整 assistant 消息按同一 (message id, 块到达顺序) 认领同一条行（`claimStreamRowFor`），用完整文本幂等校正，因此不会多出第二条气泡。`content_block_start` 重置该块的累积文本，重连重放不会翻倍；`content_block_stop` 补一次文件引用与文档写入，delta 本身按 200ms 节流（`streamPersistInterval`），不为每个 token 写文档。thinking 与 tool_use input 的 delta 不投影。
 - `permission_request` 不是 SDK 事件，而是 sidecar 的 `canUseTool` 审批帧；Go 为每个 request id 建一张 `ChatPermission` 卡片，`permission_expired` 或 sidecar 生命周期结束把它标记为已失效。输入摘要只保留命令行、文件路径、pattern/path、url 或紧凑 JSON 的单行版本（约 400 rune），不写日志。
 - run 卡片由 hc 事件驱动更新，不依赖 SDK 事件。
 - **图片**：用户附件在内存里保留字节和解码结果；写进 `settings`、`jijm.chats` 或 transcript 的只有会话文本。回放时 transcript 只告诉「这里有一张图」，所以按数量生成 `Placeholder`，不重新读 base64。assistant 文本里的本地 Markdown 图片另行按路径加载（10.7）。

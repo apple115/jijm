@@ -258,6 +258,22 @@ export function query({prompt, options}) {
         }
       }
       else if (text === 'result') push({type:'result', subtype:'success', session_id:'test-session'});
+      else if (text === 'partial') {
+        // The shapes includePartialMessages:true produces: the API message id
+        // comes with message_start, then one frame per block event.
+        push({type:'stream_event', uuid:'p0', session_id:'test-session', parent_tool_use_id:null,
+          event:{type:'message_start', message:{id:'msg_partial', role:'assistant', content:[]}}});
+        push({type:'stream_event', uuid:'p1', session_id:'test-session', parent_tool_use_id:null,
+          event:{type:'content_block_start', index:0, content_block:{type:'text', text:''}}});
+        push({type:'stream_event', uuid:'p2', session_id:'test-session', parent_tool_use_id:null,
+          event:{type:'content_block_delta', index:0, delta:{type:'text_delta', text:'客户端'}}});
+        push({type:'stream_event', uuid:'p3', session_id:'test-session', parent_tool_use_id:null,
+          event:{type:'content_block_delta', index:0, delta:{type:'text_delta', text:'发 SYN'}}});
+        push({type:'stream_event', uuid:'p4', session_id:'test-session', parent_tool_use_id:null,
+          event:{type:'content_block_stop', index:0}});
+        push({type:'assistant', uuid:'p5', session_id:'test-session', parent_tool_use_id:null,
+          message:{id:'msg_partial', role:'assistant', content:[{type:'text', text:'客户端发 SYN'}]}});
+      }
       else push({type:'user',message:turn.message});
     }
   })();
@@ -437,6 +453,36 @@ test("a bot chat registers jijm_bot and pre-approves only its own tools", async 
   assert.equal(options.mcpServers.jijm_bot.tools.length, botNames.length);
   assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
   assert.equal(options.mcpServers.jijm_computer.tools.length, 11);
+});
+
+test("partial messages stream by default and can be turned off per start", async t => {
+  const on = await launch(t);
+  start(on);
+  await on.wait(f => f.type === "models");
+  on.turn("options");
+  const onOptions = (await on.wait(f => f.event?.type === "test_options")).event.options;
+  assert.equal(onOptions.includePartialMessages, true);
+
+  // The frames reach the Go side verbatim: the API message id, the block
+  // index and each text delta, in the order the model produced them.
+  on.turn("partial");
+  await on.wait(f => f.event?.event?.type === "content_block_stop");
+  const streamed = on.frames.filter(f => f.type === "event" && f.event.type === "stream_event");
+  assert.deepEqual(streamed.map(f => f.event.event.type), [
+    "message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+  ]);
+  assert.equal(streamed[0].event.event.message.id, "msg_partial");
+  assert.deepEqual(streamed.filter(f => f.event.event.type === "content_block_delta").map(f => f.event.event.delta.text),
+    ["客户端", "发 SYN"]);
+  assert.ok(streamed.every(f => Object.hasOwn(f.event, "parent_tool_use_id")));
+
+  // A start that turns partial messages off keeps the one-shot path.
+  const off = await launch(t);
+  start(off, { include_partial: false });
+  await off.wait(f => f.type === "models");
+  off.turn("options");
+  const offOptions = (await off.wait(f => f.event?.type === "test_options")).event.options;
+  assert.equal(offOptions.includePartialMessages, false);
 });
 
 test("capabilities start with the session instead of waiting for a turn", async t => {
