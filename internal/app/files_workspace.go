@@ -375,10 +375,10 @@ func (a *App) filesDiscardConfirm(c *ui.Context) {
 // so a person never has to know which mode to pick first.
 func (a *App) filesSearchRow(c *ui.Context) {
 	w, t := &a.files.workspace, c.Theme()
-	ui.Row(c).Height(40).FillWidth().Padding(0, 10).Gap(6).AlignItems(ui.Center).
+	ui.Row(c).Height(49).FillWidth().Padding(0, 14).Gap(6).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Label("files search row").Children(func() {
 		// A washi field: the sand of a filled control, no border, no glyph.
-		ui.Row(c).Grow(1).MinWidth(0).Height(26).Padding(0, 10).Gap(7).AlignItems(ui.Center).
+		ui.Row(c).Grow(1).MinWidth(0).Height(28).Padding(0, 10).Gap(7).AlignItems(ui.Center).
 			Radius(6).Background(t.SurfaceHover).Label("files search field").Children(func() {
 			in := ui.TextInputBase(c, &w.query).Grow(1).MinWidth(0).FontSize(textSize(textInterface, 0)).
 				Label("files search").Placeholder("搜索文件名或内容").TextColor(t.Text).
@@ -397,9 +397,8 @@ func (a *App) filesSearchRow(c *ui.Context) {
 			if in.Submitted() {
 				a.searchFiles()
 			}
-			ui.Text(c, "⌘F").Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
-				Padding(1, 4).Radius(4).Background(t.Surface).
-				BorderWidth(0.5).BorderColor(t.Border).Shrink(0)
+			ui.Text(c, "⌘F").Font("monospace").FontSize(textSize(textCode, -1)).
+				TextColor(inkTertiaryColor(t)).Shrink(0)
 		})
 	})
 }

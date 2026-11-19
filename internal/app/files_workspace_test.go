@@ -313,10 +313,13 @@ func TestFilesDirectoryPageFillsThePanelWithoutASideColumn(t *testing.T) {
 		if int(dir.X) != int(ws.X) || int(dir.W) != int(ws.W) {
 			t.Fatalf("width %v: directory does not fill the panel: dir=%+v workspace=%+v", width, dir, ws)
 		}
-		for _, want := range []string{"path entry ..", "path entry app", "path entry main.go", "上一级", "文件夹", "GO"} {
+		for _, want := range []string{"path entry ..", "path entry app", "path entry main.go", "0 B"} {
 			if !tt.HasText(want) {
 				t.Fatalf("width %v: missing %q in %q", width, want, tt.Texts())
 			}
+		}
+		if _, ok := tt.Find("files section caption"); !ok {
+			t.Fatalf("width %v: the files caption is missing: %q", width, tt.Texts())
 		}
 	}
 }

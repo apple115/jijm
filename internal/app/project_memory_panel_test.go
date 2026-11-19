@@ -316,8 +316,8 @@ func TestProjectMemoryPanelEmptyDirectoryHasAnEmptyState(t *testing.T) {
 	if !tt.HasText("项目记忆") || !tt.HasText("这个项目还没有记忆") {
 		t.Fatalf("empty state is missing: %q", tt.Texts())
 	}
-	if !tt.HasText("box:" + srvAppMemoryDir) {
-		t.Fatalf("the header lost the machine and directory: %q", tt.Texts())
+	if info, ok := tt.Access("project memory header"); !ok || !strings.Contains(info.Description, "box:"+srvAppMemoryDir) {
+		t.Fatalf("the header lost the machine and directory: %+v %q", info, tt.Texts())
 	}
 }
 
@@ -383,7 +383,7 @@ func TestProjectMemoryPanelWideShowsListAndDocument(t *testing.T) {
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
-	if !tt.HasText("记忆文件") || !tt.HasText("MEMORY.md") || !tt.HasText("a.md") {
+	if !tt.HasText("2 文件") || !tt.HasText("MEMORY.md") || !tt.HasText("a.md") {
 		t.Fatalf("the wide list is missing: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("memory file a.md"); !ok {
@@ -467,8 +467,9 @@ func TestProjectMemoryPanelFollowsTheSelectedProject(t *testing.T) {
 	if lookup.On != "" || lookup.Cwd != "/local/app" || read.On != "" || read.Cwd != "/local/app" {
 		t.Fatalf("p2 specs = %+v", specs[before:])
 	}
-	if !tt.HasText("local:/Users/app/.claude/projects/-local-app/memory") {
-		t.Fatalf("the local machine is not named local: %q", tt.Texts())
+	if info, ok := tt.Access("project memory header"); !ok ||
+		!strings.Contains(info.Description, "local:/Users/app/.claude/projects/-local-app/memory") {
+		t.Fatalf("the local machine is not named local: %+v %q", info, tt.Texts())
 	}
 	info, ok := tt.Access("project memory text")
 	if !ok || !strings.Contains(info.Value, "local note") {
@@ -555,5 +556,45 @@ func TestProjectMemoryPanelShowsTheErrorMessageOnAReadFailure(t *testing.T) {
 	// The listing still stands, so another file remains reachable.
 	if _, ok := tt.Find("memory file MEMORY.md"); !ok {
 		t.Fatalf("the list was lost with the failed read: %q", tt.Texts())
+	}
+}
+
+func TestProjectMemoryCardsReadTheIndexAndNothingElse(t *testing.T) {
+	cards, ok := projectMemoryCards("# Memory\n\n- [jijm icon UI](jijm-icon-ui.md) — neutral presentation, functional icons\n- [Review priority](review.md) - clarity first\n")
+	if !ok || len(cards) != 2 {
+		t.Fatalf("cards = %+v ok=%v", cards, ok)
+	}
+	if cards[0].title != "jijm icon UI" || cards[0].body != "neutral presentation, functional icons" ||
+		cards[1].title != "Review priority" || cards[1].body != "clarity first" {
+		t.Fatalf("cards = %+v", cards)
+	}
+	for _, plain := range []string{"remember this", "- one loose bullet", "- [name](file.md) no dash here"} {
+		if _, ok := projectMemoryCards(plain); ok {
+			t.Fatalf("%q was read as an index", plain)
+		}
+	}
+}
+
+func TestProjectMemoryPanelDrawsIndexCardsInWide(t *testing.T) {
+	index := "# Memory\n\n- [jijm icon UI](jijm-icon-ui.md) — neutral presentation, functional icons\n- [Review priority](review.md) — clarity first\n"
+	fake := &fakeProjectMemoryRPC{
+		resolve: memoryResolveResult("/home/dev/.claude", "/srv/app"),
+		list:    okExec("MEMORY.md\t120\n"),
+		read:    func(string) hc.ExecResult { return okExec("JIJM_SIZE=120\n" + index) },
+	}
+	a, tt, posted := projectMemoryFixture(t, fake)
+	a.inspector.width = inspectorWideWidth
+	tt.Key(ui.Cmd, ui.Key7)
+	waitProjectMemory(t, a, posted)
+	tt.Frame()
+
+	if _, ok := tt.Find("memory card 0"); !ok {
+		t.Fatalf("the index did not become cards: %q", tt.Texts())
+	}
+	if !tt.HasText("jijm icon UI") || !tt.HasText("neutral presentation, functional icons") {
+		t.Fatalf("card text missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Access("project memory text"); ok {
+		t.Fatal("an index file still drew the raw text area")
 	}
 }

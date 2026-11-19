@@ -54,7 +54,7 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 	if data.err != "" {
 		t.Fatalf("err = %q", data.err)
 	}
-	want := []pathEntry{{Name: "README.md"}, {Name: "web", Dir: true}}
+	want := []pathEntry{{Name: "web", Dir: true}, {Name: "README.md"}}
 	if !slices.Equal(data.entries, want) {
 		t.Fatalf("entries = %+v, want %+v", data.entries, want)
 	}
@@ -77,6 +77,27 @@ func TestFetchFilesListsOnTheTargetMachine(t *testing.T) {
 		if !slices.Equal(spec.Argv, []string{"ls", "-1Ap", "--", "/srv/app"}) &&
 			!slices.Equal(spec.Argv, []string{"ls", "-1ApL", "--", "/srv/app"}) {
 			t.Fatalf("argv = %q", spec.Argv)
+		}
+	}
+}
+
+func TestFilesSizeLabelFollowsTheDesignSteps(t *testing.T) {
+	for _, tc := range []struct {
+		size int64
+		want string
+	}{
+		{0, "0 B"},
+		{512, "512 B"},
+		{2150, "2.1K"},
+		{6144, "6.0K"},
+		{9625, "9.4K"},
+		{18944, "18.5K"},
+		{131072, "128K"},
+		{2 << 20, "2.0M"},
+		{3 << 30, "3.0G"},
+	} {
+		if got := filesSizeLabel(tc.size); got != tc.want {
+			t.Errorf("filesSizeLabel(%d) = %q, want %q", tc.size, got, tc.want)
 		}
 	}
 }
@@ -361,8 +382,12 @@ func TestFilesPanelRendersAndOpensAFile(t *testing.T) {
 	if err := tt.Click("path entry README.md"); err != nil {
 		t.Fatal(err)
 	}
-	if a.files.req.file != "" || a.files.selected != 0 {
-		t.Fatalf("click: file %+v, selected %d", a.files.req, a.files.selected)
+	rows := a.filesRows()
+	if a.files.req.file != "" {
+		t.Fatalf("one click opened the file: %+v", a.files.req)
+	}
+	if a.files.selected < 0 || a.files.selected >= len(rows) || rows[a.files.selected].name != "README.md" {
+		t.Fatalf("click chose %d (%+v), want README.md", a.files.selected, rows)
 	}
 	// A second click is a double click, which opens the file.
 	if err := tt.Click("path entry README.md"); err != nil {
@@ -427,8 +452,12 @@ func TestFilesPanelVirtualizesALargeDirectory(t *testing.T) {
 	if got := a.files.list.Key(0); got != "/srv/app/entry-00000" {
 		t.Fatalf("key(0) = %v", got)
 	}
-	if got := a.files.list.Key(9999); got != "/srv/app/entry-09999" {
-		t.Fatalf("key(9999) = %v", got)
+	// Rows are the folders, the caption heading the files, then the files.
+	if got := a.files.list.Key(5000); got != "/srv/app\x00caption" {
+		t.Fatalf("key(5000) = %v, want the files caption", got)
+	}
+	if got := a.files.list.Key(10000); got != "/srv/app/entry-09999" {
+		t.Fatalf("key(10000) = %v", got)
 	}
 	first, last := a.files.list.Visible()
 	if first != 0 || last < 1 || last > 100 {
@@ -441,12 +470,13 @@ func TestFilesPanelVirtualizesALargeDirectory(t *testing.T) {
 func TestFilesPanelKeepsKeysAndChoiceWhileScrolling(t *testing.T) {
 	a := filesPanelApp(fakeEntries(10000))
 	tt := ui.NewTester(a.View, 1100, 720)
-	a.files.selected = 5000
+	// entry-05000 is a folder, so it sits in the folders above the caption.
+	a.files.selected = 2500
 	tt.Frame()
-	if a.files.selected != 5000 {
+	if a.files.selected != 2500 {
 		t.Fatalf("selected = %d", a.files.selected)
 	}
-	a.files.list.ScrollTo(5000, ui.Start)
+	a.files.list.ScrollTo(2500, ui.Start)
 	tt.Frame()
 	if a.files.builtRows > 100 {
 		t.Fatalf("built %d rows after scrolling", a.files.builtRows)
@@ -455,13 +485,13 @@ func TestFilesPanelKeepsKeysAndChoiceWhileScrolling(t *testing.T) {
 		t.Fatalf("scrolled row missing: %q", tt.Texts())
 	}
 	first, last := a.files.list.Visible()
-	if first > 5000 || last < 5000 {
-		t.Fatalf("visible %d to %d does not hold row 5000", first, last)
+	if first > 2500 || last < 2500 {
+		t.Fatalf("visible %d to %d does not hold row 2500", first, last)
 	}
-	if got := a.files.list.Key(5000); got != "/srv/app/entry-05000" {
+	if got := a.files.list.Key(2500); got != "/srv/app/entry-05000" {
 		t.Fatalf("key after scrolling = %v", got)
 	}
-	if a.files.selected != 5000 {
+	if a.files.selected != 2500 {
 		t.Fatalf("choice moved to %d while scrolling", a.files.selected)
 	}
 }
@@ -471,12 +501,12 @@ func TestFilesPanelKeepsKeysAndChoiceWhileScrolling(t *testing.T) {
 func TestFilesRowsAreCachedUntilTheListingChanges(t *testing.T) {
 	a := filesPanelApp([]pathEntry{{Name: "a"}, {Name: "b", Dir: true}})
 	first := a.filesRows()
-	if len(first) != 2 || first[1].name != "b" {
+	if len(first) != 3 || first[0].name != "b" || !first[1].caption || first[2].name != "a" {
 		t.Fatalf("rows = %+v", first)
 	}
-	first[1].name = "mutated"
+	first[2].name = "mutated"
 	again := a.filesRows()
-	if len(again) != 2 || again[1].name != "mutated" {
+	if len(again) != 3 || !again[1].caption || again[2].name != "mutated" {
 		t.Fatalf("rows rebuilt: %+v", again)
 	}
 

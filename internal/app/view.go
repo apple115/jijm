@@ -358,7 +358,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(18, chatMessagePadding, 8, chatMessagePadding)
+					Padding(14, chatMessagePadding, 8, chatMessagePadding)
 				if bot {
 					// The bot row carries its own sender rhythm below the
 					// bubble, so the list itself adds no gap.
@@ -470,7 +470,7 @@ func (a *App) chatAttention(chat *chatState) (bool, string) {
 
 // composerMetaDot is the quiet separator in the composer's one meta line.
 func composerMetaDot(c *ui.Context) {
-	ui.Text(c, "·").FontSize(textSize(textInterface, -2)).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+	ui.Text(c, "·").FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(c.Theme())).SingleLine().Shrink(0)
 }
 
 // composerHostLabel names where the active chat runs for the composer's
@@ -839,7 +839,6 @@ func (a *App) userMessage(c *ui.Context, item ChatItem) {
 	}
 	t := c.Theme()
 	ui.Column(c).FillWidth().Children(func() {
-		hairline(c, t.Border, false)
 		// The person's turn is a card of washi laid on the page: the column's
 		// width, 36 DIP tall, 8 DIP corners, the words in the body ink and the
 		// turn's one age inside it at the right. It is the only filled
@@ -1301,7 +1300,7 @@ func (a *App) composer(c *ui.Context) {
 			}
 			ui.Spacer(c)
 			if label, tip := a.composerHostLabel(chat); label != "" {
-				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(t.TextMuted).
+				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).
 					SingleLine().Shrink(0).Tooltip(tip)
 			}
 			if a.orchWorking || a.remoteChatWorking(chat) {
@@ -1333,9 +1332,13 @@ func (a *App) composer(c *ui.Context) {
 // Shift+Enter breaks the line, a paste carrying a picture attaches it, and
 // the command palettes float above the composer it belongs to.
 func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minHeight float32) ui.Element {
+	// The design keeps the hint at the tertiary ink, a step lighter than a
+	// sentence: it says what the field is for without competing with the
+	// composer's own text.
 	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
 		Padding(6, 4).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
-		Placeholder("输入消息，Enter 发送，Shift+Enter 换行").Label("message").AutoFocus()
+		Placeholder("输入消息，Enter 发送，Shift+Enter 换行").PlaceholderColor(inkTertiaryColor(c.Theme())).
+		Label("message").AutoFocus()
 	if chat != nil {
 		focusComposer(in, &chat.composer, a.draft)
 		a.browserPickComposer(in, chat)

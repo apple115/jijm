@@ -146,7 +146,10 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 	if choice == "" {
 		choice = fontDefaultLabel
 	}
-	a.settingsFormRow(c, label, title, func() {
+	// The row is named apart from the control: with the sample under the
+	// field the row is taller than the picker, so a lookup by the control's
+	// name must not land on the row's middle, which is the sample.
+	a.settingsFormRow(c, label+" row", title, func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			color := t.Text
 			if choice == fontDefaultLabel {
@@ -162,14 +165,16 @@ func (a *App) settingsFontRow(c *ui.Context, target fontTarget, title, label str
 			})
 		})
 		// Choosing a font by name asks people to imagine it. The sample
-		// shows the decision already made, in the font it applies to.
+		// shows the decision already made, in the font it applies to, in
+		// the design's quiet field in the control column.
 		category := textInterface
 		if target == fontBody {
 			category = textBody
 		} else if target == fontTerminal {
 			category = textTerminal
 		}
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Height(30).Padding(0, 10).Gap(8).AlignItems(ui.Center).
+			Radius(6).Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
 			ui.Text(c, fontSample(target)).FontSize(textSize(category, 0)).Font(a.fontFamily(target)).
 				TextColor(t.Text).SingleLine().MinWidth(0).Grow(1)
 			ui.Text(c, "预览").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)

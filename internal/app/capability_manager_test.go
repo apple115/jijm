@@ -221,9 +221,6 @@ func TestCapabilitySkillsListGroupsManagedSkillsAndSDKCommands(t *testing.T) {
 	if !(imported < skill && skill < sdk && sdk < command) {
 		t.Fatalf("managed skills and SDK commands are not separated: %q", texts)
 	}
-	if !tt.HasText("来自 Claude Code / SDK") {
-		t.Fatalf("SDK commands do not explain their source: %q", texts)
-	}
 	if !tt.HasText("已启用") {
 		t.Fatalf("managed skill rows do not show their status: %q", texts)
 	}

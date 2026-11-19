@@ -348,56 +348,68 @@ func chatFileRowWindow(refs []chatFileRef, open bool) (shown []chatFileRef, hidd
 
 var iconChatDiff = icon(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 3h10l4 4v14H5zM8 9h6M11 6v6M8 16h6"/></svg>`)
 
+// chatFileRows draws the message's files the way the design does: one
+// wrapping row of small sand chips, each naming a file or directory. A
+// click opens it; the diff actions stay available from the chip's context
+// menu, so the row keeps the design's quiet rhythm.
 func (a *App) chatFileRows(c *ui.Context, origin chatFileOrigin, refs []chatFileRef) {
 	t := c.Theme()
-	for _, ref := range refs {
-		ui.Row(c).Key(ref.path).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+	if len(refs) == 0 {
+		return
+	}
+	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Label("chat files").Children(func() {
+		for _, ref := range refs {
 			label := ref.path
-			ic := iconFile
 			if ref.dir {
-				ic = iconFolder
 				if !strings.HasSuffix(label, "/") {
 					label += "/"
 				}
 			} else if ref.line > 0 {
 				label += fmt.Sprintf(":%d", ref.line)
 			}
-			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Padding(3, 4).Radius(4).
-				Label("chat file " + ref.path).Tooltip(origin.target.on + ":" + resolvedChatFile(origin.target.root, ref.path)).Children(func() {
-				ui.Icon(c, ic).FontSize(11).TextColor(t.TextMuted)
-				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, 0)).SingleLine().Grow(1)
-			})
-			if b.Hovered() {
-				b.Background(t.SurfaceHover)
+			tip := origin.target.on + ":" + resolvedChatFile(origin.target.root, ref.path)
+			if ref.counted && ref.patch != "" {
+				tip += fmt.Sprintf("\n本次工具改动 +%d −%d（右键查看差异）", ref.added, ref.deleted)
 			}
-			if b.Clicked() {
+			chip := ui.ButtonBase(c).Height(20).Padding(0, 7).Radius(4).Gap(5).
+				Background(t.SurfaceHover).MaxWidth(240).
+				Label("chat file " + ref.path).Tooltip(tip)
+			chip.Children(func() {
+				ui.Text(c, label).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
+					SingleLine().MinWidth(0).Shrink(1)
+				if ref.counted && ref.patch != "" {
+					ui.Text(c, fmt.Sprintf("+%d", ref.added)).Font("monospace").
+						FontSize(textSize(textCode, -2)).TextColor(t.Success).Shrink(0)
+					ui.Text(c, fmt.Sprintf("−%d", ref.deleted)).Font("monospace").
+						FontSize(textSize(textCode, -2)).TextColor(t.Danger).Shrink(0)
+				}
+				if ref.truncated {
+					// The counts are gone because the combined patch passed
+					// the limit; the chip still says an edit happened.
+					ui.Text(c, "差异过大").FontSize(textSize(textInterface, -2)).
+						TextColor(inkTertiaryColor(t)).Shrink(0)
+				}
+			})
+			if chip.Clicked() {
 				a.openChatFile(origin, ref, nil)
 			}
-			if ref.counted && ref.patch != "" {
-				b := ui.ButtonBase(c).Gap(5).Padding(3, 4).Radius(4).Label("chat tool diff " + ref.path).
-					Tooltip("本次工具改动，按次累计；不代表工作区净差异").Children(func() {
-					ui.Icon(c, iconChatDiff).FontSize(12).TextColor(t.TextMuted)
-					ui.Text(c, fmt.Sprintf("+%d", ref.added)).FontSize(textSize(textInterface, 0)).TextColor(t.Success)
-					ui.Text(c, fmt.Sprintf("-%d", ref.deleted)).FontSize(textSize(textInterface, 0)).TextColor(t.Danger)
-				})
-				if b.Clicked() {
-					a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
+			chip.ContextMenu(func(m *ui.Menu) {
+				if m.Item("打开文件").Chosen() {
+					a.openChatFile(origin, ref, nil)
 				}
-			}
-			if ref.truncated {
-				// The diff chip is gone because the combined patch passed
-				// the limit. Without this word the file row would look like
-				// a read and hide that an edit happened.
-				ui.Text(c, "差异过大").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0).
-					Tooltip("本次工具改动超过显示上限，未保留完整差异；可在检查器中查看工作区差异")
-			}
-			if !ref.dir {
-				iconButton(c, iconGit, "chat workspace diff "+ref.path, "当前工作区差异：暂存区 + 未暂存 + 未跟踪；不归属于本次工具", false, func() {
-					a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
-				})
-			}
-		})
-	}
+				if ref.counted && ref.patch != "" {
+					if m.Item("查看本次改动差异").Chosen() {
+						a.openChatFile(origin, ref, &chatFileDiffRequest{patch: ref.patch, added: ref.added, deleted: ref.deleted})
+					}
+				}
+				if !ref.dir {
+					if m.Item("查看工作区差异").Chosen() {
+						a.openChatFile(origin, ref, &chatFileDiffRequest{workspace: true})
+					}
+				}
+			})
+		}
+	})
 }
 
 // chatFileRowsMore is the assistant file list's fold toggle. It is keyed by

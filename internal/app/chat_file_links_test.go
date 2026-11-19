@@ -340,7 +340,10 @@ func TestChatFileWorkspaceDiffClickAndStaleReply(t *testing.T) {
 		a, tt, posted := chatFileFixture(t, "[查看](main.go)")
 		fake := &chatWorkspaceRPC{}
 		a.files.rpc = fake
-		if err := tt.Click("chat workspace diff main.go"); err != nil {
+		if err := tt.RightClick("chat file main.go"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
 			t.Fatal(err)
 		}
 		if a.files.req.diff == nil || !a.files.req.diff.workspace || !a.files.loading {
@@ -470,7 +473,10 @@ func TestChatFileActionsNativeToolDiff(t *testing.T) {
 	chat.touchItems()
 	a.mirrorActive(chat)
 	tt.Frame()
-	if err := tt.Click("chat tool diff main.go"); err != nil {
+	if err := tt.RightClick("chat file main.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("查看本次改动差异"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()

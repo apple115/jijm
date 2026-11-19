@@ -99,6 +99,7 @@ func pathPickerField(target string) string {
 type pathEntry struct {
 	Name string
 	Dir  bool
+	Size int64
 }
 
 // pathPickerState is the picker's whole state, owned by the UI thread.

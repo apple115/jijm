@@ -35,7 +35,10 @@ func TestChatFileLinksNativeNavigation(t *testing.T) {
 			if a.files.data.text != text || a.files.req.file != "/srv/project/src/greeting.go" {
 				t.Fatal("file click did not load native Files")
 			}
-			if err := tt.Click("chat tool diff src/greeting.go"); err != nil {
+			if err := tt.RightClick("chat file src/greeting.go"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ChooseMenuItem("查看本次改动差异"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Frame()

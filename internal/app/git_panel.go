@@ -1290,9 +1290,16 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 		Background(inspectorSurface(t)).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 		Children(func() {
 			a.gitBranchTrack(c)
-			if st.Ahead > 0 {
+			// The history page replaces the change count with the branch's
+			// place against its upstream, both numbers even at zero, as the
+			// design draws it.
+			if st.Ahead > 0 || a.git.historyTab {
 				ui.Text(c, "↑"+strconv.Itoa(st.Ahead)).Font("monospace").FontSize(textSize(textCode, -1.5)).
 					TextColor(t.Success).SingleLine().Shrink(0)
+			}
+			if st.Behind > 0 || a.git.historyTab {
+				ui.Text(c, "↓"+strconv.Itoa(st.Behind)).Font("monospace").FontSize(textSize(textCode, -1.5)).
+					TextColor(t.TextMuted).SingleLine().Shrink(0)
 			}
 			if st.Truncated {
 				ui.Icon(c, iconAlert).FontSize(10).TextColor(t.Warning).Shrink(0).
@@ -1304,7 +1311,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 			} else if width >= 360 {
 				// The default 380 DIP pane has room for the totals; a narrow
 				// pane keeps the branch and Review instead of clipping both.
-				if entries > 0 {
+				if entries > 0 && !a.git.historyTab {
 					ui.Text(c, strconv.Itoa(entries)+" 文件").Font("monospace").FontSize(textSize(textCode, -1.5)).
 						TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip("变更文件数")
 				}

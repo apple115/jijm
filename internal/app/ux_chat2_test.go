@@ -448,8 +448,11 @@ func TestAssistantFileRowsShowTruncatedDiff(t *testing.T) {
 	if !tt.HasText("差异过大") {
 		t.Fatalf("truncated diff is silent: %q", tt.Texts())
 	}
-	if tt.HasText("chat tool diff main.go") {
-		t.Fatalf("truncated ref still draws a diff chip: %q", tt.Texts())
+	if _, ok := tt.Find("chat file main.go"); !ok {
+		t.Fatalf("truncated ref lost its chip: %q", tt.Texts())
+	}
+	if tt.HasText("+0") || tt.HasText("−0") {
+		t.Fatalf("truncated ref shows diff counts: %q", tt.Texts())
 	}
 }
 

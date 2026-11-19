@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -549,9 +550,15 @@ func fetchFilesFrom(ctx context.Context, source filesSource, req filesRequest) f
 	}
 	entries := make([]pathEntry, 0, len(listing.Entries))
 	for _, entry := range listing.Entries {
-		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir})
+		entries = append(entries, pathEntry{Name: entry.Name, Dir: entry.Dir, Size: entry.Size})
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	// The design lists folders first, then files, each by name.
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return entries[i].Name < entries[j].Name
+	})
 	return filesData{dir: req.dir, entries: entries}
 }
 
@@ -912,9 +919,8 @@ func (a *App) filesHeader(c *ui.Context) {
 	t := c.Theme()
 	target := a.files.req.target
 
-	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
+	ui.Row(c).Label("files panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 16).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(14).TextColor(t.TextMuted).Shrink(0)
 		a.filesBreadcrumb(c)
 		if a.files.loading {
 			a.spinner(c, "files", t.TextMuted)
@@ -922,6 +928,10 @@ func (a *App) filesHeader(c *ui.Context) {
 		if a.files.data.truncated {
 			ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Warning).
 				Tooltip(filesTruncationTip())
+		}
+		if n := len(a.files.data.entries); n > 0 && a.files.data.file == "" {
+			ui.Text(c, strconv.Itoa(n)+" 项").Font("monospace").FontSize(textSize(textCode, -1)).
+				TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
 		}
 		if !a.filesCanWrite() {
 			a.remoteReadOnlyBadge(c, "files remote read-only",
@@ -988,10 +998,12 @@ func (a *App) filesErrorState(c *ui.Context) {
 // its rows by it, so the place and the choice follow the path rather than
 // the row's number as listings change.
 type filesListRow struct {
-	name string
-	dir  bool
-	up   bool
-	path string
+	name    string
+	dir     bool
+	up      bool
+	caption bool
+	size    int64
+	path    string
 }
 
 // filesRows is the listing as rows: the parent when there is one, then
@@ -1014,13 +1026,21 @@ func (a *App) filesRows() []filesListRow {
 	if up, ok := filesUpPath(f.req.target.root, dir); ok {
 		rows = append(rows, filesListRow{name: "..", dir: true, up: true, path: up})
 	}
+	var files []filesListRow
 	for _, entry := range entries {
-		rows = append(rows, filesListRow{
-			name: entry.Name,
-			dir:  entry.Dir,
-			path: filepath.Join(dir, entry.Name),
-		})
+		row := filesListRow{name: entry.Name, dir: entry.Dir, size: entry.Size, path: filepath.Join(dir, entry.Name)}
+		if entry.Dir {
+			rows = append(rows, row)
+		} else {
+			files = append(files, row)
+		}
 	}
+	// The design separates the folders from the files they contain with one
+	// quiet caption; a directory of files only needs no second head.
+	if len(files) > 0 && len(rows) > 0 {
+		rows = append(rows, filesListRow{name: "文件", caption: true, path: dir + "\x00caption"})
+	}
+	rows = append(rows, files...)
 	f.rows, f.rowsSeq = rows, f.seq
 	return rows
 }
@@ -1029,6 +1049,8 @@ func (a *App) filesRows() []filesListRow {
 // goes up, a directory is entered, a file is opened.
 func (a *App) activateFilesRow(row filesListRow) {
 	switch {
+	case row.caption:
+		return
 	case row.up:
 		a.filesUp()
 	case row.dir:
@@ -1052,7 +1074,6 @@ func (a *App) filesDirectoryPage(c *ui.Context) {
 func (a *App) filesListBody(c *ui.Context, loading bool) {
 	t := c.Theme()
 	rows := a.filesRows()
-	filesNavHead(c, a.files.req.target.root, a.files.data.dir, len(a.files.data.entries))
 	if len(rows) == 0 {
 		ui.Column(c).Grow(1).Center().Gap(6).Children(func() {
 			ui.Icon(c, iconFolder).FontSize(24).TextColor(t.TextMuted).Tooltip("空目录")
@@ -1061,6 +1082,9 @@ func (a *App) filesListBody(c *ui.Context, loading bool) {
 		return
 	}
 	a.files.list.Key = func(i int) any { return rows[i].path }
+	// The quiet caption heads the files: it stays above them while they
+	// scroll and the keyboard steps over it, as a section head should.
+	a.files.list.Header = func(i int) bool { return rows[i].caption }
 	if a.files.list.Selected == nil {
 		a.files.selected = -1
 		a.files.list.Selected = &a.files.selected
@@ -1076,7 +1100,7 @@ func (a *App) filesListBody(c *ui.Context, loading bool) {
 		list = ui.List(c, &a.files.list, len(rows), func(i int) {
 			a.files.builtRows++
 			filesRow(c, rows[i], i == selected, t)
-		}).Grow(1).FillWidth().Gap(1)
+		}).Grow(1).FillWidth()
 	})
 	if !loading && list.Submitted() {
 		if i := a.files.selected; i >= 0 && i < len(rows) {

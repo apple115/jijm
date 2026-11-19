@@ -244,13 +244,17 @@ func settingsGroupHeading(c *ui.Context, text string) {
 }
 
 // settingsFormRow is the one label/control grid every settings page uses.
+// The row is named after its control, after the control is built, so a
+// lookup by that name reaches the control itself even when the row grows
+// taller than one control, as a font row with its sample does.
 func (a *App) settingsFormRow(c *ui.Context, id, label string, control func()) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).MinHeight(32).Label(id).Children(func() {
+	row := ui.Row(c).FillWidth().Gap(16).AlignItems(ui.Center).MinHeight(32).Children(func() {
 		ui.Text(c, label).Label(id + " label").FontSize(textSize(textInterface, 0)).
 			TextColor(t.TextMuted).Width(a.settingsFormLabelWidth(c)).Shrink(0).SingleLine()
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(control)
 	})
+	row.Label(id)
 }
 
 func settingsFormHelp(c *ui.Context, text string) {

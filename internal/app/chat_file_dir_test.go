@@ -123,7 +123,7 @@ func TestChatFileDirectoryWithoutSlashBrowsesIt(t *testing.T) {
 	if a.files.req.dir != "/srv/project/docs" || a.files.req.file != "" || a.files.req.target.on != "chat-box" {
 		t.Fatalf("directory was not browsed: %+v", a.files.req)
 	}
-	if a.files.loading || len(a.files.data.entries) != 2 || !a.files.data.entries[1].Dir {
+	if a.files.loading || len(a.files.data.entries) != 2 || !a.files.data.entries[0].Dir || a.files.data.entries[0].Name != "sub" {
 		t.Fatalf("listing %+v", a.files.data)
 	}
 	ops, lists := rpc.snapshot()

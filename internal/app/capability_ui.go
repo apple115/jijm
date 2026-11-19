@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -12,7 +14,7 @@ const (
 	capabilityImportTip         = "选择含 SKILL.md 的目录，导入指令快照"
 	capabilityEmptyDetailTitle  = "选择一个 Skill 或 SDK 命令"
 	capabilityEmptyDetailBody   = "从左侧列表选择后在此查看详情。导入 Skill 需要选择包含 SKILL.md 的目录。"
-	capabilitySDKReadOnlyNotice = "由 Claude Code / SDK 提供，jijm 只读展示；不能在这里编辑或移除。"
+	capabilitySDKReadOnlyNotice = "只读：由 Claude Code / SDK 提供，不能在这里编辑或移除。"
 )
 
 // capabilityPanelView is the inspector's Skills and MCP tab. It is inline,
@@ -64,63 +66,32 @@ func (a *App) syncCapabilityPanel() {
 func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 	m := &a.capabilities
 	t := c.Theme()
-	ui.Row(c).Gap(6).Padding(8, 8, 4, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Icon(c, iconTemplate).FontSize(14).TextColor(t.TextMuted)
-		ui.Text(c, "Skills 与 MCP").FontSize(textSize(textInterface, 1)).SingleLine().Grow(1).MinWidth(0)
-		iconButton(c, iconRefresh, "refresh capability manager", "刷新配置与 SDK 状态", m.loading || m.saving, a.refreshManagedCapabilities)
-	})
-	ui.Row(c).Gap(6).Padding(0, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Icon(c, iconFolder).FontSize(12).TextColor(t.TextMuted).Tooltip("本机编排器项目配置")
-		ui.Text(c, m.scope.Path).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(capabilityPath(m.scope))
-	})
+	scope := m.scope.Path
 	if chat != nil {
-		ui.Row(c).Gap(6).Padding(0, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, iconChat).FontSize(12).TextColor(t.TextMuted).Tooltip("当前 chat")
-			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1).MinWidth(0).Tooltip(chat.meta.Title)
-			model := a.chatModel(chat)
-			if model == "" {
-				model = "default"
-			}
-			options := []string{"default"}
-			for _, candidate := range chat.models {
-				if candidate.Value != "default" {
-					options = append(options, candidate.Value)
-				}
-			}
-			found := false
-			for _, option := range options {
-				if option == model {
-					found = true
-				}
-			}
-			if !found {
-				options = append(options, model)
-			}
-			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted).Tooltip("当前聊天模型")
-			width := a.inspectorWidth(c)
-			if ui.Select(c, &model, options).Label("capability chat model").
-				MaxWidth(min(float32(200), max(float32(96), width*0.42))).Changed() {
-				if model == "default" {
-					model = ""
-				}
-				a.setChatModel(chat, model)
-			}
-		})
+		scope += "\n当前 chat：" + chat.meta.Title
 	}
-	ui.Row(c).Gap(6).Padding(0, 8, 6, 8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		if ui.Button(c, "Skills").Label("capability skills tab").Selected(m.tab == "skills").Clicked() {
-			m.tab, m.selected, m.editor = "skills", "", false
-		}
-		if ui.Button(c, "MCP").Label("capability mcp tab").Selected(m.tab == "mcp").Clicked() {
-			m.tab, m.selected, m.editor = "mcp", "", false
-		}
-		ui.Spacer(c)
+	ui.Row(c).Label("capability header").Gap(8).Height(inspectorHeaderHeight).Padding(0, 16).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		ui.Text(c, "Skills & MCP").FontSize(textSize(textInterface, 0)).FontWeight(600).
+			SingleLine().Grow(1).MinWidth(0).Tooltip(scope).Description(scope)
 		if m.loading || m.saving {
-			ui.Icon(c, iconLoader).FontSize(14).Label("capability loading")
+			a.spinner(c, "capability loading", t.TextMuted)
+		}
+		if chat != nil {
+			a.capabilityModelPicker(c, chat)
 		}
 		if m.tab == "skills" {
-			if ui.Button(c, "导入").FontSize(textSize(textInterface, 0)).Padding(4, 8).Label("add managed skill").
-				Tooltip(capabilityImportTip).Disabled(m.loading || m.saving).Clicked() {
+			importBtn := ui.ButtonBase(c).Height(22).Padding(0, 4).Radius(4).Gap(0).
+				Label("add managed skill").Tooltip(capabilityImportTip)
+			importBtn.Children(func() {
+				ui.Text(c, "导入").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
+			})
+			if m.loading || m.saving {
+				importBtn.Disabled(true).Opacity(0.4)
+			} else if importBtn.Hovered() {
+				importBtn.Background(t.SurfaceHover)
+			}
+			if importBtn.Clicked() && !m.loading && !m.saving {
 				a.browseCapabilityPath(true)
 			}
 		} else {
@@ -129,16 +100,121 @@ func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 	})
 }
 
+// capabilityModelPicker is the header's model choice: plain text and a
+// chevron, as the design draws it, opening a full-width popover instead of
+// a boxed select squeezed into the header.
+func (a *App) capabilityModelPicker(c *ui.Context, chat *chatState) {
+	m := &a.capabilities
+	t := c.Theme()
+	current := a.chatModel(chat)
+	if current == "" {
+		current = "default"
+	}
+	options := []string{"default"}
+	for _, candidate := range chat.models {
+		if candidate.Value != "default" {
+			options = append(options, candidate.Value)
+		}
+	}
+	known := false
+	for _, option := range options {
+		if option == current {
+			known = true
+		}
+	}
+	if !known {
+		options = append(options, current)
+	}
+	b := ui.ButtonBase(c).Height(22).Padding(0, 2).Radius(4).Gap(3).
+		Label("capability chat model").Tooltip("当前聊天模型")
+	b.Children(func() {
+		ui.Text(c, current).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
+		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
+	})
+	if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		m.modelOpen = !m.modelOpen
+	}
+	ui.PopoverBase(c, b, &m.modelOpen, func(panel ui.Element) {
+		panel.Width(220).Padding(4).Radius(8).Background(raisedSurface(t)).
+			BorderWidth(0.5).BorderColor(t.Border).Label("capability model palette")
+		panel.Children(func() {
+			ui.Column(c).FillWidth().Gap(1).Children(func() {
+				for _, option := range options {
+					row := ui.ButtonBase(c).FillWidth().Height(30).Padding(0, 10).Radius(5).
+						Label("capability model " + option).Gap(6)
+					if option == current || row.Hovered() {
+						row.Background(t.SurfaceHover)
+					}
+					row.Children(func() {
+						ui.Text(c, option).FontSize(textSize(textInterface, 0)).SingleLine().Grow(1)
+						if option == current {
+							ui.Icon(c, iconCheck).FontSize(11).TextColor(t.Text)
+						}
+					})
+					if row.Clicked() {
+						m.modelOpen = false
+						value := option
+						if value == "default" {
+							value = ""
+						}
+						a.setChatModel(chat, value)
+					}
+				}
+			})
+		})
+	})
+}
+
+// capabilitySegments is the list's own switch between imported Skills and
+// MCP servers, as the design keeps it above the list rather than in the
+// header.
+func (a *App) capabilitySegments(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Padding(12, 12, 6, 12).Shrink(0).Children(func() {
+		ui.Row(c).Gap(2).Height(26).Padding(3).Radius(6).
+			Background(t.SurfaceHover).Label("capability segments track").Children(func() {
+			a.capabilitySegment(c, "skills", "Skills")
+			a.capabilitySegment(c, "mcp", "MCP")
+		})
+	})
+}
+
+func (a *App) capabilitySegment(c *ui.Context, tab, text string) {
+	m := &a.capabilities
+	t := c.Theme()
+	active := m.tab == tab
+	b := ui.ButtonBase(c).Height(20).Padding(0, 10).Radius(4).
+		Label("capability " + tab + " tab").Children(func() {
+		color := t.TextMuted
+		if active {
+			color = t.Text
+		}
+		ui.Text(c, text).FontSize(textSize(textInterface, -1)).TextColor(color).SingleLine()
+	})
+	if active {
+		b.Background(raisedSurface(t))
+	}
+	if b.Clicked() {
+		m.tab, m.selected, m.editor = tab, "", false
+	}
+}
+
 func (a *App) capabilityWideView(c *ui.Context, chat *chatState) {
 	m := &a.capabilities
 	t := c.Theme()
 	width := a.inspectorWidth(c)
-	ui.Row(c).Gap(10).Grow(1).MinHeight(0).Children(func() {
-		ui.Scroll(c).Width(min(float32(230), width*.36)).AlignSelf(ui.Stretch).
-			Children(func() { a.capabilityList(c, chat) })
+	ui.Row(c).Gap(0).Grow(1).MinHeight(0).Children(func() {
+		list := min(float32(215), width*.42)
+		ui.Column(c).Width(list).AlignSelf(ui.Stretch).MinHeight(0).Children(func() {
+			a.capabilitySegments(c)
+			ui.Scroll(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() { a.capabilityList(c, chat) })
+		})
 		hairline(c, t.Border, true)
 		ui.Scroll(c).Grow(1).MinWidth(0).AlignSelf(ui.Stretch).Children(func() {
-			ui.Column(c).FillWidth().Padding(2, 8).Children(func() {
+			ui.Column(c).FillWidth().Gap(8).Padding(14, 15, 0, 15).Children(func() {
 				if m.editor {
 					a.mcpEditorView(c)
 					return
@@ -151,23 +227,28 @@ func (a *App) capabilityWideView(c *ui.Context, chat *chatState) {
 
 func (a *App) capabilityNarrowView(c *ui.Context, chat *chatState) {
 	m := &a.capabilities
-	if m.editor {
-		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-			ui.Column(c).FillWidth().Padding(4, 8).Children(func() { a.mcpEditorView(c) })
-		})
-		return
-	}
-	if m.selected == "" {
-		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { a.capabilityList(c, chat) })
-		return
-	}
-	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-		ui.Column(c).FillWidth().Padding(2, 8).Children(func() {
-			ui.Row(c).Padding(0, 0, 2, 0).Shrink(0).Children(func() {
-				iconButton(c, iconArrowLeft, "capability back", "返回列表", false, func() { m.selected = "" })
+	// The narrow pane shows one page at a time, so the Skills/MCP switch
+	// stays above whichever page is open instead of scrolling away with
+	// the list.
+	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+		a.capabilitySegments(c)
+		switch {
+		case m.editor:
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Padding(4, 8).Children(func() { a.mcpEditorView(c) })
 			})
-			a.capabilityDetail(c, chat)
-		})
+		case m.selected == "":
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() { a.capabilityList(c, chat) })
+		default:
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Gap(8).Padding(14, 15, 0, 15).Children(func() {
+					ui.Row(c).Padding(0, 0, 2, 0).Shrink(0).Children(func() {
+						iconButton(c, iconArrowLeft, "capability back", "返回列表", false, func() { m.selected = "" })
+					})
+					a.capabilityDetail(c, chat)
+				})
+			})
+		}
 	})
 }
 
@@ -211,11 +292,11 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 	if chat != nil {
 		commands = len(chat.commands)
 	}
-	ui.Column(c).FillWidth().Gap(1).Padding(2, 4).Children(func() {
+	ui.Column(c).FillWidth().Gap(4).Padding(0, 12, 6, 12).Children(func() {
 		capabilityGroupHeader(c, "已导入", len(m.config.Skills))
+		a.capabilityImportRow(c)
 		if len(m.config.Skills) == 0 {
 			capabilityEmptyListLine(c, "还没有导入 Skill")
-			a.capabilityImportRow(c)
 		}
 		for _, skill := range m.config.Skills {
 			id := "skill:" + skill.ID
@@ -231,8 +312,6 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 			})
 		}
 		capabilityGroupHeader(c, "SDK 命令", commands)
-		ui.Text(c, "来自 Claude Code / SDK；jijm 仅展示，不可编辑").
-			FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).FillWidth().Padding(0, 8, 3, 8)
 		switch {
 		case chat == nil:
 			capabilityEmptyListLine(c, "没有打开的聊天会话")
@@ -249,17 +328,64 @@ func (a *App) capabilitySkillsList(c *ui.Context, chat *chatState) {
 			capabilityListRow(c, "sdk command "+cmd.Name, m.selected == id, func() {
 				m.selected, m.editor = id, false
 			}, func() {
-				ui.Text(c, "/"+cmd.Name).FontSize(textSize(textInterface, 1)).SingleLine().MinWidth(0).Grow(1).Tooltip("/" + cmd.Name)
+				ui.Text(c, "/"+cmd.Name).Font("monospace").FontSize(textSize(textCode, -1)).SingleLine().
+					MinWidth(0).Grow(1).Tooltip("/" + cmd.Name)
 			})
 		}
 	})
 }
 
+// capabilityModelName is the chat's model as the header names it: the
+// global default when the chat has no override.
+func (a *App) capabilityModelName(chat *chatState) string {
+	if model := a.chatModel(chat); model != "" {
+		return model
+	}
+	return "default"
+}
+
+// capabilityScopeLine is the card's value: where the commands run, and the
+// profile they run under.
+func capabilityScopeLine(scope capabilityScope, model string) string {
+	path := scope.Path
+	if path == "" {
+		path = scope.Label
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if path == home {
+			path = "~"
+		} else if strings.HasPrefix(path, home+string(filepath.Separator)) {
+			path = "~" + strings.TrimPrefix(path, home)
+		}
+	}
+	if path == "" {
+		path = "—"
+	}
+	if model == "" {
+		model = "default"
+	}
+	return path + " · Profile: " + model
+}
+
+// capabilityScopeCard is the design's one data card under a detail title:
+// a quiet label over a mono value on the page's paper.
+func capabilityScopeCard(c *ui.Context, label, value string) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Padding(10).Gap(4).Radius(6).
+		Background(t.Background).BorderWidth(1).BorderColor(t.Border).Children(func() {
+		ui.Text(c, label).FontSize(textSize(textInterface, -2)).FontWeight(600).
+			TextColor(inkTertiaryColor(t)).SingleLine()
+		ui.Text(c, value).Font("monospace").FontSize(textSize(textCode, -1)).
+			TextColor(t.TextMuted).SingleLine().MinWidth(0).Tooltip(value)
+	})
+}
+
 func capabilityGroupHeader(c *ui.Context, title string, count int) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Padding(7, 8, 2, 8).Children(func() {
-		ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.TextMuted).SingleLine().MinWidth(0).Grow(1)
-		ui.Text(c, fmt.Sprint(count)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Shrink(0)
+	ui.Row(c).FillWidth().Height(sidebarSectionHeight).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, title).FontSize(textSize(textInterface, -2)).FontWeight(600).TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
+		ui.Text(c, "("+fmt.Sprint(count)+")").Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).Shrink(0)
+		ui.Spacer(c)
 	})
 }
 
@@ -269,8 +395,10 @@ func capabilityEmptyListLine(c *ui.Context, text string) {
 
 func capabilityListRow(c *ui.Context, label string, selected bool, choose func(), body func()) {
 	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(0, 8).
-		Height(rowHeightList).Radius(6).Label(label)
+	// The row's text starts at the design's 16px inset (12 list + 4 row),
+	// which also leaves the longest command names room before the ellipsis.
+	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(0, 4).
+		Height(24).Radius(4).Label(label)
 	row.Children(body)
 	// Chosen is one step of paper; hover is the step above it.
 	switch {
@@ -287,12 +415,11 @@ func capabilityListRow(c *ui.Context, label string, selected bool, choose func()
 func (a *App) capabilityImportRow(c *ui.Context) {
 	m := &a.capabilities
 	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(5, 8).Radius(5).
+	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(0, 6).Height(26).Radius(4).
 		Label("import managed skill from list").Tooltip(capabilityImportTip).
 		Disabled(m.loading || m.saving)
 	row.Children(func() {
-		ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
-		ui.Text(c, "导入 Skill…").FontSize(textSize(textInterface, 0))
+		ui.Text(c, "+ 导入 Skill").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
 	if row.Hovered() && !m.loading && !m.saving {
 		row.Background(t.SurfaceHover)
@@ -365,7 +492,7 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		if m.selected != "skill:"+skill.ID {
 			continue
 		}
-		ui.Text(c, skill.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip(skill.Name)
+		ui.Text(c, skill.Name).FontSize(textSize(textInterface, 4)).FontWeight(600).SingleLine().MinWidth(0).Tooltip(skill.Name)
 		capabilityData(c, iconFolder, "local source directory", skill.Source)
 		capabilityData(c, iconChat, "scope", m.scope.Label)
 		capabilityData(c, iconCheck, "skill availability", a.skillAvailability(chat, skill))
@@ -388,7 +515,7 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		if m.selected != "mcp:"+server.Name {
 			continue
 		}
-		ui.Text(c, server.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip(server.Name)
+		ui.Text(c, server.Name).FontSize(textSize(textInterface, 4)).FontWeight(600).SingleLine().MinWidth(0).Tooltip(server.Name)
 		capabilityData(c, iconChat, "scope", m.scope.Label+" (local supervisor)")
 		capabilityData(c, iconPlug, "transport", server.Config.Type)
 		if server.Config.Command != "" {
@@ -424,32 +551,34 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 			if m.selected != "command:"+cmd.Name {
 				continue
 			}
-			ui.Text(c, "/"+cmd.Name).FontSize(textSize(textInterface, 4)).SingleLine().MinWidth(0).Tooltip("/" + cmd.Name)
-			ui.Row(c).Gap(7).AlignItems(ui.Start).Padding(4, 0).Children(func() {
-				ui.Icon(c, iconLock).FontSize(12).Shrink(0).TextColor(c.Theme().TextMuted)
-				ui.Text(c, capabilitySDKReadOnlyNotice).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
-			})
-			source := "SDK (source not exposed)"
-			if cmd.Builtin {
-				source = "SDK builtin"
-			}
+			ui.Text(c, "SDK COMMAND · READ-ONLY").Font("monospace").FontSize(textSize(textCode, -2)).
+				TextColor(inkTertiaryColor(c.Theme())).SingleLine()
+			ui.Text(c, "/"+cmd.Name).FontSize(textSize(textInterface, 4)).FontWeight(600).SingleLine().MinWidth(0).Tooltip("/" + cmd.Name)
+			// The design says where an SDK command comes from before the
+			// command's own description. A managed skill's command is not
+			// the SDK's, so it does not carry that line.
+			managed := false
 			for _, skill := range m.config.Skills {
 				if managedSkillCommand(skill) == cmd.Name {
-					source = skill.Source
+					managed = true
+					break
 				}
 			}
-			capabilityData(c, iconFolder, "command source", source)
-			capabilityData(c, iconCheck, "command availability", "reported in current session")
+			if !managed {
+				ui.Text(c, "来自 Claude Code / SDK 的内置工作流命令。").FontSize(textSize(textInterface, 0)).
+					TextColor(c.Theme().TextMuted).FillWidth()
+			}
 			if cmd.Description != "" {
-				ui.Text(c, cmd.Description).FontSize(textSize(textInterface, 0)).Padding(8, 0)
+				ui.Text(c, cmd.Description).FontSize(textSize(textInterface, 0)).
+					TextColor(c.Theme().TextMuted).FillWidth()
 			}
 			if cmd.ArgumentHint != "" {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Padding(3, 0).Children(func() {
-					ui.Icon(c, iconPrompt).FontSize(12).Shrink(0).TextColor(c.Theme().TextMuted).Tooltip("argument hint")
-					ui.Text(c, "argument hint").FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Shrink(0)
-					ui.Text(c, cmd.ArgumentHint).FontSize(textSize(textInterface, 0)).SingleLine().MinWidth(0).Grow(1).Tooltip(cmd.ArgumentHint)
-				})
+				ui.Text(c, cmd.ArgumentHint).Font("monospace").FontSize(textSize(textCode, -1)).
+					TextColor(c.Theme().TextMuted).SingleLine().Tooltip("参数提示")
 			}
+			capabilityScopeCard(c, "作用域", capabilityScopeLine(m.scope, a.capabilityModelName(chat)))
+			ui.Text(c, capabilitySDKReadOnlyNotice).FontSize(textSize(textInterface, -1)).
+				TextColor(inkTertiaryColor(c.Theme())).FillWidth()
 			return
 		}
 	}

@@ -337,7 +337,10 @@ func TestChatFileWorkspaceDiffResolvesMissingRelativePath(t *testing.T) {
 		gitDiff:    "diff --git a/server/common/constant/lang.go b/server/common/constant/lang.go\n--- a/server/common/constant/lang.go\n+++ b/server/common/constant/lang.go\n@@ -1 +1,2 @@\n-old\n+new\n+more\n",
 	}
 	a.files.rpc = rpc
-	if err := tt.Click("chat workspace diff server/common/constant/lang.go"); err != nil {
+	if err := tt.RightClick("chat file server/common/constant/lang.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
 		t.Fatal(err)
 	}
 	nextPost(t, posted)
@@ -385,7 +388,10 @@ func TestChatFileWorkspaceDiffMultipleHitsListsCandidates(t *testing.T) {
 		{Path: "/srv/project/b/lang.go", Name: "b/lang.go"},
 	}}
 	a.files.rpc = rpc
-	if err := tt.Click("chat workspace diff lang.go"); err != nil {
+	if err := tt.RightClick("chat file lang.go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.ChooseMenuItem("查看工作区差异"); err != nil {
 		t.Fatal(err)
 	}
 	nextPost(t, posted)

@@ -22,7 +22,7 @@ func (a *App) composerPermissionView(c *ui.Context, chat *chatState, box ui.Elem
 	chip := ui.ButtonBase(c.Key("permission chip")).KeepFocus().Label("chat permission").
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(inkTertiaryColor(t)).SingleLine()
 		if chat.modePending {
 			a.spinner(c, "permission pending", t.TextMuted)
 		} else if chat.modeError != "" {

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -54,80 +55,65 @@ func filesListAppearance(t *ui.Theme) *ui.Theme {
 	return &soft
 }
 
-// filesRowKind is the dim label at a row's right edge: the parent marker of
-// "..", a folder's kind, or a file's extension in capitals.
-func filesRowKind(row filesListRow) string {
-	switch {
-	case row.up:
-		return "上一级"
-	case row.dir:
-		return "文件夹"
+// filesSizeLabel is a file's size in the design's compact steps: bytes up
+// to a kilobyte, then one decimal below ten and whole numbers above it.
+func filesSizeLabel(size int64) string {
+	if size < 1024 {
+		return fmt.Sprintf("%d B", size)
 	}
-	ext := strings.TrimPrefix(filepath.Ext(row.name), ".")
-	if ext == "" {
-		return ""
+	value, unit := float64(size)/1024, 0
+	units := []string{"K", "M", "G", "T"}
+	for value >= 1024 && unit < len(units)-1 {
+		value, unit = value/1024, unit+1
 	}
-	return strings.ToUpper(ext)
+	// The design keeps one decimal until a size reaches three digits, so
+	// 6.0K and 18.5K stay exact while 128K drops the empty fraction.
+	if value < 100 {
+		return strconv.FormatFloat(value, 'f', 1, 64) + units[unit]
+	}
+	return strconv.FormatFloat(value, 'f', 0, 64) + units[unit]
 }
 
-// filesRow draws one row of a directory listing, as the artboard does: a
-// folder or file glyph, the name, the dim kind label at the right, and a
-// chevron past a folder's kind. A chosen row is washed in the accent with
-// the accent's bar at its edge, and its glyphs take the accent.
+// filesRow draws one row of a directory listing, as the design does: a
+// leading glyph (a chevron for a folder, an arrow for "..", a faint page
+// for a file), the name, and a file's size at the right edge. Folders sit
+// under no second head; files follow the one quiet caption. A chosen row is
+// the selected step of paper, as every other list's choice is.
 func filesRow(c *ui.Context, row filesListRow, selected bool, t *ui.Theme) {
+	if row.caption {
+		// The caption is a section head: it stays put while the files below
+		// scroll under it, so it paints the panel's own surface.
+		ui.Row(c).FillWidth().Height(24).AlignItems(ui.Center).Label("files section caption").
+			Padding(0, 10).Background(inspectorSurface(t)).Children(func() {
+			ui.Text(c, row.name).FontSize(textSize(textInterface, -2)).FontWeight(600).
+				TextColor(inkTertiaryColor(t)).SingleLine()
+		})
+		return
+	}
 	ic := iconFile
-	iconColor := t.TextMuted
-	nameColor := t.Text
+	iconColor := t.TextMuted.Mix(t.Background, 0.7)
+	nameColor := t.TextMuted
+	glyphSize := float32(11)
+	height := float32(24)
 	switch {
 	case row.up:
-		ic, nameColor = iconFolder, t.TextMuted
+		ic, glyphSize, height = iconArrowLeft, 11, 26
 	case row.dir:
-		ic = iconFolder
+		ic, glyphSize, height = iconChevronRight, 11, 26
 	}
-	chevColor := t.TextMuted
 	if selected {
 		nameColor = t.Text
 	}
-	ui.Row(c).FillWidth().Height(rowHeightList).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
-		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(9).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, ic).FontSize(14).TextColor(iconColor).Shrink(0)
-			ui.Text(c, row.name).FontSize(textSize(textInterface, 1)).SingleLine().TextColor(nameColor).
+	ui.Row(c).FillWidth().Height(height).AlignItems(ui.Center).Label("path entry " + row.name).Children(func() {
+		ui.Row(c).Grow(1).FillHeight().Padding(0, 8).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, ic).FontSize(glyphSize).TextColor(iconColor).Shrink(0)
+			ui.Text(c, row.name).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(nameColor).
 				Grow(1).MinWidth(0)
-			if kind := filesRowKind(row); kind != "" {
-				ui.Text(c, kind).Font("monospace").FontSize(textSize(textCode, -1.5)).
-					TextColor(t.TextMuted).Shrink(0)
-			}
-			if row.dir && !row.up {
-				ui.Icon(c, iconChevronRight).FontSize(12).TextColor(chevColor).Shrink(0)
+			if !row.dir && !row.up {
+				ui.Text(c, filesSizeLabel(row.size)).Font("monospace").
+					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).Shrink(0)
 			}
 		})
-	})
-}
-
-// filesDirLabel names a directory in the navigation head: its path under the
-// target root, or the root's own name at the top.
-func filesDirLabel(root, dir string) string {
-	rel := filesRelativePath(root, dir)
-	if rel == "" || rel == "." {
-		base := filepath.Base(filepath.Clean(root))
-		if base == "." || base == string(filepath.Separator) {
-			return root
-		}
-		return base
-	}
-	return rel
-}
-
-// filesNavHead titles the directory listing with where it is and how many
-// entries it holds, as the artboard's list head does.
-func filesNavHead(c *ui.Context, root, dir string, count int) {
-	t := c.Theme()
-	ui.Row(c).Height(28).FillWidth().Padding(0, 14).Gap(8).AlignItems(ui.Center).
-		Label("files directory head").Children(func() {
-		ui.Text(c, filesDirLabel(root, dir)).FontSize(textSize(textInterface, 0)).
-			TextColor(t.TextMuted).SingleLine().Grow(1).MinWidth(0).Tooltip(dir)
-		ui.Text(c, fmt.Sprintf("%d 项", count)).Font("monospace").FontSize(textSize(textCode, -1)).
-			TextColor(t.TextMuted).Shrink(0)
 	})
 }
 
@@ -136,6 +122,7 @@ func filesNavHead(c *ui.Context, root, dir string, count int) {
 type filesCrumb struct {
 	label    string
 	dir      string
+	root     bool
 	current  bool
 	ellipsis bool
 }
@@ -158,7 +145,7 @@ func (a *App) filesCrumbs() []filesCrumb {
 	crumbs := make([]filesCrumb, 0, len(parts)+1)
 	base := filepath.Base(root)
 	if base != "." && base != "" && base != string(filepath.Separator) {
-		crumbs = append(crumbs, filesCrumb{label: base, dir: root})
+		crumbs = append(crumbs, filesCrumb{label: base, dir: root, root: true})
 	}
 	for i, part := range parts {
 		crumbs = append(crumbs, filesCrumb{
@@ -176,23 +163,47 @@ func (a *App) filesCrumbs() []filesCrumb {
 	return crumbs
 }
 
-// filesBreadcrumb draws the current path as quiet segments, the last one
-// darker. A directory segment navigates there, so a file's directory is
-// one click away, and hovering it washes the segment.
+// filesBreadcrumb titles the page the design's one word, then names the
+// current directory under it once the person has left the target root. The
+// title itself goes back to the target root, and every step below it
+// navigates to its directory, so a deep folder is one click from the top;
+// hovering a segment washes it.
 func (a *App) filesBreadcrumb(c *ui.Context) {
 	t := c.Theme()
-	crumbs := a.filesCrumbs()
-	if len(crumbs) == 0 {
-		ui.Spacer(c)
-		return
-	}
 	full := a.filesCurrentPath()
+	target := a.files.req.target
+	root := filepath.Clean(target.root)
+	rel := ""
+	if target.root != "" {
+		rel = filesRelativePath(root, full)
+	}
+	atRoot := target.root == "" || rel == "" || rel == "."
+	crumbs := a.filesCrumbs()
 	ui.Row(c).Grow(1).MinWidth(0).Gap(2).AlignItems(ui.Center).Clip().
 		Tooltip(full).Label("files breadcrumb").Children(func() {
-		for i, crumb := range crumbs {
-			if i > 0 {
-				ui.Text(c, "/").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
+		titleText := func() {
+			ui.Text(c, "文件").FontSize(textSize(textInterface, 0)).FontWeight(600).
+				TextColor(t.Text).Shrink(0)
+		}
+		if atRoot {
+			ui.Row(c).Padding(1, 3).Children(titleText).Tooltip(full)
+		} else {
+			b := ui.ButtonBase(c).Padding(1, 3).Radius(4).Label("files crumb " + root).
+				Tooltip(root).Children(titleText)
+			if b.Hovered() {
+				b.Background(t.SurfaceHover)
 			}
+			if b.Clicked() {
+				a.beginFilesRequest(target, root, "")
+			}
+		}
+		for _, crumb := range crumbs {
+			if crumb.root {
+				// The title names the target root; only the steps below it
+				// are worth the header's room.
+				continue
+			}
+			ui.Text(c, "/").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).Shrink(0)
 			if crumb.current {
 				ui.Text(c, crumb.label).FontSize(textSize(textInterface, 0)).SingleLine().TextColor(t.Text).
 					FontWeight(500).Shrink(0).Tooltip(full)

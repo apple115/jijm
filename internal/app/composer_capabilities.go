@@ -333,7 +333,7 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 		chip := ui.ButtonBase(c).KeepFocus().MaxWidth(modelWidth).
 			Label("chat model").Tooltip(modelTip).Padding(0).Radius(0).Gap(3)
 		chip.Children(func() {
-			ui.Text(c, modelLabel).FontSize(textSize(textInterface, -1.5)).MinWidth(0).Grow(1).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, modelLabel).FontSize(textSize(textInterface, -1.5)).MinWidth(0).Grow(1).TextColor(inkTertiaryColor(t)).SingleLine()
 			if chat.modelPending {
 				a.spinner(c, "model pending", t.TextMuted)
 			} else if chat.modelError != "" {
@@ -358,7 +358,7 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 		ui.Overlay(c, func() {
 			panel := ui.Column(c.Key("model palette")).Label("model palette").KeepFocus().
 				AttachTo(box, ui.AnchorTopStart, ui.AnchorBottomStart).Margin(8, 0).
-				Width(min(320, box.Bounds().W)).Padding(6).Radius(10).Background(t.Background).
+				Width(min(360, box.Bounds().W)).Padding(8).Radius(10).Background(t.Background).
 				BorderWidth(0.5).BorderColor(t.Border).Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
 			panel.Children(func() {
 				if !chat.modelsLoaded {
@@ -367,9 +367,9 @@ func (a *App) composerModelView(c *ui.Context, chat *chatState, box ui.Element) 
 				}
 				choices := a.composerModels(chat)
 				s.modelCursor = min(s.modelCursor, max(0, len(choices)-1))
-				ui.Scroll(c).MaxHeight(260).Children(func() {
+				ui.Scroll(c).MaxHeight(320).Children(func() {
 					for i, model := range choices {
-						row := ui.ButtonBase(c.Key(model.Value)).KeepFocus().FillWidth().Padding(9, 10).Radius(6).
+						row := ui.ButtonBase(c.Key(model.Value)).KeepFocus().FillWidth().Padding(12, 10).Radius(6).
 							Label("chat model " + model.Value).Gap(8)
 						if i == s.modelCursor || row.Hovered() {
 							row.Background(t.SurfaceHover)
@@ -416,7 +416,7 @@ func (a *App) composerEffortView(c *ui.Context, chat *chatState, box ui.Element)
 	chip := ui.ButtonBase(c.Key("effort chip")).KeepFocus().Label("chat effort").
 		Tooltip(tip).Padding(0).Radius(0).Gap(3)
 	chip.Children(func() {
-		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(t.TextMuted).SingleLine()
+		ui.Text(c, label).FontSize(textSize(textInterface, -1.5)).TextColor(inkTertiaryColor(t)).SingleLine()
 		if chat.effortPending {
 			a.spinner(c, "effort pending", t.TextMuted)
 		} else if chat.effortError != "" {

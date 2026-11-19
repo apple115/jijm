@@ -35,6 +35,7 @@ type capabilityManagerState struct {
 	seq          int
 	err          string
 	selected     string
+	modelOpen    bool
 	editor       bool
 	originalName string
 	name         string
@@ -260,27 +261,6 @@ func (a *App) onMCPCapability(chat *chatState, message claude.Message) {
 	}
 	if desired, ok := a.capabilities.desired[r.scope]; ok && (r.skillsKey != desired.skillsKey() || r.mcpKey != desired.mcpKey()) {
 		a.syncChatCapabilities(chat)
-	}
-}
-
-func (a *App) refreshManagedCapabilities() {
-	chat := a.chatByID(a.capabilities.chatID)
-	if chat == nil {
-		return
-	}
-	a.loadCapabilities()
-	a.requestMCP(chat, "status", "")
-	if refresh, ok := chat.orch.(interface{ RefreshCapabilities() error }); ok {
-		gen, seq := chat.generation, a.capabilities.seq
-		go func() {
-			if err := refresh.RefreshCapabilities(); err != nil {
-				a.submit(func() {
-					if chat.generation == gen && a.capabilities.seq == seq && a.capabilities.chatID == chat.meta.ID {
-						a.capabilities.err = err.Error()
-					}
-				})
-			}
-		}()
 	}
 }
 

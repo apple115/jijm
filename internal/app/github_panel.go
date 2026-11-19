@@ -827,22 +827,14 @@ func (a *App) githubPanelView(c *ui.Context) {
 
 func (a *App) githubPanelHeader(c *ui.Context) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Shrink(0).Height(44).Padding(4, 12).Gap(1).
-		Justify(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.githubRepoSwitcher(c)
-			ui.Spacer(c)
-			if a.github.loading {
-				a.spinner(c, "github", t.TextMuted)
-			}
-			iconButton(c, iconRefresh, "refresh github", "刷新 PR、checks、Actions 和 Issues",
-				a.github.loading, a.refreshGitHub)
-		})
-		ui.Row(c).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			a.githubBranchChip(c)
-			ui.Spacer(c)
-			a.githubMoreButton(c)
-		})
+	ui.Row(c).FillWidth().MinWidth(0).Gap(8).Height(inspectorHeaderHeight).Padding(0, 16).
+		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
+		a.githubRepoSwitcher(c)
+		ui.Spacer(c)
+		if a.github.loading {
+			a.spinner(c, "github", t.TextMuted)
+		}
+		a.githubBranchChip(c)
 	})
 }
 
@@ -852,9 +844,12 @@ func (a *App) githubRepoSwitcher(c *ui.Context) {
 	b := ui.ButtonBase(c).Height(24).Padding(0, 4).Radius(5).Gap(5).
 		MinWidth(0).Shrink(1).Label("github repo switcher").Tooltip("切换仓库")
 	b.Children(func() {
-		ui.Icon(c, iconRepo).FontSize(13).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, repo).FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text).
+		ui.Text(c, repo).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 			SingleLine().MinWidth(0).Shrink(1)
+		if repo != "" && repo != "GitHub" {
+			ui.Text(c, "· GitHub").FontSize(textSize(textInterface, 0)).FontWeight(600).
+				TextColor(t.Text).SingleLine().Shrink(0)
+		}
 		ui.Icon(c, iconChevronDown).FontSize(9).TextColor(t.TextMuted).Shrink(0)
 	})
 	if b.Hovered() {
@@ -876,14 +871,15 @@ func (a *App) githubRepoSwitcher(c *ui.Context) {
 	})
 }
 
+// githubBranchChip is the header's right end: the checked-out branch in
+// the design's plain mono, with the icon it is drawn by and no pill.
 func (a *App) githubBranchChip(c *ui.Context) {
 	t := c.Theme()
 	branch := a.githubBranchLabel()
-	ui.Row(c).Height(20).Padding(1, 6).Radius(5).Gap(4).Shrink(1).MinWidth(0).
-		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).
+	ui.Row(c).Height(20).Gap(4).Shrink(1).MinWidth(0).
 		AlignItems(ui.Center).Label("github branch chip").Tooltip(branch).Children(func() {
-		ui.Icon(c, iconBranch).FontSize(11).TextColor(t.TextMuted).Shrink(0)
-		ui.Text(c, branch).Font("monospace").FontSize(textSize(textCode, -1.5)).TextColor(t.TextMuted).
+		ui.Icon(c, iconBranch).FontSize(11).TextColor(inkTertiaryColor(t)).Shrink(0)
+		ui.Text(c, branch).Font("monospace").FontSize(textSize(textCode, -1)).TextColor(inkTertiaryColor(t)).
 			SingleLine().MinWidth(0)
 	})
 }
@@ -1091,14 +1087,18 @@ func (a *App) githubSegments(c *ui.Context) {
 	t := c.Theme()
 	// The design's segmented control: one washi track, the chosen item a
 	// white slider inside it, and the counts riding the labels.
-	ui.Row(c).FillWidth().Shrink(0).Padding(8, 12).
+	ui.Row(c).FillWidth().Shrink(0).Height(48).Padding(0, 16).Gap(8).AlignItems(ui.Center).
 		BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		ui.Row(c).Gap(2).Height(28).Padding(3).Radius(6).
+		ui.Row(c).Gap(2).Height(28).Padding(4).Radius(6).
 			Background(t.SurfaceHover).Label("github segments track").Children(func() {
-			a.githubSegment(c, githubTabPullRequests, "Pull requests", "github segment pull requests")
+			a.githubSegment(c, githubTabPullRequests, "Pull Requests", "github segment pull requests")
 			a.githubSegment(c, githubTabActions, "Actions", "github segment actions")
 			a.githubSegment(c, githubTabIssues, "Issues", "github segment issues")
 		})
+		ui.Spacer(c)
+		iconButton(c, iconRefresh, "refresh github", "刷新 PR、checks、Actions 和 Issues",
+			a.github.loading, a.refreshGitHub)
+		a.githubMoreButton(c)
 	})
 }
 
@@ -1107,12 +1107,12 @@ func (a *App) githubSegment(c *ui.Context, tab githubTab, text, label string) {
 	active := a.github.tab == tab
 	count := githubSegmentCount(tab, a.github.data)
 	b := ui.ButtonBase(c).Height(22).Padding(0, 10).Radius(4).Label(label).Children(func() {
-		color := t.TextMuted
+		color, weight := t.TextMuted, 400
 		if active {
-			color = t.Text
+			color, weight = t.Text, 500
 		}
-		ui.Text(c, text+" · "+strconv.Itoa(count)).FontSize(textSize(textInterface, -0.5)).
-			TextColor(color).SingleLine()
+		ui.Text(c, text+" · "+strconv.Itoa(count)).FontSize(textSize(textInterface, -1)).
+			FontWeight(weight).TextColor(color).SingleLine()
 	})
 	if active {
 		// The slider is the only white in the track, so the choice reads at
@@ -1164,6 +1164,11 @@ func (a *App) githubBody(c *ui.Context) {
 	case a.github.selected.Remote.String() == "":
 		a.githubNoRemoteState(c)
 		return
+	case a.githubPullRequestQuiet():
+		// The design's empty PR page: a pushed branch with nothing open is a
+		// settled state, not an action card.
+		a.githubQuietState(c)
+		return
 	}
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Label("github content").Children(func() {
 		ui.Column(c).FillWidth().Children(func() {
@@ -1176,6 +1181,34 @@ func (a *App) githubBody(c *ui.Context) {
 				a.githubPullRequestsView(c)
 			}
 		})
+	})
+}
+
+// githubPullRequestQuiet is the design's centered empty page: the branch is
+// pushed and no PR is open. Unpushed, detached and failed states keep their
+// own cards because they still ask for an action.
+func (a *App) githubPullRequestQuiet() bool {
+	d := a.github.data
+	if a.github.tab != githubTabPullRequests || d.pr != nil || d.prErr != "" {
+		return false
+	}
+	return a.githubBranchLabel() != "—" && d.pushErr == "" && d.pushChecked && d.branchPushed
+}
+
+// githubQuietState is one centered confirmation on the panel's paper: a
+// hairline ring, the state in one line, and the repo/branch that earned it.
+func (a *App) githubQuietState(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Grow(1).FillWidth().Center().Gap(6).Padding(0, 24).Children(func() {
+		ui.Box(c).Width(32).Height(32).Radius(16).BorderWidth(1).BorderColor(t.Border).
+			Center().Children(func() {
+			ui.Icon(c, iconCheck).FontSize(13).TextColor(t.TextMuted)
+		})
+		ui.Text(c, "当前没有打开的 Pull Request").FontSize(textSize(textInterface, 1)).
+			FontWeight(500).TextColor(t.Text)
+		hint := a.githubRepoLabel() + " · " + a.githubBranchLabel() + " 已推送"
+		ui.Text(c, hint).Font("monospace").FontSize(textSize(textCode, -1)).
+			TextColor(inkTertiaryColor(t)).SingleLine()
 	})
 }
 

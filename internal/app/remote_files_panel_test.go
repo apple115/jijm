@@ -41,10 +41,10 @@ func TestRemoteFilesPanelBrowsesHostProject(t *testing.T) {
 		return len(a.files.data.entries) == 4 && !a.files.loading
 	})
 	root := f.filesData()
-	if names := remoteGitFilesEntryNames(root.entries); names != "README.md,big.txt,logo.bin,src" {
-		t.Fatalf("root entries = %s, want the host's rows in name order", names)
+	if names := remoteGitFilesEntryNames(root.entries); names != "src,README.md,big.txt,logo.bin" {
+		t.Fatalf("root entries = %s, want the folders above the files in name order", names)
 	}
-	if root.entries[0].Dir || !root.entries[3].Dir {
+	if !root.entries[0].Dir || root.entries[1].Dir || root.entries[2].Dir || root.entries[3].Dir {
 		t.Fatalf("entries = %+v, want the wire dir flags", root.entries)
 	}
 

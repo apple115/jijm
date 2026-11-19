@@ -86,7 +86,7 @@ func TestInspectorCapabilityTabScopeAndReopen(t *testing.T) {
 			if a.selectedRun != "other-worker" {
 				t.Fatalf("capability tab changed the selected run: %s", a.selectedRun)
 			}
-			if !tt.HasText("Skills 与 MCP") {
+			if !tt.HasText("Skills & MCP") {
 				t.Fatalf("capability header missing: %q", tt.Texts())
 			}
 			if _, ok := tt.Find("capability manager"); ok {
@@ -343,7 +343,7 @@ func TestInspectorCapabilityPanelFitsNarrowWidths(t *testing.T) {
 				}
 			}
 			for _, label := range []string{
-				"Skills 与 MCP", "refresh capability manager", "capability chat model",
+				"Skills & MCP", "capability chat model",
 				"capability skills tab", "capability mcp tab", "add managed skill", "managed skill review",
 			} {
 				inside(label)

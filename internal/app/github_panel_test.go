@@ -226,7 +226,7 @@ func TestGitHubPanelRendersPRChecksActionsAndIssues(t *testing.T) {
 	for _, want := range []string{
 		"apple115/jijm",
 		"feat/local-first-sync",
-		"Pull requests",
+		"Pull Requests",
 		"feat: local-first sync",
 		"#128",
 		"CI",
@@ -411,7 +411,7 @@ func TestGitHubActionsIssuesAndPRDoNotInventRows(t *testing.T) {
 	a.github.data = githubData{login: "apple115", branchPushed: true, pushChecked: true}
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
-	if !tt.HasText("当前分支没有 PR") {
+	if !tt.HasText("当前没有打开的 Pull Request") || !tt.HasText("已推送") {
 		t.Fatalf("no-PR state = %q", tt.Texts())
 	}
 
