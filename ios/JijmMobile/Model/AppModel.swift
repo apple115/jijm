@@ -79,6 +79,11 @@ final class AppModel {
     /// Build count for tests; proves the projection is memoized between
     /// revisions rather than rebuilt per body pass.
     @ObservationIgnored private(set) var threadProjectionBuilds: [String: Int] = [:]
+    /// Per-chat memoized Bot conversation rows (bubble plus avatar slot pairs),
+    /// keyed by the authoritative revision so a repeated body pass reuses them.
+    @ObservationIgnored private var botRowProjections: [String: BotRowProjection] = [:]
+    /// Bot row build count for tests, mirroring `threadProjectionBuilds`.
+    @ObservationIgnored private(set) var botThreadRowBuilds: [String: Int] = [:]
     private(set) var projects: [ProjectSummary] = []
     private(set) var filters: [ChatFilter] = [.all]
 
@@ -247,6 +252,9 @@ final class AppModel {
     /// Threads already hydrated from `docs`, so repeated view calls do not
     /// re-read and re-sort a document they have seen.
     private var loadedThreadIDs: Set<String> = []
+    /// Chats whose Bot thread a prewarm is already loading. Claiming the chat
+    /// first keeps duplicate schedules from starting a second document load.
+    @ObservationIgnored private var prewarmingThreadIDs: Set<String> = []
     /// Whether the app is in the foreground. A pending card that arrives while
     /// the app is active is already on screen; only background arrivals alert.
     private var appIsActive = true
@@ -304,6 +312,13 @@ final class AppModel {
         let revision: Int
         let rows: [ThreadRow]
         let needsAnswer: Bool
+    }
+
+    /// The Bot conversation's memoized rows, keyed by the authoritative thread
+    /// revision the way `threadProjections` is.
+    private struct BotRowProjection {
+        let revision: Int
+        let rows: [BotRow]
     }
 
     init(
@@ -389,6 +404,11 @@ final class AppModel {
         seedPersistedChatVersions()
         chatPipeline = makeChatPipeline(docs: localDocs)
         startEventLoop()
+        // Warm the restored bot conversations once, now that the workspace
+        // names them: the Bot tab's first body pass then reads memoized rows
+        // instead of loading a document inside the tap. Workspace
+        // re-projections deliberately do not re-run this.
+        prewarmBotThreads()
         fetchedBlobsToken.value = NotificationCenter.default.addObserver(
             forName: .jijmSyncSessionFetchedBlobs,
             object: nil,
@@ -832,6 +852,8 @@ final class AppModel {
             threadContentRevisions.removeValue(forKey: chatID)
             threadProjections.removeValue(forKey: chatID)
             threadProjectionBuilds.removeValue(forKey: chatID)
+            botRowProjections.removeValue(forKey: chatID)
+            botThreadRowBuilds.removeValue(forKey: chatID)
             pendingThreadPublishes.remove(chatID)
             persistedChatVersions.removeValue(forKey: chatID)
             loadedThreadIDs.remove(chatID)
@@ -1272,6 +1294,7 @@ final class AppModel {
         // A snapshot that was already in flight when the chat was deleted must
         // not restore its thread or re-select it.
         guard !isTombstoned(payload.chatID) else { return }
+        let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
         enqueuePersist(
             items: payload.items,
             chatID: payload.chatID,
@@ -1296,6 +1319,15 @@ final class AppModel {
         currentChatID = payload.chatID
         lastSync = now()
         startQueuedFlushIfPending(chatID: payload.chatID)
+        if BotEntryTrace.enabled {
+            BotEntryTrace.event("applyChat", [
+                "chat": payload.chatID,
+                "items": "\(payload.items.count)",
+                "truncated": payload.truncated == true ? "true" : "false",
+                "publish": "scheduled",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
+        }
     }
 
     /// A truncated chat event carries only the host's newest window, not the
@@ -1332,6 +1364,7 @@ final class AppModel {
     /// A reset replaces the thread with the payload's full snapshot.
     private func applyChatDelta(_ payload: ChatDeltaPayload) {
         guard !isTombstoned(payload.chatID) else { return }
+        let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
         enqueuePersist(
             items: payload.upsert,
             chatID: payload.chatID,
@@ -1380,6 +1413,17 @@ final class AppModel {
         currentChatID = payload.chatID
         lastSync = now()
         startQueuedFlushIfPending(chatID: payload.chatID)
+        if BotEntryTrace.enabled {
+            BotEntryTrace.event("applyChatDelta", [
+                "chat": payload.chatID,
+                "upsert": "\(payload.upsert.count)",
+                "remove": "\(payload.remove.count)",
+                "reset": payload.reset ? "true" : "false",
+                "items_after": "\(items.count)",
+                "publish": "scheduled",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
+        }
     }
 
     /// Upload bookkeeping is private to the event path; tests read it to
@@ -1585,6 +1629,88 @@ final class AppModel {
     /// compared, and the value moves once per published display tick.
     func threadRevision(for chatID: String) -> Int {
         threadRevisions[chatID, default: 0]
+    }
+
+    // MARK: - Bot thread presentation
+
+    /// The Bot conversation rows for one chat. Unlike `messages(for:)` this
+    /// never loads the thread synchronously: a chat whose document has not
+    /// been published yet reads as empty, and `prewarmThread` fills it in
+    /// without the tap paying for file I/O or message mapping. The rows are
+    /// memoized per authoritative revision, so repeated body passes reuse one
+    /// projection.
+    func botThreadRows(for chatID: String) -> [BotRow] {
+        // Reading the published thread is what makes a body re-evaluate when
+        // the prewarm lands; the memo itself is keyed by the authoritative
+        // revision.
+        _ = threads[chatID]
+        _ = threadRevisions[chatID]
+        let revision = threadContentRevisions[chatID, default: 0]
+        if let cached = botRowProjections[chatID], cached.revision == revision {
+            return cached.rows
+        }
+        let rows = BotConversation.rows(from: threadContents[chatID] ?? [])
+        botRowProjections[chatID] = BotRowProjection(revision: revision, rows: rows)
+        botThreadRowBuilds[chatID, default: 0] += 1
+        return rows
+    }
+
+    /// Whether a prewarm is still loading this chat's document.
+    func isThreadPrewarming(_ chatID: String) -> Bool {
+        prewarmingThreadIDs.contains(chatID)
+    }
+
+    /// Loads a chat's document off the main actor and publishes its thread, so
+    /// the Bot tab's first projection is a memoized row read. Safe to call
+    /// from several places: the chat is claimed first, and a thread another
+    /// path published while the document loaded wins over this result.
+    func prewarmThread(_ chatID: String) {
+        guard !loadedThreadIDs.contains(chatID) else { return }
+        guard prewarmingThreadIDs.insert(chatID).inserted else { return }
+        guard let docs else {
+            prewarmingThreadIDs.remove(chatID)
+            return
+        }
+        let start = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        Task { [weak self] in
+            // LocalDocs is lock protected, so the document read may run
+            // detached; mapping to `ChatMessage` stays on the main actor with
+            // the publish, like `loadThread`.
+            let items: [LocalChatItem]
+            do {
+                items = try await Task.detached(priority: .userInitiated) {
+                    try docs.loadChatItems(chatID)
+                }.value
+            } catch {
+                // A failed read publishes an empty thread: the view shows an
+                // honest state instead of waiting forever.
+                items = []
+            }
+            guard let self else { return }
+            self.prewarmingThreadIDs.remove(chatID)
+            // An event snapshot or the chat's own view may have published
+            // newer contents meanwhile; discard the stale document result.
+            guard !self.loadedThreadIDs.contains(chatID) else { return }
+            // A chat dropped by a workspace projection must not come back as
+            // an empty thread; a relaunch restores it from the document.
+            guard self.chats.contains(where: { $0.id == chatID }) else { return }
+            self.loadedThreadIDs.insert(chatID)
+            let messages = items.map { self.message(fromStored: $0) }
+            self.setThreadContents(messages, for: chatID, immediate: false)
+            BotEntryTrace.event("prewarm.publish", [
+                "chat": chatID,
+                "items": "\(items.count)",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
+            ])
+        }
+    }
+
+    /// Schedules one prewarm per restored bot chat. Called once from `init`,
+    /// never from a workspace projection.
+    private func prewarmBotThreads() {
+        for chatID in botChatIDs {
+            prewarmThread(chatID)
+        }
     }
 
     /// One notice per failure streak: a successful write clears the flag, so a
@@ -1861,6 +1987,12 @@ final class AppModel {
         return threadContents[chatID] ?? []
     }
 
+    /// Read-only view of the first-access hydration flag. The Bot entry trace
+    /// uses it to tell a cold projection from a warm one; it mutates nothing.
+    func isThreadLoaded(_ chatID: String) -> Bool {
+        loadedThreadIDs.contains(chatID)
+    }
+
     /// Whether the chat is executing a turn on its host, mirroring the
     /// desktop's `remoteChatWorking`: only a row the host reports as running
     /// counts. A queued or blob-bound row is waiting, not running, and
@@ -1872,12 +2004,48 @@ final class AppModel {
 
     private func loadThread(_ chatID: String) {
         loadedThreadIDs.insert(chatID)
-        guard let docs, let items = try? docs.loadChatItems(chatID) else { return }
+        guard BotEntryTrace.enabled else {
+            guard let docs, let items = try? docs.loadChatItems(chatID) else { return }
+            let messages = items.map { message(fromStored: $0) }
+            setThreadContents(messages, for: chatID, immediate: false)
+            return
+        }
+        // Trace branch: identical work, split into the document load and the
+        // row-to-message mapping so the cold cost is attributable.
+        let loadSpan = BotEntryTrace.begin(.loadChatItems)
+        let loadStart = BotEntryTrace.now()
+        guard let docs, let items = try? docs.loadChatItems(chatID) else {
+            BotEntryTrace.end(.loadChatItems, loadSpan, event: "loadThread.items", [
+                "chat": chatID,
+                "ok": "false",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - loadStart),
+            ])
+            return
+        }
+        let loadMS = BotEntryTrace.millis(BotEntryTrace.now() - loadStart)
+        BotEntryTrace.end(.loadChatItems, loadSpan, event: "loadThread.items", [
+            "chat": chatID,
+            "ok": "true",
+            "items": "\(items.count)",
+            "ms": loadMS,
+        ])
+        let mapSpan = BotEntryTrace.begin(.mapMessages)
+        let mapStart = BotEntryTrace.now()
         let messages = items.map { message(fromStored: $0) }
+        BotEntryTrace.end(.mapMessages, mapSpan, event: "loadThread.messages", [
+            "chat": chatID,
+            "items": "\(items.count)",
+            "ms": BotEntryTrace.millis(BotEntryTrace.now() - mapStart),
+        ])
         // Coalesced like an event: the authoritative read is already correct,
         // and publishing from inside a view update would mutate observed
         // state mid-layout.
         setThreadContents(messages, for: chatID, immediate: false)
+        BotEntryTrace.event("loadThread.publish", [
+            "chat": chatID,
+            "publish": "scheduled",
+            "ms_total": BotEntryTrace.millis(BotEntryTrace.now() - loadStart),
+        ])
     }
 
     /// Whether the composer may send the current draft. Offline, a text-only
@@ -2179,6 +2347,9 @@ final class AppModel {
         threadContentRevisions = [:]
         threadProjections = [:]
         threadProjectionBuilds = [:]
+        botRowProjections = [:]
+        botThreadRowBuilds = [:]
+        prewarmingThreadIDs = []
         pendingThreadPublishes = []
         threadPublishTask?.cancel()
         threadPublishTask = nil
@@ -2278,17 +2449,26 @@ final class AppModel {
         // document only, so no chat.open RPC is sent for a deleted chat.
         if isRetainedChat(chatID) {
             currentChatID = chatID
+            BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "retained"])
             return
         }
-        guard !isTombstoned(chatID) else { return }
+        guard !isTombstoned(chatID) else {
+            BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "tombstoned"])
+            return
+        }
         currentChatID = chatID
         // The client records the desired subscription even while offline and
         // replays it after reconnect; always tell it what the user is viewing.
         // A version learned this session lets the desktop answer with a delta;
         // a restored thread has no desktop version, so the nil version and nil
         // epoch correctly request the full thread.
-        guard let client = chatClient(chatID) else { return }
+        guard let client = chatClient(chatID) else {
+            BotEntryTrace.event("openChat.skip", ["chat": chatID, "reason": "no_client"])
+            return
+        }
         let version = chatVersions[chatID]
+        let rpcSpan = BotEntryTrace.begin(.openChatRPC)
+        let rpcStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
         do {
             try await client.openChat(
                 chatID,
@@ -2296,9 +2476,21 @@ final class AppModel {
                 syncEpoch: chatEpoch(chatID)
             )
         } catch {
+            BotEntryTrace.end(.openChatRPC, rpcSpan, event: "openChat.result", [
+                "chat": chatID,
+                "ok": "false",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - rpcStart),
+                "error": errorText(error),
+            ])
             setNotice(errorText(error))
             return
         }
+        BotEntryTrace.end(.openChatRPC, rpcSpan, event: "openChat.result", [
+            "chat": chatID,
+            "ok": "true",
+            "ms": BotEntryTrace.millis(BotEntryTrace.now() - rpcStart),
+            "version": version.map(String.init) ?? "nil",
+        ])
         // The desktop also pushes settings after chat.open; fetching once
         // here covers a connection that came up between open and the push.
         if isChatHostReady(chatID) {
@@ -2959,7 +3151,16 @@ final class AppModel {
     /// board, so the offline view still shows what was last true.
     func refreshBotBoard(_ project: BotProject) async {
         let key = project.id
-        if botBoards[key]?.loading == true { return }
+        let traceSpan = BotEntryTrace.begin(.board)
+        let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        if botBoards[key]?.loading == true {
+            BotEntryTrace.end(.board, traceSpan, event: "board.load", [
+                "project": project.projectID,
+                "result": "busy",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
+            return
+        }
         var state = botBoards[key] ?? BotBoardState()
         state.error = nil
         // Offline is not an error: the last board stays readable and the view
@@ -2967,6 +3168,11 @@ final class AppModel {
         guard botHostOnline(project), let client = botClient(project) else {
             state.loading = false
             botBoards[key] = state
+            BotEntryTrace.end(.board, traceSpan, event: "board.load", [
+                "project": project.projectID,
+                "result": "offline",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
             return
         }
         state.loading = true
@@ -2979,11 +3185,22 @@ final class AppModel {
             latest.error = nil
             latest.loadedAt = now()
             botBoards[key] = latest
+            BotEntryTrace.end(.board, traceSpan, event: "board.load", [
+                "project": project.projectID,
+                "result": "ok",
+                "rows": "\(board.rowCount)",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         } catch {
             guard var latest = botBoards[key] else { return }
             latest.loading = false
             latest.error = errorText(error)
             botBoards[key] = latest
+            BotEntryTrace.end(.board, traceSpan, event: "board.load", [
+                "project": project.projectID,
+                "result": "error",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         }
     }
 
@@ -2991,12 +3208,26 @@ final class AppModel {
     /// the person asks for a refresh.
     func loadBotGoals(_ project: BotProject) async {
         let key = project.id
-        if botGoals[key]?.loading == true { return }
+        let traceSpan = BotEntryTrace.begin(.goals)
+        let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        if botGoals[key]?.loading == true {
+            BotEntryTrace.end(.goals, traceSpan, event: "goals.load", [
+                "project": project.projectID,
+                "result": "busy",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
+            return
+        }
         var state = botGoals[key] ?? BotGoalsState()
         state.error = nil
         guard botHostOnline(project), let client = botClient(project) else {
             state.loading = false
             botGoals[key] = state
+            BotEntryTrace.end(.goals, traceSpan, event: "goals.load", [
+                "project": project.projectID,
+                "result": "offline",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
             return
         }
         state.loading = true
@@ -3008,11 +3239,21 @@ final class AppModel {
             latest.loading = false
             latest.error = nil
             botGoals[key] = latest
+            BotEntryTrace.end(.goals, traceSpan, event: "goals.load", [
+                "project": project.projectID,
+                "result": "ok",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         } catch {
             guard var latest = botGoals[key] else { return }
             latest.loading = false
             latest.error = errorText(error)
             botGoals[key] = latest
+            BotEntryTrace.end(.goals, traceSpan, event: "goals.load", [
+                "project": project.projectID,
+                "result": "error",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         }
     }
 
@@ -3020,12 +3261,26 @@ final class AppModel {
     /// host reads its small Markdown/JSON files, so the phone never polls it.
     func loadBotMemory(_ project: BotProject) async {
         let key = project.id
-        if botMemories[key]?.loading == true { return }
+        let traceSpan = BotEntryTrace.begin(.memory)
+        let traceStart = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        if botMemories[key]?.loading == true {
+            BotEntryTrace.end(.memory, traceSpan, event: "memory.load", [
+                "project": project.projectID,
+                "result": "busy",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
+            return
+        }
         var state = botMemories[key] ?? BotMemoryState()
         state.error = nil
         guard botHostOnline(project), let client = botClient(project) else {
             state.loading = false
             botMemories[key] = state
+            BotEntryTrace.end(.memory, traceSpan, event: "memory.load", [
+                "project": project.projectID,
+                "result": "offline",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
             return
         }
         state.loading = true
@@ -3037,11 +3292,21 @@ final class AppModel {
             latest.loading = false
             latest.error = nil
             botMemories[key] = latest
+            BotEntryTrace.end(.memory, traceSpan, event: "memory.load", [
+                "project": project.projectID,
+                "result": "ok",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         } catch {
             guard var latest = botMemories[key] else { return }
             latest.loading = false
             latest.error = errorText(error)
             botMemories[key] = latest
+            BotEntryTrace.end(.memory, traceSpan, event: "memory.load", [
+                "project": project.projectID,
+                "result": "error",
+                "ms": BotEntryTrace.millis(BotEntryTrace.now() - traceStart),
+            ])
         }
     }
 

@@ -70,8 +70,64 @@ enum BotConversation {
         return slots
     }
 
+    /// The conversation as paired rows: the bubble projection and its avatar
+    /// slots built together, so a windowed slice can never misalign the two.
+    static func rows(from messages: [ChatMessage]) -> [BotRow] {
+        let bubbles = bubbles(from: messages)
+        let slots = avatarSlots(for: bubbles)
+        return zip(bubbles, slots).map { BotRow(bubble: $0, avatar: $1) }
+    }
+
     private static func isPending(_ message: ChatMessage) -> Bool {
         message.permissionState == nil || message.permissionState == .pending
+    }
+}
+
+/// One rendered row of the Bot conversation: the bubble together with the
+/// avatar slot it reserves. The bubble identifies the row.
+struct BotRow: Identifiable, Equatable {
+    let bubble: BotBubble
+    let avatar: BotAvatarSlot
+
+    var id: String { bubble.id }
+}
+
+/// The bounded slice of a bot conversation the thread renders: the newest page
+/// plus whatever older pages the person revealed. The model keeps every row;
+/// only this view of them stays small, so entry cost does not grow with the
+/// length of the conversation.
+struct BotThreadWindow: Equatable {
+    /// Rows one page holds: the first page and every reveal add this many.
+    static let pageSize = 60
+
+    let rows: [BotRow]
+    let earlierCount: Int
+
+    init(rows: [BotRow], earlierCount: Int = 0) {
+        self.rows = rows
+        self.earlierCount = earlierCount
+    }
+
+    /// How many rows the slice holds, capped by the thread itself.
+    var visibleCount: Int {
+        min(rows.count, Self.pageSize + max(0, earlierCount))
+    }
+
+    var visible: ArraySlice<BotRow> {
+        rows.suffix(visibleCount)
+    }
+
+    /// Rows hidden above the slice, which is also the count the quiet top
+    /// button names.
+    var hiddenCount: Int {
+        rows.count - visibleCount
+    }
+
+    var canShowEarlier: Bool { hiddenCount > 0 }
+
+    /// The next window after one reveal: exactly one more page.
+    var revealedMore: BotThreadWindow {
+        BotThreadWindow(rows: rows, earlierCount: earlierCount + Self.pageSize)
     }
 }
 

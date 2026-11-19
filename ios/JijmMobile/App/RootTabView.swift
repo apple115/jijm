@@ -90,6 +90,28 @@ struct RootTabView: View {
             openChat(fromNotification: chatID)
             notifications.pendingChatID = nil
         }
+        // The tab tap is the only observable t0 for a Bot entry: the selection
+        // binding changes before PhoneBotView's body runs. Trace-only; the
+        // guard inside BotEntryTrace keeps an untraced launch a no-op. The
+        // chats tab uses the same capture as the plain TabView-switch control.
+        .onChange(of: selection) { _, tab in
+            guard BotEntryTrace.enabled else { return }
+            switch tab {
+            case .bot:
+                let botChatID = model.botProjects.first?.botChatID
+                BotEntryTrace.beginTabEntry(
+                    tag: "bot",
+                    botChatID: botChatID,
+                    threadLoadedBefore: botChatID.map { model.isThreadLoaded($0) }
+                )
+            case .chats:
+                BotEntryTrace.beginTabEntry(
+                    tag: "chats", botChatID: nil, threadLoadedBefore: nil
+                )
+            default:
+                break
+            }
+        }
     }
 
     /// The phone root iterates `RootTab.allCases`, so the enum declares the

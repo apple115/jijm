@@ -481,7 +481,189 @@ final class BotTests: XCTestCase {
         XCTAssertEqual(project.botName, "jijm")
     }
 
+    // MARK: - Bot thread projection
+
+    /// The combined row type cannot drift: every row carries the bubble it
+    /// draws and the slot the bubble projection assigned it.
+    @MainActor
+    func testBotConversationRowsKeepBubblesAndAvatarSlotsTogether() throws {
+        let env = try makeRestoredBotThread([
+            "assistant", "assistant", "user", "system", "tool", "assistant", "user"
+        ])
+        defer { env.cleanup() }
+
+        let messages = env.model.messages(for: Self.threadChatID)
+        let bubbles = BotConversation.bubbles(from: messages)
+        let slots = BotConversation.avatarSlots(for: bubbles)
+        let rows = BotConversation.rows(from: messages)
+
+        XCTAssertEqual(rows.count, bubbles.count)
+        XCTAssertEqual(rows.map(\.id), bubbles.map(\.id))
+        XCTAssertEqual(rows.map(\.bubble), bubbles)
+        XCTAssertEqual(rows.map(\.avatar), slots)
+        // Assistant, assistant, user, system, assistant, user: the tool row
+        // stays out and the second assistant keeps an empty slot.
+        XCTAssertEqual(rows.map(\.avatar), [.bot, .botSpace, .user, .none, .bot, .user])
+    }
+
+    /// The window math: the newest page is always rendered, the hidden count is
+    /// what the quiet top button names, and a reveal adds exactly one page.
+    func testBotThreadWindowKeepsTheNewestPageAndCountsHiddenRows() {
+        func rows(_ count: Int) -> [BotRow] {
+            (0..<count).map { index in
+                BotRow(
+                    bubble: .system(id: "s-\(index)", text: "第 \(index) 行"),
+                    avatar: .none
+                )
+            }
+        }
+
+        let empty = BotThreadWindow(rows: [])
+        XCTAssertEqual(empty.visibleCount, 0)
+        XCTAssertEqual(empty.visible.count, 0)
+        XCTAssertEqual(empty.hiddenCount, 0)
+        XCTAssertFalse(empty.canShowEarlier)
+
+        // A short thread renders whole and hides nothing.
+        let short = BotThreadWindow(rows: rows(59))
+        XCTAssertEqual(short.visibleCount, 59)
+        XCTAssertEqual(short.hiddenCount, 0)
+        XCTAssertFalse(short.canShowEarlier)
+        XCTAssertEqual(short.visible.first?.id, "s-0")
+        XCTAssertEqual(short.visible.last?.id, "s-58")
+
+        // Exactly one page still hides nothing; one row more hides exactly one.
+        XCTAssertEqual(BotThreadWindow(rows: rows(60)).hiddenCount, 0)
+        let overOne = BotThreadWindow(rows: rows(61))
+        XCTAssertEqual(overOne.visibleCount, 60)
+        XCTAssertEqual(overOne.hiddenCount, 1)
+        XCTAssertTrue(overOne.canShowEarlier)
+        XCTAssertEqual(overOne.visible.first?.id, "s-1")
+        XCTAssertEqual(overOne.visible.last?.id, "s-60")
+
+        // Each reveal adds a page and shrinks the hidden count by one page.
+        let long = BotThreadWindow(rows: rows(150))
+        XCTAssertEqual(long.visibleCount, 60)
+        XCTAssertEqual(long.hiddenCount, 90)
+        let once = long.revealedMore
+        XCTAssertEqual(once.earlierCount, 60)
+        XCTAssertEqual(once.visibleCount, 120)
+        XCTAssertEqual(once.hiddenCount, 30)
+        XCTAssertEqual(once.visible.first?.id, "s-30")
+        let twice = once.revealedMore
+        XCTAssertEqual(twice.visibleCount, 150)
+        XCTAssertEqual(twice.hiddenCount, 0)
+        XCTAssertEqual(twice.visible.first?.id, "s-0")
+        XCTAssertEqual(twice.visible.last?.id, "s-149")
+
+        // Revealing past the top cannot show more than the thread holds.
+        let beyond = twice.revealedMore
+        XCTAssertEqual(beyond.visibleCount, 150)
+        XCTAssertEqual(beyond.hiddenCount, 0)
+        XCTAssertFalse(beyond.canShowEarlier)
+    }
+
+    /// The Bot rows are memoized per authoritative revision: repeated body
+    /// reads build once, and a published append rebuilds once.
+    @MainActor
+    func testBotThreadRowsBuildOnceAndRebuildAfterAPublishedAppend() throws {
+        let env = try makeRestoredBotThread(["assistant", "user", "assistant"])
+        defer { env.cleanup() }
+        let chatID = Self.threadChatID
+
+        // Hydrate synchronously so the first projection the test reads is the
+        // document load it controls, not a race with the launch prewarm.
+        _ = env.model.messages(for: chatID)
+        let first = env.model.botThreadRows(for: chatID)
+        XCTAssertEqual(first.count, 3)
+        XCTAssertEqual(env.model.botThreadRowBuilds[chatID], 1)
+
+        for _ in 0..<5 {
+            _ = env.model.botThreadRows(for: chatID)
+        }
+        XCTAssertEqual(env.model.botThreadRowBuilds[chatID], 1, "repeated body reads reuse the memo")
+
+        env.model.handle(.chat(ChatEventPayload(chatID: chatID, items: [
+            ChatItemPayload(id: "item-0", kind: "assistant", text: "第 0 行"),
+            ChatItemPayload(id: "item-1", kind: "user", text: "第 1 行"),
+            ChatItemPayload(id: "item-2", kind: "assistant", text: "第 2 行"),
+            ChatItemPayload(id: "item-3", kind: "assistant", text: "第 3 行")
+        ])))
+
+        let rebuilt = env.model.botThreadRows(for: chatID)
+        XCTAssertEqual(rebuilt.count, 4)
+        XCTAssertEqual(rebuilt.last?.id, "item-3")
+        XCTAssertEqual(env.model.botThreadRowBuilds[chatID], 2)
+        _ = env.model.botThreadRows(for: chatID)
+        XCTAssertEqual(env.model.botThreadRowBuilds[chatID], 2)
+    }
+
+    /// The launch prewarm is the only loader: rows read empty first, then the
+    /// seeded document publishes without any tap or synchronous `messages`.
+    @MainActor
+    func testPrewarmPublishesTheRestoredBotThreadWithoutATap() async throws {
+        let env = try makeRestoredBotThread(["assistant", "user", "assistant", "tool"])
+        defer { env.cleanup() }
+        let chatID = Self.threadChatID
+
+        // No suspension yet, so the detached read cannot have completed.
+        XCTAssertTrue(env.model.isThreadPrewarming(chatID))
+        XCTAssertTrue(env.model.botThreadRows(for: chatID).isEmpty)
+
+        let published = await eventually {
+            !env.model.botThreadRows(for: chatID).isEmpty
+        }
+        XCTAssertTrue(published)
+        XCTAssertFalse(env.model.isThreadPrewarming(chatID))
+
+        let rows = env.model.botThreadRows(for: chatID)
+        // The tool row never reaches the Bot view; the rest keep document order.
+        XCTAssertEqual(rows.map(\.id), ["item-0", "item-1", "item-2"])
+        XCTAssertEqual(rows.map(\.avatar), [.bot, .user, .bot])
+    }
+
     // MARK: - Helpers
+
+    /// Bumped when a test needs a chat id other than the harness default.
+    private static let threadChatID = "bot-thread"
+
+    /// One restored bot conversation: a bot chat in the workspace plus rows in
+    /// its chat document, written with the app's own document model. Creating
+    /// the model from it is what a relaunch does, launch prewarm included.
+    @MainActor
+    private func makeRestoredBotThread(
+        _ kinds: [String]
+    ) throws -> RestoredBotThread {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-bot-thread-\(UUID().uuidString)", isDirectory: true)
+        let docs = try LocalDocs(directory: root.appendingPathComponent("docs", isDirectory: true))
+        try docs.upsertProject(id: "jijm", name: "jijm", path: "/tmp/jijm", createdAt: 1)
+        try docs.upsertChat(
+            id: Self.threadChatID, title: "Bot", projectID: "jijm",
+            role: "bot", createdAt: 1, updatedAt: 1
+        )
+        for (index, kind) in kinds.enumerated() {
+            try docs.appendChatItem(
+                Self.threadChatID, id: "item-\(index)", kind: kind,
+                author: "host-device", createdMs: 1_760_000_000_000 + Int64(index),
+                text: "第 \(index) 行"
+            )
+        }
+        return RestoredBotThread(
+            root: root, docs: docs, model: AppModel(client: FakeJijmClient(), docs: docs)
+        )
+    }
+
+    private struct RestoredBotThread {
+        let root: URL
+        let docs: LocalDocs
+        let model: AppModel
+
+        func cleanup() {
+            try? docs.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+    }
 
     /// One ready app model with a paired host's chats: two project bots and
     /// two work chats.

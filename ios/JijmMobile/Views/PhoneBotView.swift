@@ -31,6 +31,16 @@ struct PhoneBotView: View {
     @State private var photoPickerItems: [PhotosPickerItem] = []
     @State private var isSending = false
     @FocusState private var composerFocused: Bool
+    /// Rows older than the first page the person asked to see. Reset when the
+    /// selected bot changes, so every entry starts at the newest page.
+    @State private var earlierCount = 0
+    /// Whether this appearance's landing scroll has run. The first content
+    /// population is placed by it, so it is not animated.
+    @State private var didLand = false
+    /// The row that was on top when older rows were revealed; it stays on top.
+    @State private var earlierAnchor: String?
+
+    private static let bottomID = "bot.thread.bottom"
 
     private var projects: [BotProject] { model.botProjects }
 
@@ -43,9 +53,35 @@ struct PhoneBotView: View {
 
     private var botChatID: String? { selected?.botChatID }
 
-    private var bubbles: [BotBubble] {
-        guard let botChatID else { return [] }
-        return BotConversation.bubbles(from: model.messages(for: botChatID))
+    /// The bounded conversation slice the thread renders. The model keeps every
+    /// row in a memoized projection; the window keeps the entry cost
+    /// independent of the thread's length.
+    private var window: BotThreadWindow {
+        guard let botChatID else { return BotThreadWindow(rows: []) }
+        guard BotEntryTrace.enabled else {
+            return BotThreadWindow(
+                rows: model.botThreadRows(for: botChatID),
+                earlierCount: earlierCount
+            )
+        }
+        // Trace-only branch: the same memoized read, with its cost recorded so
+        // the entry trace still shows each body pass's projection.
+        let start = BotEntryTrace.now()
+        let rows = model.botThreadRows(for: botChatID)
+        let window = BotThreadWindow(rows: rows, earlierCount: earlierCount)
+        BotEntryTrace.event("rows.pass", [
+            "chat": botChatID,
+            "rows": "\(rows.count)",
+            "visible": "\(window.visibleCount)",
+            "hidden": "\(window.hiddenCount)",
+            "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
+        ])
+        return window
+    }
+
+    private var isPrewarming: Bool {
+        guard let botChatID else { return false }
+        return model.isThreadPrewarming(botChatID)
     }
 
     private var trimmedDraft: String {
@@ -89,14 +125,33 @@ struct PhoneBotView: View {
         }
         .tint(Theme.accent)
         .onAppear {
+            if BotEntryTrace.enabled {
+                BotEntryTrace.event("phoneBot.onAppear", [
+                    "chat": selected?.botChatID ?? "none",
+                    "ms_since_tab_tap": BotEntryTrace.msSinceTabEntry ?? "none",
+                ])
+            }
             openSelectedChat()
             openRequestedChat()
+        }
+        // Fallback for a bot chat the launch prewarm did not know about yet;
+        // the model claims the chat, so this cannot start a second load.
+        .task(id: botChatID) {
+            guard let botChatID else { return }
+            model.prewarmThread(botChatID)
         }
         .onChange(of: openChatID) { _, _ in openRequestedChat() }
         // The bot list can arrive after the notification (cold start), so a
         // requested chat waits for its project before selecting the picker.
         .onChange(of: projects.map(\.botChatID)) { _, _ in resolvePendingChat() }
-        .onChange(of: selected?.botChatID) { _, _ in openSelectedChat() }
+        .onChange(of: selected?.botChatID) { _, _ in
+            // A different bot starts at its newest page. `didLand` stays set:
+            // a thread already on screen lands through the bottom scroll that
+            // follows the row change, not through a fresh appearance.
+            earlierCount = 0
+            earlierAnchor = nil
+            openSelectedChat()
+        }
         // A pushed chat takes the host subscription; popping back has to
         // reopen the bot chat or the conversation would stop receiving rows.
         .onChange(of: path.isEmpty) { _, empty in
@@ -268,13 +323,23 @@ struct PhoneBotView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         } else if let selected {
-            if !model.botHostOnline(selected) && bubbles.isEmpty {
+            // One projection read per body pass: the window carries the rows.
+            let window = self.window
+            if !model.botHostOnline(selected) && window.rows.isEmpty {
                 ScrollView {
                     BotStateView(kind: .offline, idPrefix: "bot")
                         .jijmDismissKeyboardOnTap()
                 }
                 .scrollDismissesKeyboard(.interactively)
-            } else if bubbles.isEmpty {
+            } else if window.rows.isEmpty && isPrewarming {
+                // The document is on its way off the main actor; a spinner is
+                // honest, the start-a-conversation copy would not be.
+                ScrollView {
+                    BotStateView(kind: .loading, idPrefix: "bot")
+                        .jijmDismissKeyboardOnTap()
+                }
+                .scrollDismissesKeyboard(.interactively)
+            } else if window.rows.isEmpty {
                 ScrollView {
                     BotStateView(
                         kind: .empty(
@@ -287,48 +352,111 @@ struct PhoneBotView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             } else {
-                thread
+                thread(window)
             }
         }
     }
 
-    private var thread: some View {
+    /// The newest page of the conversation plus whatever older pages were
+    /// revealed. Only these rows are ever built, so a long thread costs the
+    /// same as a short one.
+    private func thread(_ window: BotThreadWindow) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    let slots = BotConversation.avatarSlots(for: bubbles)
-                    ForEach(Array(bubbles.enumerated()), id: \.element.id) { index, bubble in
-                        bubbleView(bubble, avatar: slots[index])
+                    if window.canShowEarlier {
+                        earlierButton(window)
+                    }
+                    ForEach(window.visible) { row in
+                        bubbleView(row.bubble, avatar: row.avatar)
                     }
 
                     Color.clear
                         .frame(height: 1)
-                        .id("bot.thread.bottom")
+                        .id(Self.bottomID)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .defaultScrollAnchor(.bottom)
             .scrollDismissesKeyboard(.interactively)
             // A tap anywhere in the history (bubble or gap) means the person
             // wants to read, so the keyboard leaves; the tap still reaches
             // links and buttons inside a bubble.
             .jijmDismissKeyboardOnTap()
             .onAppear {
-                proxy.scrollTo("bot.thread.bottom", anchor: .bottom)
+                land(proxy, rows: window.rows.count)
             }
-            .onChange(of: bubbles.count) { _, _ in
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo("bot.thread.bottom", anchor: .bottom)
-                }
+            .onChange(of: window.rows.count) { _, count in
+                scrollForNewRows(proxy, count: count)
+            }
+            .onChange(of: earlierCount) { _, _ in
+                keepReadingPosition(proxy)
             }
         }
+    }
+
+    /// The one landing scroll of an entry: the newest row is what the person
+    /// came for, so it runs once per appearance and without animation.
+    private func land(_ proxy: ScrollViewProxy, rows: Int) {
+        let span = BotEntryTrace.begin(.scrollAppear)
+        let start = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        didLand = true
+        BotEntryTrace.end(.scrollAppear, span, event: "scroll.onAppear", [
+            "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
+            "ms_since_tab_tap": BotEntryTrace.msSinceTabEntry ?? "none",
+            "rows": "\(rows)",
+        ])
+    }
+
+    /// A new message follows the bottom. The first content population is
+    /// already placed by the landing scroll, so it is not animated.
+    private func scrollForNewRows(_ proxy: ScrollViewProxy, count: Int) {
+        guard didLand else { return }
+        let span = BotEntryTrace.begin(.scrollChange)
+        let start = BotEntryTrace.enabled ? BotEntryTrace.now() : 0
+        withAnimation(.easeOut(duration: 0.18)) {
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        }
+        BotEntryTrace.end(.scrollChange, span, event: "scroll.onChange", [
+            "ms": BotEntryTrace.millis(BotEntryTrace.now() - start),
+            "count": "\(count)",
+        ])
+    }
+
+    /// Revealing older rows grows the thread above the reading position: the
+    /// row that was on top stays on top instead of snapping to the newest one.
+    private func keepReadingPosition(_ proxy: ScrollViewProxy) {
+        guard let anchor = earlierAnchor else { return }
+        earlierAnchor = nil
+        proxy.scrollTo(anchor, anchor: .top)
+    }
+
+    /// One quiet row above the first visible bubble, in the same muted voice
+    /// the system rows use. It is the only way older history is rendered.
+    private func earlierButton(_ window: BotThreadWindow) -> some View {
+        Button {
+            earlierAnchor = window.visible.first?.id
+            earlierCount += BotThreadWindow.pageSize
+        } label: {
+            Text("显示更早的消息 · \(window.hiddenCount)")
+                .font(Theme.text(11.5))
+                .foregroundStyle(Theme.faint)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("bot.thread.earlier")
+        .accessibilityLabel("显示更早的消息，还有 \(window.hiddenCount) 条")
     }
 
     // MARK: - Bubbles
 
     @ViewBuilder
     private func bubbleView(_ bubble: BotBubble, avatar: BotAvatarSlot) -> some View {
+        // Trace-only: how many row views this entry actually materializes.
+        let _ = BotEntryTrace.noteRowBuilt(bubble.id)
         switch bubble {
         case .user(let message):
             userBubble(message, avatar: avatar)
