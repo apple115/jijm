@@ -196,6 +196,55 @@ func chatFilePath(path string) bool {
 		!strings.HasPrefix(path, "~") && !strings.HasPrefix(path, "//")
 }
 
+// chatInlineCodeExts are the extensions an extensionless-directory context
+// trusts in inline code. Inline code is prose: `Project.ID` and
+// `project.upsert` have a filepath.Ext but are identifiers, while
+// `internal/doc/workspace.go` keeps its slash and needs no whitelist.
+var chatInlineCodeExts = map[string]bool{
+	".go": true, ".swift": true, ".md": true, ".markdown": true,
+	".json": true, ".jsonl": true, ".yaml": true, ".yml": true,
+	".toml": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true,
+	".mjs": true, ".cjs": true, ".sh": true, ".bash": true, ".zsh": true,
+	".fish": true, ".py": true, ".rs": true, ".c": true, ".h": true,
+	".cc": true, ".cpp": true, ".hpp": true, ".m": true, ".mm": true,
+	".css": true, ".scss": true, ".html": true, ".htm": true, ".xml": true,
+	".plist": true, ".txt": true, ".sql": true, ".proto": true,
+	".gradle": true, ".kt": true, ".kts": true, ".java": true, ".rb": true,
+	".php": true, ".lua": true, ".zig": true, ".ex": true, ".exs": true,
+	".dart": true, ".scala": true, ".clj": true, ".el": true, ".vim": true,
+	".lock": true, ".mod": true, ".sum": true, ".conf": true, ".ini": true,
+	".env": true, ".patch": true, ".diff": true, ".mk": true, ".cmake": true,
+}
+
+// chatInlineCodeNames are filenames with no extension that still name a
+// document. Matching is exact and case-sensitive, as the extensions are.
+var chatInlineCodeNames = map[string]bool{
+	"Makefile": true, "Dockerfile": true, "LICENSE": true, "README": true,
+	"go.mod": true, "go.sum": true, "Package.swift": true, "Podfile": true,
+	"Gemfile": true, "Procfile": true, ".gitignore": true,
+	".gitattributes": true, ".env": true,
+}
+
+// chatInlineCodeFile admits a parser.Code destination as a file reference.
+// A path with a slash is a path by shape; without one, the extension must be
+// a known source or document extension, or the basename a known filename.
+// Extension matching is case-sensitive so `.ID`, `.upsert`, `.session` and
+// `.4` stay identifiers, calls and versions rather than files.
+func chatInlineCodeFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	if strings.Contains(path, "/") {
+		return true
+	}
+	base := filepath.Base(path)
+	if chatInlineCodeNames[base] {
+		return true
+	}
+	ext := filepath.Ext(base)
+	return ext != "" && ext != "." && chatInlineCodeExts[ext]
+}
+
 // Only explicit links and single inline-code paths are candidates. Prose,
 // fenced code, shell commands and image syntax are never mined for filenames.
 func chatTextFiles(text string) []chatFileRef {
@@ -216,18 +265,26 @@ func chatTextFiles(text string) []chatFileRef {
 				at = in.Next - 1
 			}
 			var dest string
+			code := false
 			switch in.Kind {
 			case parser.Link:
 				dest = in.Dest
 			case parser.Code:
 				dest = in.Text
 				// Inline code must look like a path, not an identifier or command.
-				if strings.ContainsAny(dest, " =(){};|&<>\\") || (!strings.Contains(dest, "/") && filepath.Ext(dest) == "") {
+				if strings.ContainsAny(dest, " =(){};|&<>\\") {
 					continue
 				}
+				code = true
 			}
 			ref, ok := chatFileDestination(dest)
 			if _, image := imageMime(ref.path); !ok || image {
+				continue
+			}
+			// A directory needs no extension; a file without a slash must
+			// pass the inline-code filename rule. Explicit links keep the
+			// older, looser destination rule.
+			if code && !ref.dir && !chatInlineCodeFile(ref.path) {
 				continue
 			}
 			refs = mergeChatFileRefs(refs, []chatFileRef{ref}, "")

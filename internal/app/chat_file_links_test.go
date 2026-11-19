@@ -487,3 +487,53 @@ func TestChatFileActionsNativeToolDiff(t *testing.T) {
 		t.Fatal("scope prose leaked into visible UI")
 	}
 }
+
+// TestChatInlineCodeDropsIdentifierTokens pins the reported false chips:
+// identifiers, dotted calls, a chat/session name and a version all have a
+// file extension by filepath.Ext, but none of them names a file.
+func TestChatInlineCodeDropsIdentifierTokens(t *testing.T) {
+	for _, tok := range []string{"Project.ID", "ChatMeta.ID", "Host.ID", "project.ID", "project.upsert", "chat.session", "0.1.1-preview.4", "72a6b1a..2b68fb4"} {
+		if refs := chatTextFiles("`" + tok + "`"); len(refs) != 0 {
+			t.Fatalf("%q chipped: %+v", tok, refs)
+		}
+	}
+	line := "`Project.ID` `ChatMeta.ID` `Host.ID` `project.ID` `project.upsert` `chat.session` `0.1.1-preview.4` `72a6b1a..2b68fb4`"
+	if refs := chatTextFiles(line); len(refs) != 0 {
+		t.Fatalf("identifier line chipped: %+v", refs)
+	}
+	// Links keep their existing rule: an explicit destination is a reference
+	// the person wrote, so a dotted name behind [text](dest) still counts.
+	if refs := chatTextFiles("[查看](src/greeting.go#L3)"); len(refs) != 1 || refs[0].path != "src/greeting.go" || refs[0].line != 3 {
+		t.Fatalf("link ref lost: %+v", refs)
+	}
+}
+
+// TestChatInlineCodeKeepsRealPaths pins the paths that must still become
+// chips: slashed paths, a slashed directory, an absolute app binary, a known
+// filename without an extension and a known module file.
+func TestChatInlineCodeKeepsRealPaths(t *testing.T) {
+	text := "`internal/doc/workspace.go` `workspace.go:174` `localdocs.go` `ios/` " +
+		"`/Applications/jijm.app/Contents/MacOS/jijm` `Makefile` `go.mod`"
+	refs := chatTextFiles(text)
+	want := []struct {
+		path string
+		line int
+		dir  bool
+	}{
+		{"internal/doc/workspace.go", 0, false},
+		{"workspace.go", 174, false},
+		{"localdocs.go", 0, false},
+		{"ios", 0, true},
+		{"/Applications/jijm.app/Contents/MacOS/jijm", 0, false},
+		{"Makefile", 0, false},
+		{"go.mod", 0, false},
+	}
+	if len(refs) != len(want) {
+		t.Fatalf("refs %+v", refs)
+	}
+	for i, w := range want {
+		if refs[i].path != w.path || refs[i].line != w.line || refs[i].dir != w.dir {
+			t.Fatalf("ref %d = %+v, want %+v", i, refs[i], w)
+		}
+	}
+}

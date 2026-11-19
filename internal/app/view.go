@@ -500,6 +500,7 @@ func (a *App) assistantMessage(c *ui.Context, item ChatItem) {
 		ui.Column(c).Grow(1).MaxWidth(chatContentWidth).Gap(8).Children(func() {
 			a.chatMarkdownForItem(c, item.Text, origin, item.ID)
 			a.assistantFileRows(c, item)
+			a.assistantLinkRows(c, item)
 			a.assistantImages(c, item.Text, dirs, remote)
 		})
 	})
