@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -77,7 +80,58 @@ func TestBotPageShots(t *testing.T) {
 				t.Fatalf("bot page is missing %q: %q", label, tt.Texts())
 			}
 		}
+		// The header now carries the default robot instead of the old stroke
+		// glyph: a body of the raised surface in light, one raised step of it
+		// in dark, and neither of them the hairline the glyph was drawn in.
+		avatar, ok := tt.Find("bot header avatar")
+		if !ok {
+			t.Fatalf("the header lost its avatar: %q", tt.Texts())
+		}
+		lightBody := shotPixel(tt, avatar)
+		if !shotSame(lightBody, raisedSurface(lightAppearance)) {
+			t.Fatalf("the light header avatar body = %v, want the raised white %v",
+				lightBody, raisedSurface(lightAppearance))
+		}
 		saveShot(t, filepath.Join(dir, "bot-page.png"), tt)
+		saveShot(t, filepath.Join(dir, "bot-page-light.png"), tt)
+
+		tt.SetDark(true)
+		tt.Frame()
+		darkBody := shotPixel(tt, avatar)
+		if darkBody == lightBody {
+			t.Fatalf("the avatar body is the same in light %v and dark %v", lightBody, darkBody)
+		}
+		if !shotSame(darkBody, raisedSurface(darkAppearance)) {
+			t.Fatalf("the dark header avatar body = %v, want %v", darkBody, raisedSurface(darkAppearance))
+		}
+		if shotSame(darkBody, darkAppearance.Border) || shotSame(darkBody, darkAppearance.TextMuted) {
+			t.Fatalf("the dark header avatar is the old hairline glyph: %v", darkBody)
+		}
+		saveShot(t, filepath.Join(dir, "bot-page-dark.png"), tt)
+
+		// The custom and menu shots are the light page: the picked picture is
+		// the point, and the menu belongs to the page it opens on.
+		tt.SetDark(false)
+		tt.Frame()
+		seedShotBotAvatar(t)
+		a.invalidateBotAvatar("p1", "p1")
+		tt.Frame()
+		customBody := shotPixel(tt, avatar)
+		if customBody == lightBody {
+			t.Fatalf("the custom avatar %v did not replace the default %v", customBody, lightBody)
+		}
+		saveShot(t, filepath.Join(dir, "bot-page-custom-light.png"), tt)
+
+		if err := tt.Click("bot header avatar"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText(botAvatarPickLabel) {
+			t.Fatalf("the avatar menu did not open: %q", tt.Texts())
+		}
+		saveShot(t, filepath.Join(dir, "bot-page-avatar-menu.png"), tt)
+
+		copyShotArtifacts(t, dir)
 	})
 
 	t.Run("memory page", func(t *testing.T) {
@@ -120,6 +174,18 @@ func ageShotChats(bot, running, waiting, done *chatState) time.Time {
 // refuses to write anywhere that is not this repository.
 func shotArtifactDir(t *testing.T) string {
 	t.Helper()
+	dir := filepath.Join(shotRepoRoot(t), ".ryugi", "artifacts", "html", "bot-page-shots")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// shotRepoRoot resolves the repository from this test's own path, not from
+// the working directory (tests run with cwd internal/app), and refuses to
+// return anywhere that is not this repository.
+func shotRepoRoot(t *testing.T) string {
+	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("cannot locate the test source")
@@ -128,11 +194,7 @@ func shotArtifactDir(t *testing.T) string {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		t.Fatalf("repo root %q has no go.mod: %v", root, err)
 	}
-	dir := filepath.Join(root, ".ryugi", "artifacts", "html", "bot-page-shots")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return root
 }
 
 // saveShot writes the tester's current frame as the PNG at path and reports
@@ -160,6 +222,100 @@ func saveShot(t *testing.T, path string, tt *ui.Tester) image.Point {
 	}
 	t.Logf("wrote %s (%dx%d)", path, size.X, size.Y)
 	return size
+}
+
+// shotPixel samples one artifact's middle pixel: a body color, not an edge.
+// The tester's rects are DIPs and its image is device pixels, so the point
+// it names is scaled like the frame it sits in.
+func shotPixel(tt *ui.Tester, r ui.Rect) color.RGBA {
+	x := int((r.X + r.W/2) * shotScale)
+	y := int((r.Y + r.H/2) * shotScale)
+	return tt.Image().RGBAAt(x, y)
+}
+
+// shotSame compares a rendered pixel with a theme color, whose backing image
+// is straight sRGB like ui.Color's fields.
+func shotSame(px color.RGBA, c ui.Color) bool {
+	return px.R == c.R && px.G == c.G && px.B == c.B && px.A == c.A
+}
+
+// seedShotBotAvatar installs a visually distinct 256×256 picture as p1/p1's
+// own avatar through the store, so the custom shot shows what a person who
+// picked one sees: a jade field with the design's crimson at its middle.
+func seedShotBotAvatar(t *testing.T) {
+	t.Helper()
+	const n = botAvatarPixels
+	jade := color.RGBA{R: 0x2E, G: 0x9E, B: 0x4F, A: 0xFF}
+	crimson := color.RGBA{R: 0x7F, G: 0x00, B: 0x19, A: 0xFF}
+	img := image.NewRGBA(image.Rect(0, 0, n, n))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			dx, dy := x-n/2, y-n/2
+			if dx*dx+dy*dy < (n/3)*(n/3) {
+				img.Set(x, y, crimson)
+			} else {
+				img.Set(x, y, jade)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBotAvatar("p1", "p1", buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// copyShotArtifacts copies the frames just written into the repository's
+// build/bot-avatar-shots/after and builds the before/after strip beside it.
+// The build directory is ignored by git, so the artifacts never show up as
+// source changes.
+func copyShotArtifacts(t *testing.T, dir string) {
+	t.Helper()
+	root := shotRepoRoot(t)
+	after := filepath.Join(root, "build", "bot-avatar-shots", "after")
+	if err := os.MkdirAll(after, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"bot-page.png", "bot-page-light.png", "bot-page-dark.png",
+		"bot-page-custom-light.png", "bot-page-avatar-menu.png",
+	} {
+		src := filepath.Join(dir, name)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("read %s: %v", src, err)
+		}
+		dst := filepath.Join(after, name)
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", dst, err)
+		}
+		t.Logf("wrote %s", dst)
+	}
+	composeBeforeAfter(t, root, after)
+}
+
+// composeBeforeAfter puts the light page before and after this change side by
+// side, when ImageMagick is installed. A missing tool only skips the strip.
+func composeBeforeAfter(t *testing.T, root, after string) {
+	t.Helper()
+	magick, err := exec.LookPath("magick")
+	if err != nil {
+		t.Logf("magick is not installed; skipped the before/after strip")
+		return
+	}
+	beforeFile := filepath.Join(root, "build", "bot-avatar-shots", "before", "bot-page-light.png")
+	afterFile := filepath.Join(after, "bot-page-light.png")
+	if _, err := os.Stat(beforeFile); err != nil {
+		t.Logf("no %s; skipped the before/after strip", beforeFile)
+		return
+	}
+	out := filepath.Join(root, "build", "bot-avatar-shots", "before-after-light.png")
+	if outBytes, err := exec.Command(magick, beforeFile, afterFile, "+append", out).CombinedOutput(); err != nil {
+		t.Fatalf("magick +append: %v\n%s", err, outBytes)
+	}
+	t.Logf("wrote %s", out)
 }
 
 // seedShotMemory writes the curated memory the Memory page reads: an

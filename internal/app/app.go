@@ -287,6 +287,11 @@ type App struct {
 	chatImageGen     uint64
 
 	botAvatars botAvatarStore // decoded per-bot avatar files; UI thread only (bot_avatar_store.go)
+	// botAvatarThemes is the default robot decoded per palette, keyed by the
+	// five colors it was built from, so a light→dark switch builds a second
+	// source instead of reusing the first (bot_avatar_default.go). UI thread
+	// only.
+	botAvatarThemes map[string]ui.ImageSource
 
 	// chatBlobImages caches decoded pictures restored from chat documents,
 	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list

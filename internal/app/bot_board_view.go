@@ -166,7 +166,16 @@ func (a *App) botBoardPane(c *ui.Context, projectID, botID string) {
 		FillHeight().Background(raisedSurface(t)).Children(func() {
 		ui.Row(c).FillWidth().Height(botBoardHeaderHeight).Padding(0, 12).Gap(8).
 			AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted).Label("bot board icon")
+			// One identity across the page: the board names the same bot the
+			// conversation does, custom picture included.
+			src, _ := a.botAvatarSource(t, projectID, botID)
+			ui.Box(c).Size(16, 16).Shrink(0).Label("bot board icon").Children(func() {
+				if src == nil {
+					ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted)
+					return
+				}
+				ui.Image(c, src).Width(16).Height(16).Fit(ui.Cover).Radius(8)
+			})
 			ui.Text(c, "项目看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
 			ui.Text(c, strconv.Itoa(len(board.Rows()))).Font("monospace").
 				FontSize(textSize(textCode, -1)).TextColor(t.TextMuted)
@@ -216,7 +225,7 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 	botID := botChatScopeID(chat)
 	bot, _ := project.BotByKey(botID)
 	name := botEntryName(bot, chat)
-	a.botHeaderAvatar(c)
+	a.botHeaderAvatar(c, projectID, botID)
 	// The name and the quiet line under it are one block: who this bot is
 	// and which machine and project it works for.
 	host, hostTip := a.botHeaderHostLabel(chat)

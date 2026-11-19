@@ -156,15 +156,27 @@ func (a *App) botDayCapsule(c *ui.Context, label string) {
 	})
 }
 
-// botAvatar is the bot's circular glyph beside the first bubble of a run.
-// A following bubble of the same run reserves the same box, so the bubbles
+// botAvatar is the bot's picture beside the first bubble of a run: its own
+// custom picture when it has one, else the theme's default robot. A
+// following bubble of the same run reserves the same box, so the bubbles
 // align under one another.
 func (a *App) botAvatar(c *ui.Context, itemID string) {
 	t := c.Theme()
+	projectID, botID := "", ""
+	if chat := a.activeBotChat(); chat != nil {
+		projectID = strings.TrimSpace(chat.meta.ProjectID)
+		botID = botChatScopeID(chat)
+	}
+	src, _ := a.botAvatarSource(t, projectID, botID)
 	ui.Box(c).Size(botAvatarSize, botAvatarSize).Radius(botAvatarSize / 2).Shrink(0).
 		Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Border).Center().
 		Label("bot avatar " + itemID).Children(func() {
-		ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted)
+		if src == nil {
+			ui.Icon(c, iconBot).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		ui.Image(c, src).Width(botAvatarSize - 1).Height(botAvatarSize - 1).
+			Fit(ui.Cover).Radius((botAvatarSize - 1) / 2)
 	})
 }
 
@@ -329,15 +341,8 @@ func (a *App) botSystemCard(c *ui.Context, label string, fn func()) {
 	})
 }
 
-// botHeaderAvatar is the header's 26 DIP circular bot mark, larger than
-// the board and sidebar glyphs because it names the whole page.
-func (a *App) botHeaderAvatar(c *ui.Context) {
-	t := c.Theme()
-	ui.Box(c).Size(26, 26).Radius(13).Shrink(0).Background(t.Surface).
-		BorderWidth(0.5).BorderColor(t.Border).Center().Label("bot header avatar").Children(func() {
-		ui.Icon(c, iconBot).FontSize(13).TextColor(t.TextMuted)
-	})
-}
+// botHeaderAvatar lives in bot_avatar_ui.go: the header's 26 DIP circular
+// bot mark, which is also the one place the picture changes.
 
 // botComposer is the bot page's own composer: one rounded field with an
 // attach control, the input and a circular send button, and one quiet
