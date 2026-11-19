@@ -389,12 +389,12 @@ func TestSidebarFilterShowsEmptyStatesAndFiltersProjects(t *testing.T) {
 		t.Fatalf("empty state missing: %q", tt.Texts())
 	}
 
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	tt.Frame()
 	if !tt.HasText("no matching projects") {
 		t.Fatalf("project empty state missing: %q", tt.Texts())
 	}
-	a.projectModalOpen = false
+	a.settingsOpen = false
 	tt.Frame()
 
 	if err := tt.Click("filter"); err != nil {
@@ -402,7 +402,7 @@ func TestSidebarFilterShowsEmptyStatesAndFiltersProjects(t *testing.T) {
 	}
 	tt.Command("selectAll")
 	tt.Type("docs")
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	tt.Frame()
 	if !tt.HasText("project row docs") || tt.HasText("project row jijm") {
 		t.Fatalf("projects not filtered: %q", tt.Texts())
@@ -583,7 +583,7 @@ func TestProjectRenameButtonWritesTheDocument(t *testing.T) {
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	tt := ui.NewTester(a.View, 1100, 720)
 
 	if err := tt.Click("rename project docs"); err != nil {
@@ -624,7 +624,7 @@ func TestProjectDeleteButtonConfirmsBeforeDeleting(t *testing.T) {
 	posted := postedCallbacks(a)
 	a.projects = testProjects()
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.runs = []Run{{ID: "r1", State: "live", Host: "box", Cwd: "/srv/app/sub"}}
 	tt := ui.NewTester(a.View, 1100, 720)
 

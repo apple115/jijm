@@ -122,7 +122,7 @@ func TestProjectModalClearsSidebarFilter(t *testing.T) {
 	a.projectsLoaded = true
 	a.sidebarFilter = "docs"
 
-	a.openProjectModal()
+	a.openSettingsProjects()
 
 	if a.sidebarFilter != "" {
 		t.Fatalf("the project dialog kept the sidebar filter %q", a.sidebarFilter)
@@ -140,7 +140,7 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.sidebarFilter = "nothing-matches"
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
@@ -160,7 +160,7 @@ func TestProjectModalEmptyStatesHaveText(t *testing.T) {
 
 	b := New("")
 	b.projectsLoaded = true
-	b.projectModalOpen = true
+	openProjectSettingsForTest(b)
 	tb := ui.NewTester(b.View, 1100, 720)
 	tb.Frame()
 	if !tb.HasText("还没有项目") {

@@ -27,6 +27,9 @@ type archiveGroup struct {
 // openArchive shows the 归档 page. It and Settings are pages of the same
 // column, so opening one closes the other.
 func (a *App) openArchive() {
+	if a.settingsOpen {
+		a.leaveProjectSettings()
+	}
 	a.settingsOpen = false
 	a.archive.open = true
 }

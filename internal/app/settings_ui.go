@@ -138,6 +138,9 @@ func (a *App) applyTheme(c *ui.Context) {
 
 // openSettings shows the modal with the form filled from the live config.
 func (a *App) openSettings() {
+	if a.settingsOpen {
+		a.leaveProjectSettings()
+	}
 	a.settingsOpen = true
 	a.closeArchive()
 	f := &a.settingsForm
@@ -285,6 +288,7 @@ func (a *App) applySettingsNotifications() {
 func (a *App) closeSettings() {
 	if a.commitMobilePortDraft() && a.commitMobileRelayURLDraft() {
 		a.settingsOpen = false
+		a.leaveProjectSettings()
 		return
 	}
 	err := a.settingsForm.mobileErr
@@ -345,7 +349,7 @@ func (a *App) settingsOverlayOpen() bool {
 	return a.pathPicker.open || a.settingsForm.picker.open ||
 		a.mobilePairing.open || a.renameDialog.open || a.confirmDialog.open ||
 		a.worker.send.open || a.imagePreview.open || a.settingsForm.hosts.addOpen ||
-		a.settingsForm.hosts.removeHostID != "" || a.projectModalOpen || a.templateModalOpen
+		a.settingsForm.hosts.removeHostID != "" || a.templateModalOpen
 }
 
 func (a *App) closeSettingsFromEscape() {

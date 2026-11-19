@@ -59,6 +59,8 @@ func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 func (a *App) openSettingsAbout() {
 	if !a.settingsOpen {
 		a.openSettings()
+	} else if a.settingsForm.section == settingsSectionProjects {
+		a.leaveProjectSettings()
 	}
 	a.settingsForm.section = settingsSectionAbout
 }

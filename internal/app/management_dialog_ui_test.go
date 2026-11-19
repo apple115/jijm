@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"fmt"
+	"image/png"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -11,6 +13,12 @@ import (
 
 	"jijm/internal/hc"
 )
+
+// openProjectSettingsForTest shows the project page without starting the app.
+func openProjectSettingsForTest(a *App) {
+	a.settingsOpen = true
+	a.settingsForm.section = settingsSectionProjects
+}
 
 // Only the production views run: no app start, notification service or sidecar.
 func managementFixture(screen, appearance string) *App {
@@ -23,9 +31,13 @@ func managementFixture(screen, appearance string) *App {
 	}
 	a.projectsLoaded = true
 	a.selectedProjectID = "local"
-	a.projectModalOpen = screen == "projects"
-	a.settingsOpen = screen == "settings"
 	a.settingsForm = settingsFormState{modelChoice: "default", theme: "system", notifications: true}
+	switch screen {
+	case "projects":
+		openProjectSettingsForTest(a)
+	case "settings":
+		a.settingsOpen = true
+	}
 	a.notifications.access = notificationAuthorized
 	return a
 }
@@ -75,7 +87,8 @@ func TestManagementDialogLayouts(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", appearance, screen, size[0], size[1]), func(t *testing.T) {
 					a := managementFixture("projects", appearance)
 					if screen == "settings" {
-						a.projectModalOpen, a.settingsOpen = false, true
+						a.settingsOpen = true
+						a.settingsForm.section = settingsSectionAppearance
 						a.cfg.HCPath = "/opt/homebrew/bin/hc"
 						a.cfg.SidecarPath = "/Applications/jijm.app/Contents/Resources/sidecar/main.mjs"
 						// hc can reconnect while the other programs still need restart.
@@ -85,15 +98,15 @@ func TestManagementDialogLayouts(t *testing.T) {
 					tt.Frame()
 					switch screen {
 					case "projects":
-						requireDialogBounds(t, tt, "projects dialog", "new project", "close projects", "project row jijm", "project row design-system", "project row research-notes-and-component-experiments")
+						requireDialogBounds(t, tt, "settings frame", "settings nav projects", "new project", "project row jijm", "project row design-system", "project row research-notes-and-component-experiments")
 					case "create":
 						managementClick(t, tt, "new project")
-						requireDialogBounds(t, tt, "projects dialog", "project name", "machine", "project path", "browse project path", "cancel new project", "create project", "close projects")
+						requireDialogBounds(t, tt, "settings frame", "project editor 新建项目", "project name", "machine", "project path", "browse project path", "cancel new project", "create project")
 					case "edit":
 						managementClick(t, tt, "edit path project jijm")
 						a.projectPathEdit.err = "路径验证失败：permission denied (EACCES)"
 						tt.Frame()
-						requireDialogBounds(t, tt, "projects dialog", "project edit path", "browse project edit path", "project path error", "cancel project path", "save project path", "close projects")
+						requireDialogBounds(t, tt, "settings frame", "project editor 编辑路径", "project edit path", "browse project edit path", "project path error", "cancel project path", "save project path")
 					case "settings":
 						requireDialogBounds(t, tt, "settings frame", "settings nav", "close settings", "model", "theme")
 						settingsGoTo(t, tt, "appearance")
@@ -142,13 +155,13 @@ func TestManagementProjectCreateAndNestedPicker(t *testing.T) {
 		t.Fatal("directory accepted typed text")
 	}
 	managementClick(t, tt, "browse project path")
-	if !a.pathPicker.open || a.pathPicker.on != "devbox" || !a.projectModalOpen {
+	if !a.pathPicker.open || a.pathPicker.on != "devbox" || !a.projectSettingsOpen() {
 		t.Fatalf("nested remote picker = %+v", a.pathPicker)
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.pathPicker.open || !a.projectModalOpen || a.projectForm.Name != "draft" || a.projectForm.Path != "/home/dev/work/draft" {
-		t.Fatal("picker cancellation changed the project draft or closed its parent")
+	if a.pathPicker.open || !a.projectSettingsOpen() || a.projectForm.Name != "draft" || a.projectForm.Path != "/home/dev/work/draft" {
+		t.Fatal("picker cancellation changed the project draft or closed its page")
 	}
 	managementClick(t, tt, "cancel new project")
 	if _, ok := tt.Find("project name"); ok {
@@ -161,11 +174,12 @@ func TestManagementProjectCreateAndNestedPicker(t *testing.T) {
 	a.pathPicker = pathPickerState{open: true, field: pathPickerProjectPath, on: "devbox", path: "/home/dev/work/chosen", selected: -1}
 	tt.Frame()
 	managementClick(t, tt, "choose path")
-	if a.pathPicker.open || a.projectForm.Path != "/home/dev/work/chosen" || !a.projectModalOpen {
+	if a.pathPicker.open || a.projectForm.Path != "/home/dev/work/chosen" || !a.projectSettingsOpen() {
 		t.Fatal("picker confirmation did not return its directory to the form")
 	}
-	managementClick(t, tt, "close projects")
-	a.openProjectModal()
+	a.settingsOpen = false
+	tt.Frame()
+	a.openSettingsProjects()
 	tt.Frame()
 	if _, ok := tt.Find("project name"); ok {
 		t.Fatal("reopening project management should show the list first")
@@ -270,4 +284,71 @@ func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
 	settingsGoTo(t, tt, "paths")
 	managementScrollSettings(t, tt, 1000)
 	requireDialogBounds(t, tt, "settings frame", "sidecar path", "browse sidecar", "detect sidecar", "reset sidecar")
+}
+
+// TestSettingsProjectsWideAndNarrowLayouts keeps every project control inside
+// the settings column at the wide desktop size and at the narrow one, both
+// with the list and with an inline form open.
+func TestSettingsProjectsWideAndNarrowLayouts(t *testing.T) {
+	for _, size := range [][2]int{{1528, 960}, {820, 520}, {390, 520}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			a := managementFixture("projects", "light")
+			a.post = func(func()) {}
+			tt := ui.NewTester(a.View, size[0], size[1])
+			tt.Frame()
+			if _, ok := tt.Find("projects dialog"); ok {
+				t.Fatalf("the old projects dialog is still drawn: %q", tt.Texts())
+			}
+			requireDialogBounds(t, tt, "settings frame", "settings nav projects", "close settings", "new project")
+			requireDialogBounds(t, tt, "settings form", "project count", "project row jijm",
+				"project row design-system", "project row research-notes-and-component-experiments")
+
+			managementClick(t, tt, "new project")
+			requireDialogBounds(t, tt, "settings form", "project editor 新建项目", "project name",
+				"machine", "project path", "browse project path", "cancel new project", "create project")
+
+			managementClick(t, tt, "cancel new project")
+			managementClick(t, tt, "edit path project jijm")
+			requireDialogBounds(t, tt, "settings form", "project editor 编辑路径", "project edit path",
+				"browse project edit path", "cancel project path", "save project path")
+
+			managementClick(t, tt, "cancel project path")
+			managementClick(t, tt, "rename project design-system")
+			requireDialogBounds(t, tt, "settings form", "project editor 重命名", "rename project name",
+				"cancel project rename", "save project rename")
+		})
+	}
+}
+
+// TestSettingsProjectsShots writes the wide and narrow pages the report
+// shows. It renders the production view offscreen and never runs unless the
+// screenshot env is set, so the PNGs stay out of the test run and the repo.
+func TestSettingsProjectsShots(t *testing.T) {
+	if os.Getenv(shotEnv) != "1" {
+		t.Skip("set " + shotEnv + "=1 to write the settings project screenshots")
+	}
+	for _, shot := range []struct {
+		path string
+		w, h int
+	}{
+		{"/tmp/jijm-settings-projects-wide-1528x960.png", 1528, 960},
+		{"/tmp/jijm-settings-projects-narrow-820x520.png", 820, 520},
+	} {
+		a := managementFixture("projects", "light")
+		a.post = func(func()) {}
+		tt := ui.NewTester(a.View, shot.w, shot.h)
+		tt.Frame()
+		f, err := os.Create(shot.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, tt.Image()); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("wrote %s (%dx%d)", shot.path, shot.w, shot.h)
+	}
 }

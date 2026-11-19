@@ -8,10 +8,10 @@ import (
 	"jijm/internal/remote"
 )
 
-// The projects modal's host link. Project management needs the host's own
+// The project page's host link. Project management needs the host's own
 // filesystem — the path picker's dir.list and the form's path check — but it
 // is not a chat: no chat.open is sent, and the connection lasts only while
-// the modal uses it. A project may also be created before any chat exists,
+// the page uses it. A project may also be created before any chat exists,
 // which is why the chat-scoped remoteChatLink cannot serve this path.
 
 // projectHostLinkState is one link's visible state on the UI thread.
@@ -30,7 +30,7 @@ type projectHostCaller interface {
 	Call(ctx context.Context, method string, params, result any) error
 }
 
-// projectHostLink is the projects modal's connection to one paired host.
+// projectHostLink is the project page's connection to one paired host.
 // Dialing runs off the UI thread; the client is stored for background calls
 // and closed when the modal, editor or target no longer needs it.
 type projectHostLink struct {
@@ -160,7 +160,7 @@ func (a *App) releaseProjectHostLinkIfUnused() {
 	if a.pathPicker.open && a.pathPicker.hostID == l.hostID {
 		return
 	}
-	if a.projectModalOpen && a.projectCreating &&
+	if a.projectSettingsOpen() && a.projectCreating &&
 		a.remoteProjectHostID(a.projectForm.Machine, a.projectForm.HostID) == l.hostID {
 		return
 	}

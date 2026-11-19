@@ -393,7 +393,7 @@ func (a *App) sidebarProjectsHeader(c *ui.Context, count int) {
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() {
-		a.openProjectModal()
+		a.openSettingsProjects()
 	}
 }
 
@@ -605,7 +605,7 @@ func (a *App) sidebarProjectRow(c *ui.Context, p Project, expanded bool, chats i
 			}
 			m.Separator()
 			if m.Item("编辑路径").Disabled(a.projectSaving).Chosen() {
-				a.openProjectModal()
+				a.openSettingsProjects()
 				a.openProjectPathEdit(p)
 			}
 			if m.Item("重命名").Disabled(a.projectSaving).Chosen() {

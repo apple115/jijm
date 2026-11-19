@@ -190,7 +190,7 @@ func TestCreateFormOffersPairedHost(t *testing.T) {
 	a := New("")
 	a.localDocs = svc
 	a.remoteHosts = settingsHostManagerForTest(t, testRemoteHostRecord(remoteHostTestID, "workspace"))
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.projectCreating = true
 	a.projectForm = projectForm{Machine: "local"}
 

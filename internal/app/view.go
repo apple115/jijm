@@ -75,7 +75,6 @@ func (a *App) View(c *ui.Context) {
 		a.chatArea(c)
 	}).Fill()
 	a.templatesView(c)
-	a.projectsView(c)
 	a.botGoalsView(c)
 	a.pathPickerView(c)
 	a.settingsView(c)

@@ -103,15 +103,15 @@ func TestSelectProjectSavesImmediatelyAndClosesTheModal(t *testing.T) {
 	settingsFile(t)
 	a := New("")
 	a.projects = testProjects()
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 
 	a.selectProject("abcdef01")
 
 	if a.selectedProjectID != "abcdef01" {
 		t.Fatalf("selected = %q", a.selectedProjectID)
 	}
-	if a.projectModalOpen {
-		t.Fatal("choosing a project must close the modal")
+	if a.settingsOpen && a.settingsForm.section == settingsSectionProjects {
+		t.Fatal("choosing a project must leave the project page")
 	}
 	waitSettings()
 	if got := loadSettings().SelectedProject; got != "abcdef01" {
@@ -324,7 +324,7 @@ func TestProjectMachineChangeClearsThePath(t *testing.T) {
 	a := New("")
 	a.machines = []Machine{{Name: "local", Local: true}, {Name: "gpu-one"}}
 	a.projectForm = projectForm{Machine: "local", Path: "/srv/app"}
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	if err := tt.Click("new project"); err != nil {
@@ -373,17 +373,24 @@ func TestProjectsViewShowsNamesHostsAndPaths(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
 	a.selectedProjectID = "abcdef01"
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
-	for _, want := range []string{"jijm", "box", "/srv/app", "docs", "local", "/home/me/docs"} {
+	tt.Frame()
+	for _, want := range []string{"jijm", "box", "/srv/app", "docs", "/home/me/docs"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q in %q", want, tt.Texts())
 		}
 	}
+	// A project this device owns reads 本机's "local" label, but the row
+	// gives it its own accessibility handle so it stays scoped to the
+	// project instead of the composer's host label.
+	if _, ok := tt.Find("project host docs"); !ok {
+		t.Fatalf("the local project row lost its host label: %q", tt.Texts())
+	}
 }
 
-// TestProjectModalRowNamesRemoteHost is the projects modal's side of the
+// TestProjectModalRowNamesRemoteHost is the project page's side of the
 // sidebar fix: a project bound to a paired host with no hc machine must
 // name that host in its row, never "local", while a project this device
 // owns still reads "local".
@@ -396,7 +403,7 @@ func TestProjectModalRowNamesRemoteHost(t *testing.T) {
 		{ID: "abcdef02", Name: "jijm", Path: "/srv/jijm"},
 	}
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	// At the default width the sidebar row shows the same host name; a
 	// narrow sidebar keeps its copy out of the frame so these assertions
 	// see the modal rows alone.
@@ -443,7 +450,7 @@ func TestProjectModalRowFlagsUnpairedRemoteHost(t *testing.T) {
 		{ID: "abcdef02", Name: "box", HostID: remoteHostTestID, Path: "/srv/box"},
 	}
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.sidebarWidth = minSidebarWidth
 	tt := ui.NewTester(a.View, 1100, 720)
 	tt.Frame()
@@ -767,7 +774,7 @@ func TestProjectPathSaveWarnsThatRunningWorkersKeepTheOldDirectory(t *testing.T)
 func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 
 	tt := ui.NewTester(a.View, 1100, 720)
 	if err := tt.RightClick("project row jijm"); err != nil {
@@ -792,7 +799,7 @@ func TestProjectsViewHasTheEditPathEntryAndEditor(t *testing.T) {
 	// The icon on the row reaches the same editor.
 	b := New("")
 	b.projects = testProjects()
-	b.projectModalOpen = true
+	openProjectSettingsForTest(b)
 	tb := ui.NewTester(b.View, 1100, 720)
 	if err := tb.Click("edit path project jijm"); err != nil {
 		t.Fatalf("click the edit-path glyph: %v", err)

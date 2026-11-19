@@ -295,13 +295,13 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.projectModalOpen || !a.projectCreating || !tt.HasText("new project form") || !tt.HasText("browse project path") {
+	if !a.projectSettingsOpen() || !a.projectCreating || !tt.HasText("new project form") || !tt.HasText("browse project path") {
 		t.Fatal("project manager did not open the project form with a directory picker")
 	}
 	if err := tt.Click("cancel new project"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("close projects"); err != nil {
+	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.RightClick("sidebar project jijm"); err != nil {
@@ -313,7 +313,7 @@ func TestSidebarProjectManagementEntries(t *testing.T) {
 	if !a.projectPathEdit.open || a.projectPathEdit.id != "abcdef01" || !tt.HasText("browse project edit path") {
 		t.Fatal("sidebar path action did not open the existing picker editor")
 	}
-	if err := tt.Click("close projects"); err != nil {
+	if err := tt.Click("close settings"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.RightClick("sidebar project jijm"); err != nil {

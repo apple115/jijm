@@ -12,7 +12,7 @@ import (
 	"jijm/internal/hc"
 )
 
-// uxProject2Dialog is the projects modal with hc present but disconnected:
+// uxProject2Dialog is the project page with hc present but disconnected:
 // validation runs without a server, and the create action stays enabled
 // until a field says otherwise.
 func uxProject2Dialog(t *testing.T) *App {
@@ -20,7 +20,7 @@ func uxProject2Dialog(t *testing.T) *App {
 	a := New("")
 	a.projects = testProjects()
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.projectCreating = true
 	a.projectForm = projectForm{Machine: "local"}
 	a.hc = hc.New(hc.Options{})
@@ -96,7 +96,7 @@ func TestUxProject2RenameValidationIsInline(t *testing.T) {
 	a := New("")
 	a.projects = testProjects()
 	a.projectsLoaded = true
-	a.projectModalOpen = true
+	openProjectSettingsForTest(a)
 	a.openProjectRename(a.projects[0])
 
 	tt := ui.NewTester(a.View, 1000, 760)

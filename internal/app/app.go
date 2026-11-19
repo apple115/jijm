@@ -64,7 +64,7 @@ type newWorkerForm struct {
 	Task string
 }
 
-// projectForm is the create form in the projects modal. Machine is a legacy
+// projectForm is the create form on the project page. Machine is a legacy
 // hc machine's name, "local" for this machine, and HostID is the paired jijm
 // host that owns the project. The two identity kinds are exclusive: a host
 // is never spelled as a machine name.
@@ -397,7 +397,7 @@ type App struct {
 	// holds the decoded picture a chat already drew, never a file to read.
 	imagePreview imagePreviewState
 
-	// projects is the hc document copy the sidebar row and modal show. The
+	// projects is the hc document copy the sidebar row and Settings show. The
 	// version is what a save compares against; both live on the UI thread.
 	projects        []Project
 	projectsVersion uint64
@@ -406,7 +406,6 @@ type App struct {
 	// another instance added survive.
 	projectsBaseline  []Project
 	selectedProjectID string
-	projectModalOpen  bool
 	projectCreating   bool
 	projectForm       projectForm
 	projectPathEdit   projectPathEditState
@@ -491,7 +490,7 @@ type App struct {
 	// (remotehosts.go). Start creates it after localDocs opens; Stop ends
 	// every session before localDocs closes.
 	remoteHosts *remoteHostManager
-	// projectHost is the projects modal's connection to a paired host. It
+	// projectHost is the project page's connection to a paired host. It
 	// is separate from remoteChats because a project form may have no chat.
 	projectHost projectHostLink
 	// remoteChats holds one live link per paired host (remotechat.go),

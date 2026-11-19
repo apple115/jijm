@@ -585,27 +585,51 @@ func (a *App) applyProjects(projects []Project, version uint64) {
 	}
 }
 
-// openProjectModal shows the list and form, loading the document if the
-// connection did not deliver it yet.
-func (a *App) openProjectModal() {
+// openSettingsProjects shows the project manager in Settings, loading the
+// document if the connection did not deliver it yet.
+func (a *App) openSettingsProjects() {
+	if !a.settingsOpen {
+		a.openSettings()
+	}
+	a.settingsForm.section = settingsSectionProjects
+	a.prepareProjectSettings()
+	a.loadProjects()
+}
+
+// prepareProjectSettings starts the page from the full list with no editor
+// open. A filter left in the sidebar looked like deleted projects, and an
+// editor left from the last visit belongs to a page the person is opening
+// fresh.
+func (a *App) prepareProjectSettings() {
 	a.closeProjectPathEdit()
 	a.closeProjectRename()
 	a.projectPathEdit.createErr = ""
 	a.projectPathEdit.createNameErr = ""
 	a.projectPathEdit.createPathSeen = ""
-	// The dialog lists what the sidebar filter shows, but the filter itself
-	// is not visible here: a query left in the sidebar looked like deleted
-	// projects. Opening the manager starts from the full list.
 	a.sidebarFilter = ""
 	a.projectCreating = false
 	if a.projectForm.Machine == "" && a.projectForm.HostID == "" {
 		a.projectForm.Machine = "local"
 	}
-	a.projectModalOpen = true
-	a.loadProjects()
+	a.releaseProjectHostLinkIfUnused()
 }
 
-// projectPathEditState is the projects modal's path editor. The path being
+// projectSettingsOpen reports whether the project page owns the settings
+// content area.
+func (a *App) projectSettingsOpen() bool {
+	return a.settingsOpen && a.settingsForm.section == settingsSectionProjects
+}
+
+// leaveProjectSettings drops the inline editor and the host link when the
+// page is left for another section or Settings itself is closed.
+func (a *App) leaveProjectSettings() {
+	a.closeProjectPathEdit()
+	a.closeProjectRename()
+	a.projectCreating = false
+	a.releaseProjectHostLinkIfUnused()
+}
+
+// projectPathEditState is the project page's path editor. The path being
 // edited lives in projectForm.Path, which the project.path picker writes;
 // stash keeps the create form it replaced so closing restores it.
 type projectPathEditState struct {
@@ -618,7 +642,7 @@ type projectPathEditState struct {
 
 	// createErr is the create form's inline path-check failure, and
 	// createNameErr is a name refusal that only the submit path can find.
-	// The create form and the path editor never show at once, so one dialog
+	// The create form and the path editor never show at once, so one page
 	// state can hold both.
 	createErr     string
 	createNameErr string
@@ -631,7 +655,7 @@ type projectPathEditState struct {
 	createNameFocused bool
 	createPathSeen    string
 
-	// renameOpen edits one project's name in the projects modal itself,
+	// renameOpen edits one project's name on the project page itself,
 	// with its own inline error rather than the shared rename dialog
 	// (workflow_ui.go), whose name check cannot know about duplicates.
 	renameOpen bool
@@ -640,7 +664,7 @@ type projectPathEditState struct {
 	renameErr  string
 }
 
-// openProjectPathEdit starts editing one project's path. The project's
+// openProjectPathEdit starts editing one project's path on the project page. The project's
 // machine is fixed: a path only means something on the machine it was
 // checked on.
 func (a *App) openProjectPathEdit(p Project) {
@@ -677,7 +701,7 @@ func (a *App) closeProjectPathEdit() {
 	a.releaseProjectHostLinkIfUnused()
 }
 
-// openProjectRename edits a project's name in the projects modal. The
+// openProjectRename edits a project's name on the project page. The
 // machine and path are untouched; only the name is checked here.
 func (a *App) openProjectRename(p Project) {
 	if a.projectSaving {
@@ -929,7 +953,7 @@ func (a *App) syncProjectCwd(id string) {
 	}
 }
 
-// projectPathEditPanel is the modal's body while a path is edited: the
+// projectPathEditPanel is the page body while a path is edited: the
 // fixed machine, a read-only path with the directory chooser, and the
 // error the last save showed. The path is never typed by hand.
 func (a *App) projectPathEditPanel(c *ui.Context) {
@@ -982,9 +1006,10 @@ func (a *App) selectProject(id string) {
 		a.selectProjectChat(id)
 	}
 	a.followProjectPanel(panelOpen, panelTab)
-	a.closeProjectPathEdit()
-	a.closeProjectRename()
-	a.projectModalOpen = false
+	if a.projectSettingsOpen() {
+		a.leaveProjectSettings()
+		a.settingsOpen = false
+	}
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncProjectMemoryPanel()
@@ -1340,98 +1365,82 @@ func formMachine(machine string) string {
 	return machine
 }
 
-// projectPane keeps project management beside the visible project/chat tree.
-func (a *App) projectPane(c *ui.Context) {
+// settingsProjects is the project manager page. It keeps the old dialog's
+// order — one inline editor, then the list — and the wider settings column
+// gives the rows and fields the measure the dialog never had.
+func (a *App) settingsProjects(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().Padding(4, 8).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		b := ui.ButtonBase(c).MinWidth(0).Grow(1).Justify(ui.Start).Padding(5, 8).Radius(6).
-			Label("project section").Tooltip("管理项目").Children(func() {
-			ui.Icon(c, iconProjects).FontSize(13).TextColor(t.TextMuted).Label("project section icon")
+	creating := &a.projectCreating
+	panel := ui.Column(c).FillWidth().Gap(20).Label("projects page")
+	wasSaving := ui.Local(panel, "saving", func() bool { return false })
+	if *wasSaving && !a.projectSaving && a.projectForm.Path == "" && a.projectForm.Name == "" {
+		*creating = false
+	}
+	*wasSaving = a.projectSaving
+	panel.Children(func() {
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d 个项目", len(a.projects))).
+				FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).SingleLine().
+				Label("project count")
+			ui.Spacer(c)
+			btn := actionButton(c, actionNeutral, "新建项目", "new project", "新建项目",
+				a.projectSaving || *creating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
+				func() { *creating = true })
+			btn.BorderWidth(0.5).BorderColor(t.Border)
 		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
+		switch {
+		case a.projectPathEdit.open:
+			a.projectEditorCard(c, "编辑路径", func() { a.projectPathEditPanel(c) })
+		case a.projectPathEdit.renameOpen:
+			a.projectEditorCard(c, "重命名", func() { a.projectRenamePanel(c) })
+		case *creating:
+			a.projectEditorCard(c, "新建项目", func() { a.projectCreateForm(c, t) })
 		}
-		if b.Clicked() {
-			a.openProjectModal()
-		}
-		iconButton(c, iconPlus, "new project sidebar", "新建项目", a.projectSaving, func() {
-			a.openProjectModal()
-			a.projectCreating = true
-		})
+		a.projectList(c, t)
 	})
 }
 
-// projectsView keeps the list primary; the create form opens explicitly.
-func (a *App) projectsView(c *ui.Context) {
-	managementDialog(c, &a.projectModalOpen, "projects dialog", func(width, height float32, panel ui.Element) {
-		t := c.Theme()
-		creating := &a.projectCreating
-		wasSaving := ui.Local(panel, "saving", func() bool { return false })
-		if *wasSaving && !a.projectSaving && a.projectForm.Path == "" && a.projectForm.Name == "" {
-			*creating = false
-		}
-		*wasSaving = a.projectSaving
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, iconFolder).FontSize(17).TextColor(t.TextMuted).Label("projects")
-			ui.Text(c, "项目").FontSize(textSize(textInterface, 1)).FontWeight(600).TextColor(t.Text)
-			ui.Spacer(c)
-			iconButton(c, iconPlus, "new project", "新建项目",
-				a.projectSaving || *creating || a.projectPathEdit.open || a.projectPathEdit.renameOpen,
-				func() { *creating = true })
-			iconButton(c, iconEsc, "close projects", "关闭", false,
-				func() { a.projectModalOpen = false })
-		})
-		dialogRule(c)
+// projectEditorCard frames the one inline form the page shows, so the list
+// below keeps its place while a project is created or edited.
+func (a *App) projectEditorCard(c *ui.Context, title string, body func()) {
+	t := c.Theme()
+	ui.Column(c).FillWidth().Gap(10).Padding(12).Radius(8).
+		Background(t.Surface).BorderWidth(0.5).BorderColor(t.Border).
+		Label("project editor " + title).Children(func() {
+		settingsGroupHeading(c, title)
+		body()
+	})
+}
 
-		editing := a.projectPathEdit.open || a.projectPathEdit.renameOpen || *creating
-		listHeight := min(float32(300), height-48)
-		if editing {
-			listHeight = min(listHeight, max(float32(56), height-232))
-		}
-		ui.Scroll(c).FillWidth().MaxHeight(listHeight).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				projects := a.filteredProjects()
-				if len(projects) == 0 {
-					ui.Column(c).Height(96).Center().Gap(6).Children(func() {
-						switch {
-						case a.projectsLoading:
-							a.spinner(c, "projects", t.TextMuted)
-						case cleanName(a.sidebarFilter) != "":
-							ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
-							ui.Text(c, "没有匹配的项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-							if ui.Button(c, "清空过滤").Label("clear project filter").
-								FontSize(textSize(textInterface, 0)).Padding(3, 8).Radius(6).Clicked() {
-								a.sidebarFilter = ""
-							}
-						default:
-							ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
-							ui.Text(c, "还没有项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-						}
-					})
-				}
-				for _, p := range projects {
-					a.projectModalRow(c, p)
+// projectList draws the rows or the empty state. The settings content is
+// already a scroll view, so a long list scrolls with the page.
+func (a *App) projectList(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).FillWidth().Gap(2).Label("settings project list").Children(func() {
+		projects := a.filteredProjects()
+		if len(projects) == 0 {
+			ui.Column(c).FillWidth().Padding(24, 16).Center().Gap(6).Children(func() {
+				switch {
+				case a.projectsLoading:
+					a.spinner(c, "projects", t.TextMuted)
+				case cleanName(a.sidebarFilter) != "":
+					ui.Icon(c, iconSearch).FontSize(20).TextColor(t.TextMuted).Label("no matching projects")
+					ui.Text(c, "没有匹配的项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+					if ui.Button(c, "清空过滤").Label("clear project filter").
+						FontSize(textSize(textInterface, 0)).Padding(3, 8).Radius(6).Clicked() {
+						a.sidebarFilter = ""
+					}
+				default:
+					ui.Icon(c, iconFolder).FontSize(20).TextColor(t.TextMuted).Label("empty projects")
+					ui.Text(c, "还没有项目").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+					ui.Text(c, "点「新建项目」选一个目录开始").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 				}
 			})
-		})
-
-		switch {
-		case a.projectPathEdit.open:
-			dialogRule(c)
-			a.projectPathEditPanel(c)
-		case a.projectPathEdit.renameOpen:
-			dialogRule(c)
-			a.projectRenamePanel(c)
-		case *creating:
-			dialogRule(c)
-			a.projectCreateForm(c, t)
+			return
+		}
+		for _, p := range projects {
+			a.projectSettingsRow(c, p)
 		}
 	})
-	if !a.projectModalOpen {
-		// The modal may be closed by Esc or its backdrop, not only its close
-		// glyph, so the host connection is released after the fact.
-		a.releaseProjectHostLinkIfUnused()
-	}
 }
 
 // projectCreateForm is the create body: name, machine, directory, then the
@@ -1610,11 +1619,11 @@ func (a *App) projectTargetChooser(c *ui.Context, t *ui.Theme) {
 	}
 }
 
-// projectModalRow is one project plus its rename and delete glyphs. The
+// projectSettingsRow is one project plus its rename and delete glyphs. The
 // row itself selects the project; the glyphs are siblings so the clicks
 // never nest. The path is shown read-only, and a remote project names its
 // machine.
-func (a *App) projectModalRow(c *ui.Context, p Project) {
+func (a *App) projectSettingsRow(c *ui.Context, p Project) {
 	t := c.Theme()
 	selected := p.ID == a.selectedProjectID
 	color := t.TextMuted

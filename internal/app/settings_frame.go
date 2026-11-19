@@ -8,6 +8,7 @@ type settingsSection uint8
 const (
 	settingsSectionAppearance settingsSection = iota
 	settingsSectionNotifications
+	settingsSectionProjects
 	settingsSectionPaths
 	settingsSectionConnections
 	settingsSectionAbout
@@ -16,6 +17,7 @@ const (
 var settingsSections = [...]settingsSection{
 	settingsSectionAppearance,
 	settingsSectionNotifications,
+	settingsSectionProjects,
 	settingsSectionPaths,
 	settingsSectionConnections,
 	settingsSectionAbout,
@@ -27,6 +29,8 @@ func (s settingsSection) title() string {
 		return "外观"
 	case settingsSectionNotifications:
 		return "通知"
+	case settingsSectionProjects:
+		return "项目"
 	case settingsSectionPaths:
 		return "路径"
 	case settingsSectionConnections:
@@ -42,6 +46,8 @@ func (s settingsSection) navLabel() string {
 		return "appearance"
 	case settingsSectionNotifications:
 		return "notifications"
+	case settingsSectionProjects:
+		return "projects"
 	case settingsSectionPaths:
 		return "paths"
 	case settingsSectionConnections:
@@ -57,6 +63,8 @@ func (s settingsSection) icon() *ui.SVG {
 		return iconMonitor
 	case settingsSectionNotifications:
 		return iconBell
+	case settingsSectionProjects:
+		return iconProjects
 	case settingsSectionPaths:
 		return iconFolder
 	case settingsSectionConnections:
@@ -72,6 +80,8 @@ func (s settingsSection) description() string {
 		return "管理默认模型、窗口主题、字体与文字大小。"
 	case settingsSectionNotifications:
 		return "jijm 在后台时通知 turn 完成和 worker 状态变化。"
+	case settingsSectionProjects:
+		return "管理项目、所在机器与目录；新建和编辑都在这里完成。"
 	case settingsSectionPaths:
 		return "程序、GitHub 与仓库路径；留空会自动检测。"
 	case settingsSectionConnections:
@@ -85,6 +95,9 @@ const (
 	settingsNavWidth      float32 = 176
 	settingsFormLabelBase float32 = 116
 	settingsFormMaxWidth  float32 = 760
+	// settingsProjectsMaxWidth lets the project rows and their forms use the
+	// extra width Settings has over the old projects dialog.
+	settingsProjectsMaxWidth float32 = 960
 )
 
 func (a *App) settingsFormLabelWidth(c *ui.Context) float32 {
@@ -169,6 +182,9 @@ func (a *App) settingsNavButton(c *ui.Context, section settingsSection, compact 
 		ui.Text(c, section.title()).FontSize(textSize(textInterface, 0)).TextColor(color).SingleLine()
 	})
 	if b.Clicked() {
+		if a.settingsForm.section == settingsSectionProjects && section != settingsSectionProjects {
+			a.leaveProjectSettings()
+		}
 		a.settingsForm.section = section
 	}
 }
@@ -178,8 +194,12 @@ func (a *App) settingsFormPane(c *ui.Context, frameWidth float32) {
 	if frameWidth < 640 {
 		padding = 16
 	}
+	maxWidth := settingsFormMaxWidth
+	if a.settingsForm.section == settingsSectionProjects {
+		maxWidth = settingsProjectsMaxWidth
+	}
 	ui.Scroll(c).FillWidth().FillHeight().Grow(1).MinHeight(0).Label("settings content").Children(func() {
-		ui.Column(c).FillWidth().MaxWidth(settingsFormMaxWidth).
+		ui.Column(c).FillWidth().MaxWidth(maxWidth).
 			Padding(20, padding, 28, padding).Label("settings form").Children(func() {
 			a.settingsSectionView(c, a.settingsForm.section)
 		})
@@ -201,6 +221,8 @@ func (a *App) settingsSectionView(c *ui.Context, section settingsSection) {
 			})
 		case settingsSectionNotifications:
 			a.settingsNotifications(c)
+		case settingsSectionProjects:
+			a.settingsProjects(c)
 		case settingsSectionPaths:
 			ui.Column(c).FillWidth().Gap(24).Children(func() {
 				ui.Column(c).FillWidth().Gap(16).Children(func() {

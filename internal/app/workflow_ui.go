@@ -106,7 +106,7 @@ func filterMatch(query string, fields ...string) bool {
 	return true
 }
 
-// filteredProjects is the project modal's list under the sidebar filter.
+// filteredProjects is the project page's list under the sidebar filter.
 func (a *App) filteredProjects() []Project {
 	if cleanName(a.sidebarFilter) == "" {
 		return a.projects
