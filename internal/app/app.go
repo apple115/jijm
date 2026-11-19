@@ -286,6 +286,8 @@ type App struct {
 	chatImageBudget  int
 	chatImageGen     uint64
 
+	botAvatars botAvatarStore // decoded per-bot avatar files; UI thread only (bot_avatar_store.go)
+
 	// chatBlobImages caches decoded pictures restored from chat documents,
 	// keyed by blob id (images.go). chatBlobImageOrder is the LRU list
 	// (oldest first) and chatBlobImageBytes what the entries account for.
