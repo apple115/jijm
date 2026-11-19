@@ -370,7 +370,7 @@ final class AppModel {
         if let pool {
             resolvedPool = pool
         } else if client == nil {
-            resolvedPool = HostPool(vault: KeychainHostVault(), docs: localDocs)
+            resolvedPool = HostPool(vault: HostVaultFactory.make(), docs: localDocs)
         } else {
             resolvedPool = nil
         }

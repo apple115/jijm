@@ -91,6 +91,9 @@ final class HostPool {
     /// Hosts already told about a non-empty workspace that does not match
     /// their pairing; one notice per app run.
     private var mismatchNoticed: Set<String> = []
+    /// The simulator's file fallback is a non-error state, but its notice is
+    /// still shown once per launch rather than on every re-pair.
+    private var fallbackNoticeShown = false
 
     init(
         vault: any HostVault,
@@ -112,7 +115,7 @@ final class HostPool {
     /// Production factory: one real client per pairing, persisting hello
     /// address refreshes under that host's own vault key.
     convenience init(
-        vault: any HostVault = KeychainHostVault(),
+        vault: any HostVault = HostVaultFactory.make(),
         docs: LocalDocs?,
         onNotice: (@Sendable (SyncNotice) -> Void)? = nil
     ) {
@@ -138,6 +141,11 @@ final class HostPool {
         let loaded: [JijmPairing]
         do {
             loaded = try vault.loadAll()
+            if vault.usesLocalFileFallback {
+                ConnectionLog.shared.info(
+                    "host vault using local file fallback (simulator)"
+                )
+            }
         } catch {
             ConnectionLog.shared.error(
                 "host vault load failed error=\(String(describing: error))"
@@ -200,13 +208,20 @@ final class HostPool {
         do {
             try vault.save(pairing)
             try vault.markUsed(id: pairing.hostKey)
+            if vault.usesLocalFileFallback {
+                notifyLocalFallbackOnce()
+            }
         } catch let error as KeychainError where error.status == errSecMissingEntitlement {
-            // Unsigned simulator builds have no Keychain entitlement. Keep
-            // the host for this run so QR/link pairing still connects.
-            onNotice?(SyncNotice(
-                "Keychain 不可用，配对仅在本次运行有效",
-                isError: true
-            ))
+            // No fallback was available. Keep the host for this run so
+            // QR/link pairing still connects, and say so plainly.
+            if vault.usesLocalFileFallback {
+                notifyLocalFallbackOnce()
+            } else {
+                onNotice?(SyncNotice(
+                    "Keychain 不可用，配对仅在本次运行有效",
+                    isError: true
+                ))
+            }
         }
 
         if let connection = connections[pairing.hostKey] {
@@ -420,6 +435,17 @@ final class HostPool {
             return
         }
         entries[index].state = state
+    }
+
+    /// The simulator keeps its pairing on disk; say so once, as information
+    /// rather than the old "this launch only" error.
+    private func notifyLocalFallbackOnce() {
+        guard !fallbackNoticeShown else { return }
+        fallbackNoticeShown = true
+        onNotice?(SyncNotice(
+            "配对已保存在本地（仅模拟器）",
+            isError: false
+        ))
     }
 
     private func updateEntryMetadata(id: String, pairing: JijmPairing) {

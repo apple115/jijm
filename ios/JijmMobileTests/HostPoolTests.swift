@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 @testable import JijmMobile
 
@@ -151,6 +152,94 @@ final class HostPoolTests: XCTestCase {
             onNotice: { notices.append($0) }
         )
         return (pool, vault, clients, notices)
+    }
+
+    private func makeFallbackPool(
+        vault: any HostVault,
+        clients: ClientBox,
+        notices: NoticeBox
+    ) -> HostPool {
+        HostPool(
+            vault: vault,
+            docs: nil,
+            makeClient: { pairing in
+                let client = FakeHostClient()
+                client.pairing = pairing
+                client.connectState = .ready
+                clients.set(pairing.hostKey, client)
+                return client
+            },
+            onNotice: { notices.append($0) }
+        )
+    }
+
+    /// The original bug: an unsigned simulator lost every host on relaunch
+    /// because the Keychain load threw and HostPool never tried the file.
+    func testFileFallbackKeepsTheHostAcrossPoolConstruction() async throws {
+        let vaultDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-host-vault-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: vaultDirectory) }
+        let host = pairing(host: "0123456789abcdef", device: "device-1")
+
+        func makeVault() -> FallbackHostVault {
+            FallbackHostVault(
+                primary: RecordingHostVault(
+                    error: KeychainError(status: errSecMissingEntitlement)
+                ),
+                fallback: FileHostVault(directory: vaultDirectory)
+            )
+        }
+
+        let firstVault = makeVault()
+        let first = makeFallbackPool(
+            vault: firstVault, clients: ClientBox(), notices: NoticeBox()
+        )
+        try await first.pair(with: host)
+        XCTAssertEqual(first.entries.map(\.id), [host.hostKey])
+        XCTAssertTrue(firstVault.usesLocalFileFallback)
+
+        // A fresh wrapper and FileHostVault read the same directory, exactly
+        // like terminate + launch.
+        let secondVault = makeVault()
+        let second = makeFallbackPool(
+            vault: secondVault, clients: ClientBox(), notices: NoticeBox()
+        )
+        XCTAssertEqual(second.entries.count, 1)
+        XCTAssertEqual(second.entries.map(\.id), [host.hostKey])
+        XCTAssertTrue(secondVault.usesLocalFileFallback)
+    }
+
+    func testFallbackPairingNoticeIsInformationalAndShownOnce() async throws {
+        let vaultDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jijm-host-notice-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: vaultDirectory) }
+        let notices = NoticeBox()
+        let pool = makeFallbackPool(
+            vault: FallbackHostVault(
+                primary: RecordingHostVault(
+                    error: KeychainError(status: errSecMissingEntitlement)
+                ),
+                fallback: FileHostVault(directory: vaultDirectory)
+            ),
+            clients: ClientBox(),
+            notices: notices
+        )
+        let host = pairing(host: "0123456789abcdef", device: "device-1")
+
+        try await pool.pair(with: host)
+        var renamed = host
+        renamed.deviceName = "Studio renamed"
+        try await pool.pair(with: renamed)
+
+        let fallbackNotices = notices.messages.filter {
+            $0.text == "配对已保存在本地（仅模拟器）"
+        }
+        XCTAssertEqual(fallbackNotices.count, 1)
+        XCTAssertEqual(fallbackNotices.first?.isError, false)
+        XCTAssertFalse(
+            notices.messages.contains { $0.text.contains("仅在本次运行有效") },
+            "the old misleading warning is gone when the file fallback took over"
+        )
     }
 
     func testEmptyVaultIsTheOnlyUnpairedAggregate() throws {

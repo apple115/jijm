@@ -22,6 +22,14 @@ protocol HostVault: Sendable {
     func remove(id: String) throws
     func lastUsedID() throws -> String?
     func markUsed(id: String) throws
+    /// True once this vault switched from the Keychain to local file storage
+    /// because the process has no Keychain entitlement. HostPool uses it to
+    /// replace the "this launch only" warning with the simulator's real state.
+    var usesLocalFileFallback: Bool { get }
+}
+
+extension HostVault {
+    var usesLocalFileFallback: Bool { false }
 }
 
 /// A `PairingStore` view of one vault entry, so a `JijmClient` created for a
@@ -179,6 +187,246 @@ struct KeychainHostVault: HostVault {
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError(status: status)
         }
+    }
+}
+
+/// File-backed vault used only when a simulator build has no Keychain
+/// entitlement (`errSecMissingEntitlement`). Signed device builds never reach
+/// it, so the PSK is never written as plain text there.
+///
+/// One JSON document holds the ordered hosts and the last-used id. Writes are
+/// atomic and the file is chmod 0600 after every write. A corrupt document is
+/// moved aside to `hosts.json.bak` and replaced with an empty one, so a bad
+/// write never keeps the app from pairing again and the original bytes stay
+/// available for inspection.
+final class FileHostVault: HostVault, @unchecked Sendable {
+    struct Snapshot: Codable, Equatable {
+        var version: Int
+        var hosts: [JijmPairing]
+        var lastUsed: String?
+    }
+
+    static let fileName = "hosts.json"
+    static let currentVersion = 1
+
+    let fileURL: URL
+
+    private let lock = NSLock()
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+    }
+
+    /// Test seam: a temporary directory keeps one test's hosts out of the
+    /// next one. Production opens Application Support.
+    init(directory: URL = FileHostVault.defaultDirectory()) {
+        fileURL = directory.appendingPathComponent(Self.fileName, isDirectory: false)
+    }
+
+    static func defaultDirectory() -> URL {
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("JijmMobile", isDirectory: true)
+    }
+
+    func loadAll() throws -> [JijmPairing] {
+        lock.lock()
+        defer { lock.unlock() }
+        return try readSnapshot().hosts
+    }
+
+    func save(_ pairing: JijmPairing) throws {
+        let key = pairing.hostKey
+        guard !key.isEmpty else { throw PairingError.missingDeviceID }
+        lock.lock()
+        defer { lock.unlock() }
+        var snapshot = try readSnapshot()
+        if let index = snapshot.hosts.firstIndex(where: { $0.hostKey == key }) {
+            snapshot.hosts[index] = pairing
+        } else {
+            snapshot.hosts.append(pairing)
+        }
+        try writeSnapshot(snapshot)
+    }
+
+    func remove(id: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var snapshot = try readSnapshot()
+        snapshot.hosts.removeAll { $0.hostKey == id }
+        if snapshot.lastUsed == id {
+            snapshot.lastUsed = nil
+        }
+        try writeSnapshot(snapshot)
+    }
+
+    func lastUsedID() throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try readSnapshot().lastUsed
+    }
+
+    func markUsed(id: String) throws {
+        guard !id.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var snapshot = try readSnapshot()
+        snapshot.lastUsed = id
+        try writeSnapshot(snapshot)
+    }
+
+    // MARK: File
+
+    private func readSnapshot() throws -> Snapshot {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return Snapshot(version: Self.currentVersion, hosts: [], lastUsed: nil)
+        }
+        let data = try Data(contentsOf: fileURL)
+        do {
+            var snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            if snapshot.lastUsed?.isEmpty == true {
+                snapshot.lastUsed = nil
+            }
+            return snapshot
+        } catch {
+            try backupCorruptFile()
+            return Snapshot(version: Self.currentVersion, hosts: [], lastUsed: nil)
+        }
+    }
+
+    /// Keep the unreadable bytes for diagnosis and let the next write start a
+    /// fresh document. Called with `lock` held.
+    private func backupCorruptFile() throws {
+        let backupURL = fileURL.appendingPathExtension("bak")
+        let manager = FileManager.default
+        if manager.fileExists(atPath: backupURL.path) {
+            try? manager.removeItem(at: backupURL)
+        }
+        try manager.moveItem(at: fileURL, to: backupURL)
+        try? manager.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: backupURL.path
+        )
+    }
+
+    private func writeSnapshot(_ snapshot: Snapshot) throws {
+        try ensureDirectory()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(snapshot) else {
+            throw HostVaultError.writeFailed
+        }
+        do {
+            try data.write(to: fileURL, options: .atomic)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o600],
+                ofItemAtPath: fileURL.path
+            )
+        } catch {
+            throw HostVaultError.writeFailed
+        }
+    }
+
+    private func ensureDirectory() throws {
+        let directory = fileURL.deletingLastPathComponent()
+        guard !directory.path.isEmpty else { throw HostVaultError.writeFailed }
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? manager.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: directory.path
+            )
+        } catch {
+            throw HostVaultError.writeFailed
+        }
+    }
+}
+
+/// Keeps the Keychain as the primary vault and switches once, for the rest of
+/// the process, to a fallback when the Keychain reports a missing entitlement.
+/// Any other Keychain error is rethrown untouched: a locked device must not
+/// silently start writing plain text. Without a fallback the entitlement error
+/// is rethrown too.
+final class FallbackHostVault: HostVault, @unchecked Sendable {
+    private let lock = NSLock()
+    private let primary: any HostVault
+    private let fallback: (any HostVault)?
+    private var switched = false
+
+    init(primary: any HostVault, fallback: (any HostVault)? = nil) {
+        self.primary = primary
+        self.fallback = fallback
+    }
+
+    var usesLocalFileFallback: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return switched
+    }
+
+    func loadAll() throws -> [JijmPairing] {
+        try perform { try $0.loadAll() }
+    }
+
+    func save(_ pairing: JijmPairing) throws {
+        try perform { try $0.save(pairing) }
+    }
+
+    func remove(id: String) throws {
+        try perform { try $0.remove(id: id) }
+    }
+
+    func lastUsedID() throws -> String? {
+        try perform { try $0.lastUsedID() }
+    }
+
+    func markUsed(id: String) throws {
+        try perform { try $0.markUsed(id: id) }
+    }
+
+    private func perform<T>(_ body: (any HostVault) throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        if switched, let fallback {
+            return try body(fallback)
+        }
+        do {
+            return try body(primary)
+        } catch {
+            guard let fallback,
+                  let keychainError = error as? KeychainError,
+                  keychainError.status == errSecMissingEntitlement else {
+                throw error
+            }
+            switched = true
+            return try body(fallback)
+        }
+    }
+}
+
+/// The one production entry point for the host vault. An unsigned simulator
+/// build has no Keychain entitlement, so only that build may fall back to the
+/// Application Support file. A signed device build always uses the Keychain,
+/// even if it somehow reports the same error, so a PSK never lands in plain
+/// text on a real phone.
+enum HostVaultFactory {
+    static func make() -> any HostVault {
+        #if targetEnvironment(simulator)
+        return FallbackHostVault(
+            primary: KeychainHostVault(),
+            fallback: FileHostVault()
+        )
+        #else
+        return KeychainHostVault()
+        #endif
     }
 }
 
