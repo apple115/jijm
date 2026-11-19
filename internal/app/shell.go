@@ -745,6 +745,15 @@ func (a *App) detachTerminal(item *terminalItem) {
 		_ = item.conn.Close()
 	}
 	item.conn, item.screen = nil, nil
+	if item.jijmHost != "" {
+		// A paired host's row has no projection to fall back on: with the page
+		// closed it simply has no stream, and selecting it attaches again.
+		item.hostAttaching = false
+		item.hostRetryAt = time.Time{}
+		item.phase = shellIdle
+		item.err = ""
+		return
+	}
 	if item.phase == shellReconnecting {
 		// Only the stream was lost; the program itself was never proven
 		// gone. The row keeps saying live, and selecting it again asks hc

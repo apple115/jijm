@@ -13,16 +13,14 @@ import (
 // not this one. Clicking a row opens the terminal's page in the chat column;
 // the row's menu renames, restarts or closes it.
 
-// terminalsAvailable reports whether the list can start a terminal: hc is
-// connected, or a test drives the section through its own client.
+// terminalsAvailable reports whether the list can start a terminal: this
+// machine's hc is connected, a paired host's link is online, or a test drives
+// the section through its own client.
 func (a *App) terminalsAvailable() bool {
 	if a.stopping {
 		return false
 	}
-	if a.shell.rpc != nil {
-		return true
-	}
-	return a.hc != nil && a.conn.Connected()
+	return len(a.terminalOnlineOptions()) > 0
 }
 
 // sidebarTerminalsSection draws the section head with its + control, the empty
@@ -74,7 +72,7 @@ func (a *App) sidebarTerminalsSection(c *ui.Context) {
 	// like a list that lost its terminals.
 	shown := 0
 	for _, item := range a.terminals.items {
-		if !filterMatch(a.sidebarFilter, item.name, item.host) {
+		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
 			continue
 		}
 		a.sidebarTerminalRow(c, item)
@@ -111,7 +109,7 @@ func (a *App) sidebarTerminalsEmpty(c *ui.Context) {
 func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	status := terminalStatusText(item)
-	tip := item.name + "\n" + terminalHostLabel(item.host)
+	tip := item.name + "\n" + item.machineLabel()
 	if item.cwd != "" {
 		tip += "\n" + item.cwd
 	}
@@ -123,15 +121,15 @@ func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem) {
 			a.sidebarTerminalStatusDot(c, item)
 			ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).SingleLine().
 				MinWidth(0).Grow(1).Tooltip(tip)
-			if host := item.host; host != "" && host != "local" {
-				ui.Text(c, host).Font("monospace").FontSize(textSize(textCode, -1)).
+			if machine := item.machineLabel(); machine != "本机" {
+				ui.Text(c, machine).Font("monospace").FontSize(textSize(textCode, -1)).
 					TextColor(t.TextMuted).SingleLine().Shrink(0).Tooltip(tip)
 			}
 		})
 	b.ContextMenu(func(m *ui.Menu) {
-		if m.Item("重命名").Disabled(a.stopping || item.address == "").
+		if m.Item("重命名").Disabled(a.stopping || item.key() == "").
 			Tooltip("终端启动后才能重命名").Chosen() {
-			a.openRename(renameTerminalKind, item.address, item.name)
+			a.openRename(renameTerminalKind, item.key(), item.name)
 		}
 		if m.Item("重启").Disabled(a.stopping || a.hcReconnecting).Chosen() {
 			a.restartShell(item)
@@ -184,21 +182,29 @@ func (a *App) terminalHostPickerPanel(c *ui.Context) {
 		ui.Text(c, "在哪个机器新建终端").Label("terminal host chooser heading").
 			FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).Padding(6, 8, 4, 8)
 		for _, option := range a.terminalHostOptions() {
-			if !option.Online {
-				continue
+			label := hostOptionLabel(option)
+			// A paired host that is offline stays listed so the choice is
+			// visible, but it cannot start a terminal now.
+			tip := label
+			if hostShellMachine(option) && !option.Online {
+				tip += " · host 离线"
 			}
 			row := ui.ButtonBase(c).FillWidth().Padding(7, 8).Radius(6).
-				Label("terminal host " + option.Label).Tooltip(option.Label)
-			if row.Hovered() {
+				Label("terminal host " + label).Tooltip(tip).Disabled(!option.Online)
+			if option.Online && row.Hovered() {
 				row.Background(t.SurfaceHover)
 			}
 			row.Children(func() {
-				ui.Text(c, option.Label).FontSize(textSize(textInterface, 0)).Grow(1).
+				ui.Text(c, label).FontSize(textSize(textInterface, 0)).Grow(1).
 					SingleLine().MinWidth(0)
+				if !option.Online {
+					ui.Text(c, "离线").FontSize(textSize(textInterface, -1)).
+						TextColor(t.TextMuted).Shrink(0)
+				}
 			})
-			if row.Clicked() {
+			if option.Online && row.Clicked() {
 				a.terminals.picker = false
-				a.newTerminal(option.Name)
+				a.newTerminalTarget(option)
 			}
 		}
 	})

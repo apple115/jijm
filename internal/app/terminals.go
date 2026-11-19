@@ -52,7 +52,12 @@ type terminalItem struct {
 	// host is the hc machine the terminal runs on; empty or "local" is this
 	// machine.
 	host string
-	cwd  string
+	// jijmHost is the paired jijm host whose personal shell this row follows
+	// through the host interface. Empty means an hc terminal (host above).
+	// hostName displays jijmHost: the pairing record's name.
+	jijmHost string
+	hostName string
+	cwd      string
 
 	phase   shellPhase
 	err     string
@@ -70,6 +75,11 @@ type terminalItem struct {
 	connectedAt time.Time
 	// start is the Run still in flight, nil once it answered.
 	start *shellStart
+	// hostAttaching marks a paired host's attach in flight, and hostRetryAt
+	// delays the next attempt after a failure. They belong to rows with
+	// jijmHost set; an hc terminal uses start and retryTimer instead.
+	hostAttaching bool
+	hostRetryAt   time.Time
 }
 
 // attached reports whether the entry holds a live view of its terminal.
@@ -129,6 +139,47 @@ func (a *App) terminalByAddress(address string) *terminalItem {
 	return nil
 }
 
+// key is the stable name a row is renamed and remembered by: its hc address,
+// or the paired host it follows. A host-backed row has no hc address, and the
+// prefix cannot collide with one.
+func (t *terminalItem) key() string {
+	if t == nil {
+		return ""
+	}
+	if t.jijmHost != "" {
+		return "jijm:" + t.jijmHost
+	}
+	return t.address
+}
+
+// terminalByKey finds the entry one row key belongs to.
+func (a *App) terminalByKey(key string) *terminalItem {
+	if key == "" {
+		return nil
+	}
+	for _, item := range a.terminals.items {
+		if item.key() == key {
+			return item
+		}
+	}
+	return nil
+}
+
+// machineLabel names the machine a row and a page show for this terminal: an
+// hc machine, this machine, or the paired host the row follows.
+func (t *terminalItem) machineLabel() string {
+	if t == nil {
+		return ""
+	}
+	if t.jijmHost != "" {
+		if t.hostName != "" {
+			return t.hostName
+		}
+		return "host"
+	}
+	return terminalHostLabel(t.host)
+}
+
 // removeTerminalItem drops one entry from the list.
 func (a *App) removeTerminalItem(item *terminalItem) {
 	for i, it := range a.terminals.items {
@@ -144,7 +195,13 @@ func (a *App) removeTerminalItem(item *terminalItem) {
 // has no stream, and a terminal hc removed leaves the list. It is called from
 // refresh, on the UI thread.
 func (a *App) syncTerminals() {
-	if a.stopping || a.hcReconnecting || a.terminals.stale || a.shellClient() == nil {
+	if a.stopping {
+		return
+	}
+	// Paired hosts are independent of the hc client, so their rows sync even
+	// while hc is reconnecting or missing.
+	a.syncHostTerminals()
+	if a.hcReconnecting || a.terminals.stale || a.shellClient() == nil {
 		return
 	}
 	for _, term := range a.orderedTerminals() {
@@ -310,6 +367,12 @@ func terminalStatusText(item *terminalItem) string {
 		if item.err != "" {
 			return "连接失败 · " + item.err
 		}
+	case shellReconnecting:
+		// A reconnect names what it is waiting for: a lost stream, an
+		// offline host, or a spent attempt that has a retry button.
+		if item.err != "" {
+			return "重连中 · " + item.err
+		}
 	}
 	return terminalPhaseWord(item.phase)
 }
@@ -350,10 +413,10 @@ func (a *App) savedTerminalName(address, label string) string {
 }
 
 // renameTerminal sets one terminal's display name. hc has no label-update
-// call, so the name lives in this machine's settings, keyed by address and
-// guarded by the label hc does keep.
-func (a *App) renameTerminal(address, name string) bool {
-	item := a.terminalByAddress(address)
+// call, so the name lives in this machine's settings, keyed by the row's key
+// and guarded by the label hc does keep.
+func (a *App) renameTerminal(key, name string) bool {
+	item := a.terminalByKey(key)
 	if item == nil {
 		return false
 	}
@@ -366,12 +429,12 @@ func (a *App) renameTerminal(address, name string) bool {
 	if a.cfg.TerminalNames == nil {
 		a.cfg.TerminalNames = make(map[string]settingsTerminalName)
 	}
-	a.cfg.TerminalNames[address] = settingsTerminalName{Label: item.label, Name: name}
+	a.cfg.TerminalNames[key] = settingsTerminalName{Label: item.label, Name: name}
 	queueSettings(func(s *settingsState) {
 		if s.TerminalNames == nil {
 			s.TerminalNames = make(map[string]settingsTerminalName)
 		}
-		s.TerminalNames[address] = settingsTerminalName{Label: item.label, Name: name}
+		s.TerminalNames[key] = settingsTerminalName{Label: item.label, Name: name}
 	})
 	return true
 }
@@ -413,17 +476,32 @@ func (a *App) terminalDefaultTarget() (on, cwd string) {
 
 // terminalHostOption is one choice in the new terminal's machine picker.
 type terminalHostOption struct {
-	Name   string
-	Label  string
-	Local  bool
+	// Name is the hc machine a new terminal runs on; empty is this machine.
+	Name  string
+	Label string
+	Local bool
+	// HostID names a paired jijm host instead: the terminal follows that
+	// host's personal shell through shell.attach.
+	HostID string
 	Online bool
 }
 
-// terminalHostOptions is this machine, then every hc machine, in machine.list
-// order.
+// localTerminalAvailable reports whether this app can run a terminal on this
+// machine: its hc client is connected, or a test drives the section through
+// its own client.
+func (a *App) localTerminalAvailable() bool {
+	if a.shell.rpc != nil {
+		return true
+	}
+	return a.hc != nil && a.conn.Connected()
+}
+
+// terminalHostOptions is this machine, then every hc machine in machine.list
+// order, then every paired jijm host by name. A paired host runs the
+// terminal itself; this app only attaches its screen.
 func (a *App) terminalHostOptions() []terminalHostOption {
 	options := []terminalHostOption{{
-		Name: "", Label: "本机", Local: true, Online: a.conn.Connected(),
+		Name: "", Label: "本机", Local: true, Online: a.localTerminalAvailable(),
 	}}
 	for _, m := range a.machines {
 		if m.Local || m.Name == "" || m.Name == "local" {
@@ -435,19 +513,42 @@ func (a *App) terminalHostOptions() []terminalHostOption {
 			Online: m.State == "connected",
 		})
 	}
+	if a.remoteHosts != nil {
+		for _, rec := range a.remoteHosts.registry.list() {
+			label := strings.TrimSpace(rec.Name)
+			if label == "" {
+				label = rec.HostID
+			}
+			link := a.remoteChatLinkForHost(rec.HostID)
+			options = append(options, terminalHostOption{
+				HostID: rec.HostID,
+				Label:  label,
+				Online: link != nil && link.State() == remoteChatOnline,
+			})
+		}
+	}
 	return options
 }
 
-// terminalOnlineHosts counts the machines a new terminal could open on,
-// including this one.
-func (a *App) terminalOnlineHosts() int {
-	n := 0
+// terminalOnlineOptions returns the options a new terminal could open on now.
+func (a *App) terminalOnlineOptions() []terminalHostOption {
+	var online []terminalHostOption
 	for _, option := range a.terminalHostOptions() {
 		if option.Online {
-			n++
+			online = append(online, option)
 		}
 	}
-	return n
+	return online
+}
+
+// newTerminalTarget opens a terminal on one picker option: an hc machine, or
+// a paired host whose personal shell the row follows.
+func (a *App) newTerminalTarget(option terminalHostOption) {
+	if hostShellMachine(option) {
+		a.newHostTerminal(option)
+		return
+	}
+	a.newTerminal(option.Name)
 }
 
 // terminalCwdFor is the directory a new terminal starts in on one machine:
@@ -485,33 +586,64 @@ func (a *App) terminalCwdFor(on string) string {
 	return terminalNoCwd
 }
 
-// newTerminalFromSidebar is the + control: it opens a terminal on the
-// project's machine, or asks which machine when more than one is online.
+// newTerminalFromSidebar is the + control: it opens a terminal on the default
+// machine, or asks which machine when more than one is online. The default is
+// hc's (the project's machine, else this one) whenever hc can start one; with
+// no hc client, a paired host is the only target.
 func (a *App) newTerminalFromSidebar() {
 	a.terminalsView().picker = false
-	if a.shellClient() == nil {
-		a.notify("hc 未连接，无法新建终端", true)
-		return
-	}
-	online := a.terminalOnlineHosts()
-	if online > 1 {
+	online := a.terminalOnlineOptions()
+	switch {
+	case len(online) > 1:
 		a.terminals.picker = true
-		return
+	case a.localTerminalAvailable():
+		on, _ := a.terminalDefaultTarget()
+		a.newTerminal(on)
+	case len(online) == 1:
+		a.newTerminalTarget(online[0])
+	case a.localTerminalClient():
+		// An hc client exists but reports no connection: a start still has
+		// the page's own failure state to explain a daemon that is down.
+		on, _ := a.terminalDefaultTarget()
+		a.newTerminal(on)
+	default:
+		a.notify("hc 未连接，无法新建终端", true)
 	}
-	on, _ := a.terminalDefaultTarget()
-	a.newTerminal(on)
+}
+
+// localTerminalClient reports whether this app has an hc client at all, even
+// one whose status is still reconnecting.
+func (a *App) localTerminalClient() bool {
+	return a.shell.rpc != nil || a.hc != nil
 }
 
 // newTerminalKey is the ⌘T shortcut: it never asks, it opens on the default
-// machine, because a shortcut that opened a menu would be a slower +.
+// machine, because a shortcut that opened a menu would be a slower +. A
+// project bound to a paired host defaults there; without hc the first online
+// paired host is the only machine that can run one.
 func (a *App) newTerminalKey() {
 	a.terminalsView().picker = false
-	if a.shellClient() == nil {
-		a.notify("hc 未连接，无法新建终端", true)
+	if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+		hostID := strings.TrimSpace(p.HostID)
+		for _, option := range a.terminalOnlineOptions() {
+			if option.HostID == hostID {
+				a.newTerminalTarget(option)
+				return
+			}
+		}
+	}
+	if a.shellClient() != nil || a.shell.rpc != nil {
+		on, _ := a.terminalDefaultTarget()
+		a.newTerminal(on)
 		return
 	}
-	on, _ := a.terminalDefaultTarget()
-	a.newTerminal(on)
+	for _, option := range a.terminalOnlineOptions() {
+		if hostShellMachine(option) {
+			a.newTerminalTarget(option)
+			return
+		}
+	}
+	a.notify("hc 未连接，无法新建终端", true)
 }
 
 // newTerminal adds one terminal to the list, runs its login shell and shows
@@ -554,6 +686,10 @@ func (a *App) selectTerminal(item *terminalItem) {
 
 // openTerminalStream starts or attaches the selected terminal's stream.
 func (a *App) openTerminalStream(item *terminalItem) {
+	if item.jijmHost != "" {
+		a.openHostTerminalStream(item)
+		return
+	}
 	switch {
 	case item.phase == shellStarting && item.start != nil:
 		// Its Run is already on its way; the reply installs the stream.
@@ -587,6 +723,12 @@ func (a *App) leaveTerminalPage() {
 // the row. Closing is the one action that ends a program.
 func (a *App) closeShell(item *terminalItem) {
 	if item == nil {
+		return
+	}
+	if item.jijmHost != "" {
+		// The terminal belongs to the host: closing the view must not end a
+		// program this app never started.
+		a.closeHostTerminal(item)
 		return
 	}
 	if a.terminals.selected == item {
@@ -625,7 +767,16 @@ func (a *App) forgetTerminal(address string) {
 // name, machine and directory. The old address is gone before the new Run
 // begins.
 func (a *App) restartShell(item *terminalItem) {
-	if item == nil || a.stopping || a.hcReconnecting {
+	if item == nil || a.stopping {
+		return
+	}
+	if item.jijmHost != "" {
+		// A paired host's terminal does not run through hc, so an hc client
+		// swap never blocks its restart.
+		a.restartHostShell(item)
+		return
+	}
+	if a.hcReconnecting {
 		return
 	}
 	a.selectTerminal(item)
@@ -675,6 +826,10 @@ func (a *App) retryShell(item *terminalItem) {
 	if item == nil || a.stopping || a.hcReconnecting {
 		return
 	}
+	if item.jijmHost != "" {
+		a.retryHostShell(item)
+		return
+	}
 	a.shell.wantFocus = true
 	if item.address == "" {
 		item.phase = shellIdle
@@ -691,7 +846,14 @@ func (a *App) retryShell(item *terminalItem) {
 // going away, so the new one could neither attach nor adopt them.
 func (a *App) abandonTerminals() []string {
 	var addresses []string
+	// A paired host's row follows a link, not the hc daemon being swapped: it
+	// keeps its row and its stream while the hc terminals end.
+	kept := a.terminals.items[:0]
 	for _, item := range a.terminals.items {
+		if item.jijmHost != "" {
+			kept = append(kept, item)
+			continue
+		}
 		if item.address != "" {
 			addresses = append(addresses, item.address)
 		}
@@ -702,8 +864,10 @@ func (a *App) abandonTerminals() []string {
 		}
 		a.detachTerminal(item)
 	}
-	a.terminals.items = nil
-	a.terminals.selected = nil
+	if sel := a.terminals.selected; sel != nil && sel.jijmHost == "" {
+		a.terminals.selected = nil
+	}
+	a.terminals.items = kept
 	a.terminals.closed = nil
 	a.terminals.stale = true
 	return addresses

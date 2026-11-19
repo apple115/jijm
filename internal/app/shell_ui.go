@@ -17,6 +17,11 @@ import (
 func (a *App) shellDisplayTarget() (host, cwd string) {
 	if item := a.terminals.selected; item != nil {
 		host, cwd = item.host, item.cwd
+		if item.jijmHost != "" {
+			// A paired host is named by its pairing record; its directories
+			// mean nothing here, so the cwd stays empty.
+			host = item.hostName
+		}
 	} else {
 		host, cwd = a.terminalDefaultTarget()
 	}
@@ -57,7 +62,7 @@ func (a *App) terminalPageView(c *ui.Context) {
 func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 	t := c.Theme()
 	status := terminalStatusText(item)
-	tip := item.name + "\n" + terminalHostLabel(item.host)
+	tip := item.name + "\n" + item.machineLabel()
 	if item.cwd != "" {
 		tip += "\n" + item.cwd
 	}
@@ -69,7 +74,7 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 		ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
 			SingleLine().Shrink(1).MaxWidth(220).Tooltip(tip).Label("terminal page name " + item.name)
 		hairline(c, t.Border, true).Height(14).Width(1).Margin(0, 2).Label("terminal title divider")
-		ui.Text(c, terminalHostLabel(item.host)).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+		ui.Text(c, item.machineLabel()).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
 			SingleLine().Shrink(0).Tooltip(tip)
 		a.terminalStatusMark(c, item)
 		ui.Spacer(c)
@@ -78,7 +83,13 @@ func (a *App) terminalPageHeader(c *ui.Context, item *terminalItem) {
 		}
 		iconButton(c, iconRefresh, "restart terminal", "重启终端", a.stopping || a.hcReconnecting,
 			func() { a.restartShell(item) })
-		iconButton(c, iconTrash, "close terminal", "关闭终端（结束进程）", a.stopping,
+		closeTip := "关闭终端（结束进程）"
+		if item.jijmHost != "" {
+			// The program runs on the paired host, which keeps it: this ends
+			// only the view.
+			closeTip = "关闭这个终端视图（host 上的终端继续运行）"
+		}
+		iconButton(c, iconTrash, "close terminal", closeTip, a.stopping,
 			func() { a.closeShell(item) })
 	})
 }
