@@ -802,6 +802,24 @@ fi
 pass "the bot conversation shows bubbles and no tool rows"
 shot "bot-conversation.png"
 
+step "Long-press a Bot message to copy it"
+# The bubble's long-press menu copies the message's original Markdown. The
+# clipboard is deliberately not read here — that raises the system paste
+# prompt — the manual check covers the pasted text.
+wait_for_id "bot.message.bot-jijm-summary"
+simu long-press --id "bot.message.bot-jijm-summary" >/dev/null \
+    || fail "long-pressing a bot message failed"
+wait_for_label "复制"
+pass "long-pressing a bot bubble offers 复制"
+shot "bot-copy-menu.png"
+tap_label "复制"
+sleep 0.6
+describe
+if has_label "复制"; then
+    fail "the copy menu stayed open after 复制"
+fi
+pass "the copy menu dismissed after tapping 复制"
+
 step "Bot board sheet"
 tap_id "bot.board.open"
 wait_for_id "bot.board"
@@ -999,6 +1017,22 @@ if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
     [[ "$(simu keyboard-state 2>/dev/null)" == "hidden" ]] \
         || fail "the post-send tap did not dismiss the keyboard"
 fi
+
+step "Long-press a user message to copy it"
+describe
+assert_any_label "$BOT_REPLY_TEXT"
+simu long-press --label "$BOT_REPLY_TEXT" >/dev/null \
+    || fail "long-pressing the sent user message failed"
+wait_for_label "复制"
+pass "long-pressing a user bubble offers 复制"
+shot "bot-copy-user-menu.png"
+tap_label "复制"
+sleep 0.6
+describe
+if has_label "复制"; then
+    fail "the user copy menu stayed open after 复制"
+fi
+pass "the user copy menu dismissed after tapping 复制"
 
 tap_id "tab.chats"
 describe

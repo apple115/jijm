@@ -406,6 +406,7 @@ struct PhoneBotView: View {
                         style: .continuous
                     )
                 )
+                .messageCopyMenu(text: text)
 
                 if let status = message.itemStatus, status != .done {
                     Text(status.label)
@@ -462,6 +463,7 @@ struct PhoneBotView: View {
                 )
                 .strokeBorder(Theme.line, lineWidth: 0.5)
             }
+            .messageCopyMenu(text: text)
 
             Spacer(minLength: 56)
         }
