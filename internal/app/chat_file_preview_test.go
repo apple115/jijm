@@ -49,7 +49,6 @@ func TestChatFileLinksNativeNavigation(t *testing.T) {
 				t.Fatal(err)
 			}
 			nextPost(t, posted)
-			a.inspector.width = 560
 			tt.Frame()
 			if err := tt.Click("files editor"); err != nil {
 				t.Fatal(err)

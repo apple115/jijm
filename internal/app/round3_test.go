@@ -76,20 +76,17 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 	check := func(stage string, nav bool) {
 		t.Helper()
 		tt.Frame()
-		if !nav {
-			// A pane shorter than the tool card plus three marks keeps the
-			// card and drops the ruler, so only the viewport is checked.
-			round3Rect(t, tt, "chat search")
-			round3Rect(t, tt, "composer")
-			return
-		}
-		rail := round3Rect(t, tt, "chat navigation")
-		list := round3Rect(t, tt, "chat messages")
+		round3Rect(t, tt, "chat search")
+		round3Rect(t, tt, "composer")
 		chat := round3Rect(t, tt, "chat pane")
-		composer := round3Rect(t, tt, "composer")
 		query := round3Rect(t, tt, "chat search")
-		if rail.X < list.X || rail.X+rail.W > chat.X+chat.W || rail.Y < query.Y+query.H || rail.Y+rail.H > composer.Y+1 {
-			t.Fatalf("%s: navigation overlaps search, composer or inspector: rail=%+v query=%+v chat=%+v composer=%+v", stage, rail, query, chat, composer)
+		if nav {
+			rail := round3Rect(t, tt, "chat navigation")
+			list := round3Rect(t, tt, "chat messages")
+			composer := round3Rect(t, tt, "composer")
+			if rail.X < list.X || rail.X+rail.W > chat.X+chat.W || rail.Y < query.Y+query.H || rail.Y+rail.H > composer.Y+1 {
+				t.Fatalf("%s: navigation overlaps search or composer: rail=%+v query=%+v chat=%+v composer=%+v", stage, rail, query, chat, composer)
+			}
 		}
 		for _, labels := range [][]string{
 			{"chat search", "previous match", "next match", "close search"},
@@ -104,37 +101,48 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 				end = r.X + r.W
 			}
 		}
-		if err := tt.Click("chat turn user:3"); err != nil {
-			t.Fatal(err)
+		if card, ok := tt.Find("tool card"); ok {
+			// The search controls and the composer keep clear of the card.
+			if query.X+query.W > card.X+1 {
+				t.Fatalf("%s: search bar %+v runs under the card %+v", stage, query, card)
+			}
+			labels := []string{"next match", "close search"}
+			if chat.W >= toolCardMinPane {
+				// A narrow pane lets the card float over the composer, so
+				// only a pane wide enough to reserve the card's room keeps
+				// the send control clear of it.
+				labels = append(labels, "send")
+			}
+			for _, label := range labels {
+				r := round3Rect(t, tt, label)
+				if r.X+r.W > card.X+1 {
+					t.Fatalf("%s: %q %+v runs under the card %+v", stage, label, r, card)
+				}
+			}
 		}
-		first, last := a.chatList.Visible()
-		if first > 9 || last < 9 || !a.chatSearch.open || a.chatSearch.query != "Question" {
-			t.Fatalf("%s: navigation or search state lost: visible=%d..%d search=%+v", stage, first, last, a.chatSearch)
+		if nav {
+			if err := tt.Click("chat turn user:3"); err != nil {
+				t.Fatal(err)
+			}
+			first, last := a.chatList.Visible()
+			if first > 9 || last < 9 || !a.chatSearch.open || a.chatSearch.query != "Question" {
+				t.Fatalf("%s: navigation or search state lost: visible=%d..%d search=%+v", stage, first, last, a.chatSearch)
+			}
 		}
 		question := round3Rect(t, tt, "Question 3 — 检查聊天布局")
-		if question.X+question.W > rail.X+1 {
-			t.Fatalf("%s: message text crosses navigation: text=%+v rail=%+v", stage, question, rail)
+		if card, ok := tt.Find("tool card"); ok && question.X+question.W > card.X+1 {
+			t.Fatalf("%s: message text crosses the card: text=%+v card=%+v", stage, question, card)
 		}
 	}
 	check("closed", true)
 	if err := tt.Click("toggle inspector"); err != nil {
 		t.Fatal(err)
 	}
-	check("open", true)
-	divider := round3Rect(t, tt, "resize inspector")
-	x, y := divider.X+divider.W/2, divider.Y+100
-	tt.Press(x, y)
-	tt.Move(x+1000, y)
-	tt.Release(x+1000, y)
-	check("narrow", true)
-	divider = round3Rect(t, tt, "resize inspector")
-	x = divider.X + divider.W/2
-	tt.Press(x, y)
-	tt.Move(x-1500, y)
-	tt.Release(x-1500, y)
-	check("sixty percent", true)
+	// The expanded card owns the ruler's corner, so the marks yield; the
+	// search bar and the composer keep their own room beside it.
+	check("open", false)
 	tt.SetSize(820, 520)
-	check("small window", float32(520) >= chatNavigationMinPane())
+	check("small window", false)
 	tt.Key(0, ui.KeyEscape)
 	if a.chatSearch.open || !tt.Focused("message") || a.draft != "Keep this draft" {
 		t.Fatalf("Escape lost composer state: search=%v focus=%v draft=%q", a.chatSearch.open, tt.Focused("message"), a.draft)

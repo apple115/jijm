@@ -197,7 +197,7 @@ func TestRound4FontsWorkerPaneFocusAndNoRedundantSetFont(t *testing.T) {
 	settingsFile(t)
 	proportional, mono := round4NativeFonts(t)
 	a := New("")
-	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorTerminal, 700
+	a.git.open, a.inspector.tab = true, inspectorTerminal
 	a.runs = []Run{{ID: "first", Terminal: "t1", ChatID: a.activeChatID}, {ID: "second", Terminal: "t2", ChatID: a.activeChatID}}
 	a.selectedRun = "first"
 	a.terminalWorkspace.wide, a.terminalWorkspace.scope, a.terminalWorkspace.secondID = true, a.activeChatID+":", "second"

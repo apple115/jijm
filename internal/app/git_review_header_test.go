@@ -35,11 +35,10 @@ func TestGitReviewActionBelongsToHeader(t *testing.T) {
 	worktreePath := base.cwd + "/wt/" + strings.Repeat("very-long-worktree-", 4)
 	a.git.data.Worktrees[1].Path = worktreePath
 	a.git.req.cwd = worktreePath
-	a.inspector.width = 389
 
 	// The body alone draws no review action: the change list leads it.
 	body := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(a.inspectorWidth(c)).FillHeight().Children(func() { a.gitPanelBody(c) })
+		ui.Column(c).Width(toolCardContentWidth).FillHeight().Children(func() { a.gitPanelBody(c) })
 	}, 1800, 760)
 	body.Frame()
 	if _, ok := body.Find("open git review"); ok {

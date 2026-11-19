@@ -64,7 +64,6 @@ func unifiedArg(argv []string) string {
 // stores zero so the default argv never changes.
 func TestGitDiffContextSelectorReloadsWithMoreLines(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 700
 	exec := &gitDiffContextExec{}
 	a.execOverride = exec
 	posted := make(chan func(), 16)

@@ -1237,7 +1237,7 @@ func (a *App) browserHeader(c *ui.Context) {
 			reloadReason, reloadDisabled, a.browserReload)
 		browserIconButton(c, iconEnter, "browser go", "前往",
 			goReason, !a.browserCanGo(), a.browserGo)
-		if a.inspectorWide(c) && tab != nil {
+		if tab != nil {
 			if dev, ok := tab.pane.(browserDevTools); ok {
 				color := t.TextMuted
 				if dev.IsDevToolsOpened() {

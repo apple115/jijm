@@ -193,6 +193,12 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	if len(anchors) < 2 {
 		return
 	}
+	// The expanded card owns this corner: its panel covers the ruler's
+	// column and would take the clicks meant for a turn. Folding the card
+	// brings the marks back.
+	if a.git.open {
+		return
+	}
 	t := c.Theme()
 	first, last := a.chatList.Visible()
 	current := currentNavigationAnchor(anchors, first, last, a.chatList.AtEnd())
@@ -218,11 +224,9 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	// The ruler shares the floating tool card's column and continues right
 	// under it, so the two read as one stack at the thread's right edge. It
 	// lives inside the list, whose top is the search bar's bottom when that
-	// bar is open.
-	top := toolRailInset + toolRailCardHeight + toolRailInset
-	if a.inspector.railHidden {
-		top = toolRailInset + toolRailWidth + toolRailInset
-	}
+	// bar is open. The card's strip is always the same height, so the marks
+	// start under it whether the card shows its panel or not.
+	top := toolRailInset + a.toolRailCardHeight() + toolRailInset
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}

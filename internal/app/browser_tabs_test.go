@@ -258,7 +258,6 @@ func TestBrowserTabsDevToolsTargetsActivePane(t *testing.T) {
 	a.setBrowserPane(d1)
 	a.browserActiveTab().url = "https://two.test/"
 	a.selectBrowserTab(0)
-	a.inspector.width = 700
 	t.Cleanup(a.stopBrowser)
 
 	tt := ui.NewTester(func(c *ui.Context) {

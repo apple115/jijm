@@ -1344,7 +1344,6 @@ func TestGitBranchPopupListsAndMarksCurrent(t *testing.T) {
 		{Name: "main", Current: true, Upstream: "origin/main"},
 		{Name: "local-only"},
 	}
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if _, ok := tt.Find("git branch"); !ok {
@@ -1390,7 +1389,6 @@ func TestGitBranchPopupChoiceRunsSwitch(t *testing.T) {
 	a.git.worktreeID = gitTargetID(base)
 	exec := &gitSwitchExec{called: make(chan hc.ExecSpec, 1)}
 	a.execOverride = exec
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if err := tt.Click("git branch"); err != nil {
@@ -1425,7 +1423,6 @@ func TestGitBranchTriggerDisabledWhileSwitching(t *testing.T) {
 		{Name: "feature"},
 	}
 	a.git.branchSwitching = true
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	_ = tt.Click("git branch")

@@ -950,7 +950,7 @@ func (a *App) githubMoreButton(c *ui.Context) {
 
 func (a *App) githubRepoPopover(c *ui.Context, panel ui.Element) {
 	t := c.Theme()
-	width := min(float32(360), a.inspectorWidth(c)-16)
+	width := min(float32(360), toolCardContentWidth-16)
 	if width < 240 {
 		width = 240
 	}

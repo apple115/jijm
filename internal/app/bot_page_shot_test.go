@@ -75,7 +75,7 @@ func TestBotPageShots(t *testing.T) {
 			!tt.HasText("测试都过了") || !tt.HasText("go test ./internal/app") {
 			t.Fatalf("the bot transcript did not draw its messages: %q", tt.Texts())
 		}
-		for _, label := range []string{"bot header name Bot", "bot board", "bot conversation", "composer"} {
+		for _, label := range []string{"bot header name Bot", "bot board card", "bot conversation", "composer"} {
 			if _, ok := tt.Find(label); !ok {
 				t.Fatalf("bot page is missing %q: %q", label, tt.Texts())
 			}

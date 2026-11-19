@@ -625,7 +625,10 @@ func (a *App) terminalPanelView(c *ui.Context) {
 		a.remoteTerminalPanelView(c)
 		return
 	}
-	a.setTerminalWorkspaceWide(a.inspectorWide(c))
+	// The card is always 252 DIP wide. A companion stream stacks below
+	// the primary one there, so pairing stays available instead of being a
+	// wide-pane-only action.
+	a.setTerminalWorkspaceWide(true)
 	a.syncTerminalPanel()
 	a.terminalPanelHead(c)
 	if a.terminalWorkspace.wide {

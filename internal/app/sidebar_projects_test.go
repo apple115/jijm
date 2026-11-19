@@ -94,6 +94,10 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	store := &chatDocStore{}
 	a.docsOverride = store
 	tt := ui.NewTester(a.View, 1400, 800)
+	// The expanded card owns the turn ruler's corner; fold it for the click
+	// and bring the same Files tab back before the project switch.
+	a.git.open = false
+	tt.Frame()
 	if err := tt.Click("chat turn user-a-5"); err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +105,10 @@ func TestSidebarProjectClicksCreateExactlyOnceAndRestoreSource(t *testing.T) {
 	if position == 0 || a.chatList.AtEnd() {
 		t.Fatal("source navigation did not reach the middle of the history")
 	}
+	a.git.open = true
+	a.inspector.tab = inspectorFiles
+	a.refreshInspectorBinding()
+	tt.Frame()
 	if err := tt.RightClick("sidebar project B"); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +237,7 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		a.chats = append(a.chats, newChatState("Conversation "+id, id))
 	}
 	a.loadActiveMirror(a.chats[0])
-	a.git.open, a.inspector.tab, a.inspector.width = true, inspectorFiles, 840
+	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.runs = []Run{{ID: "legacy", Name: "legacy worker", Terminal: "t7", State: "live"}}
 	tt := ui.NewTester(a.View, 1400, 800)
 	// Every loaded project also has a bot row in the Bots section above the
@@ -245,10 +253,10 @@ func TestSidebarProjectsRemainReachableAtMinimumWidth(t *testing.T) {
 		}
 	}
 	chat, _ := tt.Find("chat pane")
-	inspector, _ := tt.Find("inspector pane")
+	card, _ := tt.Find("tool card")
 	composer, _ := tt.Find("composer")
-	if chat.W < 400 || inspector.W != 840 || composer.X < chat.X || composer.X+composer.W > inspector.X {
-		t.Fatalf("1:3:6 layout changed: chat=%+v inspector=%+v composer=%+v", chat, inspector, composer)
+	if chat.W < 400 || chat.W > 1600 || card.W != toolCardWidth || composer.X < chat.X || composer.X+composer.W > card.X {
+		t.Fatalf("card layout changed: chat=%+v card=%+v composer=%+v", chat, card, composer)
 	}
 	scroll, _ = tt.Find("sidebar scroll")
 	chatsSection, _ := tt.Find("chats section row")

@@ -190,7 +190,6 @@ func filesWorkspaceFixture() *App {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
-	a.inspector.width = 640
 	target := filesTarget{key: "project:fixture", on: "dev-box", root: "/srv/workspace"}
 	a.files.req = filesRequest{target: target, file: "/srv/workspace/main.go"}
 	a.files.navigation = filesData{dir: target.root, entries: []pathEntry{{Name: "internal", Dir: true}, {Name: "main.go"}, {Name: "README.md"}, {Name: "go.mod"}}}
@@ -290,7 +289,6 @@ func TestFilesSearchDropsOldTargetAndOldQuery(t *testing.T) {
 func TestFilesDirectoryPageFillsThePanelWithoutASideColumn(t *testing.T) {
 	for _, width := range []float32{640, 320} {
 		a := filesWorkspaceFixture()
-		a.inspector.width = width
 		a.files.req = filesRequest{target: a.files.req.target, dir: "/srv/workspace/internal"}
 		a.files.workspace.document = filesDocument{}
 		a.files.data = filesData{dir: "/srv/workspace/internal", entries: []pathEntry{
@@ -330,7 +328,6 @@ func TestFilesDirectoryPageFillsThePanelWithoutASideColumn(t *testing.T) {
 func TestFilesEditableDocumentFillsThePanelAtEveryWidth(t *testing.T) {
 	for _, width := range []float32{640, 320} {
 		a := filesWorkspaceFixture()
-		a.inspector.width = width
 		tt := ui.NewTester(a.View, 1280, 800)
 		tt.Frame()
 		if !tt.HasText("files editor") {
@@ -362,7 +359,6 @@ func TestFilesEditableDocumentFillsThePanelAtEveryWidth(t *testing.T) {
 // editor, editable even in a narrow panel.
 func TestFilesOpeningAFileShowsTheFullWidthEditor(t *testing.T) {
 	a := filesPanelApp([]pathEntry{{Name: "main.go"}})
-	a.inspector.width = 320
 	fake := &fakeFilesRPC{execRes: okExec(`{"text":"package main\n","revision":"rev-1"}`)}
 	a.files.rpc = fake
 	posted := make(chan func(), 1)

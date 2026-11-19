@@ -352,7 +352,7 @@ func (a *App) botComposer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(0, ui.Auto, composerBottomInset, ui.Auto).Shrink(0)
+		Margin(a.chatColumnMargin(c, composerBottomInset)...).Shrink(0)
 	box.Children(func() {
 		a.draftImageView(c)
 		container := ui.Row(c).Label("bot composer container").FillWidth().Padding(6).

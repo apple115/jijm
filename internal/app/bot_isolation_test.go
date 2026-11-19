@@ -59,7 +59,8 @@ func newBotIsolationFixture(t *testing.T) *botIsolationFixture {
 	f.person.meta.Updated = 4_000
 
 	a.chats = []*chatState{f.primary, f.second, f.primaryWork, f.secondWork, f.person}
-	a.activeChatID = f.second.meta.ID
+	// The first chat enters through the switch so the bot page's board card
+	// opens as it does for a person.
 	a.loadActiveMirror(f.second)
 	a.selectedProjectID = "p1"
 	return f

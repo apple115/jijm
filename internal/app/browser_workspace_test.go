@@ -18,7 +18,6 @@ func TestBrowserWorkspaceDevToolsTargetsPage(t *testing.T) {
 	a, tt := inspectorLayoutFixture()
 	pane := &fakeBrowserDevTools{}
 	a.setBrowserPane(pane)
-	a.inspector.width = 700
 	tt.Frame()
 	if err := tt.Click("browser devtools"); err != nil {
 		t.Fatal(err)
@@ -32,12 +31,9 @@ func TestBrowserWorkspaceDevToolsTargetsPage(t *testing.T) {
 	if pane.opened || pane.closes != 1 {
 		t.Fatal("page inspector did not close")
 	}
-	a.inspector.width = 320
 	tt.Frame()
-	if _, ok := tt.Find("browser devtools"); ok {
-		t.Fatal("narrow panel exposes wide tools")
-	}
-	a.inspector.width = 700
+	// The card has one width, so the devtools action stays available; only
+	// a pane without devtools support hides it.
 	a.setBrowserPane(&fakeBrowserPane{})
 	tt.Frame()
 	if _, ok := tt.Find("browser devtools"); ok {

@@ -385,7 +385,6 @@ func TestBrowserPickToolbarFitsWideAndNarrow(t *testing.T) {
 	a.browser.address = "http://127.0.0.1/" + strings.Repeat("long-path/", 100)
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, width := range []float32{280, 320, 480, 600, 700} {
-		a.inspector.width = width
 		tt.Frame()
 		tt.Frame()
 		pane, _ := tt.Find("inspector pane")

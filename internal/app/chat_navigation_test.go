@@ -182,18 +182,15 @@ func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 	tt := ui.NewTester(a.View, 1400, 800)
 	for _, sample := range []struct {
 		width, height int
-		open          bool
-		panel         float32
 	}{
-		{1400, 800, false, 0}, {1400, 800, true, 700},
-		{820, 520, true, 700}, {640, 480, false, 0}, {480, 360, true, 700},
+		{1400, 800}, {820, 520}, {640, 480},
 	} {
-		a.git.open, a.inspector.width = sample.open, sample.panel
+		a.git.open = false
 		tt.SetSize(sample.width, sample.height)
 		tt.Frame()
 		rail, ok := tt.Find("chat navigation")
 		if !ok || rail.H <= 0 {
-			// The shared column needs room for the tool card plus three
+			// The shared column needs room for the tool strip plus three
 			// marks; a pane shorter than that keeps the card alone.
 			if float32(sample.height) >= chatNavigationMinPane() {
 				t.Fatalf("%+v: the ruler is missing though the pane has room: %+v ok=%v", sample, rail, ok)
@@ -213,18 +210,21 @@ func TestChatNavigationLayoutAndEmpty(t *testing.T) {
 			t.Fatalf("%+v: narrowed click missed row 9: %d..%d", sample, first, last)
 		}
 	}
+	// The expanded card owns the corner, so the ruler yields to it instead
+	// of drawing under the panel or stealing its clicks.
 	a.git.open = true
 	tt.SetSize(1400, 800)
 	tt.Frame()
-	divider, _ := tt.Find("resize inspector")
-	tt.Press(divider.X+divider.W/2, divider.Y+100)
-	tt.Move(divider.X+180, divider.Y+100)
-	tt.Release(divider.X+180, divider.Y+100)
-	rail, _ := tt.Find("chat navigation")
-	pane, _ := tt.Find("chat pane")
-	if rail.X+rail.W > pane.X+pane.W {
-		t.Fatalf("drag overlaps inspector: rail=%+v chat=%+v", rail, pane)
+	if _, ok := tt.Find("chat navigation"); ok {
+		t.Fatal("the ruler still draws under the expanded card")
 	}
+	card, _ := tt.Find("tool card")
+	pane, _ := tt.Find("chat pane")
+	if card.X+card.W > pane.X+pane.W || card.X < pane.X {
+		t.Fatalf("card %+v left the chat pane %+v", card, pane)
+	}
+	a.git.open = false
+	tt.Frame()
 	a.active().items = nil
 	a.active().touchItems()
 	a.mirrorActive(a.active())

@@ -58,7 +58,6 @@ func filesMarkdownDocumentApp(text, original, revision string) *App {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorFiles
-	a.inspector.width = 640
 	target := filesTarget{key: "project:md", root: "/srv/workspace"}
 	path := "/srv/workspace/README.md"
 	a.files.req = filesRequest{target: target, file: path}

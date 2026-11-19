@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	gitPanelWidth  = 380
 	gitExecTimeout = 20 * time.Second
 	gitLoadTimeout = 45 * time.Second
 	// gitLogLimit is the first page of history. Loading more adds one
@@ -1282,7 +1281,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	a.syncRemotePanels()
 	t := c.Theme()
 	st := a.git.data.Status
-	width := a.inspectorWidth(c)
+	width := toolCardContentWidth
 	entries := len(st.Entries)
 	add, del := gitStatCounts(a.git.data.Stat.Text)
 	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(5).
@@ -1308,7 +1307,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 			if !a.gitCanWrite() {
 				a.remoteReadOnlyBadge(c, "git remote read-only",
 					"远端 host 当前只提供读取；暂存、提交、推送与 Review 在这里不可用")
-			} else if width >= 360 {
+			} else if width >= 240 {
 				// The default 380 DIP pane has room for the totals; a narrow
 				// pane keeps the branch and Review instead of clipping both.
 				if entries > 0 && !a.git.historyTab {

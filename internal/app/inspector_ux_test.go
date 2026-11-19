@@ -155,7 +155,6 @@ func TestGitVisibleLoadingAndDetailStates(t *testing.T) {
 	}
 
 	a = gitWideFixture()
-	a.inspector.width = 700
 	tt = ui.NewTester(a.View, 1600, 900)
 	if _, ok := tt.Find("git change list"); !ok {
 		t.Fatalf("wide change list missing: %q", tt.Texts())

@@ -71,7 +71,6 @@ func TestGitSinglePageAtEveryInspectorWidth(t *testing.T) {
 	a := gitWideFixture()
 	tt := ui.NewTester(a.View, 3000, 1600)
 	for _, width := range []float32{280, 380, 479, 480, 615, 700, 980, 1543} {
-		a.inspector.width = width
 		tt.Frame()
 		body, ok := tt.Find("git workspace")
 		if !ok {
@@ -103,7 +102,6 @@ func TestGitSinglePageAtEveryInspectorWidth(t *testing.T) {
 func TestGitChangeRowExpandsInlineAtFullWidth(t *testing.T) {
 	for _, width := range []float32{380, 700} {
 		a := gitWideFixture()
-		a.inspector.width = width
 		tt := ui.NewTester(a.View, 1600, 900)
 		tt.Frame()
 		body, ok := tt.Find("git workspace")
@@ -174,7 +172,6 @@ func TestGitChangeRowExpandsInlineAtFullWidth(t *testing.T) {
 // its own mono header, and closes on a second click.
 func TestGitAllChangesExpandsInline(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	body, _ := tt.Find("git workspace")
@@ -224,7 +221,6 @@ func TestGitAllChangesExpandsInline(t *testing.T) {
 // under its own row, and the two selections stay exclusive.
 func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 380
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if err := tt.Click("rail history"); err != nil {
@@ -317,7 +313,6 @@ func TestGitHistoryExpandsInlineWithoutSplit(t *testing.T) {
 // right-hand detail exists there either.
 func TestGitHistoryWideStaysSingleColumn(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if err := tt.Click("rail history"); err != nil {
@@ -346,7 +341,6 @@ func TestGitWorktreeOnlyHidesRepositorySelector(t *testing.T) {
 	base, _ := a.gitBaseTarget()
 	a.git.repositories.paths = []string{base.cwd, base.cwd + "/wt/topic"}
 	a.git.repositories.selected = base.cwd
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if _, ok := tt.Find("git repository"); ok {
@@ -375,7 +369,6 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 	a.git.repositories = gitRepositories{base: base, paths: []string{base.cwd}, selected: base.cwd}
 	a.git.data.Worktrees = []git.Worktree{{Path: base.cwd, Branch: "main", Main: true}}
 	a.git.data.Status.Branch = "main"
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 2000, 900)
 	countMain := func() int {
 		n := 0
@@ -387,7 +380,6 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 		return n
 	}
 	for _, width := range []float32{700, 380} {
-		a.inspector.width = width
 		tt.Frame()
 		if _, ok := tt.Find("git repository"); ok {
 			t.Errorf("width %v: single repository selector rendered", width)
@@ -412,7 +404,6 @@ func TestGitSingleTargetKeepsOneBranchLabel(t *testing.T) {
 
 func TestGitHistoryRowsAreContinuous(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	if err := tt.Click("rail history"); err != nil {
@@ -456,7 +447,6 @@ func TestGitHistoryRowsAreContinuous(t *testing.T) {
 
 func TestGitRepositoryPickerChangesTarget(t *testing.T) {
 	a := gitWideFixture()
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	if err := tt.Click("git repository"); err != nil {
 		t.Fatal(err)
@@ -497,7 +487,6 @@ func gitFourWorktreeFixture() *App {
 func TestGitWorktreeSelectorFourWorktreesSwitches(t *testing.T) {
 	a := gitFourWorktreeFixture()
 	base, _ := a.gitBaseTarget()
-	a.inspector.width = 700
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 	for _, path := range []string{

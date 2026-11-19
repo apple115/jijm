@@ -91,7 +91,6 @@ func (f *gitWriteExec) writeCount() int {
 func gitWriteFixture(t *testing.T) (*App, *gitWriteExec, chan func()) {
 	t.Helper()
 	a := gitWideFixture()
-	a.inspector.width = 700
 	exec := newGitWriteExec()
 	a.execOverride = exec
 	posted := make(chan func(), 64)

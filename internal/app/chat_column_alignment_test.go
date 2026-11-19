@@ -40,7 +40,7 @@ func TestComposerAlignsWithChatColumn(t *testing.T) {
 		})
 	}
 
-	tt := ui.NewTester(a.View, 820, 720)
+	tt := ui.NewTester(a.View, 760, 720)
 	tt.Frame()
 	group, ok := tt.Find("tool group go test ./... · 2 步")
 	if !ok {

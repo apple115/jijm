@@ -41,7 +41,6 @@ func gitSyncFixture(t *testing.T) (*App, *gitWriteExec, chan func()) {
 // actions with what each does.
 func TestGitSyncControlAtPanelWidth(t *testing.T) {
 	a, _, _ := gitSyncFixture(t)
-	a.inspector.width = 380
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 

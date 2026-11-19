@@ -258,36 +258,30 @@ func (a *App) chatArea(c *ui.Context) {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
 		})
-		// The terminal takes the full chat-column width, so the inspector
-		// steps aside while it is expanded and returns on collapse. Its
-		// state is untouched, so it comes back exactly as it was.
-		if a.git.open {
-			a.inspectorDivider(c)
-			a.inspectorView(c)
-		}
 	})
 	a.newWorkerView(c)
 }
 
-// chatColumnContent is the conversation, unless the active chat is the
-// project bot's: that chat has its own page, with the project board as a left
-// pane and the conversation on the right. The Memory page takes the
-// conversation's place while it is open.
+// chatColumnContent is the conversation, unless the bot page's Memory page is
+// open. The project board is no longer a left column: it lives in the
+// floating tool card, so the conversation keeps the page's full width.
 func (a *App) chatColumnContent(c *ui.Context) {
 	if chat := a.activeBotChat(); chat != nil {
-		projectID := strings.TrimSpace(chat.meta.ProjectID)
-		ui.Row(c).Label("bot page").FillWidth().Grow(1).MinHeight(0).Children(func() {
-			if projectID != "" {
-				a.botBoardPane(c, projectID, botChatScopeID(chat))
-				hairline(c, c.Theme().Border, true)
-			}
-			ui.Column(c).Label("bot conversation").Grow(1).MinWidth(0).FillHeight().Children(func() {
-				if a.botMemoryVisible(chat) {
-					a.botMemoryPage(c)
-					return
-				}
-				a.conversationColumn(c)
+		if a.botMemoryVisible(chat) {
+			// The card stays at the page's corner: a board row is still one
+			// click away while the memory page is open.
+			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c).Label("bot memory column").Grow(1).MinWidth(0).FillHeight().
+					Children(func() { a.botMemoryPage(c) })
+				a.toolCard(c)
 			})
+			return
+		}
+		// The conversation keeps the page's full width; the board is in the
+		// floating card, not beside it. The label stays for the tests and
+		// for the one page identity the header names.
+		ui.Column(c).Label("bot conversation").FillWidth().Grow(1).MinHeight(0).Children(func() {
+			a.conversationColumn(c)
 		})
 		return
 	}
@@ -359,7 +353,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 						}
 					})
 				}).Label("chat messages").Grow(1).FillWidth().
-					Padding(14, chatMessagePadding, 8, chatMessagePadding)
+					Padding(14, chatMessagePadding+a.toolCardReserve(c), 8, chatMessagePadding)
 				if bot {
 					// The bot row carries its own sender rhythm below the
 					// bubble, so the list itself adds no gap.
@@ -376,7 +370,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
 			}
 		})
-		a.toolRail(c)
+		a.toolCard(c)
 	})
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
@@ -1174,7 +1168,7 @@ func (a *App) pendingPromptStrip(c *ui.Context) {
 		tip = promptQuestionText(item)
 	}
 	ui.Row(c).Label("pending prompt").Width(a.chatColumnWidth(c)).
-		Margin(0, ui.Auto, 6, ui.Auto).Padding(7, 10).Radius(10).Gap(8).Shrink(0).
+		Margin(a.chatColumnMargin(c, 6)...).Padding(7, 10).Radius(10).Gap(8).Shrink(0).
 		AlignItems(ui.Center).Background(raisedSurface(t)).BorderWidth(0.5).BorderColor(t.Warning).
 		Children(func() {
 			icon := iconLock
@@ -1259,7 +1253,7 @@ func (a *App) outboxStrip(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Row(c).Label("composer outbox").Width(a.chatColumnWidth(c)).
-		Margin(0, ui.Auto, 4, ui.Auto).Shrink(0).Children(func() {
+		Margin(a.chatColumnMargin(c, 4)...).Shrink(0).Children(func() {
 		ui.Text(c, label).FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine().Tooltip(tip)
 	})
 }
@@ -1271,7 +1265,7 @@ func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
-		Margin(0, ui.Auto, composerBottomInset, ui.Auto).Padding(12).Radius(10).Shrink(0).
+		Margin(a.chatColumnMargin(c, composerBottomInset)...).Padding(12).Radius(10).Shrink(0).
 		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
@@ -1395,7 +1389,7 @@ func (a *App) workerCountLine(c *ui.Context) {
 		}
 		lines = append(lines, line)
 	}
-	ui.Row(c).Width(a.chatColumnWidth(c)).Margin(0, ui.Auto, 4, ui.Auto).Shrink(0).
+	ui.Row(c).Width(a.chatColumnWidth(c)).Margin(a.chatColumnMargin(c, 4)...).Shrink(0).
 		Padding(0, 8).Gap(5).AlignItems(ui.Center).Label("worker line").Children(func() {
 		ui.Icon(c, iconTerminal).FontSize(11).TextColor(t.TextMuted)
 		ui.Text(c, fmt.Sprintf("%d 个 worker", len(runs))).FontSize(textSize(textInterface, 0)).

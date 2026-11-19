@@ -38,6 +38,19 @@ const (
 	// above and below (the 1 DIP border on either side makes 44 wide).
 	// The turn ruler starts below it in the same column.
 	toolRailCardHeight float32 = 11*28 + 10*6 + 2*7
+	// toolCardWidth is the floating card's expanded width: the 252 DIP
+	// panel on the left and the 44 DIP tool strip on its right edge.
+	toolCardWidth float32 = 296
+	// toolCardContentWidth is the panel inside the card. Every inspector
+	// page draws in this width; the card is never wide.
+	toolCardContentWidth float32 = 252
+	// toolCardMinPane is the narrowest chat pane that still gives the card
+	// its own room. Below it the card floats over the conversation instead
+	// of shrinking the message column.
+	toolCardMinPane float32 = 900
+	// toolCardReserve is the horizontal room the expanded card needs in the
+	// conversation: its width plus the inset it floats at.
+	toolCardReserve = toolCardWidth + toolRailInset
 	// chatSearchBarHeight is the search bar's one row; the ruler inside the
 	// list subtracts it so it still starts under the card when the bar is up.
 	chatSearchBarHeight float32 = 40

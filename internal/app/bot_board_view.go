@@ -15,21 +15,22 @@ import (
 // BuildBoard and ChatStatusSubtitle — so it calls no model and cannot
 // disagree with the sidebar (docs/project-bot.md 4, 9.3).
 const (
-	// botBoardPaneWidth is the bot page's left pane. The conversation takes
-	// the rest of the chat column, with one hairline between them.
-	botBoardPaneWidth float32 = 300
-	// botBoardHeaderHeight is the board's one title row.
-	botBoardHeaderHeight float32 = 34
+	// botBoardCardHeadHeight is the card's one row: the bot's picture, its
+	// name and the machine and project it works for.
+	botBoardCardHeadHeight float32 = 40
 	// botBoardGroupHeight is one group heading: the four groups stay visible
 	// even when they are empty.
 	botBoardGroupHeight float32 = 24
 	// botBoardRowHeight is one board row. Three columns share it: title,
 	// deterministic status, last activity.
-	botBoardRowHeight float32 = 28
+	botBoardRowHeight float32 = 30
 	// botBoardStatusWidth and botBoardActivityWidth keep the three columns
-	// aligned across groups; the title takes the rest.
-	botBoardStatusWidth   float32 = 112
-	botBoardActivityWidth float32 = 38
+	// aligned across groups inside the card's 252 DIP; the title takes the
+	// rest and truncates with a tooltip.
+	botBoardStatusWidth   float32 = 72
+	botBoardActivityWidth float32 = 30
+	// botBoardCardFootHeight is the one summary line at the card's bottom.
+	botBoardCardFootHeight float32 = 26
 )
 
 // activeBotChat is the project bot's own chat when it is the one on screen.
@@ -152,41 +153,92 @@ func botBoardRowTip(row BoardRow, now time.Time) string {
 	return tip + "\n点击打开会话"
 }
 
-// botBoardPane is the bot page's left pane: the four groups in the design's
-// order, every row one click away from its chat. It fills the column's height
-// so the board and the conversation share the page as two real panes.
-func (a *App) botBoardPane(c *ui.Context, projectID, botID string) {
+// botBoardCard is the project board inside the floating tool card: the bot's
+// identity, the four groups in the design's order, and one summary line. The
+// card is the board's only home now, so the bot page's conversation keeps the
+// full column.
+func (a *App) botBoardCard(c *ui.Context, chat *chatState) {
+	projectID := strings.TrimSpace(chat.meta.ProjectID)
 	if projectID == "" {
 		return
 	}
+	botID := botChatScopeID(chat)
+	project, _ := a.projectByID(projectID)
+	bot, _ := project.BotByKey(botID)
+	name := botEntryName(bot, chat)
+	projectName := botHeaderProjectName(project, projectID)
+	host, _ := a.botHeaderHostLabel(chat)
 	board := a.botProjectBoard(projectID, botID)
-	t := c.Theme()
 	now := time.Now()
-	ui.Column(c).Label("bot board").Width(botBoardPaneWidth).Shrink(0).
-		FillHeight().Background(raisedSurface(t)).Children(func() {
-		ui.Row(c).FillWidth().Height(botBoardHeaderHeight).Padding(0, 12).Gap(8).
-			AlignItems(ui.Center).Children(func() {
-			// One identity across the page: the board names the same bot the
-			// conversation does, custom picture included.
+	t := c.Theme()
+	_, winH := c.Size()
+	bodyMax := max(float32(120),
+		float32(winH)-bandHeight-2*toolRailInset-botBoardCardHeadHeight-botBoardCardFootHeight-14)
+	ui.Column(c).Label("bot board card").FillWidth().FillHeight().MinHeight(0).Children(func() {
+		ui.Row(c).Label("bot board head").FillWidth().Height(botBoardCardHeadHeight).
+			Padding(0, 8, 0, 12).Gap(7).AlignItems(ui.Center).
+			BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 			src, _ := a.botAvatarSource(t, projectID, botID)
-			ui.Box(c).Size(16, 16).Shrink(0).Label("bot board icon").Children(func() {
+			ui.Box(c).Size(16, 16).Shrink(0).Radius(8).Label("bot board icon").Children(func() {
 				if src == nil {
-					ui.Icon(c, iconBot).FontSize(14).TextColor(t.TextMuted)
+					ui.Icon(c, iconBot).FontSize(11).TextColor(t.TextMuted)
 					return
 				}
 				ui.Image(c, src).Width(16).Height(16).Fit(ui.Cover).Radius(8)
 			})
-			ui.Text(c, "项目看板").FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text)
-			ui.Text(c, strconv.Itoa(len(board.Rows()))).Font("monospace").
-				FontSize(textSize(textCode, -1)).TextColor(t.TextMuted)
+			ui.Text(c, name).Label("bot board name " + name).
+				FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
+				SingleLine().Tooltip(name)
+			sub := host
+			if projectName != "" {
+				if sub != "" {
+					sub += " · "
+				}
+				sub += projectName
+			}
+			if sub != "" {
+				ui.Text(c, sub).Label("bot board subtitle " + sub).
+					FontSize(textSize(textInterface, -2)).TextColor(inkTertiaryColor(t)).
+					SingleLine().Grow(1).MinWidth(0).Tooltip(sub)
+			} else {
+				ui.Spacer(c)
+			}
 		})
-		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).FillWidth().Padding(2, 8, 6, 8).Gap(2).Children(func() {
+		ui.Scroll(c).Label("bot board scroll").FillWidth().Grow(1).MaxHeight(bodyMax).MinHeight(0).
+			Padding(8, 8, 6, 8).Children(func() {
+			ui.Column(c).FillWidth().Children(func() {
 				for _, group := range board.Groups {
 					a.botBoardGroup(c, group, now)
 				}
 			})
 		})
+		a.botBoardCardFoot(c, board, now)
+	})
+}
+
+// botBoardCardFoot is the card's one summary line: when the board last
+// changed and how many items it carries.
+func (a *App) botBoardCardFoot(c *ui.Context, board ProjectBoard, now time.Time) {
+	rows := board.Rows()
+	latest := int64(0)
+	for _, row := range rows {
+		if row.LastActivity > latest {
+			latest = row.LastActivity
+		}
+	}
+	t := c.Theme()
+	ui.Row(c).Label("bot board foot").FillWidth().Height(botBoardCardFootHeight).
+		Shrink(0).Padding(0, 12).Gap(6).AlignItems(ui.Center).
+		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border).Children(func() {
+		if latest > 0 {
+			updated := "更新于 " + time.UnixMilli(latest).Local().Format("15:04")
+			ui.Text(c, updated).Label("bot board updated " + updated).
+				FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
+		}
+		ui.Spacer(c)
+		count := strconv.Itoa(len(rows)) + " 项"
+		ui.Text(c, count).Label("bot board count " + count).Font("monospace").
+			FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
 	})
 }
 
@@ -334,29 +386,36 @@ func (a *App) botBoardGroup(c *ui.Context, group BoardGroup, now time.Time) {
 	if prominent {
 		headingColor = t.Accent
 	}
-	ui.Row(c).FillWidth().Height(botBoardGroupHeight).Padding(0, 6).Gap(6).
+	ui.Row(c).FillWidth().Height(botBoardGroupHeight).Padding(0, 7).Gap(6).
 		AlignItems(ui.Center).Label("board group " + group.Key).Children(func() {
 		ui.Text(c, group.Title).FontSize(textSize(textInterface, -1)).FontWeight(600).
 			TextColor(headingColor).SingleLine()
 		ui.Text(c, strconv.Itoa(len(group.Rows))).Font("monospace").
-			FontSize(textSize(textCode, -2)).TextColor(headingColor).SingleLine()
-		if len(group.Rows) == 0 {
-			ui.Text(c, "—").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted).SingleLine()
-		}
+			FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine()
 	})
+	if len(group.Rows) == 0 {
+		ui.Row(c).FillWidth().Height(botBoardGroupHeight).Padding(0, 13).
+			AlignItems(ui.Center).Label("board group empty " + group.Key).Children(func() {
+			ui.Text(c, "—").FontSize(textSize(textInterface, -1)).TextColor(inkTertiaryColor(t)).SingleLine()
+		})
+		return
+	}
 	for _, row := range group.Rows {
 		a.botBoardRow(c, group.Key, row, now)
 	}
 }
 
-// botBoardRow is one board line: title, deterministic status and last activity
-// in three columns, the whole row a jump target for its chat.
+// botBoardRow is one board line: a state dot, the title, its deterministic
+// status and last activity in three columns, the whole row a jump target for
+// its chat.
 func (a *App) botBoardRow(c *ui.Context, groupKey string, row BoardRow, now time.Time) {
 	t := c.Theme()
 	prominent := botBoardGroupProminent(groupKey)
-	b := ui.ButtonBase(c).FillWidth().Height(botBoardRowHeight).Padding(0, 6).
-		Radius(5).Gap(8).Label("board row " + row.ChatID).Tooltip(botBoardRowTip(row, now)).
+	b := ui.ButtonBase(c).FillWidth().Height(botBoardRowHeight).Padding(0, 7).
+		Radius(6).Gap(7).Label("board row " + row.ChatID).Tooltip(botBoardRowTip(row, now)).
 		Children(func() {
+			ui.Box(c).Width(6).Height(6).Radius(3).Shrink(0).
+				Background(botBoardDotColor(t, groupKey)).Label("board dot " + row.ChatID)
 			ui.Text(c, row.Title).Label("board title " + row.ChatID + " " + row.Title).
 				FontSize(textSize(textInterface, 0)).TextColor(t.Text).SingleLine().
 				Grow(1).MinWidth(0).Tooltip(row.Title)
@@ -365,7 +424,7 @@ func (a *App) botBoardRow(c *ui.Context, groupKey string, row BoardRow, now time
 				SingleLine().Width(botBoardStatusWidth).Shrink(0).Tooltip(row.Status)
 			if label := botBoardActivityLabel(row.LastActivity, now); label != "" {
 				ui.Text(c, label).Label("board activity " + row.ChatID + " " + label).Font("monospace").
-					FontSize(textSize(textCode, -2)).TextColor(t.TextMuted).SingleLine().
+					FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).SingleLine().
 					Width(botBoardActivityWidth).Shrink(0).
 					Tooltip(botBoardActivityTip(row.LastActivity))
 			}
@@ -379,6 +438,20 @@ func (a *App) botBoardRow(c *ui.Context, groupKey string, row BoardRow, now time
 	if b.Clicked() {
 		a.selectChat(row.ChatID)
 	}
+}
+
+// botBoardDotColor is the row's leading 6 DIP state mark, following the
+// group rather than re-deriving the state from the words.
+func botBoardDotColor(t *ui.Theme, groupKey string) ui.Color {
+	switch groupKey {
+	case BoardGroupRunning:
+		return t.Success
+	case BoardGroupWaiting:
+		return t.Warning
+	case BoardGroupAnomaly:
+		return t.Danger
+	}
+	return inkTertiaryColor(t)
 }
 
 // botEntryName is the name the sidebar shows for one bot: the stored record's

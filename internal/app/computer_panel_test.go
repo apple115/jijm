@@ -283,6 +283,14 @@ func TestComputerPanelSmoke(t *testing.T) {
 	if !tt.HasText("电脑") {
 		t.Fatalf("computer tool tooltip missing: %v", tt.Texts())
 	}
+	// The shown tool folds the card; clicking it again reopens the panel.
+	if err := tt.Click("rail tool computer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find("computer window picker"); ok {
+		t.Fatalf("clicking the shown tool did not fold the card: %v", tt.Texts())
+	}
 	if err := tt.Click("rail tool computer"); err != nil {
 		t.Fatal(err)
 	}

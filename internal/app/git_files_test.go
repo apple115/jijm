@@ -60,7 +60,6 @@ func (f *gitFilesExec) wait(t *testing.T) (hc.ExecSpec, filesOperation) {
 func gitFilesFixture(t *testing.T) (*App, *gitFilesExec, chan func()) {
 	t.Helper()
 	a := gitWideFixture()
-	a.inspector.width = 700
 	exec := newGitFilesExec()
 	a.files.rpc = exec
 	posted := make(chan func(), 16)

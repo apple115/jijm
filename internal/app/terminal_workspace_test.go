@@ -211,7 +211,6 @@ func TestTerminalFollowsTheChatNotTheProject(t *testing.T) {
 func TestTerminalWorkspaceLayoutAndCloseButton(t *testing.T) {
 	h := workspaceHarness(t)
 	a := h.app
-	a.inspector.width = 700
 	a.chooseTerminalCompanion(a.runs[1])
 	h.waitFor("pair", func() bool { return a.terminalWorkspace.second.phase == terminalLive })
 	tt := ui.NewTester(a.View, 1400, 800)

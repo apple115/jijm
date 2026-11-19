@@ -43,7 +43,8 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	done.meta.Updated = 2_000
 	done.items = []ChatItem{{ID: "u-done", Kind: ChatUser, Text: "deploy it"}}
 	a.chats = []*chatState{bot, running, waiting, done}
-	a.activeChatID = bot.meta.ID
+	// Entering a bot chat opens its board card; loadActiveMirror is the
+	// switch that applies that default to the first chat on screen.
 	a.loadActiveMirror(bot)
 	a.selectedProjectID = "p1"
 	a.runs = []Run{{
@@ -54,33 +55,44 @@ func botSurfaceFixture(t *testing.T) (*App, *ui.Tester, *chatState, *chatState, 
 	return a, tt, bot, running, waiting, done
 }
 
-// TestBotBoardShowsFourGroupsInOrderAndJumps pins the board: the four groups in
-// the design's order, one row whose three columns share the row, and a click
-// that opens the row's chat. The board is now the bot page's left pane, so it
-// must sit beside the conversation rather than above it.
+// TestBotBoardShowsFourGroupsInOrderAndJumps pins the board inside the
+// floating card: the bot page opens on it, the four groups follow the
+// design's order with one row whose columns share the line, and a click opens
+// the row's chat. The old left-hand board column is gone, so the conversation
+// takes the page's full width.
 func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
 
-	board, ok := tt.Find("bot board")
+	card, ok := tt.Find("tool card")
 	if !ok {
-		t.Fatalf("board pane missing: %q", tt.Texts())
+		t.Fatalf("floating card missing: %q", tt.Texts())
 	}
-	if board.W < botBoardPaneWidth-1 || board.W > botBoardPaneWidth+1 {
-		t.Fatalf("board pane width = %.1f, want %.1f", board.W, botBoardPaneWidth)
+	if card.W < toolCardWidth-0.5 || card.W > toolCardWidth+0.5 {
+		t.Fatalf("card width = %.1f, want %.1f", card.W, toolCardWidth)
+	}
+	if _, ok := tt.Find("bot page"); ok {
+		t.Fatalf("the bot page still draws its old page split: %q", tt.Texts())
+	}
+	if a.inspector.tab != inspectorBoard || !a.git.open {
+		t.Fatalf("entering the bot chat did not open its board: open=%v tab=%v", a.git.open, a.inspector.tab)
+	}
+	board, ok := tt.Find("bot board card")
+	if !ok {
+		t.Fatalf("board card missing: %q", tt.Texts())
+	}
+	if board.W < toolCardContentWidth-2 || board.W > toolCardContentWidth+2 {
+		t.Fatalf("board card width = %.1f, want about %.1f", board.W, toolCardContentWidth)
 	}
 	conversation, ok := tt.Find("bot conversation")
 	if !ok {
 		t.Fatalf("bot conversation column missing: %q", tt.Texts())
 	}
-	if board.X+board.W > conversation.X+1 {
-		t.Fatalf("board pane %+v is not left of the conversation %+v", board, conversation)
-	}
-	if d := board.H - conversation.H; d > 1 || d < -1 {
-		t.Fatalf("board pane height %.1f and conversation height %.1f do not fill the row together",
-			board.H, conversation.H)
+	chat, _ := tt.Find("chat pane")
+	if math.Abs(float64(conversation.W-chat.W)) > 1 {
+		t.Fatalf("conversation %+v does not take the chat pane's width %+v", conversation, chat)
 	}
 	if scroll, ok := tt.Find("bot board scroll"); !ok || scroll.H <= 0 {
-		t.Fatalf("board scroll does not fill the pane: %+v, ok=%v", scroll, ok)
+		t.Fatalf("board scroll does not fill the card: %+v, ok=%v", scroll, ok)
 	}
 	if thread, ok := tt.Find("chat thread"); !ok || thread.X < conversation.X {
 		t.Fatalf("chat thread %+v is not inside the conversation column %+v", thread, conversation)
@@ -98,6 +110,14 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 			t.Fatalf("board group %s is not below the previous group: %+v", key, group)
 		}
 		lastY = group.Y
+	}
+	if foot, ok := tt.Find("bot board foot"); !ok || foot.Y < lastY {
+		t.Fatalf("board summary line missing or above the groups: %+v, ok=%v", foot, ok)
+	}
+	boardData := a.botProjectBoard("p1", "p1")
+	summary := strconv.Itoa(len(boardData.Rows())) + " 项"
+	if !tt.HasText(summary) {
+		t.Fatalf("the board summary does not count its rows (%q): %q", summary, tt.Texts())
 	}
 
 	title, ok := tt.Find("board title " + waiting.meta.ID + " " + waiting.meta.Title)
@@ -117,6 +137,9 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 		t.Fatalf("board columns are not title/status/activity: title=%+v status=%+v activity=%+v",
 			title, status, activity)
 	}
+	if status.W > botBoardStatusWidth+0.5 || activity.W > botBoardActivityWidth+0.5 {
+		t.Fatalf("board columns overflow their widths: status=%+v activity=%+v", status, activity)
+	}
 
 	if err := tt.Click("board row " + waiting.meta.ID); err != nil {
 		t.Fatal(err)
@@ -125,8 +148,12 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	if a.activeChatID != waiting.meta.ID {
 		t.Fatalf("clicking a board row opened %q, want %q", a.activeChatID, waiting.meta.ID)
 	}
+	// The work chat has no board, and the card does not follow the bot's.
 	if _, ok := tt.Find("board group " + BoardGroupRunning); ok {
-		t.Fatal("the board is still drawn outside the bot chat")
+		t.Fatal("the board followed a chat that has none")
+	}
+	if a.git.open {
+		t.Fatal("the card stayed open on a work chat without remembering it")
 	}
 }
 
@@ -280,8 +307,9 @@ func TestBotConversationRendersChatBubbles(t *testing.T) {
 		t.Fatalf("system row %+v is wider than %.0f%% of the conversation %+v",
 			system, botSystemMaxFrac*100, conversation)
 	}
-	if math.Abs(float64(centerX(system)-centerX(conversation))) > 1 {
-		t.Fatalf("system row %+v is not centered in the conversation %+v", system, conversation)
+	composer, _ := tt.Find("composer")
+	if math.Abs(float64(centerX(system)-centerX(composer))) > 1 {
+		t.Fatalf("system row %+v is not centered on the message column %+v", system, composer)
 	}
 
 	for _, label := range []string{"bot composer attach", "bot composer send", "bot composer capability"} {

@@ -13,7 +13,6 @@ func TestTerminalWorkspaceNativeFocusResize(t *testing.T) {
 	a := New("")
 	a.git.open = true
 	a.inspector.tab = inspectorTerminal
-	a.inspector.width = 700
 	a.appendAssistant("preview", "两个 worker 可以同时工作。检查器缩窄时保留主终端，另一连接会释放；worker 本身继续运行。")
 	a.runs = []Run{{ID: "a", Name: "layout-check", Terminal: "t1", ChatID: a.activeChatID}, {ID: "b", Name: "browser-check", Terminal: "t2", ChatID: a.activeChatID}}
 	a.selectedRun = "a"
@@ -70,11 +69,12 @@ func TestTerminalWorkspaceNativeFocusResize(t *testing.T) {
 	if before <= 0 || len(conns[0].resized()) == 0 || len(conns[1].resized()) == 0 {
 		t.Fatal("native views did not resize both streams")
 	}
-	a.inspector.width = 320
 	tt.Frame()
 	tt.Advance(30 * time.Millisecond)
 	after, _ := a.terminal.screen.Size()
-	if after >= before || !conns[1].isClosed() || conns[0].isClosed() {
-		t.Fatalf("resize %d -> %d pairClosed=%v", before, after, conns[1].isClosed())
+	// The card keeps one width, and a companion stacks below the primary,
+	// so re-rendering keeps both native streams alive and sized.
+	if after <= 0 || conns[1].isClosed() || conns[0].isClosed() {
+		t.Fatalf("render %d -> %d pairClosed=%v", before, after, conns[1].isClosed())
 	}
 }

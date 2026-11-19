@@ -16,7 +16,7 @@ func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 	a.git.open = true
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	for _, label := range []string{"window cell", "chat header", "git panel header"} {
+	for _, label := range []string{"window cell", "chat header"} {
 		r, ok := tt.Find(label)
 		if !ok {
 			t.Fatalf("%s missing: %q", label, tt.Texts())
@@ -25,46 +25,60 @@ func TestWorkspaceTopRowsShareHeaderHeight(t *testing.T) {
 			t.Fatalf("%s = %+v, want y=0 h=%v", label, r, bandHeight)
 		}
 	}
+	// The tool pane is no longer a column beside the chat: its header is
+	// the first row inside the floating card, under the chat's band.
+	card, ok := tt.Find("tool card")
+	if !ok {
+		t.Fatalf("tool card missing: %q", tt.Texts())
+	}
+	header, ok := tt.Find("git panel header")
+	if !ok || header.H != bandHeight || header.Y < card.Y {
+		t.Fatalf("git panel header = %+v, want %v high inside the card %+v", header, bandHeight, card)
+	}
 }
 
-// TestToolRailSwitchesGitViews pins the floating tool card at the chat
-// pane's top-right corner: toolRailWidth wide, inset from the edge, above the
-// messages so the thread keeps the pane's full width, and the only home of
-// the changes, history, review, files and more switchers.
-func TestToolRailSwitchesGitViews(t *testing.T) {
+// TestToolCardSwitchesGitViews pins the floating card at the chat pane's
+// top-right corner: 296 DIP wide, 10 in from the edge and below the header,
+// above the conversation so the thread keeps the pane's full width. Its 44
+// DIP right edge is the only home of the changes, history, review, files and
+// tool switchers.
+func TestToolCardSwitchesGitViews(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
 
-	rail, ok := tt.Find("tool rail")
+	card, ok := tt.Find("tool card")
 	if !ok {
-		t.Fatalf("tool rail missing: %q", tt.Texts())
+		t.Fatalf("tool card missing: %q", tt.Texts())
 	}
-	if rail.W != toolRailWidth {
-		t.Fatalf("tool rail = %+v, want %v wide", rail, toolRailWidth)
+	if card.W != toolCardWidth {
+		t.Fatalf("tool card = %+v, want %v wide", card, toolCardWidth)
 	}
 	chat, _ := tt.Find("chat pane")
-	if right := chat.X + chat.W - toolRailInset; rail.X+rail.W < right-0.5 || rail.X+rail.W > right+0.5 {
-		t.Fatalf("rail %+v is not %v in from the chat pane's right edge %+v", rail, toolRailInset, chat)
+	if right := chat.X + chat.W - toolRailInset; card.X+card.W < right-0.5 || card.X+card.W > right+0.5 {
+		t.Fatalf("card %+v is not %v in from the chat pane's right edge %+v", card, toolRailInset, chat)
 	}
 	header, _ := tt.Find("chat header")
-	if top := header.Y + header.H + toolRailInset; rail.Y < top-0.5 || rail.Y > top+0.5 {
-		t.Fatalf("rail %+v is not %v below the chat header %+v", rail, toolRailInset, header)
+	if top := header.Y + header.H + toolRailInset; card.Y < top-0.5 || card.Y > top+0.5 {
+		t.Fatalf("card %+v is not %v below the chat header %+v", card, toolRailInset, header)
 	}
-	if rail.H >= chat.H/2 {
-		t.Fatalf("rail %+v is still a full-height strip", rail)
+	rail, ok := tt.Find("tool rail")
+	if !ok || rail.W != toolRailWidth {
+		t.Fatalf("tool strip = %+v, want %v wide", rail, toolRailWidth)
+	}
+	if rail.X < card.X || rail.X+rail.W > card.X+card.W+0.5 {
+		t.Fatalf("tool strip %+v is not the card's right edge %+v", rail, card)
 	}
 	thread, ok := tt.Find("chat thread")
 	if !ok {
 		t.Fatalf("chat thread missing: %q", tt.Texts())
 	}
 	if thread.W != chat.W {
-		t.Fatalf("chat thread = %+v does not keep the pane width %+v beside the floating rail", thread, chat)
+		t.Fatalf("chat thread = %+v does not keep the pane width %+v beside the floating card", thread, chat)
 	}
-	composer, _ := tt.Find("composer")
-	if rail.Y+rail.H > composer.Y {
-		t.Fatalf("rail %+v runs under the composer %+v", rail, composer)
+	if bottom := chat.Y + chat.H - toolRailInset; card.Y+card.H > bottom+0.5 {
+		t.Fatalf("card %+v runs past the chat pane's bottom edge %+v", card, chat)
 	}
 
 	if err := tt.Click("rail history"); err != nil {
@@ -98,9 +112,10 @@ func TestToolRailSwitchesGitViews(t *testing.T) {
 	}
 }
 
-// TestToolRailFoldsToArrow pins the collapse: the card leaves one arrow at
-// the same corner, and the arrow brings the switchers back.
-func TestToolRailFoldsToArrow(t *testing.T) {
+// TestToolCardFoldsToItsStrip pins the collapse: the card keeps its 44 DIP
+// tool strip at the same corner, every switcher still on it, and the chevron
+// brings the panel back.
+func TestToolCardFoldsToItsStrip(t *testing.T) {
 	a := gitWideFixture()
 	a.git.open = true
 	tt := ui.NewTester(a.View, 1600, 900)
@@ -110,24 +125,34 @@ func TestToolRailFoldsToArrow(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("rail changes"); ok {
-		t.Fatalf("the card still draws its switchers folded: %q", tt.Texts())
+	card, ok := tt.Find("tool card")
+	if !ok || card.W != toolRailWidth {
+		t.Fatalf("collapsed card = %+v, want %v wide", card, toolRailWidth)
+	}
+	if _, ok := tt.Find("inspector pane"); ok {
+		t.Fatalf("the folded card still draws its panel: %q", tt.Texts())
 	}
 	arrow, ok := tt.Find("rail expand")
 	if !ok {
 		t.Fatalf("collapsed rail has no arrow: %q", tt.Texts())
 	}
 	chat, _ := tt.Find("chat pane")
-	if right := chat.X + chat.W - toolRailInset; arrow.X+arrow.W < right-0.5 || arrow.X+arrow.W > right+0.5 {
-		t.Fatalf("arrow %+v is not at the pane's top-right corner %+v", arrow, chat)
+	if right := chat.X + chat.W - toolRailInset; arrow.X+card.W < right-0.5 || card.X+card.W > right+0.5 {
+		t.Fatalf("folded card %+v is not at the pane's top-right corner %+v", card, chat)
+	}
+	// The strip is the switcher in both shapes: every tool stays clickable.
+	for _, label := range []string{"rail changes", "rail history", "rail files", "rail tool terminal"} {
+		if _, ok := tt.Find(label); !ok {
+			t.Fatalf("the folded strip lost %q: %q", label, tt.Texts())
+		}
 	}
 
 	if err := tt.Click("rail expand"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if _, ok := tt.Find("rail changes"); !ok {
-		t.Fatalf("the arrow did not restore the card: %q", tt.Texts())
+	if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
+		t.Fatalf("the arrow did not restore the card: %+v", card)
 	}
 }
 

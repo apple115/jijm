@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,7 +40,6 @@ func inspectorCapabilityFixture(t *testing.T) (*App, *ui.Tester, chan func()) {
 	a.selectedRun = "other-worker"
 	a.git.open = true
 	a.inspector.tab = inspectorBrowser
-	a.inspector.width = minInspectorWidth
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
 	return a, ui.NewTester(a.View, 1400, 800), posted
@@ -149,7 +147,6 @@ func TestInspectorToolRailFits(t *testing.T) {
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			a, tt, _ := inspectorCapabilityFixture(t)
-			a.inspector.width = sample.panel
 			tt.SetSize(sample.width, sample.height)
 			tt.Frame()
 			rail, ok := tt.Find("tool rail")
@@ -323,51 +320,50 @@ func TestInspectorCapabilityNarrowDrillIn(t *testing.T) {
 }
 
 func TestInspectorCapabilityPanelFitsNarrowWidths(t *testing.T) {
-	for _, width := range []float32{280, 389} {
-		t.Run(fmt.Sprint(int(width)), func(t *testing.T) {
-			a, tt, posted := inspectorCapabilityFixture(t)
-			a.inspector.width = width
-			enterCapabilityRail(t, tt)
-			waitCallback(t, posted)
-			tt.Frame()
-			pane, ok := tt.Find("inspector pane")
-			if !ok {
-				t.Fatal("missing inspector pane")
+	// The card is always 252 DIP wide, so one run covers the narrowest
+	// layout the panel ever has.
+	t.Run("card", func(t *testing.T) {
+		_, tt, posted := inspectorCapabilityFixture(t)
+		enterCapabilityRail(t, tt)
+		waitCallback(t, posted)
+		tt.Frame()
+		pane, ok := tt.Find("inspector pane")
+		if !ok {
+			t.Fatal("missing inspector pane")
+		}
+		inside := func(label string) {
+			t.Helper()
+			rect, ok := tt.Find(label)
+			if !ok || rect.W <= 0 || rect.H <= 0 || rect.X < pane.X-1 || rect.X+rect.W > pane.X+pane.W+1 ||
+				rect.Y < pane.Y-1 || rect.Y+rect.H > pane.Y+pane.H+1 {
+				t.Fatalf("%q clipped in the card: rect=%+v pane=%+v", label, rect, pane)
 			}
-			inside := func(label string) {
-				t.Helper()
-				rect, ok := tt.Find(label)
-				if !ok || rect.W <= 0 || rect.H <= 0 || rect.X < pane.X-1 || rect.X+rect.W > pane.X+pane.W+1 ||
-					rect.Y < pane.Y-1 || rect.Y+rect.H > pane.Y+pane.H+1 {
-					t.Fatalf("%q clipped at width %v: rect=%+v pane=%+v", label, width, rect, pane)
-				}
-			}
-			for _, label := range []string{
-				"Skills & MCP", "capability chat model",
-				"capability skills tab", "capability mcp tab", "add managed skill", "managed skill review",
-			} {
-				inside(label)
-			}
-			if err := tt.Click("managed skill review"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			for _, label := range []string{"capability back", "enable managed skill", "remove managed capability", "managed skill document"} {
-				inside(label)
-			}
-			if err := tt.Click("capability mcp tab"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if err := tt.Click("add managed mcp"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			for _, label := range []string{"MCP name", "MCP transport", "MCP URL", "cancel MCP edit", "save MCP config"} {
-				inside(label)
-			}
-		})
-	}
+		}
+		for _, label := range []string{
+			"Skills & MCP", "capability chat model",
+			"capability skills tab", "capability mcp tab", "add managed skill", "managed skill review",
+		} {
+			inside(label)
+		}
+		if err := tt.Click("managed skill review"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		for _, label := range []string{"capability back", "enable managed skill", "remove managed capability", "managed skill document"} {
+			inside(label)
+		}
+		if err := tt.Click("capability mcp tab"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click("add managed mcp"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		for _, label := range []string{"MCP name", "MCP transport", "MCP URL", "cancel MCP edit", "save MCP config"} {
+			inside(label)
+		}
+	})
 }
 
 func TestInspectorCapabilityTabFollowsActiveChat(t *testing.T) {

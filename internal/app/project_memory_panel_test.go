@@ -378,20 +378,28 @@ func TestProjectMemoryPanelWideShowsListAndDocument(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key7)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
-	if !tt.HasText("2 文件") || !tt.HasText("MEMORY.md") || !tt.HasText("a.md") {
-		t.Fatalf("the wide list is missing: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("memory file a.md"); !ok {
-		t.Fatalf("a row is not clickable: %q", tt.Texts())
+	// The card shows one page at a time: the selected file's document, with
+	// Back leading to the list of pages.
+	if !tt.HasText("2 文件") {
+		t.Fatalf("the file count is missing: %q", tt.Texts())
 	}
 	info, ok := tt.Access("project memory text")
 	if !ok || !strings.Contains(info.Value, "remember this") {
-		t.Fatalf("the wide document is missing: %+v", info)
+		t.Fatalf("the document is missing: %+v", info)
+	}
+	if err := tt.Click("memory back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("MEMORY.md") || !tt.HasText("a.md") {
+		t.Fatalf("the page list is missing: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("memory file a.md"); !ok {
+		t.Fatalf("a row is not clickable: %q", tt.Texts())
 	}
 }
 
@@ -545,7 +553,6 @@ func TestProjectMemoryPanelShowsTheErrorMessageOnAReadFailure(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key7)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
@@ -553,7 +560,12 @@ func TestProjectMemoryPanelShowsTheErrorMessageOnAReadFailure(t *testing.T) {
 	if !tt.HasText("记忆文件不存在") {
 		t.Fatalf("the read failure is not shown: %q", tt.Texts())
 	}
-	// The listing still stands, so another file remains reachable.
+	// The listing still stands behind Back, so another file remains
+	// reachable.
+	if err := tt.Click("memory back"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if _, ok := tt.Find("memory file MEMORY.md"); !ok {
 		t.Fatalf("the list was lost with the failed read: %q", tt.Texts())
 	}
@@ -583,7 +595,6 @@ func TestProjectMemoryPanelDrawsIndexCardsInWide(t *testing.T) {
 		read:    func(string) hc.ExecResult { return okExec("JIJM_SIZE=120\n" + index) },
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	a.inspector.width = inspectorWideWidth
 	tt.Key(ui.Cmd, ui.Key7)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
