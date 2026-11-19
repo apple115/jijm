@@ -277,6 +277,12 @@ func (g remotePanelTestGit) CommitDiff(_ context.Context, _ host.ProjectRef, _, 
 func (g remotePanelTestGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string, _ int) (host.FileDiffResult, error) {
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
+func (g remotePanelTestGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
+	// This fixture renders panels rather than driving writes; answering
+	// success keeps its v4 hello truthful. The gitfiles fixture records what
+	// actually crossed the wire.
+	return host.WriteResult{}, nil
+}
 
 type remotePanelTestFiles struct{ b *remotePanelTestBackend }
 
@@ -289,6 +295,9 @@ func (f remotePanelTestFiles) Read(_ context.Context, project host.ProjectRef, p
 }
 func (f remotePanelTestFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {
 	return host.DirListResult{}, remote.ErrUnsupported
+}
+func (f remotePanelTestFiles) Save(_ context.Context, _ host.ProjectRef, _, _, revision string) (host.FilesSaveResult, error) {
+	return host.FilesSaveResult{Revision: revision + "-saved"}, nil
 }
 
 func (b *remotePanelTestBackend) GitStatus(projectID string, limit int) (remote.GitStatusResult, error) {

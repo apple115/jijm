@@ -41,8 +41,8 @@ func TestInspectorShowsRemoteGitPanelWhileOnline(t *testing.T) {
 		return a.git.data.Status.Branch == "feat/remote"
 	})
 	tt := f.inspectorTester()
-	if !tt.HasText("远端只读") {
-		t.Fatalf("the inspector did not admit the remote Git panel: %q", tt.Texts())
+	if tt.HasText("远端只读") {
+		t.Fatalf("a write-capable host's Git panel still says it is read-only: %q", tt.Texts())
 	}
 	if !tt.HasText("src/app.go") {
 		t.Fatalf("the remote Git panel drew no host entry: %q", tt.Texts())
@@ -75,8 +75,8 @@ func TestInspectorShowsRemoteFilesPanelWhileOnline(t *testing.T) {
 		return len(a.files.data.entries) == 2
 	})
 	tt := f.inspectorTester()
-	if !tt.HasText("远端只读") {
-		t.Fatalf("the inspector did not admit the remote Files panel: %q", tt.Texts())
+	if tt.HasText("远端只读") {
+		t.Fatalf("a write-capable host's Files panel still says it is read-only: %q", tt.Texts())
 	}
 	if !tt.HasText("README.md") {
 		t.Fatalf("the remote Files panel drew no host entry: %q", tt.Texts())
@@ -261,7 +261,7 @@ func TestInspectorRemoteTabStopsLocalStream(t *testing.T) {
 	})
 
 	tt := f.inspectorTester()
-	if !tt.HasText("远端只读") {
+	if tt.HasText("此会话在 studio 上运行") || tt.HasText("host 已连接") {
 		t.Fatalf("the remote tab was not admitted: %q", tt.Texts())
 	}
 	var phase terminalPhase

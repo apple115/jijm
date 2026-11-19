@@ -352,8 +352,8 @@ func (a *App) railActive(v railView) bool {
 // railReviewAvailability is the review button's enabled state and the line
 // its tooltip gives when it cannot open.
 func (a *App) railReviewAvailability() (bool, string) {
-	if !a.gitCanWrite() {
-		return false, "远端 host 当前只读，无法审查"
+	if !a.gitCanReview() {
+		return false, "配对 host 上的仓库在这里无法审查"
 	}
 	if _, _, ok := a.gitReviewOwner(); !ok {
 		return false, "选择项目后可审查"

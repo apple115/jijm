@@ -15,12 +15,21 @@ import (
 	"jijm/internal/git"
 )
 
-// HostAPIVersion is the host interface version this client requires. A host
-// reports its version in the hello event. Anything below this is told, once,
-// to upgrade instead of being probed feature by feature. Adding a method or
-// changing a result bumps this value; the client and the host ship in
-// lockstep.
-const HostAPIVersion = 3
+// HostAPIVersion is the host interface this build implements and announces in
+// its hello event: reads from version 3 and writes from version 4. The client
+// and the host ship in lockstep, so adding a method or changing a result bumps
+// this value.
+const HostAPIVersion = 4
+
+// HostReadAPIVersion is the oldest host interface this client can read. A
+// host below it is told once to upgrade instead of being probed feature by
+// feature. A host at or above it but below HostAPIVersion still serves every
+// read; the write RPCs it lacks leave its panels read-only.
+const HostReadAPIVersion = 3
+
+// HostWriteAPIVersion is the version that added the write RPCs, git.write and
+// files.save. A host at or above it reports CanWrite true on both domains.
+const HostWriteAPIVersion = 4
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no
@@ -73,10 +82,14 @@ type Caps struct {
 	Domains uint32 `json:"domains"`
 }
 
-// Outdated reports that this client cannot use the host's interface. A host
-// that predates the hello field reports version zero, which is below every
-// version this client accepts.
-func (c Caps) Outdated() bool { return c.Version < HostAPIVersion }
+// Outdated reports that this client cannot read from the host. A host that
+// predates the hello field reports version zero, which is below every version
+// this client accepts.
+func (c Caps) Outdated() bool { return c.Version < HostReadAPIVersion }
+
+// HasWrites reports whether the host serves the write RPCs. A host below the
+// write version keeps every read and its panels show the read-only badge.
+func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is
@@ -111,9 +124,11 @@ type Host interface {
 // Status reads a working-tree state with a history page of limit commits
 // (zero keeps the default, larger requests are clamped). Worktrees and
 // Branches are best-effort reads, as the local panel has always treated
-// them. CanWrite gates every mutating entry point: this version's remote
-// hosts answer false, so a remote panel can never stage, commit or push into
-// a repository on this machine.
+// them. Write runs one repository mutation; a command git refuses is the
+// repository's answer and rides in WriteResult.Error, not as an error.
+// CanWrite gates every mutating entry point: a host below the write version
+// answers false, so its panel can never stage, commit or push into a
+// repository on this machine.
 type Git interface {
 	Repos(ctx context.Context, project ProjectRef) (ReposResult, error)
 	Status(ctx context.Context, project ProjectRef, repo string, limit int) (StatusResult, error)
@@ -122,6 +137,7 @@ type Git interface {
 	FileDiff(ctx context.Context, project ProjectRef, repo string, entry Entry, contextLines int) (FileDiffResult, error)
 	CommitDiff(ctx context.Context, project ProjectRef, repo, hash string, contextLines int) (DiffResult, error)
 	WorktreeDiff(ctx context.Context, project ProjectRef, repo string, contextLines int) (FileDiffResult, error)
+	Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error)
 	CanWrite() bool
 }
 

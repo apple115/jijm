@@ -540,6 +540,12 @@ func (g fakeBackendGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ str
 	return host.FileDiffResult{}, ErrUnsupported
 }
 
+// Write keeps this fixture read-only: the fake backend serves reads, and a
+// write answers unsupported exactly as a host without the RPC does.
+func (g fakeBackendGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
+	return host.WriteResult{}, ErrUnsupported
+}
+
 type fakeBackendFiles struct{ b *fakeBackend }
 
 func (f fakeBackendFiles) CanWrite() bool { return false }
@@ -550,6 +556,11 @@ func (f fakeBackendFiles) List(_ context.Context, project host.ProjectRef, dir s
 
 func (f fakeBackendFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
 	return f.b.FilesRead(project.ProjectID, path)
+}
+
+// Save keeps this fixture read-only, as Write does for Git.
+func (f fakeBackendFiles) Save(_ context.Context, _ host.ProjectRef, _, _, _ string) (host.FilesSaveResult, error) {
+	return host.FilesSaveResult{}, ErrUnsupported
 }
 
 func (f fakeBackendFiles) DirList(_ context.Context, path string) (host.DirListResult, error) {

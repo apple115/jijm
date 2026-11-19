@@ -59,6 +59,12 @@ type remoteGitFilesTestBackend struct {
 	reads     map[string]remote.FilesReadResult
 	readErr   map[string]error
 	readCalls []remoteGitFilesReadCall
+
+	writes   []remoteGitFilesWriteCall
+	writeErr error
+
+	saves   []remoteGitFilesSaveCall
+	saveErr error
 }
 
 type remoteGitFilesStatusCall struct {
@@ -91,6 +97,21 @@ type remoteGitFilesReadCall struct {
 	Path      string
 }
 
+// remoteGitFilesWriteCall is one git.write request as the host saw it.
+type remoteGitFilesWriteCall struct {
+	ProjectID string
+	Repo      string
+	Op        host.WriteOp
+}
+
+// remoteGitFilesSaveCall is one files.save request as the host saw it.
+type remoteGitFilesSaveCall struct {
+	ProjectID string
+	Path      string
+	Text      string
+	Revision  string
+}
+
 // remoteGitFilesSnapshotCall is one github.snapshot request as the host saw
 // it. Repo is empty when the client asked for the project root.
 type remoteGitFilesSnapshotCall struct {
@@ -112,6 +133,62 @@ func newRemoteGitFilesTestBackend(svc *localDocsService) *remoteGitFilesTestBack
 		reads:                 make(map[string]remote.FilesReadResult),
 		readErr:               make(map[string]error),
 	}
+}
+
+// setGitWriteError makes the next git.write fail with err as the host's
+// answer, which is how an RPC-level refusal travels.
+func (b *remoteGitFilesTestBackend) setGitWriteError(err error) {
+	b.panelMu.Lock()
+	b.writeErr = err
+	b.panelMu.Unlock()
+}
+
+// setFilesSaveError makes the next files.save fail with err.
+func (b *remoteGitFilesTestBackend) setFilesSaveError(err error) {
+	b.panelMu.Lock()
+	b.saveErr = err
+	b.panelMu.Unlock()
+}
+
+// GitWrite records one git.write request and answers with the fixture's
+// refusals: a set error, or git's own stderr text through WriteResult.Error.
+func (b *remoteGitFilesTestBackend) GitWrite(projectID, repo string, op host.WriteOp) (host.WriteResult, error) {
+	b.panelMu.Lock()
+	b.writes = append(b.writes, remoteGitFilesWriteCall{ProjectID: projectID, Repo: repo, Op: op})
+	err := b.writeErr
+	b.panelMu.Unlock()
+	if err != nil {
+		return host.WriteResult{}, err
+	}
+	if op.Kind == host.WriteCommit && op.Message == "refuse: empty index" {
+		return host.WriteResult{Error: "nothing to commit"}, nil
+	}
+	return host.WriteResult{}, nil
+}
+
+func (b *remoteGitFilesTestBackend) writeRequests() []remoteGitFilesWriteCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesWriteCall(nil), b.writes...)
+}
+
+// FilesSave records one files.save request and answers with a revision for
+// the bytes it received.
+func (b *remoteGitFilesTestBackend) FilesSave(projectID, path, text, revision string) (host.FilesSaveResult, error) {
+	b.panelMu.Lock()
+	b.saves = append(b.saves, remoteGitFilesSaveCall{ProjectID: projectID, Path: path, Text: text, Revision: revision})
+	err := b.saveErr
+	b.panelMu.Unlock()
+	if err != nil {
+		return host.FilesSaveResult{}, err
+	}
+	return host.FilesSaveResult{Revision: "host-" + revision + "-saved"}, nil
+}
+
+func (b *remoteGitFilesTestBackend) saveRequests() []remoteGitFilesSaveCall {
+	b.panelMu.Lock()
+	defer b.panelMu.Unlock()
+	return append([]remoteGitFilesSaveCall(nil), b.saves...)
 }
 
 func (b *remoteGitFilesTestBackend) setGitRepos(repos remote.GitReposResult) {
@@ -263,7 +340,7 @@ func (h remoteGitFilesHost) Terminal() host.Terminal { return remoteGitFilesTerm
 
 type remoteGitFilesGit struct{ b *remoteGitFilesTestBackend }
 
-func (g remoteGitFilesGit) CanWrite() bool { return false }
+func (g remoteGitFilesGit) CanWrite() bool { return true }
 
 func (g remoteGitFilesGit) Repos(_ context.Context, project host.ProjectRef) (host.ReposResult, error) {
 	return g.b.GitRepos(project.ProjectID)
@@ -308,9 +385,13 @@ func (g remoteGitFilesGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ 
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
 
+func (g remoteGitFilesGit) Write(_ context.Context, project host.ProjectRef, repo string, op host.WriteOp) (host.WriteResult, error) {
+	return g.b.GitWrite(project.ProjectID, repo, op)
+}
+
 type remoteGitFilesFiles struct{ b *remoteGitFilesTestBackend }
 
-func (f remoteGitFilesFiles) CanWrite() bool { return false }
+func (f remoteGitFilesFiles) CanWrite() bool { return true }
 
 func (f remoteGitFilesFiles) List(_ context.Context, project host.ProjectRef, dir string) (host.FilesListResult, error) {
 	return f.b.FilesList(project.ProjectID, dir)
@@ -322,6 +403,10 @@ func (f remoteGitFilesFiles) Read(_ context.Context, project host.ProjectRef, pa
 
 func (f remoteGitFilesFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {
 	return host.DirListResult{}, remote.ErrUnsupported
+}
+
+func (f remoteGitFilesFiles) Save(_ context.Context, project host.ProjectRef, path, text, revision string) (host.FilesSaveResult, error) {
+	return f.b.FilesSave(project.ProjectID, path, text, revision)
 }
 
 type remoteGitFilesGitHub struct{ b *remoteGitFilesTestBackend }

@@ -118,6 +118,13 @@ func (l *directLink) Call(ctx context.Context, method string, params, result any
 			return err
 		}
 		return decodeVia(res, result)
+	case "git.write":
+		op, _ := p["op"].(WriteOp)
+		res, err := l.host.Git().Write(ctx, ref, repo, op)
+		if err != nil {
+			return err
+		}
+		return decodeVia(res, result)
 	}
 	return ErrNotReady
 }
@@ -250,13 +257,14 @@ func TestLocalAndRemoteHostsAgree(t *testing.T) {
 	}
 }
 
-// TestRemoteHostCannotWrite pins the capability gate: the remote Git domain
-// never reports write access, while the local one does.
+// TestRemoteHostCannotWrite pins the capability gate for a host that predates
+// the write RPCs: it keeps every read but reports no write access, while the
+// local Git domain always writes.
 func TestRemoteHostCannotWrite(t *testing.T) {
 	local := NewLocalHost("local", &fixtureRunner{}, nil, Caps{})
-	remote := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostAPIVersion, Domains: DomainsAll})
-	if remote.Git().CanWrite() {
-		t.Fatal("remote Git domain reports CanWrite true")
+	old := NewRemoteHost("box", &directLink{host: local}, Caps{Version: HostWriteAPIVersion - 1, Domains: DomainsAll})
+	if old.Git().CanWrite() {
+		t.Fatal("a host below the write version reports Git CanWrite true")
 	}
 	if !local.Git().CanWrite() {
 		t.Fatal("local Git domain reports CanWrite false")

@@ -11,6 +11,7 @@ import (
 
 	"jijm/internal/git"
 	"jijm/internal/hc"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -298,13 +299,13 @@ func TestLocalChatKeepsLocalPanels(t *testing.T) {
 	}
 }
 
-// TestRemoteGitPanelIsReadOnly pins the version's ruling: a remote Git tab
-// reads status, patches and the whole working tree, and every write path
-// refuses through the target host's CanWrite capability even when a local
+// TestRemoteGitPanelIsReadOnly pins the old-host ruling: a host whose hello
+// predates git.write reads status, patches and the whole working tree, and
+// every write path refuses through its CanWrite capability even when a local
 // project and machine client would otherwise let it run. The panel says so
 // and drops the controls it cannot honour.
 func TestRemoteGitPanelIsReadOnly(t *testing.T) {
-	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", host.HostWriteAPIVersion-1)
 	f.backend.setGitStatus(remote.GitStatusResult{
 		Branch: "host-main",
 		Entries: []remote.GitEntry{
@@ -333,7 +334,7 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 		f.app.selectedProjectID = "localp"
 		f.app.execOverride = probe
 		canWrite = f.app.gitCanWrite()
-		f.app.runGitWrite(func(context.Context, *git.Repo) error {
+		f.app.runGitWrite(host.WriteOp{Kind: host.WriteStageAll}, func(context.Context, *git.Repo) error {
 			mu.Lock()
 			ran = true
 			mu.Unlock()
@@ -383,11 +384,11 @@ func TestRemoteGitPanelIsReadOnly(t *testing.T) {
 	}
 }
 
-// TestRemoteFilesPanelIsReadOnly pins the Files ruling: a remote listing has
-// no search or write affordance, and the header says the files are the
-// host's and read-only.
+// TestRemoteFilesPanelIsReadOnly pins the Files ruling for an old host: its
+// listing has no search or write affordance, and the header says the files
+// are the host's and read-only.
 func TestRemoteFilesPanelIsReadOnly(t *testing.T) {
-	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
+	f := newRemoteGitFilesTestFixtureHostAPI(t, "127.0.0.1:0", host.HostWriteAPIVersion-1)
 	f.backend.setFilesList("", remote.FilesListResult{Entries: []remote.FileEntry{
 		{Name: "main.go", Path: "main.go"},
 	}})

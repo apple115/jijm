@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 func TestChatFileDestinationBoundaries(t *testing.T) {
@@ -169,11 +170,11 @@ func TestChatFileDirtySaveDiscardCancelAndDiff(t *testing.T) {
 			}
 			switch action {
 			case "save":
-				a.applyFilesSave(old, filesReply{}, errors.New("conflict"))
+				a.applyFilesSave(old, host.FilesSaveResult{}, errors.New("conflict"))
 				if !w.dirty() || w.next == nil {
 					t.Fatal("failed save lost draft")
 				}
-				a.applyFilesSave(old, filesReply{Revision: "saved"}, nil)
+				a.applyFilesSave(old, host.FilesSaveResult{Revision: "saved"}, nil)
 			case "discard":
 				a.discardFilesDocument()
 			case "cancel":

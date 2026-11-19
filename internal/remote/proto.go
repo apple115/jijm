@@ -482,6 +482,7 @@ type (
 	DirEntry             = host.DirEntry
 	DirListResult        = host.DirListResult
 	FilesReadResult      = host.FilesReadResult
+	FilesSaveResult      = host.FilesSaveResult
 )
 
 // ComputerWindow is one capturable window of the Mac. X, Y, W and H are the

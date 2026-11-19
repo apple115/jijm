@@ -75,9 +75,8 @@ func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 		t.Fatalf("list differs:\nlocal  = %+v\nremote = %+v", localData.entries, remoteData.entries)
 	}
 
-	// A text read: the wire carries no revision, so that one field is the
-	// documented difference. A remote read is read-only for exactly that
-	// reason.
+	// A text read: the wire now carries the revision as well, so a remote
+	// document saves back through the same compare-and-swap as a local one.
 	fake.execRes = okExec(`{"text":"# hello\n","size":8,"revision":"rev-1"}`)
 	localRead := fetchFilesFrom(ctx, local, filesRequest{target: target, file: "/work/README.md"})
 	remoteRead := fetchFilesFrom(ctx, remote, filesRequest{target: remoteTarget, file: "/work/README.md"})
@@ -85,7 +84,7 @@ func TestFilesPanelLocalAndRemoteStateMatch(t *testing.T) {
 		localRead.binary != remoteRead.binary || localRead.truncated != remoteRead.truncated {
 		t.Fatalf("read differs:\nlocal  = %+v\nremote = %+v", localRead, remoteRead)
 	}
-	if localRead.revision == "" || remoteRead.revision != "" {
+	if localRead.revision == "" || remoteRead.revision != localRead.revision {
 		t.Fatalf("revisions local=%q remote=%q", localRead.revision, remoteRead.revision)
 	}
 

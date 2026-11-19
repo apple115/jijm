@@ -35,8 +35,10 @@ var hostMethods = map[string]hostMethod{
 	"git.worktree":    hostGitWorktree,
 	"git.worktrees":   hostGitWorktrees,
 	"git.branches":    hostGitBranches,
+	"git.write":       hostGitWrite,
 	"files.list":      hostFilesList,
 	"files.read":      hostFilesRead,
+	"files.save":      hostFilesSave,
 	"dir.list":        hostDirList,
 	"github.snapshot": hostGitHubSnapshot,
 }
@@ -222,6 +224,32 @@ func hostGitWorktrees(c *conn, h host.Host, req request) {
 		}
 		if result.Worktrees == nil {
 			result.Worktrees = []GitWorktree{}
+		}
+		c.respond(req.ID, result)
+	}()
+}
+
+// hostGitWrite serves git.write: one repository mutation. The host's own
+// implementation confines the repository and every path to the project before
+// any command runs, exactly as its reads do; a refused path answers
+// bad_request through the shared error codes.
+func hostGitWrite(c *conn, h host.Host, req request) {
+	var params struct {
+		ProjectID string       `json:"project_id"`
+		Repo      string       `json:"repo"`
+		Op        host.WriteOp `json:"op"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hostGitReadTimeout)
+		defer cancel()
+		result, err := h.Git().Write(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Repo, params.Op)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
 		}
 		c.respond(req.ID, result)
 	}()

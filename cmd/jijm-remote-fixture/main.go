@@ -1114,7 +1114,9 @@ type fixtureHost struct {
 
 func (h fixtureHost) ID() string { return "fixture" }
 func (h fixtureHost) Caps() host.Caps {
-	return host.Caps{Version: host.HostAPIVersion, Domains: host.DomainsAll}
+	// The fixture serves reads only; announcing the read version keeps a
+	// client's write actions off, exactly as an older host build behaves.
+	return host.Caps{Version: host.HostWriteAPIVersion - 1, Domains: host.DomainsAll}
 }
 func (h fixtureHost) Git() host.Git           { return fixtureGit{b: h.b} }
 func (h fixtureHost) Files() host.Files       { return fixtureFiles{b: h.b} }
@@ -1168,6 +1170,10 @@ func (g fixtureGit) WorktreeDiff(_ context.Context, _ host.ProjectRef, _ string,
 	return host.FileDiffResult{}, remote.ErrUnsupported
 }
 
+func (g fixtureGit) Write(_ context.Context, _ host.ProjectRef, _ string, _ host.WriteOp) (host.WriteResult, error) {
+	return host.WriteResult{}, remote.ErrUnsupported
+}
+
 type fixtureFiles struct{ b *fixtureBackend }
 
 func (f fixtureFiles) CanWrite() bool { return false }
@@ -1178,6 +1184,10 @@ func (f fixtureFiles) List(_ context.Context, project host.ProjectRef, dir strin
 
 func (f fixtureFiles) Read(_ context.Context, project host.ProjectRef, path string) (host.FilesReadResult, error) {
 	return f.b.FilesRead(project.ProjectID, path)
+}
+
+func (f fixtureFiles) Save(_ context.Context, _ host.ProjectRef, _, _, _ string) (host.FilesSaveResult, error) {
+	return host.FilesSaveResult{}, remote.ErrUnsupported
 }
 
 func (f fixtureFiles) DirList(_ context.Context, _ string) (host.DirListResult, error) {

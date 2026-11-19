@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"jijm/internal/host"
 )
 
 func TestProjectChatSwitchDoesNotCarryPreviousWorkerFiles(t *testing.T) {
@@ -65,7 +66,7 @@ func TestProjectChatSwitchDirtyFilesReturnCancelsOldDestination(t *testing.T) {
 	if next := a.files.workspace.next; next != nil {
 		t.Fatalf("return to A kept abandoned B destination: %+v", next)
 	}
-	a.applyFilesSave(doc, filesReply{Revision: "a-saved"}, nil)
+	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "a-saved"}, nil)
 	if a.files.req.target != target || a.files.workspace.document.path != doc.path {
 		t.Fatalf("saving A navigated to abandoned B: request=%+v document=%+v", a.files.req, a.files.workspace.document)
 	}
@@ -91,7 +92,7 @@ func TestProjectChatSwitchDirtyFilesCancelKeepsOriginalTarget(t *testing.T) {
 	if a.files.workspace.next != nil || a.files.workspace.document != doc || a.files.req.target != target {
 		t.Fatal("cancel changed the retained draft's machine/path")
 	}
-	a.applyFilesSave(doc, filesReply{Revision: "saved-a"}, nil)
+	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "saved-a"}, nil)
 	if a.files.req.target != target || a.files.workspace.document.path != doc.path {
 		t.Fatal("saving after cancel replaced A's document with B")
 	}

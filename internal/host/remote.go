@@ -68,10 +68,12 @@ type remoteFiles struct {
 	host *RemoteHost
 }
 
-// CanWrite reports that this version's host protocol has no write RPC. The
-// Files tab asks it before saving, so a remote target can never write a file
-// on this machine.
-func (remoteFiles) CanWrite() bool { return false }
+// CanWrite reports whether the host serves the Files write RPC. A host below
+// the write version keeps serving every read and answers false here, so its
+// tab stays read-only with the badge.
+func (f remoteFiles) CanWrite() bool {
+	return f.host != nil && f.host.caps.HasWrites()
+}
 
 // List lists one project-relative directory on the host.
 func (f remoteFiles) List(ctx context.Context, project ProjectRef, dir string) (FilesListResult, error) {
@@ -101,6 +103,22 @@ func (f remoteFiles) Read(ctx context.Context, project ProjectRef, file string) 
 			return FilesReadResult{}, ErrFileNotRegular
 		}
 		return FilesReadResult{}, err
+	}
+	return result, nil
+}
+
+// Save writes one project-relative file on the host through files.save. The
+// revision is the one the read returned, so a file that changed underneath
+// the draft is refused by the host rather than overwritten.
+func (f remoteFiles) Save(ctx context.Context, project ProjectRef, path, text, revision string) (FilesSaveResult, error) {
+	var result FilesSaveResult
+	if err := f.host.call(ctx, "files.save", map[string]any{
+		"project_id": project.ProjectID,
+		"path":       path,
+		"text":       text,
+		"revision":   revision,
+	}, &result); err != nil {
+		return FilesSaveResult{}, err
 	}
 	return result, nil
 }
@@ -139,10 +157,28 @@ type remoteGit struct {
 	host *RemoteHost
 }
 
-// CanWrite reports that this version's host protocol has no write RPC. Every
-// write entry point asks this, so a remote target can never mutate a
-// repository on this machine.
-func (remoteGit) CanWrite() bool { return false }
+// CanWrite reports whether the host serves the Git write RPC. Every write
+// entry point asks this; a host below the write version keeps its panel
+// read-only with the badge.
+func (g remoteGit) CanWrite() bool {
+	return g.host != nil && g.host.caps.HasWrites()
+}
+
+// Write runs one repository mutation on the host through git.write.
+func (g remoteGit) Write(ctx context.Context, project ProjectRef, repo string, op WriteOp) (WriteResult, error) {
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"op":         op,
+	}
+	if repo != "" {
+		params["repo"] = repo
+	}
+	var result WriteResult
+	if err := g.call(ctx, "git.write", params, &result); err != nil {
+		return WriteResult{}, err
+	}
+	return result, nil
+}
 
 func (g remoteGit) call(ctx context.Context, method string, params, result any) error {
 	if g.host == nil || g.host.link == nil {

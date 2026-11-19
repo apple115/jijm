@@ -676,7 +676,7 @@ func (a *App) selectGitCommit(commit git.Commit) {
 // project base. The Git selection and its patch are untouched, so returning
 // to the Git tab finds them as they were.
 func (a *App) openGitFileInFiles(e git.Entry) {
-	if !a.gitCanWrite() {
+	if a.chatIsRemote(a.active()) {
 		// A remote entry's path is project-relative, not a local path; the
 		// Files tab already browses the same host project.
 		return
@@ -1346,9 +1346,9 @@ func gitStatCounts(text string) (add, del string) {
 
 // gitReviewHeaderButton is the header's one filled action. It hides while
 // the review page is open, where the rail and the page's own return action
-// take over, and on a remote host, whose panel is read-only.
+// take over, and on a paired host, whose panel has no snapshot to review.
 func (a *App) gitReviewHeaderButton(c *ui.Context) {
-	if a.git.review.open || !a.gitCanWrite() {
+	if a.git.review.open || !a.gitCanReview() {
 		return
 	}
 	t := c.Theme()
@@ -1930,7 +1930,7 @@ func (a *App) gitUpstreamName() string {
 // so it needs no confirmation. Success reloads the panel, which is what
 // updates ahead/behind and the branch list.
 func (a *App) startGitFetch() {
-	a.runGitSync(gitSyncFetch, func(ctx context.Context, repo *git.Repo) error {
+	a.runGitSync(gitSyncFetch, host.WriteOp{Kind: host.WriteFetch}, func(ctx context.Context, repo *git.Repo) error {
 		return repo.Fetch(ctx)
 	})
 }
@@ -1964,7 +1964,7 @@ func (a *App) confirmGitPull() {
 		return
 	}
 	a.git.pullConfirm = false
-	a.runGitSync(gitSyncPull, func(ctx context.Context, repo *git.Repo) error {
+	a.runGitSync(gitSyncPull, host.WriteOp{Kind: host.WritePull}, func(ctx context.Context, repo *git.Repo) error {
 		return repo.Pull(ctx)
 	})
 }
@@ -1976,7 +1976,7 @@ func (a *App) confirmGitPush() {
 		return
 	}
 	a.git.pushConfirm = false
-	a.runGitSync(gitSyncPush, func(ctx context.Context, repo *git.Repo) error {
+	a.runGitSync(gitSyncPush, host.WriteOp{Kind: host.WritePush}, func(ctx context.Context, repo *git.Repo) error {
 		return repo.Push(ctx)
 	})
 }
@@ -1984,16 +1984,20 @@ func (a *App) confirmGitPush() {
 // runGitSync runs one network write through the panel's write machine and
 // marks which action is in flight, so its popup row can say so. The target
 // and client are checked here because runGitWrite would refuse silently and
-// never call done, leaving the marker set.
-func (a *App) runGitSync(action string, run func(context.Context, *git.Repo) error) {
+// never call done, leaving the marker set; a remote target needs the live
+// link instead of a local client.
+func (a *App) runGitSync(action string, op host.WriteOp, run func(context.Context, *git.Repo) error) {
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
-	if _, ok := a.gitTarget(); !ok || a.gitExec() == nil {
+	if _, ok := a.gitTarget(); !ok {
+		return
+	}
+	if !a.chatIsRemote(a.active()) && a.gitExec() == nil {
 		return
 	}
 	a.git.syncBusy = action
-	a.runGitWrite(run, true, func(string) {
+	a.runGitWrite(op, run, true, func(string) {
 		if a.git.syncBusy == action {
 			a.git.syncBusy = ""
 		}
@@ -2069,7 +2073,8 @@ func (a *App) gitBranchName() string {
 // switchGitBranch runs git switch in the panel's current target, the
 // worktree it shows, then reads the panel again so the header, the change
 // list and the worktree list follow the new branch. A failure keeps every
-// section as it was and puts git's stderr in the notice under the header.
+// section as it was and puts git's stderr in the notice under the header. A
+// remote target switches on its host through git.write.
 func (a *App) switchGitBranch(name string) {
 	if !a.gitCanWrite() {
 		return
@@ -2080,27 +2085,33 @@ func (a *App) switchGitBranch(name string) {
 	if name == a.gitBranchName() {
 		return
 	}
-	target, ok := a.gitTarget()
+	target, ok := a.gitWriteTarget()
 	if !ok {
 		return
 	}
-	client := a.gitExec()
-	if client == nil {
-		return
+	remote := a.chatIsRemote(a.active())
+	var client execCaller
+	if !remote {
+		client = a.gitExec()
+		if client == nil {
+			return
+		}
 	}
 	a.git.branchSeq++
 	seq := a.git.branchSeq
 	a.git.branchSwitching = true
 	a.git.actionErr = ""
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	repo := git.New(runner, target.on, target.cwd)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		err := repo.SwitchBranch(ctx, name)
 		msg := ""
-		if err != nil {
-			msg = err.Error()
+		if remote {
+			msg = a.runRemoteGitWrite(ctx, target, host.WriteOp{Kind: host.WriteSwitchBranch, Name: name})
+		} else {
+			repo := git.New(hcGitRunner{exec: client, timeout: gitExecTimeout}, target.on, target.cwd)
+			if err := repo.SwitchBranch(ctx, name); err != nil {
+				msg = err.Error()
+			}
 		}
 		a.submit(func() {
 			if seq != a.git.branchSeq {
@@ -2141,17 +2152,18 @@ func (a *App) submitGitBranchCreate() {
 		return
 	}
 	a.git.branchCreateErr = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.CreateBranch(ctx, name)
-	}, false, func(errText string) {
-		if errText != "" {
-			a.git.branchCreateErr = errText
-			a.git.branchCreateOpen = true
-			return
-		}
-		a.git.branchCreateOpen = false
-		a.git.branchCreateName = ""
-	})
+	a.runGitWrite(host.WriteOp{Kind: host.WriteCreateBranch, Name: name},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.CreateBranch(ctx, name)
+		}, false, func(errText string) {
+			if errText != "" {
+				a.git.branchCreateErr = errText
+				a.git.branchCreateOpen = true
+				return
+			}
+			a.git.branchCreateOpen = false
+			a.git.branchCreateName = ""
+		})
 }
 
 // requestGitBranchDelete asks before a local branch leaves. The current
@@ -2187,25 +2199,26 @@ func (a *App) confirmGitBranchDelete(force bool) {
 		return
 	}
 	a.git.branchDeleteErr = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.DeleteBranch(ctx, name, force)
-	}, false, func(errText string) {
-		if errText != "" {
-			a.git.branchDeleteErr = errText
-			a.git.branchDeleteOpen = true
-			if !force && (a.gitBranchCheckedOut(name) ||
-				strings.Contains(strings.ToLower(errText), "checked out")) {
-				a.git.branchDeleteNoForce = true
-				a.git.branchDeleteForce = false
+	a.runGitWrite(host.WriteOp{Kind: host.WriteDeleteBranch, Name: name, Force: force},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.DeleteBranch(ctx, name, force)
+		}, false, func(errText string) {
+			if errText != "" {
+				a.git.branchDeleteErr = errText
+				a.git.branchDeleteOpen = true
+				if !force && (a.gitBranchCheckedOut(name) ||
+					strings.Contains(strings.ToLower(errText), "checked out")) {
+					a.git.branchDeleteNoForce = true
+					a.git.branchDeleteForce = false
+				}
+				return
 			}
-			return
-		}
-		a.git.branchDeleteOpen = false
-		a.git.branchDeleteName = ""
-		a.git.branchDeleteErr = ""
-		a.git.branchDeleteForce = false
-		a.git.branchDeleteNoForce = false
-	})
+			a.git.branchDeleteOpen = false
+			a.git.branchDeleteName = ""
+			a.git.branchDeleteErr = ""
+			a.git.branchDeleteForce = false
+			a.git.branchDeleteNoForce = false
+		})
 }
 
 // openGitWorktreeCreate opens the new worktree dialog on a fresh form: a new
@@ -2240,6 +2253,11 @@ func (a *App) submitGitWorktreeCreate() {
 		return
 	}
 	base, ok := a.gitBaseTarget()
+	if a.chatIsRemote(a.active()) {
+		// A remote panel derives the path from the host's repository root;
+		// the host then confines it to the project, as every write is.
+		base, ok = a.gitWriteTarget()
+	}
 	if !ok {
 		return
 	}
@@ -2248,18 +2266,19 @@ func (a *App) submitGitWorktreeCreate() {
 		return
 	}
 	a.git.worktreeCreateErr = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.AddWorktree(ctx, path, branch, create)
-	}, false, func(errText string) {
-		if errText != "" {
-			a.git.worktreeCreateErr = errText
-			a.git.worktreeCreateOpen = true
-			return
-		}
-		a.git.worktreeCreateOpen = false
-		a.clearGitSelection()
-		a.selectGitWorktree(path)
-	})
+	a.runGitWrite(host.WriteOp{Kind: host.WriteAddWorktree, Name: branch, Worktree: path, Create: create},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.AddWorktree(ctx, path, branch, create)
+		}, false, func(errText string) {
+			if errText != "" {
+				a.git.worktreeCreateErr = errText
+				a.git.worktreeCreateOpen = true
+				return
+			}
+			a.git.worktreeCreateOpen = false
+			a.clearGitSelection()
+			a.selectGitWorktree(path)
+		})
 }
 
 // requestGitWorktreeRemove asks before a linked worktree leaves. The main
@@ -2300,19 +2319,20 @@ func (a *App) confirmGitWorktreeRemove(force bool) {
 		return
 	}
 	a.git.worktreeRemoveErr = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.RemoveWorktree(ctx, path, force)
-	}, false, func(errText string) {
-		if errText != "" {
-			a.git.worktreeRemoveErr = errText
-			a.git.worktreeRemoveOpen = true
-			return
-		}
-		a.git.worktreeRemoveOpen = false
-		a.git.worktreeRemovePath = ""
-		a.git.worktreeRemoveErr = ""
-		a.git.worktreeRemoveForce = false
-	})
+	a.runGitWrite(host.WriteOp{Kind: host.WriteRemoveWorktree, Worktree: path, Force: force},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.RemoveWorktree(ctx, path, force)
+		}, false, func(errText string) {
+			if errText != "" {
+				a.git.worktreeRemoveErr = errText
+				a.git.worktreeRemoveOpen = true
+				return
+			}
+			a.git.worktreeRemoveOpen = false
+			a.git.worktreeRemovePath = ""
+			a.git.worktreeRemoveErr = ""
+			a.git.worktreeRemoveForce = false
+		})
 }
 
 // resetGitWrite drops a write reply still in flight and every write view
@@ -2350,43 +2370,48 @@ func (a *App) resetGitWrite() {
 	a.git.worktreeRemoveForce = false
 }
 
-// runGitWrite runs one write command on the panel's current target, then
-// reloads status, stat and log when it succeeds. One write runs at a time;
-// a second call while busy is ignored, and a branch switch is not started
-// over one either. The reply is dropped when another target, close or write
-// superseded it. A failure keeps git's stderr in the notice when noticeErr
-// is set; a dialog that owns its error passes false and shows the callback's
-// text itself.
-func (a *App) runGitWrite(run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
+// runGitWrite runs one write on the panel's current target, then reloads
+// status, stat and log when it succeeds. A remote chat's write crosses the
+// live link through host.Git.Write; a local one runs git on this machine
+// exactly as the panel always has. One write runs at a time; a second call
+// while busy is ignored, and a branch switch is not started over one either.
+// The reply is dropped when another target, close or write superseded it. A
+// failure keeps git's stderr in the notice when noticeErr is set; a dialog
+// that owns its error passes false and shows the callback's text itself.
+func (a *App) runGitWrite(op host.WriteOp, run func(context.Context, *git.Repo) error, noticeErr bool, done func(errText string)) {
 	if !a.gitCanWrite() {
-		// One funnel for every write: a remote host has no write RPC in
-		// this version, so no git command may run on this machine either.
 		return
 	}
 	if !a.git.open || a.git.write.busy || a.git.branchSwitching {
 		return
 	}
-	target, ok := a.gitTarget()
+	target, ok := a.gitWriteTarget()
 	if !ok {
 		return
 	}
-	client := a.gitExec()
-	if client == nil {
-		return
+	remote := a.chatIsRemote(a.active())
+	var client execCaller
+	if !remote {
+		client = a.gitExec()
+		if client == nil {
+			return
+		}
 	}
 	a.git.write.seq++
 	seq := a.git.write.seq
 	a.git.write.busy = true
 	a.git.write.err = ""
-	runner := hcGitRunner{exec: client, timeout: gitExecTimeout}
-	repo := git.New(runner, target.on, target.cwd)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
 		defer cancel()
-		err := run(ctx, repo)
 		msg := ""
-		if err != nil {
-			msg = err.Error()
+		if remote {
+			msg = a.runRemoteGitWrite(ctx, target, op)
+		} else {
+			repo := git.New(hcGitRunner{exec: client, timeout: gitExecTimeout}, target.on, target.cwd)
+			if err := run(ctx, repo); err != nil {
+				msg = err.Error()
+			}
 		}
 		a.submit(func() {
 			if seq != a.git.write.seq {
@@ -2425,9 +2450,10 @@ func (a *App) stageGitPath(path string) {
 	if path == "" {
 		return
 	}
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.Stage(ctx, path)
-	}, true, nil)
+	a.runGitWrite(host.WriteOp{Kind: host.WriteStage, Path: path},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.Stage(ctx, path)
+		}, true, nil)
 }
 
 // unstageGitPath moves one file's changes back out of the index, with git's
@@ -2436,23 +2462,26 @@ func (a *App) unstageGitPath(path string) {
 	if path == "" {
 		return
 	}
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.Unstage(ctx, path)
-	}, true, nil)
+	a.runGitWrite(host.WriteOp{Kind: host.WriteUnstage, Path: path},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.Unstage(ctx, path)
+		}, true, nil)
 }
 
 // stageAllGit stages the whole working tree, deletions included.
 func (a *App) stageAllGit() {
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.StageAll(ctx)
-	}, true, nil)
+	a.runGitWrite(host.WriteOp{Kind: host.WriteStageAll},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.StageAll(ctx)
+		}, true, nil)
 }
 
 // unstageAllGit unstages everything that is staged.
 func (a *App) unstageAllGit() {
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.UnstageAll(ctx)
-	}, true, nil)
+	a.runGitWrite(host.WriteOp{Kind: host.WriteUnstageAll},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.UnstageAll(ctx)
+		}, true, nil)
 }
 
 // openGitCommit opens the commit dialog only when something is staged; the
@@ -2477,19 +2506,20 @@ func (a *App) submitGitCommit() {
 		return
 	}
 	a.git.commitErr = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.Commit(ctx, message)
-	}, false, func(errText string) {
-		if errText != "" {
-			// The dialog stays the failure's home, even if a cancel closed
-			// it while the commit ran.
-			a.git.commitErr = errText
-			a.git.commitOpen = true
-			return
-		}
-		a.git.commitOpen = false
-		a.git.commitMessage = ""
-	})
+	a.runGitWrite(host.WriteOp{Kind: host.WriteCommit, Message: message},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.Commit(ctx, message)
+		}, false, func(errText string) {
+			if errText != "" {
+				// The dialog stays the failure's home, even if a cancel closed
+				// it while the commit ran.
+				a.git.commitErr = errText
+				a.git.commitOpen = true
+				return
+			}
+			a.git.commitOpen = false
+			a.git.commitMessage = ""
+		})
 }
 
 // openGitStashConfirm asks before the tracked working-tree changes leave
@@ -2512,9 +2542,10 @@ func (a *App) confirmGitStash() {
 	}
 	message := "jijm: " + time.Now().Format("2006-01-02 15:04:05")
 	a.git.stashConfirm = false
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.Stash(ctx, message)
-	}, true, nil)
+	a.runGitWrite(host.WriteOp{Kind: host.WriteStash, Message: message},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.Stash(ctx, message)
+		}, true, nil)
 }
 
 // requestGitDiscard asks before one tracked file's working-tree content is
@@ -2546,16 +2577,17 @@ func (a *App) confirmGitDiscard() {
 	}
 	a.git.discardConfirm = false
 	a.git.discardPath = ""
-	a.runGitWrite(func(ctx context.Context, repo *git.Repo) error {
-		return repo.Discard(ctx, path)
-	}, true, func(errText string) {
-		if errText != "" || a.git.selectedPath != path {
-			return
-		}
-		a.git.selectedPath = ""
-		a.git.selectedRow = -1
-		a.clearGitDiff()
-	})
+	a.runGitWrite(host.WriteOp{Kind: host.WriteDiscard, Path: path},
+		func(ctx context.Context, repo *git.Repo) error {
+			return repo.Discard(ctx, path)
+		}, true, func(errText string) {
+			if errText != "" || a.git.selectedPath != path {
+				return
+			}
+			a.git.selectedPath = ""
+			a.git.selectedRow = -1
+			a.clearGitDiff()
+		})
 }
 
 // gitCommitDialog is the commit's compact native dialog: the staged paths,
@@ -3233,8 +3265,8 @@ func (a *App) gitNarrowBody(c *ui.Context) {
 func (a *App) gitChangesActions(c *ui.Context) {
 	t := c.Theme()
 	if !a.gitCanWrite() {
-		// No stage, commit or stash RPC exists on the host protocol yet, so
-		// the whole action band becomes one quiet read-only sentence.
+		// The host's hello is older than the write methods, so the whole
+		// action band becomes one quiet read-only sentence.
 		ui.Row(c).FillWidth().Height(32).Padding(0, 12).Gap(6).AlignItems(ui.Center).
 			Background(t.Background).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).
 			Label("git remote read-only").
@@ -3412,7 +3444,7 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 		})
 		ui.RichText(c, spans...).SingleLine().Grow(1).MinWidth(0).Tooltip(tip)
 		if !a.gitCanWrite() {
-			// A remote row is a reading row: its actions would all run
+			// An old host's row is a reading row: its actions would all run
 			// against a local path or a local repository.
 			return
 		}
@@ -3433,9 +3465,10 @@ func (a *App) gitChangeRow(c *ui.Context, e git.Entry, selected bool) {
 				gitRowAction(c, iconTrash, "discard "+e.Path, "丢弃未暂存的修改", busy,
 					func() { a.requestGitDiscard(e.Path) })
 			}
-			if e.Y != "D" {
-				// A deleted file has nothing to open; every other change
-				// opens its path in the Files panel.
+			if e.Y != "D" && !a.chatIsRemote(a.active()) {
+				// A deleted file has nothing to open; every other local
+				// change opens its path in the Files panel. A paired host's
+				// entry names the host's path, which this machine cannot open.
 				gitRowAction(c, iconFile, "open file "+e.Path, "在文件面板中打开", false,
 					func() { a.openGitFileInFiles(e) })
 			}

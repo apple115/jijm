@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"jijm/internal/host"
 )
 
 type filesDocument struct {
@@ -123,17 +125,26 @@ func (a *App) saveFilesDocument() {
 		w.saveErr = "仅支持不含 NUL、128 KiB 以内的 UTF-8 文本"
 		return
 	}
+	source, ok := a.filesSourceFor(doc.target)
+	if !ok {
+		w.saveErr = "hc 未连接"
+		return
+	}
+	rel, ok := filesHostRel(doc.target.root, doc.path)
+	if !ok || rel == "" {
+		w.saveErr = "路径不在项目内"
+		return
+	}
 	w.saving, w.saveErr = true, ""
-	client := a.filesClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
 		defer cancel()
-		reply, err := runFilesOperation(ctx, client, doc.target, filesOperation{Op: "save", Path: doc.path, Text: doc.text, Revision: doc.revision})
+		reply, err := source.files.Save(ctx, source.ref, rel, doc.text, doc.revision)
 		a.submit(func() { a.applyFilesSave(doc, reply, err) })
 	}()
 }
 
-func (a *App) applyFilesSave(doc filesDocument, reply filesReply, err error) {
+func (a *App) applyFilesSave(doc filesDocument, reply host.FilesSaveResult, err error) {
 	w := &a.files.workspace
 	// Completion belongs to the captured document, never the current run.
 	if w.document.target != doc.target || w.document.path != doc.path || w.document.revision != doc.revision {

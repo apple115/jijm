@@ -92,6 +92,44 @@ func TestServerServesHostDomains(t *testing.T) {
 	if read.Text != "# hello\n" || read.Path != "README.md" {
 		t.Fatalf("read = %+v", read)
 	}
+	if read.Revision == "" {
+		t.Fatal("the read carried no revision, so the wire cannot save")
+	}
+
+	// The host's own write: the revision checked by the read is the one the
+	// save must present, and the file changes on the host's disk.
+	resp = client.request(t, "files.save", map[string]any{
+		"project_id": "proj-1", "path": "README.md", "text": "# saved\n", "revision": read.Revision,
+	})
+	if !resp.OK {
+		t.Fatalf("files.save failed: %+v", resp.Error)
+	}
+	var saved FilesSaveResult
+	if err := json.Unmarshal(resp.Result, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Revision == "" || saved.Revision == read.Revision {
+		t.Fatalf("saved revision = %q", saved.Revision)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(root, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(onDisk) != "# saved\n" {
+		t.Fatalf("disk = %q", onDisk)
+	}
+	stale := client.request(t, "files.save", map[string]any{
+		"project_id": "proj-1", "path": "README.md", "text": "stale\n", "revision": read.Revision,
+	})
+	if stale.OK || stale.Error == nil || !strings.Contains(stale.Error.Message, "冲突") {
+		t.Fatalf("stale files.save = %+v, want the conflict text", stale)
+	}
+	escape := client.request(t, "files.save", map[string]any{
+		"project_id": "proj-1", "path": "../outside.txt", "text": "x", "revision": "rev",
+	})
+	if escape.OK || escape.Error == nil || escape.Error.Code != "bad_request" {
+		t.Fatalf("escaping files.save = %+v, want bad_request", escape)
+	}
 
 	// A directory answers the wire's file_not_regular code, which the client
 	// turns into a listing instead of an error.
@@ -137,8 +175,8 @@ func TestFilesUnsupportedWithoutHostOrFixture(t *testing.T) {
 	fake := newFakeBackend()
 	srv, device, certPEM := newTestServerWith(t, noFilesBackend{fake})
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
-	for _, method := range []string{"files.list", "files.read"} {
-		resp := client.request(t, method, map[string]any{"project_id": "proj-1", "path": "a.go", "dir": ""})
+	for _, method := range []string{"files.list", "files.read", "files.save"} {
+		resp := client.request(t, method, map[string]any{"project_id": "proj-1", "path": "a.go", "dir": "", "text": "x", "revision": "rev"})
 		if resp.OK || resp.Error == nil || resp.Error.Code != "unsupported" {
 			t.Fatalf("%s = %+v, want unsupported", method, resp)
 		}

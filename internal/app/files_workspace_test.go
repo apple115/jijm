@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 // This fake executes only the Files helper, only against a test temp directory.
@@ -209,18 +210,18 @@ func TestFilesDirtyNavigationAndAsyncSaveIsolation(t *testing.T) {
 		t.Fatal("switch lost dirty draft")
 	}
 	w.saving = true
-	a.applyFilesSave(doc, filesReply{}, errors.New("external conflict"))
+	a.applyFilesSave(doc, host.FilesSaveResult{}, errors.New("external conflict"))
 	if !w.dirty() || w.saveErr == "" || w.next == nil {
 		t.Fatal("failed save lost draft or navigation")
 	}
 	w.saving = true
-	a.applyFilesSave(doc, filesReply{Revision: "rev-2"}, nil)
+	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "rev-2"}, nil)
 	if a.files.req.target != target || w.dirty() {
 		t.Fatal("successful save did not continue navigation")
 	}
 	w.document = filesDocument{target: target, path: "/different/new", text: "new", original: "new", revision: "new-rev"}
 	w.saving = true
-	a.applyFilesSave(doc, filesReply{Revision: "late-reply"}, nil)
+	a.applyFilesSave(doc, host.FilesSaveResult{Revision: "late-reply"}, nil)
 	if w.document.revision != "new-rev" || !w.saving {
 		t.Fatal("stale save applied to another document")
 	}

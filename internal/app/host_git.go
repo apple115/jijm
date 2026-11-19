@@ -149,8 +149,9 @@ func (a *App) gitTargetCurrent(runID string) bool {
 }
 
 // gitCanWrite is the capability gate every write entry point asks. The local
-// host writes; this version's remote host cannot, so a remote tab can never
-// stage, commit, push or review into a repository on this machine.
+// host writes; a remote host writes when its hello announced the write
+// version, so an older host keeps its read-only badge and none of its rows
+// offer an action that would fail.
 func (a *App) gitCanWrite() bool {
 	if !a.chatIsRemote(a.active()) {
 		return true
@@ -160,6 +161,48 @@ func (a *App) gitCanWrite() bool {
 		return false
 	}
 	return a.remoteHost(target).Git().CanWrite()
+}
+
+// gitWriteTarget is the target one write runs on. A local panel uses the
+// same target its reads follow; a remote panel's write names the request its
+// repository discovery installed, which carries the host's repository root.
+func (a *App) gitWriteTarget() (gitRequest, bool) {
+	if !a.chatIsRemote(a.active()) {
+		return a.gitTarget()
+	}
+	target := a.git.req
+	panel, ok := a.remoteGitPanelTarget()
+	if !ok || target.runID != remoteGitRunID(panel) {
+		return gitRequest{}, false
+	}
+	return target, true
+}
+
+// gitCanReview reports whether Review may open for the panel's target.
+// Review captures its snapshot with git commands through this app's own hc
+// client and keeps it in this machine's cache; a paired host has neither the
+// snapshot RPC nor this machine's caller, so its panel never offers it.
+func (a *App) gitCanReview() bool {
+	return !a.chatIsRemote(a.active())
+}
+
+// runRemoteGitWrite sends one write to the active remote host and returns
+// the text a failure shows: the wire's error, or git's own refusal as the
+// host reported it. An empty string means the write succeeded.
+func (a *App) runRemoteGitWrite(ctx context.Context, target gitRequest, op host.WriteOp) string {
+	panel, ok := a.remoteGitPanelTarget()
+	if !ok || panel.link.State() != remoteChatOnline {
+		return "远端 host 未连接"
+	}
+	res, err := a.remoteHost(panel).Git().Write(ctx, host.ProjectRef{
+		ProjectID: panel.projectID,
+		Machine:   panel.host,
+		Cwd:       target.cwd,
+	}, target.repo, op)
+	if err != nil {
+		return err.Error()
+	}
+	return res.Error
 }
 
 // gitHostOnline reports that the active remote chat's link is live.

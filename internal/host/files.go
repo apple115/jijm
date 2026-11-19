@@ -3,6 +3,7 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -53,14 +54,23 @@ const FilesTimeout = 20 * time.Second
 // DirList names no project: it browses the host's own filesystem for the
 // project picker, whose choice is where a project will live.
 //
-// CanWrite gates every mutating entry point. This version's remote hosts
-// answer false, so a remote Files tab can never save into a file on this
-// machine.
+// Save writes one existing file's text through the same safety rules the read
+// uses: the revision must match the bytes the editor opened, and the write
+// replaces the file through a temporary file. CanWrite gates it: a host below
+// the write version answers false, so its Files tab can never save into a
+// file on this machine.
 type Files interface {
 	List(ctx context.Context, project ProjectRef, dir string) (FilesListResult, error)
 	Read(ctx context.Context, project ProjectRef, path string) (FilesReadResult, error)
+	Save(ctx context.Context, project ProjectRef, path, text, revision string) (FilesSaveResult, error)
 	DirList(ctx context.Context, path string) (DirListResult, error)
 	CanWrite() bool
+}
+
+// FilesSaveResult is one save's answer. Revision identifies the bytes now on
+// disk, so the editor can save again without another read.
+type FilesSaveResult struct {
+	Revision string `json:"revision"`
 }
 
 // FilesListResult is one directory's listing. Path echoes the requested
@@ -104,8 +114,8 @@ type DirListResult struct {
 // case Text is empty. Truncated says the text was cut at MaxFilesReadBytes.
 //
 // Revision identifies the exact bytes read, so a save can refuse a file that
-// changed underneath the editor. A remote host leaves it empty: this
-// version's wire carries no write.
+// changed underneath the editor. An empty revision means the file is not
+// editable right now (a large, binary, linked or not-owned file).
 //
 // Image says the host read picture bytes; Data holds them. A remote host does
 // not send bytes, so a remote image keeps the binary placeholder. ImageErr
@@ -117,7 +127,7 @@ type FilesReadResult struct {
 	Binary    bool   `json:"binary"`
 	Truncated bool   `json:"truncated"`
 	Text      string `json:"text"`
-	Revision  string `json:"-"`
+	Revision  string `json:"revision,omitempty"`
 	Image     bool   `json:"-"`
 	Data      []byte `json:"-"`
 	ImageErr  string `json:"-"`
@@ -410,6 +420,183 @@ func readFilesHelper(ctx context.Context, runner FilesRunner, on, root, abs, rel
 	}, nil
 }
 
+// Save writes one existing file's text on this machine or on a machine.exec
+// target. A helper-backed target runs the file helper's save, exactly as the
+// desktop Files tab always has; a host without a runner writes its own disk
+// with the same checks the helper makes.
+func (f localFiles) Save(ctx context.Context, project ProjectRef, path, text, revision string) (FilesSaveResult, error) {
+	rel, err := FilesRelPath(path)
+	if err != nil || rel == "" {
+		return FilesSaveResult{}, ErrFileInvalid
+	}
+	data := []byte(text)
+	if len(data) > FilesEditLimit || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return FilesSaveResult{}, errFilesSaveContent
+	}
+	target, err := f.host.filesTarget(ctx, project)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	abs := filepath.Join(target.Cwd, filepath.FromSlash(rel))
+	if f.host.files != nil {
+		reply, err := RunFilesOperation(ctx, f.host.files, target.On, target.Cwd, FilesTimeout,
+			FilesOperation{Op: "save", Path: abs, Text: text, Revision: revision})
+		if err != nil {
+			return FilesSaveResult{}, err
+		}
+		return FilesSaveResult{Revision: reply.Revision}, nil
+	}
+	return saveFilesOS(target.Cwd, rel, data, revision)
+}
+
+// The save failures a person reads, in the file helper's own words so a
+// target with a runner and one without answer the same way.
+var (
+	errFilesSaveContent  = errors.New("编辑内容超过 128 KiB 或包含 NUL")
+	errFilesSaveConflict = errors.New("外部修改冲突：原文件已变化，请保留草稿或丢弃后重新打开")
+	errFilesSaveSymlink  = errors.New("符号链接仅支持目录浏览，不支持文本编辑")
+	errFilesSaveRegular  = errors.New("仅支持普通文件")
+	errFilesSaveHardlink = errors.New("硬链接文件为只读")
+	errFilesSaveOwned    = errors.New("仅支持当前用户拥有且可写的文件")
+	errFilesSaveRaced    = errors.New("保存后文件再次变化，请重新打开核对")
+)
+
+// saveFilesOS writes one file of this process's own filesystem. The file must
+// still be the one the editor read (same revision), the new bytes go to a
+// temporary file in the same directory, and the replacement is a rename, so a
+// reader never sees a half-written file.
+func saveFilesOS(root, rel string, data []byte, revision string) (FilesSaveResult, error) {
+	joined := filepath.Join(root, filepath.FromSlash(rel))
+	link, err := os.Lstat(joined)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	if link.Mode()&os.ModeSymlink != 0 {
+		return FilesSaveResult{}, errFilesSaveSymlink
+	}
+	real, err := filesRealPath(root, rel)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return FilesSaveResult{}, errFilesSaveRegular
+	}
+	st, ok := filesStatOf(info)
+	if !ok {
+		return FilesSaveResult{}, errFilesSaveOwned
+	}
+	if st.nlink != 1 {
+		return FilesSaveResult{}, errFilesSaveHardlink
+	}
+	if st.uid != uint32(os.Geteuid()) || !filesWritable(real) {
+		return FilesSaveResult{}, errFilesSaveOwned
+	}
+	old, err := os.ReadFile(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	if len(old) > FilesEditLimit || revision == "" || info.Size() > FilesEditLimit ||
+		filesRevision(st, old) != revision {
+		return FilesSaveResult{}, errFilesSaveConflict
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(real), ".jijm-save-")
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	tmpPath := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		_ = tmp.Close()
+		return FilesSaveResult{}, err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return FilesSaveResult{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return FilesSaveResult{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return FilesSaveResult{}, err
+	}
+	// The file must still be the one the editor opened when the replacement
+	// lands, exactly as the helper re-checks.
+	nowInfo, err := os.Stat(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	now, err := os.ReadFile(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	nowSt, ok := filesStatOf(nowInfo)
+	if !ok || filesRevision(nowSt, now) != revision {
+		return FilesSaveResult{}, errFilesSaveConflict
+	}
+	if err := os.Rename(tmpPath, real); err != nil {
+		return FilesSaveResult{}, err
+	}
+	renamed = true
+	after, err := os.ReadFile(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	if !bytes.Equal(after, data) {
+		return FilesSaveResult{}, errFilesSaveRaced
+	}
+	afterInfo, err := os.Stat(real)
+	if err != nil {
+		return FilesSaveResult{}, err
+	}
+	afterSt, ok := filesStatOf(afterInfo)
+	if !ok {
+		return FilesSaveResult{}, errFilesSaveOwned
+	}
+	return FilesSaveResult{Revision: filesRevision(afterSt, after)}, nil
+}
+
+// filesRevision identifies one exact file state. The format is the host's
+// own, shared by every read and save on this process, exactly as the helper's
+// format is shared on a target with a runner; it is never compared across
+// hosts.
+func filesRevision(st filesStat, data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%d:%d:%d:%d:%d:%d:%d:%x",
+		st.dev, st.ino, st.mtimeNS, st.ctimeNS, st.size, st.mode, st.nlink, sum)
+}
+
+// filesWritable reports whether this user may write the file. Opening it for
+// writing without truncation is the check the kernel already makes for the
+// eventual save.
+func filesWritable(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// filesStat is the identity a revision records: the fields the file helper's
+// revision uses, so a save can tell "the file the editor opened" from "the
+// file now".
+type filesStat struct {
+	dev, ino, mtimeNS, ctimeNS, size int64
+	uid                              uint32
+	nlink                            uint64
+	mode                             uint32
+}
+
 // readFilesOS reads one file of this process's own filesystem with the wire's
 // limits.
 func readFilesOS(root, rel string) (FilesReadResult, error) {
@@ -459,6 +646,15 @@ func readFilesOS(root, rel string) (FilesReadResult, error) {
 		data = filesRuneCut(data)
 	}
 	result.Text = string(data)
+	// A save needs the revision of the exact bytes the editor will show. A
+	// large, linked or foreign file is readable but never a save target, and
+	// carries none.
+	if !truncated && info.Size() <= FilesEditLimit {
+		if st, ok := filesStatOf(info); ok && st.nlink == 1 &&
+			st.uid == uint32(os.Geteuid()) && filesWritable(real) {
+			result.Revision = filesRevision(st, data)
+		}
+	}
 	return result, nil
 }
 

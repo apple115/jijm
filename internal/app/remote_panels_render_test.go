@@ -49,10 +49,13 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 			return a.git.data.Status.Branch == "feat/remote-panels"
 		})
 		tt := f.inspectorTester()
-		for _, want := range []string{"远端只读", "feat/remote-panels", "src/app.go", "docs/panels.md"} {
+		for _, want := range []string{"feat/remote-panels", "src/app.go", "docs/panels.md"} {
 			if !tt.HasText(want) {
 				t.Fatalf("the rendered remote Git panel does not show %q: %q", want, tt.Texts())
 			}
+		}
+		if tt.HasText("远端只读") {
+			t.Fatalf("a write-capable host's Git panel is still marked read-only: %q", tt.Texts())
 		}
 		assertNoOfflinePlaceholder(t, tt)
 		captureRenderEvidence(t, outDir, "remote-git.png", tt)
@@ -77,10 +80,13 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 			return len(a.files.data.entries) == 4
 		})
 		tt := f.inspectorTester()
-		for _, want := range []string{"远端只读", "src", "README.md", "go.mod"} {
+		for _, want := range []string{"src", "README.md", "go.mod"} {
 			if !tt.HasText(want) {
 				t.Fatalf("the rendered remote Files panel does not show %q: %q", want, tt.Texts())
 			}
+		}
+		if tt.HasText("远端只读") {
+			t.Fatalf("a write-capable host's Files panel is still marked read-only: %q", tt.Texts())
 		}
 		assertNoOfflinePlaceholder(t, tt)
 		captureRenderEvidence(t, outDir, "remote-files.png", tt)

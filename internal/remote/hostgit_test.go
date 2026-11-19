@@ -10,11 +10,15 @@ import (
 	"jijm/internal/host"
 )
 
-// hostGitRunner answers the commands the host's Git implementation issues.
-type hostGitRunner struct{}
+// hostGitRunner answers the commands the host's Git implementation issues,
+// and records each one so a write's argv can be pinned.
+type hostGitRunner struct {
+	calls []string
+}
 
-func (hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (git.Result, error) {
+func (r *hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (git.Result, error) {
 	line := strings.Join(argv, " ")
+	r.calls = append(r.calls, line)
 	switch {
 	case strings.Contains(line, " status "):
 		return git.Result{Stdout: "## main\x00 M src/app.go\x00"}, nil
@@ -30,6 +34,8 @@ func (hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (git.
 		return git.Result{Stdout: "diff --git a/src/app.go b/src/app.go\n--- a/src/app.go\n+++ b/src/app.go\n@@ -1 +1 @@\n-old\n+new\n"}, nil
 	case strings.Contains(line, "rev-parse --show-toplevel"):
 		return git.Result{Stdout: cwd + "\n"}, nil
+	case strings.Contains(line, " add -A "), strings.Contains(line, " commit -m "):
+		return git.Result{}, nil
 	case strings.HasPrefix(line, "ls "):
 		return git.Result{Stdout: ".git\n"}, nil
 	default:
@@ -37,12 +43,21 @@ func (hostGitRunner) Exec(_ context.Context, _, cwd string, argv []string) (git.
 	}
 }
 
+// last is the newest command the runner answered.
+func (r *hostGitRunner) last() string {
+	if len(r.calls) == 0 {
+		return ""
+	}
+	return r.calls[len(r.calls)-1]
+}
+
 // hostGitTestBackend is the live-link fixture plus the shared Git host, the
 // way the desktop App serves production reads. Embedding keeps every other
 // Backend method answering as the fixture always did.
 type hostGitTestBackend struct {
 	*fakeBackend
-	local *host.LocalHost
+	local  *host.LocalHost
+	runner *hostGitRunner
 }
 
 func (b *hostGitTestBackend) Host() host.Host { return b.local }
@@ -50,9 +65,10 @@ func (b *hostGitTestBackend) Host() host.Host { return b.local }
 // newHostGitBackend wires one LocalHost whose resolver names /work, so no
 // project list is needed on the test machine.
 func newHostGitBackend() *hostGitTestBackend {
-	runner := hostGitRunner{}
+	runner := &hostGitRunner{}
 	return &hostGitTestBackend{
 		fakeBackend: newFakeBackend(),
+		runner:      runner,
 		local: host.NewLocalHost("test", nil, func(context.Context, host.ProjectRef) (host.Target, error) {
 			return host.Target{Cwd: "/work", Runner: runner}, nil
 		}, host.Caps{}),
@@ -159,6 +175,38 @@ func TestServerServesHostGitTable(t *testing.T) {
 	if treeDiff.Work.Text == "" {
 		t.Fatalf("worktree diff = %+v", treeDiff)
 	}
+
+	write := client.request(t, "git.write", map[string]any{
+		"project_id": "proj-1",
+		"op":         map[string]any{"kind": "stage", "path": "src/app.go"},
+	})
+	if !write.OK {
+		t.Fatalf("git.write failed: %+v", write.Error)
+	}
+	var writeResult host.WriteResult
+	if err := json.Unmarshal(write.Result, &writeResult); err != nil {
+		t.Fatal(err)
+	}
+	if writeResult.Error != "" {
+		t.Fatalf("write result = %+v", writeResult)
+	}
+	if last := backend.runner.last(); !strings.Contains(last, " add -A -- src/app.go") {
+		t.Fatalf("git.write ran %q", last)
+	}
+
+	// A path that escapes the project is refused before git runs, exactly as
+	// the read side refuses it.
+	before := len(backend.runner.calls)
+	escape := client.request(t, "git.write", map[string]any{
+		"project_id": "proj-1",
+		"op":         map[string]any{"kind": "stage", "path": "../etc/passwd"},
+	})
+	if escape.OK || escape.Error == nil || escape.Error.Code != "bad_request" {
+		t.Fatalf("escaping git.write = %+v, want bad_request", escape)
+	}
+	if len(backend.runner.calls) != before {
+		t.Fatalf("a refused write ran %q", backend.runner.calls[before:])
+	}
 }
 
 // TestHostGitTableCoversTheDomain fails when a host method gains no table
@@ -166,8 +214,8 @@ func TestServerServesHostGitTable(t *testing.T) {
 func TestHostGitTableCoversTheDomain(t *testing.T) {
 	for _, method := range []string{
 		"git.repos", "git.status", "git.worktrees", "git.branches",
-		"git.diff", "git.commit", "git.worktree",
-		"files.list", "files.read", "dir.list", "github.snapshot",
+		"git.diff", "git.commit", "git.worktree", "git.write",
+		"files.list", "files.read", "files.save", "dir.list", "github.snapshot",
 	} {
 		if hostMethods[method] == nil {
 			t.Errorf("host table has no %s handler", method)

@@ -40,6 +40,11 @@ func (l *wireLink) Call(ctx context.Context, method string, params, result any) 
 	case "files.read":
 		file, _ := p["path"].(string)
 		out, err = l.local.Files().Read(ctx, ref, file)
+	case "files.save":
+		file, _ := p["path"].(string)
+		text, _ := p["text"].(string)
+		revision, _ := p["revision"].(string)
+		out, err = l.local.Files().Save(ctx, ref, file, text, revision)
 	case "dir.list":
 		dir, _ := p["path"].(string)
 		out, err = l.local.Files().DirList(ctx, dir)
@@ -79,6 +84,8 @@ func (f *fixtureFiles) Exec(_ context.Context, on, _ string, argv []string, inpu
 		switch op.Op {
 		case "read":
 			return FilesCommand{Code: code(0), Stdout: `{"text":"# hello\n","size":8,"revision":"rev-1"}`}, nil
+		case "save":
+			return FilesCommand{Code: code(0), Stdout: `{"revision":"rev-2"}`}, nil
 		}
 		return FilesCommand{Code: code(1), Stderr: "unexpected op " + op.Op}, nil
 	}
@@ -135,8 +142,8 @@ func TestLocalAndRemoteFilesAgree(t *testing.T) {
 	if localRead.Revision == "" {
 		t.Fatal("the local read has no revision, so a save would be refused")
 	}
-	if remoteRead.Revision != "" {
-		t.Fatalf("a remote read carried a revision %q", remoteRead.Revision)
+	if remoteRead.Revision != localRead.Revision {
+		t.Fatalf("remote revision = %q, want the local read's %q", remoteRead.Revision, localRead.Revision)
 	}
 	if got := link.calls; len(got) != 2 || got[0] != "files.list" || got[1] != "files.read" {
 		t.Fatalf("wire calls = %q", got)
@@ -209,13 +216,14 @@ func TestFilesPathsStayInsideTheProject(t *testing.T) {
 	}
 }
 
-// TestRemoteHostFilesCannotWrite pins the Files write gate: the remote domain
-// never reports write access, while the local one does.
+// TestRemoteHostFilesCannotWrite pins the Files write gate for a host that
+// predates the write RPCs: its Files domain stays read-only, while the local
+// one writes.
 func TestRemoteHostFilesCannotWrite(t *testing.T) {
 	local := NewLocalHost("local", nil, nil, Caps{}).WithFiles(&fixtureFiles{})
-	remote := NewRemoteHost("box", &wireLink{local: local}, Caps{Version: HostAPIVersion, Domains: DomainsAll})
-	if remote.Files().CanWrite() {
-		t.Fatal("remote Files domain reports CanWrite true")
+	old := NewRemoteHost("box", &wireLink{local: local}, Caps{Version: HostWriteAPIVersion - 1, Domains: DomainsAll})
+	if old.Files().CanWrite() {
+		t.Fatal("a host below the write version reports Files CanWrite true")
 	}
 	if !local.Files().CanWrite() {
 		t.Fatal("local Files domain reports CanWrite false")

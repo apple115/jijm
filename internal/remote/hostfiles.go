@@ -58,6 +58,35 @@ func hostFilesRead(c *conn, h host.Host, req request) {
 	}()
 }
 
+// hostFilesSave serves files.save: one project-relative file's text, written
+// only when the revision matches the bytes the panel read.
+func hostFilesSave(c *conn, h host.Host, req request) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+		Path      string `json:"path"`
+		Text      string `json:"text"`
+		Revision  string `json:"revision"`
+	}
+	if err := decodeParams(req.Params, &params); err != nil || params.ProjectID == "" {
+		c.respondError(req.ID, "bad_request", "project_id required")
+		return
+	}
+	if params.Path == "" {
+		c.respondError(req.ID, "bad_request", "path required")
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), host.FilesTimeout)
+		defer cancel()
+		result, err := h.Files().Save(ctx, host.ProjectRef{ProjectID: params.ProjectID}, params.Path, params.Text, params.Revision)
+		if err != nil {
+			c.respondError(req.ID, errorCode(err), err.Error())
+			return
+		}
+		c.respond(req.ID, result)
+	}()
+}
+
 // hostDirList serves dir.list: one directory of the host's own filesystem for
 // a client choosing where a project will live.
 func hostDirList(c *conn, h host.Host, req request) {
