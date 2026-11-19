@@ -609,6 +609,41 @@ func TestStoreFallsBackToBackup(t *testing.T) {
 	}
 }
 
+// TestStoreWorkspaceSnapshotRestoresRowIDs checks the snapshot file path: a
+// workspace loaded from disk must carry its map keys as the row ids.
+func TestStoreWorkspaceSnapshotRestoresRowIDs(t *testing.T) {
+	s, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorkspace("ws", 1000)
+	for _, op := range []Op{
+		mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{"id": "p1", "name": "one"}),
+		mustOp(t, "workspace", "a", 2, HLC{MS: 101}, "chat.upsert", map[string]any{"id": "c1", "title": "chat"}),
+		mustOp(t, "workspace", "a", 3, HLC{MS: 102}, "host.upsert", map[string]any{"id": "h1", "name": "host"}),
+	} {
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(%s): %v", op.Type, err)
+		}
+	}
+	if err := s.SaveWorkspace(w); err != nil {
+		t.Fatalf("SaveWorkspace: %v", err)
+	}
+	loaded, err := s.LoadWorkspace()
+	if err != nil {
+		t.Fatalf("LoadWorkspace: %v", err)
+	}
+	if got := loaded.Projects["p1"]; got == nil || got.ID != "p1" {
+		t.Fatalf("project after load = %+v, want id p1", got)
+	}
+	if got := loaded.Chats["c1"]; got == nil || got.ID != "c1" {
+		t.Fatalf("chat after load = %+v, want id c1", got)
+	}
+	if got := loaded.Hosts["h1"]; got == nil || got.ID != "h1" {
+		t.Fatalf("host after load = %+v, want id h1", got)
+	}
+}
+
 func mustOp(t *testing.T, doc, device string, seq uint64, hlc HLC, typ string, payload any) Op {
 	t.Helper()
 	op, err := NewOp(doc, device, seq, hlc, typ, payload)

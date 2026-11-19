@@ -127,6 +127,41 @@ func hostOpsNamed(t *testing.T, dir, name string) int {
 	return n
 }
 
+// TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend checks an invalid payload
+// never reaches the op log: appendWorkspaceOpLocked must validate before it
+// appends, while a legal op still appends and applies.
+func TestAppendWorkspaceOpRejectsInvalidOpBeforeAppend(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	before := len(readWorkspaceOpsFile(t, dir))
+
+	svc.mu.Lock()
+	err := svc.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{})
+	svc.mu.Unlock()
+	if err == nil {
+		t.Fatal("an empty project.upsert id was accepted")
+	}
+	if after := len(readWorkspaceOpsFile(t, dir)); after != before {
+		t.Fatalf("invalid op reached the log: %d -> %d lines", before, after)
+	}
+
+	svc.mu.Lock()
+	err = svc.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{ID: "p1"})
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("valid project.upsert: %v", err)
+	}
+	if after := len(readWorkspaceOpsFile(t, dir)); after != before+1 {
+		t.Fatalf("valid op lines = %d, want %d", after, before+1)
+	}
+	svc.mu.Lock()
+	project := svc.workspace.Projects["p1"]
+	svc.mu.Unlock()
+	if project == nil {
+		t.Fatal("valid project.upsert was not applied")
+	}
+}
+
 func isLowerHex(s string, n int) bool {
 	if len(s) != n {
 		return false

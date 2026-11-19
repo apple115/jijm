@@ -1108,12 +1108,13 @@ func (s *localDocsService) UpdateProjectBot(bot Bot) (Bot, error) {
 		s.mu.Unlock()
 		return Bot{}, errLocalDocsClosed
 	}
-	project := s.workspace.Projects[bot.ProjectID]
+	projectID := bot.ProjectID
+	project := s.workspace.Projects[projectID]
 	if project == nil || project.Deleted {
 		s.mu.Unlock()
 		return Bot{}, ErrBotProjectMissing
 	}
-	existing, _ := normalizeProjectBots(project.ID,
+	existing, _ := normalizeProjectBots(projectID,
 		botsFromDocRecords(project.Bots), botFromDocRecord(project.Bot))
 	index := -1
 	key := bot.Key()
@@ -1130,11 +1131,11 @@ func (s *localDocsService) UpdateProjectBot(bot Bot) (Bot, error) {
 	if existing[index].Created != 0 {
 		bot.Created = existing[index].Created
 	}
-	bot.ProjectID = project.ID
-	if bot.Key() == project.ID {
+	bot.ProjectID = projectID
+	if bot.Key() == projectID {
 		// A primary write stores its explicit id, so a legacy record gains
 		// one the first time it is written.
-		bot.ID = project.ID
+		bot.ID = projectID
 	}
 	wrote := false
 	var err error
@@ -1142,7 +1143,7 @@ func (s *localDocsService) UpdateProjectBot(bot Bot) (Bot, error) {
 		next := append([]Bot(nil), existing...)
 		next[index] = bot.Clone()
 		err = s.appendWorkspaceOpLocked("project.upsert", localProjectUpsert{
-			ID:   bot.ProjectID,
+			ID:   projectID,
 			Bots: botDocRecords(next),
 		})
 		if err == nil {
@@ -1893,6 +1894,9 @@ func (s *localDocsService) appendWorkspaceOpLocked(typ string, payload any) erro
 	seq := s.workspace.VV[s.deviceID] + 1
 	op, err := doc.NewOp("workspace", s.deviceID, seq, s.nextHLC(), typ, payload)
 	if err != nil {
+		return err
+	}
+	if err := doc.ValidateWorkspaceOp(op); err != nil {
 		return err
 	}
 	if err := s.store.AppendWorkspaceOp(op); err != nil {

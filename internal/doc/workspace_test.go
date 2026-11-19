@@ -309,6 +309,57 @@ func TestWorkspaceSnapshotKeepsProjectMachine(t *testing.T) {
 	}
 }
 
+// TestWorkspaceSnapshotRestoresRowIDs pins the snapshot row identity: the JSON
+// carries each id only as its map key, so decoding must write the key back into
+// the row.
+func TestWorkspaceSnapshotRestoresRowIDs(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	for _, op := range []Op{
+		mustOp(t, "workspace", "a", 1, HLC{MS: 100}, "project.upsert", map[string]any{"id": "p1", "name": "one"}),
+		mustOp(t, "workspace", "a", 2, HLC{MS: 101}, "chat.upsert", map[string]any{"id": "c1", "title": "chat"}),
+		mustOp(t, "workspace", "a", 3, HLC{MS: 102}, "host.upsert", map[string]any{"id": "h1", "name": "host"}),
+	} {
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(%s): %v", op.Type, err)
+		}
+	}
+
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	var loaded Workspace
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if got := loaded.Projects["p1"]; got == nil || got.ID != "p1" {
+		t.Fatalf("project after round trip = %+v, want id p1", got)
+	}
+	if got := loaded.Chats["c1"]; got == nil || got.ID != "c1" {
+		t.Fatalf("chat after round trip = %+v, want id c1", got)
+	}
+	if got := loaded.Hosts["h1"]; got == nil || got.ID != "h1" {
+		t.Fatalf("host after round trip = %+v, want id h1", got)
+	}
+}
+
+// TestWorkspaceUnmarshalDropsNilRows checks the decoded snapshot is safe to
+// apply into: a null row is dropped instead of leaving a nil pointer, and the
+// row field stamps are initialized.
+func TestWorkspaceUnmarshalDropsNilRows(t *testing.T) {
+	var w Workspace
+	const raw = `{"schema":1,"projects":{"p1":{"name":"one"},"gone":null},"chats":{},"hosts":{}}`
+	if err := json.Unmarshal([]byte(raw), &w); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if _, ok := w.Projects["gone"]; ok {
+		t.Fatal("a null project row survived the decode")
+	}
+	if got := w.Projects["p1"]; got == nil || got.Fields == nil {
+		t.Fatalf("project after decode = %+v, want initialized fields", got)
+	}
+}
+
 // TestWorkspaceBotsUpsert pins the multi-bot row shape: a legacy `bot` write
 // still lands, a `bots` write replaces the whole list and clears the legacy
 // alias in the same op, an upsert without `bots` leaves the list alone, and an

@@ -433,7 +433,7 @@ func (s *localDocsService) syncImportWorkspaceLocked(data json.RawMessage) ([]st
 		return nil, fmt.Errorf("%w: workspace snapshot %v, local %v",
 			ErrSyncSnapshotStale, snapshot.VV, s.workspace.VV)
 	}
-	normalizeSyncWorkspace(&snapshot)
+	doc.NormalizeWorkspace(&snapshot)
 	for _, op := range s.workspace.PendingOps() {
 		if err := snapshot.Apply(op); err != nil {
 			return nil, fmt.Errorf("app: replay pending workspace op %s/%d: %w", op.Device, op.Seq, err)
@@ -495,54 +495,6 @@ func (s *localDocsService) syncImportChatLocked(chatID string, data json.RawMess
 	s.registerChatDocLocked(chatID, &snapshot)
 	s.evictChatDocsLocked()
 	return nil
-}
-
-// normalizeSyncWorkspace restores the map keys the snapshot JSON omits and
-// makes the maps writable, so a later op cannot panic on a nil map or a nil
-// row decoded from an incomplete snapshot.
-func normalizeSyncWorkspace(w *doc.Workspace) {
-	if w.Projects == nil {
-		w.Projects = make(map[string]*doc.Project)
-	}
-	if w.Chats == nil {
-		w.Chats = make(map[string]*doc.ChatMeta)
-	}
-	if w.Hosts == nil {
-		w.Hosts = make(map[string]*doc.Host)
-	}
-	if w.VV == nil {
-		w.VV = doc.VV{}
-	}
-	for id, project := range w.Projects {
-		if project == nil {
-			delete(w.Projects, id)
-			continue
-		}
-		project.ID = id
-		if project.Fields == nil {
-			project.Fields = make(map[string]doc.Stamp)
-		}
-	}
-	for id, chat := range w.Chats {
-		if chat == nil {
-			delete(w.Chats, id)
-			continue
-		}
-		chat.ID = id
-		if chat.Fields == nil {
-			chat.Fields = make(map[string]doc.Stamp)
-		}
-	}
-	for id, host := range w.Hosts {
-		if host == nil {
-			delete(w.Hosts, id)
-			continue
-		}
-		host.ID = id
-		if host.Fields == nil {
-			host.Fields = make(map[string]doc.Stamp)
-		}
-	}
 }
 
 func normalizeSyncChat(c *doc.ChatDoc) {

@@ -106,6 +106,70 @@ func NewWorkspace(id string, createdAt int64) *Workspace {
 	}
 }
 
+// UnmarshalJSON decodes a workspace snapshot. The JSON keeps each row id only
+// as its map key, so the id is written back into the row; the maps, the
+// version vector and each row's field stamps are made writable too, and nil
+// rows are dropped so a later apply cannot dereference one.
+func (w *Workspace) UnmarshalJSON(data []byte) error {
+	// The alias keeps this method off the decode path, so the plain struct
+	// shape is what encoding/json fills.
+	type workspaceAlias Workspace
+	var decoded workspaceAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*w = Workspace(decoded)
+	NormalizeWorkspace(w)
+	return nil
+}
+
+// NormalizeWorkspace restores the row ids the snapshot JSON keeps only as map
+// keys and makes the document writable after a decode.
+func NormalizeWorkspace(w *Workspace) {
+	if w.Projects == nil {
+		w.Projects = make(map[string]*Project)
+	}
+	if w.Chats == nil {
+		w.Chats = make(map[string]*ChatMeta)
+	}
+	if w.Hosts == nil {
+		w.Hosts = make(map[string]*Host)
+	}
+	if w.VV == nil {
+		w.VV = VV{}
+	}
+	for id, project := range w.Projects {
+		if project == nil {
+			delete(w.Projects, id)
+			continue
+		}
+		project.ID = id
+		if project.Fields == nil {
+			project.Fields = make(map[string]Stamp)
+		}
+	}
+	for id, chat := range w.Chats {
+		if chat == nil {
+			delete(w.Chats, id)
+			continue
+		}
+		chat.ID = id
+		if chat.Fields == nil {
+			chat.Fields = make(map[string]Stamp)
+		}
+	}
+	for id, host := range w.Hosts {
+		if host == nil {
+			delete(w.Hosts, id)
+			continue
+		}
+		host.ID = id
+		if host.Fields == nil {
+			host.Fields = make(map[string]Stamp)
+		}
+	}
+}
+
 // Snapshot returns a copy of the materialized state without the pending
 // out-of-order buffer.
 func (w *Workspace) Snapshot() Workspace {
@@ -160,7 +224,7 @@ type upsertPayload struct {
 	// project's list alone"; a non-nil pointer replaces it, and an empty list
 	// means the project has no bots. A bots write clears the legacy Bot in
 	// the same op.
-	Bots       *[]Bot `json:"bots,omitempty"`
+	Bots       *[]Bot  `json:"bots,omitempty"`
 	Kind       *string `json:"kind"`
 	LastSeenMS *int64  `json:"last_seen_ms"`
 }
@@ -176,49 +240,52 @@ func decodeUpsert(op Op) (upsertPayload, error) {
 	return p, nil
 }
 
-func (w *Workspace) applyOne(op Op) error {
+// ValidateWorkspaceOp reports whether one workspace op carries the payload its
+// type requires. It only reads the payload; it never mutates a workspace.
+func ValidateWorkspaceOp(op Op) error {
+	_, err := decodeWorkspaceOp(op)
+	return err
+}
+
+// decodeWorkspaceOp decodes the payload one workspace op type requires. Apply
+// and ValidateWorkspaceOp share it, so an op accepted at append time is the
+// same shape a replay accepts.
+func decodeWorkspaceOp(op Op) (upsertPayload, error) {
 	switch op.Type {
-	case "project.upsert":
-		p, err := decodeUpsert(op)
-		if err != nil {
-			return err
-		}
-		w.applyProjectUpsert(*p.ID, op, p)
-	case "project.delete":
-		p, err := decodeUpsert(op)
-		if err != nil {
-			return err
-		}
-		w.applyProjectDelete(*p.ID, op)
-	case "chat.upsert":
-		p, err := decodeUpsert(op)
-		if err != nil {
-			return err
-		}
-		w.applyChatUpsert(*p.ID, op, p)
-	case "chat.delete":
-		p, err := decodeUpsert(op)
-		if err != nil {
-			return err
-		}
-		w.applyChatDelete(*p.ID, op)
+	case "project.upsert", "project.delete", "chat.upsert", "chat.delete", "host.upsert":
+		return decodeUpsert(op)
 	case "chat.session":
 		p, err := decodeUpsert(op)
 		if err != nil {
-			return err
+			return p, err
 		}
 		if p.SessionID == nil {
-			return errors.New("doc: chat.session payload missing session_id")
+			return p, errors.New("doc: chat.session payload missing session_id")
 		}
+		return p, nil
+	default:
+		return upsertPayload{}, fmt.Errorf("doc: unsupported workspace op %q", op.Type)
+	}
+}
+
+func (w *Workspace) applyOne(op Op) error {
+	p, err := decodeWorkspaceOp(op)
+	if err != nil {
+		return err
+	}
+	switch op.Type {
+	case "project.upsert":
+		w.applyProjectUpsert(*p.ID, op, p)
+	case "project.delete":
+		w.applyProjectDelete(*p.ID, op)
+	case "chat.upsert":
+		w.applyChatUpsert(*p.ID, op, p)
+	case "chat.delete":
+		w.applyChatDelete(*p.ID, op)
+	case "chat.session":
 		w.applyChatSession(*p.ID, op, *p.SessionID)
 	case "host.upsert":
-		p, err := decodeUpsert(op)
-		if err != nil {
-			return err
-		}
 		w.applyHostUpsert(*p.ID, op, p)
-	default:
-		return fmt.Errorf("doc: unsupported workspace op %q", op.Type)
 	}
 	return nil
 }

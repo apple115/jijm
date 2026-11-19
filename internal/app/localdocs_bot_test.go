@@ -87,6 +87,60 @@ func checkBotChatsAndRecord(t *testing.T, ctx context.Context, svc *localDocsSer
 	}
 }
 
+// TestUpdateProjectBotAfterCompactedSnapshotRenames is the regression test for
+// the rename empty-id bug: the snapshot JSON keeps row ids only as map keys, so
+// a workspace reloaded from a compacted snapshot must still write the project
+// id into the rename op.
+func TestUpdateProjectBotAfterCompactedSnapshotRenames(t *testing.T) {
+	dir := t.TempDir()
+	svc := mustOpenLocalDocs(t, dir)
+	ctx := context.Background()
+
+	project := botRoundTripProject()
+	projects, version, err := LoadProjects(ctx, svc)
+	if err != nil {
+		t.Fatalf("LoadProjects: %v", err)
+	}
+	if _, err := SaveProjects(ctx, svc, []Project{project}, version, projects); err != nil {
+		t.Fatalf("SaveProjects: %v", err)
+	}
+	// The compaction writes a snapshot whose rows carry no id field; reopening
+	// must restore each row's id from its map key.
+	compactLocalDocForTest(t, svc, "workspace")
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened := mustOpenLocalDocs(t, dir)
+
+	rename := *project.Bot
+	rename.Name = "Renamed"
+	updated, err := reopened.UpdateProjectBot(rename)
+	if err != nil {
+		t.Fatalf("UpdateProjectBot after snapshot reload: %v", err)
+	}
+	if updated.Name != "Renamed" {
+		t.Fatalf("updated bot = %+v, want name Renamed", updated)
+	}
+
+	var last localProjectUpsert
+	found := false
+	for _, op := range readWorkspaceOpsFile(t, dir) {
+		if op.Type != "project.upsert" {
+			continue
+		}
+		if err := json.Unmarshal(op.Payload, &last); err != nil {
+			t.Fatalf("decode project.upsert: %v", err)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("rename wrote no project.upsert op")
+	}
+	if last.ID != project.ID {
+		t.Fatalf("last project.upsert id = %q, want %q", last.ID, project.ID)
+	}
+}
+
 // TestLocalDocsBotChatAndRecordRoundTrip stores a bot chat and its Bot record
 // through the production document path (SaveProjects / SaveChats against the
 // local docs service), then reads them back both from the live projection and

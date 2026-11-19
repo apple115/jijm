@@ -488,6 +488,7 @@ func (a *App) RenameBotByID(projectID, botID, name string) (remote.BotRenameResu
 	}
 	next := previous.Clone()
 	next.ID = previous.Key()
+	next.ProjectID = projectID
 	next.Name = name
 	ctx, cancel := context.WithTimeout(context.Background(), readTimeout)
 	updated, err := UpdateBot(ctx, store, next)
