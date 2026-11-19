@@ -307,7 +307,7 @@ func (a *App) toolRailButtons(c *ui.Context) {
 		a.openInspector()
 	})
 	if a.inspector.docked {
-		a.railButton(c, iconPanelRight, "rail float", "浮动为卡片", false, false,
+		a.railButton(c, iconExpand, "rail float", "浮动为卡片", false, false,
 			func() { a.setInspectorDocked(false) })
 	} else {
 		a.railButton(c, iconPanelRight, "rail dock", "停靠到右侧栏", false, false,
@@ -364,6 +364,12 @@ func (a *App) railPickTab(tab inspectorTab) {
 		a.toggleGitPanel()
 		return
 	}
+	if !a.git.open {
+		// A tool chosen from the folded rail always opens the docked
+		// column; the floating card is reachable only from the shape
+		// button once the panel is already open.
+		a.inspector.docked = true
+	}
 	a.showInspectorTab(tab)
 }
 
@@ -373,6 +379,9 @@ func (a *App) railPickGitView(v railView) {
 	if a.railActive(v) {
 		a.toggleGitPanel()
 		return
+	}
+	if !a.git.open {
+		a.inspector.docked = true
 	}
 	switch v {
 	case railChanges:
@@ -487,71 +496,14 @@ func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health re
 }
 
 // inspectorColumn is the docked presentation: the original right-hand
-// column, with the tool row at its top and the active page under it. The
-// floating card draws the same page without this chrome.
+// column with the active page only. Every switcher lives on the floating
+// rail, so the column carries no second, horizontal tab row.
 func (a *App) inspectorColumn(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).
 		FillHeight().Clip().Background(inspectorSurface(t)).Children(func() {
-		a.inspectorTabs(c)
 		a.inspectorView(c)
 	})
-}
-
-// inspectorTabs is the docked column's tool row: every page, the board on
-// the bot page, the way back to the floating card, and close. A selected tab
-// is tinted and underlined; each keeps its own state while another is shown.
-func (a *App) inspectorTabs(c *ui.Context) {
-	ui.Row(c).Label("inspector toolbar").Gap(2).Width(a.inspectorWidth(c)).Padding(0, 12).
-		Height(inspectorTabBarHeight).Shrink(0).AlignItems(ui.Center).Children(func() {
-		if a.activeBotChat() != nil {
-			a.inspectorTabButton(c, iconBoard, "board tab", "项目看板", inspectorBoard, false)
-		}
-		a.inspectorTabButton(c, iconGit, "git tab", "Git 变更", inspectorGit, false)
-		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
-		a.inspectorTabButton(c, iconFolder, "files tab", "文件", inspectorFiles, false)
-		browserTip, browserErr := "浏览器", ""
-		if tab := a.browserActiveTab(); tab != nil {
-			browserErr = tab.err
-		}
-		if browserErr != "" {
-			browserTip += "：" + browserErr
-		}
-		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, browserErr != "")
-		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
-		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "技能与 MCP（当前聊天或项目）", inspectorCapabilities, false)
-		a.inspectorTabButton(c, iconMemory, "memory tab", "项目记忆", inspectorMemory, false)
-		a.inspectorTabButton(c, iconGithub, "github tab", "GitHub", inspectorGitHub, false)
-		ui.Spacer(c)
-		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
-	})
-}
-
-func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, tab inspectorTab, alert bool) {
-	t := c.Theme()
-	selected := a.inspector.tab == tab
-	color := t.TextMuted
-	switch {
-	case selected:
-		color = t.Accent
-	case alert:
-		color = t.Danger
-	}
-	b := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Label(label).Tooltip(tip).Children(func() {
-		ui.Icon(c, ic).FontSize(13).TextColor(color)
-	})
-	switch {
-	case selected:
-		b.Background(t.Accent.Alpha(0.10))
-		// The tint alone is easy to miss; a 2px accent underline names the
-		// active tab even when the pointer is elsewhere.
-		b.BorderWidth(0, 0, 2, 0).BorderColor(t.Accent)
-	case b.Hovered():
-		b.Background(t.SurfaceHover)
-	}
-	if b.Clicked() {
-		a.selectInspectorTab(tab)
-	}
 }
 
 // selectInspectorTab switches the open column without reloading a tab
@@ -706,7 +658,6 @@ const (
 	minSidebarWidth       float32 = 140
 	inspectorWideWidth    float32 = 480
 	inspectorDividerWidth float32 = 6
-	inspectorTabBarHeight float32 = 34
 )
 
 // openInspector opens the folded panel without changing its tab, so the one
@@ -715,6 +666,8 @@ func (a *App) openInspector() {
 	if a.git.open {
 		return
 	}
+	// Opening from the folded rail always lands in the docked column.
+	a.inspector.docked = true
 	a.git.open = true
 	if a.inspector.tab == inspectorGit {
 		a.loadGit()

@@ -142,12 +142,24 @@ func TestToolRailFoldsToStateThree(t *testing.T) {
 		}
 	}
 
+	// Opening from the folded rail uses the docked column; the card comes
+	// from the docked rail's shape button.
 	if err := tt.Click("rail expand"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if _, ok := tt.Find("inspector pane"); !ok {
+		t.Fatalf("the rail did not open the docked column: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("tool card"); ok {
+		t.Fatalf("the rail opened the floating card: %q", tt.Texts())
+	}
+	if err := tt.Click("rail float"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if card, ok := tt.Find("tool card"); !ok || card.W != toolCardWidth {
-		t.Fatalf("the rail did not open the floating card: %+v", card)
+		t.Fatalf("the shape button did not open the card: %+v", card)
 	}
 	if err := tt.Click("rail collapse"); err != nil {
 		t.Fatal(err)
