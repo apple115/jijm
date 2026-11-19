@@ -40,7 +40,9 @@ func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("sidebar update hint").
 		Tooltip("发现新版本 " + a.updateCheck.available + " · 打开设置")
 	b.Children(func() {
-		ui.Icon(c, iconDownload).FontSize(10).TextColor(t.Accent)
+		// The sidebar remaps Accent to a paper fill, so the hint uses the same
+		// quiet ink as 归档; it must stay visible without becoming a badge.
+		ui.Icon(c, iconDownload).FontSize(10).TextColor(t.TextMuted)
 	})
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)

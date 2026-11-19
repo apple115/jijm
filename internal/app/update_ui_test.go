@@ -117,6 +117,45 @@ func TestSidebarUpdateHintFitsTheNarrowRail(t *testing.T) {
 	}
 }
 
+// The hint is the footer's only update signal, so it must be visible ink, not
+// the sidebar's remapped accent fill.
+func TestSidebarUpdateHintIsVisible(t *testing.T) {
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			a := New("")
+			a.cfg.Theme = theme
+			a.appVersion = func() string { return "0.1.0" }
+			a.updateCheck = updateCheckState{available: "0.2.0"}
+			tt := ui.NewTester(a.View, 980, 720)
+			tt.Frame()
+
+			hint, ok := tt.Find("sidebar update hint")
+			if !ok {
+				t.Fatalf("no update hint: %q", tt.Texts())
+			}
+			img := tt.Image()
+			bg := img.RGBAAt(int(hint.X)-3, int(hint.Y+hint.H/2))
+			best := 0
+			for y := int(hint.Y); y < int(hint.Y+hint.H); y++ {
+				for x := int(hint.X); x < int(hint.X+hint.W); x++ {
+					px := img.RGBAAt(x, y)
+					for _, d := range []int{int(px.R) - int(bg.R), int(px.G) - int(bg.G), int(px.B) - int(bg.B)} {
+						if d < 0 {
+							d = -d
+						}
+						if d > best {
+							best = d
+						}
+					}
+				}
+			}
+			if best < 90 {
+				t.Fatalf("update hint is too faint: max channel delta %d against %v", best, bg)
+			}
+		})
+	}
+}
+
 func TestSettingsAboutShowsVersionAndUpdateCheck(t *testing.T) {
 	_, tt := updateSettingsFixture(t)
 	frame, ok := tt.Find("settings frame")
