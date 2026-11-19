@@ -34,6 +34,11 @@ func TestToolCardGeometry(t *testing.T) {
 	if math.Abs(float64(card.W-toolCardWidth)) > 0.5 {
 		t.Fatalf("expanded card = %+v, want %v wide", card, toolCardWidth)
 	}
+	// A workspace page keeps the compact floating card, not a full-height
+	// column; the page scrolls inside it.
+	if math.Abs(float64(card.H-toolCardCompactHeight)) > 0.5 {
+		t.Fatalf("expanded card = %+v, want %v high", card, toolCardCompactHeight)
+	}
 	pane, _ := tt.Find("inspector pane")
 	if math.Abs(float64(pane.W-toolCardContentWidth)) > 1 {
 		t.Fatalf("card content = %+v, want about %v wide", pane, toolCardContentWidth)

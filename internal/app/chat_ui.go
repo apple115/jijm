@@ -531,6 +531,15 @@ func (a *App) applyLoadedChats(loaded []Chat, version uint64) {
 			a.activeChatID = next.meta.ID
 		}
 	}
+	// The restored chat was already the active id before load, so the
+	// switch path did not run. Apply the card once with the same rule
+	// selectChat uses: a bot chat opens on its board, and any other chat
+	// starts folded. A chat whose panel was already remembered (a later
+	// document reload) keeps what the person left. This runs before the
+	// stash, which would otherwise mark the fresh panel as remembered.
+	if !c.panel.remembered {
+		a.applyChatPanel(c, nil)
+	}
 	a.stashActiveMirror()
 	a.loadActiveMirror(c)
 

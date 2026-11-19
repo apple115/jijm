@@ -48,6 +48,10 @@ const (
 	// its own room. Below it the card floats over the conversation instead
 	// of shrinking the message column.
 	toolCardMinPane float32 = 900
+	// toolCardCompactHeight is a workspace page's card height: a compact
+	// floating card like the design's terminal, not a full-height column.
+	// The page scrolls inside it; a short window clamps it further.
+	toolCardCompactHeight float32 = 440
 	// toolCardReserve is the horizontal room the expanded card needs in the
 	// conversation: its width plus the inset it floats at.
 	toolCardReserve = toolCardWidth + toolRailInset

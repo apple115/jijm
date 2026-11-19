@@ -157,6 +157,42 @@ func TestBotBoardShowsFourGroupsInOrderAndJumps(t *testing.T) {
 	}
 }
 
+// TestRestoredBotChatOpensItsBoardCard pins the cold start: a document whose
+// active chat is the bot's installs that chat without a switch, and the card
+// still opens on the board. A restored ordinary chat stays folded.
+func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
+	settingsFile(t)
+	a := New("")
+	a.projects = []Project{{
+		ID: "p1", Name: "jijm", Path: "/code/jijm",
+		Bot: &Bot{ProjectID: "p1", Name: "Bot", MemoryScope: BotMemoryScopeProject,
+			ProactiveLevel: BotProactiveQuiet},
+	}}
+	a.projectsLoaded = true
+	a.restoreChatID = "abcdef01"
+	a.applyLoadedChats([]Chat{{
+		ID: "abcdef01", Title: "Bot", ProjectID: "p1", BotID: "p1",
+		Role: ChatRoleBot, Updated: 2,
+	}}, 1)
+	bot := a.active()
+	if bot == nil || bot.meta.ID != "abcdef01" {
+		t.Fatalf("the restored bot chat is not active: %+v", bot)
+	}
+	if !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("restored bot chat did not open its board: open=%v tab=%v", a.git.open, a.inspector.tab)
+	}
+
+	other := New("")
+	other.restoreChatID = "bbbb0001"
+	other.applyLoadedChats([]Chat{{ID: "bbbb0001", Title: "work", Role: ChatRoleWork}}, 1)
+	if other.active() == nil || other.active().meta.ID != "bbbb0001" {
+		t.Fatalf("the restored work chat is not active: %+v", other.active())
+	}
+	if other.git.open {
+		t.Fatalf("a restored ordinary chat opened the card: tab=%v", other.inspector.tab)
+	}
+}
+
 // TestBotPageHeaderNamesTheBotAndOpensItsPages pins the bot page's header: the
 // bot's own glyph and name replace the plain chat title, the host chip names
 // both the machine and the project, and the two quiet pills open Goals and

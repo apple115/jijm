@@ -263,13 +263,13 @@ func (a *App) toolCard(c *ui.Context) {
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.06))
 	card.Children(func() {
 		if open {
-			// A workspace page takes the card's maximum so its own scroller
-			// gets the room. The board hugs its strip: the strip is the
-			// card's shortest honest height, and the board's own body
+			// A workspace page keeps the design's compact floating card and
+			// scrolls inside it. The board instead hugs its strip: the strip
+			// is the card's shortest honest height, and the board's own body
 			// scrolls inside it.
-			height := maxH - 1
+			height := min(maxH-1, toolCardCompactHeight-1)
 			if a.inspector.tab == inspectorBoard && a.activeBotChat() != nil {
-				height = min(a.toolRailCardHeight(), height)
+				height = min(a.toolRailCardHeight(), maxH-1)
 			}
 			ui.Column(c).Label("inspector pane").Grow(1).MinWidth(0).MinHeight(0).Height(height).
 				Children(func() { a.inspectorView(c) })

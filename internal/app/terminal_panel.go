@@ -27,7 +27,7 @@ const (
 
 	// The secondary stream keeps a fixed slice of the wide inspector, below
 	// a thin divider and its own quiet header.
-	terminalSecondaryHeight     float32 = 230
+	terminalSecondaryHeight     float32 = 160
 	terminalSecondaryHeadHeight float32 = 30
 	terminalDividerHeight       float32 = 6
 )
