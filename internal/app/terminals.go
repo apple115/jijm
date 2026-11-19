@@ -26,6 +26,11 @@ import (
 const (
 	terminalLabel     = "jijm.terminal"
 	terminalNameLabel = "jijm.terminal.name"
+	// terminalHCNameLabel carries the Run's own name (terminal-N) in hc's
+	// labels. The projection can report a terminal before the Run's reply
+	// reaches its row, and the display name is not unique enough to match by;
+	// this name is.
+	terminalHCNameLabel = "jijm.terminal.hcname"
 	// terminalNamePrefix is the automatic name every new terminal gets.
 	terminalNamePrefix = "终端 "
 	// maxTerminalNameRunes is the longest name the rename form accepts.
@@ -215,9 +220,10 @@ func (a *App) removeTerminalItem(item *terminalItem) {
 }
 
 // syncTerminals reconciles the list with hc's projection: terminals started by
-// an earlier launch are adopted, a row follows the state hc reports while it
-// has no stream, and a terminal hc removed leaves the list. It is called from
-// refresh, on the UI thread.
+// an earlier launch are adopted, a terminal a Run is still starting is bound to
+// its own row, a row follows the state hc reports while it has no stream, and a
+// terminal hc removed leaves the list. It is called from refresh, on the UI
+// thread.
 func (a *App) syncTerminals() {
 	if a.stopping {
 		return
@@ -234,6 +240,11 @@ func (a *App) syncTerminals() {
 		}
 		if item := a.terminalByAddress(term.Address); item != nil {
 			a.refreshTerminalItem(item, term)
+			continue
+		}
+		if a.bindStartingTerminal(term) {
+			// hc reported this terminal before the Run's reply reached the
+			// row that is starting it; the row now owns the address.
 			continue
 		}
 		if a.terminalAddressInFlight(term.Address) {
@@ -261,6 +272,55 @@ func (a *App) terminalAddressInFlight(address string) bool {
 		}
 	}
 	return false
+}
+
+// bindStartingTerminal matches one projection row to the list row whose Run is
+// still starting. hc can report the terminal before the Run's reply reaches the
+// row, and the row has no address to match by yet: without this, adoption adds
+// a second row for one terminal. The Run's own name is the key, and the
+// machine must be the same so two machines that hand out the same name never
+// bind. The phase stays shellStarting: the Run's reply installs its stream.
+func (a *App) bindStartingTerminal(term hc.Terminal) bool {
+	for _, item := range a.terminals.items {
+		if item.start == nil || item.address != "" || item.phase != shellStarting {
+			continue
+		}
+		if !terminalMachineMatches(item.host, term.Address) || !terminalProjectionNamesRow(term, item) {
+			continue
+		}
+		item.address = term.Address
+		item.seen = true
+		if item.cwd == "" {
+			item.cwd = term.Cwd
+		}
+		return true
+	}
+	return false
+}
+
+// terminalProjectionNamesRow reports whether a projection row names the Run of
+// one list row. The hcname label is written by this build; an older row has
+// none, so hc's own Name is the fallback.
+func terminalProjectionNamesRow(term hc.Terminal, item *terminalItem) bool {
+	if item.hcName == "" {
+		return false
+	}
+	if name := strings.TrimSpace(term.Labels[terminalHCNameLabel]); name != "" {
+		return name == item.hcName
+	}
+	return term.Name != nil && strings.TrimSpace(*term.Name) == item.hcName
+}
+
+// terminalMachineMatches compares a row's machine with the one an address
+// names: empty and "local" both mean this machine.
+func terminalMachineMatches(host, address string) bool {
+	local := func(machine string) string {
+		if machine == "" || machine == "local" {
+			return "local"
+		}
+		return machine
+	}
+	return local(host) == local(terminalAddressHost(address))
 }
 
 // pruneTerminalsAbsentFromProjection drops rows for terminals hc no longer
@@ -323,6 +383,11 @@ func terminalOwned(term *hc.Terminal) bool {
 // automatic name, because its label only carries a scope hash. The Run name hc
 // reports is kept when it is legal, and replaced otherwise.
 func (a *App) adoptTerminal(term hc.Terminal) {
+	if a.terminalByAddress(term.Address) != nil {
+		// One address is one row: a second row for one terminal would kill
+		// and close the same program from either one.
+		return
+	}
 	item := &terminalItem{
 		address: term.Address,
 		host:    terminalAddressHost(term.Address),

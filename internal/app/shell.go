@@ -359,8 +359,9 @@ func (a *App) startShell(item *terminalItem) {
 		On:   on,
 		Name: item.hcName,
 		Labels: map[string]string{
-			terminalLabel:     "1",
-			terminalNameLabel: item.label,
+			terminalLabel:       "1",
+			terminalNameLabel:   item.label,
+			terminalHCNameLabel: item.hcName,
 		},
 		NoParent: true,
 	}
