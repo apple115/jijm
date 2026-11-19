@@ -63,13 +63,19 @@ func (a *App) syncCapabilityPanel() {
 	a.openCapabilities(m.tab)
 }
 
+// capabilityScopeText is the path and current chat shown in the capability
+// header's tooltip. A default placeholder reads as 新会话, like the sidebar.
+func capabilityScopeText(path string, chat *chatState) string {
+	if chat != nil {
+		path += "\n当前 chat：" + sidebarChatTitle(chat.meta.Title)
+	}
+	return path
+}
+
 func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 	m := &a.capabilities
 	t := c.Theme()
-	scope := m.scope.Path
-	if chat != nil {
-		scope += "\n当前 chat：" + chat.meta.Title
-	}
+	scope := capabilityScopeText(m.scope.Path, chat)
 	ui.Row(c).Label("capability header").Gap(8).Height(inspectorHeaderHeight).Padding(0, 16).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
 		ui.Text(c, "Skills & MCP").FontSize(textSize(textInterface, 0)).FontWeight(600).

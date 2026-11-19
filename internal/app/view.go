@@ -416,8 +416,9 @@ func (a *App) chatHeader(c *ui.Context) {
 				ui.Icon(c, iconDot).FontSize(6).TextColor(t.Danger).
 					Label("chat needs attention").Tooltip(tip).Shrink(0)
 			}
-			ui.Text(c, chat.meta.Title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
-				SingleLine().Shrink(1).MaxWidth(230).Tooltip(chat.meta.Title)
+			title := sidebarChatTitle(chat.meta.Title)
+			ui.Text(c, title).FontSize(textSize(textInterface, 0)).FontWeight(600).TextColor(t.Text).
+				SingleLine().Shrink(1).MaxWidth(230).Tooltip(title)
 			ui.Spacer(c)
 		} else {
 			ui.Spacer(c)

@@ -664,31 +664,55 @@ function withTimeout(promise, ms, message) {
 // the title only to eligible chats and never lets it beat a manual rename
 // (docs/ryugi/specs/2026-11-13-chat-auto-title-design.md).
 const autoTitleAttempts = 3;
+// A failed call is retried in the same turn: the title model can fail once
+// without the chat ever producing another result. The delay and the total
+// retry window are environment-tunable so tests stay fast; production keeps
+// a 1.5s pause between attempts and a hard 15s budget per process.
+function envMilliseconds(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+const autoTitleRetryMs = envMilliseconds("JIJM_TITLE_RETRY_MS", 1500);
+const autoTitleTotalMs = envMilliseconds("JIJM_TITLE_TOTAL_MS", 15000);
+// CLI 2.1.312's title helper (wXe) returns null without calling the model
+// when the trimmed description is shorter than 10 code units. A short first
+// message therefore needs the turn's first assistant reply appended, or
+// every retry is guaranteed to return the same null.
+const autoTitleMinDescription = 10;
 // autoTitleDescriptionMax bounds the description sent to the title model.
 const autoTitleDescriptionMax = 4000;
+// autoTitleLogMax bounds the raw value copied to stderr on failure.
+const autoTitleLogMax = 300;
 const title = {
   enabled: false,
+  chatId: "",
   sessionId: "",
   firstText: "",
+  firstAssistant: "",
   firstPrompt: "",
   restore: null,
   requested: false,
   attempts: 0,
   sent: false,
+  deadline: 0,
 };
 
 // resetTitleState prepares the per-process title state for one start.
 // auto_title must be exactly true; anything else means the host does not
-// want this sidecar to touch titles at all.
+// want this sidecar to touch titles at all. chat_id is logging only and is
+// never forwarded in a frame.
 function resetTitleState(cmd) {
   title.enabled = cmd.auto_title === true;
+  title.chatId = typeof cmd.chat_id === "string" ? cmd.chat_id : "";
   title.sessionId = "";
   title.firstText = "";
+  title.firstAssistant = "";
   title.firstPrompt = "";
   title.restore = null;
   title.requested = false;
   title.attempts = 0;
   title.sent = false;
+  title.deadline = 0;
 }
 
 // restoreSessionTitle looks the resumed session's metadata up once. An
@@ -715,10 +739,49 @@ function restoreSessionTitle(sessionId, cwd) {
   })();
 }
 
+// titleLogValue renders a raw SDK value for stderr without letting a huge
+// object or a non-JSON value hide the shape that caused the failure.
+function titleLogValue(value) {
+  let text;
+  try {
+    text = typeof value === "string" ? JSON.stringify(value) : String(JSON.stringify(value));
+  } catch {
+    text = String(value);
+  }
+  if (text === undefined) text = String(value);
+  return text.slice(0, autoTitleLogMax);
+}
+
+// generatedTitleText accepts the two shapes the SDK has returned: a string,
+// or an object with a string title. Whitespace-only and everything else is a
+// failed attempt.
+function generatedTitleText(value) {
+  const raw = typeof value === "string"
+    ? value
+    : (value && typeof value === "object" && typeof value.title === "string" ? value.title : "");
+  return raw.trim();
+}
+
+function titleLogLabel(sessionId) {
+  return `chat=${title.chatId || "-"} session=${sessionId || title.sessionId || "-"}`;
+}
+
+// titleDescription is the first user text, enriched with the first assistant
+// reply when the first text alone is too short for the CLI's title helper.
+function titleDescription() {
+  const first = (title.firstText || title.firstPrompt || "").trim();
+  if (first === "") return "";
+  let description = first;
+  if (description.length < autoTitleMinDescription && title.firstAssistant !== "") {
+    description = `${first}\n\n${title.firstAssistant}`.trim();
+  }
+  return description.slice(0, autoTitleDescriptionMax);
+}
+
 // generateChatTitle asks the SDK for one title after a successful result.
-// It never throws: failures are logged to stderr and retried by a later
-// result, at most autoTitleAttempts times per process. turn_end never waits
-// for it.
+// It never throws: failures are logged to stderr and retried in place for the
+// same turn, at most autoTitleAttempts times per process. turn_end never waits
+// for it, and a chat with one result never needs a later result to retry.
 async function generateChatTitle(sessionId) {
   if (!title.enabled || title.sent || title.requested ||
     title.attempts >= autoTitleAttempts) {
@@ -728,7 +791,7 @@ async function generateChatTitle(sessionId) {
     // An SDK upgrade removed the untyped internal API. Stop trying for the
     // rest of the process rather than on every later turn.
     title.attempts = autoTitleAttempts;
-    console.error("title generation is unavailable in this SDK");
+    console.error(`title generation is unavailable in this SDK ${titleLogLabel(sessionId)}`);
     return;
   }
   title.requested = true;
@@ -737,24 +800,64 @@ async function generateChatTitle(sessionId) {
     // already restored and that must win over generating a new one.
     if (title.restore) await title.restore;
     if (title.sent || closing) return;
-    const description = (title.firstText || title.firstPrompt || "")
-      .trim()
-      .slice(0, autoTitleDescriptionMax);
+    const description = titleDescription();
     if (description === "") return;
-    const generated = await withTimeout(
-      session.generateSessionTitle(description, { persist: true }),
-      controlTimeoutMs,
-      "title generation timed out",
-    );
-    const text = typeof generated === "string" ? generated.trim() : "";
-    if (text === "") throw new Error("title generation returned an empty title");
-    title.sent = true;
-    if (!closing) {
-      send({ type: "title", title: text, session_id: sessionId, source: "generated" });
+    if (description.length < autoTitleMinDescription) {
+      // The model is never called for a description this short: the CLI
+      // returns {title:null} deterministically. The chat keeps its existing
+      // first-message title instead of burning three identical attempts.
+      title.attempts = autoTitleAttempts;
+      console.error(
+        `title generation skipped: ${titleLogLabel(sessionId)} ` +
+        `description is ${description.length} code units, below ${autoTitleMinDescription}`,
+      );
+      return;
     }
-  } catch (err) {
-    title.attempts++;
-    console.error("title generation failed:", err?.message || err);
+    // The retry budget starts with the first usable description, not with an
+    // earlier result that had no text at all.
+    if (title.deadline === 0) title.deadline = Date.now() + autoTitleTotalMs;
+    while (title.attempts < autoTitleAttempts && !title.sent && !closing) {
+      const remaining = title.deadline - Date.now();
+      if (remaining <= 0) break;
+      title.attempts++;
+      const attempt = title.attempts;
+      let generated;
+      let failure = "";
+      try {
+        // persist:false is the path that actually asks the title model.
+        // persist:true only returns a title that already exists in session
+        // state, so it can never generate one for a fresh chat.
+        generated = await withTimeout(
+          session.generateSessionTitle(description, { persist: false }),
+          Math.max(1, Math.min(controlTimeoutMs, remaining)),
+          "title generation timed out",
+        );
+        const text = generatedTitleText(generated);
+        if (text !== "") {
+          title.sent = true;
+          if (!closing) {
+            send({ type: "title", title: text, session_id: sessionId, source: "generated" });
+          }
+          return;
+        }
+        failure = `empty title; value=${titleLogValue(generated)}`;
+      } catch (err) {
+        failure = `error=${err?.message || err}; value=${titleLogValue(generated)}`;
+      }
+      console.error(
+        `title generation failed: ${titleLogLabel(sessionId)} ` +
+        `attempt=${attempt}/${autoTitleAttempts} ${failure}`,
+      );
+      if (title.sent || closing || title.attempts >= autoTitleAttempts) return;
+      const wait = Math.min(autoTitleRetryMs, Math.max(0, title.deadline - Date.now()));
+      if (wait <= 0) return;
+      // The unref'd timer still lets the process exit; the turn itself has
+      // already ended and nobody is waiting on this retry.
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, wait);
+        timer.unref?.();
+      });
+    }
   } finally {
     title.requested = false;
   }
@@ -1317,6 +1420,14 @@ async function start(cmd) {
       if (message.type === "system" && message.subtype === "commands_changed") {
         commandsRevision++;
         send({ type: "commands", commands: commandRows(message.commands) });
+      }
+      if (title.enabled && title.firstAssistant === "" && title.firstText !== "" &&
+        message.type === "assistant" && !message.parent_tool_use_id &&
+        Array.isArray(message.message?.content)) {
+        const block = message.message.content.find(
+          (item) => item?.type === "text" && typeof item.text === "string" && item.text.trim() !== "",
+        );
+        if (block) title.firstAssistant = block.text.trim();
       }
       send({ type: "event", event: message });
       if (message.type === "result") {

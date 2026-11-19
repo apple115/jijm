@@ -162,6 +162,9 @@ type command struct {
 	// AutoTitle lets the sidecar restore or generate this chat's title. A
 	// false/omitted value means the sidecar never touches titles.
 	AutoTitle bool `json:"auto_title,omitempty"`
+	// ChatID is for sidecar stderr only. It never travels back in a frame;
+	// the title frame is still tied to the session, not the chat row.
+	ChatID string `json:"chat_id,omitempty"`
 	// BotChat marks a start for a role=bot chat. The sidecar registers the
 	// jijm_bot MCP server only when it is true, so an ordinary chat never
 	// advertises the bot's project-scoped tools.
@@ -202,6 +205,9 @@ type Options struct {
 	// the first successful result. It travels as auto_title in the start
 	// command; false means the sidecar never touches titles.
 	AutoTitle bool
+	// ChatID travels in the start command so title failures in stderr name
+	// the chat. It is never echoed in a protocol frame.
+	ChatID string
 	// BotChat starts a role=bot chat's sidecar. It travels as bot_chat in the
 	// start command; the sidecar registers jijm_bot only for a bot chat.
 	BotChat bool
@@ -482,6 +488,7 @@ func Start(ctx context.Context, opts Options) (*Session, error) {
 		MCPServers:      opts.MCPServers,
 		ManagedSkills:   opts.ManagedSkills,
 		AutoTitle:       opts.AutoTitle,
+		ChatID:          opts.ChatID,
 		BotChat:         opts.BotChat,
 		IncludePartial:  opts.IncludePartial,
 	}); err != nil {

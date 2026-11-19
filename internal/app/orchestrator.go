@@ -195,6 +195,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	// Captured with the other meta values: the goroutine must not read a
 	// chat row that is replaced meanwhile.
 	autoTitle := c.meta.AutoTitle
+	chatID := c.meta.ID
 	nodePath := a.cfg.NodePath
 	sidecarPath := a.cfg.SidecarPath
 	hcPath := a.hcPath
@@ -237,6 +238,7 @@ func (a *App) startChatOrchestrator(c *chatState) {
 			MCPServers:     capConfig.mcpServers(),
 			ManagedSkills:  skills,
 			AutoTitle:      autoTitle,
+			ChatID:         chatID,
 			BotChat:        botChat,
 			NodePath:       nodePath,
 			SidecarPath:    sidecarPath,
@@ -1237,7 +1239,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	// A background chat's sidecar can die without the person looking at
 	// it; the tab row marks it, and this toast says which chat.
 	if c.meta.ID != a.activeChatID {
-		a.notify("后台聊天「"+c.meta.Title+"」的 Claude 编排器已退出："+c.orchErr, true)
+		a.notify("后台聊天「"+sidebarChatTitle(c.meta.Title)+"」的 Claude 编排器已退出："+c.orchErr, true)
 	}
 	a.mirrorActive(c)
 	// Items queued behind the dead sidecar must not wait for an unrelated

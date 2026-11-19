@@ -513,7 +513,7 @@ func (a *App) requestDeleteChat(id string) {
 		open:   true,
 		kind:   deleteChatKind,
 		id:     id,
-		name:   c.meta.Title,
+		name:   sidebarChatTitle(c.meta.Title),
 		impact: impact,
 	}
 }

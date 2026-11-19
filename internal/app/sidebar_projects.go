@@ -1119,7 +1119,7 @@ func sidebarChatHostLabel(chat *chatState, age, localHostID string, states []Rem
 
 func sidebarChatTip(chat *chatState) string {
 	title := sidebarChatTitle(chat.meta.Title)
-	if title != strings.TrimSpace(chat.meta.Title) {
+	if !isDefaultChatTitle(chat.meta.Title) && title != chat.meta.Title {
 		return title + "\n" + chat.meta.Title
 	}
 	return title

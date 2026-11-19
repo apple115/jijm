@@ -953,7 +953,7 @@ func (a *App) computerOtherOwnerLabel() string {
 		return ""
 	}
 	if c := a.chatByID(owner); c != nil {
-		return c.meta.Title
+		return sidebarChatTitle(c.meta.Title)
 	}
 	return "其他会话"
 }

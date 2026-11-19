@@ -221,8 +221,8 @@ func TestDeleteChatAsksFirstAndNamesItsWorkers(t *testing.T) {
 	}
 
 	a.requestDeleteChat(chats[1].meta.ID)
-	if !a.confirmDialog.open || a.confirmDialog.name != "chat 2" {
-		t.Fatalf("dialog %+v", a.confirmDialog)
+	if want := sidebarChatTitle(chats[1].meta.Title); !a.confirmDialog.open || a.confirmDialog.name != want {
+		t.Fatalf("dialog %+v, want name %q", a.confirmDialog, want)
 	}
 	if !strings.Contains(a.confirmDialog.impact, "1 个关联 worker") {
 		t.Fatalf("impact %q", a.confirmDialog.impact)

@@ -185,7 +185,7 @@ func TestChoosingAWindowTakesComputerOwnership(t *testing.T) {
 
 	tt := ui.NewTester(a.View, 1600, 900)
 	tt.Frame()
-	if !tt.HasText("「" + owner.meta.Title + "」正在镜像") {
+	if !tt.HasText("「" + sidebarChatTitle(owner.meta.Title) + "」正在镜像") {
 		t.Fatalf("owner notice missing before the choice: %v", tt.Texts())
 	}
 	if err := tt.Click("computer window picker"); err != nil {
@@ -323,8 +323,8 @@ func TestComputerOwnerNoticeNeedsARunningMirror(t *testing.T) {
 	}
 
 	a.computerSelectWindowFor(owner.meta.ID, 42)
-	if label := a.computerOtherOwnerLabel(); label != owner.meta.Title {
-		t.Fatalf("running mirror label = %q, want %q", label, owner.meta.Title)
+	if want := sidebarChatTitle(owner.meta.Title); a.computerOtherOwnerLabel() != want {
+		t.Fatalf("running mirror label = %q, want %q", a.computerOtherOwnerLabel(), want)
 	}
 }
 

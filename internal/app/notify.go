@@ -71,8 +71,8 @@ func (a *App) notifyTurnEnd(c *chatState, failed bool) {
 		// turn is settled above; unarchiving later must not replay it.
 		return
 	}
-	body := c.meta.Title
-	if body == "" {
+	body := sidebarChatTitle(c.meta.Title)
+	if strings.TrimSpace(c.meta.Title) == "" {
 		body = "jijm"
 	}
 	title := "jijm"
@@ -102,8 +102,8 @@ func (a *App) notifyChatPrompt(c *chatState, text string) {
 		return
 	}
 	label := text
-	if title := strings.TrimSpace(c.meta.Title); title != "" {
-		label = title + "：" + text
+	if strings.TrimSpace(c.meta.Title) != "" {
+		label = sidebarChatTitle(c.meta.Title) + "：" + text
 	}
 	if c.meta.ID != a.activeChatID {
 		a.notify(label, false)

@@ -124,7 +124,7 @@ func TestBackgroundChatExitToasts(t *testing.T) {
 	a.onChatOrchestratorClosed(second)
 
 	if len(a.notices) != 1 || !a.notices[0].isErr ||
-		!strings.Contains(a.notices[0].text, "chat 2") {
+		!strings.Contains(a.notices[0].text, sidebarChatTitle(second.meta.Title)) {
 		t.Fatalf("no toast for the background chat: %+v", a.notices)
 	}
 	if second.orchErr == "" {

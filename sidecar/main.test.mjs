@@ -258,6 +258,7 @@ export function query({prompt, options}) {
         }
       }
       else if (text === 'result') push({type:'result', subtype:'success', session_id:'test-session'});
+      else if (text === 'title reply') push({type:'assistant', message:{role:'assistant',content:[{type:'text',text:'我先检查手机端登录页面的代码，再调整样式与深色模式。'}]}});
       else if (text === 'partial') {
         // The shapes includePartialMessages:true produces: the API message id
         // comes with message_start, then one frame per block event.
@@ -277,14 +278,20 @@ export function query({prompt, options}) {
       else push({type:'user',message:turn.message});
     }
   })();
+  let titleCalls = 0;
   const titleMethod = mode === 'title-unsupported' ? {} : {
     // The SDK exposes this only at runtime (not in sdk.d.ts). The mock
     // reports each call as an event so a test can assert the description
     // and persist option the sidecar used.
     generateSessionTitle(description, titleOptions) {
-      push({type:'test_title_call', description, persist: titleOptions?.persist === true});
+      titleCalls++;
+      push({type:'test_title_call', call:titleCalls, description, persist: titleOptions?.persist === true});
       if (mode === 'title-failure') return Promise.reject(new Error('title unavailable'));
       if (mode === 'title-empty') return Promise.resolve('   ');
+      if (mode === 'title-empty-then-success') return Promise.resolve(titleCalls === 1 ? '' : 'Generated title');
+      if (mode === 'title-object') return Promise.resolve({title:'Object title'});
+      if (mode === 'title-undefined') return Promise.resolve(undefined);
+      if (mode === 'title-nonstring') return Promise.resolve({title:42});
       return Promise.resolve('Generated title');
     },
   };
@@ -369,7 +376,16 @@ async function launch(t, mode = "normal", extraEnv = {}) {
   }`);
   await writeFile(bootstrap, `import { register } from 'node:module'; register(new URL('./loader.mjs',import.meta.url));`);
   const child = spawn(process.execPath, ["--import", bootstrap, sidecar], {
-    env: { ...process.env, JIJM_PROTOCOL_TEST: mode, ...extraEnv }, stdio: ["pipe", "pipe", "pipe"],
+    // The retry pause is production-realistic (1.5s) but tests must stay
+    // fast; every title test can override these with extraEnv.
+    env: {
+      ...process.env,
+      JIJM_PROTOCOL_TEST: mode,
+      JIJM_TITLE_RETRY_MS: "15",
+      JIJM_TITLE_TOTAL_MS: "2000",
+      ...extraEnv,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
   });
   const exited = once(child, "exit");
   const frames = [];
@@ -528,7 +544,9 @@ test("auto_title generates one title after the first successful result", async t
   c.turn("result");
   const call = await c.wait(f => f.event?.type === "test_title_call");
   assert.equal(call.event.description, "fix the login bug");
-  assert.equal(call.event.persist, true);
+  // CLI 2.1.312's persist:true only reads an existing title; the sidecar
+  // must use the generating persist:false path.
+  assert.equal(call.event.persist, false);
   const title = await c.wait(f => f.type === "title");
   assert.deepEqual(title, {
     type: "title", title: "Generated title", session_id: "test-session", source: "generated",
@@ -614,6 +632,113 @@ test("a session without generateSessionTitle degrades silently", async t => {
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.ok(!c.frames.some(f => f.type === "title"));
   assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("a failed title attempt is retried in the same turn with no further result", async t => {
+  const c = await launch(t, "title-empty-then-success", {JIJM_TITLE_RETRY_MS:"10", JIJM_TITLE_TOTAL_MS:"1000"});
+  start(c, { auto_title: true, chat_id: "chat-retry" });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  const title = await c.wait(f => f.type === "title");
+  assert.equal(title.title, "Generated title");
+  assert.equal(title.source, "generated");
+  // No further result is sent: the second attempt happens inside the same
+  // turn, and exactly one title frame goes out.
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(c.frames.filter(f => f.type === "title").length, 1);
+  assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 2);
+  const titleIndex = c.frames.findIndex(f => f.type === "title");
+  const turnEnds = c.frames.flatMap((f, index) => f.type === "turn_end" ? [index] : []);
+  assert.ok(titleIndex > turnEnds[turnEnds.length - 1]);
+  assert.ok(!c.frames.some(f => f.type === "error"));
+});
+
+test("a title object is accepted while undefined and non-string titles fail", async t => {
+  const object = await launch(t, "title-object", {JIJM_TITLE_RETRY_MS:"10", JIJM_TITLE_TOTAL_MS:"1000"});
+  start(object, { auto_title: true });
+  await object.wait(f => f.type === "turn_end");
+  object.turn("name this chat");
+  object.turn("result");
+  const title = await object.wait(f => f.type === "title");
+  assert.equal(title.title, "Object title");
+  assert.equal(object.frames.filter(f => f.event?.type === "test_title_call").length, 1);
+  assert.equal(object.frames.find(f => f.event?.type === "test_title_call").event.persist, false);
+  assert.ok(!object.frames.some(f => f.type === "error"));
+
+  for (const mode of ["title-undefined", "title-nonstring"]) {
+    const c = await launch(t, mode, {JIJM_TITLE_RETRY_MS:"5", JIJM_TITLE_TOTAL_MS:"1000"});
+    start(c, { auto_title: true });
+    await c.wait(f => f.type === "turn_end");
+    c.turn("name this chat");
+    c.turn("result");
+    await c.wait(() => c.frames.filter(f => f.event?.type === "test_title_call").length === 3);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.ok(!c.frames.some(f => f.type === "title"), mode);
+    assert.ok(!c.frames.some(f => f.type === "error"), mode);
+    assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 3, mode);
+  }
+});
+
+test("all title attempts failing stays silent and a later result adds no fourth call", async t => {
+  const c = await launch(t, "title-failure", {JIJM_TITLE_RETRY_MS:"5", JIJM_TITLE_TOTAL_MS:"1000"});
+  start(c, { auto_title: true, chat_id: "chat-fail-123" });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("name this chat");
+  c.turn("result");
+  await c.wait(() => c.frames.filter(f => f.event?.type === "test_title_call").length === 3);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.type === "error"));
+  assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 3);
+  const stderr = c.stderr();
+  assert.match(stderr, /title generation failed/);
+  assert.match(stderr, /chat=chat-fail-123/);
+  assert.match(stderr, /session=test-session/);
+  assert.match(stderr, /attempt=1\/3/);
+  assert.match(stderr, /attempt=3\/3/);
+  // A later successful result must not start a fourth attempt.
+  c.turn("result");
+  await c.wait(() => c.frames.filter(f => f.type === "turn_end").length >= 3);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(c.frames.filter(f => f.event?.type === "test_title_call").length, 3);
+});
+
+test("a short first message with no assistant reply skips instead of retrying null", async t => {
+  const c = await launch(t);
+  start(c, { auto_title: true, chat_id: "chat-short" });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("更新");
+  c.turn("result");
+  for (let i = 0; i < 100 && !c.stderr().includes("title generation skipped"); i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(!c.frames.some(f => f.event?.type === "test_title_call"));
+  assert.ok(!c.frames.some(f => f.type === "title"));
+  assert.ok(!c.frames.some(f => f.type === "error"));
+  assert.match(c.stderr(), /title generation skipped/);
+  assert.match(c.stderr(), /chat=chat-short/);
+  assert.match(c.stderr(), /below 10/);
+});
+
+test("a short first message borrows the assistant reply so generation can run", async t => {
+  const c = await launch(t);
+  start(c, { auto_title: true });
+  await c.wait(f => f.type === "turn_end");
+  c.turn("更新");
+  await c.wait(f => f.event?.message?.content === "更新");
+  c.turn("title reply");
+  await c.wait(f => f.event?.message?.content?.[0]?.text?.startsWith("我先检查手机端"));
+  c.turn("result");
+  const call = await c.wait(f => f.event?.type === "test_title_call");
+  // Below the CLI's 10-code-unit gate on its own; the assistant reply makes
+  // the description usable instead of guaranteeing a {title:null} retry.
+  assert.ok(call.event.description.startsWith("更新\n\n"));
+  assert.ok(call.event.description.length >= 10);
+  assert.equal(call.event.persist, false);
+  const title = await c.wait(f => f.type === "title");
+  assert.equal(title.title, "Generated title");
 });
 
 test("pending command lookup does not block models, events, or command replacement", async t => {
