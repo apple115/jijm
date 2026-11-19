@@ -36,6 +36,9 @@ type runTerminalHost struct {
 	conn   terminalConn
 	term   terminalScreen
 	mirror *terminal.Mirror
+	// cancel ends the attach's context, and with it the hc stream: the
+	// context is the stream's lifetime, not just the request's.
+	cancel context.CancelFunc
 	// closed means the run's stream ended; endSent means the client was told.
 	closed   bool
 	endSent  bool
@@ -68,18 +71,45 @@ func (a *App) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellA
 	if cols <= 0 || rows <= 0 {
 		cols, rows = terminalDefaultCols, terminalDefaultRows
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), runTerminalAttachTimeout)
-	conn, attachErr := a.terminalAttachFunc()(ctx, address, hc.AttachOptions{
-		Cols: uint16(cols),
-		Rows: uint16(rows),
-	})
-	cancel()
-	if attachErr != nil {
+	// The attach's context is the stream's lifetime: hc ends an attach when
+	// its context does. The request is bounded on its own, so a handshake that
+	// never answers fails without cancelling a stream that did.
+	ctx, cancel := context.WithCancel(context.Background())
+	type attached struct {
+		conn terminalConn
+		err  error
+	}
+	done := make(chan attached, 1)
+	go func() {
+		conn, err := a.terminalAttachFunc()(ctx, address, hc.AttachOptions{
+			Cols: uint16(cols),
+			Rows: uint16(rows),
+		})
+		done <- attached{conn: conn, err: err}
+	}()
+	var got attached
+	select {
+	case got = <-done:
+	case <-time.After(runTerminalAttachTimeout):
+		cancel()
+		// A stream that lands after the deadline is closed, so the host does
+		// not keep one no client reads.
+		go func() {
+			if late := <-done; late.conn != nil {
+				_ = late.conn.Close()
+			}
+		}()
 		return remote.ShellAttachResult{}, remote.ErrNotReady
 	}
+	if got.err != nil {
+		cancel()
+		return remote.ShellAttachResult{}, remote.ErrNotReady
+	}
+	conn := got.conn
 	screen, screenErr := a.newRunTerminalScreen(conn)
 	if screenErr != nil {
 		_ = conn.Close()
+		cancel()
 		return remote.ShellAttachResult{}, remote.ErrUnsupported
 	}
 	mirrorer, ok := screen.(terminalMirrorer)
@@ -88,6 +118,7 @@ func (a *App) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellA
 		// libghostty-vt) leaves the client one disabled state.
 		_ = screen.Close()
 		_ = conn.Close()
+		cancel()
 		return remote.ShellAttachResult{}, remote.ErrUnsupported
 	}
 	// The client's view is the only one drawing this run here, so its size is
@@ -97,13 +128,15 @@ func (a *App) RunTerminalAttach(id, runID string, cols, rows int) (remote.ShellA
 	if mirrorErr != nil {
 		_ = screen.Close()
 		_ = conn.Close()
+		cancel()
 		return remote.ShellAttachResult{}, remote.ErrUnsupported
 	}
-	host := &runTerminalHost{runID: runID, conn: conn, term: screen, mirror: mirror}
+	host := &runTerminalHost{runID: runID, conn: conn, term: screen, mirror: mirror, cancel: cancel}
 	if !a.installRunTerminal(id, host) {
 		mirror.Close()
 		_ = screen.Close()
 		_ = conn.Close()
+		cancel()
 		return remote.ShellAttachResult{}, remote.ErrNotReady
 	}
 	// A run that ends closes its stream; the tab keeps the last screen and the
@@ -187,6 +220,12 @@ func (a *App) finishRunTerminal(id string, host *runTerminalHost, err error) {
 		return
 	}
 	host.closed = true
+	// The stream ended on its own; the context that governed its lifetime has
+	// nothing left to govern.
+	if host.cancel != nil {
+		host.cancel()
+		host.cancel = nil
+	}
 	var closeErr *hc.AttachCloseError
 	if errors.As(err, &closeErr) {
 		if closeErr.ExitCode != nil {
@@ -276,6 +315,12 @@ func (a *App) RunTerminalDetach(id, runID string) {
 func closeRunTerminalHost(host *runTerminalHost) {
 	if host == nil {
 		return
+	}
+	// Cancelling ends the attach's stream; the closes below then free what
+	// read and drew it.
+	if host.cancel != nil {
+		host.cancel()
+		host.cancel = nil
 	}
 	if host.mirror != nil {
 		host.mirror.Close()

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"io"
 	"testing"
 	"time"
@@ -173,6 +174,59 @@ func TestRunTerminalHostReportsTheExit(t *testing.T) {
 	}
 	if _, ok := a.RunTerminalFrame("c1", "run1"); ok {
 		t.Fatal("the run's end was reported twice")
+	}
+}
+
+// TestRunTerminalHostKeepsTheAttachAlive: an hc attach stream ends when its
+// context does, so a successful attach must keep that context until the
+// attachment is freed. Cancelling it with the attach request would show a
+// live run's screen as ended at once.
+func TestRunTerminalHostKeepsTheAttachAlive(t *testing.T) {
+	h := newRunTerminalHostHarness(t)
+	a := h.app
+	// A seam whose stream ends with its context, exactly as hc.Attach's does.
+	a.terminal.attach = func(ctx context.Context, address string, opts hc.AttachOptions) (terminalConn, error) {
+		conn := newFakeTermConn(address, opts.Cols, opts.Rows)
+		go func() {
+			<-ctx.Done()
+			conn.end(ctx.Err())
+		}()
+		h.mu.Lock()
+		h.conns = append(h.conns, conn)
+		h.mu.Unlock()
+		return conn, nil
+	}
+	if _, err := h.runTerminalAttachHost("c1", "run1", 80, 24); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	pty := h.connFor("t7")
+	if pty == nil {
+		t.Fatal("the run has no host stream")
+	}
+	// Give the stream's watcher and the UI loop every chance to record an end
+	// that must not happen.
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case fn := <-h.posted:
+			fn()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	screen := a.runTerminalScreens()[runTerminalKey("c1", "run1")]
+	if screen == nil {
+		t.Fatal("the attach did not install its screen")
+	}
+	if screen.closed || pty.isClosed() {
+		t.Fatal("a successful run attach ended immediately")
+	}
+	if frame, ok := a.RunTerminalFrame("c1", "run1"); ok && frame.Closed {
+		t.Fatal("the client was told the live run's screen ended")
+	}
+	// Detach is what frees it.
+	a.RunTerminalDetach("c1", "run1")
+	if !pty.isClosed() {
+		t.Fatal("detach left the run's stream open")
 	}
 }
 
