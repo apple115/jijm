@@ -301,6 +301,7 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 	if c == nil || c.generation != gen || a.stopping {
 		return
 	}
+	a.disarmTurnWatchdog(c)
 	c.orchStarting = false
 	c.orchWorking = false
 	c.sending = false
@@ -427,6 +428,61 @@ func (a *App) markUndeliveredFor(c *chatState, id string) {
 			return
 		}
 	}
+}
+
+// turnSilentLimit is how long a written turn may produce no frame before the
+// chat says so. It is a notice, not a timeout: neither the sidecar nor the
+// turn is cancelled, and the row stays resendable.
+const turnSilentLimit = 120 * time.Second
+
+// armTurnWatchdog starts the silence notice for one written turn.
+func (a *App) armTurnWatchdog(c *chatState, id string) {
+	a.armTurnWatchdogFor(c, id, turnSilentLimit)
+}
+
+// armTurnWatchdogFor is armTurnWatchdog with an explicit limit, so tests can
+// observe the elapsed-time path without waiting two minutes.
+func (a *App) armTurnWatchdogFor(c *chatState, id string, limit time.Duration) {
+	if c == nil {
+		return
+	}
+	a.disarmTurnWatchdog(c)
+	gen := c.generation
+	c.turnWatchdogID = id
+	c.turnWatchdogGen = gen
+	c.turnWatchdog = time.AfterFunc(limit, func() {
+		a.submit(func() { a.turnSilentFor(c, id, gen) })
+	})
+}
+
+// disarmTurnWatchdog stops the silence notice. Any frame of the turn calls it:
+// the notice is about a sidecar that said nothing at all, not about a slow
+// model or a long tool call.
+func (a *App) disarmTurnWatchdog(c *chatState) {
+	if c == nil || c.turnWatchdog == nil {
+		return
+	}
+	c.turnWatchdog.Stop()
+	c.turnWatchdog = nil
+	c.turnWatchdogGen = 0
+	c.turnWatchdogID = ""
+}
+
+// turnSilentFor writes the local silence notice for a turn that produced no
+// frame. The user row is marked undelivered so it can be sent again; nothing
+// is cancelled, restarted or resent here.
+func (a *App) turnSilentFor(c *chatState, id string, gen int) {
+	if c == nil || c.generation != gen || !c.orchWorking || a.stopping {
+		return
+	}
+	c.turnWatchdog = nil
+	c.turnWatchdogGen = 0
+	c.turnWatchdogID = ""
+	a.markUndeliveredFor(c, id)
+	a.appendOrchErrorFor(c, fmt.Sprintf(
+		"模型在 %d 秒内没有任何回应（消息已保存，可重发或点停止）",
+		int(turnSilentLimit/time.Second)), chatActionOpenLog)
+	a.mirrorActive(c)
 }
 
 // markDeliveredFor clears the mark once the kept turn was accepted.
@@ -706,6 +762,7 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	if c == nil || a.runCtx == nil || a.stopping {
 		return
 	}
+	a.disarmTurnWatchdog(c)
 	old := c.orch
 	// An executor turn the old sidecar accepted is being interrupted by the
 	// restart; spec 9 keeps it retryable rather than silently re-running it.
@@ -953,6 +1010,9 @@ func (a *App) onClaude(m claude.Message) {
 }
 
 func (a *App) onClaudeFor(c *chatState, m claude.Message) {
+	// Any frame proves the sidecar is alive and working; the silence notice
+	// is only for a turn that produced nothing at all.
+	a.disarmTurnWatchdog(c)
 	if !a.trackChatCommands(c, m) {
 		return
 	}
@@ -1120,6 +1180,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 		return
 	}
 	c.orchClosed = true
+	a.disarmTurnWatchdog(c)
 	c.orch = nil
 	c.orchWorking = false
 	c.orchStarting = false
@@ -1274,6 +1335,7 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		// The turn is over: nothing else claims the streaming rows.
 		c.stream = nil
 		c.orchWorking = false
+		a.logTurnUsage(c, msg)
 		if msg.IsError {
 			c.resultErrorShown = true
 			a.appendOrchErrorFor(c, sdkErrorText(msg.Subtype, msg.Result, msg.Errors), chatActionOpenLog)
@@ -1691,6 +1753,21 @@ func (a *App) appendNoticeFor(c *chatState, text string, isErr bool) {
 	})
 }
 
+// logTurnUsage appends one grep-able line per result frame to the sidecar log.
+// It is pure observation: a missing usage block or an unwritable log never
+// affects the turn.
+func (a *App) logTurnUsage(c *chatState, msg sdkMessage) {
+	if c == nil || msg.Usage == nil || a.orchLog == nil {
+		return
+	}
+	u := msg.Usage
+	line := fmt.Sprintf(
+		"turn-usage chat=%s gen=%d in=%d out=%d cache_read=%d cache_write=%d num_turns=%d cost_usd=%.4f\n",
+		c.meta.ID, c.generation, u.InputTokens, u.OutputTokens,
+		u.CacheReadTokens, u.CacheCreationTokens, msg.NumTurns, msg.TotalCostUSD)
+	_, _ = a.orchLog.Write([]byte(line))
+}
+
 // appendOrchErrorFor adds one orchestrator error row with an action. Two
 // frames describe the same failure (the result event and the turn_end
 // summary), so an identical row right after another error is dropped.
@@ -1764,6 +1841,7 @@ func (a *App) interruptChatTurn(c *chatState) {
 	if c.orch == nil || c.orchActing {
 		return
 	}
+	a.disarmTurnWatchdog(c)
 	session := c.orch
 	gen := c.generation
 	c.orchActing = true
@@ -1813,10 +1891,30 @@ type sdkMessage struct {
 	// The SDK message type does not require it, but keeping it costs nothing
 	// and hides a subagent frame if a CLI build forwards it anyway.
 	IsSidechain bool `json:"isSidechain"`
+	// Usage is the result frame main-loop token counts for one turn. The
+	// cache counters exist only here, which is why the app parses usage at
+	// all (logTurnUsage).
+	Usage *sdkUsage `json:"usage"`
+	// ModelUsage is the session per-model total; unlike Usage it also
+	// covers subagent and internal calls the main loop excludes.
+	ModelUsage map[string]sdkUsage `json:"modelUsage"`
+	// NumTurns and TotalCostUSD are the frame own turn and cost telemetry.
+	NumTurns     int     `json:"num_turns"`
+	TotalCostUSD float64 `json:"total_cost_usd"`
 	// Event is the one raw Messages API event a stream_event frame carries
 	// (sidecar include_partial). Only its message id, block index, block
 	// type and text delta are projected.
 	Event *sdkStreamEvent `json:"event"`
+}
+
+// sdkUsage is the subset of a Messages API usage block the app logs. The
+// cache counters tell whether a turn reused the prompt prefix or paid for it
+// again.
+type sdkUsage struct {
+	InputTokens         int `json:"input_tokens"`
+	OutputTokens        int `json:"output_tokens"`
+	CacheCreationTokens int `json:"cache_creation_input_tokens"`
+	CacheReadTokens     int `json:"cache_read_input_tokens"`
 }
 
 // sdkStreamEvent is the subset of a raw stream event the projection reads.

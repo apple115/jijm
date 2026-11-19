@@ -180,6 +180,12 @@ type chatState struct {
 	// already showed, so the complete assistant message corrects them in
 	// place. It is nil between turns (applyStreamEventFor).
 	stream *chatStream
+	// turnWatchdog is the local silence notice for one written turn. It
+	// fires only when the sidecar produced no frame at all; any frame
+	// disarms it. It never cancels the turn or replaces the sidecar.
+	turnWatchdog    *time.Timer
+	turnWatchdogGen int
+	turnWatchdogID  string
 
 	// historyPending marks a replay that was skipped because the chat's
 	// project had not loaded yet. syncOrchestratorProject retries it when

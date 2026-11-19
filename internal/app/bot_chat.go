@@ -190,11 +190,26 @@ func (a *App) queueBotEventTurn(chatID string, turn *botEventTurn) {
 // run waits for the chat to be idle instead of overlapping.
 func (a *App) abandonBotEventTurn(chatID string, turn *botEventTurn, cause error) {
 	c := a.chatByID(chatID)
-	if c == nil || c.botEvent != turn || turn.sent {
+	if c == nil || c.botEvent != turn {
 		return
 	}
-	c.botEvent = nil
-	turn.finish(botEventTurnOutcome{SessionID: c.meta.SessionID, Err: cause})
+	if !turn.sent {
+		c.botEvent = nil
+		turn.finish(botEventTurnOutcome{SessionID: c.meta.SessionID, Err: cause})
+		return
+	}
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		// A written turn owns its turn_end; only the run timeout replaces
+		// the sidecar it may be stuck on.
+		return
+	}
+	// botRunTimeout expired while the sidecar held the turn. The batch is
+	// already in the inbox, so the run fails and stays retryable; replacing
+	// the sidecar stops every retry from hitting the same wedged turn.
+	// forceRestartChatOrchestrator fails the event turn, which clears
+	// c.botEvent so the next batch can be queued.
+	a.forceRestartChatOrchestrator(c)
+	a.failBotEventTurnFor(c, "Bot 回合超时，事件将重试")
 }
 
 // flushBotEventTurn writes the queued event turn when the chat is idle. Idle

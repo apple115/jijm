@@ -1438,6 +1438,7 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	a.deriveChatTitle(c, item.Text)
 	if c.orch != nil {
 		a.mirrorActive(c)
+		a.armTurnWatchdog(c, item.ID)
 		a.flushChatPending(c, c.orch, c.generation)
 		return
 	}
@@ -1450,6 +1451,7 @@ func (a *App) resendUndelivered(c *chatState, item ChatItem) {
 	// startChatOrchestrator bumps the generation; the flush that delivers
 	// this turn runs under the new one.
 	c.sendingGen = c.generation
+	a.armTurnWatchdog(c, item.ID)
 }
 
 // sendTurn queues one turn typed on this desktop.
@@ -1486,6 +1488,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 		// startChatOrchestrator bumps the generation; the flush that
 		// delivers this turn runs under the new one.
 		c.sendingGen = c.generation
+		a.armTurnWatchdog(c, id)
 		return
 	}
 
@@ -1498,6 +1501,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 	c.orchErr = ""
 	c.sending = true
 	c.sendingGen = c.generation
+	a.armTurnWatchdog(c, id)
 
 	session := c.orch
 	gen := c.generation
