@@ -79,6 +79,8 @@ func managedFixture(t *testing.T) (*App, *managedSessionFake, chan func()) {
 	// detail side by side for the rendering tests below.
 	a.git.open = true
 	a.inspector.tab = inspectorCapabilities
+	a.inspector.docked = true
+	a.inspector.width = inspectorWideWidth
 	posted := make(chan func(), 32)
 	a.post = func(fn func()) { posted <- fn }
 	return a, fake, posted
@@ -230,26 +232,16 @@ func TestCapabilityDetailEmptyStateExplainsSelection(t *testing.T) {
 	a.capabilities.selected = ""
 	tt := ui.NewTester(a.View, 1120, 800)
 	tt.Frame()
-	// The card has one page at a time: no selection is the list, and a
-	// chosen skill opens its detail with a way back.
-	if _, ok := tt.Find("managed skill review"); !ok {
-		t.Fatalf("the list is blank when nothing is selected: %q", tt.Texts())
+	if !tt.HasText("选择一个 Skill 或 SDK 命令") || !tt.HasText("包含 SKILL.md 的目录") {
+		t.Fatalf("detail pane is blank when nothing is selected: %q", tt.Texts())
 	}
-	if err := tt.Click("managed skill review"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if _, ok := tt.Find("capability back"); !ok {
-		t.Fatalf("the chosen skill has no detail page: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("managed skill review"); ok {
-		t.Fatalf("the narrow card still draws list and detail together: %q", tt.Texts())
+	if _, ok := tt.Find("选择一个 Skill 或 SDK 命令"); !ok {
+		t.Fatalf("detail empty state is not visible: %q", tt.Texts())
 	}
 }
 
 func TestCapabilitySDKCommandDetailIsReadOnly(t *testing.T) {
 	a, _, _ := managedFixture(t)
-	a.capabilities.selected = ""
 	chat := a.active()
 	chat.commands[1].ArgumentHint = "[topic]"
 	tt := ui.NewTester(a.View, 1120, 800)

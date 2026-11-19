@@ -152,7 +152,7 @@ func currentNavigationAnchor(anchors []chatNavigationAnchor, first, last int, at
 // thread's right column: the tool card, its inset above and below, three
 // marks and the composer's block. Below it the card keeps the column.
 func chatNavigationMinPane() float32 {
-	return bandHeight + toolRailCardHeight + 2*toolRailInset + 3*14 + 16 + 96
+	return bandHeight + toolRailCardMinHeight + 2*toolRailInset + 3*14 + 16 + 96
 }
 
 func navigationWindow(count, current int) []int {
@@ -193,10 +193,11 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	if len(anchors) < 2 {
 		return
 	}
-	// The expanded card owns this corner: its panel covers the ruler's
-	// column and would take the clicks meant for a turn. Folding the card
-	// brings the marks back.
-	if a.git.open {
+	// The expanded floating card owns this corner: its panel covers the
+	// ruler's column and would take the clicks meant for a turn. Folding
+	// the card brings the marks back. The docked inspector is beside the
+	// chat, so the ruler keeps its own column there.
+	if a.git.open && !a.inspector.docked {
 		return
 	}
 	t := c.Theme()
@@ -227,6 +228,9 @@ func (a *App) chatNavigationView(c *ui.Context, anchors []chatNavigationAnchor) 
 	// bar is open. The card's strip is always the same height, so the marks
 	// start under it whether the card shows its panel or not.
 	top := toolRailInset + a.toolRailCardHeight() + toolRailInset
+	if a.inspector.docked {
+		top = toolRailInset + toolRailWidth + toolRailInset
+	}
 	if a.chatSearch.open {
 		top -= chatSearchBarHeight
 	}

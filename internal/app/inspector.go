@@ -32,11 +32,17 @@ const (
 	inspectorBoard
 )
 
-// inspectorState is the tab the floating card shows. Whether the card is
-// open stays on gitPanelState.open, because that is also the Git load's
-// lifetime.
+// inspectorState is the tab the inspector shows. Whether it is open stays on
+// gitPanelState.open, because that is also the Git load's lifetime.
 type inspectorState struct {
 	tab inspectorTab
+	// width is the docked column's requested width. The floating card
+	// ignores it; a small window only clamps the displayed column.
+	width float32
+	// docked picks the presentation for every chat: the original column
+	// beside the conversation, or the floating card over it. It is a
+	// runtime choice and is not written to settings.
+	docked bool
 }
 
 // chatPanelState is one chat's inspector column. remembered is false until
@@ -295,6 +301,8 @@ func (a *App) toolStrip(c *ui.Context, open bool) {
 			chevron, label, tip = iconChevronRight, "rail expand", "展开工具卡片"
 		}
 		a.railButton(c, chevron, label, tip, false, false, a.toggleGitPanel)
+		a.railButton(c, iconPanelRight, "rail dock", "停靠到右侧栏", false, false,
+			func() { a.setInspectorDocked(true) })
 		if a.activeBotChat() != nil {
 			a.railButton(c, iconBoard, "rail board", "项目看板",
 				open && a.inspector.tab == inspectorBoard, false,
@@ -469,6 +477,77 @@ func (a *App) inspectorHostUnavailableView(c *ui.Context, host string, health re
 	})
 }
 
+// inspectorColumn is the docked presentation: the original right-hand
+// column, with the tool row at its top and the active page under it. The
+// floating card draws the same page without this chrome.
+func (a *App) inspectorColumn(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Label("inspector pane").Width(a.inspectorWidth(c)).MinWidth(0).Shrink(0).
+		FillHeight().Clip().Background(inspectorSurface(t)).Children(func() {
+		a.inspectorTabs(c)
+		a.inspectorView(c)
+	})
+}
+
+// inspectorTabs is the docked column's tool row: every page, the board on
+// the bot page, the way back to the floating card, and close. A selected tab
+// is tinted and underlined; each keeps its own state while another is shown.
+func (a *App) inspectorTabs(c *ui.Context) {
+	ui.Row(c).Label("inspector toolbar").Gap(2).Width(a.inspectorWidth(c)).Padding(0, 12).
+		Height(inspectorTabBarHeight).Shrink(0).AlignItems(ui.Center).Children(func() {
+		if a.activeBotChat() != nil {
+			a.inspectorTabButton(c, iconBoard, "board tab", "项目看板", inspectorBoard, false)
+		}
+		a.inspectorTabButton(c, iconGit, "git tab", "Git 变更", inspectorGit, false)
+		a.inspectorTabButton(c, iconTerminal, "terminal tab", "终端", inspectorTerminal, false)
+		a.inspectorTabButton(c, iconFolder, "files tab", "文件", inspectorFiles, false)
+		browserTip, browserErr := "浏览器", ""
+		if tab := a.browserActiveTab(); tab != nil {
+			browserErr = tab.err
+		}
+		if browserErr != "" {
+			browserTip += "：" + browserErr
+		}
+		a.inspectorTabButton(c, iconGlobe, "browser tab", browserTip, inspectorBrowser, browserErr != "")
+		a.inspectorTabButton(c, iconMonitor, "computer tab", "电脑", inspectorComputer, false)
+		a.inspectorTabButton(c, iconTemplate, "capabilities tab", "技能与 MCP（当前聊天或项目）", inspectorCapabilities, false)
+		a.inspectorTabButton(c, iconMemory, "memory tab", "项目记忆", inspectorMemory, false)
+		a.inspectorTabButton(c, iconGithub, "github tab", "GitHub", inspectorGitHub, false)
+		ui.Spacer(c)
+		iconButton(c, iconPanelRight, "float inspector", "浮动为卡片", false, func() {
+			a.setInspectorDocked(false)
+		})
+		iconButton(c, iconEsc, "close inspector", "关闭检查器", false, a.toggleGitPanel)
+	})
+}
+
+func (a *App) inspectorTabButton(c *ui.Context, ic *ui.SVG, label, tip string, tab inspectorTab, alert bool) {
+	t := c.Theme()
+	selected := a.inspector.tab == tab
+	color := t.TextMuted
+	switch {
+	case selected:
+		color = t.Accent
+	case alert:
+		color = t.Danger
+	}
+	b := ui.ButtonBase(c).Width(24).Height(24).Radius(6).Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(color)
+	})
+	switch {
+	case selected:
+		b.Background(t.Accent.Alpha(0.10))
+		// The tint alone is easy to miss; a 2px accent underline names the
+		// active tab even when the pointer is elsewhere.
+		b.BorderWidth(0, 0, 2, 0).BorderColor(t.Accent)
+	case b.Hovered():
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() {
+		a.selectInspectorTab(tab)
+	}
+}
+
 // selectInspectorTab switches the open column without reloading a tab
 // whose data already follows the current target. The Terminal tab follows
 // a worker, so leaving it stops the stream.
@@ -616,33 +695,101 @@ func (a *App) showPanelForChat(chatID string, tab inspectorTab) {
 }
 
 const (
-	minChatPaneWidth float32 = 320
-	minSidebarWidth  float32 = 140
+	minChatPaneWidth      float32 = 320
+	minInspectorWidth     float32 = 280
+	minSidebarWidth       float32 = 140
+	inspectorWideWidth    float32 = 480
+	inspectorDividerWidth float32 = 6
+	inspectorTabBarHeight float32 = 34
 )
 
-// Reserve the chat's controls before sharing the rest with the sidebar. The
-// floating card overlays the conversation instead of taking a column, so it
-// reserves nothing here. Split also writes sidebarWidth when dragged, so
-// constrain it each frame.
+// setInspectorDocked picks the inspector's presentation without touching
+// open or tab: the same panel moves between the column and the card.
+func (a *App) setInspectorDocked(docked bool) {
+	if a.inspector.docked == docked {
+		return
+	}
+	a.inspector.docked = docked
+	if docked && a.inspector.width <= 0 {
+		a.inspector.width = gitPanelWidth
+	}
+}
+
+// Reserve the chat's controls before sharing the rest with auxiliary panes.
+// The docked column needs its own room; the floating card overlays the
+// conversation and reserves nothing. Split also writes sidebarWidth when
+// dragged, so constrain it each frame.
 func (a *App) constrainSidebar(width float32) {
 	reserved := minChatPaneWidth + 1
+	if a.inspector.docked && a.git.open {
+		reserved += minInspectorWidth + inspectorDividerWidth
+	}
 	limit := max(0, width-reserved)
 	a.sidebarWidth = min(max(a.sidebarWidth, min(minSidebarWidth, limit)), limit)
 }
 
-// inspectorWide is shared by every tab. The card is always 252 DIP wide, so
-// no page has a wide layout; a panel that used to switch on this reads false
-// and keeps its one-column form.
+func (a *App) inspectorWidth(c *ui.Context) float32 {
+	if !a.inspector.docked {
+		// The floating card's page is one fixed width; the docked column
+		// follows the requested width and the window's limits.
+		return toolCardContentWidth
+	}
+	width, _ := c.Size()
+	return a.fitInspectorWidth(width, a.inspector.width)
+}
+
+func (a *App) fitInspectorWidth(window, requested float32) float32 {
+	limit := max(0, min(window*0.6, window-a.sidebarWidth-1-inspectorDividerWidth-minChatPaneWidth))
+	if requested <= 0 {
+		requested = gitPanelWidth
+	}
+	return min(max(requested, minInspectorWidth), limit)
+}
+
+// inspectorWide is shared by every tab. Only the docked column can be wide
+// enough for a page's two-column layout; the floating card is always 252 DIP
+// and keeps the one-column form.
 func (a *App) inspectorWide(c *ui.Context) bool {
-	return false
+	return a.inspector.docked && a.inspectorWidth(c) >= inspectorWideWidth
+}
+
+func (a *App) inspectorDivider(c *ui.Context) {
+	t := c.Theme()
+	d := ui.Box(c).Label("resize inspector").Width(inspectorDividerWidth).Shrink(0).FillHeight().
+		Cursor(ui.CursorResizeEW).Focusable().Tooltip("拖动调整检查器宽度；左右方向键微调")
+	dx, _, held := d.Dragged()
+	width, _ := c.Size()
+	current := a.inspectorWidth(c)
+	if held {
+		d.Focus()
+		if dx != 0 {
+			a.inspector.width = a.fitInspectorWidth(width, current-dx)
+		}
+	}
+	if d.Shortcut(0, ui.KeyLeft) {
+		a.inspector.width = a.fitInspectorWidth(width, current+10)
+	}
+	if d.Shortcut(0, ui.KeyRight) {
+		a.inspector.width = a.fitInspectorWidth(width, current-10)
+	}
+	color := t.Border
+	if held || d.Hovered() {
+		color = t.Accent
+	}
+	d.Background(t.Surface).Center().Children(func() {
+		hairline(c, color, true)
+	})
 }
 
 func (a *App) chatPaneWidth(c *ui.Context) float32 {
-	// The chat side is built whether the card shows or not, so its width
-	// helper is where the inspector's window chords stay live.
+	// The chat side is built whether the inspector shows or not, so its
+	// width helper is where the inspector's window chords stay live.
 	a.registerInspectorShortcuts(c)
 	width, _ := c.Size()
 	width -= a.sidebarWidth + 1
+	if a.inspector.docked && a.git.open {
+		width -= a.inspectorWidth(c) + inspectorDividerWidth
+	}
 	return max(0, width)
 }
 
@@ -650,7 +797,7 @@ func (a *App) chatPaneWidth(c *ui.Context) float32 {
 // conversation, or zero when the card is collapsed or the pane is too narrow
 // for both. The thread, the composer and its strips all read this one answer.
 func (a *App) toolCardReserve(c *ui.Context) float32 {
-	if !a.git.open || a.chatPaneWidth(c) < toolCardMinPane {
+	if a.inspector.docked || !a.git.open || a.chatPaneWidth(c) < toolCardMinPane {
 		return 0
 	}
 	return toolCardReserve
@@ -686,7 +833,8 @@ func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
 // toolRailCardHeight is the strip's natural height: the chevron and every
 // tool, plus the board row on the bot page. The turn ruler starts under it.
 func (a *App) toolRailCardHeight() float32 {
-	n := 11
+	// Chevron, dock, and the ten tools; the bot page adds its board.
+	n := 12
 	if a.activeBotChat() != nil {
 		n++
 	}

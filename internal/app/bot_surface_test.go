@@ -193,6 +193,68 @@ func TestRestoredBotChatOpensItsBoardCard(t *testing.T) {
 	}
 }
 
+// TestBotBoardSurvivesBothInspectorShapes pins the board in the docked
+// column as well as the floating card: the same tab, the same rows and the
+// same one-click switch.
+func TestBotBoardSurvivesBothInspectorShapes(t *testing.T) {
+	a, tt, _, _, waiting, _ := botSurfaceFixture(t)
+	if _, ok := tt.Find("bot board card"); !ok {
+		t.Fatalf("the floating card lost the board: %q", tt.Texts())
+	}
+	if err := tt.Click("rail dock"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.inspector.docked || !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("docking lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
+	}
+	if _, ok := tt.Find("tool card"); ok {
+		t.Fatalf("the docked column still drew the floating card: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("board tab"); !ok {
+		t.Fatalf("the docked tool row has no board tab: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("board row " + waiting.meta.ID); !ok {
+		t.Fatalf("the docked board lost its rows: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("bot board foot"); !ok {
+		t.Fatalf("the docked board lost its summary: %q", tt.Texts())
+	}
+	if err := tt.Click("float inspector"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.docked || !a.git.open || a.inspector.tab != inspectorBoard {
+		t.Fatalf("floating lost the board: docked=%v open=%v tab=%v", a.inspector.docked, a.git.open, a.inspector.tab)
+	}
+	if _, ok := tt.Find("bot board card"); !ok {
+		t.Fatalf("the floating card did not get the board back: %q", tt.Texts())
+	}
+
+	// The docked tool row selects the board like any other tab.
+	if err := tt.Click("rail dock"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("git tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.tab != inspectorGit {
+		t.Fatalf("git tab selected %v", a.inspector.tab)
+	}
+	if err := tt.Click("board tab"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.inspector.tab != inspectorBoard {
+		t.Fatalf("board tab selected %v", a.inspector.tab)
+	}
+	if _, ok := tt.Find("board row " + waiting.meta.ID); !ok {
+		t.Fatalf("board tab did not restore the rows: %q", tt.Texts())
+	}
+}
+
 // TestBotPageHeaderNamesTheBotAndOpensItsPages pins the bot page's header: the
 // bot's own glyph and name replace the plain chat title, the host chip names
 // both the machine and the project, and the two quiet pills open Goals and

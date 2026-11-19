@@ -625,10 +625,10 @@ func (a *App) terminalPanelView(c *ui.Context) {
 		a.remoteTerminalPanelView(c)
 		return
 	}
-	// The card is always 252 DIP wide. A companion stream stacks below
-	// the primary one there, so pairing stays available instead of being a
-	// wide-pane-only action.
-	a.setTerminalWorkspaceWide(true)
+	// The floating card is always 252 DIP wide, so a companion stream stacks
+	// below the primary one there instead of being a wide-pane-only action.
+	// The docked column keeps the old rule: pairing appears when it is wide.
+	a.setTerminalWorkspaceWide(!a.inspector.docked || a.inspectorWide(c))
 	a.syncTerminalPanel()
 	a.terminalPanelHead(c)
 	if a.terminalWorkspace.wide {

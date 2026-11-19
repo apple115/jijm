@@ -205,7 +205,7 @@ func (a *App) capabilitySegment(c *ui.Context, tab, text string) {
 func (a *App) capabilityWideView(c *ui.Context, chat *chatState) {
 	m := &a.capabilities
 	t := c.Theme()
-	width := toolCardContentWidth
+	width := a.inspectorWidth(c)
 	ui.Row(c).Gap(0).Grow(1).MinHeight(0).Children(func() {
 		list := min(float32(215), width*.42)
 		ui.Column(c).Width(list).AlignSelf(ui.Stretch).MinHeight(0).Children(func() {

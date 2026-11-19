@@ -258,6 +258,12 @@ func (a *App) chatArea(c *ui.Context) {
 			a.chatHeader(c)
 			a.chatColumnContent(c)
 		})
+		// The docked inspector is a real column beside the conversation;
+		// the floating card instead draws itself inside the thread.
+		if a.inspector.docked && a.git.open {
+			a.inspectorDivider(c)
+			a.inspectorColumn(c)
+		}
 	})
 	a.newWorkerView(c)
 }
@@ -273,7 +279,9 @@ func (a *App) chatColumnContent(c *ui.Context) {
 			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 				ui.Column(c).Label("bot memory column").Grow(1).MinWidth(0).FillHeight().
 					Children(func() { a.botMemoryPage(c) })
-				a.toolCard(c)
+				if !a.inspector.docked {
+					a.toolCard(c)
+				}
 			})
 			return
 		}
@@ -370,7 +378,9 @@ func (a *App) conversationColumn(c *ui.Context) {
 				messages.OnShortcut(0, ui.KeyEscape, func() { a.collapseLastToolFold(c) })
 			}
 		})
-		a.toolCard(c)
+		if !a.inspector.docked {
+			a.toolCard(c)
+		}
 	})
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)

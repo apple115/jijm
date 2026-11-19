@@ -307,7 +307,7 @@ func (a *App) gitReviewFilePicker(c *ui.Context) {
 
 func (a *App) gitReviewDiff(c *ui.Context) {
 	s := &a.git.review
-	wide := toolCardContentWidth >= 720
+	wide := a.inspectorWidth(c) >= 720
 	if !wide {
 		a.gitReviewFilePicker(c)
 	}
@@ -349,7 +349,7 @@ func (a *App) gitReviewDiff(c *ui.Context) {
 			} else if file.PatchOmission != "" {
 				ui.Text(c, "显示限制："+file.PatchOmission).FontSize(textSize(textInterface, 0)).FillWidth()
 			}
-			available := toolCardContentWidth
+			available := a.inspectorWidth(c)
 			if wide {
 				available -= 180
 			}

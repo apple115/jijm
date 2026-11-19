@@ -66,8 +66,12 @@ func reviewUIFixture(t *testing.T) (*App, *review.ReviewSnapshot, *review.Result
 }
 
 func reviewUITester(a *App, width float32) *ui.Tester {
+	// The review page in the docked column: its width picks the narrow file
+	// picker or the wide list and split.
+	a.inspector.docked = true
+	a.inspector.width = width
 	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(toolCardContentWidth).FillHeight().Children(func() {
+		ui.Column(c).Width(width).FillHeight().Children(func() {
 			a.gitPanelHeader(c)
 			a.gitPanelBody(c)
 		})
@@ -82,9 +86,7 @@ func reviewClick(t *testing.T, tt *ui.Tester, id string) {
 }
 
 func TestGitReviewUINativeEvidenceAndWidths(t *testing.T) {
-	// The card is one 252 DIP page, so the review always uses its narrow
-	// file picker and unified diff.
-	for _, width := range []float32{380} {
+	for _, width := range []float32{380, 480, 980} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			a, _, result := reviewUIFixture(t)
 			a.git.review.result = result

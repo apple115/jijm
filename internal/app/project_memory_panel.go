@@ -688,7 +688,7 @@ func projectMemoryNotice(c *ui.Context, ic *ui.SVG, title, detail string) {
 
 func (a *App) projectMemoryWideView(c *ui.Context) {
 	t := c.Theme()
-	width := toolCardContentWidth
+	width := a.inspectorWidth(c)
 	// The design keeps the file index a fixed 190 of the 516 DIP panel.
 	list := min(float32(190), width*.38)
 	ui.Row(c).Gap(0).Grow(1).MinHeight(0).Children(func() {

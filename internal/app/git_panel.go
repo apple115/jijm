@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	gitPanelWidth  = 380
 	gitExecTimeout = 20 * time.Second
 	gitLoadTimeout = 45 * time.Second
 	// gitLogLimit is the first page of history. Loading more adds one
@@ -1281,7 +1282,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 	a.syncRemotePanels()
 	t := c.Theme()
 	st := a.git.data.Status
-	width := toolCardContentWidth
+	width := a.inspectorWidth(c)
 	entries := len(st.Entries)
 	add, del := gitStatCounts(a.git.data.Stat.Text)
 	ui.Row(c).Label("git panel header").FillWidth().MinWidth(0).Gap(5).

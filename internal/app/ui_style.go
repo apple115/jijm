@@ -33,11 +33,11 @@ const (
 	toolRailWidth float32 = 44
 	// toolRailInset is that column's distance from the pane's edges.
 	toolRailInset float32 = 10
-	// toolRailCardHeight is the floating card's height: ten tools plus the
-	// collapse row, 28 DIP each, six DIP between them, and 7 DIP padding
-	// above and below (the 1 DIP border on either side makes 44 wide).
-	// The turn ruler starts below it in the same column.
-	toolRailCardHeight float32 = 11*28 + 10*6 + 2*7
+	// toolRailCardMinHeight is the floating strip's shortest height: the
+	// collapse and dock rows plus the ten tools, 28 DIP each, six DIP
+	// between them, and 7 DIP padding above and below (the 1 DIP border on
+	// either side makes 44 wide). The bot page adds its board row.
+	toolRailCardMinHeight float32 = 12*28 + 11*6 + 2*7
 	// toolCardWidth is the floating card's expanded width: the 252 DIP
 	// panel on the left and the 44 DIP tool strip on its right edge.
 	toolCardWidth float32 = 296
