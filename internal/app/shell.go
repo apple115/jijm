@@ -347,11 +347,17 @@ func (a *App) startShell(item *terminalItem) {
 		on = ""
 	}
 	cols, rows := a.shellSize()
+	// hc refuses the display name (and any name shaped like an address), so
+	// the Run gets the row's own ASCII name. A restart keeps it; a row from
+	// an earlier build or a test literal that has none gets one now.
+	if !hc.ValidName(item.hcName) {
+		item.hcName = a.nextTerminalHcName()
+	}
 	spec := hc.RunSpec{
 		Argv: argv,
 		Cwd:  item.cwd,
 		On:   on,
-		Name: item.label,
+		Name: item.hcName,
 		Labels: map[string]string{
 			terminalLabel:     "1",
 			terminalNameLabel: item.label,

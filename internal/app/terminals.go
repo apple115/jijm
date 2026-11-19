@@ -46,6 +46,10 @@ type terminalItem struct {
 	// while label still matches.
 	name  string
 	label string
+	// hcName is the name hc keeps for this terminal. It must be one
+	// hc.ValidName accepts, so it is a separate ASCII name: the display
+	// name is Chinese, and hc refuses it. A restart reuses it.
+	hcName string
 	// legacy marks a terminal adopted from an earlier build's per-scope
 	// shell. It has no terminal label of its own.
 	legacy bool
@@ -316,7 +320,8 @@ func terminalOwned(term *hc.Terminal) bool {
 
 // adoptTerminal adds one hc terminal to the list. A terminal of ours keeps its
 // label name (and any local rename); a legacy scope shell gets the next
-// automatic name, because its label only carries a scope hash.
+// automatic name, because its label only carries a scope hash. The Run name hc
+// reports is kept when it is legal, and replaced otherwise.
 func (a *App) adoptTerminal(term hc.Terminal) {
 	item := &terminalItem{
 		address: term.Address,
@@ -334,6 +339,7 @@ func (a *App) adoptTerminal(term hc.Terminal) {
 		}
 		item.name = a.savedTerminalName(term.Address, item.label)
 	}
+	item.hcName = a.adoptedHcName(term)
 	item.seen = true
 	a.applyTerminalProjection(item, term)
 	a.terminals.items = append(a.terminals.items, item)
@@ -447,8 +453,8 @@ func terminalStatusText(item *terminalItem) string {
 	return terminalPhaseWord(item.phase)
 }
 
-// nextTerminalName is the next automatic name: 终端 N after the highest N in
-// the list.
+// nextTerminalName is the next automatic display name: 终端 N after the
+// highest N in the list.
 func (a *App) nextTerminalName() string {
 	max := 0
 	for _, item := range a.terminals.items {
@@ -458,6 +464,42 @@ func (a *App) nextTerminalName() string {
 		}
 	}
 	return terminalNamePrefix + strconv.Itoa(max+1)
+}
+
+// nextTerminalHcName is the next name to give hc's Run: terminal-N, legal
+// ASCII hc accepts. It skips every name hc already reports and every name this
+// list has handed out, including Runs still in flight, because hc keeps names
+// unique among live terminals.
+func (a *App) nextTerminalHcName() string {
+	used := make(map[string]bool)
+	for _, term := range a.state.Terminals {
+		if term.Name != nil {
+			used[*term.Name] = true
+		}
+	}
+	for _, item := range a.terminals.items {
+		if item.hcName != "" {
+			used[item.hcName] = true
+		}
+	}
+	for n := 1; ; n++ {
+		name := "terminal-" + strconv.Itoa(n)
+		if !used[name] && hc.ValidName(name) {
+			return name
+		}
+	}
+}
+
+// adoptedHcName keeps the name hc reports for a terminal when a Run could use
+// it again, and otherwise names the next Run. An earlier build may have sent
+// no name, or the display name, which hc refuses.
+func (a *App) adoptedHcName(term hc.Terminal) string {
+	if term.Name != nil {
+		if name := strings.TrimSpace(*term.Name); hc.ValidName(name) {
+			return name
+		}
+	}
+	return a.nextTerminalHcName()
 }
 
 // terminalNameNumber reads the N of one automatic name.
@@ -746,7 +788,7 @@ func (a *App) newTerminal(on string) {
 	}
 	cwd := a.terminalCwdFor(on)
 	name := a.nextTerminalName()
-	item := &terminalItem{name: name, label: name, host: on, cwd: cwd}
+	item := &terminalItem{name: name, label: name, hcName: a.nextTerminalHcName(), host: on, cwd: cwd}
 	a.terminals.items = append(a.terminals.items, item)
 	a.selectTerminal(item)
 }

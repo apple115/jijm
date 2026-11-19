@@ -448,8 +448,8 @@ func TestTerminalStartsOnProjectTarget(t *testing.T) {
 	if spec.Cwd != "/srv/app" || spec.On != "box" {
 		t.Fatalf("target on=%q cwd=%q, want the project", spec.On, spec.Cwd)
 	}
-	if spec.Name != "终端 1" {
-		t.Fatalf("name %q, want the automatic name", spec.Name)
+	if !hc.ValidName(spec.Name) || spec.Name != item.hcName {
+		t.Fatalf("name %q, want the row's legal hc name %q", spec.Name, item.hcName)
 	}
 	if spec.Labels[terminalLabel] != "1" || spec.Labels[terminalNameLabel] != "终端 1" || !spec.NoParent {
 		t.Fatalf("labels %v no_parent %v", spec.Labels, spec.NoParent)
@@ -622,8 +622,8 @@ func TestTerminalRestartReplacesOnlyThatTerminal(t *testing.T) {
 	if second.address != secondAddress || second.phase != shellLive {
 		t.Fatalf("the sibling changed: %+v", second)
 	}
-	if len(specs) != 3 || specs[2].Name != "终端 1" {
-		t.Fatalf("specs %+v, want the same name for the new Run", specs)
+	if len(specs) != 3 || !hc.ValidName(specs[2].Name) || specs[2].Name != specs[0].Name {
+		t.Fatalf("specs %+v, want the same legal hc name for the new Run", specs)
 	}
 }
 
