@@ -1284,7 +1284,10 @@ func (a *App) composer(c *ui.Context) {
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
 		a.draftImageView(c)
-		ui.Row(c).Padding(0, 4).Children(func() {
+		// The row holds no padding of its own: the input's own inset is the
+		// one guide, so the first line of text starts on the same edge as
+		// the metadata row under it.
+		ui.Row(c).Children(func() {
 			a.composerInput(c, chat, box, 36)
 		})
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -1329,6 +1332,12 @@ func (a *App) composer(c *ui.Context) {
 	})
 }
 
+// composerInputPadY is the input's own vertical inset inside its 36 DIP
+// field. A text area lays its first line out from the content's top, so this
+// inset plus half a line is the field's middle; a symmetric inset also keeps
+// the field growing by exactly one line per line of a draft.
+const composerInputPadY float32 = 10
+
 // composerInput is the one text field both composers share. Enter sends,
 // Shift+Enter breaks the line, a paste carrying a picture attaches it, and
 // the command palettes float above the composer it belongs to.
@@ -1336,8 +1345,11 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 	// The design keeps the hint at the tertiary ink, a step lighter than a
 	// sentence: it says what the field is for without competing with the
 	// composer's own text.
+	// The vertical inset is what centres one line in the field's height, and
+	// its own horizontal inset is zero: the metadata row under the field sets
+	// the one edge both of them start on.
 	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
-		Padding(6, 4).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
+		Padding(composerInputPadY, 0).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
 		Placeholder("输入消息，Enter 发送，Shift+Enter 换行").PlaceholderColor(inkTertiaryColor(c.Theme())).
 		Label("message").AutoFocus()
 	if chat != nil {

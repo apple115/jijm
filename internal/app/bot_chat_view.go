@@ -31,6 +31,9 @@ const (
 	botSystemMaxFrac   float32 = 0.70
 	botComposerRadius  float32 = 18
 	botComposerButton  float32 = 30
+	// botComposerGap is the air between the field's controls: one step,
+	// the same whether the stop control joins the row or not.
+	botComposerGap float32 = 8
 )
 
 // botRowKind is who speaks on a conversation row. A row folded from tool
@@ -355,9 +358,12 @@ func (a *App) botComposer(c *ui.Context) {
 		Margin(a.chatColumnMargin(c, composerBottomInset)...).Shrink(0)
 	box.Children(func() {
 		a.draftImageView(c)
+		// The field and its round controls share one middle line: the input
+		// centres its own single line, so a control that sat on the bottom
+		// edge would hang below the text it belongs to.
 		container := ui.Row(c).Label("bot composer container").FillWidth().Padding(6).
 			Radius(botComposerRadius).Background(t.Surface).
-			BorderWidth(0.5).BorderColor(t.Border).Gap(8).AlignItems(ui.End)
+			BorderWidth(0.5).BorderColor(t.Border).Gap(botComposerGap).AlignItems(ui.Center)
 		container.Children(func() {
 			attach := ui.ButtonBase(c).Size(botComposerButton, botComposerButton).
 				Radius(botComposerButton / 2).Center().Label("bot composer attach").
