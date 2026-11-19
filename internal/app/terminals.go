@@ -75,6 +75,16 @@ type terminalItem struct {
 	connectedAt time.Time
 	// start is the Run still in flight, nil once it answered.
 	start *shellStart
+	// startGen identifies the Run that may install a stream. Only a close, a
+	// restart or a new start bumps it: leaving the page never cancels a start.
+	startGen int
+	// restartGen identifies one restart, so navigating away cannot cancel the
+	// new Run that follows the old terminal's kill.
+	restartGen int
+	// seen records that hc's projection listed this address once. A row is
+	// only dropped for absence after it was seen: a Run's address may not be
+	// in a snapshot that was taken just before it was created.
+	seen bool
 	// hostAttaching marks a paired host's attach in flight, and hostRetryAt
 	// delays the next attempt after a failure. They belong to rows with
 	// jijmHost set; an hc terminal uses start and retryTimer instead.
@@ -180,6 +190,16 @@ func (t *terminalItem) machineLabel() string {
 	return terminalHostLabel(t.host)
 }
 
+// terminalInList reports whether this row is still the list's own.
+func (a *App) terminalInList(item *terminalItem) bool {
+	for _, it := range a.terminals.items {
+		if it == item {
+			return true
+		}
+	}
+	return false
+}
+
 // removeTerminalItem drops one entry from the list.
 func (a *App) removeTerminalItem(item *terminalItem) {
 	for i, it := range a.terminals.items {
@@ -212,7 +232,55 @@ func (a *App) syncTerminals() {
 			a.refreshTerminalItem(item, term)
 			continue
 		}
+		if a.terminalAddressInFlight(term.Address) {
+			// A Run just created this terminal and its row is still starting;
+			// adopting it here would add a second row for one address.
+			continue
+		}
 		a.adoptTerminal(term)
+	}
+	a.pruneTerminalsAbsentFromProjection()
+}
+
+// terminalAddressInFlight reports whether a Run in flight already owns this
+// hc address, whether or not its row has recorded it yet.
+func (a *App) terminalAddressInFlight(address string) bool {
+	if address == "" {
+		return false
+	}
+	for _, st := range a.shell.starts {
+		st.mu.Lock()
+		got := st.address
+		st.mu.Unlock()
+		if got == address {
+			return true
+		}
+	}
+	return false
+}
+
+// pruneTerminalsAbsentFromProjection drops rows for terminals hc no longer
+// lists. The reducer deletes a removed terminal outright, so absence is the
+// only signal a running app gets. Rows that never appeared in a projection, a
+// starting row, a paired host's row and a closed address are never dropped.
+func (a *App) pruneTerminalsAbsentFromProjection() {
+	if a.state.Seq == 0 {
+		return
+	}
+	for _, item := range append([]*terminalItem(nil), a.terminals.items...) {
+		if item == nil || item.jijmHost != "" || item.address == "" || !item.seen {
+			continue
+		}
+		if item.start != nil || item.phase == shellStarting {
+			continue
+		}
+		if a.terminals.closed[item.address] {
+			continue
+		}
+		if _, ok := a.state.Terminals[item.address]; ok {
+			continue
+		}
+		a.dropTerminal(item)
 	}
 }
 
@@ -266,6 +334,7 @@ func (a *App) adoptTerminal(term hc.Terminal) {
 		}
 		item.name = a.savedTerminalName(term.Address, item.label)
 	}
+	item.seen = true
 	a.applyTerminalProjection(item, term)
 	a.terminals.items = append(a.terminals.items, item)
 }
@@ -274,6 +343,7 @@ func (a *App) adoptTerminal(term hc.Terminal) {
 // stream is driven by that stream, not by the projection, so a reattach's own
 // state is never overwritten by a stale row.
 func (a *App) refreshTerminalItem(item *terminalItem, term hc.Terminal) {
+	item.seen = true
 	if item.cwd == "" {
 		item.cwd = term.Cwd
 	}
@@ -426,17 +496,35 @@ func (a *App) renameTerminal(key, name string) bool {
 		return false
 	}
 	item.name = name
+	a.rememberTerminalName(item)
+	return true
+}
+
+// rememberTerminalName keeps one terminal's display name for its current key.
+// A restart creates a new hc address under the same label, so the name is
+// written again for it; the label stays the guard against a reused address.
+func (a *App) rememberTerminalName(item *terminalItem) {
+	if item == nil {
+		return
+	}
+	key := item.key()
+	if key == "" || item.name == "" || item.name == item.label {
+		return
+	}
+	rec := settingsTerminalName{Label: item.label, Name: item.name}
 	if a.cfg.TerminalNames == nil {
 		a.cfg.TerminalNames = make(map[string]settingsTerminalName)
 	}
-	a.cfg.TerminalNames[key] = settingsTerminalName{Label: item.label, Name: name}
+	if cur, ok := a.cfg.TerminalNames[key]; ok && cur == rec {
+		return
+	}
+	a.cfg.TerminalNames[key] = rec
 	queueSettings(func(s *settingsState) {
 		if s.TerminalNames == nil {
 			s.TerminalNames = make(map[string]settingsTerminalName)
 		}
-		s.TerminalNames[key] = settingsTerminalName{Label: item.label, Name: name}
+		s.TerminalNames[key] = rec
 	})
-	return true
 }
 
 // terminalHomeDir is the directory a terminal starts in when the person is
@@ -691,6 +779,8 @@ func (a *App) openTerminalStream(item *terminalItem) {
 		return
 	}
 	switch {
+	case item.phase == shellLive && item.conn != nil:
+		// Already on view: re-selecting keeps the stream it has.
 	case item.phase == shellStarting && item.start != nil:
 		// Its Run is already on its way; the reply installs the stream.
 	case item.address == "":
@@ -739,10 +829,16 @@ func (a *App) closeShell(item *terminalItem) {
 		addresses = append(addresses, item.address)
 	}
 	if item.start != nil {
+		// Close is the one action that ends a program: a start still in flight
+		// is fenced so its terminal is killed once hc answers, whether the row
+		// was on view or not.
+		item.start.abandonStart()
 		if address := item.start.takeIfStarted(); address != "" {
 			addresses = append(addresses, address)
 		}
+		item.start = nil
 	}
+	item.startGen++
 	for _, address := range addresses {
 		a.forgetTerminal(address)
 	}
@@ -785,19 +881,24 @@ func (a *App) restartShell(item *terminalItem) {
 		olds = append(olds, item.address)
 	}
 	if item.start != nil {
+		item.start.abandonStart()
 		if address := item.start.takeIfStarted(); address != "" {
 			olds = append(olds, address)
 		}
+		item.start = nil
 	}
+	item.restartGen++
+	rgen := item.restartGen
 	a.detachTerminal(item)
+	// A late reply from the start this restart replaced is ended, never
+	// installed under the new one.
+	item.startGen++
 	item.address = ""
 	item.phase = shellStarting
 	item.err, item.exitErr = "", nil
-	item.start = nil
 	for _, address := range olds {
 		a.forgetTerminal(address)
 	}
-	gen := item.gen
 	rpc := a.shellClient()
 	if rpc == nil {
 		item.phase = shellFailed
@@ -811,7 +912,9 @@ func (a *App) restartShell(item *terminalItem) {
 			a.shellKillRmThrough(rpc, address)
 		}
 		a.shellPost(func() {
-			if item.gen != gen || a.stopping {
+			// The restart token, not the page's stream generation: switching
+			// pages must not leave the old terminal killed and no new one.
+			if item.restartGen != rgen || a.stopping || !a.terminalInList(item) {
 				return
 			}
 			item.phase = shellIdle
@@ -839,6 +942,23 @@ func (a *App) retryShell(item *terminalItem) {
 	item.retries = 0
 	item.phase = shellReconnecting
 	a.startShellReconnect(item, item.gen, errors.New(item.err))
+}
+
+// reusableTerminal is the row the phone's Start and Restart fall back to when
+// nothing is selected: the most recent live one, else the most recent row. A
+// phone never makes the desktop pile up new terminals.
+func (a *App) reusableTerminal() *terminalItem {
+	var last, live *terminalItem
+	for _, item := range a.terminals.items {
+		last = item
+		if item.phase == shellLive || item.phase == shellStarting {
+			live = item
+		}
+	}
+	if live != nil {
+		return live
+	}
+	return last
 }
 
 // abandonTerminals ends every terminal the list knows and forgets them. It is

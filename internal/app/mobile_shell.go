@@ -68,7 +68,19 @@ func (a *App) ShellStart() error {
 		return remote.ErrNotReady
 	}
 	if item := a.terminals.selected; item != nil {
+		if item.phase == shellLive && item.conn != nil {
+			// Already live on view: a phone's Start never tears down a healthy
+			// stream to replace it with an identical one.
+			a.shell.wantFocus = true
+			return nil
+		}
 		a.openTerminalStream(item)
+		return nil
+	}
+	if item := a.reusableTerminal(); item != nil {
+		// No selection: attach an existing row instead of leaving another
+		// terminal behind on the desktop.
+		a.selectTerminal(item)
 		return nil
 	}
 	on, _ := a.terminalDefaultTarget()
@@ -83,7 +95,13 @@ func (a *App) ShellRestart() error {
 	if a.stopping || a.hcReconnecting || a.shellClient() == nil {
 		return remote.ErrNotReady
 	}
-	if item := a.terminals.selected; item != nil {
+	item := a.terminals.selected
+	if item == nil {
+		// Restart means the terminal the phone is watching, or the one the
+		// desktop has: never a fresh row while one already exists.
+		item = a.reusableTerminal()
+	}
+	if item != nil {
 		a.restartShell(item)
 		return nil
 	}

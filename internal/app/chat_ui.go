@@ -95,9 +95,12 @@ func (a *App) loadActiveMirror(c *chatState) {
 	a.chatList = c.list
 	a.resetChatList()
 	a.syncChatSelection()
-	// Choosing a chat returns to its page. The terminal stays running; only
-	// its page and stream close.
-	a.leaveTerminalPage()
+	// Choosing a different chat returns to its page. The terminal stays
+	// running; only its page and stream close. A background reload of the chat
+	// already on view is not a navigation, so it leaves the page alone.
+	if switched {
+		a.leaveTerminalPage()
+	}
 	// Switching chat may leave open states for rows that no longer exist.
 	a.pruneChatRowState()
 	if a.localDocs != nil {

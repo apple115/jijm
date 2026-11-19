@@ -95,7 +95,33 @@ type shellStart struct {
 	// preserve keeps the terminal alive when the start is cancelled during
 	// App.Stop: hc keeps it for the next launch to adopt by its label.
 	preserve bool
-	done     chan struct{}
+	// abandon marks a start whose row was closed: the terminal it creates must
+	// be ended even when hc answers after the row is gone.
+	abandon bool
+	// cancel ends the attach attempt (never the Run). A page that leaves while
+	// a start is in flight stops waiting for a stream without ending the
+	// program.
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// abandonStart marks this start's terminal as one to end. It also drops the
+// attach attempt, so a stream is never opened for a row that is gone.
+func (st *shellStart) abandonStart() {
+	st.mu.Lock()
+	st.abandon = true
+	cancel := st.cancel
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// abandoned reports whether the row that owned this start was closed.
+func (st *shellStart) abandoned() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.abandon
 }
 
 // keepAlive marks this start's terminal as surviving quit. It is set before
@@ -238,13 +264,9 @@ func (a *App) shellNewFunc() terminalNewFunc {
 	if a.shell.newTerm != nil {
 		return a.shell.newTerm
 	}
-	return func(conn io.ReadWriteCloser, _ bool) (terminalScreen, error) {
-		term, err := terminal.New(terminal.Options{Conn: conn})
-		if err != nil {
-			return nil, err
-		}
-		return termScreen{term}, nil
-	}
+	// The page draws with the inspector's emulator settings: the same
+	// scrollback and the same light/dark theme pair.
+	return appTerminalScreen
 }
 
 // shellPost hands a result back to the UI thread.
@@ -281,16 +303,19 @@ func (a *App) shellSize() (cols, rows int) {
 	return cols, rows
 }
 
-// startShell runs a login shell for one list entry and attaches it. It
-// never holds a ui.Element. The entry is expected to be the selected one: its
-// page is what the stream is for.
+// startShell runs a login shell for one list entry and, while its page is on
+// view, attaches it. It never holds a ui.Element.
+//
+// The Run is not tied to the page: leaving the page cancels only the attach
+// attempt, and the terminal it created is recorded when hc answers. Only a
+// close, a restart or quit decides to end a program.
 func (a *App) startShell(item *terminalItem) {
 	if item == nil || a.stopping || a.hcReconnecting {
 		return
 	}
 	rpc := a.shellClient()
-	item.gen++
-	gen := item.gen
+	item.startGen++
+	gen := item.startGen
 	item.address = ""
 	item.phase = shellStarting
 	item.err, item.exitErr = "", nil
@@ -303,9 +328,14 @@ func (a *App) startShell(item *terminalItem) {
 	a.shell.cleanup = ""
 	a.shell.cleanupMu.Unlock()
 
+	// ctx ends the attach attempt, never the Run: a page that leaves while a
+	// terminal starts closes no program.
 	ctx, cancel := context.WithCancel(context.Background())
 	item.cancel = cancel
 	start := a.registerShellStart()
+	start.mu.Lock()
+	start.cancel = cancel
+	start.mu.Unlock()
 	item.start = start
 
 	argv := shellArgv()
@@ -332,7 +362,9 @@ func (a *App) startShell(item *terminalItem) {
 	newTerm := a.shellNewFunc()
 	go func() {
 		defer close(start.done)
-		runCtx, runCancel := context.WithTimeout(ctx, shellStartTimeout)
+		// The Run has its own deadline, not the page's: leaving the page must
+		// not cancel a program that hc is already starting.
+		runCtx, runCancel := context.WithTimeout(context.Background(), shellStartTimeout)
 		result, err := rpc.Run(runCtx, spec)
 		runCancel()
 		if err != nil {
@@ -340,15 +372,22 @@ func (a *App) startShell(item *terminalItem) {
 			return
 		}
 		// Record the address before any later check: a close or restart can
-		// now end this terminal even if it never reaches the list, and Stop
+		// now end this terminal even if it never reaches the row, and Stop
 		// can leave it alive for the next launch to adopt.
 		owner := start.setAddress(result.Address)
 		if !owner {
 			// A close already took the address and is ending it.
 			return
 		}
-		if ctx.Err() != nil {
+		if start.abandoned() {
 			a.cleanupShellStart(rpc, start)
+			return
+		}
+		if ctx.Err() != nil {
+			// The page left while the Run was in flight. The program runs;
+			// the row records it without a stream.
+			address := result.Address
+			a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, nil) })
 			return
 		}
 		conn, err := attach(ctx, result.Address, hc.AttachOptions{
@@ -356,28 +395,32 @@ func (a *App) startShell(item *terminalItem) {
 			Rows: uint16(rows),
 		})
 		if err != nil {
+			address := result.Address
 			if ctx.Err() != nil {
-				a.cleanupShellStart(rpc, start)
+				// The stream was abandoned, not the program.
+				a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, nil) })
 				return
 			}
 			// Run succeeded: an attach failure does not end its program.
-			a.shellPost(func() { a.finishShellStart(item, gen, start, result.Address, nil, nil, err) })
+			a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, err) })
 			return
 		}
 		screen, err := newTerm(conn, false)
 		if err != nil {
 			_ = conn.Close()
+			address := result.Address
 			if ctx.Err() != nil {
-				a.cleanupShellStart(rpc, start)
+				a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, nil) })
 				return
 			}
-			a.shellPost(func() { a.finishShellStart(item, gen, start, result.Address, nil, nil, err) })
+			a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, err) })
 			return
 		}
 		if ctx.Err() != nil {
 			_ = screen.Close()
 			_ = conn.Close()
-			a.cleanupShellStart(rpc, start)
+			address := result.Address
+			a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, nil) })
 			return
 		}
 		// The first frames may have arrived before the screen existed;
@@ -389,40 +432,40 @@ func (a *App) startShell(item *terminalItem) {
 	}()
 }
 
-// finishShellStart installs a stream only when the entry still points at
-// the same generation; a late reply from a replaced terminal is closed.
+// finishShellStart records what the Run created. It installs a stream only
+// when the row still owns that start and its page is on view; a page that was
+// left in the meantime gets a live row with no stream, and a start that was
+// closed or superseded by a restart ends its terminal instead.
 func (a *App) finishShellStart(item *terminalItem, gen int, start *shellStart, address string, conn terminalConn, screen terminalScreen, err error) {
 	a.forgetShellStart(start)
-	item.start = nil
-	if gen != item.gen {
-		if screen != nil {
-			_ = screen.Close()
-		}
-		if conn != nil {
-			_ = conn.Close()
-		}
-		// A clear normally claimed the address already; this covers a late
-		// reply that arrived before the close looked at the start list.
-		// A quit-preserved start leaves its terminal for the next launch.
+	if item.start == start {
+		item.start = nil
+	}
+	if gen != item.startGen || !a.terminalInList(item) {
+		// A close or a restart moved on while this Run was in flight. The row
+		// is gone or replaced, so the stream does not belong to anything.
+		closeTerminalParts(conn, screen)
 		a.cleanupShellStartAsync(start)
 		return
 	}
 	start.settle()
 	item.address = address
+	if item.name != item.label && address != "" {
+		// A restart creates a new hc address: carry the display name to it so
+		// the rename survives the restart and the next launch.
+		a.rememberTerminalName(item)
+	}
 	if a.terminals.selected != item {
-		// The person moved to another terminal while this one started. Its
-		// program runs; the stream it opened is not on view, so it closes.
-		if screen != nil {
-			_ = screen.Close()
+		// The person is looking at another page. The program runs; the stream
+		// it opened is not on view, so it closes.
+		closeTerminalParts(conn, screen)
+		if err != nil {
+			item.phase = shellFailed
+			item.err = shellLostMessage(err)
+			return
 		}
-		if conn != nil {
-			_ = conn.Close()
-		}
-		item.phase = shellFailed
-		item.err = shellLostMessage(err)
-		if err == nil {
-			item.phase = shellLive
-		}
+		item.phase = shellLive
+		item.err, item.exitErr = "", nil
 		return
 	}
 	a.closeShellMirrors()
@@ -443,7 +486,19 @@ func (a *App) finishShellStart(item *terminalItem, gen int, start *shellStart, a
 	}
 	item.phase = shellLive
 	item.connectedAt = time.Now()
-	a.watchShellDone(item, gen)
+	// The stream's own generation, not the start's: a page that was left and
+	// reattached owns the callback, and a detach invalidates it.
+	a.watchShellDone(item, item.gen)
+}
+
+// closeTerminalParts drops a stream and a screen nobody will show.
+func closeTerminalParts(conn terminalConn, screen terminalScreen) {
+	if screen != nil {
+		_ = screen.Close()
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // watchShellDone reports a program that ended on its own, such as a person

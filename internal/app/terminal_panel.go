@@ -208,19 +208,30 @@ func (a *App) terminalNewFunc() terminalNewFunc {
 	if a.terminal.newTerm != nil {
 		return a.terminal.newTerm
 	}
-	return func(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
-		term, err := terminal.New(terminal.Options{
-			Conn:         conn,
-			ResizeByConn: observe,
-			Scrollback:   2 << 20,
-			Theme:        terminalLightTheme,
-			DarkTheme:    terminalDarkTheme,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return termScreen{term}, nil
+	return appTerminalScreen
+}
+
+// terminalOptions is the one emulator configuration this app builds: the
+// inspector's Terminal tab and the person's own terminal page share the
+// scrollback and the light/dark theme pair, so the two surfaces never draw the
+// same screen in different colours.
+func terminalOptions(conn io.ReadWriteCloser, observe bool) terminal.Options {
+	return terminal.Options{
+		Conn:         conn,
+		ResizeByConn: observe,
+		Scrollback:   2 << 20,
+		Theme:        terminalLightTheme,
+		DarkTheme:    terminalDarkTheme,
 	}
+}
+
+// appTerminalScreen builds one emulator with terminalOptions.
+func appTerminalScreen(conn io.ReadWriteCloser, observe bool) (terminalScreen, error) {
+	term, err := terminal.New(terminalOptions(conn, observe))
+	if err != nil {
+		return nil, err
+	}
+	return termScreen{term}, nil
 }
 
 // terminalPost hands a result back to the UI thread.

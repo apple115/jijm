@@ -45,6 +45,10 @@ type fakeShellRPC struct {
 	// closed models the hc connection going away: Kill and Rm fail, as they
 	// would after App.Stop called hc.Close.
 	closed bool
+	// killGate, when non-nil, holds every Kill until it is closed, so a test
+	// can navigate away while a restart is between its kill and its new Run.
+	killGate    chan struct{}
+	killEntered chan struct{}
 }
 
 // closeConnection makes later Kill and Rm calls fail with ErrNotConnected.
@@ -115,6 +119,18 @@ func (f *fakeShellRPC) Get(_ context.Context, address string) (hc.Terminal, erro
 }
 
 func (f *fakeShellRPC) Kill(_ context.Context, address string) (hc.Terminal, error) {
+	f.mu.Lock()
+	if entered := f.killEntered; entered != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+	}
+	gate := f.killGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "kill")
@@ -317,6 +333,30 @@ func (h *shellHarness) blockRuns() (release func()) {
 	h.runner.runEntered = make(chan struct{}, 8)
 	h.runner.mu.Unlock()
 	return func() { close(gate) }
+}
+
+// blockKills holds every Kill until release runs, signalling each one that
+// entered.
+func (h *shellHarness) blockKills() (release func()) {
+	h.t.Helper()
+	gate := make(chan struct{})
+	h.runner.mu.Lock()
+	h.runner.killGate = gate
+	h.runner.killEntered = make(chan struct{}, 8)
+	h.runner.mu.Unlock()
+	return func() { close(gate) }
+}
+
+func (h *shellHarness) waitKillEntered() {
+	h.t.Helper()
+	h.runner.mu.Lock()
+	entered := h.runner.killEntered
+	h.runner.mu.Unlock()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		h.t.Fatal("Kill never started")
+	}
 }
 
 func (h *shellHarness) waitRunEntered() {
@@ -918,7 +958,9 @@ func TestTerminalLocalUsesLocalShell(t *testing.T) {
 }
 
 // TestTerminalStaleStartReplyEndsTheTerminal covers the window where Run had
-// answered but the row's generation changed before the posted reply landed.
+// answered but a close or a restart superseded the start before the posted
+// reply landed. A page that was merely left is not stale: that reply records
+// the running terminal (TestTerminalLeftDuringStartKeepsRunning).
 func TestTerminalStaleStartReplyEndsTheTerminal(t *testing.T) {
 	h := newShellHarness(t)
 	a := h.app
@@ -928,14 +970,19 @@ func TestTerminalStaleStartReplyEndsTheTerminal(t *testing.T) {
 	if !start.setAddress("t99") {
 		t.Fatal("a fresh start should own its address")
 	}
-	gen := item.gen
+	gen := item.startGen
 	a.detachTerminal(item)
+	// A close or a restart, not a navigation, invalidates a start.
+	item.startGen++
 	a.finishShellStart(item, gen, start, "t99", nil, nil, nil)
 
 	h.waitFor("the stale terminal is ended", func() bool {
 		_, kills, rms, _ := h.runner.snapshot()
 		return hasCall(kills, "t99") && hasCall(rms, "t99")
 	})
+	if item.address != "" {
+		t.Fatalf("a superseded reply installed its address: %q", item.address)
+	}
 }
 
 func TestTerminalKillRmRetriesRemoveAndRecordsFailures(t *testing.T) {

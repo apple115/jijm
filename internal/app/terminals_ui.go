@@ -59,12 +59,16 @@ func (a *App) sidebarTerminalsSection(c *ui.Context) {
 		})
 	})
 	if !available {
+		// An outage disables the + control and says why, but the rows stay:
+		// their last known state is still the person's own record of what is
+		// running.
 		ui.Text(c, "hc 未连接").FontSize(textSize(textInterface, -1)).
 			TextColor(t.TextMuted).Padding(2, 8, 4, 8).Tooltip("在终端运行 hc server start 后重启 jijm")
-		return
 	}
 	if count == 0 {
-		a.sidebarTerminalsEmpty(c)
+		if available {
+			a.sidebarTerminalsEmpty(c)
+		}
 		return
 	}
 	// The Cmd+K filter reaches the terminals too: a name or a machine that
@@ -75,7 +79,7 @@ func (a *App) sidebarTerminalsSection(c *ui.Context) {
 		if !filterMatch(a.sidebarFilter, item.name, item.machineLabel()) {
 			continue
 		}
-		a.sidebarTerminalRow(c, item)
+		a.sidebarTerminalRow(c, item, available)
 		shown++
 	}
 	if shown == 0 {
@@ -105,8 +109,9 @@ func (a *App) sidebarTerminalsEmpty(c *ui.Context) {
 }
 
 // sidebarTerminalRow is one terminal: its state point, its name and, on
-// another machine, that machine.
-func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem) {
+// another machine, that machine. hcActions is false while hc is unreachable:
+// the row stays readable but restart and close cannot pretend to reach it.
+func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem, hcActions bool) {
 	t := c.Theme()
 	status := terminalStatusText(item)
 	tip := item.name + "\n" + item.machineLabel()
@@ -131,11 +136,11 @@ func (a *App) sidebarTerminalRow(c *ui.Context, item *terminalItem) {
 			Tooltip("终端启动后才能重命名").Chosen() {
 			a.openRename(renameTerminalKind, item.key(), item.name)
 		}
-		if m.Item("重启").Disabled(a.stopping || a.hcReconnecting).Chosen() {
+		if m.Item("重启").Disabled(a.stopping || a.hcReconnecting || !hcActions).Chosen() {
 			a.restartShell(item)
 		}
 		m.Separator()
-		if m.Item("关闭").Disabled(a.stopping).Chosen() {
+		if m.Item("关闭").Disabled(a.stopping || !hcActions).Chosen() {
 			a.closeShell(item)
 		}
 	})
