@@ -21,8 +21,8 @@ var (
 	openUpdateWindow   = updater.CheckForUpdates
 )
 
-// updateCheckState is one check's outcome, kept across frames by the update
-// entry. It lives on the UI thread.
+// updateCheckState is one check's outcome. It lives on the App so Settings →
+// About and the sidebar hint read the same result, and on the UI thread.
 type updateCheckState struct {
 	checking  bool
 	failed    bool
@@ -31,91 +31,62 @@ type updateCheckState struct {
 	err       string // why the last check failed
 }
 
-// updatePane is the sidebar footer's version entry: the version this build
-// runs and a click that checks for updates. The check's outcome lives on the
-// footer (sidebarFooter), which keeps a failure and its retry visible
-// instead of fading like a toast. It asks Enabled only when clicked, so
-// drawing a frame never probes the install location, and a build without an
-// update feed says so instead of opening an empty update window.
-func (a *App) updatePane(c *ui.Context, st *updateCheckState, version string) ui.Element {
+// sidebarUpdateHint is the footer's only update mark: one quiet download
+// glyph while the last check has a release to offer, opening Settings → About.
+// Without a release it draws nothing, so the footer keeps its archive entry
+// and connection mark alone. It carries no version and no visible word.
+func (a *App) sidebarUpdateHint(c *ui.Context) ui.Element {
 	t := c.Theme()
-	// The sidebar is 59 DIP at a 380 DIP window, where the version does not
-	// fit; the mark alone still names the entry there.
-	narrow := a.sidebarWidth < 100
-	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("check for updates").
-		Tooltip("检查更新 · 当前版本 " + version)
+	b := ui.ButtonBase(c).Padding(2, 4).Radius(5).Label("sidebar update hint").
+		Tooltip("发现新版本 " + a.updateCheck.available + " · 打开设置")
 	b.Children(func() {
-		if narrow {
-			ui.Icon(c, iconDownload).FontSize(10).TextColor(t.TextMuted)
-			return
-		}
-		// The design prints the version as plain mono ink at the footer's
-		// right edge; an available update is the one trailing mark.
-		ui.Text(c, version).Font("monospace").FontSize(textSize(textCode, -1)).
-			TextColor(inkTertiaryColor(t)).SingleLine().Shrink(0)
-		if st != nil && st.available != "" {
-			ui.Icon(c, iconDownload).FontSize(10).TextColor(t.Accent)
-		}
+		ui.Icon(c, iconDownload).FontSize(10).TextColor(t.Accent)
 	})
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
 	}
-	if b.Clicked() && st != nil && !st.checking {
-		a.checkUpdates(st)
+	if b.Clicked() {
+		a.openSettingsAbout()
 	}
 	return b
 }
 
-// updateStatusRow is the persistent result of the last check: checking,
-// failed with a retry, up to date, or a found release. In the narrow rail
-// only one glyph fits, so the same words live in its tooltip.
-func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, narrow bool, version string) {
+// openSettingsAbout shows the page that now carries the version and the
+// update check. Settings already open keeps its drafts and only switches the
+// page.
+func (a *App) openSettingsAbout() {
+	if !a.settingsOpen {
+		a.openSettings()
+	}
+	a.settingsForm.section = settingsSectionAbout
+}
+
+// updateStatusRow is the persistent result of the last check on the About
+// page: checking, failed with a retry, up to date, or a found release.
+func (a *App) updateStatusRow(c *ui.Context, st *updateCheckState, version string) {
 	if st == nil {
 		return
 	}
 	t := c.Theme()
-	text, tip, label := "", "", ""
+	text, tip := "", ""
 	ic := iconCheck
 	color := t.TextMuted
 	switch {
 	case st.checking:
-		text, tip, label = "正在检查更新…", "正在检查更新", "update check running"
+		text, tip = "正在检查更新…", "正在检查更新"
 	case st.failed:
-		text, tip, label = "暂时无法检查更新", "暂时无法检查更新："+st.err, "update check failed"
+		text, tip = "暂时无法检查更新", "暂时无法检查更新："+st.err
 		ic, color = iconAlert, t.Danger
 	case st.upToDate:
-		text, tip, label = "已是最新版本", "当前版本 "+version+"，已是最新版本", "update check up to date"
+		text, tip = "已是最新版本", "当前版本 "+version+"，已是最新版本"
 	case st.available != "":
-		text, tip, label = "发现新版本 "+st.available, "发现新版本 "+st.available, "update available"
+		text, tip = "发现新版本 "+st.available, "发现新版本 "+st.available
 		ic, color = iconDownload, t.Accent
 	default:
 		return
 	}
 
-	if narrow {
-		b := ui.ButtonBase(c).Padding(5).Radius(6).Label(label).Tooltip(tip)
-		b.Children(func() {
-			if st.checking {
-				a.spinner(c, "update check", color)
-				return
-			}
-			ui.Icon(c, ic).FontSize(11).TextColor(color)
-		})
-		if b.Hovered() {
-			b.Background(t.SurfaceHover)
-		}
-		if b.Clicked() {
-			switch {
-			case st.failed:
-				a.checkUpdates(st)
-			case st.available != "":
-				openUpdateWindow()
-			}
-		}
-		return
-	}
-
-	ui.Row(c).FillWidth().Padding(0, 14).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 		if st.checking {
 			a.spinner(c, "update check", color)
 		} else {

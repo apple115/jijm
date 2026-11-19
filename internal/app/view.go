@@ -148,19 +148,14 @@ func (a *App) windowCell(c *ui.Context) {
 }
 
 // sidebarFooter is the design's one 36 DIP row at the bottom edge: 归档 at
-// the left, the connection mark and the running version at the right. The
-// update check's outcome keeps its own line above the row while it lasts.
+// the left and the connection mark at the right. The version and the update
+// check live in Settings → About; a found release adds only a quiet hint.
 func (a *App) sidebarFooter(c *ui.Context) {
 	t := c.Theme()
-	version := a.runningVersion()
 	narrow := a.sidebarWidth < 100
 	footer := ui.Column(c).Label("sidebar footer").FillWidth().Shrink(0).
 		BorderWidth(0.5, 0, 0, 0).BorderColor(t.Border)
-	st := ui.Local[updateCheckState](footer, "update check", func() updateCheckState {
-		return updateCheckState{}
-	})
 	footer.Children(func() {
-		a.updateStatusRow(c, st, narrow, version)
 		ui.Row(c).Label("sidebar footer row").FillWidth().Height(36).Padding(0, 14).
 			Gap(8).AlignItems(ui.Center).Children(func() {
 			a.archivePane(c)
@@ -168,7 +163,9 @@ func (a *App) sidebarFooter(c *ui.Context) {
 			if !narrow {
 				a.connDot(c)
 			}
-			a.updatePane(c, st, version)
+			if a.updateCheck.available != "" {
+				a.sidebarUpdateHint(c)
+			}
 		})
 	})
 }

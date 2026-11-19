@@ -263,8 +263,17 @@ func settingsFormHelp(c *ui.Context, text string) {
 
 func (a *App) settingsAbout(c *ui.Context) {
 	version := a.runningVersion()
+	st := &a.updateCheck
 	a.settingsFormRow(c, "settings version "+version, "版本", func() {
 		ui.Text(c, version).FontSize(textSize(textInterface, 1)).TextColor(c.Theme().Text).
 			SingleLine().Label("settings version " + version)
+	})
+	a.settingsFormRow(c, "settings update", "更新", func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			btn := actionButton(c, actionNeutral, "检查更新", "check for updates",
+				"检查更新 · 当前版本 "+version, st.checking, func() { a.checkUpdates(st) })
+			btn.BorderWidth(0.5).BorderColor(c.Theme().Border)
+		})
+		a.updateStatusRow(c, st, version)
 	})
 }

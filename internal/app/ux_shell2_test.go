@@ -307,13 +307,10 @@ func TestUpdateCheckFailureStaysInlineWithRetry(t *testing.T) {
 		return nil, errors.New("network down")
 	}
 
-	a := New("")
-	a.appVersion = func() string { return "0.1.0" }
+	a, tt := updateSettingsFixture(t)
 	a.updaterEnabled = func() bool { return true }
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 980, 720)
-	tt.Frame()
 
 	if err := tt.Click("check for updates"); err != nil {
 		t.Fatal(err)
@@ -351,13 +348,10 @@ func TestUpdateCheckFoundReleaseOpensTheWindow(t *testing.T) {
 		return &mygo.Update{Version: "0.2.0"}, nil
 	}
 
-	a := New("")
-	a.appVersion = func() string { return "0.1.0" }
+	a, tt := updateSettingsFixture(t)
 	a.updaterEnabled = func() bool { return true }
 	posted := make(chan func(), 8)
 	a.post = func(fn func()) { posted <- fn }
-	tt := ui.NewTester(a.View, 980, 720)
-	tt.Frame()
 
 	if err := tt.Click("check for updates"); err != nil {
 		t.Fatal(err)

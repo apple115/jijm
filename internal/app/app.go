@@ -553,6 +553,10 @@ type App struct {
 	cfg          settingsState
 	settingsOpen bool
 	settingsForm settingsFormState
+	// updateCheck is the last manual update check. Settings → About runs it;
+	// the sidebar keeps only a quiet hint when it finds a release. UI thread
+	// only.
+	updateCheck updateCheckState
 	// archive is the 归档 page's transient state; the chats themselves stay
 	// in a.chats and the stamp lives in their metadata.
 	archive      archiveUIState

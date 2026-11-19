@@ -226,6 +226,9 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 	if !tt.HasText("版本") || !tt.HasText("1.2.3-test") {
 		t.Fatalf("version row missing: %q", tt.Texts())
 	}
+	if _, ok := tt.Find("check for updates"); !ok {
+		t.Fatalf("update check missing from About: %q", tt.Texts())
+	}
 }
 
 func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {

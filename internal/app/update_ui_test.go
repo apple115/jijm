@@ -1,132 +1,235 @@
 package app
 
 import (
-	"math"
 	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
 
-func TestUpdatePaneFitsSidebarAtEveryWidth(t *testing.T) {
-	for _, version := range []string{"0.1.0", "0.2.0-preview.10"} {
-		for _, width := range []int{380, 480, 980} {
-			t.Run(version+"/"+strconv.Itoa(width), func(t *testing.T) {
-				a := New("")
-				a.appVersion = func() string { return version }
-				a.updaterEnabled = func() bool { return false }
-				a.openUpdater = func() {}
-				tt := ui.NewTester(a.View, width, 720)
+// updateSettingsFixture opens Settings and lands on its About page, where the
+// running version and the update check now live.
+func updateSettingsFixture(t *testing.T) (*App, *ui.Tester) {
+	t.Helper()
+	a := managementFixture("settings", "light")
+	a.appVersion = func() string { return "0.1.0" }
+	a.post = func(func()) {}
+	tt := ui.NewTester(a.View, 900, 900)
+	tt.Frame()
+	settingsGoTo(t, tt, "about")
+	return a, tt
+}
 
-				update, ok := tt.Find("check for updates")
+// The footer is the design's 36 DIP row: 归档 at the left and the connection
+// mark at the right. The version and the update entry belong to About now.
+func TestSidebarFooterKeepsArchiveAndConnectionOnly(t *testing.T) {
+	for _, width := range []int{380, 480, 980} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			a := New("")
+			a.appVersion = func() string { return "0.2.0-preview.10" }
+			a.updaterEnabled = func() bool { return false }
+			a.openUpdater = func() {}
+			tt := ui.NewTester(a.View, width, 720)
+			tt.Frame()
+
+			footer, ok := tt.Find("sidebar footer row")
+			if !ok {
+				t.Fatalf("no sidebar footer at %d: %q", width, tt.Texts())
+			}
+			archive, ok := tt.Find("archive entry")
+			if !ok {
+				t.Fatalf("no archive entry at %d", width)
+			}
+			if archive.X < footer.X || archive.X+archive.W > footer.X+footer.W+1 {
+				t.Fatalf("archive entry leaves the footer at %d: archive=%+v footer=%+v", width, archive, footer)
+			}
+			if a.sidebarWidth >= 180 {
+				hc, ok := tt.Find("hc status")
 				if !ok {
-					t.Fatalf("no update entry at %d: %q", width, tt.Texts())
+					t.Fatalf("no hc status at %d", width)
 				}
-				if update.W <= 0 || update.H <= 0 || update.X < 0 ||
-					update.X+update.W > a.sidebarWidth+1 {
-					t.Fatalf("update entry leaves the sidebar at %d: update=%+v sidebar=%v",
-						width, update, a.sidebarWidth)
+				if hc.X < footer.X || hc.X+hc.W > footer.X+footer.W+1 {
+					t.Fatalf("hc status leaves the footer at %d: hc=%+v footer=%+v", width, hc, footer)
 				}
-				// The footer's one row keeps the connection mark beside the
-				// version; the 59 DIP rail has room for the two marks only.
-				if a.sidebarWidth >= 180 {
-					hc, ok := tt.Find("hc status")
-					if !ok {
-						t.Fatalf("no hc status at %d", width)
-					}
-					if hc.X >= update.X {
-						t.Fatalf("hc status is not left of the version at %d: update=%+v hc=%+v",
-							width, update, hc)
-					}
-					if math.Abs(float64(hc.Y-update.Y)) > 1 {
-						t.Fatalf("hc status and the version sit on different rows at %d: update=%+v hc=%+v",
-							width, update, hc)
-					}
-					shown, ok := tt.Find(version)
-					if !ok || shown.W <= 0 || shown.X < update.X ||
-						shown.X+shown.W > update.X+update.W+1 {
-						t.Fatalf("version leaves the update entry at %d: version=%+v update=%+v",
-							width, shown, update)
-					}
-				}
-			})
+			}
+			if _, ok := tt.Find("check for updates"); ok {
+				t.Fatalf("the sidebar still draws the update entry at %d", width)
+			}
+			if tt.HasText("0.2.0-preview.10") {
+				t.Fatalf("the sidebar still prints the version at %d: %q", width, tt.Texts())
+			}
+			if _, ok := tt.Find("sidebar update hint"); ok {
+				t.Fatalf("the sidebar reserves room for an update that is not there at %d", width)
+			}
+		})
+	}
+}
+
+func TestSidebarUpdateHintOpensSettingsAbout(t *testing.T) {
+	a := New("")
+	a.appVersion = func() string { return "0.1.0" }
+	a.updateCheck = updateCheckState{available: "0.2.0"}
+	a.post = func(func()) {}
+	tt := ui.NewTester(a.View, 980, 720)
+	tt.Frame()
+
+	hint, ok := tt.Find("sidebar update hint")
+	if !ok {
+		t.Fatalf("no update hint: %q", tt.Texts())
+	}
+	if hint.W <= 0 || hint.H <= 0 || hint.X < 0 || hint.X+hint.W > a.sidebarWidth+1 {
+		t.Fatalf("update hint leaves the sidebar: hint=%+v sidebar=%v", hint, a.sidebarWidth)
+	}
+	if tt.HasText("0.2.0") {
+		t.Fatalf("the sidebar hint prints the version: %q", tt.Texts())
+	}
+	if err := tt.Click("sidebar update hint"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsForm.section != settingsSectionAbout {
+		t.Fatalf("hint opened settings=%v section=%v", a.settingsOpen, a.settingsForm.section)
+	}
+	if !tt.HasText("发现新版本 0.2.0") {
+		t.Fatalf("settings did not carry the update state: %q", tt.Texts())
+	}
+}
+
+func TestSidebarUpdateHintFitsTheNarrowRail(t *testing.T) {
+	a := New("")
+	a.appVersion = func() string { return "0.1.0" }
+	a.updateCheck = updateCheckState{available: "0.2.0"}
+	tt := ui.NewTester(a.View, 380, 720)
+	tt.Frame()
+
+	hint, ok := tt.Find("sidebar update hint")
+	if !ok {
+		t.Fatalf("no update hint in the narrow rail: %q", tt.Texts())
+	}
+	if hint.W <= 0 || hint.H <= 0 || hint.X < 0 || hint.X+hint.W > a.sidebarWidth+1 {
+		t.Fatalf("update hint leaves the narrow rail: hint=%+v sidebar=%v", hint, a.sidebarWidth)
+	}
+	if tt.HasText("0.2.0") {
+		t.Fatalf("the narrow hint prints the version: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("hc status"); ok {
+		t.Fatal("the narrow footer should keep the connection mark out of the rail")
+	}
+}
+
+func TestSettingsAboutShowsVersionAndUpdateCheck(t *testing.T) {
+	_, tt := updateSettingsFixture(t)
+	frame, ok := tt.Find("settings frame")
+	if !ok {
+		t.Fatalf("settings frame missing: %q", tt.Texts())
+	}
+	for _, want := range []string{"settings version 0.1.0", "settings update", "check for updates"} {
+		rect, ok := tt.Find(want)
+		if !ok {
+			t.Fatalf("%q missing from About: %q", want, tt.Texts())
+		}
+		if want != "settings version 0.1.0" && rect.X < frame.X {
+			t.Fatalf("%q is not in the settings frame: %+v vs %+v", want, rect, frame)
 		}
 	}
 }
 
-func TestUpdatePaneUnconfiguredClickToastsWithoutOpeningAWindow(t *testing.T) {
-	for _, width := range []int{380, 480, 980} {
-		t.Run(strconv.Itoa(width), func(t *testing.T) {
-			a := New("")
-			a.appVersion = func() string { return "0.1.0" }
-			enabled, opened := 0, 0
-			a.updaterEnabled = func() bool { enabled++; return false }
-			a.openUpdater = func() { opened++ }
-			tt := ui.NewTester(a.View, width, 720)
-			if enabled != 0 {
-				t.Fatalf("drawing a frame asked Enabled %d times", enabled)
-			}
-
-			if err := tt.Click("check for updates"); err != nil {
-				t.Fatal(err)
-			}
-			if enabled != 1 {
-				t.Fatalf("Enabled calls = %d, want 1", enabled)
-			}
-			if opened != 0 {
-				t.Fatalf("opened the updater without an update feed")
-			}
+func TestSettingsAboutShowsEveryUpdateState(t *testing.T) {
+	states := []struct {
+		name string
+		st   updateCheckState
+		want string
+		btn  string
+	}{
+		{"checking", updateCheckState{checking: true}, "正在检查更新…", ""},
+		{"failed", updateCheckState{failed: true, err: "network down"}, "暂时无法检查更新", "retry update check"},
+		{"up to date", updateCheckState{upToDate: true}, "已是最新版本", ""},
+		{"available", updateCheckState{available: "0.2.0"}, "发现新版本 0.2.0", "open update window"},
+	}
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			a, tt := updateSettingsFixture(t)
+			a.updateCheck = state.st
 			tt.Frame()
-			if !tt.HasText("未配置更新源") {
-				t.Fatalf("no update-source toast at %d: %q", width, tt.Texts())
+			if !tt.HasText(state.want) {
+				t.Fatalf("About does not show %q: %q", state.want, tt.Texts())
 			}
-			if !tt.HasText("0.1.0") {
-				t.Fatalf("toast lost the running version at %d: %q", width, tt.Texts())
+			if state.btn != "" {
+				if _, ok := tt.Find(state.btn); !ok {
+					t.Fatalf("%s action %q missing: %q", state.name, state.btn, tt.Texts())
+				}
+			}
+			if state.st.checking {
+				enabled := 0
+				a.updaterEnabled = func() bool { enabled++; return true }
+				_ = tt.Click("check for updates")
+				if enabled != 0 {
+					t.Fatal("the checking state accepted another check")
+				}
 			}
 		})
 	}
 }
 
-func TestUpdatePaneConfiguredClickOpensTheUpdaterOnce(t *testing.T) {
-	for _, width := range []int{380, 480, 980} {
-		t.Run(strconv.Itoa(width), func(t *testing.T) {
-			a := New("")
-			a.appVersion = func() string { return "0.1.0" }
-			enabled, opened := 0, 0
-			a.updaterEnabled = func() bool { enabled++; return true }
-			a.openUpdater = func() { opened++ }
-			tt := ui.NewTester(a.View, width, 720)
-			if enabled != 0 {
-				t.Fatalf("drawing a frame asked Enabled %d times", enabled)
-			}
+func TestUpdateCheckWithoutFeedToastsFromSettings(t *testing.T) {
+	a, tt := updateSettingsFixture(t)
+	enabled, opened := 0, 0
+	a.updaterEnabled = func() bool { enabled++; return false }
+	a.openUpdater = func() { opened++ }
+	if enabled != 0 {
+		t.Fatalf("drawing a frame asked Enabled %d times", enabled)
+	}
 
-			if err := tt.Click("check for updates"); err != nil {
-				t.Fatal(err)
-			}
-			if enabled != 1 || opened != 1 {
-				t.Fatalf("Enabled calls = %d, open calls = %d; want 1 and 1", enabled, opened)
-			}
-			tt.Frame()
-			if tt.HasText("未配置更新源") {
-				t.Fatalf("configured build reported a missing feed at %d", width)
-			}
-		})
+	if err := tt.Click("check for updates"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 {
+		t.Fatalf("Enabled calls = %d, want 1", enabled)
+	}
+	if opened != 0 {
+		t.Fatalf("opened the updater without an update feed")
+	}
+	tt.Frame()
+	if !tt.HasText("未配置更新源") {
+		t.Fatalf("no update-source toast: %q", tt.Texts())
+	}
+	if !tt.HasText("0.1.0") {
+		t.Fatalf("toast lost the running version: %q", tt.Texts())
 	}
 }
 
-func TestUpdatePaneShowsDevWhenTheBundleHasNoVersion(t *testing.T) {
-	a := New("")
+func TestUpdateCheckConfiguredClickOpensTheUpdaterOnce(t *testing.T) {
+	a, tt := updateSettingsFixture(t)
+	enabled, opened := 0, 0
+	a.updaterEnabled = func() bool { enabled++; return true }
+	a.openUpdater = func() { opened++ }
+	if enabled != 0 {
+		t.Fatalf("drawing a frame asked Enabled %d times", enabled)
+	}
+
+	if err := tt.Click("check for updates"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled != 1 || opened != 1 {
+		t.Fatalf("Enabled calls = %d, open calls = %d; want 1 and 1", enabled, opened)
+	}
+	tt.Frame()
+	if tt.HasText("未配置更新源") {
+		t.Fatalf("configured build reported a missing feed")
+	}
+}
+
+func TestSettingsAboutShowsDevWhenTheBundleHasNoVersion(t *testing.T) {
+	a, tt := updateSettingsFixture(t)
 	a.appVersion = func() string { return "" }
-	a.updaterEnabled = func() bool { return false }
-	a.openUpdater = func() {}
-	tt := ui.NewTester(a.View, 980, 720)
-	if _, ok := tt.Find("dev"); !ok {
+	tt.Frame()
+	if _, ok := tt.Find("settings version dev"); !ok {
 		t.Fatalf("no dev version: %q", tt.Texts())
 	}
 
 	a.appVersion = func() string { return "0.2.0-preview.3" }
 	tt.Frame()
-	if _, ok := tt.Find("0.2.0-preview.3"); !ok {
+	if _, ok := tt.Find("settings version 0.2.0-preview.3"); !ok {
 		t.Fatalf("no preview version: %q", tt.Texts())
 	}
 }
