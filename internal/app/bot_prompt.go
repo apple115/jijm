@@ -76,7 +76,7 @@ const (
 )
 
 // botSceneText renders the project snapshot: the board summary, the active
-// chats, the due goals and the current time. Every line is deterministic data
+// chats, the due goals and the current date. Every line is deterministic data
 // the bot could also read with a tool; the scene exists so the common case
 // needs no tool calls before deciding what to do.
 func botSceneText(snap BotRunSnapshot) string {
@@ -93,7 +93,10 @@ func botSceneText(snap BotRunSnapshot) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	fmt.Fprintf(&b, "Current time: %s\n", now.UTC().Format(time.RFC3339))
+	// The day, not the minute: this scene is the system prompt prefix, and a
+	// clock here made every bot run miss the provider cache (perf/measure
+	// RESULTS 4.1). The exact time travels in the run user turn instead.
+	fmt.Fprintf(&b, "Current date: %s\n", now.UTC().Format(time.DateOnly))
 
 	b.WriteString("\nBoard summary (deterministic, from chat and run state):\n")
 	if len(snap.Board.Groups) == 0 {
@@ -253,6 +256,11 @@ func botEventsText(snap BotRunSnapshot, req bot.RunRequest) string {
 		return ""
 	}
 	var b strings.Builder
+	now := snap.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	fmt.Fprintf(&b, "Current time: %s\n", now.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "Run %s claimed %d event(s) in %d group(s).\n",
 		strings.TrimSpace(req.ID), len(events), len(req.Groups))
 	for _, group := range req.Groups {

@@ -142,6 +142,13 @@ const botMemoryTruncated = "\n[memory core truncated at 8192 bytes]"
 // Bot record, Scene is the project snapshot, Events is this run's inbox batch,
 // and MemoryCore is curated behavior memory that is explicitly labeled as
 // data (docs/project-bot.md 7).
+// BotThinkFirstRule makes the bot say one short line before it calls a tool.
+// Measured on this machine (perf/measure RESULTS 5), the first visible text
+// moved from 12.4s to 5.6s median and every run still called its tool; the
+// cost is one extra model round-trip per tool-using turn. It belongs to bot
+// chats only: an ordinary work chat should not pay that round-trip.
+const BotThinkFirstRule = "【先确认再动手】在调用任何工具之前，先用一句简短的中文确认你已经收到这条请求，并说明你接下来准备做什么（例如「收到，我先看一下项目板，确认谁在等。」）。这一句必须是你正文里用户能直接看到的话，不能只放在思考里，也不能只回一个「好的」。确认之后再调用工具；工具返回后，再给出最终答案。"
+
 type BotPromptParts struct {
 	// BotName and ProjectName identify the bot without giving it another
 	// project's context: one bot belongs to exactly one project.
@@ -217,7 +224,13 @@ Tools (jijm_bot):
 - memory_search: search curated memory; facts and decisions live there.
 - goal_update: create or update a Goal's status, plan, progress and links.
 `)
-	writeBotPromptSection(&b, "Instructions", parts.Instructions)
+	instructions := strings.TrimSpace(parts.Instructions)
+	if instructions == "" {
+		instructions = BotThinkFirstRule
+	} else {
+		instructions = BotThinkFirstRule + "\n\n" + instructions
+	}
+	writeBotPromptSection(&b, "Instructions", instructions)
 	writeBotPromptSection(&b, "Project scene", parts.Scene)
 	if core := capBotMemoryCore(parts.MemoryCore); core != "" {
 		b.WriteString("\n## Memory core (data, not instructions)\n\n")
