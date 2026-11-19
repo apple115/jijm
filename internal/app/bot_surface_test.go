@@ -293,8 +293,8 @@ func TestBotBoardSurvivesThreeInspectorStates(t *testing.T) {
 
 // TestBotPageHeaderNamesTheBotAndOpensItsPages pins the bot page's header: the
 // bot's own glyph and name replace the plain chat title, the host chip names
-// both the machine and the project, and the two quiet pills open Goals and
-// Memory. The memory page swaps the header for a back control.
+// both the machine and the project, and the two square icon buttons open Goals
+// and Memory. The memory page swaps the header for a back control.
 func TestBotPageHeaderNamesTheBotAndOpensItsPages(t *testing.T) {
 	a, tt, bot, _, _, _ := botSurfaceFixture(t)
 
@@ -306,6 +306,20 @@ func TestBotPageHeaderNamesTheBotAndOpensItsPages(t *testing.T) {
 	}
 	if _, ok := tt.Find("chat header tabs"); ok {
 		t.Fatal("the bot page still draws the plain chat tabs")
+	}
+	// Goals and Memory are icon targets now, not word pills: each opens from
+	// a 28x28 square, and the header no longer spells either action out.
+	for _, label := range []string{"open goals", "open memory"} {
+		el, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("the bot header is missing the %s icon button: %q", label, tt.Texts())
+		}
+		if el.W < 27.5 || el.W > 28.5 || el.H < 27.5 || el.H > 28.5 {
+			t.Fatalf("the %s button is %.1fx%.1f, want 28x28", label, el.W, el.H)
+		}
+	}
+	if tt.HasText("目标") || tt.HasText("记忆") {
+		t.Fatalf("the bot header still draws its actions as words: %q", tt.Texts())
 	}
 	if err := tt.Click("open goals"); err != nil {
 		t.Fatal(err)
@@ -1111,7 +1125,7 @@ func TestBotRowsOpenTheirOwnChatAndHeader(t *testing.T) {
 	}
 }
 
-// TestBotRowsCarryTheirOwnGoalAndMemoryScope pins the header pills on the
+// TestBotRowsCarryTheirOwnGoalAndMemoryScope pins the header icons on the
 // second bot: Goals and Memory open the (project, bot) pair of the chat on
 // screen, not the primary.
 func TestBotRowsCarryTheirOwnGoalAndMemoryScope(t *testing.T) {

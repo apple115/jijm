@@ -306,10 +306,10 @@ func (a *App) botChatHeaderContent(c *ui.Context, chat *chatState) {
 		}
 	})
 	ui.Spacer(c)
-	a.botHeaderPill(c, "目标", "open goals", "查看项目目标", func() {
+	a.botHeaderIconButton(c, iconTarget, "open goals", "查看项目目标", func() {
 		a.openBotGoals(projectID, botID)
 	})
-	a.botHeaderPill(c, "记忆", "open memory", "查看项目记忆", func() {
+	a.botHeaderIconButton(c, iconMemory, "open memory", "查看项目记忆", func() {
 		a.openBotMemory(projectID, botID)
 	})
 }
@@ -360,15 +360,15 @@ func (a *App) botHeaderHostChip(c *ui.Context, chat *chatState, projectName stri
 	})
 }
 
-// botHeaderPill is one quiet page control in the bot header. It is a pill,
-// not a second tab strip: the board and the conversation stay the page's
-// only split.
-func (a *App) botHeaderPill(c *ui.Context, text, label, tip string, fn func()) {
+// botHeaderIconButton is one quiet page control in the bot header. It is a
+// square icon target, not a second tab strip: the board and the conversation
+// stay the page's only split.
+func (a *App) botHeaderIconButton(c *ui.Context, ic *ui.SVG, label, tip string, fn func()) {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Padding(3, 8).Radius(6).Label(label).Tooltip(tip).Children(func() {
-		ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+	b := ui.ButtonBase(c).Width(28).Height(28).Radius(6).Center().
+		Label(label).Tooltip(tip).Children(func() {
+		ui.Icon(c, ic).FontSize(13).TextColor(t.TextMuted)
 	})
-	b.BorderWidth(0.5).BorderColor(t.Border)
 	if b.Hovered() {
 		b.Background(t.SurfaceHover)
 	}
