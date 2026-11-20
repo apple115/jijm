@@ -820,6 +820,10 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 // person should see. It stays a row in the conversation, not a transient
 // toast, because it explains why the chat stopped.
 func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
+	if item.Action == chatActionMCP {
+		mcpNoticeMessage(c, item)
+		return
+	}
 	t := c.Theme()
 	color := t.TextMuted
 	if item.IsErr {
@@ -840,6 +844,14 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 			iconButton(c, iconFolder, "open logs", "打开 sidecar 日志",
 				false, a.openOrchestratorLog)
 		}
+	})
+}
+
+func mcpNoticeMessage(c *ui.Context, item ChatItem) {
+	t := c.Theme()
+	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, item.Text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+			Selectable().MaxWidth(640)
 	})
 }
 
@@ -1342,7 +1354,7 @@ func (a *App) composer(c *ui.Context) {
 			}
 			primaryIconButton(c, iconSend, "send", tip,
 				!ready || (strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
-				func() { a.send(a.draft) })
+				func() { a.submitComposer(a.draft) })
 		})
 	})
 }
@@ -1399,7 +1411,7 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 			return true
 		}
 		if k.Key == ui.KeyEnter && k.Mods == 0 {
-			a.send(k.Text())
+			a.submitComposer(k.Text())
 			return true
 		}
 		return false

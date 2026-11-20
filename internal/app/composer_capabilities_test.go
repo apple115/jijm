@@ -97,9 +97,10 @@ func TestComposerSlashKeyboardCompletesWithoutSending(t *testing.T) {
 			a, chat, tt := composerFixture(t)
 			tt.Type("/")
 			tt.Key(0, ui.KeyUp)
-			if chat.composer.slashCursor != 2 {
+			if chat.composer.slashCursor != 3 {
 				t.Fatalf("up did not wrap: %d", chat.composer.slashCursor)
 			}
+			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, key)
@@ -190,15 +191,18 @@ func TestComposerCapabilitiesLoadLazily(t *testing.T) {
 		t.Fatal("loading displayed fabricated commands")
 	}
 	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/" || len(chat.items) != 0 {
-		t.Fatal("loading enter sent draft")
+	if a.draft != "/mcp " || len(chat.items) != 0 {
+		t.Fatalf("loading enter sent draft: %q", a.draft)
 	}
+	a.draft = "/"
+	tt.Frame()
 	chat.commands = []claude.SlashCommand{{Name: "compact"}}
 	chat.commandsLoaded = true
 	tt.Frame()
 	if !tt.HasText("/compact") {
 		t.Fatal("loaded command did not replace spinner")
 	}
+	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyTab)
 	if a.draft != "/compact " {
 		t.Fatalf("loaded completion %q", a.draft)
@@ -424,7 +428,7 @@ func TestComposerSlashScrollsKeyboardSelection(t *testing.T) {
 		chat.commands = append(chat.commands, claude.SlashCommand{Name: fmt.Sprintf("cmd%d", i)})
 	}
 	tt.Type("/")
-	for i := 0; i < 23; i++ {
+	for i := 0; i < 24; i++ {
 		tt.Key(0, ui.KeyDown)
 	}
 	row, ok := tt.Find("slash command cmd23")

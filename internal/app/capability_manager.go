@@ -26,6 +26,7 @@ type capabilityRuntime struct {
 	loaded          bool
 	pending         bool
 	request         int
+	reports         int
 	err             string
 }
 
@@ -237,6 +238,7 @@ func (a *App) requestMCP(chat *chatState, action, name string) {
 	control, ok := chat.orch.(mcpSession)
 	if !ok {
 		r.err = "当前 sidecar 不支持 MCP 管理"
+		a.flushMCPReport(chat, r.err)
 		return
 	}
 	r.request++
@@ -262,6 +264,7 @@ func (a *App) requestMCP(chat *chatState, action, name string) {
 					return
 				}
 				r.pending, r.err = false, err.Error()
+				a.flushMCPReport(chat, r.err)
 			})
 		}
 	}()
@@ -274,6 +277,7 @@ func (a *App) onMCPCapability(chat *chatState, message claude.Message) {
 	}
 	if message.Type == "error" {
 		r.pending, r.err = false, message.Error
+		a.flushMCPReport(chat, r.err)
 		return
 	}
 	r.pending, r.loaded = false, true
@@ -285,6 +289,7 @@ func (a *App) onMCPCapability(chat *chatState, message claude.Message) {
 	if desired, ok := a.capabilities.desired[r.scope]; ok && (r.skillsKey != desired.skillsKey() || r.mcpKey != desired.mcpKey()) {
 		a.syncChatCapabilities(chat)
 	}
+	a.flushMCPReport(chat, r.err)
 }
 
 var pickCapabilityPath = func(win *mygo.Window, directory bool, start string) ([]string, error) {
@@ -543,9 +548,7 @@ func (a *App) loadRemoteCapabilities(chat *chatState) {
 			r := a.capabilityRuntimeFor(chat)
 			r.scope, r.config = m.scope.Key, cfg
 			r.skillsKey, r.mcpKey = cfg.skillsKey(), cfg.mcpKey()
-			r.loaded, r.pending = snapshot.MCPLoaded, snapshot.MCPPending
-			r.servers = mcpStatusesFromSnapshot(snapshot)
-			r.err = snapshot.Error
+			applyRemoteMCPStatus(r, snapshot)
 			a.mirrorActive(chat)
 		})
 	}()
@@ -933,6 +936,12 @@ func mcpStatusesFromSnapshot(snapshot remote.CapabilitySnapshot) []claude.MCPSer
 		})
 	}
 	return out
+}
+
+func applyRemoteMCPStatus(r *capabilityRuntime, snapshot remote.CapabilitySnapshot) {
+	r.loaded, r.pending = snapshot.MCPLoaded, snapshot.MCPPending
+	r.servers = mcpStatusesFromSnapshot(snapshot)
+	r.err = snapshot.Error
 }
 
 func cloneStringMap(values map[string]string) map[string]string {

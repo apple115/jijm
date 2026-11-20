@@ -43,11 +43,11 @@ func TestComposerDiscoveryLoadingTimeoutRetryAndCache(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("refresh never reached session")
 	}
-	if !tt.HasText("/compact") || !tt.HasText("3 项缓存，刷新中") || !chat.orchWorking || chat.orch != session {
+	if !tt.HasText("/compact") || !tt.HasText("4 项缓存，刷新中") || !chat.orchWorking || chat.orch != session {
 		t.Fatalf("refresh lost cached commands or changed turn: %q", tt.Texts())
 	}
 	tt.Advance(composerCommandsTimeout + time.Second)
-	if !tt.HasText("3 项缓存；命令加载超时") {
+	if !tt.HasText("4 项缓存；命令加载超时") {
 		t.Fatalf("timeout not shown: %q", tt.Texts())
 	}
 	after, _ := tt.Find("message")
@@ -65,9 +65,10 @@ func TestComposerDiscoveryLoadingTimeoutRetryAndCache(t *testing.T) {
 	}
 	a.onClaudeFor(chat, claude.Message{Type: "error", Scope: "commands", Error: "offline fixture"})
 	tt.Frame()
-	if !tt.HasText("/review") || !tt.HasText("3 项缓存；offline fixture") || !chat.orchWorking {
+	if !tt.HasText("/review") || !tt.HasText("4 项缓存；offline fixture") || !chat.orchWorking {
 		t.Fatalf("failure discarded cache or interrupted turn: %q", tt.Texts())
 	}
+	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyTab)
 	if a.draft != "/review " || len(chat.items) != 0 || !tt.Focused("message") {
@@ -76,7 +77,7 @@ func TestComposerDiscoveryLoadingTimeoutRetryAndCache(t *testing.T) {
 	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{}})
 	a.draft = "/"
 	tt.Frame()
-	if tt.HasText("/review") || !tt.HasText("无匹配命令") {
+	if tt.HasText("/review") || !tt.HasText("/mcp") {
 		t.Fatalf("empty success did not replace cache: %q", tt.Texts())
 	}
 }
@@ -88,13 +89,15 @@ func TestComposerDiscoveryColdLoadAndScopedFailure(t *testing.T) {
 	chat.orch = &composerRefreshSession{refreshed: make(chan struct{}, 2)}
 	tt.Type("/")
 	before, _ := tt.Find("slash palette")
-	if !tt.HasText("加载中") || before.H < 120 {
+	if !tt.HasText("1 项缓存，刷新中") || !tt.HasText("/mcp") || before.H < 120 {
 		t.Fatalf("empty spinner palette: %q %+v", tt.Texts(), before)
 	}
 	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/" || len(chat.items) != 0 {
-		t.Fatal("loading Enter sent")
+	if a.draft != "/mcp " || len(chat.items) != 0 {
+		t.Fatalf("loading Enter sent: %q", a.draft)
 	}
+	a.draft = "/"
+	tt.Frame()
 	a.onClaudeFor(chat, claude.Message{Type: "commands", Commands: []claude.SlashCommand{{Name: "skill:review", Description: "审查代码"}}})
 	tt.Frame()
 	after, _ := tt.Find("slash palette")
@@ -166,7 +169,7 @@ func TestComposerDiscoveryRefreshWriteFailureIsGenerationSafe(t *testing.T) {
 	a.retryComposerCommands(chat)
 	<-s.refreshed
 	waitCallback(t, posted)
-	if chat.composer.commands.err != "broken write" || len(a.composerCommands(chat)) != 3 {
+	if chat.composer.commands.err != "broken write" || len(a.composerCommands(chat)) != 4 {
 		t.Fatal("write error lost cache or failure")
 	}
 }

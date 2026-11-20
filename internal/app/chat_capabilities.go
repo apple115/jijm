@@ -87,7 +87,7 @@ func (a *App) trackChatCommands(chat *chatState, m claude.Message) bool {
 
 func (a *App) composerCommands(chat *chatState) []claude.SlashCommand {
 	commands, _, _ := a.chatSessionFor(chat).Commands()
-	return commands
+	return mergeLocalChatCommands(commands)
 }
 
 // localComposerCommands keeps the sidecar discovery state machine:
