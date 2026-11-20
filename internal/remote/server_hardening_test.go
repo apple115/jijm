@@ -207,7 +207,8 @@ func TestServerListFrameTrimsOversizeLists(t *testing.T) {
 
 // TestServerRejectsIdlePreAuthConnection checks that a peer that completes
 // the QUIC handshake but never opens the protocol stream cannot hold a
-// connection slot.
+// connection slot: the hello decides admission, so a silent peer holds none,
+// and the handshake deadline still tears its transport down.
 func TestServerRejectsIdlePreAuthConnection(t *testing.T) {
 	old := handshakeTimeout
 	handshakeTimeout = 500 * time.Millisecond
@@ -222,8 +223,14 @@ func TestServerRejectsIdlePreAuthConnection(t *testing.T) {
 	}
 	defer qconn.CloseWithError(0, "")
 
-	waitFor(t, 2*time.Second, func() bool { return srv.Connected() == 1 })
-	waitFor(t, 3*time.Second, func() bool { return srv.Connected() == 0 })
+	if got := srv.Connected(); got != 0 {
+		t.Fatalf("idle peer holds %d connection slots, want none", got)
+	}
+	waitFor(t, 2*time.Second, func() bool { return srv.QUICConnections() == 1 })
+	waitFor(t, 3*time.Second, func() bool { return srv.QUICConnections() == 0 })
+	if got := srv.Connected(); got != 0 {
+		t.Fatalf("idle peer left %d connection slots behind", got)
+	}
 }
 
 // tryDialTestClient performs the PSK handshake and returns the failure

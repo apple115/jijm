@@ -257,6 +257,24 @@ func TestTunnelHandshakesUseSeparateBudget(t *testing.T) {
 	dialTestClient(t, srv.srv.Addr().String(), srv.certPEM, srv.device)
 }
 
+// TestTunnelFirstStreamUsesTunnelBudget covers the direct fallback: the app
+// dials a fresh QUIC connection per browser connection, so every tunnel hello
+// is that connection's first stream. It must spend the tunnel budget, not the
+// strict per-IP one.
+func TestTunnelFirstStreamUsesTunnelBudget(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	for i := 0; i < 12; i++ {
+		_, stream := dialTunnelStream(t, srv.srv, srv.certPEM, srv.device, "127.0.0.1", port, randomNonce())
+		if ack := readTunnelAck(t, stream); !ack.OK {
+			t.Fatalf("tunnel %d ack = %+v, want ok", i, ack)
+		}
+		_ = stream.Close()
+	}
+	// None of those connections spent the strict per-IP budget.
+	dialTestClient(t, srv.srv.Addr().String(), srv.certPEM, srv.device)
+}
+
 func TestTunnelConcurrentStreamLimit(t *testing.T) {
 	srv, _ := newTestSrv(t)
 	srv.srv.tunnelStreamLimit = 2

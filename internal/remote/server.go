@@ -1431,10 +1431,6 @@ func (s *Server) acceptLoop(ln *quic.Listener) {
 // only itself, and the connection closes when the transport ends.
 func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	ip := connIPPString(qconn)
-	if !s.admit(ip) {
-		_ = qconn.CloseWithError(0, "rejected")
-		return
-	}
 	// Until the first stream arrives, this record is the connection's only
 	// claim on a slot, so closing it must close the transport. Once a stream
 	// owns the record, closing it cancels that stream only — otherwise revoking
@@ -1447,10 +1443,6 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 		}
 		_ = qconn.CloseWithError(0, "")
 	}, false)
-	if !s.registerConn(first) {
-		first.close()
-		return
-	}
 	s.trackQUICConn(qconn)
 	defer s.untrackQUICConn(qconn)
 
@@ -1460,20 +1452,50 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 	cancel()
 	if err != nil {
 		s.logf("conn %s ip=%s: accept stream: %v", first.id, ip, err)
-		s.finishConn(first)
+		first.close()
 		return
 	}
 	firstStream.Store(stream)
 	first.stream = stream
-	go func() {
-		defer s.finishConn(first)
-		s.serveStream(first, deadline)
-	}()
+
+	// The first stream's hello decides its budget exactly like an extra
+	// stream's: a tunnel authenticates its own target and spends the separate
+	// tunnel budget, while every other hello keeps the strict admission path.
+	// A host on the direct fallback dials one connection per browser
+	// connection, so charging the strict budget before this hello would refuse
+	// its previews after ten a minute.
+	hello, ok := s.readHello(first, deadline)
+	switch {
+	case ok && hello.Tunnel != nil:
+		if _, auth := s.tunnelHelloAuth(hello); !auth {
+			// A failed tunnel proof spends the strict budget, like a failed
+			// ordinary handshake; the stream ends and the connection stays, so
+			// every further attempt is charged the same way.
+			s.allowHandshake(ip, time.Now())
+			first.close()
+		} else {
+			go s.serveTunnelStream(first, hello, deadline)
+		}
+	default:
+		if !s.admit(ip) {
+			_ = qconn.CloseWithError(0, "rejected")
+			return
+		}
+		if !s.registerConn(first) {
+			first.close()
+			return
+		}
+		go func() {
+			defer s.finishConn(first)
+			if ok {
+				s.serveHello(first, hello, deadline)
+			}
+		}()
+	}
 
 	// Further streams are the same host's additional logical connections or
-	// preview tunnels. The hello has to be read before admission: a tunnel
-	// hello authenticates its own target and spends the separate tunnel
-	// budget, while every other hello keeps the strict admission path.
+	// preview tunnels. Their hellos are read before admission for the same
+	// reason as the first.
 	for {
 		stream, err := qconn.AcceptStream(qconn.Context())
 		if err != nil {
