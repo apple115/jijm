@@ -13,8 +13,6 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// startTunnelEcho listens on a loopback TCP port and echoes every byte back.
-// It stands in for a preview server that only ever bound 127.0.0.1.
 func startTunnelEcho(t *testing.T) (net.Listener, int) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -45,8 +43,6 @@ func startTunnelEcho(t *testing.T) (net.Listener, int) {
 	return ln, port
 }
 
-// dialTunnelStream opens one fresh QUIC connection and sends a tunnel hello
-// with a proof over the exact target written in the hello.
 func dialTunnelStream(t *testing.T, srv *Server, certPEM []byte, device Device, host string, port int, nonce string) (*quic.Conn, *quic.Stream) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -122,8 +118,6 @@ func TestTunnelStreamEcho(t *testing.T) {
 		t.Fatalf("echo = %q, want %q", got, payload)
 	}
 
-	// Closing the write side reaches the target as EOF, and the target closing
-	// reaches the client as EOF: one end closing ends the other.
 	if err := stream.Close(); err != nil {
 		t.Fatalf("close write side: %v", err)
 	}
@@ -156,9 +150,8 @@ func TestTunnelStreamRejectsBadProof(t *testing.T) {
 	hello := map[string]any{
 		"t": "hello", "v": 1, "device_id": srv.device.ID,
 		"c_nonce": nonce,
-		// An ordinary hello proof is the wrong domain for a tunnel.
-		"proof":  base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
-		"tunnel": map[string]any{"host": "127.0.0.1", "port": port},
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+		"tunnel":  map[string]any{"host": "127.0.0.1", "port": port},
 	}
 	raw, _ := json.Marshal(hello)
 	if _, err := stream.Write(append(raw, '\n')); err != nil {
@@ -197,9 +190,6 @@ func TestTunnelStreamRejectsReplayedNonce(t *testing.T) {
 	}
 }
 
-// openTunnelStreamOn adds one tunnel stream to an existing QUIC connection
-// and proves the given target. The stream stays open until the caller closes
-// it, so several make the connection's concurrent stream count real.
 func openTunnelStreamOn(t *testing.T, conn *quic.Conn, device Device, host string, port int, nonce string) *quic.Stream {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -242,8 +232,6 @@ func TestTunnelHandshakesUseSeparateBudget(t *testing.T) {
 	srv, _ := newTestSrv(t)
 	_, port := startTunnelEcho(t)
 	conn := dialTunnelQUIC(t, srv.srv, srv.certPEM)
-	// More than the ordinary 10 handshakes/minute limit, and more than the old
-	// two-stream cap, all kept open at once.
 	streams := make([]*quic.Stream, 0, 12)
 	for i := 0; i < 12; i++ {
 		stream := openTunnelStreamOn(t, conn, srv.device, "127.0.0.1", port, randomNonce())
@@ -252,15 +240,9 @@ func TestTunnelHandshakesUseSeparateBudget(t *testing.T) {
 			t.Fatalf("tunnel %d ack = %+v, want ok", i, ack)
 		}
 	}
-	// The strict per-IP budget is untouched, so an ordinary client still
-	// completes its handshake.
 	dialTestClient(t, srv.srv.Addr().String(), srv.certPEM, srv.device)
 }
 
-// TestTunnelFirstStreamUsesTunnelBudget covers the direct fallback: the app
-// dials a fresh QUIC connection per browser connection, so every tunnel hello
-// is that connection's first stream. It must spend the tunnel budget, not the
-// strict per-IP one.
 func TestTunnelFirstStreamUsesTunnelBudget(t *testing.T) {
 	srv, _ := newTestSrv(t)
 	_, port := startTunnelEcho(t)
@@ -271,7 +253,6 @@ func TestTunnelFirstStreamUsesTunnelBudget(t *testing.T) {
 		}
 		_ = stream.Close()
 	}
-	// None of those connections spent the strict per-IP budget.
 	dialTestClient(t, srv.srv.Addr().String(), srv.certPEM, srv.device)
 }
 
@@ -311,14 +292,12 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 		hello := map[string]any{
 			"t": "hello", "v": 1, "device_id": srv.device.ID,
 			"c_nonce": nonce,
-			// The wrong proof domain: counted as a strict handshake attempt.
-			"proof":  base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
-			"tunnel": map[string]any{"host": "127.0.0.1", "port": port},
+			"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+			"tunnel":  map[string]any{"host": "127.0.0.1", "port": port},
 		}
 		raw, _ := json.Marshal(hello)
 		_, _ = stream.Write(append(raw, '\n'))
 	}
-	// The strict budget is now exhausted: a fresh connection gets no welcome.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	next, err := quic.DialAddr(ctx, srv.srv.Addr().String(), pinningTLSConfig(t, srv.certPEM), &quic.Config{})
@@ -344,7 +323,6 @@ func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
 	}
 }
 
-// tunnelTestServer bundles the fixture pieces the tunnel tests need.
 type tunnelTestServer struct {
 	srv     *Server
 	device  Device

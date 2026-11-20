@@ -71,8 +71,6 @@ type browserTab struct {
 	loading bool
 	err     string
 
-	// previewKey names the preview tunnel this tab reads through; empty for
-	// an ordinary page. Closing the tab releases the tunnel.
 	previewKey string
 
 	// navigation invalidates a pick request when this page commits a URL,
@@ -513,8 +511,6 @@ func (a *App) openBrowserURLFor(chatID, raw string) {
 	a.openBrowserURLForTab(chatID, raw)
 }
 
-// openBrowserURLForTab is openBrowserURLFor returning the tab it loaded, so
-// a caller can remember the tab it opened.
 func (a *App) openBrowserURLForTab(chatID, raw string) *browserTab {
 	// A late message from a chat deleted while it was in flight has no panel
 	// to hold a tab; creating one would leave an unreachable page behind.
@@ -544,8 +540,6 @@ func (a *App) openBrowserURLForTab(chatID, raw string) *browserTab {
 	return tab
 }
 
-// browserNextTabFor picks the tab a new page from chatID lands in: a fresh
-// tab when the active one already shows a page, else the chat's own tab.
 func (a *App) browserNextTabFor(chatID string) *browserTab {
 	tab := a.browserActiveTabFor(chatID)
 	if tab != nil && tab.url != "" {

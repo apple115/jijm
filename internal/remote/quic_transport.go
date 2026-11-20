@@ -38,10 +38,6 @@ type quicTransport struct {
 	dialing  bool
 	dialDone chan struct{}
 
-	// tunnelGoodAddr is the direct address that last carried a tunnel, and
-	// tunnelGoodAt when. A preview opens several connections in a row, so the
-	// working candidate goes first for a while instead of re-paying a failed
-	// candidate's timeout each time.
 	tunnelGoodAddr string
 	tunnelGoodAt   time.Time
 }
@@ -145,17 +141,11 @@ func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (*Clie
 	}
 }
 
-// OpenTunnel opens one raw preview tunnel stream. A published shared direct
-// connection carries it as another stream, so a tunnel costs no new handshake
-// beyond its own; otherwise the direct candidates are dialed in turn, each
-// under a short budget, and the address that worked goes first next time.
 func (t *quicTransport) OpenTunnel(ctx context.Context, cfg ClientConfig, host string, port int) (StreamConn, error) {
 	target, ok := normalizeTunnelTarget(host)
 	if !ok || !validTunnelPort(port) {
 		return nil, fmt.Errorf("remote: invalid tunnel target %q:%d", host, port)
 	}
-	// Capture the injected dialer before withDefaults installs dialQUIC: a
-	// caller-provided Dialer names a transport this type cannot multiplex.
 	dial := cfg.Dialer
 	if dial == nil {
 		dial = dialQUIC
@@ -211,7 +201,6 @@ func (t *quicTransport) OpenTunnel(ctx context.Context, cfg ClientConfig, host s
 			continue
 		}
 		if quicStream, ok := stream.(*quicClientStream); ok {
-			// This stream is the only reason the connection exists.
 			quicStream.ownsConn.Store(true)
 		}
 		tunnel, err := openTunnelStream(attemptCtx, stream, cfg, target, port)
@@ -230,7 +219,6 @@ func (t *quicTransport) OpenTunnel(ctx context.Context, cfg ClientConfig, host s
 	return nil, lastErr
 }
 
-// rememberTunnelAddr publishes the address that carried a tunnel.
 func (t *quicTransport) rememberTunnelAddr(addr string) {
 	t.mu.Lock()
 	t.tunnelGoodAddr, t.tunnelGoodAt = addr, time.Now()

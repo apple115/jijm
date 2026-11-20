@@ -10,15 +10,14 @@ import (
 	"jijm/internal/remote"
 )
 
-// fakeTunnelTransport records tunnel opens and answers with a scripted result.
 type fakeTunnelTransport struct {
-	mu       sync.Mutex
-	opens    int
-	host     string
-	port     int
-	psk      []byte
-	stream   remote.StreamConn
-	err      error
+	mu     sync.Mutex
+	opens  int
+	host   string
+	port   int
+	psk    []byte
+	stream remote.StreamConn
+	err    error
 	closed bool
 	onOpen func()
 }
@@ -119,7 +118,6 @@ func TestRemoteHostOpenTunnelFallsBackToDirectWhenRelay(t *testing.T) {
 		t.Fatalf("direct transport opened %d tunnels, want 1", opens)
 	}
 
-	// The fallback transport is the worker's and dies with it.
 	w.closeTransport()
 	direct.mu.Lock()
 	closed := direct.closed

@@ -33,10 +33,6 @@ const HostWriteAPIVersion = 4
 // host at or above it answers discovery and pushes refreshes.
 const HostChatCommandsAPIVersion = 5
 
-// HostTunnelAPIVersion is the version that accepts preview tunnel streams: a
-// hello that declares a loopback tunnel target and carries a TunnelProof. A
-// client below it has no menu entry, and an older host closes the stream
-// without knowing the field.
 const HostTunnelAPIVersion = 6
 
 const HostCapabilitiesAPIVersion = 7
@@ -108,8 +104,6 @@ func (c Caps) Outdated() bool { return c.Version < HostReadAPIVersion }
 // write version keeps every read and its panels show the read-only badge.
 func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 
-// HasTunnel reports whether the host accepts preview tunnel streams. A host
-// below the tunnel version never sees the menu entry that would ask it to.
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 
 func (c Caps) HasCapabilities() bool { return c.Version >= HostCapabilitiesAPIVersion }

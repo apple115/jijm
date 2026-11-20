@@ -74,10 +74,6 @@ func WelcomeProof(psk []byte, version int, deviceID, cNonce, sNonce string) []by
 	return hmacSHA256(psk, transcript("jijm/1 welcome", version, deviceID, cNonce, sNonce)...)
 }
 
-// TunnelProof is HMAC-SHA256(psk, "jijm-tunnel-hello/1" || v || device_id ||
-// c_nonce || host || port). The domain string keeps an ordinary hello proof
-// from being replayed as a tunnel hello, and binding the target keeps a
-// captured tunnel hello from opening a different port.
 func TunnelProof(psk []byte, version int, deviceID, cNonce, host string, port int) []byte {
 	return hmacSHA256(psk, transcript("jijm-tunnel-hello/1", version, deviceID, cNonce, host, strconv.Itoa(port))...)
 }

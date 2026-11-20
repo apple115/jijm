@@ -24,9 +24,6 @@ import (
 
 const chatPreviewHostID = "a1b2c3d4e5f60718"
 
-// chatPreviewFixture is a window with one remote chat whose host is paired,
-// connected, and has announced the tunnel capability. Subtests take one
-// condition away at a time.
 func chatPreviewFixture(t *testing.T) (*App, *chatState, *remoteHostWorker, *remoteChatLink) {
 	t.Helper()
 	mgr := newRemoteHostTestManager(t, nil, nil, remoteHostManagerConfig{})
@@ -214,8 +211,6 @@ func TestChatPreviewMenuItems(t *testing.T) {
 	})
 }
 
-// previewDialTransport answers every tunnel open by dialing target with the
-// caller's context; err, when set, fails the open instead.
 type previewDialTransport struct {
 	target string
 	err    error
@@ -253,8 +248,6 @@ func (t *previewDialTransport) recorded() []previewTunnelOpen {
 	return append([]previewTunnelOpen(nil), t.opens...)
 }
 
-// previewTunnelApp is an app whose paired host opens tunnels through
-// transport. Every listener it binds is closed at test end.
 func previewTunnelApp(t *testing.T, transport *previewDialTransport) (*App, string) {
 	t.Helper()
 	mgr := newRemoteHostTestManager(t, nil, nil, remoteHostManagerConfig{})
@@ -331,7 +324,6 @@ func TestPreviewTunnelReusesListener(t *testing.T) {
 		t.Fatalf("refs = %v, want two tabs", first.refs)
 	}
 
-	// Another remote port is its own listener.
 	other, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 8080})
 	if err != nil {
 		t.Fatalf("other port acquire: %v", err)
@@ -417,9 +409,6 @@ func TestPreviewTunnelFallsBackWhenPortBusy(t *testing.T) {
 	conn.Close()
 }
 
-// previewOpenApp is ready to open remote previews: one remote chat on a
-// connected, tunnel-capable host, a fake Browser pane and a posted-work
-// queue.
 func previewOpenApp(t *testing.T, transport *previewDialTransport) (*App, *chatState, *fakeBrowserPane, chan func()) {
 	t.Helper()
 	a, hostID := previewTunnelApp(t, transport)
@@ -467,14 +456,12 @@ func TestOpenRemotePreviewOpensLocalBrowserTab(t *testing.T) {
 		t.Fatalf("address bar = %q, want %q", a.browser.address, loaded[0])
 	}
 
-	// The page committing its URL is what fills tab.url.
 	pane.didNavigate(loaded[0])
 	nextPost(t, posted)
 	if tab.url != loaded[0] {
 		t.Fatalf("tab url = %q, want %q", tab.url, loaded[0])
 	}
 
-	// Closing the tab releases the listener.
 	a.closeBrowserTabFor(chat.meta.ID, tab)
 	conn, err := net.DialTimeout("tcp", parsed.Host, time.Second)
 	if err == nil {
@@ -484,8 +471,6 @@ func TestOpenRemotePreviewOpensLocalBrowserTab(t *testing.T) {
 }
 
 func TestStopClosesPreviewTunnels(t *testing.T) {
-	// No host manager: Stop waits for its workers, and this test only owns
-	// the listener lifecycle.
 	a := New("")
 	t.Cleanup(a.closePreviewTunnels)
 	tun, err := a.acquirePreviewTunnel(context.Background(), "host01", "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})

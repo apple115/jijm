@@ -345,10 +345,7 @@ type remoteHostManagerConfig struct {
 	// connection and the live chat connection hold one relay slot), otherwise
 	// the built-in QUIC transport (one QUIC connection carrying both streams
 	// when the host supports it).
-	transport func(context.Context, remoteHostRecord) (remote.Transport, error)
-	// directTransport builds the separate direct-only transport a relay-paired
-	// host uses for preview tunnels. Nil uses remote.NewDirectTransport; a test
-	// injects a fake so no socket is dialed.
+	transport       func(context.Context, remoteHostRecord) (remote.Transport, error)
 	directTransport func() remote.Transport
 	// dialTimeout bounds one candidate's QUIC connect and PSK handshake.
 	// Zero keeps remote.ClientConfig's 5s defaults; tests shorten it so a
@@ -635,9 +632,6 @@ func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (r
 	return transport, true, nil
 }
 
-// OpenTunnel opens one raw preview tunnel stream to a paired host's loopback
-// target. A relay-only host falls back to a direct connection; when no direct
-// route exists the caller receives remote.ErrTunnelNeedsDirect and shows why.
 func (m *remoteHostManager) OpenTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
 	m.mu.Lock()
 	w := m.workers[hostID]
@@ -775,11 +769,7 @@ type remoteHostWorker struct {
 	// so the live chat link's stream survives a failed sync session. It is
 	// closed when the worker's run exits, or when this transport's own
 	// OpenClient failed.
-	transport remote.Transport
-	// tunnelTransport is the separate direct-only transport preview tunnels
-	// use when the shared transport is relay-only. It is built on first need
-	// and closed with the worker, so its QUIC connection serves every browser
-	// connection of every preview page for this host.
+	transport       remote.Transport
 	tunnelTransport remote.Transport
 	// stopped is set when the worker is shutting down (or has shut down), so
 	// acquireTransport never builds a transport no one will close.
@@ -851,9 +841,6 @@ func (w *remoteHostWorker) closeTransport() {
 	}
 }
 
-// openTunnel opens one raw preview tunnel stream for this host. The shared
-// transport carries it when it is direct; a relay-paired host gets the
-// separate direct transport instead, because relay bytes are not private.
 func (w *remoteHostWorker) openTunnel(ctx context.Context, host string, port int) (remote.StreamConn, error) {
 	cfg, err := w.clientConfig()
 	if err != nil {
@@ -880,8 +867,6 @@ func (w *remoteHostWorker) openTunnel(ctx context.Context, host string, port int
 	return opener.OpenTunnel(ctx, cfg, host, port)
 }
 
-// directTunnelTransport returns the worker's direct-only tunnel transport,
-// building and publishing it on first use.
 func (w *remoteHostWorker) directTunnelTransport() (remote.Transport, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

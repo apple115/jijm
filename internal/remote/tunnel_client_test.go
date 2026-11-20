@@ -15,8 +15,6 @@ func TestOpenTunnelOverSharedQUIC(t *testing.T) {
 
 	transport := NewDirectTransport()
 	t.Cleanup(func() { _ = transport.Close() })
-	// One ordinary client first: its handshake publishes the shared connection
-	// the tunnel stream is supposed to ride.
 	client := openTransportClients(t, transport, cfg, 1)[0]
 
 	opener, ok := transport.(TunnelOpener)
@@ -43,8 +41,6 @@ func TestOpenTunnelOverSharedQUIC(t *testing.T) {
 		t.Fatalf("echo = %q, want %q", got, payload)
 	}
 
-	// The tunnel closing must leave the shared connection and its logical
-	// clients alone.
 	if err := stream.Close(); err != nil {
 		t.Fatalf("close tunnel: %v", err)
 	}

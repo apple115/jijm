@@ -1191,37 +1191,26 @@ type noticeEvent struct {
 // Handshake lines (plaintext JSON inside TLS, before frames are encrypted).
 
 type helloMessage struct {
-	T          string `json:"t"`
-	V          int    `json:"v"`
-	DeviceID   string `json:"device_id"`
-	DeviceName string `json:"device_name"`
-	CNonce     string `json:"c_nonce"`
-	Proof      string `json:"proof"`
-	// Tunnel asks for one raw preview tunnel stream instead of a framed
-	// logical connection. Its proof is a TunnelProof over the target, so an
-	// ordinary hello proof cannot be replayed as a tunnel hello.
-	Tunnel *tunnelHello `json:"tunnel,omitempty"`
+	T          string       `json:"t"`
+	V          int          `json:"v"`
+	DeviceID   string       `json:"device_id"`
+	DeviceName string       `json:"device_name"`
+	CNonce     string       `json:"c_nonce"`
+	Proof      string       `json:"proof"`
+	Tunnel     *tunnelHello `json:"tunnel,omitempty"`
 }
 
-// tunnelHello names the host-local address a tunnel stream dials. Host is a
-// loopback literal and Port is already range-checked by the caller.
 type tunnelHello struct {
 	Host string `json:"host"`
 	Port int    `json:"port"`
 }
 
-// tunnelAck is the host's one-line answer before a tunnel stream switches to
-// raw bytes. A failed dial sends ok false with a reason and closes.
 type tunnelAck struct {
 	T     string `json:"t"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 }
 
-// normalizeTunnelTarget maps a loopback literal to the address the host
-// dials. It accepts no DNS names and no LAN addresses: a tunnel is a preview
-// of the host's own machine, never a general-purpose proxy. The normalized
-// value is what the proof binds.
 func normalizeTunnelTarget(host string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(host)) {
 	case "localhost":
@@ -1236,8 +1225,6 @@ func normalizeTunnelTarget(host string) (string, bool) {
 	return "", false
 }
 
-// validTunnelPort keeps a tunnel away from the well-known services a host
-// still runs: only unprivileged, user-started preview ports qualify.
 func validTunnelPort(port int) bool { return port >= 1024 && port <= 65535 }
 
 type welcomeMessage struct {

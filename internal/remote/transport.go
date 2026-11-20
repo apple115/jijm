@@ -6,17 +6,10 @@ import (
 	"sync"
 )
 
-// ErrTunnelNeedsDirect reports that a transport cannot carry a preview tunnel.
-// The relay is a plaintext byte pipe, so v1 tunnels over direct QUIC only.
 var ErrTunnelNeedsDirect = errors.New("remote: preview tunnel needs a direct connection")
 
-// ErrTunnelFailed reports that a host answered the tunnel hello with a
-// refusal or an unreachable target, as opposed to a transport problem.
 var ErrTunnelFailed = errors.New("remote: preview tunnel failed")
 
-// TunnelOpener is implemented by transports that can carry one raw preview
-// tunnel stream. The returned stream is the host's loopback connection: bytes
-// written to it are bytes the target reads.
 type TunnelOpener interface {
 	OpenTunnel(ctx context.Context, cfg ClientConfig, host string, port int) (StreamConn, error)
 }
@@ -93,9 +86,6 @@ func (t *relayTransport) Close() error {
 	return nil
 }
 
-// OpenTunnel refuses: relay bytes are readable by the relay operator, so a
-// preview tunnel never travels that path. The caller falls back to a direct
-// transport or reports that the host needs a direct route.
 func (t *relayTransport) OpenTunnel(context.Context, ClientConfig, string, int) (StreamConn, error) {
 	return nil, ErrTunnelNeedsDirect
 }

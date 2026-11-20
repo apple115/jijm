@@ -10,17 +10,12 @@ import (
 	"time"
 )
 
-// One preview page opens about six browser connections, so the transport
-// gives a fresh tunnel dial a few seconds per candidate and a generous total
-// budget, then remembers the address that worked.
 const (
 	tunnelCandidateTimeout = 3 * time.Second
 	tunnelOpenBudget       = 20 * time.Second
 	tunnelGoodAddrTTL      = 10 * time.Minute
 )
 
-// openTunnelStream runs the tunnel hello over an already-open byte stream and
-// reads the host's one-line ack. It returns the same stream for raw bytes.
 func openTunnelStream(ctx context.Context, stream StreamConn, cfg ClientConfig, host string, port int) (StreamConn, error) {
 	target, ok := normalizeTunnelTarget(host)
 	if !ok || !validTunnelPort(port) {
@@ -78,10 +73,6 @@ func openTunnelStream(ctx context.Context, stream StreamConn, cfg ClientConfig, 
 	return stream, nil
 }
 
-// directTunnelAddrs orders the addresses a tunnel may dial: the relay is never
-// one, and the host's own loopback only stands in when nothing else is left.
-// Both rules keep a preview from spending its budget on addresses that cannot
-// carry it.
 func directTunnelAddrs(addrs []string) []string {
 	var direct, loopback []string
 	seen := make(map[string]bool, len(addrs))
@@ -103,7 +94,6 @@ func directTunnelAddrs(addrs []string) []string {
 	return direct
 }
 
-// isLoopbackAddr reports whether host:port names this machine.
 func isLoopbackAddr(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -117,7 +107,6 @@ func isLoopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// moveAddrFirst returns addrs with addr first, keeping the order of the rest.
 func moveAddrFirst(addrs []string, addr string) []string {
 	for i, candidate := range addrs {
 		if candidate != addr {

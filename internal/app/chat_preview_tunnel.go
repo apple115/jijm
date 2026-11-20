@@ -18,16 +18,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// previewTarget is where a preview tunnel dials: a loopback address on the
-// host, never this machine.
 type previewTarget struct {
 	host string
 	port int
 }
 
-// chatPreviewURL is the pure part of chatPreviewTarget: an http URL on a
-// loopback address and a high port is a preview the host can reach. The
-// address is normalized the way the tunnel hello carries it.
 func chatPreviewURL(rawURL string) (previewTarget, bool) {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme != "http" {
@@ -60,8 +55,6 @@ func chatPreviewURL(rawURL string) (previewTarget, bool) {
 	return previewTarget{host: host, port: port}, true
 }
 
-// chatPreviewTarget reports whether rawURL can open through chatID's host.
-// Every read is in memory, so a menu can ask while rendering.
 func (a *App) chatPreviewTarget(chatID, rawURL string) (previewTarget, bool) {
 	target, ok := chatPreviewURL(rawURL)
 	if !ok {
@@ -83,8 +76,6 @@ func (a *App) chatPreviewTarget(chatID, rawURL string) (previewTarget, bool) {
 	return target, true
 }
 
-// previewTunnelHostName names the host in the menu item; a chat that no
-// longer resolves keeps a generic name rather than an empty item.
 func (a *App) previewTunnelHostName(chatID string) string {
 	if chat := a.chatByID(chatID); chat != nil {
 		if name := strings.TrimSpace(a.hostDisplayName(chat.meta.HostID)); name != "" {
@@ -94,8 +85,6 @@ func (a *App) previewTunnelHostName(chatID string) string {
 	return "远程主机"
 }
 
-// chatPreviewOpenLabel is the item that opens dest through chatID's host;
-// ok reports whether the link can tunnel at all.
 func (a *App) chatPreviewOpenLabel(chatID, dest string) (string, bool) {
 	if _, ok := a.chatPreviewTarget(chatID, dest); !ok {
 		return "", false
@@ -103,9 +92,6 @@ func (a *App) chatPreviewOpenLabel(chatID, dest string) (string, bool) {
 	return "通过 " + a.previewTunnelHostName(chatID) + " 打开", true
 }
 
-// chatPreviewMenu adds the tunnel item to a link's menu and reports whether
-// it was chosen; the caller opens the preview. A link that cannot tunnel
-// adds nothing, leaving the caller's copy item as the whole menu.
 func (a *App) chatPreviewMenu(m *ui.Menu, dest, chatID string) bool {
 	label, ok := a.chatPreviewOpenLabel(chatID, dest)
 	if !ok {
@@ -118,9 +104,6 @@ func (a *App) chatPreviewMenu(m *ui.Menu, dest, chatID string) bool {
 	return false
 }
 
-// openRemotePreview opens rawURL through chatID's host tunnel in that chat's
-// Browser tab. The listener is acquired off the UI thread; the tab and the
-// address bar move on it.
 func (a *App) openRemotePreview(chatID, rawURL string) {
 	target, ok := a.chatPreviewTarget(chatID, rawURL)
 	if !ok {
@@ -169,8 +152,6 @@ func (a *App) openRemotePreview(chatID, rawURL string) {
 	}()
 }
 
-// previewURLFor is rawURL with its loopback address replaced by the local
-// listener, so the path, query and fragment survive the tunnel.
 func previewURLFor(rawURL string, localPort int) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -180,11 +161,8 @@ func previewURLFor(rawURL string, localPort int) string {
 	return u.String()
 }
 
-// previewTunnelOpenTimeout bounds one preview connection's tunnel open.
 const previewTunnelOpenTimeout = 10 * time.Second
 
-// previewTunnel is one local listener serving a remote host port. Tabs share
-// it by (host, port); refs names the chat and Browser tab using it.
 type previewTunnel struct {
 	key        string
 	hostID     string
@@ -195,9 +173,6 @@ type previewTunnel struct {
 	refs       map[string]bool
 }
 
-// previewTunnelsState holds the live listeners. They are created and
-// released off the UI thread, so they carry their own lock; the zero value
-// is ready.
 type previewTunnelsState struct {
 	mu      sync.Mutex
 	tunnels map[string]*previewTunnel
@@ -209,10 +184,6 @@ func previewTunnelKey(hostID string, port int) string {
 
 func previewTunnelRef(chatID, tabID string) string { return chatID + "\x00" + tabID }
 
-// acquirePreviewTunnel returns hostID's listener for the target port,
-// binding it on first use, and counts one more tab. It runs off the UI
-// thread, so hostID and the tab's names are resolved by the caller, and it
-// starts accepting before it returns.
 func (a *App) acquirePreviewTunnel(ctx context.Context, hostID, chatID, tabID string, t previewTarget) (*previewTunnel, error) {
 	key := previewTunnelKey(hostID, t.port)
 	ref := previewTunnelRef(chatID, tabID)
@@ -246,8 +217,6 @@ func (a *App) acquirePreviewTunnel(ctx context.Context, hostID, chatID, tabID st
 	return tun, nil
 }
 
-// releasePreviewTunnel drops one tab's use of a tunnel and closes the
-// listener with its last user.
 func (a *App) releasePreviewTunnel(chatID, tabID string) {
 	ref := previewTunnelRef(chatID, tabID)
 	state := &a.previewTunnels
@@ -265,7 +234,6 @@ func (a *App) releasePreviewTunnel(chatID, tabID string) {
 	}
 }
 
-// closePreviewTunnels closes every preview listener, as App.Stop does.
 func (a *App) closePreviewTunnels() {
 	state := &a.previewTunnels
 	state.mu.Lock()
@@ -277,8 +245,6 @@ func (a *App) closePreviewTunnels() {
 	}
 }
 
-// listenPreviewTunnel binds 127.0.0.1:port so the address bar keeps the URL
-// from the message, falling back to a free port when it is taken.
 func listenPreviewTunnel(port int) (net.Listener, int, error) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
@@ -290,7 +256,6 @@ func listenPreviewTunnel(port int) (net.Listener, int, error) {
 	return ln, ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-// servePreviewTunnel accepts connections until the listener closes.
 func (a *App) servePreviewTunnel(ctx context.Context, tun *previewTunnel) {
 	for {
 		conn, err := tun.ln.Accept()
@@ -301,9 +266,6 @@ func (a *App) servePreviewTunnel(ctx context.Context, tun *previewTunnel) {
 	}
 }
 
-// servePreviewConn proxies one browser connection over its own tunnel
-// stream. A failed open answers with a quiet 502 page; otherwise the two
-// directions copy until either ends.
 func (a *App) servePreviewConn(ctx context.Context, tun *previewTunnel, conn net.Conn) {
 	defer conn.Close()
 	openCtx, cancel := context.WithTimeout(ctx, previewTunnelOpenTimeout)
@@ -326,7 +288,6 @@ func (a *App) servePreviewConn(ctx context.Context, tun *previewTunnel, conn net
 	<-done
 }
 
-// openPreviewTunnelStream opens one stream to the host's loopback target.
 func (a *App) openPreviewTunnelStream(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
 	if a.remoteHosts == nil {
 		return nil, errors.New("未连接远端 host")
@@ -334,8 +295,6 @@ func (a *App) openPreviewTunnelStream(ctx context.Context, hostID, host string, 
 	return a.remoteHosts.OpenTunnel(ctx, hostID, host, port)
 }
 
-// writePreviewBadGateway answers a failed preview with the page that names
-// the host, the reason and what to check.
 func (a *App) writePreviewBadGateway(conn net.Conn, hostID string, cause error) {
 	name := hostID
 	if a.remoteHosts != nil {
@@ -349,8 +308,6 @@ func (a *App) writePreviewBadGateway(conn net.Conn, hostID string, cause error) 
 	_, _ = conn.Write(body)
 }
 
-// previewBadGatewayPage is the quiet page a failed preview shows: what could
-// not open, why, and the one thing to check.
 func previewBadGatewayPage(hostName, reason string) []byte {
 	var b strings.Builder
 	b.WriteString("<!doctype html><html><head><meta charset=\"utf-8\"><title>无法打开远程预览</title>")
