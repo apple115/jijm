@@ -107,6 +107,7 @@ export default ({ command }: { command: string }) => {
     identifier: "dev.jijm.app",
     version: "0.1.1-preview.4",
     out: "build",
+    icon: "design/jijm-app-icon.png",
     resources: ["sidecar"],
     macOS: {
       infoPlist: {

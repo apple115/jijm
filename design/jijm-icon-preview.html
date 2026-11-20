@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>jijm 图标预览</title>
+  <style>
+    :root {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+      background: #f7f4ed;
+      color: #29251f;
+      --muted: #6a6257;
+      --line: #dcd5c8;
+      --paper: #fffdf8;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(1120px, calc(100% - 80px)); margin: 0 auto; padding: 42px 0; }
+    header { padding: 0 0 30px; border-top: 3px solid #29251f; }
+    .project { margin: 16px 0 23px; font-size: 15px; font-weight: 750; }
+    h1 { margin: 0; font-size: clamp(32px, 5.5vw, 62px); font-weight: 760; line-height: 1.13; }
+    .intro { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.65; }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 13px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    fieldset { display: flex; align-items: center; gap: 8px; padding: 0; margin: 0; border: 0; }
+    fieldset legend { float: left; margin-right: 12px; padding: 0; color: var(--muted); font-size: 13px; }
+    .choices { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+    .choices label { position: relative; cursor: pointer; }
+    .choices input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .choices span { display: block; padding: 6px 10px; border-radius: 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .choices input:checked + span { background: #2b2823; color: #fffdf8; }
+    .choices input:focus-visible + span, button:focus-visible { outline: 2px solid #864746; outline-offset: 2px; }
+
+    #icons { --preview-size: 144px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    article { overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+    .stage {
+      display: grid;
+      place-items: center;
+      height: 192px;
+      background: #ede8dd;
+      border-bottom: 1px solid var(--line);
+    }
+
+    #icons[data-tone="dark"] .stage { background: #262523; }
+    .stage canvas { width: var(--preview-size); height: var(--preview-size); }
+    .details { padding: 15px 16px 16px; }
+    .name-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h2 { margin: 0; font-size: 16px; }
+    .details p { margin: 5px 0 0; font-size: 12px; color: var(--muted); }
+    .swatches { display: flex; flex-wrap: wrap; gap: 6px 11px; margin-top: 11px; color: var(--muted); font: 11px ui-monospace, monospace; }
+    .swatches span { display: inline-flex; align-items: center; gap: 5px; }
+    .swatches i { width: 10px; height: 10px; border: 1px solid #0003; border-radius: 50%; }
+    button {
+      padding: 4px 7px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 11px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    button:hover { background: #eee9de; color: #29251f; }
+    @media (max-width: 840px) {
+      main { width: calc(100% - 48px); }
+      #icons { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 480px) {
+      main { width: calc(100% - 32px); padding: 25px 0; }
+      #icons { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="project">jijm / 极简</p>
+      <h1>应用图标提案</h1>
+      <p class="intro">已选用苔绿方案作为 jijm 应用图标。</p>
+    </header>
+    <div class="toolbar">
+      <fieldset>
+        <legend>预览尺寸</legend>
+        <div class="choices">
+          <label><input type="radio" name="size" value="144" checked><span>144 px</span></label>
+          <label><input type="radio" name="size" value="64"><span>64 px</span></label>
+          <label><input type="radio" name="size" value="32"><span>32 px</span></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>预览背景</legend>
+        <div class="choices">
+          <label><input type="radio" name="tone" value="light" checked><span>浅色</span></label>
+          <label><input type="radio" name="tone" value="dark"><span>深色</span></label>
+        </div>
+      </fieldset>
+    </div>
+    <section id="icons" aria-label="图标方案"></section>
+    <noscript>请启用 JavaScript 以查看图标。</noscript>
+  </main>
+
+  <template id="icon-card">
+    <article>
+      <div class="stage"><canvas role="img"></canvas></div>
+      <div class="details">
+        <div class="name-row">
+          <h2></h2>
+          <button type="button">下载 PNG</button>
+        </div>
+        <p></p>
+        <div class="swatches">
+          <span><i aria-hidden="true"></i><code></code></span>
+          <span><i aria-hidden="true"></i><code></code></span>
+        </div>
+      </div>
+    </article>
+  </template>
+  <script>
+    const neutral = { name: 'Helvetica Neue Bold', family: '"Helvetica Neue", Arial, sans-serif', weight: 700 };
+    const geometric = { name: 'Avenir Next Heavy', family: '"Avenir Next", "Arial Black", Arial, sans-serif', weight: 900 };
+    const rounded = { name: 'Arial Rounded Bold', family: '"Arial Rounded MT Bold", "Arial Rounded MT", Arial, sans-serif', weight: 700 };
+    const narrow = { name: 'DIN Alternate Bold', family: '"DIN Alternate", "Arial Narrow", Arial, sans-serif', weight: 700 };
+
+    const variants = [
+      { id: 'paper', name: '纸白', font: neutral, bg: '#F1E7D6', ink: '#28231F', fill: 0.67, spacing: 2 },
+      { id: 'red', name: '枣红', font: neutral, bg: '#772E35', ink: '#FFF4E4', fill: 0.67, spacing: 2 },
+      { id: 'ink', name: '墨黑', font: geometric, bg: '#252525', ink: '#F7EBDD', fill: 0.68, spacing: 1 },
+      { id: 'green', name: '苔绿（已选用）', font: geometric, bg: '#424A39', ink: '#F4EEDE', fill: 0.68, spacing: 1 },
+      { id: 'clay', name: '陶土', font: rounded, bg: '#9C4B37', ink: '#FFF4E4', fill: 0.66, spacing: 2 },
+      { id: 'blue', name: '石蓝', font: narrow, bg: '#344652', ink: '#F9F1E5', fill: 0.60, spacing: 4 },
+    ];
+
+    const artworkSize = 1024;
+    const gallery = document.querySelector('#icons');
+    const cardTemplate = document.querySelector('#icon-card');
+
+    function drawIcon(canvas, variant, size) {
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      ctx.scale(size / artworkSize, size / artworkSize);
+
+      // Draw a continuous rounded square with transparent corners.
+      ctx.beginPath();
+      ctx.moveTo(254, 0);
+      ctx.lineTo(770, 0);
+      ctx.bezierCurveTo(952, 0, 1024, 72, 1024, 254);
+      ctx.lineTo(1024, 770);
+      ctx.bezierCurveTo(1024, 952, 952, 1024, 770, 1024);
+      ctx.lineTo(254, 1024);
+      ctx.bezierCurveTo(72, 1024, 0, 952, 0, 770);
+      ctx.lineTo(0, 254);
+      ctx.bezierCurveTo(0, 72, 72, 0, 254, 0);
+      ctx.closePath();
+      ctx.fillStyle = variant.bg;
+      ctx.fill();
+
+      // Measure visible ink so descenders and side bearings do not shift the wordmark.
+      ctx.font = `${variant.font.weight} 400px ${variant.font.family}`;
+      ctx.letterSpacing = `${variant.spacing}px`;
+      const word = 'jijm';
+      const bounds = ctx.measureText(word);
+      const width = bounds.actualBoundingBoxLeft + bounds.actualBoundingBoxRight;
+      const height = bounds.actualBoundingBoxAscent + bounds.actualBoundingBoxDescent;
+      const scale = Math.min(artworkSize * variant.fill / width, artworkSize * 0.46 / height);
+      ctx.translate(artworkSize / 2, artworkSize * 0.49);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = variant.ink;
+      ctx.fillText(word,
+        (bounds.actualBoundingBoxLeft - bounds.actualBoundingBoxRight) / 2,
+        (bounds.actualBoundingBoxAscent - bounds.actualBoundingBoxDescent) / 2);
+    }
+
+    function renderPreviews() {
+      const cssSize = Number(document.querySelector('[name="size"]:checked').value);
+      const pixelSize = Math.round(cssSize * window.devicePixelRatio);
+      gallery.style.setProperty('--preview-size', `${cssSize}px`);
+      gallery.querySelectorAll('canvas').forEach((canvas, index) => {
+        drawIcon(canvas, variants[index], pixelSize);
+      });
+    }
+
+    for (const variant of variants) {
+      const card = cardTemplate.content.cloneNode(true);
+      const canvas = card.querySelector('canvas');
+      const button = card.querySelector('button');
+      card.querySelector('h2').textContent = variant.name;
+      card.querySelector('p').textContent = variant.font.name;
+      canvas.setAttribute('aria-label', `${variant.name} jijm 图标`);
+      button.setAttribute('aria-label', `下载${variant.name} 1024 × 1024 PNG`);
+      button.title = '1024 × 1024 PNG';
+      [variant.bg, variant.ink].forEach((color, index) => {
+        const swatch = card.querySelectorAll('.swatches span')[index];
+        swatch.querySelector('i').style.backgroundColor = color;
+        swatch.querySelector('code').textContent = color;
+        swatch.title = index === 0 ? '底色' : '字色';
+      });
+      button.addEventListener('click', () => {
+        const exportCanvas = document.createElement('canvas');
+        drawIcon(exportCanvas, variant, artworkSize);
+        const link = document.createElement('a');
+        link.href = exportCanvas.toDataURL('image/png');
+        link.download = `jijm-${variant.id}.png`;
+        link.click();
+      });
+      gallery.append(card);
+    }
+
+    document.querySelector('.toolbar').addEventListener('change', (event) => {
+      if (event.target.name === 'size') renderPreviews();
+      if (event.target.name === 'tone') gallery.dataset.tone = event.target.value;
+    });
+    renderPreviews();
+  </script>
+</body>
+</html>
