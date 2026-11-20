@@ -208,7 +208,9 @@ func TestQUICTransportCancelledOpenKeepsConnection(t *testing.T) {
 // connection, and the next OpenClient must ride it once a credit frees up
 // instead of dialing a second QUIC connection.
 func TestQUICTransportExpiredOpenKeepsConnection(t *testing.T) {
-	srv, _, device, certPEM := newTestServer(t)
+	// The production host advertises 64 streams; this test needs credit
+	// exhaustion, so it uses a host with two, the old cap.
+	srv, _, device, certPEM := newTestServerWithStreamLimit(t, 2)
 	cfg := clientConfigForTest(t, srv, certPEM, device)
 
 	transport := NewDirectTransport()

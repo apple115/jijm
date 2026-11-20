@@ -197,6 +197,135 @@ func TestTunnelStreamRejectsReplayedNonce(t *testing.T) {
 	}
 }
 
+// openTunnelStreamOn adds one tunnel stream to an existing QUIC connection
+// and proves the given target. The stream stays open until the caller closes
+// it, so several make the connection's concurrent stream count real.
+func openTunnelStreamOn(t *testing.T, conn *quic.Conn, device Device, host string, port int, nonce string) *quic.Stream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce,
+		"proof":   base64.RawURLEncoding.EncodeToString(TunnelProof(device.PSK, 1, device.ID, nonce, host, port)),
+		"tunnel":  map[string]any{"host": host, "port": port},
+	}
+	raw, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := stream.Write(append(raw, '\n')); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	_ = stream.SetWriteDeadline(time.Time{})
+	return stream
+}
+
+func dialTunnelQUIC(t *testing.T, srv *Server, certPEM []byte) *quic.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, srv.Addr().String(), pinningTLSConfig(t, certPEM), &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseWithError(0, "") })
+	return conn
+}
+
+func TestTunnelHandshakesUseSeparateBudget(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	conn := dialTunnelQUIC(t, srv.srv, srv.certPEM)
+	// More than the ordinary 10 handshakes/minute limit, and more than the old
+	// two-stream cap, all kept open at once.
+	streams := make([]*quic.Stream, 0, 12)
+	for i := 0; i < 12; i++ {
+		stream := openTunnelStreamOn(t, conn, srv.device, "127.0.0.1", port, randomNonce())
+		streams = append(streams, stream)
+		if ack := readTunnelAck(t, stream); !ack.OK {
+			t.Fatalf("tunnel %d ack = %+v, want ok", i, ack)
+		}
+	}
+	// The strict per-IP budget is untouched, so an ordinary client still
+	// completes its handshake.
+	dialTestClient(t, srv.srv.Addr().String(), srv.certPEM, srv.device)
+}
+
+func TestTunnelConcurrentStreamLimit(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	srv.srv.tunnelStreamLimit = 2
+	_, port := startTunnelEcho(t)
+	conn := dialTunnelQUIC(t, srv.srv, srv.certPEM)
+	for i := 0; i < 2; i++ {
+		stream := openTunnelStreamOn(t, conn, srv.device, "127.0.0.1", port, randomNonce())
+		if ack := readTunnelAck(t, stream); !ack.OK {
+			t.Fatalf("tunnel %d ack = %+v, want ok", i, ack)
+		}
+	}
+	third := openTunnelStreamOn(t, conn, srv.device, "127.0.0.1", port, randomNonce())
+	ack := readTunnelAck(t, third)
+	if ack.OK {
+		t.Fatal("third tunnel accepted past the concurrent limit")
+	}
+	if ack.Error == "" {
+		t.Fatal("limit rejection carries no reason")
+	}
+}
+
+func TestInvalidTunnelProofStillCountsStrictBudget(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	conn := dialTunnelQUIC(t, srv.srv, srv.certPEM)
+	for i := 0; i < 10; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		stream, err := conn.OpenStreamSync(ctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("open stream %d: %v", i, err)
+		}
+		nonce := randomNonce()
+		hello := map[string]any{
+			"t": "hello", "v": 1, "device_id": srv.device.ID,
+			"c_nonce": nonce,
+			// The wrong proof domain: counted as a strict handshake attempt.
+			"proof":  base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+			"tunnel": map[string]any{"host": "127.0.0.1", "port": port},
+		}
+		raw, _ := json.Marshal(hello)
+		_, _ = stream.Write(append(raw, '\n'))
+	}
+	// The strict budget is now exhausted: a fresh connection gets no welcome.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	next, err := quic.DialAddr(ctx, srv.srv.Addr().String(), pinningTLSConfig(t, srv.certPEM), &quic.Config{})
+	if err != nil {
+		return // refused at the transport, which is also a rejection
+	}
+	defer next.CloseWithError(0, "")
+	stream, err := next.OpenStreamSync(ctx)
+	if err != nil {
+		return
+	}
+	nonce := randomNonce()
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": srv.device.ID,
+		"c_nonce": nonce,
+		"proof":   base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+	}
+	raw, _ := json.Marshal(hello)
+	_, _ = stream.Write(append(raw, '\n'))
+	_ = stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if line, err := readHandshakeLine(stream, maxHandshakeLine); err == nil {
+		t.Fatalf("ordinary handshake accepted after the strict budget was spent: %q", line)
+	}
+}
+
 // tunnelTestServer bundles the fixture pieces the tunnel tests need.
 type tunnelTestServer struct {
 	srv     *Server

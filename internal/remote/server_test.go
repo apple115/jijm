@@ -895,6 +895,35 @@ func newTestServerWith(t *testing.T, backend Backend) (*Server, Device, []byte) 
 	return srv, device, certPEM
 }
 
+// newTestServerWithStreamLimit starts a loopback host that advertises only
+// limit incoming streams. A test that needs stream-credit exhaustion uses it;
+// the production cap is maxIncomingStreams.
+func newTestServerWithStreamLimit(t *testing.T, limit int) (*Server, *fakeBackend, Device, []byte) {
+	t.Helper()
+	backend := newFakeBackend()
+	certPEM, keyPEM, err := GenerateCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := NewDevice("iPhone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Config{
+		Addr:    "127.0.0.1:0",
+		Port:    DefaultPort,
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Devices: []Device{device},
+	}, backend, func(fn func()) { fn() })
+	srv.incomingStreamLimit = limit
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Stop)
+	return srv, backend, device, certPEM
+}
+
 type testClient struct {
 	t      *testing.T
 	conn   *quic.Conn

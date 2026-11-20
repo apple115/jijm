@@ -41,6 +41,18 @@ const (
 	maxHandshakeAttempts = 10
 	handshakeWindow      = time.Minute
 
+	// maxIncomingStreams is the QUIC stream cap on one connection. Two carry
+	// the sync session and the live chat link; preview pages add their
+	// browser pool, and 64 leaves room for several tabs while staying far
+	// below a stream count that could exhaust the host.
+	maxIncomingStreams = 64
+	// maxTunnelStreams bounds one host's concurrent tunnel streams and
+	// maxTunnelHandshakes its tunnel handshakes per window. A preview page
+	// opens roughly six connections and reloads or HMR reconnects spend a
+	// few more, so 120/minute is generous without being unbounded.
+	maxTunnelStreams    = 64
+	maxTunnelHandshakes = 120
+
 	// nonceReplayLimit and nonceReplayTTL bound the per-device c_nonce
 	// cache. A phone draws a fresh 32-byte nonce for every connect, so this
 	// only rejects a hello the relay replayed.
@@ -713,11 +725,24 @@ type Server struct {
 	// connections: they never enter conns, so the frame loops and the 16
 	// connection cap leave them alone. Stop and a device revocation close
 	// them through this set.
-	tunnels        map[*tunnelConn]struct{}
-	devices        []Device
-	handshakeTimes map[string][]time.Time
-	nonces         map[string][]nonceRecord
-	closed         bool
+	tunnels map[*tunnelConn]struct{}
+	// tunnelTimes is the per-device tunnel handshake budget. A valid tunnel
+	// hello spends this budget instead of the strict per-IP one: a preview
+	// page opens a pool of browser connections at once, and the strict limit
+	// exists to slow password guessing, which a proof-checked hello already
+	// rules out.
+	tunnelTimes map[string][]time.Time
+	// tunnelStreamLimit and tunnelHandshakeLimit are the defaults overridden
+	// by a test; zero means the package constants.
+	tunnelStreamLimit    int
+	tunnelHandshakeLimit int
+	// incomingStreamLimit overrides the QUIC stream cap, for a test that needs
+	// the old two-stream behaviour; zero means maxIncomingStreams.
+	incomingStreamLimit int
+	devices             []Device
+	handshakeTimes       map[string][]time.Time
+	nonces               map[string][]nonceRecord
+	closed               bool
 
 	// seen keeps one chat projection per device so a reconnecting phone can
 	// receive a delta against the thread it already has. touched orders the
@@ -858,14 +883,20 @@ func (s *Server) Start() error {
 	if addr == "" {
 		addr = fmt.Sprintf(":%d", port)
 	}
+	streamLimit := s.incomingStreamLimit
+	if streamLimit <= 0 {
+		streamLimit = maxIncomingStreams
+	}
 	ln, err := quic.ListenAddr(addr, tlsConfig, &quic.Config{
 		HandshakeIdleTimeout: handshakeTimeout,
 		MaxIdleTimeout:       120 * time.Second,
 		KeepAlivePeriod:      10 * time.Second,
-		// Two streams per connection: a paired desktop carries its sync
-		// session and its live chat link over one QUIC connection. Each stream
-		// still does its own PSK handshake, so an extra stream buys no trust.
-		MaxIncomingStreams: 2,
+		// A paired desktop carries its sync session and its live chat link over
+		// one QUIC connection, and each preview page adds about six browser
+		// connections as tunnel streams on the same connection. Each stream
+		// still does its own PSK handshake, so an extra stream buys no trust;
+		// tunnels have a separate concurrent limit and budget.
+		MaxIncomingStreams: int64(streamLimit),
 	})
 	if err != nil {
 		s.mu.Unlock()
@@ -966,6 +997,11 @@ func (s *Server) SetDevices(devices []Device) {
 	for id := range s.nonces {
 		if !keep[id] {
 			delete(s.nonces, id)
+		}
+	}
+	for id := range s.tunnelTimes {
+		if !keep[id] {
+			delete(s.tunnelTimes, id)
 		}
 	}
 	var dropped []*conn
@@ -1434,29 +1470,49 @@ func (s *Server) serveQUICConn(qconn *quic.Conn) {
 		s.serveStream(first, deadline)
 	}()
 
-	// Further streams are the same host's additional logical connections. Each
-	// needs its own admission, so a peer cannot multiply connections past the
-	// cap by multiplying streams.
+	// Further streams are the same host's additional logical connections or
+	// preview tunnels. The hello has to be read before admission: a tunnel
+	// hello authenticates its own target and spends the separate tunnel
+	// budget, while every other hello keeps the strict admission path.
 	for {
 		stream, err := qconn.AcceptStream(qconn.Context())
 		if err != nil {
 			return
 		}
-		if !s.admit(ip) {
-			s.logf("conn ip=%s: extra stream refused", ip)
-			cancelQUICStream(stream)
-			continue
-		}
 		extra := stream
 		c := s.newConn(extra, ip, func() { cancelQUICStream(extra) }, false)
-		if !s.registerConn(c) {
+		go s.serveExtraStream(c)
+	}
+}
+
+// serveExtraStream admits and serves one additional stream on a shared QUIC
+// connection. A tunnel hello that fails authentication is charged to the
+// strict per-IP budget, exactly like a failed ordinary handshake: a peer
+// cannot use the tunnel branch to guess proofs for free.
+func (s *Server) serveExtraStream(c *conn) {
+	deadline := time.Now().Add(handshakeTimeout)
+	hello, ok := s.readHello(c, deadline)
+	if ok && hello.Tunnel != nil {
+		if _, auth := s.tunnelHelloAuth(hello); !auth {
+			s.allowHandshake(c.remoteAddr, time.Now())
 			c.close()
 			return
 		}
-		go func() {
-			defer s.finishConn(c)
-			s.serveStream(c, time.Now().Add(handshakeTimeout))
-		}()
+		s.serveTunnelStream(c, hello, deadline)
+		return
+	}
+	if !s.admit(c.remoteAddr) {
+		s.logf("conn ip=%s: extra stream refused", c.remoteAddr)
+		c.close()
+		return
+	}
+	if !s.registerConn(c) {
+		c.close()
+		return
+	}
+	defer s.finishConn(c)
+	if ok {
+		s.serveHello(c, hello, deadline)
 	}
 }
 
@@ -1765,19 +1821,39 @@ func (s *Server) ServeStream(stream streamConn, remoteAddr string, closeFn func(
 	if remoteAddr == "" {
 		remoteAddr = "relay"
 	}
-	if !s.admit(remoteAddr) {
+	// A closed server refuses before reading: the hello read would otherwise
+	// hold a caller until its handshake deadline for no reason.
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
 		if closeFn != nil {
 			closeFn()
 		}
 		return
 	}
 	c := s.newConn(stream, remoteAddr, closeFn, true)
+	deadline := time.Now().Add(handshakeTimeout)
+	hello, ok := s.readHello(c, deadline)
+	if ok && hello.Tunnel != nil {
+		// The relay is a plaintext WebSocket byte pipe, so v1 never carries
+		// preview tunnel bytes over it. Refuse before admission and say why.
+		_ = writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", Error: "tunnel requires a direct connection"})
+		c.close()
+		return
+	}
+	if !s.admit(remoteAddr) {
+		c.close()
+		return
+	}
 	if !s.registerConn(c) {
 		c.close()
 		return
 	}
 	defer s.finishConn(c)
-	s.serveStream(c, time.Now().Add(handshakeTimeout))
+	if ok {
+		s.serveHello(c, hello, deadline)
+	}
 }
 
 // newConn builds the per-connection state shared by both transports.
@@ -1859,6 +1935,13 @@ func (s *Server) registerTunnel(t *tunnelConn) bool {
 	if s.tunnels == nil {
 		s.tunnels = make(map[*tunnelConn]struct{})
 	}
+	limit := s.tunnelStreamLimit
+	if limit <= 0 {
+		limit = maxTunnelStreams
+	}
+	if len(s.tunnels) >= limit {
+		return false
+	}
 	s.tunnels[t] = struct{}{}
 	return true
 }
@@ -1867,6 +1950,64 @@ func (s *Server) unregisterTunnel(t *tunnelConn) {
 	s.mu.Lock()
 	delete(s.tunnels, t)
 	s.mu.Unlock()
+}
+
+// tunnelHelloAuth resolves the hello's device and verifies its tunnel proof.
+// It deliberately leaves the nonce cache untouched: the shared-QUIC path calls
+// it once to choose a budget before admission, then serveTunnelStream calls it
+// again and consumes the nonce.
+func (s *Server) tunnelHelloAuth(hello helloMessage) (Device, bool) {
+	if hello.Tunnel == nil {
+		return Device{}, false
+	}
+	device, ok, _ := s.device(hello.DeviceID)
+	if !ok {
+		return Device{}, false
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(hello.CNonce)
+	if err != nil || len(nonce) != 32 {
+		return Device{}, false
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(hello.Proof)
+	if err != nil || len(proof) != 32 {
+		return Device{}, false
+	}
+	// The proof covers the target exactly as written in the hello. The client
+	// normalizes before sending, so the value it proves is the value dialed.
+	if !hmac.Equal(proof, TunnelProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce, hello.Tunnel.Host, hello.Tunnel.Port)) {
+		return Device{}, false
+	}
+	return device, true
+}
+
+// allowTunnelHandshake spends one device's tunnel handshake budget. A valid
+// tunnel hello does not touch the strict per-IP budget: the proof already
+// rules out guessing, and one preview page legitimately opens a pool of
+// connections at once.
+func (s *Server) allowTunnelHandshake(deviceID string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit := s.tunnelHandshakeLimit
+	if limit <= 0 {
+		limit = maxTunnelHandshakes
+	}
+	if s.tunnelTimes == nil {
+		s.tunnelTimes = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-handshakeWindow)
+	times := s.tunnelTimes[deviceID]
+	kept := times[:0]
+	for _, t := range times {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= limit {
+		s.tunnelTimes[deviceID] = kept
+		return false
+	}
+	s.tunnelTimes[deviceID] = append(kept, now)
+	return true
 }
 
 // serveTunnelStream authenticates a tunnel hello, dials the host's own
@@ -1884,29 +2025,18 @@ func (s *Server) serveTunnelStream(c *conn, hello helloMessage, deadline time.Ti
 		c.closeDisarmed.Store(true)
 		c.close()
 	}()
-	device, ok, reason := s.device(hello.DeviceID)
+	device, ok := s.tunnelHelloAuth(hello)
 	if !ok {
-		s.logf("conn %s ip=%s: tunnel device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
-		return
-	}
-	nonce, err := base64.RawURLEncoding.DecodeString(hello.CNonce)
-	if err != nil || len(nonce) != 32 {
-		s.logf("conn %s ip=%s: tunnel bad nonce device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(nonce), err)
-		return
-	}
-	proof, err := base64.RawURLEncoding.DecodeString(hello.Proof)
-	if err != nil || len(proof) != 32 {
-		s.logf("conn %s ip=%s: tunnel bad proof device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(proof), err)
-		return
-	}
-	// The proof covers the target exactly as written in the hello. The client
-	// normalizes before sending, so the value it proves is the value dialed.
-	if !hmac.Equal(proof, TunnelProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce, hello.Tunnel.Host, hello.Tunnel.Port)) {
-		s.logf("conn %s ip=%s: tunnel proof mismatch device=%q", id, remoteAddr, hello.DeviceID)
+		s.logf("conn %s ip=%s: tunnel hello refused device=%q", id, remoteAddr, hello.DeviceID)
 		return
 	}
 	if !s.acceptNonce(device.ID, hello.CNonce, time.Now()) {
 		s.logf("conn %s ip=%s: replayed tunnel nonce device=%q", id, remoteAddr, hello.DeviceID)
+		return
+	}
+	if !s.allowTunnelHandshake(device.ID, time.Now()) {
+		s.logf("conn %s ip=%s: tunnel handshake budget spent device=%q", id, remoteAddr, hello.DeviceID)
+		_ = writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", Error: "too many tunnel handshakes"})
 		return
 	}
 
@@ -1928,6 +2058,7 @@ func (s *Server) serveTunnelStream(c *conn, hello helloMessage, deadline time.Ti
 	tunnel := &tunnelConn{conn: c, deviceID: device.ID, target: upstream}
 	if !s.registerTunnel(tunnel) {
 		_ = upstream.Close()
+		_ = writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", Error: "too many open tunnels"})
 		return
 	}
 	defer s.unregisterTunnel(tunnel)
@@ -1963,33 +2094,53 @@ func writeTunnelAck(stream streamConn, deadline time.Time, ack tunnelAck) error 
 	return err
 }
 
-// serveStream runs the pre-auth handshake and the authenticated frame loop on
-// a registered connection whose stream is set.
+// serveStream reads the pre-auth hello on a registered connection and serves
+// it through the branch every transport shares.
 func (s *Server) serveStream(c *conn, deadline time.Time) {
-	id, remoteAddr := c.id, c.remoteAddr
-	stream := c.stream
-	go c.computerInputLoop()
+	hello, ok := s.readHello(c, deadline)
+	if !ok {
+		return
+	}
+	s.serveHello(c, hello, deadline)
+}
 
+// readHello reads and decodes one handshake hello from the connection's
+// stream. The shared-QUIC path reads it before spending an admission slot, so
+// the hello decides which budget the stream uses.
+func (s *Server) readHello(c *conn, deadline time.Time) (helloMessage, bool) {
+	stream := c.stream
 	_ = stream.SetReadDeadline(deadline)
 	line, err := readHandshakeLine(stream, maxHandshakeLine)
 	_ = stream.SetReadDeadline(time.Time{})
 	if err != nil {
-		s.logf("conn %s ip=%s: read hello: %v", id, remoteAddr, err)
-		return
+		s.logf("conn %s ip=%s: read hello: %v", c.id, c.remoteAddr, err)
+		return helloMessage{}, false
 	}
 	var hello helloMessage
 	if err := json.Unmarshal(line, &hello); err != nil {
-		s.logf("conn %s ip=%s: decode hello: %v", id, remoteAddr, err)
-		return
+		s.logf("conn %s ip=%s: decode hello: %v", c.id, c.remoteAddr, err)
+		return helloMessage{}, false
 	}
+	return hello, true
+}
+
+// serveHello runs the pre-auth handshake and the authenticated frame loop on
+// a registered connection whose stream is set.
+func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
+	id, remoteAddr := c.id, c.remoteAddr
+	stream := c.stream
 	if hello.T != "hello" || hello.V != ProtocolVersion {
 		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, remoteAddr, hello.T, hello.V)
 		return
 	}
 	if hello.Tunnel != nil {
+		// A tunnel is not a frame connection: release the slot the connection
+		// record claimed before the hello named its purpose.
+		s.removeConn(c)
 		s.serveTunnelStream(c, hello, deadline)
 		return
 	}
+	go c.computerInputLoop()
 	device, ok, reason := s.device(hello.DeviceID)
 	if !ok {
 		s.logf("conn %s ip=%s: device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
