@@ -404,6 +404,30 @@ type ChatSettingsMode struct {
 	Description string `json:"description"`
 }
 
+// ChatCommand is one slash command the chat's sidecar reported. It mirrors
+// claude.SlashCommand field for field, so the host projects a command list
+// without a second shape.
+type ChatCommand struct {
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	ArgumentHint string   `json:"argument_hint"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Builtin      bool     `json:"builtin,omitempty"`
+}
+
+// ChatCommandsResult is one chat's slash-command discovery state. Commands is
+// the authoritative list once Loaded is true and carries the last good cache
+// before that. Error is the host's readable load failure; Loaded is false
+// while the host's sidecar is still being asked. Revision moves whenever the
+// host re-scopes or refreshes discovery, so a client can drop an event that
+// describes an older attempt.
+type ChatCommandsResult struct {
+	Commands []ChatCommand `json:"commands"`
+	Loaded   bool          `json:"loaded"`
+	Error    string        `json:"error,omitempty"`
+	Revision uint64        `json:"revision"`
+}
+
 // ChatSettings is the projection of a chat's model, reasoning effort and
 // permission mode. It is cheap to build so Publish can compare one every
 // tick. Models always starts with the default choice whose value is empty.
@@ -1099,6 +1123,15 @@ type chatSettingsEvent struct {
 	Settings ChatSettings `json:"settings"`
 }
 
+// chatCommandsEvent is pushed whenever the open chat's slash-command state
+// differs from what that connection last received. The embedded result keeps
+// the event flat on the wire: chat_id beside commands, loaded, error and
+// revision.
+type chatCommandsEvent struct {
+	ChatID string `json:"chat_id"`
+	ChatCommandsResult
+}
+
 // chatDeltaEvent is the incremental form of chatEvent. Upsert replaces items
 // with matching IDs and appends the rest in order; Remove drops IDs. Reset
 // says the client must replace the whole thread with Upsert. BaseVersion is
@@ -1231,6 +1264,15 @@ func errorCode(err error) string {
 func nonNilChats(v []ChatSummary) []ChatSummary {
 	if v == nil {
 		return []ChatSummary{}
+	}
+	return v
+}
+
+// nonNilChatCommands renders an empty command list as [] instead of null, so a
+// client can rely on the field's shape in every state.
+func nonNilChatCommands(v ChatCommandsResult) ChatCommandsResult {
+	if v.Commands == nil {
+		v.Commands = []ChatCommand{}
 	}
 	return v
 }

@@ -5,13 +5,21 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
-// remoteCommandsUnsupported is the one answer a remote chat gives for slash
-// discovery until the host protocol carries a command list. The composer
-// shows it instead of claiming the local orchestrator is missing.
-const remoteCommandsUnsupported = "远端会话暂不支持斜杠命令"
+// remoteCommandsUnsupported is the one answer a remote chat gives when the
+// paired host is too old to carry a command list. It names the fix instead of
+// claiming the local orchestrator is missing, and the composer shows it once
+// rather than calling the host on every keystroke.
+const remoteCommandsUnsupported = "host 版本不支持斜杠命令，请在 host 上升级"
+
+// remoteCommandsCooldown is how long a remote chat waits before asking the
+// host again after an attempt that answered neither a list nor an error. The
+// palette asks once per frame while it is open, so without a floor an
+// unresponsive host would be asked every frame.
+const remoteCommandsCooldown = 3 * time.Second
 
 // chatSessionCaps says which live controls one chat can carry. It is
 // advisory: a local sidecar starts lazily, so a capability can be true before
@@ -38,8 +46,8 @@ type chatSession interface {
 	SetEffort(value string)
 	SetPermission(value string)
 	// Commands reports the slash commands and whether they are loaded, with
-	// the last load error. A remote chat has no host command RPC in stage 1,
-	// so it returns loaded=false and remoteCommandsUnsupported.
+	// the last load error. A local chat reads its sidecar; a remote chat asks
+	// the paired host and caches the answer.
 	Commands() ([]claude.SlashCommand, bool, string)
 	Caps() chatSessionCaps
 	// Online reports whether the executor can accept a live control, with a
@@ -307,15 +315,47 @@ func (s remoteChatSession) SetPermission(value string) {
 	s.app.writeRemoteChatPermissionMode(s.chat, value)
 }
 
+// Commands is the remote chat's non-blocking command-discovery state machine.
+// The slash palette calls it once per frame while it is open, so it only
+// reads cached state and starts at most one host request per attempt:
+//   - a loaded list with no error is returned as it is;
+//   - an error (an old host's upgrade message included) is returned with the
+//     cache and is never retried automatically;
+//   - an attempt in flight reports its cache and no error;
+//   - an offline link or an old host is reported without any RPC;
+//   - otherwise one background chat.commands is started, after a cooldown.
 func (s remoteChatSession) Commands() ([]claude.SlashCommand, bool, string) {
-	if s.chat != nil {
-		st := s.app.chatCommands(s.chat)
-		st.pending, st.started = false, time.Time{}
-		st.err = remoteCommandsUnsupported
-		s.chat.commands = nil
-		s.chat.commandsLoaded = false
+	c := s.chat
+	if c == nil {
+		return nil, false, "没有打开的聊天"
 	}
-	return nil, false, remoteCommandsUnsupported
+	st := s.app.chatCommands(c)
+	if c.commandsLoaded && st.err == "" {
+		st.cache = c.commands
+		return c.commands, true, ""
+	}
+	if st.err != "" {
+		return st.cache, false, st.err
+	}
+	if st.inflight {
+		return st.cache, false, ""
+	}
+	l, why := s.link()
+	if l == nil {
+		// Offline is an error the person can see, and a watch reset or a
+		// reconnect clears it so the next ask tries again.
+		st.err = why
+		return st.cache, false, st.err
+	}
+	if l.HelloSeen() && l.Caps().Version < host.HostChatCommandsAPIVersion {
+		st.err = remoteCommandsUnsupported
+		return st.cache, false, st.err
+	}
+	if !st.started.IsZero() && time.Since(st.started) < remoteCommandsCooldown {
+		return st.cache, false, ""
+	}
+	s.app.requestRemoteChatCommands(c, l)
+	return st.cache, false, ""
 }
 
 func (s remoteChatSession) Caps() chatSessionCaps {
@@ -323,7 +363,7 @@ func (s remoteChatSession) Caps() chatSessionCaps {
 		LiveModel:      true,
 		LiveEffort:     true,
 		LivePermission: true,
-		Commands:       false,
+		Commands:       true,
 	}
 }
 

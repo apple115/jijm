@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"jijm/internal/claude"
 	"jijm/internal/host"
 	"jijm/internal/remote"
 )
@@ -276,7 +277,23 @@ func (l *remoteChatLink) postWatchReset(gen int) {
 			return
 		}
 		l.resetProjection()
+		l.resetRemoteChatCommands()
 	})
+}
+
+// resetRemoteChatCommands forgets the wire discovery state of the chat this
+// link now watches. A reset means a new watch or a new connection, so a host
+// that was upgraded and reconnected is asked again instead of inheriting the
+// old host's upgrade message or a stale in-flight flag. The cache and the
+// loaded list survive: they are still the best list the client has.
+func (l *remoteChatLink) resetRemoteChatCommands() {
+	c := l.app.chatByID(l.chatID)
+	if c == nil {
+		return
+	}
+	st := &c.composer.commands
+	st.pending, st.started, st.err, st.revision = false, time.Time{}, "", 0
+	st.inflight = false
 }
 
 // wakeWatch tells the connection loop that the desired watch changed. A
@@ -777,6 +794,15 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		applyRemoteChatSettings(l, payload.ChatID, payload.Settings)
+	case "chat.commands":
+		var payload struct {
+			ChatID string `json:"chat_id"`
+			remote.ChatCommandsResult
+		}
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		applyRemoteChatCommands(l, payload.ChatID, payload.ChatCommandsResult, false)
 	}
 	l.dispatchEvent(ev)
 }
@@ -807,6 +833,137 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 	}
 	if settings.ModeError != "" {
 		c.modeError = settings.ModeError
+	}
+	l.app.mirrorActive(c)
+}
+
+// requestRemoteChatCommands asks the host for one chat's slash commands
+// without blocking the UI loop. Only one attempt is in flight per chat:
+// Commands() and the explicit retry action decide when to start one. The
+// answer is merged only while the same chat, chat generation, watch and link
+// generation are still current, so a late reply can never overwrite a newer
+// list or settle a newer attempt.
+func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
+	st := a.chatCommands(c)
+	st.attempt++
+	attempt := st.attempt
+	chatID, gen, linkGen := c.meta.ID, c.generation, l.gen
+	st.pending, st.err, st.started = true, "", time.Now()
+	st.inflight = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), composerCommandsTimeout)
+		defer cancel()
+		var result remote.ChatCommandsResult
+		err := l.Call(ctx, "chat.commands", map[string]any{"chat_id": chatID}, &result)
+		a.submit(func() {
+			if st.attempt != attempt {
+				// A newer attempt owns the flags now.
+				return
+			}
+			st.inflight = false
+			if c.meta.ID != chatID || c.generation != gen {
+				return
+			}
+			if l.gen != linkGen || l.State() != remoteChatOnline {
+				// The connection that carried the call is gone. The pending flag
+				// would otherwise stay set until a watch reset.
+				st.pending = false
+				return
+			}
+			if err != nil {
+				st.pending = false
+				st.err = remoteChatCommandsError(err)
+				a.mirrorActive(c)
+				return
+			}
+			applyRemoteChatCommands(l, chatID, result, true)
+		})
+	}()
+}
+
+// retryRemoteChatCommands is the explicit retry action: it forgets the settled
+// error and asks the host once, without waiting for the cooldown.
+func (a *App) retryRemoteChatCommands(chat *chatState) {
+	if chat == nil {
+		return
+	}
+	st := a.chatCommands(chat)
+	if st.inflight {
+		return
+	}
+	if st.generation < 0 {
+		st.pending, st.err = false, "正在切换项目会话"
+		return
+	}
+	l, why := remoteChatSession{app: a, chat: chat}.link()
+	if l == nil {
+		st.pending, st.err = false, why
+		return
+	}
+	if l.HelloSeen() && l.Caps().Version < host.HostChatCommandsAPIVersion {
+		st.pending, st.err = false, remoteCommandsUnsupported
+		return
+	}
+	st.started = time.Time{}
+	a.requestRemoteChatCommands(chat, l)
+}
+
+// remoteChatCommandsError turns a chat.commands failure into the text the
+// palette shows. An old host that answered unsupported, or one that does not
+// know the method at all, gets the same upgrade message the version check
+// gives, so a host that forgot to bump its version is not probed repeatedly.
+func remoteChatCommandsError(err error) string {
+	var protocol *remote.ProtocolError
+	if errors.As(err, &protocol) {
+		if protocol.Code == "unsupported" ||
+			(protocol.Code == "bad_request" && strings.Contains(protocol.Message, "unknown method")) {
+			return remoteCommandsUnsupported
+		}
+	}
+	return err.Error()
+}
+
+// applyRemoteChatCommands merges one host slash-command projection into the
+// watched chat. settle reports that a request completed, so its pending flag
+// clears even when the answer carries neither a list nor an error. A
+// projection older than the one already applied is dropped; an event for
+// another watch or host is ignored. It never writes the document and never
+// sends a request.
+func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.ChatCommandsResult, settle bool) {
+	if l == nil || chatID == "" || chatID != l.chatID {
+		return
+	}
+	c := l.app.chatByID(chatID)
+	if c == nil || !l.app.chatIsRemote(c) ||
+		strings.TrimSpace(c.meta.HostID) != l.record.HostID {
+		return
+	}
+	st := l.app.chatCommands(c)
+	if settle {
+		st.pending = false
+	}
+	if result.Revision < st.revision {
+		return
+	}
+	st.revision = result.Revision
+	commands := make([]claude.SlashCommand, 0, len(result.Commands))
+	for _, command := range result.Commands {
+		commands = append(commands, claude.SlashCommand{
+			Name:         command.Name,
+			Description:  command.Description,
+			ArgumentHint: command.ArgumentHint,
+			Aliases:      append([]string(nil), command.Aliases...),
+			Builtin:      command.Builtin,
+		})
+	}
+	st.cache = commands
+	if result.Loaded || result.Error != "" {
+		st.pending = false
+	}
+	st.err = result.Error
+	c.commandsLoaded = result.Loaded
+	if result.Loaded {
+		c.commands = commands
 	}
 	l.app.mirrorActive(c)
 }

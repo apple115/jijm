@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"jijm/internal/claude"
+	"jijm/internal/host"
 	"jijm/internal/remote"
 )
 
@@ -28,8 +29,8 @@ func TestChatSessionForPicksLocalAndRemote(t *testing.T) {
 		t.Fatalf("local caps = %+v, want every live control", localCaps)
 	}
 	remoteCaps := a.chatSessionFor(remoteChat).Caps()
-	if !remoteCaps.LiveModel || !remoteCaps.LiveEffort || !remoteCaps.LivePermission || remoteCaps.Commands {
-		t.Fatalf("remote caps = %+v, want live controls without commands", remoteCaps)
+	if !remoteCaps.LiveModel || !remoteCaps.LiveEffort || !remoteCaps.LivePermission || !remoteCaps.Commands {
+		t.Fatalf("remote caps = %+v, want every live control including commands", remoteCaps)
 	}
 }
 
@@ -113,29 +114,65 @@ func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSessionCommandsUnsupported pins stage 1: remote slash
-// discovery reports its own message, and the composer retry shows that
-// instead of blaming a local orchestrator that will never run.
-func TestRemoteChatSessionCommandsUnsupported(t *testing.T) {
+// TestRemoteChatSessionOldHostCommands pins the version gate: a host at
+// HostAPI 4 cannot serve chat.commands, so the palette names the upgrade once
+// and no request is sent. Retry repeats the same accurate message instead of
+// blaming a local orchestrator that will never run.
+func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
+	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
+	link := f.waitOnline()
+	f.ui.do(t, func() {
+		link.hostHello.Store(true)
+		link.hostAPI.Store(int64(host.HostChatCommandsAPIVersion - 1))
+	})
+
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		session := f.app.chatSessionFor(c)
-		if session.Caps().Commands {
-			t.Fatal("a remote session advertised slash commands")
+		if !session.Caps().Commands {
+			t.Fatal("a remote session lost the commands capability")
 		}
 		commands, loaded, errText := session.Commands()
 		if len(commands) != 0 || loaded || errText != remoteCommandsUnsupported {
-			t.Fatalf("remote Commands = %v, %v, %q", commands, loaded, errText)
+			t.Fatalf("old host Commands = %v, %v, %q", commands, loaded, errText)
 		}
 		if got := f.app.composerCommands(c); len(got) != 0 {
-			t.Fatalf("remote composer commands = %+v, want none", got)
+			t.Fatalf("old host composer commands = %+v, want none", got)
+		}
+		// A second ask reads the settled error, so not one keystroke
+		// reaches the host.
+		if _, _, again := session.Commands(); again != remoteCommandsUnsupported {
+			t.Fatalf("repeated ask = %q, want %q", again, remoteCommandsUnsupported)
 		}
 		f.app.retryComposerCommands(c)
 		if got := f.app.chatCommands(c).err; got != remoteCommandsUnsupported {
 			t.Fatalf("remote retry error = %q, want %q", got, remoteCommandsUnsupported)
 		}
 	})
+	if calls := f.backend.commandRefreshCalls(); len(calls) != 0 {
+		t.Fatalf("an old host was asked for commands: %v", calls)
+	}
+}
+
+// TestRemoteChatCommandsErrorMapsLegacyHosts covers the defence the version
+// check cannot: a host that forgot to bump host_api still answers unsupported
+// (or an unknown method), which reads as the same upgrade message instead of
+// a raw protocol error.
+func TestRemoteChatCommandsErrorMapsLegacyHosts(t *testing.T) {
+	for _, err := range []error{
+		&remote.ProtocolError{Code: "unsupported", Message: "chat.commands is unavailable"},
+		&remote.ProtocolError{Code: "bad_request", Message: "unknown method"},
+		&remote.ProtocolError{Code: "unknown_chat", Message: "unknown_chat"},
+	} {
+		want := remoteCommandsUnsupported
+		if err.(*remote.ProtocolError).Code == "unknown_chat" {
+			want = err.Error()
+		}
+		if got := remoteChatCommandsError(err); got != want {
+			t.Fatalf("remoteChatCommandsError(%v) = %q, want %q", err, got, want)
+		}
+	}
 }
 
 // TestLocalChatSessionCommandsUnchanged keeps local discovery exactly as it

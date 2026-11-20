@@ -284,6 +284,28 @@ type BotRenamer interface {
 	RenameBot(chatID, name string) (BotRenameResult, error)
 }
 
+// ChatCommandsBackend is implemented by a Backend that can project and
+// refresh one chat's slash-command discovery. It is optional: an older or
+// minimal backend answers chat.commands with unsupported, and a lockstep
+// client shows that reason instead of probing.
+//
+// Both methods are called on the UI thread: ChatCommandsSnapshot through
+// callUI on Publish's every tick and RefreshChatCommands once per request.
+// Snapshot must therefore be cheap and read-only; it only reads in-memory
+// discovery state, exactly like ChatSettings. Refresh is allowed to start
+// asynchronous work (the sidecar that answers with a commands frame) and
+// returns as soon as it has asked; the server polls Snapshot for the answer.
+// A chat the host does not know answers ErrUnknownChat.
+type ChatCommandsBackend interface {
+	// ChatCommandsSnapshot is one chat's current discovery state: the loaded
+	// list, the last good cache, the readable error and the revision of the
+	// attempt it describes.
+	ChatCommandsSnapshot(chatID string) (ChatCommandsResult, error)
+	// RefreshChatCommands asks the host to rediscover the chat's commands.
+	// It is a no-op while an attempt is already in flight.
+	RefreshChatCommands(chatID string) error
+}
+
 // ComputerBackend is implemented by a Backend that also mirrors and controls
 // windows of this Mac. Backends that do not implement it answer every
 // computer.* method with unsupported.
@@ -1115,6 +1137,7 @@ func (s *Server) Publish() {
 	}
 
 	snapshot := s.backend.Snapshot()
+	commandsBackend, hasCommands := s.backend.(ChatCommandsBackend)
 	chatsFrame, chatsChanged := s.listFrame(&s.lastChats, "chats", chatsEvent{
 		Version: snapshot.Version, Chats: nonNilChats(snapshot.Chats),
 	})
@@ -1143,6 +1166,15 @@ func (s *Server) Publish() {
 			// push never trails a chat.delta the client is merging.
 			if settings, err := s.backend.ChatSettings(chatID); err == nil {
 				c.pushSettings(chatID, settings, resync)
+			}
+			// Slash commands are the host's in-memory discovery state, so
+			// reading them every tick is as cheap as the settings. Publish
+			// never triggers discovery: only chat.commands does that, on its
+			// own goroutine.
+			if hasCommands {
+				if commands, err := commandsBackend.ChatCommandsSnapshot(chatID); err == nil {
+					c.pushChatCommands(chatID, commands, resync)
+				}
 			}
 			if chat, err := s.backend.Chat(chatID); err == nil && (resync || chat.Version != version) {
 				c.setChat(chatID, chat.Version)
@@ -1598,10 +1630,13 @@ type conn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	mu               sync.Mutex
-	chatID           string
-	chatVersion      uint64
-	settingsSig      string
+	mu          sync.Mutex
+	chatID      string
+	chatVersion uint64
+	settingsSig string
+	// commandsSig is the encoded slash-command projection this connection
+	// last received for the watched chat, so Publish pushes only a change.
+	commandsSig      string
 	runID            string
 	resync           bool
 	lastTerminalAt   time.Time
@@ -2048,6 +2083,103 @@ func (c *conn) clearSettings() {
 	c.mu.Lock()
 	c.settingsSig = ""
 	c.mu.Unlock()
+}
+
+// pushChatCommands sends chat.commands when the projection differs from the
+// one this connection last received, and stores the new signature. force
+// pushes on a resync, where the client rebuilds its whole view.
+func (c *conn) pushChatCommands(chatID string, commands ChatCommandsResult, force bool) {
+	result := nonNilChatCommands(commands)
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	sig := string(raw)
+	c.mu.Lock()
+	changed := force || c.commandsSig != sig
+	if changed {
+		c.commandsSig = sig
+	}
+	c.mu.Unlock()
+	if changed {
+		c.pushEvent("chat.commands", chatCommandsEvent{ChatID: chatID, ChatCommandsResult: result})
+	}
+}
+
+// clearChatCommands forgets the last command projection, so a later open of
+// the same chat pushes even if the values happen to match.
+func (c *conn) clearChatCommands() {
+	c.mu.Lock()
+	c.commandsSig = ""
+	c.mu.Unlock()
+}
+
+// The poll bounds of one chat.commands call. Discovery runs on the host's
+// sidecar, which may have to start it first; these are variables so tests can
+// shorten the wait.
+var (
+	chatCommandsPollEvery = 50 * time.Millisecond
+	chatCommandsWait      = 6 * time.Second
+)
+
+// serveChatCommands answers one chat.commands on its own goroutine. A loaded
+// state, or a failure, is returned as it is; otherwise it asks the host to
+// refresh and polls the read-only snapshot until the sidecar answers or the
+// wait runs out. A timeout is an ordinary result with a readable Error, not a
+// protocol error: the client can show its cache and let the person retry.
+func (c *conn) serveChatCommands(id int64, backend ChatCommandsBackend, chatID string) {
+	snapshot := func() (ChatCommandsResult, error, bool) {
+		var result ChatCommandsResult
+		var callErr error
+		if !c.srv.callUI(func() { result, callErr = backend.ChatCommandsSnapshot(chatID) }) {
+			return ChatCommandsResult{}, nil, false
+		}
+		return result, callErr, true
+	}
+	result, callErr, ok := snapshot()
+	if !ok {
+		c.respondError(id, "not_ready", "desktop is busy")
+		return
+	}
+	if callErr != nil {
+		c.respondError(id, errorCode(callErr), callErr.Error())
+		return
+	}
+	if result.Loaded || result.Error != "" {
+		c.respond(id, nonNilChatCommands(result))
+		return
+	}
+	if !c.srv.callUI(func() { callErr = backend.RefreshChatCommands(chatID) }) {
+		c.respondError(id, "not_ready", "desktop is busy")
+		return
+	}
+	if callErr != nil {
+		c.respondError(id, errorCode(callErr), callErr.Error())
+		return
+	}
+	deadline := time.Now().Add(chatCommandsWait)
+	for time.Now().Before(deadline) {
+		select {
+		case <-c.done:
+			return
+		case <-time.After(chatCommandsPollEvery):
+		}
+		result, callErr, ok = snapshot()
+		if !ok {
+			c.respondError(id, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(id, errorCode(callErr), callErr.Error())
+			return
+		}
+		if result.Loaded || result.Error != "" {
+			c.respond(id, nonNilChatCommands(result))
+			return
+		}
+	}
+	result.Error = "命令加载超时"
+	c.respond(id, nonNilChatCommands(result))
 }
 
 // pushChatOpen answers a chat.open. A client that echoes the matching server
@@ -2970,6 +3102,7 @@ func (c *conn) handleRequest(req request) {
 		}
 		c.setChat(params.ChatID, snapshot.Version)
 		c.clearSettings()
+		c.clearChatCommands()
 		c.respond(req.ID, map[string]any{})
 		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
 		if settingsErr == nil {
@@ -2979,6 +3112,7 @@ func (c *conn) handleRequest(req request) {
 	case "chat.close":
 		c.setChat("", 0)
 		c.clearSettings()
+		c.clearChatCommands()
 		c.respond(req.ID, map[string]any{})
 
 	case "chat.send":
@@ -3029,6 +3163,24 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		c.respond(req.ID, map[string]any{})
+
+	case "chat.commands":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatCommandsBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.commands is unavailable")
+			return
+		}
+		// Discovery may start a sidecar on the host, so it runs off this
+		// connection's read loop: the same socket still carries the
+		// watched chat's deltas while the answer is being produced.
+		go c.serveChatCommands(req.ID, backend, params.ChatID)
 
 	case "chat.settings":
 		var params struct {

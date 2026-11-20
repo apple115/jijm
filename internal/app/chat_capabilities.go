@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -23,6 +24,20 @@ type chatCommandState struct {
 	started    time.Time
 	err        string
 	requestID  int
+	// revision is the host's discovery revision this cache was built from. A
+	// remote chat accepts a response or pushed event only when it is at or
+	// ahead of it, so a late frame from an older attempt cannot undo a newer
+	// list. It is reset when the link's watch resets or reconnects.
+	revision uint64
+	// attempt identifies the newest remote chat.commands request, so a
+	// response that lands after a newer attempt (or after a watch reset) does
+	// not settle the newer one's pending state.
+	attempt int
+	// inflight says a remote chat.commands call is outstanding. It is the
+	// client's own flag because the palette's status line forces pending true
+	// while a list is missing (composerCommandStatus), so pending alone cannot
+	// tell an outstanding host call from a frame that merely wants one.
+	inflight bool
 }
 
 func (a *App) commandScope(chat *chatState) commandScope {
@@ -109,17 +124,16 @@ type commandRefresher interface {
 	RefreshCapabilities() error
 }
 
-// retryComposerCommands retries slash discovery for a local chat. A remote
-// chat has no host command RPC in stage 1, so it settles the one unsupported
-// message instead of claiming its local orchestrator is missing.
+// retryComposerCommands retries slash discovery for one chat. A local chat
+// keeps its sidecar refresh; a remote chat asks the host instead, and never
+// starts a local orchestrator it does not have.
 func (a *App) retryComposerCommands(chat *chatState) {
 	if chat == nil || a.active() != chat {
 		return
 	}
 	chat.composer.restoreFocus = true
-	session := a.chatSessionFor(chat)
-	if !session.Caps().Commands {
-		_, _, _ = session.Commands()
+	if a.chatIsRemote(chat) {
+		a.retryRemoteChatCommands(chat)
 		return
 	}
 	a.retryLocalComposerCommands(chat)
@@ -129,28 +143,41 @@ func (a *App) retryLocalComposerCommands(chat *chatState) {
 	if chat == nil || a.active() != chat {
 		return
 	}
-	s := a.chatCommands(chat)
 	chat.composer.restoreFocus = true
+	if err := a.refreshChatCommands(chat); err != nil {
+		s := a.chatCommands(chat)
+		s.pending, s.err = false, err.Error()
+	}
+}
+
+// refreshChatCommands starts one slash-command discovery attempt for a chat
+// and returns as soon as the work is under way, or names the readable reason
+// it cannot start. It deliberately has no "active desktop chat" gate: the
+// host serves discovery for the chat a phone watches, which is usually not the
+// tab its own window draws (App.RefreshChatCommands).
+func (a *App) refreshChatCommands(chat *chatState) error {
+	s := a.chatCommands(chat)
 	if s.pending {
-		return
+		return nil
 	}
 	if s.generation < 0 {
-		s.pending, s.err = false, "正在切换项目会话"
-		return
+		return errors.New("正在切换项目会话")
 	}
 	if chat.orch == nil {
 		if !chat.orchStarting {
 			a.startChatOrchestrator(chat)
 		}
-		if !chat.orchStarting {
-			s.pending, s.err = false, "Claude 编排器未连接"
+		if chat.orchStarting {
+			return nil
 		}
-		return
+		if chat.orchErr != "" {
+			return errors.New(chat.orchErr)
+		}
+		return errors.New("Claude 编排器未连接")
 	}
 	refresher, ok := chat.orch.(commandRefresher)
 	if !ok {
-		s.pending, s.err = false, "当前会话不支持刷新命令"
-		return
+		return errors.New("当前会话不支持刷新命令")
 	}
 	s.requestID++
 	id, gen, scope := s.requestID, chat.generation, s.scope
@@ -170,4 +197,5 @@ func (a *App) retryLocalComposerCommands(chat *chatState) {
 			chat.commandsLoaded = true
 		})
 	}()
+	return nil
 }

@@ -16,10 +16,10 @@ import (
 )
 
 // HostAPIVersion is the host interface this build implements and announces in
-// its hello event: reads from version 3 and writes from version 4. The client
-// and the host ship in lockstep, so adding a method or changing a result bumps
-// this value.
-const HostAPIVersion = 4
+// its hello event: reads from version 3, writes from version 4 and chat
+// slash-command discovery from version 5. The client and the host ship in
+// lockstep, so adding a method or changing a result bumps this value.
+const HostAPIVersion = 5
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -30,6 +30,12 @@ const HostReadAPIVersion = 3
 // HostWriteAPIVersion is the version that added the write RPCs, git.write and
 // files.save. A host at or above it reports CanWrite true on both domains.
 const HostWriteAPIVersion = 4
+
+// HostChatCommandsAPIVersion is the version that added chat.commands and its
+// pushed chat.commands event. A client talking to an older host shows one
+// accurate upgrade message instead of calling a method it cannot serve; a
+// host at or above it answers discovery and pushes refreshes.
+const HostChatCommandsAPIVersion = 5
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no
