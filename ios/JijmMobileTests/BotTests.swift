@@ -637,7 +637,7 @@ final class BotTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("jijm-bot-thread-\(UUID().uuidString)", isDirectory: true)
         let docs = try LocalDocs(directory: root.appendingPathComponent("docs", isDirectory: true))
-        try docs.upsertProject(id: "jijm", name: "jijm", path: "/tmp/jijm", createdAt: 1)
+        try docs.upsertProject(id: "jijm", name: "jijm", path: "/tmp/jijm", hostID: docs.deviceID, createdAt: 1)
         try docs.upsertChat(
             id: Self.threadChatID, title: "Bot", projectID: "jijm",
             role: "bot", createdAt: 1, updatedAt: 1

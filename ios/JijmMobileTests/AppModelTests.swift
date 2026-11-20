@@ -1331,6 +1331,7 @@ final class AppModelTests: XCTestCase {
         let docs = try openDocs()
         try docs.upsertProject(
             id: "p1", name: "jijm", path: "/jijm",
+            hostID: docs.deviceID,
             createdAt: millis(date(hoursAgo: 30))
         )
         try docs.upsertChat(

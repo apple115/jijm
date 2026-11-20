@@ -9,7 +9,7 @@ final class LocalDocsSyncTests: XCTestCase {
 
     func testWorkspaceSnapshotUsesGoJSONShape() throws {
         let docs = try makeDocs()
-        try docs.upsertProject(id: "1a2b3c4d", name: "jijm", path: "/tmp/jijm", createdAt: 1_762_764_000_000)
+        try docs.upsertProject(id: "1a2b3c4d", name: "jijm", path: "/tmp/jijm", hostID: docs.deviceID, createdAt: 1_762_764_000_000)
         try docs.upsertChat(
             id: "9f8e7d6c", title: "refine", projectID: "1a2b3c4d",
             createdAt: 1_762_764_000_000, updatedAt: 1_762_764_000_500
@@ -113,7 +113,7 @@ final class LocalDocsSyncTests: XCTestCase {
 
     func testWorkspaceSnapshotImportAcceptsCoveringAndRejectsStale() throws {
         let source = try makeDocs()
-        try source.upsertProject(id: "p1", name: "one", path: "/p", createdAt: 5)
+        try source.upsertProject(id: "p1", name: "one", path: "/p", hostID: source.deviceID, createdAt: 5)
         let (data, sourceVV) = try source.syncSnapshot(docID: "workspace")
 
         let receiver = try makeDocs()
@@ -126,7 +126,7 @@ final class LocalDocsSyncTests: XCTestCase {
         // A receiver with an op the snapshot does not cover must not import.
         let stale = try makeDocs()
         try stale.resetWorkspace(workspaceId: source.workspaceID)
-        try stale.upsertProject(id: "local", name: "kept")
+        try stale.upsertProject(id: "local", name: "kept", hostID: stale.deviceID)
         let staleVV = try stale.syncVV(docID: "workspace")
         XCTAssertThrowsError(try stale.syncImportSnapshot(docID: "workspace", data: data))
         XCTAssertEqual(try stale.syncVV(docID: "workspace"), staleVV)
@@ -136,7 +136,7 @@ final class LocalDocsSyncTests: XCTestCase {
 
     func testWorkspaceSnapshotImportRejectsWrongWorkspaceID() throws {
         let source = try makeDocs()
-        try source.upsertProject(id: "p1", name: "one", path: "/p", createdAt: 5)
+        try source.upsertProject(id: "p1", name: "one", path: "/p", hostID: source.deviceID, createdAt: 5)
         let (data, _) = try source.syncSnapshot(docID: "workspace")
 
         let receiver = try makeDocs()

@@ -90,8 +90,8 @@ final class LocalDocsTests: XCTestCase {
         let docs = try LocalDocs(directory: directory, now: { 1_000 })
         let deviceID = docs.deviceID
 
-        try docs.upsertProject(id: "p1", name: "one", path: "/tmp/p", createdAt: 1_000)
-        try docs.upsertProject(id: "p2", name: "other")
+        try docs.upsertProject(id: "p1", name: "one", path: "/tmp/p", hostID: deviceID, createdAt: 1_000)
+        try docs.upsertProject(id: "p2", name: "other", hostID: deviceID)
         try docs.upsertChat(
             id: "c1", title: "hello", projectID: "p1",
             model: "opus", effort: "high", mode: "auto",
@@ -344,7 +344,7 @@ final class LocalDocsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let future = try LocalDocs(directory: directory, now: { 5_000_000 })
-        try future.upsertProject(id: "p1", name: "future")
+        try future.upsertProject(id: "p1", name: "future", hostID: future.deviceID)
         try future.close()
 
         // The wall clock moves backwards. The local HLC must still sit above
@@ -378,7 +378,7 @@ final class LocalDocsTests: XCTestCase {
         try store.appendWorkspaceOp(late)
 
         let compacting = try LocalDocs(directory: directory, now: { 100_000 }, compactOpLimit: 2)
-        try compacting.upsertProject(id: "p1", name: "one")
+        try compacting.upsertProject(id: "p1", name: "one", hostID: compacting.deviceID)
         try compacting.close()
 
         // The snapshot holds the applied state; the op log keeps only the
@@ -418,7 +418,7 @@ final class LocalDocsTests: XCTestCase {
             directory: directory, now: { 1_000 },
             compactOpLimit: 4_096, compactByteLimit: 1
         )
-        try docs.upsertProject(id: "p1", name: "one")
+        try docs.upsertProject(id: "p1", name: "one", hostID: docs.deviceID)
         let store = try DocStore(directory: directory.path)
         XCTAssertEqual(try store.readWorkspaceOps().count, 0)
         try docs.close()
@@ -557,7 +557,7 @@ final class LocalDocsTests: XCTestCase {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let docs = try LocalDocs(directory: directory, now: { 1_760_000_000_000 })
-        try docs.upsertProject(id: "p1", name: "jijm", createdAt: 1)
+        try docs.upsertProject(id: "p1", name: "jijm", hostID: docs.deviceID, createdAt: 1)
         try docs.upsertChat(
             id: "c1", title: "Remote deleted", projectID: "p1",
             createdAt: 10, updatedAt: 20

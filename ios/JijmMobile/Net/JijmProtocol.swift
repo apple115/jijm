@@ -122,6 +122,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
     /// ordinary user chat.
     let role: String?
     let botID: String?
+    let hostID: String?
 
     init(
         id: String,
@@ -135,7 +136,8 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         needsAnswer: Bool? = nil,
         runIDs: [String]? = nil,
         role: String? = nil,
-        botID: String? = nil
+        botID: String? = nil,
+        hostID: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -149,6 +151,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         self.runIDs = runIDs
         self.role = role
         self.botID = botID
+        self.hostID = hostID
     }
 
     enum CodingKeys: String, CodingKey {
@@ -160,6 +163,7 @@ struct ChatSummaryPayload: Codable, Equatable, Sendable {
         case needsAnswer = "needs_answer"
         case runIDs = "run_ids"
         case botID = "bot_id"
+        case hostID
     }
 }
 
@@ -230,12 +234,20 @@ struct ProjectSummaryPayload: Codable, Equatable, Sendable {
     let name: String?
     let machine: String?
     let path: String?
+    let hostID: String?
 
-    init(id: String, name: String? = nil, machine: String? = nil, path: String? = nil) {
+    init(
+        id: String,
+        name: String? = nil,
+        machine: String? = nil,
+        path: String? = nil,
+        hostID: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.machine = machine
         self.path = path
+        self.hostID = hostID
     }
 }
 

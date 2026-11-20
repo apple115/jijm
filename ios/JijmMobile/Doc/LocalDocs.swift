@@ -334,11 +334,26 @@ final class LocalDocs: @unchecked Sendable {
 
         var payload = Payload()
         payload.id = id
-        payload.hostId = hostID ?? deviceID
+        payload.hostId = hostID
         payload.name = name ?? ""
         payload.path = path ?? ""
         payload.createdAt = createdAt ?? now()
         try appendWorkspaceOp("project.upsert", payload)
+    }
+
+    @discardableResult
+    func correctProjectHost(id: String, to hostID: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard !id.isEmpty, !hostID.isEmpty else { return false }
+        guard let existing = workspace.projects[id], !existing.deleted else { return false }
+        guard isClientDeviceHost(existing.hostId), existing.hostId != hostID else { return false }
+        var payload = Payload()
+        payload.id = id
+        payload.hostId = hostID
+        try appendWorkspaceOp("project.upsert", payload)
+        return true
     }
 
     /// A grow-only tombstone. A deleted project never revives.
@@ -366,6 +381,7 @@ final class LocalDocs: @unchecked Sendable {
         effort: String? = nil,
         mode: String? = nil,
         role: String? = nil,
+        fallbackToProjectHost: Bool = true,
         createdAt: Int64? = nil,
         updatedAt: Int64? = nil
     ) throws {
@@ -416,7 +432,9 @@ final class LocalDocs: @unchecked Sendable {
         let created = createdAt ?? now()
         var payload = Payload()
         payload.id = id
-        payload.hostId = hostID ?? chatHost(projectID ?? "")
+        payload.hostId = fallbackToProjectHost
+            ? (hostID ?? chatHost(projectID ?? ""))
+            : hostID
         payload.title = title ?? ""
         payload.projectId = projectID ?? ""
         payload.model = model ?? ""
@@ -426,6 +444,27 @@ final class LocalDocs: @unchecked Sendable {
         payload.createdAt = created
         payload.updatedAt = updatedAt ?? created
         try appendWorkspaceOp("chat.upsert", payload)
+    }
+
+    @discardableResult
+    func correctChatHost(id: String, to hostID: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureOpen()
+        guard !id.isEmpty, !hostID.isEmpty else { return false }
+        guard let existing = workspace.chats[id], !existing.deleted else { return false }
+        guard isClientDeviceHost(existing.hostId), existing.hostId != hostID else { return false }
+        var payload = Payload()
+        payload.id = id
+        payload.hostId = hostID
+        try appendWorkspaceOp("chat.upsert", payload)
+        return true
+    }
+
+    private func isClientDeviceHost(_ hostID: String) -> Bool {
+        guard !hostID.isEmpty else { return false }
+        if hostID == deviceID { return true }
+        return workspace.hosts[hostID]?.kind == "ios"
     }
 
     /// A grow-only tombstone. The chat's local snapshot, backup and op log are

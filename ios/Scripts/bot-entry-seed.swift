@@ -71,6 +71,7 @@ struct BotEntrySeed {
                 id: projectID,
                 name: "Perf Project",
                 path: "/tmp/perf-project",
+                hostID: docs.deviceID,
                 createdAt: base
             )
             try docs.upsertChat(

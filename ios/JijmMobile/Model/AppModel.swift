@@ -934,7 +934,7 @@ final class AppModel {
     /// chat events only land when the chat's workspace row names that host.
     func handle(hostEvent: HostEvent) {
         guard let pool else {
-            handle(hostEvent.event)
+            handle(hostEvent.event, from: hostEvent.hostID)
             return
         }
         if case .state = hostEvent.event {
@@ -957,7 +957,7 @@ final class AppModel {
         case .runs(let payload):
             applyRuns(payload, from: hostID)
         case .projects(let payload):
-            applyProjects(payload)
+            applyProjects(payload, from: hostID)
         case .chat(let payload):
             applyChat(payload)
         case .chatDelta(let payload):
@@ -1115,10 +1115,14 @@ final class AppModel {
                         id: dto.id,
                         title: dto.title,
                         projectID: dto.projectID,
-                        hostID: hostID,
+                        hostID: dto.hostID ?? hostID,
                         role: wireRole,
+                        fallbackToProjectHost: false,
                         updatedAt: dto.updatedMS
                     )
+                    if let dtoHostID = dto.hostID {
+                        try docs.correctChatHost(id: dto.id, to: dtoHostID)
+                    }
                     localDocsWriteFailed = false
                 } catch {
                     noteLocalDocsWriteFailure()
@@ -1219,11 +1223,17 @@ final class AppModel {
         }
     }
 
-    private func applyProjects(_ payload: ProjectsEventPayload) {
+    private func applyProjects(_ payload: ProjectsEventPayload, from hostID: String? = nil) {
         if let docs {
             for dto in payload.projects {
                 do {
-                    try docs.upsertProject(id: dto.id, name: dto.name, path: dto.path)
+                    try docs.upsertProject(
+                        id: dto.id, name: dto.name, path: dto.path,
+                        hostID: dto.hostID ?? hostID
+                    )
+                    if let dtoHostID = dto.hostID {
+                        try docs.correctProjectHost(id: dto.id, to: dtoHostID)
+                    }
                     localDocsWriteFailed = false
                 } catch {
                     noteLocalDocsWriteFailure()
