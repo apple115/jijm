@@ -16,10 +16,11 @@ import (
 )
 
 // HostAPIVersion is the host interface this build implements and announces in
-// its hello event: reads from version 3, writes from version 4 and chat
-// slash-command discovery from version 5. The client and the host ship in
-// lockstep, so adding a method or changing a result bumps this value.
-const HostAPIVersion = 5
+// its hello event: reads from version 3, writes from version 4, chat
+// slash-command discovery from version 5 and preview tunnels from version 6.
+// The client and the host ship in lockstep, so adding a method or changing a
+// result bumps this value.
+const HostAPIVersion = 6
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -36,6 +37,12 @@ const HostWriteAPIVersion = 4
 // accurate upgrade message instead of calling a method it cannot serve; a
 // host at or above it answers discovery and pushes refreshes.
 const HostChatCommandsAPIVersion = 5
+
+// HostTunnelAPIVersion is the version that accepts preview tunnel streams: a
+// hello that declares a loopback tunnel target and carries a TunnelProof. A
+// client below it has no menu entry, and an older host closes the stream
+// without knowing the field.
+const HostTunnelAPIVersion = 6
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no
@@ -96,6 +103,10 @@ func (c Caps) Outdated() bool { return c.Version < HostReadAPIVersion }
 // HasWrites reports whether the host serves the write RPCs. A host below the
 // write version keeps every read and its panels show the read-only badge.
 func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
+
+// HasTunnel reports whether the host accepts preview tunnel streams. A host
+// below the tunnel version never sees the menu entry that would ask it to.
+func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is
