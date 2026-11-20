@@ -54,6 +54,10 @@ func dialogRule(c *ui.Context) {
 	hairline(c, c.Theme().Border, false)
 }
 
+func dialogBody(c *ui.Context, width float32, body func()) {
+	ui.Column(c).Width(width - 40).Gap(12).Children(body)
+}
+
 // dialogHeader is the one title row every modal shares: a quiet glyph and
 // the dialog's name, then what it acts on and the close control. The name
 // is visible text as well as the accessible name, so a dialog never shows
@@ -153,6 +157,29 @@ func destructiveFooter(c *ui.Context, cancelLabel, actionText, actionLabel, acti
 		ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).FillWidth()
 	}
 	dialogActions(c, "esc 关闭", func() {
+		actionButton(c, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
+		actionButton(c, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
+	})
+}
+
+func dialogActionsAuto(c *ui.Context, hint string, actions func()) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+		if hint != "" {
+			ui.Text(c, hint).FontSize(textSize(textInterface, -1)).
+				TextColor(inkTertiaryColor(t)).SingleLine()
+		}
+		ui.Spacer(c)
+		ui.Row(c).Gap(6).Justify(ui.End).Children(actions)
+	})
+}
+
+func destructiveFooterAuto(c *ui.Context, cancelLabel, actionText, actionLabel, actionTip, reason string, disabled bool, cancel, confirm func()) {
+	if reason != "" {
+		ui.Text(c, reason).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().Danger).FillWidth()
+	}
+	dialogRule(c)
+	dialogActionsAuto(c, "esc 关闭", func() {
 		actionButton(c, actionNeutral, "取消", cancelLabel, "取消并关闭", false, cancel).AutoFocus()
 		actionButton(c, actionDanger, actionText, actionLabel, actionTip, disabled, confirm)
 	})

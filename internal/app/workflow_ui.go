@@ -434,36 +434,38 @@ func (a *App) renameProject(id, name string) bool {
 func (a *App) renameView(c *ui.Context) {
 	d := &a.renameDialog
 	ui.Modal(c, &d.open, func() {
-		t := c.Theme()
-		limit := a.renameLimit()
-		dialogHeader(c, iconPencil, "重命名", "", "cancel rename", a.cancelRename)
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
-			in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
-			in.OnTextKey(func(k ui.TextKey) bool {
-				if k.Key == ui.KeyEnter {
-					a.confirmRename()
-					return true
-				}
-				return false
-			})
-		})
-		count := len([]rune(cleanName(d.name)))
-		if d.err != "" {
+		dialogBody(c, dialogWidthForm, func() {
+			t := c.Theme()
+			limit := a.renameLimit()
+			dialogHeader(c, iconPencil, "重命名", "", "cancel rename", a.cancelRename)
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
-				ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
+				ui.Icon(c, iconHash).FontSize(12).TextColor(t.TextMuted).Tooltip("name")
+				in := ui.TextInput(c, &d.name).Label("rename name").Grow(1).AutoFocus()
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEnter {
+						a.confirmRename()
+						return true
+					}
+					return false
+				})
 			})
-		}
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
-			color := t.TextMuted
-			if count > limit || d.err != "" {
-				color = t.Danger
+			count := len([]rune(cleanName(d.name)))
+			if d.err != "" {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Shrink(0)
+					ui.Text(c, d.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().MinWidth(0).Grow(1)
+				})
 			}
-			ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(textSize(textInterface, 0)).TextColor(color).
-				SingleLine().Shrink(0).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
-			actionButton(c, actionNeutral, "取消", "cancel rename", "取消并关闭", false, a.cancelRename)
-			actionButton(c, actionPrimary, "保存", "confirm rename", "保存名称", false, a.confirmRename)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
+				color := t.TextMuted
+				if count > limit || d.err != "" {
+					color = t.Danger
+				}
+				ui.Text(c, fmt.Sprintf("%d / %d", count, limit)).FontSize(textSize(textInterface, 0)).TextColor(color).
+					SingleLine().Shrink(0).Tooltip(fmt.Sprintf("名称最多 %d 个字符", limit))
+				actionButton(c, actionNeutral, "取消", "cancel rename", "取消并关闭", false, a.cancelRename)
+				actionButton(c, actionPrimary, "保存", "confirm rename", "保存名称", false, a.confirmRename)
+			})
 		})
 	})
 }
@@ -637,14 +639,16 @@ func (a *App) confirmDeleteView(c *ui.Context) {
 	d := &a.confirmDialog
 	ui.Modal(c, &d.open, func() {
 		t := c.Theme()
-		ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
-		ui.Text(c, d.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
-		if d.impact != "" {
-			ui.Text(c, d.impact).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
-		}
-		reason, refused := a.deleteRefusal()
-		destructiveFooter(c, "cancel delete", "删除", "confirm delete action",
-			"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
+		dialogBody(c, dialogWidthConfirm, func() {
+			ui.Icon(c, iconTrash).FontSize(18).TextColor(t.Danger).Label("confirm delete")
+			ui.Text(c, d.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
+			if d.impact != "" {
+				ui.Text(c, d.impact).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
+			}
+			reason, refused := a.deleteRefusal()
+			destructiveFooterAuto(c, "cancel delete", "删除", "confirm delete action",
+				"删除后无法恢复", reason, refused, a.cancelDelete, a.confirmDelete)
+		})
 	})
 }
 

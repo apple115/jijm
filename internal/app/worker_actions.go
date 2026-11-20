@@ -482,41 +482,43 @@ func (a *App) workerSendView(c *ui.Context) {
 		return
 	}
 	ui.Modal(c, &s.open, func() {
-		t := c.Theme()
-		ui.Icon(c, iconSend).FontSize(18).TextColor(t.Accent).Label("send worker message")
-		ui.Text(c, s.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
-			ui.Text(c, s.terminal).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
-		})
-		if s.err != "" {
+		dialogBody(c, dialogWidthForm, func() {
+			t := c.Theme()
+			ui.Icon(c, iconSend).FontSize(18).TextColor(t.Accent).Label("send worker message")
+			ui.Text(c, s.name).FontSize(textSize(textInterface, 1)).Bold().SingleLine()
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(s.err)
-				ui.Text(c, s.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
-					Selectable().Tooltip(s.err)
+				ui.Icon(c, iconTerminal).FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, s.terminal).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
+					Font("monospace").SingleLine()
 			})
-		}
-		in := ui.TextArea(c, &s.text).Lines(2, 6).Grow(1).
-			Label("worker message").AutoFocus()
-		in.OnTextKey(func(k ui.TextKey) bool {
-			switch {
-			case k.Key == ui.KeyEnter && k.Mods == 0:
-				if !s.busy {
-					a.sendWorkerMessage()
-				}
-				return true
-			case k.Key == ui.KeyEscape:
-				a.cancelWorkerSend()
-				return true
+			if s.err != "" {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(11).TextColor(t.Danger).Tooltip(s.err)
+					ui.Text(c, s.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).
+						Selectable().Tooltip(s.err)
+				})
 			}
-			return false
-		})
-		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
-			iconButton(c, iconEsc, "cancel worker message", "取消", false,
-				a.cancelWorkerSend)
-			iconButton(c, iconSend, "send worker message now", "发送",
-				s.busy || strings.TrimSpace(s.text) == "", a.sendWorkerMessage)
+			in := ui.TextArea(c, &s.text).Lines(2, 6).Grow(1).
+				Label("worker message").AutoFocus()
+			in.OnTextKey(func(k ui.TextKey) bool {
+				switch {
+				case k.Key == ui.KeyEnter && k.Mods == 0:
+					if !s.busy {
+						a.sendWorkerMessage()
+					}
+					return true
+				case k.Key == ui.KeyEscape:
+					a.cancelWorkerSend()
+					return true
+				}
+				return false
+			})
+			ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+				iconButton(c, iconEsc, "cancel worker message", "取消", false,
+					a.cancelWorkerSend)
+				iconButton(c, iconSend, "send worker message now", "发送",
+					s.busy || strings.TrimSpace(s.text) == "", a.sendWorkerMessage)
+			})
 		})
 	})
 	if !s.open {

@@ -1521,79 +1521,81 @@ func (a *App) filePickerView(c *ui.Context) {
 	}
 	name := a.pickerName()
 	ui.Modal(c, &p.open, func() {
-		t := c.Theme()
+		dialogBody(c, dialogWidthContent, func() {
+			t := c.Theme()
 
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
-			ui.Text(c, p.dir).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().Grow(1)
-		})
-		if p.selected != "" {
-			ui.Text(c, p.selected).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
-				Font("monospace").SingleLine()
-		}
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, iconFile).FontSize(18).TextColor(t.Accent).Label(name + " file picker")
+				ui.Text(c, p.dir).FontSize(textSize(textCode, 0)).Font("monospace").SingleLine().Grow(1)
+			})
+			if p.selected != "" {
+				ui.Text(c, p.selected).FontSize(textSize(textCode, 0)).TextColor(t.TextMuted).
+					Font("monospace").SingleLine()
+			}
 
-		switch {
-		case p.loading:
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				a.spinner(c, "file-picker", t.TextMuted)
-			})
-		case p.err != "":
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
-				ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1)
-				iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
-					a.requestFilePickerListing)
-			})
-		default:
-			rows := a.filePickerRows()
-			p.list.Key = func(i int) any { return rows[i].path }
-			if p.list.Selected == nil {
-				p.selectedRow = -1
-				p.list.Selected = &p.selectedRow
-			}
-			if p.scrollTop {
-				p.list.ScrollTo(0, ui.Start)
-				p.scrollTop = false
-			}
-			p.builtRows = 0
-			list := ui.List(c, &p.list, len(rows), func(i int) {
-				p.builtRows++
-				row := rows[i]
-				a.filePickerRow(c, row.name, row.dir,
-					!row.up && !row.dir && p.selected == row.path, row.enabled)
-			}).MaxHeight(260).FillWidth()
-			// A click chooses a row; only a file is the check button's
-			// target. Directories are entered by Enter or a double click.
-			if i := p.selectedRow; i >= 0 && i < len(rows) {
-				if row := rows[i]; row.dir {
-					p.selected = ""
-				} else {
-					p.selected = row.path
+			switch {
+			case p.loading:
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					a.spinner(c, "file-picker", t.TextMuted)
+				})
+			case p.err != "":
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, iconAlert).FontSize(12).TextColor(t.Danger).Tooltip(p.err)
+					ui.Text(c, p.err).FontSize(textSize(textInterface, 0)).TextColor(t.Danger).SingleLine().Grow(1)
+					iconButton(c, iconRefresh, "retry "+name+" listing", "重试", false,
+						a.requestFilePickerListing)
+				})
+			default:
+				rows := a.filePickerRows()
+				p.list.Key = func(i int) any { return rows[i].path }
+				if p.list.Selected == nil {
+					p.selectedRow = -1
+					p.list.Selected = &p.selectedRow
 				}
-			}
-			if list.Submitted() {
+				if p.scrollTop {
+					p.list.ScrollTo(0, ui.Start)
+					p.scrollTop = false
+				}
+				p.builtRows = 0
+				list := ui.List(c, &p.list, len(rows), func(i int) {
+					p.builtRows++
+					row := rows[i]
+					a.filePickerRow(c, row.name, row.dir,
+						!row.up && !row.dir && p.selected == row.path, row.enabled)
+				}).MaxHeight(260).FillWidth()
+				// A click chooses a row; only a file is the check button's
+				// target. Directories are entered by Enter or a double click.
 				if i := p.selectedRow; i >= 0 && i < len(rows) {
-					switch row := rows[i]; {
-					case row.up:
-						a.filePickerUp()
-					case row.dir:
-						a.filePickerEnter(row.name)
-					default:
-						a.filePickerSelect(row.name)
+					if row := rows[i]; row.dir {
+						p.selected = ""
+					} else {
+						p.selected = row.path
+					}
+				}
+				if list.Submitted() {
+					if i := p.selectedRow; i >= 0 && i < len(rows) {
+						switch row := rows[i]; {
+						case row.up:
+							a.filePickerUp()
+						case row.dir:
+							a.filePickerEnter(row.name)
+						default:
+							a.filePickerSelect(row.name)
+						}
 					}
 				}
 			}
-		}
 
-		ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
-			iconButton(c, iconUp, "up "+name+" directory", "上一级",
-				filepath.Dir(p.dir) == p.dir || p.loading, a.filePickerUp)
-			iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新",
-				p.loading, a.requestFilePickerListing)
-			iconButton(c, iconCheck, "choose "+name+" file", "选择",
-				p.loading || p.selected == "" || p.err != "", a.confirmFilePicker)
-			iconButton(c, iconEsc, "close "+name+" file picker", "关闭", false,
-				func() { p.open = false })
+			ui.Row(c).Gap(4).Justify(ui.End).Children(func() {
+				iconButton(c, iconUp, "up "+name+" directory", "上一级",
+					filepath.Dir(p.dir) == p.dir || p.loading, a.filePickerUp)
+				iconButton(c, iconRefresh, "refresh "+name+" directory", "刷新",
+					p.loading, a.requestFilePickerListing)
+				iconButton(c, iconCheck, "choose "+name+" file", "选择",
+					p.loading || p.selected == "" || p.err != "", a.confirmFilePicker)
+				iconButton(c, iconEsc, "close "+name+" file picker", "关闭", false,
+					func() { p.open = false })
+			})
 		})
 	})
 }
