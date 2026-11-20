@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -328,6 +329,97 @@ func TestTerminalRowsShowStateWords(t *testing.T) {
 	}
 	if got := terminalStatusText(a.terminalByAddress("t6")); got != "已退出 · 退出码 0" {
 		t.Fatalf("finished row status = %q", got)
+	}
+}
+
+// terminalsFocusFixture is terminalsUIFixture with an input-taking screen, so
+// a test can see the keyboard land on the page a header control opened.
+func terminalsFocusFixture(t *testing.T) (*shellHarness, *ui.Tester) {
+	t.Helper()
+	h, tt := terminalsUIFixture(t)
+	h.app.shell.newTerm = func(io.ReadWriteCloser, bool) (terminalScreen, error) {
+		return newKeyScreen("Shell terminal"), nil
+	}
+	return h, tt
+}
+
+// TestInspectorTerminalHeadStartsAPersonalTerminal: with no run to attach, the
+// Terminal tab's head still offers a +, and one click opens a personal terminal
+// the way ⌘T does: the default machine, no picker, its page in the chat column
+// with the keyboard on it.
+func TestInspectorTerminalHeadStartsAPersonalTerminal(t *testing.T) {
+	h, tt := terminalsFocusFixture(t)
+	a := h.app
+	a.inspector.tab = inspectorTerminal
+	tt.Frame()
+	if _, ok := tt.Find("terminal panel header"); !ok {
+		t.Fatalf("the inspector terminal head is missing: %q", tt.Texts())
+	}
+	if !tt.HasText("选择 run") {
+		t.Fatalf("the head does not show its empty run state: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("new terminal inspector"); !ok {
+		t.Fatalf("the head has no new-terminal +: %q", tt.Texts())
+	}
+	ux2HoverTip(t, tt, "new terminal inspector", "新建终端（⌘T）")
+
+	if err := tt.Click("new terminal inspector"); err != nil {
+		t.Fatalf("new terminal inspector: %v", err)
+	}
+	h.waitFor("the personal terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	tt.Frame()
+
+	item := a.terminals.selected
+	if item == nil || !a.terminalPageOpen() {
+		t.Fatal("the + did not open a terminal page")
+	}
+	if a.terminals.picker {
+		t.Fatal("the head's + opened the host picker")
+	}
+	if len(a.terminals.items) != 1 {
+		t.Fatalf("the + created %d rows, want 1", len(a.terminals.items))
+	}
+	if item.host != "" {
+		t.Fatalf("the + started on %q, want this machine", item.host)
+	}
+	if item.phase != shellLive || item.conn == nil || item.screen == nil {
+		t.Fatalf("the terminal is not live and attached: phase=%d conn=%v screen=%v",
+			item.phase, item.conn, item.screen)
+	}
+	if _, ok := tt.Find("terminal page header"); !ok {
+		t.Fatalf("the terminal page is not drawn: %q", tt.Texts())
+	}
+	requireFocused(t, tt, "Shell terminal", "after the head's + opened the terminal")
+	tt.Type("ls")
+	screen, _ := item.screen.(*keyScreen)
+	if screen == nil || screen.text() != "ls" {
+		t.Fatalf("the terminal did not take the keys: %v", screen)
+	}
+}
+
+// TestInspectorTerminalHeadNewTerminalNeedsHC: without hc the + is disabled,
+// says why, and starts nothing.
+func TestInspectorTerminalHeadNewTerminalNeedsHC(t *testing.T) {
+	a := New("")
+	activeChat(t, a)
+	a.git.open = true
+	a.inspector.tab = inspectorTerminal
+	tt := ui.NewTester(a.View, 1400, 800)
+	tt.Frame()
+	if _, ok := tt.Find("new terminal inspector"); !ok {
+		t.Fatalf("the head has no new-terminal +: %q", tt.Texts())
+	}
+	// A disabled control shows no tip (the sidebar's + behaves the same), so
+	// the reason is read from the state the button is built with.
+	if available, tip := a.terminalNewButtonState(); available || tip != "hc 未连接，无法新建终端" {
+		t.Fatalf("the + state = %v %q, want disabled for a missing hc", available, tip)
+	}
+
+	// A disabled control takes no click.
+	_ = tt.Click("new terminal inspector")
+	tt.Frame()
+	if len(a.terminals.items) != 0 || a.terminalPageOpen() {
+		t.Fatalf("a disabled + started %d terminals", len(a.terminals.items))
 	}
 }
 

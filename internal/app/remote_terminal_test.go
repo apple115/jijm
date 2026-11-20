@@ -356,6 +356,20 @@ func TestRemoteTerminalMissingDomainDisablesTheTab(t *testing.T) {
 	}
 }
 
+// TestRemoteTerminalHeadHasNoLocalNewTerminal: the inspector's + creates a
+// personal terminal on this machine, so a remote chat's Terminal head, which
+// has its own header, never draws it.
+func TestRemoteTerminalHeadHasNoLocalNewTerminal(t *testing.T) {
+	f := newRemotePanelTestFixture(t)
+	f.online()
+	f.openRemoteTerminal()
+	tt := f.remoteTerminalTabTree()
+	f.ui.do(t, tt.Frame)
+	if _, ok := tt.Find("new terminal inspector"); ok {
+		t.Fatalf("the remote terminal head drew the local +: %v", tt.Texts())
+	}
+}
+
 // TestRemoteTerminalTabShowsTheChatHostStatus: with the link down the tab
 // says connecting while it retries and offline with the error only after a
 // real failure; it never flips the two.

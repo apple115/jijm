@@ -652,11 +652,42 @@ func (a *App) terminalPanelHead(c *ui.Context) {
 		a.terminalStatusGlyph(c, st)
 		ui.Spacer(c)
 		a.terminalLockButton(c, st)
+		a.terminalNewButton(c)
 		iconButton(c, iconRefresh, "refresh terminal", "重新连接终端", st.address == "",
 			func() { a.retryTerminalFor(st) })
 		iconButton(c, iconEsc, "close terminal", "收起检查器", false,
 			func() { a.closeTerminalPane(st) })
 	})
+}
+
+// terminalNewButton is the head's +: one click opens a personal terminal the
+// way ⌘T does, on the default machine and without asking. It is independent
+// of the sidebar's 终端 section, which the button neither needs nor changes.
+func (a *App) terminalNewButton(c *ui.Context) {
+	t := c.Theme()
+	available, tip := a.terminalNewButtonState()
+	b := ui.ButtonBase(c).Padding(4).Radius(6).Label("new terminal inspector").Tooltip(tip).
+		Disabled(!available).Children(func() {
+		ui.Icon(c, iconPlus).FontSize(12).TextColor(t.TextMuted)
+	})
+	if !available {
+		b.Opacity(0.35)
+	} else if b.Hovered() {
+		b.Background(t.SurfaceHover)
+	}
+	if b.Clicked() && available {
+		a.newTerminalKey()
+	}
+}
+
+// terminalNewButtonState is the head +'s availability and its tooltip. It is
+// named so a test can read the reason a disabled control, which shows no tip,
+// still explains.
+func (a *App) terminalNewButtonState() (available bool, tip string) {
+	if a.terminalsAvailable() {
+		return true, "新建终端（⌘T）"
+	}
+	return false, "hc 未连接，无法新建终端"
 }
 
 // terminalRunPicker names the primary run. Its popup switches the run and,
