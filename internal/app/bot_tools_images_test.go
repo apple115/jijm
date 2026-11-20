@@ -201,6 +201,10 @@ func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	// not a second chat.
 	f.app.onBotRequest(f.bot, frame)
 	waitPost(t, f.posted)
+	// Creating the chat and sending its brief legally post further UI
+	// callbacks (a save, an orchestrator start). Drain them: their presence
+	// is not evidence that the duplicate frame ran.
+	drainPosts(t, f.posted)
 
 	select {
 	case answer := <-session.results:
@@ -218,14 +222,15 @@ func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the image-carrying request was never answered")
 	}
+	// The direct effects prove the duplicate was skipped before dispatch:
+	// one chat was created and request 17 was answered exactly once.
 	if got := len(f.app.chats); got != before+1 {
 		t.Fatalf("chats %d, want %d: the duplicate frame ran the call again", got, before+1)
 	}
 	select {
-	case fn := <-f.posted:
-		fn()
-		t.Fatal("a duplicate frame was dispatched a second time")
-	default:
+	case extra := <-session.results:
+		t.Fatalf("the duplicate frame was answered: %+v", extra)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 
