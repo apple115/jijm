@@ -9,8 +9,6 @@ import (
 	"jijm/internal/remote"
 )
 
-// remoteChatCommandsFixtureState is what one ask and its answer left in the
-// chat, read on the fixture's UI loop.
 type remoteChatCommandsState struct {
 	commands []claude.SlashCommand
 	loaded   bool
@@ -30,10 +28,6 @@ func readRemoteChatCommands(t *testing.T, f *remoteChatTestFixture) remoteChatCo
 	return state
 }
 
-// TestRemoteChatCommandsLoadsOnceAndCaches covers the whole discovery round
-// trip: the palette's first ask starts one host request and reports loading,
-// repeated asks while it is in flight send nothing, and the host's answer is
-// what the next ask reads without another call.
 func TestRemoteChatCommandsLoadsOnceAndCaches(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -45,8 +39,6 @@ func TestRemoteChatCommandsLoadsOnceAndCaches(t *testing.T) {
 		session := f.app.chatSessionFor(c)
 		first.commands, first.loaded, first.err = session.Commands()
 		for i := 0; i < 5; i++ {
-			// One ask per frame while the palette is open must never queue a
-			// second RPC.
 			session.Commands()
 		}
 	})
@@ -78,7 +70,6 @@ func TestRemoteChatCommandsLoadsOnceAndCaches(t *testing.T) {
 		!state.commands[1].Builtin || state.commands[1].Description != "Review changes" {
 		t.Fatalf("loaded commands = %+v, %q", state.commands, state.err)
 	}
-	// A loaded list is answered from memory, not from the host.
 	if again := readRemoteChatCommands(t, f); !again.loaded || len(again.commands) != 2 {
 		t.Fatalf("second ask = %+v", again)
 	}
@@ -87,9 +78,6 @@ func TestRemoteChatCommandsLoadsOnceAndCaches(t *testing.T) {
 	}
 }
 
-// TestRemoteChatCommandsFailureAndExplicitRetry covers the failed discovery:
-// the host's error is shown with the cache, a normal ask does not retry, and
-// the palette's retry action is what asks again.
 func TestRemoteChatCommandsFailureAndExplicitRetry(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -141,10 +129,6 @@ func TestRemoteChatCommandsFailureAndExplicitRetry(t *testing.T) {
 	}
 }
 
-// TestRemoteChatCommandsPushUpdatesWithoutRPC covers the host's pushed
-// event: a refresh on the host (another phone, or the sidecar answering late)
-// reaches the palette with no request from this client, and an event from an
-// older revision never overwrites a newer list.
 func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -152,7 +136,6 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	f.ui.do(t, func() {
 		c := f.app.chatByID(f.chatID)
 		st := f.app.chatCommands(c)
-		// Start from a loaded list, as a chat that already asked would.
 		st.cache = []claude.SlashCommand{{Name: "compact"}}
 		c.commands, c.commandsLoaded = []claude.SlashCommand{{Name: "compact"}}, true
 		st.revision = 5
@@ -168,8 +151,6 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 		return len(state.commands) == 1 && state.commands[0].Name == "deploy"
 	})
 
-	// An older revision than the one applied is ignored, even though it is a
-	// different list and a change for the connection's signature.
 	f.backend.setChatCommands(f.chatID, remote.ChatCommandsResult{
 		Commands: []remote.ChatCommand{{Name: "stale"}},
 		Loaded:   true,
@@ -185,12 +166,8 @@ func TestRemoteChatCommandsPushUpdatesWithoutRPC(t *testing.T) {
 	}
 }
 
-// TestRemoteChatCommandsOfflineReportsWithoutPanic covers a chat with no live
-// link at all: the palette names the state instead of hanging on a spinner or
-// starting a local sidecar.
 func TestRemoteChatCommandsOfflineReportsWithoutPanic(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
-	// No syncRemoteChatLink: the chat has no live link.
 	var state remoteChatCommandsState
 	var orchRunning bool
 	f.ui.do(t, func() {
@@ -209,9 +186,6 @@ func TestRemoteChatCommandsOfflineReportsWithoutPanic(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator is the regression
-// refreshSlash used to need: opening the palette on a remote chat asked this
-// machine to start a sidecar that can never answer for it.
 func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -236,9 +210,6 @@ func TestRemoteChatSlashPaletteDoesNotStartLocalOrchestrator(t *testing.T) {
 	})
 }
 
-// TestAppChatCommandsSnapshotAndRefresh covers the host half: the snapshot
-// reports the sidecar cache before the list loads, Refresh starts one
-// discovery attempt, and the answer advances the revision and the list.
 func TestAppChatCommandsSnapshotAndRefresh(t *testing.T) {
 	a, chat, _ := composerFixture(t)
 
@@ -260,8 +231,6 @@ func TestAppChatCommandsSnapshotAndRefresh(t *testing.T) {
 		t.Fatalf("unknown refresh error = %v, want ErrUnknownChat", err)
 	}
 
-	// A chat whose sidecar is being restarted: the previous list is the cache
-	// and the next answer is what makes it authoritative again.
 	session := &composerRefreshSession{refreshed: make(chan struct{}, 4)}
 	chat.orch, chat.orchWorking = session, true
 	a.beginChatCommands(chat)
@@ -274,7 +243,6 @@ func TestAppChatCommandsSnapshotAndRefresh(t *testing.T) {
 		t.Fatalf("restarting snapshot = %+v", cached)
 	}
 
-	// An attempt already in flight is not started twice.
 	if err := a.RefreshChatCommands(chat.meta.ID); err != nil {
 		t.Fatalf("pending refresh: %v", err)
 	}
@@ -316,10 +284,6 @@ func TestAppChatCommandsSnapshotAndRefresh(t *testing.T) {
 	}
 }
 
-// TestAppRefreshChatCommandsWithoutOrchestratorNamesTheReason covers a host
-// with no sidecar and no way to start one: the handler gets a readable error
-// (which it answers as a normal result) instead of a silent no-op and a
-// client polling until the timeout.
 func TestAppRefreshChatCommandsWithoutOrchestratorNamesTheReason(t *testing.T) {
 	a := New("")
 	chat := a.active()
@@ -338,9 +302,6 @@ func TestAppRefreshChatCommandsWithoutOrchestratorNamesTheReason(t *testing.T) {
 	}
 }
 
-// TestChatExecTurnKeepsSlashTextVerbatim pins the send side the protocol does
-// not change: a remote turn's document text reaches the sidecar exactly as
-// typed, so "/compact" is a command and never a rewritten user message.
 func TestChatExecTurnKeepsSlashTextVerbatim(t *testing.T) {
 	a := New("")
 	chat := a.active()

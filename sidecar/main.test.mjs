@@ -212,8 +212,6 @@ export function query({prompt, options}) {
         const entry = name => server?.tools?.find(item => item.name === name);
         const chatNew = entry('chat_new'), chatSend = entry('chat_send');
         const json = item => z.toJSONSchema(z.object(item.schema), {target:'draft-7', io:'input'});
-        // The images field is optional, so the same required list still
-        // parses without it; nine paths are past the schema's bound.
         const tooMany = Array.from({length:9}, (_, i) => '/tmp/shot' + i + '.png');
         push({type:'test_bot_schema',
           chatNew:json(chatNew), chatSend:json(chatSend),
@@ -501,10 +499,8 @@ test("chat_new and chat_send accept optional absolute image paths", async t => {
     assert.ok(tool.properties.images.description.includes('absolute paths'));
     assert.ok(tool.properties.images.description.includes('5 MB'));
   }
-  // The top-level descriptions say the pictures travel with the message.
   assert.ok(schema.chatNewDescription.includes('images'));
   assert.ok(schema.chatSendDescription.includes('images'));
-  // Omitting images keeps both calls valid; nine paths are refused.
   assert.equal(schema.withoutImages, true);
   assert.equal(schema.withImages, true);
   assert.equal(schema.tooMany, false);

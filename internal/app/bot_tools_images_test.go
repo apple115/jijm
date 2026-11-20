@@ -17,8 +17,6 @@ import (
 	"jijm/internal/claude"
 )
 
-// botImageSession records the turns and image blocks one bot tool call sends
-// to a local work chat, and the tool answers it writes back.
 type botImageSession struct {
 	turns   chan string
 	images  chan []claude.Image
@@ -57,8 +55,6 @@ func (s *botImageSession) BotResult(requestID int, ok bool, payload json.RawMess
 	return nil
 }
 
-// writeNoisePNG writes a picture whose random pixels barely compress, so a
-// test can cross a byte budget without crossing a pixel budget.
 func writeNoisePNG(t *testing.T, dir, name string, w, h int) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -87,9 +83,6 @@ func botToolImageBytes(t *testing.T, path string) []byte {
 	return data
 }
 
-// TestBotToolChatNewAttachesImagesToBrief checks that chat_new writes the
-// pictures and the brief as one first message, in the caller's order, with
-// blank entries and repeats dropped.
 func TestBotToolChatNewAttachesImagesToBrief(t *testing.T) {
 	f := newBotToolFixture(t)
 	dir := t.TempDir()
@@ -133,9 +126,6 @@ func TestBotToolChatNewAttachesImagesToBrief(t *testing.T) {
 	}
 }
 
-// TestBotToolChatSendAttachesImagesToInstruction checks that chat_send writes
-// the pictures and the text as one appended row and hands the same blocks to
-// the chat's sidecar.
 func TestBotToolChatSendAttachesImagesToInstruction(t *testing.T) {
 	f := newBotToolFixture(t)
 	session := newBotImageSession()
@@ -177,9 +167,6 @@ func TestBotToolChatSendAttachesImagesToInstruction(t *testing.T) {
 	}
 }
 
-// TestBotRequestReadsImagesOffTheUIThread checks the dispatch: an image-
-// carrying call does its file I/O before it lands on the UI thread, and a
-// duplicate frame for the same request does not run the call twice.
 func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	f := newBotToolFixture(t)
 	session := newBotImageSession()
@@ -197,13 +184,8 @@ func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	if len(f.app.chats) != before {
 		t.Fatal("the call ran before its images were read")
 	}
-	// The same request again while the first is in flight is a duplicate,
-	// not a second chat.
 	f.app.onBotRequest(f.bot, frame)
 	waitPost(t, f.posted)
-	// Creating the chat and sending its brief legally post further UI
-	// callbacks (a save, an orchestrator start). Drain them: their presence
-	// is not evidence that the duplicate frame ran.
 	drainPosts(t, f.posted)
 
 	select {
@@ -222,8 +204,6 @@ func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the image-carrying request was never answered")
 	}
-	// The direct effects prove the duplicate was skipped before dispatch:
-	// one chat was created and request 17 was answered exactly once.
 	if got := len(f.app.chats); got != before+1 {
 		t.Fatalf("chats %d, want %d: the duplicate frame ran the call again", got, before+1)
 	}
@@ -234,9 +214,6 @@ func TestBotRequestReadsImagesOffTheUIThread(t *testing.T) {
 	}
 }
 
-// TestBotToolImagesReachRemoteChatDocuments checks a chat bound to another
-// host: both tools write the picture into the chat document as a blob and do
-// not run anything on this machine.
 func TestBotToolImagesReachRemoteChatDocuments(t *testing.T) {
 	f := newBotToolFixture(t)
 	svc := mustOpenLocalDocs(t, filepath.Join(t.TempDir(), "docs"))
@@ -306,9 +283,6 @@ func TestBotToolImagesReachRemoteChatDocuments(t *testing.T) {
 	}
 }
 
-// TestBotToolImagesAreRefusedBeforeAnyAction checks the image rule is a
-// whole-call refusal: a bad path never creates a chat and never appends a
-// turn.
 func TestBotToolImagesAreRefusedBeforeAnyAction(t *testing.T) {
 	f := newBotToolFixture(t)
 	session := newBotImageSession()
@@ -329,8 +303,6 @@ func TestBotToolImagesAreRefusedBeforeAnyAction(t *testing.T) {
 	if err := os.WriteFile(big, make([]byte, maxImageBytes+1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Three pictures near 4 MB each stay under the per-image bound and
-	// cross the total bound together.
 	totalOne := writeNoisePNG(t, dir, "noise1.png", 1000, 1000)
 	totalTwo := writeNoisePNG(t, dir, "noise2.png", 1000, 1000)
 	totalThree := writeNoisePNG(t, dir, "noise3.png", 1000, 1000)
@@ -386,9 +358,6 @@ func TestBotToolImagesAreRefusedBeforeAnyAction(t *testing.T) {
 	}
 }
 
-// TestParseBotToolImagePathsArePure checks the cheap preflight rules: an
-// optional list is trimmed, blanks and repeats drop out in order, and the
-// count bound is refused before any file is touched.
 func TestParseBotToolImagePathsArePure(t *testing.T) {
 	paths, err := botToolImagePaths(BotOpChatSend, json.RawMessage(
 		`{"chat_id":"c1","text":"x","images":[" /a.png ","","/b.png","/a.png"]}`))

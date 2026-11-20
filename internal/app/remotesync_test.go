@@ -69,10 +69,6 @@ type remoteHostTestBackend struct {
 	// session error from a transport error.
 	syncErr error
 
-	// chatCommands is the slash-command projection chat.commands serves and
-	// Publish pushes, keyed by chat id. commandRefreshes records every
-	// RefreshChatCommands the client asked for, so a test can prove one round
-	// trip instead of per-keystroke probing.
 	chatCommands     map[string]remote.ChatCommandsResult
 	commandRefreshes []string
 	commandReads     []string
@@ -157,9 +153,6 @@ func (b *remoteHostTestBackend) ChatSettings(chatID string) (remote.ChatSettings
 	return b.chatSettings, nil
 }
 
-// ChatCommandsSnapshot serves the slash-command state Publish reads every
-// tick. The zero value is "not loaded and no error yet", exactly what a host
-// answers before its sidecar reports.
 func (b *remoteHostTestBackend) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -167,8 +160,6 @@ func (b *remoteHostTestBackend) ChatCommandsSnapshot(chatID string) (remote.Chat
 	return b.chatCommands[chatID], nil
 }
 
-// RefreshChatCommands records the request. A session only starts the work, so
-// the answer lands later through setChatCommands or a commands frame.
 func (b *remoteHostTestBackend) RefreshChatCommands(chatID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -176,8 +167,6 @@ func (b *remoteHostTestBackend) RefreshChatCommands(chatID string) error {
 	return nil
 }
 
-// setChatCommands replaces one chat's slash-command projection, proving the
-// next Publish notices the change.
 func (b *remoteHostTestBackend) setChatCommands(chatID string, result remote.ChatCommandsResult) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -187,15 +176,12 @@ func (b *remoteHostTestBackend) setChatCommands(chatID string, result remote.Cha
 	b.chatCommands[chatID] = result
 }
 
-// commandRefreshCalls copies the chat ids RefreshChatCommands received.
 func (b *remoteHostTestBackend) commandRefreshCalls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]string(nil), b.commandRefreshes...)
 }
 
-// commandSnapshots copies the chat ids ChatCommandsSnapshot read, so a test
-// can prove that a settled error or a push caused no further round trip.
 func (b *remoteHostTestBackend) commandSnapshots() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

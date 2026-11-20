@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// chatCommandsTestBackend is a Backend that also serves chat.commands. It
-// keeps its state behind its own lock because the command handler polls it
-// from a connection goroutine while a test writes it.
 type chatCommandsTestBackend struct {
 	*fakeBackend
 
@@ -91,7 +88,6 @@ func TestServerChatCommandsReturnsSnapshot(t *testing.T) {
 	if !result.Commands[1].Builtin || result.Commands[1].Description != "" {
 		t.Fatalf("builtin command = %+v", result.Commands[1])
 	}
-	// A loaded projection needs no refresh.
 	if calls := backend.refreshCalls(); len(calls) != 0 {
 		t.Fatalf("loaded state was refreshed: %v", calls)
 	}
@@ -105,8 +101,6 @@ func TestServerChatCommandsRefreshesAndPolls(t *testing.T) {
 		Revision: 2,
 	})
 	backend.onRefresh = func(chatID string) {
-		// The host's sidecar answers asynchronously, exactly like a real
-		// commands frame landing after the refresh returned.
 		go func() {
 			time.Sleep(10 * time.Millisecond)
 			backend.setCommands(chatID, ChatCommandsResult{
@@ -134,7 +128,6 @@ func TestServerChatCommandsRefreshesAndPolls(t *testing.T) {
 	if calls := backend.refreshCalls(); len(calls) != 1 || calls[0] != "chat-1" {
 		t.Fatalf("refresh calls = %v, want one", calls)
 	}
-	// The connection stayed usable while the call was in flight.
 	if ping := client.request(t, "ping", nil); !ping.OK {
 		t.Fatalf("ping after discovery = %+v", ping.Error)
 	}
@@ -186,9 +179,6 @@ func TestServerChatCommandsUnknownChat(t *testing.T) {
 	}
 }
 
-// TestServerChatCommandsUnsupportedWithoutBackend keeps the optional-interface
-// contract: a backend that does not implement it answers unsupported, which an
-// older client already reads as "this host cannot ask for commands".
 func TestServerChatCommandsUnsupportedWithoutBackend(t *testing.T) {
 	srv, _, device, certPEM := newTestServer(t)
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)
@@ -211,9 +201,6 @@ func TestServerUnknownMethodStillBadRequest(t *testing.T) {
 	}
 }
 
-// drainFrames consumes the frames already queued for this client until the
-// connection goes quiet, so a later "nothing was pushed" assertion is about
-// that tick and not an earlier event.
 func drainFrames(t *testing.T, client *testClient) {
 	t.Helper()
 	for {
@@ -223,9 +210,6 @@ func drainFrames(t *testing.T, client *testClient) {
 	}
 }
 
-// TestServerPublishChatCommands covers the pushed projection: a watched
-// chat's commands travel once per change, a chat.open clears the signature so
-// the next tick resends them, and chat.close stops them.
 func TestServerPublishChatCommands(t *testing.T) {
 	backend := newChatCommandsTestBackend()
 	backend.setCommands("chat-1", ChatCommandsResult{
@@ -274,8 +258,6 @@ func TestServerPublishChatCommands(t *testing.T) {
 		t.Fatalf("changed event = %+v", event)
 	}
 
-	// chat.open drops the remembered projection, so the client that just
-	// opened the chat hears the full state even when nothing changed.
 	if resp := client.request(t, "chat.open", map[string]any{"chat_id": "chat-1"}); !resp.OK {
 		t.Fatalf("second chat.open failed: %+v", resp.Error)
 	}
@@ -297,8 +279,6 @@ func TestServerPublishChatCommands(t *testing.T) {
 	}
 }
 
-// TestConnPushChatCommandsForce covers the resync branch directly: an
-// unchanged projection is skipped, and a forced push resends it.
 func TestConnPushChatCommandsForce(t *testing.T) {
 	srv, device, certPEM := newTestServerWith(t, newChatCommandsTestBackend())
 	client := dialTestClient(t, srv.Addr().String(), certPEM, device)

@@ -25,9 +25,6 @@ type botResultSession interface {
 
 // onBotRequest runs one project-bot tool call and writes the answer back. It
 // runs on the UI thread, where handleBotTool's chat and project lookups are
-// valid; the ordinary tools are local reads and small writes and need no
-// goroutine, while an image-carrying call reads its files on one and returns
-// through submit.
 func (a *App) onBotRequest(c *chatState, m claude.Message) {
 	session, ok := c.orch.(botResultSession)
 	if !ok {
@@ -42,10 +39,6 @@ func (a *App) onBotRequest(c *chatState, m claude.Message) {
 		answerBot(session, m.RequestID, value, err)
 		return
 	}
-	// An image-carrying call reads and decodes its files off the UI thread;
-	// the call itself lands back here through submit. The request id keys the
-	// in-flight call, so a repeated frame cannot create a second chat or
-	// append a second turn while the first is still reading.
 	key := fmt.Sprintf("%s/%d", chatID, m.RequestID)
 	if a.botImageCalls == nil {
 		a.botImageCalls = make(map[string]bool)

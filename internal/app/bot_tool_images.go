@@ -9,11 +9,8 @@ import (
 	"strings"
 )
 
-// botToolMaxImages is the sidecar schema's image bound, enforced again here:
-// a model can send more than the schema allows.
 const botToolMaxImages = 8
 
-// botToolNeedsImages reports whether op carries the optional images field.
 func botToolNeedsImages(op string) bool {
 	switch strings.ToLower(strings.TrimSpace(op)) {
 	case BotOpChatNew, BotOpChatSend:
@@ -22,11 +19,6 @@ func botToolNeedsImages(op string) bool {
 	return false
 }
 
-// botToolImagePaths decodes only the optional images list of an image-carrying
-// tool. It is cheap (JSON decoding and no file I/O), so a dispatch can call it
-// on the UI thread to learn whether the call needs a background read. Blank
-// entries are dropped, repeats are removed in the caller's order, and the
-// schema's count bound is enforced before any file is touched.
 func botToolImagePaths(op string, raw json.RawMessage) ([]string, error) {
 	if !botToolNeedsImages(op) {
 		return nil, nil
@@ -54,9 +46,6 @@ func botToolImagePaths(op string, raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-// preloadBotToolImages validates and reads every image an image-carrying call
-// names. It performs file I/O and picture decoding, so the dispatch runs it off
-// the UI thread and only the finished ChatImages reach handleBotToolImages.
 func preloadBotToolImages(op string, raw json.RawMessage) ([]ChatImage, error) {
 	paths, err := botToolImagePaths(op, raw)
 	if err != nil || len(paths) == 0 {
@@ -65,9 +54,6 @@ func preloadBotToolImages(op string, raw json.RawMessage) ([]ChatImage, error) {
 	return readBotToolImages(paths)
 }
 
-// readBotToolImages reads one call's pictures in order. Every rejection is a
-// whole-call ErrBotToolPolicy with the offending index and path, carrying the
-// same per-image and total bounds as the composer.
 func readBotToolImages(paths []string) ([]ChatImage, error) {
 	images := make([]ChatImage, 0, len(paths))
 	total := 0
@@ -105,8 +91,6 @@ func readBotToolImages(paths []string) ([]ChatImage, error) {
 	return images, nil
 }
 
-// botToolImageReason turns a readImagePath rejection into a reason the model
-// can act on. The composer's person-facing Chinese text stays in the UI.
 func botToolImageReason(err error) string {
 	switch {
 	case errors.Is(err, errImageType):

@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Remote chat capability audit — read-only except for build/ generated files.
-#
-# Judgement rules (the report may only repeat what this script observed):
-#   支持        = the UI has an entry, no chatIsRemote disable/hide branch, and
-#                 a test exercised the remote path.
-#   不支持      = there is an explicit remote message, or a hidden/disabled
-#                 branch, or the remote path has no implementation to call.
-#   需 host 验证 = the capability exists but depends on protocol support or a
-#                 live paired host's state; only a real host can prove it.
-#   "没搜到" is never 支持: absence from a search is not evidence of support.
-#
-# The test drives real localChatSession / remoteChatSession objects, Caps(),
-# Commands(), production getters and rendered frames. It never dials a paired
-# host and never touches the app data directory (t.TempDir only). The static
-# section below is a second, independent read of this worktree.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,7 +27,6 @@ if [ ! -s "$ROWS" ]; then
   exit 1
 fi
 
-# Fail closed on a malformed row instead of silently printing a partial table.
 awk -F '\t' '
   $1 != "AUDIT" || NF != 6 { printf "malformed AUDIT row: %s\n", $0 > "/dev/stderr"; bad=1 }
   $4 != "supported" && $4 != "unsupported" && $4 != "needs-host" { printf "bad local status: %s\n", $0 > "/dev/stderr"; bad=1 }
@@ -73,7 +57,6 @@ NEEDS=$(awk -F '\t' '$5 == "needs-host" { n++ } END { print n + 0 }' "$ROWS")
 SUPPORTED=$(awk -F '\t' '$5 == "supported" { n++ } END { print n + 0 }' "$ROWS")
 TOTAL=$(awk 'END { print NR + 0 }' "$ROWS")
 
-# Static cross-evidence: every chatIsRemote( call site in the worktree.
 FILES=$(git ls-files --cached --others --exclude-standard '*.go')
 CALLS="$TMP/chatisremote.txt"
 TEXTS="$TMP/remote-texts.txt"
@@ -92,8 +75,6 @@ awk '
   !/^func / && /chatIsRemote\(/ { printf "%s:%d\t%s\t%s\n", FILENAME, FNR, fn, $0 }
 ' $FILES >"$CALLS"
 
-# Remote-related "unsupported" wording. A hit is remote-related when the line
-# names remote/host/pairing, or when its enclosing function calls chatIsRemote.
 # shellcheck disable=SC2086
 awk '
   function fname(s,   x) {

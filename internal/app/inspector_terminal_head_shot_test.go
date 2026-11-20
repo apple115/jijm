@@ -4,10 +4,6 @@ import (
 	"testing"
 )
 
-// TestInspectorTerminalHeadShot is the visual evidence for the Terminal head's
-// new-terminal +: it renders the head with no run attached and again on the
-// page the button opened. When JIJM_RENDER_OUT names a directory, both frames
-// are written as PNGs a person can inspect.
 func TestInspectorTerminalHeadShot(t *testing.T) {
 	outDir := renderEvidenceDir(t)
 	h, tt := terminalsUIFixture(t)

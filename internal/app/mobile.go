@@ -225,11 +225,6 @@ func (a *App) ChatSettings(chatID string) (remote.ChatSettings, error) {
 	return settings, nil
 }
 
-// ChatCommandsSnapshot projects one chat's slash-command discovery state for
-// the phone's palette. It is called on the UI thread and only reads in-memory
-// state, so Publish can afford one call every tick. Commands is the
-// authoritative list once Loaded, and the last good cache before that, which
-// is exactly the local composer's rule.
 func (a *App) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, error) {
 	c := a.chatByID(chatID)
 	if c == nil {
@@ -256,18 +251,11 @@ func (a *App) ChatCommandsSnapshot(chatID string) (remote.ChatCommandsResult, er
 		})
 	}
 	if c.orchErr != "" && !c.commandsLoaded {
-		// A sidecar that failed to start is as readable a reason as a failed
-		// lookup, exactly as the local composer shows it.
 		result.Error = c.orchErr
 	}
 	return result, nil
 }
 
-// RefreshChatCommands asks this host to rediscover one chat's slash commands.
-// It starts the chat's sidecar when there is none yet and returns as soon as
-// the work is under way, so the server can poll ChatCommandsSnapshot for the
-// answer. It is the host-side refresh: the chat is not this window's active
-// one, and discovery follows the chat, not the drawn tab.
 func (a *App) RefreshChatCommands(chatID string) error {
 	c := a.chatByID(chatID)
 	if c == nil {

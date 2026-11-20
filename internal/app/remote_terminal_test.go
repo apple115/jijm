@@ -356,9 +356,6 @@ func TestRemoteTerminalMissingDomainDisablesTheTab(t *testing.T) {
 	}
 }
 
-// TestRemoteTerminalHeadHasNoLocalNewTerminal: the inspector's + creates a
-// personal terminal on this machine, so a remote chat's Terminal head, which
-// has its own header, never draws it.
 func TestRemoteTerminalHeadHasNoLocalNewTerminal(t *testing.T) {
 	f := newRemotePanelTestFixture(t)
 	f.online()

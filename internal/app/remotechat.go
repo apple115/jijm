@@ -281,11 +281,6 @@ func (l *remoteChatLink) postWatchReset(gen int) {
 	})
 }
 
-// resetRemoteChatCommands forgets the wire discovery state of the chat this
-// link now watches. A reset means a new watch or a new connection, so a host
-// that was upgraded and reconnected is asked again instead of inheriting the
-// old host's upgrade message or a stale in-flight flag. The cache and the
-// loaded list survive: they are still the best list the client has.
 func (l *remoteChatLink) resetRemoteChatCommands() {
 	c := l.app.chatByID(l.chatID)
 	if c == nil {
@@ -837,12 +832,6 @@ func applyRemoteChatSettings(l *remoteChatLink, chatID string, settings remote.C
 	l.app.mirrorActive(c)
 }
 
-// requestRemoteChatCommands asks the host for one chat's slash commands
-// without blocking the UI loop. Only one attempt is in flight per chat:
-// Commands() and the explicit retry action decide when to start one. The
-// answer is merged only while the same chat, chat generation, watch and link
-// generation are still current, so a late reply can never overwrite a newer
-// list or settle a newer attempt.
 func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
 	st := a.chatCommands(c)
 	st.attempt++
@@ -857,7 +846,6 @@ func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
 		err := l.Call(ctx, "chat.commands", map[string]any{"chat_id": chatID}, &result)
 		a.submit(func() {
 			if st.attempt != attempt {
-				// A newer attempt owns the flags now.
 				return
 			}
 			st.inflight = false
@@ -865,8 +853,6 @@ func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
 				return
 			}
 			if l.gen != linkGen || l.State() != remoteChatOnline {
-				// The connection that carried the call is gone. The pending flag
-				// would otherwise stay set until a watch reset.
 				st.pending = false
 				return
 			}
@@ -881,8 +867,6 @@ func (a *App) requestRemoteChatCommands(c *chatState, l *remoteChatLink) {
 	}()
 }
 
-// retryRemoteChatCommands is the explicit retry action: it forgets the settled
-// error and asks the host once, without waiting for the cooldown.
 func (a *App) retryRemoteChatCommands(chat *chatState) {
 	if chat == nil {
 		return
@@ -908,10 +892,6 @@ func (a *App) retryRemoteChatCommands(chat *chatState) {
 	a.requestRemoteChatCommands(chat, l)
 }
 
-// remoteChatCommandsError turns a chat.commands failure into the text the
-// palette shows. An old host that answered unsupported, or one that does not
-// know the method at all, gets the same upgrade message the version check
-// gives, so a host that forgot to bump its version is not probed repeatedly.
 func remoteChatCommandsError(err error) string {
 	var protocol *remote.ProtocolError
 	if errors.As(err, &protocol) {
@@ -923,12 +903,6 @@ func remoteChatCommandsError(err error) string {
 	return err.Error()
 }
 
-// applyRemoteChatCommands merges one host slash-command projection into the
-// watched chat. settle reports that a request completed, so its pending flag
-// clears even when the answer carries neither a list nor an error. A
-// projection older than the one already applied is dropped; an event for
-// another watch or host is ignored. It never writes the document and never
-// sends a request.
 func applyRemoteChatCommands(l *remoteChatLink, chatID string, result remote.ChatCommandsResult, settle bool) {
 	if l == nil || chatID == "" || chatID != l.chatID {
 		return

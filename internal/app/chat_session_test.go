@@ -114,10 +114,6 @@ func TestRemoteChatSessionOfflineModelAndEffortError(t *testing.T) {
 	}
 }
 
-// TestRemoteChatSessionOldHostCommands pins the version gate: a host at
-// HostAPI 4 cannot serve chat.commands, so the palette names the upgrade once
-// and no request is sent. Retry repeats the same accurate message instead of
-// blaming a local orchestrator that will never run.
 func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 	f := newRemoteChatTestFixture(t, "127.0.0.1:0")
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
@@ -140,8 +136,6 @@ func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 		if got := f.app.composerCommands(c); len(got) != 0 {
 			t.Fatalf("old host composer commands = %+v, want none", got)
 		}
-		// A second ask reads the settled error, so not one keystroke
-		// reaches the host.
 		if _, _, again := session.Commands(); again != remoteCommandsUnsupported {
 			t.Fatalf("repeated ask = %q, want %q", again, remoteCommandsUnsupported)
 		}
@@ -155,10 +149,6 @@ func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 	}
 }
 
-// TestRemoteChatCommandsErrorMapsLegacyHosts covers the defence the version
-// check cannot: a host that forgot to bump host_api still answers unsupported
-// (or an unknown method), which reads as the same upgrade message instead of
-// a raw protocol error.
 func TestRemoteChatCommandsErrorMapsLegacyHosts(t *testing.T) {
 	for _, err := range []error{
 		&remote.ProtocolError{Code: "unsupported", Message: "chat.commands is unavailable"},

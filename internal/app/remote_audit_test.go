@@ -16,16 +16,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// TestRemoteCapabilityAudit is a read-only capability audit. Every AUDIT line
-// is produced by driving the production chat sessions, getters and view
-// functions below; nothing is copied from comments or from a hand-written
-// status table. The script scripts/remote-capability-audit.sh parses these
-// lines into build/remote-capability-audit.md.
-//
-// The fixture never dials a paired host: the remote chat names a host id that
-// is not this device, so chatIsRemote and every remote branch run, while the
-// live link is absent. Capabilities that need the host answer are reported as
-// needs-host with the exact dependency in the evidence field.
 func TestRemoteCapabilityAudit(t *testing.T) {
 	cases := []struct {
 		id, name string
@@ -107,9 +97,6 @@ type auditFixture struct {
 	remote *chatState
 }
 
-// newAuditFixture builds two real chat states and a real App. The remote chat
-// names a different device as its host; whether a live link exists is decided
-// by each probe, never assumed by the fixture.
 func newAuditFixture(t *testing.T) *auditFixture {
 	t.Helper()
 	t.Setenv("JIJM_SETTINGS", t.TempDir()+"/settings.json")
@@ -199,8 +186,6 @@ func auditText(t *testing.T, tt *ui.Tester, want string) bool {
 	return true
 }
 
-// auditChatNotice finds a local notice row. A remote failure notice belongs
-// to its chat (appendRemoteNotice), never to the App's toast queue.
 func auditChatNotice(c *chatState, want string) bool {
 	if c == nil {
 		return false
@@ -213,8 +198,6 @@ func auditChatNotice(c *chatState, want string) bool {
 	return false
 }
 
-// auditSession is a production-shaped local sidecar used only to observe
-// which local calls arrive. It never touches the network or a real SDK.
 type auditSession struct {
 	mu         sync.Mutex
 	turns      int
@@ -332,10 +315,6 @@ func auditSlashCommands(t *testing.T) auditResult {
 	remoteNoticeShown := remoteErr != "" && remoteTT.HasText(remoteErr)
 
 	localOK := localCaps.Commands && localLoaded && localErr == "" && len(localCommands) == 1 && localPalette && localCommand
-	// If the remote session advertises Commands, the missing piece is the live
-	// host (or its command protocol), not the feature itself. If it does not,
-	// the remote side is unsupported by its own capability answer. Both facts
-	// come from the production Caps/Commands calls above.
 	remoteStatus := auditUnsupported
 	if remoteCaps.Commands {
 		remoteStatus = auditNeedsHost
@@ -365,8 +344,6 @@ func auditStatus(ok bool) string {
 	return auditUnsupported
 }
 
-// auditCapabilityPanel renders the real Skills & MCP panel for c with the
-// state the production openCapabilities path installs.
 func auditCapabilityPanel(t *testing.T, f *auditFixture, c *chatState, tab string) *ui.Tester {
 	t.Helper()
 	f.app.git.open = true
@@ -431,9 +408,6 @@ func auditSkillsApply(t *testing.T) auditResult {
 	if !remoteNoSidecar {
 		t.Errorf("remote Skills path left a local sidecar attached")
 	}
-	// The remote panel is visible, but applying a Skill/imported command is
-	// owned by the sidecar or a host RPC. The production start path above
-	// shows it starts neither.
 	remoteStatus := auditUnsupported
 	if !remoteNoSidecar {
 		remoteStatus = auditSupported
@@ -810,9 +784,6 @@ func auditAtFileSearch(t *testing.T) auditResult {
 	if !ok {
 		t.Fatalf("remote @ search has no target")
 	}
-	// The Files panel deliberately uses the remote link and root 项目; the
-	// composer search used this machine's filesRPC with the host's raw path
-	// instead. That is the observable gap.
 	remoteFilesActive := f.app.remoteFilesActive()
 	usesLocalRPC := remoteCount > 0 && !isRemoteFilesTarget(remoteTarget)
 	if !usesLocalRPC || !remoteFilesActive {

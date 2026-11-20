@@ -332,8 +332,6 @@ func TestTerminalRowsShowStateWords(t *testing.T) {
 	}
 }
 
-// terminalsFocusFixture is terminalsUIFixture with an input-taking screen, so
-// a test can see the keyboard land on the page a header control opened.
 func terminalsFocusFixture(t *testing.T) (*shellHarness, *ui.Tester) {
 	t.Helper()
 	h, tt := terminalsUIFixture(t)
@@ -343,10 +341,6 @@ func terminalsFocusFixture(t *testing.T) (*shellHarness, *ui.Tester) {
 	return h, tt
 }
 
-// TestInspectorTerminalHeadStartsAPersonalTerminal: with no run to attach, the
-// Terminal tab's head still offers a +, and one click opens a personal terminal
-// the way ⌘T does: the default machine, no picker, its page in the chat column
-// with the keyboard on it.
 func TestInspectorTerminalHeadStartsAPersonalTerminal(t *testing.T) {
 	h, tt := terminalsFocusFixture(t)
 	a := h.app
@@ -397,8 +391,6 @@ func TestInspectorTerminalHeadStartsAPersonalTerminal(t *testing.T) {
 	}
 }
 
-// TestInspectorTerminalHeadNewTerminalNeedsHC: without hc the + is disabled,
-// says why, and starts nothing.
 func TestInspectorTerminalHeadNewTerminalNeedsHC(t *testing.T) {
 	a := New("")
 	activeChat(t, a)
@@ -409,13 +401,10 @@ func TestInspectorTerminalHeadNewTerminalNeedsHC(t *testing.T) {
 	if _, ok := tt.Find("new terminal inspector"); !ok {
 		t.Fatalf("the head has no new-terminal +: %q", tt.Texts())
 	}
-	// A disabled control shows no tip (the sidebar's + behaves the same), so
-	// the reason is read from the state the button is built with.
 	if available, tip := a.terminalNewButtonState(); available || tip != "hc 未连接，无法新建终端" {
 		t.Fatalf("the + state = %v %q, want disabled for a missing hc", available, tip)
 	}
 
-	// A disabled control takes no click.
 	_ = tt.Click("new terminal inspector")
 	tt.Frame()
 	if len(a.terminals.items) != 0 || a.terminalPageOpen() {

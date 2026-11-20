@@ -24,20 +24,9 @@ type chatCommandState struct {
 	started    time.Time
 	err        string
 	requestID  int
-	// revision is the host's discovery revision this cache was built from. A
-	// remote chat accepts a response or pushed event only when it is at or
-	// ahead of it, so a late frame from an older attempt cannot undo a newer
-	// list. It is reset when the link's watch resets or reconnects.
-	revision uint64
-	// attempt identifies the newest remote chat.commands request, so a
-	// response that lands after a newer attempt (or after a watch reset) does
-	// not settle the newer one's pending state.
-	attempt int
-	// inflight says a remote chat.commands call is outstanding. It is the
-	// client's own flag because the palette's status line forces pending true
-	// while a list is missing (composerCommandStatus), so pending alone cannot
-	// tell an outstanding host call from a frame that merely wants one.
-	inflight bool
+	revision   uint64
+	attempt    int
+	inflight   bool
 }
 
 func (a *App) commandScope(chat *chatState) commandScope {
@@ -124,9 +113,6 @@ type commandRefresher interface {
 	RefreshCapabilities() error
 }
 
-// retryComposerCommands retries slash discovery for one chat. A local chat
-// keeps its sidecar refresh; a remote chat asks the host instead, and never
-// starts a local orchestrator it does not have.
 func (a *App) retryComposerCommands(chat *chatState) {
 	if chat == nil || a.active() != chat {
 		return
@@ -150,11 +136,6 @@ func (a *App) retryLocalComposerCommands(chat *chatState) {
 	}
 }
 
-// refreshChatCommands starts one slash-command discovery attempt for a chat
-// and returns as soon as the work is under way, or names the readable reason
-// it cannot start. It deliberately has no "active desktop chat" gate: the
-// host serves discovery for the chat a phone watches, which is usually not the
-// tab its own window draws (App.RefreshChatCommands).
 func (a *App) refreshChatCommands(chat *chatState) error {
 	s := a.chatCommands(chat)
 	if s.pending {

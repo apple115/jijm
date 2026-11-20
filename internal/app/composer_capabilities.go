@@ -74,9 +74,6 @@ func (a *App) refreshSlash(chat *chatState, draft string) []claude.SlashCommand 
 		s.slashReveal = true
 		s.slashHeight = 0
 		if !chat.commandsLoaded && chat.orchErr == "" && a.chatCommands(chat).err == "" && !a.chatIsRemote(chat) {
-			// A remote chat has no sidecar here: its discovery belongs to the
-			// host, and starting a local orchestrator would only spawn a
-			// process that can never answer for it.
 			a.startChatOrchestrator(chat)
 		}
 	}

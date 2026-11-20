@@ -660,9 +660,6 @@ func (a *App) terminalPanelHead(c *ui.Context) {
 	})
 }
 
-// terminalNewButton is the head's +: one click opens a personal terminal the
-// way ⌘T does, on the default machine and without asking. It is independent
-// of the sidebar's 终端 section, which the button neither needs nor changes.
 func (a *App) terminalNewButton(c *ui.Context) {
 	t := c.Theme()
 	available, tip := a.terminalNewButtonState()
@@ -680,9 +677,6 @@ func (a *App) terminalNewButton(c *ui.Context) {
 	}
 }
 
-// terminalNewButtonState is the head +'s availability and its tooltip. It is
-// named so a test can read the reason a disabled control, which shows no tip,
-// still explains.
 func (a *App) terminalNewButtonState() (available bool, tip string) {
 	if a.terminalsAvailable() {
 		return true, "新建终端（⌘T）"
