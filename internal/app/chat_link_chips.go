@@ -121,6 +121,7 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 			}
 			chip.ContextMenu(func(m *ui.Menu) {
 				if label, ok := a.chatPreviewOpenLabel(chatID, ref.url); ok && m.Item(label).Chosen() {
+					a.openRemotePreview(chatID, ref.url)
 					return
 				}
 				if m.Item("在浏览器打开").Chosen() {

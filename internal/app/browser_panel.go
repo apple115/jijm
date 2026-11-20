@@ -71,6 +71,10 @@ type browserTab struct {
 	loading bool
 	err     string
 
+	// previewKey names the preview tunnel this tab reads through; empty for
+	// an ordinary page. Closing the tab releases the tunnel.
+	previewKey string
+
 	// navigation invalidates a pick request when this page commits a URL,
 	// even before its UI notification drains.
 	navigation atomic.Uint64
@@ -506,21 +510,43 @@ func (a *App) openBrowserURL(raw string) {
 // http(s) still lands on the chat's tab, so the person sees the error where
 // the page would be rather than nothing.
 func (a *App) openBrowserURLFor(chatID, raw string) {
+	a.openBrowserURLForTab(chatID, raw)
+}
+
+// openBrowserURLForTab is openBrowserURLFor returning the tab it loaded, so
+// a caller can remember the tab it opened.
+func (a *App) openBrowserURLForTab(chatID, raw string) *browserTab {
 	// A late message from a chat deleted while it was in flight has no panel
 	// to hold a tab; creating one would leave an unreachable page behind.
 	if chatID != a.activeChatID && a.chatByID(chatID) == nil {
-		return
+		return nil
 	}
 	a.browserBindChat(chatID)
 	target := browserURL(raw)
 	parsed, err := url.Parse(target)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		if tab := a.browserEnsureTab(chatID); tab != nil {
+		tab := a.browserEnsureTab(chatID)
+		if tab != nil {
 			tab.err = "只能打开 http 或 https 地址"
 		}
 		a.showPanelForChat(chatID, inspectorBrowser)
-		return
+		return tab
 	}
+	tab := a.browserNextTabFor(chatID)
+	if tab == nil {
+		return nil
+	}
+	if chatID == a.activeChatID {
+		a.browser.address = target
+	}
+	a.browserLoadTab(tab, target)
+	a.showPanelForChat(chatID, inspectorBrowser)
+	return tab
+}
+
+// browserNextTabFor picks the tab a new page from chatID lands in: a fresh
+// tab when the active one already shows a page, else the chat's own tab.
+func (a *App) browserNextTabFor(chatID string) *browserTab {
 	tab := a.browserActiveTabFor(chatID)
 	if tab != nil && tab.url != "" {
 		if len(a.browserTabsFor(chatID)) < browserMaxTabs {
@@ -532,14 +558,7 @@ func (a *App) openBrowserURLFor(chatID, raw string) {
 	if tab == nil {
 		tab = a.browserEnsureTab(chatID)
 	}
-	if tab == nil {
-		return
-	}
-	if chatID == a.activeChatID {
-		a.browser.address = target
-	}
-	a.browserLoadTab(tab, target)
-	a.showPanelForChat(chatID, inspectorBrowser)
+	return tab
 }
 
 // browserLoadTab starts a navigation in one tab. The address bar and pick
@@ -948,6 +967,10 @@ func (a *App) closeBrowserTabFor(chatID string, tab *browserTab) {
 	if tab == nil || tab.ownerChatID != chatID {
 		return
 	}
+	if tab.previewKey != "" {
+		a.releasePreviewTunnel(chatID, tab.id)
+		tab.previewKey = ""
+	}
 	if r := a.browser.pick.request; r != nil && r.tab == tab {
 		a.cancelBrowserPick()
 	}
@@ -976,6 +999,10 @@ func (a *App) closeBrowserTabsFor(chatID string) {
 	kept := b.tabs[:0]
 	for _, tab := range b.tabs {
 		if tab != nil && tab.ownerChatID == chatID {
+			if tab.previewKey != "" {
+				a.releasePreviewTunnel(chatID, tab.id)
+				tab.previewKey = ""
+			}
 			a.destroyBrowserTab(tab)
 			continue
 		}

@@ -863,6 +863,7 @@ func (a *App) Stop() {
 	a.stopTerminal()
 	a.closeRunTerminals()
 	a.stopBrowser()
+	a.closePreviewTunnels()
 	a.stopDiagrams()
 	a.stopComputer()
 	a.stopShell()

@@ -44,6 +44,7 @@ func (a *App) chatMarkdownForItem(c *ui.Context, text string, origin chatFileOri
 	}
 	o.LinkMenu = func(m *ui.Menu, dest string) {
 		if a.chatPreviewMenu(m, dest, origin.chatID) {
+			a.openRemotePreview(origin.chatID, dest)
 			return
 		}
 		if m.Item("复制链接").Chosen() {

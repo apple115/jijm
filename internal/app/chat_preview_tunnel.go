@@ -118,6 +118,68 @@ func (a *App) chatPreviewMenu(m *ui.Menu, dest, chatID string) bool {
 	return false
 }
 
+// openRemotePreview opens rawURL through chatID's host tunnel in that chat's
+// Browser tab. The listener is acquired off the UI thread; the tab and the
+// address bar move on it.
+func (a *App) openRemotePreview(chatID, rawURL string) {
+	target, ok := a.chatPreviewTarget(chatID, rawURL)
+	if !ok {
+		return
+	}
+	chat := a.chatByID(chatID)
+	if chat == nil {
+		return
+	}
+	hostID := strings.TrimSpace(chat.meta.HostID)
+	tab := a.browserNextTabFor(chatID)
+	if tab == nil {
+		return
+	}
+	ctx := a.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tabID := tab.id
+	go func() {
+		tun, err := a.acquirePreviewTunnel(ctx, hostID, chatID, tabID, target)
+		if err != nil {
+			a.submit(func() {
+				if !a.browserTabOpen(tab) {
+					return
+				}
+				tab.loading = false
+				tab.err = err.Error()
+				a.showPanelForChat(chatID, inspectorBrowser)
+			})
+			return
+		}
+		local := previewURLFor(rawURL, tun.localPort)
+		a.submit(func() {
+			if !a.browserTabOpen(tab) {
+				a.releasePreviewTunnel(chatID, tabID)
+				return
+			}
+			tab.previewKey = tun.key
+			if chatID == a.activeChatID {
+				a.browser.address = local
+			}
+			a.browserLoadTab(tab, local)
+			a.showPanelForChat(chatID, inspectorBrowser)
+		})
+	}()
+}
+
+// previewURLFor is rawURL with its loopback address replaced by the local
+// listener, so the path, query and fragment survive the tunnel.
+func previewURLFor(rawURL string, localPort int) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort))
+	return u.String()
+}
+
 // previewTunnelOpenTimeout bounds one preview connection's tunnel open.
 const previewTunnelOpenTimeout = 10 * time.Second
 

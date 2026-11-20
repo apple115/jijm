@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -414,4 +415,87 @@ func TestPreviewTunnelFallsBackWhenPortBusy(t *testing.T) {
 		t.Fatalf("fallback listener refuses connections: %v", err)
 	}
 	conn.Close()
+}
+
+// previewOpenApp is ready to open remote previews: one remote chat on a
+// connected, tunnel-capable host, a fake Browser pane and a posted-work
+// queue.
+func previewOpenApp(t *testing.T, transport *previewDialTransport) (*App, *chatState, *fakeBrowserPane, chan func()) {
+	t.Helper()
+	a, hostID := previewTunnelApp(t, transport)
+	chat := a.active()
+	chat.meta.HostID = hostID
+	chat.meta.Host = "workspace"
+	link := &remoteChatLink{app: a, chatID: chat.meta.ID, state: remoteChatOnline}
+	link.hostHello.Store(true)
+	link.hostAPI.Store(int64(host.HostAPIVersion))
+	a.remoteChats = map[string]*remoteChatLink{hostID: link}
+	pane := &fakeBrowserPane{}
+	a.browser.newPane = func() (browserPane, error) { return pane, nil }
+	posted := make(chan func(), 16)
+	a.post = func(fn func()) { posted <- fn }
+	return a, chat, pane, posted
+}
+
+func TestOpenRemotePreviewOpensLocalBrowserTab(t *testing.T) {
+	a, chat, pane, posted := previewOpenApp(t, &previewDialTransport{target: "127.0.0.1:1"})
+	a.openRemotePreview(chat.meta.ID, "http://localhost:5173/app?q=1")
+	nextPost(t, posted)
+
+	if a.inspector.tab != inspectorBrowser {
+		t.Fatalf("inspector tab = %v, want Browser", a.inspector.tab)
+	}
+	tab := a.browserActiveTabFor(chat.meta.ID)
+	if tab == nil || tab.previewKey == "" {
+		t.Fatalf("tab %+v has no preview key", tab)
+	}
+	loaded := pane.loadedURLs()
+	if len(loaded) != 1 {
+		t.Fatalf("loaded %q, want one URL", loaded)
+	}
+	parsed, err := url.Parse(loaded[0])
+	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" {
+		t.Fatalf("loaded %q, want http://127.0.0.1:<port>", loaded[0])
+	}
+	if parsed.Path != "/app" || parsed.RawQuery != "q=1" {
+		t.Fatalf("loaded %q lost path or query", loaded[0])
+	}
+	if parsed.Port() == "" {
+		t.Fatalf("loaded %q has no local port", loaded[0])
+	}
+	if a.browser.address != loaded[0] {
+		t.Fatalf("address bar = %q, want %q", a.browser.address, loaded[0])
+	}
+
+	// The page committing its URL is what fills tab.url.
+	pane.didNavigate(loaded[0])
+	nextPost(t, posted)
+	if tab.url != loaded[0] {
+		t.Fatalf("tab url = %q, want %q", tab.url, loaded[0])
+	}
+
+	// Closing the tab releases the listener.
+	a.closeBrowserTabFor(chat.meta.ID, tab)
+	conn, err := net.DialTimeout("tcp", parsed.Host, time.Second)
+	if err == nil {
+		conn.Close()
+		t.Fatal("the listener stayed open after its tab closed")
+	}
+}
+
+func TestStopClosesPreviewTunnels(t *testing.T) {
+	// No host manager: Stop waits for its workers, and this test only owns
+	// the listener lifecycle.
+	a := New("")
+	t.Cleanup(a.closePreviewTunnels)
+	tun, err := a.acquirePreviewTunnel(context.Background(), "host01", "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	a.Stop()
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(tun.localPort), time.Second)
+	if err == nil {
+		conn.Close()
+		t.Fatal("App.Stop left a preview listener open")
+	}
 }
