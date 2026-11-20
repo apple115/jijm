@@ -14,6 +14,8 @@ import (
 
 	"jijm/internal/claude"
 	"jijm/internal/hc"
+	"jijm/internal/host"
+	"jijm/internal/review"
 )
 
 func TestRemoteCapabilityAudit(t *testing.T) {
@@ -401,6 +403,11 @@ func auditSkillsApply(t *testing.T) auditResult {
 	case <-time.After(250 * time.Millisecond):
 	}
 	remoteNoSidecar := f.remote.orch == nil
+	f.selectChat(f.remote)
+	f.app.openCapabilities("skills")
+	remotePanel := f.app.capabilities
+	remoteHostBacked := remotePanel.remote && !remotePanel.unsupported && remotePanel.err == "host 未连接" &&
+		remotePanel.revision == ""
 	okLocal := localStarted
 	if !okLocal {
 		t.Errorf("local Skills path did not start its sidecar")
@@ -408,14 +415,18 @@ func auditSkillsApply(t *testing.T) auditResult {
 	if !remoteNoSidecar {
 		t.Errorf("remote Skills path left a local sidecar attached")
 	}
+	if !remoteHostBacked {
+		t.Errorf("remote Skills panel did not read the host: %+v", remotePanel)
+	}
 	remoteStatus := auditUnsupported
-	if !remoteNoSidecar {
-		remoteStatus = auditSupported
+	if remoteNoSidecar && remoteHostBacked {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
 		local:  auditStatus(okLocal),
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("panel rendered in both chats; startChatOrchestrator local called startSidecar=%v, remote called startSidecar=false remote.orch=%v; no host Skills/MCP RPC is reached",
+		evidence: fmt.Sprintf("panel rendered in both chats; remote panel is host-backed: remote=%v unsupported=%v offline error=%q empty revision=%v; startChatOrchestrator local called startSidecar=%v, remote called startSidecar=false remote.orch=%v; the host chat.capabilities RPC needs a live link",
+			remotePanel.remote, remotePanel.unsupported, remotePanel.err, remotePanel.revision == "",
 			localStarted, f.remote.orch),
 	}
 }
@@ -443,17 +454,20 @@ func auditMCPManage(t *testing.T) auditResult {
 	f.app.requestMCP(f.remote, "apply", "")
 	time.Sleep(100 * time.Millisecond)
 	_, _, _, _, _, remoteMCP := localSession.counts()
-	if remoteMCP != 1 {
-		t.Errorf("remote requestMCP reached the unrelated local session: %d", remoteMCP)
+	remoteRuntime := f.app.capabilityRuntimeFor(f.remote)
+	remoteHostBacked := remoteMCP == 1 && f.remote.orch == nil && remoteRuntime.err == "host 未连接"
+	if !remoteHostBacked {
+		t.Errorf("remote MCP path: local session calls=%d remote.orch=%v runtime.err=%q", remoteMCP, f.remote.orch, remoteRuntime.err)
 	}
-	if f.remote.orch != nil {
-		t.Errorf("remote MCP path started a local sidecar")
+	remoteStatus := auditUnsupported
+	if remoteHostBacked {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
 		local:  auditSupported,
-		remote: auditUnsupported,
-		evidence: fmt.Sprintf("panel rendered in both chats; requestMCP(apply) local sidecar mcp calls=%d, remote sidecar=nil and the same local session calls stayed=%d",
-			remoteMCP, remoteMCP),
+		remote: remoteStatus,
+		evidence: fmt.Sprintf("panel rendered in both chats; requestMCP(apply) local sidecar mcp calls=%d, remote sidecar=nil, remote capability runtime error=%q and the local session stayed at %d calls; the host chat.capabilities MCP action needs a live link",
+			remoteMCP, remoteRuntime.err, remoteMCP),
 	}
 }
 
@@ -465,15 +479,15 @@ func auditDiffPreview(t *testing.T) auditResult {
 	}
 	f.selectChat(f.remote)
 	beforeNotices := len(f.app.notices)
-	f.app.openRemoteChatFile(remoteOrigin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
+	f.app.openChatFile(remoteOrigin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	refusedText := ""
 	for _, n := range f.app.notices[beforeNotices:] {
-		if n.isErr && strings.Contains(strings.ToLower(n.text), "diff") {
+		if n.isErr && strings.Contains(n.text, "host 离线") {
 			refusedText = n.text
 			break
 		}
 	}
-	refused := refusedText != ""
+	refused := refusedText != "" && f.app.files.req.diff == nil
 
 	f.selectChat(f.local)
 	localOrigin := f.app.chatFileOriginFor(f.local)
@@ -483,16 +497,16 @@ func auditDiffPreview(t *testing.T) auditResult {
 	f.app.openChatFile(localOrigin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{workspace: true})
 	localDiff := f.app.files.req.diff != nil
 	if !refused || !localDiff {
-		t.Errorf("diff evidence: remote refused=%v local diff request=%v", refused, localDiff)
+		t.Errorf("diff evidence: remote offline diff notice=%q local diff request=%v", refusedText, localDiff)
 	}
 	remoteStatus := auditUnsupported
-	if !refused {
-		remoteStatus = auditSupported
+	if refused {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
 		local:  auditStatus(localDiff),
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("remote openRemoteChatFile error notice=%q; local openChatFile installed files.request.diff=%v",
+		evidence: fmt.Sprintf("remote diff with no link said %q and installed no local diff; local openChatFile installed files.request.diff=%v; a live remote tool patch and workspace diff are read through the host link in TestParityAppRemoteToolPatchDiffOpens and TestParityAppRemoteWorkspaceDiffReadsHostGit; a dirty Files draft still refuses a workspace diff, and commit/range review still has no git.review RPC",
 			refusedText, localDiff),
 	}
 }
@@ -776,25 +790,28 @@ func auditAtFileSearch(t *testing.T) auditResult {
 	f.selectChat(f.remote)
 	f.app.draft = ""
 	f.app.refreshComposerFiles(f.remote, "@", 1, 1, true)
-	if !auditWaitFilesExec(t, rpc2, 1) {
-		t.Fatalf("remote @ search did not issue a files RPC")
-	}
-	remoteCount, remoteSpecs := rpc2.count()
+	remoteCount, _ := rpc2.count()
 	remoteTarget, ok := f.app.composerFileTarget(f.remote)
 	if !ok {
 		t.Fatalf("remote @ search has no target")
 	}
+	remoteState := f.remote.composer.files
+	remoteHostSearch := isRemoteFilesTarget(remoteTarget) && remoteCount == 0 &&
+		!remoteState.loading && remoteState.err == "host 未连接，无法检索文件"
 	remoteFilesActive := f.app.remoteFilesActive()
-	usesLocalRPC := remoteCount > 0 && !isRemoteFilesTarget(remoteTarget)
-	if !usesLocalRPC || !remoteFilesActive {
-		t.Errorf("@ file search: local specs=%d remote specs=%d remoteTarget=%+v remoteFilesActive=%v",
-			localCount, remoteCount, remoteTarget, remoteFilesActive)
+	if !remoteHostSearch {
+		t.Errorf("@ file search: remote execs=%d target=%+v state=%+v remoteFilesActive=%v",
+			remoteCount, remoteTarget, remoteState, remoteFilesActive)
+	}
+	remoteStatus := auditUnsupported
+	if remoteHostSearch {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
 		local:  auditSupported,
-		remote: auditUnsupported,
-		evidence: fmt.Sprintf("local @ search filesRPC execs=%d on=%q; remote @ search filesRPC execs=%d on=%q root=%q (local RPC, not the host link); remoteFilesActive=%v",
-			localCount, localSpecs[0].On, remoteCount, remoteSpecs[0].On, remoteTarget.root, remoteFilesActive),
+		remote: remoteStatus,
+		evidence: fmt.Sprintf("local @ search filesRPC execs=%d on=%q; remote @ search routes to host files.search, issued 0 machine.exec calls here, and with no link the composer said %q (target root=%q); remoteFilesActive=%v; live host search proven by TestParityAppRemoteComposerSearchCallsHostFilesSearch",
+			localCount, localSpecs[0].On, remoteState.err, remoteTarget.root, remoteFilesActive),
 	}
 }
 
@@ -1081,8 +1098,12 @@ func auditBotInterrupt(t *testing.T) auditResult {
 	f.remote.meta.Role = ChatRoleWork
 	f.remote.meta.BotID = scope.BotID
 	f.app.runs = []Run{{ID: "run-audit", ChatID: auditRemoteChatID, State: "live"}}
+	remoteSession := &auditSession{}
+	f.remote.orch = remoteSession
 	_, remoteErr := f.app.botToolChatInterrupt(scope, raw)
-	remoteBlocked := remoteErr != nil && strings.Contains(remoteErr.Error(), "runs on another host")
+	remoteBlocked := remoteErr != nil && strings.Contains(remoteErr.Error(), "host 未连接，无法中断")
+	remoteUntouched := remoteSession.interrupts == 0
+	f.remote.orch = nil
 
 	localScope := botToolScope{BotID: "bot-audit", ProjectID: auditLocalProjID, BotChatID: "botchat"}
 	localRaw, _ := json.Marshal(map[string]string{"chat_id": auditLocalChatID})
@@ -1103,14 +1124,20 @@ func auditBotInterrupt(t *testing.T) auditResult {
 		time.Sleep(5 * time.Millisecond)
 	}
 	localOK := localErr == nil && localSession.interrupts > 0
-	remoteOK := remoteBlocked
+	remoteOK := remoteBlocked && remoteUntouched
 	if !localOK || !remoteOK {
-		t.Errorf("bot interrupt: local err=%v interrupts=%d; remote err=%v", localErr, localSession.interrupts, remoteErr)
+		t.Errorf("bot interrupt: local err=%v interrupts=%d; remote err=%v remoteInterrupts=%d",
+			localErr, localSession.interrupts, remoteErr, remoteSession.interrupts)
+	}
+	remoteStatus := auditUnsupported
+	if remoteOK {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditUnsupported,
-		evidence: fmt.Sprintf("botToolChatInterrupt local err=%v interrupts=%d; remote err=%q", localErr, localSession.interrupts, fmt.Sprint(remoteErr)),
+		local:  auditStatus(localOK),
+		remote: remoteStatus,
+		evidence: fmt.Sprintf("botToolChatInterrupt local err=%v interrupts=%d; remote without a link sent no local interrupt and answered %q; chat.interrupt over a live link is proven by TestParityAppBotInterruptRemoteReachesHost",
+			localErr, localSession.interrupts, fmt.Sprint(remoteErr)),
 	}
 }
 
@@ -1127,16 +1154,28 @@ func auditReview(t *testing.T) auditResult {
 	remoteTT := f.render(f.remote, func() { f.app.git.open = false })
 	remoteInfo, remoteFound := remoteTT.Access("rail review")
 	localEvidence := localFound && !localInfo.Disabled && localAvailable && localOK
-	remoteEvidence := remoteFound && remoteInfo.Disabled && !remoteAvailable && !remoteOK && strings.Contains(remoteTip, "无法审查")
-	if !localEvidence || !remoteEvidence {
-		t.Errorf("review: local can=%v available=%v found=%v disabled=%v tip=%q; remote can=%v available=%v found=%v disabled=%v tip=%q",
+	remoteEvidence := remoteFound && remoteInfo.Disabled && !remoteAvailable && !remoteOK &&
+		strings.Contains(remoteTip, "host 离线")
+	gitHost, files, _ := remoteReviewTestHost(t)
+	commitRequest := remoteReviewTestRequest(review.Commit)
+	commitRequest.Commit = "abc123"
+	_, commitErr := captureRemoteGitReview(context.Background(), gitHost, files,
+		host.ProjectRef{ProjectID: "proj", Machine: "host"}, "/host/work", "/host/work", commitRequest)
+	commitUnsupported := commitErr != nil && strings.Contains(commitErr.Error(), "git.review")
+	if !localEvidence || !remoteEvidence || !commitUnsupported {
+		t.Errorf("review: local can=%v available=%v found=%v disabled=%v tip=%q; remote can=%v available=%v found=%v disabled=%v tip=%q; commit err=%v",
 			localOK, localAvailable, localFound, localInfo.Disabled, localTip,
-			remoteOK, remoteAvailable, remoteFound, remoteInfo.Disabled, remoteTip)
+			remoteOK, remoteAvailable, remoteFound, remoteInfo.Disabled, remoteTip, commitErr)
+	}
+	remoteStatus := auditUnsupported
+	if remoteEvidence && commitUnsupported {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
-		local:    auditStatus(localEvidence),
-		remote:   auditUnsupported,
-		evidence: fmt.Sprintf("local gitCanReview=%v rail enabled=%v; remote gitCanReview=%v rail disabled=%v tooltip=%q", localOK, localAvailable, remoteOK, remoteInfo.Disabled, remoteTip),
+		local:  auditStatus(localEvidence),
+		remote: remoteStatus,
+		evidence: fmt.Sprintf("local gitCanReview=%v rail enabled=%v; remote offline gitCanReview=%v rail disabled=%v tooltip=%q; commit/range still unsupported because the host has no git.review RPC (capture error %q); a live host builds the workspace/staged snapshot from git.status/git.diff/files (TestParityAppRemoteReviewCaptureWiring)",
+			localOK, localAvailable, remoteOK, remoteInfo.Disabled, remoteTip, commitErr),
 	}
 }
 
@@ -1186,22 +1225,33 @@ func auditHeaderRestart(t *testing.T) auditResult {
 	f.app.forceRestartChatOrchestrator(f.remote)
 	select {
 	case <-started:
-		remoteStarted := true
-		t.Errorf("remote restart started a local sidecar=%v", remoteStarted)
+		t.Errorf("remote restart started a local sidecar")
 	case <-time.After(250 * time.Millisecond):
+	}
+	remoteRestartNotice := ""
+	for _, n := range f.app.notices {
+		if n.isErr && strings.Contains(n.text, "无法重启远端编排器：host 未连接") {
+			remoteRestartNotice = n.text
+		}
 	}
 	localTT := f.render(f.local, nil)
 	_, localButton := localTT.Access("restart orchestrator")
 	remoteTT := f.render(f.remote, nil)
 	_, remoteButton := remoteTT.Access("restart orchestrator")
 	localOK := localButton && localStarted
-	remoteOK := remoteButton && f.remote.orch == nil
+	remoteOK := remoteButton && f.remote.orch == nil && remoteRestartNotice != ""
 	if !localOK || !remoteOK {
-		t.Errorf("header restart: local button=%v started=%v; remote button=%v orch=%v", localButton, localStarted, remoteButton, f.remote.orch)
+		t.Errorf("header restart: local button=%v started=%v; remote button=%v orch=%v notice=%q",
+			localButton, localStarted, remoteButton, f.remote.orch, remoteRestartNotice)
+	}
+	remoteStatus := auditUnsupported
+	if remoteOK {
+		remoteStatus = auditNeedsHost
 	}
 	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditUnsupported,
-		evidence: fmt.Sprintf("header restart rendered local=%v remote=%v; forceRestart local started sidecar=%v, remote left orch=%v and made no host call", localButton, remoteButton, localStarted, f.remote.orch),
+		local:  auditStatus(localOK),
+		remote: remoteStatus,
+		evidence: fmt.Sprintf("header restart rendered local=%v remote=%v; forceRestart local started sidecar=%v, remote left orch=%v and said %q; chat.restart over a live link is proven by TestRemoteChatRestartCrossesTheHost",
+			localButton, remoteButton, localStarted, f.remote.orch, remoteRestartNotice),
 	}
 }

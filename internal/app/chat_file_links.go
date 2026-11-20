@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
+	"jijm/internal/host"
 )
 
 const chatFileLimit = 64
@@ -567,19 +569,10 @@ func (a *App) openChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFil
 	a.beginFilesNavigation(req)
 }
 
-// openRemoteChatFile opens one reference in the host project's Files tab.
-// The reference must resolve inside the project path and the chat's live
-// link must be the panel's source; neither a local read nor machine.exec is
-// ever a fallback.
 func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *chatFileDiffRequest) {
 	chat := a.active()
 	if chat == nil || chat.meta.ID != origin.chatID {
 		return
-	}
-	if diff != nil {
-		// The host protocol has no diff preview yet. Say so and open the
-		// file itself; this machine's git is never read for a remote chat.
-		a.notify("远端暂不支持 diff 预览", true)
 	}
 	if !chatFilePath(ref.path) {
 		return
@@ -604,6 +597,10 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 	panelPath := filepath.Join(target.root, filepath.FromSlash(rel))
 	a.git.open, a.inspector.tab = true, inspectorFiles
 	a.stopTerminal()
+	if diff != nil {
+		a.beginRemoteChatFileDiff(panelTarget, target, panelPath, ref.line, p.Path, rel, diff)
+		return
+	}
 	w := &a.files.workspace
 	if ref.dir || strings.HasSuffix(ref.path, "/") {
 		a.beginFilesRequest(target, panelPath, "")
@@ -615,6 +612,65 @@ func (a *App) openRemoteChatFile(origin chatFileOrigin, ref chatFileRef, diff *c
 		return
 	}
 	a.beginFilesRequestAt(target, "", panelPath, ref.line)
+}
+
+func (a *App) beginRemoteChatFileDiff(panel remotePanelTarget, target filesTarget, panelPath string, line int, projectRoot, rel string, diff *chatFileDiffRequest) {
+	req := filesRequest{target: target, file: panelPath, line: line, diff: diff}
+	if !diff.workspace {
+		a.beginFilesNavigation(req)
+		return
+	}
+	if !a.filesRequestValid(req) {
+		return
+	}
+	if a.files.workspace.dirty() || a.files.workspace.saving {
+		a.notify("请先保存或放弃当前文件改动，再查看工作区差异", true)
+		return
+	}
+	gitHost := a.remoteHost(panel).Git()
+	ref := host.ProjectRef{ProjectID: panel.projectID, Machine: panel.host}
+	seq := a.prepareRemoteChatDiffNavigation(req)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gitLoadTimeout)
+		defer cancel()
+		res := fetchRemoteChatFileWorkspaceDiff(ctx, gitHost, ref, projectRoot, rel)
+		data := filesData{file: panelPath, diff: &chatFileDiffData{
+			patch: res.patch, added: res.added, deleted: res.deleted, counted: res.counted,
+		}}
+		data.err = res.err
+		a.submit(func() { a.applyFilesResult(seq, data) })
+	}()
+}
+
+func (a *App) prepareRemoteChatDiffNavigation(req filesRequest) int {
+	target, file := req.target, req.file
+	a.files.gitFile = nil
+	a.files.notice = ""
+	a.files.workspace.searchSeq++
+	a.files.workspace.searched, a.files.workspace.searching = false, false
+	if a.files.req.target != target {
+		a.files.navigation = filesData{}
+		a.files.workspace.hits = nil
+		a.files.workspace.limited, a.files.workspace.skipped = false, 0
+		a.files.workspace.selected, a.files.workspace.resultRow = -1, -1
+		a.files.workspace.query = ""
+	}
+	a.files.workspace.document = filesDocument{}
+	a.files.workspace.markdownSource = req.line > 0
+	a.files.workspace.markdownAnchor, a.files.workspace.markdownAnchorVersion = "", 0
+	a.files.workspace.saveErr = ""
+	a.files.workspace.next = nil
+	a.files.selected, a.files.scrollTop = -1, true
+	a.files.seq++
+	a.files.loading = true
+	if a.files.req.target != target {
+		a.files.data = filesData{}
+	}
+	req.seq = a.files.seq
+	a.files.req = req
+	a.files.pending = nil
+	a.files.workspace.jumpPath, a.files.workspace.jumpLine = file, req.line
+	return req.seq
 }
 
 // A chat switch invalidates pending reads and pending dirty-document actions.

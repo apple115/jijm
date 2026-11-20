@@ -1311,7 +1311,7 @@ func (a *App) gitPanelHeader(c *ui.Context) {
 			}
 			if !a.gitCanWrite() {
 				a.remoteReadOnlyBadge(c, "git remote read-only",
-					"远端 host 当前只提供读取；暂存、提交、推送与 Review 在这里不可用")
+					"远端 host 未开放写入；暂存、提交与推送在这里不可用")
 			} else if width >= 240 {
 				// The default 380 DIP pane has room for the totals; a narrow
 				// pane keeps the branch and Review instead of clipping both.
@@ -1348,9 +1348,6 @@ func gitStatCounts(text string) (add, del string) {
 	return m[2], m[3]
 }
 
-// gitReviewHeaderButton is the header's one filled action. It hides while
-// the review page is open, where the rail and the page's own return action
-// take over, and on a paired host, whose panel has no snapshot to review.
 func (a *App) gitReviewHeaderButton(c *ui.Context) {
 	if a.git.review.open || !a.gitCanReview() {
 		return

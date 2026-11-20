@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"jijm/internal/claude"
+	"jijm/internal/host"
 )
 
 const (
@@ -764,6 +765,10 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 	if c == nil || a.runCtx == nil || a.stopping {
 		return
 	}
+	if a.chatIsRemote(c) {
+		a.restartRemoteChatOrchestrator(c)
+		return
+	}
 	a.disarmTurnWatchdog(c)
 	old := c.orch
 	// An executor turn the old sidecar accepted is being interrupted by the
@@ -798,8 +803,17 @@ func (a *App) forceRestartChatOrchestrator(c *chatState) {
 // one. The session id is reused, so the conversation continues, and the
 // generation bump suppresses the old sidecar's exit notice.
 func (a *App) restartChatOrchestrator(c *chatState) {
-	if c == nil || a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting ||
-		a.chatIsRemote(c) {
+	if c == nil {
+		return
+	}
+	if a.chatIsRemote(c) {
+		if a.runCtx == nil || a.stopping {
+			return
+		}
+		a.restartRemoteChatOrchestrator(c)
+		return
+	}
+	if a.runCtx == nil || a.stopping || c.orchWorking || c.orchStarting {
 		return
 	}
 	// The sidecar still has turns in its input queue. Restarting here would
@@ -2401,4 +2415,41 @@ func writeSettings() {
 // removing their temporary config directory; the app never waits.
 func waitSettings() {
 	settingsPending.Wait()
+}
+
+func (a *App) restartRemoteChatOrchestrator(c *chatState) {
+	if c == nil || a.stopping {
+		return
+	}
+	l, why := remoteChatSession{app: a, chat: c}.link()
+	if l == nil {
+		a.notify("无法重启远端编排器："+why, true)
+		return
+	}
+	if !l.HelloSeen() {
+		a.notify("无法重启远端编排器：host 未连接", true)
+		return
+	}
+	h := host.NewRemoteHost(c.meta.HostID, l, l.Caps())
+	if !h.ChatControl().CanRestart() {
+		a.notify(remoteChatRestartUnsupported, true)
+		return
+	}
+	chatID := c.meta.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteCapabilityTimeout)
+		defer cancel()
+		err := h.ChatControl().Restart(ctx, chatID)
+		a.submit(func() {
+			if err != nil {
+				text := remoteCapabilityError(err)
+				if strings.HasPrefix(text, remoteCapabilitiesUnsupported) {
+					text = remoteChatRestartUnsupported
+				}
+				a.notify("重启远端编排器失败："+text, true)
+				return
+			}
+			a.notify("已请求 host 重启编排器", false)
+		})
+	}()
 }

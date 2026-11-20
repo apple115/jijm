@@ -58,6 +58,11 @@ func (a *App) syncCapabilityPanel() {
 	}
 	m := &a.capabilities
 	if m.open && m.chatID == chat.meta.ID && m.scope == a.capabilityScopeFor(chat) {
+		if m.remote && m.err == "host 未连接" && !m.loading && !m.saving {
+			if l, _ := (remoteChatSession{app: a, chat: chat}).link(); l != nil && l.HelloSeen() {
+				a.loadCapabilities()
+			}
+		}
 		return
 	}
 	a.openCapabilities(m.tab)
@@ -92,16 +97,16 @@ func (a *App) capabilityHeader(c *ui.Context, chat *chatState) {
 			importBtn.Children(func() {
 				ui.Text(c, "导入").FontSize(textSize(textInterface, -1)).TextColor(t.TextMuted)
 			})
-			if m.loading || m.saving {
+			if m.loading || m.saving || m.unsupported {
 				importBtn.Disabled(true).Opacity(0.4)
 			} else if importBtn.Hovered() {
 				importBtn.Background(t.SurfaceHover)
 			}
-			if importBtn.Clicked() && !m.loading && !m.saving {
+			if importBtn.Clicked() && !m.loading && !m.saving && !m.unsupported {
 				a.browseCapabilityPath(true)
 			}
 		} else {
-			iconButton(c, iconPlus, "add managed mcp", "添加 MCP 配置（默认禁用）", m.loading || m.saving, func() { a.openMCPEditor("") })
+			iconButton(c, iconPlus, "add managed mcp", "添加 MCP 配置（默认禁用）", m.loading || m.saving || m.unsupported, func() { a.openMCPEditor("") })
 		}
 	})
 }
@@ -221,6 +226,10 @@ func (a *App) capabilityWideView(c *ui.Context, chat *chatState) {
 		hairline(c, t.Border, true)
 		ui.Scroll(c).Grow(1).MinWidth(0).AlignSelf(ui.Stretch).Children(func() {
 			ui.Column(c).FillWidth().Gap(8).Padding(14, 15, 0, 15).Children(func() {
+				if m.skillEditor {
+					a.skillImportView(c)
+					return
+				}
 				if m.editor {
 					a.mcpEditorView(c)
 					return
@@ -239,6 +248,10 @@ func (a *App) capabilityNarrowView(c *ui.Context, chat *chatState) {
 	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 		a.capabilitySegments(c)
 		switch {
+		case m.skillEditor:
+			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Padding(4, 8).Children(func() { a.skillImportView(c) })
+			})
 		case m.editor:
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().Padding(4, 8).Children(func() { a.mcpEditorView(c) })
@@ -423,20 +436,20 @@ func (a *App) capabilityImportRow(c *ui.Context) {
 	t := c.Theme()
 	row := ui.ButtonBase(c).FillWidth().Justify(ui.Start).Gap(6).Padding(0, 6).Height(26).Radius(4).
 		Label("import managed skill from list").Tooltip(capabilityImportTip).
-		Disabled(m.loading || m.saving)
+		Disabled(m.loading || m.saving || m.unsupported)
 	row.Children(func() {
 		ui.Text(c, "+ 导入 Skill").FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted)
 	})
-	if row.Hovered() && !m.loading && !m.saving {
+	if row.Hovered() && !m.loading && !m.saving && !m.unsupported {
 		row.Background(t.SurfaceHover)
 	}
-	if row.Clicked() {
+	if row.Clicked() && !m.loading && !m.saving && !m.unsupported {
 		a.browseCapabilityPath(true)
 	}
 }
 
 func (a *App) skillAvailability(chat *chatState, skill managedSkill) string {
-	if chat == nil || chat.orch == nil {
+	if chat == nil || (chat.orch == nil && !a.chatIsRemote(chat)) {
 		if !skill.Enabled {
 			return "disabled"
 		}
@@ -464,7 +477,7 @@ func (a *App) skillAvailability(chat *chatState, skill managedSkill) string {
 }
 
 func (a *App) managedMCPStatus(chat *chatState, server managedMCP) (string, string, string) {
-	if chat == nil || chat.orch == nil {
+	if chat == nil || (chat.orch == nil && !a.chatIsRemote(chat)) {
 		if !server.Enabled {
 			return "disabled", "—", ""
 		}
@@ -505,12 +518,12 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		capabilityData(c, iconPrompt, "SDK command", "/"+managedSkillCommand(skill))
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			enabled := skill.Enabled
-			if ui.Switch(c, &enabled).Label("enable managed skill").Disabled(m.saving || m.loading).Tooltip("启用 Skill，空闲时应用到当前会话").Changed() {
+			if ui.Switch(c, &enabled).Label("enable managed skill").Disabled(m.saving || m.loading || m.unsupported).Tooltip("启用 Skill，空闲时应用到当前会话").Changed() {
 				a.toggleManagedSkill(skill.ID)
 			}
 			ui.Icon(c, iconLock).FontSize(13).Tooltip("指令快照：不导入脚本、hooks、MCP 或额外工具权限；Bash 仅 hc")
 			ui.Spacer(c)
-			iconButton(c, iconTrash, "remove managed capability", "移除 jijm 快照，保留原目录", m.saving || m.loading, a.removeManagedCapability)
+			iconButton(c, iconTrash, "remove managed capability", "移除 jijm 快照，保留原目录", m.saving || m.loading || m.unsupported, a.removeManagedCapability)
 		})
 		ui.Text(c, skill.Description).FontSize(textSize(textInterface, 0)).Padding(8, 0)
 		doc := skill.Document
@@ -542,13 +555,13 @@ func (a *App) capabilityDetail(c *ui.Context, chat *chatState) {
 		}
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			enabled := server.Enabled
-			if ui.Switch(c, &enabled).Label("enable managed mcp").Disabled(m.saving || m.loading).Tooltip("连接 / 断开 MCP；stdio 会运行所选程序，不授权工具调用").Changed() {
+			if ui.Switch(c, &enabled).Label("enable managed mcp").Disabled(m.saving || m.loading || m.unsupported).Tooltip("连接 / 断开 MCP；stdio 会运行所选程序，不授权工具调用").Changed() {
 				a.toggleManagedMCP(server.Name)
 			}
 			ui.Spacer(c)
-			iconButton(c, iconPencil, "edit managed mcp", "编辑配置 / 凭据", m.saving || m.loading, func() { a.openMCPEditor(server.Name) })
-			iconButton(c, iconRefresh, "reconnect managed mcp", "重连已启用 MCP", !server.Enabled || chat == nil || chat.orch == nil || a.capabilityRuntimeFor(chat).pending, func() { a.requestMCP(chat, "reconnect", server.Name) })
-			iconButton(c, iconTrash, "remove managed capability", "删除配置并断开连接", m.saving || m.loading, a.removeManagedCapability)
+			iconButton(c, iconPencil, "edit managed mcp", "编辑配置 / 凭据", m.saving || m.loading || m.unsupported, func() { a.openMCPEditor(server.Name) })
+			iconButton(c, iconRefresh, "reconnect managed mcp", "重连已启用 MCP", !server.Enabled || chat == nil || (chat.orch == nil && !a.chatIsRemote(chat)) || a.capabilityRuntimeFor(chat).pending, func() { a.requestMCP(chat, "reconnect", server.Name) })
+			iconButton(c, iconTrash, "remove managed capability", "删除配置并断开连接", m.saving || m.loading || m.unsupported, a.removeManagedCapability)
 		})
 		return
 	}
@@ -627,7 +640,7 @@ func (a *App) mcpEditorView(c *ui.Context) {
 		if m.transport == "stdio" {
 			ui.Row(c).Gap(6).Children(func() {
 				ui.TextInput(c, &m.command).ReadOnly(true).Label("MCP executable").Placeholder("executable").Grow(1)
-				iconButton(c, iconFolder, "browse MCP executable", "选择本机可执行文件", m.loading || m.saving, func() { a.browseCapabilityPath(false) })
+				iconButton(c, iconFolder, "browse MCP executable", "选择本机可执行文件", m.loading || m.saving || a.chatIsRemote(a.chatByID(m.chatID)), func() { a.browseCapabilityPath(false) })
 			})
 			ui.TextArea(c, &m.args).Label("MCP arguments").Placeholder("args (one per line)").FillWidth().Height(90)
 		} else {
@@ -652,4 +665,33 @@ func (a *App) mcpEditorView(c *ui.Context) {
 			iconButton(c, iconCheck, "save MCP config", "保存配置（新配置默认禁用）", m.loading || m.saving, a.saveMCPEditor)
 		})
 	})
+}
+
+func (a *App) skillImportView(c *ui.Context) {
+	m := &a.capabilities
+	ui.Column(c).Gap(8).Children(func() {
+		ui.Text(c, "从 host 导入 Skill").FontSize(textSize(textInterface, 2)).FontWeight(600)
+		ui.Text(c, "填写 host 上包含 SKILL.md 的绝对路径；该目录必须位于当前项目内。").
+			FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).FillWidth()
+		ui.TextInput(c, &m.skillDir).Label("skill directory on host").Placeholder(m.scope.Path + "/skills/name").FillWidth()
+		ui.Row(c).Gap(6).Justify(ui.End).Children(func() {
+			iconButton(c, iconEsc, "cancel skill import", "取消", m.loading, func() { m.skillEditor = false })
+			iconButton(c, iconCheck, "import skill on host", "导入并启用", m.loading, a.saveRemoteSkillImport)
+		})
+	})
+}
+
+func (a *App) saveRemoteSkillImport() {
+	m := &a.capabilities
+	chat := a.chatByID(m.chatID)
+	if chat == nil || !a.chatIsRemote(chat) {
+		m.skillEditor = false
+		return
+	}
+	dir := strings.TrimSpace(m.skillDir)
+	if dir == "" {
+		m.err = "请输入 host 上的 Skill 目录"
+		return
+	}
+	a.browseRemoteSkill(chat, dir)
 }

@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 )
 
 // Link is the request side of a live host connection. The app's remote chat
@@ -300,4 +301,154 @@ func (g remoteGit) WorktreeDiff(ctx context.Context, project ProjectRef, repo st
 	var result FileDiffResult
 	err := g.call(ctx, "git.worktree", params, &result)
 	return result, err
+}
+
+func (h *RemoteHost) Capabilities() CapabilityControl { return remoteCapabilities{host: h} }
+
+func (h *RemoteHost) ChatControl() ChatControl { return remoteChatControl{host: h} }
+
+func (h *RemoteHost) Search() FileSearch { return remoteFileSearch{host: h} }
+
+type remoteCapabilities struct {
+	host *RemoteHost
+}
+
+func (c remoteCapabilities) CanManage() bool {
+	return c.host != nil && c.host.caps.HasCapabilities()
+}
+
+func (c remoteCapabilities) Load(ctx context.Context, chatID string) (CapabilitySnapshot, error) {
+	if !c.CanManage() {
+		return CapabilitySnapshot{}, ErrOutdated
+	}
+	var result CapabilitySnapshot
+	if err := c.host.call(ctx, "chat.capabilities", map[string]any{"chat_id": chatID}, &result); err != nil {
+		return CapabilitySnapshot{}, capabilityWireError(err)
+	}
+	return nonNilCapabilitySnapshot(result), nil
+}
+
+func (c remoteCapabilities) Save(ctx context.Context, chatID string, save CapabilitySave) (CapabilitySnapshot, error) {
+	if !c.CanManage() {
+		return CapabilitySnapshot{}, ErrOutdated
+	}
+	params := map[string]any{
+		"chat_id":  chatID,
+		"revision": save.Revision,
+		"skills":   nonNilManagedSkills(save.Skills),
+		"mcp":      nonNilManagedMCP(save.MCP),
+	}
+	var result CapabilitySnapshot
+	if err := c.host.call(ctx, "chat.capabilities.save", params, &result); err != nil {
+		return CapabilitySnapshot{}, capabilityWireError(err)
+	}
+	return nonNilCapabilitySnapshot(result), nil
+}
+
+func (c remoteCapabilities) ImportSkill(ctx context.Context, chatID, dir string) (ManagedSkill, error) {
+	if !c.CanManage() {
+		return ManagedSkill{}, ErrOutdated
+	}
+	var result ManagedSkill
+	if err := c.host.call(ctx, "chat.capabilities.import", map[string]any{
+		"chat_id": chatID,
+		"dir":     dir,
+	}, &result); err != nil {
+		return ManagedSkill{}, capabilityWireError(err)
+	}
+	return result, nil
+}
+
+func (c remoteCapabilities) MCP(ctx context.Context, chatID, action, name string) error {
+	if !c.CanManage() {
+		return ErrOutdated
+	}
+	return capabilityWireError(c.host.call(ctx, "chat.capabilities.mcp", map[string]any{
+		"chat_id": chatID,
+		"action":  action,
+		"name":    name,
+	}, &struct{}{}))
+}
+
+type remoteChatControl struct {
+	host *RemoteHost
+}
+
+func (c remoteChatControl) CanRestart() bool {
+	return c.host != nil && c.host.caps.HasChatRestart()
+}
+
+func (c remoteChatControl) Restart(ctx context.Context, chatID string) error {
+	if !c.CanRestart() {
+		return ErrOutdated
+	}
+	return capabilityWireError(c.host.call(ctx, "chat.restart", map[string]any{"chat_id": chatID}, &struct{}{}))
+}
+
+type remoteFileSearch struct {
+	host *RemoteHost
+}
+
+func (s remoteFileSearch) CanSearch() bool {
+	return s.host != nil && s.host.caps.HasFilesSearch()
+}
+
+func (s remoteFileSearch) SearchFiles(ctx context.Context, project ProjectRef, query string, limit int) (FilesSearchResult, error) {
+	if !s.CanSearch() {
+		return FilesSearchResult{}, ErrOutdated
+	}
+	params := map[string]any{
+		"project_id": project.ProjectID,
+		"query":      query,
+		"limit":      limit,
+	}
+	var result FilesSearchResult
+	if err := s.host.call(ctx, "files.search", params, &result); err != nil {
+		return FilesSearchResult{}, capabilityWireError(err)
+	}
+	if result.Paths == nil {
+		result.Paths = []string{}
+	}
+	return result, nil
+}
+
+func capabilityWireError(err error) error {
+	if err == nil {
+		return nil
+	}
+	coded, ok := err.(interface{ ErrorCode() string })
+	if !ok {
+		return err
+	}
+	switch coded.ErrorCode() {
+	case "stale":
+		return fmt.Errorf("%w: %v", ErrCapabilityStale, err)
+	case "bad_request":
+		return fmt.Errorf("%w: %v", ErrCapabilityInvalid, err)
+	}
+	return err
+}
+
+func nonNilCapabilitySnapshot(v CapabilitySnapshot) CapabilitySnapshot {
+	if v.Skills == nil {
+		v.Skills = []ManagedSkill{}
+	}
+	if v.MCP == nil {
+		v.MCP = []ManagedMCP{}
+	}
+	return v
+}
+
+func nonNilManagedSkills(v []ManagedSkill) []ManagedSkill {
+	if v == nil {
+		return []ManagedSkill{}
+	}
+	return v
+}
+
+func nonNilManagedMCP(v []ManagedMCP) []ManagedMCP {
+	if v == nil {
+		return []ManagedMCP{}
+	}
+	return v
 }

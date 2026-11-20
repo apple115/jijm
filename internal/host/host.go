@@ -15,12 +15,7 @@ import (
 	"jijm/internal/git"
 )
 
-// HostAPIVersion is the host interface this build implements and announces in
-// its hello event: reads from version 3, writes from version 4, chat
-// slash-command discovery from version 5 and preview tunnels from version 6.
-// The client and the host ship in lockstep, so adding a method or changing a
-// result bumps this value.
-const HostAPIVersion = 6
+const HostAPIVersion = 7
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -43,6 +38,12 @@ const HostChatCommandsAPIVersion = 5
 // client below it has no menu entry, and an older host closes the stream
 // without knowing the field.
 const HostTunnelAPIVersion = 6
+
+const HostCapabilitiesAPIVersion = 7
+
+const HostChatRestartAPIVersion = 7
+
+const HostFilesSearchAPIVersion = 7
 
 // Domain bits name the panels a host serves. A same-version host may omit a
 // domain (a Linux host has no macOS Computer, a host without gh has no
@@ -80,7 +81,10 @@ var (
 	// ErrFileNotRegular means a Files read named a directory or another
 	// non-regular file. A panel browses the directory instead of showing an
 	// error.
-	ErrFileNotRegular = errors.New("host: file is not regular")
+	ErrFileNotRegular    = errors.New("host: file is not regular")
+	ErrCapabilityStale   = errors.New("host: capability configuration changed")
+	ErrCapabilityInvalid = errors.New("host: invalid capability request")
+	ErrOutdated          = errors.New("host: interface too old")
 )
 
 // WireCodeFileNotRegular is the code a link returns for ErrFileNotRegular.
@@ -107,6 +111,12 @@ func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 // HasTunnel reports whether the host accepts preview tunnel streams. A host
 // below the tunnel version never sees the menu entry that would ask it to.
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
+
+func (c Caps) HasCapabilities() bool { return c.Version >= HostCapabilitiesAPIVersion }
+
+func (c Caps) HasChatRestart() bool { return c.Version >= HostChatRestartAPIVersion }
+
+func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVersion }
 
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is

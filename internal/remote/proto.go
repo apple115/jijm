@@ -509,6 +509,16 @@ type (
 	FilesSaveResult      = host.FilesSaveResult
 )
 
+type (
+	ManagedSkill       = host.ManagedSkill
+	ManagedMCP         = host.ManagedMCP
+	MCPConfig          = host.MCPConfig
+	MCPStatus          = host.MCPStatus
+	CapabilitySnapshot = host.CapabilitySnapshot
+	CapabilitySave     = host.CapabilitySave
+	FilesSearchResult  = host.FilesSearchResult
+)
+
 // ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
 // window's frame in display points.
 type ComputerWindow struct {
@@ -1290,6 +1300,12 @@ func errorCode(err error) string {
 		return "unknown_project"
 	case errors.Is(err, host.ErrNotReady):
 		return "not_ready"
+	case errors.Is(err, host.ErrCapabilityStale):
+		return "stale"
+	case errors.Is(err, host.ErrCapabilityInvalid):
+		return "bad_request"
+	case errors.Is(err, host.ErrOutdated):
+		return "unsupported"
 	default:
 		// A phone synced with a link for another workspace. The typed error is
 		// defined by the sync engine; the wire code is part of the M5 pairing

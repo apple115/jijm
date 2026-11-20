@@ -3504,6 +3504,112 @@ func (c *conn) handleRequest(req request) {
 		// watched chat's deltas while the answer is being produced.
 		go c.serveChatCommands(req.ID, backend, params.ChatID)
 
+	case "chat.capabilities":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatCapabilitiesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.capabilities is unavailable")
+			return
+		}
+		go c.serveChatCapabilities(req.ID, backend, params.ChatID)
+
+	case "chat.capabilities.save":
+		var params capabilitySaveParams
+		if err := decodeParams(req.Params, &params); err != nil {
+			c.respondError(req.ID, "bad_request", "invalid capability configuration")
+			return
+		}
+		backend, ok := s.backend.(ChatCapabilitiesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.capabilities.save is unavailable")
+			return
+		}
+		if !validCapabilitySave(params) {
+			c.respondError(req.ID, "bad_request", "invalid capability configuration")
+			return
+		}
+		go c.serveChatCapabilitiesSave(req.ID, backend, params.ChatID, params.save())
+
+	case "chat.capabilities.import":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Dir    string `json:"dir"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		if !ValidDirListPath(params.Dir) || strings.TrimSpace(params.Dir) == "" {
+			c.respondError(req.ID, "bad_request", "absolute skill directory required")
+			return
+		}
+		backend, ok := s.backend.(ChatCapabilitiesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.capabilities.import is unavailable")
+			return
+		}
+		go c.serveChatCapabilitiesImport(req.ID, backend, params.ChatID, params.Dir)
+
+	case "chat.capabilities.mcp":
+		var params struct {
+			ChatID string `json:"chat_id"`
+			Action string `json:"action"`
+			Name   string `json:"name"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		if !validMCPAction(params.Action) {
+			c.respondError(req.ID, "bad_request", "unknown MCP action")
+			return
+		}
+		backend, ok := s.backend.(ChatCapabilitiesBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.capabilities.mcp is unavailable")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.ChatMCPAction(params.ChatID, params.Action, params.Name) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.restart":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatRestartBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.restart is unavailable")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.RestartChat(params.ChatID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
 	case "chat.settings":
 		var params struct {
 			ChatID string `json:"chat_id"`

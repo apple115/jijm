@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"jijm/internal/hc"
+	"jijm/internal/host"
 )
 
 const (
@@ -79,6 +80,13 @@ func (a *App) composerFileTarget(chat *chatState) (filesTarget, bool) {
 	if chat == nil || chat.meta.ProjectID == "" {
 		return filesTarget{}, false
 	}
+	if a.chatIsRemote(chat) {
+		return filesTarget{
+			key:  "remote:" + chat.meta.ID + "\x00" + chat.meta.ProjectID,
+			on:   remoteHostName(chat),
+			root: remoteFilesRoot,
+		}, true
+	}
 	p, ok := a.projectByID(chat.meta.ProjectID)
 	if !ok || !filepath.IsAbs(p.Path) {
 		return filesTarget{}, false
@@ -135,6 +143,10 @@ func (a *App) searchComposerFiles(chat *chatState) {
 	s := &chat.composer.files
 	s.stop()
 	s.err, s.loaded = "", false
+	if isRemoteFilesTarget(s.target) {
+		a.searchRemoteComposerFiles(chat)
+		return
+	}
 	client := a.filesClient()
 	if client == nil {
 		s.err = "hc 未连接"
@@ -178,6 +190,27 @@ func (a *App) applyComposerFiles(chat *chatState, seq, gen int, target filesTarg
 		s.err = err.Error()
 		return
 	}
+	if isRemoteFilesTarget(target) {
+		s.loaded, s.err, s.limited = true, "", reply.Limited
+		s.hits = nil
+		for _, hit := range reply.Hits {
+			rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(hit.Path)), "./")
+			if rel == "" || rel == "." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+				continue
+			}
+			name := strings.TrimSpace(hit.Name)
+			if name == "" {
+				name = rel
+			}
+			s.hits = append(s.hits, filesHit{Path: filepath.Join(target.root, filepath.FromSlash(rel)), Name: name})
+			if len(s.hits) == composerFileLimit {
+				s.limited = true
+				break
+			}
+		}
+		s.cursor, s.reveal = 0, true
+		return
+	}
 	s.loaded, s.err, s.limited = true, "", reply.Limited
 	s.hits = nil
 	for _, hit := range reply.Hits {
@@ -195,6 +228,10 @@ func (a *App) applyComposerFiles(chat *chatState, seq, gen int, target filesTarg
 }
 
 func composerFileReference(target filesTarget, path string) string {
+	if isRemoteFilesTarget(target) {
+		quoted, _ := json.Marshal(path)
+		return "@" + string(quoted)
+	}
 	if target.on == "" {
 		quoted, _ := json.Marshal(path)
 		return "@" + string(quoted)
@@ -209,8 +246,82 @@ func composerFileReference(target filesTarget, path string) string {
 
 func insertComposerFile(draft string, mention composerMention, target filesTarget, hit filesHit) (string, int) {
 	r := []rune(draft)
-	ref := composerFileReference(target, hit.Path) + " "
+	path := hit.Path
+	if isRemoteFilesTarget(target) {
+		path = hit.Name
+	}
+	ref := composerFileReference(target, path) + " "
 	return string(r[:mention.start]) + ref + string(r[mention.end:]), mention.start + len([]rune(ref))
+}
+
+func (a *App) remoteComposerPanel(chat *chatState) (remotePanelTarget, bool) {
+	if chat == nil {
+		return remotePanelTarget{}, false
+	}
+	projectID := a.remoteChatProject(chat)
+	link := a.remoteChatLinkForHost(chat.meta.HostID)
+	if projectID == "" || link == nil || link.ChatID() != chat.meta.ID || link.State() != remoteChatOnline {
+		return remotePanelTarget{}, false
+	}
+	return remotePanelTarget{link: link, chatID: chat.meta.ID, projectID: projectID, host: remoteHostName(chat)}, true
+}
+
+func (a *App) remoteFileSearcher(target remotePanelTarget) host.FileSearch {
+	h, ok := a.remoteHost(target).(*host.RemoteHost)
+	if !ok {
+		return nil
+	}
+	return h.Search()
+}
+
+func (a *App) searchRemoteComposerFiles(chat *chatState) {
+	s := &chat.composer.files
+	panel, ok := a.remoteComposerPanel(chat)
+	if !ok {
+		s.err = "host 未连接，无法检索文件"
+		return
+	}
+	search := a.remoteFileSearcher(panel)
+	if search == nil || !search.CanSearch() {
+		s.err = "host 版本过旧，无法检索文件"
+		return
+	}
+	ctx := a.runCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, composerFileTimeout)
+	s.cancel, s.loading = cancel, true
+	seq, gen, target, query := s.seq, chat.generation, s.target, s.query
+	projectID := panel.projectID
+	go func() {
+		defer cancel()
+		timer := time.NewTimer(composerFileDebounce)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		reply, err := remoteComposerSearch(ctx, search, projectID, query)
+		a.submit(func() { a.applyComposerFiles(chat, seq, gen, target, reply, err) })
+	}()
+}
+
+func remoteComposerSearch(ctx context.Context, search host.FileSearch, projectID, query string) (filesReply, error) {
+	res, err := search.SearchFiles(ctx, host.ProjectRef{ProjectID: projectID}, query, composerFileLimit)
+	if err != nil {
+		return filesReply{}, err
+	}
+	reply := filesReply{Limited: res.Truncated, Hits: make([]filesHit, 0, len(res.Paths))}
+	for _, path := range res.Paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		reply.Hits = append(reply.Hits, filesHit{Path: path, Name: path})
+	}
+	return reply, nil
 }
 
 // Like Files, this runs through hc on the captured machine. It enumerates

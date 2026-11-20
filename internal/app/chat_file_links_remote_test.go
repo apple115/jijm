@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -227,15 +226,8 @@ func TestRemoteChatFileDirectoryFallsBackToListing(t *testing.T) {
 	}
 }
 
-// TestRemoteChatFileRefusesDiffOnly proves a diff chip on a host-bound chat
-// says the host has no diff preview and still opens the file, without
-// touching this machine's git.
-func TestRemoteChatFileRefusesDiffOnly(t *testing.T) {
+func TestRemoteChatFileDiffFollowsTheHost(t *testing.T) {
 	f := newRemoteGitFilesTestFixture(t, "127.0.0.1:0")
-	f.backend.setFilesRead("README.md", remote.FilesReadResult{
-		Path: "README.md", Size: 3, Text: "hi\n",
-	})
-	f.online()
 	f.ui.do(t, func() {
 		f.app.projects = []Project{{
 			ID: remoteGitFilesProjectID, Name: "Work",
@@ -252,17 +244,30 @@ func TestRemoteChatFileRefusesDiffOnly(t *testing.T) {
 			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
 		})
 	})
-	f.waitFiles("the host file behind the refused diff", func(a *App) bool {
-		return a.files.data.file != "" && !a.files.loading
+	if !hasNotice(f.app, "host 离线") {
+		t.Fatalf("offline diff notices = %+v, want host 离线", f.app.notices)
+	}
+	if got := f.filesData(); got.diff != nil {
+		t.Fatalf("an offline diff installed %+v", got.diff)
+	}
+
+	f.online()
+	f.ui.do(t, func() {
+		f.app.openChatFile(origin, chatFileRef{path: "README.md"}, &chatFileDiffRequest{
+			patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, deleted: 1,
+		})
 	})
-	if !hasNotice(f.app, "远端暂不支持 diff 预览") {
-		t.Fatalf("notices = %+v", f.app.notices)
+	f.waitFiles("the host diff page", func(a *App) bool {
+		return a.files.data.diff != nil && !a.files.loading
+	})
+	data := f.filesData()
+	if data.err != "" || data.diff == nil || !data.diff.counted {
+		t.Fatalf("diff data = %+v", data)
 	}
-	if got := f.filesData(); got.diff != nil || got.text != "hi\n" {
-		t.Fatalf("data = %+v, want the file itself", got)
+	if data.diff.added != 1 || data.diff.deleted != 1 || !strings.Contains(data.diff.patch.Work.Text, "+b") {
+		t.Fatalf("diff = %+v", data.diff)
 	}
-	reads := f.backend.readRequests()
-	if len(reads) != 1 || !slices.Equal([]string{reads[0].Path}, []string{"README.md"}) {
-		t.Fatalf("files.read calls = %+v", reads)
+	if reads := f.backend.readRequests(); len(reads) != 0 {
+		t.Fatalf("files.read calls = %+v, want none for a tool patch", reads)
 	}
 }

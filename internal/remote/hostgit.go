@@ -39,6 +39,7 @@ var hostMethods = map[string]hostMethod{
 	"files.list":      hostFilesList,
 	"files.read":      hostFilesRead,
 	"files.save":      hostFilesSave,
+	"files.search":    hostFilesSearch,
 	"dir.list":        hostDirList,
 	"github.snapshot": hostGitHubSnapshot,
 }

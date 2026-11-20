@@ -979,13 +979,11 @@ func parseBotToolChatInterruptArgs(raw json.RawMessage) (botToolChatInterruptArg
 	return args, nil
 }
 
-// botToolChatRunning reports whether a chat still has work in flight: its own
-// turn, or a live worker run.
-func botToolChatRunning(c *chatState, runs []Run) bool {
+func (a *App) botToolChatRunning(c *chatState, runs []Run) bool {
 	if c == nil {
 		return false
 	}
-	if c.orchWorking || c.sending || c.orch != nil {
+	if c.orchWorking || c.sending || c.orch != nil || a.remoteChatWorking(c) {
 		return true
 	}
 	for _, r := range runs {
@@ -1042,12 +1040,12 @@ func (a *App) botToolChatInterrupt(scope botToolScope, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	running := botToolChatRunning(c, a.runs)
+	running := a.botToolChatRunning(c, a.runs)
 	if err := botToolMayInterrupt(scope, c.meta, running); err != nil {
 		return nil, err
 	}
 	if a.chatIsRemote(c) {
-		return nil, fmt.Errorf("%w: chat %q runs on another host", ErrBotToolPolicy, c.meta.ID)
+		return a.botToolChatInterruptRemote(c)
 	}
 	if c.orchActing {
 		return nil, fmt.Errorf("%w: chat %q is already being interrupted", ErrBotToolPolicy, c.meta.ID)
@@ -1064,6 +1062,19 @@ func (a *App) botToolChatInterrupt(scope botToolScope, raw json.RawMessage) (any
 			a.interruptRun(r)
 		}
 	}
+	if live == nil {
+		live = []string{}
+	}
+	return botToolChatInterruptResult{ChatID: c.meta.ID, Interrupted: true, Runs: live}, nil
+}
+
+func (a *App) botToolChatInterruptRemote(c *chatState) (any, error) {
+	link := a.remoteChatLinkForHost(c.meta.HostID)
+	if link == nil || link.ChatID() != c.meta.ID || link.State() != remoteChatOnline || !link.projected() {
+		return nil, fmt.Errorf("%w: chat %q 的 host 未连接，无法中断", ErrBotToolPolicy, c.meta.ID)
+	}
+	a.interruptRemoteChatTurn(c)
+	live := botToolLiveRuns(a.runs, c.meta.ID)
 	if live == nil {
 		live = []string{}
 	}

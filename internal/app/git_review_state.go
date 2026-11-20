@@ -95,6 +95,25 @@ type gitReviewState struct {
 }
 
 func (a *App) gitReviewOwner() (review.Owner, gitRequest, bool) {
+	chat := a.active()
+	if a.chatIsRemote(chat) {
+		panel, ok := a.remoteGitPanelTarget()
+		if !ok {
+			return review.Owner{}, gitRequest{}, false
+		}
+		p, ok := a.projectByID(panel.projectID)
+		if !ok || strings.TrimSpace(p.Path) == "" {
+			return review.Owner{}, gitRequest{}, false
+		}
+		cwd := filepath.Clean(p.Path)
+		repo := ""
+		if a.git.req.runID == remoteGitRunID(panel) && strings.TrimSpace(a.git.req.cwd) != "" {
+			cwd, repo = a.git.req.cwd, a.git.req.repo
+		}
+		target := gitRequest{runID: remoteGitRunID(panel), on: panel.host, cwd: cwd, repo: repo}
+		owner := review.Owner{ProjectID: p.ID, ChatID: chat.meta.ID, Machine: panel.host, Worktree: cwd}
+		return owner, target, true
+	}
 	target, ok := a.gitTarget()
 	p, hasProject := a.selectedProject()
 	if !ok || !hasProject {
@@ -109,8 +128,6 @@ func (a *App) gitReviewOwner() (review.Owner, gitRequest, bool) {
 
 func (a *App) openGitReview() {
 	if !a.gitCanReview() {
-		// Review captures its snapshot through this machine's exec caller;
-		// a paired host has no local repository to capture.
 		return
 	}
 	owner, target, ok := a.gitReviewOwner()
@@ -183,7 +200,8 @@ func (a *App) captureGitReview() {
 	if !a.matchesGitReview(s.generation) || s.loading {
 		return
 	}
-	if a.hc == nil {
+	remote := a.chatIsRemote(a.active())
+	if !remote && a.hc == nil {
 		s.err = "hc 未连接，无法采集快照"
 		return
 	}
@@ -203,15 +221,29 @@ func (a *App) captureGitReview() {
 	s.checking = false
 	s.task = review.Task{}
 	s.status, s.err, s.notice = "", "", ""
-	s.loading = true
-	generation, target, request, client := s.generation, s.target, s.request, a.hc
+	generation, target, request := s.generation, s.target, s.request
 	request.Paths = append([]string(nil), request.Paths...)
+	var fetch func(context.Context) (*review.ReviewSnapshot, error)
+	if remote {
+		var errText string
+		fetch, errText = a.remoteReviewCapture(request)
+		if errText != "" {
+			s.err = errText
+			return
+		}
+	} else {
+		client := a.hc
+		fetch = func(ctx context.Context) (*review.ReviewSnapshot, error) {
+			return captureGitReviewSnapshot(ctx, client, target, request)
+		}
+	}
+	s.loading = true
 	s.capturedRequest = request
 	ctx, cancel := context.WithTimeout(context.Background(), gitReviewTimeout)
 	s.captureStop = cancel
 	go func() {
 		defer cancel()
-		snapshot, err := captureGitReviewSnapshot(ctx, client, target, request)
+		snapshot, err := fetch(ctx)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -265,11 +297,32 @@ func (a *App) checkGitReview() {
 	if !a.matchesGitReview(s.generation) || s.snapshot == nil || s.loading || s.checking {
 		return
 	}
-	if a.hc == nil {
+	remote := a.chatIsRemote(a.active())
+	if !remote && a.hc == nil {
 		s.freshness, s.freshErr = git.ReviewUnknown, "hc 未连接"
 		return
 	}
-	generation, snapshot, client := s.generation, s.snapshot, a.hc
+	generation, snapshot := s.generation, s.snapshot
+	var check func(context.Context) (git.ReviewFreshness, error)
+	if remote {
+		fetch, errText := a.remoteReviewCapture(snapshot.Request)
+		if errText != "" {
+			s.freshness, s.freshErr = git.ReviewUnknown, errText
+			return
+		}
+		check = func(ctx context.Context) (git.ReviewFreshness, error) {
+			now, err := fetch(ctx)
+			if err != nil {
+				return git.ReviewUnknown, err
+			}
+			return remoteReviewFreshness(snapshot, now), nil
+		}
+	} else {
+		client := a.hc
+		check = func(ctx context.Context) (git.ReviewFreshness, error) {
+			return checkGitReviewSnapshot(ctx, client, snapshot)
+		}
+	}
 	s.checkSeq++
 	seq := s.checkSeq
 	s.checking = true
@@ -277,7 +330,7 @@ func (a *App) checkGitReview() {
 	s.checkStop = cancel
 	go func() {
 		defer cancel()
-		freshness, err := checkGitReviewSnapshot(ctx, client, snapshot)
+		freshness, err := check(ctx)
 		a.submit(func() {
 			if !a.matchesGitReview(generation) || a.git.review.checkSeq != seq || a.git.review.snapshot != snapshot {
 				return
@@ -445,7 +498,10 @@ func (a *App) gitReviewDraftChat() *chatState {
 	o := s.snapshot.Request.Owner
 	p, ok := a.projectByID(o.ProjectID)
 	chat := a.chatByID(o.ChatID)
-	if !ok || p.Machine != o.Machine || chat == nil || chat.meta.ProjectID != p.ID {
+	if !ok || chat == nil || chat.meta.ProjectID != p.ID {
+		return nil
+	}
+	if !a.chatIsRemote(chat) && p.Machine != o.Machine {
 		return nil
 	}
 	return chat
