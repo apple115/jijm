@@ -46,11 +46,7 @@ func waitShellText(t *testing.T, a *App, want string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if item := a.terminals.selected; item != nil {
-			screen, ok := item.screen.(termScreen)
-			if !ok {
-				continue
-			}
-			if strings.Contains(string(screen.History()), want) {
+			if screen, ok := item.screen.(termScreen); ok && strings.Contains(string(screen.History()), want) {
 				return
 			}
 		}

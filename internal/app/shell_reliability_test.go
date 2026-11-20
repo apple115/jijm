@@ -131,11 +131,25 @@ func TestShellNativeDisconnectRecovery(t *testing.T) {
 	tt.Frame()
 	tt.Type("draft during reconnect")
 	release()
+	h.waitFor("the cancelled attempt to close its stream", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		var conns []*fakeTermConn
+		for _, c := range h.conns {
+			if c.address == address {
+				conns = append(conns, c)
+			}
+		}
+		return len(conns) == 2 && conns[0].isClosed() && conns[1].isClosed()
+	})
 	a.selectTerminal(item)
 	h.waitFor("the recovered terminal is reattached", func() bool {
 		return item.phase == shellLive && item.conn != nil
 	})
 	fresh := h.connFor(address)
+	if fresh == nil || fresh.isClosed() || terminalConn(fresh) != item.conn {
+		t.Fatal("output was fed to a stream the page does not show")
+	}
 	fresh.feed("Welcome to fish, the friendly interactive shell\r\n" +
 		"Type help for instructions on how to use fish\r\n" +
 		"\x1b[32m➜\x1b[0m  jijm \x1b[36mgit:(master)\x1b[0m pwd\r\n" + a.cwd + "\r\n" +
