@@ -964,6 +964,19 @@ func (a *App) sidebarChatRow(c *ui.Context, chat *chatState) {
 			if m.Item("更换 host…").Chosen() {
 				a.openHostRebind(hostRebindChat, chat.meta.ID)
 			}
+			// Archiving is a person's reversible hide. The project's bot
+			// chat has its own page and is never archived from here, and a
+			// chat that can still move on its own stays visible.
+			if ChatRoleOf(chat.meta) != ChatRoleBot {
+				reason := a.chatArchiveBlockedReason(chat)
+				item := m.Item("归档").Disabled(reason != "")
+				if reason != "" {
+					item.Trailing(chatArchiveReasonLabel(reason))
+				}
+				if item.Chosen() {
+					a.archiveChatFromSidebar(chat)
+				}
+			}
 			m.Separator()
 			if m.Item("删除").Chosen() {
 				a.requestDeleteChat(chat.meta.ID)

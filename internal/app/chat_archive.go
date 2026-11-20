@@ -109,6 +109,76 @@ func (a *App) unarchiveChatForTurn(c *chatState) {
 	a.saveChats()
 }
 
+// chatArchiveReasonLabel turns an internal refusal into the short Chinese
+// trailing text the sidebar menu shows. An internal sentence must never
+// reach the person; an unknown reason falls back to a plain "not now".
+func chatArchiveReasonLabel(reason string) string {
+	switch reason {
+	case "":
+		return ""
+	case "the chat is running":
+		return "运行中"
+	case "the chat is waiting for the person":
+		return "等待回答"
+	case "the chat is running on its host":
+		return "host 运行中"
+	case "a worker run is live":
+		return "worker 运行中"
+	default:
+		return "暂不可归档"
+	}
+}
+
+// archiveChatFromSidebar is the sidebar menu's archive: it applies the
+// policy, reports a refusal, and when the archived chat was the window's
+// conversation it moves to the newest visible chat. With none left it
+// empties the window instead of showing a hidden chat.
+func (a *App) archiveChatFromSidebar(c *chatState) {
+	if c == nil {
+		return
+	}
+	wasActive := c.meta.ID == a.activeChatID
+	if wasActive {
+		a.stashActiveMirror()
+	}
+	changed, err := a.setChatArchived(c, true, time.Now())
+	if err != nil {
+		a.notify(err.Error(), true)
+		return
+	}
+	if !changed || !wasActive {
+		return
+	}
+	if next := a.newestUnarchivedChat(); next != nil {
+		a.selectChat(next.meta.ID)
+		return
+	}
+	a.clearActiveChat()
+}
+
+// clearActiveChat leaves the window with no conversation. Archiving the
+// last visible chat must not fall back to a hidden one, so the mirror is
+// emptied rather than repointed; the chat area draws its empty state and
+// the archived title and messages leave the frame.
+func (a *App) clearActiveChat() {
+	a.stashActiveMirror()
+	a.activeChatID = ""
+	a.chat = nil
+	a.orch = nil
+	a.orchErr = ""
+	a.orchStarting = false
+	a.orchWorking = false
+	a.orchActing = false
+	a.orchQueued = 0
+	a.sending = false
+	a.draft = ""
+	a.draftImages = nil
+	a.sessionID = ""
+	a.resetChatList()
+	queueSettings(func(s *settingsState) { s.ActiveChat = "" })
+	a.releaseChatImageCaches()
+}
+
 // archivedChats is the archive page's source, newest archived first. It
 // includes chats whose project document is gone: the row still opens.
 func (a *App) archivedChats() []*chatState {

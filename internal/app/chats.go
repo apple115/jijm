@@ -702,17 +702,16 @@ func (a *App) active() *chatState {
 	if len(a.chats) == 0 {
 		return nil
 	}
-	// The fallback stays visible: an archived first row must not become the
-	// window's chat just because it is first in the document.
-	pick := a.chats[0]
+	// The fallback stays visible: an archived row must not become the
+	// window's chat just because it is first in the document, and with no
+	// visible chat left there is nothing to show.
 	for _, c := range a.chats {
 		if !chatArchived(c) {
-			pick = c
-			break
+			a.activeChatID = c.meta.ID
+			return c
 		}
 	}
-	a.activeChatID = pick.meta.ID
-	return pick
+	return nil
 }
 
 // chatUpdatedMS is when a chat row last changed, in unix milliseconds. A

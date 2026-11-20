@@ -302,6 +302,12 @@ func (a *App) chatColumnContent(c *ui.Context) {
 // composer. The normal chat path and the bot page share it, so the bot's
 // conversation cannot drift from any other.
 func (a *App) conversationColumn(c *ui.Context) {
+	// Archiving the last visible chat leaves no conversation. The window
+	// says so rather than reviving the hidden chat or its messages.
+	if a.active() == nil {
+		chatEmptyState(c, "没有可显示的对话")
+		return
+	}
 	// The bot page keeps the same list, rail and strips, but its rows are a
 	// person-to-person chat: aligned bubbles with a sender rhythm, and
 	// machine output centered between them. Every other chat keeps the
@@ -325,12 +331,7 @@ func (a *App) conversationColumn(c *ui.Context) {
 				// start under its rows, so the guidance would hang from the
 				// top of the pane. A filling wrapper centers it in the space
 				// the conversation will occupy.
-				ui.Column(c).Label("chat messages").Grow(1).FillWidth().MinHeight(0).
-					Center().Gap(10).Children(func() {
-					ui.Icon(c, iconChat).FontSize(28).TextColor(c.Theme().TextMuted).Label("empty chat")
-					ui.Text(c, "输入消息开始，或用 / 查看命令").FontSize(textSize(textInterface, 0)).
-						TextColor(c.Theme().TextMuted)
-				})
+				chatEmptyState(c, "输入消息开始，或用 / 查看命令")
 			} else {
 				messages := ui.List(c.Key("chat-messages:"+a.activeChatID), &a.chatList, len(rows), func(i int) {
 					if bot {
@@ -393,6 +394,17 @@ func (a *App) conversationColumn(c *ui.Context) {
 	} else {
 		a.composer(c)
 	}
+}
+
+// chatEmptyState centers the one line a conversation says when it has
+// nothing to draw. Only the sentence differs: an empty chat invites a
+// message, a window with no visible chat states that there is none.
+func chatEmptyState(c *ui.Context, hint string) {
+	ui.Column(c).Label("chat messages").Grow(1).FillWidth().MinHeight(0).
+		Center().Gap(10).Children(func() {
+		ui.Icon(c, iconChat).FontSize(28).TextColor(c.Theme().TextMuted).Label("empty chat")
+		ui.Text(c, hint).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted)
+	})
 }
 
 // chatHeader is the chat pane's one 36 DIP row: the orchestrator's state,
