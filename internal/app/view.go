@@ -816,9 +816,9 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 	})
 }
 
-// noticeMessage is the rare system sentence: an error the person must
-// act on. It stays a row in the conversation, not a transient toast,
-// because it explains why the chat stopped.
+// noticeMessage is the rare system sentence: an error or a notice the
+// person should see. It stays a row in the conversation, not a transient
+// toast, because it explains why the chat stopped.
 func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 	t := c.Theme()
 	color := t.TextMuted
@@ -829,6 +829,9 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 		ui.Icon(c, iconAlert).FontSize(11).TextColor(color)
 		ui.Text(c, item.Text).FontSize(textSize(textInterface, 0)).TextColor(color).
 			Selectable().MaxWidth(640)
+		if item.IsErr {
+			return
+		}
 		switch item.Action {
 		case chatActionNewSession:
 			iconButton(c, iconPlus, "new session", "开始新会话（清除旧会话 id）",

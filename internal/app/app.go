@@ -1577,7 +1577,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				a.clearSendingFor(c, gen)
 				a.markDeliveredFor(c, id)
 				a.markPhoneItemDone(c, id)
-				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失", chatActionOpenLog)
+				a.appendOrchErrorFor(c, "消息已送达，但会话已被重启，回复可能丢失")
 				a.mirrorActive(c)
 				a.pumpChatExec(c.meta.ID)
 				return
@@ -1596,7 +1596,7 @@ func (a *App) sendTurnFor(c *chatState, text string, images []ChatImage, itemID 
 				})
 				a.markUndeliveredFor(c, id)
 				a.markPhoneItemFailed(c, id, err)
-				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
+				a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
 				if c.orch == session {
 					c.generation++
 					c.orch = nil

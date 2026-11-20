@@ -287,7 +287,7 @@ func (a *App) failBotEventTurn(c *chatState, turn *botEventTurn, gen int, sessio
 	}
 	c.orchWorking = false
 	turn.finish(botEventTurnOutcome{SessionID: c.meta.SessionID, Err: err})
-	a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
+	a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
 	a.notify("Bot 发送失败："+err.Error(), true)
 	if c.orch == session && c.generation == gen {
 		c.generation++

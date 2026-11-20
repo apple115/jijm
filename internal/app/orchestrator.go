@@ -24,11 +24,8 @@ import (
 )
 
 const (
-	// chatActionNewSession is the notice action offered when the saved SDK
-	// session cannot be resumed. It clears the id and starts over.
 	chatActionNewSession = "new-session"
-	// chatActionOpenLog opens the sidecar's stderr log from an error row.
-	chatActionOpenLog = "open-log"
+	chatActionOpenLog    = "open-log"
 )
 
 const turnTimeout = 10 * time.Second
@@ -329,11 +326,9 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 		a.recoverChatExecSession(c, turn)
 		return
 	}
-	action := chatActionOpenLog
 	switch {
 	case resumeFailure(resume, err.Error()):
 		c.orchErr = "会话不存在或已损坏，无法恢复：" + err.Error()
-		action = chatActionNewSession
 		a.notify("Claude 会话无法恢复，可在聊天中开始新会话", true)
 	case errors.Is(err, claude.ErrUnavailable):
 		c.orchErr = "Node/sidecar 不可用：" + err.Error()
@@ -352,7 +347,7 @@ func (a *App) failChatStart(c *chatState, gen int, resume string, err error) {
 		a.markUndeliveredFor(c, turn.id)
 	}
 	a.failPendingChatExec(c, err.Error())
-	a.appendOrchErrorFor(c, c.orchErr, action)
+	a.appendOrchErrorFor(c, c.orchErr)
 	a.mirrorActive(c)
 }
 
@@ -484,7 +479,7 @@ func (a *App) turnSilentFor(c *chatState, id string, gen int) {
 	a.markUndeliveredFor(c, id)
 	a.appendOrchErrorFor(c, fmt.Sprintf(
 		"模型在 %d 秒内没有任何回应（消息已保存，可重发或点停止）",
-		int(turnSilentLimit/time.Second)), chatActionOpenLog)
+		int(turnSilentLimit/time.Second)))
 	a.mirrorActive(c)
 }
 
@@ -592,7 +587,7 @@ func (a *App) flushChatPending(c *chatState, session claudeSession, gen int) {
 					a.clearSendingFor(c, gen)
 					a.clearFlushingFor(c, gen)
 					c.orchWorking = false
-					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error(), chatActionOpenLog)
+					a.appendOrchErrorFor(c, "发送失败（消息未送达，可重发）："+err.Error())
 					a.mirrorActive(c)
 					a.notify("发送失败："+err.Error(), true)
 					a.pumpChatExec(c.meta.ID)
@@ -1110,7 +1105,7 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 			if c.resultErrorShown {
 				c.resultErrorShown = false
 			} else {
-				a.appendOrchErrorFor(c, sdkErrorText(m.Subtype, "", m.Errors), chatActionOpenLog)
+				a.appendOrchErrorFor(c, sdkErrorText(m.Subtype, "", m.Errors))
 			}
 		} else {
 			c.resultErrorShown = false
@@ -1173,12 +1168,10 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// chat's error state through the same inbox path.
 		a.botChatTurnError(c, c.orchErr)
 		if !a.stopping {
-			action := chatActionOpenLog
 			if resumeFailure(c.meta.SessionID, m.Error) {
 				c.orchErr = "会话不存在或已损坏，无法恢复：" + m.Error
-				action = chatActionNewSession
 			}
-			a.appendOrchErrorFor(c, c.orchErr, action)
+			a.appendOrchErrorFor(c, c.orchErr)
 		}
 	case "closed":
 		// The sidecar's SDK session ended. Its process can linger on stdin,
@@ -1245,11 +1238,7 @@ func (a *App) onChatOrchestratorClosed(c *chatState) {
 	// It leaves the pending queue so a restart does not run the same claim
 	// twice.
 	a.failPendingChatExec(c, c.orchErr)
-	action := chatActionOpenLog
-	if resumeFailure(c.meta.SessionID, c.orchErr) {
-		action = chatActionNewSession
-	}
-	a.appendOrchErrorFor(c, c.orchErr, action)
+	a.appendOrchErrorFor(c, c.orchErr)
 	// A background chat's sidecar can die without the person looking at
 	// it; the tab row marks it, and this toast says which chat.
 	if c.meta.ID != a.activeChatID {
@@ -1370,7 +1359,7 @@ func (a *App) applySDKFor(c *chatState, raw json.RawMessage) {
 		a.logTurnUsage(c, msg)
 		if msg.IsError {
 			c.resultErrorShown = true
-			a.appendOrchErrorFor(c, sdkErrorText(msg.Subtype, msg.Result, msg.Errors), chatActionOpenLog)
+			a.appendOrchErrorFor(c, sdkErrorText(msg.Subtype, msg.Result, msg.Errors))
 		} else {
 			c.resultErrorShown = false
 		}
@@ -1836,10 +1825,10 @@ func (a *App) logTurnUsage(c *chatState, msg sdkMessage) {
 	_, _ = a.orchLog.Write([]byte(line))
 }
 
-// appendOrchErrorFor adds one orchestrator error row with an action. Two
-// frames describe the same failure (the result event and the turn_end
-// summary), so an identical row right after another error is dropped.
-func (a *App) appendOrchErrorFor(c *chatState, text, action string) {
+// appendOrchErrorFor adds one orchestrator error row. Two frames describe
+// the same failure (the result event and the turn_end summary), so an
+// identical row right after another error is dropped.
+func (a *App) appendOrchErrorFor(c *chatState, text string) {
 	text = strings.TrimSpace(stripANSI(text))
 	if text == "" {
 		return
@@ -1853,11 +1842,10 @@ func (a *App) appendOrchErrorFor(c *chatState, text, action string) {
 	}
 	c.seq++
 	a.appendChatItem(c, ChatItem{
-		ID:     fmt.Sprintf("notice:%d", c.seq),
-		Kind:   ChatNotice,
-		Text:   text,
-		IsErr:  true,
-		Action: action,
+		ID:    fmt.Sprintf("notice:%d", c.seq),
+		Kind:  ChatNotice,
+		Text:  text,
+		IsErr: true,
 	})
 }
 

@@ -240,7 +240,7 @@ func TestForceRestartReplacesALiveSidecar(t *testing.T) {
 	}
 }
 
-func TestResumeFailureOffersANewSessionWithoutTheOldID(t *testing.T) {
+func TestResumeFailureKeepsTheOldIDUntilANewSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	t.Setenv("JIJM_SETTINGS", path)
 	if err := saveSettings(settingsState{SessionID: "sess-old"}); err != nil {
@@ -283,19 +283,17 @@ func TestResumeFailureOffersANewSessionWithoutTheOldID(t *testing.T) {
 		t.Fatalf("resume failure text %q", c.orchErr)
 	}
 	last := c.items[len(c.items)-1]
-	if last.Kind != ChatNotice || last.Action != chatActionNewSession {
-		t.Fatalf("the error row has no new-session action: %+v", last)
+	if last.Kind != ChatNotice || !last.IsErr || last.Action != "" {
+		t.Fatalf("the error row is not a plain notice: %+v", last)
 	}
-	// The offer alone clears nothing: the id stays until the person acts.
 	if c.meta.SessionID != "sess-old" {
-		t.Fatalf("the offer already cleared the chat id: %q", c.meta.SessionID)
+		t.Fatalf("the failure already cleared the chat id: %q", c.meta.SessionID)
 	}
 	waitSettings()
 	if got := loadSettings().SessionID; got != "sess-old" {
-		t.Fatalf("the offer already cleared the settings id: %q", got)
+		t.Fatalf("the failure already cleared the settings id: %q", got)
 	}
 
-	// The offer clears both copies of the old id and starts without it.
 	a.startNewSessionFor(c)
 	second := waitOptions(t, starts)
 	if second.Resume != "" {
