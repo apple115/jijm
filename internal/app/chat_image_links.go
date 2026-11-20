@@ -42,6 +42,14 @@ func (a *App) chatMarkdownForItem(c *ui.Context, text string, origin chatFileOri
 			a.chatDiagram(c, b, origin, itemID)
 		},
 	}
+	o.LinkMenu = func(m *ui.Menu, dest string) {
+		if a.chatPreviewMenu(m, dest, origin.chatID) {
+			return
+		}
+		if m.Item("复制链接").Chosen() {
+			c.WriteClipboard(dest)
+		}
+	}
 	o.OnLink = func(dest string) {
 		if path, ok := imageLinkPath(dest); ok {
 			a.openChatImageLinkFrom(path, origin)
