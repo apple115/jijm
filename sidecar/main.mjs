@@ -62,9 +62,15 @@ function createHostBridge(kind, timeoutMs) {
   }
 
   function content(op, payload) {
-    if (kind !== "bot" && op === "screenshot" && payload && typeof payload === "object" &&
-      typeof payload.media_type === "string" && typeof payload.data === "string") {
-      return { content: [mcpImageBlock(payload)] };
+    const computerImage = kind === "computer" && (op === "screenshot" || op === "zoom_in" || op === "zoom_out");
+    if ((computerImage || (kind === "browser" && op === "screenshot")) &&
+      typeof payload?.media_type === "string" && typeof payload.data === "string") {
+      const blocks = [];
+      if (computerImage && typeof payload.text === "string") {
+        blocks.push({ type: "text", text: payload.text });
+      }
+      blocks.push(mcpImageBlock(payload));
+      return { content: blocks };
     }
     const text = typeof payload === "string"
       ? payload
@@ -189,20 +195,20 @@ const computerTool = computerBridge.tool;
 const computerServer = createSdkMcpServer({
   name: COMPUTER_SERVER,
   version: "1.0.0",
-  instructions: "Inspect and drive the window mirrored in jijm's Computer tab. Input tools act only on that window; mirror chooses it and opens the tab. Zoom and pan change what screenshot shows, so take a screenshot after zoom_in, zoom_out or move. x, y, dx and dy are normalized in the full captured frame.",
+  instructions: "Inspect and drive the window mirrored in jijm's Computer tab. Input tools act only on that window. Use zoom_in when a screenshot is too small to read or a control is hard to locate. Use zoom_out with factor 8 for a full-window overview. Both zoom tools return the new view when a frame is available. After move, take a screenshot. Zoom anchors, click coordinates and pan deltas use full-frame fractions. For a cropped image, use its reported bounds to map image positions back to full-frame coordinates.",
   tools: [
     computerTool("list", "List the windows available to mirror. Does not change the mirrored window.", {}, "list"),
     computerTool("mirror", "Mirror one window in jijm's Computer tab and open the panel. Input tools act only on this window.", {
       window: z.string().describe("window id or title returned by list"),
     }, "mirror"),
-    computerTool("screenshot", "Capture the currently mirrored window as an image.", {}, "screenshot"),
+    computerTool("screenshot", "Capture the current mirrored view as an image. A cropped image includes its bounds in full-frame fractions for mapping clicks and zoom anchors.", {}, "screenshot"),
     computerTool("window_info", "Describe the currently mirrored window, including its current zoom and pan.", {}, "window_info"),
-    computerTool("zoom_in", "Zoom the mirrored view in and leave the screenshot showing that view. x and y are normalized in the full captured frame; omit them to zoom about the center of the current view. Take a screenshot afterwards.", {
+    computerTool("zoom_in", "Magnify and return the resulting view when a frame is available. Use this before interacting with small or ambiguous controls or reading small text. Provide both x and y as full-frame fractions to anchor the zoom, or omit both to use the current view center.", {
       x: z.number().optional().describe("normalized x in the full frame, 0 at its left edge and 1 at its right edge"),
       y: z.number().optional().describe("normalized y in the full frame, 0 at its top edge and 1 at its bottom edge"),
       factor: z.number().optional().describe("zoom factor, 1.5 by default; zoom is clamped to 1x..8x"),
     }, "zoom_in"),
-    computerTool("zoom_out", "Zoom the mirrored view out and leave the screenshot showing that view. x and y are normalized in the full captured frame; omit them to zoom about the center of the current view. Take a screenshot afterwards.", {
+    computerTool("zoom_out", "Show more of the mirrored window and return the resulting view when a frame is available. Use factor 8 to restore the full window. Provide both x and y as full-frame fractions to anchor the zoom, or omit both to use the current view center.", {
       x: z.number().optional().describe("normalized x in the full frame, 0 at its left edge and 1 at its right edge"),
       y: z.number().optional().describe("normalized y in the full frame, 0 at its top edge and 1 at its bottom edge"),
       factor: z.number().optional().describe("zoom-out factor, 1.5 by default; zoom is clamped to 1x..8x"),

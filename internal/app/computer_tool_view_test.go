@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"image"
 	"image/png"
 	"math"
 	"strings"
@@ -28,7 +29,7 @@ func TestComputerToolViewZoomAndMove(t *testing.T) {
 		t.Fatalf("default zoom = %v, pan = (%v, %v), want 1.5 centered", p.zoom, p.panX, p.panY)
 	}
 	text, _ := payload["text"].(string)
-	if !strings.Contains(text, "1.50x") || !strings.Contains(text, "screenshot") {
+	if !strings.Contains(text, "1.50x") || !strings.Contains(text, "Screenshot crop") {
 		t.Fatalf("zoom text = %q", text)
 	}
 
@@ -150,15 +151,15 @@ func TestComputerVisibleFrameCrop(t *testing.T) {
 		}
 	}
 	view := computerViewState{zoom: 1, boxW: width, boxH: height, frameW: width, frameH: height}
-	out, w, h := computerVisibleFrame(pix, width, height, view)
-	if w != width || h != height || &out[0] != &pix[0] {
-		t.Fatalf("fit view = %dx%d, want the untouched %dx%d frame", w, h, width, height)
+	out, crop := computerVisibleFrame(pix, width, height, view)
+	if crop != image.Rect(0, 0, width, height) || &out[0] != &pix[0] {
+		t.Fatalf("fit crop = %v, want the untouched %dx%d frame", crop, width, height)
 	}
 
 	view.zoom = 2
-	out, w, h = computerVisibleFrame(pix, width, height, view)
-	if w != 4 || h != 4 {
-		t.Fatalf("zoomed view = %dx%d, want 4x4", w, h)
+	out, crop = computerVisibleFrame(pix, width, height, view)
+	if crop != image.Rect(2, 2, 6, 6) {
+		t.Fatalf("zoomed crop = %v, want (2,2)-(6,6)", crop)
 	}
 	// The centered 2x view starts at source pixel (2, 2).
 	if out[0] != 2 || out[1] != 2 || out[2] != 4 {
@@ -168,9 +169,9 @@ func TestComputerVisibleFrameCrop(t *testing.T) {
 	// At 2x, positive dx 0.25 moves the view right by a quarter frame, so
 	// the crop starts halfway across the source.
 	view.panX = -4
-	out, w, h = computerVisibleFrame(pix, width, height, view)
-	if w != 4 || h != 4 {
-		t.Fatalf("panned view = %dx%d, want 4x4", w, h)
+	out, crop = computerVisibleFrame(pix, width, height, view)
+	if crop != image.Rect(4, 2, 8, 6) {
+		t.Fatalf("panned crop = %v, want (4,2)-(8,6)", crop)
 	}
 	if out[0] != 4 || out[1] != 2 || out[2] != 6 {
 		t.Fatalf("panned first pixel = %v, want source (4, 2)", out[:3])
@@ -189,13 +190,21 @@ func TestComputerToolScreenshotReturnsVisibleView(t *testing.T) {
 	fake.emit(computerTestFrame(8, 8, 1))
 	ctx := context.Background()
 
-	bounds := func() (int, int) {
+	bounds := func(op string, args map[string]any, wantCrop string) (int, int) {
 		t.Helper()
-		payload, err := a.computerTool(ctx, "screenshot", nil)
+		payload, err := a.computerTool(ctx, op, args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := base64.StdEncoding.DecodeString(payload["data"].(string))
+		text, _ := payload["text"].(string)
+		if wantCrop != "" && !strings.Contains(text, wantCrop) {
+			t.Fatalf("%s text = %q, want %q", op, text, wantCrop)
+		}
+		data, ok := payload["data"].(string)
+		if !ok || payload["media_type"] != "image/png" {
+			t.Fatalf("%s did not return a PNG", op)
+		}
+		raw, err := base64.StdEncoding.DecodeString(data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,25 +215,25 @@ func TestComputerToolScreenshotReturnsVisibleView(t *testing.T) {
 		return config.Width, config.Height
 	}
 
-	if w, h := bounds(); w != 8 || h != 8 {
+	if w, h := bounds("screenshot", nil, ""); w != 8 || h != 8 {
 		t.Fatalf("fit screenshot = %dx%d, want the full 8x8 frame", w, h)
 	}
-	if _, err := a.computerTool(ctx, "zoom_in", map[string]any{"factor": 2.0}); err != nil {
-		t.Fatal(err)
+	if w, h := bounds("zoom_in", map[string]any{"factor": 2.0}, "(0.250000, 0.250000, 0.500000, 0.500000)"); w != 4 || h != 4 {
+		t.Fatalf("2x zoom result = %dx%d, want a 4x4 visible view", w, h)
 	}
-	if w, h := bounds(); w != 4 || h != 4 {
+	if w, h := bounds("screenshot", nil, "(0.250000, 0.250000, 0.500000, 0.500000)"); w != 4 || h != 4 {
 		t.Fatalf("2x screenshot = %dx%d, want a 4x4 visible view", w, h)
 	}
 	if _, err := a.computerTool(ctx, "move", map[string]any{"dx": 0.25, "dy": 0.0}); err != nil {
 		t.Fatal(err)
 	}
-	if w, h := bounds(); w != 4 || h != 4 {
+	if w, h := bounds("screenshot", nil, "(0.500000, 0.250000, 0.500000, 0.500000)"); w != 4 || h != 4 {
 		t.Fatalf("panned screenshot = %dx%d, want a 4x4 visible view", w, h)
 	}
-	if _, err := a.computerTool(ctx, "zoom_out", map[string]any{"factor": 2.0}); err != nil {
-		t.Fatal(err)
+	if w, h := bounds("zoom_out", map[string]any{"factor": 8.0}, "1.00x"); w != 8 || h != 8 {
+		t.Fatalf("reset zoom result = %dx%d, want the full 8x8 frame", w, h)
 	}
-	if w, h := bounds(); w != 8 || h != 8 {
+	if w, h := bounds("screenshot", nil, ""); w != 8 || h != 8 {
 		t.Fatalf("reset screenshot = %dx%d, want the full 8x8 frame", w, h)
 	}
 }

@@ -167,37 +167,52 @@ func (a *App) computerToolScreenshot(ctx context.Context) (map[string]any, error
 	if !ok {
 		return nil, errors.New("no frame is available yet; mirror a window and try again")
 	}
-	pix := frame.RGBA()
-	if pix == nil {
-		return nil, errors.New("the newest frame's planes are incomplete")
-	}
 	view, err := a.computerToolView(ctx, frame.W, frame.H, nil)
 	if err != nil {
 		return nil, err
 	}
-	pix, width, height := computerVisibleFrame(pix, frame.W, frame.H, view)
-	return computerScreenshotPayload(pix, width, height, computerToolMaxImageBytes)
+	return computerToolViewImage(frame, view)
+}
+
+func computerToolViewImage(frame computer.Frame, view computerViewState) (map[string]any, error) {
+	pix := frame.RGBA()
+	if pix == nil {
+		return nil, errors.New("the newest frame's planes are incomplete")
+	}
+	pix, crop := computerVisibleFrame(pix, frame.W, frame.H, view)
+	payload, err := computerScreenshotPayload(pix, crop.Dx(), crop.Dy(), computerToolMaxImageBytes)
+	if err != nil {
+		return nil, err
+	}
+	if crop != image.Rect(0, 0, frame.W, frame.H) {
+		w, h := float64(frame.W), float64(frame.H)
+		payload["text"] = fmt.Sprintf("Screenshot crop in full-frame fractions (left, top, width, height): (%.6f, %.6f, %.6f, %.6f)",
+			float64(crop.Min.X)/w, float64(crop.Min.Y)/h, float64(crop.Dx())/w, float64(crop.Dy())/h)
+	}
+	return payload, nil
 }
 
 // computerVisibleFrame crops a frame to the part the mirror currently shows.
 // Inverting the panel's fit, zoom and pan math keeps a fit view at the whole
 // frame, while a zoomed view returns only its visible pixels.
-func computerVisibleFrame(pix []byte, width, height int, view computerViewState) ([]byte, int, int) {
+func computerVisibleFrame(pix []byte, width, height int, view computerViewState) ([]byte, image.Rectangle) {
+	bounds := image.Rect(0, 0, width, height)
 	if width <= 0 || height <= 0 || len(pix) < 4*width*height {
-		return pix, width, height
+		return pix, bounds
 	}
 	x, y, w, h := view.computerVisibleRect()
 	left := min(max(int(math.Round(x*float64(width))), 0), width-1)
 	top := min(max(int(math.Round(y*float64(height))), 0), height-1)
 	right := min(max(int(math.Round((x+w)*float64(width))), left+1), width)
 	bottom := min(max(int(math.Round((y+h)*float64(height))), top+1), height)
-	if left == 0 && top == 0 && right == width && bottom == height {
-		return pix, width, height
+	crop := image.Rect(left, top, right, bottom)
+	if crop == bounds {
+		return pix, bounds
 	}
-	source := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: image.Rect(0, 0, width, height)}
-	cropped := image.NewRGBA(image.Rect(0, 0, right-left, bottom-top))
-	draw.Draw(cropped, cropped.Bounds(), source, image.Pt(left, top), draw.Src)
-	return cropped.Pix, cropped.Rect.Dx(), cropped.Rect.Dy()
+	source := &image.RGBA{Pix: pix, Stride: 4 * width, Rect: bounds}
+	cropped := image.NewRGBA(image.Rect(0, 0, crop.Dx(), crop.Dy()))
+	draw.Draw(cropped, cropped.Bounds(), source, crop.Min, draw.Src)
+	return cropped.Pix, crop
 }
 
 // computerScreenshotMaxShrinks bounds the retry loop after a PNG overruns
@@ -356,8 +371,8 @@ func (a *App) computerToolZoom(ctx context.Context, args map[string]any, zoomOut
 	if hasX != hasY {
 		return nil, errors.New("x and y must be provided together")
 	}
-	frameW, frameH := computerToolFrameSize(manager)
-	view, err := a.computerToolView(ctx, frameW, frameH, func(p *computerPanelState, view computerViewState) {
+	frame, hasFrame := manager.LatestFrame()
+	view, err := a.computerToolView(ctx, frame.W, frame.H, func(p *computerPanelState, view computerViewState) {
 		atX, atY := view.boxW/2, view.boxH/2
 		if hasX {
 			picture := view.computerPictureRect()
@@ -377,9 +392,17 @@ func (a *App) computerToolZoom(ctx context.Context, args map[string]any, zoomOut
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"text": fmt.Sprintf(
-		"zoomed to %.2fx (pan %.3f, %.3f); take a screenshot to see the visible view",
-		view.zoom, view.panX, view.panY)}, nil
+	text := fmt.Sprintf("zoomed to %.2fx (pan %.3f, %.3f)", view.zoom, view.panX, view.panY)
+	if hasFrame {
+		if payload, err := computerToolViewImage(frame, view); err == nil {
+			if crop, ok := payload["text"].(string); ok {
+				text += "\n" + crop
+			}
+			payload["text"] = text
+			return payload, nil
+		}
+	}
+	return map[string]any{"text": text + "; take a screenshot to see the visible view"}, nil
 }
 
 func (a *App) computerToolMove(ctx context.Context, args map[string]any) (map[string]any, error) {

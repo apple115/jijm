@@ -1679,15 +1679,19 @@ test("computer view tools forward zoom and pan requests", async t => {
 
   const zoomIn = await c.wait(f => f.type === 'computer_request' && f.op === 'zoom_in');
   assert.deepEqual(zoomIn.args, {x:0.25, y:0.75, factor:2});
-  c.send({type:'computer_result', request_id:zoomIn.request_id, ok:true, payload:{text:'zoomed to 2.00x'}});
+  c.send({type:'computer_result', request_id:zoomIn.request_id, ok:true, payload:{text:'zoomed to 2.00x', media_type:'image/png', data:'AQI='}});
   const zoomedIn = await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'zoom_in');
   assert.equal(zoomedIn.event.result.isError, undefined);
-  assert.equal(zoomedIn.event.result.content[0].text, 'zoomed to 2.00x');
+  assert.deepEqual(zoomedIn.event.result.content, [
+    {type:'text', text:'zoomed to 2.00x'},
+    {type:'image', data:'AQI=', mimeType:'image/png'},
+  ]);
 
   const zoomOut = await c.wait(f => f.type === 'computer_request' && f.op === 'zoom_out');
   assert.deepEqual(zoomOut.args, {factor:1.5});
   c.send({type:'computer_result', request_id:zoomOut.request_id, ok:true, payload:{text:'zoomed to 1.33x'}});
-  await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'zoom_out');
+  const zoomedOut = await c.wait(f => f.event?.type === 'test_computer_view' && f.event.name === 'zoom_out');
+  assert.deepEqual(zoomedOut.event.result.content, [{type:'text', text:'zoomed to 1.33x'}]);
 
   const move = await c.wait(f => f.type === 'computer_request' && f.op === 'move');
   assert.deepEqual(move.args, {dx:0.1, dy:-0.2});

@@ -31,9 +31,18 @@ jijm_computer has list, mirror, screenshot, window_info, zoom_in, zoom_out,
 move, click, type, keys and scroll. list reports the windows you can mirror.
 mirror chooses one and opens the Computer tab; it is the only way to change
 what the tools act on. screenshot and window_info describe the currently
-mirrored window; zoom_in, zoom_out and move change the visible view, so take
-another screenshot after them. Their x, y, dx and dy values are normalized in
-the full frame. click, type, keys and scroll act only on that mirrored window,
+mirrored window. zoom_in, zoom_out and move change the visible view.
+After the first screenshot, use zoom_in around the likely target whenever
+text is too small to read or a control is too small to locate confidently.
+If the target is outside the crop or you need the whole window, use zoom_out
+with factor 8 to fit the full frame. Use the image returned by either zoom tool
+directly. Take a screenshot after move or if the zoom result has no image.
+Provide both x and y to anchor zoom, or omit both to use the view center.
+Zoom anchors, click coordinates and move deltas are normalized in the full
+frame. For a cropped screenshot with bounds (left, top, width, height), map
+a point (u, v) measured as fractions of the shown image to full-frame
+coordinates (left + u * width, top + v * height) before clicking or anchoring
+another zoom. click, type, keys and scroll act only on that mirrored window,
 never on another window or the desktop, so mirror it first and screenshot again
 after an input that should change the screen. Use these tools when the person
 asks you to watch or operate a window; they never replace hc for shell work.
