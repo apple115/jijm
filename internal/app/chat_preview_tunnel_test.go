@@ -1,10 +1,22 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"jijm/internal/host"
+	"jijm/internal/remote"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -199,4 +211,207 @@ func TestChatPreviewMenuItems(t *testing.T) {
 			t.Fatalf("menu = %q, want %q", got, want)
 		}
 	})
+}
+
+// previewDialTransport answers every tunnel open by dialing target with the
+// caller's context; err, when set, fails the open instead.
+type previewDialTransport struct {
+	target string
+	err    error
+
+	mu    sync.Mutex
+	opens []previewTunnelOpen
+}
+
+type previewTunnelOpen struct {
+	host string
+	port int
+}
+
+func (t *previewDialTransport) OpenClient(context.Context, remote.ClientConfig) (*remote.Client, error) {
+	return nil, errors.New("previewDialTransport: OpenClient not used")
+}
+
+func (t *previewDialTransport) Close() error { return nil }
+
+func (t *previewDialTransport) OpenTunnel(ctx context.Context, _ remote.ClientConfig, host string, port int) (remote.StreamConn, error) {
+	t.mu.Lock()
+	t.opens = append(t.opens, previewTunnelOpen{host: host, port: port})
+	err := t.err
+	t.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", t.target)
+}
+
+func (t *previewDialTransport) recorded() []previewTunnelOpen {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]previewTunnelOpen(nil), t.opens...)
+}
+
+// previewTunnelApp is an app whose paired host opens tunnels through
+// transport. Every listener it binds is closed at test end.
+func previewTunnelApp(t *testing.T, transport *previewDialTransport) (*App, string) {
+	t.Helper()
+	mgr := newRemoteHostTestManager(t, nil, nil, remoteHostManagerConfig{})
+	rec := testRemoteHostRecord(chatPreviewHostID, "workspace")
+	if err := mgr.registry.upsert(rec); err != nil {
+		t.Fatalf("register host: %v", err)
+	}
+	w := newTestRemoteHostWorker(mgr, rec)
+	w.setConnected(true)
+	registerTestRemoteHost(mgr, w)
+	mgr.cfg.transport = func(context.Context, remoteHostRecord) (remote.Transport, error) {
+		return transport, nil
+	}
+	a := New("")
+	a.remoteHosts = mgr
+	t.Cleanup(a.closePreviewTunnels)
+	return a, rec.HostID
+}
+
+func previewTunnelResponse(t *testing.T, port int, path string) (int, string, string) {
+	t.Helper()
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	resp, err := client.Get("http://127.0.0.1:" + strconv.Itoa(port) + path)
+	if err != nil {
+		t.Fatalf("GET through tunnel: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read tunnel response: %v", err)
+	}
+	return resp.StatusCode, resp.Header.Get("Content-Type"), string(body)
+}
+
+func TestPreviewTunnelProxiesHTTP(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "upstream %s", r.URL.Path)
+	}))
+	defer upstream.Close()
+	transport := &previewDialTransport{target: strings.TrimPrefix(upstream.URL, "http://")}
+	a, hostID := previewTunnelApp(t, transport)
+
+	tun, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	status, _, body := previewTunnelResponse(t, tun.localPort, "/hello")
+	if status != http.StatusOK || body != "upstream /hello" {
+		t.Fatalf("response = %d %q, want 200 %q", status, body, "upstream /hello")
+	}
+	opens := transport.recorded()
+	if len(opens) != 1 || opens[0].host != "127.0.0.1" || opens[0].port != 5173 {
+		t.Fatalf("opens = %+v, want one 127.0.0.1:5173", opens)
+	}
+}
+
+func TestPreviewTunnelReusesListener(t *testing.T) {
+	a, hostID := previewTunnelApp(t, &previewDialTransport{target: "127.0.0.1:1"})
+	first, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("first acquire: %v", err)
+	}
+	second, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat02", "tab02", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("second acquire: %v", err)
+	}
+	if first != second || first.localPort != second.localPort {
+		t.Fatalf("same host and port bound %v and %v, want one listener", first.localPort, second.localPort)
+	}
+	if len(first.refs) != 2 {
+		t.Fatalf("refs = %v, want two tabs", first.refs)
+	}
+
+	// Another remote port is its own listener.
+	other, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 8080})
+	if err != nil {
+		t.Fatalf("other port acquire: %v", err)
+	}
+	if other == first {
+		t.Fatal("two remote ports shared one listener")
+	}
+}
+
+func TestPreviewTunnelReleasesWhenRefsEmpty(t *testing.T) {
+	a, hostID := previewTunnelApp(t, &previewDialTransport{target: "127.0.0.1:1"})
+	tun, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if _, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab02", previewTarget{host: "127.0.0.1", port: 5173}); err != nil {
+		t.Fatalf("second tab acquire: %v", err)
+	}
+
+	a.releasePreviewTunnel("chat01", "tab01")
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(tun.localPort), time.Second)
+	if err != nil {
+		t.Fatalf("the listener closed while a tab still used it: %v", err)
+	}
+	conn.Close()
+
+	a.releasePreviewTunnel("chat01", "tab02")
+	conn, err = net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(tun.localPort), time.Second)
+	if err == nil {
+		conn.Close()
+		t.Fatal("the listener stayed open after its last tab closed")
+	}
+	again, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("acquire after release: %v", err)
+	}
+	if again == tun {
+		t.Fatal("a released tunnel was handed out again")
+	}
+}
+
+func TestPreviewTunnelBadGateway(t *testing.T) {
+	transport := &previewDialTransport{err: errors.New("connection refused")}
+	a, hostID := previewTunnelApp(t, transport)
+	tun, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: 5173})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	status, contentType, body := previewTunnelResponse(t, tun.localPort, "/")
+	if status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", status)
+	}
+	if !strings.Contains(contentType, "text/html") {
+		t.Fatalf("content type = %q, want HTML", contentType)
+	}
+	for _, want := range []string{"workspace", "connection refused", "无法打开远程预览", "确认 host 在线且端口仍在监听"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("502 page lacks %q: %s", want, body)
+		}
+	}
+}
+
+func TestPreviewTunnelFallsBackWhenPortBusy(t *testing.T) {
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("occupy a port: %v", err)
+	}
+	defer busy.Close()
+	port := busy.Addr().(*net.TCPAddr).Port
+
+	a, hostID := previewTunnelApp(t, &previewDialTransport{target: "127.0.0.1:1"})
+	tun, err := a.acquirePreviewTunnel(context.Background(), hostID, "chat01", "tab01", previewTarget{host: "127.0.0.1", port: port})
+	if err != nil {
+		t.Fatalf("acquire on a busy port: %v", err)
+	}
+	if tun.localPort == port {
+		t.Fatalf("bound the busy port %d", port)
+	}
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(tun.localPort), time.Second)
+	if err != nil {
+		t.Fatalf("fallback listener refuses connections: %v", err)
+	}
+	conn.Close()
 }

@@ -345,6 +345,7 @@ type App struct {
 	terminalWorkspace terminalWorkspaceState
 	files             filesPanelState
 	browser           browserPanelState
+	previewTunnels    previewTunnelsState
 	diagrams          diagramState
 	diagramModal      diagramViewState
 	computer          computerPanelState
