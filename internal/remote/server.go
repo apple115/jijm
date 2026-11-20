@@ -15,6 +15,7 @@ import (
 	"math"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,11 @@ const (
 	// inputs. Beyond it the server answers busy instead of growing at a
 	// hostile client's pace.
 	computerInputQueueSize = 32
+
+	// tunnelDialTimeout bounds one tunnel's dial to the host's own loopback
+	// preview service. A refused port fails at once; a black hole costs this
+	// and no more.
+	tunnelDialTimeout = 10 * time.Second
 )
 
 var (
@@ -702,7 +708,12 @@ type Server struct {
 	conns map[*conn]struct{}
 	// quicConns are the live QUIC connections. Streams close themselves, so
 	// Stop closes the transports through this set instead.
-	quicConns      map[*quic.Conn]struct{}
+	quicConns map[*quic.Conn]struct{}
+	// tunnels are the live preview tunnel streams. They are not frame
+	// connections: they never enter conns, so the frame loops and the 16
+	// connection cap leave them alone. Stop and a device revocation close
+	// them through this set.
+	tunnels        map[*tunnelConn]struct{}
 	devices        []Device
 	handshakeTimes map[string][]time.Time
 	nonces         map[string][]nonceRecord
@@ -894,6 +905,11 @@ func (s *Server) Stop() {
 		transports = append(transports, qconn)
 	}
 	s.quicConns = nil
+	tunnels := make([]*tunnelConn, 0, len(s.tunnels))
+	for t := range s.tunnels {
+		tunnels = append(tunnels, t)
+	}
+	s.tunnels = nil
 	s.mu.Unlock()
 	s.logf("stop: closing listener, %d connections and %d transports", len(conns), len(transports))
 	if ln != nil {
@@ -907,6 +923,9 @@ func (s *Server) Stop() {
 	// idle timeout.
 	for _, qconn := range transports {
 		_ = qconn.CloseWithError(0, "")
+	}
+	for _, t := range tunnels {
+		t.close()
 	}
 }
 
@@ -955,9 +974,19 @@ func (s *Server) SetDevices(devices []Device) {
 			dropped = append(dropped, c)
 		}
 	}
+	var droppedTunnels []*tunnelConn
+	for t := range s.tunnels {
+		if !keep[t.deviceID] {
+			droppedTunnels = append(droppedTunnels, t)
+			delete(s.tunnels, t)
+		}
+	}
 	s.mu.Unlock()
 	for _, c := range dropped {
 		c.close()
+	}
+	for _, t := range droppedTunnels {
+		t.close()
 	}
 }
 
@@ -1629,6 +1658,10 @@ type conn struct {
 	queue     chan []byte
 	done      chan struct{}
 	closeOnce sync.Once
+	// closeDisarmed is set when the stream already ended cleanly (a tunnel
+	// sends its FIN itself) and the connection teardown must not cancel it:
+	// a reset racing the FIN discards bytes the peer has not read yet.
+	closeDisarmed atomic.Bool
 
 	mu          sync.Mutex
 	chatID      string
@@ -1796,6 +1829,140 @@ func (s *Server) finishConn(c *conn) {
 	s.releaseComputerWatcher(c)
 }
 
+// tunnelConn is one live preview tunnel: the stream that asked for it, the
+// device it authenticated as, and the loopback connection it dialed. It lives
+// outside s.conns because no frame loop runs over it.
+type tunnelConn struct {
+	conn     *conn
+	deviceID string
+	target   net.Conn
+}
+
+func (t *tunnelConn) close() {
+	if t.target != nil {
+		_ = t.target.Close()
+	}
+	if t.conn != nil {
+		t.conn.close()
+	}
+}
+
+// registerTunnel admits one authenticated tunnel to the live set. It reports
+// false when the server is already closed, in which case the caller closes the
+// target it dialed.
+func (s *Server) registerTunnel(t *tunnelConn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	if s.tunnels == nil {
+		s.tunnels = make(map[*tunnelConn]struct{})
+	}
+	s.tunnels[t] = struct{}{}
+	return true
+}
+
+func (s *Server) unregisterTunnel(t *tunnelConn) {
+	s.mu.Lock()
+	delete(s.tunnels, t)
+	s.mu.Unlock()
+}
+
+// serveTunnelStream authenticates a tunnel hello, dials the host's own
+// loopback target and then copies raw bytes both ways. It bypasses the frame
+// handshake entirely: no welcome, no codec, no conn registration beyond the
+// stream bookkeeping ServeStream already did.
+func (s *Server) serveTunnelStream(c *conn, hello helloMessage, deadline time.Time) {
+	id, remoteAddr := c.id, c.remoteAddr
+	stream := c.stream
+	// Finish the stream's send side cleanly before the connection bookkeeping
+	// cancels it: a cancellation discards bytes the peer has not read yet, so
+	// an error ack or the target's last response would be lost.
+	defer func() {
+		_ = stream.Close()
+		c.closeDisarmed.Store(true)
+		c.close()
+	}()
+	device, ok, reason := s.device(hello.DeviceID)
+	if !ok {
+		s.logf("conn %s ip=%s: tunnel device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
+		return
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(hello.CNonce)
+	if err != nil || len(nonce) != 32 {
+		s.logf("conn %s ip=%s: tunnel bad nonce device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(nonce), err)
+		return
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(hello.Proof)
+	if err != nil || len(proof) != 32 {
+		s.logf("conn %s ip=%s: tunnel bad proof device=%q size=%d err=%v", id, remoteAddr, hello.DeviceID, len(proof), err)
+		return
+	}
+	// The proof covers the target exactly as written in the hello. The client
+	// normalizes before sending, so the value it proves is the value dialed.
+	if !hmac.Equal(proof, TunnelProof(device.PSK, hello.V, hello.DeviceID, hello.CNonce, hello.Tunnel.Host, hello.Tunnel.Port)) {
+		s.logf("conn %s ip=%s: tunnel proof mismatch device=%q", id, remoteAddr, hello.DeviceID)
+		return
+	}
+	if !s.acceptNonce(device.ID, hello.CNonce, time.Now()) {
+		s.logf("conn %s ip=%s: replayed tunnel nonce device=%q", id, remoteAddr, hello.DeviceID)
+		return
+	}
+
+	target, ok := normalizeTunnelTarget(hello.Tunnel.Host)
+	if !ok || !validTunnelPort(hello.Tunnel.Port) {
+		s.logf("conn %s ip=%s: tunnel target refused host=%q port=%d", id, remoteAddr, hello.Tunnel.Host, hello.Tunnel.Port)
+		_ = writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", Error: "target must be a loopback address on port 1024-65535"})
+		return
+	}
+	addr := net.JoinHostPort(target, strconv.Itoa(hello.Tunnel.Port))
+	ctx, cancel := context.WithTimeout(context.Background(), tunnelDialTimeout)
+	defer cancel()
+	upstream, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		s.logf("conn %s ip=%s: tunnel dial %s: %v", id, remoteAddr, addr, err)
+		_ = writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", Error: err.Error()})
+		return
+	}
+	tunnel := &tunnelConn{conn: c, deviceID: device.ID, target: upstream}
+	if !s.registerTunnel(tunnel) {
+		_ = upstream.Close()
+		return
+	}
+	defer s.unregisterTunnel(tunnel)
+	defer upstream.Close()
+
+	if err := writeTunnelAck(stream, deadline, tunnelAck{T: "tunnel", OK: true}); err != nil {
+		s.logf("conn %s ip=%s: tunnel ack: %v", id, remoteAddr, err)
+		return
+	}
+	s.logf("conn %s ip=%s: tunnel open device=%q target=%s", id, remoteAddr, device.ID, addr)
+
+	// Client EOF closes the target's write side so the preview service sees the
+	// end of the request; when the service closes, the deferred c.close ends the
+	// stream. Either direction ending ends the tunnel.
+	go func() {
+		_, _ = io.Copy(upstream, stream)
+		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}()
+	_, _ = io.Copy(stream, upstream)
+}
+
+// writeTunnelAck sends the one-line answer that ends the handshake phase.
+func writeTunnelAck(stream streamConn, deadline time.Time, ack tunnelAck) error {
+	raw, err := json.Marshal(ack)
+	if err != nil {
+		return err
+	}
+	_ = stream.SetWriteDeadline(deadline)
+	_, err = stream.Write(append(raw, '\n'))
+	_ = stream.SetWriteDeadline(time.Time{})
+	return err
+}
+
 // serveStream runs the pre-auth handshake and the authenticated frame loop on
 // a registered connection whose stream is set.
 func (s *Server) serveStream(c *conn, deadline time.Time) {
@@ -1817,6 +1984,10 @@ func (s *Server) serveStream(c *conn, deadline time.Time) {
 	}
 	if hello.T != "hello" || hello.V != ProtocolVersion {
 		s.logf("conn %s ip=%s: unsupported hello type=%q version=%d", id, remoteAddr, hello.T, hello.V)
+		return
+	}
+	if hello.Tunnel != nil {
+		s.serveTunnelStream(c, hello, deadline)
 		return
 	}
 	device, ok, reason := s.device(hello.DeviceID)
@@ -1949,7 +2120,7 @@ func (c *conn) writeLoop() {
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		if c.closeFn != nil {
+		if c.closeFn != nil && !c.closeDisarmed.Load() {
 			c.closeFn()
 		}
 	})

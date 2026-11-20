@@ -1,0 +1,211 @@
+package remote
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+)
+
+// startTunnelEcho listens on a loopback TCP port and echoes every byte back.
+// It stands in for a preview server that only ever bound 127.0.0.1.
+func startTunnelEcho(t *testing.T) (net.Listener, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+	_, portText, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	return ln, port
+}
+
+// dialTunnelStream opens one fresh QUIC connection and sends a tunnel hello
+// with a proof over the exact target written in the hello.
+func dialTunnelStream(t *testing.T, srv *Server, certPEM []byte, device Device, host string, port int, nonce string) (*quic.Conn, *quic.Stream) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, srv.Addr().String(), pinningTLSConfig(t, certPEM), &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseWithError(0, "") })
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": device.ID, "device_name": device.Name,
+		"c_nonce": nonce,
+		"proof":   base64.RawURLEncoding.EncodeToString(TunnelProof(device.PSK, 1, device.ID, nonce, host, port)),
+		"tunnel":  map[string]any{"host": host, "port": port},
+	}
+	raw, err := json.Marshal(hello)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	_ = stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := stream.Write(append(raw, '\n')); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	_ = stream.SetWriteDeadline(time.Time{})
+	return conn, stream
+}
+
+func readTunnelAck(t *testing.T, stream *quic.Stream) tunnelAck {
+	t.Helper()
+	_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := readHandshakeLine(stream, maxHandshakeLine)
+	_ = stream.SetReadDeadline(time.Time{})
+	if err != nil {
+		t.Fatalf("read ack: %v", err)
+	}
+	var ack tunnelAck
+	if err := json.Unmarshal(line, &ack); err != nil {
+		t.Fatalf("decode ack %q: %v", line, err)
+	}
+	if ack.T != "tunnel" {
+		t.Fatalf("ack type = %q, want tunnel", ack.T)
+	}
+	return ack
+}
+
+func TestTunnelStreamEcho(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	if port < 1024 {
+		t.Fatalf("echo port %d is below the tunnel range", port)
+	}
+	_, stream := dialTunnelStream(t, srv.srv, srv.certPEM, srv.device, "127.0.0.1", port, randomNonce())
+	ack := readTunnelAck(t, stream)
+	if !ack.OK {
+		t.Fatalf("ack = %+v, want ok", ack)
+	}
+
+	payload := []byte("ping over the tunnel")
+	if _, err := stream.Write(payload); err != nil {
+		t.Fatalf("write payload: %v", err)
+	}
+	got := make([]byte, len(payload))
+	_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(stream, got); err != nil {
+		t.Fatalf("read echo: %v", err)
+	}
+	_ = stream.SetReadDeadline(time.Time{})
+	if string(got) != string(payload) {
+		t.Fatalf("echo = %q, want %q", got, payload)
+	}
+
+	// Closing the write side reaches the target as EOF, and the target closing
+	// reaches the client as EOF: one end closing ends the other.
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close write side: %v", err)
+	}
+	_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+	rest, err := io.ReadAll(stream)
+	_ = stream.SetReadDeadline(time.Time{})
+	if err != nil {
+		t.Fatalf("read to EOF: %v", err)
+	}
+	if len(rest) != 0 {
+		t.Fatalf("unexpected bytes after close: %q", rest)
+	}
+}
+
+func TestTunnelStreamRejectsBadProof(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := quic.DialAddr(ctx, srv.srv.Addr().String(), pinningTLSConfig(t, srv.certPEM), &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatalf("open stream: %v", err)
+	}
+	nonce := randomNonce()
+	hello := map[string]any{
+		"t": "hello", "v": 1, "device_id": srv.device.ID,
+		"c_nonce": nonce,
+		// An ordinary hello proof is the wrong domain for a tunnel.
+		"proof":  base64.RawURLEncoding.EncodeToString(HelloProof(srv.device.PSK, 1, srv.device.ID, nonce)),
+		"tunnel": map[string]any{"host": "127.0.0.1", "port": port},
+	}
+	raw, _ := json.Marshal(hello)
+	if _, err := stream.Write(append(raw, '\n')); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	_ = stream.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if line, err := readHandshakeLine(stream, maxHandshakeLine); err == nil {
+		t.Fatalf("bad proof got a reply: %q", line)
+	}
+}
+
+func TestTunnelStreamRejectsNonLoopbackTarget(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, stream := dialTunnelStream(t, srv.srv, srv.certPEM, srv.device, "10.0.0.1", 5173, randomNonce())
+	ack := readTunnelAck(t, stream)
+	if ack.OK {
+		t.Fatal("non-loopback target was accepted")
+	}
+	if ack.Error == "" {
+		t.Fatal("rejection carries no reason")
+	}
+}
+
+func TestTunnelStreamRejectsReplayedNonce(t *testing.T) {
+	srv, _ := newTestSrv(t)
+	_, port := startTunnelEcho(t)
+	nonce := randomNonce()
+	_, first := dialTunnelStream(t, srv.srv, srv.certPEM, srv.device, "127.0.0.1", port, nonce)
+	if ack := readTunnelAck(t, first); !ack.OK {
+		t.Fatalf("first ack = %+v, want ok", ack)
+	}
+	_, second := dialTunnelStream(t, srv.srv, srv.certPEM, srv.device, "127.0.0.1", port, nonce)
+	_ = second.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if line, err := readHandshakeLine(second, maxHandshakeLine); err == nil {
+		t.Fatalf("replayed nonce got a reply: %q", line)
+	}
+}
+
+// tunnelTestServer bundles the fixture pieces the tunnel tests need.
+type tunnelTestServer struct {
+	srv     *Server
+	device  Device
+	certPEM []byte
+}
+
+func newTestSrv(t *testing.T) (tunnelTestServer, *fakeBackend) {
+	t.Helper()
+	srv, backend, device, certPEM := newTestServer(t)
+	return tunnelTestServer{srv: srv, device: device, certPEM: certPEM}, backend
+}
