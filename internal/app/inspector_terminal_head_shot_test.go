@@ -18,10 +18,12 @@ func TestInspectorTerminalHeadShot(t *testing.T) {
 	if err := tt.Click("new terminal inspector"); err != nil {
 		t.Fatalf("new terminal inspector: %v", err)
 	}
-	h.waitFor("the personal terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	h.waitFor("the personal terminal is live", func() bool {
+		return len(a.terminals.items) == 1 && a.terminals.items[0].phase == shellLive
+	})
 	tt.Frame()
-	if !a.terminalPageOpen() {
-		t.Fatal("the + did not open the terminal page")
+	if a.terminals.panel == nil || a.terminalPageOpen() {
+		t.Fatal("the + did not show the terminal in the panel")
 	}
-	captureRenderEvidence(t, outDir, "inspector-terminal-page.png", tt)
+	captureRenderEvidence(t, outDir, "inspector-terminal-panel.png", tt)
 }

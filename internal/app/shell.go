@@ -367,6 +367,7 @@ func (a *App) startShell(item *terminalItem) {
 	}
 	attach := a.shellAttachFunc()
 	newTerm := a.shellNewFunc()
+	observe := item.observe
 	go func() {
 		defer close(start.done)
 		// The Run has its own deadline, not the page's: leaving the page must
@@ -398,8 +399,9 @@ func (a *App) startShell(item *terminalItem) {
 			return
 		}
 		conn, err := attach(ctx, result.Address, hc.AttachOptions{
-			Cols: uint16(cols),
-			Rows: uint16(rows),
+			Cols:    uint16(cols),
+			Rows:    uint16(rows),
+			Observe: observe,
 		})
 		if err != nil {
 			address := result.Address
@@ -412,7 +414,12 @@ func (a *App) startShell(item *terminalItem) {
 			a.shellPost(func() { a.finishShellStart(item, gen, start, address, nil, nil, err) })
 			return
 		}
-		screen, err := newTerm(conn, false)
+		var relay *resizeRelay
+		if observe {
+			relay = &resizeRelay{}
+			conn.SetResizeHook(relay.apply)
+		}
+		screen, err := newTerm(conn, observe)
 		if err != nil {
 			_ = conn.Close()
 			address := result.Address
@@ -432,7 +439,10 @@ func (a *App) startShell(item *terminalItem) {
 		}
 		// The first frames may have arrived before the screen existed;
 		// match the size the stream actually has.
-		if sizeCols, sizeRows := conn.Size(); sizeCols > 0 && sizeRows > 0 {
+		sizeCols, sizeRows := conn.Size()
+		if relay != nil {
+			relay.set(screen, sizeCols, sizeRows)
+		} else if sizeCols > 0 && sizeRows > 0 {
 			screen.Resize(int(sizeCols), int(sizeRows))
 		}
 		a.shellPost(func() { a.finishShellStart(item, gen, start, result.Address, conn, screen, err) })
@@ -462,7 +472,7 @@ func (a *App) finishShellStart(item *terminalItem, gen int, start *shellStart, a
 		// the rename survives the restart and the next launch.
 		a.rememberTerminalName(item)
 	}
-	if a.terminals.selected != item {
+	if !a.terminalOnView(item) {
 		// The person is looking at another page. The program runs; the stream
 		// it opened is not on view, so it closes.
 		closeTerminalParts(conn, screen)
@@ -637,6 +647,7 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 	item.cancel = cancel
 	attach := a.shellAttachFunc()
 	newTerm := a.shellNewFunc()
+	observe := item.observe
 	go func() {
 		getCtx, getCancel := context.WithTimeout(ctx, shellGetTimeout)
 		term, err := rpc.Get(getCtx, address)
@@ -658,8 +669,9 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 			return
 		}
 		conn, err := attach(ctx, address, hc.AttachOptions{
-			Cols: uint16(cols),
-			Rows: uint16(rows),
+			Cols:    uint16(cols),
+			Rows:    uint16(rows),
+			Observe: observe,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -668,7 +680,12 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 			a.shellPost(func() { a.finishShellReattachFailure(item, gen, err) })
 			return
 		}
-		screen, err := newTerm(conn, false)
+		var relay *resizeRelay
+		if observe {
+			relay = &resizeRelay{}
+			conn.SetResizeHook(relay.apply)
+		}
+		screen, err := newTerm(conn, observe)
 		if err != nil {
 			_ = conn.Close()
 			if ctx.Err() != nil {
@@ -686,7 +703,10 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 		}
 		// The reattached stream may report a different size than the one we
 		// asked for; match what it has, like the first attach does.
-		if sizeCols, sizeRows := conn.Size(); sizeCols > 0 && sizeRows > 0 {
+		sizeCols, sizeRows := conn.Size()
+		if relay != nil {
+			relay.set(screen, sizeCols, sizeRows)
+		} else if sizeCols > 0 && sizeRows > 0 {
 			screen.Resize(int(sizeCols), int(sizeRows))
 		}
 		a.shellPost(func() { a.finishShellReattach(item, gen, conn, screen) })
@@ -697,7 +717,7 @@ func (a *App) reattachShell(item *terminalItem, gen int) {
 // still on the same generation. A stream that arrives late is closed, never
 // shown.
 func (a *App) finishShellReattach(item *terminalItem, gen int, conn terminalConn, screen terminalScreen) {
-	if gen != item.gen || item.phase != shellReconnecting || a.terminals.selected != item {
+	if gen != item.gen || item.phase != shellReconnecting || !a.terminalOnView(item) {
 		if screen != nil {
 			_ = screen.Close()
 		}

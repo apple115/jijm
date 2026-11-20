@@ -331,6 +331,7 @@ type gitPanelState struct {
 // Git tab and reads both Git and the Files root; closing invalidates
 // in-flight results from either tab.
 func (a *App) toggleGitPanel() {
+	a.leaveTerminalPanel()
 	a.git.open = !a.git.open
 	if a.git.open {
 		a.inspector.tab = inspectorGit

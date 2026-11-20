@@ -158,6 +158,10 @@ func (a *App) terminalScreenView(c *ui.Context, item *terminalItem, focus bool) 
 	a.applyTerminalFont(item.screen, &a.shell.font)
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		view := item.screen.View(c).Fill()
+		if item.observe {
+			view.IgnoreInput(true)
+			return
+		}
 		if focus {
 			// Opening the page explicitly takes focus even if the view's
 			// identity survived; spend the request once so later clicks keep
@@ -170,6 +174,9 @@ func (a *App) terminalScreenView(c *ui.Context, item *terminalItem, focus bool) 
 	})
 	// The view laid the terminal out in the last frame; keep that size for
 	// the next start.
+	if item.observe {
+		return
+	}
 	if cols, rows := item.screen.Size(); cols > 0 && rows > 0 {
 		a.shell.cols, a.shell.rows = cols, rows
 	}

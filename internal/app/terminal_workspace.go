@@ -62,6 +62,11 @@ func (a *App) syncTerminalWorkspace() {
 		a.stopTerminalFor(&w.second)
 		return
 	}
+	if a.terminals.panel != nil {
+		a.stopTerminalFor(&w.second)
+		w.secondID = ""
+		return
+	}
 	project, _ := a.chatProject()
 	scope := a.activeChatID + ":" + project.ID
 	if w.scope != scope {

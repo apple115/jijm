@@ -355,17 +355,19 @@ func TestInspectorTerminalHeadStartsAPersonalTerminal(t *testing.T) {
 	if _, ok := tt.Find("new terminal inspector"); !ok {
 		t.Fatalf("the head has no new-terminal +: %q", tt.Texts())
 	}
-	ux2HoverTip(t, tt, "new terminal inspector", "新建终端（⌘T）")
+	ux2HoverTip(t, tt, "new terminal inspector", "在面板中新建终端")
 
 	if err := tt.Click("new terminal inspector"); err != nil {
 		t.Fatalf("new terminal inspector: %v", err)
 	}
-	h.waitFor("the personal terminal is live", func() bool { return selectedPhase(a) == shellLive })
+	h.waitFor("the personal terminal is live", func() bool {
+		return len(a.terminals.items) == 1 && a.terminals.items[0].phase == shellLive
+	})
 	tt.Frame()
 
-	item := a.terminals.selected
-	if item == nil || !a.terminalPageOpen() {
-		t.Fatal("the + did not open a terminal page")
+	item := a.terminals.panel
+	if item == nil || a.terminalPageOpen() {
+		t.Fatal("the + did not show the terminal in the panel")
 	}
 	if a.terminals.picker {
 		t.Fatal("the head's + opened the host picker")
@@ -380,8 +382,11 @@ func TestInspectorTerminalHeadStartsAPersonalTerminal(t *testing.T) {
 		t.Fatalf("the terminal is not live and attached: phase=%d conn=%v screen=%v",
 			item.phase, item.conn, item.screen)
 	}
-	if _, ok := tt.Find("terminal page header"); !ok {
-		t.Fatalf("the terminal page is not drawn: %q", tt.Texts())
+	if _, ok := tt.Find("terminal page header"); ok {
+		t.Fatalf("the terminal page is drawn over the chat: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("composer"); !ok {
+		t.Fatalf("the chat column was replaced: %q", tt.Texts())
 	}
 	requireFocused(t, tt, "Shell terminal", "after the head's + opened the terminal")
 	tt.Type("ls")

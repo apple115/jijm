@@ -273,14 +273,24 @@ func (a *App) syncTerminalPanel() {
 	// worker stream while that chat is active; the live link's watch is the
 	// panel's source instead.
 	if a.chatIsRemote(a.active()) {
+		a.leaveTerminalPanel()
 		a.stopTerminal()
 		a.syncRemoteTerminal()
 		return
 	}
 	a.stopRemoteTerminal()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
+		a.leaveTerminalPanel()
 		a.stopTerminal()
 		return
+	}
+	if item := a.terminals.panel; item != nil {
+		if !a.terminalInList(item) {
+			a.leaveTerminalPanel()
+		} else {
+			a.stopTerminal()
+			return
+		}
 	}
 	r, ok := a.terminalTarget()
 	if !ok {
@@ -631,6 +641,10 @@ func (a *App) terminalPanelView(c *ui.Context) {
 	a.setTerminalWorkspaceWide(!a.inspector.docked || a.inspectorWide(c))
 	a.syncTerminalPanel()
 	a.terminalPanelHead(c)
+	if item := a.terminals.panel; item != nil {
+		a.terminalBody(c, item)
+		return
+	}
 	if a.terminalWorkspace.wide {
 		a.terminalWorkspaceView(c)
 		return
@@ -643,21 +657,142 @@ func (a *App) terminalPanelView(c *ui.Context) {
 func (a *App) terminalPanelHead(c *ui.Context) {
 	t := c.Theme()
 	st := &a.terminal
+	item := a.terminals.panel
 	ui.Row(c).Label("terminal panel header").Gap(7).Height(inspectorHeaderHeight).Padding(0, 14).
 		AlignItems(ui.Center).BorderWidth(0, 0, 0.5, 0).BorderColor(t.Border).Children(func() {
-		a.terminalRunPicker(c, st)
-		if st.address != "" {
-			terminalChip(c, st.address)
+		if item != nil {
+			a.terminalPersonalPicker(c, item)
+			a.terminalPersonalStatusGlyph(c, item)
+		} else {
+			a.terminalRunPicker(c, st)
+			if st.address != "" {
+				terminalChip(c, st.address)
+			}
+			a.terminalStatusGlyph(c, st)
 		}
-		a.terminalStatusGlyph(c, st)
 		ui.Spacer(c)
-		a.terminalLockButton(c, st)
+		if item != nil {
+			a.terminalPersonalLockButton(c, item)
+		} else {
+			a.terminalLockButton(c, st)
+		}
 		a.terminalNewButton(c)
-		iconButton(c, iconRefresh, "refresh terminal", "重新连接终端", st.address == "",
-			func() { a.retryTerminalFor(st) })
+		if item != nil {
+			iconButton(c, iconRefresh, "refresh terminal", "重新连接终端", item.phase == shellStarting,
+				func() { a.refreshPanelTerminal(item) })
+		} else {
+			iconButton(c, iconRefresh, "refresh terminal", "重新连接终端", st.address == "",
+				func() { a.retryTerminalFor(st) })
+		}
 		iconButton(c, iconEsc, "close terminal", "收起检查器", false,
 			func() { a.closeTerminalPane(st) })
 	})
+}
+
+func (a *App) terminalPersonalPicker(c *ui.Context, item *terminalItem) {
+	t := c.Theme()
+	runs := a.terminalWorkspaceRuns()
+	if len(runs) == 0 {
+		ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
+			SingleLine().MaxWidth(180).Tooltip("个人终端：" + item.name)
+		return
+	}
+	choice := ""
+	sel := ui.SelectBase(c, &choice)
+	sel.Trigger.Padding(3, 7).Radius(6).Border(0.5, t.Border).Background(raisedSurface(t)).
+		Label("terminal personal picker").Tooltip("个人终端：" + item.name + "；可切换回 run").
+		Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, iconTerminal).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, item.name).FontSize(textSize(textInterface, 0)).MaxWidth(180).SingleLine()
+		ui.Icon(c, iconDown).FontSize(10).TextColor(t.TextMuted)
+	})
+	sel.Popup(func(panel ui.Element) {
+		panel.Padding(4).Radius(8).Border(0.5, t.Border).Background(raisedSurface(t)).
+			Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.16))
+		ui.Scroll(c).Height(280).Children(func() {
+			for _, run := range runs {
+				r := run
+				ui.Row(c).Gap(2).Radius(4).Children(func() {
+					sel.Item(r.ID).Padding(4, 6).Radius(4).Grow(1).
+						Label("select terminal " + r.ID).Children(func() {
+						ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+							ui.Text(c, r.Title()).FontSize(textSize(textInterface, 0)).SingleLine()
+						})
+					})
+					terminalChip(c, r.Terminal)
+				})
+			}
+		})
+	})
+	if sel.Trigger.Changed() {
+		a.leaveTerminalPanel()
+		a.selectRun(choice)
+		a.terminalWorkspace.focus = &a.terminal
+	}
+}
+
+func (a *App) terminalPersonalStatusGlyph(c *ui.Context, item *terminalItem) {
+	theme := c.Theme()
+	switch item.phase {
+	case shellStarting, shellReconnecting:
+		a.spinner(c, "terminal", theme.TextMuted)
+	case shellFailed:
+		ui.Icon(c, iconAlert).FontSize(12).TextColor(theme.Danger).Tooltip(item.err)
+	case shellExited:
+		ic, color, tip := terminalExitIcon(theme, item.exitErr)
+		ui.Icon(c, ic).FontSize(12).TextColor(color).Tooltip(tip)
+	}
+}
+
+func (a *App) terminalPersonalLockButton(c *ui.Context, item *terminalItem) {
+	theme := c.Theme()
+	ic := iconTerminalUnlock
+	color, tip := theme.TextMuted, "锁定终端：停止发送按键和尺寸"
+	if item.observe {
+		ic = iconLock
+		color, tip = theme.Warning, "已锁定：只读观察；解开后可输入"
+	}
+	disabled := item.jijmHost != "" || item.phase == shellStarting
+	iconButtonTinted(c, ic, "lock terminal", tip, color, disabled,
+		func() { a.togglePanelTerminalLock(item) })
+}
+
+func (a *App) refreshPanelTerminal(item *terminalItem) {
+	if item == nil {
+		return
+	}
+	if item.jijmHost != "" {
+		a.retryHostShell(item)
+		return
+	}
+	if item.address == "" {
+		if item.phase == shellStarting && item.start != nil {
+			return
+		}
+		item.phase = shellIdle
+		a.startShell(item)
+		return
+	}
+	a.detachTerminal(item)
+	item.retries = 0
+	item.phase = shellReconnecting
+	item.err = ""
+	a.reattachShell(item, item.gen)
+}
+
+func (a *App) togglePanelTerminalLock(item *terminalItem) {
+	if item == nil || item.jijmHost != "" {
+		return
+	}
+	item.observe = !item.observe
+	if item.address == "" || item.phase == shellStarting {
+		return
+	}
+	a.detachTerminal(item)
+	item.retries = 0
+	item.phase = shellReconnecting
+	item.err = ""
+	a.reattachShell(item, item.gen)
 }
 
 func (a *App) terminalNewButton(c *ui.Context) {
@@ -673,13 +808,13 @@ func (a *App) terminalNewButton(c *ui.Context) {
 		b.Background(t.SurfaceHover)
 	}
 	if b.Clicked() && available {
-		a.newTerminalKey()
+		a.newTerminalInPanel()
 	}
 }
 
 func (a *App) terminalNewButtonState() (available bool, tip string) {
 	if a.terminalsAvailable() {
-		return true, "新建终端（⌘T）"
+		return true, "在面板中新建终端"
 	}
 	return false, "hc 未连接，无法新建终端"
 }
