@@ -15,7 +15,7 @@
 //
 // Two main modules instantiate it: DirectShare (one QUIC connection) and
 // RelayShare (one link group of relay sockets). Run with e.g.
-//   quint run TransportSharing.qnt --main=DirectShare --invariants I1 ... 
+//   quint run TransportSharing.qnt --main=DirectShare --invariants I1 ...
 module TransportSharing {
   // MODE is the transport the pairing uses: "direct" = one QUIC connection
   // carrying one stream per logical client; "relay" = one device socket per
