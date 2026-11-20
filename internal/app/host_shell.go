@@ -91,13 +91,21 @@ func (c *hostShellConn) Err() error {
 // shows its page. No hc call is made: the host starts the terminal when the
 // attach asks for it.
 func (a *App) newHostTerminal(option terminalHostOption) {
-	if a.stopping || option.HostID == "" {
+	item := a.createHostTerminal(option)
+	if item == nil {
 		return
+	}
+	a.selectTerminal(item)
+}
+
+func (a *App) createHostTerminal(option terminalHostOption) *terminalItem {
+	if a.stopping || option.HostID == "" {
+		return nil
 	}
 	name := a.nextTerminalName()
 	item := &terminalItem{name: name, label: name, jijmHost: option.HostID, hostName: option.Label}
 	a.terminals.items = append(a.terminals.items, item)
-	a.selectTerminal(item)
+	return item
 }
 
 // openHostTerminalStream starts the attach for one host-backed row, unless a
@@ -252,7 +260,7 @@ func (a *App) finishHostShell(item *terminalItem, gen int, conn *hostShellConn, 
 	}
 	item.retries = 0
 	item.hostRetryAt = time.Time{}
-	if a.terminals.selected != item {
+	if !a.terminalOnView(item) {
 		// The terminal runs on the host whether or not its page is on view.
 		// Only the selected row keeps a stream, exactly as hc's rows do.
 		_ = screen.Close()

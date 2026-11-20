@@ -762,6 +762,7 @@ func (a *App) refreshPanelTerminal(item *terminalItem) {
 		return
 	}
 	if item.jijmHost != "" {
+		a.detachTerminal(item)
 		a.retryHostShell(item)
 		return
 	}

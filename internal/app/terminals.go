@@ -823,27 +823,37 @@ func (a *App) localTerminalClient() bool {
 // paired host is the only machine that can run one.
 func (a *App) newTerminalKey() {
 	a.terminalsView().picker = false
-	if p, ok := a.selectedProject(); ok && a.projectOnRemoteHost(p) {
+	on, host, ok := a.newTerminalTargetFor()
+	if !ok {
+		a.notify("hc 未连接，无法新建终端", true)
+		return
+	}
+	if host.HostID != "" {
+		a.newTerminalTarget(host)
+		return
+	}
+	a.newTerminal(on)
+}
+
+func (a *App) newTerminalTargetFor() (on string, host terminalHostOption, ok bool) {
+	if p, hasProject := a.selectedProject(); hasProject && a.projectOnRemoteHost(p) {
 		hostID := strings.TrimSpace(p.HostID)
 		for _, option := range a.terminalOnlineOptions() {
 			if option.HostID == hostID {
-				a.newTerminalTarget(option)
-				return
+				return "", option, true
 			}
 		}
 	}
 	if a.shellClient() != nil || a.shell.rpc != nil {
-		on, _ := a.terminalDefaultTarget()
-		a.newTerminal(on)
-		return
+		target, _ := a.terminalDefaultTarget()
+		return target, terminalHostOption{}, true
 	}
 	for _, option := range a.terminalOnlineOptions() {
 		if hostShellMachine(option) {
-			a.newTerminalTarget(option)
-			return
+			return "", option, true
 		}
 	}
-	a.notify("hc 未连接，无法新建终端", true)
+	return "", terminalHostOption{}, false
 }
 
 // newTerminal adds one terminal to the list, runs its login shell and shows
@@ -873,7 +883,15 @@ func (a *App) createTerminal(on string) *terminalItem {
 
 func (a *App) newTerminalInPanel() {
 	a.terminalsView().picker = false
-	on, _ := a.terminalDefaultTarget()
+	on, host, ok := a.newTerminalTargetFor()
+	if !ok {
+		a.notify("hc 未连接，无法新建终端", true)
+		return
+	}
+	if host.HostID != "" {
+		a.showTerminalInPanel(a.createHostTerminal(host))
+		return
+	}
 	a.showTerminalInPanel(a.createTerminal(on))
 }
 
