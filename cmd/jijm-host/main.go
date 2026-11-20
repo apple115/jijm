@@ -30,6 +30,8 @@ Usage:
   jijm-host [run] [--settings PATH] [--mobile PATH]
   jijm-host pair [--name NAME] [--settings PATH] [--mobile PATH]
   jijm-host status [--settings PATH] [--mobile PATH]
+  jijm-host workflow submit [--settings PATH] PLAN.json
+  jijm-host workflow status [--settings PATH] ID
 
 Commands:
   run      run headless until SIGINT/SIGTERM (the default)
@@ -64,6 +66,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch command {
 	case "run":
 		return runHost(ctx, rest, stdout, stderr)
+	case "workflow":
+		return workflowCommand(ctx, rest, stdout, stderr)
 	case "pair":
 		return pairCommand(rest, stdout, stderr)
 	case "status":

@@ -187,15 +187,25 @@ func (c *Client) Close() {
 // ErrNotConnected instead of waiting while hc is unavailable; the caller's
 // 30s reconcile tries again.
 func (c *Client) List(ctx context.Context) (ListResult, error) {
+	return c.list(ctx, struct{}{})
+}
+
+// ListByLabels includes retained finished terminals. A workflow must be
+// able to find a launch after the program has already exited.
+func (c *Client) ListByLabels(ctx context.Context, labels map[string]string) (ListResult, error) {
+	return c.list(ctx, struct {
+		All    bool              `json:"all"`
+		Labels map[string]string `json:"labels"`
+	}{true, labels})
+}
+
+func (c *Client) list(ctx context.Context, params any) (ListResult, error) {
 	var raw json.RawMessage
-	if err := c.call(ctx, MethodTerminalList, struct{}{}, &raw); err != nil {
+	if err := c.call(ctx, MethodTerminalList, params, &raw); err != nil {
 		return ListResult{}, err
 	}
 	terminals, seq, err := decodeTerminals(raw)
-	if err != nil {
-		return ListResult{}, err
-	}
-	return ListResult{Seq: seq, Terminals: terminals}, nil
+	return ListResult{Seq: seq, Terminals: terminals}, err
 }
 
 // Get returns one terminal's facts, live or finished.
@@ -259,6 +269,7 @@ func (c *Client) Interrupt(ctx context.Context, address string) (InterruptResult
 func (c *Client) Run(ctx context.Context, spec RunSpec) (RunResult, error) {
 	var out RunResult
 	params := struct {
+		Env           map[string]string `json:"env,omitempty"`
 		Argv          []string          `json:"argv,omitempty"`
 		Name          string            `json:"name,omitempty"`
 		Cwd           string            `json:"cwd,omitempty"`
@@ -268,6 +279,7 @@ func (c *Client) Run(ctx context.Context, spec RunSpec) (RunResult, error) {
 		OutliveParent bool              `json:"outlive_parent,omitempty"`
 		Wait          bool              `json:"wait,omitempty"`
 	}{
+		Env:           spec.Env,
 		Argv:          spec.Argv,
 		Name:          spec.Name,
 		Cwd:           spec.Cwd,

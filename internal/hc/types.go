@@ -115,6 +115,7 @@ type InterruptResult struct {
 // Argv[0] may name a template; when it does, Argv[1:] becomes the first
 // message, which is why templates carry the task.
 type RunSpec struct {
+	Env           map[string]string
 	Argv          []string
 	Name          string
 	Cwd           string

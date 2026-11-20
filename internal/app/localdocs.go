@@ -2022,6 +2022,19 @@ func localDocsDir() string {
 	return ""
 }
 
+// WorkflowDir locates the local host's private delivery journal for CLI
+// submissions. It is outside the replicated workspace and chat documents.
+func WorkflowDir() (string, error) {
+	return workflowDirForDocs(localDocsDir())
+}
+
+func workflowDirForDocs(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("local document directory unavailable")
+	}
+	return filepath.Abs(filepath.Join(dir, "workflows"))
+}
+
 // LoadWarning reports chat documents that could not be read at open. The
 // rest of the local layer stays usable.
 func (s *localDocsService) LoadWarning() error {

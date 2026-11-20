@@ -21,6 +21,7 @@ import (
 
 	"jijm/internal/hc"
 	"jijm/internal/transcript"
+	"jijm/internal/workflow"
 )
 
 const (
@@ -367,7 +368,8 @@ type App struct {
 	// (worker_actions.go).
 	hcWorker workerAPI
 	// worker is the run card's control state (worker_actions.go).
-	worker workerState
+	worker    workerState
+	workflows *workflow.Service
 
 	// orch is the Claude Agent SDK session (docs/architecture.md 4.3).
 	// A nil orch means the chat cannot send yet: it is starting, failed,
@@ -828,6 +830,15 @@ func (a *App) startHCClient(ctx context.Context) {
 		},
 	})
 	a.hc = client
+	a.workflows.Close()
+	if a.localDocs != nil {
+		root, err := workflowDirForDocs(a.localDocs.dir)
+		if err != nil {
+			a.notify("编排目录不可用："+err.Error(), true)
+		} else {
+			a.workflows = workflow.Start(ctx, root, client)
+		}
+	}
 	client.Start(ctx)
 }
 
@@ -871,6 +882,9 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
+	// Closing the RPC transport also releases a writer blocked on hc. Wait
+	// for workflow reconciliation before releasing the document-owner lock.
+	a.workflows.Close()
 	// Every host link holds a connection; close them before the client
 	// sessions and the document service they read.
 	a.stopRemoteChatLinks()
@@ -995,6 +1009,7 @@ func (a *App) pollSelected() {
 }
 
 func (a *App) applySnapshot(s hc.Snapshot) {
+	a.workflows.Wake()
 	a.state = hc.StateFrom(s.Seq, s.Terminals)
 	// A snapshot is a baseline for parked waits: one that already ended is
 	// not replayed, while a live one still wakes on its own event.
@@ -1017,6 +1032,9 @@ func (a *App) applySnapshot(s hc.Snapshot) {
 }
 
 func (a *App) applyEvent(ev hc.Event) {
+	if ev.Type == "finished" || ev.Type == "lost" || ev.Type == "turn" {
+		a.workflows.Wake()
+	}
 	if ev.Seq <= a.state.Seq {
 		return
 	}
