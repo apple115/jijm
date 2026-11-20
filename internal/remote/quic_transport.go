@@ -2,7 +2,9 @@ package remote
 
 import (
 	"context"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/quic-go/quic-go"
 )
@@ -35,6 +37,13 @@ type quicTransport struct {
 	// t.conn, leaking the earlier connection outside Close's reach.
 	dialing  bool
 	dialDone chan struct{}
+
+	// tunnelGoodAddr is the direct address that last carried a tunnel, and
+	// tunnelGoodAt when. A preview opens several connections in a row, so the
+	// working candidate goes first for a while instead of re-paying a failed
+	// candidate's timeout each time.
+	tunnelGoodAddr string
+	tunnelGoodAt   time.Time
 }
 
 // NewDirectTransport returns the transport for a host reached by its own
@@ -134,6 +143,98 @@ func (t *quicTransport) OpenClient(ctx context.Context, cfg ClientConfig) (*Clie
 		}
 		return client, nil
 	}
+}
+
+// OpenTunnel opens one raw preview tunnel stream. A published shared direct
+// connection carries it as another stream, so a tunnel costs no new handshake
+// beyond its own; otherwise the direct candidates are dialed in turn, each
+// under a short budget, and the address that worked goes first next time.
+func (t *quicTransport) OpenTunnel(ctx context.Context, cfg ClientConfig, host string, port int) (StreamConn, error) {
+	target, ok := normalizeTunnelTarget(host)
+	if !ok || !validTunnelPort(port) {
+		return nil, fmt.Errorf("remote: invalid tunnel target %q:%d", host, port)
+	}
+	// Capture the injected dialer before withDefaults installs dialQUIC: a
+	// caller-provided Dialer names a transport this type cannot multiplex.
+	dial := cfg.Dialer
+	if dial == nil {
+		dial = dialQUIC
+	}
+	cfg = cfg.withDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, tunnelOpenBudget)
+	defer cancel()
+
+	t.mu.Lock()
+	closed := t.closed
+	conn, shared := t.conn, t.shared
+	good, goodAt := t.tunnelGoodAddr, t.tunnelGoodAt
+	t.mu.Unlock()
+	if closed {
+		return nil, ErrClientClosed
+	}
+
+	if conn != nil && shared {
+		stream, err := conn.OpenStreamSync(ctx)
+		if err == nil {
+			tunnel, err := openTunnelStream(ctx, &quicClientStream{conn: conn, stream: stream}, cfg, target, port)
+			if err != nil {
+				cancelQUICStream(stream)
+				return nil, err
+			}
+			return tunnel, nil
+		}
+		if conn.Context().Err() != nil {
+			t.retire(conn)
+		}
+	}
+
+	addrs := directTunnelAddrs(cfg.Addrs)
+	if len(addrs) == 0 {
+		return nil, ErrTunnelNeedsDirect
+	}
+	if good != "" && time.Since(goodAt) < tunnelGoodAddrTTL {
+		addrs = moveAddrFirst(addrs, good)
+	}
+	var lastErr error
+	for _, addr := range addrs {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, tunnelCandidateTimeout)
+		stream, err := dial(attemptCtx, addr, cfg.CertFingerprint)
+		if err != nil {
+			attemptCancel()
+			lastErr = err
+			continue
+		}
+		if quicStream, ok := stream.(*quicClientStream); ok {
+			// This stream is the only reason the connection exists.
+			quicStream.ownsConn.Store(true)
+		}
+		tunnel, err := openTunnelStream(attemptCtx, stream, cfg, target, port)
+		attemptCancel()
+		if err != nil {
+			_ = stream.Close()
+			lastErr = err
+			continue
+		}
+		t.rememberTunnelAddr(addr)
+		return tunnel, nil
+	}
+	if lastErr == nil {
+		lastErr = ErrTunnelNeedsDirect
+	}
+	return nil, lastErr
+}
+
+// rememberTunnelAddr publishes the address that carried a tunnel.
+func (t *quicTransport) rememberTunnelAddr(addr string) {
+	t.mu.Lock()
+	t.tunnelGoodAddr, t.tunnelGoodAt = addr, time.Now()
+	t.mu.Unlock()
 }
 
 // openStream adds one logical connection to the shared QUIC connection.
