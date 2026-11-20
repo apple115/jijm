@@ -193,6 +193,9 @@ func openLocalDocs(dir string) (*localDocsService, error) {
 	// failed repair must not keep the app from opening, so it stays best
 	// effort and the next start retries it.
 	_, _ = s.repairLostBotNames()
+	if _, err := s.RepairClientHostBindings(); err != nil {
+		log.Printf("jijm host bindings: %v", err)
+	}
 	return s, nil
 }
 

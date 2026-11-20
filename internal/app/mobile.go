@@ -65,8 +65,9 @@ func (a *App) Snapshot() remote.Snapshot {
 			RunIDs:        remoteChatRunIDs(c.meta.ID, a.runs),
 			// The bot surface is additive: an older phone ignores these two
 			// fields and keeps showing the chat as an ordinary row.
-			Role:  ChatRoleOf(c.meta),
-			BotID: strings.TrimSpace(c.meta.BotID),
+			Role:   ChatRoleOf(c.meta),
+			BotID:  strings.TrimSpace(c.meta.BotID),
+			HostID: c.meta.HostID,
 		})
 	}
 	snapshot.Runs = make([]remote.RunSummary, 0, len(a.runs))
@@ -96,6 +97,7 @@ func (a *App) Snapshot() remote.Snapshot {
 			Name:    p.Name,
 			Machine: p.Host(),
 			Path:    p.Path,
+			HostID:  p.HostID,
 		})
 	}
 	snapshot.Chats = trimRemoteList(snapshot.Chats, remoteEventBudget)

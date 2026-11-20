@@ -241,7 +241,8 @@ type ChatSummary struct {
 	Role string `json:"role,omitempty"`
 	// BotID names the project bot a bot or work chat belongs to. It is empty
 	// for a user chat and for a host that predates the field.
-	BotID string `json:"bot_id,omitempty"`
+	BotID  string `json:"bot_id,omitempty"`
+	HostID string `json:"hostID,omitempty"`
 }
 
 // RunSummary is one hc worker run.
@@ -269,6 +270,7 @@ type ProjectSummary struct {
 	Name    string `json:"name"`
 	Machine string `json:"machine"`
 	Path    string `json:"path"`
+	HostID  string `json:"hostID,omitempty"`
 }
 
 // ChatSnapshot is the projection of one open chat. At most the last 200 items
