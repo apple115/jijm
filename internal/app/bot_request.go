@@ -23,8 +23,6 @@ type botResultSession interface {
 	BotResult(requestID int, ok bool, payload json.RawMessage, errText string) error
 }
 
-// onBotRequest runs one project-bot tool call and writes the answer back. It
-// runs on the UI thread, where handleBotTool's chat and project lookups are
 func (a *App) onBotRequest(c *chatState, m claude.Message) {
 	session, ok := c.orch.(botResultSession)
 	if !ok {

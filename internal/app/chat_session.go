@@ -37,7 +37,6 @@ type chatSession interface {
 	SetModel(value string)
 	SetEffort(value string)
 	SetPermission(value string)
-	// Commands reports the slash commands and whether they are loaded, with
 	Commands() ([]claude.SlashCommand, bool, string)
 	Caps() chatSessionCaps
 	// Online reports whether the executor can accept a live control, with a
