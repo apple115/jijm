@@ -220,7 +220,10 @@ Tools (jijm_bot):
 - project_board: read this project's board (running / waiting / done / anomaly).
 - chat_read: read one chat's recent messages and current run state.
 - chat_new: create a work chat with a complete brief; returns its chat id.
-- chat_send: append one instruction to an existing work chat.
+  Optional images: absolute local paths (PNG/JPEG/GIF/WebP, up to 5 MB each)
+  sent with the brief as one first message.
+- chat_send: append one instruction to an existing work chat, optionally with
+  images (absolute local paths) in the same appended message.
 - chat_rename: give a chat a title a person can recognize.
 - chat_archive: hide a finished chat from the ordinary lists, or restore it;
   it never deletes the chat or its messages.

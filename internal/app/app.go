@@ -312,6 +312,12 @@ type App struct {
 	chatBlobImageChat    string
 	chatBlobImageGen     uint64
 
+	// botImageCalls keys an image-carrying bot tool call that is reading its
+	// files off the UI thread. A duplicate frame for the same chat and
+	// request id is ignored instead of creating a second chat or turn.
+	// UI thread only.
+	botImageCalls map[string]bool
+
 	// outputs is the disposable text projection of terminal.read; the maps
 	// only exist on the UI thread. reading guards one request per address.
 	outputs  map[string]*TerminalOutput

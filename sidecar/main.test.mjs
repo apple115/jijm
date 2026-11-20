@@ -206,6 +206,22 @@ export function query({prompt, options}) {
           await call('chat_read', {chat_id:'chat-1'}, 'test_bot_read');
         }
       }
+      else if (text === 'bot schema') {
+        const { z } = await import('zod');
+        const server = mcp?.jijm_bot;
+        const entry = name => server?.tools?.find(item => item.name === name);
+        const chatNew = entry('chat_new'), chatSend = entry('chat_send');
+        const json = item => z.toJSONSchema(z.object(item.schema), {target:'draft-7', io:'input'});
+        // The images field is optional, so the same required list still
+        // parses without it; nine paths are past the schema's bound.
+        const tooMany = Array.from({length:9}, (_, i) => '/tmp/shot' + i + '.png');
+        push({type:'test_bot_schema',
+          chatNew:json(chatNew), chatSend:json(chatSend),
+          chatNewDescription:chatNew.description, chatSendDescription:chatSend.description,
+          withoutImages:z.object(chatNew.schema).safeParse({title:'t', brief:'b'}).success,
+          withImages:z.object(chatSend.schema).safeParse({chat_id:'c', text:'t', images:['/tmp/a.png']}).success,
+          tooMany:z.object(chatNew.schema).safeParse({title:'t', brief:'b', images:tooMany}).success});
+      }
       else if (text === 'permission browser read') {
         for (const name of ['read','screenshot','click','type','keys','scroll','wait','navigate','eval']) {
           const result = await options.canUseTool('mcp__jijm_browser__' + name, {}, {title:'Browser ' + name});
@@ -469,6 +485,29 @@ test("a bot chat registers jijm_bot and pre-approves only its own tools", async 
   assert.equal(options.mcpServers.jijm_bot.tools.length, botNames.length);
   assert.equal(options.mcpServers.jijm_browser.tools.length, 10);
   assert.equal(options.mcpServers.jijm_computer.tools.length, 11);
+});
+
+test("chat_new and chat_send accept optional absolute image paths", async t => {
+  const c = await launch(t);
+  start(c, {bot_chat:true});
+  await c.wait(f => f.type === 'models');
+  c.turn('bot schema');
+  const schema = (await c.wait(f => f.event?.type === 'test_bot_schema')).event;
+  for (const [tool, required] of [[schema.chatNew, ['title','brief']], [schema.chatSend, ['chat_id','text']]]) {
+    assert.deepEqual(tool.required, required);
+    assert.equal(tool.properties.images.type, 'array');
+    assert.equal(tool.properties.images.items.type, 'string');
+    assert.equal(tool.properties.images.maxItems, 8);
+    assert.ok(tool.properties.images.description.includes('absolute paths'));
+    assert.ok(tool.properties.images.description.includes('5 MB'));
+  }
+  // The top-level descriptions say the pictures travel with the message.
+  assert.ok(schema.chatNewDescription.includes('images'));
+  assert.ok(schema.chatSendDescription.includes('images'));
+  // Omitting images keeps both calls valid; nine paths are refused.
+  assert.equal(schema.withoutImages, true);
+  assert.equal(schema.withImages, true);
+  assert.equal(schema.tooMany, false);
 });
 
 test("partial messages stream by default and can be turned off per start", async t => {

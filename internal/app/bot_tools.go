@@ -82,6 +82,20 @@ type botToolScope struct {
 // caller cannot pass a different one. args is always a JSON object (nil is an
 // empty object).
 func (a *App) handleBotTool(botChatID, op string, args json.RawMessage) (any, error) {
+	// Image-carrying calls read and decode files, so the production
+	// dispatch preloads them off the UI thread and calls handleBotToolImages
+	// directly. This entry keeps the synchronous contract for tests and for
+	// callers that already run off the UI thread.
+	images, err := preloadBotToolImages(op, args)
+	if err != nil {
+		return nil, err
+	}
+	return a.handleBotToolImages(botChatID, op, args, images)
+}
+
+// handleBotToolImages dispatches one tool call whose image arguments, when
+// the op carries any, were already validated and read by preloadBotToolImages.
+func (a *App) handleBotToolImages(botChatID, op string, args json.RawMessage, images []ChatImage) (any, error) {
 	scope, err := a.resolveBotToolScope(botChatID)
 	if err != nil {
 		return nil, err
@@ -93,9 +107,9 @@ func (a *App) handleBotTool(botChatID, op string, args json.RawMessage) (any, er
 	case BotOpChatRead:
 		return a.botToolChatRead(scope, args)
 	case BotOpChatNew:
-		return a.botToolChatNew(scope, args)
+		return a.botToolChatNewImages(scope, args, images)
 	case BotOpChatSend:
-		return a.botToolChatSend(scope, args)
+		return a.botToolChatSendImages(scope, args, images)
 	case BotOpChatRename:
 		return a.botToolChatRename(scope, args)
 	case BotOpChatArchive:
@@ -561,10 +575,12 @@ func botToolRunStates(runs []Run, chatID string) []botToolRunState {
 
 // --- chat_new --------------------------------------------------------------
 
-// botToolChatNewArgs is the decoded chat_new argument object.
+// botToolChatNewArgs is the decoded chat_new argument object. Images are the
+// already-normalized absolute paths; the bytes are read by preflight.
 type botToolChatNewArgs struct {
-	Title string `json:"title"`
-	Brief string `json:"brief"`
+	Title  string   `json:"title"`
+	Brief  string   `json:"brief"`
+	Images []string `json:"images"`
 }
 
 // botToolChatNewResult says where the new chat went, so the bot can tell the
@@ -594,7 +610,11 @@ func parseBotToolChatNewArgs(raw json.RawMessage) (botToolChatNewArgs, error) {
 	if brief == "" {
 		return botToolChatNewArgs{}, fmt.Errorf("%w: brief is required: state goal, constraints, acceptance and the report wanted back", ErrBotToolPolicy)
 	}
-	return botToolChatNewArgs{Title: title, Brief: brief}, nil
+	images, err := botToolImagePaths(BotOpChatNew, raw)
+	if err != nil {
+		return botToolChatNewArgs{}, err
+	}
+	return botToolChatNewArgs{Title: title, Brief: brief, Images: images}, nil
 }
 
 // normalizeBotToolChatTitle applies the rename rule: non-empty, whitespace
@@ -614,6 +634,15 @@ func normalizeBotToolChatTitle(raw string) (string, error) {
 // as its first message. It does not select or focus the new chat; the result
 // carries the project it was placed in.
 func (a *App) botToolChatNew(scope botToolScope, raw json.RawMessage) (any, error) {
+	images, err := preloadBotToolImages(BotOpChatNew, raw)
+	if err != nil {
+		return nil, err
+	}
+	return a.botToolChatNewImages(scope, raw, images)
+}
+
+// botToolChatNewImages is botToolChatNew with its pictures already read.
+func (a *App) botToolChatNewImages(scope botToolScope, raw json.RawMessage, images []ChatImage) (any, error) {
 	args, err := parseBotToolChatNewArgs(raw)
 	if err != nil {
 		return nil, err
@@ -642,13 +671,14 @@ func (a *App) botToolChatNew(scope botToolScope, raw json.RawMessage) (any, erro
 	// The brief's turn is the bot's own action; its completion must not wake
 	// the bot again (bot_events.go attributes the turn's source).
 	a.markBotTurnSource(c.meta.ID, scope.BotID)
-	// The brief is the chat's first turn. A chat bound to another host is
-	// written as a document row for that host; a local one takes the usual
-	// send path, including a lazily started sidecar in the background.
+	// The brief is the chat's first turn, with the pictures in the same
+	// message. A chat bound to another host is written as a document row for
+	// that host; a local one takes the usual send path, including a lazily
+	// started sidecar in the background.
 	if a.chatIsRemote(c) {
-		a.sendRemoteTurn(c, args.Brief, nil)
+		a.sendRemoteTurn(c, args.Brief, images)
 	} else {
-		a.sendTurnFor(c, args.Brief, nil, "")
+		a.sendTurnFor(c, args.Brief, images, "")
 	}
 	return botToolChatNewResult{
 		ChatID:      c.meta.ID,
@@ -662,10 +692,12 @@ func (a *App) botToolChatNew(scope botToolScope, raw json.RawMessage) (any, erro
 
 // --- chat_send -------------------------------------------------------------
 
-// botToolChatSendArgs is the decoded chat_send argument object.
+// botToolChatSendArgs is the decoded chat_send argument object. Images are
+// the already-normalized absolute paths; the bytes are read by preflight.
 type botToolChatSendArgs struct {
-	ChatID string `json:"chat_id"`
-	Text   string `json:"text"`
+	ChatID string   `json:"chat_id"`
+	Text   string   `json:"text"`
+	Images []string `json:"images"`
 }
 
 // botToolChatSendResult reports the appended instruction.
@@ -689,6 +721,11 @@ func parseBotToolChatSendArgs(raw json.RawMessage) (botToolChatSendArgs, error) 
 	if args.Text == "" {
 		return botToolChatSendArgs{}, fmt.Errorf("%w: text is required", ErrBotToolPolicy)
 	}
+	images, err := botToolImagePaths(BotOpChatSend, raw)
+	if err != nil {
+		return botToolChatSendArgs{}, err
+	}
+	args.Images = images
 	return args, nil
 }
 
@@ -714,6 +751,15 @@ func botToolMaySend(scope botToolScope, c Chat) error {
 // send path as a person typing (or the remote document path for a chat bound
 // to another host), so a queued turn is not lost.
 func (a *App) botToolChatSend(scope botToolScope, raw json.RawMessage) (any, error) {
+	images, err := preloadBotToolImages(BotOpChatSend, raw)
+	if err != nil {
+		return nil, err
+	}
+	return a.botToolChatSendImages(scope, raw, images)
+}
+
+// botToolChatSendImages is botToolChatSend with its pictures already read.
+func (a *App) botToolChatSendImages(scope botToolScope, raw json.RawMessage, images []ChatImage) (any, error) {
 	args, err := parseBotToolChatSendArgs(raw)
 	if err != nil {
 		return nil, err
@@ -725,17 +771,26 @@ func (a *App) botToolChatSend(scope botToolScope, raw json.RawMessage) (any, err
 	if err := botToolMaySend(scope, c.meta); err != nil {
 		return nil, err
 	}
-	ready, why := a.composerSendReady(c)
-	if !ready {
-		return nil, fmt.Errorf("%w: chat %q is not ready: %s", ErrBotToolPolicy, c.meta.ID, why)
+	if a.chatIsRemote(c) {
+		// A remote turn is a document row the bound host claims when it
+		// syncs; the composer's draft rule describes the person's input, not
+		// a programmatic append, so only a shutting-down app refuses.
+		if a.stopping {
+			return nil, fmt.Errorf("%w: the app is shutting down", ErrBotToolPolicy)
+		}
+	} else {
+		ready, why := a.composerSendReady(c)
+		if !ready {
+			return nil, fmt.Errorf("%w: chat %q is not ready: %s", ErrBotToolPolicy, c.meta.ID, why)
+		}
 	}
 	queued := c.sending || len(c.pending) > 0
 	// This turn was started by the bot; its turn_end must not wake the bot.
 	a.markBotTurnSource(c.meta.ID, scope.BotID)
 	if a.chatIsRemote(c) {
-		a.sendRemoteTurn(c, args.Text, nil)
+		a.sendRemoteTurn(c, args.Text, images)
 	} else {
-		a.sendTurnFor(c, args.Text, nil, "")
+		a.sendTurnFor(c, args.Text, images, "")
 	}
 	return botToolChatSendResult{ChatID: c.meta.ID, Sent: true, Queued: queued}, nil
 }

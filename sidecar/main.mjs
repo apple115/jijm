@@ -289,13 +289,15 @@ const botServer = createSdkMcpServer({
       chat_id: z.string().describe("chat id from project_board, chat_new or history_search"),
       limit: z.number().int().min(1).max(200).optional().describe("how many recent messages to return, the server's default when omitted"),
     }, "chat_read"),
-    botTool("chat_new", "Create a work chat in the background. The brief must state the goal, the constraints, how the work is accepted and what has to be reported back. It does not take focus away from the current chat and returns the new chat id and where it was placed, so always tell the user which chat it went to.", {
+    botTool("chat_new", "Create a work chat in the background. The brief must state the goal, the constraints, how the work is accepted and what has to be reported back. It also takes optional images: local pictures you saw in the conversation, sent to the new chat together with the brief as one first message. It does not take focus away from the current chat and returns the new chat id and where it was placed, so always tell the user which chat it went to.", {
       title: z.string().describe("readable task name for the new chat"),
       brief: z.string().describe("first message: goal, constraints, acceptance criteria and the report wanted back"),
+      images: z.array(z.string()).max(8).optional().describe("absolute paths to images on this machine (PNG/JPEG/GIF/WebP, at most 5 MB each, 10 MB in total); use them to send screenshots you saw in the conversation to the work chat with the message"),
     }, "chat_new"),
-    botTool("chat_send", "Append one instruction to an existing work chat in this project. It never approves on the user's behalf and never changes that chat's permission mode.", {
+    botTool("chat_send", "Append one instruction to an existing work chat in this project. It also takes optional images: local pictures you saw in the conversation, sent to that chat together with the instruction as one appended message. It never approves on the user's behalf and never changes that chat's permission mode.", {
       chat_id: z.string().describe("chat id of the work chat to instruct"),
       text: z.string().describe("the instruction to append"),
+      images: z.array(z.string()).max(8).optional().describe("absolute paths to images on this machine (PNG/JPEG/GIF/WebP, at most 5 MB each, 10 MB in total); use them to send screenshots you saw in the conversation to the work chat with the message"),
     }, "chat_send"),
     botTool("chat_rename", "Rename a chat in this project to a readable task name. Only the title changes; its content and ownership stay as they are.", {
       chat_id: z.string().describe("chat id to rename"),

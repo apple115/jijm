@@ -227,8 +227,8 @@ bot 的手不多，但每只都必须准。工具集刻意做小，是因为每�
 |---|---|---|
 | `project_board` | 读项目看板：分组、每行的标题/状态/最近活动/chat id | 只读，只限本项目 |
 | `chat_read` | 读某个 chat 的最近消息与当前 run 状态 | 只读，只限本项目；不返回其他项目的 chat |
-| `chat_new` | 后台创建一个 work chat 并写入目标、约束、验收、回报要求 | 后台创建，不抢当前聊天焦点；必须回填 chat id 与它被放在哪里；新建的工作 chat 默认自动（auto）权限模式 |
-| `chat_send` | 往已有 work chat 追加一条指令 | 不能代替用户批准；不改变 chat 的权限模式 |
+| `chat_new` | 后台创建一个 work chat 并写入目标、约束、验收、回报要求；可选 `images`（本机绝对路径，PNG/JPEG/GIF/WebP，单张 ≤5MB、总量 ≤10MB、最多 8 张）与 brief 作为同一条首条消息送达 | 后台创建，不抢当前聊天焦点；必须回填 chat id 与它被放在哪里；新建的工作 chat 默认自动（auto）权限模式；图片非法则整次调用失败，不创建 chat |
+| `chat_send` | 往已有 work chat 追加一条指令；可选 `images` 与该指令作为同一条追加消息送达 | 不能代替用户批准；不改变 chat 的权限模式；图片非法则整次调用失败，不启动 turn |
 | `chat_rename` | 把 chat 标题改成能看懂的任务名 | 只改标题，不改内容与归属 |
 | `chat_archive` | 归档或恢复一个或多个 chat | 只归档 done/idle 的非 bot chat；不删除、不丢消息；批量逐条校验并报告每个 id 的结果；再次收到新消息会自动取消归档 |
 | `chat_interrupt` | 中断一个正在跑的 chat | 只限 bot 自己创建、且仍在运行的 chat；用户的 chat 一律不能中断 |
