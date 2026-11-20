@@ -712,6 +712,7 @@ func (s *localDocsService) chatProjectionLocked(id string, chat *doc.ChatMeta) C
 		Created:    chat.CreatedAt / 1000,
 		Updated:    chat.UpdatedAt,
 		AutoTitle:  chat.AutoTitle,
+		ArchivedAt: chat.ArchivedAt,
 	}
 }
 
@@ -1431,6 +1432,11 @@ func (s *localDocsService) updateChatFieldsLocked(chat Chat) (bool, error) {
 	if chat.Updated != existing.UpdatedAt {
 		updatedAt := chat.Updated
 		payload.UpdatedAt = &updatedAt
+		changed = true
+	}
+	if chat.ArchivedAt != existing.ArchivedAt {
+		archivedAt := chat.ArchivedAt
+		payload.ArchivedAt = &archivedAt
 		changed = true
 	}
 	// The flag is written once, so a difference only repairs a row whose
@@ -2518,6 +2524,7 @@ type localChatUpsert struct {
 	CreatedAt  *int64  `json:"created_at,omitempty"`
 	UpdatedAt  *int64  `json:"updated_at,omitempty"`
 	AutoTitle  *bool   `json:"auto_title,omitempty"`
+	ArchivedAt *int64  `json:"archived_at,omitempty"`
 }
 
 // localOptionalString writes a field only when it carries a value, so a user

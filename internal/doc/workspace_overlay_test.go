@@ -42,6 +42,39 @@ func TestOverlayLocalStateKeepsValueThePeerCannotCarry(t *testing.T) {
 	}
 }
 
+func TestOverlayLocalStateKeepsArchivedValuePeerCannotCarry(t *testing.T) {
+	imported := NewWorkspace("d3fe88db7f784348", 1)
+	local := NewWorkspace("d3fe88db7f784348", 1)
+	stamp := Stamp{HLC: HLC{MS: 500}, Device: "e6963910f70c6a91"}
+	imported.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat", Fields: map[string]Stamp{"archived_at": stamp},
+	}
+	local.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat", ArchivedAt: 5000, Fields: map[string]Stamp{"archived_at": stamp},
+	}
+	imported.OverlayLocalState(local)
+	if got := imported.Chats["c1"].ArchivedAt; got != 5000 {
+		t.Fatalf("archived_at after overlay = %d, want 5000", got)
+	}
+}
+
+func TestOverlayLocalStateTakesNewerPeerArchiveClear(t *testing.T) {
+	imported := NewWorkspace("d3fe88db7f784348", 1)
+	local := NewWorkspace("d3fe88db7f784348", 1)
+	imported.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat",
+		Fields: map[string]Stamp{"archived_at": {HLC: HLC{MS: 600}, Device: "e6963910f70c6a91"}},
+	}
+	local.Chats["c1"] = &ChatMeta{
+		ID: "c1", Title: "chat", ArchivedAt: 5000,
+		Fields: map[string]Stamp{"archived_at": {HLC: HLC{MS: 500}, Device: "e6963910f70c6a91"}},
+	}
+	imported.OverlayLocalState(local)
+	if got := imported.Chats["c1"].ArchivedAt; got != 0 {
+		t.Fatalf("archived_at after a newer peer clear = %d, want 0", got)
+	}
+}
+
 // TestOverlayLocalStateTakesNewerPeerClear proves the merge is not a blind
 // fallback: an empty imported list with a strictly newer stamp is a real
 // clear and wins.

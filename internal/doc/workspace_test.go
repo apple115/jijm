@@ -46,6 +46,72 @@ func TestWorkspaceAutoTitleOp(t *testing.T) {
 	}
 }
 
+func TestWorkspaceArchivedAtOp(t *testing.T) {
+	w := NewWorkspace("ws-1", 1000)
+	apply := func(seq uint64, payload map[string]any) {
+		t.Helper()
+		op, err := NewOp("workspace", "a", seq, HLC{MS: 100 + int64(seq)}, "chat.upsert", payload)
+		if err != nil {
+			t.Fatalf("NewOp(seq %d): %v", seq, err)
+		}
+		if err := w.Apply(op); err != nil {
+			t.Fatalf("Apply(seq %d): %v", seq, err)
+		}
+	}
+
+	apply(1, map[string]any{"id": "c1", "title": "chat 1", "archived_at": int64(5000)})
+	if chat := w.Chats["c1"]; chat == nil || chat.ArchivedAt != 5000 {
+		t.Fatalf("chat after create %+v", chat)
+	}
+	apply(2, map[string]any{"id": "c1", "title": "renamed"})
+	if w.Chats["c1"].ArchivedAt != 5000 {
+		t.Fatal("a title-only upsert cleared archived_at")
+	}
+	raw, err := json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"archived_at":5000`) {
+		t.Fatalf("snapshot lost archived_at: %s", raw)
+	}
+	var decoded Workspace
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if chat := decoded.Chats["c1"]; chat == nil || chat.ArchivedAt != 5000 {
+		t.Fatalf("snapshot decode lost archived_at: %+v", chat)
+	}
+
+	apply(3, map[string]any{"id": "c1", "archived_at": int64(0)})
+	if w.Chats["c1"].ArchivedAt != 0 {
+		t.Fatal("an explicit zero did not clear archived_at")
+	}
+	raw, err = json.Marshal(w.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"archived_at":0`) {
+		t.Fatalf("a cleared row kept JSON value noise: %s", raw)
+	}
+
+	visible := NewWorkspace("ws-2", 1000)
+	op, err := NewOp("workspace", "a", 1, HLC{MS: 101}, "chat.upsert",
+		map[string]any{"id": "c2", "title": "visible"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := visible.Apply(op); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(visible.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"archived_at"`) {
+		t.Fatalf("a visible row wrote archived_at: %s", raw)
+	}
+}
+
 func TestWorkspaceApplyProjectAndChatFields(t *testing.T) {
 	w := NewWorkspace("ws-1", 1000)
 	apply := func(device string, seq uint64, hlc HLC, typ string, payload any) {

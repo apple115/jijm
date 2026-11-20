@@ -15,7 +15,7 @@ var archiveTestTime = time.UnixMilli(1_763_400_000_000)
 type archiveFixture struct {
 	app     *App
 	posted  chan func()
-	store   *chatDocStore
+	store   DocStore
 	done    *chatState
 	running *chatState
 	bot     *chatState
@@ -23,11 +23,15 @@ type archiveFixture struct {
 
 func newArchiveFixture(t *testing.T) *archiveFixture {
 	t.Helper()
+	return newArchiveFixtureOn(t, &chatDocStore{version: 1})
+}
+
+func newArchiveFixtureOn(t *testing.T, store DocStore) *archiveFixture {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("JIJM_SETTINGS", filepath.Join(dir, "conf", "settings.json"))
 	t.Setenv("JIJM_DOCS", "")
 
-	store := &chatDocStore{version: 1}
 	a, posted := appWithDocs(store)
 	t.Cleanup(func() { drainPosts(t, posted) })
 	a.projects = []Project{{ID: "p1", Name: "Project One", Path: filepath.Join(dir, "p1")}}
@@ -49,12 +53,17 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 	a.chats = []*chatState{done, running, bot}
 	a.activeChatID = done.meta.ID
 	metas := a.chatMetas()
-	if _, err := SaveChats(context.Background(), store, metas, 1, nil); err != nil {
+	_, version, err := LoadChats(context.Background(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := SaveChats(context.Background(), store, metas, version, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	a.chatsLoaded = true
-	a.chatsVersion = 2
-	a.chatsBaseline = cloneChats(metas)
+	a.chatsVersion = result.Version
+	a.chatsBaseline = cloneChats(result.Items)
 	return &archiveFixture{app: a, posted: posted, store: store, done: done, running: running, bot: bot}
 }
 
@@ -417,4 +426,120 @@ func TestMobileSnapshotOmitsArchivedChats(t *testing.T) {
 			t.Fatalf("the mobile snapshot still lists %s", chat.ID)
 		}
 	}
+}
+
+func TestArchiveSurvivesRealDocumentRestart(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	svc := mustOpenLocalDocs(t, dir)
+	f := newArchiveFixtureOn(t, svc)
+
+	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.persistChatsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	metas, _, err := LoadChats(ctx, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted := false
+	for _, meta := range metas {
+		if meta.ID == f.done.meta.ID {
+			persisted = meta.ArchivedAt == archiveTestTime.UnixMilli()
+		}
+	}
+	if !persisted {
+		t.Fatalf("archived_at did not reach the workspace document: %+v", metas)
+	}
+
+	if err := svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := mustOpenLocalDocs(t, dir)
+	chats, version, err := LoadChats(ctx, reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, posted := appWithDocs(reopened)
+	restarted.applyLoadedChats(chats, version)
+	drainPosts(t, posted)
+
+	c := restarted.chatByID(f.done.meta.ID)
+	if c == nil || !chatArchived(c) {
+		t.Fatalf("restart lost the archive: %+v", restarted.chatMetas())
+	}
+	if groupChatIDs(restarted.sidebarProjectGroups())[f.done.meta.ID] {
+		t.Fatal("a restarted archived chat is in the sidebar")
+	}
+	if ids := chatIDsOf(restarted.archivedChats()); len(ids) != 1 || ids[0] != f.done.meta.ID {
+		t.Fatalf("restarted archive list %v", ids)
+	}
+	for _, summary := range restarted.Snapshot().Chats {
+		if summary.ID == f.done.meta.ID {
+			t.Fatal("the restarted mobile snapshot lists an archived chat")
+		}
+	}
+}
+
+func TestArchiveSurvivesRemoteChatAdoption(t *testing.T) {
+	ctx := context.Background()
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	f := newArchiveFixtureOn(t, svc)
+	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.persistChatsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	remote, _, err := LoadChats(ctx, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := f.app.chatMetas()
+	merged, _ := mergeDocList(f.app.chatsBaseline, local, remote, chatID, sameChat)
+	f.app.adoptChatMetas(merged, local)
+
+	if c := f.app.chatByID(f.done.meta.ID); c == nil || !chatArchived(c) {
+		t.Fatal("a remote chat-list adoption cleared the archive")
+	}
+	if ids := chatIDsOf(f.app.archivedChats()); len(ids) != 1 || ids[0] != f.done.meta.ID {
+		t.Fatalf("archive list after adoption %v", ids)
+	}
+}
+
+func TestTurnStartUnarchivesRealDocument(t *testing.T) {
+	ctx := context.Background()
+	svc := mustOpenLocalDocs(t, t.TempDir())
+	f := newArchiveFixtureOn(t, svc)
+	if _, err := f.app.applyChatArchive(f.done, true, archiveTestTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.persistChatsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	f.app.unarchiveChatForTurn(f.done)
+	drainPosts(t, f.posted)
+	if err := f.app.persistChatsNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if chatArchived(f.done) {
+		t.Fatal("the turn left the chat archived in memory")
+	}
+	metas, _, err := LoadChats(ctx, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, meta := range metas {
+		if meta.ID == f.done.meta.ID {
+			if meta.ArchivedAt != 0 {
+				t.Fatalf("the turn left archived_at %d in the document", meta.ArchivedAt)
+			}
+			return
+		}
+	}
+	t.Fatalf("chat %s missing from the document: %+v", f.done.meta.ID, metas)
 }
