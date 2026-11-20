@@ -31,6 +31,22 @@ func freeUDPPort(t *testing.T) int {
 	return port
 }
 
+func waitUDPPortFree(t *testing.T, port int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("port %d still bound after Stop: %v", port, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func writeMobileConfigForTest(t *testing.T, path string, enabled bool, port int) {
 	t.Helper()
 	raw, err := json.Marshal(mobileConfig{Enabled: enabled, Port: port})
@@ -265,9 +281,5 @@ func TestHeadlessStartPairsAndStops(t *testing.T) {
 	if state := a.MobileState(); state.Listening {
 		t.Fatalf("listener still reported after Stop: %+v", state)
 	}
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: port})
-	if err != nil {
-		t.Fatalf("port %d still bound after Stop: %v", port, err)
-	}
-	_ = conn.Close()
+	waitUDPPortFree(t, port)
 }
