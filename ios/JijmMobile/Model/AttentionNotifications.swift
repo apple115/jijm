@@ -15,7 +15,7 @@ import UserNotifications
 final class AttentionNotifications {
     static let shared = AttentionNotifications()
 
-    /// Set by the notification delegate; `RootTabView` consumes it to switch
+    /// Set by the notification delegate; `PhoneRootView` consumes it to open
     /// to the chat tab and push the matching conversation.
     var pendingChatID: String?
 

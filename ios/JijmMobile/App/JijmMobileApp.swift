@@ -16,11 +16,11 @@ struct JijmMobileApp: App {
         WindowGroup {
             Group {
                 // iPad is a canvas-first client of its own (spec 5); the phone
-                // keeps its existing four-tab root untouched.
+                // enters chats, bots and settings from one list.
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     PadRootView()
                 } else {
-                    RootTabView()
+                    PhoneRootView()
                 }
             }
                 .environment(model)
@@ -46,29 +46,6 @@ struct JijmMobileApp: App {
 
 enum Chrome {
     static func configure() {
-        let tabBar = UITabBarAppearance()
-        tabBar.configureWithOpaqueBackground()
-        tabBar.backgroundColor = UIColor(Theme.background)
-        tabBar.shadowColor = UIColor(Theme.line)
-
-        let item = UITabBarItemAppearance()
-        item.normal.iconColor = UIColor(Theme.faint)
-        item.normal.titleTextAttributes = [
-            .foregroundColor: UIColor(Theme.faint),
-            .font: UIFont.systemFont(ofSize: 10.5, weight: .medium)
-        ]
-        item.selected.iconColor = UIColor(Theme.accent)
-        item.selected.titleTextAttributes = [
-            .foregroundColor: UIColor(Theme.accent),
-            .font: UIFont.systemFont(ofSize: 10.5, weight: .medium)
-        ]
-        tabBar.stackedLayoutAppearance = item
-        tabBar.inlineLayoutAppearance = item
-        tabBar.compactInlineLayoutAppearance = item
-
-        UITabBar.appearance().standardAppearance = tabBar
-        UITabBar.appearance().scrollEdgeAppearance = tabBar
-
         let navigationBar = UINavigationBarAppearance()
         navigationBar.configureWithOpaqueBackground()
         navigationBar.backgroundColor = UIColor(Theme.background)

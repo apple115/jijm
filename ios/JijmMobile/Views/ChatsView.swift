@@ -3,9 +3,10 @@ import SwiftUI
 struct ChatsView: View {
     @Environment(AppModel.self) private var model
     let onNewChat: (String) -> Void
+    let onOpenBot: (String) -> Void
+    let onOpenSettings: () -> Void
 
     @State private var filter: ChatFilter = .all
-    @State private var isSearching = false
     @State private var searchText = ""
     @State private var showConnection = false
     @State private var showHostPicker = false
@@ -24,6 +25,30 @@ struct ChatsView: View {
         model.visibleChats(searchText: searchText, filter: effectiveFilter)
     }
 
+    private var projectGroups: [ProjectGroup] {
+        Self.group(visibleChats)
+    }
+
+    private var visibleBots: [BotProject] {
+        model.visibleBots(searchText: searchText)
+    }
+
+    private var showsBots: Bool {
+        effectiveFilter.kind != .projects && !visibleBots.isEmpty
+    }
+
+    private var showsChatRows: Bool {
+        effectiveFilter.kind != .bots
+    }
+
+    private var noListContent: Bool {
+        switch effectiveFilter.kind {
+        case .all: return visibleChats.isEmpty && visibleBots.isEmpty
+        case .projects: return visibleChats.isEmpty
+        case .bots: return visibleBots.isEmpty
+        }
+    }
+
     private var showsOfflineBanner: Bool {
         !model.connection.isReady && !model.chats.isEmpty
     }
@@ -36,36 +61,26 @@ struct ChatsView: View {
                 offlineBanner
             }
 
-            if isSearching {
-                searchBar
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            searchBar
 
             filterBar
 
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(DayGroup.allCases, id: \.self) { day in
-                        let rows = visibleChats.filter { $0.day == day }
-                        if !rows.isEmpty {
-                            SectionHeader(
-                                title: day.rawValue,
-                                identifier: dayIdentifier(day)
-                            )
-                            chatCard(rows)
+                    if showsBots {
+                        botSectionHeader
+                        botRows(visibleBots)
+                    }
+
+                    if showsChatRows {
+                        ForEach(projectGroups) { group in
+                            projectHeader(group)
+                            chatRows(group.chats)
                         }
                     }
 
-                    if visibleChats.isEmpty {
-                        if model.visibleChats(searchText: "", filter: .all).isEmpty {
-                            if model.connection.isReady {
-                                noChatsState
-                            } else {
-                                disconnectedState
-                            }
-                        } else {
-                            emptyState
-                        }
+                    if noListContent {
+                        emptyContent
                     }
                 }
                 .padding(.bottom, 10)
@@ -75,7 +90,7 @@ struct ChatsView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showConnection) {
+        .fullScreenCover(isPresented: $showConnection) {
             ConnectionView()
                 .jijmNoticeBanner()
         }
@@ -137,12 +152,137 @@ struct ChatsView: View {
         }
     }
 
-    private func dayIdentifier(_ day: DayGroup) -> String {
-        switch day {
-        case .today: return "chats.date.today"
-        case .yesterday: return "chats.date.yesterday"
-        case .earlier: return "chats.date.earlier"
+    private struct ProjectGroup: Identifiable {
+        let id: String
+        let title: String
+        let chats: [ChatSummary]
+    }
+
+    private static func group(_ chats: [ChatSummary]) -> [ProjectGroup] {
+        var order: [String] = []
+        var rows: [String: [ChatSummary]] = [:]
+        for chat in chats {
+            let key = chat.projectID.isEmpty ? chat.project : chat.projectID
+            if rows[key] == nil { order.append(key) }
+            rows[key, default: []].append(chat)
         }
+        return order.map { key in
+            let members = rows[key] ?? []
+            let title = members.first?.project ?? key
+            return ProjectGroup(
+                id: key.isEmpty ? "local" : key,
+                title: title.isEmpty ? "项目" : title,
+                chats: members
+            )
+        }
+    }
+
+    private var botSectionHeader: some View {
+        HStack(spacing: 8) {
+            Text("BOT")
+                .font(Theme.text(10, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+
+            Spacer(minLength: 4)
+
+            Text("\(visibleBots.count)")
+                .font(Theme.mono(10))
+                .foregroundStyle(Theme.faint)
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 34)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chats.section.bots")
+    }
+
+    private func botRows(_ bots: [BotProject]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(bots) { project in
+                Button {
+                    onOpenBot(project.id)
+                } label: {
+                    botRow(project)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 68)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("chats.bot.\(project.botChatID)")
+            }
+        }
+    }
+
+    private func botRow(_ project: BotProject) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(project.botName)
+                    .font(Theme.text(13, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+
+                Text(botSubtitle(project))
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if botRunning(project) {
+                Circle()
+                    .fill(Theme.signal)
+                    .frame(width: 5, height: 5)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(project.botName)，\(botSubtitle(project))")
+    }
+
+    private func botSubtitle(_ project: BotProject) -> String {
+        var parts = [project.projectName]
+        if model.botShowsHostLabel, !project.hostName.isEmpty {
+            parts.append(project.hostName)
+        }
+        parts.append(botStatus(project))
+        return parts.joined(separator: " · ")
+    }
+
+    private func botStatus(_ project: BotProject) -> String {
+        guard model.botHostOnline(project) else { return "离线" }
+        guard let chat = model.chat(id: project.botChatID) else { return "空闲" }
+        return BotPresentation.chatStatus(chat.status)
+    }
+
+    private func botRunning(_ project: BotProject) -> Bool {
+        guard model.botHostOnline(project) else { return false }
+        return model.chat(id: project.botChatID)?.status == .running
+    }
+
+    private func projectHeader(_ group: ProjectGroup) -> some View {
+        HStack(spacing: 8) {
+            Text("项目 · \(group.title)")
+                .font(Theme.text(10, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Text("\(group.chats.count)")
+                .font(Theme.mono(10))
+                .foregroundStyle(Theme.faint)
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 34)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chats.project.\(group.id)")
     }
 
     /// The banner is the retry affordance: tapping it kicks the connection
@@ -184,26 +324,33 @@ struct ChatsView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Text("对话")
-                .font(Theme.text(15, weight: .semibold))
+                .font(Theme.text(20, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("chats.title")
 
             Spacer(minLength: 8)
 
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isSearching.toggle()
-                    if !isSearching {
-                        searchText = ""
-                        searchFocused = false
-                    }
-                }
+                onOpenSettings()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chats.settings")
+            .accessibilityLabel("设置")
+
+            Button {
+                searchFocused = true
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 20, weight: .regular))
-                    .foregroundStyle(Theme.accent)
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(Theme.muted)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -218,13 +365,15 @@ struct ChatsView: View {
                     if isCreatingChat {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(Theme.accent)
+                            .tint(Theme.text)
                     } else {
                         Image(systemName: "plus")
-                            .font(.system(size: 20, weight: .regular))
-                            .foregroundStyle(model.connection.isReady ? Theme.accent : Theme.faint)
+                            .font(.system(size: 16, weight: .regular))
+                            .foregroundStyle(model.connection.isReady ? Theme.text : Theme.faint)
                     }
                 }
+                .frame(width: 30, height: 30)
+                .background(Theme.raise, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
@@ -233,68 +382,75 @@ struct ChatsView: View {
             .accessibilityIdentifier("chats.new")
             .accessibilityLabel(isCreatingChat ? "正在新建对话" : "新建对话")
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 12)
-        .frame(height: 44)
+        .padding(.leading, 20)
+        .padding(.trailing, 8)
+        .frame(height: 52)
     }
 
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .foregroundStyle(Theme.faint)
 
-            TextField("搜索对话", text: $searchText)
-                .font(Theme.text(15))
+            TextField("搜索项目、Bot、会话", text: $searchText)
+                .font(Theme.text(12))
                 .foregroundStyle(Theme.text)
-                .tint(Theme.accent)
+                .tint(Theme.text)
                 .textFieldStyle(.plain)
                 .submitLabel(.search)
                 .focused($searchFocused)
                 .accessibilityIdentifier("chats.search.field")
-                .accessibilityLabel("搜索对话")
+                .accessibilityLabel("搜索项目、Bot、会话")
 
-            Button("取消") {
-                isSearching = false
-                searchText = ""
-                searchFocused = false
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.faint)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chats.search.clear")
+                .accessibilityLabel("清除搜索")
             }
-            .font(Theme.text(13))
-            .foregroundStyle(Theme.accent)
-            .accessibilityIdentifier("chats.search.cancel")
-            .accessibilityLabel("取消搜索")
         }
         .padding(.leading, 12)
-        .padding(.trailing, 6)
+        .padding(.trailing, searchText.isEmpty ? 12 : 4)
         .frame(height: 36)
-        .background(Theme.surface, in: Capsule())
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            Capsule().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Theme.line, lineWidth: 1)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 2)
-        .onAppear { searchFocused = true }
+        .frame(height: 52)
     }
 
-    /// The chip strip scrolls on its own instead of compressing labels. The
-    /// page itself stays vertical: only this row moves horizontally.
     private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(model.filters) { candidate in
-                    filterChip(candidate)
-                        .fixedSize(horizontal: true, vertical: false)
+        GeometryReader { proxy in
+            let available = max(proxy.size.width - 32, 1)
+            let segmentWidth = max((available - 6) / CGFloat(max(model.filters.count, 1)), 88)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(model.filters) { candidate in
+                        filterSegment(candidate)
+                            .frame(width: segmentWidth, height: 26)
+                    }
                 }
+                .padding(3)
+                .background(Theme.raise, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .padding(.horizontal, 16)
             }
-            // Padding lives inside the scroll content so the first chip is
-            // never clipped at the leading edge.
-            .padding(.horizontal, 16)
         }
-        .padding(.top, 7)
-        .padding(.bottom, 10)
+        .frame(height: 44)
     }
 
-    private func filterChip(_ candidate: ChatFilter) -> some View {
+    private func filterSegment(_ candidate: ChatFilter) -> some View {
         let isOn = effectiveFilter.id == candidate.id
         let count = model.count(for: candidate)
 
@@ -303,25 +459,25 @@ struct ChatsView: View {
                 filter = candidate
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Text(candidate.label)
-                Text("\(count)")
-                    .font(Theme.text(11))
-                    .opacity(0.6)
+                    .lineLimit(1)
+
+                if candidate.kind != .all {
+                    Text("\(count)")
+                        .font(Theme.mono(10))
+                        .opacity(0.7)
+                }
             }
-            .font(Theme.text(13))
-            .foregroundStyle(isOn ? Theme.background : Theme.muted)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
+            .font(Theme.text(12, weight: isOn ? .semibold : .regular))
+            .foregroundStyle(isOn ? Theme.text : Theme.muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {
-                Capsule()
-                    .fill(isOn ? Theme.text : Theme.surface)
+                if isOn {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Theme.field)
+                }
             }
-            .overlay {
-                Capsule()
-                    .strokeBorder(isOn ? Theme.text : Theme.lineStrong, lineWidth: 0.5)
-            }
-            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -332,91 +488,89 @@ struct ChatsView: View {
 
     // MARK: - Cards
 
-    private func chatCard(_ chats: [ChatSummary]) -> some View {
-        PanelCard {
-            VStack(spacing: 0) {
-                ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
-                    HStack(spacing: 0) {
-                        NavigationLink(value: AppRoute.chat(chat.id)) {
-                            chatRow(chat)
-                        }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("chats.row.\(chat.id)")
-
-                        chatRowMenu(chat)
+    private func chatRows(_ chats: [ChatSummary]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(chats) { chat in
+                HStack(spacing: 2) {
+                    NavigationLink(value: AppRoute.chat(chat.id)) {
+                        chatRow(chat)
                     }
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("chats.row.\(chat.id)")
 
-                    if index < chats.count - 1 {
-                        Hairline()
-                            .padding(.leading, 14)
-                    }
+                    chatRowMenu(chat)
                 }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 68)
+                .background(
+                    needsAttention(chat) ? Theme.selectedRow : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .padding(.horizontal, 16)
             }
         }
-        .padding(.horizontal, 16)
     }
 
     private func chatRow(_ chat: ChatSummary) -> some View {
-        HStack(alignment: .center, spacing: 11) {
-            StatusDot(kind: isWaitingForHost(chat) ? .idle : chat.status.dotKind)
-                .padding(.top, 2)
-
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Text(chat.title)
-                        .font(Theme.text(15, weight: .semibold))
-                        .tracking(-0.15)
+                        .font(Theme.text(13, weight: .medium))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
 
                     if chat.deletedRemotely {
                         RemoteDeletedTag()
-                    } else {
-                        if chat.needsAnswer {
-                            NeedsAnswerTag()
-                        } else if chat.needsApproval {
-                            ApprovalTag()
-                        }
-
-                        if isWaitingForHost(chat) {
-                            WaitingHostTag()
-                        } else if chat.status == .running {
-                            RunningTag()
-                        }
                     }
-
-                    Spacer(minLength: 4)
-
-                    Text(chat.time)
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
                 }
 
-                HStack(spacing: 5) {
-                    if !chat.hostName.isEmpty {
-                        HostTag(name: chat.hostName, online: chat.hostOnline)
-                    }
-
-                    Text(chat.project)
-                        .font(Theme.mono(11))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
-
-                    Text(chat.preview)
-                        .font(Theme.text(13))
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                }
+                Text(chat.preview)
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
             }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 5) {
+                if needsAttention(chat), !isWaitingForHost(chat) {
+                    Circle()
+                        .fill(Theme.signal)
+                        .frame(width: 5, height: 5)
+                } else if isWaitingForHost(chat) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 9))
+                        .foregroundStyle(Theme.faint)
+                }
+
+                Text(relativeTime(chat))
+                    .font(Theme.mono(11))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 68)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowLabel(for: chat))
+    }
+
+    private func needsAttention(_ chat: ChatSummary) -> Bool {
+        guard !chat.deletedRemotely else { return false }
+        return chat.needsAnswer || chat.needsApproval || chat.status == .running
+    }
+
+    private func relativeTime(_ chat: ChatSummary) -> String {
+        guard chat.updatedMS > 0 else { return chat.time }
+        let seconds = Date().timeIntervalSince1970 - Double(chat.updatedMS) / 1000
+        if seconds < 45 { return "now" }
+        if seconds < 3600 { return "\(max(1, Int(seconds / 60)))m" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600))h" }
+        if seconds < 604_800 { return "\(Int(seconds / 86_400))d" }
+        return chat.time
     }
 
     /// The row's visible actions menu. Delete is destructive and asks for
@@ -443,14 +597,13 @@ struct ChatsView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Theme.faint)
-                .frame(width: 44, height: 44)
+                .frame(width: 32, height: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier("chats.row.menu.\(chat.id)")
         .accessibilityLabel("对话操作")
-        .padding(.trailing, 4)
     }
 
     /// A chat whose host is not connected has no live status to show: the
@@ -488,6 +641,19 @@ struct ChatsView: View {
             parts.append("待审批")
         }
         return parts.joined(separator: "，")
+    }
+
+    @ViewBuilder
+    private var emptyContent: some View {
+        if model.visibleChats(searchText: "", filter: .all).isEmpty && model.botProjects.isEmpty {
+            if model.connection.isReady {
+                noChatsState
+            } else {
+                disconnectedState
+            }
+        } else {
+            emptyState
+        }
     }
 
     private var emptyState: some View {
@@ -536,7 +702,7 @@ struct ChatsView: View {
             } label: {
                 Text(paired ? "重试连接" : "连接到 Mac")
                     .font(Theme.text(14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.onPrimary)
                     .padding(.horizontal, 18)
                     .frame(minHeight: 44)
                     .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -590,12 +756,12 @@ struct ChatsView: View {
                     if isCreatingChat {
                         ProgressView()
                             .controlSize(.small)
-                            .tint(.white)
+                            .tint(Theme.onPrimary)
                     }
                     Text(isCreatingChat ? "正在新建…" : "新建对话")
                         .font(Theme.text(14, weight: .semibold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.onPrimary)
                 .padding(.horizontal, 18)
                 .frame(minHeight: 44)
                 .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))

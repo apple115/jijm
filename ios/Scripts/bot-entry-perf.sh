@@ -376,13 +376,13 @@ for run in $(seq 1 "$RUNS"); do
     sleep 2.5
 
     for entry in $(seq 1 "$ENTRIES"); do
-        if ! simu tap --id tab.bot --wait-timeout 8 >>"$DRIVE_LOG" 2>&1; then
-            echo "    entry $entry: tap tab.bot failed" | tee -a "$DRIVE_LOG"
+        if ! simu tap --id chats.bot.bot-jijm --wait-timeout 8 >>"$DRIVE_LOG" 2>&1; then
+            echo "    entry $entry: tap chats.bot.bot-jijm failed" | tee -a "$DRIVE_LOG"
         fi
         sleep 1.2
         if [[ "$entry" -lt "$ENTRIES" ]]; then
-            if ! simu tap --id tab.chats --wait-timeout 8 >>"$DRIVE_LOG" 2>&1; then
-                echo "    entry $entry: tap tab.chats failed" | tee -a "$DRIVE_LOG"
+            if ! simu tap --id bot.back --wait-timeout 8 >>"$DRIVE_LOG" 2>&1; then
+                echo "    entry $entry: tap bot.back failed" | tee -a "$DRIVE_LOG"
             fi
             sleep 0.8
         fi

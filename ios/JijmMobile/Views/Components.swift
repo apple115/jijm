@@ -18,7 +18,7 @@ extension ToolbarContent {
 // MARK: - Surfaces
 
 struct PanelCard<Content: View>: View {
-    var cornerRadius: CGFloat = 13
+    var cornerRadius: CGFloat = 10
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -46,10 +46,10 @@ struct SectionHeader: View {
 
     var body: some View {
         Text(title)
-            .font(Theme.text(12, weight: .semibold))
+            .font(Theme.text(10, weight: .semibold))
             .foregroundStyle(Theme.faint)
             .tracking(0.2)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .padding(.top, 10)
             .padding(.bottom, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,7 +73,7 @@ struct StatusDot: View {
         ZStack {
             if kind == .running {
                 Circle()
-                    .fill(Theme.accentSoft)
+                    .fill(Theme.signalSoft)
                     .frame(width: 14, height: 14)
             }
             Circle()
@@ -86,7 +86,7 @@ struct StatusDot: View {
 
     private var color: Color {
         switch kind {
-        case .running: return Theme.accent
+        case .running: return Theme.signal
         case .done: return Theme.ok
         // Waiting on a person is a warning state, not an error. The danger
         // role stays reserved for rejection and failure.
@@ -160,11 +160,11 @@ struct RunningTag: View {
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .foregroundStyle(Theme.accent)
-            .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .foregroundStyle(Theme.signal)
+            .background(Theme.signalSoft, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(Theme.accent.opacity(0.25), lineWidth: 0.5)
+                    .strokeBorder(Theme.signal.opacity(0.25), lineWidth: 0.5)
             }
             .accessibilityLabel("运行中")
     }

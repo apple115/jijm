@@ -2,22 +2,16 @@ import PhotosUI
 import SwiftUI
 import Textual
 
-/// The phone's Bot tab: the selected project's bot conversation, Telegram
-/// shaped. The board, goals and memory stay one tap away in sheets, and the
-/// full chat (with tool rows and approvals) can be pushed from a notification.
-/// The ordinary 对话 list leaves this conversation out. `BotView` stays the
-/// iPad rail's board-first surface.
+/// The phone's Bot page: one project's bot conversation, Telegram shaped. It
+/// is pushed from the BOT section of the list. The board, goals and memory
+/// stay one tap away in a menu of sheets. `BotView` stays the iPad rail's
+/// board-first surface.
 struct PhoneBotView: View {
     @Environment(AppModel.self) private var model
-    /// A notification asked for a specific bot chat; the root clears it once
-    /// the push has been made.
-    @Binding var openChatID: String?
+    let projectID: String?
+    let onBack: () -> Void
+    let onOpenChat: (String) -> Void
 
-    @State private var selectedID: String?
-    @State private var path: [BotChatRoute] = []
-    /// A requested chat whose project is not in `botProjects` yet. The first
-    /// projects event resolves it, so the picker and the pushed chat agree.
-    @State private var pendingChatID: String?
     @State private var showBoard = false
     @State private var showGoals = false
     @State private var showMemory = false
@@ -45,7 +39,7 @@ struct PhoneBotView: View {
     private var projects: [BotProject] { model.botProjects }
 
     private var selected: BotProject? {
-        if let selectedID, let match = projects.first(where: { $0.id == selectedID }) {
+        if let projectID, let match = projects.first(where: { $0.id == projectID }) {
             return match
         }
         return projects.first
@@ -107,23 +101,19 @@ struct PhoneBotView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                header
-                Hairline()
-                conversation
-                if selected != nil {
-                    composer
-                }
-            }
-            .background(Theme.background)
-            .navigationBarHidden(true)
-            .navigationDestination(for: BotChatRoute.self) { route in
-                ChatView(chatID: route.chatID)
-                    .toolbar(.visible, for: .navigationBar)
+        VStack(spacing: 0) {
+            header
+            Hairline()
+            conversation
+            if selected != nil {
+                composer
             }
         }
-        .tint(Theme.accent)
+        .background(Theme.background)
+        .leadingEdgeBackGesture {
+            onBack()
+        }
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             if BotEntryTrace.enabled {
                 BotEntryTrace.event("phoneBot.onAppear", [
@@ -132,7 +122,6 @@ struct PhoneBotView: View {
                 ])
             }
             openSelectedChat()
-            openRequestedChat()
         }
         // Fallback for a bot chat the launch prewarm did not know about yet;
         // the model claims the chat, so this cannot start a second load.
@@ -140,10 +129,6 @@ struct PhoneBotView: View {
             guard let botChatID else { return }
             model.prewarmThread(botChatID)
         }
-        .onChange(of: openChatID) { _, _ in openRequestedChat() }
-        // The bot list can arrive after the notification (cold start), so a
-        // requested chat waits for its project before selecting the picker.
-        .onChange(of: projects.map(\.botChatID)) { _, _ in resolvePendingChat() }
         .onChange(of: selected?.botChatID) { _, _ in
             // A different bot starts at its newest page. `didLand` stays set:
             // a thread already on screen lands through the bottom scroll that
@@ -152,15 +137,10 @@ struct PhoneBotView: View {
             earlierAnchor = nil
             openSelectedChat()
         }
-        // A pushed chat takes the host subscription; popping back has to
-        // reopen the bot chat or the conversation would stop receiving rows.
-        .onChange(of: path.isEmpty) { _, empty in
-            if empty { openSelectedChat() }
-        }
         .onChange(of: showBoard) { _, shown in
             guard !shown, let boardChatID else { return }
             self.boardChatID = nil
-            path.append(BotChatRoute(chatID: boardChatID))
+            onOpenChat(boardChatID)
         }
         .sheet(isPresented: $showBoard) {
             if let selected {
@@ -193,103 +173,87 @@ struct PhoneBotView: View {
         Task { await model.openChat(botChatID) }
     }
 
-    /// A notification named this bot conversation. Select its project when
-    /// the list already has it, then push the full chat so approval and tool
-    /// rows are readable.
-    private func openRequestedChat() {
-        guard let chatID = openChatID else { return }
-        openChatID = nil
-        pendingChatID = chatID
-        resolvePendingChat()
-        path = [BotChatRoute(chatID: chatID)]
-    }
-
-    private func resolvePendingChat() {
-        guard let pendingChatID,
-              let project = projects.first(where: { $0.botChatID == pendingChatID })
-        else { return }
-        selectedID = project.id
-        self.pendingChatID = nil
-    }
-
     // MARK: - Header
 
     private var header: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 22, height: 22)
+        HStack(spacing: 4) {
+            Button(action: onBack) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("bot.back")
+            .accessibilityLabel("返回")
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(botTitle)
-                        .font(Theme.text(16, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+            Image(systemName: "sparkles")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(botTitle)
+                    .font(Theme.text(15, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("bot.title")
+
+                HStack(spacing: 5) {
+                    Text(selected?.projectName ?? "")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.muted)
                         .lineLimit(1)
-                        .accessibilityIdentifier("bot.title")
+                        .accessibilityIdentifier("bot.project")
 
-                    HStack(spacing: 5) {
-                        Text(selected?.projectName ?? "")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.muted)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("bot.project")
+                    Text("·")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.faint)
 
-                        Text("·")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.faint)
-
-                        Text(botStatus)
-                            .font(Theme.text(12))
-                            .foregroundStyle(botStatus == "进行中" ? Theme.accent : Theme.muted)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("bot.status")
-                    }
+                    Text(botStatus)
+                        .font(Theme.text(11))
+                        .foregroundStyle(botStatus == "进行中" ? Theme.accent : Theme.muted)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("bot.status")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 6) {
-                    BotActionPill(
-                        icon: "rectangle.grid.2x2",
-                        title: "看板",
-                        identifier: "bot.board.open",
-                        label: "打开看板",
-                        hint: "查看进行中、等你、完成和异常的对话"
-                    ) { showBoard = true }
-                    BotActionPill(
-                        icon: "target",
-                        title: "目标",
-                        identifier: "bot.goals",
-                        label: "查看目标",
-                        hint: "只读查看项目目标、计划和进度"
-                    ) { showGoals = true }
-                    BotActionPill(
-                        icon: "books.vertical",
-                        title: "记忆",
-                        identifier: "bot.memory",
-                        label: "查看记忆",
-                        hint: "只读查看项目记忆、待确认和已删除"
-                    ) { showMemory = true }
-                }
-                .fixedSize()
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            if projects.count > 1 {
-                BotProjectPicker(
-                    projects: projects,
-                    selectedID: selected?.id,
-                    showsHost: model.botShowsHostLabel,
-                    idPrefix: "bot"
-                ) { project in
-                    selectedID = project.id
+            Menu {
+                Button {
+                    showBoard = true
+                } label: {
+                    Label("看板", systemImage: "rectangle.grid.2x2")
                 }
-                .padding(.bottom, 2)
+                .accessibilityIdentifier("bot.board.open")
+
+                Button {
+                    showGoals = true
+                } label: {
+                    Label("目标", systemImage: "target")
+                }
+                .accessibilityIdentifier("bot.goals")
+
+                Button {
+                    showMemory = true
+                } label: {
+                    Label("记忆", systemImage: "books.vertical")
+                }
+                .accessibilityIdentifier("bot.memory")
+            } label: {
+                Image(systemName: "rectangle.grid.2x2")
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityIdentifier("bot.menu")
+            .accessibilityLabel("看板、目标与记忆")
         }
-        .padding(.bottom, 8)
+        .padding(.leading, 4)
+        .padding(.trailing, 8)
+        .frame(height: 52)
     }
 
     private var botTitle: String {

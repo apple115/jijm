@@ -7,33 +7,38 @@ import UIKit
 /// the same roles (surface, hairline, accent, warning…) rather than inverting
 /// arbitrary colours, so the hierarchy survives in either appearance.
 enum Theme {
-    static let background = Color(light: 0xFBFBFA, dark: 0x131315)
-    static let surface = Color(light: 0xFFFFFF, dark: 0x1B1B1E)
-    static let raise = Color(light: 0xF5F5F3, dark: 0x242428)
-    static let line = Color(light: 0xE7E7E2, dark: 0x2D2D32)
-    static let lineStrong = Color(light: 0xDCDCD6, dark: 0x3A3A41)
+    static let background = Color(light: 0xFDFCFA, dark: 0x171613)
+    static let surface = Color(light: 0xF8F6F2, dark: 0x1D1C19)
+    static let field = Color(light: 0xFFFFFF, dark: 0x232120)
+    static let raise = Color(light: 0xEAE7E1, dark: 0x26241F)
+    static let selectedRow = Color(light: 0xE5E2DA, dark: 0x2E2B25)
+    static let line = Color(light: 0xE4E0D8, dark: 0x2E2B25)
+    static let lineStrong = Color(light: 0xD5CFC3, dark: 0x3A3630)
 
-    static let text = Color(light: 0x232326, dark: 0xF1F1F3)
-    static let muted = Color(light: 0x6F6F77, dark: 0xA7A7AF)
-    static let faint = Color(light: 0x96969D, dark: 0x818189)
+    static let text = Color(light: 0x1F1E1C, dark: 0xEDE9E1)
+    static let muted = Color(light: 0x6E6A63, dark: 0xA9A49B)
+    static let faint = Color(light: 0xA39E95, dark: 0x75716A)
 
-    static let accent = Color(light: 0x496DC0, dark: 0x8AA4E8)
-    static let accentSoft = Color(light: 0xEDF2FC, dark: 0x232C42)
-    static let ok = Color(light: 0x1A7F43, dark: 0x62C98F)
-    static let okSoft = Color(light: 0xEDF7F1, dark: 0x1D2E25)
-    static let danger = Color(light: 0xBF3B31, dark: 0xEF7A70)
-    static let dangerSoft = Color(light: 0xFDF0EF, dark: 0x3A2220)
+    static let accent = Color(light: 0x1F1E1C, dark: 0xEDE9E1)
+    static let accentSoft = Color(light: 0xEAE7E1, dark: 0x26241F)
+    static let onPrimary = Color(light: 0xFDFCFA, dark: 0x171613)
+    static let signal = Color(light: 0x7F0019, dark: 0xE2594C)
+    static let signalSoft = Color(light: 0xF4E8E9, dark: 0x3A2220)
+    static let ok = Color(light: 0x237A42, dark: 0x5FBF85)
+    static let okSoft = Color(light: 0xE9F3EC, dark: 0x1D2E25)
+    static let danger = Color(light: 0x7F0019, dark: 0xE2594C)
+    static let dangerSoft = Color(light: 0xF8E9EA, dark: 0x3A2220)
     static let warn = Color(light: 0xA86200, dark: 0xE0B36A)
-    static let warnSoft = Color(light: 0xFDF7ED, dark: 0x332818)
+    static let warnSoft = Color(light: 0xFBF2E4, dark: 0x332818)
 
-    static let idleDot = Color(light: 0xC9C9CD, dark: 0x5A5A61)
-    static let bubble = Color(light: 0xE9EEF9, dark: 0x26324A)
-    static let contextBackground = Color(light: 0xF7F7F5, dark: 0x18181B)
+    static let idleDot = Color(light: 0xC4BFB5, dark: 0x55514A)
+    static let bubble = Color(light: 0xF0EEE7, dark: 0x242320)
+    static let contextBackground = Color(light: 0xFDFCFA, dark: 0x171613)
 
-    static let approvalBorder = Color(light: 0xEDDCC3, dark: 0x4A3A25)
-    static let commandBackground = Color(light: 0xFAF7F2, dark: 0x2B2419)
-    static let commandBorder = Color(light: 0xF0E4D3, dark: 0x4F3D25)
-    static let commandText = Color(light: 0x5A4A33, dark: 0xE7C795)
+    static let approvalBorder = signal
+    static let commandBackground = surface
+    static let commandBorder = line
+    static let commandText = muted
 
     /// The mirror stays dark in both appearances, like the terminal, so the
     /// captured window is the brightest thing on screen.

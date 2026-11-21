@@ -411,7 +411,10 @@ tap_id() {
     if [[ -n "$duration" ]]; then
         args+=(--duration "$duration")
     fi
-    simu "${args[@]}" >/dev/null || fail "tap #$id failed"
+    if ! simu "${args[@]}" >/dev/null; then
+        describe
+        simu "${args[@]}" >/dev/null || fail "tap #$id failed"
+    fi
     sleep 0.55
 }
 
@@ -679,20 +682,20 @@ xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 # screen; it keeps the launch behind SpringBoard. Discard it if present.
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-# The first launch after an install can build the tab bar before SwiftUI
+# The first launch after an install can build the chat list before SwiftUI
 # attaches its accessibility identifiers, which the smoke drives by id.
 # A second launch always exposes them.
 xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-# The first launch after an install can build the tab bar before SwiftUI
+# The first launch after an install can build the chat list before SwiftUI
 # attaches its accessibility identifiers. Relaunching attaches them; retry a
 # bounded number of times instead of failing the whole run on that state.
-tab_ready=0
+list_ready=0
 for _ in $(seq 1 8); do
-    if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_id "tab.chats"; then
-        tab_ready=1
+    if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_id "chats.title"; then
+        list_ready=1
         break
     fi
     xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -700,11 +703,7 @@ for _ in $(seq 1 8); do
     sleep 1.2
     simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
 done
-[[ "$tab_ready" == "1" ]] || fail "the tab bar never exposed its accessibility identifiers"
-# A simulator that still holds old scene state can reopen on another tab;
-# start every run from the chat list.
-simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
-sleep 0.5
+[[ "$list_ready" == "1" ]] || fail "the chat list never exposed its accessibility identifiers"
 describe
 assert_id "chats.disconnected"
 pass "fresh install starts unpaired"
@@ -734,60 +733,59 @@ step "Chats list, counts and filters"
 describe
 assert_id "chats.title"
 assert_label "chats.title" "对话"
-assert_id "tab.chats"
-assert_id "tab.computer"
-assert_id "tab.settings"
-# The former 运行 tab is gone; the workbench replaces it.
-assert_absent "tab.runs"
-# Project bot chats live on the Bot tab and are deliberately absent here.
-assert_label "chats.filter.all" "8"
-assert_label "chats.filter.jijm" "6"
-assert_label "chats.filter.design-system" "2"
+assert_id "chats.settings"
+# The former bottom bar is gone; settings is one small button in the header.
+assert_absent "tab.chats"
+assert_absent "tab.computer"
+assert_absent "tab.settings"
+# Bots and chats share this one list.
+assert_label "chats.filter.all" "全部"
+assert_label "chats.filter.projects" "8"
+assert_label "chats.filter.bots" "2"
+assert_id "chats.section.bots"
+assert_id "chats.bot.bot-design-system"
+assert_id "chats.bot.bot-jijm"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
 assert_id "chats.row.ship-preview-2"
 assert_id "chats.row.docs-pass"
-assert_id "chats.row.sidebar-counts"
-assert_id "chats.row.icon-audit"
-pass "live chat list with project filter counts"
+pass "live list with bots and project counts"
 shot "chats.png"
 
-tap_id "chats.filter.jijm"
+tap_id "chats.filter.projects"
 describe
-assert_label "chats.filter.jijm" "6"
+assert_label "chats.filter.projects" "8"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.docs-pass"
-assert_absent "chats.row.sidebar-counts"
-assert_absent "chats.row.icon-audit"
-pass "jijm filter shows six jijm chats"
-
-tap_id "chats.filter.design-system"
-describe
 assert_id "chats.row.sidebar-counts"
 assert_id "chats.row.icon-audit"
+assert_absent "chats.bot.bot-jijm"
+pass "projects filter shows all eight chats and hides bots"
+
+tap_id "chats.filter.bots"
+describe
+assert_label "chats.filter.bots" "2"
+assert_id "chats.bot.bot-design-system"
+assert_id "chats.bot.bot-jijm"
 assert_absent "chats.row.refine-workspace"
-pass "design-system filter shows two design-system chats"
+assert_absent "chats.row.sidebar-counts"
+pass "Bot filter shows the two bots and no chat rows"
 
 tap_id "chats.filter.all"
 describe
 assert_id "chats.row.ship-preview-2"
-assert_id "chats.row.icon-audit"
+assert_id "chats.bot.bot-jijm"
 pass "all filter restored"
 
 
 # MARK: - Project bot
 
-step "Bot tab: conversation, board, goals and memory"
-tap_id "tab.bot"
-wait_for_id "bot.message.bot-ds-summary"
-describe
-assert_id "tab.bot"
-# Two project bots exist, so the page opens on the design-system bot. Select
-# jijm explicitly: this also proves the picker switches the conversation.
-assert_id "bot.project.pick.jijm"
-tap_id "bot.project.pick.jijm"
+step "Bot page: conversation, board, goals and memory"
+tap_id "chats.bot.bot-jijm"
 wait_for_id "bot.message.bot-jijm-summary"
 describe
+assert_id "bot.back"
+assert_id "bot.menu"
 assert_id "bot.title"
 assert_label "bot.title" "Bot"
 assert_id "bot.project"
@@ -821,6 +819,8 @@ fi
 pass "the copy menu dismissed after tapping 复制"
 
 step "Bot board sheet"
+tap_id "bot.menu"
+wait_for_label "看板"
 tap_id "bot.board.open"
 wait_for_id "bot.board"
 describe
@@ -849,7 +849,7 @@ assert_label "bot.row.flaky-deploy" "异常"
 pass "four board groups with the fixture's rows"
 shot "bot.png"
 
-# A board row closes the sheet and pushes its chat on this tab's own stack.
+# A board row closes the sheet and pushes its chat on the root stack.
 tap_id "bot.row.refine-workspace"
 wait_for_id "chat.title"
 describe
@@ -858,9 +858,11 @@ tap_id "chat.back"
 wait_for_id "bot.message.bot-jijm-summary"
 describe
 assert_id "bot.message.bot-jijm-summary"
-pass "a board row opened its chat inside the Bot tab and back returned"
+pass "a board row opened its chat from the Bot page and back returned"
 
 step "Bot goals sheet"
+tap_id "bot.menu"
+wait_for_label "目标"
 tap_id "bot.goals"
 wait_for_id "bot.goals.close"
 describe
@@ -875,6 +877,8 @@ describe
 assert_absent "bot.goals.close"
 
 step "Bot memory sheet"
+tap_id "bot.menu"
+wait_for_label "记忆"
 tap_id "bot.memory"
 wait_for_id "bot.memory.close"
 describe
@@ -954,16 +958,13 @@ else
     echo "    skip: no on-screen keyboard (hardware keyboard attached)"
 fi
 
-# Reachable, not merely visible: switch away and back now that nothing floats
-# over the tab bar.
-tap_id "tab.chats"
+# Reachable, not merely visible: the composer keeps the draft after the
+# keyboard leaves.
 describe
-assert_label "chats.title" "对话"
-tap_id "tab.bot"
-describe
-assert_id "bot.title"
+assert_id "bot.composer"
+assert_id "bot.composer.send"
 assert_value_contains "bot.composer" "$BOT_REPLY_TEXT"
-pass "the tab bar switched tabs after the keyboard left"
+pass "the composer kept the draft after the keyboard left"
 shot "bot-keyboard-dismissed.png"
 
 # A blank tap in the thread dismisses too, without touching a bubble.
@@ -1008,8 +1009,8 @@ assert_id "bot.avatar.bot"
 pass "the Bot page sent through the chat channel and drew both avatars"
 shot "bot-reply.png"
 
-# Sending keeps the composer focused; tap the history to bring the tab bar
-# back before switching.
+# Sending keeps the composer focused; tap the history to bring the keyboard
+# down before leaving the page.
 describe
 if [[ "$(simu keyboard-state 2>/dev/null)" == "soft" ]]; then
     simu tap --point 20,300 >/dev/null || fail "tap in the Bot thread failed"
@@ -1034,7 +1035,7 @@ if has_label "复制"; then
 fi
 pass "the user copy menu dismissed after tapping 复制"
 
-tap_id "tab.chats"
+tap_id "bot.back"
 describe
 assert_label "chats.title" "对话"
 
@@ -1352,8 +1353,8 @@ assert_id "chat.composer.field"
 simu tap --id "chat.composer.field" --wait-timeout 5 >/dev/null
 sleep 0.7
 # The field must be focused before a plain paste. Tap the top half of the
-# capsule explicitly: the composer's lower half sits in the region the tab
-# bar occupies while hidden, so a center tap can miss the field.
+# capsule explicitly: its lower half sits near the home indicator, so a
+# center tap can miss the field.
 simu tap --x 200 --y 788 >/dev/null 2>&1 || true
 sleep 0.5
 # Paste is attempted first. On hosts where the simulator pasteboard bridge is
@@ -1564,120 +1565,10 @@ describe
 assert_label "chats.title" "对话"
 pass "workbench -> chat -> chats navigation"
 
-# MARK: - Computer
-
-COMPUTER_ACTIVE=0
-
-step "Computer tab"
-tap_id "tab.computer"
-describe
-assert_label "computer.title" "电脑"
-assert_id "computer.quality"
-assert_id "computer.refresh"
-assert_absent "computer.offline"
-assert_id "computer.mirror"
-# Input is opt-in: only the floating toggle is on screen at first.
-assert_id "computer.input.toggle"
-assert_absent "computer.input.field"
-assert_absent "computer.key.enter"
-pass "computer tab chrome while connected, input off by default"
-
-# The desktop worker's remote.ComputerBackend may not be wired into the
-# fixture yet. It answers `unsupported`, which the app shows as this notice;
-# skip only the live mirror flow and keep the rest of the smoke green. Once
-# the fixture implements computer.windows, the probe falls through and every
-# step below runs.
-if wait_for_computer_unsupported; then
-    echo "    SKIP: fixture has no computer backend yet (app.notice: 此操作不受支持)"
-    dismiss_notice
-    shot "computer-unavailable.png"
-else
-    COMPUTER_ACTIVE=1
-
-    step "Computer windows"
-    tap_id "computer.picker"
-    sleep 0.8
-    describe
-    assert_id "computer.windows"
-    assert_id "computer.window.1"
-    assert_id "computer.window.2"
-    pass "window picker listed the fixture windows"
-    shot "computer-picker.png"
-
-    tap_id "computer.window.1"
-    wait_for_value_contains "computer.status" "镜像"
-    wait_for_value_matches "computer.mirror" '^frame [0-9]+x[0-9]+ seq [1-9][0-9]* (h264|jpeg)$'
-    media="$(mirror_media)" || fail "mirror value is not a frame"
-    if [[ "$media" == "h264" ]]; then
-        pass "H.264 frame decoded and presented in the mirror"
-    else
-        echo "    WARN: fixture produced JPEG, not H.264. Its VideoToolbox session rejects MaxFrameDelayCount (-12900) and falls back; the app's H.264 decode path is not exercised by this run."
-        pass "JPEG fallback frame decoded and presented in the mirror"
-    fi
-    shot "computer.png"
-
-    step "Computer refresh re-arms the mirror"
-    describe
-    refresh_before="$(mirror_seq)" || fail "mirror is not showing frames"
-    tap_id "computer.refresh"
-    if wait_for_mirror_seq_after "$refresh_before" 10; then
-        pass "refresh re-listed the windows and re-armed the stream (seq $refresh_before -> $(mirror_seq))"
-    else
-        fail "refresh did not produce a new frame within 10 s (seq was $refresh_before)"
-    fi
-
-    step "Computer input"
-    # The tray does not exist until the floating toggle opens it.
-    tap_id "computer.input.toggle"
-    describe
-    assert_id "computer.input.field"
-    assert_id "computer.input.send"
-    assert_id "computer.key.enter"
-    pass "input tray opened from the floating toggle"
-
-    simu tap --id "computer.mirror" --wait-timeout 5 >/dev/null \
-        || fail "tapping the mirror failed"
-    wait_for_value_contains "computer.status" "已点击"
-    tap_id "computer.key.enter"
-    wait_for_value_contains "computer.status" "按键 enter"
-    pass "click and key reached the Mac"
-    shot "computer-input.png"
-
-    tap_id "computer.input.toggle"
-    wait_for_absent "computer.input.field"
-    wait_for_absent "computer.key.enter"
-    describe
-    assert_absent "computer.input.field"
-    assert_absent "computer.input.send"
-    assert_absent "computer.key.enter"
-    pass "input tray closed and its controls left the hierarchy"
-
-    step "Computer re-watch on tab return"
-    describe
-    before_seq="$(mirror_seq)" || fail "mirror is not showing frames"
-    tap_id "tab.chats"
-    sleep 0.6
-    tap_id "tab.computer"
-    if wait_for_mirror_seq_after_or_timeout "$before_seq"; then
-        pass "leaving and returning to the tab re-armed watch and produced a new frame"
-    else
-        rc=$?
-        if (( rc == 2 )); then
-            fail "re-watch request timed out: the app sent computer.watch but the server did not answer a second watch on the same connection (seq was $before_seq)"
-        else
-            fail "timed out waiting for a new computer frame (seq was $before_seq)"
-        fi
-    fi
-
-    # Landscape is part of the app's supported orientations, but neither
-    # simctl nor sim-use can rotate the simulator. It stays a manual check;
-    # see ios/README.md.
-fi
-
 # MARK: - Settings
 
-step "Settings tab"
-tap_id "tab.settings"
+step "Settings page"
+tap_id "chats.settings"
 describe
 assert_label "settings.title" "设置"
 assert_id "settings.connection.detail"
@@ -1738,10 +1629,10 @@ assert_label_matches "settings.notifications.detail" \
 pass "notification row states when alerts are delivered"
 
 step "Return to chats"
-tap_id "tab.chats"
+tap_id "settings.back"
 describe
 assert_label "chats.title" "对话"
-pass "returned to the chats tab"
+pass "returned to the chat list"
 
 # MARK: - Offline and recovery
 
@@ -1754,19 +1645,6 @@ assert_id "chats.row.refine-workspace"
 assert_id "chats.row.ship-preview-2"
 pass "offline banner shown and cached chats kept"
 shot "chats-offline.png"
-
-if (( COMPUTER_ACTIVE )); then
-    step "Computer keeps the last frame while offline"
-    tap_id "tab.computer"
-    wait_for_id "computer.offline"
-    describe
-    assert_label "computer.offline" "未连接"
-    assert_id "computer.mirror"
-    assert_value_matches "computer.mirror" '^frame [0-9]+x[0-9]+ seq [0-9]+ (h264|jpeg)$'
-    pass "computer offline banner shown and the last frame kept"
-    shot "computer-offline.png"
-    tap_id "tab.chats"
-fi
 
 step "Fixture restarts: reconnect"
 start_fixture
@@ -1826,10 +1704,5 @@ TRANSPORT="QUIC"
 if [[ "$RELAY_ONLY" == "1" ]]; then
     TRANSPORT="relay"
 fi
-if (( COMPUTER_ACTIVE )); then
-    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, workbench terminal/changes/files, git, computer mirror/input toggle/refresh/re-watch/offline, settings, offline, reconnect and edge-swipe checks succeeded."
-else
-    echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, workbench terminal/changes/files, git, computer tab chrome, settings, offline, reconnect and edge-swipe checks succeeded."
-    echo "SKIP: computer live mirror/input/re-watch/offline (fixture has no computer backend yet)."
-fi
+echo "PASS: all live $TRANSPORT chats, chat, chat images and viewer, composer photo upload, composer settings, send, approval, answering the question card, workbench terminal/changes/files, git, settings, offline, reconnect and edge-swipe checks succeeded."
 echo "Screenshots: $ARTIFACTS"

@@ -20,15 +20,10 @@ struct ComposerAttachButton: View {
             matching: .images,
             photoLibrary: .shared()
         ) {
-            Image(systemName: "photo.badge.plus")
-                .font(.system(size: 15, weight: .medium))
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(isEnabled ? Theme.muted : Theme.faint)
-                .frame(width: 30, height: 30)
-                .background(Theme.raise, in: Circle())
-                .overlay {
-                    Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.5)
-                }
-                .frame(width: 44, height: 44)
+                .frame(width: 32, height: 32)
                 .contentShape(Rectangle())
         }
         .disabled(!isEnabled)

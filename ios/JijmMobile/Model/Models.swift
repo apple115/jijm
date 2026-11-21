@@ -18,11 +18,27 @@ enum DayGroup: String, CaseIterable, Hashable {
 /// Data-driven project filter (spec §10.3). `project` is the server's project
 /// id; nil means “全部”.
 struct ChatFilter: Identifiable, Hashable {
-    static let all = ChatFilter(id: "all", label: "全部", project: nil)
+    enum Kind: Hashable {
+        case all
+        case projects
+        case bots
+    }
+
+    static let all = ChatFilter(id: "all", label: "全部", project: nil, kind: .all)
+    static let projects = ChatFilter(id: "projects", label: "项目", project: nil, kind: .projects)
+    static let bots = ChatFilter(id: "bots", label: "Bot", project: nil, kind: .bots)
 
     let id: String
     let label: String
     let project: String?
+    let kind: Kind
+
+    init(id: String, label: String, project: String?, kind: Kind = .projects) {
+        self.id = id
+        self.label = label
+        self.project = project
+        self.kind = kind
+    }
 
     var accessibilityID: String { "chats.filter.\(id)" }
 }
@@ -286,6 +302,8 @@ enum AppRoute: Hashable {
     /// One chat's read-only workspace: terminal, changes and files. It is
     /// pushed from the chat, so the chat is always the screen behind it.
     case workbench(chatID: String)
+    case bot(String)
+    case settings
 }
 
 /// The workbench's three read-only panes. The last one opened is remembered

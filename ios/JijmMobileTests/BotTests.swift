@@ -405,13 +405,10 @@ final class BotTests: XCTestCase {
         ])
     }
 
-    func testPhoneTabsPutBotFirstAndKeepChatsSelected() {
-        XCTAssertEqual(RootTab.allCases, [.bot, .chats, .computer, .settings])
-        XCTAssertEqual(
-            RootTab.allCases.map(\.accessibilityID),
-            ["tab.bot", "tab.chats", "tab.computer", "tab.settings"]
-        )
-        XCTAssertEqual(RootTab.defaultPhoneSelection, .chats)
+    func testPhoneRoutesCarryBotPagesAndSettings() {
+        XCTAssertEqual(AppRoute.bot("host\u{1F}project"), .bot("host\u{1F}project"))
+        XCTAssertNotEqual(AppRoute.bot("a"), AppRoute.bot("b"))
+        XCTAssertNotEqual(AppRoute.settings, AppRoute.chat("a"))
     }
 
     @MainActor

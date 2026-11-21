@@ -190,17 +190,18 @@ The script:
    sends a reply, and verifies both the sent bubble and the fixture reply.
    It then opens a row's `⋯` menu, confirms `删除对话`, and asserts the row
    leaves the list.
-6. Opens `Bot`, selects the `jijm` project from the picker, checks the bot
-   conversation's bubbles and that it draws no tool rows, opens the 看板 sheet,
-   checks all four group headers with their counts and the fixture's rows,
-   opens a row and returns, opens Goals and checks a goal's progress, opens
-   Memory and cycles every filter (全部/核心/事实/决策/目标/待确认/已删除)
-   checking one record in each, then focuses the bot composer and proves no
-   accessory bar is drawn, dismisses the keyboard by tapping a bubble,
-   switches tabs and back, dismisses again with a blank tap and a downward
-   drag when a software keyboard is present, and sends from the composer
-   and checks the round trip and both avatars. It long-presses a bot bubble
-   and the sent user bubble, and asserts the 复制 menu opens and dismisses.
+6. Opens the `jijm` bot from the list's BOT section, checks the bot
+   conversation's bubbles and that it draws no tool rows, opens the
+   `看板、目标与记忆` menu and checks the 看板 sheet, all four group headers
+   with their counts and the fixture's rows, opens a row and returns, opens
+   Goals and checks a goal's progress, opens Memory and cycles every filter
+   (全部/核心/事实/决策/目标/待确认/已删除) checking one record in each, then
+   focuses the bot composer and proves no accessory bar is drawn, dismisses
+   the keyboard by tapping a bubble, dismisses again with a blank tap and a
+   downward drag when a software keyboard is present, and sends from the
+   composer and checks the round trip and both avatars. It long-presses a bot
+   bubble and the sent user bubble, and asserts the 复制 menu opens and
+   dismisses.
    Screenshots: `bot-conversation.png`, `bot-copy-menu.png`,
    `bot-copy-user-menu.png`, `bot.png` (board sheet), `bot-goals.png`,
    `bot-memory.png`, `bot-keyboard.png`, `bot-keyboard-dismissed.png`,
@@ -209,24 +210,10 @@ The script:
    to `变更` and opens and closes a changed file's diff, switches to `文件`
    and browses `src/`, opens and closes `main.go`, and returns to the chat.
    Reopening through the run card proves the segment is remembered per chat.
-8. Opens `电脑`, checks the compact tab chrome and that the input tray is
-   absent by default, picks the fixture window, waits for a decoded frame
-   (`frame <w>x<h> seq <n> <h264|jpeg>`), opens the input tray with
-   `computer.input.toggle`, taps the mirror, presses `enter`, closes the tray
-   and proves its controls leave the hierarchy. It then taps refresh and waits
-   for a newer seq, and leaves/returns to prove watch is re-armed with another
-   new frame. When the fixture still answers computer requests with
-   `unsupported`, these live steps are skipped with a printed `SKIP` and the
-   rest of the run continues.
-   The mirror value reports the transport; if it says `jpeg`, the fixture's
-   VideoToolbox H.264 session failed and the smoke prints a `WARN` instead of
-   pretending the primary path ran. A re-watch timeout is a hard failure: the
-   server must accept a second watch on the same connection.
-9. Stops the fixture and asserts the `未连接 · 正在重试` banner while cached
-   chats remain and, when the computer backend ran, the last mirror frame is
-   kept. Restarts the fixture, waits for the banner to clear, and opens the chat
-   again to prove the reconnected QUIC session works.
-10. Fails loudly with the current visible outline on any mismatch and exits 0
+8. Stops the fixture and asserts the `未连接 · 正在重试` banner while cached
+   chats remain. Restarts the fixture, waits for the banner to clear, and
+   opens the chat again to prove the reconnected QUIC session works.
+9. Fails loudly with the current visible outline on any mismatch and exits 0
     only when every check passed.
 
 ### Phone Bot composer images
@@ -236,8 +223,9 @@ The script:
 ```
 
 It runs the same fixture flow as the smoke test (build, fixture, pairing) but
-stays on the Bot tab: it seeds one photo with `simctl addmedia`, opens the
-jijm project's bot, adds the picture through `bot.composer.attach`, asserts the
+stays on the Bot page: it seeds one photo with `simctl addmedia`, opens the
+jijm project's bot from the list, adds the picture through
+`bot.composer.attach`, asserts the
 `bot.composer.attachment.0` chip and its remove button, sends the image-only
 message, then waits for the `bot.message.image.<item>.<index>` tile to decode
 through `chat.image`. A second round sends text plus a picture and checks the
@@ -283,13 +271,11 @@ Screenshots are written to `ios/.artifacts/`:
   `workbench-files.png`, `workbench-file.png`, `workbench-terminal-full.png`
 - `settings.png`, `settings-dark.png`
 - `bot-conversation.png`, `bot.png`, `bot-goals.png`, `bot-memory.png`,
-  `bot-reply.png` (phone Bot tab: conversation, board sheet, goals, memory
+  `bot-reply.png` (phone Bot page: conversation, board sheet, goals, memory
   filters, sent reply with avatars)
 - `pad-bot.png` (iPad rail: the Bot segment beside the switched chat)
 - `chats-offline.png`, `chats-recovered.png`, `chats-deleted.png`,
   `chat-paste-image.png` (an image pasted into the composer)
-- `computer-unavailable.png` (no fixture backend), or `computer-picker.png`,
-  `computer.png`, `computer-input.png`, `computer-offline.png` when it runs
 
 ## Runtime behavior
 
@@ -308,13 +294,14 @@ Screenshots are written to `ios/.artifacts/`:
 - **Remote deletions stay readable.** A chat deleted on another device keeps a
   read-only local copy marked `远端已删除`; only its row's `清除本地副本` removes
   it. The copy is a local sidecar and is never synced.
-- **Project bot is read-only.** The phone's `Bot` tab and the iPad rail's
-  `Bot` segment show one project bot: a project picker when more than one
-  exists (with the host label when several hosts are online), the bot chat's
-  title, the project and its deterministic status, and the board's four groups
+- **Project bot is read-only.** The phone's list shows one row per project
+  bot in its BOT section; the row opens that bot's page, and its menu holds
+  the board, goals and memory. The page carries the bot chat's title, the
+  project and its deterministic status. The board has four groups
   进行中/等你/完成/异常 with counts. A row opens its chat (a push on the
-  phone, `openChat` on the iPad, where the rail stays open). Goals and Memory
-  are read-only sheets; Memory filters over 全部/核心/事实/决策/目标/待确认/已删除.
+  phone, `openChat` on the iPad rail, which also keeps its project picker).
+  Goals and Memory are read-only sheets; Memory filters over
+  全部/核心/事实/决策/目标/待确认/已删除.
   A successful board stays visible offline with an `离线` note, and unpairing
   drops the cached state. The host answers `bot.board`, `bot.goals` and
   `bot.memory`; a host without a bot answers `unsupported`, which the page
@@ -322,8 +309,8 @@ Screenshots are written to `ios/.artifacts/`:
 - **A long bot conversation stays cheap to open.** The thread keeps every row
   in the model but renders only the newest 60; a quiet
   `显示更早的消息 · N` row above the first bubble adds another 60 from the
-  local document without animation. Opening the tab and switching back
-  therefore cost the same whether the thread holds 60 rows or 3,000, and the
+  local document without animation. Leaving and re-entering the page
+  therefore costs the same whether the thread holds 60 rows or 3,000, and the
   first frame already shows the newest row.
 - **The keyboard has no extra bar.** No accessory bar is drawn over the
   keyboard. Tapping the conversation dismisses it instead: a tap anywhere in
@@ -332,8 +319,7 @@ Screenshots are written to `ios/.artifacts/`:
   pictures still receive the same tap; lists whose rows keep their own taps
   use `jijmDismissKeyboardOnBlankTap`, whose target sits *behind* the
   content. Threads and lists also dismiss on `.scrollDismissesKeyboard`
-  drags. Getting the keyboard out of the way is what brings the tab bar
-  back.
+  drags.
 - **Server pushes.** `chats`, `runs`, `projects`, `chat` and `terminal` events
   are versioned snapshots. Sending does not insert an optimistic row; the user
   message arrives with the next `chat` snapshot (spec §10.2).
@@ -392,7 +378,7 @@ ios/
   JijmMobile/
     App/
       JijmMobileApp.swift      App entry, jijm:// scheme, scenePhase reconnect
-      RootTabView.swift        Native TabView + per-tab NavigationStacks
+      PhoneRootView.swift      Phone root: one NavigationStack, no tab bar
     Net/
       Pairing.swift            jijm:// pair URI + Keychain/in-memory store
       QUICTransport.swift      NWConnection + NWProtocolQUIC, certificate pin
@@ -409,16 +395,16 @@ ios/
     Views/
       BotView.swift            Project bot: picker, board, goals and memory (shared)
       PadBotRailView.swift     The iPad rail's Bot pane
-      ChatsView.swift          Chats list, search, project filters, offline bar
+      ChatsView.swift          One list: BOT rows, project chats, filters, search
       ChatView.swift           Thread, tool activity, run card, approval, composer
-      PhoneBotView.swift       Phone Bot tab: bot conversation, board/goals/memory sheets
+      PhoneBotView.swift       Pushed Bot page: conversation, menu with board/goals/memory
       ComposerTextView.swift   UITextView-backed composer field with image-aware paste
       ChatImageStrip.swift     Shared picture strip and tile for chat and bot bubbles
       ComposerAttachmentViews.swift  Shared photo picker button and attachment strip
       WorkbenchView.swift      Workbench: terminal pane, segments, full-screen terminal
       ChatFilesView.swift      Read-only project files browse and file sheet
       MermaidDiagramView.swift Mermaid fence splitter, inline WKWebView, full-screen view
-      ComputerView.swift       Mirror tab: window row, canvas, opt-in input tray
+      ComputerView.swift       iPad rail mirror: window row, canvas, opt-in input tray
       ComputerVideoView.swift  VTDecompressionSession + AVSampleBufferDisplayLayer
       SettingsView.swift       Live connection, appearance, notifications, about
       ConnectionView.swift     Pairing instructions and link entry
@@ -442,10 +428,11 @@ There are no third-party iOS packages.
   and a restrained accent/warn/ok/danger palette.
 - Dark mode reuses the same semantic roles instead of inverting arbitrary
   colours. It is applied immediately from Settings.
-- The native `TabView` and `NavigationStack` are used throughout. On iOS 26 the
+- The phone uses one `NavigationStack`: the list is the root, and chats, bot
+  pages and settings push on top of it. There is no bottom bar. On iOS 26 the
   system wraps bar buttons in glass capsules; the app opts those specific bar
   buttons out of the shared background so the artboard's flat back/title/panel
-  chrome survives. The tab bar is the system's native iOS 26 presentation.
+  chrome survives.
 - The composer follows the desktop review: no model or permission chips, and no
   plus button until it has a real action. There are no dead icons.
 - The offline banner is a single hairline row, not a modal: cached content stays
@@ -456,17 +443,19 @@ There are no third-party iOS packages.
 Every interactive control and key text exposes a dotted lowercase identifier.
 The smoke test asserts these rather than relying on Chinese copy.
 
-- Chats: `chats.title`, `chats.search`, `chats.new`, `chats.search.field`,
-  `chats.search.cancel`, `chats.filter.all`, `chats.filter.<project-id>`,
+- Chats: `chats.title`, `chats.settings`, `chats.search`, `chats.new`,
+  `chats.search.field`, `chats.search.cancel`, `chats.filter.all`,
+  `chats.filter.projects`, `chats.filter.bots`, `chats.section.bots`,
+  `chats.bot.<bot-chat-id>`,
   `chats.date.today`, `chats.date.yesterday`, `chats.date.earlier`,
   `chats.row.<chat-id>` (for example `chats.row.refine-workspace`),
   `chats.row.menu.<chat-id>`, `chats.delete.<chat-id>`,
   `chats.delete.confirm` (the destructive confirmation),
   `chats.disconnected`, `chats.connect`, `chats.repair`, `chats.offline`,
   `chats.empty`, `chats.none`, `chats.create`
-- Tabs: `tab.chats`, `tab.bot`, `tab.computer`, `tab.settings`
-- Bot (phone): `bot.title`, `bot.project`, `bot.status`, `bot.projects`,
-  `bot.project.pick.<project-id>`, `bot.board`, `bot.group.<running|waiting|done|anomaly>`,
+- Phone navigation: `bot.back`, `bot.menu`, `settings.back`
+- Bot (phone): `bot.title`, `bot.project`, `bot.status`,
+  `bot.board.open`, `bot.group.<running|waiting|done|anomaly>`,
   `bot.row.<chat-id>`, `bot.chat.open`, `bot.thread.earlier`,
   `bot.goals`, `bot.goals.close`,
   `bot.goal.<goal-id>`, `bot.goal.<goal-id>.progress`, `bot.memory`,

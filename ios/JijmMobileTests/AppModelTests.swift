@@ -663,9 +663,53 @@ final class AppModelTests: XCTestCase {
             ProjectSummaryPayload(id: "p2", name: "design-system", machine: "local", path: "/ds")
         ])))
 
-        XCTAssertEqual(model.filters.map(\.label), ["全部", "jijm", "design-system"])
-        XCTAssertEqual(model.filters.map(\.project), [nil, "p1", "p2"])
+        XCTAssertEqual(model.filters.map(\.label), ["全部", "项目", "Bot"])
+        XCTAssertEqual(model.filters.map(\.kind), [.all, .projects, .bots])
         XCTAssertEqual(model.count(for: model.filters[1]), 0)
+    }
+
+    func testBotFilterCountsProjectBotsAndListsNoChatRows() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "Bot", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "",
+                status: "running", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "bot-ds", title: "Bot", projectID: "p2",
+                projectName: "design-system", updatedMS: millis(now), preview: "",
+                status: "idle", role: "bot", botID: "design-system"
+            ),
+            ChatSummaryPayload(
+                id: "work", title: "Refine", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "",
+                status: "idle", role: "work", botID: "jijm"
+            )
+        ])))
+
+        XCTAssertEqual(model.count(for: .bots), 2)
+        XCTAssertEqual(model.count(for: .projects), 1)
+        XCTAssertTrue(model.visibleChats(searchText: "", filter: .bots).isEmpty)
+    }
+
+    func testVisibleBotsMatchSearchAgainstBotAndProject() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-jijm", title: "项目经理", projectID: "p1",
+                projectName: "jijm", updatedMS: millis(now), preview: "",
+                status: "running", role: "bot", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "bot-ds", title: "Bot", projectID: "p2",
+                projectName: "design-system", updatedMS: millis(now), preview: "",
+                status: "idle", role: "bot", botID: "design-system"
+            )
+        ])))
+
+        XCTAssertEqual(model.visibleBots(searchText: "").map(\.projectID), ["p2", "p1"])
+        XCTAssertEqual(model.visibleBots(searchText: "经理").map(\.projectID), ["p1"])
+        XCTAssertEqual(model.visibleBots(searchText: "design").map(\.projectID), ["p2"])
+        XCTAssertTrue(model.visibleBots(searchText: "没有").isEmpty)
     }
 
     func testChatFilterMatchesProjectIDOrName() {
@@ -1370,7 +1414,7 @@ final class AppModelTests: XCTestCase {
             restored.messages(for: "chat-a").map(\.kind),
             [.user("cached"), .orchestrator("first line\nsecond line")]
         )
-        XCTAssertTrue(restored.filters.contains { $0.id == "p1" })
+        XCTAssertEqual(restored.filters.map(\.id), ["all", "projects", "bots"])
     }
 
     func testChatEventWritesThroughAndRestoresFields() async throws {

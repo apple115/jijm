@@ -483,8 +483,7 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-wait_for_id "tab.chats"
-simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
+wait_for_id "chats.title"
 sleep 0.5
 describe
 assert_id "chats.disconnected"
@@ -529,8 +528,7 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.8
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-wait_for_id "tab.chats"
-simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
+wait_for_id "chats.title"
 sleep 0.5
 # The simulator app has no Keychain entitlement, so the pairing only lasts one
 # launch (same ruling as sim-use-smoke.sh). Re-open the link so the app knows
@@ -592,8 +590,7 @@ xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.8
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-wait_for_id "tab.chats"
-simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
+wait_for_id "chats.title"
 sleep 0.5
 wait_for_id "chats.row.refine-workspace"
 tap_id "chats.row.refine-workspace"

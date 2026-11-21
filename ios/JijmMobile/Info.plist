@@ -31,6 +31,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>NSCameraUsageDescription</key>
+	<string>扫描桌面 jijm 的配对二维码。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>jijm 连接同一局域网内的 Mac，用来读取聊天、运行状态和终端输出。</string>
 	<key>UIApplicationSceneManifest</key>

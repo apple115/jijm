@@ -424,12 +424,12 @@ fi
 xcrun simctl launch "$UDID" "$BUNDLE_ID" >/dev/null
 sleep 0.5
 simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
-# The first launch after an install can build the tab bar before SwiftUI
-# attaches its identifiers; relaunch until tab.chats shows up.
-tab_ready=0
+# The first launch after an install can build the chat list before SwiftUI
+# attaches its identifiers; relaunch until chats.title shows up.
+list_ready=0
 for _ in $(seq 1 8); do
-    if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_id "tab.chats"; then
-        tab_ready=1
+    if simu describe-ui --json --no-raw >"$OUTLINE_FILE" 2>/dev/null && has_id "chats.title"; then
+        list_ready=1
         break
     fi
     xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -437,9 +437,7 @@ for _ in $(seq 1 8); do
     sleep 1.2
     simu tap --label "Cancel" --wait-timeout 1 >/dev/null 2>&1 || true
 done
-[[ "$tab_ready" == "1" ]] || fail "the tab bar never exposed its accessibility identifiers"
-simu tap --id "tab.chats" --wait-timeout 5 >/dev/null 2>&1 || true
-sleep 0.5
+[[ "$list_ready" == "1" ]] || fail "the chat list never exposed its accessibility identifiers"
 describe
 assert_id "chats.disconnected"
 pass "fresh install starts unpaired"
@@ -455,11 +453,7 @@ pass "paired over QUIC and received the live chat list"
 # MARK: - Bot composer images
 
 step "Open the jijm project bot"
-tap_id "tab.bot"
-wait_for_id "bot.message.bot-ds-summary"
-describe
-assert_id "bot.project.pick.jijm"
-tap_id "bot.project.pick.jijm"
+tap_id "chats.bot.bot-jijm"
 wait_for_id "bot.message.bot-jijm-summary"
 describe
 assert_id "bot.composer"

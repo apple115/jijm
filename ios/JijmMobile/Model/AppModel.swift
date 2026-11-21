@@ -2116,30 +2116,44 @@ final class AppModel {
     }
 
     func count(for filter: ChatFilter) -> Int {
-        chats.filter {
+        if filter.kind == .bots {
+            return botProjects.count
+        }
+        return chats.filter {
             !botChatIDs.contains($0.id) && matches(filter: filter, chat: $0)
         }.count
     }
 
-    /// True for the project bot's own conversation. The Bot tab owns it; the
-    /// ordinary list, its counts and its search leave it out.
+    /// True for the project bot's own conversation. The BOT section owns it;
+    /// the ordinary rows, their counts and their search leave it out.
     func isBotChat(_ chatID: String) -> Bool {
         if botChatIDs.contains(chatID) { return true }
         return (docs?.workspaceSnapshot().chats[chatID]?.role ?? "") == "bot"
     }
 
     func visibleChats(searchText: String, filter: ChatFilter) -> [ChatSummary] {
+        guard filter.kind != .bots else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return chats.filter { chat in
-            // A project bot conversation belongs to the Bot tab, never to the
-            // ordinary list. The row stays in `chats` so `botProjects` can
-            // still resolve and open it.
+            // A project bot conversation is never an ordinary chat row; it is
+            // listed under BOT and opened as its own page. The row stays in
+            // `chats` so `botProjects` can resolve and open it.
             guard !botChatIDs.contains(chat.id) else { return false }
             guard matches(filter: filter, chat: chat) else { return false }
             guard !query.isEmpty else { return true }
             return chat.title.localizedCaseInsensitiveContains(query)
                 || chat.project.localizedCaseInsensitiveContains(query)
                 || chat.preview.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    func visibleBots(searchText: String) -> [BotProject] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return botProjects }
+        return botProjects.filter {
+            $0.botName.localizedCaseInsensitiveContains(query)
+                || $0.projectName.localizedCaseInsensitiveContains(query)
+                || $0.hostName.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -4010,27 +4024,7 @@ final class AppModel {
     }
 
     private func rebuildFilters() {
-        var result: [ChatFilter] = [.all]
-        if projects.isEmpty {
-            var seen = Set<String>()
-            for chat in chats where !chat.projectID.isEmpty && !seen.contains(chat.projectID) {
-                seen.insert(chat.projectID)
-                result.append(ChatFilter(
-                    id: chat.projectID,
-                    label: chat.project.isEmpty ? chat.projectID : chat.project,
-                    project: chat.projectID
-                ))
-            }
-        } else {
-            for project in projects {
-                result.append(ChatFilter(
-                    id: project.id,
-                    label: project.name ?? project.id,
-                    project: project.id
-                ))
-            }
-        }
-        filters = result
+        filters = [.all, .projects, .bots]
     }
 
     private func timeText(for date: Date) -> String {

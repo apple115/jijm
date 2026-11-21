@@ -19,7 +19,7 @@ enum MarkdownStyle {
         )
         .emphasis(.italic)
         .strong(.fontWeight(.semibold))
-        .link(.foregroundColor(Theme.accent))
+        .link(.foregroundColor(Theme.signal))
 
     /// A plain syntax theme so fenced blocks stay the app's text colour rather
     /// than the default keyword/string palette.

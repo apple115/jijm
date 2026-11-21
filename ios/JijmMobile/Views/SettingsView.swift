@@ -5,6 +5,7 @@ import UserNotifications
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
+    var onBack: (() -> Void)? = nil
     @AppStorage("jijm.appearance") private var appearance: AppearanceMode = .system
     @AppStorage(AppModel.notificationsKey) private var notificationsEnabled = false
 
@@ -38,6 +39,9 @@ struct SettingsView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
+        .leadingEdgeBackGesture(isEnabled: onBack != nil) {
+            onBack?()
+        }
         .toolbar(.hidden, for: .navigationBar)
         .task {
             await refreshNotificationAuthorization()
@@ -47,7 +51,7 @@ struct SettingsView: View {
             // The person may have changed permission in the system settings.
             Task { await refreshNotificationAuthorization() }
         }
-        .sheet(isPresented: $showConnection) {
+        .fullScreenCover(isPresented: $showConnection) {
             ConnectionView()
                 .jijmNoticeBanner()
         }
@@ -88,15 +92,30 @@ struct SettingsView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 4) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.back")
+                .accessibilityLabel("返回")
+            }
+
             Text("设置")
                 .font(Theme.text(15, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .accessibilityIdentifier("settings.title")
+
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 44)
+        .padding(.leading, onBack == nil ? 16 : 4)
+        .padding(.trailing, 16)
+        .frame(height: onBack == nil ? 44 : 52)
     }
 
     private func section(_ title: String) -> some View {
