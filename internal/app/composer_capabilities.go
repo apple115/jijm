@@ -82,7 +82,11 @@ func (a *App) refreshSlash(chat *chatState, draft string) []claude.SlashCommand 
 		s.slashReveal = true
 	}
 	s.slashOpen, s.slashQuery = open, query
-	matches := slashMatches(a.composerCommands(chat), query)
+	cmds := a.composerCommands(chat)
+	if chat != nil && ChatRoleOf(chat.meta) != ChatRoleBot && strings.TrimSpace(query) != "" {
+		cmds = withBuiltinBtwCommand(cmds)
+	}
+	matches := slashMatches(cmds, query)
 	if s.slashCursor >= len(matches) {
 		s.slashCursor = max(0, len(matches)-1)
 	}
@@ -308,12 +312,16 @@ func (a *App) composerModelName(chat *chatState) string {
 }
 
 func (a *App) composerModels(chat *chatState) []claude.ModelInfo {
-	if chat.meta.Model == "" {
-		return chat.models
+	base := chat.models
+	if len(base) == 0 && !a.chatIsRemote(chat) {
+		base = claude.LocalModels()
 	}
-	models := make([]claude.ModelInfo, 0, len(chat.models)+1)
+	if chat.meta.Model == "" {
+		return base
+	}
+	models := make([]claude.ModelInfo, 0, len(base)+1)
 	models = append(models, claude.ModelInfo{DisplayName: "默认"})
-	return append(models, chat.models...)
+	return append(models, base...)
 }
 
 func (a *App) chooseComposerModel(chat *chatState, value string) {

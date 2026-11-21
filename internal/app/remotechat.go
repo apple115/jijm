@@ -798,6 +798,12 @@ func (l *remoteChatLink) handleEvent(gen int, ev remote.Event) {
 			return
 		}
 		applyRemoteChatCommands(l, payload.ChatID, payload.ChatCommandsResult, false)
+	case "chat.btw":
+		var payload remote.ChatBtwState
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			return
+		}
+		applyRemoteChatBtw(l, payload)
 	}
 	l.dispatchEvent(ev)
 }

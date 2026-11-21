@@ -72,12 +72,8 @@ func (a *App) loadActiveMirror(c *chatState) {
 	}
 	switched := a.activeChatID != c.meta.ID
 	prev := a.active()
-	if c.meta.ID != a.activeChatID {
-		a.cancelBrowserPick()
-	}
 	if a.activeChatID != c.meta.ID {
 		a.invalidateChatFileNavigation()
-		a.invalidateCapabilitySelection()
 	}
 	a.activeChatID = c.meta.ID
 	a.chat = c.items
@@ -1093,6 +1089,7 @@ func (a *App) deleteChat(id string) {
 	}
 	a.restoreChatID = ""
 	c := a.chats[idx]
+	a.localCloseBtw(c)
 	a.stopChat(c)
 	a.forgetChatPanels(c)
 	delete(a.historyTried, id)

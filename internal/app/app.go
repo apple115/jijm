@@ -189,9 +189,10 @@ type ChatQuestionOption struct {
 // App is the window's state. All fields except win and hc are read and
 // written on the UI thread only.
 type App struct {
-	win         *mygo.Window
-	resizeTimer *time.Timer // debounces window size saves
-	hcPath      string
+	sshResources sshResourcePanel
+	win          *mygo.Window
+	resizeTimer  *time.Timer // debounces window size saves
+	hcPath       string
 	// hcResolveErr explains an empty hcPath: the locations searched and how
 	// to set the path in settings. UI thread only.
 	hcResolveErr error
@@ -328,32 +329,24 @@ type App struct {
 	git gitPanelState
 
 	// inspector is the right column's tab state, terminal is the Terminal
-	// tab's live stream, files is the Files tab's own projection, browser
-	// is the window's WebViews, computer mirrors one window of this Mac,
+	// tab's live stream, files is the Files tab's own projection,
 	// projectMemory is the Memory tab's read-only projection, github is the
 	// GitHub tab's repository snapshot, terminals is the person's own
 	// terminals (the sidebar list and its page), and shell is what those
 	// terminals share (inspector.go, terminal_panel.go, files_panel.go,
-	// browser_panel.go, computer_panel.go, project_memory_panel.go,
-	// github_panel.go, terminals.go, shell.go).
+	// project_memory_panel.go, github_panel.go, terminals.go, shell.go).
 	inspector         inspectorState
 	terminal          terminalPanelState
 	terminalWorkspace terminalWorkspaceState
 	files             filesPanelState
-	browser           browserPanelState
-	previewTunnels    previewTunnelsState
 	diagrams          diagramState
 	diagramModal      diagramViewState
-	computer          computerPanelState
 	projectMemory     projectMemoryPanelState
 	// github is the account-level GitHub tab (github_panel.go). It reads
 	// local checkouts and gh, so it stays available for remote chats.
-	github githubPanelState
-	// mobileComputer is the phone's frame encoder and pending-frame handoff
-	// (mobile_computer.go). It shares computer's Manager.
-	mobileComputer mobileComputer
-	terminals      terminalsState
-	shell          shellRuntime
+	github    githubPanelState
+	terminals terminalsState
+	shell     shellRuntime
 	// runTerminals are the screens this Mac streams to paired clients'
 	// run-terminal attachments, keyed by connection and run
 	// (mobile_runterm.go).
@@ -563,8 +556,7 @@ type App struct {
 	updateCheck updateCheckState
 	// archive is the 归档 page's transient state; the chats themselves stay
 	// in a.chats and the stamp lives in their metadata.
-	archive      archiveUIState
-	capabilities capabilityManagerState
+	archive archiveUIState
 
 	// mobile is the persisted mobile listener (mobile.go). The server is
 	// replaced through newMobileServer in tests, and the publish loop is
@@ -634,7 +626,6 @@ func New(hcPath string) *App {
 		orchLog:          &sidecarLog{},
 		chatImageLoading: make(map[string]bool),
 		chatExec:         newChatExecState(),
-		browser:          browserPanelState{tabs: []*browserTab{{}}},
 		cwd:              cwd,
 		deleteDwell:      260 * time.Millisecond,
 		deleting:         make(map[string]*chatDeleteState),
@@ -676,14 +667,10 @@ func New(hcPath string) *App {
 }
 
 // AttachWindow gives the shell the window used to submit background
-// results and to make the Browser tabs' WebViews. Call it before Start.
+// results and to make diagram WebViews. Call it before Start.
 func (a *App) AttachWindow(w *mygo.Window) {
 	a.win = w
 	w.OnResize(a.noteWindowSize)
-	// A WebView belongs to its window. AttachWindow records how a tab makes
-	// one; the tab creates it on its first navigation and only places it in
-	// the view afterwards.
-	a.attachBrowser(w)
 	a.attachDiagrams(w)
 	// A notification click on a cold start arrives before the window; apply
 	// the one it remembered now that the UI thread can take it.
@@ -858,10 +845,7 @@ func (a *App) Stop() {
 	a.stopMobile()
 	a.stopTerminal()
 	a.closeRunTerminals()
-	a.stopBrowser()
-	a.closePreviewTunnels()
 	a.stopDiagrams()
-	a.stopComputer()
 	a.stopShell()
 	if a.chatsSaveTimer != nil {
 		a.chatsSaveTimer.Stop()
@@ -879,6 +863,7 @@ func (a *App) Stop() {
 			c.orch = nil
 		}
 	}
+	a.closeAllBtwSessions()
 	a.orch = nil
 	if a.orchLog != nil {
 		_ = a.orchLog.Close()
@@ -886,8 +871,6 @@ func (a *App) Stop() {
 	if a.hc != nil {
 		a.hc.Close()
 	}
-	// Closing the RPC transport also releases a writer blocked on hc. Wait
-	// for workflow reconciliation before releasing the document-owner lock.
 	a.workflows.Close()
 	// Every host link holds a connection; close them before the client
 	// sessions and the document service they read.
@@ -1355,6 +1338,30 @@ func (a *App) send(text string) {
 	if c == nil {
 		return
 	}
+	// When /btw is open (A1) or the message starts with /btw, route to the
+	// ephemeral side-query session even while the main conversation is busy.
+	if ChatRoleOf(c.meta) != ChatRoleBot {
+		if c.btw.open {
+			if q, ok := parseBtwCommand(text); ok {
+				text = q
+			}
+			if text == "" {
+				return
+			}
+			a.clearDraft(c)
+			a.sendBtw(c, text)
+			return
+		}
+		if q, ok := parseBtwCommand(text); ok {
+			if q == "" {
+				a.notify("请在 /btw 后输入想顺手问的问题", true)
+				return
+			}
+			a.clearDraft(c)
+			a.sendBtw(c, q)
+			return
+		}
+	}
 	a.adoptLegacyOrch(c)
 	// The send button and Enter share this one answer, so they cannot
 	// disagree about whether a turn can leave.
@@ -1383,6 +1390,12 @@ func (a *App) send(text string) {
 func (a *App) composerSendReady(chat *chatState) (bool, string) {
 	if chat == nil {
 		return false, "没有打开的聊天"
+	}
+	if chat.btw.open {
+		if chat.btw.working {
+			return false, "旁白还在回复中"
+		}
+		return true, ""
 	}
 	if chat.sending {
 		return false, "上一条消息还在处理，稍后再发送"

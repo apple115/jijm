@@ -389,6 +389,9 @@ func (a *App) conversationColumn(c *ui.Context) {
 	a.pendingPromptStrip(c)
 	a.outboxStrip(c)
 	a.workerCountLine(c)
+	if !bot {
+		a.chatBtwCard(c)
+	}
 	if bot {
 		a.botComposer(c)
 	} else {
@@ -434,6 +437,9 @@ func (a *App) chatHeader(c *ui.Context) {
 			ui.Spacer(c)
 		} else {
 			ui.Spacer(c)
+		}
+		if chat != nil && chat.meta.ProjectID != "" {
+			iconButton(c, iconServer, "project server resources", "服务器资源", false, func() { a.showInspectorTab(inspectorSSHResources) })
 		}
 		inspectorColor := t.TextMuted
 		if a.git.open {
@@ -813,6 +819,9 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 			ui.Text(c, summary).FontSize(textSize(textCode, -1)).Font("monospace").TextColor(t.TextMuted).
 				MaxLines(8).Selectable()
 		}
+		if item.ToolName == "mcp__jijm_ssh__query_logs" && item.ToolDone && !a.chatIsRemote(a.active()) {
+			sshResourceButton(c, "查看 SSH 操作记录", "open SSH operation record", func() { a.showSSHOperation(item) })
+		}
 	})
 }
 
@@ -820,10 +829,6 @@ func (a *App) toolDetail(c *ui.Context, item ChatItem) {
 // person should see. It stays a row in the conversation, not a transient
 // toast, because it explains why the chat stopped.
 func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
-	if item.Action == chatActionMCP {
-		mcpNoticeMessage(c, item)
-		return
-	}
 	t := c.Theme()
 	color := t.TextMuted
 	if item.IsErr {
@@ -844,14 +849,6 @@ func (a *App) noticeMessage(c *ui.Context, item ChatItem) {
 			iconButton(c, iconFolder, "open logs", "打开 sidecar 日志",
 				false, a.openOrchestratorLog)
 		}
-	})
-}
-
-func mcpNoticeMessage(c *ui.Context, item ChatItem) {
-	t := c.Theme()
-	ui.Row(c).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, item.Text).FontSize(textSize(textInterface, 0)).TextColor(t.TextMuted).
-			Selectable().MaxWidth(640)
 	})
 }
 
@@ -1305,12 +1302,21 @@ func (a *App) outboxStrip(c *ui.Context) {
 func (a *App) composer(c *ui.Context) {
 	t := c.Theme()
 	chat := a.active()
+	btwOpen := chat != nil && chat.btw.open
+	borderW := float32(1)
+	borderCol := t.Border
+	if btwOpen {
+		borderW = 1.5
+		borderCol = t.Accent
+	}
 	box := ui.Column(c).Label("composer").Width(a.chatColumnWidth(c)).
 		Margin(a.chatColumnMargin(c, composerBottomInset)...).Padding(12).Radius(10).Shrink(0).
-		Background(raisedSurface(t)).BorderWidth(1).BorderColor(t.Border)
+		Background(raisedSurface(t)).BorderWidth(borderW).BorderColor(borderCol)
 	box.Children(func() {
 		// Selected pictures sit above the input as removable thumbnails.
-		a.draftImageView(c)
+		if !btwOpen {
+			a.draftImageView(c)
+		}
 		// The row holds no padding of its own: the input's own inset is the
 		// one guide, so the first line of text starts on the same edge as
 		// the metadata row under it.
@@ -1318,33 +1324,47 @@ func (a *App) composer(c *ui.Context) {
 			a.composerInput(c, chat, box, 36)
 		})
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-			// One line of tertiary text, never a row of pills: the settings
-			// and the host read as metadata beside the input. The bot has no
-			// permission setting, so its row stops after effort; every other
-			// chat keeps the third control and its separator.
-			a.composerModelView(c, chat, box)
-			composerMetaDot(c)
-			a.composerEffortView(c, chat, box)
-			if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+			if btwOpen {
+				ui.Row(c).Padding(1, 6).Radius(4).Background(t.Accent).Shrink(0).Children(func() {
+					ui.Text(c, "/btw").Font("monospace").FontSize(textSize(textCode, -2)).
+						Bold().TextColor(t.AccentText).SingleLine()
+				})
+				ui.Text(c, "追问当前旁白 · Esc 退出").FontSize(textSize(textInterface, -1)).
+					TextColor(t.TextMuted).SingleLine().Shrink(0)
+			} else {
+				// One line of tertiary text, never a row of pills: the settings
+				// and the host read as metadata beside the input. The bot has no
+				// permission setting, so its row stops after effort; every other
+				// chat keeps the third control and its separator.
+				a.composerModelView(c, chat, box)
 				composerMetaDot(c)
-				a.composerPermissionView(c, chat, box)
+				a.composerEffortView(c, chat, box)
+				if chat == nil || ChatRoleOf(chat.meta) != ChatRoleBot {
+					composerMetaDot(c)
+					a.composerPermissionView(c, chat, box)
+				}
 			}
 			ui.Spacer(c)
-			if label, tip := a.composerHostLabel(chat); label != "" {
-				ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).
-					SingleLine().Shrink(0).Tooltip(tip)
-			}
-			if a.orchWorking || a.remoteChatWorking(chat) {
-				ready, tip := a.composerStopReady(chat)
-				iconButton(c, iconStop, "stop", tip, !ready, a.stopOrchestrator)
+			if !btwOpen {
+				if label, tip := a.composerHostLabel(chat); label != "" {
+					ui.Text(c, label).Font("monospace").FontSize(textSize(textCode, -2)).TextColor(inkTertiaryColor(t)).
+						SingleLine().Shrink(0).Tooltip(tip)
+				}
+				if a.orchWorking || a.remoteChatWorking(chat) {
+					ready, tip := a.composerStopReady(chat)
+					iconButton(c, iconStop, "stop", tip, !ready, a.stopOrchestrator)
+				}
 			}
 			// The button and Enter share one readiness answer: a chat
 			// without a sidecar can still deliver when a run context can
 			// start one, and neither control pretends otherwise.
 			ready, note := a.composerSendReady(chat)
 			tip := "发送"
+			if btwOpen {
+				tip = "追问旁白"
+			}
 			if note != "" {
-				tip = "发送（" + note + "）"
+				tip = tip + "（" + note + "）"
 			}
 			if !ready {
 				// A disabled button's own tooltip stays hidden, so this
@@ -1353,8 +1373,8 @@ func (a *App) composer(c *ui.Context) {
 					Label("send unavailable").Tooltip(tip)
 			}
 			primaryIconButton(c, iconSend, "send", tip,
-				!ready || (strings.TrimSpace(a.draft) == "" && len(a.draftImages) == 0),
-				func() { a.submitComposer(a.draft) })
+				!ready || (strings.TrimSpace(a.draft) == "" && (btwOpen || len(a.draftImages) == 0)),
+				func() { a.send(a.draft) })
 		})
 	})
 }
@@ -1375,13 +1395,16 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 	// The vertical inset is what centres one line in the field's height, and
 	// its own horizontal inset is zero: the metadata row under the field sets
 	// the one edge both of them start on.
+	placeholder := "输入消息，Enter 发送，Shift+Enter 换行"
+	if chat != nil && chat.btw.open {
+		placeholder = "继续追问当前旁白，Enter 追问，Esc 退出"
+	}
 	in := ui.TextArea(c, &a.draft).Lines(1, 6).MinHeight(minHeight).Grow(1).
 		Padding(composerInputPadY, 0).BorderWidth(0).Background(ui.Transparent).FontSize(textSize(textBody, 0)).
-		Placeholder("输入消息，Enter 发送，Shift+Enter 换行").PlaceholderColor(inkTertiaryColor(c.Theme())).
+		Placeholder(placeholder).PlaceholderColor(inkTertiaryColor(c.Theme())).
 		Label("message").AutoFocus()
 	if chat != nil {
 		focusComposer(in, &chat.composer, a.draft)
-		a.browserPickComposer(in, chat)
 	}
 	// Closing the find bar returns the keyboard here, where a person goes
 	// back to typing their turn.
@@ -1410,8 +1433,11 @@ func (a *App) composerInput(c *ui.Context, chat *chatState, box ui.Element, minH
 		if a.composerKey(chat, k) {
 			return true
 		}
+		if k.Key == ui.KeyEscape && k.Mods == 0 && a.handleBtwEscape(chat) {
+			return true
+		}
 		if k.Key == ui.KeyEnter && k.Mods == 0 {
-			a.submitComposer(k.Text())
+			a.send(k.Text())
 			return true
 		}
 		return false

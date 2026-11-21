@@ -81,8 +81,9 @@ type chatsDoc struct {
 // chatState is one chat's runtime. All fields are plain data owned by the
 // UI thread; only orch is a live sidecar handle.
 type chatState struct {
-	meta  Chat
-	items []ChatItem
+	orchSSHLogs bool
+	meta        Chat
+	items       []ChatItem
 	// itemsRev moves whenever items or anything a list row renders from
 	// them changes. rowsMemo rebuilds only when it differs, so a frame that
 	// changes nothing reuses the previous rows (chat_rows.go).
@@ -109,6 +110,7 @@ type chatState struct {
 	flushingGen int
 	draft       string
 	images      []ChatImage // attached to this chat's composer
+	btw         chatBtwState
 	list        ui.ListState
 	// panel is this chat's inspector column while another chat is active.
 	// The app-level git.open and inspector.tab mirror the active chat only.
@@ -122,6 +124,8 @@ type chatState struct {
 	// currentModel is the SDK's reported model; both change only after a
 	// matching acknowledgement, never on an optimistic click.
 	orchModel      string
+	orchEffort     string
+	orchMode       string
 	currentModel   string
 	commands       []claude.SlashCommand
 	models         []claude.ModelInfo
