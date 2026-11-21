@@ -15,7 +15,7 @@ import (
 	"jijm/internal/git"
 )
 
-const HostAPIVersion = 7
+const HostAPIVersion = 8
 
 // HostReadAPIVersion is the oldest host interface this client can read. A
 // host below it is told once to upgrade instead of being probed feature by
@@ -35,24 +35,26 @@ const HostChatCommandsAPIVersion = 5
 
 const HostTunnelAPIVersion = 6
 
-const HostCapabilitiesAPIVersion = 7
-
 const HostChatRestartAPIVersion = 7
 
 const HostFilesSearchAPIVersion = 7
 
+// HostChatBtwAPIVersion is the version that added ephemeral /btw side-query
+// RPCs (chat.btw.send, chat.btw.interrupt, chat.btw.close) and the pushed
+// chat.btw event.
+const HostChatBtwAPIVersion = 8
+
 // Domain bits name the panels a host serves. A same-version host may omit a
-// domain (a Linux host has no macOS Computer, a host without gh has no
-// GitHub); its panels show one disabled state with the reason.
+// domain (a host without gh has no GitHub); its panels show one disabled state
+// with the reason.
 const (
 	DomainGit uint32 = 1 << iota
 	DomainFiles
 	DomainGitHub
 	DomainTerminal
-	DomainComputer
 
 	// DomainsAll is every domain this build implements.
-	DomainsAll = DomainGit | DomainFiles | DomainGitHub | DomainTerminal | DomainComputer
+	DomainsAll = DomainGit | DomainFiles | DomainGitHub | DomainTerminal
 )
 
 // Errors a host implementation returns. The remote server maps them onto the
@@ -77,10 +79,8 @@ var (
 	// ErrFileNotRegular means a Files read named a directory or another
 	// non-regular file. A panel browses the directory instead of showing an
 	// error.
-	ErrFileNotRegular    = errors.New("host: file is not regular")
-	ErrCapabilityStale   = errors.New("host: capability configuration changed")
-	ErrCapabilityInvalid = errors.New("host: invalid capability request")
-	ErrOutdated          = errors.New("host: interface too old")
+	ErrFileNotRegular = errors.New("host: file is not regular")
+	ErrOutdated       = errors.New("host: interface too old")
 )
 
 // WireCodeFileNotRegular is the code a link returns for ErrFileNotRegular.
@@ -106,11 +106,11 @@ func (c Caps) HasWrites() bool { return c.Version >= HostWriteAPIVersion }
 
 func (c Caps) HasTunnel() bool { return c.Version >= HostTunnelAPIVersion }
 
-func (c Caps) HasCapabilities() bool { return c.Version >= HostCapabilitiesAPIVersion }
-
 func (c Caps) HasChatRestart() bool { return c.Version >= HostChatRestartAPIVersion }
 
 func (c Caps) HasFilesSearch() bool { return c.Version >= HostFilesSearchAPIVersion }
+
+func (c Caps) HasChatBtw() bool { return c.Version >= HostChatBtwAPIVersion }
 
 // Has reports whether the host serves one domain. A host that advertises no
 // domains at all is treated as serving every domain: omitting the field is

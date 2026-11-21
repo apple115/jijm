@@ -62,18 +62,6 @@ const (
 	MaxShellCols = host.MaxTerminalCols
 	MaxShellRows = host.MaxTerminalRows
 
-	// MaxComputerFrameBytes caps one computer.frame payload. The binary
-	// envelope, the AEAD tag and the wire length prefix still fit
-	// MaxFrameSize with room to spare, so an encoded picture never hits the
-	// codec's silent drop path.
-	MaxComputerFrameBytes = 700 << 10
-	// MaxComputerTypeBytes caps one computer.type's text. A person's phone
-	// keyboard does not produce more than a few sentences at a time, and the
-	// native implementation spends about 12 ms per character.
-	MaxComputerTypeBytes = 512
-	// MaxComputerKeys caps one computer.keys' combinations.
-	MaxComputerKeys = 8
-
 	// MaxBlobBytes caps one attachment's total bytes. The host keeps durable
 	// copies of a bound chat's pictures, and one phone screenshot is never
 	// anywhere near this; the cap bounds one upload's assembly memory and one
@@ -137,26 +125,6 @@ func ValidBlobID(id string) bool {
 	return true
 }
 
-// Computer frame media types. H.264 is the primary stream; JPEG is the
-// fallback when VideoToolbox is unavailable or a frame cannot be encoded.
-const (
-	ComputerMediaH264 = "video/h264"
-	ComputerMediaJPEG = "image/jpeg"
-)
-
-// computerProfiles are the quality profiles computer.watch accepts. An empty
-// profile means auto.
-var computerProfiles = []string{"", "auto", "sharp", "saver"}
-
-func validComputerProfile(profile string) bool {
-	for _, value := range computerProfiles {
-		if profile == value {
-			return true
-		}
-	}
-	return false
-}
-
 // Backend errors are translated to protocol error codes.
 var (
 	ErrUnknownChat = errors.New("unknown_chat")
@@ -170,11 +138,6 @@ var (
 	ErrUnknownRun     = errors.New("unknown_run")
 	ErrUnsupported    = errors.New("unsupported")
 	ErrUnknownImage   = errors.New("unknown_image")
-	ErrNoWindow       = errors.New("no_window")
-	ErrPermission     = errors.New("permission")
-	// ErrUnknownWindow means a computer.watch named a window that is not in
-	// the latest list. It travels as bad_request.
-	ErrUnknownWindow = errors.New("unknown_window")
 	// ErrUnknownBlob means blob.get named bytes this host does not hold.
 	ErrUnknownBlob = errors.New("unknown_blob")
 	// ErrStorageFull maps the blob store's exhausted byte budget onto the
@@ -511,79 +474,7 @@ type (
 	FilesSaveResult      = host.FilesSaveResult
 )
 
-type (
-	ManagedSkill       = host.ManagedSkill
-	ManagedMCP         = host.ManagedMCP
-	MCPConfig          = host.MCPConfig
-	MCPStatus          = host.MCPStatus
-	CapabilitySnapshot = host.CapabilitySnapshot
-	CapabilitySave     = host.CapabilitySave
-	FilesSearchResult  = host.FilesSearchResult
-)
-
-// ComputerWindow is one capturable window of the Mac. X, Y, W and H are the
-// window's frame in display points.
-type ComputerWindow struct {
-	ID       uint32  `json:"id"`
-	PID      int32   `json:"pid"`
-	Owner    string  `json:"owner"`
-	Name     string  `json:"name"`
-	X        float64 `json:"x"`
-	Y        float64 `json:"y"`
-	W        float64 `json:"w"`
-	H        float64 `json:"h"`
-	OnScreen bool    `json:"on_screen"`
-}
-
-// ComputerPermissions is what macOS lets the desktop do right now.
-type ComputerPermissions struct {
-	ScreenCapture bool `json:"screen_capture"`
-	Accessibility bool `json:"accessibility"`
-	PostEvent     bool `json:"post_event"`
-}
-
-// ComputerWindowsResult is computer.windows' result.
-type ComputerWindowsResult struct {
-	Windows     []ComputerWindow    `json:"windows"`
-	Permissions ComputerPermissions `json:"permissions"`
-	Status      string              `json:"status"`
-	Mirrored    *ComputerWindow     `json:"mirrored,omitempty"`
-}
-
-// ComputerStateResult is both computer.watch's result and computer.state's
-// payload. The server fills Watching per connection: true means that
-// connection is receiving the frame stream.
-type ComputerStateResult struct {
-	Watching    bool                `json:"watching"`
-	Mirrored    bool                `json:"mirrored"`
-	Window      *ComputerWindow     `json:"window,omitempty"`
-	Permissions ComputerPermissions `json:"permissions"`
-	Status      string              `json:"status"`
-}
-
-// ComputerFrame is one encoded picture inside the Go process. It is never
-// JSON-encoded as a whole: the binary frame carries only the header fields
-// and the payload bytes. Data is H.264 (AVCC; a keyframe starts with
-// length-prefixed SPS and PPS) or JPEG, per MediaType.
-type ComputerFrame struct {
-	Seq       uint64
-	Width     int
-	Height    int
-	AtMS      int64
-	MediaType string
-	Keyframe  bool
-	Data      []byte
-}
-
-// computerFrameHeader is the JSON data of a computer.frame binary event.
-type computerFrameHeader struct {
-	Seq       uint64 `json:"seq"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	AtMS      int64  `json:"at_ms"`
-	MediaType string `json:"media_type"`
-	Keyframe  bool   `json:"keyframe"`
-}
+type FilesSearchResult = host.FilesSearchResult
 
 // TerminalText is the latest cached terminal projection for a run. Address is
 // the hc address used by the desktop app and is never sent in events; the
@@ -1144,6 +1035,35 @@ type chatCommandsEvent struct {
 	ChatCommandsResult
 }
 
+// ChatBtwTurn is one question/answer turn inside a chat's ephemeral /btw
+// floating side session. It lives only in memory on the host.
+type ChatBtwTurn struct {
+	ID       string   `json:"id"`
+	Question string   `json:"question"`
+	Answer   string   `json:"answer,omitempty"`
+	Tools    []string `json:"tools,omitempty"`
+	Working  bool     `json:"working"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// ChatBtwState is the host's in-memory projection of one chat's ephemeral /btw
+// side session. Turns is never nil on the wire.
+type ChatBtwState struct {
+	ChatID  string        `json:"chat_id"`
+	Version uint64        `json:"version,omitempty"`
+	Open    bool          `json:"open"`
+	Working bool          `json:"working"`
+	Error   string        `json:"error,omitempty"`
+	Turns   []ChatBtwTurn `json:"turns"`
+}
+
+func nonNilChatBtw(v ChatBtwState) ChatBtwState {
+	if v.Turns == nil {
+		v.Turns = []ChatBtwTurn{}
+	}
+	return v
+}
+
 // chatDeltaEvent is the incremental form of chatEvent. Upsert replaces items
 // with matching IDs and appends the rest in order; Remove drops IDs. Reset
 // says the client must replace the whole thread with Upsert. BaseVersion is
@@ -1262,12 +1182,6 @@ func errorCode(err error) string {
 		return "unsupported"
 	case errors.Is(err, ErrUnknownImage):
 		return "unknown_image"
-	case errors.Is(err, ErrNoWindow):
-		return "no_window"
-	case errors.Is(err, ErrPermission):
-		return "permission"
-	case errors.Is(err, ErrUnknownWindow):
-		return "bad_request"
 	case errors.Is(err, ErrUnknownBlob):
 		return "unknown_blob"
 	case errors.Is(err, ErrStorageFull):
@@ -1289,10 +1203,6 @@ func errorCode(err error) string {
 		return "unknown_project"
 	case errors.Is(err, host.ErrNotReady):
 		return "not_ready"
-	case errors.Is(err, host.ErrCapabilityStale):
-		return "stale"
-	case errors.Is(err, host.ErrCapabilityInvalid):
-		return "bad_request"
 	case errors.Is(err, host.ErrOutdated):
 		return "unsupported"
 	default:

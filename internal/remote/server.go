@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -24,7 +23,6 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	"jijm/internal/computer"
 	"jijm/internal/host"
 	"jijm/internal/localsync"
 )
@@ -50,16 +48,6 @@ const (
 	// only rejects a hello the relay replayed.
 	nonceReplayLimit = 64
 	nonceReplayTTL   = 10 * time.Minute
-
-	// computerQueueLimit is how deep a connection's send queue may be
-	// before the frame stream pauses. Leaving most of the 256 slots free
-	// means a state event racing with a frame can never fill the queue and
-	// force the connection closed (sealed frames cannot be dropped).
-	computerQueueLimit = 8
-	// computerInputQueueSize bounds one connection's pending computer
-	// inputs. Beyond it the server answers busy instead of growing at a
-	// hostile client's pace.
-	computerInputQueueSize = 32
 
 	tunnelDialTimeout = 10 * time.Second
 )
@@ -184,10 +172,6 @@ type Config struct {
 	WorkspaceID string
 	HostID      string
 	HostKind    string
-	// AllowComputerOverRelay permits computer mirroring on relayed
-	// connections. It is off by default: every frame is one relay request,
-	// and a phone on a metered path pays for each one (spec §12.5).
-	AllowComputerOverRelay bool
 	// Logf receives connection diagnostics. It is optional; nil discards them.
 	// Callers must never pass PSK or certificate material.
 	Logf func(format string, args ...any)
@@ -313,26 +297,13 @@ type ChatCommandsBackend interface {
 	RefreshChatCommands(chatID string) error
 }
 
-// ComputerBackend is implemented by a Backend that also mirrors and controls
-// windows of this Mac. Backends that do not implement it answer every
-// computer.* method with unsupported.
-//
-// ComputerWindows and ComputerWatch may block (a watch can prompt for the
-// screen-recording grant), so the server runs them on background goroutines.
-// Input methods may block for the native implementation's typing speed and
-// run on a per-connection serial queue. ComputerState and ComputerFrame must
-// be cheap, read-only and safe on the UI thread; ComputerFrame also consumes
-// the newest encoded frame so the encoder can produce the next one.
-type ComputerBackend interface {
-	ComputerWindows() (ComputerWindowsResult, error)
-	ComputerWatch(windowID uint32, profile string) (ComputerStateResult, error)
-	ComputerUnwatch()
-	ComputerState() ComputerStateResult
-	ComputerFrame() (ComputerFrame, bool)
-	ComputerClick(x, y float64, button string, clicks int) error
-	ComputerScroll(x, y, dx, dy float64) error
-	ComputerType(text string, enter bool) error
-	ComputerKeys(keys []string) error
+// ChatBtwBackend is implemented by a Backend that serves ephemeral /btw
+// side-query sessions for open chats. All methods run on the UI thread.
+type ChatBtwBackend interface {
+	ChatBtwSnapshot(chatID string) (ChatBtwState, error)
+	SendChatBtw(chatID, text string) error
+	InterruptChatBtw(chatID string) error
+	CloseChatBtw(chatID string) error
 }
 
 // ShellBackend is implemented by a Backend that can stream the personal
@@ -738,15 +709,6 @@ type Server struct {
 	// a producer exceeded them.
 	sealFailures atomic.Uint64
 
-	// computerWatchers counts connections currently watching the computer
-	// stream. It is guarded by mu; ComputerUnwatch is called exactly when
-	// it drops to zero.
-	computerWatchers int
-	// computerFrameDrops counts frames the backend produced but the
-	// protocol refused to send (over MaxComputerFrameBytes or too large for
-	// one encrypted frame).
-	computerFrameDrops atomic.Uint64
-
 	// connSeq gives each serveConn a short id for diagnostic logs.
 	connSeq atomic.Uint64
 
@@ -1006,16 +968,6 @@ func (s *Server) SealFailures() uint64 {
 	return s.sealFailures.Load()
 }
 
-// ComputerFrameDrops reports frames the backend produced but the protocol
-// refused to send. It is a diagnostic: implementations must honour the
-// MaxComputerFrameBytes budget.
-func (s *Server) ComputerFrameDrops() uint64 {
-	if s == nil {
-		return 0
-	}
-	return s.computerFrameDrops.Load()
-}
-
 // SetRelay updates the relay endpoint reported in pairing links and in the
 // hello event. Existing connections are untouched; only new handshakes and
 // new links see the change.
@@ -1027,41 +979,6 @@ func (s *Server) SetRelay(relayURL, room string) {
 	s.cfg.RelayURL = relayURL
 	s.cfg.Room = room
 	s.mu.Unlock()
-}
-
-// SetRelayComputerAllowed applies the Computer-over-relay setting. Turning it
-// off releases the watcher slot of every relayed connection, so the shared
-// encoder stops even if the phone never leaves the watch. Existing direct
-// connections are untouched.
-func (s *Server) SetRelayComputerAllowed(allow bool) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	changed := s.cfg.AllowComputerOverRelay != allow
-	s.cfg.AllowComputerOverRelay = allow
-	var relayed []*conn
-	if changed && !allow {
-		for c := range s.conns {
-			if c.relayed {
-				relayed = append(relayed, c)
-			}
-		}
-	}
-	s.mu.Unlock()
-	for _, c := range relayed {
-		s.releaseComputerWatcher(c)
-	}
-}
-
-// computerOverRelayAllowed reports the Computer-over-relay setting.
-func (s *Server) computerOverRelayAllowed() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cfg.AllowComputerOverRelay
 }
 
 // relayEndpoint returns the current relay URL and room under the lock that
@@ -1174,6 +1091,7 @@ func (s *Server) Publish() {
 
 	snapshot := s.backend.Snapshot()
 	commandsBackend, hasCommands := s.backend.(ChatCommandsBackend)
+	btwBackend, hasBtw := s.backend.(ChatBtwBackend)
 	chatsFrame, chatsChanged := s.listFrame(&s.lastChats, "chats", chatsEvent{
 		Version: snapshot.Version, Chats: nonNilChats(snapshot.Chats),
 	})
@@ -1212,6 +1130,11 @@ func (s *Server) Publish() {
 					c.pushChatCommands(chatID, commands, resync)
 				}
 			}
+			if hasBtw {
+				if btw, err := btwBackend.ChatBtwSnapshot(chatID); err == nil {
+					c.pushChatBtw(chatID, btw, resync)
+				}
+			}
 			if chat, err := s.backend.Chat(chatID); err == nil && (resync || chat.Version != version) {
 				c.setChat(chatID, chat.Version)
 				s.pushChatUpdate(c, chatID, chat)
@@ -1222,12 +1145,6 @@ func (s *Server) Publish() {
 		if sessions, ok := TerminalSessions(s.backend); ok {
 			c.publishTerminalFrames(sessions, now)
 		}
-		if computerBackend, ok := s.backend.(ComputerBackend); ok {
-			c.publishComputerState(computerBackend, resync)
-		}
-	}
-	if computerBackend, ok := s.backend.(ComputerBackend); ok {
-		s.publishComputerFrames(conns, computerBackend)
 	}
 }
 
@@ -1700,6 +1617,7 @@ type conn struct {
 	// commandsSig is the encoded slash-command projection this connection
 	// last received for the watched chat, so Publish pushes only a change.
 	commandsSig      string
+	btwSig           string
 	runID            string
 	resync           bool
 	lastTerminalAt   time.Time
@@ -1722,22 +1640,6 @@ type conn struct {
 	// or a cwd change. Only the connection's own read loop and the UI-thread
 	// Publish tick touch it, both under mu.
 	termAttached map[string]time.Time
-
-	// Computer stream state. computerWatched says this connection receives
-	// frames; computerReleased is set when the connection's watcher slot was
-	// handed back, so a ComputerWatch that finishes late cannot leak a slot.
-	// computerSeq is the last frame seq pushed here, and
-	// computerAwaitKeyframe makes a fresh watcher wait for an IDR instead of
-	// starting on a P-frame it cannot decode.
-	computerWatched       bool
-	computerReleased      bool
-	computerSeq           uint64
-	computerAwaitKeyframe bool
-	lastComputerSig       string
-	// computerInputs serializes click, scroll, type and keys for this
-	// connection, so a drag's scrolls reach the window in the order the
-	// person made them.
-	computerInputs chan computerInput
 
 	// blobTransfers holds this connection's in-progress blob.put uploads,
 	// keyed by transfer_id. Only the connection's read loop touches the map;
@@ -1776,13 +1678,6 @@ const maxBlobChunksPerTransfer = MaxBlobBytes/MaxBlobPutChunkBytes + 16
 // maxBlobChunksPerConn bounds the entries across one connection's transfers,
 // so four uploads cannot multiply the per-transfer map overhead.
 const maxBlobChunksPerConn = maxBlobTransfers * maxBlobChunksPerTransfer
-
-// computerInput is one queued input request. run performs the backend call;
-// the queue's consumer answers the request once it returns.
-type computerInput struct {
-	id  int64
-	run func() error
-}
 
 // ServeStream runs the mobile handshake and frame loop over an arbitrary byte
 // stream. The relay client calls it once per virtual stream; QUIC connections
@@ -1829,18 +1724,17 @@ func (s *Server) ServeStream(stream streamConn, remoteAddr string, closeFn func(
 // newConn builds the per-connection state shared by both transports.
 func (s *Server) newConn(stream streamConn, remoteAddr string, closeFn func(), relayed bool) *conn {
 	return &conn{
-		srv:            s,
-		id:             fmt.Sprintf("c%d", s.connSeq.Add(1)),
-		stream:         stream,
-		remoteAddr:     remoteAddr,
-		closeFn:        closeFn,
-		relayed:        relayed,
-		queue:          make(chan []byte, sendQueueSize),
-		done:           make(chan struct{}),
-		resync:         true,
-		computerInputs: make(chan computerInput, computerInputQueueSize),
-		blobTransfers:  make(map[string]*blobTransfer),
-		termAttached:   make(map[string]time.Time),
+		srv:           s,
+		id:            fmt.Sprintf("c%d", s.connSeq.Add(1)),
+		stream:        stream,
+		remoteAddr:    remoteAddr,
+		closeFn:       closeFn,
+		relayed:       relayed,
+		queue:         make(chan []byte, sendQueueSize),
+		done:          make(chan struct{}),
+		resync:        true,
+		blobTransfers: make(map[string]*blobTransfer),
+		termAttached:  make(map[string]time.Time),
 	}
 }
 
@@ -1861,18 +1755,13 @@ func (s *Server) registerConn(c *conn) bool {
 	return true
 }
 
-// finishConn removes a connection and tears its transport down. Close comes
-// before releasing the computer watcher: markComputerWatcher uses done to
-// tell a torn-down connection from an explicit unwatch, and the other order
-// would let a watch that finished in between revive a slot that no later
-// release would hand back.
+// finishConn removes a connection and tears its transport down.
 func (s *Server) finishConn(c *conn) {
 	s.removeConn(c)
 	c.close()
 	if sessions, ok := TerminalSessions(s.backend); ok {
 		s.releaseTerminalAttach(c, sessions)
 	}
-	s.releaseComputerWatcher(c)
 }
 
 type tunnelConn struct {
@@ -2074,7 +1963,6 @@ func (s *Server) serveHello(c *conn, hello helloMessage, deadline time.Time) {
 		s.serveTunnelStream(c, hello, deadline)
 		return
 	}
-	go c.computerInputLoop()
 	device, ok, reason := s.device(hello.DeviceID)
 	if !ok {
 		s.logf("conn %s ip=%s: device %q rejected: %s", id, remoteAddr, hello.DeviceID, reason)
@@ -2367,6 +2255,39 @@ func (c *conn) pushChatCommands(chatID string, commands ChatCommandsResult, forc
 func (c *conn) clearChatCommands() {
 	c.mu.Lock()
 	c.commandsSig = ""
+	c.mu.Unlock()
+}
+
+// pushChatBtw sends chat.btw when the ephemeral side-query projection differs
+// from what this connection last received.
+func (c *conn) pushChatBtw(chatID string, btw ChatBtwState, force bool) {
+	state := nonNilChatBtw(btw)
+	state.ChatID = chatID
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	sig := string(raw)
+	c.mu.Lock()
+	// Avoid pushing an empty closed state on initial open unless we previously
+	// sent an open state or the client requested a resync with active content.
+	if !state.Open && c.btwSig == "" && !force {
+		c.mu.Unlock()
+		return
+	}
+	changed := force || c.btwSig != sig
+	if changed {
+		c.btwSig = sig
+	}
+	c.mu.Unlock()
+	if changed {
+		c.pushEvent("chat.btw", state)
+	}
+}
+
+func (c *conn) clearChatBtw() {
+	c.mu.Lock()
+	c.btwSig = ""
 	c.mu.Unlock()
 }
 
@@ -2897,238 +2818,6 @@ func (c *conn) publishShell(backend Backend, now time.Time, resync bool) {
 	}
 }
 
-// publishComputerState pushes computer.state once per real change, with
-// Watching filled from this connection's own subscription. force repeats the
-// event on a resync, where the client rebuilds its whole view.
-func (c *conn) publishComputerState(backend ComputerBackend, force bool) {
-	state := backend.ComputerState()
-	c.mu.Lock()
-	state.Watching = c.computerWatched
-	raw, err := json.Marshal(state)
-	if err != nil {
-		c.mu.Unlock()
-		return
-	}
-	signature := string(raw)
-	changed := force || c.lastComputerSig != signature
-	if changed {
-		c.lastComputerSig = signature
-	}
-	c.mu.Unlock()
-	if changed {
-		c.pushEvent("computer.state", state)
-	}
-}
-
-// publishComputerFrames takes at most one encoded frame and pushes it to
-// every watching connection. The frame is taken only when every watcher's
-// send queue has room, so a slow phone pauses the shared encoder instead of
-// forcing the server to drop a frame another watcher could use. v1 accepts
-// that the slowest watcher sets the pace for everyone.
-func (s *Server) publishComputerFrames(conns []*conn, backend ComputerBackend) {
-	allowRelayed := s.computerOverRelayAllowed()
-	watching := make([]*conn, 0, len(conns))
-	for _, c := range conns {
-		if c.relayed && !allowRelayed {
-			continue
-		}
-		c.mu.Lock()
-		watched := c.computerWatched
-		c.mu.Unlock()
-		if !watched {
-			continue
-		}
-		if len(c.queue) >= computerQueueLimit {
-			// One backed-up watcher holds the frame for everyone.
-			return
-		}
-		watching = append(watching, c)
-	}
-	if len(watching) == 0 {
-		return
-	}
-	frame, ok := backend.ComputerFrame()
-	if !ok {
-		return
-	}
-	header := computerFrameHeader{
-		Seq: frame.Seq, Width: frame.Width, Height: frame.Height,
-		AtMS: frame.AtMS, MediaType: frame.MediaType, Keyframe: frame.Keyframe,
-	}
-	for _, c := range watching {
-		c.mu.Lock()
-		awaitKeyframe := c.computerAwaitKeyframe
-		seq := c.computerSeq
-		c.mu.Unlock()
-		if frame.Seq == seq {
-			continue
-		}
-		// A watcher that just joined may only start on an IDR; a P-frame
-		// from the shared encoder references pictures it never received.
-		// A JPEG is a complete picture on its own, so it can start the
-		// stream even though its header's keyframe flag is false.
-		if awaitKeyframe && frame.MediaType == ComputerMediaH264 && !frame.Keyframe {
-			continue
-		}
-		if !c.pushBinary("computer.frame", header, frame.Data) {
-			continue
-		}
-		c.mu.Lock()
-		c.computerSeq = frame.Seq
-		c.computerAwaitKeyframe = false
-		c.mu.Unlock()
-	}
-}
-
-// pushBinary queues one binary event: a 0x00 marker, the big-endian JSON
-// header length, the JSON envelope and the raw payload. The frame is sealed
-// together with the header, so a payload is never split across frames. It
-// reports false when the frame would break the protocol's size budget.
-func (c *conn) pushBinary(name string, header any, payload []byte) bool {
-	if len(payload) > MaxComputerFrameBytes {
-		if c.srv != nil {
-			c.srv.computerFrameDrops.Add(1)
-		}
-		return false
-	}
-	body, err := json.Marshal(event{Event: name, Data: header})
-	if err != nil {
-		if c.srv != nil {
-			c.srv.computerFrameDrops.Add(1)
-		}
-		return false
-	}
-	if 1+4+len(body)+len(payload) > MaxFrameSize-aeadTagSize {
-		if c.srv != nil {
-			c.srv.computerFrameDrops.Add(1)
-		}
-		return false
-	}
-	raw := make([]byte, 5+len(body)+len(payload))
-	raw[0] = 0
-	binary.BigEndian.PutUint32(raw[1:5], uint32(len(body)))
-	copy(raw[5:], body)
-	copy(raw[5+len(body):], payload)
-	c.send(raw)
-	return true
-}
-
-// markComputerWatcher claims this connection's watcher slot. A released slot
-// can be claimed again: leaving the computer tab unwatches, and coming back
-// watches on the same connection. It reports false only when the connection
-// has closed (possibly while the backend was starting the watch), in which
-// case the caller must release what it started.
-func (s *Server) markComputerWatcher(c *conn) bool {
-	// Closing a connection is what makes its slot unusable; check that
-	// first so a late watch cannot revive a torn-down connection.
-	select {
-	case <-c.done:
-		return false
-	default:
-	}
-	c.mu.Lock()
-	c.computerReleased = false
-	already := c.computerWatched
-	c.computerWatched = true
-	c.mu.Unlock()
-	if already {
-		return true
-	}
-	s.mu.Lock()
-	s.computerWatchers++
-	s.mu.Unlock()
-	return true
-}
-
-// beginComputerFrames resets this connection's frame position after a watch.
-// Every watch forces an IDR, so the next accepted frame is a complete one.
-func (c *conn) beginComputerFrames(state ComputerStateResult) {
-	raw, err := json.Marshal(state)
-	c.mu.Lock()
-	c.computerWatched = true
-	c.computerAwaitKeyframe = true
-	c.computerSeq = 0
-	if err == nil {
-		// The watch response already carries this exact state; the next
-		// Publish tick must not repeat it.
-		c.lastComputerSig = string(raw)
-	}
-	c.mu.Unlock()
-}
-
-// releaseComputerWatcher gives back this connection's slot. The last watcher
-// to leave stops the shared encoder and, when nobody else owns it, the
-// capture. It is idempotent.
-func (s *Server) releaseComputerWatcher(c *conn) {
-	c.mu.Lock()
-	if c.computerReleased {
-		c.mu.Unlock()
-		return
-	}
-	c.computerReleased = true
-	watched := c.computerWatched
-	c.computerWatched = false
-	c.computerAwaitKeyframe = false
-	c.mu.Unlock()
-	if !watched {
-		return
-	}
-	s.mu.Lock()
-	s.computerWatchers--
-	if s.computerWatchers < 0 {
-		s.computerWatchers = 0
-	}
-	last := s.computerWatchers == 0
-	s.mu.Unlock()
-	if last {
-		if backend, ok := s.backend.(ComputerBackend); ok {
-			backend.ComputerUnwatch()
-		}
-	}
-}
-
-// enqueueComputerInput hands one validated input to this connection's serial
-// queue. The read loop never blocks on a backend call, and a full queue is
-// reported as busy instead of growing without bound.
-func (c *conn) enqueueComputerInput(id int64, run func() error) {
-	select {
-	case <-c.done:
-		c.respondError(id, "not_ready", "connection closed")
-		return
-	default:
-	}
-	select {
-	case c.computerInputs <- computerInput{id: id, run: run}:
-	default:
-		c.respondError(id, "busy", "too many pending computer inputs")
-	}
-}
-
-// computerInputLoop runs this connection's inputs one at a time, in arrival
-// order, and answers each after its backend call returns.
-func (c *conn) computerInputLoop() {
-	for {
-		select {
-		case <-c.done:
-			return
-		case in := <-c.computerInputs:
-			if err := in.run(); err != nil {
-				c.respondError(in.id, errorCode(err), err.Error())
-				continue
-			}
-			c.respond(in.id, map[string]any{})
-		}
-	}
-}
-
-func validUnit(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1
-}
-
-func validDelta(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= -1 && v <= 1
-}
-
 // callUI posts fn to the UI thread and waits for it. It reports false on
 // timeout; callers must not read captured results after a false return.
 func (s *Server) callUI(fn func()) bool {
@@ -3359,6 +3048,7 @@ func (c *conn) handleRequest(req request) {
 		c.setChat(params.ChatID, snapshot.Version)
 		c.clearSettings()
 		c.clearChatCommands()
+		c.clearChatBtw()
 		c.respond(req.ID, map[string]any{})
 		s.pushChatOpen(c, params.ChatID, snapshot, params.HaveVersion, params.SyncEpoch)
 		if settingsErr == nil {
@@ -3369,6 +3059,7 @@ func (c *conn) handleRequest(req request) {
 		c.setChat("", 0)
 		c.clearSettings()
 		c.clearChatCommands()
+		c.clearChatBtw()
 		c.respond(req.ID, map[string]any{})
 
 	case "chat.send":
@@ -3438,79 +3129,70 @@ func (c *conn) handleRequest(req request) {
 		// watched chat's deltas while the answer is being produced.
 		go c.serveChatCommands(req.ID, backend, params.ChatID)
 
-	case "chat.capabilities":
+	case "chat.btw.send":
 		var params struct {
 			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
 		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
-			c.respondError(req.ID, "bad_request", "chat_id required")
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" || strings.TrimSpace(params.Text) == "" {
+			c.respondError(req.ID, "bad_request", "chat_id and text required")
 			return
 		}
-		backend, ok := s.backend.(ChatCapabilitiesBackend)
+		backend, ok := s.backend.(ChatBtwBackend)
 		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.capabilities is unavailable")
-			return
-		}
-		go c.serveChatCapabilities(req.ID, backend, params.ChatID)
-
-	case "chat.capabilities.save":
-		var params capabilitySaveParams
-		if err := decodeParams(req.Params, &params); err != nil {
-			c.respondError(req.ID, "bad_request", "invalid capability configuration")
-			return
-		}
-		backend, ok := s.backend.(ChatCapabilitiesBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.capabilities.save is unavailable")
-			return
-		}
-		if !validCapabilitySave(params) {
-			c.respondError(req.ID, "bad_request", "invalid capability configuration")
-			return
-		}
-		go c.serveChatCapabilitiesSave(req.ID, backend, params.ChatID, params.save())
-
-	case "chat.capabilities.import":
-		var params struct {
-			ChatID string `json:"chat_id"`
-			Dir    string `json:"dir"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
-			c.respondError(req.ID, "bad_request", "chat_id required")
-			return
-		}
-		if !ValidDirListPath(params.Dir) || strings.TrimSpace(params.Dir) == "" {
-			c.respondError(req.ID, "bad_request", "absolute skill directory required")
-			return
-		}
-		backend, ok := s.backend.(ChatCapabilitiesBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.capabilities.import is unavailable")
-			return
-		}
-		go c.serveChatCapabilitiesImport(req.ID, backend, params.ChatID, params.Dir)
-
-	case "chat.capabilities.mcp":
-		var params struct {
-			ChatID string `json:"chat_id"`
-			Action string `json:"action"`
-			Name   string `json:"name"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
-			c.respondError(req.ID, "bad_request", "chat_id required")
-			return
-		}
-		if !validMCPAction(params.Action) {
-			c.respondError(req.ID, "bad_request", "unknown MCP action")
-			return
-		}
-		backend, ok := s.backend.(ChatCapabilitiesBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "chat.capabilities.mcp is unavailable")
+			c.respondError(req.ID, "unsupported", "chat.btw is unavailable")
 			return
 		}
 		var callErr error
-		if !s.callUI(func() { callErr = backend.ChatMCPAction(params.ChatID, params.Action, params.Name) }) {
+		if !s.callUI(func() { callErr = backend.SendChatBtw(params.ChatID, params.Text) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.btw.interrupt":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatBtwBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.btw is unavailable")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.InterruptChatBtw(params.ChatID) }) {
+			c.respondError(req.ID, "not_ready", "desktop is busy")
+			return
+		}
+		if callErr != nil {
+			c.respondError(req.ID, errorCode(callErr), callErr.Error())
+			return
+		}
+		c.respond(req.ID, map[string]any{})
+
+	case "chat.btw.close":
+		var params struct {
+			ChatID string `json:"chat_id"`
+		}
+		if err := decodeParams(req.Params, &params); err != nil || params.ChatID == "" {
+			c.respondError(req.ID, "bad_request", "chat_id required")
+			return
+		}
+		backend, ok := s.backend.(ChatBtwBackend)
+		if !ok {
+			c.respondError(req.ID, "unsupported", "chat.btw is unavailable")
+			return
+		}
+		var callErr error
+		if !s.callUI(func() { callErr = backend.CloseChatBtw(params.ChatID) }) {
 			c.respondError(req.ID, "not_ready", "desktop is busy")
 			return
 		}
@@ -3994,212 +3676,6 @@ func (c *conn) handleRequest(req request) {
 			return
 		}
 		c.respond(req.ID, map[string]any{})
-
-	case "computer.windows":
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		// Listing may touch ScreenCaptureKit and must not stall the read
-		// loop; sendMu still serializes the response with every push.
-		go func() {
-			result, err := backend.ComputerWindows()
-			if err != nil {
-				c.respondError(req.ID, errorCode(err), err.Error())
-				return
-			}
-			if result.Windows == nil {
-				result.Windows = []ComputerWindow{}
-			}
-			c.respond(req.ID, result)
-		}()
-
-	case "computer.watch":
-		// Mirroring is off by default on relayed connections: each frame is
-		// one relay request and a metered phone pays for every byte (spec
-		// §12.5). The Mac setting can turn it on.
-		if c.relayed && !s.computerOverRelayAllowed() {
-			c.respondError(req.ID, "relay_computer_off",
-				"computer mirroring is disabled over relay; enable it on the Mac")
-			return
-		}
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		var params struct {
-			WindowID uint32 `json:"window_id"`
-			Profile  string `json:"profile"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil || params.WindowID == 0 {
-			c.respondError(req.ID, "bad_request", "window_id required")
-			return
-		}
-		if !validComputerProfile(params.Profile) {
-			c.respondError(req.ID, "bad_request", "profile must be auto, sharp or saver")
-			return
-		}
-		if params.Profile == "" {
-			params.Profile = "auto"
-		}
-		// Mirroring can prompt for screen recording and take seconds.
-		go func() {
-			state, err := backend.ComputerWatch(params.WindowID, params.Profile)
-			if err != nil {
-				c.respondError(req.ID, errorCode(err), err.Error())
-				return
-			}
-			// The setting may have been turned off while the backend was
-			// starting; release what it started instead of watching.
-			if c.relayed && !s.computerOverRelayAllowed() {
-				s.mu.Lock()
-				idle := s.computerWatchers == 0
-				s.mu.Unlock()
-				if idle {
-					backend.ComputerUnwatch()
-				}
-				c.respondError(req.ID, "relay_computer_off",
-					"computer mirroring is disabled over relay; enable it on the Mac")
-				return
-			}
-			if !s.markComputerWatcher(c) {
-				// The connection closed while the backend was starting the
-				// watch. Stop it only when no other connection is watching.
-				s.mu.Lock()
-				idle := s.computerWatchers == 0
-				s.mu.Unlock()
-				if idle {
-					backend.ComputerUnwatch()
-				}
-				return
-			}
-			state.Watching = true
-			c.beginComputerFrames(state)
-			c.respond(req.ID, state)
-		}()
-
-	case "computer.unwatch":
-		if _, ok := s.backend.(ComputerBackend); !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		s.releaseComputerWatcher(c)
-		c.respond(req.ID, map[string]any{})
-
-	case "computer.click":
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		var params struct {
-			X      *float64 `json:"x"`
-			Y      *float64 `json:"y"`
-			Button string   `json:"button"`
-			Clicks int      `json:"clicks"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil ||
-			params.X == nil || params.Y == nil || !validUnit(*params.X) || !validUnit(*params.Y) {
-			c.respondError(req.ID, "bad_request", "x and y must be in 0..1")
-			return
-		}
-		button := params.Button
-		if button == "" {
-			button = "left"
-		}
-		if button != "left" && button != "right" {
-			c.respondError(req.ID, "bad_request", "button must be left or right")
-			return
-		}
-		clicks := params.Clicks
-		if clicks == 0 {
-			clicks = 1
-		}
-		if clicks < 1 || clicks > 2 {
-			c.respondError(req.ID, "bad_request", "clicks must be 1 or 2")
-			return
-		}
-		x, y := *params.X, *params.Y
-		c.enqueueComputerInput(req.ID, func() error {
-			return backend.ComputerClick(x, y, button, clicks)
-		})
-
-	case "computer.scroll":
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		var params struct {
-			X  *float64 `json:"x"`
-			Y  *float64 `json:"y"`
-			DX *float64 `json:"dx"`
-			DY *float64 `json:"dy"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil ||
-			params.X == nil || params.Y == nil || params.DX == nil || params.DY == nil ||
-			!validUnit(*params.X) || !validUnit(*params.Y) ||
-			!validDelta(*params.DX) || !validDelta(*params.DY) {
-			c.respondError(req.ID, "bad_request", "x and y must be in 0..1; dx and dy in -1..1")
-			return
-		}
-		x, y, dx, dy := *params.X, *params.Y, *params.DX, *params.DY
-		c.enqueueComputerInput(req.ID, func() error {
-			return backend.ComputerScroll(x, y, dx, dy)
-		})
-
-	case "computer.type":
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		var params struct {
-			Text  string `json:"text"`
-			Enter bool   `json:"enter"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil {
-			c.respondError(req.ID, "bad_request", "malformed params")
-			return
-		}
-		if len(params.Text) > MaxComputerTypeBytes {
-			c.respondError(req.ID, "bad_request", fmt.Sprintf("text exceeds %d bytes", MaxComputerTypeBytes))
-			return
-		}
-		text, enter := params.Text, params.Enter
-		c.enqueueComputerInput(req.ID, func() error {
-			return backend.ComputerType(text, enter)
-		})
-
-	case "computer.keys":
-		backend, ok := s.backend.(ComputerBackend)
-		if !ok {
-			c.respondError(req.ID, "unsupported", "computer control is unavailable")
-			return
-		}
-		var params struct {
-			Keys []string `json:"keys"`
-		}
-		if err := decodeParams(req.Params, &params); err != nil {
-			c.respondError(req.ID, "bad_request", "malformed params")
-			return
-		}
-		if len(params.Keys) < 1 || len(params.Keys) > MaxComputerKeys {
-			c.respondError(req.ID, "bad_request", fmt.Sprintf("keys must have 1 to %d combinations", MaxComputerKeys))
-			return
-		}
-		for _, combo := range params.Keys {
-			if _, _, _, err := computer.ParseKeyCombo(combo); err != nil {
-				c.respondError(req.ID, "bad_request", err.Error())
-				return
-			}
-		}
-		keys := append([]string(nil), params.Keys...)
-		c.enqueueComputerInput(req.ID, func() error {
-			return backend.ComputerKeys(keys)
-		})
 
 	case "chat.image":
 		var params struct {
