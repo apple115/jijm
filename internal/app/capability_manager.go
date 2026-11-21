@@ -95,28 +95,6 @@ func (a *App) invalidateCapabilitySelection() {
 	*m = capabilityManagerState{seq: m.seq + 1, runtimes: m.runtimes, desired: m.desired}
 }
 
-// openCapabilities selects the inspector's capabilities tab and loads the
-// active chat's scope. tab keeps the person's skills/mcp choice; an empty
-// or unknown choice starts on skills.
-func (a *App) openCapabilities(tab string) {
-	chat := a.active()
-	if chat == nil {
-		return
-	}
-	m := &a.capabilities
-	if m.saving {
-		return
-	}
-	if tab != "mcp" {
-		tab = "skills"
-	}
-	a.inspector.tab = inspectorCapabilities
-	m.open, m.tab, m.chatID = true, tab, chat.meta.ID
-	m.scope = a.capabilityScopeFor(chat)
-	m.editor, m.selected, m.err = false, "", ""
-	a.loadCapabilities()
-}
-
 func (a *App) loadCapabilities() {
 	m := &a.capabilities
 	if m.saving {

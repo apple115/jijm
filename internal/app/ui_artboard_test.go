@@ -223,11 +223,14 @@ func TestToolRailUsesArtboardMetrics(t *testing.T) {
 	for _, label := range []string{
 		"rail changes", "rail history", "rail review", "rail files",
 		"rail tool terminal", "rail tool browser", "rail tool computer",
-		"rail tool capabilities", "rail tool memory", "rail tool github",
+		"rail tool memory", "rail tool github",
 	} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("rail entry %q missing: %q", label, tt.Texts())
 		}
+	}
+	if _, ok := tt.Find("rail tool capabilities"); ok {
+		t.Fatalf("the removed 技能与 MCP entry is still on the rail: %q", tt.Texts())
 	}
 	if _, ok := tt.Find("inspector toolbar"); ok {
 		t.Fatalf("the old inspector toolbar still renders: %q", tt.Texts())

@@ -242,10 +242,10 @@ func (f *parityRemoteFixture) capabilityState() capabilityState {
 	return state
 }
 
-func (f *parityRemoteFixture) openCapabilities() {
+func (f *parityRemoteFixture) loadCapabilities() {
 	f.ui.do(f.t, func() {
 		f.app.syncRemoteChatLink()
-		f.app.openCapabilities("skills")
+		loadCapabilitiesForChat(f.app, f.app.chatByID(f.chatID))
 	})
 }
 
@@ -253,7 +253,7 @@ func TestRemoteCapabilitiesReadAndWriteTheHost(t *testing.T) {
 	f := newParityRemoteFixture(t, 0)
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
-	f.openCapabilities()
+	f.loadCapabilities()
 
 	waitFor(t, "the host's capability snapshot", 10*time.Second, func() bool {
 		state := f.capabilityState()
@@ -271,8 +271,8 @@ func TestRemoteCapabilitiesReadAndWriteTheHost(t *testing.T) {
 		t.Fatalf("runtime = %+v", state.runtime)
 	}
 
-	if got := f.app.skillAvailability(f.app.chatByID(f.chatID), state.config.Skills[0]); got != "loading from SDK" {
-		t.Fatalf("skill availability = %q", got)
+	if runtime := f.app.capabilityRuntimeFor(f.app.chatByID(f.chatID)); runtime.config.Skills[0].Name != "deploy" {
+		t.Fatalf("runtime skills = %+v", runtime.config.Skills)
 	}
 
 	f.ui.do(t, func() { f.app.toggleManagedSkill("s1") })
@@ -300,7 +300,7 @@ func TestRemoteCapabilitiesMCPAndImportUseHost(t *testing.T) {
 	f := newParityRemoteFixture(t, 0)
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
-	f.openCapabilities()
+	f.loadCapabilities()
 	waitFor(t, "the host's capability snapshot", 10*time.Second, func() bool {
 		state := f.capabilityState()
 		return !state.loading && state.revision == "rev-1"
@@ -358,7 +358,7 @@ func TestRemoteCapabilitiesAndRestartDegradeOnOldHost(t *testing.T) {
 	f := newParityRemoteFixture(t, host.HostCapabilitiesAPIVersion-1)
 	f.ui.do(t, func() { f.app.syncRemoteChatLink() })
 	f.waitOnline()
-	f.openCapabilities()
+	f.loadCapabilities()
 
 	waitFor(t, "the old host's upgrade message", 10*time.Second, func() bool {
 		state := f.capabilityState()
@@ -387,7 +387,7 @@ func TestRemoteCapabilitiesAndRestartDegradeOnOldHost(t *testing.T) {
 	}
 }
 
-func TestRemoteCapabilityPanelOfflineSaysSo(t *testing.T) {
+func TestRemoteCapabilitiesOfflineSaysSo(t *testing.T) {
 	t.Setenv("JIJM_SETTINGS", filepath.Join(t.TempDir(), "settings.json"))
 	a := New("")
 	loop := newTestUILoop(a)
@@ -398,15 +398,15 @@ func TestRemoteCapabilityPanelOfflineSaysSo(t *testing.T) {
 	a.activeChatID = chatID
 	a.runCtx = context.Background()
 	loop.do(t, func() {
-		a.openCapabilities("skills")
+		loadCapabilitiesForChat(a, c)
 		a.forceRestartOrchestrator()
 	})
 	state := a.capabilities
 	if state.loading || state.err == "" || state.unsupported {
-		t.Fatalf("offline panel state = %+v", state)
+		t.Fatalf("offline capability state = %+v", state)
 	}
 	if state.revision != "" || len(state.config.Skills) != 0 || len(state.config.MCP) != 0 {
-		t.Fatalf("offline panel read a local store: %+v", state.config)
+		t.Fatalf("offline capability read a local store: %+v", state.config)
 	}
 	notified := false
 	for _, notice := range a.notices {

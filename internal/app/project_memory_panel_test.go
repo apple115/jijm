@@ -303,7 +303,7 @@ func TestProjectMemoryPanelEmptyDirectoryHasAnEmptyState(t *testing.T) {
 		list:    hc.ExecResult{Code: exitCodePtr(3)},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	if a.inspector.tab != inspectorMemory {
 		t.Fatalf("Cmd+7 tab = %v", a.inspector.tab)
 	}
@@ -333,7 +333,7 @@ func TestProjectMemoryPanelShowsTheIndexByDefault(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
@@ -380,7 +380,7 @@ func TestProjectMemoryPanelWideShowsListAndDocument(t *testing.T) {
 	a, tt, posted := projectMemoryFixture(t, fake)
 	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
@@ -402,7 +402,7 @@ func TestProjectMemoryPanelFailureOffersRetry(t *testing.T) {
 		list:    hc.ExecResult{Code: exitCodePtr(2), Stderr: "permission denied"},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
@@ -437,7 +437,7 @@ func TestProjectMemoryPanelFollowsTheSelectedProject(t *testing.T) {
 		},
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 	before := len(fake.specs())
@@ -485,7 +485,7 @@ func TestProjectMemoryPanelRefusesASeparatorBeforeTheMachine(t *testing.T) {
 		read:    func(string) hc.ExecResult { return okExec("JIJM_SIZE=13\nremember this") },
 	}
 	a, tt, posted := projectMemoryFixture(t, fake)
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	before := len(fake.specs())
 
@@ -548,7 +548,7 @@ func TestProjectMemoryPanelShowsTheErrorMessageOnAReadFailure(t *testing.T) {
 	a, tt, posted := projectMemoryFixture(t, fake)
 	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 
@@ -587,7 +587,7 @@ func TestProjectMemoryPanelDrawsIndexCardsInWide(t *testing.T) {
 	a, tt, posted := projectMemoryFixture(t, fake)
 	a.inspector.docked = true
 	a.inspector.width = inspectorWideWidth
-	tt.Key(ui.Cmd, ui.Key7)
+	tt.Key(ui.Cmd, ui.Key6)
 	waitProjectMemory(t, a, posted)
 	tt.Frame()
 

@@ -238,16 +238,6 @@ func TestChatTitleComputerOwnerLabel(t *testing.T) {
 	}
 }
 
-func TestChatTitleCapabilityScopeText(t *testing.T) {
-	chat := newChatState("chat 3", "p1")
-	if got, want := capabilityScopeText("/code/jijm", chat), "/code/jijm\n当前 chat：新会话"; got != want {
-		t.Fatalf("capability scope = %q, want %q", got, want)
-	}
-	if got := capabilityScopeText("/code/jijm", nil); got != "/code/jijm" {
-		t.Fatalf("capability scope without a chat = %q", got)
-	}
-}
-
 func TestChatTitleDeleteConfirmationName(t *testing.T) {
 	a := New("")
 	a.deleteDwell = 0

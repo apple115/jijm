@@ -10,8 +10,7 @@ import (
 // state and bindings (git_panel.go); Terminal attaches the selected run's
 // live stream (terminal_panel.go); Files adds a read-only browser for the
 // selected run or project (files_panel.go); Browser shows a page in
-// mygo's WebView (browser_panel.go); Capabilities manages the active chat's
-// Skills and MCP (capability_ui.go); Memory shows the selected project's
+// mygo's WebView (browser_panel.go); Memory shows the selected project's
 // Claude Code memory read-only (project_memory_panel.go); GitHub shows a
 // local checkout's pull request, Actions and issue snapshot
 // (github_panel.go). The personal Shell has its own popup.
@@ -23,11 +22,10 @@ const (
 	inspectorFiles
 	inspectorBrowser
 	inspectorComputer
-	inspectorCapabilities
 	inspectorMemory
 	inspectorGitHub
 	// inspectorBoard is the bot page's project board. It sits last so
-	// Cmd+1 through Cmd+8 keep their tabs; only the bot chat's card shows
+	// Cmd+1 through Cmd+7 keep their tabs; only the bot chat's card shows
 	// it in the strip.
 	inspectorBoard
 )
@@ -55,7 +53,7 @@ type chatPanelState struct {
 }
 
 // inspectorHostLocalTab reports whether a tab reads this machine's project,
-// files or a worker's terminal. Browser, Capabilities, Memory and GitHub are
+// files or a worker's terminal. Browser, Memory and GitHub are
 // local or account-level UI state and stay available while a remote chat is
 // active.
 func inspectorHostLocalTab(tab inspectorTab) bool {
@@ -151,27 +149,26 @@ func (a *App) syncHostPanelsForActive() {
 	a.syncTerminalPanel()
 }
 
-// inspectorShortcutTabs is the order Cmd+1 through Cmd+8 selects.
+// inspectorShortcutTabs is the order Cmd+1 through Cmd+7 selects.
 var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorGit,
 	inspectorTerminal,
 	inspectorFiles,
 	inspectorBrowser,
 	inspectorComputer,
-	inspectorCapabilities,
 	inspectorMemory,
 	inspectorGitHub,
 }
 
 // registerInspectorShortcuts gives the inspector its window chords:
-// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+8 select a tab and
+// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+7 select a tab and
 // open the column when it is closed. The inspector's own view is built
 // only while it is open, so the chords ride the chat side's width helper,
 // which the window builds every frame. The chords carry Cmd: they never
 // type into a field, and text an input method composes keeps its keys.
 func (a *App) registerInspectorShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
-	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7, ui.Key8}
+	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7}
 	for i, key := range keys {
 		tab := inspectorShortcutTabs[i]
 		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
@@ -193,9 +190,9 @@ func (a *App) showInspectorTab(tab inspectorTab) {
 // its own header, as every page had before the card.
 func (a *App) inspectorView(c *ui.Context) {
 	// A tab switch that did not go through selectInspectorTab (a chat
-	// link, or the capabilities shortcut) must not leave the Computer tab
-	// drawing under another panel. A phone's watch keeps the capture alive;
-	// a mirror another chat owns keeps running too.
+	// link) must not leave the Computer tab drawing under another panel. A
+	// phone's watch keeps the capture alive; a mirror another chat owns
+	// keeps running too.
 	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
 		a.leaveComputerPanel()
 	}
@@ -225,8 +222,6 @@ func (a *App) inspectorView(c *ui.Context) {
 		a.browserPanelView(c)
 	case inspectorComputer:
 		a.computerPanelView(c)
-	case inspectorCapabilities:
-		a.capabilityPanelView(c)
 	case inspectorMemory:
 		a.projectMemoryPanelView(c)
 	case inspectorGitHub:
@@ -338,7 +333,6 @@ func (a *App) toolRailButtons(c *ui.Context) {
 		{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
 		{iconGlobe, "rail tool browser", "浏览器", inspectorBrowser},
 		{iconMonitor, "rail tool computer", "电脑", inspectorComputer},
-		{iconTemplate, "rail tool capabilities", "技能与 MCP（当前聊天或项目）", inspectorCapabilities},
 		{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
 		{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
 	} {
@@ -547,10 +541,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 		a.browserBindChat(a.activeChatID)
 	case inspectorComputer:
 		a.computerRefresh()
-	case inspectorCapabilities:
-		// Activation is also the reload: the panel follows the active chat,
-		// and a stale skills/mcp subtab choice is kept.
-		a.openCapabilities(a.capabilities.tab)
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:
@@ -603,11 +593,6 @@ func (a *App) applyChatPanel(c *chatState, prev *chatState) {
 		return
 	}
 	a.stopTerminal()
-	if leavingTab == inspectorCapabilities {
-		// Capabilities belongs to the chat even while the column is closed;
-		// bind it now so reopening the column shows the new chat's scope.
-		a.openCapabilities(a.capabilities.tab)
-	}
 }
 
 // refreshInspectorBinding re-runs the open tab's activation against the
@@ -624,8 +609,6 @@ func (a *App) refreshInspectorBinding() {
 		a.ensureFilesLoaded()
 	case inspectorComputer:
 		a.computerRefresh()
-	case inspectorCapabilities:
-		a.openCapabilities(a.capabilities.tab)
 	case inspectorBrowser:
 		// Browser tabs belong to the chat: show that chat's tab and address.
 		a.browserBindChat(a.activeChatID)
@@ -819,8 +802,8 @@ func (a *App) chatColumnMargin(c *ui.Context, bottom float32) []float32 {
 // toolRailCardHeight is the strip's natural height: the chevron and every
 // tool, plus the board row on the bot page. The turn ruler starts under it.
 func (a *App) toolRailCardHeight() float32 {
-	// Chevron, dock, and the ten tools; the bot page adds its board.
-	n := 12
+	// Chevron, dock, and the nine tools; the bot page adds its board.
+	n := 11
 	if a.activeBotChat() != nil {
 		n++
 	}

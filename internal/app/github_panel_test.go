@@ -209,11 +209,11 @@ func TestGitHubRepoFilteringAndSelection(t *testing.T) {
 	}
 }
 
-func TestGitHubTabIsAvailableForRemoteChatsAndHasCmd8(t *testing.T) {
+func TestGitHubTabIsAvailableForRemoteChatsAndHasCmd7(t *testing.T) {
 	if inspectorHostLocalTab(inspectorGitHub) {
 		t.Fatal("GitHub is account-level and must stay available for remote chats")
 	}
-	if len(inspectorShortcutTabs) != 8 || inspectorShortcutTabs[7] != inspectorGitHub {
+	if len(inspectorShortcutTabs) != 7 || inspectorShortcutTabs[6] != inspectorGitHub {
 		t.Fatalf("shortcut tabs = %+v", inspectorShortcutTabs)
 	}
 }

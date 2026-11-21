@@ -150,7 +150,9 @@ func TestRound3NavigationSearchAndInspectorShareViewport(t *testing.T) {
 }
 
 func TestRound3EscapeFromMenusAndManagersKeepsDraft(t *testing.T) {
-	a, tt, posted := inspectorCapabilityFixture(t)
+	t.Setenv("JIJM_SETTINGS", t.TempDir()+"/settings.json")
+	a := New("")
+	tt := ui.NewTester(a.View, 1400, 800)
 	chat := a.active()
 	fake := &fakeOrch{turns: make(chan string, 1)}
 	chat.orch = fake
@@ -174,26 +176,10 @@ func TestRound3EscapeFromMenusAndManagersKeepsDraft(t *testing.T) {
 	}
 	a.draft = "Draft with attachment"
 	tt.Frame()
-	// The capability manager lives in the rail's overflow now: entering it
-	// keeps the composer's draft and attachments, and switching back to Git
-	// resumes typing.
-	enterCapabilityRail(t, tt)
-	waitCallback(t, posted)
-	tt.Frame()
-	if !a.capabilities.open || a.capabilities.chatID != chat.meta.ID || a.capabilities.scope.Path != "/fixture/current" {
-		t.Fatalf("capability tool followed the worker: %+v", a.capabilities)
-	}
-	if err := tt.Click("rail changes"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if a.inspector.tab != inspectorGit || a.draft != "Draft with attachment" || len(a.draftImages) != 1 || a.draftImages[0].Name != "kept.png" || len(chat.items) != before || len(fake.turns) != 0 {
-		t.Fatalf("capability tab lost draft/attachment or sent a turn: tab=%v draft=%q images=%d turns=%d", a.inspector.tab, a.draft, len(a.draftImages), len(fake.turns))
-	}
 	if err := tt.Click("message"); err != nil {
 		t.Fatal(err)
 	}
-	if !tt.Focused("message") {
-		t.Fatal("composer cannot resume after leaving capabilities")
+	if !tt.Focused("message") || a.draft != "Draft with attachment" || len(a.draftImages) != 1 || a.draftImages[0].Name != "kept.png" || len(chat.items) != before || len(fake.turns) != 0 {
+		t.Fatalf("composer lost draft/attachment or sent a turn: draft=%q images=%d turns=%d", a.draft, len(a.draftImages), len(fake.turns))
 	}
 }

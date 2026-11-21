@@ -346,39 +346,8 @@ func auditStatus(ok bool) string {
 	return auditUnsupported
 }
 
-func auditCapabilityPanel(t *testing.T, f *auditFixture, c *chatState, tab string) *ui.Tester {
-	t.Helper()
-	f.app.git.open = true
-	f.app.inspector.docked = true
-	f.app.inspector.tab = inspectorCapabilities
-	scope := f.app.capabilityScopeFor(c)
-	f.app.capabilities = capabilityManagerState{
-		open: true, tab: tab, chatID: c.meta.ID, scope: scope,
-		config: capabilityConfig{Version: 1, Skills: []managedSkill{{
-			ID: "audit-skill", Name: "audit-skill", Description: "audit", Source: "audit", Enabled: true,
-		}}},
-	}
-	tt := f.render(c, nil)
-	auditText(t, tt, "Skills & MCP")
-	auditText(t, tt, "Skills")
-	auditText(t, tt, "MCP")
-	if tab == "skills" {
-		auditText(t, tt, "SDK 命令")
-		if _, ok := tt.Access("add managed skill"); !ok {
-			t.Errorf("Skills panel has no import control: %v", tt.Texts())
-		}
-	} else {
-		if _, ok := tt.Access("add managed mcp"); !ok {
-			t.Errorf("MCP panel has no add control: %v", tt.Texts())
-		}
-	}
-	return tt
-}
-
 func auditSkillsApply(t *testing.T) auditResult {
 	f := newAuditFixture(t)
-	auditCapabilityPanel(t, f, f.local, "skills")
-	auditCapabilityPanel(t, f, f.remote, "skills")
 
 	oldStart := startSidecar
 	t.Cleanup(func() { startSidecar = oldStart })
@@ -404,7 +373,7 @@ func auditSkillsApply(t *testing.T) auditResult {
 	}
 	remoteNoSidecar := f.remote.orch == nil
 	f.selectChat(f.remote)
-	f.app.openCapabilities("skills")
+	loadCapabilitiesForChat(f.app, f.remote)
 	remotePanel := f.app.capabilities
 	remoteHostBacked := remotePanel.remote && !remotePanel.unsupported && remotePanel.err == "host 未连接" &&
 		remotePanel.revision == ""
@@ -425,7 +394,7 @@ func auditSkillsApply(t *testing.T) auditResult {
 	return auditResult{
 		local:  auditStatus(okLocal),
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("panel rendered in both chats; remote panel is host-backed: remote=%v unsupported=%v offline error=%q empty revision=%v; startChatOrchestrator local called startSidecar=%v, remote called startSidecar=false remote.orch=%v; the host chat.capabilities RPC needs a live link",
+		evidence: fmt.Sprintf("remote capabilities are host-backed: remote=%v unsupported=%v offline error=%q empty revision=%v; startChatOrchestrator local called startSidecar=%v, remote called startSidecar=false remote.orch=%v; the host chat.capabilities RPC needs a live link",
 			remotePanel.remote, remotePanel.unsupported, remotePanel.err, remotePanel.revision == "",
 			localStarted, f.remote.orch),
 	}
@@ -433,8 +402,6 @@ func auditSkillsApply(t *testing.T) auditResult {
 
 func auditMCPManage(t *testing.T) auditResult {
 	f := newAuditFixture(t)
-	auditCapabilityPanel(t, f, f.local, "mcp")
-	auditCapabilityPanel(t, f, f.remote, "mcp")
 
 	localSession := &auditSession{}
 	f.local.orch = localSession
@@ -466,7 +433,7 @@ func auditMCPManage(t *testing.T) auditResult {
 	return auditResult{
 		local:  auditSupported,
 		remote: remoteStatus,
-		evidence: fmt.Sprintf("panel rendered in both chats; requestMCP(apply) local sidecar mcp calls=%d, remote sidecar=nil, remote capability runtime error=%q and the local session stayed at %d calls; the host chat.capabilities MCP action needs a live link",
+		evidence: fmt.Sprintf("requestMCP(apply) local sidecar mcp calls=%d, remote sidecar=nil, remote capability runtime error=%q and the local session stayed at %d calls; the host chat.capabilities MCP action needs a live link",
 			remoteMCP, remoteRuntime.err, remoteMCP),
 	}
 }

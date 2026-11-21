@@ -148,18 +148,17 @@ func TestInspectorWindowShortcuts(t *testing.T) {
 	}
 
 	tt.Key(ui.Cmd, ui.Key6)
-	if a.inspector.tab != inspectorCapabilities {
-		t.Fatalf("Cmd+6 tab = %v", a.inspector.tab)
-	}
-	tt.Frame()
-
-	tt.Key(ui.Cmd, ui.Key7)
 	if a.inspector.tab != inspectorMemory {
-		t.Fatalf("Cmd+7 tab = %v", a.inspector.tab)
+		t.Fatalf("Cmd+6 tab = %v", a.inspector.tab)
 	}
 	tt.Frame()
 	if !tt.HasText("项目记忆") {
 		t.Fatalf("the Memory tab did not render: %q", tt.Texts())
+	}
+
+	tt.Key(ui.Cmd, ui.Key7)
+	if a.inspector.tab != inspectorGitHub {
+		t.Fatalf("Cmd+7 tab = %v", a.inspector.tab)
 	}
 
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyI)

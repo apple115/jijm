@@ -716,6 +716,10 @@ func (a *App) projectMemoryNarrowView(c *ui.Context) {
 	})
 }
 
+func projectMemoryEmptyLine(c *ui.Context, text string) {
+	ui.Text(c, text).FontSize(textSize(textInterface, 0)).TextColor(c.Theme().TextMuted).Padding(3, 8)
+}
+
 // projectMemoryList draws the pages of the index directory: name and size,
 // the index first. A row chooses the document.
 func (a *App) projectMemoryList(c *ui.Context) {
@@ -723,7 +727,7 @@ func (a *App) projectMemoryList(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).FillWidth().Gap(2).Padding(10, 10).Children(func() {
 		if len(m.data.entries) == 0 {
-			capabilityEmptyListLine(c, "还没有记忆文件")
+			projectMemoryEmptyLine(c, "还没有记忆文件")
 		}
 		for _, entry := range m.data.entries {
 			name := entry.name

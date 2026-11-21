@@ -107,7 +107,7 @@ func TestToolCardSwitchesGitViews(t *testing.T) {
 	}
 	for _, label := range []string{
 		"rail tool terminal", "rail tool browser", "rail tool computer",
-		"rail tool capabilities", "rail tool memory", "rail tool github",
+		"rail tool memory", "rail tool github",
 	} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("tool card is missing %q: %q", label, tt.Texts())

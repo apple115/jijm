@@ -272,7 +272,7 @@ func TestComputerPanelSmoke(t *testing.T) {
 	a, fake, panes := newComputerPanelHarness(t)
 	tt := ui.NewTester(a.View, 1600, 900)
 
-	railTools(t, tt)
+	tt.Frame()
 	tab, ok := tt.Find("rail tool computer")
 	if !ok {
 		t.Fatalf("computer tool missing: %v", tt.Texts())
@@ -455,7 +455,7 @@ func TestComputerPanelLeavingTheTabStopsTheMirror(t *testing.T) {
 		t.Fatal("leaving the tab kept the panel mirroring")
 	}
 
-	railTools(t, tt)
+	tt.Frame()
 	if err := tt.Click("rail tool computer"); err != nil {
 		t.Fatal(err)
 	}

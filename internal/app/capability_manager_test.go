@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"jijm/internal/claude"
 )
 
@@ -75,15 +73,16 @@ func managedFixture(t *testing.T) (*App, *managedSessionFake, chan func()) {
 	chat.models = []claude.ModelInfo{{Value: "sonnet", DisplayName: "Sonnet"}, {Value: "opus", DisplayName: "Opus"}}
 	chat.modelsLoaded = true
 	a.mirrorActive(chat)
-	// The manager lives in the inspector now; a wide pane keeps list and
-	// detail side by side for the rendering tests below.
-	a.git.open = true
-	a.inspector.tab = inspectorCapabilities
-	a.inspector.docked = true
-	a.inspector.width = inspectorWideWidth
 	posted := make(chan func(), 32)
 	a.post = func(fn func()) { posted <- fn }
 	return a, fake, posted
+}
+
+func loadCapabilitiesForChat(a *App, chat *chatState) {
+	m := &a.capabilities
+	m.open, m.tab, m.chatID = true, "skills", chat.meta.ID
+	m.scope = a.capabilityScopeFor(chat)
+	a.loadCapabilities()
 }
 
 func TestManagedMCPChangesReachOnlyProjectSessionsAndIgnoreStaleReplies(t *testing.T) {
@@ -120,9 +119,8 @@ func TestManagedMCPChangesReachOnlyProjectSessionsAndIgnoreStaleReplies(t *testi
 		t.Fatal("enable did not send config")
 	}
 	a.onMCPCapability(chat, claude.Message{Type: "mcp_status", RequestID: call.request, Servers: []claude.MCPServerStatus{{Name: "docs", Status: "needs-auth"}}})
-	status, _, _ := a.managedMCPStatus(chat, a.capabilities.config.MCP[0])
-	if status != "needs-auth" {
-		t.Fatalf("status %q", status)
+	if len(r.servers) != 1 || r.servers[0].Name != "docs" || r.servers[0].Status != "needs-auth" {
+		t.Fatalf("status %+v", r.servers)
 	}
 	a.requestMCP(chat, "reconnect", "docs")
 	call = waitManagedControl(t, fake.calls)
@@ -155,8 +153,8 @@ func TestManagedSkillWaitsForIdleAndStartsWithExactBundle(t *testing.T) {
 		t.Fatal("restarted busy session")
 	default:
 	}
-	if got := a.skillAvailability(chat, a.capabilities.config.Skills[0]); got != "disabling when idle" {
-		t.Fatal(got)
+	if r := a.capabilityRuntimeFor(chat); r.skillsKey == r.config.skillsKey() {
+		t.Fatal("disabled skill still reads as applied")
 	}
 	chat.orchWorking = false
 	chat.orchQueued = 1
@@ -197,129 +195,5 @@ func TestManagedSkillStartsWithValidatedPluginAndCleansItAfterExit(t *testing.T)
 	waitCallback(t, posted)
 	if len(opts.ManagedSkills) != 1 || opts.ManagedSkills[0].Name != "jijm-fixture:review" || content == "" {
 		t.Fatalf("skill did not reach SDK %+v", opts)
-	}
-}
-
-func TestCapabilitySkillsListGroupsManagedSkillsAndSDKCommands(t *testing.T) {
-	a, _, _ := managedFixture(t)
-	a.capabilities.selected = ""
-	tt := ui.NewTester(a.View, 1120, 800)
-	tt.Frame()
-	texts := tt.Texts()
-	index := func(want string) int {
-		for i, text := range texts {
-			if text == want {
-				return i
-			}
-		}
-		return -1
-	}
-	imported, sdk := index("已导入"), index("SDK 命令")
-	skill, command := index("managed skill review"), index("sdk command usage")
-	if imported < 0 || sdk < 0 || skill < 0 || command < 0 {
-		t.Fatalf("missing skill groups: %q", texts)
-	}
-	if !(imported < skill && skill < sdk && sdk < command) {
-		t.Fatalf("managed skills and SDK commands are not separated: %q", texts)
-	}
-	if !tt.HasText("已启用") {
-		t.Fatalf("managed skill rows do not show their status: %q", texts)
-	}
-}
-
-func TestCapabilityDetailEmptyStateExplainsSelection(t *testing.T) {
-	a, _, _ := managedFixture(t)
-	a.capabilities.selected = ""
-	tt := ui.NewTester(a.View, 1120, 800)
-	tt.Frame()
-	if !tt.HasText("选择一个 Skill 或 SDK 命令") || !tt.HasText("包含 SKILL.md 的目录") {
-		t.Fatalf("detail pane is blank when nothing is selected: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("选择一个 Skill 或 SDK 命令"); !ok {
-		t.Fatalf("detail empty state is not visible: %q", tt.Texts())
-	}
-}
-
-func TestCapabilitySDKCommandDetailIsReadOnly(t *testing.T) {
-	a, _, _ := managedFixture(t)
-	chat := a.active()
-	chat.commands[1].ArgumentHint = "[topic]"
-	tt := ui.NewTester(a.View, 1120, 800)
-	tt.Frame()
-	if err := tt.Click("sdk command usage"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("Claude Code / SDK") || !tt.HasText("只读") || !tt.HasText("不能在这里编辑或移除") {
-		t.Fatalf("SDK command detail does not say read-only: %q", tt.Texts())
-	}
-	if !tt.HasText("Usage") || !tt.HasText("[topic]") {
-		t.Fatalf("SDK command detail misses description or argument hint: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("enable managed skill"); ok {
-		t.Fatal("SDK command detail has a skill switch")
-	}
-	if _, ok := tt.Find("remove managed capability"); ok {
-		t.Fatal("SDK command detail has a remove control")
-	}
-}
-
-func TestCapabilitySkillsListSurfacesImportWhenNoManagedSkills(t *testing.T) {
-	a, _, _ := managedFixture(t)
-	a.capabilities.config.Skills = nil
-	a.capabilities.selected = ""
-	a.active().commands = nil
-	tt := ui.NewTester(a.View, 1120, 800)
-	tt.Frame()
-	if !tt.HasText("还没有导入 Skill") || !tt.HasText("当前会话没有 SDK 命令") {
-		t.Fatalf("empty groups are blank: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("import managed skill from list"); !ok {
-		t.Fatalf("list does not surface an import action: %q", tt.Texts())
-	}
-}
-
-func TestCapabilityNativePickerAndMCPEditorSaveRealConfig(t *testing.T) {
-	a, _, posted := managedFixture(t)
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(fixtureSkill), 0600); err != nil {
-		t.Fatal(err)
-	}
-	old := pickCapabilityPath
-	t.Cleanup(func() { pickCapabilityPath = old })
-	picked := make(chan bool, 1)
-	pickCapabilityPath = func(_ *mygo.Window, directory bool, _ string) ([]string, error) {
-		picked <- directory
-		return []string{dir}, nil
-	}
-	tt := ui.NewTester(a.View, 1120, 800)
-	tt.Frame()
-	if err := tt.Click("add managed skill"); err != nil {
-		t.Fatal(err)
-	}
-	waitCallback(t, posted)
-	waitCallback(t, posted)
-	if !<-picked || len(a.capabilities.config.Skills) != 2 {
-		t.Fatal("directory import did not persist")
-	}
-	if a.capabilities.config.Skills[1].Enabled {
-		t.Fatal("import connected automatically")
-	}
-	a.capabilities.tab = "mcp"
-	tt.Frame()
-	if err := tt.Click("add managed mcp"); err != nil {
-		t.Fatal(err)
-	}
-	a.capabilities.name = "new-server"
-	a.capabilities.url = "https://new.invalid/mcp"
-	a.capabilities.values = "Authorization=Bearer new-fixture"
-	tt.Frame()
-	if err := tt.Click("save MCP config"); err != nil {
-		t.Fatal(err)
-	}
-	waitCallback(t, posted)
-	cfg, _, err := readCapabilityConfig(capabilityPath(a.capabilities.scope))
-	if err != nil || len(cfg.MCP) != 3 || cfg.MCP[2].Enabled || cfg.MCP[2].Config.Headers["Authorization"] != "Bearer new-fixture" {
-		t.Fatalf("editor config %+v %v", cfg, err)
 	}
 }

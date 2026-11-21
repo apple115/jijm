@@ -493,8 +493,8 @@ func TestInspectorDeclinesHostTabsForRemoteChat(t *testing.T) {
 			t.Fatalf("local chat blocked tab %d", tab)
 		}
 	}
-	// Browser, Capabilities and Memory stay local UI state.
-	for _, tab := range []inspectorTab{inspectorBrowser, inspectorCapabilities, inspectorMemory} {
+	// Browser and Memory stay local UI state.
+	for _, tab := range []inspectorTab{inspectorBrowser, inspectorMemory} {
 		if inspectorHostLocalTab(tab) {
 			t.Fatalf("tab %d should not be host-bound", tab)
 		}

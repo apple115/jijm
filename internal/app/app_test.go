@@ -337,7 +337,7 @@ func TestInspectorOpensWithoutHC(t *testing.T) {
 	}
 
 	// The Browser tool lives in the rail's overflow and needs no connection.
-	railTools(t, tt)
+	tt.Frame()
 	if err := tt.Click("rail tool browser"); err != nil {
 		t.Fatal(err)
 	}

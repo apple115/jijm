@@ -461,7 +461,7 @@ func TestBrowserHeadlessRendersAnEmptyStateAndSwitchesTabs(t *testing.T) {
 	a.inspector.tab = inspectorGit
 
 	tt := ui.NewTester(a.View, 1400, 800)
-	railTools(t, tt)
+	tt.Frame()
 	if err := tt.Click("rail tool browser"); err != nil {
 		t.Fatal(err)
 	}
