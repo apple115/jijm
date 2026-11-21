@@ -85,7 +85,7 @@ final class AppModel {
     /// Bot row build count for tests, mirroring `threadProjectionBuilds`.
     @ObservationIgnored private(set) var botThreadRowBuilds: [String: Int] = [:]
     private(set) var projects: [ProjectSummary] = []
-    private(set) var filters: [ChatFilter] = [.all]
+    private(set) var filters: [ChatFilter] = [.bots]
 
     private(set) var connection: ConnectionState = .unpaired
     /// Direct or relay transport behind the ready connection; nil while not
@@ -2386,7 +2386,7 @@ final class AppModel {
         shellStatus = nil
         shellText = ""
         shellWatched = false
-        filters = [.all]
+        filters = [.bots]
         loadedThreadIDs = []
         chatVersions = [:]
         syncEpoch = nil
@@ -4024,7 +4024,19 @@ final class AppModel {
     }
 
     private func rebuildFilters() {
-        filters = [.all, .projects, .bots]
+        var seen: Set<String> = []
+        var built: [ChatFilter] = [.bots]
+        for chat in chats where !botChatIDs.contains(chat.id) {
+            let key = chat.projectID.isEmpty ? chat.project : chat.projectID
+            guard seen.insert(key).inserted else { continue }
+            let label = chat.project.isEmpty ? key : chat.project
+            built.append(ChatFilter(
+                id: key.isEmpty ? "local" : "project.\(key)",
+                label: label.isEmpty ? "项目" : label,
+                project: key
+            ))
+        }
+        filters = built
     }
 
     private func timeText(for date: Date) -> String {

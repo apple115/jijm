@@ -18,7 +18,7 @@ struct PadChatSwitcher: View {
     @State private var query = ""
 
     private var chats: [ChatSummary] {
-        model.visibleChats(searchText: query, filter: .all)
+        model.visibleChats(searchText: query, filter: .allChats)
     }
 
     /// Host labels are noise on a single-host setup (spec 5.5).

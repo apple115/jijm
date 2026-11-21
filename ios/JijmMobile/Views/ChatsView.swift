@@ -6,7 +6,7 @@ struct ChatsView: View {
     let onOpenBot: (String) -> Void
     let onOpenSettings: () -> Void
 
-    @State private var filter: ChatFilter = .all
+    @State private var filter: ChatFilter = .bots
     @State private var searchText = ""
     @State private var showConnection = false
     @State private var showHostPicker = false
@@ -18,7 +18,7 @@ struct ChatsView: View {
     @FocusState private var searchFocused: Bool
 
     private var effectiveFilter: ChatFilter {
-        model.filters.first { $0.id == filter.id } ?? .all
+        model.filters.first { $0.id == filter.id } ?? .bots
     }
 
     private var visibleChats: [ChatSummary] {
@@ -34,7 +34,7 @@ struct ChatsView: View {
     }
 
     private var showsBots: Bool {
-        effectiveFilter.kind != .projects && !visibleBots.isEmpty
+        effectiveFilter.kind == .bots && !visibleBots.isEmpty
     }
 
     private var showsChatRows: Bool {
@@ -43,7 +43,6 @@ struct ChatsView: View {
 
     private var noListContent: Bool {
         switch effectiveFilter.kind {
-        case .all: return visibleChats.isEmpty && visibleBots.isEmpty
         case .projects: return visibleChats.isEmpty
         case .bots: return visibleBots.isEmpty
         }
@@ -463,11 +462,9 @@ struct ChatsView: View {
                 Text(candidate.label)
                     .lineLimit(1)
 
-                if candidate.kind != .all {
-                    Text("\(count)")
-                        .font(Theme.mono(10))
-                        .opacity(0.7)
-                }
+                Text("\(count)")
+                    .font(Theme.mono(10))
+                    .opacity(0.7)
             }
             .font(Theme.text(12, weight: isOn ? .semibold : .regular))
             .foregroundStyle(isOn ? Theme.text : Theme.muted)
@@ -645,7 +642,7 @@ struct ChatsView: View {
 
     @ViewBuilder
     private var emptyContent: some View {
-        if model.visibleChats(searchText: "", filter: .all).isEmpty && model.botProjects.isEmpty {
+        if model.visibleChats(searchText: "", filter: .allChats).isEmpty && model.botProjects.isEmpty {
             if model.connection.isReady {
                 noChatsState
             } else {

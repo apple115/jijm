@@ -19,14 +19,14 @@ enum DayGroup: String, CaseIterable, Hashable {
 /// id; nil means “全部”.
 struct ChatFilter: Identifiable, Hashable {
     enum Kind: Hashable {
-        case all
         case projects
         case bots
     }
 
-    static let all = ChatFilter(id: "all", label: "全部", project: nil, kind: .all)
-    static let projects = ChatFilter(id: "projects", label: "项目", project: nil, kind: .projects)
     static let bots = ChatFilter(id: "bots", label: "Bot", project: nil, kind: .bots)
+    /// Matches every non-bot chat. The filter bar no longer offers it; the
+    /// iPad switcher and the "任何对话都没有" states still ask for it.
+    static let allChats = ChatFilter(id: "all", label: "全部", project: nil)
 
     let id: String
     let label: String

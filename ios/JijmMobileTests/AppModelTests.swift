@@ -657,18 +657,38 @@ final class AppModelTests: XCTestCase {
         XCTAssertFalse(model.chats.first { $0.id == "approval" }?.needsAnswer ?? true)
     }
 
-    func testProjectsEventDrivesFilters() {
-        model.handle(.projects(ProjectsEventPayload(version: 1, projects: [
-            ProjectSummaryPayload(id: "p1", name: "jijm", machine: "local", path: "/jijm"),
-            ProjectSummaryPayload(id: "p2", name: "design-system", machine: "local", path: "/ds")
+    func testFiltersListBotFirstThenOnePerProject() {
+        model.handle(.chats(ChatsEventPayload(chats: [
+            ChatSummaryPayload(
+                id: "bot-ds", title: "Bot", projectID: "design-system",
+                projectName: "design-system", updatedMS: millis(now), preview: "",
+                status: "idle", role: "bot", botID: "design-system"
+            ),
+            ChatSummaryPayload(
+                id: "work-jijm", title: "Refine", projectID: "jijm",
+                projectName: "jijm", updatedMS: millis(now) - 1_000, preview: "",
+                status: "idle", role: "work", botID: "jijm"
+            ),
+            ChatSummaryPayload(
+                id: "work-ds", title: "Docs", projectID: "design-system",
+                projectName: "design-system", updatedMS: millis(now) - 2_000, preview: "",
+                status: "idle", role: "work", botID: "design-system"
+            )
         ])))
 
-        XCTAssertEqual(model.filters.map(\.label), ["全部", "项目", "Bot"])
-        XCTAssertEqual(model.filters.map(\.kind), [.all, .projects, .bots])
-        XCTAssertEqual(model.count(for: model.filters[1]), 0)
+        XCTAssertEqual(model.filters.map(\.label), ["Bot", "jijm", "design-system"])
+        XCTAssertEqual(model.filters.map(\.kind), [.bots, .projects, .projects])
+        XCTAssertEqual(
+            model.filters.map(\.id),
+            ["bots", "project.jijm", "project.design-system"]
+        )
+        XCTAssertEqual(model.count(for: model.filters[0]), 1)
+        XCTAssertEqual(model.count(for: model.filters[1]), 1)
+        XCTAssertEqual(model.count(for: model.filters[2]), 1)
+        XCTAssertEqual(model.visibleChats(searchText: "", filter: .bots), [])
     }
 
-    func testBotFilterCountsProjectBotsAndListsNoChatRows() {
+    func testBotFilterCountsProjectBotsAndListsNoChatRows() throws {
         model.handle(.chats(ChatsEventPayload(chats: [
             ChatSummaryPayload(
                 id: "bot-jijm", title: "Bot", projectID: "p1",
@@ -688,7 +708,9 @@ final class AppModelTests: XCTestCase {
         ])))
 
         XCTAssertEqual(model.count(for: .bots), 2)
-        XCTAssertEqual(model.count(for: .projects), 1)
+        let jijm = try XCTUnwrap(model.filters.first { $0.kind == .projects })
+        XCTAssertEqual(jijm.label, "jijm")
+        XCTAssertEqual(model.count(for: jijm), 1)
         XCTAssertTrue(model.visibleChats(searchText: "", filter: .bots).isEmpty)
     }
 
@@ -747,18 +769,13 @@ final class AppModelTests: XCTestCase {
         let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
 
         XCTAssertEqual(
-            model.visibleChats(searchText: "", filter: .all).map(\.id),
-            ["work-jijm", "plain"]
-        )
-        XCTAssertEqual(
             model.visibleChats(searchText: "", filter: jijm).map(\.id),
             ["work-jijm", "plain"]
         )
         XCTAssertTrue(
-            model.visibleChats(searchText: "项目经理", filter: .all).isEmpty,
+            model.visibleChats(searchText: "项目经理", filter: jijm).isEmpty,
             "a search must not surface the bot conversation"
         )
-        XCTAssertEqual(model.count(for: .all), 2)
         XCTAssertEqual(model.count(for: jijm), 2)
         XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
     }
@@ -779,8 +796,9 @@ final class AppModelTests: XCTestCase {
                 preview: "work", status: "running", role: "work", botID: "jijm"
             )
         ])))
+        let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
         XCTAssertEqual(
-            model.visibleChats(searchText: "", filter: .all).map(\.id),
+            model.visibleChats(searchText: "", filter: jijm).map(\.id),
             ["work-jijm"]
         )
 
@@ -793,7 +811,7 @@ final class AppModelTests: XCTestCase {
 
         XCTAssertEqual(relaunched.chats.map(\.id).sorted(), ["bot-jijm", "work-jijm"])
         XCTAssertEqual(
-            relaunched.visibleChats(searchText: "", filter: .all).map(\.id),
+            relaunched.visibleChats(searchText: "", filter: jijm).map(\.id),
             ["work-jijm"],
             "role restored from the local document must not flash the bot row"
         )
@@ -823,8 +841,9 @@ final class AppModelTests: XCTestCase {
             )
         ])))
 
-        XCTAssertTrue(model.visibleChats(searchText: "", filter: .all).isEmpty)
-        XCTAssertEqual(model.count(for: .all), 0)
+        let jijm = ChatFilter(id: "p1", label: "jijm", project: "p1")
+        XCTAssertTrue(model.visibleChats(searchText: "", filter: jijm).isEmpty)
+        XCTAssertEqual(model.count(for: jijm), 0)
         XCTAssertEqual(model.botProjects.map(\.botChatID), ["bot-jijm"])
     }
 
@@ -1027,7 +1046,8 @@ final class AppModelTests: XCTestCase {
             model.canSend(chatID: "chat-old", hasText: true, hasImages: false)
         )
         XCTAssertEqual(model.messages(for: "chat-old").map(\.kind), [.user("kept offline")])
-        XCTAssertTrue(model.visibleChats(searchText: "kept", filter: .all)
+        let local = ChatFilter(id: "local", label: "项目", project: "")
+        XCTAssertTrue(model.visibleChats(searchText: "kept", filter: local)
             .contains { $0.id == "chat-old" })
 
         // A host chat list must not squeeze the read-only row out, even in the
@@ -1414,7 +1434,7 @@ final class AppModelTests: XCTestCase {
             restored.messages(for: "chat-a").map(\.kind),
             [.user("cached"), .orchestrator("first line\nsecond line")]
         )
-        XCTAssertEqual(restored.filters.map(\.id), ["all", "projects", "bots"])
+        XCTAssertEqual(restored.filters.map(\.id), ["bots", "project.p1"])
     }
 
     func testChatEventWritesThroughAndRestoresFields() async throws {

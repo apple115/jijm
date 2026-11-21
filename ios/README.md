@@ -181,7 +181,8 @@ The script:
 4. Re-runs `sim-use describe-ui` after every navigation or state change and
    resolves elements by accessibility id or label, never by screenshot pixels
    or Chinese copy alone.
-5. Checks chats (title, live filter counts, filtering, rows), opens
+5. Checks chats (title, the Bot-first filter bar with one segment per
+   project, per-segment scoping, rows), opens
    `Refine the workspace`, checks the live thread/tool row/run card/approval,
    expands the tool detail and approves the command. It then opens
    `Answer the question`, checks both questions and their options,
@@ -190,7 +191,7 @@ The script:
    sends a reply, and verifies both the sent bubble and the fixture reply.
    It then opens a row's `⋯` menu, confirms `删除对话`, and asserts the row
    leaves the list.
-6. Opens the `jijm` bot from the list's BOT section, checks the bot
+6. Opens the `jijm` bot from the list's Bot segment, checks the bot
    conversation's bubbles and that it draws no tool rows, opens the
    `看板、目标与记忆` menu and checks the 看板 sheet, all four group headers
    with their counts and the fixture's rows, opens a row and returns, opens
@@ -444,8 +445,8 @@ Every interactive control and key text exposes a dotted lowercase identifier.
 The smoke test asserts these rather than relying on Chinese copy.
 
 - Chats: `chats.title`, `chats.settings`, `chats.search`, `chats.new`,
-  `chats.search.field`, `chats.search.cancel`, `chats.filter.all`,
-  `chats.filter.projects`, `chats.filter.bots`, `chats.section.bots`,
+  `chats.search.field`, `chats.search.cancel`, `chats.filter.bots`,
+  `chats.filter.project.<project-id>`, `chats.section.bots`,
   `chats.bot.<bot-chat-id>`,
   `chats.date.today`, `chats.date.yesterday`, `chats.date.earlier`,
   `chats.row.<chat-id>` (for example `chats.row.refine-workspace`),
@@ -532,7 +533,7 @@ The smoke test asserts these rather than relying on Chinese copy.
   `sim-use keyboard-state` (`soft` → `hidden`) after a tap in the thread
 - Notice: `app.notice`
 
-`chats.filter.<project-id>` and `files.row.<name>` are data-driven: the
+`chats.filter.project.<project-id>` and `files.row.<name>` are data-driven: the
 fixture (and the desktop) decide the ids, the app only formats them.
 
 All controls also carry human-readable accessibility labels (for example

@@ -717,7 +717,8 @@ xcrun simctl openurl "$UDID" "$FIXTURE_URI" || fail "simctl openurl failed"
 # nothing and is ignored.
 sleep 0.6
 simu tap --label "Open" --wait-timeout 2 >/dev/null 2>&1 || true
-wait_for_id "chats.row.refine-workspace"
+# The list opens on the Bot segment, so the bot rows are the readiness signal.
+wait_for_id "chats.bot.bot-jijm"
 dismiss_notice
 describe
 assert_id "chats.title"
@@ -738,49 +739,53 @@ assert_id "chats.settings"
 assert_absent "tab.chats"
 assert_absent "tab.computer"
 assert_absent "tab.settings"
-# Bots and chats share this one list.
-assert_label "chats.filter.all" "全部"
-assert_label "chats.filter.projects" "8"
+# Bots and chats share this one list: Bot is always the first segment, and
+# each project has its own segment after it.
+assert_label "chats.filter.bots" "Bot"
 assert_label "chats.filter.bots" "2"
+assert_label "chats.filter.project.jijm" "jijm"
+assert_label "chats.filter.project.jijm" "6"
+assert_label "chats.filter.project.design-system" "2"
+assert_absent "chats.filter.all"
 assert_id "chats.section.bots"
 assert_id "chats.bot.bot-design-system"
 assert_id "chats.bot.bot-jijm"
+assert_absent "chats.row.refine-workspace"
+pass "the list opens on Bot with one segment per project"
+shot "chats.png"
+
+tap_id "chats.filter.project.jijm"
+describe
+assert_label "chats.filter.project.jijm" "6"
 assert_id "chats.row.refine-workspace"
 assert_id "chats.row.review-the-git-split"
 assert_id "chats.row.ship-preview-2"
 assert_id "chats.row.docs-pass"
-pass "live list with bots and project counts"
-shot "chats.png"
+assert_absent "chats.bot.bot-jijm"
+pass "the jijm segment shows its chats and hides bots"
 
-tap_id "chats.filter.projects"
+tap_id "chats.filter.project.design-system"
 describe
-assert_label "chats.filter.projects" "8"
-assert_id "chats.row.refine-workspace"
-assert_id "chats.row.docs-pass"
 assert_id "chats.row.sidebar-counts"
 assert_id "chats.row.icon-audit"
-assert_absent "chats.bot.bot-jijm"
-pass "projects filter shows all eight chats and hides bots"
-
-tap_id "chats.filter.bots"
-describe
-assert_label "chats.filter.bots" "2"
-assert_id "chats.bot.bot-design-system"
-assert_id "chats.bot.bot-jijm"
 assert_absent "chats.row.refine-workspace"
-assert_absent "chats.row.sidebar-counts"
-pass "Bot filter shows the two bots and no chat rows"
+pass "the design-system segment scopes the list"
 
-tap_id "chats.filter.all"
+tap_id "chats.filter.project.jijm"
 describe
-assert_id "chats.row.ship-preview-2"
-assert_id "chats.bot.bot-jijm"
-pass "all filter restored"
+assert_id "chats.row.refine-workspace"
+assert_id "chats.row.docs-pass"
+pass "the project segment stays selected for chat rows"
 
 
 # MARK: - Project bot
 
 step "Bot page: conversation, board, goals and memory"
+# The bot rows live on the Bot segment; the project segment selected above
+# holds the chat rows the later steps open.
+tap_id "chats.filter.bots"
+describe
+assert_id "chats.bot.bot-jijm"
 tap_id "chats.bot.bot-jijm"
 wait_for_id "bot.message.bot-jijm-summary"
 describe
@@ -1038,6 +1043,10 @@ pass "the user copy menu dismissed after tapping 复制"
 tap_id "bot.back"
 describe
 assert_label "chats.title" "对话"
+# The later steps open jijm chats straight from the list.
+tap_id "chats.filter.project.jijm"
+describe
+assert_id "chats.row.docs-pass"
 
 # MARK: - Composer photo upload
 
