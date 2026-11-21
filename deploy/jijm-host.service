@@ -52,8 +52,7 @@ RestartSec=5
 #   JIJM_MOBILE    path to mobile.json; default next to settings.json
 #   JIJM_DOCS      path to the document directory; default <settings dir>/docs
 #   JIJM_HC        hc executable when it is not on PATH
-#   JIJM_NODE      node executable when it is not on PATH
-#   JIJM_SIDECAR   sidecar/main.mjs when it is not in the packaged layout
+#   JIJM_CLAUDE    claude CLI executable when it is not on PATH
 #
 # Keep these paths under /var/lib/jijm (or add their roots to
 # ReadWritePaths below), otherwise ProtectSystem=strict leaves them

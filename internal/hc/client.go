@@ -190,8 +190,6 @@ func (c *Client) List(ctx context.Context) (ListResult, error) {
 	return c.list(ctx, struct{}{})
 }
 
-// ListByLabels includes retained finished terminals. A workflow must be
-// able to find a launch after the program has already exited.
 func (c *Client) ListByLabels(ctx context.Context, labels map[string]string) (ListResult, error) {
 	return c.list(ctx, struct {
 		All    bool              `json:"all"`

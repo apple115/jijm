@@ -35,13 +35,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Set up Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: sidecar/package-lock.json
-
       - name: Check release configuration
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
@@ -103,12 +96,6 @@ jobs:
             echo "- Source commit: \`$GITHUB_SHA\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Install sidecar dependencies for arm64
-        # The SDK ships one native CLI per platform. npm would otherwise pick
-        # the runner's architecture (x64 on macos-latest), and the bundle
-        # would carry a binary the arm64 app cannot run.
-        run: npm ci --prefix sidecar --os=darwin --cpu=arm64 --no-audit --no-fund
-
       - name: Build updater-enabled macOS arm64 app
         env:
           APP_VERSION: ${{ steps.version.outputs.app_version }}
@@ -137,19 +124,6 @@ jobs:
           echo "Architectures: $archs"
           if [ "$archs" != "arm64" ]; then
             echo "::error::jijm is not an arm64-only binary"
-            exit 1
-          fi
-
-          sdk="$app/Contents/Resources/sidecar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"
-          if [ ! -x "$sdk" ]; then
-            echo "::error::the arm64 Claude Agent SDK CLI is missing from the bundle: $sdk"
-            echo "::error::sidecar dependencies were installed for the wrong platform; use npm ci --os=darwin --cpu=arm64"
-            exit 1
-          fi
-          sdk_archs="$(lipo -archs "$sdk")"
-          echo "Sidecar SDK architectures: $sdk_archs"
-          if [ "$sdk_archs" != "arm64" ]; then
-            echo "::error::the bundled Claude Agent SDK CLI is not arm64"
             exit 1
           fi
 

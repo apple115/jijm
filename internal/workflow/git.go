@@ -13,9 +13,6 @@ import (
 	"time"
 )
 
-// A host started from a Git command may inherit the caller's index and
-// repository. All host Git operations and acceptance commands must instead
-// observe their assigned repository and checkout.
 func checkoutEnv() []string {
 	env := os.Environ()
 	keep := env[:0]
@@ -52,9 +49,6 @@ func ancestor(ctx context.Context, repo, first, second string) (bool, error) {
 	return err == nil, err
 }
 
-// A dependent worker starts with the exact accepted inputs, including both
-// parents of a fork. No checkout, index or ref in the user's working tree is
-// used for the merge.
 func stepInput(ctx context.Context, s Submission, step Step, st State) (string, error) {
 	input := s.Commit
 	for _, dep := range step.Needs {
@@ -88,8 +82,6 @@ func stepInput(ctx context.Context, s Submission, step Step, st State) (string, 
 
 func branch(a *Attempt) string { return "jijm/" + a.ID }
 
-// ensureWorkerTree only prepares an attempt before its dispatch intent. A
-// partial worktree creation is never repaired by resetting an existing tree.
 func ensureWorkerTree(ctx context.Context, repo, dir string, a *Attempt) error {
 	ref := "refs/heads/" + branch(a)
 	if _, err := os.Stat(dir); err == nil {
@@ -119,7 +111,6 @@ func ensureWorkerTree(ctx context.Context, repo, dir string, a *Attempt) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
 		return err
 	}
-	// update-ref with a null old value is creation-only.
 	_, err := git(ctx, repo, "show-ref", "--verify", "--quiet", ref)
 	if err != nil {
 		if _, err = git(ctx, repo, "update-ref", ref, a.Input, strings.Repeat("0", len(a.Input))); err != nil {
@@ -130,12 +121,7 @@ func ensureWorkerTree(ctx context.Context, repo, dir string, a *Attempt) error {
 	return err
 }
 
-// Checks operate on a fresh detached checkout. A crashed check can be run
-// again against the same immutable commit without inheriting dirty files.
 func check(ctx context.Context, repo, root, attempt, sha string, argv []string) (*Result, error) {
-	// This lock also travels as an inherited fd to the check. If the host
-	// dies, an outstanding verifier can finish in its original checkout
-	// before a new host reuses or removes that checkout.
 	lease, err := os.OpenFile(filepath.Join(root, attempt+".check-lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err

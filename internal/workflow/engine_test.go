@@ -18,9 +18,6 @@ import (
 	"jijm/internal/hc"
 )
 
-// A terminal table outside the host's journal stands in for hc across the
-// process boundary. Its write is the external effect the crashed host never
-// got a chance to acknowledge.
 type workerTable struct {
 	dir             string
 	killAfterLaunch bool
@@ -171,8 +168,6 @@ func TestReplayAfterWorkerStartedBeforeAcknowledgement(t *testing.T) {
 	if a.State != "running" || a.Terminal != "terminal-"+a.ID {
 		t.Fatalf("did not adopt: %+v", a)
 	}
-	// Loss of visibility, then an authoritative empty list, neither authorizes
-	// a second launch for an attempt that may have already run.
 	w.offline = true
 	reconcile(t, root, p.ID, w)
 	if current(t, root, p.ID).Steps["work"].State != "pending_review" {
@@ -192,8 +187,6 @@ func TestReplayAfterWorkerStartedBeforeAcknowledgement(t *testing.T) {
 	gitOK(t, dir, "commit", "-qm", "final")
 	sha := gitOK(t, dir, "rev-parse", "HEAD")
 	gitOK(t, dir, "update-ref", "refs/jijm/offers/"+a.ID, sha)
-	// A missing completion notification and no connection to hc: Git alone
-	// provides an immutable candidate to check and deliver.
 	w.offline = true
 	reconcile(t, root, p.ID, w)
 	if current(t, root, p.ID).Delivered != sha || fileText(t, filepath.Join(root, "launches")) != a.ID+"\n" {
@@ -227,7 +220,6 @@ func TestDependenciesChecksAndDeliveryRecovery(t *testing.T) {
 			t.Fatal("accepted an intermediate commit from a live worker")
 		}
 		gitOK(t, dir, "update-ref", "refs/jijm/offers/"+st.Steps[id].ID, "HEAD")
-		// The check must ignore dirt left in the original worker checkout.
 		if err := os.Remove(filepath.Join(dir, id)); err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +229,6 @@ func TestDependenciesChecksAndDeliveryRecovery(t *testing.T) {
 	if st.Delivered != "" || st.Steps["final"].State != "queued" || !st.Steps["a"].Check.Passed || !st.Steps["b"].Check.Passed {
 		t.Fatalf("bad checkpoint: %+v", st)
 	}
-	// Every pass reloads from disk; dependencies passed before this restart.
 	reconcile(t, root, p.ID, w)
 	st = current(t, root, p.ID)
 	sha := st.Delivered
@@ -250,7 +241,6 @@ func TestDependenciesChecksAndDeliveryRecovery(t *testing.T) {
 	if gitOK(t, repo, "rev-parse", "HEAD") != s.Commit {
 		t.Fatal("changed user's checkout")
 	}
-	// Emulate death after receipt publication, before updating local status.
 	st.Delivered = ""
 	if err := save(root, p.ID, st); err != nil {
 		t.Fatal(err)
@@ -316,9 +306,6 @@ func TestConcurrentSubmitAndReconcile(t *testing.T) {
 	}
 }
 
-// Kill the owner while its verifier is still using the checkout. Recovery
-// must preserve the pinned SHA across a later offer and avoid two validators
-// fighting over that checkout.
 func TestCrashDuringVerification(t *testing.T) {
 	const id = "check-crash"
 	if root := os.Getenv("JIJM_TEST_CHECK_CHILD"); root != "" {

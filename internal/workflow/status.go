@@ -2,7 +2,7 @@ package workflow
 
 import (
 	"errors"
-	"slices"
+	"os"
 	"time"
 
 	"jijm/internal/hc"
@@ -10,8 +10,6 @@ import (
 
 const lookupTimeout = 10 * time.Second
 
-// Freshness describes access to the worker. State and LastObservedAtMS
-// always travel together and only a matching hc response advances them.
 type WorkerObservation struct {
 	Freshness        string  `json:"freshness"`
 	State            string  `json:"state,omitempty"`
@@ -67,13 +65,19 @@ type StatusReport struct {
 	Dependencies map[string][]string `json:"dependencies"`
 }
 
-// Report adds graph edges and ages observations at read time. A killed host
-// cannot write an offline transition. Its last live sample or outstanding
-// probe must still age out. Never invent observation times for older files.
 func Report(root, id string) (StatusReport, error) {
 	s, st, err := Status(root, id)
 	if err != nil {
 		return StatusReport{}, err
+	}
+	if final := st.Steps[s.Output].Check; st.Delivered == "" && final != nil && final.Passed {
+		receipt, err := (Delivery{Repository: s.Repository, Commit: final.Commit}).readReceipt(root)
+		switch {
+		case err == nil:
+			st.Delivered, st.DeliveryRecordedAtMS = receipt.Commit, receipt.RecordedAtMS
+		case !errors.Is(err, os.ErrNotExist):
+			return StatusReport{}, err
+		}
 	}
 	r := StatusReport{State: st, ID: id, Output: s.Output, Dependencies: make(map[string][]string, len(s.Steps))}
 	now := time.Now().UnixMilli()
@@ -90,7 +94,7 @@ func Report(root, id string) (StatusReport, error) {
 				obs.Freshness = "stale"
 			}
 		case "last_observed":
-			if !slices.Contains([]string{"finished", "removed"}, obs.State) && now-obs.LastObservedAtMS > (lookupTimeout+scanInterval).Milliseconds() {
+			if obs.State != "finished" && obs.State != "removed" && now-obs.LastObservedAtMS > (lookupTimeout+scanInterval).Milliseconds() {
 				obs.Freshness = "stale"
 			}
 		}

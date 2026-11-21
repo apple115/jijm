@@ -22,6 +22,7 @@ import (
 
 	"jijm/internal/app"
 	"jijm/internal/hc"
+	"jijm/internal/sshlogs"
 )
 
 const usageText = `jijm-host runs the jijm host without its window.
@@ -50,6 +51,14 @@ Flags:
 `
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == sshlogs.MCPCommand {
+		if err := sshlogs.RunCommand(context.Background(), os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))

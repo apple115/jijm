@@ -10,9 +10,6 @@ import (
 	"time"
 )
 
-// Service belongs to the host that owns the document directory. hc events
-// are wakeups; each pass queries authoritative evidence again. A periodic
-// scan also picks up submissions from other processes and missed events.
 type Service struct {
 	cancel context.CancelFunc
 	done   chan struct{}

@@ -24,9 +24,6 @@ func review(a *Attempt, reason string) {
 	a.Detail = reason
 }
 
-// Reconcile only performs effects while holding the workflow's owner lock.
-// The kernel releases it on process death. In particular it covers the
-// entire read-intent-launch-receipt sequence, not just the state file write.
 func Reconcile(ctx context.Context, root, id string, workers Workers) error {
 	return reconcileWithCheck(ctx, root, id, workers, check)
 }
@@ -96,27 +93,19 @@ func reconcileWithCheck(ctx context.Context, root, id string, workers Workers, v
 	return deliver(root, s, st)
 }
 
-// The receipt is a separate atomic boundary. A replay after publication
-// acknowledges the existing receipt without running the final check again.
 func deliver(root string, s Submission, st State) error {
 	final := st.Steps[s.Output]
 	d := Delivery{Repository: s.Repository, Commit: final.Check.Commit, Workflow: s.ID}
-	key := sha256.Sum256([]byte(d.Repository + "\x00" + d.Commit))
-	path := filepath.Join(root, fmt.Sprintf("%x.delivery", key))
-	var receipt Delivery
-	err := readJSON(path, &receipt)
+	receipt, err := d.readReceipt(root)
 	if errors.Is(err, os.ErrNotExist) {
 		d.RecordedAtMS = time.Now().UnixMilli()
-		if err = publish(path, d); err != nil {
+		if err = publish(d.path(root), d); err != nil {
 			return err
 		}
-		err = readJSON(path, &receipt)
+		receipt, err = d.readReceipt(root)
 	}
 	if err != nil {
 		return err
-	}
-	if receipt.Commit != d.Commit || receipt.Repository != d.Repository {
-		return errors.New("inconsistent delivery receipt")
 	}
 	if st.Delivered == d.Commit {
 		return nil
@@ -127,6 +116,22 @@ func deliver(root string, s Submission, st State) error {
 	st.Delivered = d.Commit
 	st.DeliveryRecordedAtMS = receipt.RecordedAtMS
 	return save(root, s.ID, st)
+}
+
+func (d Delivery) path(root string) string {
+	key := sha256.Sum256([]byte(d.Repository + "\x00" + d.Commit))
+	return filepath.Join(root, fmt.Sprintf("%x.delivery", key))
+}
+
+func (d Delivery) readReceipt(root string) (Delivery, error) {
+	var receipt Delivery
+	if err := readJSON(d.path(root), &receipt); err != nil {
+		return receipt, err
+	}
+	if receipt.Commit != d.Commit || receipt.Repository != d.Repository {
+		return receipt, errors.New("inconsistent delivery receipt")
+	}
+	return receipt, nil
 }
 
 func dependenciesPassed(st State, s Step) bool {
@@ -151,8 +156,6 @@ func advance(ctx context.Context, root string, s Submission, step Step, st State
 	if a.Candidate == "" || (a.Check != nil && a.Check.Commit == a.Candidate) {
 		return nil
 	}
-	// Persist the immutable candidate before running the repeatable acceptance
-	// command. An interrupted check resumes against this SHA even if HEAD moves.
 	if _, err := git(ctx, s.Repository, "update-ref", "refs/jijm/candidates/"+a.ID, a.Candidate); err != nil {
 		return err
 	}
@@ -183,8 +186,6 @@ func advance(ctx context.Context, root string, s Submission, step Step, st State
 func collectOrDispatch(ctx context.Context, root string, s Submission, step Step, st State, workers Workers) error {
 	a := st.Steps[step.ID]
 	dir := filepath.Join(root, "work", a.ID)
-	// A TUI may commit several times before finishing. Only an explicit
-	// handoff or a confirmed end of work promotes its HEAD to a candidate.
 	ref := "refs/jijm/offers/" + a.ID
 	sha, err := git(ctx, s.Repository, "for-each-ref", "--format=%(objectname) %(refname)", ref)
 	if err != nil {
@@ -280,8 +281,6 @@ func collectOrDispatch(ctx context.Context, root string, s Submission, step Step
 	t, err := workers.Run(rpc, hc.RunSpec{Name: a.ID, Env: map[string]string{"JIJM_CANDIDATE_REF": ref}, Labels: labels, Cwd: dir, Argv: step.Worker, NoParent: true})
 	cancel()
 	if err != nil {
-		// hc only returns ErrNotConnected here if it had no RPC connection
-		// and never wrote the request. All other transport errors are ambiguous.
 		if errors.Is(err, hc.ErrNotConnected) {
 			a.Dispatched = false
 		}
@@ -295,8 +294,6 @@ func collectOrDispatch(ctx context.Context, root string, s Submission, step Step
 	return nil
 }
 
-// An explicit ref may point to a tag or a non-commit object. Pin only a
-// verified commit containing all input commits for this attempt.
 func candidate(ctx context.Context, s Submission, a *Attempt, object, source string) error {
 	sha, err := git(ctx, s.Repository, "rev-parse", "--verify", object+"^{commit}")
 	if err != nil {

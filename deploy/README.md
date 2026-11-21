@@ -17,12 +17,8 @@
 
 - systemd 的 Linux（VPS 或常开主机），能创建系统用户。
 - `hc` 在 `PATH` 中，或用 `JIJM_HC` / `settings.json` 的 `hc_path` 指定。
-- Node（Claude Agent SDK 的运行时；建议 20 LTS 或更新），或用 `JIJM_NODE`
-  / `node_path` 指定。
-- `sidecar/`（`main.mjs` + `node_modules`）：先在开发机或目标机执行
-  `npm --prefix sidecar install`，把整个目录放好，再用 `JIJM_SIDECAR` 指向
-  `sidecar/main.mjs`。没装依赖的 sidecar 起不了聊天回合。
-- **以服务用户身份登录过 Claude Code**：sidecar 读取 `~/.claude` 和
+- `claude` CLI 在 `PATH` 中，或用 `JIJM_CLAUDE` / `settings.json` 的 `claude_path` 指定（不再需要 Node 或 `sidecar/`）。
+- **以服务用户身份登录过 Claude Code**：`claude` 读取 `~/.claude` 和
   `~/.claude.json`。第一次可以在目标机上直接登录：
 
   ```sh
@@ -54,8 +50,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o jijm-host ./cmd/jijm-host
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o jijm-host ./cmd/jijm-host
 ```
 
-然后把 `jijm-host`、`sidecar/`（含 `node_modules`）和
-`deploy/jijm-host.service` 拷到目标机。Node 不打进二进制，目标机要自己装。
+然后把 `jijm-host` 和 `deploy/jijm-host.service` 拷到目标机。目标机安装好
+`hc` 与本机 `claude` CLI 即可。
 
 ## 3. 安装（systemd）
 
@@ -67,9 +63,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o jijm-host ./cmd/jijm-host
 sudo useradd --system --create-home --home-dir /var/lib/jijm \
     --shell /usr/sbin/nologin jijm
 sudo install -m 0755 jijm-host /usr/local/bin/jijm-host
-sudo install -d -m 0755 -o jijm -g jijm /opt/jijm
-sudo cp -a sidecar /opt/jijm/sidecar
-sudo chown -R root:root /opt/jijm/sidecar    # 服务只读，谁都不需要改它
 sudo install -m 0644 deploy/jijm-host.service /etc/systemd/system/jijm-host.service
 sudo install -d -m 0750 -o root -g jijm /etc/jijm
 ```
@@ -79,9 +72,8 @@ sudo install -d -m 0750 -o root -g jijm /etc/jijm
 
 ```sh
 sudo tee /etc/jijm/jijm-host.env >/dev/null <<'EOF'
-JIJM_SIDECAR=/opt/jijm/sidecar/main.mjs
 # JIJM_HC=/usr/local/bin/hc
-# JIJM_NODE=/usr/bin/node
+# JIJM_CLAUDE=/usr/local/bin/claude
 # JIJM_SETTINGS=/var/lib/jijm/.config/jijm/settings.json
 # JIJM_MOBILE=/var/lib/jijm/.config/jijm/mobile.json
 # JIJM_DOCS=/var/lib/jijm/.config/jijm/docs
@@ -95,8 +87,7 @@ sudo chmod 0640 /etc/jijm/jijm-host.env
 | `JIJM_MOBILE` | `mobile.json` 路径（监听开关、证书、设备 PSK） | `settings.json` 旁边 |
 | `JIJM_DOCS` | 文档目录（workspace + chat + blobs） | `<settings 目录>/docs` |
 | `JIJM_HC` | `hc` 可执行文件 | `PATH`、然后内置搜索路径 |
-| `JIJM_NODE` | Node 可执行文件 | `PATH`、然后常见安装位置 |
-| `JIJM_SIDECAR` | `sidecar/main.mjs` | 可执行文件旁的打包布局、再从工作目录向上找 |
+| `JIJM_CLAUDE` | `claude` CLI 可执行文件 | `PATH`、然后常见安装位置 |
 
 注意：`pair` / `status` 是普通命令，不读 systemd 的环境。如果你在 env
 文件里改了 `JIJM_SETTINGS` / `JIJM_MOBILE` / `JIJM_DOCS`，手动运行这两个

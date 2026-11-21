@@ -1,6 +1,3 @@
-// Package workflow runs durable, host-local Git delivery plans. Plans are
-// submitted by a trusted local caller. Worker and check arguments have the
-// same authority as a command that caller runs on the host.
 package workflow
 
 import (
@@ -34,13 +31,11 @@ type Step struct {
 	Check  []string `json:"check"`
 }
 
-// Submission pins the base and allocates a namespace once, including across
-// simultaneous submissions of the same plan.
 type Submission struct {
 	Plan
 	Commit     string `json:"base_commit"`
 	Token      string `json:"token"`
-	Repository string `json:"repository"` // canonical common Git directory
+	Repository string `json:"repository"`
 	Output     string `json:"output"`
 }
 
@@ -152,8 +147,6 @@ func syncDir(path string) error {
 	return d.Sync()
 }
 
-// Publish fully flushed bytes without replacing an existing name. Both the
-// winner and a caller observing the winner flush the directory before ack.
 func publish(path string, v any) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".publish-*")
@@ -231,8 +224,6 @@ func Submit(ctx context.Context, root string, p Plan) (Submission, error) {
 	if err != nil {
 		return saved, err
 	}
-	// Pin even an otherwise unreachable starting commit until the workflow is
-	// finished. A losing submitter must never overwrite the winner's base.
 	if _, err = git(ctx, p.Repo, "update-ref", "refs/jijm/bases/"+base, base); err != nil {
 		return saved, err
 	}

@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// Exercise the boundary after the real verifier exits zero and its checkout
-// is cleaned up, but before its result reaches the durable workflow state.
 func TestColdStartAfterSuccessfulUnrecordedCheck(t *testing.T) {
 	const id = "cold-start"
 	if root := os.Getenv("JIJM_UNRECORDED_CHECK_CHILD"); root != "" {
@@ -60,8 +58,6 @@ func TestColdStartAfterSuccessfulUnrecordedCheck(t *testing.T) {
 	if got := fileText(t, trace); got != first+second {
 		t.Fatalf("before reboot: %q", got)
 	}
-	// Simulate losing all hc process state. A fresh host service must discover
-	// work from its journal on startup alone, without a completion event.
 	if err := os.Remove(filepath.Join(root, a.ID+".terminal")); err != nil {
 		t.Fatal(err)
 	}

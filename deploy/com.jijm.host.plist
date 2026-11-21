@@ -57,8 +57,8 @@
 	<key>ThrottleInterval</key>
 	<integer>5</integer>
 
-	<!-- launchd agents inherit a minimal PATH. Add JIJM_HC, JIJM_NODE,
-	     JIJM_SIDECAR or JIJM_SETTINGS here when the defaults are not found;
+	<!-- launchd agents inherit a minimal PATH. Add JIJM_HC, JIJM_CLAUDE
+	     or JIJM_SETTINGS here when the defaults are not found;
 	     the same path-vs-default rules as the systemd unit apply.
 	     JIJM_HOST_BIN must be the expanded absolute path to jijm-host. -->
 	<key>EnvironmentVariables</key>
