@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,7 +65,6 @@ func projectSwitchFixture(t *testing.T) (*App, *chatState, chan func(), chan pro
 	c.orch = newProjectSwitchSession()
 	a.chats = []*chatState{c}
 	a.loadActiveMirror(c)
-	a.installChatCapabilities(c, a.capabilityScopeFor(c), capabilityConfig{Version: 1})
 	posted := make(chan func(), 128)
 	a.post = func(fn func()) { posted <- fn }
 	started := make(chan projectSwitchStart, 16)
@@ -109,16 +107,6 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 	first.modelsLoaded = true
 	first.composer.slashOpen = true
 	first.meta.Model, first.meta.Effort = "a-model", "high"
-	scope := a.capabilityScopeFor(first)
-	cfg := fixtureCapabilityConfig(t)
-	if _, err := saveCapabilityConfig(capabilityPath(scope), "", cfg); err != nil {
-		t.Fatal(err)
-	}
-	a.installChatCapabilities(first, scope, cfg)
-	runtime := a.capabilityRuntimeFor(first)
-	runtime.servers = []claude.MCPServerStatus{{Name: "a-server", Status: "connected"}}
-	a.capabilities.open, a.capabilities.chatID, a.capabilities.scope = true, first.meta.ID, scope
-	a.capabilities.config, a.capabilities.selected = cfg, "skill:fixture"
 	original := first.meta
 	a.runs = []Run{{ID: "a-run", ChatID: first.meta.ID, Project: first.meta.ProjectID, Cwd: a.projects[0].Path, Status: "working"}}
 
@@ -135,8 +123,8 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 		strings.Contains(call.opts.SystemPrompt, "only A knows this") {
 		t.Fatalf("target launch reused the source environment: %+v", call.opts)
 	}
-	if len(call.opts.MCPServers) != 0 || len(call.opts.ManagedSkills) != 0 || call.opts.Model != "" || call.opts.Effort != "" {
-		t.Fatalf("target inherited source capabilities/model: %+v", call.opts)
+	if call.opts.Model != "" || call.opts.Effort != "" {
+		t.Fatalf("target inherited source model/effort: %+v", call.opts)
 	}
 	if first.meta != original || first.generation != 7 || first.orch != source || source.closed.Load() != 0 || source.interrupted.Load() != 0 {
 		t.Fatal("switch modified or stopped the source session")
@@ -145,11 +133,8 @@ func TestProjectChatSwitchStartsFreshAndRestoresSource(t *testing.T) {
 		t.Fatalf("source conversation or worker card lost: %+v", first.items)
 	}
 	if a.draft != "" || len(a.draftImages) != 0 || len(a.chat) != 0 || len(second.pending) != 0 || second.meta.SessionID != "" ||
-		len(second.commands) != 0 || len(second.models) != 0 || second.composer.slashOpen || a.capabilities.open || a.capabilities.chatID != "" {
+		len(second.commands) != 0 || len(second.models) != 0 || second.composer.slashOpen {
 		t.Fatal("target inherited source conversation, composer or editor state")
-	}
-	if a.capabilityRuntimeFor(first) != runtime || len(a.capabilityRuntimeFor(second).servers) != 0 {
-		t.Fatal("MCP runtime moved between chats")
 	}
 	if len(source.turns) != 0 || len(call.session.turns) != 0 {
 		t.Fatal("selecting a project sent a message")
@@ -248,14 +233,13 @@ func TestProjectChatSwitchLateEventsKeepSourceTargets(t *testing.T) {
 		{Type: "ready", SessionID: "session-a-updated"},
 		{Type: "event", Event: json.RawMessage(`{"type":"assistant","uuid":"late-a","message":{"content":[{"type":"text","text":"A changed [code](src/a.go)"}]}}`)},
 		{Type: "commands", Commands: []claude.SlashCommand{{Name: "late-a-command"}}},
-		{Type: "mcp_status", Servers: []claude.MCPServerStatus{{Name: "late-a-server", Status: "connected"}}},
 		{Type: "turn_end"},
 	} {
 		source.messages <- message
 		waitCallback(t, posted)
 	}
 	notificationPost(t, posted)
-	if len(first.items) != 2 || first.meta.SessionID != "session-a-updated" || len(first.commands) != 1 || len(a.capabilityRuntimeFor(first).servers) != 1 {
+	if len(first.items) != 2 || first.meta.SessionID != "session-a-updated" || len(first.commands) != 1 {
 		t.Fatal("background events did not reach their source chat")
 	}
 	origin := first.items[1].FileOrigin
@@ -268,7 +252,7 @@ func TestProjectChatSwitchLateEventsKeepSourceTargets(t *testing.T) {
 	}
 	waitSettings()
 	if a.active() != second || a.sessionID != "" || loadSettings().SessionID != "" || len(a.chat) != 0 ||
-		len(second.commands) != 0 || len(a.capabilityRuntimeFor(second).servers) != 0 {
+		len(second.commands) != 0 {
 		t.Fatal("late source events contaminated B or its saved session")
 	}
 	// A callback queued before closing A must fail its per-chat generation check.
@@ -403,44 +387,5 @@ func TestProjectChatSwitchBeforeEmptyDocumentKeepsLegacySourceMapping(t *testing
 	a.selectProject("project-a")
 	if a.active() != first || first.meta.ProjectID != "project-a" || first.meta.SessionID != "legacy-a" || len(a.chats) != 2 {
 		t.Fatalf("legacy source project/session mapping was lost: %+v", a.chatMetas())
-	}
-}
-
-func TestProjectChatSwitchCapabilityCallbacksStayInScope(t *testing.T) {
-	a, first, posted, started := projectSwitchFixture(t)
-	scope := a.capabilityScopeFor(first)
-	cfg := capabilityConfig{Version: 1, MCP: []managedMCP{{Name: "a-server", Config: claude.MCPServerConfig{Type: "http", URL: "https://a.invalid/mcp"}}}}
-	a.capabilities.chatID, a.capabilities.scope = first.meta.ID, scope
-	a.capabilities.open = true
-	a.loadCapabilities()
-	var loaded func()
-	select {
-	case loaded = <-posted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("capability read did not complete")
-	}
-	a.selectProject("project-b")
-	second := a.active()
-	waitProjectSwitchStart(t, started)
-	waitCallback(t, posted)
-	loaded()
-	if a.capabilities.chatID != "" || a.capabilities.open || a.capabilities.config.Version != 0 {
-		t.Fatal("old capability read repopulated the target editor")
-	}
-	a.selectProject("project-a")
-	a.capabilities.chatID, a.capabilities.scope = first.meta.ID, scope
-	a.saveCapabilities(cfg)
-	var saved func()
-	select {
-	case saved = <-posted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("capability save did not complete")
-	}
-	a.selectProject("project-b")
-	saved()
-	if a.capabilities.chatID != "" || a.capabilities.config.Version != 0 ||
-		!reflect.DeepEqual(a.capabilities.desired[scope.Key], cfg) ||
-		!reflect.DeepEqual(a.capabilityRuntimeFor(first).config, cfg) || len(a.capabilityRuntimeFor(second).config.MCP) != 0 {
-		t.Fatal("completed source capability save affected B or lost A's configuration")
 	}
 }

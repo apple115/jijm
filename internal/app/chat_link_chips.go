@@ -102,10 +102,6 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 	if len(refs) == 0 {
 		return
 	}
-	chatID := item.FileOrigin.chatID
-	if chatID == "" {
-		chatID = a.activeChatID
-	}
 	t := c.Theme()
 	ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Label("chat links").Children(func() {
 		for _, ref := range refs {
@@ -116,16 +112,12 @@ func (a *App) assistantLinkRows(c *ui.Context, item ChatItem) {
 				ui.Text(c, ref.label).FontSize(textSize(textInterface, -2)).TextColor(t.TextMuted).
 					SingleLine().MinWidth(0).Shrink(1)
 			})
-			if chip.Clicked() {
-				a.openBrowserURLFor(chatID, ref.url)
+			if chip.Clicked() && ui.SafeToOpen(ref.url) {
+				c.OpenURL(ref.url)
 			}
 			chip.ContextMenu(func(m *ui.Menu) {
-				if label, ok := a.chatPreviewOpenLabel(chatID, ref.url); ok && m.Item(label).Chosen() {
-					a.openRemotePreview(chatID, ref.url)
-					return
-				}
-				if m.Item("在浏览器打开").Chosen() {
-					a.openBrowserURLFor(chatID, ref.url)
+				if m.Item("在浏览器打开").Chosen() && ui.SafeToOpen(ref.url) {
+					c.OpenURL(ref.url)
 				}
 				if m.Item("复制链接").Chosen() {
 					c.WriteClipboard(ref.url)

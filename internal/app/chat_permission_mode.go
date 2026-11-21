@@ -13,10 +13,10 @@ import (
 	"jijm/internal/remote"
 )
 
-// permissionModeChoices is the exact set jijm offers. bypassPermissions is
-// deliberately absent: it would bypass the hc boundary and needs the SDK's
-// dangerous opt-in flag. Empty or unknown stored values mean dontAsk.
-var permissionModeChoices = []string{"dontAsk", "default", "acceptEdits", "plan", "auto"}
+// permissionModeChoices is the two modes ClaudeModel offers: auto (default)
+// and bypassPermissions (for trusted environments). Any legacy stored value
+// falls back to auto.
+var permissionModeChoices = []string{"auto", "bypassPermissions"}
 
 // Permission card states. They are in-memory only and never persisted.
 const (
@@ -36,28 +36,18 @@ func validPermissionMode(value string) bool {
 	return false
 }
 
-// permissionModeForChat resolves the mode actually sent to a sidecar. An old
-// chat document without a mode, or a value this build does not know, keeps
-// the original dontAsk behavior.
+// permissionModeForChat resolves the mode actually passed to claude CLI.
+// Empty or legacy stored values fall back to auto.
 func permissionModeForChat(c Chat) string {
-	if validPermissionMode(c.Mode) {
-		return c.Mode
-	}
-	return "dontAsk"
+	return claude.NormalizePermissionMode(c.Mode)
 }
 
 func permissionModeName(value string) string {
 	switch value {
-	case "default":
-		return "询问"
-	case "acceptEdits":
-		return "自动编辑"
-	case "plan":
-		return "计划"
-	case "auto":
-		return "自动"
+	case "bypassPermissions":
+		return "跳过权限"
 	default:
-		return "仅 hc"
+		return "自动"
 	}
 }
 
@@ -82,26 +72,17 @@ func permissionModeValue(label string) (string, bool) {
 	return "", false
 }
 
-// permissionModeDescription explains what a mode changes. Every description
-// keeps the same pre-approved tools; only the asking policy differs.
+// permissionModeDescription explains what a mode changes.
 func permissionModeDescription(value string) string {
 	switch value {
-	case "default":
-		return "需要额外工具时在聊天里请求授权"
-	case "acceptEdits":
-		return "文件编辑自动允许、其他敏感操作仍请求授权"
-	case "plan":
-		return "只读规划、不执行修改"
-	case "auto":
-		return "分类器判断、无法判断时请求授权"
+	case "bypassPermissions":
+		return "跳过所有权限检查（仅在信任环境使用）"
 	default:
-		return "未预授权的工具直接拒绝、不弹窗"
+		return "自动分类判断并允许安全操作（默认）"
 	}
 }
 
-// permissionModeStatus returns the selected mode's label and its full
-// tooltip. The label is the selected mode, not an SDK claim: only the
-// acknowledgement clears the pending marker.
+// permissionModeStatus returns the selected mode's label and tooltip.
 func permissionModeStatus(c *chatState) (string, string) {
 	mode := permissionModeForChat(c.meta)
 	label := permissionModeName(mode)
@@ -109,13 +90,11 @@ func permissionModeStatus(c *chatState) (string, string) {
 	for _, choice := range permissionModeChoices {
 		meanings = append(meanings, permissionModeName(choice)+" = "+permissionModeDescription(choice))
 	}
-	tip := "权限模式：" + label + "。" + strings.Join(meanings, "；") +
-		"。所有模式都只预授权 hc 命令与内置浏览器工具；用户 MCP 工具始终被拒绝"
+	tip := "权限模式：" + label + "。" + strings.Join(meanings, "；")
 	if c.orch == nil && !c.orchStarting {
 		tip += "；下次会话启动时使用"
-	}
-	if c.modePending {
-		tip += "；等待 SDK 确认"
+	} else if c.orchMode != "" && c.orchMode != mode {
+		tip += "；当前回合结束后自动应用"
 	}
 	if c.modeError != "" {
 		tip += "；" + c.modeError
@@ -242,38 +221,15 @@ func (a *App) flushRemoteChatPermissionModes() {
 	}
 }
 
-// writeChatPermissionMode sends set_permission_mode off the UI thread. Writes
-// to one session are ordered, and only a matching acknowledgement clears
-// pending.
+// writeChatPermissionMode applies the selected permission mode by rebuilding an
+// idle ClaudeModel with --resume; a busy chat applies it automatically on turn_end.
 func (a *App) writeChatPermissionMode(c *chatState) {
-	session, ok := c.orch.(interface{ SetPermissionMode(string, int) error })
-	if !ok {
-		c.modeError = "当前 sidecar 不支持运行时权限模式设置"
+	if c == nil {
 		return
 	}
-	c.modeSeq++
-	seq, gen, mode := c.modeSeq, c.generation, permissionModeForChat(c.meta)
-	c.modePending = true
-	previous := c.modeWriteDone
-	done := make(chan struct{})
-	c.modeWriteDone = done
-	go func() {
-		defer close(done)
-		if previous != nil {
-			<-previous
-		}
-		err := session.SetPermissionMode(mode, seq)
-		if err != nil {
-			a.submit(func() {
-				if c.generation != gen || c.modeSeq != seq {
-					return
-				}
-				c.modePending = false
-				c.modeError = err.Error()
-				a.notify("设置权限模式失败："+err.Error(), true)
-			})
-		}
-	}()
+	c.modePending = false
+	c.modeError = ""
+	a.syncChatModel(c)
 }
 
 func (a *App) onPermissionMode(c *chatState, m claude.Message) {
@@ -399,53 +355,6 @@ func (a *App) answerPendingPermission(allow bool) {
 		return
 	}
 	a.decidePermission(c, item, allow)
-}
-
-// permissionNote keeps the SDK's own explanation when it adds context to the
-// tool and input summary.
-func permissionNote(m claude.Message) string {
-	var parts []string
-	if s := strings.TrimSpace(m.Prompt); s != "" {
-		parts = append(parts, s)
-	}
-	if s := strings.TrimSpace(m.DecisionReason); s != "" {
-		parts = append(parts, s)
-	}
-	return truncate(strings.Join(parts, " · "), 400)
-}
-
-// onPermissionRequest appends one approval card per (generation, request id).
-// Request ids restart with every sidecar process, so the generation is part of
-// the row identity: a new sidecar may legitimately reuse id 1 while an expired
-// card from the previous one is still on screen. A repeated frame for the same
-// id is ignored, and a request from a replaced generation never reaches here
-// (readChatOrchestrator drops it).
-func (a *App) onPermissionRequest(c *chatState, m claude.Message) {
-	if c == nil || m.RequestID <= 0 {
-		return
-	}
-	id := permissionCardID(c.generation, m.RequestID)
-	for i := range c.items {
-		if c.items[i].ID == id {
-			return
-		}
-	}
-	name := strings.TrimSpace(m.ToolName)
-	if name == "" {
-		name = "tool"
-	}
-	a.appendChatItem(c, ChatItem{
-		ID:              id,
-		Kind:            ChatPermission,
-		ToolName:        name,
-		ToolDetail:      permissionInputDetail(name, m.Input),
-		PermissionID:    m.RequestID,
-		PermissionState: permissionPending,
-		PermissionNote:  permissionNote(m),
-	})
-	// A background chat would otherwise wait unseen. The card stays in that
-	// chat; the toast and the system notification only point to it.
-	a.notifyChatPrompt(c, "Claude 请求权限："+name)
 }
 
 func permissionCardID(generation, requestID int) string {

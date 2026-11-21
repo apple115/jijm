@@ -133,8 +133,8 @@ func TestRemoteChatSessionOldHostCommands(t *testing.T) {
 		if len(commands) != 0 || loaded || errText != remoteCommandsUnsupported {
 			t.Fatalf("old host Commands = %v, %v, %q", commands, loaded, errText)
 		}
-		if got := f.app.composerCommands(c); len(got) != 1 || got[0].Name != "mcp" {
-			t.Fatalf("old host composer commands = %+v, want the local /mcp only", got)
+		if got := f.app.composerCommands(c); len(got) != 0 {
+			t.Fatalf("old host composer commands = %+v, want empty", got)
 		}
 		if _, _, again := session.Commands(); again != remoteCommandsUnsupported {
 			t.Fatalf("repeated ask = %q, want %q", again, remoteCommandsUnsupported)
@@ -182,7 +182,7 @@ func TestLocalChatSessionCommandsUnchanged(t *testing.T) {
 	if !loaded || errText != "" || len(commands) != 1 || commands[0].Name != "usage" {
 		t.Fatalf("local Commands = %+v, %v, %q", commands, loaded, errText)
 	}
-	if got := a.composerCommands(c); len(got) != 2 || got[0].Name != "mcp" || got[1].Name != "usage" {
+	if got := a.composerCommands(c); len(got) != 1 || got[0].Name != "usage" {
 		t.Fatalf("local composer commands = %+v", got)
 	}
 	if got := a.chatCommands(c).err; got != "" {

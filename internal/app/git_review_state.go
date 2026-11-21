@@ -358,7 +358,7 @@ func (a *App) startGitReviewAnalysis() {
 	s.checkSeq++
 	s.generation++
 	s.task = review.Task{ID: fmt.Sprintf("review-%d-%d", time.Now().UnixNano(), s.generation), SnapshotID: s.snapshot.ID, Owner: s.snapshot.Request.Owner, Generation: s.generation}
-	opts := claude.ReviewOptions{Model: a.chatModel(a.chatByID(s.task.Owner.ChatID)), NodePath: a.cfg.NodePath, SidecarPath: a.cfg.SidecarPath}
+	opts := claude.ReviewOptions{Model: a.chatModel(a.chatByID(s.task.Owner.ChatID)), ClaudePath: a.cfg.ClaudePath}
 	if chat := a.chatByID(s.task.Owner.ChatID); chat != nil {
 		opts.Effort = chat.meta.Effort
 	}

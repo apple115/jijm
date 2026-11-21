@@ -90,7 +90,7 @@ func TestManagementDialogLayouts(t *testing.T) {
 						a.settingsOpen = true
 						a.settingsForm.section = settingsSectionAppearance
 						a.cfg.HCPath = "/opt/homebrew/bin/hc"
-						a.cfg.SidecarPath = "/Applications/jijm.app/Contents/Resources/sidecar/main.mjs"
+						a.cfg.ClaudePath = "/opt/homebrew/bin/claude"
 						// hc can reconnect while the other programs still need restart.
 						a.runCtx = context.Background()
 					}
@@ -115,10 +115,10 @@ func TestManagementDialogLayouts(t *testing.T) {
 						requireDialogBounds(t, tt, "settings frame", "notifications", "notification status 已允许", "test notification", "refresh notification status", "system notification settings")
 						settingsGoTo(t, tt, "paths")
 						managementScrollSettings(t, tt, 1000)
-						requireDialogBounds(t, tt, "settings frame", "hc path", "node path", "sidecar path", "browse hc", "browse node", "browse sidecar", "reset sidecar")
+						requireDialogBounds(t, tt, "settings frame", "hc path", "claude path", "browse hc", "browse claude", "reset claude")
 						for _, action := range []string{"browse", "detect", "reset"} {
 							base, _ := tt.Find(action + " hc")
-							for _, name := range []string{"node", "sidecar"} {
+							for _, name := range []string{"claude"} {
 								r, _ := tt.Find(action + " " + name)
 								if math.Abs(float64(r.X-base.X)) > 1 || math.Abs(float64(r.W-base.W)) > 1 {
 									t.Errorf("%s columns do not align: hc=%+v %s=%+v", action, base, name, r)
@@ -246,7 +246,7 @@ func TestManagementSettingsShowsTheRunningVersion(t *testing.T) {
 }
 
 func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
-	for _, target := range []string{pathTargetHC, pathTargetNode, pathTargetSidecar} {
+	for _, target := range []string{pathTargetHC, pathTargetClaude} {
 		t.Run(target, func(t *testing.T) {
 			a := managementFixture("settings", "light")
 			a.post = func(func()) {}
@@ -283,7 +283,7 @@ func TestManagementSettingsPathActionsAndShortWindow(t *testing.T) {
 	}
 	settingsGoTo(t, tt, "paths")
 	managementScrollSettings(t, tt, 1000)
-	requireDialogBounds(t, tt, "settings frame", "sidecar path", "browse sidecar", "detect sidecar", "reset sidecar")
+	requireDialogBounds(t, tt, "settings frame", "claude path", "browse claude", "detect claude", "reset claude")
 }
 
 // TestSettingsProjectsWideAndNarrowLayouts keeps every project control inside

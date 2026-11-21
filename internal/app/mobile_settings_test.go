@@ -144,14 +144,6 @@ func (f *fakeMobileServer) SetRelay(relayURL, room string) {
 	f.mu.Unlock()
 }
 
-// SetRelayComputerAllowed mirrors remote.Server's live Computer-over-relay
-// setting, so the snapshot shows what the listener would enforce.
-func (f *fakeMobileServer) SetRelayComputerAllowed(allow bool) {
-	f.mu.Lock()
-	f.cfg.AllowComputerOverRelay = allow
-	f.mu.Unlock()
-}
-
 func installFakeMobileServer(t *testing.T, f *fakeMobileServer) {
 	t.Helper()
 	old := newMobileServer

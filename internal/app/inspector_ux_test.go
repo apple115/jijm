@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -14,16 +13,6 @@ import (
 // The empty states name what to do in visible text instead of leaning on a
 // glyph's tooltip.
 func TestInspectorEmptyStatesAreVisible(t *testing.T) {
-	t.Run("browser", func(t *testing.T) {
-		a := New("")
-		a.git.open = true
-		a.inspector.tab = inspectorBrowser
-		a.browser.newPane = func() (browserPane, error) { return &fakeBrowserPane{}, nil }
-		tt := ui.NewTester(a.View, 1400, 800)
-		if !tt.HasText("输入地址后按回车") {
-			t.Fatalf("browser empty hint missing: %q", tt.Texts())
-		}
-	})
 	t.Run("files", func(t *testing.T) {
 		a := New("")
 		a.git.open = true
@@ -51,80 +40,6 @@ func TestInspectorEmptyStatesAreVisible(t *testing.T) {
 			t.Fatalf("git empty hint missing: %q", tt.Texts())
 		}
 	})
-}
-
-// A failed page offers retry where the error is shown.
-func TestBrowserErrorStateOffersRetry(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorBrowser
-	pane := &fakeBrowserPane{url: "https://example.test/"}
-	a.setBrowserPane(pane)
-	tab := a.browserActiveTab()
-	tab.url, tab.err = "https://example.test/", "负载失败"
-	a.browser.address = tab.url
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if _, ok := tt.Find("retry browser"); !ok {
-		t.Fatalf("retry missing: %q", tt.Texts())
-	}
-	if err := tt.Click("retry browser"); err != nil {
-		t.Fatal(err)
-	}
-	if pane.reloads != 1 {
-		t.Fatalf("reloads = %d, want 1", pane.reloads)
-	}
-}
-
-// Forward sits beside Back and drives the pane's history.
-func TestBrowserHeaderHasForward(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorBrowser
-	pane := &fakeBrowserPane{canForward: true, url: "https://example.test/a"}
-	a.setBrowserPane(pane)
-	a.browserActiveTab().url = pane.url
-	a.browser.address = pane.url
-
-	tt := ui.NewTester(a.View, 1400, 800)
-	if err := tt.Click("browser forward"); err != nil {
-		t.Fatalf("forward click: %v; texts=%v", err, tt.Texts())
-	}
-	if pane.forwarded != 1 {
-		t.Fatalf("forwarded = %d, want 1", pane.forwarded)
-	}
-}
-
-// Repeated hosts gain a trimmed path; a unique host stays the host alone.
-func TestBrowserTabLabelsDisambiguateRepeatedHosts(t *testing.T) {
-	tabs := []*browserTab{
-		{url: "http://localhost:3000/admin/users"},
-		{url: "http://localhost:3000/settings"},
-		{url: "https://www.example.com/page"},
-		{url: "https://other.test/path?tab=one"},
-		{url: "https://other.test/path?tab=two"},
-	}
-	got := browserTabLabels(tabs)
-	want := []string{
-		"localhost:3000/admin/users",
-		"localhost:3000/settings",
-		"example.com",
-		"other.test/path?tab=one",
-		"other.test/path?tab=two",
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("label %d = %q, want %q", i, got[i], want[i])
-		}
-	}
-	// A long path is trimmed, and the tooltip still carries the URL.
-	long := &browserTab{url: "https://same.test/abcdefghijklmnopqrstuvwxyz/end"}
-	if suffix := browserTabPathSuffix(long); len([]rune(suffix)) > 19 || !strings.HasSuffix(suffix, "…") {
-		t.Errorf("long suffix = %q", suffix)
-	}
-	if tip := browserTabTip(long); !strings.Contains(tip, "same.test") {
-		t.Errorf("tip = %q", tip)
-	}
 }
 
 // A refresh of the same Git target keeps the data already on screen.
@@ -196,46 +111,6 @@ func TestFilesTruncationTipUsesLimit(t *testing.T) {
 	}
 	if strings.Contains(filesTruncationTip(), "128") {
 		t.Fatalf("tip still names the old limit: %q", filesTruncationTip())
-	}
-}
-
-// A mirror with an old frame is marked frozen and can be restarted; a
-// window the manager no longer holds clears the picture.
-func TestComputerMirrorStaleAndWindowGone(t *testing.T) {
-	a, fake, _ := newComputerPanelHarness(t)
-	tt := ui.NewTester(a.View, 1600, 900)
-	tt.Frame()
-	if err := tt.Click("computer window picker"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("computer window 42"); err != nil {
-		t.Fatal(err)
-	}
-	fake.emit(computerTestFrame(64, 64, 1))
-	tt.Frame()
-	if a.computer.bitmap == nil {
-		t.Fatal("frame was not shown")
-	}
-	if !tt.HasText("实时") {
-		t.Fatalf("live badge missing: %q", tt.Texts())
-	}
-
-	a.computer.lastFrame = time.Now().Add(-computerStaleAfter - time.Second)
-	tt.Frame()
-	if !tt.HasText("画面已停止") {
-		t.Fatalf("stale overlay missing: %q", tt.Texts())
-	}
-	if _, ok := tt.Find("restart computer mirror"); !ok {
-		t.Fatalf("restart action missing: %q", tt.Texts())
-	}
-
-	a.computerManagerIfAny().ClearMirror()
-	tt.Frame()
-	if a.computer.mirroring || a.computer.bitmap != nil {
-		t.Fatalf("gone window kept the mirror: mirroring=%v bitmap=%v", a.computer.mirroring, a.computer.bitmap != nil)
-	}
-	if !tt.HasText("选择一个窗口开始镜像") {
-		t.Fatalf("empty state missing after the window closed: %q", tt.Texts())
 	}
 }
 

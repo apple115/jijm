@@ -770,11 +770,12 @@ func (a *App) githubBranchLabel() string {
 	return "—"
 }
 
-func (a *App) openGitHubURL(raw string) {
-	if strings.TrimSpace(raw) == "" {
+func (a *App) openGitHubURL(c *ui.Context, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !ui.SafeToOpen(raw) {
 		return
 	}
-	a.openBrowserURLFor(a.activeChatID, raw)
+	c.OpenURL(raw)
 }
 
 func (a *App) githubRepoURL() string {
@@ -917,7 +918,7 @@ func (a *App) githubMoreButton(c *ui.Context) {
 				}
 				if item.Clicked() {
 					a.github.moreOpen = false
-					a.openGitHubURL(url)
+					a.openGitHubURL(c, url)
 				}
 			}
 			item := ui.ButtonBase(c).FillWidth().Height(rowHeightDense).Padding(0, 7).Radius(6).Gap(7).
@@ -1237,7 +1238,7 @@ func (a *App) githubPullRequestsView(c *ui.Context) {
 	default:
 		a.githubEmptyWithAction(c, iconGithub, "当前分支没有 PR", "分支已推送，但还没有 PR。",
 			"", "在 GitHub 打开分支", func() {
-				a.openGitHubURL(a.githubBranchURL())
+				a.openGitHubURL(c, a.githubBranchURL())
 			})
 	}
 }
@@ -1267,8 +1268,8 @@ func (a *App) githubPRCard(c *ui.Context, pr *githubpkg.PullRequest) {
 			a.githubCheckSummaryRow(c)
 			ui.Row(c).Gap(6).Wrap().Children(func() {
 				actionButton(c, actionPrimary, "在 GitHub 打开", "open pull request in browser",
-					"使用 jijm 的 Browser 标签页打开", false, func() {
-						a.openGitHubURL(pr.URL)
+					"在默认浏览器中打开", false, func() {
+						a.openGitHubURL(c, pr.URL)
 					}).Height(26)
 				branch := pr.HeadRefName
 				actionButton(c, actionNeutral, "复制分支", "copy pull request branch",
@@ -1447,7 +1448,7 @@ func (a *App) githubCheckRow(c *ui.Context, check githubpkg.Check) {
 		row.Background(t.SurfaceHover)
 	}
 	if row.Clicked() && check.Link != "" {
-		a.openGitHubURL(check.Link)
+		a.openGitHubURL(c, check.Link)
 	}
 }
 
@@ -1511,7 +1512,7 @@ func (a *App) githubRunRow(c *ui.Context, run githubpkg.WorkflowRun) {
 		row.Background(t.SurfaceHover)
 	}
 	if row.Clicked() {
-		a.openGitHubURL(run.URL)
+		a.openGitHubURL(c, run.URL)
 	}
 }
 
@@ -1570,7 +1571,7 @@ func (a *App) githubIssueRow(c *ui.Context, issue githubpkg.Issue) {
 		row.Background(t.SurfaceHover)
 	}
 	if row.Clicked() {
-		a.openGitHubURL(issue.URL)
+		a.openGitHubURL(c, issue.URL)
 	}
 }
 

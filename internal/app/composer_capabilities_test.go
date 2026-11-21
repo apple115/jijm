@@ -97,10 +97,9 @@ func TestComposerSlashKeyboardCompletesWithoutSending(t *testing.T) {
 			a, chat, tt := composerFixture(t)
 			tt.Type("/")
 			tt.Key(0, ui.KeyUp)
-			if chat.composer.slashCursor != 3 {
+			if chat.composer.slashCursor != 2 {
 				t.Fatalf("up did not wrap: %d", chat.composer.slashCursor)
 			}
-			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, ui.KeyDown)
 			tt.Key(0, key)
@@ -191,18 +190,15 @@ func TestComposerCapabilitiesLoadLazily(t *testing.T) {
 		t.Fatal("loading displayed fabricated commands")
 	}
 	tt.Key(0, ui.KeyEnter)
-	if a.draft != "/mcp " || len(chat.items) != 0 {
+	if a.draft != "/" || len(chat.items) != 0 {
 		t.Fatalf("loading enter sent draft: %q", a.draft)
 	}
-	a.draft = "/"
-	tt.Frame()
 	chat.commands = []claude.SlashCommand{{Name: "compact"}}
 	chat.commandsLoaded = true
 	tt.Frame()
 	if !tt.HasText("/compact") {
 		t.Fatal("loaded command did not replace spinner")
 	}
-	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyTab)
 	if a.draft != "/compact " {
 		t.Fatalf("loaded completion %q", a.draft)
@@ -352,10 +348,16 @@ func TestComposerModelKeyboardAndEscapeRestoreFocus(t *testing.T) {
 
 func TestComposerModelClickPersistsAndControlsLiveSession(t *testing.T) {
 	a, chat, tt := composerFixture(t)
-	posted := make(chan func(), 2)
-	a.post = func(fn func()) { posted <- fn }
-	session := &capabilitySession{models: make(chan string, 1)}
-	chat.orch, chat.generation = session, 7
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub")
+	}
+	a.runCtx = context.Background()
+	chat.orch, chat.generation, chat.orchModel = &fakeOrch{}, 7, "sonnet"
+	chat.meta.SessionID = "sess-model"
 	a.mirrorActive(chat)
 	tt.Frame()
 	if err := tt.Click("chat model"); err != nil {
@@ -364,16 +366,12 @@ func TestComposerModelClickPersistsAndControlsLiveSession(t *testing.T) {
 	if err := tt.Click("chat model opus"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case value := <-session.models:
-		if value != "opus" {
-			t.Fatalf("live model value %q", value)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("model click never reached live sidecar")
+	opts := waitOptions(t, started)
+	if opts.Model != "opus" || opts.Resume != "sess-model" {
+		t.Fatalf("live model restart opts = %+v", opts)
 	}
-	if chat.meta.Model != "opus" || !a.chatsDirty || chat.generation != 7 || chat.orch != session {
-		t.Fatalf("model click not persisted or replaced session: model=%q dirty=%v gen=%d", chat.meta.Model, a.chatsDirty, chat.generation)
+	if chat.meta.Model != "opus" || !a.chatsDirty {
+		t.Fatalf("model click not persisted: model=%q dirty=%v", chat.meta.Model, a.chatsDirty)
 	}
 	if !tt.Focused("message") {
 		t.Fatal("model selection did not restore focus")
@@ -395,8 +393,15 @@ func TestComposerEffortChipPaletteAndSelection(t *testing.T) {
 	if !tt.HasText(label) {
 		t.Fatalf("effort label %q missing: %q", label, tt.Texts())
 	}
-	session := &effortSession{calls: make(chan effortCall, 1)}
-	chat.orch, chat.generation = session, 2
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub")
+	}
+	a.runCtx = context.Background()
+	chat.orch, chat.generation, chat.orchEffort = &fakeOrch{}, 2, ""
 	a.mirrorActive(chat)
 	tt.Frame()
 	if err := tt.Click("chat effort"); err != nil {
@@ -411,9 +416,9 @@ func TestComposerEffortChipPaletteAndSelection(t *testing.T) {
 	if err := tt.Click("chat effort max"); err != nil {
 		t.Fatal(err)
 	}
-	call := waitEffort(t, session.calls)
-	if call.value != "max" || chat.meta.Effort != "max" {
-		t.Fatalf("effort selection call=%+v meta=%q", call, chat.meta.Effort)
+	opts := waitOptions(t, started)
+	if opts.Effort != "max" || chat.meta.Effort != "max" {
+		t.Fatalf("effort selection opts=%+v meta=%q", opts, chat.meta.Effort)
 	}
 	requireComposerPopup(t, tt, "effort palette", false)
 	if !tt.Focused("message") {
@@ -428,7 +433,7 @@ func TestComposerSlashScrollsKeyboardSelection(t *testing.T) {
 		chat.commands = append(chat.commands, claude.SlashCommand{Name: fmt.Sprintf("cmd%d", i)})
 	}
 	tt.Type("/")
-	for i := 0; i < 24; i++ {
+	for i := 0; i < 23; i++ {
 		tt.Key(0, ui.KeyDown)
 	}
 	row, ok := tt.Find("slash command cmd23")

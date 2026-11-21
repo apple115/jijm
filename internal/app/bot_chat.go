@@ -89,8 +89,10 @@ func (a *App) botChatPromptBase(c *chatState) (string, string, *Project) {
 	if p, ok := a.projectByID(projectID); ok {
 		project = &p
 	}
+	recentHistory := botRecentConversationText(c)
 	if snap, err := a.botRunSnapshot(projectID, botID, now); err == nil {
 		parts := botPromptPartsFor(snap, bot.RunRequest{})
+		parts.RecentHistory = recentHistory
 		return botSystemPrompt(snap, parts), snap.Cwd, project
 	}
 	record := DefaultBot(projectID, now)
@@ -108,7 +110,47 @@ func (a *App) botChatPromptBase(c *chatState) (string, string, *Project) {
 	if project != nil {
 		snap.ProjectName = project.Name
 	}
-	return botSystemPrompt(snap, botPromptParts{}), snap.Cwd, project
+	return botSystemPrompt(snap, botPromptParts{RecentHistory: recentHistory}), snap.Cwd, project
+}
+
+// botRecentConversationText renders the tail of a bot chat's own local
+// messages so a fresh --no-session-persistence bot process rebuilds recent
+// context after a restart.
+func botRecentConversationText(c *chatState) string {
+	if c == nil || len(c.items) == 0 {
+		return ""
+	}
+	const maxItems = 20
+	const maxRunes = 800
+	var lines []string
+	for i := len(c.items) - 1; i >= 0 && len(lines) < maxItems; i-- {
+		item := c.items[i]
+		text := strings.TrimSpace(item.Text)
+		if text == "" {
+			continue
+		}
+		var role string
+		switch item.Kind {
+		case ChatUser:
+			role = "User"
+		case ChatAssistant:
+			role = "Assistant"
+		default:
+			continue
+		}
+		runes := []rune(text)
+		if len(runes) > maxRunes {
+			text = string(runes[:maxRunes]) + "…"
+		}
+		lines = append(lines, role+": "+text)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
+		lines[i], lines[j] = lines[j], lines[i]
+	}
+	return strings.Join(lines, "\n\n")
 }
 
 // botTurnText is the model-facing text of one turn typed into a bot chat. The

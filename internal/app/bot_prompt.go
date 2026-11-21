@@ -17,10 +17,11 @@ import (
 // Bot record, the scene is the project snapshot, the events are this run's
 // inbox batch, and the memory core is injected on its own, labeled as data.
 type botPromptParts struct {
-	Instructions string
-	Scene        string
-	Events       string
-	MemoryCore   string
+	Instructions  string
+	Scene         string
+	Events        string
+	MemoryCore    string
+	RecentHistory string
 }
 
 // botPromptPartsFor assembles the parts for one batch. It is pure: everything
@@ -40,12 +41,13 @@ func botPromptPartsFor(snap BotRunSnapshot, req bot.RunRequest) botPromptParts {
 // a resumed session never carries an older batch in its system prompt.
 func botSystemPrompt(snap BotRunSnapshot, parts botPromptParts) string {
 	return claude.BotPrompt(claude.BotPromptParts{
-		BotName:      snap.Bot.Name,
-		ProjectID:    snap.ProjectID,
-		ProjectName:  snap.ProjectName,
-		Instructions: parts.Instructions,
-		Scene:        parts.Scene,
-		MemoryCore:   parts.MemoryCore,
+		BotName:       snap.Bot.Name,
+		ProjectID:     snap.ProjectID,
+		ProjectName:   snap.ProjectName,
+		Instructions:  parts.Instructions,
+		Scene:         parts.Scene,
+		MemoryCore:    parts.MemoryCore,
+		RecentHistory: parts.RecentHistory,
 	})
 }
 
@@ -54,13 +56,14 @@ func botSystemPrompt(snap BotRunSnapshot, parts botPromptParts) string {
 // events out of the system prompt.
 func botFullPrompt(snap BotRunSnapshot, parts botPromptParts) string {
 	return claude.BotPrompt(claude.BotPromptParts{
-		BotName:      snap.Bot.Name,
-		ProjectID:    snap.ProjectID,
-		ProjectName:  snap.ProjectName,
-		Instructions: parts.Instructions,
-		Scene:        parts.Scene,
-		Events:       parts.Events,
-		MemoryCore:   parts.MemoryCore,
+		BotName:       snap.Bot.Name,
+		ProjectID:     snap.ProjectID,
+		ProjectName:   snap.ProjectName,
+		Instructions:  parts.Instructions,
+		Scene:         parts.Scene,
+		Events:        parts.Events,
+		MemoryCore:    parts.MemoryCore,
+		RecentHistory: parts.RecentHistory,
 	})
 }
 

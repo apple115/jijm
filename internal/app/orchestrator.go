@@ -21,6 +21,7 @@ import (
 
 	"jijm/internal/claude"
 	"jijm/internal/host"
+	"jijm/internal/sshlogs"
 )
 
 const (
@@ -156,6 +157,9 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		c.orchProjectID = ""
 	}
 
+	// Resolve the wire model before clearing c.models so alias mappings
+	// reported by the previous session are still available on restart.
+	model := a.wireChatModel(c)
 	// The generation marks this sidecar so its late callbacks cannot
 	// outlive a restart or a tab close. Switching chats keeps it alive.
 	c.generation++
@@ -177,7 +181,11 @@ func (a *App) startChatOrchestrator(c *chatState) {
 	a.expirePermissionCardsFor(c)
 	gen := c.generation
 	resume := c.meta.SessionID
-	model := a.wireChatModel(c)
+	if botChat {
+		// Isolated bot sessions use --no-session-persistence and rebuild recent
+		// conversation context from jijm's own history on restart.
+		resume = ""
+	}
 	effort := c.meta.Effort
 	if botChat && strings.TrimSpace(c.meta.Model) == "" {
 		if botModel, _ := a.botChatRuntimePrefs(c); botModel != "" {
@@ -190,63 +198,61 @@ func (a *App) startChatOrchestrator(c *chatState) {
 		}
 	}
 	permissionMode := permissionModeForChat(c.meta)
-	// Captured with the other meta values: the goroutine must not read a
-	// chat row that is replaced meanwhile.
 	autoTitle := c.meta.AutoTitle
 	chatID := c.meta.ID
-	nodePath := a.cfg.NodePath
-	sidecarPath := a.cfg.SidecarPath
+	claudePath := a.cfg.ClaudePath
 	hcPath := a.hcPath
-	capScope := a.capabilityScopeFor(c)
 	ctx := a.runCtx
 	a.mirrorActive(c)
 
 	go func() {
-		capConfig, _, err := readCapabilityConfig(capabilityPath(capScope))
-		if err != nil {
-			a.submit(func() { a.failChatStart(c, gen, resume, err) })
-			return
-		}
-		skills, cleanup, err := prepareManagedSkills(capConfig, capabilityBundleParent(capScope))
-		if err != nil {
-			a.submit(func() { a.failChatStart(c, gen, resume, err) })
-			return
-		}
-		defer cleanup()
-		// A remote project's instruction files and project memory live on
-		// its own machine: the sidecar runs here, and the SDK only loads
-		// them from its local cwd. Read them now, before the first turn, so
-		// the prompt carries them. A read failure is a prompt note, never a
-		// startup failure. Instructions stay first so the two reads are
-		// observable in a fixed order. A bot chat's prompt already carries
-		// the bot record and the project scene, so it skips these reads.
 		sidecarPrompt := prompt
 		if project != nil && !botChat {
 			sidecarPrompt += readRemoteProjectInstructions(ctx, exec, *project)
 			sidecarPrompt += readRemoteProjectMemory(ctx, exec, *project)
 		}
 		sidecarPrompt += chatScope
+		var sshLogsConfig string
+		if project != nil && !botChat {
+			if settings := settingsPath(); settings != "" {
+				projectID := project.ID
+				config, closeBridge, err := sshlogs.StartBridge(ctx, filepath.Join(filepath.Dir(settings), "ssh-logs.json"), projectID, chatID, func(callCtx context.Context) bool {
+					check, cancel := context.WithTimeout(callCtx, 2*time.Second)
+					defer cancel()
+					result := make(chan bool, 1)
+					a.submit(func() {
+						_, exists := a.projectByID(projectID)
+						result <- exists && !a.stopping && a.chatByID(chatID) == c && c.generation == gen && c.meta.ProjectID == projectID && !a.chatIsRemote(c)
+					})
+					select {
+					case ok := <-result:
+						return ok
+					case <-check.Done():
+						return false
+					}
+				})
+				if err != nil {
+					a.submit(func() { a.appendNoticeFor(c, "SSH 日志资源未加载："+err.Error(), true) })
+				} else {
+					defer closeBridge()
+					sshLogsConfig = config
+				}
+			}
+		}
 		session, err := startSidecar(ctx, claude.Options{
-			Cwd:            cwd,
-			Resume:         resume,
-			SystemPrompt:   sidecarPrompt,
-			Model:          model,
-			Effort:         effort,
-			PermissionMode: permissionMode,
-			MCPServers:     capConfig.mcpServers(),
-			ManagedSkills:  skills,
-			AutoTitle:      autoTitle,
-			ChatID:         chatID,
-			BotChat:        botChat,
-			NodePath:       nodePath,
-			SidecarPath:    sidecarPath,
-			// The agent runs `hc ...` itself, so the resolved executable's
-			// directory must be on the sidecar's PATH even when jijm was
-			// launched by Finder with a minimal PATH.
-			HCPath: hcPath,
-			// The sidecar's stderr is the only place a Node/SDK crash
-			// explains itself; keep it next to the app's other logs.
-			Stderr: a.orchLog,
+			Cwd:              cwd,
+			SSHLogsMCPConfig: sshLogsConfig,
+			Resume:           resume,
+			SystemPrompt:     sidecarPrompt,
+			Model:            model,
+			Effort:           effort,
+			PermissionMode:   permissionMode,
+			AutoTitle:        autoTitle,
+			ChatID:           chatID,
+			BotChat:          botChat,
+			ClaudePath:       claudePath,
+			HCPath:           hcPath,
+			Stderr:           a.orchLog,
 		})
 		if err != nil {
 			a.submit(func() { a.failChatStart(c, gen, resume, err) })
@@ -258,34 +264,20 @@ func (a *App) startChatOrchestrator(c *chatState) {
 				return
 			}
 			c.orch = session
+			c.orchSSHLogs = sshLogsConfig != ""
 			c.orchStarting = false
 			c.orchErr = ""
 			c.orchModel = model
-			a.installChatCapabilities(c, capScope, capConfig)
-			if c.meta.Effort != effort {
-				a.writeChatEffort(c)
-			}
-			// The person changed the mode while this sidecar was starting.
-			// Apply the latest selection now; a runtime change never restarts
-			// the sidecar.
-			if permissionModeForChat(c.meta) != permissionMode {
-				a.writeChatPermissionMode(c)
-			}
+			c.orchEffort = effort
+			c.orchMode = permissionMode
 			a.mirrorActive(c)
 			hadPending := len(c.pending) > 0
 			a.flushChatPending(c, session, gen)
-			// The model changed while this sidecar was starting. With no
-			// queued turn it was never used, so replace it now; queued
-			// turns keep this one until the turn_end check.
 			if !hadPending {
 				a.syncChatModel(c)
 			}
 			a.syncChatOrchestratorProject(c)
-			// A document item claimed while this sidecar started waited for
-			// exactly this moment (flushChatPending runs above).
 			a.pumpChatExec(c.meta.ID)
-			// A bot event run queued while the sidecar started waits for the
-			// same moment; it goes after any typed turn the flush just took.
 			a.flushBotEventTurn(c)
 		})
 		a.readChatOrchestrator(c, session, gen)
@@ -947,9 +939,9 @@ func (a *App) restartIdleForProject(c *chatState, afterTurn bool) {
 	a.restartChatOrchestrator(c)
 }
 
-// syncChatModel replaces an idle sidecar started with a different model.
-// A change made during a turn waits for turn_end, and a queued turn defers
-// it like a project change.
+// syncChatModel replaces an idle ClaudeModel process when the chat's model,
+// effort, or permission mode changed. A change made during a turn waits for
+// turn_end so in-flight work is never cut.
 func (a *App) syncChatModel(c *chatState) {
 	if c == nil || c.orch == nil || a.runCtx == nil || a.stopping {
 		return
@@ -960,23 +952,36 @@ func (a *App) syncChatModel(c *chatState) {
 	if c.orchQueued > 0 {
 		return
 	}
-	// The acknowledgement is the only confirmation. turn_end can race an
-	// in-flight set_model; rebuilding here would install the new model
-	// before the SDK accepted it and drop the late ack or failure with the
-	// replaced generation.
 	if c.modelPending {
 		return
 	}
-	if sameWireModel(c, c.orchModel, a.wireChatModel(c)) {
-		a.syncChatCapabilities(c)
+	wantModel := a.wireChatModel(c)
+	wantEffort := c.meta.Effort
+	if ChatRoleOf(c.meta) == ChatRoleBot {
+		if strings.TrimSpace(c.meta.Model) == "" {
+			if botModel, _ := a.botChatRuntimePrefs(c); botModel != "" {
+				wantModel = botModel
+			}
+		}
+		if strings.TrimSpace(c.meta.Effort) == "" {
+			if _, botEffort := a.botChatRuntimePrefs(c); botEffort != "" {
+				wantEffort = botEffort
+			}
+		}
+	}
+	wantMode := permissionModeForChat(c.meta)
+	modelMatch := sameWireModel(c, c.orchModel, wantModel)
+	effortMatch := c.orchEffort == wantEffort
+	modeMatch := c.orchMode == "" || c.orchMode == wantMode
+	if modelMatch && effortMatch && modeMatch {
 		return
 	}
-	// One rebuild per selection: a model the runtime refuses must not
-	// restart the sidecar after every turn.
-	if c.modelRestarts >= 1 {
+	if !modelMatch && effortMatch && modeMatch && c.modelRestarts >= 1 {
 		return
 	}
-	c.modelRestarts++
+	if !modelMatch {
+		c.modelRestarts++
+	}
 	a.restartChatOrchestrator(c)
 }
 
@@ -1029,8 +1034,7 @@ func (a *App) onClaude(m claude.Message) {
 func frameDisarmsTurnWatchdog(kind string) bool {
 	switch kind {
 	case "event", "turn_end", "closed", "error",
-		"permission_request", "question_request",
-		"browser_open", "browser_request", "computer_request", "bot_request":
+		"permission_request", "question_request", "bot_request":
 		return true
 	}
 	return false
@@ -1050,30 +1054,14 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		if m.SessionID != "" {
 			a.noteChatSession(c, m.SessionID)
 		}
-	case "mcp_status":
-		a.onMCPCapability(c, m)
 	case "effort":
 		a.onEffort(c, m)
 	case "model":
 		a.onModel(c, m)
 	case "permission_mode":
 		a.onPermissionMode(c, m)
-	case "permission_request":
-		a.onPermissionRequest(c, m)
-	case "question_request":
-		a.onQuestionRequest(c, m)
 	case "permission_expired":
 		a.setPermissionCardState(c, m.RequestID, "expired", "")
-	case "browser_open":
-		chatID := a.activeChatID
-		if c != nil {
-			chatID = c.meta.ID
-		}
-		a.openBrowserURLFor(chatID, m.URL)
-	case "browser_request":
-		a.onBrowserRequest(c, m)
-	case "computer_request":
-		a.onComputerRequest(c, m)
 	case "bot_request":
 		a.onBotRequest(c, m)
 	case "commands":
@@ -1122,6 +1110,7 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		// hand the chat to the next queued item. The tracker and orch flags
 		// are clear by now, so the pump is allowed to start.
 		a.finishChatExecTurn(c, m)
+		a.syncSSHLogsChat(c)
 		// A bot event run ends with its own turn_end; finishing it releases
 		// the chat so a queued user turn or the next run can start.
 		a.finishBotEventTurn(c, m)
@@ -1131,10 +1120,6 @@ func (a *App) onClaudeFor(c *chatState, m claude.Message) {
 		if m.Scope != "" {
 			if m.Scope == "set_model" {
 				a.onModelError(c, m)
-				break
-			}
-			if m.Scope == "mcp" {
-				a.onMCPCapability(c, m)
 				break
 			}
 			if m.Scope == "set_effort" {
@@ -2182,18 +2167,6 @@ type settingsState struct {
 	SelectedProject string          `json:"selected_project,omitempty"`
 	ActiveChat      string          `json:"active_chat,omitempty"`
 	Window          *settingsWindow `json:"window,omitempty"`
-	// BrowserURL is the active tab's committed URL. It precedes BrowserTabs
-	// and remains written for older files.
-	BrowserURL  string   `json:"browser_url,omitempty"`
-	BrowserTabs []string `json:"browser_tabs,omitempty"`
-	BrowserTab  int      `json:"browser_tab,omitempty"`
-	// BrowserTabEntries carries each tab's stable id and owning chat.
-	// BrowserTabs above stays written for older files; a file without
-	// entries restores its tabs unowned, and the first chat to open Browser
-	// claims them.
-	BrowserTabEntries []settingsBrowserTab `json:"browser_tab_entries,omitempty"`
-	// BrowserActive maps a chat id to the id of the tab it last selected.
-	BrowserActive map[string]string `json:"browser_active,omitempty"`
 
 	// Model is the SDK model id sent to a new sidecar; empty means the
 	// CLI's configured model.
@@ -2206,12 +2179,9 @@ type settingsState struct {
 	Sizes textSizePreferences `json:"sizes,omitempty"`
 	// HCPath is an explicit hc executable; empty means autodetect.
 	HCPath string `json:"hc_path,omitempty"`
-	// NodePath is an explicit Node executable for the Claude sidecar;
-	// empty means autodetect. A change takes effect after a restart.
-	NodePath string `json:"node_path,omitempty"`
-	// SidecarPath is an explicit sidecar/main.mjs; empty means autodetect.
-	// A change takes effect after a restart.
-	SidecarPath string `json:"sidecar_path,omitempty"`
+	// ClaudePath is an explicit local claude CLI executable; empty means
+	// autodetect. A change takes effect after a restart.
+	ClaudePath string `json:"claude_path,omitempty"`
 	// Notifications is nil when the setting was never written, which
 	// means on.
 	Notifications *bool `json:"notifications,omitempty"`
@@ -2239,14 +2209,6 @@ type settingsTerminalName struct {
 	Name  string `json:"name,omitempty"`
 }
 
-// settingsBrowserTab is one persisted Browser tab. Owner is empty for tabs
-// restored from a file written before tabs belonged to chats.
-type settingsBrowserTab struct {
-	ID    string `json:"id,omitempty"`
-	URL   string `json:"url,omitempty"`
-	Owner string `json:"owner,omitempty"`
-}
-
 // notificationsEnabled is the default for a file that predates the
 // switch: a missing field is on.
 func (s settingsState) notificationsEnabled() bool {
@@ -2266,12 +2228,10 @@ type settingsWindow struct {
 	H int `json:"h"`
 }
 
-// restoreSettings applies the saved run, chat, project, window size and
-// Browser tabs. Start calls it with the file it read; the run is waited
-// for until a snapshot lists it, the chat id is resolved when jijm.chats
-// arrives, and the Browser tabs are restored without loading their pages.
+// restoreSettings applies the saved run, chat, project and window size.
+// Start calls it with the file it read; the run is waited for until a
+// snapshot lists it, and the chat id is resolved when jijm.chats arrives.
 func (a *App) restoreSettings(s settingsState) {
-	a.restoreBrowserTabs(s)
 	if s.SelectedRun != "" {
 		a.pendingSelect = s.SelectedRun
 		a.restoringSelection = true
@@ -2405,6 +2365,11 @@ func waitSettings() {
 	settingsPending.Wait()
 }
 
+const (
+	remoteChatRestartUnsupported = "host 版本不支持远端重启，请在 host 上升级"
+	remoteChatRestartTimeout     = 10 * time.Second
+)
+
 func (a *App) restartRemoteChatOrchestrator(c *chatState) {
 	if c == nil || a.stopping {
 		return
@@ -2425,13 +2390,13 @@ func (a *App) restartRemoteChatOrchestrator(c *chatState) {
 	}
 	chatID := c.meta.ID
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), remoteCapabilityTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), remoteChatRestartTimeout)
 		defer cancel()
 		err := h.ChatControl().Restart(ctx, chatID)
 		a.submit(func() {
 			if err != nil {
-				text := remoteCapabilityError(err)
-				if strings.HasPrefix(text, remoteCapabilitiesUnsupported) {
+				text := err.Error()
+				if strings.Contains(strings.ToLower(text), "unsupported") {
 					text = remoteChatRestartUnsupported
 				}
 				a.notify("重启远端编排器失败："+text, true)

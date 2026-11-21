@@ -106,84 +106,58 @@ func TestChatModelOverrideUsedAtStart(t *testing.T) {
 	}
 }
 
-func TestSetChatModelLiveAndResetWithoutRestart(t *testing.T) {
+func TestSetChatModelRestartsIdleAndDefersWhenBusy(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return &fakeOrch{}, nil
+	}
 	a := New("")
+	a.runCtx = context.Background()
 	a.cfg.Model = "global"
 	c := a.active()
-	s := &capabilitySession{models: make(chan string, 3)}
+	c.meta.SessionID = "sess-1"
+	s := &capabilitySession{}
 	c.orch = s
+	c.orchModel = "sonnet"
 	c.generation = 3
 	c.orchWorking = true
-	a.setChatModel(c, "sonnet")
+
+	// While working, setChatModel persists the choice without interrupting.
 	a.setChatModel(c, "opus")
-	// The default choice is the global preference, not the CLI's own
-	// default, so an explicit reset and an untouched chat agree.
-	seq := c.modelSeq + 1
-	a.setChatModel(c, "")
-	for _, want := range []string{"sonnet", "opus", "global"} {
-		select {
-		case got := <-s.models:
-			if got != want {
-				t.Fatalf("model %q want %q", got, want)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("SetModel not called")
-		}
-	}
-	// Nothing was acknowledged yet: the click must not claim success.
-	if !c.modelPending || c.currentModel != "" || c.orchModel != "" || c.meta.Model != "" {
-		t.Fatalf("model selection reported before acknowledgement: %+v", c)
-	}
-	a.onClaudeFor(c, claude.Message{Type: "model", RequestID: seq, Model: "global"})
-	if c.modelPending || c.orchModel != "global" || c.currentModel != "global" || c.modelError != "" {
-		t.Fatalf("matching acknowledgement not applied: %+v", c)
-	}
-	if c.orch != s || c.generation != 3 || !c.orchWorking || !a.chatsDirty {
-		t.Fatalf("model selection restarted or lost state: %+v", c)
-	}
-}
-
-func TestChatModelAcknowledgementCorrelationAndFailureRollback(t *testing.T) {
-	a := New("")
-	c := a.active()
-	a.cfg.Model = "global"
-	c.orch = &capabilitySession{models: make(chan string, 2)}
-	c.generation = 2
-	c.orchWorking = true
-	c.orchModel, c.currentModel = "confirmed-wire", "confirmed-wire"
-
-	a.setChatModel(c, "opus")
-	seq := c.modelSeq
-	a.onClaudeFor(c, claude.Message{Type: "model", RequestID: seq - 1, Model: "stale"})
-	if c.orchModel != "confirmed-wire" || c.currentModel != "confirmed-wire" || !c.modelPending {
-		t.Fatalf("stale acknowledgement won: %+v", c)
+	if c.meta.Model != "opus" || c.orch != s || c.generation != 3 || !c.orchWorking {
+		t.Fatalf("busy model change disrupted turn: %+v", c)
 	}
 
-	a.onClaudeFor(c, claude.Message{Type: "error", Scope: "set_model", RequestID: seq, Error: "model rejected"})
-	if c.modelPending || c.modelError != "model rejected" {
-		t.Fatalf("matching failure not recorded: %+v", c)
-	}
-	// The failed selection never becomes the confirmed model.
-	if c.orchModel != "confirmed-wire" || c.currentModel != "confirmed-wire" || c.meta.Model != "opus" {
-		t.Fatalf("failure changed the confirmed model: %+v", c)
+	// On turn_end, the idle ClaudeModel restarts with --resume and the new model.
+	a.onClaudeFor(c, claude.Message{Type: "turn_end", Subtype: "success"})
+	opts := waitOptions(t, started)
+	if opts.Model != "opus" || opts.Resume != "sess-1" {
+		t.Fatalf("deferred model restart opts = %+v", opts)
 	}
 }
 
 func TestDefaultChatModelResolvesToConfiguredWireModel(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 1)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return &fakeOrch{}, nil
+	}
 	a := New("")
+	a.runCtx = context.Background()
 	a.cfg.Model = "sonnet"
 	c := a.active()
 	c.models = []claude.ModelInfo{{Value: "sonnet", DisplayName: "Sonnet", ResolvedModel: "claude-sonnet-wire"}}
-	c.orch = &capabilitySession{models: make(chan string, 1)}
+	c.orch = &capabilitySession{}
+	c.orchModel = "opus"
 	c.generation = 2
 	a.setChatModel(c, "")
-	select {
-	case got := <-c.orch.(*capabilitySession).models:
-		if got != "claude-sonnet-wire" {
-			t.Fatalf("default sent %q, want the explicit configured model", got)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("default choice never reached the sidecar")
+	if opts := waitOptions(t, started); opts.Model != "claude-sonnet-wire" {
+		t.Fatalf("default restarted with %q, want claude-sonnet-wire", opts.Model)
 	}
 	if c.meta.Model != "" {
 		t.Fatalf("default persisted as an override: %q", c.meta.Model)

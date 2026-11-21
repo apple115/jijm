@@ -9,8 +9,7 @@ import (
 // The right column is one inspector with icon tabs. Git keeps its own
 // state and bindings (git_panel.go); Terminal attaches the selected run's
 // live stream (terminal_panel.go); Files adds a read-only browser for the
-// selected run or project (files_panel.go); Browser shows a page in
-// mygo's WebView (browser_panel.go); Memory shows the selected project's
+// selected run or project (files_panel.go); Memory shows the selected project's
 // Claude Code memory read-only (project_memory_panel.go); GitHub shows a
 // local checkout's pull request, Actions and issue snapshot
 // (github_panel.go). The personal Shell has its own popup.
@@ -20,14 +19,13 @@ const (
 	inspectorGit inspectorTab = iota
 	inspectorTerminal
 	inspectorFiles
-	inspectorBrowser
-	inspectorComputer
 	inspectorMemory
 	inspectorGitHub
 	// inspectorBoard is the bot page's project board. It sits last so
-	// Cmd+1 through Cmd+7 keep their tabs; only the bot chat's card shows
+	// Cmd+1 through Cmd+5 keep their tabs; only the bot chat's card shows
 	// it in the strip.
 	inspectorBoard
+	inspectorSSHResources
 )
 
 // inspectorState is the tab the inspector shows. Whether it is open stays on
@@ -53,24 +51,21 @@ type chatPanelState struct {
 }
 
 // inspectorHostLocalTab reports whether a tab reads this machine's project,
-// files or a worker's terminal. Browser, Memory and GitHub are
-// local or account-level UI state and stay available while a remote chat is
-// active.
+// files or a worker's terminal. Memory and GitHub are local or account-level
+// UI state and stay available while a remote chat is active.
 func inspectorHostLocalTab(tab inspectorTab) bool {
 	switch tab {
-	case inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer:
+	case inspectorGit, inspectorTerminal, inspectorFiles:
 		return true
 	}
 	return false
 }
 
 // inspectorRemoteReadyTab reports whether tab has a panel that reads the
-// chat's host over the live link: Git, Terminal, Files and Computer all do.
-// All four host-local tabs now read the link while it is online; admitting
-// another one is one case here.
+// chat's host over the live link: Git, Terminal and Files all do.
 func inspectorRemoteReadyTab(tab inspectorTab) bool {
 	switch tab {
-	case inspectorGit, inspectorTerminal, inspectorFiles, inspectorComputer:
+	case inspectorGit, inspectorTerminal, inspectorFiles:
 		return true
 	}
 	return false
@@ -124,9 +119,6 @@ func (a *App) syncHostPanelsForActive() {
 	a.syncRemoteChatLink()
 	if a.chatIsRemote(a.active()) {
 		a.stopTerminal()
-		if a.computer.mirroring || a.computer.wantID != 0 {
-			a.leaveComputerPanel()
-		}
 		a.syncRemotePanels()
 		// The GitHub panel follows the same rule as Git and Files: once it
 		// has a target, its link bookkeeping runs whichever tab is shown, so
@@ -135,40 +127,34 @@ func (a *App) syncHostPanelsForActive() {
 		if a.git.open && (a.inspector.tab == inspectorGitHub || a.github.remote.known) {
 			a.syncRemoteGitHubPanel()
 		}
-		a.syncRemoteComputer()
 		// A chat switch leaves the previous watch without a projection, so
 		// the Terminal tab must release its old run before the next frame.
 		a.syncRemoteLivePanels()
 		return
 	}
-	// A chat that is not remote releases whatever the remote Computer tab
-	// still held: its link, decoder and picture belong to the chat that left.
-	a.syncRemoteComputer()
 	a.syncGitPanel()
 	a.syncFilesPanel()
 	a.syncTerminalPanel()
 }
 
-// inspectorShortcutTabs is the order Cmd+1 through Cmd+7 selects.
+// inspectorShortcutTabs is the order Cmd+1 through Cmd+5 selects.
 var inspectorShortcutTabs = [...]inspectorTab{
 	inspectorGit,
 	inspectorTerminal,
 	inspectorFiles,
-	inspectorBrowser,
-	inspectorComputer,
 	inspectorMemory,
 	inspectorGitHub,
 }
 
 // registerInspectorShortcuts gives the inspector its window chords:
-// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+7 select a tab and
+// Cmd+Shift+I toggles the column, and Cmd+1 through Cmd+5 select a tab and
 // open the column when it is closed. The inspector's own view is built
 // only while it is open, so the chords ride the chat side's width helper,
 // which the window builds every frame. The chords carry Cmd: they never
 // type into a field, and text an input method composes keeps its keys.
 func (a *App) registerInspectorShortcuts(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyI, a.toggleGitPanel)
-	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6, ui.Key7}
+	keys := [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5}
 	for i, key := range keys {
 		tab := inspectorShortcutTabs[i]
 		c.OnWindowShortcut(ui.Cmd, key, func() { a.showInspectorTab(tab) })
@@ -189,27 +175,22 @@ func (a *App) showInspectorTab(tab inspectorTab) {
 // inside its 252 DIP column; a tester may call it on its own. The panel keeps
 // its own header, as every page had before the card.
 func (a *App) inspectorView(c *ui.Context) {
-	// A tab switch that did not go through selectInspectorTab (a chat
-	// link) must not leave the Computer tab drawing under another panel. A
-	// phone's watch keeps the capture alive; a mirror another chat owns
-	// keeps running too.
-	if a.inspector.tab != inspectorComputer && (a.computer.mirroring || a.computer.wantID != 0) {
-		a.leaveComputerPanel()
-	}
 	// A remote chat never attaches this machine's worker stream. The frame
 	// lifecycle releases one when the chat switches; stop it here too so a
 	// tab admitted below can never draw over a stray local stream.
 	if a.chatIsRemote(a.active()) {
 		a.stopTerminal()
 	}
-	// Git, Terminal, Files and Computer belong to the chat's host. While the
-	// chat's live link is online, all four draw their remote panels; an
+	// Git, Terminal and Files belong to the chat's host. While the
+	// chat's live link is online, all three draw their remote panels; an
 	// offline link shows where the chat runs instead.
 	if host, _, blocked := a.inspectorHostUnavailableForActive(a.inspector.tab); blocked {
 		a.inspectorHostUnavailableView(c, host, a.remoteChatHealth())
 		return
 	}
 	switch a.inspector.tab {
+	case inspectorSSHResources:
+		a.sshResourceView(c)
 	case inspectorBoard:
 		if chat := a.activeBotChat(); chat != nil {
 			a.botBoardCard(c, chat)
@@ -218,10 +199,6 @@ func (a *App) inspectorView(c *ui.Context) {
 		a.terminalPanelView(c)
 	case inspectorFiles:
 		a.filesPanelView(c)
-	case inspectorBrowser:
-		a.browserPanelView(c)
-	case inspectorComputer:
-		a.computerPanelView(c)
 	case inspectorMemory:
 		a.projectMemoryPanelView(c)
 	case inspectorGitHub:
@@ -331,19 +308,11 @@ func (a *App) toolRailButtons(c *ui.Context) {
 		tab   inspectorTab
 	}{
 		{iconTerminal, "rail tool terminal", "终端", inspectorTerminal},
-		{iconGlobe, "rail tool browser", "浏览器", inspectorBrowser},
-		{iconMonitor, "rail tool computer", "电脑", inspectorComputer},
 		{iconMemory, "rail tool memory", "项目记忆", inspectorMemory},
 		{iconGithub, "rail tool github", "GitHub", inspectorGitHub},
 	} {
-		tip := tool.tip
-		if tool.tab == inspectorBrowser {
-			if tab := a.browserActiveTab(); tab != nil && tab.err != "" {
-				tip = "浏览器（" + tab.err + "）"
-			}
-		}
 		active := a.git.open && a.inspector.tab == tool.tab
-		a.railButton(c, tool.icon, tool.label, tip, active, false,
+		a.railButton(c, tool.icon, tool.label, tool.tip, active, false,
 			func() { a.railPickTab(tool.tab) })
 	}
 }
@@ -520,12 +489,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	if a.inspector.tab == tab {
 		return
 	}
-	if a.inspector.tab == inspectorBrowser {
-		a.cancelBrowserPick()
-	}
-	if a.inspector.tab == inspectorComputer {
-		a.leaveComputerPanel()
-	}
 	a.inspector.tab = tab
 	if _, _, blocked := a.inspectorHostUnavailableForActive(tab); blocked {
 		// The tab's data lives on that host; starting a local read would
@@ -536,11 +499,6 @@ func (a *App) selectInspectorTab(tab inspectorTab) {
 	switch tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
-	case inspectorBrowser:
-		// The Browser tab follows the chat: bind its own tabs and address.
-		a.browserBindChat(a.activeChatID)
-	case inspectorComputer:
-		a.computerRefresh()
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:
@@ -576,16 +534,6 @@ func (a *App) applyChatPanel(c *chatState, prev *chatState) {
 	if tab == inspectorBoard && !bot {
 		open, tab = false, inspectorGit
 	}
-	// A mirror owned by another chat keeps capturing. Only this panel's
-	// drawing belongs to the chat being left.
-	if a.computer.ownerChatID != "" && a.computer.ownerChatID != c.meta.ID {
-		a.computer.mirroring = false
-		a.clearComputerPicture()
-	}
-	// The address bar is one chat's view of its tab. Clear it here; opening
-	// Browser again restores the new chat's tab URL in browserBindChat.
-	a.browser.address = ""
-	a.browser.boundChatID, a.browser.boundTabID = "", ""
 	a.git.open = open
 	a.inspector.tab = tab
 	if open {
@@ -607,11 +555,6 @@ func (a *App) refreshInspectorBinding() {
 	switch a.inspector.tab {
 	case inspectorFiles:
 		a.ensureFilesLoaded()
-	case inspectorComputer:
-		a.computerRefresh()
-	case inspectorBrowser:
-		// Browser tabs belong to the chat: show that chat's tab and address.
-		a.browserBindChat(a.activeChatID)
 	case inspectorMemory:
 		a.ensureProjectMemoryLoaded()
 	case inspectorGitHub:

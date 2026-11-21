@@ -73,43 +73,11 @@ func (s localChatSession) SetModel(value string) {
 	if c == nil {
 		return
 	}
+	c.modelPending = false
 	if c.orch == nil {
-		c.modelPending = false
 		return
 	}
-	wire := s.app.wireChatModel(c)
-	if providerMismatch(c.orchModel, wire) {
-		c.modelPending = false
-		s.app.syncChatModel(c)
-		return
-	}
-	session, gen := c.orch, c.generation
-	c.modelSeq++
-	seq := c.modelSeq
-	c.modelPending = true
-	previous := c.modelWriteDone
-	done := make(chan struct{})
-	c.modelWriteDone = done
-	go func() {
-		defer close(done)
-		if previous != nil {
-			<-previous
-		}
-		err := session.SetModel(wire, seq)
-		if err != nil {
-			// No acknowledgement can arrive for a command that never reached
-			// the sidecar. The confirmed model is unchanged.
-			s.app.submit(func() {
-				if c.generation != gen || c.modelSeq != seq {
-					return
-				}
-				c.modelPending = false
-				c.modelError = err.Error()
-				s.app.notify("切换模型失败："+err.Error(), true)
-				s.app.correctChatModel(c)
-			})
-		}
-	}()
+	s.app.syncChatModel(c)
 }
 
 func (s localChatSession) SetEffort(value string) {

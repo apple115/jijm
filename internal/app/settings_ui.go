@@ -18,21 +18,18 @@ import (
 	"jijm/internal/hc"
 )
 
-// findHCPath, findNodePath, findSidecarPath and findGitHubPath are the
-// autodetect probes with test seams: detect and reset use them and never
-// read a configured path.
+// findHCPath, findClaudePath and findGitHubPath are the autodetect probes
+// with test seams: detect and reset use them and never read a configured path.
 var (
-	findHCPath      = hc.FindPath
-	findNodePath    = func() string { p, _ := claude.FindNode(""); return p }
-	findSidecarPath = func() string { p, _ := claude.Find(); return p }
-	findGitHubPath  = func() string { p, _ := githubpkg.FindGH(""); return p }
+	findHCPath     = hc.FindPath
+	findClaudePath = func() string { p, _ := claude.Find(); return p }
+	findGitHubPath = func() string { p, _ := githubpkg.FindGH(""); return p }
 )
 
 // The read-only path fields and their picker's target.
 const (
 	pathTargetHC          = "hc"
-	pathTargetNode        = "node"
-	pathTargetSidecar     = "sidecar"
+	pathTargetClaude      = "claude"
 	pathTargetGitHub      = "github"
 	pathTargetGitHubRepos = "github-repos"
 )
@@ -498,19 +495,6 @@ func (a *App) settingsMobile(c *ui.Context) {
 					})
 				}
 			}
-			a.settingsFormRow(c, "allow computer over relay row", "电脑画面", func() {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					allow := a.mobile.Relay.AllowComputer
-					if ui.Switch(c, &allow).Label("allow computer over relay").
-						Tooltip("每帧消耗一次中转额度，默认关闭").Changed() {
-						f.mobileRelayErr = ""
-						if err := a.setMobileRelayAllowComputer(allow); err != nil {
-							f.mobileRelayErr = err.Error()
-						}
-					}
-					settingsFormHelp(c, "中转时允许电脑画面；每帧消耗一次中转额度，默认关闭。")
-				})
-			})
 			if f.mobileRelayErr != "" {
 				ui.Text(c, f.mobileRelayErr).FontSize(textSize(textInterface, -1)).
 					TextColor(t.Danger).FillWidth()
@@ -863,10 +847,8 @@ func settingsIconButton(c *ui.Context, ic *ui.SVG, label, tip string, disabled b
 // instead of a toast that outlives the row.
 func validatePathTarget(target, path string) error {
 	switch target {
-	case pathTargetSidecar:
-		return validateSidecarPath(path)
-	case pathTargetNode:
-		return validateExecutablePath("Node", path)
+	case pathTargetClaude:
+		return validateExecutablePath("claude", path)
 	case pathTargetGitHub:
 		return validateExecutablePath("gh", path)
 	case pathTargetGitHubRepos:
@@ -981,15 +963,11 @@ func (a *App) settingsProgramPaths(c *ui.Context) {
 	ui.Column(c).FillWidth().Gap(16).Label("program paths").Children(func() {
 		a.settingsPathRow(c, iconServer, "hc", pathTargetHC, "hc path", "选择 hc 可执行文件",
 			&a.cfg.HCPath, a.detectHCPath, a.resetHCPath, a.runCtx == nil)
-		a.settingsPathRow(c, iconTerminal, "node", pathTargetNode, "node path", "选择 Node 可执行文件",
-			&a.cfg.NodePath,
-			func() { a.detectPath(pathTargetNode) },
-			func() { a.resetPath(pathTargetNode) }, true)
-		a.settingsPathRow(c, iconFile, "sidecar", pathTargetSidecar, "sidecar path", "选择 sidecar/main.mjs",
-			&a.cfg.SidecarPath,
-			func() { a.detectPath(pathTargetSidecar) },
-			func() { a.resetPath(pathTargetSidecar) }, true)
-		settingsFormHelp(c, "路径会即时保存；Node 与 sidecar 的改动在重启 jijm 后生效")
+		a.settingsPathRow(c, iconTerminal, "claude", pathTargetClaude, "claude path", "选择 claude 可执行文件",
+			&a.cfg.ClaudePath,
+			func() { a.detectPath(pathTargetClaude) },
+			func() { a.resetPath(pathTargetClaude) }, true)
+		settingsFormHelp(c, "路径会即时保存；claude CLI 的改动在重启 jijm 后生效")
 	})
 }
 
@@ -1164,10 +1142,8 @@ func (a *App) confirmHCFilePicker() { a.confirmFilePicker() }
 // pathValue is the configured value of one target, or "" for autodetect.
 func (a *App) pathValue(target string) string {
 	switch target {
-	case pathTargetNode:
-		return a.cfg.NodePath
-	case pathTargetSidecar:
-		return a.cfg.SidecarPath
+	case pathTargetClaude:
+		return a.cfg.ClaudePath
 	case pathTargetGitHub:
 		return a.cfg.GitHubPath
 	case pathTargetGitHubRepos:
@@ -1180,10 +1156,8 @@ func (a *App) pathValue(target string) string {
 // setPathValue writes one target's configured value.
 func (a *App) setPathValue(target, path string) {
 	switch target {
-	case pathTargetNode:
-		a.cfg.NodePath = path
-	case pathTargetSidecar:
-		a.cfg.SidecarPath = path
+	case pathTargetClaude:
+		a.cfg.ClaudePath = path
 	case pathTargetGitHub:
 		a.cfg.GitHubPath = path
 	case pathTargetGitHubRepos:
@@ -1196,10 +1170,8 @@ func (a *App) setPathValue(target, path string) {
 // pathName is the target's name in messages.
 func pathName(target string) string {
 	switch target {
-	case pathTargetNode:
-		return "Node"
-	case pathTargetSidecar:
-		return "sidecar"
+	case pathTargetClaude:
+		return "claude"
 	case pathTargetGitHub:
 		return "gh"
 	case pathTargetGitHubRepos:
@@ -1216,10 +1188,8 @@ func pathName(target string) string {
 // autodetectPath probes for one target without reading a configured path.
 func autodetectPath(target string) string {
 	switch target {
-	case pathTargetNode:
-		return findNodePath()
-	case pathTargetSidecar:
-		return findSidecarPath()
+	case pathTargetClaude:
+		return findClaudePath()
 	case pathTargetGitHub:
 		return findGitHubPath()
 	case pathTargetGitHubRepos:
@@ -1255,19 +1225,6 @@ func validateExecutablePath(name, path string) error {
 	return nil
 }
 
-// validateSidecarPath requires a regular file: main.mjs is run by Node, so
-// it does not need an executable bit.
-func validateSidecarPath(path string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("sidecar 路径不可用：%v", err)
-	}
-	if info.IsDir() {
-		return errors.New("sidecar 路径是目录，需要 main.mjs 文件")
-	}
-	return nil
-}
-
 // validateHCPath requires a regular executable file. A directory or a
 // non-executable file cannot be run as hc.
 func validateHCPath(path string) error {
@@ -1280,29 +1237,19 @@ func (a *App) applyHCPath(path string) bool {
 	return a.applyPath(pathTargetHC, path)
 }
 
-// applyPath saves one chosen path. hc reconnects at once; Node and the
-// sidecar already have running child processes, so those say a restart is
-// needed instead of pretending they can be swapped live.
+// applyPath saves one chosen path. hc reconnects at once; claude CLI already
+// has running child processes, so it says a restart is needed.
 func (a *App) applyPath(target, path string) bool {
 	path = filepath.Clean(path)
 	switch target {
-	case pathTargetSidecar:
-		if err := validateSidecarPath(path); err != nil {
+	case pathTargetClaude:
+		if err := validateExecutablePath("claude", path); err != nil {
 			a.notify(err.Error(), true)
 			return false
 		}
-		a.cfg.SidecarPath = path
-		queueSettings(func(s *settingsState) { s.SidecarPath = path })
-		a.notify("sidecar 路径已保存，重启 jijm 后生效", false)
-		return true
-	case pathTargetNode:
-		if err := validateExecutablePath("Node", path); err != nil {
-			a.notify(err.Error(), true)
-			return false
-		}
-		a.cfg.NodePath = path
-		queueSettings(func(s *settingsState) { s.NodePath = path })
-		a.notify("Node 路径已保存，重启 jijm 后生效", false)
+		a.cfg.ClaudePath = path
+		queueSettings(func(s *settingsState) { s.ClaudePath = path })
+		a.notify("claude 路径已保存，重启 jijm 后生效", false)
 		return true
 	case pathTargetGitHub:
 		if err := validateExecutablePath("gh", path); err != nil {
@@ -1366,12 +1313,9 @@ func (a *App) resetHCPath() { a.resetPath(pathTargetHC) }
 func (a *App) resetPath(target string) {
 	a.setPathValue(target, "")
 	switch target {
-	case pathTargetNode:
-		queueSettings(func(s *settingsState) { s.NodePath = "" })
-		a.notify("Node 路径已重置为自动检测，重启 jijm 后生效", false)
-	case pathTargetSidecar:
-		queueSettings(func(s *settingsState) { s.SidecarPath = "" })
-		a.notify("sidecar 路径已重置为自动检测，重启 jijm 后生效", false)
+	case pathTargetClaude:
+		queueSettings(func(s *settingsState) { s.ClaudePath = "" })
+		a.notify("claude 路径已重置为自动检测，重启 jijm 后生效", false)
 	case pathTargetGitHub:
 		queueSettings(func(s *settingsState) { s.GitHubPath = "" })
 		a.github.ghErr = ""
@@ -1498,13 +1442,11 @@ func (a *App) installHCReconnect(old *hc.Client, ctx context.Context) {
 	a.hcReconnecting = false
 }
 
-// pickerName labels the chooser's target: hc, node or sidecar.
+// pickerName labels the chooser's target: hc or claude.
 func (a *App) pickerName() string {
 	switch a.settingsForm.picker.target {
-	case pathTargetNode:
-		return "node"
-	case pathTargetSidecar:
-		return "sidecar"
+	case pathTargetClaude:
+		return "claude"
 	default:
 		return "hc"
 	}

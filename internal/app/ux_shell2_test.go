@@ -201,60 +201,6 @@ func TestDialogWidthPresets(t *testing.T) {
 	}
 }
 
-// Disabled browser controls still name the reason on hover.
-func TestBrowserDisabledControlsShowReasons(t *testing.T) {
-	newTester := func(t *testing.T) (*App, *fakeBrowserPane, *ui.Tester) {
-		t.Helper()
-		pane := &fakeBrowserPane{}
-		a := New("")
-		a.setBrowserPane(pane)
-		a.git.open = true
-		a.inspector.tab = inspectorBrowser
-		tt := ui.NewTester(a.View, 1400, 800)
-		tt.Frame()
-		return a, pane, tt
-	}
-
-	t.Run("back at the start", func(t *testing.T) {
-		_, pane, tt := newTester(t)
-		ux2HoverTip(t, tt, "browser back", "已在首页")
-		if err := tt.Click("browser back"); err != nil {
-			t.Fatal(err)
-		}
-		if _, backs := pane.counts(); backs != 0 {
-			t.Fatalf("a disabled back navigated %d times", backs)
-		}
-	})
-
-	t.Run("no forward history", func(t *testing.T) {
-		_, _, tt := newTester(t)
-		ux2HoverTip(t, tt, "browser forward", "没有可前进的页面")
-	})
-
-	t.Run("reload before a page", func(t *testing.T) {
-		_, _, tt := newTester(t)
-		ux2HoverTip(t, tt, "browser reload", "页面尚未打开")
-	})
-
-	t.Run("empty address", func(t *testing.T) {
-		_, _, tt := newTester(t)
-		ux2HoverTip(t, tt, "browser go", "请输入地址")
-	})
-}
-
-// The tab strip's disabled plus button says the strip is full.
-func TestBrowserNewTabLimitExplainsWhy(t *testing.T) {
-	a := New("")
-	a.git.open = true
-	a.inspector.tab = inspectorBrowser
-	for i := 0; i < browserMaxTabs; i++ {
-		a.addBrowserTab()
-	}
-	tt := ui.NewTester(a.View, 1400, 800)
-	tt.Frame()
-	ux2HoverTip(t, tt, "new browser tab", "已达标签页上限（8）")
-}
-
 // Disabled Files controls name the reason on hover too.
 func TestFilesDisabledControlsShowReasons(t *testing.T) {
 	render := func(t *testing.T, req filesRequest, data filesData, loading bool) *ui.Tester {

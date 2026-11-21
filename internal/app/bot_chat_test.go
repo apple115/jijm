@@ -202,7 +202,7 @@ func TestBotChatSidecarStartUsesBotPrompt(t *testing.T) {
 	if normalOpts.BotChat {
 		t.Error("an ordinary chat must not get the bot_chat flag")
 	}
-	if !strings.Contains(normalOpts.SystemPrompt, "You are jijm's supervisor") {
+	if !strings.Contains(normalOpts.SystemPrompt, "You are running inside jijm") {
 		t.Error("an ordinary chat lost its supervisor prompt")
 	}
 	if strings.Contains(normalOpts.SystemPrompt, "## Instructions") {

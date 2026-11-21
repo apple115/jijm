@@ -29,8 +29,8 @@ func TestBotPromptPutsThinkFirstBeforeEveryToolCall(t *testing.T) {
 	if own := strings.Index(system, "只派活，不搬砖。"); own >= 0 && own < at {
 		t.Fatal("the Bot record instructions precede the think-first rule")
 	}
-	if !strings.Contains(system, "确认之后再调用工具") {
-		t.Fatal("the rule lost the instruction to call the tool after confirming")
+	if !strings.Contains(system, "简短的中文确认") {
+		t.Fatal("the rule lost the instruction to confirm before calling tools")
 	}
 }
 

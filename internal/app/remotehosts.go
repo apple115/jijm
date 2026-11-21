@@ -632,16 +632,6 @@ func (m *remoteHostManager) hostTransport(ctx context.Context, hostID string) (r
 	return transport, true, nil
 }
 
-func (m *remoteHostManager) OpenTunnel(ctx context.Context, hostID, host string, port int) (remote.StreamConn, error) {
-	m.mu.Lock()
-	w := m.workers[hostID]
-	m.mu.Unlock()
-	if w == nil {
-		return nil, fmt.Errorf("app: unknown remote host %q", hostID)
-	}
-	return w.openTunnel(ctx, host, port)
-}
-
 // syncNow schedules an immediate session for one host.
 func (m *remoteHostManager) syncNow(hostID string) error {
 	m.mu.Lock()
@@ -769,8 +759,7 @@ type remoteHostWorker struct {
 	// so the live chat link's stream survives a failed sync session. It is
 	// closed when the worker's run exits, or when this transport's own
 	// OpenClient failed.
-	transport       remote.Transport
-	tunnelTransport remote.Transport
+	transport remote.Transport
 	// stopped is set when the worker is shutting down (or has shut down), so
 	// acquireTransport never builds a transport no one will close.
 	stopped bool
@@ -829,56 +818,12 @@ func (w *remoteHostWorker) dropTransport() {
 func (w *remoteHostWorker) closeTransport() {
 	w.mu.Lock()
 	transport := w.transport
-	tunnelTransport := w.tunnelTransport
-	w.transport, w.tunnelTransport = nil, nil
+	w.transport = nil
 	w.stopped = true
 	w.mu.Unlock()
 	if transport != nil {
 		_ = transport.Close()
 	}
-	if tunnelTransport != nil {
-		_ = tunnelTransport.Close()
-	}
-}
-
-func (w *remoteHostWorker) openTunnel(ctx context.Context, host string, port int) (remote.StreamConn, error) {
-	cfg, err := w.clientConfig()
-	if err != nil {
-		return nil, err
-	}
-	transport, err := w.acquireTransport(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if opener, ok := transport.(remote.TunnelOpener); ok {
-		stream, err := opener.OpenTunnel(ctx, cfg, host, port)
-		if !errors.Is(err, remote.ErrTunnelNeedsDirect) {
-			return stream, err
-		}
-	}
-	direct, err := w.directTunnelTransport()
-	if err != nil {
-		return nil, err
-	}
-	opener, ok := direct.(remote.TunnelOpener)
-	if !ok {
-		return nil, remote.ErrTunnelNeedsDirect
-	}
-	return opener.OpenTunnel(ctx, cfg, host, port)
-}
-
-func (w *remoteHostWorker) directTunnelTransport() (remote.Transport, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.stopped {
-		return nil, remote.ErrClientClosed
-	}
-	if w.tunnelTransport != nil {
-		return w.tunnelTransport, nil
-	}
-	transport := w.mgr.cfg.directTransport()
-	w.tunnelTransport = transport
-	return transport, nil
 }
 
 func (w *remoteHostWorker) wake() {

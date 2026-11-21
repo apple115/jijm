@@ -2,7 +2,6 @@ package app
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -14,10 +13,7 @@ func inspectorLayoutFixture() (*App, *ui.Tester) {
 	// These cases are the floating card; the docked column has its own
 	// fixture and the launch default is covered separately.
 	a.inspector.docked = false
-	a.inspector.tab = inspectorBrowser
-	a.setBrowserPane(&fakeBrowserDevTools{})
-	a.browser.address = "http://localhost:3000"
-	a.browserActiveTab().url = "http://localhost:3000"
+	a.inspector.tab = inspectorMemory
 	a.appendUser("请检查这个页面在窄窗口下是否仍然可以操作。")
 	a.appendAssistant("layout-preview", "聊天内容应当随检查器宽度重新排版。右侧展开后，可以继续阅读消息并编辑输入框。\n\nThe conversation wraps into the available space as the inspector grows.")
 	return a, ui.NewTester(a.View, 1400, 800)
@@ -113,7 +109,7 @@ func TestToolCardGeometry(t *testing.T) {
 func TestToolCardActiveIconFolds(t *testing.T) {
 	a, tt := inspectorLayoutFixture()
 	tt.Frame()
-	if err := tt.Click("rail tool browser"); err != nil {
+	if err := tt.Click("rail tool memory"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -126,29 +122,6 @@ func TestToolCardActiveIconFolds(t *testing.T) {
 	tt.Frame()
 	if !a.git.open || a.inspector.tab != inspectorTerminal {
 		t.Fatalf("a folded card did not open on another tool: open=%v tab=%v", a.git.open, a.inspector.tab)
-	}
-}
-
-// browserTabURLCount counts the addresses the Browser tab shows url at:
-// every text node or label containing it, plus the address bar input, whose
-// value the tester does not list as text. The address bar counts once.
-func browserTabURLCount(tt *ui.Tester, a *App, url string) int {
-	count := 0
-	for _, text := range tt.Texts() {
-		count += strings.Count(text, url)
-	}
-	if strings.Contains(a.browser.address, url) {
-		count++
-	}
-	return count
-}
-
-func TestBrowserTabShowsURLOnlyInAddressBar(t *testing.T) {
-	const url = "http://localhost:3000"
-	a, tt := inspectorLayoutFixture()
-	tt.Frame()
-	if got := browserTabURLCount(tt, a, url); got != 1 {
-		t.Fatalf("shows the URL %d times, want once: %q", got, tt.Texts())
 	}
 }
 
@@ -220,9 +193,6 @@ func TestInspectorDragBoundsAndBreakpoint(t *testing.T) {
 		if math.Abs(float64(pane.W-float32(window)*0.6)) > 1 || math.Abs(float64(chat.W-wantChat)) > 1 || chat.X+chat.W > pane.X {
 			t.Fatalf("window=%d sidebar=%v panel=%+v chat=%+v request=%v", window, a.sidebarWidth, pane, chat, a.inspector.width)
 		}
-		if _, ok := tt.Find("browser devtools"); !ok {
-			t.Fatal("wide tools absent")
-		}
 		requested := a.inspector.width
 		tt.SetSize(820, 520)
 		tt.Frame()
@@ -240,9 +210,10 @@ func TestInspectorDragBoundsAndBreakpoint(t *testing.T) {
 		for _, width := range []float32{479, 480} {
 			a.inspector.width = width
 			tt.Frame()
-			_, wide := tt.Find("browser devtools")
+			pane, _ = tt.Find("inspector pane")
+			wide := pane.W >= inspectorWideWidth
 			if wide != (width >= 480) {
-				t.Fatalf("breakpoint at %v wide=%v", width, wide)
+				t.Fatalf("breakpoint at %v wide=%v (pane.W=%v)", width, wide, pane.W)
 			}
 		}
 		divider, _ = tt.Find("resize inspector")

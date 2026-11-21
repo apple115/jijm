@@ -69,8 +69,8 @@ func TestChatSettingsMapping(t *testing.T) {
 		t.Fatalf("default effort name = %q", settings.Efforts[0].Name)
 	}
 
-	// An empty stored mode resolves to dontAsk, exactly as the sidecar runs.
-	if settings.Mode != "dontAsk" || settings.ModeName != "仅 hc" {
+	// An empty stored mode resolves to auto, the default mode.
+	if settings.Mode != "auto" || settings.ModeName != "自动" {
 		t.Fatalf("mode = %q/%q", settings.Mode, settings.ModeName)
 	}
 	if len(settings.Modes) != len(permissionModeChoices) {
@@ -139,42 +139,12 @@ func TestSetChatPermissionReachesTheLiveSidecar(t *testing.T) {
 	c.orch, c.generation = s, 3
 	a.mirrorActive(c)
 
-	if err := a.SetChatPermission(c.meta.ID, "plan"); err != nil {
+	if err := a.SetChatPermission(c.meta.ID, "bypassPermissions"); err != nil {
 		t.Fatal(err)
 	}
-	call := waitPermissionMode(t, s.modes)
-	if call.mode != "plan" {
-		t.Fatalf("set_permission_mode = %q, want plan", call.mode)
+	if c.meta.Mode != "bypassPermissions" {
+		t.Fatalf("mode=%q, want bypassPermissions", c.meta.Mode)
 	}
-	if c.meta.Mode != "plan" || c.orch != s {
-		t.Fatalf("mode=%q orch=%v, want the live sidecar kept", c.meta.Mode, c.orch)
-	}
-}
-
-// TestChatSnapshotCarriesAHostPermissionCard covers the host projection the
-// client receives: a permission request from the sidecar is a pending card
-// with its permission id, so approval.resolve can answer it.
-func TestChatSnapshotCarriesAHostPermissionCard(t *testing.T) {
-	a := New("")
-	c := a.active()
-	a.onClaudeFor(c, claude.Message{
-		Type: "permission_request", RequestID: 7, ToolName: "Bash",
-		Input: json.RawMessage(`{"command":"make test"}`),
-	})
-	snapshot, err := a.Chat(c.meta.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range snapshot.Items {
-		if item.Kind == string(ChatPermission) && item.PermissionID == 7 {
-			if item.PermissionState != permissionPending || item.ToolName != "Bash" ||
-				item.ToolDetail != "make test" {
-				t.Fatalf("card = %+v", item)
-			}
-			return
-		}
-	}
-	t.Fatalf("snapshot has no permission card: %+v", snapshot.Items)
 }
 
 func TestSetChatSettingsThroughBackend(t *testing.T) {
@@ -192,10 +162,10 @@ func TestSetChatSettingsThroughBackend(t *testing.T) {
 	if c.meta.Effort != "max" {
 		t.Fatalf("effort = %q", c.meta.Effort)
 	}
-	if err := a.SetChatPermission(c.meta.ID, "plan"); err != nil {
+	if err := a.SetChatPermission(c.meta.ID, "bypassPermissions"); err != nil {
 		t.Fatal(err)
 	}
-	if c.meta.Mode != "plan" {
+	if c.meta.Mode != "bypassPermissions" {
 		t.Fatalf("mode = %q", c.meta.Mode)
 	}
 

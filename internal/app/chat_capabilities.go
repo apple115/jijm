@@ -10,9 +10,9 @@ import (
 
 const composerCommandsTimeout = 8 * time.Second
 
-// A cache belongs to this chat and this SDK environment, never the selected run.
+// A cache belongs to this chat and this Claude CLI environment, never the selected run.
 type commandScope struct {
-	project, machine, root, node, sidecar string
+	project, machine, root, claude string
 }
 
 type chatCommandState struct {
@@ -30,7 +30,7 @@ type chatCommandState struct {
 }
 
 func (a *App) commandScope(chat *chatState) commandScope {
-	scope := commandScope{project: chat.meta.ProjectID, root: a.cwd, node: a.cfg.NodePath, sidecar: a.cfg.SidecarPath}
+	scope := commandScope{project: chat.meta.ProjectID, root: a.cwd, claude: a.cfg.ClaudePath}
 	if p, ok := a.projectByID(chat.meta.ProjectID); ok {
 		scope.machine, scope.root = p.Machine, p.Path
 	}
@@ -87,7 +87,7 @@ func (a *App) trackChatCommands(chat *chatState, m claude.Message) bool {
 
 func (a *App) composerCommands(chat *chatState) []claude.SlashCommand {
 	commands, _, _ := a.chatSessionFor(chat).Commands()
-	return mergeLocalChatCommands(commands)
+	return commands
 }
 
 // localComposerCommands keeps the sidecar discovery state machine:

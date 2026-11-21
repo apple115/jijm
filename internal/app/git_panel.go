@@ -344,7 +344,6 @@ func (a *App) toggleGitPanel() {
 	// presentation, so the next tool opens the docked column instead of
 	// reviving the card.
 	a.inspector.docked = true
-	a.cancelBrowserPick()
 	a.closeGitReview()
 	a.resetGitRepositories()
 	a.git.seq++
@@ -369,8 +368,6 @@ func (a *App) toggleGitPanel() {
 	a.clearGitDiff()
 	a.resetFiles()
 	a.stopTerminal()
-	a.closeComputerPanel()
-	a.capabilities.open = false
 }
 
 // gitBaseTarget binds the panel to the active project first, because a

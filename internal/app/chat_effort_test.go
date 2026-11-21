@@ -6,41 +6,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"jijm/internal/claude"
 )
 
-type effortCall struct {
-	value string
-	seq   int
-}
-type effortSession struct {
-	fakeOrch
-	calls    chan effortCall
-	messages chan claude.Message
-	gate     <-chan struct{}
-	err      error
-}
-
-func (s *effortSession) SetEffort(value string, seq int) error {
-	if s.gate != nil {
-		<-s.gate
-	}
-	s.calls <- effortCall{value, seq}
-	return s.err
-}
-func (s *effortSession) Events() <-chan claude.Message { return s.messages }
-func waitEffort(t *testing.T, calls <-chan effortCall) effortCall {
-	t.Helper()
-	select {
-	case v := <-calls:
-		return v
-	case <-time.After(5 * time.Second):
-		t.Fatal("effort write missing")
-	}
-	return effortCall{}
-}
 func effortPtr(v string) *string { return &v }
 
 func TestEffortPersistsPerChatAndSwitches(t *testing.T) {
@@ -79,92 +48,34 @@ func TestEffortPersistsPerChatAndSwitches(t *testing.T) {
 	}
 }
 
-func TestEffortBusyKeepsQueueAndWaitsForMatchingAck(t *testing.T) {
+func TestEffortBusyDefersRestartToTurnEnd(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, o claude.Options) (claudeSession, error) {
+		started <- o
+		return &fakeOrch{}, nil
+	}
 	a := New("")
+	a.runCtx = context.Background()
 	c := a.active()
-	s := &effortSession{calls: make(chan effortCall, 3)}
-	c.orch, c.generation, c.orchWorking, c.orchQueued = s, 4, true, 2
-	c.pending = []pendingTurn{{text: "queued", images: []ChatImage{{Name: "attachment.png"}}}}
-	c.effortKnown, c.effortEffective = true, effortPtr("medium")
-	a.setChatEffort(c, "high")
+	s := &fakeOrch{}
+	c.meta.SessionID = "sess-effort"
+	c.orch, c.generation, c.orchWorking = s, 4, true
+	c.orchEffort = "medium"
+
 	a.setChatEffort(c, "max")
-	one, two := waitEffort(t, s.calls), waitEffort(t, s.calls)
-	if one.value != "high" || two.value != "max" {
-		t.Fatalf("out of order %+v %+v", one, two)
+	if c.orch != s || c.generation != 4 || !c.orchWorking {
+		t.Fatal("effort change interrupted busy chat")
 	}
-	a.onClaudeFor(c, claude.Message{Type: "effort", RequestID: one.seq, Known: true, Effective: effortPtr("high")})
-	if !c.effortPending || *c.effortEffective != "medium" {
-		t.Fatal("old acknowledgement won")
+	if _, tip := effortStatus(c); !strings.Contains(tip, "当前回合结束后自动应用") {
+		t.Fatalf("busy effort tip = %q", tip)
 	}
-	a.onClaudeFor(c, claude.Message{Type: "effort", RequestID: two.seq, Known: true, Effective: effortPtr("low")})
-	if c.effortPending || *c.effortEffective != "low" || c.meta.Effort != "max" {
-		t.Fatal("actual clamp not reported")
-	}
-	if label, tip := effortStatus(c); label != "low" || !strings.Contains(tip, "max") {
-		t.Fatalf("%s %s", label, tip)
-	}
-	if c.orch != s || c.generation != 4 || !c.orchWorking || c.orchQueued != 2 || len(c.pending) != 1 || len(c.pending[0].images) != 1 {
-		t.Fatal("effort lost active work")
-	}
-}
 
-func TestEffortErrorsAndOldGenerationCannotPolluteChat(t *testing.T) {
-	a := New("")
-	c := a.active()
-	posted := make(chan func(), 8)
-	a.post = func(fn func()) { posted <- fn }
-	s := &effortSession{calls: make(chan effortCall, 2), messages: make(chan claude.Message, 2), err: errors.New("write failed")}
-	c.orch, c.generation, c.orchWorking = s, 2, true
-	a.setChatEffort(c, "high")
-	call := waitEffort(t, s.calls)
-	waitCallback(t, posted)
-	if c.effortPending || c.effortError == "" || !c.orchWorking {
-		t.Fatal("write failure state")
-	}
-	a.onClaudeFor(c, claude.Message{Type: "error", Scope: "set_effort", RequestID: call.seq, Error: "rejected"})
-	if c.effortError != "rejected" || !c.orchWorking || len(c.items) != 0 {
-		t.Fatal("scoped error ended turn")
-	}
-	c.generation = 3
-	c.effortKnown, c.effortEffective = true, effortPtr("low")
-	s.messages <- claude.Message{Type: "effort", RequestID: call.seq, Known: true, Effective: effortPtr("max")}
-	close(s.messages)
-	go a.readChatOrchestrator(c, s, 2)
-	waitCallback(t, posted)
-	waitCallback(t, posted)
-	if *c.effortEffective != "low" || c.orch != s {
-		t.Fatal("old generation changed state")
-	}
-}
-
-func TestEffortWritePrecedesFollowingTurn(t *testing.T) {
-	for _, pending := range []bool{false, true} {
-		a := New("")
-		c := a.active()
-		gate := make(chan struct{})
-		s := &effortSession{calls: make(chan effortCall, 1), gate: gate}
-		c.orch = s
-		c.generation = 2
-		posted := make(chan func(), 8)
-		a.post = func(fn func()) { posted <- fn }
-		a.setChatEffort(c, "xhigh")
-		if pending {
-			c.pending = []pendingTurn{{text: "queued input"}}
-			a.flushChatPending(c, s, c.generation)
-		} else {
-			a.send("direct input")
-		}
-		if !c.sending {
-			t.Fatal("turn must remain in flight while effort write is gated")
-		}
-		close(gate)
-		if got := waitEffort(t, s.calls); got.value != "xhigh" {
-			t.Fatal(got)
-		}
-		waitCallback(t, posted)
-		if c.sending || len(c.pending) != 0 {
-			t.Fatal("following turn did not finish delivery")
-		}
+	a.onClaudeFor(c, claude.Message{Type: "turn_end", Subtype: "success"})
+	opts := waitOptions(t, started)
+	if opts.Effort != "max" || opts.Resume != "sess-effort" {
+		t.Fatalf("deferred effort restart = %+v", opts)
 	}
 }
 

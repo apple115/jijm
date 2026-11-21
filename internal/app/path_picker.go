@@ -25,8 +25,7 @@ const (
 	pathPickerNewWorkerCwd = "new-worker.cwd"
 	pathPickerProjectPath  = "project.path"
 	pathPickerHCPath       = "settings.hc"
-	pathPickerNodePath     = "settings.node"
-	pathPickerSidecarPath  = "settings.sidecar"
+	pathPickerClaudePath   = "settings.claude"
 	pathPickerGitHubPath   = "settings.github.gh"
 	pathPickerGitHubRepos  = "settings.github.repos"
 )
@@ -66,10 +65,8 @@ func pathPickerTarget(field string) string {
 	switch field {
 	case pathPickerHCPath:
 		return pathTargetHC
-	case pathPickerNodePath:
-		return pathTargetNode
-	case pathPickerSidecarPath:
-		return pathTargetSidecar
+	case pathPickerClaudePath:
+		return pathTargetClaude
 	case pathPickerGitHubPath:
 		return pathTargetGitHub
 	case pathPickerGitHubRepos:
@@ -81,10 +78,8 @@ func pathPickerTarget(field string) string {
 // pathPickerField maps a settings target to its picker field.
 func pathPickerField(target string) string {
 	switch target {
-	case pathTargetNode:
-		return pathPickerNodePath
-	case pathTargetSidecar:
-		return pathPickerSidecarPath
+	case pathTargetClaude:
+		return pathPickerClaudePath
 	case pathTargetGitHub:
 		return pathPickerGitHubPath
 	case pathTargetGitHubRepos:
@@ -363,10 +358,8 @@ func (a *App) pathPickerValue(field string) string {
 		return a.projectForm.Path
 	case pathPickerHCPath:
 		return a.cfg.HCPath
-	case pathPickerNodePath:
-		return a.cfg.NodePath
-	case pathPickerSidecarPath:
-		return a.cfg.SidecarPath
+	case pathPickerClaudePath:
+		return a.cfg.ClaudePath
 	case pathPickerGitHubPath:
 		return a.cfg.GitHubPath
 	case pathPickerGitHubRepos:

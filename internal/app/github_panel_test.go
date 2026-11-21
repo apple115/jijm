@@ -209,11 +209,11 @@ func TestGitHubRepoFilteringAndSelection(t *testing.T) {
 	}
 }
 
-func TestGitHubTabIsAvailableForRemoteChatsAndHasCmd7(t *testing.T) {
+func TestGitHubTabIsAvailableForRemoteChatsAndHasCmd5(t *testing.T) {
 	if inspectorHostLocalTab(inspectorGitHub) {
 		t.Fatal("GitHub is account-level and must stay available for remote chats")
 	}
-	if len(inspectorShortcutTabs) != 7 || inspectorShortcutTabs[6] != inspectorGitHub {
+	if len(inspectorShortcutTabs) != 5 || inspectorShortcutTabs[4] != inspectorGitHub {
 		t.Fatalf("shortcut tabs = %+v", inspectorShortcutTabs)
 	}
 }
@@ -257,14 +257,8 @@ func TestGitHubPanelRendersPRChecksActionsAndIssues(t *testing.T) {
 	if err := tt.Click("github issue 7"); err != nil {
 		t.Fatal(err)
 	}
-	if a.inspector.tab != inspectorBrowser {
-		t.Fatal("an issue did not open in jijm's Browser tab")
-	}
-	if a.browserActiveTab() == nil {
-		t.Fatal("the issue did not create a Browser tab")
-	}
-	if a.browser.address != "https://github.com/apple115/jijm/issues/7" {
-		t.Fatalf("browser address = %q", a.browser.address)
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://github.com/apple115/jijm/issues/7" {
+		t.Fatalf("opened urls = %v, want [https://github.com/apple115/jijm/issues/7]", got)
 	}
 }
 

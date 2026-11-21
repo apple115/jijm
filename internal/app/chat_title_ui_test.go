@@ -223,21 +223,6 @@ func TestChatTitleBackgroundOrchestratorExitNotice(t *testing.T) {
 	}
 }
 
-func TestChatTitleComputerOwnerLabel(t *testing.T) {
-	a, _, _ := newComputerPanelHarness(t)
-	owner := a.active()
-	owner.meta.Title = "chat 1"
-	other := newChatState("Other conversation", owner.meta.ProjectID)
-	a.chats = append(a.chats, other)
-	a.activeChatID = other.meta.ID
-	a.computer.ownerChatID = owner.meta.ID
-	a.computerSelectWindowFor(owner.meta.ID, 42)
-
-	if got := a.computerOtherOwnerLabel(); got != "新会话" {
-		t.Fatalf("computer owner label = %q, want 新会话", got)
-	}
-}
-
 func TestChatTitleDeleteConfirmationName(t *testing.T) {
 	a := New("")
 	a.deleteDwell = 0

@@ -2031,8 +2031,6 @@ func localDocsDir() string {
 	return ""
 }
 
-// WorkflowDir locates the local host's private delivery journal for CLI
-// submissions. It is outside the replicated workspace and chat documents.
 func WorkflowDir() (string, error) {
 	return workflowDirForDocs(localDocsDir())
 }

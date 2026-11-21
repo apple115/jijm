@@ -1,10 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"image"
-	"image/color"
-	"image/jpeg"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,65 +124,6 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 		captureRenderEvidence(t, outDir, "remote-terminal.png", tt)
 	})
 
-	t.Run("computer", func(t *testing.T) {
-		f := newRemoteComputerTestFixture(t)
-		f.online()
-
-		tt := f.inspectorTester() // this frame lists the host's windows
-		waitFor(t, "the host's window list in the rendered inspector", 10*time.Second, func() bool {
-			var listed bool
-			f.do(func() { listed = f.app.computer.remote.listed })
-			return listed
-		})
-		tt = f.inspectorTester()
-		if !f.hasText(tt, "窗口列表来自 studio") {
-			t.Fatalf("the rendered remote Computer panel does not name the host's windows: %v", f.texts(tt))
-		}
-
-		// The picker is the host's window list; choosing window 21 watches it
-		// there, and the pushed frame becomes the panel's picture.
-		f.click(tt, "remote computer window picker")
-		if !f.hasText(tt, "Studio Host · 设计稿") || !f.hasText(tt, "Studio Host · 终端") {
-			t.Fatalf("the picker does not draw the host's window names: %v", f.texts(tt))
-		}
-		f.click(tt, "remote computer window 21")
-		waitFor(t, "computer.watch through the rendered inspector", 10*time.Second, func() bool {
-			return len(f.backend.watchCalls()) >= 1
-		})
-		waitFor(t, "the computer watch reply", 10*time.Second, func() bool {
-			var watching bool
-			f.do(func() { watching = f.app.computer.remote.watching })
-			return watching
-		})
-		f.backend.setFrames(remote.ComputerFrame{
-			Seq: 7, Width: 200, Height: 120, AtMS: 1,
-			MediaType: remote.ComputerMediaJPEG, Data: renderComputerJPEG(t, 200, 120),
-		})
-		f.server.Publish()
-		f.waitPicture(7, 200, 120)
-
-		tt = f.inspectorTester()
-		mirror, ok := f.find(tt, "remote computer mirror")
-		if !ok {
-			t.Fatalf("the rendered remote Computer panel drew no mirror: %v", f.texts(tt))
-		}
-		if !f.hasText(tt, "实时") {
-			t.Fatalf("the rendered remote Computer mirror has no live badge: %v", f.texts(tt))
-		}
-		var st remoteComputerState
-		f.do(func() { st = f.app.computer.remote })
-		if st.bitmap == nil || st.pictureSeq != 7 || st.frameW != 200 || st.frameH != 120 {
-			t.Fatalf("the pushed host frame did not become the panel's picture: bitmap=%v seq=%d %dx%d",
-				st.bitmap != nil, st.pictureSeq, st.frameW, st.frameH)
-		}
-		img := tt.Image()
-		assertFrameNotBlank(t, img, "remote-computer")
-		if regionUniform(img, mirror) {
-			t.Fatalf("the mirror region %+v is a flat colour: the host picture did not render", mirror)
-		}
-		captureFramePNG(t, outDir, "remote-computer.png", tt)
-	})
-
 	for _, tc := range []struct {
 		name string
 		tab  inspectorTab
@@ -194,7 +132,6 @@ func TestRemotePanelsRenderEvidence(t *testing.T) {
 		{"git offline", inspectorGit, "remote-git-offline.png"},
 		{"files offline", inspectorFiles, "remote-files-offline.png"},
 		{"terminal offline", inspectorTerminal, "remote-terminal-offline.png"},
-		{"computer offline", inspectorComputer, "remote-computer-offline.png"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			renderOfflineTabEvidence(t, outDir, tc.tab, tc.file)
@@ -322,27 +259,4 @@ func regionUniform(img *image.RGBA, r ui.Rect) bool {
 		}
 	}
 	return true
-}
-
-// renderComputerJPEG encodes one two-axis gradient as a complete JPEG frame,
-// so the mirror's pixels vary visibly and a failed draw is distinguishable
-// from a drawn picture.
-func renderComputerJPEG(t *testing.T, w, h int) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(20 + 200*x/max(1, w-1)),
-				G: uint8(40 + 150*y/max(1, h-1)),
-				B: uint8(90 + 80*(x+y)/max(1, w+h)),
-				A: 255,
-			})
-		}
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
-		t.Fatalf("encode the fixture computer frame: %v", err)
-	}
-	return buf.Bytes()
 }

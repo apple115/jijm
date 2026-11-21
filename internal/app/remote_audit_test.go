@@ -23,13 +23,9 @@ func TestRemoteCapabilityAudit(t *testing.T) {
 		id, name string
 		probe    func(t *testing.T) auditResult
 	}{
-		{"slash-commands", "SDK 与斜杠命令及补全", auditSlashCommands},
-		{"skills-apply", "Skills 导入与应用", auditSkillsApply},
-		{"mcp-manage", "MCP 管理", auditMCPManage},
+		{"slash-commands", "CLI 与斜杠命令及补全", auditSlashCommands},
 		{"diff-preview", "diff 预览", auditDiffPreview},
 		{"terminal-tab", "本地终端 tab", auditTerminalTab},
-		{"browser-panel", "Browser 面板", auditBrowserPanel},
-		{"computer-panel", "Computer 面板", auditComputerPanel},
 		{"files-panel", "Files 面板", auditFilesPanel},
 		{"git-panel", "Git 面板", auditGitPanel},
 		{"github-panel", "GitHub 面板", auditGitHubPanel},
@@ -256,24 +252,6 @@ func (s *auditSession) AnswerQuestion(_ int, answers map[string]string) error {
 	s.mu.Unlock()
 	return nil
 }
-func (s *auditSession) MCPStatus(_ int) error {
-	s.mu.Lock()
-	s.mcpStatus++
-	s.mu.Unlock()
-	return nil
-}
-func (s *auditSession) SetMCPServers(_ map[string]claude.MCPServerConfig, _ int) error {
-	s.mu.Lock()
-	s.mcpSets++
-	s.mu.Unlock()
-	return nil
-}
-func (s *auditSession) ReconnectMCP(_ string, _ int) error {
-	s.mu.Lock()
-	s.mcpReconn++
-	s.mu.Unlock()
-	return nil
-}
 func (s *auditSession) Close() error                  { return nil }
 func (s *auditSession) Events() <-chan claude.Message { return nil }
 
@@ -346,98 +324,6 @@ func auditStatus(ok bool) string {
 	return auditUnsupported
 }
 
-func auditSkillsApply(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-
-	oldStart := startSidecar
-	t.Cleanup(func() { startSidecar = oldStart })
-	started := make(chan struct{}, 4)
-	startSidecar = func(context.Context, claude.Options) (claudeSession, error) {
-		started <- struct{}{}
-		return nil, errors.New("audit fixture stops the sidecar")
-	}
-	f.local.orch = nil
-	f.remote.orch = nil
-	f.app.startChatOrchestrator(f.local)
-	localStarted := false
-	select {
-	case <-started:
-		localStarted = true
-	case <-time.After(2 * time.Second):
-	}
-	f.app.startChatOrchestrator(f.remote)
-	select {
-	case <-started:
-		t.Errorf("a remote chat started a local sidecar for Skills")
-	case <-time.After(250 * time.Millisecond):
-	}
-	remoteNoSidecar := f.remote.orch == nil
-	f.selectChat(f.remote)
-	loadCapabilitiesForChat(f.app, f.remote)
-	remotePanel := f.app.capabilities
-	remoteHostBacked := remotePanel.remote && !remotePanel.unsupported && remotePanel.err == "host 未连接" &&
-		remotePanel.revision == ""
-	okLocal := localStarted
-	if !okLocal {
-		t.Errorf("local Skills path did not start its sidecar")
-	}
-	if !remoteNoSidecar {
-		t.Errorf("remote Skills path left a local sidecar attached")
-	}
-	if !remoteHostBacked {
-		t.Errorf("remote Skills panel did not read the host: %+v", remotePanel)
-	}
-	remoteStatus := auditUnsupported
-	if remoteNoSidecar && remoteHostBacked {
-		remoteStatus = auditNeedsHost
-	}
-	return auditResult{
-		local:  auditStatus(okLocal),
-		remote: remoteStatus,
-		evidence: fmt.Sprintf("remote capabilities are host-backed: remote=%v unsupported=%v offline error=%q empty revision=%v; startChatOrchestrator local called startSidecar=%v, remote called startSidecar=false remote.orch=%v; the host chat.capabilities RPC needs a live link",
-			remotePanel.remote, remotePanel.unsupported, remotePanel.err, remotePanel.revision == "",
-			localStarted, f.remote.orch),
-	}
-}
-
-func auditMCPManage(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-
-	localSession := &auditSession{}
-	f.local.orch = localSession
-	f.remote.orch = nil
-	f.app.requestMCP(f.local, "apply", "")
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		_, _, _, _, _, mcp := localSession.counts()
-		if mcp > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("local requestMCP did not reach the sidecar")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	f.app.requestMCP(f.remote, "apply", "")
-	time.Sleep(100 * time.Millisecond)
-	_, _, _, _, _, remoteMCP := localSession.counts()
-	remoteRuntime := f.app.capabilityRuntimeFor(f.remote)
-	remoteHostBacked := remoteMCP == 1 && f.remote.orch == nil && remoteRuntime.err == "host 未连接"
-	if !remoteHostBacked {
-		t.Errorf("remote MCP path: local session calls=%d remote.orch=%v runtime.err=%q", remoteMCP, f.remote.orch, remoteRuntime.err)
-	}
-	remoteStatus := auditUnsupported
-	if remoteHostBacked {
-		remoteStatus = auditNeedsHost
-	}
-	return auditResult{
-		local:  auditSupported,
-		remote: remoteStatus,
-		evidence: fmt.Sprintf("requestMCP(apply) local sidecar mcp calls=%d, remote sidecar=nil, remote capability runtime error=%q and the local session stayed at %d calls; the host chat.capabilities MCP action needs a live link",
-			remoteMCP, remoteRuntime.err, remoteMCP),
-	}
-}
-
 func auditDiffPreview(t *testing.T) auditResult {
 	f := newAuditFixture(t)
 	remoteOrigin := f.app.chatFileOriginFor(f.remote)
@@ -503,59 +389,6 @@ func auditTerminalTab(t *testing.T) auditResult {
 		local:    auditSupported,
 		remote:   auditNeedsHost,
 		evidence: fmt.Sprintf("rail entry in both; local host-unavailable=%v; remote host-unavailable=%v (needs live link for terminal.attach/keys)", localBlocked, remoteBlocked),
-	}
-}
-
-func auditBrowserPanel(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	localRail := f.render(f.local, func() { f.app.git.open = false })
-	auditRailHas(t, localRail, "rail tool browser")
-	local := f.render(f.local, func() {
-		f.app.git.open = true
-		f.app.inspector.docked = true
-		f.app.inspector.tab = inspectorBrowser
-	})
-	localOK := auditText(t, local, "浏览器") && local.HasText("输入地址后按回车") && !local.HasText("此会话在")
-	remoteRail := f.render(f.remote, func() { f.app.git.open = false })
-	auditRailHas(t, remoteRail, "rail tool browser")
-	remote := f.render(f.remote, func() {
-		f.app.git.open = true
-		f.app.inspector.docked = true
-		f.app.inspector.tab = inspectorBrowser
-	})
-	remoteOK := auditText(t, remote, "浏览器") && remote.HasText("输入地址后按回车") && !remote.HasText("此会话在")
-	return auditResult{
-		local:    auditStatus(localOK),
-		remote:   auditStatus(remoteOK),
-		evidence: fmt.Sprintf("rail entry in both; local browser empty state=%v; remote browser empty state=%v and no host-unavailable branch", localOK, remoteOK),
-	}
-}
-
-func auditComputerPanel(t *testing.T) auditResult {
-	f := newAuditFixture(t)
-	localRail := f.render(f.local, func() { f.app.git.open = false })
-	auditRailHas(t, localRail, "rail tool computer")
-	local := f.render(f.local, func() {
-		f.app.git.open = true
-		f.app.inspector.docked = true
-		f.app.inspector.tab = inspectorComputer
-	})
-	localBlocked := local.HasText("此会话在")
-	remoteRail := f.render(f.remote, func() { f.app.git.open = false })
-	auditRailHas(t, remoteRail, "rail tool computer")
-	remote := f.render(f.remote, func() {
-		f.app.git.open = true
-		f.app.inspector.docked = true
-		f.app.inspector.tab = inspectorComputer
-	})
-	remoteBlocked := remote.HasText("此会话在 audit-host 上运行") && remote.HasText("host 未配对")
-	if localBlocked || !remoteBlocked {
-		t.Errorf("computer panel: local blocked=%v remote blocked=%v", localBlocked, remoteBlocked)
-	}
-	return auditResult{
-		local:    auditSupported,
-		remote:   auditNeedsHost,
-		evidence: fmt.Sprintf("rail entry in both; local host-unavailable=%v; remote host-unavailable=%v (remote Computer reads computer.watch over the live link)", localBlocked, remoteBlocked),
 	}
 }
 

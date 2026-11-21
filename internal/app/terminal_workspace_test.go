@@ -49,7 +49,7 @@ func TestTerminalWorkspacePairSwitchShrinkAndClose(t *testing.T) {
 	}
 	a.setTerminalWorkspaceWide(true)
 	h.waitFor("reopen pair", func() bool { return a.terminalWorkspace.second.phase == terminalLive })
-	a.selectInspectorTab(inspectorBrowser)
+	a.selectInspectorTab(inspectorMemory)
 	if !first.isClosed() || !h.connAt(3).isClosed() {
 		t.Fatal("hidden tab retained connections")
 	}

@@ -68,7 +68,7 @@ func TestSidecarUsesTheConfiguredModel(t *testing.T) {
 	}
 }
 
-func TestSidecarUsesConfiguredNodeAndSidecarPaths(t *testing.T) {
+func TestClaudeModelUsesConfiguredClaudePath(t *testing.T) {
 	old := startSidecar
 	t.Cleanup(func() { startSidecar = old })
 	started := make(chan claude.Options, 1)
@@ -79,8 +79,7 @@ func TestSidecarUsesConfiguredNodeAndSidecarPaths(t *testing.T) {
 
 	a := New("")
 	a.runCtx = context.Background()
-	a.cfg.NodePath = "/chosen/node"
-	a.cfg.SidecarPath = "/chosen/main.mjs"
+	a.cfg.ClaudePath = "/chosen/claude"
 	c := newChatState("chat 1", "")
 	a.chats = []*chatState{c}
 	a.activeChatID = c.meta.ID
@@ -88,8 +87,8 @@ func TestSidecarUsesConfiguredNodeAndSidecarPaths(t *testing.T) {
 
 	a.startChatOrchestrator(c)
 	opts := waitOptions(t, started)
-	if opts.NodePath != "/chosen/node" || opts.SidecarPath != "/chosen/main.mjs" {
-		t.Fatalf("node=%q sidecar=%q", opts.NodePath, opts.SidecarPath)
+	if opts.ClaudePath != "/chosen/claude" {
+		t.Fatalf("claude=%q", opts.ClaudePath)
 	}
 }
 
@@ -570,158 +569,108 @@ func TestSettingsViewRendersTheFilePicker(t *testing.T) {
 	}
 }
 
-func TestNodeAndSidecarPathsSaveAndRenderReadOnly(t *testing.T) {
+func TestClaudePathSavesAndRendersReadOnly(t *testing.T) {
 	settingsFile(t)
 	dir := t.TempDir()
-	node := filepath.Join(dir, "node")
-	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sidecar := filepath.Join(dir, "main.mjs")
-	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
+	claudeBin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	a := New("")
-	if !a.applyPath(pathTargetNode, node) {
-		t.Fatal("a valid Node path was rejected")
+	if !a.applyPath(pathTargetClaude, claudeBin) {
+		t.Fatal("a valid claude path was rejected")
 	}
-	if !a.applyPath(pathTargetSidecar, sidecar) {
-		t.Fatal("a valid sidecar path was rejected")
+	if a.cfg.ClaudePath != claudeBin {
+		t.Fatalf("cfg claude=%q", a.cfg.ClaudePath)
 	}
-	if a.cfg.NodePath != node || a.cfg.SidecarPath != sidecar {
-		t.Fatalf("cfg node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
-	}
-	if len(a.notices) != 2 {
+	if len(a.notices) != 1 || a.notices[0].isErr || !strings.Contains(a.notices[0].text, "重启 jijm 后生效") {
 		t.Fatalf("notices %+v", a.notices)
-	}
-	for _, n := range a.notices {
-		if n.isErr || !strings.Contains(n.text, "重启 jijm 后生效") {
-			t.Errorf("notice %+v must ask for a restart", n)
-		}
 	}
 
 	waitSettings()
 	got := loadSettings()
-	if got.NodePath != node || got.SidecarPath != sidecar {
-		t.Fatalf("saved node=%q sidecar=%q", got.NodePath, got.SidecarPath)
+	if got.ClaudePath != claudeBin {
+		t.Fatalf("saved claude=%q", got.ClaudePath)
 	}
 
 	a.openSettings()
 	tt := ui.NewTester(a.View, 1200, 800)
 	tt.Frame()
 	settingsGoTo(t, tt, "paths")
-	for _, want := range []string{"node path", "sidecar path"} {
-		if _, ok := tt.Find(want); !ok {
-			t.Errorf("%q missing from the paths section: %q", want, tt.Texts())
-		}
+	if _, ok := tt.Find("claude path"); !ok {
+		t.Errorf("claude path missing from the paths section: %q", tt.Texts())
 	}
 
-	if err := tt.Click("node path"); err != nil {
+	if err := tt.Click("claude path"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("typed-by-hand")
 	tt.Frame()
-	if a.cfg.NodePath != node {
-		t.Fatalf("a read-only Node field accepted typing: %q", a.cfg.NodePath)
+	if a.cfg.ClaudePath != claudeBin {
+		t.Fatalf("a read-only claude field accepted typing: %q", a.cfg.ClaudePath)
 	}
 	if strings.Contains(strings.Join(tt.Texts(), "\n"), "typed-by-hand") {
-		t.Fatal("the typed text reached the Node field")
+		t.Fatal("the typed text reached the claude field")
 	}
 }
 
-func TestNodeFilePickerSavesAnExecutable(t *testing.T) {
+func TestClaudeFilePickerSavesAnExecutable(t *testing.T) {
 	settingsFile(t)
 	dir := t.TempDir()
-	node := filepath.Join(dir, "node")
-	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	claudeBin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	a := New("")
-	a.cfg.NodePath = node
-	a.openFilePicker(pathTargetNode)
+	a.cfg.ClaudePath = claudeBin
+	a.openFilePicker(pathTargetClaude)
 
 	p := &a.settingsForm.picker
-	if p.target != pathTargetNode || p.dir != dir {
+	if p.target != pathTargetClaude || p.dir != dir {
 		t.Fatalf("picker target=%q dir=%q", p.target, p.dir)
 	}
-	a.filePickerSelect("node")
+	a.filePickerSelect("claude")
 	a.confirmFilePicker()
 
 	if p.open {
 		t.Fatal("the picker must close after a valid choice")
 	}
-	if a.cfg.NodePath != node {
-		t.Fatalf("applied node %q", a.cfg.NodePath)
+	if a.cfg.ClaudePath != claudeBin {
+		t.Fatalf("applied claude %q", a.cfg.ClaudePath)
 	}
 	waitSettings()
-	if got := loadSettings().NodePath; got != node {
-		t.Fatalf("saved node %q", got)
-	}
-}
-
-func TestSidecarFilePickerAcceptsAFileAndRejectsADirectory(t *testing.T) {
-	settingsFile(t)
-	dir := t.TempDir()
-	sidecar := filepath.Join(dir, "main.mjs")
-	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	a := New("")
-	a.cfg.SidecarPath = sidecar
-	a.openFilePicker(pathTargetSidecar)
-	a.filePickerSelect("main.mjs")
-	a.confirmFilePicker()
-	if a.cfg.SidecarPath != sidecar {
-		t.Fatalf("applied sidecar %q", a.cfg.SidecarPath)
-	}
-
-	// A directory is not main.mjs; the field keeps its old value.
-	a.applyPath(pathTargetSidecar, dir)
-	if a.cfg.SidecarPath != sidecar {
-		t.Fatalf("a directory changed the sidecar path to %q", a.cfg.SidecarPath)
-	}
-	if last := a.notices[len(a.notices)-1]; !last.isErr {
-		t.Fatalf("notice %+v", last)
+	if got := loadSettings().ClaudePath; got != claudeBin {
+		t.Fatalf("saved claude %q", got)
 	}
 }
 
 func TestDetectAndResetPathUseAutodetect(t *testing.T) {
 	settingsFile(t)
-	oldNode, oldSidecar := findNodePath, findSidecarPath
-	t.Cleanup(func() { findNodePath, findSidecarPath = oldNode, oldSidecar })
+	oldClaude := findClaudePath
+	t.Cleanup(func() { findClaudePath = oldClaude })
 	dir := t.TempDir()
-	node := filepath.Join(dir, "node")
-	if err := os.WriteFile(node, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	claudeBin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(claudeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	sidecar := filepath.Join(dir, "main.mjs")
-	if err := os.WriteFile(sidecar, []byte("// sidecar"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	findNodePath = func() string { return node }
-	findSidecarPath = func() string { return sidecar }
+	findClaudePath = func() string { return claudeBin }
 
 	a := New("")
-	a.cfg.NodePath = "/wrong/node"
-	a.cfg.SidecarPath = "/wrong/main.mjs"
-	a.detectPath(pathTargetNode)
-	a.detectPath(pathTargetSidecar)
-	if a.cfg.NodePath != node || a.cfg.SidecarPath != sidecar {
-		t.Fatalf("detect node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
+	a.cfg.ClaudePath = "/wrong/claude"
+	a.detectPath(pathTargetClaude)
+	if a.cfg.ClaudePath != claudeBin {
+		t.Fatalf("detect claude=%q", a.cfg.ClaudePath)
 	}
 
-	a.resetPath(pathTargetNode)
-	a.resetPath(pathTargetSidecar)
-	if a.cfg.NodePath != "" || a.cfg.SidecarPath != "" {
-		t.Fatalf("reset node=%q sidecar=%q", a.cfg.NodePath, a.cfg.SidecarPath)
+	a.resetPath(pathTargetClaude)
+	if a.cfg.ClaudePath != "" {
+		t.Fatalf("reset claude=%q", a.cfg.ClaudePath)
 	}
 	waitSettings()
-	got := loadSettings()
-	if got.NodePath != "" || got.SidecarPath != "" {
-		t.Fatalf("saved reset node=%q sidecar=%q", got.NodePath, got.SidecarPath)
+	if got := loadSettings().ClaudePath; got != "" {
+		t.Fatalf("saved reset claude=%q", got)
 	}
 }
 

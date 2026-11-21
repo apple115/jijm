@@ -804,10 +804,6 @@ type mobileRelayConfig struct {
 	URL     string `json:"url"`
 	Room    string `json:"room"`
 	HostKey string `json:"host_key"`
-	// AllowComputer permits computer mirroring over the relay. Off by
-	// default: each frame is one relay request and metered bandwidth
-	// (spec §12.5).
-	AllowComputer bool `json:"allow_computer"`
 }
 
 // mobileConfig is the persisted mobile listener configuration (spec 8.3).
@@ -838,9 +834,6 @@ type mobileServerAPI interface {
 	// SetRelay updates the endpoint pairing links and hello report without
 	// restarting the listener, so live QUIC connections are untouched.
 	SetRelay(relayURL, room string)
-	// SetRelayComputerAllowed applies the Computer-over-relay setting to the
-	// running listener without restarting it.
-	SetRelayComputerAllowed(allow bool)
 	// ServeStream runs the mobile protocol over one relay virtual stream.
 	ServeStream(stream remote.StreamConn, remoteAddr string, closeFn func())
 }
@@ -1020,19 +1013,18 @@ func (a *App) startMobile() error {
 		hostKind = localDocsHostKind()
 	}
 	srv := newMobileServer(remote.Config{
-		Port:                   cfg.Port,
-		CertPEM:                []byte(cfg.CertPEM),
-		KeyPEM:                 []byte(cfg.KeyPEM),
-		Devices:                append([]remote.Device(nil), cfg.Devices...),
-		Hosts:                  a.mobileHosts,
-		Version:                a.runningVersion(),
-		Logf:                   mobileLog().Printf,
-		RelayURL:               relayURL,
-		Room:                   room,
-		AllowComputerOverRelay: cfg.Relay.AllowComputer,
-		WorkspaceID:            workspaceID,
-		HostID:                 hostID,
-		HostKind:               hostKind,
+		Port:        cfg.Port,
+		CertPEM:     []byte(cfg.CertPEM),
+		KeyPEM:      []byte(cfg.KeyPEM),
+		Devices:     append([]remote.Device(nil), cfg.Devices...),
+		Hosts:       a.mobileHosts,
+		Version:     a.runningVersion(),
+		Logf:        mobileLog().Printf,
+		RelayURL:    relayURL,
+		Room:        room,
+		WorkspaceID: workspaceID,
+		HostID:      hostID,
+		HostKind:    hostKind,
 	}, a, a.submit)
 	if err := srv.Start(); err != nil {
 		cfg.Enabled = false
@@ -1160,23 +1152,6 @@ func (a *App) setMobileRelayEnabled(on bool) error {
 	return a.applyMobileRelayConfig(next)
 }
 
-// setMobileRelayAllowComputer stores the Computer-over-relay setting and
-// hands it to the running listener. It never restarts the relay: that would
-// drop every phone that is currently connected through it.
-func (a *App) setMobileRelayAllowComputer(on bool) error {
-	if a.mobile.Relay.AllowComputer == on {
-		return nil
-	}
-	old := a.mobile.Relay
-	a.mobile.Relay.AllowComputer = on
-	if err := a.saveMobileConfig(); err != nil {
-		a.mobile.Relay = old
-		return err
-	}
-	a.syncMobileRelayServer()
-	return nil
-}
-
 // regenerateMobileRelayRoom rotates the room and host key. Old pairing
 // links lose access; the caller asks for confirmation first (spec §9.5).
 func (a *App) regenerateMobileRelayRoom() error {
@@ -1267,7 +1242,6 @@ func (a *App) syncMobileRelayServer() {
 		relayURL, room = cfg.URL, cfg.Room
 	}
 	a.mobileServer.SetRelay(relayURL, room)
-	a.mobileServer.SetRelayComputerAllowed(a.mobile.Relay.AllowComputer)
 }
 
 // mobileNotice tells connected phones about an outcome that will not appear

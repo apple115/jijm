@@ -51,8 +51,8 @@ func TestChatTextLinksDedupeCapAndLength(t *testing.T) {
 	}
 }
 
-func TestChatLinkChipClickOpensBuiltInBrowser(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, "see `https://example.com/docs`")
+func TestChatLinkChipClickOpensExternalBrowser(t *testing.T) {
+	_, tt, _ := chatFileFixture(t, "see `https://example.com/docs`")
 	tt.Frame()
 	label := "chat link https://example.com/docs"
 	if !tt.HasText(label) {
@@ -61,19 +61,13 @@ func TestChatLinkChipClickOpensBuiltInBrowser(t *testing.T) {
 	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
 	}
-	if a.browser.address != "https://example.com/docs" {
-		t.Fatalf("browser address = %q", a.browser.address)
-	}
-	if a.inspector.tab != inspectorBrowser {
-		t.Fatalf("browser panel did not open: %+v", a.inspector)
-	}
-	if len(tt.OpenedURLs()) != 0 {
-		t.Fatalf("link left the app: %v", tt.OpenedURLs())
+	if got := tt.OpenedURLs(); len(got) != 1 || got[0] != "https://example.com/docs" {
+		t.Fatalf("opened urls = %v, want [https://example.com/docs]", got)
 	}
 }
 
 func TestChatLinkChipCopyMenu(t *testing.T) {
-	a, tt, _ := chatFileFixture(t, "see `https://example.com/docs`")
+	_, tt, _ := chatFileFixture(t, "see `https://example.com/docs`")
 	tt.Frame()
 	if err := tt.RightClick("chat link https://example.com/docs"); err != nil {
 		t.Fatal(err)
@@ -84,8 +78,8 @@ func TestChatLinkChipCopyMenu(t *testing.T) {
 	if got := tt.Clipboard(); got != "https://example.com/docs" {
 		t.Fatalf("clipboard = %q", got)
 	}
-	if a.browser.address != "" {
-		t.Fatalf("copy opened the browser: %q", a.browser.address)
+	if len(tt.OpenedURLs()) != 0 {
+		t.Fatalf("copy opened url: %v", tt.OpenedURLs())
 	}
 }
 

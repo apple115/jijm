@@ -676,19 +676,4 @@ func (a *App) forgetChatPanels(c *chatState) {
 	if a.terminal.runID != "" && runIDs[a.terminal.runID] {
 		a.stopTerminal()
 	}
-	// The deleted chat's mirror has no owner left to return to. A phone's
-	// watch keeps the manager alive; otherwise the capture stops with the
-	// chat.
-	if a.computer.ownerChatID == c.meta.ID {
-		a.computer.ownerChatID = ""
-		if a.computer.mobileMirror {
-			a.computer.mirroring = false
-			a.clearComputerPicture()
-		} else {
-			a.stopComputerMirror()
-		}
-	}
-	// The deleted chat's browser tabs have no owner left; other chats keep
-	// theirs and their selected tab.
-	a.closeBrowserTabsFor(c.meta.ID)
 }

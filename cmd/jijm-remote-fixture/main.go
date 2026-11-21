@@ -67,10 +67,6 @@ func main() {
 		CertPEM: certPEM,
 		KeyPEM:  keyPEM,
 		Devices: []remote.Device{device},
-		// In a relay-only run the phone can only reach the Mac through the
-		// relay, so the fixture plays the person who enabled "中转时允许电脑
-		// 画面". The default-off gate itself is covered by unit tests.
-		AllowComputerOverRelay: *relayOnly,
 	}, backend, nil)
 	if err := server.Start(); err != nil {
 		log.Fatalf("jijm-remote-fixture: listen: %v", err)
@@ -129,7 +125,6 @@ func main() {
 	<-signals
 	close(stop)
 	relayServer.close()
-	backend.computer.close()
 	server.Stop()
 }
 
@@ -235,10 +230,6 @@ type fixtureBackend struct {
 	settings     fixtureSettings
 	images       map[fixtureImageKey]remote.ChatImageResult
 	shellText    string
-
-	// computer is the fake Mac behind computer.windows/watch and the frame
-	// stream (computer.go).
-	computer *fixtureComputer
 }
 
 // fixtureShellPrompt is the prompt the canned personal shell shows and
@@ -371,7 +362,6 @@ func newFixtureBackend() *fixtureBackend {
 		settings:     fixtureSettings{model: "sonnet", effort: "high", mode: "default"},
 		images:       map[fixtureImageKey]remote.ChatImageResult{},
 		shellText:    fixtureShellPrompt,
-		computer:     newFixtureComputer(),
 	}
 
 	b.items["refine-workspace"] = []remote.ChatItem{

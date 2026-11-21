@@ -86,8 +86,7 @@ func TestSettingsPathRowsShareOneLine(t *testing.T) {
 	settingsGoTo(t, tt, "paths")
 	for _, row := range []struct{ input, browse, detect, reset string }{
 		{"hc path", "browse hc", "detect hc", "reset hc"},
-		{"node path", "browse node", "detect node", "reset node"},
-		{"sidecar path", "browse sidecar", "detect sidecar", "reset sidecar"},
+		{"claude path", "browse claude", "detect claude", "reset claude"},
 	} {
 		input, ok := tt.Find(row.input)
 		if !ok {
@@ -222,15 +221,16 @@ func TestToolRailUsesArtboardMetrics(t *testing.T) {
 	}
 	for _, label := range []string{
 		"rail changes", "rail history", "rail review", "rail files",
-		"rail tool terminal", "rail tool browser", "rail tool computer",
-		"rail tool memory", "rail tool github",
+		"rail tool terminal", "rail tool memory", "rail tool github",
 	} {
 		if _, ok := tt.Find(label); !ok {
 			t.Fatalf("rail entry %q missing: %q", label, tt.Texts())
 		}
 	}
-	if _, ok := tt.Find("rail tool capabilities"); ok {
-		t.Fatalf("the removed 技能与 MCP entry is still on the rail: %q", tt.Texts())
+	for _, removed := range []string{"rail tool capabilities", "rail tool browser", "rail tool computer"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("the removed %s entry is still on the rail: %q", removed, tt.Texts())
+		}
 	}
 	if _, ok := tt.Find("inspector toolbar"); ok {
 		t.Fatalf("the old inspector toolbar still renders: %q", tt.Texts())

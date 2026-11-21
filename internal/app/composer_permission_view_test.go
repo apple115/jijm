@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,7 +13,7 @@ import (
 
 func TestComposerPermissionChipShowsSelectedMode(t *testing.T) {
 	_, chat, tt := composerFixture(t)
-	chat.meta.Mode = "plan"
+	chat.meta.Mode = "bypassPermissions"
 	tt.Frame()
 	composer, ok := tt.Find("composer")
 	if !ok || composer.W <= 0 {
@@ -29,7 +31,7 @@ func TestComposerPermissionChipShowsSelectedMode(t *testing.T) {
 
 func TestComposerPermissionPaletteListsEveryModeWithDescription(t *testing.T) {
 	_, chat, tt := composerFixture(t)
-	chat.meta.Mode = "plan"
+	chat.meta.Mode = "auto"
 	tt.Frame()
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
@@ -43,49 +45,52 @@ func TestComposerPermissionPaletteListsEveryModeWithDescription(t *testing.T) {
 			t.Fatalf("permission name %q missing: %q", permissionModeName(value), tt.Texts())
 		}
 	}
-	row, ok := tt.Find("chat permission plan")
+	row, ok := tt.Find("chat permission bypassPermissions")
 	if !ok {
-		t.Fatalf("plan row missing: %q", tt.Texts())
+		t.Fatalf("bypassPermissions row missing: %q", tt.Texts())
 	}
 	tt.Move(row.X+row.W/2, row.Y+row.H/2)
 	tt.Advance(700 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText(permissionModeDescription("plan")) {
+	if !tt.HasText(permissionModeDescription("bypassPermissions")) {
 		t.Fatalf("permission description missing: %q", tt.Texts())
 	}
 }
 
-func TestComposerPermissionClickPersistsAndWritesLiveSession(t *testing.T) {
+func TestComposerPermissionClickPersistsAndRestartsIdleSession(t *testing.T) {
+	old := startSidecar
+	t.Cleanup(func() { startSidecar = old })
+	started := make(chan claude.Options, 2)
+	startSidecar = func(_ context.Context, opts claude.Options) (claudeSession, error) {
+		started <- opts
+		return nil, errors.New("stub start")
+	}
+
 	a, chat, tt := composerFixture(t)
-	posted := make(chan func(), 2)
-	a.post = func(fn func()) { posted <- fn }
-	session := &permissionSession{modes: make(chan permissionModeCall, 2)}
-	chat.orch, chat.generation = session, 3
+	a.runCtx = context.Background()
+	chat.orch, chat.generation, chat.orchMode = &fakeOrch{}, 3, "auto"
+	chat.meta.SessionID = "sess-perm"
 	a.mirrorActive(chat)
 	tt.Frame()
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("chat permission acceptEdits"); err != nil {
+	if err := tt.Click("chat permission bypassPermissions"); err != nil {
 		t.Fatal(err)
 	}
-	call := waitPermissionMode(t, session.modes)
-	if call.mode != "acceptEdits" || chat.meta.Mode != "acceptEdits" || !chat.modePending {
-		t.Fatalf("permission write call=%+v meta=%q pending=%v", call, chat.meta.Mode, chat.modePending)
+	opts := waitOptions(t, started)
+	if opts.PermissionMode != "bypassPermissions" || chat.meta.Mode != "bypassPermissions" {
+		t.Fatalf("permission restart opts=%+v meta=%q", opts, chat.meta.Mode)
 	}
 	requireComposerPopup(t, tt, "permission palette", false)
 	if !tt.Focused("message") {
 		t.Fatal("permission selection did not restore focus")
 	}
-	a.onClaudeFor(chat, claude.Message{Type: "permission_mode", RequestID: call.seq, Mode: "acceptEdits"})
-	if chat.modePending {
-		t.Fatal("matching acknowledgement did not settle pending")
-	}
 }
 
 func TestComposerPermissionEscapeRestoresComposerFocus(t *testing.T) {
 	_, chat, tt := composerFixture(t)
-	chat.meta.Mode = "plan"
+	chat.meta.Mode = "auto"
 	tt.Frame()
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
@@ -101,28 +106,26 @@ func TestComposerPermissionEscapeRestoresComposerFocus(t *testing.T) {
 func TestComposerPermissionKeyboardSelects(t *testing.T) {
 	_, chat, tt := composerFixture(t)
 	tt.Frame()
-	// The default mode (dontAsk) is the first choice; Up wraps to the last.
+	// auto is first, bypassPermissions is last.
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyEnter)
-	if chat.meta.Mode != "auto" {
-		t.Fatalf("Up+Enter selected %q, want auto", chat.meta.Mode)
+	if chat.meta.Mode != "bypassPermissions" {
+		t.Fatalf("Up+Enter selected %q, want bypassPermissions", chat.meta.Mode)
 	}
 	requireComposerPopup(t, tt, "permission palette", false)
 	if !tt.Focused("message") {
 		t.Fatal("keyboard selection lost composer focus")
 	}
-	// Reopening starts from the selected mode; Down wraps past it.
 	if err := tt.Click("chat permission"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
-	if chat.meta.Mode != "default" {
-		t.Fatalf("Down+Enter selected %q, want default", chat.meta.Mode)
+	if chat.meta.Mode != "auto" {
+		t.Fatalf("Down+Enter selected %q, want auto", chat.meta.Mode)
 	}
 }
 

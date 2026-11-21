@@ -363,10 +363,8 @@ func (a *App) EnsureBotChat(projectID, botID string) (Chat, bool, error) {
 			changed = true
 		}
 		// The bot has no permission setting: it always runs with the auto
-		// mode, where the classifier asks only when a call is unclear. An
-		// older bot chat stored as empty or dontAsk migrates here, so the
-		// sidecar never keeps a stricter mode the page cannot change.
-		if permissionModeForChat(c.meta) != "auto" {
+		// mode. An older bot chat stored as empty or dontAsk migrates here.
+		if c.meta.Mode != "auto" {
 			c.meta.Mode = "auto"
 			changed = true
 		}

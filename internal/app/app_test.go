@@ -336,17 +336,14 @@ func TestInspectorOpensWithoutHC(t *testing.T) {
 		t.Fatalf("Git did not say why it is empty: %q", tt.Texts())
 	}
 
-	// The Browser tool lives in the rail's overflow and needs no connection.
+	// The Memory tool needs no hc connection.
 	tt.Frame()
-	if err := tt.Click("rail tool browser"); err != nil {
+	if err := tt.Click("rail tool memory"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.inspector.tab != inspectorBrowser {
-		t.Fatalf("tab = %d, want browser", a.inspector.tab)
-	}
-	if _, ok := tt.Find("no browser page"); !ok {
-		t.Fatalf("the browser tab did not render: %q", tt.Texts())
+	if a.inspector.tab != inspectorMemory {
+		t.Fatalf("tab = %d, want memory", a.inspector.tab)
 	}
 }
 

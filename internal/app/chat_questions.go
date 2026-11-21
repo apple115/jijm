@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-
-	"jijm/internal/claude"
 )
 
 // chatQuestionDraft is the in-memory answer draft of one AskUserQuestion
@@ -85,46 +83,6 @@ func (item ChatItem) questionAnswers() (map[string]string, bool) {
 func (item ChatItem) questionReady() bool {
 	_, ok := item.questionAnswers()
 	return ok
-}
-
-// onQuestionRequest appends one question card per (generation, request id),
-// on the same dedupe rules as an approval card. AskUserQuestion never takes
-// the generic approval path.
-func (a *App) onQuestionRequest(c *chatState, m claude.Message) {
-	if c == nil || m.RequestID <= 0 || len(m.Questions) == 0 {
-		return
-	}
-	id := permissionCardID(c.generation, m.RequestID)
-	for i := range c.items {
-		if c.items[i].ID == id {
-			return
-		}
-	}
-	questions := make([]ChatQuestion, 0, len(m.Questions))
-	for _, q := range m.Questions {
-		options := make([]ChatQuestionOption, 0, len(q.Options))
-		for _, option := range q.Options {
-			options = append(options, ChatQuestionOption{Label: option.Label, Description: option.Description})
-		}
-		questions = append(questions, ChatQuestion{
-			Header:      q.Header,
-			Question:    q.Question,
-			MultiSelect: q.MultiSelect,
-			Options:     options,
-		})
-	}
-	a.appendChatItem(c, ChatItem{
-		ID:              id,
-		Kind:            ChatPermission,
-		ToolName:        "AskUserQuestion",
-		PermissionID:    m.RequestID,
-		PermissionState: permissionPending,
-		Questions:       questions,
-		QuestionDraft:   newChatQuestionDraft(questions),
-	})
-	// A background chat would otherwise wait unseen. The card stays in that
-	// chat; the toast and the system notification only point to it.
-	a.notifyChatPrompt(c, "Claude 提问："+questionSummary(questions))
 }
 
 // firstPendingQuestion returns the oldest question card still waiting for a

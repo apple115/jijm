@@ -24,7 +24,6 @@ func fixtureQuestionCard(t *testing.T, b *fixtureBackend) remote.ChatItem {
 
 func TestFixtureAnswerQuestionSettlesTheCard(t *testing.T) {
 	b := newFixtureBackend()
-	t.Cleanup(b.computer.close)
 
 	answers := map[string]string{
 		"这次先改哪一块？":  "两者都改",
@@ -63,7 +62,6 @@ func TestFixtureAnswerQuestionSettlesTheCard(t *testing.T) {
 
 func TestFixtureAnswerQuestionRejectsBadRequests(t *testing.T) {
 	b := newFixtureBackend()
-	t.Cleanup(b.computer.close)
 
 	valid := map[string]string{
 		"这次先改哪一块？":  "聊天布局",

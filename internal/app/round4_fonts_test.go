@@ -37,7 +37,7 @@ func TestRound4FontsRestoreThroughLoadConfig(t *testing.T) {
 	proportional, mono := round4NativeFonts(t)
 	seed := settingsState{
 		SessionID: "kept-session", ActiveChat: "kept-chat", SelectedProject: "kept-project",
-		HCPath: "/fixture/hc", Theme: "dark", BrowserURL: "https://example.test/",
+		HCPath: "/fixture/hc", Theme: "dark",
 		Fonts: fontPreferences{Interface: proportional, Body: mono, Terminal: mono},
 	}
 	if err := saveSettings(seed); err != nil {
@@ -168,12 +168,12 @@ func TestRound4FontsNarrowSettingsKeyboard(t *testing.T) {
 			}
 			settingsGoTo(t, tt, "paths")
 			managementScrollSettings(t, tt, 1000)
-			round4TabTo(t, tt, "browse sidecar")
-			round4VisibleSetting(t, tt, "browse sidecar")
-			round4VisibleSetting(t, tt, "sidecar path")
+			round4TabTo(t, tt, "browse claude")
+			round4VisibleSetting(t, tt, "browse claude")
+			round4VisibleSetting(t, tt, "claude path")
 			// Native tooltips appear on keyboard focus and take Escape before
 			// their dialog, so first verify that only the hint is dismissed.
-			const tip = "选择 sidecar/main.mjs"
+			const tip = "选择 claude 可执行文件"
 			if !tt.HasText(tip) {
 				t.Fatal("keyboard focus did not expose the path action hint")
 			}
