@@ -1,0 +1,106 @@
+<doc>
+  <h1 id="title">Chat /btw · 临时旁白设计与实现方案</h1>
+  <p id="summary">设计稿 · 2026-11-22。为 jijm 对话新增主机级 <code>/btw</code> 临时旁白能力：基于当前主会话上下文分叉出一个独立、不落盘的临时 Claude 子进程，随时查 <code>git diff</code>、核对代码或连续追问，既不阻塞也不污染主对话历史，local 与 remote 共享同一套 host 协议与 UI 体验。</p>
+  <h2 id="why">意图与核心价值</h2>
+  <p id="why-p1">在主对话进行长任务（例如重构、跑 <code>go test</code>、多步修改）时，开发者经常想顺手确认一件事——「看看当前 <code>git diff</code>」「刚才那个 helper 的退避逻辑会不会阻塞」「查一下某个配置项」。直接发进主对话有两个痛点：一是必须等当前轮结束或打断主任务；二是这些临时问题会永久留在主会话上下文里，稀释后续推理注意力。</p>
+  <p id="why-p2"><code>/btw</code> 提供一条与主会话并行、共享上下文快照但生命周期完全独立的旁路：用完按 <code>Esc</code> 即走，不留痕迹；只有确实需要把结论带回主对话时，再主动点「插入主对话」。</p>
+  <h2 id="goals">目标、非目标与约束</h2>
+  <ul id="goals-list">
+    <li><b>目标</b>：在任何对话（空闲或主任务运行中）都能通过 <code>/btw &lt;问题&gt;</code> 发起旁白查询，完整继承主会话已有上下文历史，支持多轮追问、工具调用（如 <code>git diff</code>、读文件等），并在关闭浮层后彻底释放进程与内存状态。</li>
+    <li><b>目标（Host 对等）</b>：<code>/btw</code> 是 host 级能力，通过 <code>internal/host</code> 与 <code>internal/remote</code> 协议同时覆盖本地对话（local）与远程主机对话（remote），桌面端两边行为完全一致。</li>
+    <li><b>非目标</b>：不把 <code>/btw</code> 记录写入主对话文档（<code>localDocs</code>）或 Claude CLI 持久化 session 文件；关闭浮层或切换/重启 app 后不要求恢复已关闭的旁白记录；本期不含 iOS 端 UI（但协议层预留完整事件投影，iOS 后续可直接消费）。</li>
+    <li><b>约束</b>：绝不阻塞或中断主会话的 <code>ClaudeModel</code> 进程；不得因 <code>/btw</code> 触发主对话的 <code>chat.delta</code> 变更或未读状态污染。</li>
+  </ul>
+  <h2 id="ui-decisions">已敲定的 UI 方向与交互规范</h2>
+  <p id="ui-ref">以下三轮视觉与交互决策均已在画板 <code>artboard/chat-btw</code> 中选定并确认：</p>
+  <p id="ui-ref-1"><ref artboard="chat-btw" to="JOg6htgv39kwUfZXoFIgs" board="float-card" /></p>
+  <p id="ui-ref-2"><ref artboard="chat-btw" to="JOg6htgv39kwUfZXoFIgs" board="a1-shared-composer" /></p>
+  <p id="ui-ref-3"><ref artboard="chat-btw" to="JOg6htgv39kwUfZXoFIgs" board="l1-expand-fold" /></p>
+  <ol id="ui-spec">
+    <li><b>容器形态（方案 A · 输入框上方浮层卡片）</b>：沿用 jijm 现有和纸色系（卡片底 <code>#F8F6F2</code> / 顶栏 <code>#F4F2ED</code> / 边线 <code>#D5CFC3</code> / 暗色模式对应 <code>Surface</code> 与 <code>Border</code>），浮于主输入框正上方、与主列同宽（最大 <code>640px</code>），背后主对话柔和降透明但不移动滚动位置。</li>
+    <li><b>追问交互（方案 A1 · 复用底部主输入框）</b>：界面始终保持单一输入框。发送 <code>/btw ...</code> 后浮层打开，底部主输入框自动切入 <code>/btw</code> 追问模式（左侧显示 <code>/btw</code> 徽标、边框切为墨色 <code>#1F1E1C</code>、按钮提示「追问 ↵」）。直接敲字回车即可在当前旁白内继续追问；按 <code>Esc</code> 或点顶栏关闭按钮即销毁旁白并恢复主输入框。</li>
+    <li><b>长内容与多轮优化（方案 L1 · 拖拽增高 + 历史轮折叠）</b>：浮层默认限高约视口 <code>45%</code>；顶边提供极细拖拽把手支持上下调高，顶栏提供「⤢ 展开 / 还原」一键切至约 <code>75%</code> 高度。当追问超过 1 轮时，历史轮自动折叠为单行摘要条（<code>#1 问题摘要 · 工具/结果简述 ▸</code>，点击可展开回看），把垂直空间留给最新回答与 <code>git diff</code>；内容溢出时底部显示柔和渐隐与滚动提示。</li>
+    <li><b>插入主对话</b>：点击顶栏「插入主对话」后，将当前旁白最后一轮（或完整精简摘要）格式化为引用文本填入主输入框草稿，并关闭旁白浮层回到主对话模式，由用户确认或补充后再手动发送，绝不自动发出。</li>
+    <li><b>触发入口</b>：在 composer 的斜杠命令面板（<code>composerCommands</code>）中注册内置命令 <code>/btw</code>（说明：临时旁白，基于当前上下文提问且不污染主对话）；输入 <code>/btw </code> 后直接回车发送即触发。</li>
+  </ol>
+  <h2 id="arch">Host 架构与会话生命周期（Local + Remote 一致）</h2>
+  <p id="arch-context"><b>上下文继承机制</b>：当主对话已有 <code>sessionID</code> 时，host 启动一个独立的 <code>claude.ClaudeModel</code> 子进程，使用：</p>
+  <codeblock id="claude-cmd" lang="text">claude -p --input-format stream-json --output-format stream-json \
+  --resume &lt;mainSessionID&gt; --fork-session --no-session-persistence \
+  [--model ...] [--effort ...] [--permission-mode ...]</codeblock>
+  <p id="arch-context-note">这会完整读取主会话已落盘的上下文历史（并可命中 Prompt Cache），同时从该快照分叉出独立分支且不写回任何持久化 session 文件。权限模式与模型/effort 直接继承当前主对话配置（不做额外严格只读限制）。若主对话尚未产生 <code>sessionID</code>（新建空对话），则省略 <code>--resume</code> 与 <code>--fork-session</code>，仅带 <code>--no-session-persistence</code> 在当前项目 <code>cwd</code> 启动。</p>
+  <h3 id="lifecycle">单进程多轮追问生命周期</h3>
+  <ol id="lifecycle-steps">
+    <li><b>首次 <code>/btw</code></b>：host 为该 <code>chatID</code> 创建 <code>btwSession</code>，启动上述 forked <code>ClaudeModel</code>，发送第 1 轮问题，流式事件实时更新内存中的 <code>turns</code> 列表。</li>
+    <li><b>连续追问</b>：浮层打开期间该子进程保持存活；后续追问直接复写 stdin 发给同一个进程，天然保留旁白多轮记忆。</li>
+    <li><b>中途打断</b>：旁白回答生成中按一次 <code>Esc</code> 或点「停止」只中断当前旁白轮次（<code>chat.btw.interrupt</code>），不关闭浮层；空闲状态下按 <code>Esc</code> 才关闭浮层。</li>
+    <li><b>关闭清理</b>：用户关闭浮层或删除/归档主对话时，host 调用 <code>Close()</code> 终止临时子进程并清空该 <code>chatID</code> 的内存旁白状态。</li>
+  </ol>
+  <h3 id="remote-proto">Host API 与 Remote 协议扩展</h3>
+  <p id="proto-ver">遵循 <code>internal/host/host.go</code> 与 <code>internal/remote/</code> 既有版本演进模式：将 <code>HostAPIVersion</code> 升至 <code>8</code>，新增 <code>HostChatBtwAPIVersion = 8</code> 与 <code>Caps.HasChatBtw()</code>。面对旧版 remote host，客户端直接提示「远程主机版本过旧，需升级后使用 /btw」，不发送未知 RPC。</p>
+  <table id="proto-table">
+    <tr>
+      <th>
+        <p>RPC / 事件</p>
+      </th>
+      <th>
+        <p>方向</p>
+      </th>
+      <th>
+        <p>语义</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><code>chat.btw.send</code></p>
+      </td>
+      <td>
+        <p>Client → Host</p>
+      </td>
+      <td>
+        <p>携带 <code>chat_id</code>、<code>text</code>。若该对话尚无活跃 <code>btwSession</code> 则 fork 启动并发送；已有则直接作为下一轮追问发送。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>chat.btw.interrupt</code></p>
+      </td>
+      <td>
+        <p>Client → Host</p>
+      </td>
+      <td>
+        <p>中断当前进行中的旁白回复，保留已有旁白轮次与进程。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>chat.btw.close</code></p>
+      </td>
+      <td>
+        <p>Client → Host</p>
+      </td>
+      <td>
+        <p>关闭并销毁该对话的 <code>btwSession</code> 及子进程，清空内存状态。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><code>chat.btw</code></p>
+      </td>
+      <td>
+        <p>Host → Client（Push）</p>
+      </td>
+      <td>
+        <p>推送该对话的临时旁白投影（<code>chat_id</code>、<code>open</code>、<code>working</code>、<code>error</code>、<code>turns[]</code>，含流式文本与工具调用摘要），与 <code>chat.settings</code> / <code>chat.commands</code> 同级推送，绝不混入 <code>chat.delta</code>。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="builder-calls">留给实现阶段处理的细节与测试要点</h2>
+  <ul id="builder-list">
+    <li><b><code>internal/claude</code></b>：在 <code>Options</code> 中新增 <code>ForkSession bool</code> 与 <code>NoSessionPersistence bool</code>，为 chat 模式拼接 <code>--fork-session</code> 与 <code>--no-session-persistence</code>，补单测校验 CLI 参数组合（含无 <code>Resume</code> 时自动忽略 <code>--fork-session</code>）。</li>
+    <li><b><code>internal/app</code>（Host 执行与 UI）</b>：每个 <code>chatState</code> 持有内存级 <code>btw</code> 状态（切对话时各自独立保留打开状态，互不串扰）；实现浮层卡片渲染、顶边拖拽高度、一键展开、历史轮自动折叠、主输入框 <code>/btw</code> 模式切换、<code>Esc</code> 分级行为（先中断生成，再关闭浮层）以及「插入主对话」草稿填充。</li>
+    <li><b><code>internal/remote</code> &amp; <code>internal/host</code></b>：补齐 <code>HostAPIVersion = 8</code>、3 个 RPC 与 <code>chat.btw</code> 推送事件，并在 <code>hostparity_test.go</code> / <code>remotechat</code> 单测中验证 local 与 remote 行为对等及旧版 host 降级提示。</li>
+    <li><b>我的默认决定（供确认）</b>：切换不同主对话时，原对话未手动关闭的 <code>/btw</code> 浮层保持在各自 <code>chatState</code> 中（切回来还能继续看），只在明确关闭浮层或退出程序时销毁子进程；另外建议增加一个闲置超时（如 15 分钟无交互自动回收临时子进程，但保留已显示内容直到关闭），避免长期挂着多个闲置 CLI 进程。</li>
+  </ul>
+</doc>
+
