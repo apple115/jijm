@@ -20,8 +20,9 @@ type BotToolCall struct {
 // BotEnvelope is the structured JSON response emitted by an isolated bot
 // process (modeled after brain.ts: {"calls":[...],"reply":"..."}).
 type BotEnvelope struct {
-	Calls []BotToolCall `json:"calls,omitempty"`
-	Reply string        `json:"reply,omitempty"`
+	Calls  []BotToolCall `json:"calls,omitempty"`
+	Reply  string        `json:"reply,omitempty"`
+	Images []string      `json:"images,omitempty"`
 }
 
 // BotToolCallResult is the host's answer to one BotToolCall, fed back to the
@@ -78,13 +79,14 @@ func decodeBotEnvelope(candidate string) (BotEnvelope, bool) {
 			Op   string          `json:"op"`
 			Args json.RawMessage `json:"args"`
 		} `json:"calls"`
-		Reply string `json:"reply"`
+		Reply  string   `json:"reply"`
+		Images []string `json:"images"`
 	}
 	if err := json.Unmarshal([]byte(candidate), &raw); err != nil {
 		return BotEnvelope{}, false
 	}
 
-	env := BotEnvelope{Reply: raw.Reply}
+	env := BotEnvelope{Reply: raw.Reply, Images: raw.Images}
 	for _, c := range raw.Calls {
 		name := strings.TrimSpace(c.Tool)
 		if name == "" {
@@ -185,10 +187,11 @@ func FormatBotToolResults(results []BotToolCallResult, finalRound bool) string {
 // SynthesizeAssistantEvent builds a standard Claude stream-json assistant
 // message event carrying plain markdown text, so the app layer renders bot
 // replies through the exact same pipeline as chat messages.
-func SynthesizeAssistantEvent(text, model string) json.RawMessage {
+func SynthesizeAssistantEvent(text, model string, images []string) json.RawMessage {
 	payload := struct {
-		Type    string `json:"type"`
-		Message struct {
+		Type       string   `json:"type"`
+		JijmImages []string `json:"jijm_images,omitempty"`
+		Message    struct {
 			Role    string `json:"role"`
 			Model   string `json:"model,omitempty"`
 			Content []struct {
@@ -196,7 +199,7 @@ func SynthesizeAssistantEvent(text, model string) json.RawMessage {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"message"`
-	}{Type: "assistant"}
+	}{Type: "assistant", JijmImages: images}
 	payload.Message.Role = "assistant"
 	payload.Message.Model = model
 	payload.Message.Content = []struct {

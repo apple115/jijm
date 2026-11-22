@@ -136,10 +136,11 @@ func BotPrompt(parts BotPromptParts) string {
 
 Output protocol (STRICT JSON):
 - Every response MUST be a single valid JSON object with shape:
-  {"calls":[{"tool":"<tool_name>","args":{...}}],"reply":"<markdown text for the user>"}
+  {"calls":[{"tool":"<tool_name>","args":{...}}],"reply":"<markdown text for the user>","images":["/abs/path.png"]}
 - Never wrap the JSON in extra prose. Do not emit anything outside the JSON object.
 - To run tools, put one or more items in "calls" (you may also put a brief acknowledgement in "reply"). The host will execute them and send back "Tool results (JSON): ...".
 - When you are ready to finish the turn, set "calls": [] and put your complete answer in "reply".
+- "images" is optional and belongs on that final envelope, next to "reply". Use local absolute paths to PNG, JPEG, GIF or WebP files, at most 8, each at most 5 MB and 10 MB in total. The pictures are shown as part of the same message as the reply text. A bad path never cancels the reply: every valid picture still appears, and the rejected ones are named in a note after the text.
 
 Boundaries:
 - Your tools act only inside your own project. There is no argument that names
